@@ -147,7 +147,7 @@
 <tr><td>Rust</td><td><code>dovy add --rust serde_json</code></td><td><code>import rust "serde_json"</code></td></tr>
 <tr><td>Go</td><td><code>dovy add --go PACKAGE</code></td><td><code>import go "net/url"</code></td></tr>
 </table></div>
-<p>Java libraries come later: <code>import java</code> is designed and not available yet.</p>
+<p>Java libraries are added the same way: <code>dovy add --java org.apache.pdfbox:pdfbox</code>, then <code>import java "org.apache.pdfbox"</code>.</p>
 <details class="deep"><summary>Read more</summary>
 <p>Using a library of another language takes one command and one import, the same way for every language: <code>dovy add</code> writes the dependency into <code>dovy.toml</code>, resolves it from the place its own community publishes it, pins it in <code>dovy.lock</code>, builds or installs it, and makes its typed bindings; <code>import</code> then gives the library to the program with types the compiler checks and the editor completes.</p>
 <p>Nobody writes glue code, a C layer, a build script or a stub file by hand, and nobody installs a package manager or a toolchain (<a href="12-modules-and-packages.html#1211-foreign-dependencies">12.11</a>).</p>
@@ -157,7 +157,7 @@
 <tr><td>Python</td><td><code>dovy add --python pandas</code></td><td><code>import py "pandas"</code></td><td>Embedded CPython, in both directions; typed from first-party bindings, the package's own types, typeshed or generated stubs</td><td>2; one-step flow in 9</td></tr>
 <tr><td>Rust</td><td><code>dovy add --rust serde_json</code></td><td><code>import rust "serde_json"</code></td><td>Cargo builds the crate; its public API is read from rustdoc and a bridge is generated for exactly the items used</td><td>9</td></tr>
 <tr><td>Go</td><td><code>dovy add --go github.com/google/uuid</code></td><td><code>import go "github.com/google/uuid"</code></td><td>Go builds one cgo archive of the packages used; their API is read from the compiler's export data and typed bindings are generated</td><td>9</td></tr>
-<tr><td>Java</td><td><code>dovy add --java org.apache.pdfbox:pdfbox:3.0.3</code></td><td><code>import java "org.apache.pdfbox.pdmodel"</code></td><td>An embedded JVM through JNI</td><td>8</td></tr>
+<tr><td>Java</td><td><code>dovy add --java org.apache.pdfbox:pdfbox:3.0.3</code></td><td><code>import java "org.apache.pdfbox.pdmodel"</code></td><td>Compiled into the release by GraalVM Native Image, or a JVM inside the program</td><td>7</td></tr>
 <tr><td>C++</td><td><code>dovy add --c fmt</code></td><td><code>import cpp "fmt/core.h"</code></td><td>A binding generator for a practical subset</td><td>11, in 1.0 (<a href="https://github.com/nassimus26/dovy/blob/main/spec/decisions.md#q9">Q9</a>)</td></tr>
 <tr><td>JavaScript</td><td><code>dovy add --js chart.js</code></td><td><code>import js "chart.js"</code></td><td>Through the WebAssembly targets</td><td>9, with <code>wasm32-web</code></td></tr>
 </table></div>
@@ -275,7 +275,10 @@ unsafe fun strlen(s: c.Str): c.Size</code></pre></div>
 <p>Generic code names that with the prelude's marker trait <code>CLayout</code>, which every type of C layout has and no other: <code>fun first&lt;T: CLayout&gt;(p: Ptr&lt;T&gt;): T = unsafe { p.read() }</code>. A <code>Ptr</code> is never constructed in Dovy: C gives it, and <code>null</code> is its nullable form.</p>
 <p><code>c.Str</code> gives its bytes as <code>bytes()</code>.</p>
 </details></li>
-<li>The <code>c.</code> types are <code>Char</code>, <code>SChar</code>, <code>UChar</code>, <code>Short</code>, <code>UShort</code>, <code>Int</code>, <code>UInt</code>, <code>Long</code>, <code>ULong</code>, <code>LongLong</code>, <code>ULongLong</code>, <code>Size</code>, <code>SSize</code>, <code>IntPtr</code>, <code>UIntPtr</code>, <code>PtrDiff</code>, <code>Float</code>, <code>Double</code>, <code>Bool</code> and <code>Str</code>. <code>c.Long</code> is 32 bits on Windows and 64 elsewhere.</li>
+<li>The <code>c.</code> types are <code>Char</code>, <code>SChar</code>, <code>UChar</code>, <code>Short</code>, <code>UShort</code>, <code>Int</code>, <code>UInt</code>, <code>Long</code>, <code>ULong</code>, <code>LongLong</code>, <code>ULongLong</code>, <code>Size</code>, <code>SSize</code>, <code>IntPtr</code>, <code>UIntPtr</code>, <code>PtrDiff</code>, <code>Float</code>, <code>Double</code>, <code>Bool</code> and <code>Str</code>.<details class="more"><summary>Read more</summary>
+<p>Each is an alias of the Dovy type of the target's C type: <code>c.Long</code> and <code>c.ULong</code> have 32 bits on Windows and where an address has 32 (WebAssembly and microcontrollers), and 64 elsewhere; <code>c.Size</code>, <code>c.SSize</code>, <code>c.IntPtr</code>, <code>c.UIntPtr</code> and <code>c.PtrDiff</code> are as wide as an address.</p>
+<p>A number converts to one of them by its name, <code>c.Size(n)</code>, as with <code>u64(n)</code> (<a href="02-types.html#22-primitive-types">2.2</a>), so that one program builds for every target.</p>
+</details></li>
 </ul>
 </details>
 <details class="deep status"><summary>Implementation status</summary>
@@ -533,7 +536,7 @@ fun count(text: String): Result&lt;Int, RustError&lt;tokenizers.Error&gt;&gt; {
 </ul>
 </details>
 <details class="deep status"><summary>Implementation status</summary>
-<p>Status: in progress (Phase 7). Both compilers build programs for macOS, Linux, Windows and the BSDs that use <code>[rust-dependencies]</code> and <code>[rust] version</code>, <code>dovy add --rust</code> and <code>dovy remove --rust</code>, with Cargo's resolution kept in <code>dovy.lock</code>.</p>
+<p>Status: in progress (Phase 7). Both compilers build programs for macOS, Linux, Windows, the BSDs and WebAssembly that use <code>[rust-dependencies]</code> and <code>[rust] version</code>, <code>dovy add --rust</code> and <code>dovy remove --rust</code>, with Cargo's resolution kept in <code>dovy.lock</code>.</p>
 <p><code>import rust</code> binds functions, constants, structs, enums, methods, fields, traits, closures, iterators, collections, <code>&amp;mut</code> parameters, <code>async fn</code>, typed errors, borrows and panics as the table says, with these differences: <code>i128</code> and <code>u128</code> are <code>BigInt</code>, <code>[T; N]</code> is a <code>List&lt;T&gt;</code> whose length is checked, an iterator is a <code>rustbridge.RustIterator&lt;T&gt;</code>, and a type that is not <code>Send</code> is checked as the program runs.</p>
 <p>Type parameters are bound at the types their bounds tell.</p>
 <p>A function or a method with others is a generic Dovy function, <code>largest&lt;T&gt;(xs: List&lt;T&gt;): T?</code>: the build finds the types the program uses it with and makes the bridge again with those instances, which <code>target/&lt;profile&gt;/rust/uses.txt</code> keeps for the next builds.</p>
@@ -547,45 +550,76 @@ fun count(text: String): Result&lt;Int, RustError&lt;tokenizers.Error&gt;&gt; {
 <p>When a crate uses Tokio 1, every call enters one multi-threaded Tokio runtime, started by the first of them, so timers, sockets and <code>tokio::spawn</code> work from <code>async fn</code> and plain functions alike.</p>
 <p>A function over <code>T: Serialize</code> or <code>T: Deserialize</code> is a function over any Dovy type JSON writes and reads (24.2), with its annotations: <code>serde_json.to_string(order)</code>, <code>toml.from_str&lt;Settings&gt;(text)</code>.</p>
 <p>The bridge tells the serializer each struct, field name, variant and number width, so formats that need them work, and what Dovy refuses (a missing field, a constraint) is the crate's own error.</p>
-<p><code>dovy bind rust regex::bytes</code> writes a crate's package to <code>bindings/bytes/</code> (<code>-o DIR</code>, <code>--as NAME</code>). Left: functions with a <code>const</code> parameter or that change a generic argument, and WebAssembly (<a href="https://github.com/nassimus26/dovy/blob/main/spec/decisions.md">decision of 2026-12-26</a>).</p>
+<p><code>dovy bind rust regex::bytes</code> writes a crate's package to <code>bindings/bytes/</code> (<code>-o DIR</code>, <code>--as NAME</code>).</p>
+<p>On WebAssembly a panic is a failure too: Rust's standard library, whose compiled form for these targets ends the program instead, is compiled with the crates, about 20 seconds once per project and target, from the source <code>dovy</code> fetches with the toolchain.</p>
+<p>The standard library of <code>wasm32-wasip1</code> serves <code>wasm32-wasi</code>: files, clocks, arguments and the environment work.</p>
+<p>In a page it has no clock and no files, as Rust documents for <code>wasm32-unknown-unknown</code>; <code>getrandom</code> 0.2 and later, so <code>rand</code> and <code>uuid</code>, gives the page's random numbers.</p>
+<p>Neither has threads: an <code>async fn</code> runs to its end in the call, on Tokio's one-thread runtime when a crate uses Tokio, and <code>std::thread::spawn</code> fails. A crate that calls JavaScript through <code>wasm-bindgen</code> is an error when the program is linked.</p>
+<p>Left: functions with a <code>const</code> parameter or that change a generic argument (<a href="https://github.com/nassimus26/dovy/blob/main/spec/decisions.md">decision of 2026-12-26</a>).</p>
 </details>
 <h2 id="155-java">15.5 Java</h2>
 <h3 id="using-java-libraries">Using Java libraries</h3>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import java "org.apache.pdfbox.pdmodel" as pd
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">import java "org.apache.pdfbox" as pdf
+import java "org.apache.pdfbox.text" as text
 
-fun pages(path: String): Result&lt;Int&gt; {
-    use doc = pd.PDDocument.load(path)?
-    return Ok(doc.getNumberOfPages())
+fun words(path: String): Result&lt;String&gt; {
+    use doc = pdf.Loader.loadPDF(path)?
+    return text.PDFTextStripper.new().getText(doc)
 }</code></pre></div>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="conf">[java]
-jdk = "21"                          # pinned and downloaded by dovy; "system" uses JAVA_HOME
-mode = "native"                     # the default; "jvm" for every jar, or per dependency
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="conf">[java]                                  # needed for none of these
+jdk = "25"                              # the default: dovy fetches it once; "system" uses JAVA_HOME, and a path another
+mode = "native"                         # the default; "jvm" ships a Java runtime with a release
+options = ["-Xmx512m"]                  # for the JVM; `native-options` for Native Image
+repositories = ["https://repo.example.com/maven"]    # asked before Maven Central
 
 [java-dependencies]
-pdfbox = "org.apache.pdfbox:pdfbox:3.0.3"
-groovy = { coordinates = "org.apache.groovy:groovy:4.0.24", mode = "jvm" }</code></pre></div>
-<p>This is designed and not available yet. The library will be compiled into your program, with no Java to install, or run in a JVM with <code>mode = "jvm"</code>. Its checked exceptions will become <code>Result</code> errors.</p>
+pdfbox = "org.apache.pdfbox:pdfbox:3.0.3"       # dovy add --java org.apache.pdfbox:pdfbox
+geo = { path = "libs/geo.jar" }                 # dovy add --java --path libs/geo.jar</code></pre></div>
+<p>You need no Java on your machine: <code>dovy</code> fetches what it uses. A release compiles the library into native code, with no JVM; <code>mode = "jvm"</code> ships a small Java runtime instead, for the few libraries that need one. A method's checked exceptions are <code>Result</code> errors, and a Dovy function goes where Java takes a functional interface.</p>
 <details class="deep"><summary>Read more</summary>
-<p><code>import java "org.apache.pdfbox.pdmodel" as pd</code> imports a Java package from the jars declared in <code>[java-dependencies]</code> (<a href="12-modules-and-packages.html#1211-foreign-dependencies">12.11</a>), typed from the jars' own class files: classes, constructors, methods, fields and generics, with checked exceptions as <code>Result</code> errors and <code>AutoCloseable</code> objects usable with <code>use</code>.</p>
-<p>Nobody installs a JVM, and in the default mode no JVM runs at all.</p>
-<p>A Java library runs in one of two ways, chosen per dependency:</p>
+<p><code>import java "org.apache.pdfbox.pdmodel"</code> imports a Java package from the libraries declared in <code>[java-dependencies]</code> (<a href="12-modules-and-packages.html#1211-foreign-dependencies">12.11</a>), or from Java's own library, typed from its class files. Nobody installs a JVM, and a release has none in it unless you ask for one.</p>
 <ul>
-<li><strong>Compiled ahead of time (<code>mode = "native"</code>, the default).</strong> <code>dovy build</code> compiles the jars, with only the classes and methods the program reaches, into a native library with GraalVM Native Image, which <code>dovy</code> downloads and pins like the JDK.<details class="more"><summary>Read more</summary>
-<p>It generates the entry points for exactly the members the Dovy program uses (Native Image's <code>@CEntryPoint</code> methods, one per member), so Dovy calls the library through the C ABI as it calls C (15.2): no JVM, no class loading and no warm-up at run time, the library's own garbage collector inside it, and one executable to ship.</p>
-<p>Reflection, resources and proxies that the library needs are found by running its use under Native Image's tracing agent where the library does not ship that configuration itself (the same agent the Java migration index uses, 16.2), and are kept in <code>java-config/</code> beside <code>dovy.toml</code> for review.</p>
+<li><strong>While you develop</strong>, <code>dovy run</code>, <code>dovy build</code> and <code>dovy test</code> run the libraries in a JVM inside the program, that of the JDK <code>dovy</code> fetched, so a build takes no longer than before.</li>
+<li><strong>A release</strong> (<code>dovy build --release</code>) compiles them ahead of time with GraalVM Native Image, with only the members the program names, into a native library in <code>lib/java/&lt;program&gt;/</code> beside the executable: no JVM, no warm-up, a garbage collector of its own. It takes a minute or two.</li>
+<li><strong>What a library reaches by name</strong> (reflection, resources, proxies) Native Image can't see.<details class="more"><summary>Read more</summary>
+<p>Run the development build once with <code>DOVY_JAVA_CONFIG=java-config</code>: it writes what the libraries reached to that folder beside <code>dovy.toml</code>, which the next release reads. Keep it with your code. A release that misses something fails with that advice.</p>
 </details></li>
-<li><strong>In a JVM inside the process (<code>mode = "jvm"</code>).</strong> For a library Native Image cannot compile (one that generates bytecode at run time or loads classes it cannot know of), the program starts a JVM inside its own process on first use and calls it through JNI.<details class="more"><summary>Read more</summary>
-<p>In development it is the pinned JDK from <code>dovy</code>'s cache. A release build ships a runtime made by <code>jlink</code> with only the modules the jars use, in <code>lib/java/</code> next to the executable, so the machine that runs the program needs nothing installed.</p>
-<p>It costs the JVM's memory and start-up, and <code>dovy build</code> says which dependencies need it and why.</p>
-</details></li>
+<li><strong><code>mode = "jvm"</code></strong> is for libraries that make classes while they run: the release ships a Java runtime with only the modules they use, about 50 MB, in the same folder. The mode is the whole program's: objects of two Java heaps could not be passed to each other.</li>
 </ul>
-<p>Either way the program sees the same typed package, and a dependency moves from one mode to the other with no change to the code. Calls are made from a fiber like any foreign call (15.8): a long Java call holds its carrier, as a long C call does.</p>
-<p>Java objects held by Dovy are released with their last Dovy reference. A Java exception that the member declares is a <code>Result</code> error with its class, message and Java stack; any other fails the calling fiber.</p>
-<p>Migrated code keeps using the Java libraries that have no Dovy equivalent yet this way, and the migration report lists every remaining use (16.7).</p>
+<p>How Java's members read in Dovy:</p>
+<div class="table"><table>
+<tr><th>Java</th><th>Dovy</th></tr>
+<tr><td><code>new Circle(2)</code></td><td><code>Circle.new(2)</code></td></tr>
+<tr><td><code>circle.area()</code>, <code>Math.max(1, 2)</code></td><td>The same</td></tr>
+<tr><td>A static field <code>LIMIT</code>, a public field <code>label</code></td><td><code>C.LIMIT()</code>; <code>x.label()</code> and <code>x.setLabel(v)</code></td></tr>
+<tr><td>Overloads: <code>append(String)</code>, <code>append(int)</code>, <code>append(int, int)</code></td><td><code>append</code>, <code>appendInt</code>, <code>appendInt2</code>: the plain name is the one with the fewest parameters, text first; the others add their types</td></tr>
+<tr><td>A nested class <code>Outer.Inner</code></td><td><code>OuterInner</code></td></tr>
+<tr><td><code>int</code>, <code>long</code>, <code>double</code>, <code>char</code>, <code>String</code>, <code>CharSequence</code></td><td><code>i32</code>, <code>Int</code>, <code>f64</code>, <code>Char</code>, <code>String</code></td></tr>
+<tr><td><code>Integer</code>, <code>Optional&lt;T&gt;</code>, a result marked <code>@Nullable</code></td><td><code>i32?</code>, <code>T?</code></td></tr>
+<tr><td>A result that Java does not mark</td><td>Not null: a null one is a failure, and <code>findOrNull(...)</code> gives <code>T?</code></td></tr>
+<tr><td><code>List&lt;T&gt;</code>, <code>Set&lt;T&gt;</code>, arrays; <code>Map&lt;K, V&gt;</code>; <code>byte[]</code></td><td><code>List&lt;T&gt;</code>; <code>Map&lt;K, V&gt;</code>; <code>Bytes</code>: copied</td></tr>
+<tr><td><code>File</code>, <code>Path</code>, <code>URI</code>, <code>URL</code>; <code>Duration</code>; an <code>InputStream</code> parameter</td><td><code>String</code>; <code>Duration</code>; <code>Bytes</code></td></tr>
+<tr><td>An enum</td><td>A Dovy enum with its methods</td></tr>
+<tr><td><code>throws IOException</code></td><td><code>Result&lt;T, JavaError&gt;</code>, with the exception's <code>class_</code>, <code>message</code> and <code>trace</code>; any other exception is a failure</td></tr>
+<tr><td><code>AutoCloseable</code></td><td><code>Closeable</code>, for <code>use</code></td></tr>
+<tr><td>A functional interface (<code>Function</code>, <code>Comparator</code>, your own)</td><td>A Dovy function</td></tr>
+<tr><td>Any interface <code>Listener</code></td><td><code>any IsListener</code> as a parameter; <code>Listener.new(started = { n -&gt; ... }, finished = { ... })</code> gives one written in Dovy</td></tr>
+<tr><td>A subclass</td><td>Passed where its base class is asked, and has its members; a method that returns a nearer type has a second one, <code>scaledAsRing</code></td></tr>
+<tr><td>A class of a package that is not imported</td><td><code>JavaObject</code>; <code>Circle.cast(x)</code> gives a <code>Circle?</code></td></tr>
+<tr><td>Any object's <code>toString()</code>, <code>equals</code>, <code>hashCode</code></td><td>The same; <code>print(x)</code> uses <code>toString()</code></td></tr>
+</table></div>
+<p>A binding is a Dovy package over <code>javabridge</code>, written to <code>target/&lt;profile&gt;/java/</code>, where editors read it. What a generic class holds, such as the elements of a <code>PriorityQueue&lt;E&gt;</code>, is a <code>JavaObject</code>, or what the type parameter's bound says.</p>
+<p>A class called as a Dovy type that bindings use, such as <code>Result</code>, is <code>JavaResult</code>.</p>
+<p>A Java object is released with its last Dovy reference. Any task may call Java, and what a Java thread calls back runs on that thread. A Java call holds its carrier, as a C call does (15.8).</p>
+<p>When the program ends, so does Java, without waiting for its threads or running its shutdown hooks.</p>
+<p>Programs with Java libraries are built on the system they are for, not cross-compiled, and not for WebAssembly or a chip; a library for C, Python or Java (<code>[lib] type</code>) does not carry Java libraries.</p>
 </details>
 <details class="deep status"><summary>Implementation status</summary>
 <ul>
-<li>Status: not implemented yet. The bridge is built with the migration demo, planned for later, which needs it to keep unmapped Java libraries working and to run a service's original tests against its migrated program; <code>dovy add --java</code> comes with the other one-step commands (Phase 7).</li>
+<li>Status: implemented, in both compilers (<code>tests/java_import.rs</code>).<details class="more"><summary>Read more</summary>
+<p><code>[java-dependencies]</code> resolves with Maven's rules (parents, BOMs, exclusions, ranges, the nearest version), and <code>dovy.lock</code> pins each package with its SHA-256. The JDK of the program needs Java 24 or newer.</p>
+<p>Libraries that ask for a class loader of their own, and classes that extend a Java class in Dovy, are not supported: an interface can be written in Dovy, a subclass can't.</p>
+</details></li>
 </ul>
 </details>
 <h3 id="exposing-dovy-to-java">Exposing Dovy to Java</h3>
@@ -635,7 +669,7 @@ Span wider = Textkit.widen(new Span(4, 9), 2);     // an Err throws TextkitExcep
 <p>The call runs on a fiber of Dovy's runtime, which starts at the first call on threads of its own, as for any C caller (15.2), so a Dovy function that parks never blocks a carrier of the JVM; the Java thread waits for the result.</p>
 <p>Calls from many Java threads run in parallel.</p>
 </details></li>
-<li><strong>Callbacks.</strong> An exported function may take a function type (<code>(String) -&gt; Bool</code>); Java passes a lambda of the matching generated functional interface, called back through an upcall stub (FFM) or a cached JNI reference, on the calling fiber's carrier.</li>
+<li><strong>Callbacks.</strong> An exported function may take a function type (<code>(String) -&gt; Bool</code>); Java passes a lambda of the matching generated functional interface, called back through an upcall stub (FFM) or a cached JNI reference, on the calling fiber's carrier. The lambda may call the library again.</li>
 <li><strong>Both ways in one process.</strong> A Dovy program that embeds a JVM with <code>import java</code> and a Java program that loads a Dovy library use the same runtime rules: one Dovy runtime per process, one JVM per process.</li>
 <li><strong>How a call crosses.</strong> Each exported function gets a generated C wrapper, <code>dovy_java_&lt;library&gt;_&lt;n&gt;</code>, that takes one buffer holding the arguments and gives one buffer holding the result, both in the little-endian format of the <code>javalib</code> package of the standard library…<details class="more"><summary>Read more</summary>
 <p>…numbers and <code>Bool</code> by their size, <code>f64</code> and <code>f32</code> by their bits, <code>String</code> and <code>Bytes</code> as an <code>i32</code> length then their bytes, <code>T?</code> as a flag byte then the value, <code>List&lt;T&gt;</code> and <code>Map&lt;K, V&gt;</code> as a count then the items, an exported value as its fields in order; the answer starts with its length and a status (the result, the <code>Err</code>'s text, or the failure's message and stack).</p>
@@ -643,9 +677,22 @@ Span wider = Textkit.widen(new Span(4, 9), 2);     // an Err throws TextkitExcep
 <p>A parameter that has a default value is required on the Java side.</p>
 </details></li>
 </ul>
+<p><strong>Maven Central</strong> takes no PUT, but one zip of signed files, which its owner releases on <a href="https://central.sonatype.com">central.sonatype.com</a>:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy publish --maven --bundle                # writes target/release/java/&lt;artifact&gt;-&lt;version&gt;-bundle.zip
+dovy publish --maven --repository central    # sends that zip, to be released on the site</code></pre></div>
+<p>Both sign each file with <code>gpg</code>. The second takes a user token of the site as <code>DOVY_MAVEN_USERNAME</code> and <code>DOVY_MAVEN_PASSWORD</code>, and nothing is public until its owner presses <em>Publish</em> there.</p>
+<p>Central refuses a library that does not say what it is, so both stop first when <code>dovy.toml</code> misses one of these, which every pom gets when they are given:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="conf">[package]
+description = "Splits text into words"
+license = "MIT OR Apache-2.0"
+repository = "github.com/acme/textkit"
+
+[lib.java]
+group = "com.acme"                                  # a namespace you own on Maven Central
+developers = ["Ada Lovelace &lt;ada@acme.example&gt;"]</code></pre></div>
 </details>
 <details class="deep status"><summary>Implementation status</summary>
-<p>Status: partly implemented.</p>
+<p>Status: implemented.</p>
 <p><code>[lib] type = "java"</code> with <code>[lib.java] group</code>, <code>artifact</code> and <code>release</code> (17 or newer; the group defaults to the artifact, the artifact to the package's name, the version to the package's, else <code>0.1.0</code>) builds, in both compilers, the C library of 15.2 and the jar for the host target, with the generated class of the functions, a record for each exported value, <code>&lt;Artifact&gt;Exception</code> for a <code>Result</code>'s <code>Err</code> and <code>&lt;Artifact&gt;Failure</code> for a failure, and the native library under <code>META-INF/native/&lt;target&gt;/</code>, extracted on first use into a cache directory named by its checksum (the system property <code>dovy.library.&lt;artifact&gt;</code> names a library file instead, and <code>dovy.cache</code> the cache directory).</p>
 <p>Below release 22, and for an Android target whatever the release, the classes call through JNI: one native, <code>&lt;Artifact&gt;Native.callNative(index, args, size)</code>, in the generated C glue <code>lib&lt;name&gt;_jni</code>, which links to the library, finds it beside itself (<code>$ORIGIN</code>, <code>@loader_path</code>) and makes every JNI call on the Java thread, since a Dovy function runs on one of Dovy's fibers; the jar carries both libraries, and on Android they load with <code>System.loadLibrary</code> from the app's own <code>lib/&lt;abi&gt;/</code> (<code>tests/java.rs</code> runs the program on JDK 21 through JNI).</p>
 <p>An exported <code>shared class</code> (a <code>shared</code> one, since Java calls from any thread) is a Java class of the same name that implements <code>AutoCloseable</code> and holds a handle: its constructor (from its header), its <code>pub</code> methods and its <code>pub static</code> functions cross, and objects of it cross in and out of every function; the glue keeps each object Java holds in a table of handles (a <code>shared class</code> per exported class), <code>close()</code> forgets it, a <code>java.lang.ref.Cleaner</code> forgets one Java no longer reaches, and a closed object throws <code>IllegalStateException</code> (methods named <code>close</code>, <code>handle</code>, <code>read</code> or <code>write</code> are refused).</p>
@@ -666,7 +713,7 @@ Span wider = Textkit.widen(new Span(4, 9), 2);     // an Err throws TextkitExcep
 <p>A callback is valid only during that call: called after it returns, it fails. A function type is refused as a result, a field, or a callback's own parameter.</p>
 <p>The Dovy side calls Java through one C function the classes install when they load: an upcall stub of the Foreign Function and Memory API, or the JNI glue's, which attaches Dovy's thread to the JVM as a daemon.</p>
 <p>A function that takes <code>Bytes</code> also takes a <code>java.nio.ByteBuffer</code> there, its remaining bytes: a direct buffer (read-only or not) crosses as its address and length and is read in place, once, into the <code>Bytes</code>, with no copy on the Java side, and a heap buffer is copied as a <code>byte[]</code> is; the buffer's position does not move.</p>
-<p>Not yet: a callback that calls its library again while it runs, and Maven Central's own upload API (its portal takes a bundle, not PUTs).</p>
+<p>A callback may call its library again, functions that wait and other callbacks included: the call runs on the fiber that called Java, and what the inner callback throws goes through both.</p>
 </details>
 <h2 id="156-c">15.6 C++</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import cpp "shapes.hpp" as shapes
@@ -735,7 +782,7 @@ fun area(): Result&lt;f64&gt; = unsafe {
 <p>Not yet: references and pointers C++ writes through, a callback taking or giving a bound class, and cross builds.</p>
 </details>
 <h2 id="157-webassembly-and-javascript">15.7 WebAssembly and JavaScript</h2>
-<p>Dovy also compiles to WebAssembly, for a server or for a browser. In a browser, the <code>browser</code> package reaches the page, and JavaScript can call your functions. See <a href="23-targets-and-execution.html">chapter 23</a>.</p>
+<p>Dovy also compiles to WebAssembly, for a server or for a browser. In a browser, the <code>dom</code> package reaches the page, <code>import js "chart.js"</code> uses a JavaScript package, and JavaScript can call your functions. See <a href="23-targets-and-execution.html">chapter 23</a>.</p>
 <details class="deep"><summary>Read more</summary>
 <p>The <code>wasm32-wasi</code> target runs Dovy on server-side WebAssembly runtimes.</p>
 <p>The <code>wasm32-web</code> target generates a JavaScript loader and TypeScript declarations so that exported functions can be called from a browser, and gives Dovy typed access to browser APIs and to JavaScript modules (<code>import js "./chart.js"</code>).</p>
@@ -749,7 +796,7 @@ fun area(): Result&lt;f64&gt; = unsafe {
 <p>On Linux and macOS it is the stack the system gave the thread: a carrier's own code parks for good once the thread has started, and <code>main</code> runs on a stack of the runtime's (<a href="09-errors.html">9.6</a>), so what is left of the thread's stack under those frames is free, and the C calls of every fiber the carrier runs go there.</p>
 <p>A C library that measures the depth of its calls against its thread's stack, as CPython 3.14 does, finds itself inside it, whichever fiber calls. The call site passes the arguments in slots, and a thunk of the C calling convention makes the call there.</p>
 <p>A C call made while another runs on that stack, as from a callback, runs where it is. On a thread Dovy did not start, a stack of 8 MiB is made for C at the first call.</p>
-<p>Status: on Windows, whose thread block records the stack's bounds, a C call still runs on the fiber's stack.</p>
+<p>On Windows it is the same for the threads of the runtime, and the bounds in the thread block change with the stack, so that a Java virtual machine finds every callback inside them; a C call on a thread Dovy did not start runs where it is.</p>
 </details></li>
 <li>A fiber is pinned to its thread for the duration of the call.</li>
 <li>If the call runs long, the scheduler starts a replacement carrier thread so the remaining fibers keep their parallelism; when, and how many, is in <a href="11-concurrency.html#1111-blocking-the-thread">11.11</a>.</li>

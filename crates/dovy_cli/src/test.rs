@@ -381,7 +381,10 @@ fn known_runners(host: &str, target: &str, is_dir: &dyn Fn(&str) -> bool) -> Opt
     // A module for WASI: a host that sees the working directory.
     if target == "wasm32-wasi" {
         let words = |w: &[&str]| w.iter().map(|w| w.to_string()).collect::<Vec<_>>();
-        return Some(vec![words(&["wasmtime", "run", "--dir=."]), words(&["wasmer", "run", "--dir=."])]);
+        return Some(vec![
+            words(&["wasmtime", "run", "--dir=.", "-S", "inherit-network,allow-ip-name-lookup"]),
+            words(&["wasmer", "run", "--dir=."]),
+        ]);
     }
     if os == "windows" && host_os != "windows" && arch == host_arch {
         return Some(vec![one("wine64"), one("wine")]);

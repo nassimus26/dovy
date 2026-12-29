@@ -148,6 +148,19 @@ pub struct JavaConfig {
     /// `targets`: the targets whose native libraries the jar carries, by
     /// Dovy's names (`linux-arm64`); the machine's own when empty.
     pub targets: Vec<String>,
+    /// `developers`: who made the library, `Name` or `Name <address>`, for
+    /// its pom; Maven Central asks for one.
+    pub developers: Vec<String>,
+}
+
+/// The name and the address of `Name <address>`, or of a name alone.
+pub fn developer(s: &str) -> Option<(&str, Option<&str>)> {
+    let s = s.trim();
+    let (name, address) = match s.split_once('<') {
+        Some((n, rest)) => (n.trim(), Some(rest.strip_suffix('>')?.trim())),
+        None => (s, None),
+    };
+    (!name.is_empty() && address != Some("")).then_some((name, address))
 }
 
 /// A Python package: `numpy = ">=2.0"`, or
@@ -1187,6 +1200,7 @@ pub fn parse(text: &str, dir: &Path) -> Result<Manifest, String> {
                         release: 22,
                         repository: None,
                         targets: Vec::new(),
+                        developers: Vec::new(),
                     })
                 }
                 None => {}
@@ -1197,12 +1211,11 @@ pub fn parse(text: &str, dir: &Path) -> Result<Manifest, String> {
                     let j = v
                         .as_table()
                         .ok_or("[lib.java] must be a table, like `[lib.java]` then `group = \"com.acme\"`")?;
-                    if let Some(k) = j
-                        .keys()
-                        .find(|k| !["group", "artifact", "release", "repository", "targets"].contains(&k.as_str()))
-                    {
+                    if let Some(k) = j.keys().find(|k| {
+                        !["group", "artifact", "release", "repository", "targets", "developers"].contains(&k.as_str())
+                    }) {
                         return Err(format!(
-                            "[lib.java]: unknown key `{k}`; [lib.java] takes `group`, `artifact`, `release`, `repository` and `targets`"
+                            "[lib.java]: unknown key `{k}`; [lib.java] takes `group`, `artifact`, `release`, `repository`, `targets` and `developers`"
                         ));
                     }
                     let text = |key: &str, what: &str| -> Result<Option<String>, String> {
@@ -1238,7 +1251,16 @@ pub fn parse(text: &str, dir: &Path) -> Result<Manifest, String> {
                             );
                         }
                     };
-                    lib_java = Some(JavaConfig { group, artifact, release, repository, targets });
+                    let developers = match j.get("developers") {
+                        None => Some(Vec::new()),
+                        Some(toml::Value::Array(a)) => a
+                            .iter()
+                            .map(|v| v.as_str().filter(|s| developer(s).is_some()).map(str::to_string))
+                            .collect::<Option<Vec<_>>>(),
+                        Some(_) => None,
+                    }
+                    .ok_or("[lib.java] developers lists people, like [\"Ada Lovelace <ada@example.com>\"]")?;
+                    lib_java = Some(JavaConfig { group, artifact, release, repository, targets, developers });
                 }
             }
             Some(kind)
@@ -2015,7 +2037,8 @@ mod tests {
                 artifact: Some("textkit".into()),
                 release: 22,
                 repository: None,
-                targets: Vec::new()
+                targets: Vec::new(),
+                developers: Vec::new()
             })
         );
         assert_eq!(

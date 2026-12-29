@@ -1,0 +1,153 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What the bindings of `import js` (chapter 23.5) call: a module's exports,
+// and Dovy's values as JavaScript's and back. A call that throws fails the
+// fiber that made it, and so does a value of another kind than the
+// module's declarations say.
+
+import browser.{jsArray, jsImported, jsNull, jsObject, jsUndefined, window, Js, JsError, JsKind, ToJs}
+
+/// The module that the build put at `file`.
+pub fun module(file: String): Js = jsImported(file)
+
+/// Calls `f` with `args` and `self` as its `this`. A null argument was left
+/// out. `what` names the call in a failure.
+pub fun call(f: Js, self_: Js, args: List<Js?>, what: String): Js = done(f.applyTo(self_, given(args)), what)
+
+/// Calls the method `name` of `target`.
+pub fun method(target: Js, name: String, args: List<Js?>, what: String): Js {
+    let f = target.get(name)
+    if f.kind != JsKind.Function {
+        fail("`$what` is not a function in the module that was loaded")
+    }
+    return call(f, target, args, what)
+}
+
+/// `new` on the class `c`.
+pub fun construct(c: Js, args: List<Js?>, what: String): Js = done(c.construct(given(args)), what)
+
+fun done(r: Result<Js, JsError>, what: String): Js = match r {
+    Ok(v)  -> v
+    Err(e) -> fail("`$what` threw ${e.text}")
+}
+
+/// `args`, then those of a parameter that takes any number.
+pub fun withRest(args: List<Js?>, rest: List<Js>): List<Js?> {
+    var all = args
+    for x in rest {
+        all.add(x)
+    }
+    return all
+}
+
+fun given(args: List<Js?>): List<any ToJs> {
+    var count = args.count
+    while count > 0 and args[count - 1] == null {
+        count -= 1
+    }
+    var out: List<any ToJs> = []
+    for i in 0..<count {
+        out.add(args[i] ?? jsUndefined())
+    }
+    return out
+}
+
+fun kindName(v: Js): String = match v.kind {
+    JsKind.Undefined -> "nothing"
+    JsKind.Null      -> "null"
+    JsKind.Bool      -> "a boolean"
+    JsKind.Number    -> "a number"
+    JsKind.Text      -> "a string"
+    JsKind.Function  -> "a function"
+    JsKind.Object    -> "an object"
+}
+
+fun isKind(v: Js, kind: JsKind, said: String, what: String) {
+    if v.kind != kind {
+        fail("`$what` is ${kindName(v)}, and its declaration says $said")
+    }
+}
+
+pub fun asNumber(v: Js, what: String): f64 {
+    isKind(v, JsKind.Number, "a number", what)
+    return v.number()
+}
+
+pub fun asText(v: Js, what: String): String {
+    isKind(v, JsKind.Text, "a string", what)
+    return v.text()
+}
+
+pub fun asBool(v: Js, what: String): Bool {
+    isKind(v, JsKind.Bool, "a boolean", what)
+    return v.bool()
+}
+
+/// A `bigint`.
+pub fun asInt(v: Js, what: String): Int =
+    v.text().toInt() ?? fail("`$what` is ${v.text()}, which is not a 64-bit integer")
+
+pub fun asList<T>(v: Js, what: String, item: (Js) -> T): List<T> {
+    isKind(v, JsKind.Object, "an array", what)
+    let count = Int(asNumber(v.get("length"), "$what.length"))
+    var out: List<T> = []
+    for i in 0..<count {
+        out.add(item(v.at(i)))
+    }
+    return out
+}
+
+pub fun asMap<T>(v: Js, what: String, item: (Js) -> T): Map<String, T> {
+    isKind(v, JsKind.Object, "an object", what)
+    let keys = window().get("Object").call("keys", [v]).orFail("no keys")
+    var out: Map<String, T> = [:]
+    for i in 0..<Int(keys.get("length").number()) {
+        let key = keys.at(i).text()
+        out[key] = item(v.get(key))
+    }
+    return out
+}
+
+pub fun asOption<T>(v: Js, item: (Js) -> T): T? = if v.isNull then null else item(v)
+
+pub fun ofInt(n: Int): Js = window().get("BigInt").invoke([n.toString()]).orFail("no BigInt")
+
+pub fun ofList<T>(items: List<T>, item: (T) -> Js): Js {
+    var out: List<any ToJs> = []
+    for x in items {
+        out.add(item(x))
+    }
+    return jsArray(out)
+}
+
+pub fun ofMap<T>(items: Map<String, T>, item: (T) -> Js): Js {
+    let o = jsObject()
+    for (key, x) in items {
+        o.set(key, item(x))
+    }
+    return o
+}
+
+/// A value that may be null, as JavaScript's `null`.
+pub fun ofOption<T>(x: T?, item: (T) -> Js): Js = if x != null then item(x) else jsNull()
+
+/// JavaScript's `undefined`, for a value that holds nothing.
+pub fun ofNone(nothing: Unit): Js {
+    let _ = nothing
+    return jsUndefined()
+}
+
+/// An argument that may be left out.
+pub fun arg<T>(x: T?, item: (T) -> Js): Js? = if x != null then item(x) else null
+
+/// An object with those of `members` that are not null.
+pub fun ofMembers(members: List<(String, Js?)>): Js {
+    let o = jsObject()
+    for (name, v) in members {
+        if v != null {
+            o.set(name, v)
+        }
+    }
+    return o
+}

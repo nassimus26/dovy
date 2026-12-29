@@ -259,6 +259,34 @@ fn collect(unit: &Unit, program: &dovy_mir::Program, exe: &Path, opts: &Options)
             properties: vec![("dovy:kind".into(), "go".into())],
         });
     }
+    // Packages of npm with a module the page loads.
+    for (name, version, license) in &unit.js.packages {
+        entries.push(Entry {
+            kind: "library",
+            name: name.clone(),
+            version: Some(version.clone()),
+            source: None,
+            commit: None,
+            sha256: None,
+            license: (!license.is_empty()).then(|| license.clone()),
+            purl: Some(format!("pkg:npm/{}@{version}", name.replace('@', "%40"))),
+            properties: vec![("dovy:kind".into(), "npm".into())],
+        });
+    }
+    // Packages of Maven's behind `import java`.
+    for (name, version, sha256, license) in &unit.java.packages {
+        entries.push(Entry {
+            kind: "library",
+            name: name.clone(),
+            version: Some(version.clone()),
+            source: None,
+            commit: None,
+            sha256: Some(sha256.clone()),
+            license: (!license.is_empty()).then(|| license.clone()),
+            purl: Some(format!("pkg:maven/{}@{version}", name.replace(':', "/"))),
+            properties: vec![("dovy:kind".into(), "maven".into())],
+        });
+    }
     // C libraries found on the system, which the lock file does not pin.
     let linked = unit.c_libs.link.iter().filter_map(|f| f.strip_prefix("-l")).map(str::to_string);
     for lib in linked {

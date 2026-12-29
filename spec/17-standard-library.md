@@ -55,6 +55,8 @@ Everything in this chapter is **Locked**. It lists what ships with the language 
 | `parquet` | Apache Parquet files read and written in memory: columns, groups (structs), lists and maps nested to any depth (through their definition and repetition levels), the dictionary, delta and byte-stream-split encodings, data pages of versions 1 and 2, Snappy, gzip and zstd; rows as values by field name (`parquet.decode<T>`, `parquet.encode`) |
 | `avro` | Apache Avro: the schema of any type by reflection (`avro.schemaOf<T>`), its values written and read directly (`avro.encode`, `avro.decode<T>`), schemas read from JSON, data of any shape as `AvroValue`, a reader's schema resolved against the writer's (`avro.decodeAs<T>`: fields by name or alias, defaults, promoted numbers), canonical form and fingerprint, the single-object encoding; messages framed with a schema id for Kafka (`avro.serialize`, `avro.deserialize<T>`) through `avro.registry.SchemaRegistry`, a client of the Confluent Schema Registry API. Not yet: logical types (read as the types under them), object container files |
 | `browser` | The page of a `wasm32-web` program: its JavaScript values and functions, promises, events, modules and `fetch`; [chapter 23](23-targets-and-execution.md#235-webassembly) |
+| `dom` | The page, typed: its document and elements, events, canvas, storage, files and observers; [chapter 23](23-targets-and-execution.md#the-page-typed) |
+| `workers` | Blocks run on threads of their own in a page, on copies of their values; [chapter 23](23-targets-and-execution.md#workers) |
 | `uuid` | UUID versions 4 and 7, parsing and formatting |
 | `i18n` | Message catalogues, plural rules, locale-aware formatting of numbers, dates and money |
 | `template` | Compiled, type-checked text and HTML templates |
@@ -63,6 +65,7 @@ Everything in this chapter is **Locked**. It lists what ships with the language 
 | `ml` | Layers, losses, optimizers, data loading, mixed precision, distributed training, safetensors and ONNX; [27.8](27-performance.md#278-automatic-differentiation) |
 | `learn` | Classical machine learning for scikit-learn users, written in Dovy over `tensor`: `Estimator` and `Transformer`, `Pipeline`, linear, ridge and logistic regression, decision trees, random forests, k-means, scalers and encoders, metrics, train/test splits and cross-validation; [15.10](15-interop.md#1510-native-dovy-libraries-first) |
 | `ffi`, `python` | `Ptr`, C types; `python`, CPython embedded (15.3) |
+| `javabridge` | What the bindings of `import java` share: `JavaObject`, `JavaError`; [15.5](15-interop.md#using-java-libraries) |
 | `compat.java`, `compat.py`, `compat.php` | Types for migrated code |
 
 **Database drivers live outside the standard library.** The standard library holds what every program may need and what Dovy defines itself; a driver for one vendor's database is neither, and it follows that vendor's releases rather than Dovy's. The drivers are packages of the repository's `db-drivers` group, each a dependency like any other (12.4), and each implementing the neutral API of the standard library, so a program written against `sql.Database` or `data.Crud` changes database by changing a dependency:
@@ -345,7 +348,7 @@ X.509 parsing is available in `crypto.x509`. Not yet in `crypto`: SHAKE and BLAK
 
 Every public API carries a stability level: stable, `@Experimental`, or `@Deprecated`. Stable APIs change only with a new edition. An API with no mark is stable, except in the packages listed here, whose public API may still change in a minor release:
 
-**May still change:** `tensor`, `gpu`, `ml`, `learn`, `jupyter`, `cluster`, `fencing`, `data`, `video`, `audio`, `python`, `golang`, `javalib`, `rustbridge`, `cppbridge`, `board`, `browser`.
+**May still change:** `tensor`, `gpu`, `ml`, `learn`, `jupyter`, `cluster`, `fencing`, `data`, `video`, `audio`, `python`, `golang`, `javalib`, `javabridge`, `rustbridge`, `cppbridge`, `board`, `browser`, `dom`, `jsbridge`, `witbridge`, `workers`.
 
 The API of every other package, the prelude included, is recorded declaration by declaration in `crates/dovy_cli/tests/stable-api.txt`, and a test compares the library with it: removing a declaration or changing its signature fails until the change is recorded on purpose. New APIs may be added at any time; one that is not settled is marked `@Experimental("feature")`, and using it is an error until the package that does lists the feature ([26.5](26-evolution.md#265-changing-the-language)).
 

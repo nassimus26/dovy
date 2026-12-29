@@ -127,6 +127,7 @@ pub fn lower_for(
         hash_fns: HashMap::new(),
         recursive_tys: HashMap::new(),
         ffi: HashMap::new(),
+        narrow: HashMap::new(),
         callbacks: HashMap::new(),
         callback_entries: HashMap::new(),
         ffi_ptrs: HashMap::new(),
@@ -449,6 +450,8 @@ struct Lower<'a> {
     hash_fns: HashMap<Ty, FuncId>,
     /// Per value or enum type: whether its fields reach it again.
     recursive_tys: HashMap<Ty, bool>,
+    /// The `@Layout(C)` values that C lays out in another way.
+    narrow: HashMap<crate::LayoutId, foreign::Narrow>,
     /// Each C function called: its description, thunk and slots.
     ffi: HashMap<hir::FuncId, (crate::ForeignId, FuncId, crate::LayoutId)>,
     callbacks: HashMap<hir::FuncId, FuncId>,

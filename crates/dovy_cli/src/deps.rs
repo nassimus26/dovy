@@ -91,6 +91,17 @@ pub struct AddArgs {
     /// into `[c-dependencies]`.
     #[arg(long, conflicts_with_all = ["go", "rust", "python", "path", "dir", "registry", "dev", "optional", "name", "features", "extras", "index", "typed", "no_native"])]
     pub c: bool,
+    /// A package of npm, for `import js` in a page (chapter 23.5): `dovy
+    /// add --js chart.js[@4]` (or `dovy add js:chart.js`), with the package
+    /// of its types when it has none itself, or a local one, `--js
+    /// --path js/lib`. It goes into `[js-dependencies]`, locked at once.
+    #[arg(long, conflicts_with_all = ["go", "rust", "python", "c", "dir", "registry", "dev", "optional", "name", "features"])]
+    pub js: bool,
+    /// A package of Maven's, for `import java` (chapter 15.5): `dovy add
+    /// --java org.apache.pdfbox:pdfbox[:3.0.3]`, or a jar, `--java --path
+    /// libs/geo.jar`. It goes into `[java-dependencies]`, locked at once.
+    #[arg(long, conflicts_with_all = ["go", "rust", "python", "c", "js", "dir", "registry", "dev", "optional", "features"])]
+    pub java: bool,
     /// For `--c`: the vcpkg port of that name.
     #[arg(long, conflicts_with = "git")]
     pub vcpkg: bool,
@@ -160,6 +171,26 @@ pub fn add(args: &AddArgs, offline: bool) -> Result<(), String> {
     }
     if args.vcpkg || args.header.is_some() {
         return Err("--vcpkg and --header describe a C library; add it with --c".into());
+    }
+    if of(args.js, "js:") {
+        let root = root()?;
+        let mut doc = read_doc(&root)?;
+        let spec = args.repo.as_deref().map(|r| r.strip_prefix("js:").unwrap_or(r));
+        if spec.is_none() && args.path.is_none() {
+            return Err("name a package of npm, such as `dovy add --js chart.js`".into());
+        }
+        let said = crate::jsimport::add(&root, &mut doc, spec.unwrap_or_default(), args.path.as_deref())?;
+        let before = read_doc(&root)?;
+        write_doc(&root, &doc)?;
+        if let Err(e) = js_resolved(&root, None) {
+            write_doc(&root, &before)?;
+            return Err(e);
+        }
+        said.iter().for_each(|s| eprintln!("{s}"));
+        return Ok(());
+    }
+    if of(args.java, "java:") {
+        return add_java(args);
     }
     if args.go {
         return add_go(args, offline);
@@ -484,6 +515,70 @@ pub fn remove_go(name: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// `dovy add --java`.
+fn add_java(args: &AddArgs) -> Result<(), String> {
+    let root = root()?;
+    let spec = args.repo.as_deref().map(|r| r.strip_prefix("java:").unwrap_or(r));
+    let (key, value) = crate::javaimport::entry(&root, spec, args.path.as_deref())?;
+    let key = args.name.clone().unwrap_or(key);
+    let before = read_doc(&root)?;
+    let mut doc = before.clone();
+    let table = doc
+        .entry("java-dependencies")
+        .or_insert_with(|| toml_edit::Item::Table(toml_edit::Table::new()))
+        .as_table_mut()
+        .ok_or("[java-dependencies] in dovy.toml is not a table")?;
+    if table.contains_key(&key) {
+        return Err(format!("`{key}` is already a Java dependency; remove it first with `dovy remove --java {key}`"));
+    }
+    let shown = value.as_str().map_or_else(|| args.path.clone().unwrap_or_default(), str::to_string);
+    table.insert(&key, value);
+    write_doc(&root, &doc)?;
+    let answer = crate::javaimport::install(&root, None).inspect_err(|_| {
+        let _ = write_doc(&root, &before);
+    })?;
+    eprintln!("Added java {key} {shown}");
+    let named = shown.rsplit_once(':').map_or(shown.as_str(), |(n, _)| n);
+    for p in crate::javaimport::main_packages(&answer, named) {
+        eprintln!("  use  import java \"{p}\"");
+    }
+    Ok(())
+}
+
+/// `dovy remove --java <name>`.
+pub fn remove_java(name: &str) -> Result<(), String> {
+    let root = root()?;
+    let mut doc = read_doc(&root)?;
+    let found =
+        doc.get_mut("java-dependencies").and_then(|t| t.as_table_mut()).is_some_and(|t| t.remove(name).is_some());
+    if !found {
+        return Err(format!("`{name}` is not a Java dependency"));
+    }
+    write_doc(&root, &doc)?;
+    crate::javaimport::install(&root, None)?;
+    eprintln!("Removed java {name}");
+    Ok(())
+}
+
+/// `[js-dependencies]` resolved and locked, outside a build.
+fn js_resolved(root: &Path, update: Option<&[String]>) -> Result<(), String> {
+    crate::jsimport::install(root, update).map(|_| ())
+}
+
+/// `dovy remove --js <name>`.
+pub fn remove_js(name: &str) -> Result<(), String> {
+    let root = root()?;
+    let mut doc = read_doc(&root)?;
+    let found = doc.get_mut("js-dependencies").and_then(|t| t.as_table_mut()).is_some_and(|t| t.remove(name).is_some());
+    if !found {
+        return Err(format!("`{name}` is not a JavaScript dependency"));
+    }
+    write_doc(&root, &doc)?;
+    js_resolved(&root, None)?;
+    eprintln!("Removed js {name}");
+    Ok(())
+}
+
 /// `dovy remove --rust <crate>`.
 pub fn remove_rust(name: &str) -> Result<(), String> {
     eprintln!("{}", crate::rustbridge::remove_rust(&root()?, name)?);
@@ -539,12 +634,17 @@ pub fn update(names: &[String], offline: bool) -> Result<(), String> {
     // The C libraries `dovy` builds move too.
     project::c_libraries(&root, &g, crate::targets::host_triple(), &opts)?;
     crate::python::environment(&root, &g, crate::targets::host_triple(), &opts)?;
+    js_resolved(&root, Some(names))?;
+    crate::javaimport::install(&root, Some(names))?;
     let after = crate::lockfile::read(&root).unwrap_or_default();
     for f in dovy_pkg::lock::parse_foreign(&after)? {
         let label = |x: &dovy_pkg::lock::Foreign| {
             x.tag.clone().or(x.commit.as_ref().map(|c| c[..12.min(c.len())].to_string())).unwrap_or_default()
         };
-        match foreign_before.iter().find(|o| o.name == f.name && o.source == f.source) {
+        match foreign_before
+            .iter()
+            .find(|o| o.name == f.name && (o.source == f.source || f.kind == "npm" && o.kind == "npm"))
+        {
             Some(o) if f.kind == "python" && o.version != f.version => eprintln!(
                 "Updated Python package {} {} -> {}",
                 f.name,
@@ -564,6 +664,26 @@ pub fn update(names: &[String], offline: bool) -> Result<(), String> {
                 eprintln!("Added the Python interpreter {}", f.version.as_deref().unwrap_or(""))
             }
             _ if f.kind == "interpreter" => {}
+            Some(o) if f.kind == "npm" && o.version != f.version => eprintln!(
+                "Updated JavaScript package {} {} -> {}",
+                f.name,
+                o.version.as_deref().unwrap_or(""),
+                f.version.as_deref().unwrap_or("")
+            ),
+            None if f.kind == "npm" => {
+                eprintln!("Added JavaScript package {} {}", f.name, f.version.as_deref().unwrap_or(""))
+            }
+            _ if f.kind == "npm" => {}
+            Some(o) if f.kind == "maven" && o.version != f.version => eprintln!(
+                "Updated Java package {} {} -> {}",
+                f.name,
+                o.version.as_deref().unwrap_or(""),
+                f.version.as_deref().unwrap_or("")
+            ),
+            None if f.kind == "maven" => {
+                eprintln!("Added Java package {} {}", f.name, f.version.as_deref().unwrap_or(""))
+            }
+            _ if f.kind == "maven" => {}
             Some(o) if o.commit != f.commit => eprintln!("Updated C library {} {} -> {}", f.name, label(o), label(&f)),
             None => eprintln!("Added C library {} {}", f.name, label(&f)),
             _ => {}

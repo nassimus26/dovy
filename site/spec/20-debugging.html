@@ -209,6 +209,7 @@
   at orders.api.checkoutAll         src/orders/api.dovy:112
   at main                           src/main.dovy:19</code></pre></div>
 <p>A failure prints the stack of its fiber followed by the stack where the task was started. Traces are symbolized from the debug file, so release binaries shipped without symbols can still be decoded afterwards.</p>
+<p>A WebAssembly program, which cannot read its engine's stack, prints the same trace, in a release too: a failure collects it on its way out, one place for each function it leaves. So the trace of a failure that <code>catchFailure</code> gives ends where it was caught.</p>
 <h2 id="205-repl-and-hot-reload">20.5 REPL and hot reload</h2>
 <ul>
 <li><code>dovy repl</code> runs what you type, one line at a time.</li>

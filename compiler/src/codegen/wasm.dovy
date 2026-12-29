@@ -127,9 +127,13 @@ fun symbolIn(s: String): (Int, Int)? {
 // The closing bracket of the one at byte `open` of `s`.
 fun closingOf(s: String, open: Int): Int = valueEnd(s, open + 1, true)
 
-// The functions of C's library that take or give a `size_t`: the places of
-// those parameters, and whether the result is one. `c.Size` is 8 bytes on
-// every target, and a `size_t` 4 here.
+// What marks a call through a pointer as one of a C function.
+internal const C_CALL: String = " \"dovy-c\""
+
+// The functions of C's library that take or give a `size_t`, 4 bytes here:
+// the places of those parameters, and whether the result is one. A
+// declaration that says `c.Size` has 4 bytes there already; one that says
+// `u64` is given what it means on the other targets.
 fun sizedFunction(symbol: String): (List<Int>, Bool)? = match symbol.replace("@", "").replace("\"", "") {
     "memcpy"  -> ([2], false)
     "memmove" -> ([2], false)
@@ -143,10 +147,14 @@ fun sizedFunction(symbol: String): (List<Int>, Bool)? = match symbol.replace("@"
     else      -> null
 }
 
+// Whether `text` names the wrapper of a Dovy function that C calls back,
+// which is one of C's.
+fun calledBack(text: String): Bool = text.__find("cb\$\$", 0) >= 0
+
 // Whether the pointers of the function `symbol` are plain addresses.
 fun isCSymbol(symbol: String): Bool {
     let name = symbol.replace("@", "").replace("\"", "")
-    return not name.startsWith("dovy_rt_") and not name.startsWith("dovy.") and not name.startsWith("dovy_entry") and not name.startsWith("_D")
+    return not name.startsWith("dovy_rt_") and not name.startsWith("dovy.") and not name.startsWith("dovy_entry") and (not name.startsWith("_D") or calledBack(name))
 }
 
 // The operand that starts `s`, an address, and what follows it: a comma,
@@ -277,17 +285,27 @@ class WasmPass() {
                 }
             }
         }
-        let (ret, callText) = takeType(rest)
+        let (ret, typed) = takeType(rest)
+        // A variadic function's own type.
+        var signature = ""
+        var callText = typed
+        if typed.startsWith("(") {
+            let end = closingOf(typed, 0) + 1
+            signature = "${typed.__slice(0, end)} "
+            callText = tailFrom(typed, end).trimStart()
+        }
         let open = if callText.startsWith("@") then (symbolIn(callText) ?? fail("a call names its function")).1 else callText.__find("(", 0)
         let callee = callText.__slice(0, open)
         let close = closingOf(callText, open)
-        let attributes = tailFrom(callText, close + 1).trimEnd()
+        let written = tailFrom(callText, close + 1).trimEnd()
+        let through = written.__find(C_CALL, 0) >= 0
+        let attributes = if through then written.replace(C_CALL, "") else written
         if callee.startsWith("@llvm.frameaddress") {
             // No code reads a frame here: there is no stack trace.
             line("$dest = add i64 0, 0$tail")
             return
         }
-        let plain = callee.startsWith("@llvm.") or c.contains(callee)
+        let plain = through or callee.startsWith("@llvm.") or c.contains(callee)
         var args: List<String> = []
         for a in cutAtCommas(callText.__slice(open + 1, close)) {
             args.add(argument(a, plain))
@@ -314,16 +332,16 @@ class WasmPass() {
         let target = if callee.startsWith("%") then address(callee) else callee
         if plain and ret == "ptr" {
             if dest == "" {
-                line("call ptr $target(${args.join(", ")})$attributes$tail")
+                line("call ptr $signature$target(${args.join(", ")})$attributes$tail")
                 return
             }
-            line("$dest.p = call ptr $target(${args.join(", ")})$attributes$tail")
+            line("$dest.p = call ptr $signature$target(${args.join(", ")})$attributes$tail")
             line("$dest = ptrtoint ptr $dest.p to i64")
             known.add(dest)
             return
         }
         let d = if dest == "" then "" else "$dest = "
-        line("${d}call ${wide(ret)} $target(${args.join(", ")})$attributes$tail")
+        line("${d}call ${wide(ret)} $signature$target(${args.join(", ")})$attributes$tail")
     }
 
     internal fun instruction(text: String) {
@@ -518,7 +536,7 @@ internal fun wasmIr(ir: String): String {
                 p.drops.add(line.__slice(at + 10, valueEnd(line, at + 10)))
             }
         }
-        if line.startsWith("declare ") or (line.startsWith("define ") and not line.startsWith("define internal")) {
+        if line.startsWith("declare ") or (line.startsWith("define ") and (not line.startsWith("define internal") or calledBack(line))) {
             let s = symbolIn(line)
             if s != null and isCSymbol(line.__slice(s.0, s.1)) {
                 p.c.add(line.__slice(s.0, s.1))

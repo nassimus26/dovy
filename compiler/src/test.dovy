@@ -490,7 +490,7 @@ internal fun knownRunners(host: String, target: String): List<List<String>>? {
     }
     // A module for WASI: a host that sees the working directory.
     if target == "wasm32-wasi" {
-        return [["wasmtime", "run", "--dir=."], ["wasmer", "run", "--dir=."]]
+        return [["wasmtime", "run", "--dir=.", "-S", "inherit-network,allow-ip-name-lookup"], ["wasmer", "run", "--dir=."]]
     }
     if targetSystem == "windows" and hostOs != "windows" and arch == hostArch {
         return [["wine64"], ["wine"]]
@@ -524,6 +524,7 @@ fun runTests(args: TestRequest, dir: String): Result<Int, String> {
     let how = fetching(request.offline, request.target)
     how.profile = "dev"
     how.recorded = args.profiles
+    how.release = request.release
     let unit = loadUnit(dir, request.std, true, how)?
     times.mark("load")
     if unit.root == "" {

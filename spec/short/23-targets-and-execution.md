@@ -61,15 +61,15 @@ Build for another system from your own machine:
 
 {example}
 
-The build gives the `.wasm` file and the JavaScript that loads it. The `browser` package reaches the page. You can use the same rules on the server and in the browser.
+The build gives the `.wasm` file and the JavaScript that loads it. The `dom` package is the page, with its elements, events and storage. `import js` uses a JavaScript module, or a package of npm that you add with `dovy add --js`. The `workers` package runs a long computation on another thread, with `pool.run { ... }`. You can use the same rules on the server and in the browser.
 
 ## On the server and at the edge
 
-`wasm32-wasi` runs outside a browser, on servers and edge platforms. Files, time and logs work as usual where the host allows them.
+`wasm32-wasi` runs outside a browser, on servers and edge platforms. Files, time and logs work as usual where the host allows them. So do sockets and HTTP. `import wit "wasi:http/types"` uses an interface of another component, and `@Export("wasi:http/incoming-handler#handle")` gives one.
 
 ## What is not available on WebAssembly
 
-Threads, Python and Java libraries, and raw sockets in a browser. The compiler tells you when your code uses one of them.
+Threads that share memory, Python and Java libraries, and raw sockets in a browser. The compiler tells you when your code uses one of them.
 
 ## 23.6
 

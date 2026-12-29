@@ -148,9 +148,14 @@ extend BodyCk {
         }
         let t =
             if at == UNIT or at == NEVER then UNIT else if at.kind == TypeKind.Nullable then at else types.nullable(at)
+        // An inherited member takes the receiver as its superclass.
+        var held = recv
+        while body.exprs[held].kind == E_UPCAST {
+            held = body.exprs[held].a
+        }
         let e = alloc(E_SAFE_ACCESS, t, start, end)
         e.a = base
-        e.b = body.exprs[recv].a
+        e.b = body.exprs[held].a
         e.c = access
         return body.exprs.count - 1
     }

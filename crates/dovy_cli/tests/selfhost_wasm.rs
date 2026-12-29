@@ -8,13 +8,19 @@
 //!
 //! The test runs when this `dovy` carries the two runtimes
 //! (`DOVY_RUNTIME_TARGETS=wasm32-unknown-unknown,wasm32-wasip2`) and
-//! `wasm-ld` and Node 22 or later are installed; `DOVY_WEB_REQUIRED`, as
+//! `wasm-ld` and Node 24 or later are installed; `DOVY_WEB_REQUIRED`, as
 //! in CI, makes it fail instead of being skipped.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-const PROGRAMS: [&str; 7] = ["strings", "maps", "floats", "traits", "json", "fibers", "fs_files"];
+mod component;
+
+const PROGRAMS: [&str; 9] =
+    ["strings", "maps", "floats", "traits", "json", "fibers", "task_turns", "channels", "fs_files"];
+
+/// With C code, which needs wasi-libc.
+const C: [&str; 4] = ["c_structs", "c_pointers", "c_variadic", "c_callbacks"];
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap()
@@ -87,9 +93,35 @@ fn dovyc_builds_webassembly_as_dovy_does() {
         .expect("node runs");
     assert_eq!(text(&o.stdout), "hello from web\n42\n", "{}", text(&o.stderr));
 
+    // `import js`: the same bindings, modules and loader; and workers.
+    for name in ["import_js", "workers"] {
+        dovyc(0, &[], &root().join(format!("tests/web/{name}.dovy")), &dir.join(format!("dovyc/{name}.wasm")));
+    }
+    let o = Command::new("node")
+        .args(["--input-type=module", "-e", "process.exit(typeof WebAssembly.Suspending === 'function' ? 0 : 1)"])
+        .status()
+        .expect("node runs");
+    if o.success() {
+        for name in ["import_js", "workers"] {
+            let o = Command::new("node")
+                .arg(root().join("tests/web/run.mjs"))
+                .arg(dir.join(format!("dovyc/{name}.js")))
+                .output()
+                .expect("node runs");
+            let want = std::fs::read_to_string(root().join(format!("tests/web/{name}.out"))).unwrap();
+            assert_eq!(text(&o.stdout), want, "{}", text(&o.stderr));
+        }
+    }
+
     let suite = root().join("tests/conformance/run");
     let mut wrong = Vec::new();
-    for (i, name) in PROGRAMS.iter().enumerate() {
+    let o = dovy(&["--target", "wasm32-wasi"], &suite.join("c_inline.dovy"), &dir.join("dovy/c_inline.wasm"));
+    let c = o.status.success();
+    if !c {
+        assert!(std::env::var_os("DOVY_WEB_REQUIRED").is_none(), "{}", text(&o.stderr));
+        eprintln!("skipped: programs with C code: {}", text(&o.stderr));
+    }
+    for (i, name) in PROGRAMS.iter().chain(C.iter().filter(|_| c)).enumerate() {
         let out = dir.join(format!("dovyc/{name}.wasm"));
         dovyc(1, if i % 2 == 0 { &[] } else { &["--release"] }, &suite.join(format!("{name}.dovy")), &out);
         let o = Command::new("node")
@@ -107,4 +139,5 @@ fn dovyc_builds_webassembly_as_dovy_does() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n---\n"));
+    component::check(&dir.join("component"), &|source, out| dovyc(1, &[], source, out));
 }

@@ -5395,7 +5395,7 @@ fn the_scripts_dovyc_carries_are_those_of_dovy() {
             "{name}: copy crates/dovy_cli/src/{name} to compiler/src/{name}"
         );
     }
-    for name in ["loader.js", "loader.d.ts", "page.html"] {
+    for name in ["loader.js", "loader.d.ts", "page.html", "wasi_c.c"] {
         let read = |dir: &str| std::fs::read_to_string(root().join(dir).join(name)).unwrap().replace("\r\n", "\n");
         assert_eq!(
             read("crates/dovy_runtime_web/src"),

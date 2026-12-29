@@ -98,7 +98,7 @@ internal class Metal(table: Ptr<u8>) {
     internal var setsBuffer: MtId = null
     internal var setsBytes: MtId = null
     internal var dispatches: MtId = null
-    internal var cell: Ptr<u8> = unsafe { malloc(u64(56)) ?? fail("out of memory") }
+    internal var cell: Ptr<u8> = unsafe { malloc(c.Size(56)) ?? fail("out of memory") }
     // With `DOVY_METAL_PROFILE=1` each launch is a command buffer of its own,
     // whose time on the GPU is its kernel's; with `batches` they go together
     // as ever, and the time is that of each lot.
@@ -149,7 +149,7 @@ internal class Metal(table: Ptr<u8>) {
             if objc == null or metal == null {
                 return Err(GpuError("no Metal: its framework does not load"))
             }
-            let table = malloc(u64(8 * mtNames.count)) ?? fail("out of memory")
+            let table = malloc(c.Size(8 * mtNames.count)) ?? fail("out of memory")
             for i in 0..<mtNames.count {
                 let f = dlsym(if i == 5 then metal else objc, cString(mtNames[i]))
                 if f == null {
@@ -375,7 +375,7 @@ internal class Metal(table: Ptr<u8>) {
         if code.msl == "" {
             return Err(GpuError("kernel `${code.name}` has no Metal form (Metal has no `f64`)"))
         }
-        let error = unsafe { malloc(u64(8)) ?? fail("out of memory") }
+        let error = unsafe { malloc(c.Size(8)) ?? fail("out of memory") }
         unsafe { error.cast<Int>().write(0) }
         let at: MtId = unsafe { error.cast<Unit>() }
         // Each operation rounds as written: no fast mathematics.

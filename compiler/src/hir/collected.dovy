@@ -2073,6 +2073,12 @@ pub class Collected(c: Collector) {
     pub fun unknownFeature(file: Int, name: String): String? = c.layout.unknownFeature(file, name)
     // The operating system and architecture the build is for.
     pub get targetOs: String = c.layout.targetOs
+
+    // The Dovy type of the C type `c.name`, for the target.
+    pub fun cTypeNamed(name: String): Type = cType(c, name)
+
+    // Whether an address of the target has 32 bits.
+    pub fun wordIs32(): Bool = c.layout.wordIs32()
     pub get runtime: String = c.layout.runtime
 
     // Whether `main` starts a program with no heap and no tasks (chapter

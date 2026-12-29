@@ -16,6 +16,8 @@
 //!   bytes in one or two general registers; larger ones by a pointer to a
 //!   copy. A struct that no longer fits in registers goes on the stack and
 //!   leaves the rest of its registers unused.
+//! - WebAssembly: a struct of one scalar as that scalar; any other by a
+//!   pointer to a copy.
 //! - x86-64 Windows: a struct of 1, 2, 4 or 8 bytes as an integer; any
 //!   other by a pointer to a copy.
 
@@ -28,7 +30,11 @@ pub type Type = MTy;
 pub enum Arch {
     SysV64,
     Win64,
-    Aapcs64 { apple: bool },
+    Aapcs64 {
+        apple: bool,
+    },
+    /// WebAssembly's "basic C ABI".
+    Wasm32,
 }
 
 /// How one parameter is passed.
@@ -114,6 +120,7 @@ pub fn plan(arch: Arch, program: &Program, params: &[MTy], ret: Option<MTy>) -> 
     let mut plan = match arch {
         Arch::SysV64 => sysv(program, &ints, ret.map(as_int)),
         Arch::Win64 => win64(program, &ints, ret.map(as_int)),
+        Arch::Wasm32 => wasm(program, &ints, ret.map(as_int)),
         Arch::Aapcs64 { apple } => aapcs(program, &ints, ret.map(as_int), apple)?,
     };
     for (pass, t) in plan.params.iter_mut().zip(params) {
@@ -125,6 +132,30 @@ pub fn plan(arch: Arch, program: &Program, params: &[MTy], ret: Option<MTy>) -> 
         plan.ret = Ret::Enum(ty, signed);
     }
     Ok(plan)
+}
+
+// --------------------------------------------------------- WebAssembly
+
+fn wasm(program: &Program, params: &[MTy], ret: Option<MTy>) -> Plan {
+    let one = |s: &Shape<'_>| match s.leaves {
+        [(off, t)] if s.size == size(*t) => Some(vec![(*off, *t)]),
+        _ => None,
+    };
+    let params = params
+        .iter()
+        .map(|t| match shape(program, *t) {
+            None => Pass::Scalar,
+            Some(s) => one(&s).map_or(Pass::Ref, |parts| Pass::Parts { skip: Vec::new(), parts }),
+        })
+        .collect();
+    let ret = match ret {
+        None => Ret::None,
+        Some(t) => match shape(program, t) {
+            None => Ret::Scalar,
+            Some(s) => one(&s).map_or(Ret::Sret, Ret::Parts),
+        },
+    };
+    Plan { params, ret }
 }
 
 // ------------------------------------------------------------ System V

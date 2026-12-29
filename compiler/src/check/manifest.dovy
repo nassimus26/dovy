@@ -200,10 +200,16 @@ pub fun remoteDispatch(ck: Checker) {
             }
         }
     }
-    if ck.remoteEntries.count == 0 {
+    dispatch(ck, "std.cluster", ck.remoteEntries)
+    dispatch(ck, "std.workers", ck.workerEntries)
+}
+
+// The arms of `runTask` of the package `home`, for `tasks`.
+fun dispatch(ck: Checker, home: String, tasks: List<RemoteTask>) {
+    if tasks.isEmpty {
         return
     }
-    let run = ck.cx.pkgItem("std.cluster", "runTask") ?? return
+    let run = ck.cx.pkgItem(home, "runTask") ?? return
     if run.kind != ITEM_FUNC {
         return
     }
@@ -230,7 +236,7 @@ pub fun remoteDispatch(ck: Checker) {
     let whole = body.exprs[at]
     let argsTy = body.locals[args].ty
     var arms: List<Arm> = []
-    for t in ck.remoteEntries {
+    for t in tasks {
         let pat = Pat(P_LIT, STR, whole.start, whole.end)
         pat.lit = strLit(t.key)
         body.pats.add(pat)

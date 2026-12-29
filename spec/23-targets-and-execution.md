@@ -41,7 +41,7 @@ Six places, none of them in a normal shipped program:
 
 1. **Developer tools.** `dovy repl` and hot reload use Cranelift as a JIT. They are part of the `dovy` tool, not of your binary.
 2. **The compiler itself** interprets compile-time code ([chapter 13](13-annotations-and-comptime.md)).
-3. **The optional Java and Python bridges.** A project that imports a Java library starts a JVM inside its process ([chapter 15](15-interop.md#155-java)), and one that imports a Python package embeds CPython ([chapter 15](15-interop.md)). The migration report lists every use, and a project without `import java` or `import py` contains neither.
+3. **The optional Java and Python bridges.** A project that imports a Java library runs it in a JVM inside its process while it is developed, and compiled to native code in a release unless it asks for the JVM ([chapter 15](15-interop.md#155-java)), and one that imports a Python package embeds CPython ([chapter 15](15-interop.md)). The migration report lists every use, and a project without `import java` or `import py` contains neither.
 4. **Hosted WebAssembly.** A program that uses the `wasm` module to run components ([23.5](#hosting-webassembly-from-dovy)) loads and runs code supplied at run time, sandboxed.
 5. **Scripts.** A program that imports `script` loads Dovy source at run time and runs it in an interpreter, sandboxed ([chapter 31](31-scripting.md)). It generates no machine code.
 6. **GPU kernels.** Kernels are compiled for the device by its vendor's driver, which is how every GPU program runs, including fused kernels for tensor graphs built at run time ([27.6](27-performance.md#276-tensors)). CPU code never is.
@@ -123,8 +123,8 @@ WebAssembly is a first-class target, not a port. *(Locked)* No language feature 
 | Code generation | LLVM's WebAssembly backend. Cranelift does not emit WebAssembly, so dev builds for this target also use LLVM, without optimization |
 | Memory | Linear memory with Dovy's own allocator and reference counting. Value types stay flat. The WebAssembly garbage-collection extension is not used |
 | Integers | `Int` remains 64-bit. An address is 32-bit for the engine and for C, but a stored reference, a string and a list keep the layout of the 64-bit targets, 8 bytes a reference, so that a program is lowered once and shares its hashes, tables and inline strings with them |
-| Fibers | Fiber progress must follow chapter 11 on every conforming engine. **Current deviation (25.10).** Where the engine provides stack switching, the runtime uses it. Elsewhere a fiber that has to wait runs the tasks that have not started on its own stack until what it waits for is there, so tasks that take turns waiting for each other fail with a message that says so, and a task that never ends keeps the one below it from going on; transforming the functions that can park into state machines ([Q22](decisions.md#q22)) is not done |
-| Parallelism | One thread by default: fibers interleave but do not run in parallel. With the threads extension, carrier threads map to workers |
+| Fibers | Fiber progress must follow chapter 11 on every conforming engine. In a page, the runtime uses the engine's stack switching. Under WASI, `dovy` rewrites the linked program of one that has tasks: a function that may wait can leave the stack, its locals kept in the fiber's memory, and go on from there later ([Q22](decisions.md#q22)). **Current deviation (25.10).** In an engine for pages without stack switching, and for a wait inside a function that C or Rust called, a fiber runs the tasks that have not started on its own stack until what it waits for is there: tasks that take turns waiting for each other fail there with a message that says so |
+| Parallelism | One thread by default: fibers interleave but do not run in parallel. The package `workers` runs blocks on threads of their own ([23.5](#workers)) |
 | Blocking calls | `fetch`, timers and other asynchronous host APIs park the fiber, so Dovy code stays in direct style with no callbacks and no `await` on promises |
 | Failures | Unwind with the exception-handling extension where available, otherwise by explicit return paths |
 | Size | The runtime is linked selectively: a program that starts no fibers carries no scheduler. Unused code and unused standard-library modules are removed |
@@ -133,19 +133,21 @@ WebAssembly is a first-class target, not a port. *(Locked)* No language feature 
 ### In the browser
 
 ```kotlin dovy
-import browser.{document, fetch}
+import browser.{fetch}
+import dom.{document}
 
 @Export
 fun showUser(id: Int) {
     let name = fetch("/api/users/$id/name").orFail("no name").text().orFail("no name")
-    let place = document().call("querySelector", ["#name"]).orFail("no place")
-    place.set("textContent", name)
+    let place = document.querySelector("#name") ?? fail("no place")
+    place.textContent = name
 }
 ```
 
 - `dovy build --target wasm32-web` produces the `.wasm` file, a JavaScript loader and TypeScript declarations for every `@Export`.
-- The `browser` package reaches everything the page has: `Js` holds a value of JavaScript, with `get`, `set`, `call`, `construct` and `on` for events; `settled()` waits for a promise while other tasks run; `jsFunction` makes a function JavaScript calls, on a fiber of its own, so it gets a promise back; `jsModule` loads a module; `fetch` is the browser's. What JavaScript throws is a `JsError`. (`web` is the package of controllers, 24.5.) Typed bindings, generated from the interface definitions of browser APIs, are planned on top of it.
-- `import js "./chart.js" as chart` imports a JavaScript module; its values are `dyn` unless TypeScript declarations are present.
+- The `browser` package reaches everything the page has: `Js` holds a value of JavaScript, with `get`, `set`, `call`, `construct` and `on` for events; `settled()` waits for a promise while other tasks run; `jsFunction` makes a function JavaScript calls, on a fiber of its own, so it gets a promise back; `jsModule` loads a module; `fetch` is the browser's. What JavaScript throws is a `JsError`. (`web` is the package of controllers, 24.5.)
+- The `dom` package is the same page typed, over `browser` ("The page, typed" below).
+- `import js "./chart.js" as chart` imports a JavaScript module, and `import js "chart.js"` a package of npm; its values are `Js` unless TypeScript declarations are present ("JavaScript modules" below).
 - Strings, lists and values cross the boundary by copy; large numeric buffers are shared as typed-array views.
 
 This lets a team write validation, models and business rules once and run them on the server natively and in the browser.
@@ -157,25 +159,171 @@ This lets a team write validation, models and business rules once and run them o
 - `@Foreign` functions are given by the page: `start({ imports: { name: (x) => … } })`. One that is missing says so when it is called.
 - Tasks, channels, locks, `sleep`, timeouts and cancellation work where the engine has JavaScript Promise Integration (`WebAssembly.Suspending`: Chrome 137, Safari 27, Node 26, and later). A long computation gives way every 2 ms while something else waits, or every 16 ms where it holds a lock. Without it, see the table above; a Dovy-UI application whose handlers do not wait runs there too.
 - `fs`, `os.env`, sockets, processes and `crypto` answer that they are not supported.
+- `import c`, `[c-dependencies]` built from source, C callbacks and function pointers work as in a native program ([15.2](15-interop.md#152-c)), and so do C structs, whose pointers take 4 bytes there. The C code and C's library, wasi-libc, are linked into the program. C's output goes where Dovy's does; a page gives C no files.
 - It needs LLVM's `clang` and `wasm-ld`, found on `PATH`, in Homebrew's `lld`, or in a Rust toolchain; `DOVY_WASM_LD` names another. Releases of `dovy` after 0.5.0 carry the runtime (`crates/dovy_runtime_web`); one built from source does when `DOVY_RUNTIME_TARGETS` lists `wasm32-unknown-unknown`.
 - `--prerender[=WIDTHxHEIGHT]` puts the first frame of a Dovy-UI program in its page (30.7).
 - `size-budget` and `--size-report` count the module compressed with gzip, which is what a visitor downloads.
-- Not yet: typed bindings to browser APIs, `import js`, stack traces (a failure gives the place it was raised), C function pointers in both directions, C libraries, workers.
+- `import js` works in both compilers, as below.
+
+### The page, typed
+
+```kotlin dovy
+import dom
+import dom.{document, HTMLInputElement}
+
+fun main() {
+    let input = HTMLInputElement.of(document.getElementById("name") ?? fail("no field")) ?? fail("not a field")
+    input.value = "Ada"
+    input.addEventListener("input") { event -> print("${input.value} ${event.type}") }
+    dom.localStorage.setItem("name", input.value)
+}
+```
+
+- `dom` has the elements of a page, its events, the canvas, storage, addresses, files, observers, sockets and the rest of what a program uses there: 150 types, written from the declarations TypeScript has of them by `compiler/tools/dom.mjs`, with the rules of "JavaScript modules" below. `document`, `window`, `localStorage`, `location`, `history` and `navigator` are its values.
+- A property is read and assigned as one of a class: `input.value = "Ada"`. One that takes several types is given with its setter: `pen.setFillStyle("red")`. A handler property is set with one too: `button.setOnclick { event -> ... }`.
+- The classes are below one another as in the page, so an `HTMLInputElement` goes where an `Element` is asked for. `HTMLInputElement.of(element)` gives the element as one, or null.
+- A list of nodes is a `List`, copied when it is read.
+- `js()` gives the object itself, for what `dom` does not have. A declaration of a module that names one of these types gives it (`HTMLElement` is `dom.HTMLElement`).
+- Only what a program uses is in it: one with a form, a canvas and storage is about 60 KB compressed.
+
+### Workers
+
+A page's fibers share its one thread. The package `workers` runs a block on another, a Web Worker, which has the program and a memory of its own:
+
+```kotlin dovy
+import workers
+
+fun joined(words: List<String>): String = words.join("-")
+
+fun main() {
+    use pool = workers.Workers(2)
+    let words = ["a", "worker", "has", "its", "own", "thread"]
+    print(pool.run { joined(words) })
+    print(pool.parMap([[1, 2], [3, 4, 5]]) { list -> list.fold(0) { a, b -> a + b } })
+}
+```
+
+```text
+Ok(a-worker-has-its-own-thread)
+Ok([3, 12])
+```
+
+- `run` gives a `Result<T, WorkerError>`, and `parMap` the values in the items' order or the first error. The caller waits, and the page's other tasks go on. A failure of the block is a `WorkerError` with its message and its stack trace.
+- What a block captures, takes and gives is copied, so it is of the types that cross machines ([29.3](29-distributed-execution.md#293-what-may-cross-machines)). A `var`, a lambda or an object with an identity is an error at the call. A shared object or a value of the top level is each worker's own.
+- A cancellation, by `timeout` or by a scope that ends, stops the block in the middle of its computation, and the worker starts anew.
+- `Workers()` has a worker for each core but one, started at its first block and kept until `close()`. What a block prints goes where the page's does.
+- A block has no page: `document` is not there.
+- On the other targets, whose fibers use every core already, the block runs on the caller's fiber, on copies, so the same program gives the same values. A cancellation is there seen at the block's next wait.
+
+### JavaScript modules
+
+```kotlin
+import js "./shapes.js"
+import js "date-fns" as dates
+
+fun main() {
+    print(shapes.area(2.5, 4.0))
+    let shape = shapes.Shape.new("round")
+    shape.setOnresize { count, what -> print("$what: $count") }
+}
+```
+
+`import js "TARGET" [as NAME]` binds an ES module: a file of the project, named from the file that imports it, or a package of npm that `[js-dependencies]` lists. The name is the last part of the target up to its first dot. Two files in different directories may not import one relative target.
+
+**The types** come from TypeScript's declarations: `shapes.d.ts` beside the file, those a package has, or those of its `@types` package.
+
+| TypeScript | Dovy |
+|---|---|
+| `number`, `bigint`, `string`, `boolean` | `f64`, `Int`, `String`, `Bool` |
+| `T[]`, `Record<string, T>`, `Uint8Array` | `List<T>`, `Map<String, T>`, `Bytes` |
+| `T \| null`, `T \| undefined`, an optional parameter | `T?`, with `null` as its default |
+| `Promise<T>` a function gives | `Result<T, JsError>`: the call waits for it, while other tasks run |
+| `...rest: T[]` | `rest: T...` |
+| `(a: A) => B` as a parameter | a `shared` lambda, called on a fiber of its own |
+| a class, or an interface with methods | a class that holds the JavaScript object: `C.new(...)`, methods, properties, `setX(...)` for one that can be written, `js()` for the object itself, `C.of(value)` for a value that may be one |
+| `class B extends A` | `B` below `A`: a `B` goes where an `A` is asked for |
+| an interface with properties only | a `value`, copied each way |
+| anything else, such as a type with parameters | `Js`; a parameter takes any `ToJs` |
+
+Overloads are one function: a parameter or a result they do not agree on is `Js`. A name that is a word of Dovy's ends in `_`. Without declarations every function takes and gives `Js`. `module_` is the module itself, for what is not bound.
+
+**What JavaScript throws** in a call is a failure of the program with the function's name and the message, and so is a value of another type than declared. A promise that is rejected is the `Err` of its call.
+
+**Packages.** `dovy add --js chart.js[@4]`, or `--js --path js/shapes` for a folder with a `package.json`, writes `[js-dependencies]`, with the `@types` package when the package has no types of its own; `dovy remove --js` takes it out. A version is a range as npm reads it. npm resolves them; `dovy.lock` pins every one with its address and hash, a build installs exactly those into `target/js`, and `dovy update` moves them. No script of a package runs. A package that has only a CommonJS build is refused, with the reason. Node 22 or later and npm must be installed; `DOVY_NODE` names another `node`.
+
+**What the build writes.** `app.modules/` beside `app.js` holds every module the program reaches, copied, with the names of packages resolved to files, so a page needs no bundler and no import map. The loader loads them before `main`. A release's bill of materials lists the packages they are of (18.12).
+
+A program that uses them on another target than `wasm32-web` fails at the first use, as the `browser` package does.
 
 ### On the server and at the edge
 
-- `wasm32-wasi` output is a WebAssembly component. Its `pub` API is described in the standard interface language, so it can be called from any language that runs components.
-- `import wit "wasi:http/proxy"` imports an interface, which is how a Dovy component plugs into an edge platform's request handler.
-- The standard library's `http`, `fs`, `net`, `time` and `log` modules work unchanged on WASI where the host grants the capability.
+A `wasm32-wasi` program that uses an interface of the component model is a WebAssembly component of WASI 0.2; any other is a module of WASI preview 1, which more hosts run. `dovy` chooses by what the program has: `import wit`, a function it gives, or sockets. Nothing else changes.
 
-**Status (`wasm32-wasi`).** Both compilers build for it.
+**Using an interface.**
 
-- `dovy build --target wasm32-wasi app.dovy` writes `app.wasm`, a module of WASI preview 1 that starts at `_start`: `wasmtime run --dir=. app.wasm`, or any host of preview 1. A component is not written yet.
+```kotlin
+import wit "wasi:clocks/monotonic-clock"
+import wit "example:calc/shapes" as shapes
+
+fun main() {
+    let start = monotonicClock.now()
+    print(shapes.area(shapes.Shape.Circle(2.0)))
+    print("${monotonicClock.now() - start} ns")
+}
+```
+
+- `import wit "namespace:package/interface"` binds a package named after the interface, in lowerCamelCase, or as `as` says. A version may follow, `@0.2.0`; without one, it is the newest known.
+- The interfaces of WASI 0.2 are part of `dovy`. Those of others are `.wit` files in the project's `wit` folder, and in `wit/deps` for the packages they use, a file or a folder for each, as other languages' tools lay them out.
+- A name written `status-code` is `statusCode`, and a type `incoming-request` is `IncomingRequest`.
+
+| WIT | Dovy |
+|---|---|
+| `u8` … `u64`, `s8` … `s64`, `f32`, `f64`, `bool`, `char`, `string` | `u8` … `u64`, `i8` … `i64`, `f32`, `f64`, `Bool`, `Char`, `String` |
+| `list<u8>`, `list<T>` | `Bytes`, `List<T>` |
+| `option<T>` | `T?` |
+| `result<T, E>` | `Result<T, E>` |
+| `tuple<A, B>` | `(A, B)` |
+| `record` | a `value` |
+| `variant`, `enum` | an `enum` |
+| `flags` | a `value` with a `Bool` for each, `false` when not given |
+| `resource` | a class with its functions as methods, `new` and its static functions on the type, and `close()` |
+
+A resource goes back to the host when its last reference does, or with `close()` or `use`. Giving one to a function that takes it, and not a `borrow`, moves it: using it afterwards fails with a message.
+
+A function of an interface runs like any other call. `pollable.block()` waits as `sleep` does: the other tasks go on, and a cancellation ends the wait.
+
+**Giving an interface.** `@Export` with the interface and the function's name in it gives it to the host, and to other components. The function is `pub` or `internal`.
+
+```kotlin
+import wit "wasi:http/types"
+
+@Export("wasi:http/incoming-handler#handle")
+pub fun handle(request: types.IncomingRequest, out: types.ResponseOutparam) {
+    let response = types.OutgoingResponse.new(types.Fields.new())
+    let body = response.body().orFail("a new response has a body")
+    types.ResponseOutparam.set(out, Ok(response))
+    let stream = body.write().orFail("a new body has a stream")
+    _ = stream.blockingWriteAndFlush("hello from ${request.pathWithQuery() ?? "/"}\n".bytes())
+    stream.close()
+    _ = types.OutgoingBody.finish(body, null)
+}
+
+fun main() {}
+```
+
+`wasmtime serve -S cli app.wasm` runs it, and so does any host of `wasi:http/proxy` that gives the command line's interfaces too. `@Export("#add")` gives a function of the component itself, outside of any interface. An interface is given whole: `dovy` lists the functions that are missing. The host may call a given function without having run `main`.
+
+**Status (`wasm32-wasi`).** Both compilers build for it, and write the same bindings.
+
+- `dovy build --target wasm32-wasi app.dovy` writes `app.wasm`: `wasmtime run --dir=. app.wasm`. A module starts at `_start` and runs on any host of preview 1; a component gives `wasi:cli/run`. The status with which a component ends is 0 or 1, all that WASI 0.2 has.
 - A program has its arguments, the environment, the standard streams, the clocks, random numbers and `fs`, on the directories its host opens. A failure prints its message and ends with status 70.
-- There is one stack, so tasks run as the table above says for an engine without stack switching. `sleep` waits in the host.
+- Tasks, channels, locks, `sleep`, timeouts and cancellation work on any host, with nothing asked of the engine: each fiber leaves the stack to the next where it waits ("Fibers" in the table above). A program with tasks is larger for it, by about the size of its functions that may wait; one without is as it was. A task has a stack of 256 KB, and `main` one of 8 MB; a call that goes too deep ends the program with a message. When every fiber sleeps, the program waits in the host.
+- `net` works in a component, TCP and UDP, and so do `http` and what is built on it, client and server: `wasmtime run -S inherit-network,allow-ip-name-lookup app.wasm`. The host decides what a program reaches. There are no Unix sockets, and `setNoDelay` changes nothing.
+- C code works as for `wasm32-web`, and a function of C's library can be declared with `@Foreign` alone. C opens the files its host allows.
+- C code for WebAssembly needs wasi-libc: `apt install wasi-libc` on Debian and Ubuntu, or the `sysroot` of wasi-sdk, in `~/.dovy/toolchains/wasm32-wasi/sysroot` or where `DOVY_SYSROOT_WASM32_WASI` says. A program with no C needs none.
 - `dovy test --target wasm32-wasi` runs the tests with `wasmtime` or `wasmer` when one is installed.
 - Built from source, `dovy` carries the runtime when `DOVY_RUNTIME_TARGETS` lists `wasm32-wasip2`.
-- Not yet: components and `import wit`, tasks that take turns, sockets and HTTP, `crypto`, stack traces, C libraries. File permissions are not in preview 1.
+- Not yet: `crypto`, and with it TLS; giving an interface that defines a resource; the asynchronous functions of WASI 0.3. File permissions are not in WASI.
 
 ### Hosting WebAssembly from Dovy
 
@@ -186,7 +334,7 @@ The `wasm` module runs WebAssembly components inside a native Dovy program, sand
 | Feature | Status |
 |---|---|
 | `Thread`, core affinity, priorities | Not available |
-| C libraries | Only those compiled to WebAssembly and linked statically |
+| C libraries | Built from source and linked in (`[c-dependencies]` from Git or an archive); an installed one is for the machine itself |
 | Python and Java bridges | Not available |
 | Raw sockets in the browser | Not available; use `fetch` and WebSocket |
 | File system in the browser | Only through the browser's storage APIs |

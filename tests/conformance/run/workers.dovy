@@ -1,0 +1,52 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Blocks for workers (chapter 23.5): values both ways, several at once, and
+// failures. In a page each has a thread of its own.
+
+import workers
+
+value Part(name: String, from: Int, to: Int)
+
+enum Shape {
+    Circle(radius: f64)
+    Square(side: f64)
+}
+
+fun primes(p: Part): Int {
+    var found = 0
+    for n in p.from..<p.to {
+        var d = 2
+        while d * d <= n and n % d != 0 {
+            d += 1
+        }
+        if n > 1 and d * d > n {
+            found += 1
+        }
+    }
+    return found
+}
+
+fun main() {
+    use pool = workers.Workers(3)
+    let part = Part("small", 0, 100)
+    print("${pool.run { "${part.name} ${primes(part)}" }}")
+
+    let parts = (0..<8).toList().map { i -> Part("p$i", i * 5000, (i + 1) * 5000) }
+    let counts = pool.parMap(parts) { p -> (p.name, primes(p)) }.orFail("counts")
+    print(counts)
+    print("${counts.map { it.1 }.sum()} primes")
+
+    // Nothing to give back, a `Result` and a type of many shapes.
+    print("${pool.run { _ = primes(part) }}")
+    let text = "12x"
+    print("${pool.run { text.toInt() }} ${pool.run { [Shape.Circle(1.5), Shape.Square(2.0)] }}")
+
+    // A failure is the block's; its worker goes on.
+    let failed = pool.run { require(part.to < 10, "${part.name} is too large") }
+    print("${failed.err()?.message}")
+
+    print("${pool.run { "still ${primes(part)}" }}")
+    pool.close()
+    print("${pool.run { 1 }}")
+}

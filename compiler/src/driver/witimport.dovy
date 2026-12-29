@@ -1,0 +1,138 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `import wit "wasi:http/types"` and the functions a component gives,
+// `@Export("wasi:http/incoming-handler#handle")` (chapter 23.5), as
+// crates/dovy_cli/src/witimport.rs does it. What reads WIT files, writes
+// the bindings and makes the component is beside this file (`witmain`).
+
+import fs
+
+// What of a program makes it a component: the lines of a request that say
+// where its interfaces are and which files may give functions.
+pub class WitUse {
+    internal var known: List<String> = []
+    pub var isOne: Bool = false
+}
+
+// Bind the interfaces that the unit's files import with `import wit`, and
+// the functions that they give (`add_bindings`).
+internal fun addWitBindings(unit: BuildUnit): Result<Unit, String> {
+    var scopes = 1
+    for s in unit.fileScope {
+        if s >= scopes {
+            scopes = s + 1
+        }
+    }
+    for scope in 0..<scopes {
+        var lines: List<String> = []
+        var targets: List<(String, String)> = []
+        var first = -1
+        for i in 0..<unit.files.count {
+            let f = unit.files[i]
+            if f.generated or (if i < unit.fileScope.count then unit.fileScope[i] else 0) != scope {
+                continue
+            }
+            let gives = witGives(f.text)
+            var here: List<String> = []
+            if f.text.contains("wit") {
+                for imp in foreignImportsOf(scanText(unit, i), f.script) {
+                    if imp.lang != "wit" {
+                        continue
+                    }
+                    let package = bindingPackage("wit", imp.target)
+                    here.add("import\t${imp.target}\t$package")
+                    let there = targets.any { it.1 == package }
+                    if not there {
+                        targets.add((imp.target, package))
+                    }
+                }
+            }
+            if here.isEmpty and not gives {
+                continue
+            }
+            if first < 0 {
+                first = i
+            }
+            here.insert(0, "wit\t${witFolder(f.path)}")
+            if gives {
+                here.add("file\t${absolute(f.path)}\t${f.package}")
+            }
+            for l in here {
+                if not lines.contains(l) {
+                    lines.add(l)
+                }
+            }
+        }
+        if first < 0 {
+            continue
+        }
+        let shown = shownOf(unit.files[first])
+        let dir = joinPath(joinPath(absolute(unit.outDir), "wit"), "$scope")
+        let answer = witAsked("${lines.join("\n")}\nout\t$dir").mapErr { "$shown: $it" }?
+        for l in lines {
+            if not l.startsWith("import\t") and not unit.wit.known.contains(l) {
+                unit.wit.known.add(l)
+            }
+        }
+        unit.wit.isOne = true
+        let prefix = if scope < unit.scopes.count then unit.scopes[scope].prefix else ""
+        for line in answer.split("\n") {
+            let parts = line.split("\t")
+            if parts.count < 2 {
+                continue
+            }
+            let (path, package) = (parts[0], parts[1])
+            let text = fs.readText(path).mapErr { "cannot read $path: ${it.message}" }?
+            let gives = path.endsWith(".given.dovy")
+            var target = package
+            for t in targets {
+                if t.1 == package {
+                    target = t.0
+                }
+            }
+            let file = SourceFile(path, text, if prefix == "" or gives then package else "$prefix.$package")
+            file.generated = true
+            file.display = if gives then "<what `$shown` gives>" else "<wit \"$target\">"
+            unit.files.add(file)
+            if not unit.fileScope.isEmpty {
+                unit.fileScope.add(scope)
+            }
+        }
+    }
+    return Ok(Unit)
+}
+
+// Whether a file gives a function of a component: only a name with `#` is
+// of one.
+fun witGives(text: String): Bool {
+    let parts = text.split(WIT_MARK)
+    return parts.drop(1).any { it.split("\"")[0].contains("#") }
+}
+
+// The folder with the WIT files of the project that `file` is in: `wit`
+// beside its `dovy.toml`, or beside a file alone.
+fun witFolder(file: String): String {
+    let own = parentOf(absolute(file)) ?? "/"
+    var at = own
+    while true {
+        if fs.exists(joinPath(at, "dovy.toml")) {
+            return joinPath(at, "wit")
+        }
+        let up = parentOf(at) ?? ""
+        if up == "" or up == at {
+            return joinPath(own, "wit")
+        }
+        at = up
+    }
+    return joinPath(own, "wit")
+}
+
+// Make a component of the linked program `module`.
+internal fun makeComponent(of: WitUse, module: String, to: String): Result<Unit, String> {
+    var lines = of.known
+    lines.add("core\t${absolute(module)}")
+    lines.add("to\t${absolute(to)}")
+    witAsked(lines.join("\n"))?
+    return Ok(Unit)
+}

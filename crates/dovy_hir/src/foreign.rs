@@ -35,11 +35,24 @@ pub(crate) const C_TYPES_HELP: &str = "the C types are `c.Char`, `c.Short`, `c.I
 
 static LONG_IS_32: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(cfg!(windows));
 
-/// Check for a target whose C `long` has 32 bits (Windows) or 64 (the
-/// others): the machine the compiler runs on until a cross build says
+/// Check for a target whose C `long` has 32 bits (Windows, and where an
+/// address has 32) or 64 (the others): the machine the compiler runs on until a cross build says
 /// otherwise (chapter 23.4).
 pub fn set_long_is_32(yes: bool) {
     LONG_IS_32.store(yes, std::sync::atomic::Ordering::Relaxed);
+}
+
+static WORD_IS_32: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Check for a target whose addresses, and so C's `size_t`, `intptr_t` and
+/// `ptrdiff_t`, have 32 bits: WebAssembly and the microcontrollers.
+pub fn set_word_is_32(yes: bool) {
+    WORD_IS_32.store(yes, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether an address of the target has 32 bits.
+pub fn word_is_32() -> bool {
+    WORD_IS_32.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 static VECTOR_BYTES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(16);
@@ -61,6 +74,8 @@ pub(crate) fn c_type(cx: &Cx, name: &str) -> Option<Ty> {
     let narrow = LONG_IS_32.load(std::sync::atomic::Ordering::Relaxed);
     let long = if narrow { IntTy::I32 } else { IntTy::I64 };
     let ulong = if narrow { IntTy::U32 } else { IntTy::U64 };
+    let word = if word_is_32() { IntTy::I32 } else { IntTy::I64 };
+    let uword = if word_is_32() { IntTy::U32 } else { IntTy::U64 };
     Some(match name {
         "Char" | "SChar" => Ty::Int(IntTy::I8),
         "UChar" => Ty::Int(IntTy::U8),
@@ -72,8 +87,8 @@ pub(crate) fn c_type(cx: &Cx, name: &str) -> Option<Ty> {
         "ULong" => Ty::Int(ulong),
         "LongLong" => Ty::Int(IntTy::I64),
         "ULongLong" => Ty::Int(IntTy::U64),
-        "Size" | "UIntPtr" => Ty::Int(IntTy::U64),
-        "SSize" | "IntPtr" | "PtrDiff" => Ty::Int(IntTy::I64),
+        "Size" | "UIntPtr" => Ty::Int(uword),
+        "SSize" | "IntPtr" | "PtrDiff" => Ty::Int(word),
         "Float" => Ty::Float(crate::FloatTy::F32),
         "Double" => Ty::Float(crate::FloatTy::F64),
         "Bool" => Ty::Bool,
@@ -489,6 +504,16 @@ fn allocator_pair(cx: &mut Cx) {
 /// Check an `@Export` function: C calls it with values that cross.
 fn export(cx: &mut Cx, f: crate::FuncId, file: usize, node: &SyntaxNode) {
     let def = &cx.hir.funcs[f.0 as usize];
+    // A component gives it (chapter 23.5): what is written for it in
+    // `witGiven0` and so on is what the host calls.
+    let of_component = |a: &SyntaxNode| a.text().to_string().trim_start_matches("@Export").contains('#');
+    if !def.name.starts_with("witGiven")
+        && node
+            .children()
+            .any(|a| a.kind() == ANNOTATION && a.text().to_string().starts_with("@Export") && of_component(&a))
+    {
+        return;
+    }
     let name_range = node.children().find(|n| n.kind() == NAME).map_or(def.span.range, |n| n.text_range());
     if def.kind != FuncKind::Free || !def.generics.is_empty() {
         cx.error(file, name_range, "only a top-level function without type parameters can be `@Export`", None);

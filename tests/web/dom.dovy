@@ -1,0 +1,72 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The package `dom` in a page of a browser: elements, events, a canvas,
+// storage and what the page tells when it changes.
+
+import dom
+import dom.{document, HTMLInputElement, MouseEvent}
+import js "./js/badge.js" as badges
+
+fun main() {
+    let main_ = document.createElement("main")
+    document.body.append(main_)
+
+    // Elements and their properties; a list of what a page finds.
+    main_.innerHTML = "<label for=name>Name <input id=name value=Ada></label><ul><li>one<li>two</ul>"
+    print(document.querySelectorAll("li").map { it.textContent })
+    let input = HTMLInputElement.of(document.getElementById("name") ?? fail("no input")) ?? fail("not an input")
+    input.value = input.value + " Lovelace"
+    input.disabled = true
+    print("${input.value} ${input.type} ${input.matches(":disabled")} ${input.labels?.count}")
+    print(dom.HTMLButtonElement.of(input) == null)
+    input.classList.add("wide", "red")
+    input.style.setProperty("color", "red")
+    print("${input.className} ${input.style.cssText} ${dom.getComputedStyle(input).getPropertyValue("color")}")
+    print("${input.parentElement?.tagName} ${input.closest("main")?.isSameNode(main_)} ${document.querySelector("table") == null}")
+
+    // Events: a handler, a listener with its own kind of event, and one
+    // that is made here.
+    let clicks = Channel<String>()
+    main_.setOnclick { e -> clicks.send("${e.type} ${e.shiftKey} ${e.target?.js()?.same(main_.js())}") }
+    main_.click()
+    print(clicks.receive())
+    main_.addEventListener("dblclick") { e ->
+        let mouse = MouseEvent.of(e) ?? fail("not a mouse event")
+        clicks.send("${mouse.clientX} ${mouse.clientY} ${mouse.ctrlKey}")
+    }
+    print(main_.dispatchEvent(MouseEvent.new("dblclick", dom.MouseEventInit(clientX = 3.0, clientY = 4.0, ctrlKey = true))))
+    print(clicks.receive())
+
+    // A canvas.
+    let canvas = dom.HTMLCanvasElement.of(document.createElement("canvas")) ?? fail("no canvas")
+    canvas.width = 4.0
+    canvas.height = 4.0
+    let pen = dom.CanvasRenderingContext2D.of(canvas.getContext("2d")) ?? fail("no pen")
+    pen.setFillStyle("#102030")
+    pen.fillRect(1.0, 1.0, 2.0, 2.0)
+    let pixels = pen.getImageData(0.0, 0.0, 4.0, 4.0)
+    print("${pixels.width} ${pixels.data[4 * 5]} ${pixels.data[4 * 5 + 2]} ${pixels.data[3]}")
+
+    // Storage, addresses, files.
+    dom.localStorage.setItem("theme", "dark")
+    print("${dom.localStorage.getItem("theme")} ${dom.localStorage.getItem("none")} ${dom.localStorage.length}")
+    let url = dom.URL.new("/a?x=1&y=two words", "https://example.org")
+    print("${url.pathname} ${url.searchParams.get("y")} ${url.href}")
+    let blob = dom.Blob.new(["héllo".js()])
+    print("${blob.size} ${blob.text().orFail("no text")}")
+
+    // A module's declarations name the same types.
+    print("${badges.badge("new", main_).outerHTML} ${main_.lastElementChild?.tagName}")
+
+    // An observer, and the next frame.
+    let seen = Channel<String>()
+    let observer = dom.MutationObserver.new { records, _ -> seen.send("${records.map { it.type }}") }
+    observer.observe(main_, dom.MutationObserverInit(childList = true))
+    main_.append("more")
+    print(seen.receive())
+    observer.disconnect()
+    let frame = Channel<Bool>()
+    let _ = dom.requestAnimationFrame { time -> frame.send(time > 0.0) }
+    print(frame.receive())
+}

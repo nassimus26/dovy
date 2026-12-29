@@ -1996,7 +1996,12 @@ mod imp {
         // SAFETY: `pair` is fresh memory for the pair; the thread frees it.
         unsafe {
             pair.write((f, arg));
-            let h = CreateThread(core::ptr::null(), 0, thread_main, pair.cast(), 0, core::ptr::null_mut());
+            // As many addresses as C code expects of a thread's stack, and
+            // memory as it goes deeper: a carrier's C calls run there.
+            const STACK: usize = 8 * 1024 * 1024;
+            const STACK_SIZE_PARAM_IS_A_RESERVATION: u32 = 0x10000;
+            let flags = STACK_SIZE_PARAM_IS_A_RESERVATION;
+            let h = CreateThread(core::ptr::null(), STACK, thread_main, pair.cast(), flags, core::ptr::null_mut());
             if h.is_null() {
                 dealloc(pair.cast());
                 return false;

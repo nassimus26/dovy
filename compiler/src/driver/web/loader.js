@@ -18,6 +18,8 @@
 // Integration does.
 
 const NAME = "__DOVY_NAME__";
+// The modules the program names with `import js`, in the folder beside it.
+const MODULES = [/* __DOVY_MODULES__ */];
 
 /** What ends a program: a call into it is rejected with this. */
 export class DovyExit extends Error {
@@ -50,10 +52,69 @@ async function compile(source) {
   return WebAssembly.compile(source);
 }
 
+// A worker of the package `workers`: this module again, which there loads
+// the program and answers what it is sent (at the end of this file).
+const WORKER = "dovy-worker";
+
+function worker(module, print) {
+  let running = null, last = 0;
+  // How many workers were ended: what one of those still says is not heard.
+  let gone = 0;
+  const waiting = new Map();
+  const ended = (why) => {
+    running = null;
+    gone++;
+    for (const { fail } of waiting.values()) fail(new Error(why));
+    waiting.clear();
+  };
+  async function open() {
+    const threads = globalThis.Worker ? null : await import("node:worker_threads");
+    const at = new URL(import.meta.url), before = gone;
+    const w = threads
+      ? new threads.Worker(at, { workerData: WORKER })
+      : new Worker(at, { type: "module", name: WORKER });
+    const hear = ({ id, value, error, fd, line, status }) => {
+      if (gone !== before) return;
+      if (fd) return print(fd, line);
+      const asked = waiting.get(id);
+      waiting.delete(id);
+      if (value) asked?.done(value);
+      else if (asked) asked.fail(new Error(error));
+      if (threads && waiting.size === 0) w.unref();
+      if (status === undefined) return;
+      w.terminate();
+      ended(`the worker ended with status ${status}`);
+    };
+    const broken = (e) => gone === before && ended(`the worker ended: ${e.message ?? "it could not be loaded"}`);
+    if (threads) {
+      w.on("message", hear).on("error", broken);
+    } else {
+      w.onmessage = (e) => hear(e.data);
+      w.onerror = broken;
+    }
+    w.postMessage({ module });
+    return w;
+  }
+  return {
+    async run(work) {
+      const id = ++last;
+      const answer = new Promise((done, fail) => waiting.set(id, { done, fail }));
+      const w = await (running ??= open());
+      if (waiting.has(id)) w.postMessage({ id, work }, [work.buffer]);
+      w.ref?.();
+      return answer;
+    },
+    stop() {
+      running?.then((w) => w.terminate());
+      ended("the worker was stopped");
+    },
+  };
+}
+
 // The page's side of the package `browser`: the values of the page that the
 // program holds, each by a number that is never used again. What throws
 // gives the number of the error, below zero.
-function page(program, bytes) {
+function page(program, bytes, imported, openWorker) {
   const text = new TextDecoder(), utf8 = new TextEncoder();
   const values = new Map();
   let last = 0;
@@ -108,7 +169,10 @@ function page(program, bytes) {
     /* SAME */ (a, b) => +(v(a) === v(b)),
     /* MODULE */ (a) => hold(import(new URL(v(a), globalThis.document?.baseURI ?? import.meta.url))),
     /* OBJECT */ () => hold({}),
-    /* FLAG */ (a, b) => (a < 0 ? hold(b === 1) : +!!v(a)),
+    /* FLAG */ (a, b) => (a < 0 ? hold([false, true, null, undefined][b]) : +!!v(a)),
+    /* IMPORTED */ (a) => hold(imported.get(v(a))),
+    /* INSTANCE */ (a, b) => +(v(a) instanceof v(b)),
+    /* WORKER */ () => hold(openWorker()),
   ];
   return {
     dovy_js: (op, a, b, c) => operations[op](a, b, c),
@@ -128,6 +192,8 @@ function page(program, bytes) {
 export async function load(options = {}) {
   const module = await compile(options.source);
   const parks = options.parks !== false && "Suspending" in WebAssembly && "promising" in WebAssembly;
+  const imported = new Map();
+  for (const file of MODULES) imported.set(file, await import(new URL(`./${NAME}.modules/${file}`, import.meta.url)));
   const text = new TextDecoder(), utf8 = new TextEncoder();
   let x, sp, top, timer;
   let depth = 0;
@@ -176,11 +242,12 @@ export async function load(options = {}) {
       return r;
     },
     /** End it, once the tasks of its root scope have ended: the number of blocks it leaked (tests). */
-    end: () => enter("dovy_web_end"),
+    end: () => (flush(), enter("dovy_web_end")),
   };
 
   function exit(status) {
     if (program.status === null) {
+      flush();
       program.status = status;
       clearTimeout(timer);
       for (const fd of [1, 2]) if (lines[fd]) print(fd, lines[fd]);
@@ -188,6 +255,15 @@ export async function load(options = {}) {
       program.onexit?.(status);
     }
     throw new DovyExit(status);
+  }
+
+  // Output that C holds back, such as a line with no end.
+  function flush() {
+    try {
+      x?.fflush?.(0);
+    } catch {
+      // The program is ending, in whatever state it is.
+    }
   }
 
   // What went wrong in a call, as the program's own end where it is one.
@@ -326,9 +402,55 @@ export async function load(options = {}) {
       const b = bytes().slice(at, at + Number(len));
       program.onmessage?.(isText ? text.decode(b) : b.buffer);
     },
-    ...page(program, bytes),
+    ...page(program, bytes, imported, () => worker(module, print)),
     ...(typeof options.imports === "function" ? options.imports(program) : options.imports),
   };
+  // C's library, for a program with C code: what it writes, the time and
+  // chance. It has no files here, and no other part of a system.
+  const SUCCESS = 0, BADF = 8, NOSYS = 52, SPIPE = 70;
+  const view = () => new DataView(bytes().buffer);
+  const wasi = {
+    fd_write(fd, vectors, count, written) {
+      if (fd !== 1 && fd !== 2) return BADF;
+      let n = 0;
+      for (let i = 0; i < count; i++) {
+        const at = view().getUint32(vectors + 8 * i, true), len = view().getUint32(vectors + 8 * i + 4, true);
+        write(fd, at, len);
+        n += len;
+      }
+      view().setUint32(written, n, true);
+      return SUCCESS;
+    },
+    // A terminal, whose lines C writes as they end.
+    fd_fdstat_get(fd, at) {
+      if (fd > 2) return BADF;
+      bytes().fill(0, at, at + 24);
+      bytes()[at] = 2;
+      return SUCCESS;
+    },
+    fd_read(fd, vectors, count, read) {
+      if (fd !== 0) return BADF;
+      view().setUint32(read, 0, true);
+      return SUCCESS;
+    },
+    fd_seek: () => SPIPE,
+    fd_close: () => SUCCESS,
+    fd_prestat_get: () => BADF,
+    clock_time_get(clock, precision, at) {
+      const ms = clock === 0 ? performance.timeOrigin + performance.now() : performance.now();
+      view().setBigUint64(at, BigInt(Math.round(ms * 1e6)), true);
+      return SUCCESS;
+    },
+    clock_res_get: (clock, at) => (view().setBigUint64(at, 1000n, true), SUCCESS),
+    random_get: (at, len) => (dovy.random(at, len), SUCCESS),
+    environ_sizes_get: (count, size) => (view().setUint32(count, 0, true), view().setUint32(size, 0, true), SUCCESS),
+    environ_get: () => SUCCESS,
+    args_sizes_get: (count, size) => (view().setUint32(count, 0, true), view().setUint32(size, 0, true), SUCCESS),
+    args_get: () => SUCCESS,
+    proc_exit: (status) => exit(status),
+  };
+  const wasi_snapshot_preview1 = {};
+
   for (const { module: from, name, kind } of WebAssembly.Module.imports(module)) {
     if (from === "env" && kind === "function" && !(name in env)) {
       env[name] = () => {
@@ -336,12 +458,14 @@ export async function load(options = {}) {
         exit(70);
       };
     }
+    if (from === "wasi_snapshot_preview1") wasi_snapshot_preview1[name] = wasi[name] ?? (() => NOSYS);
   }
 
-  x = (await WebAssembly.instantiate(module, { dovy, env })).exports;
+  x = (await WebAssembly.instantiate(module, { dovy, env, wasi_snapshot_preview1 })).exports;
   sp = x.__stack_pointer;
   top = sp.value;
   outside(() => x.dovy_web_init());
+  if (x.__wasm_call_ctors) outside(() => x.__wasm_call_ctors());
   return program;
 }
 
@@ -351,4 +475,27 @@ export async function start(options = {}) {
   const program = await load(options);
   program.result = await program.call("main", 0, 0);
   return program;
+}
+
+// In a worker that `worker` opened: the program without its `main`.
+function serve(port, hear) {
+  let program;
+  const answer = async ({ id, work, module }) => {
+    if (module) {
+      const write = (fd, line) => port.postMessage({ fd, line });
+      program = load({ source: module, write }).then(async (p) => (await p.call("dovy_worker"), p));
+      return program.catch((e) => port.postMessage({ error: e.message, status: 70 }));
+    }
+    const p = await program;
+    const value = await globalThis.dovyWorker(work);
+    if (p.status !== null) port.postMessage({ id, error: "the worker's program ended", status: p.status });
+    else port.postMessage({ id, value }, [value.buffer]);
+  };
+  hear(answer);
+}
+const threads = globalThis.process?.getBuiltinModule?.("node:worker_threads");
+if (threads?.workerData === WORKER) {
+  serve(threads.parentPort, (answer) => threads.parentPort.on("message", answer));
+} else if (globalThis.name === WORKER && !globalThis.document) {
+  serve(globalThis, (answer) => { globalThis.onmessage = (e) => answer(e.data); });
 }

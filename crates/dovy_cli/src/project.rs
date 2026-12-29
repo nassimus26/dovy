@@ -55,6 +55,12 @@ pub struct Unit {
     /// A Java library, `[lib] type = "java"` (chapter 15.5): its Java
     /// sources and Maven coordinates.
     pub java_lib: Option<crate::java::JavaLib>,
+    /// The modules `import js` names (chapter 23.5).
+    pub js: crate::jsimport::Modules,
+    /// The Java libraries it runs with (15.5).
+    pub java: crate::javaimport::Java,
+    /// What makes the program a component (chapter 23.5).
+    pub wit: crate::witimport::Component,
     /// The interpreter `[python] version` pins for the target (12.11).
     pub python_home: Option<crate::python::Pinned>,
     /// `[profile.dev] deps = "release"`: dev builds compile dependencies
@@ -529,7 +535,7 @@ pub(crate) fn display(path: &Path) -> String {
 /// The absolute path, with `.` and `..` removed but symbolic links kept,
 /// so it matches the path editors and debuggers were given (on macOS,
 /// `/var/...` rather than `/private/var/...`).
-fn absolute(path: &Path) -> PathBuf {
+pub fn absolute(path: &Path) -> PathBuf {
     let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
     let mut out = PathBuf::new();
     for c in path.components() {
@@ -596,6 +602,9 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
             python_env: None,
             python_module: None,
             java_lib: None,
+            js: Default::default(),
+            java: Default::default(),
+            wit: Default::default(),
             python_home: None,
             packages: Vec::new(),
             package_only: false,
@@ -606,6 +615,9 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
         crate::cimport::add_bindings(&mut unit)?;
         crate::cppbridge::add_bindings(&mut unit)?;
         crate::gobridge::add_bindings(&mut unit)?;
+        crate::jsimport::add_bindings(&mut unit)?;
+        crate::javaimport::add_bindings(&mut unit)?;
+        crate::witimport::add_bindings(&mut unit)?;
         crate::rustbridge::add_bindings(&mut unit)?;
         crate::openapi::add_bindings(&mut unit)?;
         crate::proto::add_bindings(&mut unit)?;
@@ -737,6 +749,9 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
         python_env: None,
         python_module: None,
         java_lib: None,
+        js: Default::default(),
+        java: Default::default(),
+        wit: Default::default(),
         python_home,
         packages: graph
             .packages
@@ -761,14 +776,17 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
     if python_module {
         unit.python_module = Some(crate::python::add_extension(&mut unit)?);
     }
-    if let Some(config) = &graph.packages[0].manifest.lib_java {
-        let version =
-            graph.packages[0].manifest.version.as_ref().map_or_else(|| "0.1.0".to_string(), |v| v.to_string());
-        unit.java_lib = Some(crate::java::add_glue(&mut unit, config, &version)?);
+    let top = &graph.packages[0].manifest;
+    if let Some(config) = &top.lib_java {
+        let version = top.version.as_ref().map_or_else(|| "0.1.0".to_string(), |v| v.to_string());
+        unit.java_lib = Some(crate::java::add_glue(&mut unit, top, config, &version)?);
     }
     crate::cimport::add_bindings(&mut unit)?;
     crate::cppbridge::add_bindings(&mut unit)?;
     crate::gobridge::add_bindings(&mut unit)?;
+    crate::jsimport::add_bindings(&mut unit)?;
+    crate::javaimport::add_bindings(&mut unit)?;
+    crate::witimport::add_bindings(&mut unit)?;
     crate::rustbridge::add_bindings(&mut unit)?;
     crate::openapi::add_bindings(&mut unit)?;
     crate::proto::add_bindings(&mut unit)?;

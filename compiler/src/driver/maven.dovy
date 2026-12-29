@@ -6,7 +6,9 @@
 // sources and one of their Javadoc, each with its `.md5` and `.sha1` (and
 // `.asc` when signed), deployed in Maven's layout to a directory (the local
 // repository, `~/.m2/repository`, by default) or to an HTTP repository with
-// PUT, and the artifact's `maven-metadata.xml` listing its versions.
+// PUT, and the artifact's `maven-metadata.xml` listing its versions. For Maven
+// Central the signed files go in one zip, written (`--bundle`) or sent
+// (`--repository central`).
 
 import crypto.legacy
 import fs
@@ -15,7 +17,7 @@ import http.{Client, Headers, reason}
 import time.{Instant}
 
 // What was deployed, and where: the text for standard output.
-pub fun publishMaven(start: String, repository: String?, sign: Bool, build: Bool): Result<String, String> {
+pub fun publishMaven(start: String, repository: String?, sign: Bool, build: Bool, bundle: Bool): Result<String, String> {
     let root = findRoot(start)?
     let text = match fs.readText(joinPath(root, "dovy.toml")) {
         Ok(t) -> t
@@ -31,6 +33,10 @@ pub fun publishMaven(start: String, repository: String?, sign: Bool, build: Bool
     }
     let artifact = m.javaArtifact ?? m.name.replace("_", "-")
     let group = m.javaGroup ?? artifact.replace("-", "")
+    let central = bundle or (repository ?? m.javaRepository) == "central"
+    if central {
+        readyForCentral(m)?
+    }
     let java = joinPath(joinPath(joinPath(root, "target"), "release"), "java")
     let jar = joinPath(java, "$artifact-$version.jar")
     if build {
@@ -50,9 +56,17 @@ pub fun publishMaven(start: String, repository: String?, sign: Bool, build: Bool
     var all: List<String> = []
     for f in files {
         all.add(f)
-        if sign {
+        if (sign or central) and not f.endsWith(".md5") and not f.endsWith(".sha1") {
             all.add(mavenSign(f)?)
         }
+    }
+    if central {
+        let zip = mavenBundle(java, group, artifact, version, all, m.javaRelease)?
+        if bundle {
+            return Ok("Wrote $zip\nUpload it at https://central.sonatype.com/publishing, or let `dovy publish --maven --repository central` do it\n")
+        }
+        let id = sendToCentral(zip, "$group:$artifact:$version")?
+        return Ok("Sent $group:$artifact:$version to Maven Central as deployment $id\nIt is not public yet: once it is validated, release it at https://central.sonatype.com/publishing/deployments\n")
     }
     let repo = repository ?? m.javaRepository ?? joinPath(joinPath(os.env("HOME") ?? os.env("USERPROFILE") ?? "", ".m2"), "repository")
     let base = "${group.replace(".", "/")}/$artifact"
@@ -74,6 +88,150 @@ pub fun publishMaven(start: String, repository: String?, sign: Bool, build: Bool
         out.append("  $base/$version/${fileName(f)}\n")
     }
     return Ok(out.build())
+}
+
+fun xmlEscaped(s: String): String = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+// The host and path of `[package] repository`, or null.
+fun mavenHome(m: Manifest): String? {
+    let given = m.repository ?? return null
+    let at = normalizeUrl(given).ok() ?? return null
+    return if at.0.startsWith("file://") then null else xmlEscaped(at.1)
+}
+
+// What the pom says of a library beyond its coordinates: the description, or
+// "", and `<url>`, `<licenses>`, `<developers>` and `<scm>`, those known
+// (`about` of maven.rs).
+internal fun mavenAbout(m: Manifest): (String, String) {
+    let out = StringBuilder()
+    let at = mavenHome(m)
+    if at != null {
+        out.append("  <url>https://$at</url>\n")
+    }
+    let license = m.license
+    if license != null {
+        out.append("  <licenses>\n")
+        // `MIT OR Apache-2.0` is a choice: each is one of the pom's licenses.
+        for part in license.split(" OR ") {
+            let one = part.trim()
+            let name = xmlEscaped(one)
+            out.append("    <license>\n      <name>$name</name>\n")
+            if not one.contains(" ") and not one.contains("(") and not one.contains("+") {
+                out.append("      <url>https://spdx.org/licenses/$name.html</url>\n")
+            }
+            out.append("    </license>\n")
+        }
+        out.append("  </licenses>\n")
+    }
+    if not m.javaDevelopers.isEmpty {
+        out.append("  <developers>\n")
+        for d in m.javaDevelopers {
+            let who = developerOf(d) ?? continue
+            out.append("    <developer>\n      <name>${xmlEscaped(who.0)}</name>\n")
+            if who.1 != "" {
+                out.append("      <email>${xmlEscaped(who.1)}</email>\n")
+            }
+            out.append("    </developer>\n")
+        }
+        out.append("  </developers>\n")
+    }
+    if at != null {
+        out.append("  <scm>\n    <connection>scm:git:https://$at.git</connection>\n    <url>https://$at</url>\n  </scm>\n")
+    }
+    return (xmlEscaped(m.description ?? ""), out.build())
+}
+
+// What Maven Central asks of a pom and `m` does not give, as an error.
+fun readyForCentral(m: Manifest): Result<Unit, String> {
+    var missing: List<String> = []
+    if m.description == null {
+        missing.add("`description` under [package]")
+    }
+    if mavenHome(m) == null {
+        missing.add("`repository = \"github.com/owner/repo\"` under [package]")
+    }
+    if m.license == null {
+        missing.add("`license = \"MIT\"` under [package]")
+    }
+    if m.javaDevelopers.isEmpty {
+        missing.add("`developers = [\"Your Name <you@example.com>\"]` under [lib.java]")
+    }
+    if m.javaGroup == null {
+        missing.add("`group = \"com.example\"`, a namespace of yours, under [lib.java]")
+    }
+    if missing.isEmpty {
+        return Ok(Unit)
+    }
+    return Err("Maven Central refuses a library without these; add to dovy.toml:\n  ${missing.join("\n  ")}")
+}
+
+// Maven Central's zip of `files`, in Maven's layout.
+fun mavenBundle(java: String, group: String, artifact: String, version: String, files: List<String>, release: Int): Result<String, String> {
+    let dir = joinPath(java, "bundle")
+    if fs.exists(dir) {
+        match fs.removeAll(dir) {
+            Ok(_)  -> {}
+            Err(e) -> return Err("cannot clear $dir: ${e.message}")
+        }
+    }
+    let place = joinPath(dir, "${group.replace(".", "/")}/$artifact/$version")
+    match fs.createDir(place, parents = true) {
+        Ok(_)  -> {}
+        Err(e) -> return Err("cannot create $dir: ${e.message}")
+    }
+    for f in files {
+        let to = joinPath(place, fileName(f))
+        let bytes = match fs.readBytes(f) {
+            Ok(b)  -> b
+            Err(e) -> return Err("cannot read $f: ${e.message}")
+        }
+        match fs.writeBytes(to, bytes) {
+            Ok(_)  -> {}
+            Err(e) -> return Err("cannot write $to: ${e.message}")
+        }
+    }
+    let zip = joinPath(java, "$artifact-$version-bundle.zip")
+    _ = fs.remove(zip)
+    let top = splitOnce(group, ".")?.0 ?? group
+    mavenRun(jdkTool(jdkBin(release)?, "jar"), ["--create", "--no-manifest", "--file", zip, "-C", dir, top], "writing the bundle")?
+    return Ok(zip)
+}
+
+// Sends the zip to Maven Central, to be released by hand once it is
+// validated (`USER_MANAGED`); the deployment's number.
+fun sendToCentral(zip: String, name: String): Result<String, String> {
+    let token = os.env("DOVY_MAVEN_TOKEN")
+    let user = os.env("DOVY_MAVEN_USERNAME")
+    let pass = os.env("DOVY_MAVEN_PASSWORD")
+    var auth = ""
+    if token != null {
+        auth = "Bearer $token"
+    } else if user != null and pass != null {
+        auth = "Bearer ${"$user:$pass".bytes().base64()}"
+    } else {
+        return Err("Maven Central needs a user token: make one at https://central.sonatype.com/usertoken and set DOVY_MAVEN_USERNAME and DOVY_MAVEN_PASSWORD to its two parts")
+    }
+    let bytes = match fs.readBytes(zip) {
+        Ok(b)  -> b
+        Err(e) -> return Err("cannot read $zip: ${e.message}")
+    }
+    let base = trimSlash(os.env("DOVY_MAVEN_CENTRAL") ?? "https://central.sonatype.com")
+    let url = "$base/api/v1/publisher/upload?name=${name.replace("+", "%2B")}&publishingType=USER_MANAGED"
+    let file = fileName(zip)
+    // No file holds its own checksum.
+    let boundary = "dovy-${legacy.sha1(bytes).hex()}"
+    let head = "--$boundary\r\nContent-Disposition: form-data; name=\"bundle\"; filename=\"$file\"\r\nContent-Type: application/octet-stream\r\n\r\n"
+    let form = head.bytes() + bytes + "\r\n--$boundary--\r\n".bytes()
+    let headers = Headers().with("Authorization", auth).with("Content-Type", "multipart/form-data; boundary=$boundary")
+    let r = match Client().send("POST", url, form, headers) {
+        Ok(r)  -> r
+        Err(e) -> return Err("cannot send $file to $url: ${e.message}")
+    }
+    let said = (r.body.decodeUtf8() ?? "").trim()
+    if r.status < 200 or r.status >= 300 {
+        return Err("sending $file to $url answered ${r.status} ${reason(r.status)}${if said == "" then "" else ": $said"}")
+    }
+    return Ok(said)
 }
 
 fun mavenRun(program: String, args: List<String>, what: String): Result<Unit, String> {

@@ -211,7 +211,15 @@ pub fn add_bindings(unit: &mut Unit) -> Result<(), String> {
         if !made.contains_key(&header) {
             // A cross build reads the target's headers, as the target's
             // compiler sees them.
-            let mut flags = crate::toolchain::current()?.target_flags();
+            let toolchain = crate::toolchain::current()?;
+            let mut flags = toolchain.target_flags();
+            if crate::targets::wasm(crate::targets::current()) {
+                // C's library is linked, whatever the header needs of it.
+                toolchain
+                    .wasi_link()
+                    .map_err(|e| format!("{}: `import c \"{header}\"`: {e}", unit.files[first].display))?;
+                unit.c_libs.link.push("-lc".into());
+            }
             flags.extend(unit.c_libs.cflags.iter().cloned());
             if let Some(root) = &unit.root {
                 flags.push(format!("-I{}", root.display()));

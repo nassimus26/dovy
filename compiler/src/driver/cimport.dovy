@@ -42,6 +42,16 @@ internal fun addCBindings(unit: BuildUnit): Result<Unit, String> {
             if cross {
                 let tc = toolchainFor(unit.target)?
                 flags = tc.targetFlags()
+                if unit.target.startsWith("wasm32") {
+                    // C's library is linked, whatever the header needs of it.
+                    match tc.wasiLink() {
+                        Err(e) -> return Err(
+                            "${shownOf(unit.files[w.first])}: `import c \"$header\"`: $e",
+                        )
+                        else   -> {}
+                    }
+                    unit.cLibs.link.add("-lc")
+                }
             }
             for f in unit.cLibs.cflags {
                 flags.add(f)

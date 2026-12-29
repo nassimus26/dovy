@@ -1,0 +1,120 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What is asked of the three files beside this one (chapter 23.5), line by
+// line, the words of a line apart by tabs:
+//
+// - `wit DIR`, a folder with interfaces; `import TARGET PACKAGE`;
+//   `file PATH PACKAGE`, a source file that may give functions, with
+//   `@Export("interface#function")`;
+// - `out DIR`, where the bindings go, each `<package>.dovy`, and
+//   `<n>.given.dovy` for what the program gives in one of its packages;
+// - `core FILE` and `to FILE`, a linked program and the component to write.
+//
+// The answer is a line for each binding: the file, a tab, its package.
+
+import fs
+
+pub fun witAsked(request: String): Result<String, String> {
+    let set = WitSet()
+    set.read(WIT_WASI, "wasi.wit", "", "")
+    var wanted: List<WitWanted> = []
+    var given: List<WitGiven> = []
+    var (out, core, to) = ("", "", "")
+    for line in request.split("\n") {
+        let w = line.split("\t")
+        match w[0] {
+            "wit"    -> set.readFolder(w[1])
+            "import" -> wanted.add(WitWanted(w[1], w[2]))
+            "file"   -> {
+                let text = fs.readText(w[1]).mapErr { "cannot read ${w[1]}: ${it.message}" }?
+                given.addAll(witGifts(text, w[2]))
+                for g in given {
+                    if g.function.startsWith("-") {
+                        return Err("`${g.function.__slice(1, g.function.byteCount)}` is given to other components: write `pub` before its `fun`")
+                    }
+                }
+            }
+            "out"    -> {
+                out = w[1]
+            }
+            "core"   -> {
+                core = w[1]
+            }
+            "to"     -> {
+                to = w[1]
+            }
+            _        -> {}
+        }
+    }
+    if set.failed != "" {
+        return Err(set.failed)
+    }
+    if core != "" {
+        let program = fs.readBytes(core).mapErr { "cannot read $core: ${it.message}" }?
+        let c = WitComponent(set, program.toList(), given)
+        let made = c.make()
+        if c.failed != "" {
+            return Err(c.failed)
+        }
+        fs.writeBytes(to, Bytes.of(made)).mapErr { "cannot write $to: ${it.message}" }?
+        return Ok("")
+    }
+    let b = WitBinder(set, wanted)
+    b.run(given)
+    if b.failed != "" {
+        return Err(b.failed)
+    }
+    fs.createDir(out, parents = true).mapErr { "cannot make $out: ${it.message}" }?
+    var answer = ""
+    var n = 0
+    for (name, text) in b.made {
+        let gives = name.endsWith("|given")
+        let package = if gives then name.__slice(0, name.byteCount - 6) else name
+        let file = if gives then "$out/$n.given.dovy" else "$out/$package.dovy"
+        n += 1
+        if fs.readText(file).ok() != text {
+            fs.writeText(file, text).mapErr { "cannot write $file: ${it.message}" }?
+        }
+        answer += "$file\t$package\n"
+    }
+    return Ok(answer)
+}
+
+internal const WIT_MARK: String = "@Export(\""
+
+// The functions of a source file that its component gives:
+// `@Export("wasi:http/incoming-handler#handle")` before one, or
+// `@Export("#name")`.
+internal fun witGifts(text: String, package: String): List<WitGiven> {
+    var out: List<WitGiven> = []
+    var rest = text
+    while true {
+        let at = rest.indexOf(WIT_MARK)?.byte ?? break
+        let line = rest.__slice(0, at).split("\n").last ?? ""
+        rest = rest.__slice(at + WIT_MARK.byteCount, rest.byteCount)
+        let end = rest.indexOf("\"")?.byte ?? break
+        let name = rest.__slice(0, end)
+        if line.contains("//") or not name.contains("#") or name.contains("\n") {
+            continue
+        }
+        let start = rest.indexOf("fun ")?.byte ?? break
+        let after = rest.__slice(start + 4, rest.byteCount)
+        let words = rest.__slice(end, start)
+        let hidden = if words.contains("pub ") or words.contains("internal ") then "" else "-"
+        let open = after.indexOf("(")?.byte ?? break
+        // To the body: a brace, or `=` outside the parameters.
+        let b = after.bytes()
+        var (i, depth) = (open, 0)
+        while i < b.count and not (depth == 0 and (b[i] == 0x7b or b[i] == 0x3d)) {
+            if b[i] == 0x28 {
+                depth += 1
+            } else if b[i] == 0x29 {
+                depth -= 1
+            }
+            i += 1
+        }
+        out.add(WitGiven(name, package, hidden + after.__slice(0, open).trim(), after.__slice(open, i).trim()))
+    }
+    return out
+}

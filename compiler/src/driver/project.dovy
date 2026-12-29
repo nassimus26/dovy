@@ -108,6 +108,12 @@ pub class BuildUnit(pub name: String) {
     // What the C libraries of `[c-dependencies]` and the shims of
     // `import c` add to the compiler and the linker.
     pub var cLibs: CLibs = CLibs()
+    // The modules `import js` names (chapter 23.5).
+    pub var js: JsModules = JsModules()
+    // What `import java` adds to the build (chapter 15.5).
+    pub var java: JavaBuild = JavaBuild()
+    // What makes the program a component (chapter 23.5).
+    pub var wit: WitUse = WitUse()
     // The `site-packages` of `[python-dependencies]`, and the interpreter
     // `[python] version` pins (chapter 12.11).
     pub var pythonEnv: String? = null
@@ -125,6 +131,9 @@ pub class BuildUnit(pub name: String) {
     // The JNI glue in C, for a release below 22; empty through the Foreign
     // Function and Memory API.
     pub var javaJni: String = ""
+    // What `[package]` and `[lib.java]` say of the library, for its pom: its
+    // description, or "", and the elements after it.
+    pub var javaAbout: (String, String) = ("", "")
     // `[lib.java] targets`.
     pub var javaTargets: List<String> = []
     // `[build] embed-sbom`: the bill of materials goes inside the program
@@ -369,6 +378,8 @@ pub class Fetching {
     pub var profile: String = ""
     // `dovy test --profiles`: every test is recorded (19.14).
     pub var recorded: Bool = false
+    // An optimized build.
+    pub var release: Bool = false
 
     // The triple built for.
     pub get triple: String = if target == "" then os.target() else target
@@ -415,7 +426,7 @@ pub fun loadUnit(path: String, std: String, dev: Bool, how: Fetching = Fetching(
         file.script = true
         unit.files.add(file)
         addScriptDependencies(unit, file, how)?
-        foreignBindings(unit)?
+        foreignBindings(unit, how.release)?
         addStd(unit, std)?
         addPythonEnvironment(unit, null)
         return Ok(unit)
@@ -532,8 +543,9 @@ pub fun loadUnit(path: String, std: String, dev: Bool, how: Fetching = Fetching(
     }
     if top.javaRelease > 0 {
         addJavaGlue(unit, top.javaGroup, top.javaArtifact, top.version?.text() ?? "0.1.0", top.javaRelease, top.javaTargets)?
+        unit.javaAbout = mavenAbout(top)
     }
-    foreignBindings(unit)?
+    foreignBindings(unit, how.release)?
     unit.recorded = dev and (how.recorded or unit.files.any({ it.text.contains("@Profile") }))
     addStd(unit, std)?
     addPythonEnvironment(unit, python)
@@ -641,11 +653,11 @@ fun addScriptDependencies(unit: BuildUnit, file: SourceFile, how: Fetching): Res
 
 // The bindings of the unit's imports from other languages, in the order
 // `load` adds them; those not written by this compiler yet are refused.
-fun foreignBindings(unit: BuildUnit): Result<Unit, String> {
+fun foreignBindings(unit: BuildUnit, release: Bool): Result<Unit, String> {
     var i = 0
     while i < unit.files.count {
         let lang = foreignImport(scanText(unit, i))
-        if lang != null and lang != "proto" and lang != "openapi" and lang != "c" and lang != "cpp" and lang != "py" and lang != "go" {
+        if lang != null and lang != "proto" and lang != "openapi" and lang != "c" and lang != "cpp" and lang != "py" and lang != "go" and lang != "js" and lang != "java" {
             return Err("${unit.files[i].path}: `import $lang` bindings are not written by this compiler yet; build the project with the compiler written in Rust")
         }
         i += 1
@@ -653,6 +665,9 @@ fun foreignBindings(unit: BuildUnit): Result<Unit, String> {
     addCBindings(unit)?
     addCppBindings(unit)?
     addGoBindings(unit)?
+    addJsBindings(unit)?
+    addJavaBindings(unit, release)?
+    addWitBindings(unit)?
     addRustBindings(unit)?
     addOpenApiBindings(unit)?
     addProtoBindings(unit)?

@@ -187,6 +187,8 @@ pub class Lower(pub cx: Collected, pub ck: Checker, pub package: List<String>) {
     // C calls (foreign.dovy): the C function, thunk and slots of each
     // `@Foreign` function, function pointer type and variadic call; the
     // wrappers C calls Dovy functions through; the C symbols as written.
+    // The `@Layout(C)` values that C lays out in another way.
+    internal var narrow: List<Narrow> = []
     internal var ffis: Map<Int, Ffi> = [:]
     internal var ffiPtrs: Map<String, Ffi> = [:]
     internal var ffiVars: Map<String, Ffi> = [:]

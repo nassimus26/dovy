@@ -34,7 +34,7 @@
 // (driver/msvc.dovy).
 
 import codegen.{isWasm, buildObject, buildParts, buildQuick, findClang, bytesKey, cacheKey, cpuFeatures, dotFeatures, emitIr, emitPart, mixedFunctions, openCache, prune, releaseParts, BuildOptions, ObjectCache, SplitPart, CACHE_LIMIT_BYTES}
-import driver.{linkWasm, prerenderPage, fusedObjects, pythonTypes, BillOptions, goPackageOfLibrary, msvcLinker, loadUnit, projectOf, allSwitches, shownOf, unitLayout, pythonLinkLibs, shipPython, buildPythonExtension, buildJavaJar, buildJavaAar, jniLibraryOf, jdkBin, updateProject, fetchProject, targetTriple, targetName, toolchainFor, workspaceMembers, workspaceRootOf, readLockOf, rsBridgeAgain, settleWorkspace, BuildUnit, Fetching}
+import driver.{linkWasm, buildJava, prerenderPage, fusedObjects, pythonTypes, BillOptions, goPackageOfLibrary, msvcLinker, loadUnit, projectOf, allSwitches, shownOf, unitLayout, pythonLinkLibs, shipPython, buildPythonExtension, buildJavaJar, buildJavaAar, jniLibraryOf, jdkBin, updateProject, fetchProject, targetTriple, targetName, toolchainFor, workspaceMembers, workspaceRootOf, readLockOf, rsBridgeAgain, settleWorkspace, BuildUnit, Fetching}
 import fs
 import check.{clusterManifest, CostPart, costLine, costsText, factsText, Session}
 import lower.{checkUnitProgram, Checked, LiveCell}
@@ -553,6 +553,7 @@ internal fun buildProgram(request: BuildRequest, runDir: String = ""): Result<St
         }
     }
     let how = fetching(request.offline, request.target)
+    how.release = request.release
     let placed = runDir != "" and not request.outputGiven
     how.profile = if runDir != "" then "dev" else ""
     if request.outputGiven {
@@ -743,6 +744,7 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
         // A program that holds its bill is linked twice, by the build.
         let again = not embed and not (program_ and request.record and (request.sizeReport or request.clusterManifest)) and linkedAgain(cache, stampPath, fingerprint, runtime, request.output, triple, libs, request.debugger) and recordsCurrent(request.output, billed, provenance) and (tests != null or emittedKept(request, base))
         if again {
+            buildJava(unit.java, request.output, request.release)?
             // The warnings of the build that made the objects.
             printErrorText(fs.readText("$stampPath.warnings.stamp").ok() ?? "")
             times.mark("link (unchanged)")
@@ -1096,7 +1098,7 @@ fun linkOrExtension(request: BuildRequest, unit: BuildUnit, program: Program, ob
         return Ok(Unit)
     }
     if extension == "" and isWasm(triple) {
-        linkWasm(program, unit.name, objects, runtime, request.output, triple, request.release)?
+        linkWasm(program, unit.name, unit.js, unit.wit, objects, runtime, request.output, triple, request.release, libs)?
         if request.prerender != "" {
             let build = [request.path, "--std", request.std, "--prelude", request.prelude, "--runtime", hostRuntime(request.runtime, targetName(triple))]
             prerenderPage(build, request.prerender, if unit.outDir == "" then "." else unit.outDir, request.output)?
@@ -1105,6 +1107,7 @@ fun linkOrExtension(request: BuildRequest, unit: BuildUnit, program: Program, ob
         return Ok(Unit)
     }
     if extension == "" {
+        buildJava(unit.java, request.output, request.release)?
         link(objects, runtime, request.output, triple, libs, debugger = request.debugger)?
         request.outputs = [request.output]
         return Ok(Unit)

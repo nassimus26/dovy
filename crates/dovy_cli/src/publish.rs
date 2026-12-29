@@ -68,13 +68,17 @@ pub struct PublishArgs {
     /// repository instead (chapter 15.5).
     #[arg(long)]
     pub maven: bool,
-    /// With --maven: the repository, a URL or a directory; `[lib.java]
+    /// With --maven: the repository, a URL, a directory or `central`; `[lib.java]
     /// repository`, else the local repository `~/.m2/repository`.
     #[arg(long, requires = "maven")]
     pub repository: Option<String>,
     /// With --maven: sign each file with gpg, as Maven Central requires.
     #[arg(long, requires = "maven")]
     pub sign: bool,
+    /// With --maven: write what Maven Central takes, one zip of the signed
+    /// files, beside the jar, and send nothing.
+    #[arg(long, requires = "maven", conflicts_with = "repository")]
+    pub bundle: bool,
     /// With --maven: publish the release jar as built, without building it.
     #[arg(long, requires = "maven")]
     pub no_build: bool,
@@ -113,13 +117,14 @@ fn tag_of(version: &Version, dir: &str) -> String {
 /// from its tag as others will fetch it.
 pub fn publish(args: &PublishArgs, offline: bool) -> Result<(), String> {
     if args.maven {
-        if offline && args.repository.as_deref().is_some_and(|r| r.starts_with("http")) {
-            return Err("publishing to an HTTP repository needs the network".into());
+        if offline && args.repository.as_deref().is_some_and(|r| r.starts_with("http") || r == crate::maven::CENTRAL) {
+            return Err("publishing to a repository on the network needs the network".into());
         }
         return crate::maven::publish(&crate::maven::MavenArgs {
             repository: args.repository.clone(),
             sign: args.sign,
             build: !args.no_build,
+            bundle: args.bundle,
         });
     }
     if offline {

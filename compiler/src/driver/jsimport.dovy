@@ -1,0 +1,345 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `import js "./chart.js"` and packages of npm (chapter 23.5), as
+// crates/dovy_cli/src/jsimport.rs does it: one program in JavaScript
+// (`jsbind.mjs`, the same file the Rust compiler runs) finds a module with
+// all it imports, reads its TypeScript declarations and writes its
+// binding, a package over `jsbridge` and `browser`; and it has npm resolve
+// `[js-dependencies]`, kept in `dovy.lock` package by package. Node runs
+// it.
+
+import fs
+import os
+import toml
+import json
+import json.{JsonMember, JsonValue}
+
+const JS_PROGRAM: String = embed("jsbind.mjs")
+
+// The kind of npm's packages in `dovy.lock`.
+const JS_KIND: String = "npm"
+
+// The modules of JavaScript a program loads, copied for a page: the folder
+// with the copies, those the program names, which its loader loads first,
+// all of them, and the packages of npm they are of, each with its version
+// and license.
+pub value JsModules(
+    pub dir: String = "",
+    pub first: List<String> = [],
+    pub files: List<String> = [],
+    pub packages: List<(String, String, String)> = [],
+)
+
+fun jsMember(name: String, text: String): JsonMember = JsonMember(name, JsonValue.Str(text))
+
+// Run the program with a request, and give its answer (`ask`).
+fun jsAsk(dir: String, request: List<JsonMember>): Result<JsonValue, String> {
+    match fs.createDir(dir, parents = true) {
+        Err(e) -> return Err("cannot create $dir: ${e.message}")
+        else   -> {}
+    }
+    let program = joinPath(dir, "jsbind.mjs")
+    if fs.readText(program).ok() != JS_PROGRAM {
+        match fs.writeText(program, JS_PROGRAM) {
+            Err(e) -> return Err("cannot write $program: ${e.message}")
+            else   -> {}
+        }
+    }
+    let node = os.env("DOVY_NODE") ?? "node"
+    let out = match os.run(node, [program], stdin = JsonValue.Object(request).show()) {
+        Ok(o)  -> o
+        Err(e) -> return Err("JavaScript is read with Node, and `$node` does not run: ${e.message}; install Node 22 or later (https://nodejs.org), or name it with DOVY_NODE")
+    }
+    if not out.success {
+        return Err("reading JavaScript failed\n${out.stderr}")
+    }
+    let answer = match json.parse(out.stdout) {
+        Ok(v)  -> v
+        Err(e) -> return Err("reading JavaScript failed: ${e.message}")
+    }
+    let error = stringOf(answer.get("error"))
+    return if error != null then Err(error) else Ok(answer)
+}
+
+fun jsTexts(v: JsonValue?): List<String> {
+    var out: List<String> = []
+    for x in jsItems(v) {
+        out.add(stringOf(x) ?? "")
+    }
+    return out
+}
+
+fun jsItems(v: JsonValue?): List<JsonValue> = match v {
+    JsonValue.Array(items) -> items
+    else                   -> []
+}
+
+// Bind every module the unit's files import with `import js`
+// (`add_bindings`).
+internal fun addJsBindings(unit: BuildUnit): Result<Unit, String> {
+    let wanted = wantedOf(unit, "js", "js")
+    if wanted.isEmpty {
+        return Ok(Unit)
+    }
+    // One name is one binding: a file of the project's is the same one.
+    var i = 0
+    while i < unit.files.count {
+        let f = unit.files[i]
+        if f.text.contains("js") and not f.generated {
+            let scope = if i < unit.fileScope.count then unit.fileScope[i] else -1
+            for imp in foreignImportsOf(scanText(unit, i), f.script) {
+                for w in wanted {
+                    if imp.lang == "js" and w.scope == scope and w.target == imp.target and w.target.startsWith(".") and jsFolder(unit, w.first) != jsFolder(unit, i) {
+                        return Err("${shownOf(f)}: `import js \"${w.target}\"` names another file than in ${shownOf(unit.files[w.first])}, which is in another directory: import it in one of them")
+                    }
+                }
+            }
+        }
+        i += 1
+    }
+    let shown = shownOf(unit.files[wanted[0].first])
+    let dir = absolute(joinPath(unit.outDir, "js"))
+    var npm = dir
+    if unit.root != "" {
+        npm = match jsInstall(unit.root, null, unit.offline) {
+            Ok(n)  -> n
+            Err(e) -> return Err("$shown: `import js`: $e")
+        }
+    }
+    var imports: List<JsonValue> = []
+    for w in wanted {
+        imports.add(JsonValue.Object([
+            jsMember("target", w.target),
+            jsMember("package", jsBinding(unit, w)),
+            jsMember("from", jsFolder(unit, w.first)),
+        ]))
+    }
+    let request = [jsMember("do", "bind"), JsonMember("imports", JsonValue.Array(imports)), jsMember("npm", npm), jsMember("out", dir)]
+    let made = match jsAsk(dir, request) {
+        Ok(v)  -> v
+        Err(e) -> return Err("$shown: `import js`: $e")
+    }
+    var packages: List<(String, String, String)> = []
+    for p in jsItems(made.get("packages")) {
+        packages.add((stringOf(p.get("name")) ?? "", stringOf(p.get("version")) ?? "", stringOf(p.get("license")) ?? ""))
+    }
+    unit.js = JsModules(joinPath(dir, "modules"), jsTexts(made.get("modules")), jsTexts(made.get("files")), packages)
+    for w in wanted {
+        let package = jsBinding(unit, w)
+        let path = joinPath(dir, "$package.dovy")
+        let text = match fs.readText(path) {
+            Ok(t)  -> t
+            Err(e) -> return Err("cannot read $path: ${e.message}")
+        }
+        let file = SourceFile(path, text, package)
+        file.generated = true
+        file.display = "<js \"${w.target}\">"
+        unit.files.add(file)
+        if w.scope >= 0 {
+            unit.fileScope.add(w.scope)
+        }
+    }
+    return Ok(Unit)
+}
+
+// The package of a binding, in the project that imports it.
+fun jsBinding(unit: BuildUnit, w: Wanted): String {
+    let package = bindingPackage("js", w.target)
+    if w.scope >= 0 and w.scope < unit.scopes.count and unit.scopes[w.scope].prefix != "" {
+        return "${unit.scopes[w.scope].prefix}.$package"
+    }
+    return package
+}
+
+fun jsFolder(unit: BuildUnit, file: Int): String = absolute(parentOf(unit.files[file].path) ?? ".")
+
+// `[js-dependencies]` of the project at `root`, for npm: a range of
+// versions, or a folder of the project's (`manifest`).
+fun jsManifest(root: String): Result<List<JsonMember>, String> {
+    let path = joinPath(root, "dovy.toml")
+    let text = fs.readText(path).ok() ?? return Ok([])
+    let tree = match toml.parse(text) {
+        Ok(t)  -> t
+        Err(e) -> return Err("$path: ${e.message}")
+    }
+    let table = tableOf(tree) ?? return Ok([])
+    let deps = memberOf(table, "js-dependencies") ?? return Ok([])
+    let members = tableOf(deps) ?? return Err("$path: [js-dependencies] must be a table, like `\"chart.js\" = \"4.4\"`")
+    var out: List<JsonMember> = []
+    for m in members {
+        var range = ""
+        match m.value {
+            JsonValue.Str(s)     -> {
+                range = s
+            }
+            JsonValue.Object(of) -> {
+                let v = stringOf(memberOf(of, "version"))
+                let p = stringOf(memberOf(of, "path"))
+                if v != null and p == null {
+                    range = v
+                } else if p != null and v == null {
+                    range = "file:${absolute(joinPath(root, p))}"
+                }
+            }
+            else                 -> {}
+        }
+        if range == "" {
+            return Err("$path: JavaScript dependency `${m.key}` must be a version (\"4.4\") or a table with `version` or `path`")
+        }
+        out.add(jsMember(m.key, range))
+    }
+    out.sortWith { a, b -> compareBytes(a.key, b.key) }
+    return Ok(out)
+}
+
+// Install `[js-dependencies]` as `dovy.lock` pins them, and keep there what
+// npm resolved; `update` names packages to resolve again, all of them when
+// it is empty. The folder that holds `node_modules` (`install`).
+pub fun jsInstall(root: String, update: List<String>?, offline: Bool): Result<String, String> {
+    let npm = absolute(joinPath(joinPath(root, "target"), "js"))
+    let dependencies = jsManifest(root)?
+    let old = readLockOf(root) ?? writeLock([], "")
+    var own: List<Foreign> = []
+    var foreign: List<Foreign> = []
+    for f in parseForeign(old)? {
+        if f.kind == JS_KIND {
+            own.add(f)
+        } else {
+            foreign.add(f)
+        }
+    }
+    if dependencies.isEmpty and own.isEmpty {
+        return Ok(npm)
+    }
+    if not dependencies.isEmpty {
+        var locked: List<JsonValue> = []
+        for f in own {
+            if update == null or not update.isEmpty and not update.contains(f.name) {
+                locked.add(JsonValue.Object([
+                    jsMember("name", f.name),
+                    jsMember("version", f.version ?? ""),
+                    jsMember("source", f.source),
+                    jsMember("checksum", f.sha256 ?? ""),
+                ]))
+            }
+        }
+        let request = [
+            jsMember("do", "install"),
+            JsonMember("dependencies", JsonValue.Object(dependencies)),
+            JsonMember("locked", JsonValue.Array(locked)),
+            jsMember("npm", npm),
+            JsonMember("offline", JsonValue.Bool(offline)),
+        ]
+        for p in jsItems((jsAsk(npm, request)?).get("locked")) {
+            let f = Foreign(JS_KIND, stringOf(p.get("name")) ?? "", stringOf(p.get("source")) ?? "")
+            f.version = jsFilled(p.get("version"))
+            f.sha256 = jsFilled(p.get("checksum"))
+            foreign.add(f)
+        }
+    }
+    let new = writeLock(parseLock(old)?, writeForeign(foreign))
+    if new != old {
+        writeLockOf(root, new)?
+    }
+    return Ok(npm)
+}
+
+fun jsFilled(v: JsonValue?): String? {
+    let s = stringOf(v) ?? return null
+    return if s == "" then null else s
+}
+
+// `dovyc add --js chart.js[@4]`, or `--js --path js/lib`: written
+// into `[js-dependencies]`, resolved, locked and installed. What to say.
+internal fun addJsDependency(start: String, a: AddRequest, offline: Bool): Result<String, String> {
+    let root = findRoot(start)?
+    let tomlPath = joinPath(root, "dovy.toml")
+    let text = match fs.readText(tomlPath) {
+        Ok(t)  -> t
+        Err(e) -> return Err("cannot read dovy.toml: ${e.message}")
+    }
+    let path = a.path
+    if a.repo == null and path == null {
+        return Err("name a package of npm, such as `dovy add --js chart.js`")
+    }
+    let repo = a.repo ?? ""
+    let name = if repo.startsWith("js:") then repo.__slice(3, repo.byteCount) else repo
+    // Each entry: the package, what the manifest says of it, and what the
+    // command says.
+    var entries: List<(String, String, String)> = []
+    if path != null {
+        let about = json.parse(fs.readText(joinPath(joinPath(root, path), "package.json")).ok() ?? "").ok()
+        let own = stringOf(about?.get("name"))
+        if own == null {
+            return Err("$path has no package.json with a name: a folder is a package of npm's; a module of the project's own is imported by its file, `import js \"./$path/file.js\"`")
+        }
+        entries.add((own, inlineTable([("path", tomlString(path))]), path))
+    } else {
+        let dir = joinPath(os.tempDir(), "dovyc-js-${__wallNanos()}")
+        let answer = jsAsk(dir, [jsMember("do", "find"), jsMember("name", name)])
+        removeTree(dir)
+        let found = answer?
+        for p in [found, found.get("types") ?? JsonValue.Null] {
+            if not p.isNull {
+                let version = stringOf(p.get("version")) ?? ""
+                entries.add((stringOf(p.get("name")) ?? name, tomlString("^$version"), version))
+            }
+        }
+    }
+    let key = entries[0].0
+    if manifestHas(text, "js-dependencies", key)? {
+        return Err("`$key` is already a JavaScript dependency; remove it first with `dovy remove --js $key`")
+    }
+    var edited = text
+    var said: List<String> = []
+    for (k, entry, version) in entries {
+        if not manifestHas(edited, "js-dependencies", k)? {
+            edited = manifestWith(edited, "js-dependencies", rsTomlKey(k), entry)?
+        }
+        said.add("Added js $k $version")
+    }
+    cWrite(tomlPath, edited)?
+    match jsInstall(root, null, offline) {
+        Err(e) -> {
+            let _ = fs.writeText(tomlPath, text)
+            return Err(e)
+        }
+        else   -> {}
+    }
+    // The name an import binds: the last part of the target, up to a dot.
+    var bind = key.split("/").last ?? key
+    let dot = bind.__find(".", 0)
+    if dot >= 0 {
+        bind = bind.__slice(0, dot)
+    }
+    var alias = StringBuilder()
+    var i = 0
+    while i < bind.byteCount {
+        let b = bind.__byte(i)
+        let keep = (b >= 48 and b <= 57) or (b >= 65 and b <= 90) or (b >= 97 and b <= 122)
+        alias.append(if keep then bind.__slice(i, i + 1) else "_")
+        i += 1
+    }
+    let clean = alias.build()
+    let known = clean == bind and bind != "" and not isDigitAt(bind)
+    said.add("  use  import js \"$key\"${if known then "" else " as $clean"}")
+    return Ok(said.join("\n"))
+}
+
+fun isDigitAt(name: String): Bool = name.__byte(0) >= 48 and name.__byte(0) <= 57
+
+// `dovyc remove --js NAME`: the entry, and what it brought to the lock
+// file.
+pub fun removeJsDependency(start: String, name: String, offline: Bool): Result<String, String> {
+    let root = findRoot(start)?
+    let tomlPath = joinPath(root, "dovy.toml")
+    let text = match fs.readText(tomlPath) {
+        Ok(t)  -> t
+        Err(e) -> return Err("cannot read dovy.toml: ${e.message}")
+    }
+    let edited = manifestWithout(text, ["js-dependencies"], name)? ?? return Err("`$name` is not a JavaScript dependency")
+    cWrite(tomlPath, edited)?
+    let _ = jsInstall(root, null, offline)?
+    return Ok("Removed js $name")
+}

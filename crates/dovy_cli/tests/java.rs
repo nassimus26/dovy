@@ -284,6 +284,15 @@ fn a_java_library_is_published_over_http() {
 }
 
 #[test]
+fn a_java_library_is_bundled_for_maven_central() {
+    let Some(home) = jdk() else { return };
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = canonical(tmp.path());
+    let project = project(&dir);
+    central_bundle(std::path::Path::new(env!("CARGO_BIN_EXE_dovy")), &dir, &project, &home);
+}
+
+#[test]
 fn a_java_library_jar_carries_every_target() {
     // `[lib.java] targets`: each other target's library and JNI glue are
     // cross-built into the jar. Needs a dovy carrying linux-arm64's

@@ -2,13 +2,15 @@
 
 Dovy works with the code that already exists, and a library of another language is as easy to use as a Dovy package: one command adds it, one `import` uses it, with types the compiler checks. C libraries are called directly, with no glue code; Python modules are imported like Dovy packages, with a pinned interpreter shipped with the program; Rust crates are added by name and called safely, with no C layer written by anyone; Go packages are imported by their path and compiled into the program by the Go toolchain. Where Dovy has its own rewrite of a library, such as its deep-learning stack for PyTorch or `learn` for scikit-learn, the program gets the native one by itself. Dovy code can also be exported: as a Python extension module, or as C functions that C, C++, Rust or Go call.
 
-This guide covers choosing a bridge, calling Python, Python dependencies and threads, writing Python modules in Dovy, moving Python code to Dovy, calling C (functions, headers, structs, callbacks, memory), calling Rust, calling Go and Go calling Dovy, native Dovy libraries, and the pitfalls of each, with complete programs. The C programs are part of the compiler's test suite and print what is shown. The Python programs need a Python interpreter, so they are shown with the output of a run with CPython 3.12 and are checked by the interop tests.
+This guide covers choosing a bridge, calling Python, Python dependencies and threads, writing Python modules in Dovy, moving Python code to Dovy, calling C (functions, headers, structs, callbacks, memory), calling JavaScript, calling Java, calling Rust, calling Go and Go calling Dovy, native Dovy libraries, and the pitfalls of each, with complete programs. The C programs are part of the compiler's test suite and print what is shown. The Python programs need a Python interpreter, so they are shown with the output of a run with CPython 3.12 and are checked by the interop tests.
 
 ## Choosing a bridge
 
 | You have | Use | Cost per call |
 |---|---|---|
 | A Python library (NumPy, pandas, an SDK) | `dovy add --python pandas`, then `import py "pandas"` | A Python call: microseconds; data converted or lent |
+| A JavaScript module, in a page | `dovy add --js date-fns`, then `import js "date-fns"` | A call through the page |
+| A WebAssembly component, or an edge platform's API | Its `.wit` files in the folder `wit`, then `import wit "wasi:http/types"` | A direct call; strings and lists copied |
 | A Rust crate | `dovy add --rust serde_json`, then `import rust "serde_json"` | A direct call |
 | A library Dovy has rewritten (PyTorch, scikit-learn, psycopg, `requests`, Rust's `regex`) | The same `dovy add` and `import`: the native Dovy library is used | None: it is Dovy code |
 | Python code you own and want faster or typed | `dovy migrate --from python`, function by function | None once moved |
@@ -17,8 +19,8 @@ This guide covers choosing a bridge, calling Python, Python dependencies and thr
 | Dovy code that Python programs should use | A library with `[lib] type = "python"` and `@Export` | A Python call into native code |
 | Dovy code that C, C++ or Rust should call | `@Export("name")` with C types | A direct call |
 | Dovy code that Go should call | A C library with `[lib] go = "example.com/name"`: a Go package is written beside it | A cgo call |
-| A Java library (planned) | `[java-dependencies]`, then `import java "org.apache.pdfbox.pdmodel"` | A native call: the jar is compiled ahead of time by GraalVM Native Image, with no JVM; a JNI call into a JVM inside the program only for libraries Native Image cannot compile |
-| Dovy code that Java or Kotlin should call (planned, Phase 7) | A library with `[lib] type = "java"` and `@Export`: a jar over Java's Foreign Function and Memory API ([15.5](../spec/15-interop.md#155-java)) | A direct native call from the JVM |
+| A Java library | `dovy add --java org.apache.pdfbox:pdfbox`, then `import java "org.apache.pdfbox"` | About a microsecond; strings and lists copied |
+| Dovy code that Java or Kotlin should call | A library with `[lib] type = "java"` and `@Export`: a jar over Java's Foreign Function and Memory API ([15.5](../spec/15-interop.md#155-java)) | A direct native call from the JVM |
 
 ## Calling Python
 
@@ -393,12 +395,12 @@ fun square(x: c.Int): c.Int = x * x
 /// `values` in C memory, sorted by `order`, read back.
 fun sorted(values: List<Int>, order: @Convention(C) (Ptr<Unit>?, Ptr<Unit>?) -> c.Int): List<Int> = unsafe {
     let n = values.count
-    let p = stdlib.calloc(u64(n), 8) ?? return []
+    let p = stdlib.calloc(c.Size(n), 8) ?? return []
     let q = p.cast<i64>()
     for i in 0..<n {
         q.offset(i).write(values[i])
     }
-    stdlib.qsort(p, u64(n), 8, order)
+    stdlib.qsort(p, c.Size(n), 8, order)
     var out: List<Int> = []
     for i in 0..<n {
         out.add(q.offset(i).read())
@@ -467,6 +469,118 @@ $ dovy add --c --git https://github.com/madler/zlib --tag v1.3.1
 `--header` names the header when it is not called after the library, and `dovy remove --c sqlite3` takes the library out again.
 
 C libraries come from the system, vcpkg, Conan or a Git repository, for the host and for other targets, pinned in `dovy.lock`. Variadic functions (`printf`), calls from C threads into Dovy, and inline functions of headers (compiled by clang) are supported.
+
+### C in WebAssembly
+
+The same program builds for a page (`--target wasm32-web`) and for WASI (`--target wasm32-wasi`), with its C libraries compiled from source and linked in. That needs C's library for WebAssembly, once: `apt install wasi-libc`, or the `sysroot` of wasi-sdk.
+
+An address has 32 bits there, and so has C's `size_t`. Convert with the C type's own name, and the code builds everywhere:
+
+```kotlin dovy
+import c "stdlib.h"
+
+fun main() {
+    let count = 10
+    unsafe {
+        let p = stdlib.calloc(c.Size(count), 8) ?? fail("no memory")
+        print(p.cast<i64>().offset(count - 1).read())
+        stdlib.free(p)
+    }
+}
+```
+
+```text
+0
+```
+
+## Calling JavaScript
+
+In a page (`--target wasm32-web`), the `dom` package is the page itself, typed:
+
+```kotlin dovy preview
+import dom.{document}
+
+fun main() {
+    let title = document.createElement("h1")
+    title.textContent = "Hello from Dovy"
+    title.setOnclick { event -> title.textContent = "Clicked at ${event.clientX}" }
+    document.body.append(title)
+}
+```
+
+`import js` uses an ES module: a file of your project, or a package of npm.
+
+```kotlin
+import js "./shapes.js"
+import js "date-fns" as dates
+
+fun main() {
+    print(shapes.area(2.5, 4.0))
+    print(dates.isWeekend(browser.window().get("Date").construct().orFail("no date")))
+}
+```
+
+```console
+$ dovy add --js date-fns                          # a package of npm
+$ dovy build --target wasm32-web app.dovy
+```
+
+The types come from TypeScript's declarations: `shapes.d.ts` beside the file, or those of the package. `number` is `f64`, `T | null` is `T?`, a `Promise` is waited for and gives a `Result`, a class is a class (`shapes.Shape.new("round")`), and a function you pass is called back.
+
+<details><summary>Read more</summary>
+
+- A module without declarations works too: its functions take any value and give a `Js`, the type of the `browser` package that holds a value of JavaScript.
+- What JavaScript throws is a failure with the function's name; a rejected promise is an `Err`.
+- The build copies every module the program reaches into `app.modules/`, beside `app.js`. Serve the folder as it is: no bundler is needed.
+- npm resolves the packages, and `dovy.lock` pins each with its hash. Node 22 or later must be installed.
+- A package with only a CommonJS build can't be loaded by a page; `dovy` says so. Many have an ES module build under another name, such as `lodash-es`.
+
+</details>
+
+## Calling Java
+
+```console
+$ dovy add --java org.apache.pdfbox:pdfbox
+Added java pdfbox org.apache.pdfbox:pdfbox:3.0.3
+  use  import java "org.apache.pdfbox"
+```
+
+```kotlin
+import java "org.apache.pdfbox" as pdf
+import java "org.apache.pdfbox.text" as text
+import java "java.time" as time
+
+fun words(path: String): Result<String> {
+    use doc = pdf.Loader.loadPDF(path)?
+    return text.PDFTextStripper.new().getText(doc)
+}
+
+fun main() {
+    print(time.LocalDate.now().plusMonths(1))
+    print(words("report.pdf").orFail("no text"))
+}
+```
+
+You need no Java on your machine: `dovy` fetches a JDK once. While you develop, the libraries run in a JVM inside your program. `dovy build --release` compiles them with GraalVM Native Image into a library beside the executable, with no JVM; ship the folder `lib` with it.
+
+- `Circle.new(2.0)` is Java's `new Circle(2.0)`; methods and static methods have their names.
+- A method that `throws` a checked exception gives a `Result`; any other exception is a failure.
+- `AutoCloseable` objects work with `use`, enums with `match`, and a Dovy function goes where Java takes a functional interface.
+
+<details><summary>Read more</summary>
+
+- Overloads get names of their own: `append("a")`, `appendInt(3)`. The plain name is the one with the fewest parameters.
+- A result that is null where Java says nothing is a failure; `findOrNull("x")` gives `T?`.
+- To write an interface in Dovy: `Listener.new(started = { name -> print(name) }, finished = { n -> n > 2 })`.
+- A nested class `Outer.Inner` is `OuterInner`. A class of a package you didn't import is a `JavaObject`; `Circle.cast(x)` gives a `Circle?`.
+- **A release says that a class is not found:** the library reaches it by its name. Run the development build once with `DOVY_JAVA_CONFIG=java-config`, and build the release again. Keep the folder with your code.
+- **A library that makes classes while it runs** needs a JVM in the release too: `mode = "jvm"` under `[java]` in `dovy.toml` ships a small one.
+- A jar of your own: `dovy add --java --path libs/geo.jar`. Another repository: `repositories = ["https://..."]` under `[java]`.
+- `jdk = "system"` under `[java]` uses the JDK of `JAVA_HOME`, Java 24 or newer; a release then needs GraalVM there.
+
+All the rules: [Using Java libraries](../spec/15-interop.md#using-java-libraries).
+
+</details>
 
 ## Calling Rust
 
@@ -550,6 +664,19 @@ The generated package, in `target/<profile>/rust/`, ends with the list of what i
 Rust does not have to be installed. `[rust] version = "1.100"` asks for a release: the installed Rust is used when it is that one, else `dovy` downloads it from Rust's own server, once, into `~/.dovy/cache/rust`, with the standard library of the target. Every archive is checked, and `dovy.lock` pins the exact release for every machine. Nothing else on the machine changes. `"system"` uses the installed Rust, and with no `[rust]` table the installed one is used when there is one. `RUSTUP_DIST_SERVER` names a mirror, as for rustup.
 
 `dovy build --target linux-x64-musl` builds the crates for that target too, and gives the C compiler of the target to the build scripts that compile C.
+
+### In WebAssembly
+
+The same `import rust` works with `--target wasm32-web` and `--target wasm32-wasi`, panics included: they fail the calling fiber, and the program goes on. The first build of a project takes about 20 seconds more, because Rust's own standard library is compiled with the crates.
+
+| | In a page (`wasm32-web`) | Under WASI (`wasm32-wasi`) |
+| --- | --- | --- |
+| Files, clock, environment of Rust's `std` | None: they give an error or panic | Yes |
+| Random numbers (`rand`, `uuid`) | Yes; `uuid` needs its feature `rng-getrandom` | Yes |
+| `async fn`, Tokio | Runs to its end in the call; no timers | Runs to its end in the call, with timers |
+| Threads of Rust | None | None |
+
+For the time in a page, call Dovy's own `Instant.now()` and pass it to the crate. A crate that calls the page itself, through `web-sys` or `js-sys`, cannot be linked; use [`import js`](#calling-javascript) or the package `dom` for that.
 
 ### Rust dependencies
 
@@ -665,6 +792,104 @@ func main() {
 ```
 
 The Go program's `go.mod` requires `example.com/mathlib` with a `replace` to the `go/mathlib` folder `dovy build` wrote. Calls may come from any goroutine; each runs on a fiber of Dovy's pool.
+
+## WebAssembly components
+
+A component is a WebAssembly program that says, in a language of its own named WIT, what it needs and what it gives. Programs in Rust, Go, Python or Dovy call each other through it, and edge platforms and plugin hosts run them. `import wit` uses an interface, and `@Export` gives one:
+
+```kotlin
+import wit "wasi:http/types"
+
+@Export("wasi:http/incoming-handler#handle")
+pub fun handle(request: types.IncomingRequest, out: types.ResponseOutparam) {
+    let response = types.OutgoingResponse.new(types.Fields.new())
+    let body = response.body().orFail("a new response has a body")
+    types.ResponseOutparam.set(out, Ok(response))
+    let stream = body.write().orFail("a new body has a stream")
+    _ = stream.blockingWriteAndFlush("hello from ${request.pathWithQuery() ?? "/"}\n".bytes())
+    stream.close()
+    _ = types.OutgoingBody.finish(body, null)
+}
+
+fun main() {}
+```
+
+```console
+$ dovy build --target wasm32-wasi -o hello.wasm .
+$ wasmtime serve -S cli hello.wasm
+$ curl http://localhost:8080/abc
+hello from /abc
+```
+
+The interfaces of WASI 0.2 come with `dovy`: files, clocks, random numbers, sockets, HTTP. For others, put their `.wit` files into the project's `wit` folder.
+
+<details><summary>Read more</summary>
+
+- To call another component, import its interface and join the two programs with a tool such as `wac plug app.wasm --plug shapes.wasm -o whole.wasm`.
+- A record is a `value`, a variant an `enum`, a `result` a `Result`, a resource a class with `close()`. Names are written as in Dovy: `path-with-query` is `pathWithQuery`. The [whole table](https://dovy.cc/spec/23-targets-and-execution.html) is in the specification.
+- A program that listens on its own needs no interface: `net` and `http` work under WASI too, where the host allows it: `wasmtime run -S inherit-network,allow-ip-name-lookup app.wasm`.
+- An interface is given whole. `dovy` names the functions that are missing, and you can't yet give one that defines a resource.
+
+</details>
+
+## Calling Dovy from Java and Kotlin
+
+A project with `[lib] type = "java"` builds a jar that Java and Kotlin use as any other. Its `@Export` functions are static methods, an exported `value` is a record, and a function type takes a lambda.
+
+```toml
+[package]
+name = "textkit"
+version = "1.0.0"
+
+[lib]
+type = "java"
+
+[lib.java]
+group = "com.acme"
+artifact = "textkit"
+```
+
+```kotlin dovy
+@Export
+pub fun keep(words: List<String>, test: (String) -> Bool): List<String> = words.filter(test)
+
+@Export
+pub fun length(word: String): Int = word.count
+```
+
+`dovy build --release` writes `target/release/java/textkit-1.0.0.jar`, which holds the classes and the native library:
+
+```java
+List<String> longer = Textkit.keep(List.of("a", "bb"), w -> Textkit.length(w) > 1);   // [bb]
+```
+
+- An `Err` is thrown as `TextkitException`, a failure as `TextkitFailure`; what a lambda throws comes back to its caller.
+- Any Java thread may call, virtual ones included, and a lambda may call the library again.
+- `release = 17` under `[lib.java]` serves Java 17 to 21 and Android; without it the jar needs Java 22.
+
+`dovy publish --maven` puts the jar, its sources and its Javadoc in your local Maven repository, or in the one `--repository` names.
+
+<details>
+<summary>Publishing on Maven Central</summary>
+
+Say what the library is; Central refuses one without these:
+
+```toml
+[package]
+description = "Splits text into words"
+license = "MIT"
+repository = "github.com/acme/textkit"
+
+[lib.java]
+group = "com.acme"                                  # a namespace you own there
+developers = ["Ada Lovelace <ada@acme.example>"]
+```
+
+Then `dovy publish --maven --bundle` writes one zip of the files signed with `gpg`, to upload yourself, and `dovy publish --maven --repository central` sends it, with a user token in `DOVY_MAVEN_USERNAME` and `DOVY_MAVEN_PASSWORD`. Nothing is public until you press *Publish* on [central.sonatype.com](https://central.sonatype.com).
+
+</details>
+
+More: [Exposing Dovy to Java](../spec/15-interop.md#exposing-dovy-to-java).
 
 ## Native Dovy libraries first
 

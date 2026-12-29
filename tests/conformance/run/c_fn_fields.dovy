@@ -5,8 +5,8 @@
 // `field(args)` inside `unsafe`, and, being addresses of code, safe to
 // share, so a value holding them can be used from `async` blocks.
 
-@Foreign("labs")
-unsafe fun labs(x: i64): i64
+@Foreign("imaxabs")
+unsafe fun imaxabs(x: i64): i64
 
 @Foreign("llabs")
 unsafe fun llabs(x: i64): i64
@@ -18,11 +18,11 @@ class Holder(f: @Convention(C) (i64) -> i64) {
 }
 
 fun main() {
-    let t = Table(labs, llabs)
+    let t = Table(imaxabs, llabs)
     print(unsafe { t.first(-5) + t.second(-6) })
     let tasks = [async { unsafe { t.first(-7) } }, async { unsafe { t.second(-8) } }]
     for task in tasks {
         print(await task)
     }
-    print(Holder(labs).call(-3))
+    print(Holder(imaxabs).call(-3))
 }

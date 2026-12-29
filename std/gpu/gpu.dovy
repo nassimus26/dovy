@@ -135,7 +135,7 @@ fun cpuBlockOf(state: Int, what: String): (CpuBlock, Ptr<Int>) {
 /// A CPU thread's cell, two `Int`s.
 fun threadCell(): Ptr<Int> {
     unsafe {
-        let p = malloc(u64(16)) ?? fail("out of memory")
+        let p = malloc(c.Size(16)) ?? fail("out of memory")
         return p.cast<Int>()
     }
 }
@@ -161,7 +161,7 @@ internal shared class CpuBlock(var size: Int, pub let fibers: Bool) {
             }
             return regions[k]
         }
-        let p = unsafe { malloc(u64(max(bytes, 1))) } ?? fail("out of memory")
+        let p = unsafe { malloc(c.Size(max(bytes, 1))) } ?? fail("out of memory")
         for i in 0..<bytes {
             unsafe { p.offset(i).write(u8(0)) }
         }
@@ -312,7 +312,7 @@ pub value CudaInfo(computeCapability: Capability)
 /// The size of one `T` in bytes.
 fun sizeOf<T: CLayout>(): Int {
     unsafe {
-        let p = (malloc(u64(16)) ?? fail("out of memory")).cast<T>()
+        let p = (malloc(c.Size(16)) ?? fail("out of memory")).cast<T>()
         let n = p.offset(1).address - p.address
         free(p.cast<u8>())
         return n
@@ -322,7 +322,7 @@ fun sizeOf<T: CLayout>(): Int {
 /// The address `address` as a pointer to `T`.
 internal fun pointerAt<T: CLayout>(address: Int): Ptr<T> {
     unsafe {
-        let cell = malloc(u64(8)) ?? fail("out of memory")
+        let cell = malloc(c.Size(8)) ?? fail("out of memory")
         cell.cast<Int>().write(address)
         let p = cell.cast<Ptr<T>>().read()
         free(cell)
@@ -333,7 +333,7 @@ internal fun pointerAt<T: CLayout>(address: Int): Ptr<T> {
 internal fun cString(text: String): Ptr<u8> {
     let bytes = text.bytes().toList()
     unsafe {
-        let p = malloc(u64(bytes.count + 1)) ?? fail("out of memory")
+        let p = malloc(c.Size(bytes.count + 1)) ?? fail("out of memory")
         for i in 0..<bytes.count {
             p.offset(i).write(bytes[i])
         }
@@ -599,7 +599,7 @@ pub class Device(pub backend: Backend, driver: Cuda?) {
         }
         let n = if bytes > 0 { bytes } else { 1 }
         unsafe {
-            let p = malloc(u64(n)) ?? fail("out of memory")
+            let p = malloc(c.Size(n)) ?? fail("out of memory")
             for i in 0..<n {
                 p.offset(i).write(u8(0))
             }
@@ -695,7 +695,7 @@ pub class Device(pub backend: Backend, driver: Cuda?) {
         if backend != Backend.Cpu {
             return Err(GpuError("$name is planned or not bound: it holds no memory"))
         }
-        let p = unsafe { malloc(u64(size)) } ?? return Err(GpuError("out of memory: $size bytes"))
+        let p = unsafe { malloc(c.Size(size)) } ?? return Err(GpuError("out of memory: $size bytes"))
         return Ok(p.address)
     }
 
@@ -873,7 +873,7 @@ pub class Device(pub backend: Backend, driver: Cuda?) {
         }
         unsafe {
             let bytes = 8 * names.count
-            let host = (malloc(u64(bytes)) ?? fail("out of memory")).cast<Int>()
+            let host = (malloc(c.Size(bytes)) ?? fail("out of memory")).cast<Int>()
             if d != null {
                 let copied = d.toHost(host.address, work.cells, bytes)
                 if copied != "" {
@@ -931,7 +931,7 @@ pub class Device(pub backend: Backend, driver: Cuda?) {
         let blocks = (threads + size - 1) / size
         for b in 0..<blocks {
             let count = min(size, threads - b * size)
-            let key = unsafe { malloc(u64(8)) } ?? fail("out of memory")
+            let key = unsafe { malloc(c.Size(8)) } ?? fail("out of memory")
             let state = CpuBlock(count, syncs)
             cpuBlocks.set(key.address, state)
             var failed: (Int, String)? = null
@@ -1229,7 +1229,7 @@ pub class GpuBuffer<T: CLayout>(pub device: Device, address: Int, pub count: Int
         let size = sizeOf<T>()
         if device.onDriver {
             unsafe {
-                let host = malloc(u64(n * size + 1)) ?? fail("out of memory")
+                let host = malloc(c.Size(n * size + 1)) ?? fail("out of memory")
                 let copied = device.driverOf().toHost(host.address, address + from * size, n * size)
                 if copied != "" {
                     free(host)
@@ -1268,7 +1268,7 @@ pub class GpuBuffer<T: CLayout>(pub device: Device, address: Int, pub count: Int
         let size = sizeOf<T>()
         if device.onDriver {
             unsafe {
-                let host = malloc(u64(values.count * size + 1)) ?? fail("out of memory")
+                let host = malloc(c.Size(values.count * size + 1)) ?? fail("out of memory")
                 let p = host.cast<T>()
                 for i in 0..<values.count {
                     p.offset(i).write(values[i])
@@ -1349,7 +1349,7 @@ pub class Args() : Closeable {
         let room = (sizeOf<T>() + 15) / 16 * 16
         if next + room > end {
             let bytes = max(room, ARGS_BLOCK)
-            next = unsafe { malloc(u64(bytes)) ?? fail("out of memory") }.address
+            next = unsafe { malloc(c.Size(bytes)) ?? fail("out of memory") }.address
             end = next + bytes
             if blocks.isEmpty {
                 cells.reserve(32)
@@ -1442,7 +1442,7 @@ class Cuda(table: Ptr<u8>, context: Ptr<Unit>?, pub name: String, pub major: Int
             if lib == null {
                 return Err(GpuError("no ROCm: libamdhip64 is not installed"))
             }
-            let table = malloc(u64(8 * (hipNames.count + 1))) ?? fail("out of memory")
+            let table = malloc(c.Size(8 * (hipNames.count + 1))) ?? fail("out of memory")
             for i in 0..<hipNames.count {
                 let f = dlsym(lib, cString(hipNames[i]))
                 if f == null {
@@ -1453,7 +1453,7 @@ class Cuda(table: Ptr<u8>, context: Ptr<Unit>?, pub name: String, pub major: Int
             table.cast<Int>().offset(HIP_SLOT).write(1)
             let initialize = table.cast<CuInitFn>().offset(0).read()
             check(table, initialize(u32(0)), "hipInit")?
-            let cell = malloc(u64(272)) ?? fail("out of memory")
+            let cell = malloc(c.Size(272)) ?? fail("out of memory")
             let deviceGet = table.cast<CuDeviceGetFn>().offset(1).read()
             check(table, deviceGet(cell, 0), "hipDeviceGet")?
             let device = cell.cast<c.Int>().read()
@@ -1477,7 +1477,7 @@ class Cuda(table: Ptr<u8>, context: Ptr<Unit>?, pub name: String, pub major: Int
             if lib == null {
                 return Err(GpuError("no CUDA driver: libcuda is not installed"))
             }
-            let table = malloc(u64(8 * (cuNames.count + 1))) ?? fail("out of memory")
+            let table = malloc(c.Size(8 * (cuNames.count + 1))) ?? fail("out of memory")
             table.cast<Int>().offset(HIP_SLOT).write(0)
             for i in 0..<cuNames.count {
                 let f = dlsym(lib, cString(cuNames[i]))
@@ -1488,7 +1488,7 @@ class Cuda(table: Ptr<u8>, context: Ptr<Unit>?, pub name: String, pub major: Int
             }
             let initialize = table.cast<CuInitFn>().offset(0).read()
             check(table, initialize(u32(0)), "cuInit")?
-            let cell = malloc(u64(272)) ?? fail("out of memory")
+            let cell = malloc(c.Size(272)) ?? fail("out of memory")
             let deviceGet = table.cast<CuDeviceGetFn>().offset(1).read()
             check(table, deviceGet(cell, 0), "cuDeviceGet")?
             let device = cell.cast<c.Int>().read()
@@ -1535,7 +1535,7 @@ class Cuda(table: Ptr<u8>, context: Ptr<Unit>?, pub name: String, pub major: Int
         current()?
         unsafe {
             let set = table.cast<CuMemsetFn>().offset(12).read()
-            return check(table, set(u64(address), u8(0), u64(bytes)), "cuMemsetD8")
+            return check(table, set(u64(address), u8(0), c.Size(bytes)), "cuMemsetD8")
         }
     }
 
@@ -1543,9 +1543,9 @@ class Cuda(table: Ptr<u8>, context: Ptr<Unit>?, pub name: String, pub major: Int
     internal fun allocRaw(bytes: Int): Result<Int, GpuError> {
         current()?
         unsafe {
-            let cell = malloc(u64(8)) ?? fail("out of memory")
+            let cell = malloc(c.Size(8)) ?? fail("out of memory")
             let allocate = table.cast<CuMemAllocFn>().offset(8).read()
-            let status = allocate(cell, u64(if bytes > 0 { bytes } else { 1 }))
+            let status = allocate(cell, c.Size(if bytes > 0 { bytes } else { 1 }))
             let address = cell.cast<Int>().read()
             free(cell)
             check(table, status, "cuMemAlloc")?
@@ -1571,7 +1571,7 @@ class Cuda(table: Ptr<u8>, context: Ptr<Unit>?, pub name: String, pub major: Int
         }
         unsafe {
             let copy = table.cast<CuMemcpyHtoDFn>().offset(10).read()
-            return said(table, copy(u64(device), pointerAt<u8>(host), u64(bytes)), "cuMemcpyHtoD")
+            return said(table, copy(u64(device), pointerAt<u8>(host), c.Size(bytes)), "cuMemcpyHtoD")
         }
     }
 
@@ -1582,7 +1582,7 @@ class Cuda(table: Ptr<u8>, context: Ptr<Unit>?, pub name: String, pub major: Int
         }
         unsafe {
             let copy = table.cast<CuMemcpyDtoHFn>().offset(11).read()
-            return said(table, copy(pointerAt<u8>(host), u64(device), u64(bytes)), "cuMemcpyDtoH")
+            return said(table, copy(pointerAt<u8>(host), u64(device), c.Size(bytes)), "cuMemcpyDtoH")
         }
     }
 
@@ -1626,7 +1626,7 @@ class Cuda(table: Ptr<u8>, context: Ptr<Unit>?, pub name: String, pub major: Int
         }
         let known = modules[key]
         unsafe {
-            let cell = malloc(u64(8)) ?? fail("out of memory")
+            let cell = malloc(c.Size(8)) ?? fail("out of memory")
             var module: Ptr<Unit>? = null
             if known != null {
                 module = known
@@ -1674,7 +1674,7 @@ class Cuda(table: Ptr<u8>, context: Ptr<Unit>?, pub name: String, pub major: Int
         args.value(failed)
         let blocks = (threads + block - 1) / block
         unsafe {
-            let params = malloc(u64(8 * args.count + 8)) ?? fail("out of memory")
+            let params = malloc(c.Size(8 * args.count + 8)) ?? fail("out of memory")
             for i in 0..<args.count {
                 params.cast<Int>().offset(i).write(args.address(i))
             }
@@ -1693,7 +1693,7 @@ fun describeStatus(table: Ptr<u8>, status: c.Int): String {
             let p = text(status)
             return if p == null { "HIP error $status" } else { String.fromC(p) }
         }
-        let cell = malloc(u64(8)) ?? fail("out of memory")
+        let cell = malloc(c.Size(8)) ?? fail("out of memory")
         cell.cast<Int>().write(0)
         let text = table.cast<CuErrorStringFn>().offset(14).read()
         _ = text(status, cell)
@@ -1715,7 +1715,7 @@ fun check(table: Ptr<u8>, status: c.Int, what: String): Result<Unit, GpuError> {
 internal fun decodeBase64(text: String): Ptr<u8> {
     let bytes = text.bytes().toList()
     unsafe {
-        let out = malloc(u64(bytes.count / 4 * 3 + 4)) ?? fail("out of memory")
+        let out = malloc(c.Size(bytes.count / 4 * 3 + 4)) ?? fail("out of memory")
         var at = 0
         var acc = 0
         var bits = 0

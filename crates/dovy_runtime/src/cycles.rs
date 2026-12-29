@@ -72,6 +72,8 @@ pub struct State {
     /// Garbage cycles that hold an object to close were found, and wait for
     /// a place where a `close()` may run (`collect`).
     waiting: bool,
+    /// The object whose `close()` runs because its cycle is garbage.
+    closing: *mut u8,
     /// How many candidates start a collection: more than `THRESHOLD` when
     /// that many wait.
     limit: usize,
@@ -79,7 +81,14 @@ pub struct State {
 
 impl State {
     pub const fn new() -> Self {
-        State { roots: Blocks::new(), found: Blocks::new(), collecting: false, waiting: false, limit: THRESHOLD }
+        State {
+            roots: Blocks::new(),
+            found: Blocks::new(),
+            collecting: false,
+            waiting: false,
+            closing: core::ptr::null_mut(),
+            limit: THRESHOLD,
+        }
     }
 }
 
@@ -88,6 +97,11 @@ fn state() -> &'static mut State {
     // SAFETY: each fiber's state is used only by that fiber, and no
     // reference to it is held across a call that takes another.
     unsafe { &mut *crate::fiber::cycles() }
+}
+
+/// Whether the `close()` of `b` runs because its cycle is garbage.
+pub(crate) fn closing(b: *mut u8) -> bool {
+    state().closing == b
 }
 
 /// Take over the candidates of `from`, a finished fiber's collector whose
@@ -516,7 +530,9 @@ fn free_white(white: &Blocks, kids: &mut Blocks) {
                 && let Some(close) = (*info).close
             {
                 crate::fiber::shield(1);
+                state().closing = b;
                 close(header(b));
+                state().closing = core::ptr::null_mut();
                 crate::fiber::shield(-1);
                 crate::effect_gone();
             }
