@@ -396,13 +396,17 @@ pub value List<T>() : Growable<T>, Buildable<T> {
     }
 
     /// Removes the elements `predicate` holds for, keeping the order of the
-    /// others.
+    /// others. It fails when `predicate` adds elements to this list or
+    /// removes some.
     pub mut fun removeWhere(predicate: (T) -> Bool) {
+        let size = count
         var kept = 0
         var i = 0
-        while i < count {
+        while i < size {
             let e = get(i)
-            if not predicate(e) {
+            let remove = predicate(e)
+            require(count == size, "the list was changed while `removeWhere` read it")
+            if not remove {
                 set(kept, e)
                 kept += 1
             }

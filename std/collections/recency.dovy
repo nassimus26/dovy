@@ -7,7 +7,8 @@
 /// without moving. With a `capacity`, putting a new key into a full map
 /// evicts the least recently used entry and passes it to `onEvict`: an LRU
 /// cache with no class to write. `onEvict` is a `shared` function so that
-/// a map holding one can still be kept in a `shared class`.
+/// a map holding one can still be kept in a `shared class`. A put fails
+/// when `onEvict` puts another entry in the room made for it.
 ///
 /// Entries live in parallel lists linked into a doubly linked list by
 /// position; a `Map` finds a key's position. A removed entry's place is
@@ -90,6 +91,7 @@ pub value RecencyMap<K: Hash, V>(
             if index.containsKey(key) {
                 return put(key, value)
             }
+            require(ks.count < capacity, "`onEvict` filled the map that made room")
         }
         let at = ks.count
         ks.add(key)
