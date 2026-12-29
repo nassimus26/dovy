@@ -1,0 +1,13 @@
+// 33.4: a replay gives again what was recorded. Here two tasks of the root scope
+// still run when `main` returns, and one of them has just started another.
+fun main() {
+    TaskScope.root.spawn {
+        TaskScope.root.spawn {
+        }
+    }
+    TaskScope.root.spawn {
+        while true {
+            checkCancelled()
+        }
+    }
+}
