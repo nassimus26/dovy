@@ -149,6 +149,14 @@ fun bump(s: inout Span): Int {
     return 1
 }
 
+// What the compiler learns of a list for its warnings refuses no call.
+fun few(xs: List<Int>, below: Int): List<Int> {
+    if xs.isEmpty {
+        return xs
+    }
+    return xs.filter { it < below }
+}
+
 fun main() {
     let far = some(3)
     var s = Span(1, 5)
@@ -217,6 +225,7 @@ fun main() {
     print([1, 2, 5].third())
     tried { [1].filter { it < far }.second() }
     tried { [1].filter { it < far }.third() }
+    tried { few([1], far).second() }
     print(8.half())
     tried { far.half() }
     let none: Span? = if far > 5 then s else null

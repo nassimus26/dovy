@@ -1045,6 +1045,8 @@ internal shared class OpenConnections(patience: Int = 0) {
     var next = 0
     // The routes with large answers, and about how large they are.
     var large = Map<String, Int>()
+    // The routes that have answered at least once.
+    var known = Set<String>()
     var conns = Map<Int, TcpStream>()
     var busy = Map<Int, Bool>()
     var closing = false
@@ -1060,21 +1062,21 @@ internal shared class OpenConnections(patience: Int = 0) {
         return next
     }
 
-    // Whether a route is known for large answers.
-    internal get hasLarge: Bool = not large.isEmpty
-
     // How large an answer of `route` may be: 0 when it is not known for
-    // large ones.
-    internal fun sizeOf(route: String): Int = large[route] ?? 0
+    // large ones, and null when it never answered.
+    internal fun sizeOf(route: String): Int? {
+        return large[route] ?? if known.contains(route) { 0 } else { null }
+    }
 
     // `route` gave an answer of `n` bytes. The size it is known for goes
     // down slowly.
     internal fun noteAnswer(route: String, n: Int) {
-        let known = large[route] ?? 0
-        let size = max(n, known - known / 8)
+        known.add(route)
+        let before = large[route] ?? 0
+        let size = max(n, before - before / 8)
         if size >= LARGE_ANSWER {
             large[route] = size
-        } else if known > 0 {
+        } else if before > 0 {
             _ = large.remove(route)
         }
     }

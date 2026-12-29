@@ -66,6 +66,109 @@ fun lists(xs: List<Int>, names: Names) {
     if ys.count >= 1 { print("one") }
 }
 
+// Some elements of a list are no more than all of them, and a loop over a
+// list runs only when it has one.
+fun some(xs: List<Int>, n: Int) {
+    let even = xs.filter { it % 2 == 0 }
+    if even.count > xs.count { print("never") } // warned
+    if even.isEmpty { print("maybe") }
+    let top = xs.take(3)
+    if top.count > 3 { print("never") } // warned
+    if top.count == 3 { print("maybe") }
+    let few = xs.take(n)
+    if few.count > n { print("n is below 0") }
+    for x in xs {
+        if xs.isEmpty { print("never") } // warned
+        if x > 0 { print("maybe") }
+    }
+    if xs.any({ it > 3 }) {
+        if xs.isEmpty { print("never") } // warned
+        if xs.any({ it > 3 }) { print("asked again") }
+    }
+    var left = xs
+    for x in left {
+        left = left.drop(1)
+        if left.isEmpty { print(x) }
+    }
+}
+
+// A text made of others is as long as they are together.
+fun joined(s: String, n: Int) {
+    let line = s + "x"
+    if line.isEmpty { print("never") } // warned
+    let shown = "$s: $n"
+    if shown.byteCount < 2 { print("never") } // warned
+    if shown.byteCount > 5 { print("maybe") }
+    let same = "$s$s"
+    if same.isEmpty { print("maybe") }
+    let digits = "$n"
+    if digits.isEmpty { print("not known here") }
+}
+
+// After `n ?? return`, `n` is not null.
+fun given(n: Int?, k: Int?): Int {
+    let m = n ?? return 0
+    if n != null { print("given") } // warned
+    let j = k ?? 5
+    if k != null { print("maybe") }
+    return m + j
+}
+
+fun labelled(n: Int) {
+    let s = "$n items"
+    if s.isEmpty { print("never") } // warned
+}
+
+// The body of a loop runs for an element.
+fun each(xs: List<Int>) {
+    for x in xs {
+        if xs.isEmpty { print(x) } // warned
+    }
+    if xs.isEmpty { print("maybe") }
+}
+
+// The same in a function whose result is followed for its callers.
+fun followed(xs: List<Int>, m: Map<String, Int>, k: String, n: Int): Int {
+    var sum = 0
+    for x in xs {
+        if xs.isEmpty { print("never") } // warned
+        sum += x
+    }
+    if xs.isEmpty { print("maybe") }
+    let s = "$n items"
+    if s.isEmpty { print("never") } // warned
+    if m.containsKey(k) {
+        if m.containsKey(k) { print("again") } // warned
+    }
+    return sum
+}
+
+// A yes of `contains` or `startsWith` stays one while nothing changes.
+fun members(m: Map<String, Int>, xs: List<Int>, s: String, k: String, x: Int) {
+    if m.containsKey(k) {
+        if m.containsKey(k) { print("again") } // warned
+        if m.isEmpty { print("never") } // warned
+        if m.containsKey("b") { print("another") }
+    }
+    if xs.contains(x) and not xs.isEmpty { print("one") } // warned
+    if not xs.contains(3) {
+        if xs.contains(3) { print("never") } // warned
+        if xs.isEmpty { print("maybe") }
+    }
+    if s.startsWith("ab") and s.byteCount >= 2 { print("two") } // warned
+    if s.contains(k) and not s.isEmpty { print("maybe") }
+    var seen = Set<Int>()
+    if not seen.contains(x) {
+        seen.add(x)
+        if seen.contains(x) { print("now") }
+    }
+    var y = x
+    if xs.contains(y) {
+        y += 1
+        if xs.contains(y) { print("the next") }
+    }
+}
+
 fun numbers(port: Port, n: Int, u: u32) {
     if port > 0 { print("yes") } // warned
     if port is Port { print("yes") } // warned
@@ -292,6 +395,10 @@ class Server(@Range(1..65535) port: Int, let name: String) {
 }
 
 fun main() {
+    joined("a", 1)
+    some([1, 2], 3)
+    print(given(1, 2))
+    members([:], [1], "a", "b", 1)
     print(nulls(1, 2))
     print(needed(4))
     variables("Bob")

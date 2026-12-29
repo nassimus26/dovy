@@ -1,0 +1,14 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// 18.5: a rename that would leave `fibonacci` without its name in the
+// `comptime` block is refused, and says where.
+fun fibonacci(n: Int): Int = if n < 2 then n else fibonacci(n - 1) + fibonacci(n - 2)
+
+const TENTH: Int = comptime { fibonacci(10) }
+
+fun twice(n: Int): Int = n * 2
+
+fun main() {
+    print(TENTH + twice(3))
+}
