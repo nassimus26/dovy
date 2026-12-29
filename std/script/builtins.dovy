@@ -845,6 +845,24 @@ internal fun callPackage(it: Interp, pkg: String, name: String, args: List<Scrip
     }
 }
 
+// Calls the function `name` of a handle, whose object the host has.
+internal fun callHandle(it: Interp, v: ScriptValue, name: String, args: List<ScriptValue>, line: Int): Result<ScriptValue, Halt> {
+    let t = v.typeName
+    for (_, api) in it.cfg.apis {
+        let hf = api.functions["$t.$name"] ?? continue
+        if args.count != hf.types.count - 1 {
+            return Err(it.bug("`$t.$name` takes ${plural(hf.types.count - 1, "argument")}, not ${args.count}"))
+        }
+        var all: List<ScriptValue> = [v]
+        all.addAll(args)
+        return callHost(it, api, hf, all, line)
+    }
+    if name == "show" and args.isEmpty {
+        return Ok(ScriptValue.Str(t))
+    }
+    return Err(it.bug("`$t` has no function `$name`"))
+}
+
 // Calls the host: the arguments are checked against the function's
 // declared types, and a failure of the host becomes the script's failure.
 internal fun callHost(it: Interp, api: ScriptApi, hf: HostFunction, args: List<ScriptValue>, line: Int): Result<ScriptValue, Halt> {

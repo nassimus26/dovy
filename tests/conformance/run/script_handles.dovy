@@ -1,0 +1,156 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// An `@ScriptApi` trait that another one names (31.3): the script holds
+// the host's object by a handle and calls it, in both engines. The object
+// stays in the host, for as long as the run.
+import script.{ScriptHost, Engine, ScriptValue, RunState}
+
+pub value File(pub name: String, pub size: Int)
+
+/// A folder of the host.
+@ScriptApi(name = "folder")
+pub trait Folder {
+    /// Its name.
+    fun name(): String
+    fun files(): List<File>
+    fun add(name: String, size: Int): Result<Int, String>
+    fun child(name: String): any Folder?
+    fun moveInto(other: any Folder)
+}
+
+@ScriptApi(name = "drive", version = 3)
+pub trait Drive {
+    fun root(): any Folder
+    fun open(path: String): Result<any Folder, String>
+    fun all(): List<any Folder>
+    fun total(of: List<any Folder>): Int
+    fun same(a: any Folder, b: any Folder?): Bool
+}
+
+// A plain class, which no other fiber can use: a handle keeps it with the
+// run.
+class Tree(let label: String) : Folder {
+    var items: List<File> = []
+    pub var below: List<Tree> = []
+    fun name(): String = label
+    fun files(): List<File> = items
+    fun add(name: String, size: Int): Result<Int, String> {
+        if size < 0 {
+            return Err("$name has no size")
+        }
+        items.add(File(name, size))
+        return Ok(items.count)
+    }
+    fun child(name: String): any Folder? {
+        for t in below {
+            if t.label == name {
+                return t
+            }
+        }
+        return null
+    }
+    fun moveInto(other: any Folder) {
+        for f in items {
+            _ = other.add(f.name, f.size)
+        }
+        items = []
+    }
+}
+
+fun disk(): Tree {
+    let root = Tree("root")
+    let docs = Tree("docs")
+    _ = docs.add("plan.md", 120)
+    root.below = [docs, Tree("empty")]
+    return root
+}
+
+shared class Disk() : Drive {
+    fun root(): any Folder = disk()
+    fun open(path: String): Result<any Folder, String> {
+        return Ok(disk().child(path) ?? return Err("no folder $path"))
+    }
+    fun all(): List<any Folder> {
+        let d = disk()
+        return [d, d.below[0]]
+    }
+    fun total(of: List<any Folder>): Int = of.map { it.files().map({ f -> f.size }).sum() }.sum()
+    fun same(a: any Folder, b: any Folder?): Bool = b != null and a.name() == b.name()
+}
+
+fun shown(r: Result<ScriptValue, script.ScriptFailure>): String = match r {
+    Ok(v)  -> v.show()
+    Err(e) -> e.message
+}
+
+fun main() {
+    let api = driveScriptApi(Disk())
+    let src = """
+        import drive
+
+        fun go(): String {
+            let root = drive.root()
+            let docs = root.child("docs") ?? return "no docs"
+            let more = match docs.add("todo.md", 30) {
+                Ok(n)  -> "\$n files"
+                Err(e) -> e
+            }
+            let empty = root.child("empty")
+            if empty != null {
+                docs.moveInto(empty)
+            }
+            return "\${root.name()} \$more \${docs.files().count} \${empty?.files()} \${root.child("x")}"
+        }
+
+        fun opened(path: String): String = match drive.open(path) {
+            Ok(f)  -> sizes(f)
+            Err(e) -> e
+        }
+
+        fun sizes(f: Folder): String = "\${f.name()}: \${f.files().map { it.size }}"
+
+        fun totals(): Int = drive.total(drive.all())
+
+        fun twins(): List<Bool> = [drive.same(drive.root(), drive.root()), drive.same(drive.root(), null)]
+
+        fun wrong(): String = "\${drive.root()} \${drive.root().add("a", -1)}"
+
+        fun keep(): Folder = drive.root()
+        """
+    for engine in [Engine.Compact, Engine.Full] {
+        let host = ScriptHost(api = api, engine = engine)
+        let s = match host.compile("folders.dovy", src) {
+            Ok(s)  -> s
+            Err(e) -> {
+                print(e.message)
+                continue
+            }
+        }
+        print("${s.engine}")
+        print(shown(s.call("go", [])))
+        print(shown(s.call("opened", [ScriptValue.text("docs")])))
+        print(shown(s.call("opened", [ScriptValue.text("nowhere")])))
+        print(shown(s.call("totals", [])))
+        print(shown(s.call("twins", [])))
+        print(shown(s.call("wrong", [])))
+        // A handle the host gives, in the run it is called with.
+        let run = RunState()
+        let docs = disk().child("docs")
+        print(shown(s.call("sizes", [folderHandle(run, docs)], run)))
+        print(shown(s.call("sizes", [folderHandle(RunState(), docs)])))
+        let kept = s.call("keep", []).ok() ?? ScriptValue.Null
+        print(shown(s.call("sizes", [kept])))
+        host.close()
+    }
+    let host = ScriptHost(api = api)
+    for bad in ["fun go(): Folder = Folder(1)", "fun go() { drive.name() }"] {
+        match ScriptHost(api = api, engine = Engine.Compact).compile("bad.dovy", "import drive\n$bad") {
+            Ok(_)  -> print("accepted")
+            Err(e) -> print(e.message)
+        }
+    }
+    let text = "import drive\nfun go() {\n    let f = drive.root().child(\"docs\")\n    f?."
+    print(host.complete(text, text.byteCount).filter({ it.kind == "function" }).map({ it.detail }).take(5))
+    print(api.declarations())
+}

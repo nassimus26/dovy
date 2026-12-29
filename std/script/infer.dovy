@@ -921,6 +921,10 @@ class Reader(toks: List<Token>, cfg: HostConfig, imports: Map<String, String>) {
             }
             return placed(resultOf(written), t, given)
         }
+        for (_, a) in cfg.apis {
+            let f = a.functions["${t.name}.$name"] ?? continue
+            return parseTypeText(f.result)
+        }
         for (field, type) in fieldsOf(t.name) {
             if field == name {
                 return type

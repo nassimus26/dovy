@@ -435,6 +435,25 @@ internal fun wholeParams(params: List<String>): (String, String) {
     return (typeParams, out.join(", "))
 }
 
+// The type of a handle of the host: a value with the handle's number,
+// whose functions call the API's own.
+fun handleSource(cfg: HostConfig, type: String): String {
+    let sb = StringBuilder()
+    sb.append("pub value $type(pub $HANDLE_FIELD: Int) {\n    pub fun show(): String = \"$type\"\n")
+    for (_, a) in cfg.apis {
+        for (_, f) in a.methodsOf(type) {
+            let (generics, paramText) = wholeParams(f.params.drop(1))
+            var given = ["self"]
+            given.addAll(f.params.drop(1).map { nameOf(it) })
+            let r = if f.result == "Unit" or f.result == "" { "" } else { ": ${wholeType(f.result)}" }
+            sb.append("    pub fun ${shortName(f.name)}$generics($paramText)$r {\n")
+            sb.append("        ${if r == "" { "" } else { "return " }}${a.name}.${f.name.replace(".", "__")}(${given.join(", ")})\n    }\n")
+        }
+    }
+    sb.append("}\n")
+    return sb.build()
+}
+
 // The host's API as Dovy source, for the worker to check scripts against.
 internal fun apiSource(cfg: HostConfig, parts: Crossings): String {
     let sb = StringBuilder()
@@ -445,6 +464,8 @@ internal fun apiSource(cfg: HostConfig, parts: Crossings): String {
                 sb.append("    ${c.show()}\n")
             }
             sb.append("}\n")
+        } else if t.handle {
+            sb.append(handleSource(cfg, t.name))
         } else {
             sb.append("pub value ${t.name}(${t.fields.map { "pub $it" }.join(", ")})\n")
         }
@@ -452,6 +473,8 @@ internal fun apiSource(cfg: HostConfig, parts: Crossings): String {
     for (_, a) in cfg.apis {
         sb.append("class ${a.name} {\n")
         for (_, f0) in a.functions {
+            // `Folder.files`, a handle's function, is `Folder__files`.
+            let own = f0.name.replace(".", "__")
             let (generics, paramText) = wholeParams(f0.params)
             let f = f0.copy(result = wholeType(f0.result))
             let args = f.params.map { argumentJson(it) }.join(", ")
@@ -460,19 +483,19 @@ internal fun apiSource(cfg: HostConfig, parts: Crossings): String {
             let quick = if hostedAs("", f0) != null { "" } else { parts.call(a.name, f.name, f0.params.map { nameOf(it) }, f0.params.map { argumentJson(it) }, f0.params.map { parseTypeText(typeOf(it)) }, parseTypeText(f0.result)) }
             let send = "__dovyHost(\"${a.name}\", \"${f.name}\", [$args])"
             if f.result == "Unit" or f.result == "" {
-                sb.append("    pub static fun ${f.name}$generics($paramText) {\n$quick        $send\n    }\n")
+                sb.append("    pub static fun $own$generics($paramText) {\n$quick        $send\n    }\n")
             } else if whole.name == "Result" and not whole.nullable {
                 let r = whole
                 let ok = r.args.first?.show() ?? "Unit"
                 let err = if r.args.count > 1 { r.args[1].show() } else { "String" }
                 let wrong = "fail(\"`${a.name}.${f.name}` did not give a `${f.result}`\")"
                 let okValue = if ok == "Unit" { "()" } else { "json.decode<$ok>(t.drop(6).dropLast(1)).ok() ?? $wrong" }
-                sb.append("    pub static fun ${f.name}$generics($paramText): ${f.result} {\n$quick")
+                sb.append("    pub static fun $own$generics($paramText): ${f.result} {\n$quick")
                 sb.append("        let t = $send\n")
                 sb.append("        if t.startsWith(\"[\\\"Ok\\\",\") {\n            return Ok($okValue)\n        }\n")
                 sb.append("        return Err(json.decode<$err>(t.drop(7).dropLast(1)).ok() ?? $wrong)\n    }\n")
             } else {
-                sb.append("    pub static fun ${f.name}$generics($paramText): ${f.result} {\n$quick")
+                sb.append("    pub static fun $own$generics($paramText): ${f.result} {\n$quick")
                 sb.append("        return json.decode<${f.result}>($send).ok() ?? fail(\"`${a.name}.${f.name}` did not give a `${f.result}`\")\n    }\n")
             }
         }
