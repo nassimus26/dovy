@@ -7,8 +7,9 @@
 // fenced by a newer one with the same transactional id, and the state
 // kept across a restart.
 
-import dovydb.{Database}
+import dovydb.{Database, Change}
 import fs
+import fs.{SimDisk, DiskFaults}
 import kafka.{Producer, Consumer, Admin, KafkaError}
 
 fun Result<T, KafkaError>.ok2<T>(): T = match self {
@@ -209,4 +210,41 @@ test "transactions and aborted ranges survive a restart" {
     p2.close()
     server2.close()
     db2.close()
+}
+
+test "a commit is said to be applied only with the offsets of every group" {
+    var between = 0
+    for seed in 1..60 {
+        let disk = SimDisk()
+        let db = disk.run({ Database.open("db").ok() }) ?? fail("open")
+        let offsets = Offsets(db)
+        let txns = Transactions(db)
+        assert txns.apply(TxnCommand.Init("a", 1000), 7, [], offsets).producerId == 7
+        _ = txns.apply(TxnCommand.Add("a", 7, 0, [], ["g1", "g2", "g3"], 1), 0, [], offsets)
+        for g in ["g1", "g2", "g3"] {
+            assert txns.apply(TxnCommand.Offsets("a", 7, 0, g, [CommitEntry("t", 0, 5, "", -1)]), 0, [], offsets).error == 0
+        }
+        assert txns.apply(TxnCommand.Prepare("a", 7, 0, true), 0, [], offsets).error == 0
+        disk.setFaults(DiskFaults(writeError = 0.8, seed = seed))
+        let mark = "applied".bytes()
+        let done = txns.apply(TxnCommand.Complete("a"), 0, [Change(mark, "1".bytes())], offsets).error == 0
+        disk.setFaults(DiskFaults())
+        db.close()
+        // What a node that ended here finds when it starts.
+        let again = disk.run({ Database.open("db").ok() }) ?? fail("open again")
+        var kept = 0
+        for g in ["g1", "g2", "g3"] {
+            if (readKey(again, offsetKey(g, "t", 0)).ok() ?? null) != null {
+                kept += 1
+            }
+        }
+        let marked = (readKey(again, mark).ok() ?? null) != null
+        assert marked == done
+        assert not marked or kept == 3
+        if not marked and kept > 0 {
+            between += 1
+        }
+        again.close()
+    }
+    assert between > 0
 }

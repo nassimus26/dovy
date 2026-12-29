@@ -119,21 +119,23 @@ internal shared class Transactions(internal db: Database) {
         let before = all[next.id]
         let committing = next.phase == TXN_COMPLETE_COMMIT and before != null and before.phase == TXN_PREPARE_COMMIT
         if committing and before != null and not before.offsets.isEmpty {
-            // The transaction's offsets are stored with its completion.
+            // The transaction's offsets are stored with its completion. The
+            // last write says that the command is applied: a node that ends
+            // between two groups applies it again when it starts.
             var byGroup: Map<String, List<(String, Int, CommittedOffset)>> = Map()
             for o in before.offsets {
                 var l = byGroup[o.group] ?? []
                 l.add((o.entry.topic, o.entry.partition, CommittedOffset(o.entry.offset, o.entry.metadata, o.entry.leaderEpoch)))
                 byGroup[o.group] = l
             }
-            var first = true
+            var left = byGroup.count
             for (group, commits) in byGroup {
-                let stored = commitOffsets(offsets, group, commits, if first { writes } else { [] })
+                left -= 1
+                let stored = commitOffsets(offsets, group, commits, if left == 0 { writes } else { [] })
                 refused = stored.err()
                 if refused != null {
                     return TxnAnswer(ERR_KAFKA_STORAGE_ERROR)
                 }
-                first = false
             }
         } else {
             refused = db.applyWrites(writes).err()

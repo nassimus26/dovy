@@ -743,6 +743,9 @@ internal fun applyMeta(b: Broker, link: Replication, c: Committed): Bytes? {
         DeleteTopic(name) -> {
             let t = b.topics.remove(name)
             if t == null {
+                // A node that ended while it deleted the topic has lost its
+                // record, and may keep some of its batches.
+                agreed(b, { dropTopic(b.db, name) }) ?? return null
                 agreed(b, { b.db.applyWrites([applied]) }) ?? return null
                 return code(ERR_UNKNOWN_TOPIC_OR_PARTITION)
             }
