@@ -362,6 +362,7 @@ class Suspended(
     internal let gone: Bool,
     internal let publishing: events.Held?,
     internal let onReplica: Int,
+    internal let busy: List<Int>,
     internal let versioned: List<String>,
     internal let onCommit: List<() -> Unit>,
     internal let onRollback: List<() -> Unit>,
@@ -418,6 +419,8 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
     // The replica the open transaction runs on, or -1 for the primary.
     var onReplica = -1
     var nextReplica = 0
+    // The replicas that transactions which wait are open on (`outside`).
+    var busy: List<Int> = []
     var wroteAt: Instant? = null
     // Tables whose rows keep every version (`@History`), with their key.
     var histories: Map<String, String> = Map()
@@ -573,6 +576,19 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
         return primary()
     }
 
+    // The next replica in turn, or -1 when each has a transaction open that
+    // waits: what runs outside it must not run in it.
+    fun freeReplica(): Int {
+        for _ in 0..<replicas.count {
+            let r = nextReplica % replicas.count
+            nextReplica += 1
+            if not busy.contains(r) {
+                return r
+            }
+        }
+        return -1
+    }
+
     // The driver a read goes to.
     fun reader(): any Driver {
         if depth > 0 or replicas.count == 0 {
@@ -582,9 +598,8 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
         if w != null and now() - w < stickiness {
             return primary()
         }
-        let r = replicas[nextReplica % replicas.count]
-        nextReplica += 1
-        return r
+        let r = freeReplica()
+        return if r >= 0 { replicas[r] } else { primary() }
     }
 
     pub fun execute(text: String, params: List<SqlValue> = []): Result<Exec, DbError> {
@@ -947,8 +962,7 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
         onCommit = []
         onRollback = []
         if reading and replicas.count > 0 {
-            onReplica = nextReplica % replicas.count
-            nextReplica += 1
+            onReplica = freeReplica()
         }
         // A failure inside (a bug, a cancellation) rolls back too, then
         // goes on failing. Events published inside wait for the commit
@@ -1139,7 +1153,10 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
             Ok(d) -> d
             Err(e) -> return Err(DbError(e.kind, "a method that runs outside the open transaction needs a second connection: ${e.detail}"))
         }
-        let was = Suspended(second, depth, reading, level, doomed, gone, publishing, onReplica, versioned, onCommit, onRollback, touched, fence, guards)
+        let was = Suspended(second, depth, reading, level, doomed, gone, publishing, onReplica, busy, versioned, onCommit, onRollback, touched, fence, guards)
+        if onReplica >= 0 {
+            busy.add(onReplica)
+        }
         let holds = fence
         if holds != null {
             var held = guards
@@ -1167,6 +1184,7 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
         gone = was.gone
         publishing = was.publishing
         onReplica = was.onReplica
+        busy = was.busy
         versioned = was.versioned
         onCommit = was.onCommit
         onRollback = was.onRollback
