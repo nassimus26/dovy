@@ -6,6 +6,7 @@
 import cluster.consensus.{RaftConfig, RaftPeer}
 import dovydb.*
 import encoding.binary
+import sync.{Atomic}
 
 internal fun write(db: ClusterDatabase, key: String, value: String) {
     _ = db.transact<Unit> { t ->
@@ -314,4 +315,65 @@ test "the log keeps every entry whose rows are not on disk yet" {
         }
         r.nodes[i].close()
     }
+}
+
+// The node that leaves a range is often its leader. One that still led
+// when the move was over took the next write, and nobody answered it: the
+// range went on without that node.
+test "a leader hands its range over before it leaves" {
+    let r = ring("leader-leaves")
+    assert soon { r.dbs[0].leads(1) }
+    assert r.dbs[1].addReplica(1, 3, 1).must()
+    if r.dbs[0].leads(1) {
+        r.dbs[1].changeVoters(1, [2, 3]).must()
+        assert not r.dbs[0].leads(1)
+    }
+    write(r.dbs[0], "apple", "1")
+    assert cv(r.dbs[1], "apple") == "1"
+    stop(r)
+}
+
+// Writes from every node, under way while the range's leader moves off
+// its node: each is answered soon.
+test "writes go on while the leader of a range moves away" {
+    let r = ring("leader-moves")
+    let going = Atomic<Bool>(true)
+    let slow = Channel<String>(capacity = 10000)
+    let scope = TaskScope()
+    for w in 0..<6 {
+        scope.spawn {
+            var n = 0
+            while going.load() {
+                n += 1
+                let at = __monotonicNanos()
+                let got = r.dbs[w % 3].transact<Unit> { t ->
+                    t.put(ck("a$w-$n"), ck("v"))
+                    Ok(Unit)
+                }
+                let ms = (__monotonicNanos() - at) / 1000000
+                match got {
+                    Ok(_) -> { if ms > 5000 { slow.send("write $n of $w took $ms ms") } }
+                    Err(e) -> slow.send("write $n of $w after $ms ms: ${e.sqlState} ${e.message}")
+                }
+            }
+        }
+    }
+    for i in 0..<8 {
+        assert soon { r.dbs.any({ it.leads(1) }) }
+        let def = r.dbs[0].layout().range(1) ?? fail("no range 1")
+        let leader = r.dbs.find({ it.leads(1) })?.id ?? def.replicas[0]
+        let to = [1, 2, 3].find({ not def.replicas.contains(it) }) ?? fail("no other node")
+        assert r.dbs[i % 3].move(1, if def.replicas.contains(leader) { leader } else { def.replicas[0] }, to).must()
+        assert soon { r.dbs.all({ (it.layout().range(1)?.replicas ?? []).contains(to) }) }
+    }
+    going.store(false)
+    scope.join()
+    scope.close()
+    slow.close()
+    var all = List<String>()
+    for s in slow {
+        all.add(s)
+    }
+    assert all == []
+    stop(r)
 }
