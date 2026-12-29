@@ -154,6 +154,8 @@ pub(crate) fn unfinished(from: u64, least: u64, f: &mut dyn FnMut(&[usize], u64)
 static RATE: AtomicUsize = AtomicUsize::new(0);
 /// The bytes left before the next.
 static LEFT: AtomicUsize = AtomicUsize::new(0);
+/// How many more allocations are recorded before that stops by itself.
+static MOST: AtomicU64 = AtomicU64::new(0);
 static mut HEAP: Heap = Heap { made: Stacks::new(), blocks: core::ptr::null_mut(), room: 0, used: 0 };
 static HEAP_FROM: AtomicU64 = AtomicU64::new(0);
 
@@ -297,6 +299,12 @@ pub(crate) fn allocated(p: *mut u8, size: usize) {
         return;
     }
     LEFT.store(rate, Ordering::Relaxed);
+    if MOST.fetch_sub(1, Ordering::Relaxed) <= 1 {
+        MOST.store(0, Ordering::Relaxed);
+        RATE.store(0, Ordering::Relaxed);
+        fiber::tell_mode();
+        return;
+    }
     let mut stack = [0; DEPTH];
     let n = fiber::own_frames(&mut stack, 0);
     let weight = size.max(rate);
@@ -324,7 +332,9 @@ pub(crate) fn freed(p: *mut u8) {
 }
 
 /// Answer `waits` and `memory` requests: `start [NUMBER]`, `read`, `stop`.
-pub(crate) fn request(memory: bool, what: &[u8], number: Option<u64>, out: &mut Text) {
+/// `memory start RATE MOST` stops by itself once it recorded that many
+/// allocations.
+pub(crate) fn request(memory: bool, what: &[u8], [number, most]: [Option<u64>; 2], out: &mut Text) {
     match (memory, what) {
         (false, b"start") => {
             fiber::short_lock(&BUSY);
@@ -338,13 +348,14 @@ pub(crate) fn request(memory: bool, what: &[u8], number: Option<u64>, out: &mut 
         }
         (false, b"read") => read_waits(out),
         (true, b"start") => {
-            stop();
+            stop_memory();
             fiber::short_lock(&BUSY);
             // SAFETY: `BUSY` is held.
             unsafe { (*(&raw mut HEAP)).clear() };
             BUSY.store(false, Ordering::Release);
             let rate = number.unwrap_or(512 * 1024).clamp(1, 1 << 30) as usize;
             LEFT.store(rate, Ordering::Relaxed);
+            MOST.store(most.unwrap_or(u64::MAX), Ordering::Relaxed);
             HEAP_FROM.store(sys::now(), Ordering::Relaxed);
             RATE.store(rate, Ordering::Relaxed);
             fiber::tell_mode();
@@ -367,6 +378,10 @@ pub(crate) fn stop() {
         least();
         WAITS_FOR.store(sys::now() - WAITS_FROM.load(Ordering::Relaxed), Ordering::Relaxed);
     }
+    stop_memory();
+}
+
+fn stop_memory() {
     if RATE.swap(0, Ordering::Relaxed) != 0 {
         fiber::tell_mode();
     }

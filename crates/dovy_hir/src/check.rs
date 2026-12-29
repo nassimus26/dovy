@@ -1330,6 +1330,11 @@ impl<'a> BodyCk<'a> {
         let ret = self.ret.unwrap_or(Ty::Error);
         let range = block.text_range();
         let end = TextRange::empty(range.end());
+        // A benchmark's parameters (19.14).
+        for p in self.cx.hir.funcs[self.func.0 as usize].params.clone() {
+            let l = self.add_local(p.name, p.ty, false, false);
+            self.body.params.push(l);
+        }
         let body = self.block(&block, Expect::Discard);
         let Some(result) = self.cx.hir.result else { return };
         let unit = self.alloc(ExprKind::Lit(Lit::Unit), Ty::Unit, end);

@@ -4,7 +4,7 @@
 // The `perf` package (19.14): what a block costs, counted exactly, and
 // timed.
 
-import perf.{measure, measureFor, measureFibers, assertWithin, costOf, consume, assertNoAllocation, assertMaxAllocations, memoryDelta}
+import perf.{measure, measureFor, measureFibers, measureWith, assertWithin, costOf, consume, assertNoAllocation, assertMaxAllocations, memoryDelta}
 
 class Point(pub x: Int, pub y: Int)
 
@@ -66,6 +66,24 @@ fun main() {
     print("bytes per run: ${r.allocatedBytesPerRun >= r.allocationsPerRun * 16}")
     let none = measure(runs = 20) { sum(xs) }
     print("no allocation per run: ${none.allocationsPerRun}")
+
+    // A new value for each run, made and put away outside what is counted.
+    var made = 0
+    var closed = 0
+    let taken = measureWith(
+        {
+            made += 1
+            points(8)
+        },
+        { all -> closed += all.count },
+        runs = 5,
+        warmup = 2,
+    ) { all -> consume(points(all.count - 6)) }
+    print("made: $made, closed: $closed, allocations per run: ${taken.allocationsPerRun}, times: ${taken.times.count}")
+    let failed = catchFailure {
+        measureWith({ 1 }, { _ -> closed = -1 }) { n -> assert n == 2 }
+    }
+    print("put away after a failure: ${failed is Err(_) and closed == -1}")
 
     // What stays alive after the block, garbage cycles collected.
     let clean = memoryDelta {

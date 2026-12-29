@@ -23,9 +23,10 @@ pub struct Against {
     /// noise, or allocates more: those of `--compare`, or `baseline`.
     #[arg(long)]
     pub check: bool,
-    /// By how many percent a median may rise before `--check` fails.
-    #[arg(long, value_name = "PERCENT", default_value = "5")]
-    pub regress: String,
+    /// By how many percent a median may rise before `--check` fails: 5, or
+    /// what `[bench] regress` of `dovy.toml` says.
+    #[arg(long, value_name = "PERCENT")]
+    pub regress: Option<String>,
 }
 
 /// One `measure`: times in nanoseconds, and allocations per run.
@@ -45,11 +46,12 @@ impl Against {
     }
 
     fn percent(&self) -> Result<f64, String> {
-        let text = self.regress.strip_suffix('%').unwrap_or(&self.regress);
+        let given = self.regress.as_deref().unwrap_or("5");
+        let text = given.strip_suffix('%').unwrap_or(given);
         text.parse::<f64>()
             .ok()
             .filter(|p| *p >= 0.0 && p.is_finite())
-            .ok_or(format!("--regress takes a percentage such as 5, not `{}`", self.regress))
+            .ok_or(format!("--regress takes a percentage such as 5, not `{given}`"))
     }
 
     /// Reads the saved results before anything is built, so that a wrong

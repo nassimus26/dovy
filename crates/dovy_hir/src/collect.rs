@@ -3750,10 +3750,15 @@ fn test_decl(cx: &mut Cx, file: usize, decl: &SyntaxNode, k: usize) {
     let err = cx.hir.dyn_(TraitRef { trait_: error, args: Vec::new() });
     let ret = cx.hir.tys.app(result, vec![Ty::Unit, err]);
     let name = crate::testing::test_fn_name(k);
+    let mut params = Vec::new();
+    for (name, _, ty) in crate::testing::bench_params(decl) {
+        let ty = ty.map_or(Ty::Error, |t| cx.resolve_type(file, &t, None));
+        params.push(Param { name, ty, default: None, inout: false, lazy: false, variadic: false });
+    }
     let def = FuncDef {
         name: name.clone(),
         kind: FuncKind::Free,
-        params: Vec::new(),
+        params,
         ret,
         body: None,
         span: Span { file, range: t.range },

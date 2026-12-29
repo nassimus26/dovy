@@ -1208,6 +1208,14 @@ fn apply_mode(w: *mut Worker) {
     }
 }
 
+/// The same for the carrier that calls this, whose fiber goes on.
+pub(crate) fn apply_mode_here() {
+    let w = worker();
+    if !w.is_null() {
+        apply_mode(w);
+    }
+}
+
 /// Have the carriers that compute call [`apply_mode`] at their next poll;
 /// the others do as they switch or wake.
 pub(crate) fn tell_mode() {

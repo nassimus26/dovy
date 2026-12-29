@@ -143,6 +143,9 @@ mod os {
         false
     }
     pub fn start() {}
+    pub fn ask(_: &[u8], _: &mut super::Text) -> bool {
+        false
+    }
     pub fn symbol(_: usize) -> &'static [u8] {
         b""
     }
@@ -326,6 +329,54 @@ mod os {
         }
     }
 
+    /// A request of the program itself (`perf.profile`, 19.14).
+    struct Ask {
+        line: *const [u8],
+        out: *mut Text,
+        done: AtomicBool,
+    }
+
+    static ASK: core::sync::atomic::AtomicPtr<Ask> = core::sync::atomic::AtomicPtr::new(core::ptr::null_mut());
+
+    /// Have the thread answer `line` into `out`, as a tool's request; false
+    /// when the program has no such thread.
+    pub fn ask(line: &[u8], out: &mut Text) -> bool {
+        start();
+        let until = sys::now() + 1_000_000_000;
+        while STATE.load(Ordering::SeqCst) != 2 {
+            if STATE.load(Ordering::SeqCst) == 0 || sys::now() > until {
+                return false;
+            }
+            sys::pause(20_000);
+        }
+        let mut ask = Ask { line, out, done: AtomicBool::new(false) };
+        let none = core::ptr::null_mut();
+        // Another fiber's request goes first.
+        while ASK.compare_exchange(none, &mut ask, Ordering::AcqRel, Ordering::Relaxed).is_err() {
+            sys::pause(20_000);
+        }
+        wake();
+        while !ask.done.load(Ordering::Acquire) {
+            sys::pause(20_000);
+        }
+        true
+    }
+
+    /// Called by the thread: answer the program's request, if there is one.
+    fn answer_ask() {
+        let ask = ASK.load(Ordering::Acquire);
+        if ask.is_null() {
+            return;
+        }
+        // SAFETY: `ask` waits until it is told that this is done, and
+        // nothing else uses what it points at meanwhile.
+        unsafe {
+            crate::sampler::request(&*(*ask).line, &mut *(*ask).out);
+            ASK.store(core::ptr::null_mut(), Ordering::Release);
+            (*ask).done.store(true, Ordering::Release);
+        }
+    }
+
     #[cold]
     fn start_thread() {
         if STATE.compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst).is_err() {
@@ -495,6 +546,7 @@ mod os {
                 // SAFETY: `bytes` is writable; the pipe does not wait.
                 while unsafe { read(fds[0].fd, bytes.as_mut_ptr().cast(), bytes.len()) } > 0 {}
             }
+            answer_ask();
             if ATTACH.swap(false, Ordering::SeqCst) && attach_asked() && fds[1].fd < 0 {
                 fds[1].fd = open_socket();
             }

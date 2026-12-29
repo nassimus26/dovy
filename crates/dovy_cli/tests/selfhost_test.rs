@@ -642,6 +642,160 @@ bench "a failing benchmark" {
     ),
 ];
 
+/// A project with benchmarks that have parameters and processes of their
+/// own, and tests that are recorded (19.14).
+const PERF: &[(&str, &str)] = &[
+    (
+        "dovy.toml",
+        "[package]\nname = \"perf_shop\"\nversion = \"0.1.0\"\n\n[bench]\nforks = 2\nregress = \"100000%\"\n",
+    ),
+    (
+        "src/main.dovy",
+        r#"pub fun labels(n: Int): List<String> {
+    var out: List<String> = []
+    for i in 0..<n {
+        out.add("this is the item number $i of all")
+    }
+    return out
+}
+
+fun main() {
+    print(labels(2).count)
+}
+"#,
+    ),
+    (
+        "src/main_test.dovy",
+        r#"import perf.{measure, measureWith, consume, profile, canProfile, assertMaxAllocations}
+
+@Param("size", [2, 1_0])
+@Param("name", ["a\$b", "é"])
+bench "with parameters" { size: Int, name: String ->
+    measureWith({ labels(size) }, runs = 20) { xs -> consume(xs.count) }
+    measure("again $name", runs = 20) { consume(labels(size)) }
+    if size == 10 and name == "é" {
+        assert size == 3
+    }
+}
+
+@Forks(3)
+bench "in three processes" {
+    measure("one", runs = 10) { consume(labels(1)) }
+}
+
+bench "as the manifest says" {
+    measure(runs = 10) { consume(labels(1)) }
+}
+
+@Profile(memory = true)
+test "a day's work" {
+    assert labels(3000).count == 3000
+}
+
+test "where it allocates" {
+    assertMaxAllocations(1) { labels(2) }
+}
+
+@Profile
+test "fails while it is recorded" {
+    let n = labels(1000).count
+    assert n == 2
+}
+
+// `profile` records whatever runs.
+@Serial
+test "what a block costs" {
+    let p = profile(memory = true) {
+        var n = 0
+        while n < 40_000 {
+            n += labels(100).count
+        }
+        n
+    }
+    if canProfile() {
+        assert p.share("labels") > 50.0
+        assert p.allocations[0].place.contains("main.dovy")
+    }
+}
+"#,
+    ),
+];
+
+/// Parameters, processes and recordings (19.14).
+fn performance(sides: &Sides) {
+    let write = |name: &str, text: &str| {
+        for side in [&sides.rust, &sides.dovy] {
+            let at = side.join("perf_shop").join(name);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, text).unwrap();
+        }
+    };
+    for (name, text) in PERF {
+        write(name, text);
+    }
+    let tables = sides.bench("perf_shop", &["--dev", "with"]);
+    let shape = bench_shape(&tables);
+    // The last value fails, which ends it: no second process.
+    for expected in ["size = 2, name = \"a\\$b\" 20 0", "size = 1_0, name = \"a\\$b\", again a$b 20 "] {
+        assert!(shape.contains(expected), "`{expected}` is not in\n{shape}");
+    }
+    // `[bench] forks` of the manifest: two processes of 10 runs each.
+    let tables = sides.bench("perf_shop", &["--dev", "manifest"]);
+    assert!(bench_shape(&tables).contains("#1 20 "), "{tables}");
+    let tables = sides.bench("perf_shop", &["--dev", "three", "--save", "baseline"]);
+    assert!(bench_shape(&tables).contains("one 30 "), "{tables}");
+    let tables = sides.bench("perf_shop", &["--dev", "three", "--forks", "1"]);
+    assert!(bench_shape(&tables).contains("one 10 "), "{tables}");
+    // `[bench] regress` of the manifest.
+    let (want, got) = sides.command("bench", "perf_shop", &["--dev", "three", "--check"]);
+    assert!(want.status.success() && got.status.success(), "{want:?}\n{got:?}");
+
+    let report = sides.same("perf_shop", &[]);
+    for expected in ["2 passed, 2 failed", "blocks, ", " bytes: labels (src/main.dovy:4)"] {
+        assert!(report.contains(expected), "`{expected}` is not in\n{report}");
+    }
+    if cfg!(any(target_os = "linux", target_os = "macos")) {
+        let near = "target/test/profiles/main_test.a_day_s_work";
+        for side in [&sides.rust, &sides.dovy] {
+            for end in [".html", ".dovyrec", ".memory.html", ".memory.dovyrec"] {
+                assert!(side.join(format!("perf_shop/{near}{end}")).is_file(), "no {near}{end}");
+            }
+        }
+        for expected in [&format!("\"a day's work\": {near}.html"), "main_test.fails_while_it_is_recorded.html"] {
+            assert!(report.contains(expected), "`{expected}` is not in\n{report}");
+        }
+        let all = sides.same("perf_shop", &["--profiles", "allocates"]);
+        assert!(all.contains("main_test.where_it_allocates.html"), "{all}");
+    }
+
+    write("src/main_test.dovy", PERF_WRONG);
+    let errors = sides.same("perf_shop", &[]);
+    assert!(errors.contains("could not compile `perf_shop`: 8 errors"), "{errors}");
+}
+
+/// Annotations of `PERF` that are wrong.
+const PERF_WRONG: &str = r#"
+@Param("size", [])
+bench "no values" { size: Int -> }
+
+@Param("size", [1])
+bench "no such parameter" { }
+
+bench "without values" { size: Int -> }
+
+@Forks(0)
+bench "no process" { }
+
+@Profile
+bench "recorded" { }
+
+@Profile(gpu = true)
+test "no such recording" { }
+
+@Param("size", [1])
+test "for benchmarks" { }
+"#;
+
 #[test]
 fn the_dovy_test_runner_reports_what_the_rust_one_reports() {
     let dir = tempfile::tempdir().unwrap();
@@ -882,6 +1036,8 @@ fn the_dovy_test_runner_reports_what_the_rust_one_reports() {
     }
     checked(&["making", "--dev", "--check", "--regress", "100000"], false, "allocates 10 per run, not 2");
     checked(&["making", "--dev", "--compare", "baseline"], true, "making lists: 100 squares");
+
+    performance(&sides);
 
     // `assertCompiles`, `assertCompileError`, `assertCompileWarning` (13.9).
     for side in [&sides.rust, &sides.dovy] {

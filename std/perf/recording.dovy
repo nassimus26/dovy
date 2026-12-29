@@ -1,9 +1,11 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// A recording of the CPU profiler, and what is made of it: a table of
-// functions, the source lines, folded stacks, a flame graph, pprof, and
-// the difference of two.
+// The `perf.recording` package (chapter 20.9): what the profilers of a
+// program recorded, as `dovy profile` writes it to a `.dovyrec` file and
+// `perf.profile` gives it to a test, and what is made of it: a table of
+// functions, the source lines, folded stacks, a flame graph, pprof, and the
+// difference of two.
 
 import fs
 import runtime
@@ -28,12 +30,17 @@ pub value Recording(
 
 const HEAD: String = "dovyrec 1"
 
+// A text that is not a recording.
+pub value RecordingError(text: String) : Error {
+    pub get message: String = text
+}
+
 // Reads what the runtime answers to `cpu read`.
 pub fun parseRecording(text: String, hz: Int): Result<Recording, any Error> {
     let lines = text.split("\n")
     let head = lines[0].split(" ")
     if head.count < 4 or head[0] != "cpu" {
-        return Err(ToolError("not a recording of the CPU profiler"))
+        return Err(RecordingError("not a recording of the CPU profiler"))
     }
     var stacks: List<Stack> = []
     for i in 1..<lines.count {
@@ -53,8 +60,9 @@ pub fun parseRecording(text: String, hz: Int): Result<Recording, any Error> {
 fun framesOf(parts: List<String>): List<Frame> {
     var frames: List<Frame> = []
     for k in 1..<parts.count {
-        // The place follows the last space: names hold spaces.
-        let cut = parts[k].lastIndexOf(" ")?.byte ?? -1
+        // The place follows the last space: names hold spaces. Only the
+        // place `<test runner>` holds one itself.
+        let cut = (parts[k].lastIndexOf(" <test runner>") ?? parts[k].lastIndexOf(" "))?.byte ?? -1
         let place = if cut < 0 { "" } else { parts[k].__slice(cut + 1, parts[k].byteCount) }
         let isPlace = place.contains(":")
         // Without a line, the place is the file and a colon.
@@ -208,7 +216,7 @@ pub fun load(path: String): Result<Recording, any Error> {
     }
     let end = text.__find("\n", 0)
     if not text.startsWith("$HEAD ") or end < 0 {
-        return Err(ToolError("$path is not a recording this version reads"))
+        return Err(RecordingError("$path is not a recording this version reads"))
     }
     let hz = text.__slice(HEAD.byteCount + 1, end).toInt() ?? 99
     return parseRecording(text.__slice(end + 1, text.byteCount), hz)
@@ -527,7 +535,7 @@ pub fun parseFlight(text: String): Result<Flight, any Error> {
     let lines = text.split("\n")
     let head = lines[0].split(" ")
     if head.count < 3 or head[0] != "flight" {
-        return Err(ToolError("not a flight recording"))
+        return Err(RecordingError("not a flight recording"))
     }
     var span = 0
     var samples = 0

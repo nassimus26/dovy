@@ -868,7 +868,7 @@ fn setter(p: &mut Parser<'_>) -> SyntaxKind {
     SETTER
 }
 
-/// `test "name" [for pattern in expr] { ... }` and `bench "name" { ... }`.
+/// `test "name" [for pattern in expr] { ... }` and `bench "name" { [params ->] ... }`.
 fn test_decl(p: &mut Parser<'_>, kw: SyntaxKind, kind: SyntaxKind) -> SyntaxKind {
     p.bump_remap(kw);
     exprs::literal(p);
@@ -880,7 +880,9 @@ fn test_decl(p: &mut Parser<'_>, kw: SyntaxKind, kind: SyntaxKind) -> SyntaxKind
         expr(p);
         p.no_trailing_lambda = outer;
     }
-    if p.at(L_BRACE) {
+    if p.at(L_BRACE) && kind == BENCH_DECL {
+        exprs::bench_block(p);
+    } else if p.at(L_BRACE) {
         block(p);
     } else {
         p.error("expected the test's block");

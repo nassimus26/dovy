@@ -15,19 +15,21 @@ internal class Against {
     internal var compare: String? = null
     // `--check`: fail when one got worse.
     internal var check = false
-    // `--regress PERCENT`: by how much a median may rise.
-    internal var regress = "5"
+    // `--regress PERCENT`, or `[bench] regress` of `dovy.toml`: by how much a
+    // median may rise.
+    internal var regress: String? = null
 
     // The name of the results to compare with, if any.
     fun name(): String? = compare ?? (if check { "baseline" } else { null })
 
     fun percent(): Result<f64, String> {
-        let text = if regress.endsWith("%") then regress.dropLast(1) else regress
+        let given = regress ?? "5"
+        let text = if given.endsWith("%") then given.dropLast(1) else given
         let p = text.toFloat() ?? -1.0
         if p >= 0.0 and p < 1.0e300 {
             return Ok(p)
         }
-        return Err("--regress takes a percentage such as 5, not `$regress`")
+        return Err("--regress takes a percentage such as 5, not `$given`")
     }
 
     // Reads the saved results before anything is built, so that a wrong

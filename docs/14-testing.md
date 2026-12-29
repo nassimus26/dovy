@@ -260,6 +260,7 @@ test result: ok. 1 passed, 0 failed, 4 filtered out
 | `dovy test --schedule <seed>` | Replays the one schedule a `--race` failure named |
 | `dovy test --format teamcity` | Reports in the format IDE test trees read |
 | `dovy test --target linux-arm64` | Builds the tests for another target and runs them through qemu, wine or the `runner` of `[target.linux-arm64]` in `dovy.toml` |
+| `dovy test --profiles` | Records what every test does, and writes a flame graph of each ([below](#where-the-time-of-a-test-goes)) |
 | `dovy test --no-run` | Builds the test runner and prints its path |
 | `dovy test --update-snapshots` | Writes the files `assertSnapshot` compares with, instead of comparing |
 | `dovy test --update-goldens` | Writes the golden images of user-interface tests instead of comparing with them |
@@ -492,7 +493,7 @@ import perf.{measure, consume, assertNoAllocation, assertMaxAllocations, memoryD
 
 test "the hot path does not allocate" {
     let xs = squares(100)
-    assertNoAllocation { total(xs) }          // fails with the count if it does
+    assertNoAllocation { total(xs) }          // if it does, the failure says where
 }
 
 test "parsing stays lean" {
@@ -523,6 +524,20 @@ bench "making lists" (src/main_test.dovy)
   1000 squares    50  1.34 µs  1.36 µs     34 ns  1.46 µs               15      26120
 ```
 
+A benchmark for several sizes takes a parameter, and `@Param` gives its values; the table has a row for each:
+
+```kotlin
+import perf.{measure, measureWith, consume}
+
+@Param("size", [100, 10_000])
+bench "sorting" { size: Int ->
+    // Sorting in place changes the list: each run gets a new one.
+    measureWith({ shuffled(size) }) { xs -> consume(sortedInPlace(xs)) }
+}
+```
+
+- `measureWith(setup, cleanup) { value -> ... }` makes a value before each run and puts it away after, outside what is timed and counted.
+- `@Forks(5)` on a benchmark, `dovy bench --forks 5`, or `forks = 5` under `[bench]` in `dovy.toml` runs it in five processes one after the other and reports them together, so that the luck of one process weighs less.
 - `dovy bench making` runs the benchmarks whose name contains `making`; `--dev` builds without optimizing, to check them quickly.
 - `consume(x)` keeps a result from being optimized away, as JMH's `Blackhole` does.
 - Counts cover the whole program, so a test that measures runs nothing else meanwhile. Times depend on the machine: assert on them in release builds (`dovy test --release`).
@@ -544,7 +559,50 @@ against `baseline`
   making lists: 1000 squares  1.34 µs  1.33 µs   -0.7%  same
 ```
 
-A measurement is slower when its median rose by more than 5% (`--regress 10` for another limit) and the two means are further apart than noise explains (twice their standard error). `--check` also fails when a run allocates more than before, which is exact on every machine. Times only compare on one machine: in CI, save the baseline on the machine that checks.
+A measurement is slower when its median rose by more than 5% (`--regress 10`, or `regress = "10%"` under `[bench]` in `dovy.toml`, for another limit) and the two means are further apart than noise explains (twice their standard error). `--check` also fails when a run allocates more than before, which is exact on every machine. Times only compare on one machine: in CI, save the baseline on the machine that checks.
+
+### Where the time of a test goes
+
+Put `@Profile` on a test and it runs with the profilers of [`dovy profile`](24-tools-and-plugins.md), which look at the running code a thousand times a second:
+
+```kotlin
+@Profile(memory = true)
+test "a day of orders" {
+    simulate(orders)
+}
+```
+
+```text
+profiles:
+  "a day of orders": target/test/profiles/shop_test.a_day_of_orders.html
+  "a day of orders": target/test/profiles/shop_test.a_day_of_orders.memory.html
+```
+
+Open the pages in a browser: they are flame graphs of the time, and of the memory it allocated. `waits = true` adds what it waited for (locks, channels, tasks). `dovy test --profiles` records every test, without an annotation.
+
+A test can also check a profile itself:
+
+```kotlin
+import perf.profile
+
+@Serial                                       // a profile sees the whole program
+test "parsing spends its time in the lexer" {
+    let p = profile(memory = true) {
+        for _ in 0..<500 { parse(text) }
+    }
+    assert p.share("json.Lexer") > 50.0       // percent of the time, in it and what it calls
+    print(p.hottest(3))                       // the functions that ran the most
+    print(p.allocations.take(3))              // the places that allocated the most
+}
+```
+
+<details><summary>Read more</summary>
+
+- `p.waits` lists what the block waited for, and `p.save("target/parse")` writes the recording and its flame graph.
+- With `memory = true` every allocation is recorded, which slows down a block that allocates a lot: look at its time without it.
+- Programs record themselves on Linux and macOS. Elsewhere, or with `monitor = false` under `[profile]`, the block runs and nothing is recorded; `canProfile()` says which.
+
+</details>
 
 ## Habits that keep a suite fast and trustworthy
 

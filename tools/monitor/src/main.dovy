@@ -5,6 +5,7 @@
 
 import fs
 import http.{Server, Router, Response, Request}
+import perf.recording.{Event, Flight, Frame, Recording, difference, flameGraph, folded, grouped, isFlight, isMemory, load, parseFlight, parseMemory, parseRecording, parseWaits, percent, pprof, save, shares, wallText, weighed}
 import runtime
 import runtime.{RuntimeStats}
 import term

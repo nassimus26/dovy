@@ -1,0 +1,14 @@
+expected at most 3, but the block allocated 7 heap blocks
+the place: true
+no more: true
+expected none, but the block allocated 1 heap block
+the place: true
+ran: 3
+looked at: true
+in spin: true, elsewhere: 0
+hottest: true
+points: true
+channel: true
+true
+failed: true
+files: true

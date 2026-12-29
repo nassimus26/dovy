@@ -534,7 +534,7 @@ pub fn update(names: &[String], offline: bool) -> Result<(), String> {
     let text = crate::lockfile::read(&root);
     let before = text.as_deref().map(dovy_pkg::lock::parse).transpose()?;
     let foreign_before = text.as_deref().map(dovy_pkg::lock::parse_foreign).transpose()?.unwrap_or_default();
-    let opts = DepOptions { offline, update: Some(names.to_vec()), dev: false };
+    let opts = DepOptions { offline, update: Some(names.to_vec()), dev: false, profile: false };
     let g = project::graph(&root, &opts)?;
     // The C libraries `dovy` builds move too.
     project::c_libraries(&root, &g, crate::targets::host_triple(), &opts)?;

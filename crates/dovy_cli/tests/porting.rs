@@ -481,7 +481,8 @@ fn the_checks_of_java_tests_are_translated() {
     };
     let read = |p: &Path| std::fs::read_to_string(p).unwrap().replace("\r\n", "\n");
     let tests = project.join("src/shop_test.dovy");
-    let (_, said) = dovy(&java, &["migrate", "checks", "CartTest.java", "TruthTest.java", "--out", tests.to_str().unwrap()]);
+    let (_, said) =
+        dovy(&java, &["migrate", "checks", "CartTest.java", "TruthTest.java", "--out", tests.to_str().unwrap()]);
     assert_eq!(said, "48 of 48 checks translated; 0 other statements left in comments\n");
     assert_eq!(read(&tests), read(&java.join("shop_test.dovy")));
     let (passed, said) = dovy(&project, &["test"]);

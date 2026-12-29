@@ -94,6 +94,10 @@ internal class Manifest(pub name: String) {
     // `grace`, what one past its limit has to stop in, in nanoseconds
     // (19.12).
     pub var testTimeout: Int = TEST_TIMEOUT
+    // `[bench] forks`: how many processes of its own each benchmark runs
+    // in, 0 for one process for all; `[bench] regress`, such as `5%`.
+    pub var benchForks: Int = 0
+    pub var benchRegress: String? = null
     pub var testGrace: Int = TEST_GRACE
     pub var registries: List<(String, String)> = []
     pub var patches: List<(String, Source)> = []
@@ -946,6 +950,31 @@ internal fun parseManifest(text: String, dir: String): Result<Manifest, String> 
         m.compared = comparedOf(testing)?
         m.testTimeout = testTime(testing, "timeout", TEST_TIMEOUT)?
         m.testGrace = testTime(testing, "grace", TEST_GRACE)?
+    }
+    let benches = memberOf(table, "bench")
+    if benches != null {
+        let t = tableOf(benches) ?? return Err("[bench] must be a table, like `forks = 3`")
+        for f in sortedMembers(t) {
+            if f.key != "forks" and f.key != "regress" {
+                return Err("[bench]: unknown key `${f.key}`; [bench] takes `forks` and `regress`")
+            }
+        }
+        match memberOf(t, "forks") {
+            JsonValue.Integer(n) if n >= 1 and n <= 100 -> {
+                m.benchForks = n
+            }
+            null                                        -> {}
+            else                                        -> return Err("[bench] forks is a number of processes from 1 to 100")
+        }
+        let regress = memberOf(t, "regress")
+        if regress != null {
+            let text = stringOf(regress) ?? ""
+            let n = if text.endsWith("%") then text.dropLast(1).toFloat() ?? -1.0 else -1.0
+            if n < 0.0 or n > 1.0e300 {
+                return Err("[bench] regress is a percentage, like \"5%\"")
+            }
+            m.benchRegress = text
+        }
     }
     let modules = memberOf(table, "modules")
     if modules != null {

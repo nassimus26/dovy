@@ -66,6 +66,11 @@ pub struct Manifest {
     /// `grace`, what one past its limit has to stop in, in nanoseconds
     /// (19.12).
     pub test_timeout: i64,
+    /// `[bench] forks`: how many processes of its own each benchmark runs
+    /// in, 0 for one process for all.
+    pub bench_forks: u32,
+    /// `[bench] regress`: by how much a median may rise, such as `5%`.
+    pub bench_regress: Option<String>,
     pub test_grace: i64,
     /// `[package] prefer-native = false` (15.10): Python packages are used
     /// even where a library of Dovy's own replaces them.
@@ -360,6 +365,33 @@ fn test_time(table: &toml::Table, key: &str, otherwise: i64) -> Result<i64, Stri
         x[..x.len() - unit.len()].parse::<i64>().ok()?.checked_mul(scale)
     });
     nanos.filter(|n| *n > 0).ok_or_else(|| format!("[test] {key} is a duration, like \"30s\""))
+}
+
+/// `[bench]`: its `forks` and its `regress`.
+fn bench(table: &toml::Table) -> Result<(u32, Option<String>), String> {
+    let Some(t) = table.get("bench") else { return Ok((0, None)) };
+    let t = t.as_table().ok_or("[bench] must be a table, like `forks = 3`")?;
+    if let Some(k) = t.keys().find(|k| !["forks", "regress"].contains(&k.as_str())) {
+        return Err(format!("[bench]: unknown key `{k}`; [bench] takes `forks` and `regress`"));
+    }
+    let forks = match t.get("forks") {
+        Some(v) => {
+            let n = v.as_integer().filter(|n| (1..=100).contains(n));
+            n.ok_or("[bench] forks is a number of processes from 1 to 100")? as u32
+        }
+        None => 0,
+    };
+    let regress = match t.get("regress") {
+        Some(v) => {
+            let text = v.as_str().filter(|x| {
+                let n = x.strip_suffix('%').and_then(|n| n.parse::<f64>().ok());
+                n.is_some_and(|n| n >= 0.0 && n.is_finite())
+            });
+            Some(text.ok_or("[bench] regress is a percentage, like \"5%\"")?.to_string())
+        }
+        None => None,
+    };
+    Ok((forks, regress))
 }
 
 /// `[test.recursive-comparison]` as the arguments of `__comparedAs`.
@@ -1368,6 +1400,8 @@ pub fn parse(text: &str, dir: &Path) -> Result<Manifest, String> {
             None => String::new(),
         },
         test_timeout: test_time(&table, "timeout", TEST_TIMEOUT)?,
+        bench_forks: bench(&table)?.0,
+        bench_regress: bench(&table)?.1,
         test_grace: test_time(&table, "grace", TEST_GRACE)?,
         embed_sbom,
         description,
@@ -1834,6 +1868,18 @@ mod tests {
             script_manifest("tool", &twice, Path::new("/work")).unwrap_err(),
             "line 2: the dependency `a` is declared twice"
         );
+    }
+
+    #[test]
+    fn the_settings_of_benchmarks_parse() {
+        let m = |extra: &str| parse(&format!("[package]\nname = \"a\"\n{extra}"), Path::new("/p"));
+        let given = m("[bench]\nforks = 5\nregress = \"7.5%\"").unwrap();
+        assert_eq!((given.bench_forks, given.bench_regress.as_deref()), (5, Some("7.5%")));
+        let none = m("").unwrap();
+        assert_eq!((none.bench_forks, none.bench_regress), (0, None));
+        for bad in ["forks = 0", "forks = 101", "forks = \"5\"", "regress = 5", "regress = \"much\"", "time = 1"] {
+            assert!(m(&format!("[bench]\n{bad}")).unwrap_err().contains("[bench]"), "{bad}");
+        }
     }
 
     #[test]

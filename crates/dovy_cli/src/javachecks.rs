@@ -351,8 +351,8 @@ impl Checks {
                         let inner = &t[i + 1..end - 1];
                         // `(int) x`: a type in parentheses before a value.
                         let named = inner.iter().all(|w| w.kind == Kind::Word || matches!(w.text, "." | "<" | ">"));
-                        let value =
-                            t.get(end).is_some_and(|n| n.kind != Kind::Mark || n.text == "(") && !is(t, end, "instanceof");
+                        let value = t.get(end).is_some_and(|n| n.kind != Kind::Mark || n.text == "(")
+                            && !is(t, end, "instanceof");
                         if named && value {
                             return Err("a cast".into());
                         }
@@ -540,7 +540,11 @@ impl Checks {
     /// `if a`, and what follows one, `else`.
     fn head(&mut self, t: &[Token<'_>], after_if: bool) -> Option<String> {
         if after_if && is(t, 0, "else") {
-            return if t.len() == 1 { Some("else".into()) } else { Some(format!("else {}", self.head(&t[1..], false)?)) };
+            return if t.len() == 1 {
+                Some("else".into())
+            } else {
+                Some(format!("else {}", self.head(&t[1..], false)?))
+            };
         }
         if t.len() < 4 || !is(t, 1, "(") || closed(t, 1) != t.len() {
             return None;
@@ -565,7 +569,11 @@ impl Checks {
             return Some(format!("{} {name} = {}", if given { "var" } else { "let" }, self.expr(value).ok()?));
         }
         const HEADS: [&str; 7] = ["if", "for", "while", "switch", "synchronized", "return", "throw"];
-        let call = t.len() > 2 && t[0].kind == Kind::Word && !HEADS.contains(&t[0].text) && t[t.len() - 1].text == ")" && find(t, "=").is_none();
+        let call = t.len() > 2
+            && t[0].kind == Kind::Word
+            && !HEADS.contains(&t[0].text)
+            && t[t.len() - 1].text == ")"
+            && find(t, "=").is_none();
         if !call || t[1].kind == Kind::Word {
             return None;
         }
@@ -818,7 +826,9 @@ fn file(path: &str, source: &str, sums: &mut Checks) -> String {
     let t = tokens(source);
     sums.truth = source.contains("com.google.common.truth");
     sums.junit4 = source.contains("org.junit.Assert") || source.contains("junit.framework");
-    let mut out = format!("// The checks of {path}, by `dovy migrate checks`: what is left to translate is in\n// comments, with its line there.\n");
+    let mut out = format!(
+        "// The checks of {path}, by `dovy migrate checks`: what is left to translate is in\n// comments, with its line there.\n"
+    );
     members(source, &t, "", sums, &mut out);
     out
 }
@@ -851,7 +861,8 @@ fn members(source: &str, t: &[Token<'_>], class: &str, sums: &mut Checks, out: &
                     continue;
                 }
                 let declares = |k: &usize| {
-                    matches!(head[*k].text, "class" | "interface" | "enum" | "record") && (*k == 0 || head[k - 1].text != ".")
+                    matches!(head[*k].text, "class" | "interface" | "enum" | "record")
+                        && (*k == 0 || head[k - 1].text != ".")
                 };
                 let kind = (0..head.len()).find(declares);
                 if let Some(k) = kind {
@@ -882,11 +893,8 @@ fn annotations<'a, 'b>(head: &'b [Token<'a>]) -> Vec<Call<'a, 'b>> {
     let mut out = Vec::new();
     for (i, x) in head.iter().enumerate() {
         if x.text == "@" && i + 1 < head.len() {
-            let args = if is(head, i + 2, "(") {
-                split(&head[i + 3..closed(head, i + 2) - 1], ",")
-            } else {
-                Vec::new()
-            };
+            let args =
+                if is(head, i + 2, "(") { split(&head[i + 3..closed(head, i + 2) - 1], ",") } else { Vec::new() };
             out.push((head[i + 1].text, args));
         }
     }

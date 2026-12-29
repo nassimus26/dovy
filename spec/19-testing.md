@@ -354,6 +354,7 @@ bench "parsing a large document" {
 | `dovy test --tag slow`, `--skip-tag slow` | Select by `@Tag` |
 | `dovy test --format teamcity` | Results as TeamCity service messages on standard output, as each test ends, for IDE test trees |
 | `dovy test --target linux-arm64` | The tests built for another target and run through its runner program, such as qemu |
+| `dovy test --profiles` | Record every test, one after the other, and write its flame graph ([19.14](#1914-performance-and-profiling-tests)) |
 | `dovy test --no-run` | Build the test runner and print its path, without running it |
 | `dovy test --update-snapshots` | Write the files that `assertSnapshot` and `assertExpands` compare with, instead of comparing (19.10) |
 | `dovy test --update-goldens` | Write the golden images that `toMatchGolden` compares with, instead of comparing ([30.12](30-user-interfaces.md#3012-testing-component-tests-and-application-tests)) |
@@ -449,9 +450,11 @@ bench "map lookups" {
 }
 ```
 
-- Warm-up, measured time or iteration count, and forks (each benchmark in a fresh process) per benchmark or for the project in `dovy.toml`; `consume` keeps a result from being optimized away, as JMH's `Blackhole` does; `setup` and `cleanup` per trial or per iteration.
+- Warm-up, measured time or iteration count per `measure`; `consume` keeps a result from being optimized away, as JMH's `Blackhole` does.
+- `measureWith(setup, cleanup, label, runs, warmup) { value -> ... }` is for a block that uses up what it works on: `setup` makes a value for each run and `cleanup` puts it away, also after a failure, and neither is timed or counted. What all the runs share is made before the call.
+- `@Forks(n)` runs a benchmark in `n` processes of its own, one after the other, from 1 to 100, and reports them together: the runs are added up, the mean and the spread are those of all the runs, and the median is the middle one. `[bench] forks` in `dovy.toml` says it for the project and `dovy bench --forks n` for one run. Without any of them, the benchmarks share one process.
 - Modes: mean time per operation, throughput, single-shot time (cold start), and sampled latency with percentiles.
-- `@Param` runs a benchmark once per value; several `measure` blocks in one benchmark are compared in one table.
+- `@Param("size", [100, 10_000])` runs a benchmark once per value of its parameter `size`, whose type is written: `bench "sorting" { size: Int -> ... }`. The values are literals. With several parameters, every value of one meets every value of the others. Several `measure` blocks in one benchmark are compared in one table.
 - Each result reports time per operation with its spread, and per operation: bytes and objects allocated, cycle-collector time, peak live bytes, lock waits.
 - `dovy bench` saves a baseline per machine in `target/bench/`; `--compare <baseline or branch>` shows the change with its confidence interval, and `[bench] regress = "5%"` fails `dovy bench --check` in CI when a benchmark regresses by more than that, beyond noise.
 
@@ -489,7 +492,7 @@ test "no lock waits under load" {
 
 - `measure` returns a value with the median, mean, percentiles and spread of the time, and per run the bytes and objects allocated, the peak live bytes, the cycle-collector time and the lock waits; `measureFibers(n)` runs the block from that many fibers at once.
 - `assertNoAllocation`, `assertMaxAllocations(n)`, `memoryDelta` and `@NoAlloc` ([23.8](23-targets-and-execution.md)) check allocation; `assertFasterThan(other, m, by = 10.0)` compares two measurements of one run rather than a time with a fixed figure, which holds across machines; saved results are compared by `dovy bench --check`.
-- A failing performance assertion prints the measured figures and the allocation sites or the hottest functions of the block, from a profile recorded while it ran.
+- A failing performance assertion prints the measured figures and the allocation sites or the hottest functions of the block, from a profile recorded while it ran: `3 blocks, 192 bytes: labels (src/main.dovy:4)`, the places with the most bytes first. One check records at a time; when two overlap, the second gives its counts without the places.
 
 ### Profiling in tests
 
@@ -497,18 +500,21 @@ test "no lock waits under load" {
 @Profile(cpu = true, memory = true)
 test "checkout under load" { load(1000) { app.checkout(cart) } }
 
-test "parsing time goes to the lexer, not to allocation" {
-    let rec = profile(cpu = true) { repeat(500) { Json.parse(text) } }
-    assert(rec.share("json.Lexer") > 50.pct)
-    assert(rec.share("memory.alloc") < 10.pct)
+@Serial
+test "parsing time goes to the lexer" {
+    let p = profile(memory = true) { for _ in 0..<500 { Json.parse(text) } }
+    assert(p.share("json.Lexer") > 50.0)
+    assert(p.allocations.all { not it.place.contains("lexer.dovy") })
 }
 ```
 
-- `@Profile` records a test with the profilers of [20.9](20-debugging.md#209-profiling); the recording and its flame graph are written to `target/test/profiles/<test>.dovyrec` and `.html`, and the test report links them.
-- `profile { }` records a block and returns the recording, whose hot functions, allocation sites and lock waits a test can assert on.
-- `dovy test --profile` records every test, and a failing test's report always links the profile of the run that failed.
+- `@Profile(cpu = true, memory = false, waits = false)` records a test with the profilers of [20.9](20-debugging.md#209-profiling), and the test runs alone, as with `@Serial`: what is recorded is the program. The recording and its flame graph are written to `target/test/profiles/<file>.<test>.dovyrec` and `.html`, those of the memory with `.memory` and of the waits with `.waits` before the extension, also when the test fails. The run names the pages at its end, and `junit.xml` has each as a property `profile` of the test.
+- `dovy test --profiles` records the CPU of every test that has no `@Profile` of its own, one test after the other.
+- `profile(cpu, memory, waits, rate) { }` records a block and gives a `Profile`: `share(name)`, the percentage of the time spent in the functions named `name` or below it (`json.Lexer` for all of its methods) and in what they call; `hottest(n)`; `allocations` and `waits`, by place; `save(path)`. `profileTo(path) { }` writes the files and gives what the block gives.
+- Memory is recorded in full, not sampled, so the counts of `allocations` are exact and a block that allocates a lot runs slower.
+- Programs record themselves on Linux and macOS; elsewhere, or when built with `[profile] monitor = false`, the block runs, the profile is empty and `canProfile()` is false.
 
-**Status:** in progress, roadmap step 7.3, item 11. Done, in both compilers: `bench` blocks, compiled like tests and left out by `dovy test`; `dovy bench [filter] [--dev] [--no-run]`, which finds them in source files, `*_test.dovy` files and every file under `tests/` and `benches/`, builds them in release mode, runs them one after the other and prints a table per benchmark with a row per `measure` (runs, median, mean and spread, p99, allocations and bytes per run). `measure`, `consume`, `assertNoAllocation`, `assertMaxAllocations`, `memoryDelta` and `costOf` are the `perf` package's (`import perf.{measure, ...}`), read from the runtime's counters with the cost of reading them taken off, so counts are exact in every build (`run/perf_measure.dovy`). `measure(label, runs, warmup)` gives a `Measurement` with `median`, `mean`, `spread`, `min`, `max`, `p90`, `p99`, `percentile(p)`, `allocationsPerRun`, `allocatedBytesPerRun`, `lockWaits`, `lockWaitTime`, `cycleTime` and `summary()`. `measureFor(time)` runs for a time, in batches, with `perSecond` for the throughput; `measureFibers(n)` runs from n fibers at once, whose own costs are taken off (a function of its own, since what several fibers run must be shareable); `assertWithin(limit, m)` and `assertFasterThan(other, m, by)` check times in release builds only. `dovy bench --save NAME` writes `target/bench/NAME.tsv`, `--compare NAME` shows what changed, and `--check` fails when a median rose by more than `--regress` percent (5) with means further apart than twice their standard error, or when a run allocates more. Not yet: `@Param`, forks, `setup` and `cleanup`, peak live bytes per run, a branch as the baseline, `[bench] regress` in `dovy.toml`, a test against a saved baseline, the allocation sites of a failing assertion, and profiling in tests. The compiler's own benchmark gates (`dovy bench-gate`, [27.9](27-performance.md#279-benchmark-gates)) are separate.
+**Status:** in progress, roadmap step 7.3, item 11. Done, in both compilers: `bench` blocks, compiled like tests and left out by `dovy test`; `dovy bench [filter] [--dev] [--no-run]`, which finds them in source files, `*_test.dovy` files and every file under `tests/` and `benches/`, builds them in release mode, runs them one after the other and prints a table per benchmark with a row per `measure` (runs, median, mean and spread, p99, allocations and bytes per run). `measure`, `consume`, `assertNoAllocation`, `assertMaxAllocations`, `memoryDelta` and `costOf` are the `perf` package's (`import perf.{measure, ...}`), read from the runtime's counters with the cost of reading them taken off, so counts are exact in every build (`run/perf_measure.dovy`). `measure(label, runs, warmup)` gives a `Measurement` with `median`, `mean`, `spread`, `min`, `max`, `p90`, `p99`, `percentile(p)`, `allocationsPerRun`, `allocatedBytesPerRun`, `lockWaits`, `lockWaitTime`, `cycleTime` and `summary()`. `measureFor(time)` runs for a time, in batches, with `perSecond` for the throughput; `measureFibers(n)` runs from n fibers at once, whose own costs are taken off (a function of its own, since what several fibers run must be shareable); `assertWithin(limit, m)` and `assertFasterThan(other, m, by)` check times in release builds only. `dovy bench --save NAME` writes `target/bench/NAME.tsv`, `--compare NAME` shows what changed, and `--check` fails when a median rose by more than `--regress` percent (5) with means further apart than twice their standard error, or when a run allocates more. `@Param`, `@Forks`, `[bench] forks` and `regress`, `measureWith`, the places in the message of a failing check on allocations, `profile`, `@Profile` and `dovy test --profiles` are done in both compilers (`selfhost_test`, `run/perf_profile.dovy`). Not yet: the peak of live bytes per run, a branch as the baseline, a test against a saved baseline, `@Release`, and the hottest functions in the message of a failing time limit. The compiler's own benchmark gates (`dovy bench-gate`, [27.9](27-performance.md#279-benchmark-gates)) are separate.
 
 ---
 

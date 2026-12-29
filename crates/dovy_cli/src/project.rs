@@ -27,6 +27,9 @@ pub struct File {
 
 #[derive(Clone)]
 pub struct Unit {
+    /// Whether the test runner records tests, with the `perf` package
+    /// (19.14), which no file has to import for that.
+    pub recorded: bool,
     /// The package name, used for symbols and the executable's name.
     pub name: String,
     /// The files of the root package, `src/*.dovy`.
@@ -63,6 +66,9 @@ pub struct Unit {
     pub compared: String,
     /// `[test] timeout` and `grace` of the manifest, in nanoseconds (19.12).
     pub test_timeout: i64,
+    /// `[bench]`.
+    pub bench_forks: u32,
+    pub bench_regress: Option<String>,
     pub test_grace: i64,
     /// `[target.NAME]` of the microcontroller built for (23.8).
     pub board: dovy_pkg::manifest::Board,
@@ -127,6 +133,8 @@ pub struct DepOptions {
     pub update: Option<Vec<String>>,
     /// Include `[dev-dependencies]`, for `dovy test`.
     pub dev: bool,
+    /// `dovy test --profiles`: every test is recorded (19.14).
+    pub profile: bool,
 }
 
 /// The project root above `path`: the nearest directory with `dovy.toml`
@@ -394,7 +402,7 @@ fn workspace_graph(
                 .and_then(|m| {
                     let mut preferred = first.to_vec();
                     preferred.extend(pinned.iter().cloned());
-                    let how = DepOptions { update: None, dev: true, offline: opts.offline };
+                    let how = DepOptions { update: None, dev: true, offline: opts.offline, profile: false };
                     pinned_graph(project, &m, &preferred, &how, false)
                 });
             match theirs {
@@ -575,6 +583,9 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
             runners: Vec::new(),
             compared: String::new(),
             test_timeout: dovy_pkg::manifest::TEST_TIMEOUT,
+            recorded: false,
+            bench_forks: 0,
+            bench_regress: None,
             test_grace: dovy_pkg::manifest::TEST_GRACE,
             board: Default::default(),
             size_budget: None,
@@ -696,6 +707,7 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
             crate::python::pinned(&root, &whole, deps, crate::targets::name_of(triple))?,
         )
     };
+    let recorded = deps.dev && (deps.profile || files.iter().any(|f| f.text.contains("@Profile")));
     let mut unit = Unit {
         executable: out_dir.join(exe_name(&name, triple)),
         name,
@@ -710,6 +722,9 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
         runners: graph.packages[0].manifest.runners.clone(),
         compared: graph.packages[0].manifest.compared.clone(),
         test_timeout: graph.packages[0].manifest.test_timeout,
+        recorded,
+        bench_forks: graph.packages[0].manifest.bench_forks,
+        bench_regress: graph.packages[0].manifest.bench_regress.clone(),
         test_grace: graph.packages[0].manifest.test_grace,
         board,
         size_budget: graph.packages[0].manifest.size_budget,

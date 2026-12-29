@@ -67,6 +67,9 @@ const COSTS: i64 = 81;
 /// nanoseconds after its start, as `dovy profile dump` reads it
 /// (`otel`'s profiles, 20.9); empty when it is off.
 const RECORDED: i64 = 82;
+/// A request to the profilers, as `dovy profile` sends them (`perf.profile`,
+/// 19.14): `cpu start 999`, `memory read`. Empty where nothing can profile.
+const PROFILE: i64 = 83;
 /// Ask for huge pages under a list's elements (`Bytes.allocate(size,
 /// hugePages = true)`): `a` is the list block's address and the byte
 /// count, in decimal; the result is "1" when the system took the advice.
@@ -345,7 +348,8 @@ fn recorded(op: i64, flags: i64) -> Recorded {
     use crate::record::{FILE, NETWORK, PROCESS, SIGNAL, SYSTEM};
     match op {
         READ | ENV if flags & SECRET != 0 => Recorded::Input(crate::record::SECRET, true),
-        ENV | ENTROPY | CPU_COUNT | RUNTIME_STATS | COSTS | MEMORY | EXE_PATH | CURRENT_DIR | TERMINAL | RECORDED => {
+        ENV | ENTROPY | CPU_COUNT | RUNTIME_STATS | COSTS | MEMORY | EXE_PATH | CURRENT_DIR | TERMINAL | RECORDED
+        | PROFILE => {
             Recorded::Input(SYSTEM, true)
         }
         HUGE_PAGES => Recorded::Input(SYSTEM, false),
@@ -522,6 +526,13 @@ pub unsafe extern "C" fn dovy_rt_fs(out: *mut Str, op: i64, a: *const Str, b: *c
         if crate::flight::since(after, &mut text) {
             job.push(text.bytes());
         }
+    } else if op == PROFILE {
+        let mut text = crate::diag::Text::new();
+        if crate::diag::ask(a, &mut text) {
+            job.push(text.bytes());
+        }
+        // Whether this carrier's allocations are recorded, from now on.
+        fiber::apply_mode_here();
     } else if op == MEMORY {
         let (taken, stack) = fiber::memory_of_current();
         job.push(b"fiber ");
