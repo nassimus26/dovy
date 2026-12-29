@@ -1,0 +1,36 @@
+// 24.6: a relation is loaded by `@Load`, by `load` and by a query, with the same
+// paths, and "each level of a path is one query". `@Load` takes three levels;
+// the two others stop at two, and say that there is no such relation.
+import sql
+import sql.{Crud, Rel}
+
+@Table("countries")
+value Country(@Id id: Int, @HasMany(by = "countryId") towns: Rel<List<Town>> = Rel())
+
+@Table("towns")
+value Town(@Id id: Int, countryId: Int, @HasMany(by = "townId") streets: Rel<List<Street>> = Rel())
+
+@Table("streets")
+value Street(@Id id: Int, townId: Int, @HasMany(by = "streetId") houses: Rel<List<House>> = Rel())
+
+@Table("houses")
+value House(@Id id: Int, streetId: Int)
+
+@Repository
+trait Countries : Crud<Country, Int> {
+    @Load("towns.streets.houses")
+    fun findById(id: Int): Result<Country?>
+}
+
+fun main(): Result<Unit> {
+    let db = sql.memory()
+    for table in ["countries (id integer)", "towns (id integer, countryId integer)", "streets (id integer, townId integer)", "houses (id integer, streetId integer)"] {
+        db.execute("create table $table")?
+    }
+    let countries: any Countries = CountriesImpl(db)
+    let c = countries.insert(Country(1))?
+    print(countries.findById(1).isOk())
+    print(countries.query().load("towns.streets.houses").list().err()?.message ?? "true")
+    print(countries.load(c, "towns.streets.houses").err()?.message ?? "true")
+    return Ok(())
+}
