@@ -1014,7 +1014,7 @@ The body is HAL: the order's own fields, and its links in `_links`. To keep the 
 
 ## Tools for AI agents
 
-The `mcp` package (`packages/mcp`) lets AI agents call the methods of a service. Mark a method with `@Tool` and say what it does; the same method can also be a route:
+The `mcp` package lets AI agents call the methods of a service. Add it with `dovy add mcp`, mark a method with `@Tool` and say what it does; the same method can also be a route:
 
 ```kotlin dovy preview
 import http.{Server}

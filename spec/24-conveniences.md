@@ -858,7 +858,7 @@ Server(host = "127.0.0.1", port = 8080).serve(stock.router().include(agents.rout
 
 The protocol is young and changes, so it is in a package with versions of its own and nothing of it is in the language.
 
-Status: written in Dovy, in `packages/mcp`. With Dovy 0.5.4, a method that another annotation wraps (`@Auth`, `@Transactional`, `@Retry`...) is not offered, and nothing says so but `agents.toolNames`, which a test should compare with the list expected, and the log: put `@Tool` on a method that calls it. Later versions offer it, with what is around it (13.5, `run/reflect_wrapped.dovy`).
+Status: written in Dovy, in `packages/mcp`. With Dovy 0.5.4, a method that another annotation wraps (`@Auth`, `@Transactional`, `@Retry`...) is not offered, and nothing says so but `agents.toolNames`, which a test should compare with the list expected, and the log: put `@Tool` on a method that calls it.
 
 ### What a service speaks
 
