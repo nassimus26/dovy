@@ -1,0 +1,37 @@
+import wit "wasi:http/types"
+
+shared class Counter {
+    var n: Int = 0
+
+    pub fun next(): Int {
+        n += 1
+        return n
+    }
+}
+
+lazy let COUNTER: Counter = Counter()
+
+@Export("wasi:http/incoming-handler#handle")
+pub fun handle(request: types.IncomingRequest, out: types.ResponseOutparam) {
+    let path = request.pathWithQuery() ?? "/"
+    let headers = types.Fields.new()
+    _ = headers.append("content-type", "text/plain".bytes())
+    let response = types.OutgoingResponse.new(headers)
+    if path == "/missing" {
+        _ = response.setStatusCode(404)
+    }
+    let body = response.body().ok() ?? return
+    types.ResponseOutparam.set(out, Ok(response))
+    let stream = body.write().ok() ?? return
+    let slow = async {
+        sleep(10ms)
+        "later"
+    }
+    _ = stream.blockingWriteAndFlush("${request.method()} $path ${COUNTER.next()} ${await slow}\n".bytes())
+    stream.close()
+    _ = types.OutgoingBody.finish(body, null)
+}
+
+fun main() {
+    print("main")
+}

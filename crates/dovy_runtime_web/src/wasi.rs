@@ -497,7 +497,7 @@ fn numbers<const N: usize>(text: &[u8]) -> [i64; N] {
 pub fn run(op: i64, a: &[u8], b: &[u8], text: bool) -> Result<Vec<u8>, i64> {
     let mut out = Vec::new();
     answer(op, a, b, text, &mut out)?;
-    if text && core::str::from_utf8(&out).is_err() {
+    if text && op < 40 && core::str::from_utf8(&out).is_err() {
         return Err(INVALID_DATA * 10000);
     }
     Ok(out)
@@ -608,6 +608,11 @@ fn answer(op: i64, a: &[u8], b: &[u8], text: bool, out: &mut Vec<u8>) -> Answer 
             check(unsafe { path_symlink(target.as_ptr(), target.len(), dir, path.as_ptr(), path.len()) })
         }
         11..=17 | 19 | 22 => on_open(op, a, b, text, out),
+        // SAFETY: one thread.
+        40..=53 => match unsafe { (&raw const NET).read_volatile() } {
+            Some(net) => net(op, a, b, out),
+            None => Err(UNSUPPORTED * 10000),
+        },
         _ => Err(UNSUPPORTED * 10000),
     }
 }
@@ -695,9 +700,19 @@ extern "C" fn dovy_wasi_end() {
 /// What the host calls to run the program.
 #[unsafe(no_mangle)]
 pub extern "C" fn _start() {
-    // SAFETY: once, before any other code.
+    init();
+    run_main();
+}
+
+/// Once, before any other code.
+pub fn init() {
+    // SAFETY: C's own start, which the linker made.
     unsafe { __wasm_call_ctors() };
     crate::dovy_web_init();
+}
+
+/// Run `main`, to its end.
+pub fn run_main() {
     if dovy_wasi_turns() == 0 {
         return program();
     }
@@ -705,7 +720,8 @@ pub extern "C" fn _start() {
     dovy_wasi_resume(f);
     // The program is over when `main` is, whatever its tasks do.
     while crate::fiber::is_left(f) {
-        if turn() {
+        // SAFETY: one thread.
+        if turn() || wait_host(unsafe { ALARM }) {
             continue;
         }
         // SAFETY: one thread.
@@ -791,6 +807,9 @@ extern "C" fn dovy_wasi_overflow() {
     crate::fiber::overflow();
 }
 
+/// The room on the stack for what runs between the turns of fibers.
+const LOOP: usize = 64 << 10;
+
 /// Run the fiber `f`, from its start or from where it left, until it is
 /// done or leaves. The functions it leaves keep their locals at the low end
 /// of its stack, which grows from the high one.
@@ -811,8 +830,15 @@ extern "C" fn dovy_wasi_resume(f: *mut crate::fiber::Fiber) {
             None => {
                 let (stack, frames) = crate::fiber::fresh_at(f);
                 below = dovy_wasi_frames(frames);
-                // `main` goes on with the stack there is.
-                if stack == 0 { 0 } else { dovy_wasi_stack(stack) }
+                if stack == 0 {
+                    // `main` has the stack there is, but for the room above
+                    // it that the loop needs while `main` is left.
+                    let own = dovy_wasi_stack(0);
+                    dovy_wasi_stack(own - LOOP);
+                    own
+                } else {
+                    dovy_wasi_stack(stack)
+                }
             }
         };
         match entry {
@@ -820,13 +846,7 @@ extern "C" fn dovy_wasi_resume(f: *mut crate::fiber::Fiber) {
             None => program(),
         }
         let left = dovy_wasi_state(0) == 1;
-        let stack = if own != 0 {
-            dovy_wasi_stack(own)
-        } else {
-            let at = dovy_wasi_stack(0);
-            dovy_wasi_stack(at);
-            at
-        };
+        let stack = dovy_wasi_stack(own);
         let frames = dovy_wasi_frames(below);
         if left {
             crate::fiber::left_at(f, stack, frames);
@@ -874,10 +894,53 @@ pub fn alarm(at: Option<u64>) {
     unsafe { ALARM = at };
 }
 
+/// How a component waits for what its host says is ready, until a time;
+/// none before something waits so. A program that is no component must not
+/// ask its host for what that calls, hence by their addresses.
+/// Read as volatile: a compiler that sees that only one function is ever put
+/// here calls it directly, which links it into every program.
+static mut POLL: Option<fn(Option<u64>)> = None;
+/// The sockets of the `net` package, in a component that has them.
+static mut NET: Option<Net> = None;
+type Net = fn(i64, &[u8], &[u8], &mut Vec<u8>) -> Answer;
+/// When the host was last asked, and how long until it is again while
+/// fibers have turns to take.
+static mut ASKED: u64 = 0;
+const ASK: u64 = 200_000;
+
+pub fn set_poll(f: fn(Option<u64>)) {
+    // SAFETY: one thread.
+    unsafe { POLL = Some(f) };
+}
+
+pub fn set_net(f: Net) {
+    // SAFETY: one thread.
+    unsafe { NET = Some(f) };
+}
+
+/// Wait for the host, until `at`; false when no fiber waits for it.
+pub fn wait_host(at: Option<u64>) -> bool {
+    // SAFETY: one thread.
+    match unsafe { (&raw const POLL).read_volatile() } {
+        Some(poll) if !crate::fiber::waited_for().is_empty() => {
+            poll(at);
+            true
+        }
+        _ => false,
+    }
+}
+
 /// Run the next fiber whose turn it is; whether there was one.
 pub fn turn() -> bool {
     // SAFETY: one thread; a fiber in `TURNS` lives.
     unsafe {
+        if (&raw const POLL).read_volatile().is_some() && !turns().is_empty() {
+            let now = clock(MONOTONIC);
+            if now >= ASKED + ASK {
+                ASKED = now;
+                wait_host(Some(now));
+            }
+        }
         if ALARM.is_some_and(|at| clock(MONOTONIC) >= at) {
             ALARM = None;
             crate::fiber::dovy_web_tick();

@@ -829,8 +829,93 @@ class TurnsRoom(frames: Int, stack: Int, overflow: Int) {
 // The label of the whole function's block, in which one is left.
 const TURNS_LEFT: Int = 1
 
+// In a function with many calls and many locals, one place that keeps them
+// all makes every local live at every call, over which a compiler that gives
+// them registers takes minutes. There each call keeps what is needed after
+// it.
+const TURNS_MANY: Int = 100000
+
+fun turnsJoin(a: List<u64>, b: List<u64>): List<u64> = List.generate(a.count) { k -> a[k] | b[k] }
+
+fun turnsNone(words: Int): List<u64> = List.generate(words) { _ -> 0 }
+
+fun turnsBit(l: Int): u64 = u64(1) << u64(l % 64)
+
+// Finds what each call that may wait needs after it, from the end of the
+// function back to its start. A set of locals has a bit for each.
+class TurnsNeeds(w: TurnsWriter, begins: Map<Int, Int>, words: Int) {
+    // What is needed at each label, the innermost last.
+    internal var labels: List<List<u64>> = [turnsNone(words)]
+    // And at the start of each loop, as far as it is known.
+    var loops: Map<Int, List<u64>> = [:]
+    internal var found: Map<Int, List<u64>> = [:]
+
+    fun label(l: Int): List<u64> = labels[labels.count - 1 - l]
+
+    // What is needed before the instructions from `from` to before `to`, of
+    // `after`, which is needed after them.
+    internal fun back(from: Int, to: Int, after: List<u64>): List<u64> {
+        var set = after
+        var k = to
+        while k > from {
+            k -= 1
+            let i = w.code[k]
+            if i.op == OP_END {
+                let end = k
+                k = begins[end] ?? 0
+                let middle = w.ends[k]
+                let op = w.code[k].op
+                if op == OP_LOOP {
+                    var head = loops[k] ?? turnsNone(words)
+                    while true {
+                        labels.add(head)
+                        var start = back(k + 1, end, set)
+                        labels.removeAt(labels.count - 1)
+                        start = turnsJoin(start, head)
+                        if start == head {
+                            break
+                        }
+                        loops[k] = start
+                        head = start
+                    }
+                    set = head
+                } else {
+                    labels.add(set)
+                    var start = back(k + 1, middle, set)
+                    if middle != end {
+                        start = turnsJoin(start, back(middle + 1, end, set))
+                    } else if op == OP_IF {
+                        start = turnsJoin(start, set)
+                    }
+                    labels.removeAt(labels.count - 1)
+                    set = start
+                }
+            } else if i.op == 0x00 or i.op == OP_RETURN {
+                set = turnsNone(words)
+            } else if i.op == OP_BR {
+                set = label(i.index)
+            } else if i.op == OP_BR_IF {
+                set = turnsJoin(set, label(i.index))
+            } else if i.op == OP_BR_TABLE {
+                let r = WasmBytes(w.m.b, i.from + 1, i.to)
+                set = turnsNone(words)
+                for _ in 0..<r.number() + 1 {
+                    set = turnsJoin(set, label(r.number()))
+                }
+            } else if i.op == 0x20 {
+                set[i.index / 64] = set[i.index / 64] | turnsBit(i.index)
+            } else if i.op == 0x21 or i.op == 0x22 {
+                set[i.index / 64] = set[i.index / 64] & ~turnsBit(i.index)
+            } else if w.mayWait(i) {
+                found[k] = set
+            }
+        }
+        return set
+    }
+}
+
 // Rewrites one function.
-class TurnsWriter(m: WasmModule, code: List<WasmInstr>, waits: List<Bool>, asked: Set<String>, state: Int, frames: Int, room: TurnsRoom, params: List<Int>, own: List<Int>) {
+class TurnsWriter(internal let m: WasmModule, internal let code: List<WasmInstr>, waits: List<Bool>, asked: Set<String>, state: Int, frames: Int, room: TurnsRoom, params: List<Int>, own: List<Int>) {
     internal var failed: String = ""
     // The types of its parameters and locals, then of those added.
     var locals: List<Int> = own
@@ -847,9 +932,14 @@ class TurnsWriter(m: WasmModule, code: List<WasmInstr>, waits: List<Bool>, asked
     // For each instruction that opens a block or its `else`: its `else` or
     // `end`; how many calls that may wait come before each instruction; and
     // whether it is never reached.
-    var ends: List<Int> = []
+    internal var ends: List<Int> = []
     var firsts: List<Int> = []
     var dead: List<Bool> = []
+    // Where what the function keeps is, and which of its locals the calls
+    // that may wait still need after them, when each keeps those alone.
+    var places: Map<Int, Int> = [:]
+    var needed: Map<Int, List<u64>> = [:]
+    var roomFor: Int = 0
 
     fun get(local: Int) {
         out.op(0x20, local)
@@ -879,7 +969,7 @@ class TurnsWriter(m: WasmModule, code: List<WasmInstr>, waits: List<Bool>, asked
 
     fun callType(i: WasmInstr): WasmType = m.types[if i.op == OP_CALL { m.funcs[i.index] } else { i.index }]
 
-    fun mayWait(i: WasmInstr): Bool {
+    internal fun mayWait(i: WasmInstr): Bool {
         if i.op == OP_CALL {
             return waits[i.index]
         }
@@ -994,11 +1084,84 @@ class TurnsWriter(m: WasmModule, code: List<WasmInstr>, waits: List<Bool>, asked
         }
     }
 
+    // Whether each call keeps what is needed after it, and what that is.
+    fun needs() {
+        if firsts[code.count] * locals.count < TURNS_MANY {
+            return
+        }
+        let last = code.count - 1
+        var begins: Map<Int, Int> = [:]
+        for k in 0..<last {
+            if opens(k) {
+                begins[endOf(k)] = k
+            }
+        }
+        let words = (locals.count + 63) / 64
+        let n = TurnsNeeds(self, begins, words)
+        let _ = n.back(0, last, turnsNone(words))
+        needed = n.found
+    }
+
+    // Where the local `l` is kept.
+    fun place(l: Int): Int {
+        let there = places[l]
+        if there != null {
+            return there
+        }
+        let at = roomFor
+        let t = locals[l]
+        places[l] = at
+        roomFor += if t == T_I32 or t == T_F32 { 4 } else if t == T_I64 or t == T_F64 { 8 } else { 16 }
+        if t < T_V128 {
+            failed = "a local of a type it does not know"
+        }
+        return at
+    }
+
+    fun keep(l: Int) {
+        let at = place(l)
+        out.op(0x23, frames)
+        get(l)
+        let t = locals[l]
+        out.bytes(if t == T_I32 { [0x36, 2] } else if t == T_I64 { [0x37, 3] } else if t == T_F32 { [0x38, 2] } else if t == T_F64 { [0x39, 3] } else { [0xfd, 11, 0] })
+        out.number(at)
+    }
+
+    // After the call `k`: leave the function when the fiber leaves. What is
+    // under the call's results on the stack is in locals up to `under`.
+    fun leave(k: Int, under: Int) {
+        out.op(0x23, state)
+        let set = needed[k]
+        if set == null {
+            // `$left` is the outermost block.
+            out.op(OP_BR_IF, depth - TURNS_LEFT)
+            return
+        }
+        open(OP_IF)
+        for l in 0..<set.count * 64 {
+            if set[l / 64] & turnsBit(l) != 0 {
+                keep(l)
+            }
+        }
+        for h in 0..<under {
+            keep(spare(h, stack[h]))
+        }
+        if code[k].op == OP_CALL_INDIRECT {
+            let h = stack.count - 1
+            keep(spare(h, stack[h]))
+        }
+        keep(which)
+        out.op(OP_BR, depth - TURNS_LEFT)
+        close()
+    }
+
     internal fun function(results: List<Int>): List<u8> {
         locals = []
         locals.addAll(params)
         locals.addAll(own)
         look()
+        needs()
+        let each = not needed.isEmpty
         which = locals.count
         locals.add(T_I32)
         // block $left; block $body (the function's own label). The body is
@@ -1029,17 +1192,12 @@ class TurnsWriter(m: WasmModule, code: List<WasmInstr>, waits: List<Bool>, asked
         out.byte(OP_RETURN)
         let body = out.b
 
-        // Where each local is kept, and the bytes they take.
-        var places: List<Int> = []
-        var size = 0
-        for t in locals {
-            places.add(size)
-            size += if t == T_I32 or t == T_F32 { 4 } else if t == T_I64 or t == T_F64 { 8 } else { 16 }
-            if t < T_V128 {
-                failed = "a local of a type it does not know"
+        if not each {
+            for l in 0..<locals.count {
+                let _ = place(l)
             }
         }
-        size = (places[places.count - 1] + 16 + 15) / 16 * 16
+        let size = (roomFor + 15) / 16 * 16
 
         out = WasmOut()
         out.byte(OP_BLOCK)
@@ -1052,22 +1210,24 @@ class TurnsWriter(m: WasmModule, code: List<WasmInstr>, waits: List<Bool>, asked
         out.byte(0x6b)
         out.op(0x24, frames)
         for l in 0..<locals.count {
+            let at = places[l]
+            if at == null {
+                continue
+            }
             out.op(0x23, frames)
             let t = locals[l]
             out.bytes(if t == T_I32 { [0x28, 2] } else if t == T_I64 { [0x29, 3] } else if t == T_F32 { [0x2a, 2] } else if t == T_F64 { [0x2b, 3] } else { [0xfd, 0, 0] })
-            out.number(places[l])
+            out.number(at)
             set(l)
         }
         out.byte(OP_END)
         out.all(body)
         out.byte(OP_END)
         // Left: its locals are kept, and what it returns is not looked at.
-        for l in 0..<locals.count {
-            out.op(0x23, frames)
-            get(l)
-            let t = locals[l]
-            out.bytes(if t == T_I32 { [0x36, 2] } else if t == T_I64 { [0x37, 3] } else if t == T_F32 { [0x38, 2] } else if t == T_F64 { [0x39, 3] } else { [0xfd, 11, 0] })
-            out.number(places[l])
+        if not each {
+            for l in 0..<locals.count {
+                keep(l)
+            }
         }
         out.op(0x23, frames)
         out.const32(size)
@@ -1189,9 +1349,7 @@ class TurnsWriter(m: WasmModule, code: List<WasmInstr>, waits: List<Bool>, asked
             out.const32(firsts[k])
             set(which)
             out.copy(m.b, i.from, i.to)
-            out.op(0x23, state)
-            // `$left` is the outermost block.
-            out.op(OP_BR_IF, depth - TURNS_LEFT)
+            leave(k, under)
             cut(under)
             stack.addAll(t.results)
             tuck(base, under)

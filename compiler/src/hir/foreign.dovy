@@ -126,7 +126,7 @@ extend Collector {
             let python = s >= 0 and (pkgs.scopes[s].pythonModule and not short.startsWith("__py") or pkgs.scopes[s].javaModule and not short.startsWith("__java"))
             let n = spot.tree.child(spot.node, Kind.NAME)
             let at = if n >= 0 then n else spot.node
-            if hasAnnotation(spot.tree, spot.node, "Export") and not python {
+            if hasAnnotation(spot.tree, spot.node, "Export") and not python and not ofComponent(spot.tree, spot.node, short) {
                 self.exported(f, spot, at)
             }
             if hasAnnotation(spot.tree, spot.node, "Interrupt") {
@@ -336,4 +336,21 @@ fun interruptLine(tree: Tree, decl: Int): Int {
         }
     }
     return -1
+}
+
+// Whether a function is one that a component gives (chapter 23.5): what is
+// written for it in `witGiven0` and so on is what the host calls.
+fun ofComponent(tree: Tree, decl: Int, name: String): Bool {
+    if name.startsWith("witGiven") {
+        return false
+    }
+    for a in tree.nodes(decl) {
+        if tree.kinds[a] == Kind.ANNOTATION {
+            let text = tree.textOf(a)
+            if text.startsWith("@Export") and text.contains("#") {
+                return true
+            }
+        }
+    }
+    return false
 }

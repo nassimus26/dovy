@@ -1,0 +1,742 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Components of WebAssembly (chapter 23.5): what reads interfaces in WIT,
+// writes the bindings of `import wit` and of the functions a program gives
+// as a component, and makes a component of a linked program.
+//
+// `dovyc` calls it, and `dovy` builds it as a program of its own
+// (`witmain.dovy`), so both do the same.
+//
+// A function of an interface is one of the linked program's imports, named
+// `wasi:io/poll@0.2.0#[method]pollable.block`; one the program gives is an
+// export so named. The canonical ABI says how values cross: numbers as
+// they are, the rest through the program's memory, which the bindings read
+// and write with the package `witbridge`.
+
+import fs
+
+// The interfaces of WASI 0.2, which every program may name.
+internal const WIT_WASI: String = embed("wasi.wit")
+
+// ---------------------------------------------------------------- the model
+
+// A type as written. `kind` is a primitive's name, `list`, `option`,
+// `result`, `tuple`, `own`, `borrow`, `stream`, `future`, `none` for a part
+// left out, or `name` for a named one, looked up from the interface it is
+// written in.
+pub class WitType(pub let kind: String, pub let args: List<WitType> = [], pub let name: String = "", pub let scope: WitInterface? = null) {}
+
+pub value WitField(pub name: String, pub type: WitType)
+
+// A named type: `record`, `variant`, `enum`, `flags`, `resource`, or
+// `type` for another name of one (its only field).
+pub class WitDef(pub let kind: String, pub let name: String, pub let fields: List<WitField>, pub let scope: WitInterface) {
+    // Whether none of its parts holds anything: a choice of names.
+    pub fun bare(): Bool = fields.all { it.type.kind == WIT_NONE }
+}
+
+pub class WitFunc(pub let name: String, pub let params: List<WitField>, pub let result: WitType, pub let waits: Bool) {}
+
+// An interface, or a world's own types and functions.
+pub class WitInterface(pub let package: String, pub let name: String, pub let version: String) {
+    pub var defs: Map<String, WitDef> = [:]
+    // A name used from another interface: the interface's path, and the
+    // type's name there.
+    pub var uses: Map<String, (String, String)> = [:]
+    pub var funcs: List<WitFunc> = []
+
+    // `wasi:io/poll@0.2.0`.
+    pub fun id(): String = if name == "" { "" } else { "$package/$name${if version == "" then "" else "@$version"}" }
+}
+
+pub class WitWorld(pub let package: String, pub let name: String, pub let version: String) {
+    pub var imports: List<String> = []
+    pub var exports: List<String> = []
+    pub let own: WitInterface = WitInterface(package, "", version)
+}
+
+// ----------------------------------------------------------------- reading
+
+internal fun witIsWord(b: u8): Bool =
+    (b >= 0x30 and b <= 0x39) or (b >= 0x41 and b <= 0x5a) or (b >= 0x61 and b <= 0x7a) or b == 0x2d or b == 0x25
+
+fun witTokens(text: String): List<String> {
+    let b = text.bytes()
+    let n = b.count
+    var out: List<String> = []
+    var i = 0
+    while i < n {
+        let c = b[i]
+        if c == 0x20 or c == 0x0a or c == 0x0d or c == 0x09 {
+            i += 1
+        } else if c == 0x2f and i + 1 < n and b[i + 1] == 0x2f {
+            while i < n and b[i] != 0x0a {
+                i += 1
+            }
+        } else if c == 0x2f and i + 1 < n and b[i + 1] == 0x2a {
+            i += 2
+            while i + 1 < n and (b[i] != 0x2a or b[i + 1] != 0x2f) {
+                i += 1
+            }
+            i += 2
+        } else if c == 0x2d and i + 1 < n and b[i + 1] == 0x3e {
+            out.add("->")
+            i += 2
+        } else if c == 0x40 and i + 1 < n and b[i + 1] >= 0x30 and b[i + 1] <= 0x39 {
+            // A version, whose last dot may begin what comes after it.
+            let from = i
+            i += 1
+            while i < n and (witIsWord(b[i]) or b[i] == 0x2b or (b[i] == 0x2e and i + 1 < n and witIsWord(b[i + 1]))) {
+                i += 1
+            }
+            out.add(b.slice(from, i).decodeUtf8() ?? "")
+        } else if witIsWord(c) {
+            let from = i
+            while i < n and witIsWord(b[i]) and not (b[i] == 0x2d and i + 1 < n and b[i + 1] == 0x3e) {
+                i += 1
+            }
+            out.add(b.slice(from, i).decodeUtf8() ?? "")
+        } else {
+            out.add(b.slice(i, i + 1).decodeUtf8() ?? "?")
+            i += 1
+        }
+    }
+    return out
+}
+
+internal const WIT_PRIMITIVES: List<String> = ["bool", "s8", "u8", "s16", "u16", "s32", "u32", "s64", "u64", "f32", "f64", "char", "string"]
+
+internal const WIT_NONE: String = "none"
+
+// All packages read, by their interfaces and worlds.
+pub class WitSet {
+    pub var interfaces: List<WitInterface> = []
+    pub var worlds: List<WitWorld> = []
+    pub var failed: String = ""
+
+    // The files `*.wit` of a folder, which share the package one of them
+    // names, then the folders in its `deps`.
+    pub fun readFolder(dir: String) {
+        var texts: List<(String, String)> = []
+        var package = ""
+        for e in fs.list(dir).ok() ?? [] {
+            if e.endsWith(".wit") {
+                let text = fs.readText("$dir/$e").ok() ?? ""
+                texts.add((e, text))
+                let t = witTokens(text)
+                if t.count > 5 and t[0] == "package" and package == "" {
+                    let p = WitReader(self, t, "", "")
+                    p.header()
+                    package = "${p.package}\n${p.version}"
+                }
+            }
+        }
+        let parts = package.split("\n")
+        for (name, text) in texts {
+            read(text, "$dir/$name", parts[0], if parts.count > 1 then parts[1] else "")
+        }
+        for e in fs.list("$dir/deps").ok() ?? [] {
+            if e.endsWith(".wit") {
+                read(fs.readText("$dir/deps/$e").ok() ?? "", "$dir/deps/$e", "", "")
+            } else {
+                readFolder("$dir/deps/$e")
+            }
+        }
+    }
+
+    pub fun read(text: String, file: String, package: String, version: String) {
+        let r = WitReader(self, witTokens(text), package, version)
+        r.file()
+        if r.failed != "" and failed == "" {
+            failed = "$file: ${r.failed}"
+        }
+    }
+
+    // The interface of a path: `poll`, from one of the package `package`,
+    // `wasi:io/poll`, or with a version, of which one that works as well
+    // may be there (0.2.0 for 0.2.3).
+    pub fun interface_(path: String, package: String, version: String): WitInterface? {
+        let (name, wanted) = witVersion(path, package, version)
+        var near: WitInterface? = null
+        for i in interfaces {
+            if "${i.package}/${i.name}" == name {
+                if i.version == wanted {
+                    return i
+                }
+                if wanted == "" or witTrack(i.version) == witTrack(wanted) {
+                    near = i
+                }
+            }
+        }
+        return near
+    }
+
+    pub fun world(path: String): WitWorld? {
+        let (name, _) = witVersion(path, "", "")
+        for w in worlds {
+            if "${w.package}/${w.name}" == name {
+                return w
+            }
+        }
+        return null
+    }
+
+    // What a named type is, through its other names.
+    pub fun def(t: WitType): WitDef? {
+        var at = t.scope
+        var name = t.name
+        for _ in 0..<100 {
+            let here = at ?? return null
+            let d = here.defs[name]
+            if d != null {
+                if d.kind != "type" {
+                    return d
+                }
+                let to = d.fields[0].type
+                if to.kind != "name" {
+                    return d
+                }
+                at = to.scope
+                name = to.name
+            } else {
+                let (path, there) = here.uses[name] ?? return null
+                at = interface_(path, here.package, here.version)
+                name = there
+            }
+        }
+        return null
+    }
+
+    // A type with no other names of types in it at its head: a named one
+    // with its definition, or what it is short for.
+    pub fun plain(t: WitType): WitType {
+        if t.kind != "name" {
+            return t
+        }
+        let d = def(t) ?? return t
+        return if d.kind == "type" { d.fields[0].type } else { WitType("name", [], d.name, d.scope) }
+    }
+}
+
+// The path of an interface without its version, and the version.
+internal fun witVersion(path: String, package: String, version: String): (String, String) {
+    let parts = path.split("@")
+    let name = parts[0]
+    let v = if parts.count > 1 then parts[1] else ""
+    return if name.contains(":") { (name, v) } else { ("$package/$name", version) }
+}
+
+// What of a version decides whether another does as well: `0.2` of
+// `0.2.3`, `1` of `1.4.0`.
+internal fun witTrack(version: String): String {
+    let parts = version.split(".")
+    if parts.count < 3 or version.contains("-") {
+        return version
+    }
+    return if parts[0] != "0" { parts[0] } else if parts[1] != "0" { "0.${parts[1]}" } else { version }
+}
+
+class WitReader(set: WitSet, t: List<String>, internal var package: String, internal var version: String) {
+    var at: Int = 0
+    internal var failed: String = ""
+
+    fun peek(): String = if at < t.count then t[at] else ""
+
+    fun next(): String {
+        at += 1
+        return if at <= t.count then t[at - 1] else ""
+    }
+
+    fun take(what: String): Bool {
+        if peek() == what {
+            at += 1
+            return true
+        }
+        return false
+    }
+
+    fun need(what: String) {
+        if not take(what) and failed == "" {
+            failed = "`$what` is missing before `${peek()}`"
+        }
+    }
+
+    // A name, whose `%` says that it is not a word of WIT.
+    fun name(): String {
+        let n = next()
+        return if n.startsWith("%") then n.__slice(1, n.byteCount) else n
+    }
+
+    // `package wasi:io@0.2.0`.
+    internal fun header() {
+        need("package")
+        package = "${name()}"
+        while take(":") {
+            package = "$package:${name()}"
+        }
+        version = if peek().startsWith("@") { next().replace("@", "") } else { "" }
+    }
+
+    // `poll`, `wasi:io/poll` or `wasi:io/poll@0.2.0`.
+    fun path(): String {
+        var p = name()
+        while take(":") {
+            p = "$p:${name()}"
+        }
+        if take("/") {
+            p = "$p/${name()}"
+            if peek().startsWith("@") {
+                p = "$p${next()}"
+            }
+        }
+        return p
+    }
+
+    // The conditions before an item; whether it is one that may change.
+    fun gates(): Bool {
+        var unstable = false
+        while take("@") {
+            unstable = unstable or peek() == "unstable"
+            _ = next()
+            if take("(") {
+                while failed == "" and peek() != "" and next() != ")" {}
+            }
+        }
+        return unstable
+    }
+
+    internal fun file() {
+        if peek() == "package" {
+            let from = at
+            header()
+            if not take(";") {
+                at = from
+            }
+        }
+        while at < t.count and failed == "" {
+            if peek() == "package" {
+                let (p, v) = (package, version)
+                header()
+                need("{")
+                while peek() != "}" and peek() != "" and failed == "" {
+                    item()
+                }
+                need("}")
+                package = p
+                version = v
+            } else {
+                item()
+            }
+        }
+    }
+
+    fun item() {
+        let unstable = gates()
+        let word = next()
+        if word == "interface" {
+            let i = WitInterface(package, name(), version)
+            body(i)
+            if not unstable {
+                set.interfaces.add(i)
+            }
+        } else if word == "world" {
+            let w = WitWorld(package, name(), version)
+            world(w)
+            set.worlds.add(w)
+        } else if word == "use" {
+            _ = path()
+            if take("as") {
+                _ = name()
+            }
+            need(";")
+        } else if failed == "" {
+            failed = "`$word` is not known here"
+        }
+    }
+
+    fun body(i: WitInterface) {
+        need("{")
+        while peek() != "}" and peek() != "" and failed == "" {
+            let unstable = gates()
+            let (from, funcs) = (at, i.funcs.count)
+            if not typeItem(i) {
+                let n = name()
+                need(":")
+                i.funcs.add(func(n, i))
+                need(";")
+            }
+            if unstable {
+                while i.funcs.count > funcs {
+                    i.funcs.removeAt(i.funcs.count - 1)
+                }
+                _ = i.defs.remove(if from + 1 < t.count then t[from + 1] else "")
+            }
+        }
+        need("}")
+    }
+
+    // `use` or a type's definition; false when it is none.
+    fun typeItem(i: WitInterface): Bool {
+        let word = peek()
+        // A function may have the name of a word: `use: func()`.
+        if at + 1 < t.count and t[at + 1] == ":" {
+            return false
+        }
+        if word == "use" {
+            at += 1
+            let p = path()
+            need(".")
+            need("{")
+            while peek() != "}" and failed == "" and peek() != "" {
+                let there = name()
+                i.uses[if take("as") { name() } else { there }] = (p, there)
+                _ = take(",")
+            }
+            need("}")
+            need(";")
+            return true
+        }
+        if word == "type" {
+            at += 1
+            let n = name()
+            need("=")
+            i.defs[n] = WitDef("type", n, [WitField("", type(i))], i)
+            need(";")
+            return true
+        }
+        if word == "record" or word == "variant" or word == "enum" or word == "flags" {
+            at += 1
+            let n = name()
+            var fields: List<WitField> = []
+            need("{")
+            while peek() != "}" and failed == "" and peek() != "" {
+                _ = gates()
+                let f = name()
+                if word == "record" {
+                    need(":")
+                    fields.add(WitField(f, type(i)))
+                } else if word == "variant" and take("(") {
+                    fields.add(WitField(f, type(i)))
+                    need(")")
+                } else {
+                    fields.add(WitField(f, WitType(WIT_NONE)))
+                }
+                _ = take(",")
+            }
+            need("}")
+            i.defs[n] = WitDef(word, n, fields, i)
+            return true
+        }
+        if word == "resource" {
+            at += 1
+            let r = name()
+            i.defs[r] = WitDef("resource", r, [], i)
+            if take(";") {
+                return true
+            }
+            need("{")
+            while peek() != "}" and failed == "" and peek() != "" {
+                let unstable = gates()
+                let self_ = WitField("self", WitType("borrow", [WitType("name", [], r, i)]))
+                var f = WitFunc("", [], WitType(WIT_NONE), false)
+                if peek() == "constructor" and at + 1 < t.count and t[at + 1] == "(" {
+                    at += 1
+                    f = func("[constructor]$r", i)
+                    if f.result.kind == WIT_NONE {
+                        f = WitFunc(f.name, f.params, WitType("own", [WitType("name", [], r, i)]), false)
+                    }
+                } else {
+                    let n = name()
+                    need(":")
+                    if take("static") {
+                        f = func("[static]$r.$n", i)
+                    } else {
+                        f = func("[method]$r.$n", i)
+                        var all = [self_]
+                        for p in f.params {
+                            all.add(p)
+                        }
+                        f = WitFunc(f.name, all, f.result, f.waits)
+                    }
+                }
+                need(";")
+                if not unstable {
+                    i.funcs.add(f)
+                }
+            }
+            need("}")
+            return true
+        }
+        return false
+    }
+
+    // `func(name: string) -> u32`, or a constructor's parameters.
+    fun func(n: String, i: WitInterface): WitFunc {
+        let waits = take("async")
+        _ = take("func")
+        need("(")
+        var params: List<WitField> = []
+        while peek() != ")" and failed == "" and peek() != "" {
+            let p = name()
+            need(":")
+            params.add(WitField(p, type(i)))
+            _ = take(",")
+        }
+        need(")")
+        let result = if take("->") { type(i) } else { WitType(WIT_NONE) }
+        return WitFunc(n, params, result, waits)
+    }
+
+    fun type(i: WitInterface): WitType {
+        let n = name()
+        if WIT_PRIMITIVES.contains(n) {
+            return WitType(n)
+        }
+        if n == "_" {
+            return WitType(WIT_NONE)
+        }
+        if n == "list" or n == "option" or n == "tuple" or n == "own" or n == "borrow" {
+            need("<")
+            let args = types(i)
+            return WitType(n, args)
+        }
+        if n == "result" or n == "stream" or n == "future" {
+            var args: List<WitType> = []
+            if take("<") {
+                args = types(i)
+            }
+            while args.count < (if n == "result" then 2 else 1) {
+                args.add(WitType(WIT_NONE))
+            }
+            return WitType(n, args)
+        }
+        return WitType("name", [], n, i)
+    }
+
+    fun types(i: WitInterface): List<WitType> {
+        var out: List<WitType> = []
+        while peek() != ">" and peek() != "" and failed == "" {
+            out.add(type(i))
+            if peek() != ">" {
+                need(",")
+            }
+        }
+        need(">")
+        return out
+    }
+
+    fun world(w: WitWorld) {
+        need("{")
+        while peek() != "}" and failed == "" and peek() != "" {
+            _ = gates()
+            let word = peek()
+            if word == "import" or word == "export" {
+                at += 1
+                let from = at
+                let n = name()
+                if take(":") and (peek() == "func" or peek() == "async" or peek() == "interface") {
+                    if take("interface") {
+                        let i = WitInterface("", n, "")
+                        body(i)
+                        set.interfaces.add(i)
+                        if word == "export" { w.exports.add(i.id()) } else { w.imports.add(i.id()) }
+                    } else {
+                        let f = func(n, w.own)
+                        need(";")
+                        if word == "export" {
+                            w.own.funcs.add(f)
+                        }
+                    }
+                } else {
+                    at = from
+                    let p = path()
+                    need(";")
+                    let (whole, v) = witVersion(p, package, version)
+                    let id = if v == "" then whole else "$whole@$v"
+                    if word == "export" { w.exports.add(id) } else { w.imports.add(id) }
+                }
+            } else if word == "include" {
+                at += 1
+                _ = path()
+                if take("with") {
+                    while failed == "" and peek() != "" and next() != "}" {}
+                } else {
+                    need(";")
+                }
+            } else if not typeItem(w.own) and failed == "" {
+                failed = "`$word` is not known in a world"
+            }
+        }
+        need("}")
+    }
+}
+
+// ----------------------------------------------------------- how it crosses
+
+internal fun witAlign(at: Int, to: Int): Int = (at + to - 1) / to * to
+
+// How types lie in memory, and as the numbers of a call.
+pub class WitLayout(pub let set: WitSet) {
+    // The types of the cases of one that is a choice, or null.
+    pub fun cases(t: WitType): List<WitType>? {
+        if t.kind == "option" {
+            return [WitType(WIT_NONE), t.args[0]]
+        }
+        if t.kind == "result" {
+            return t.args
+        }
+        if t.kind == "name" {
+            let d = set.def(t)
+            if d != null and (d.kind == "variant" or d.kind == "enum") {
+                return d.fields.map { it.type }
+            }
+        }
+        return null
+    }
+
+    // The types of the parts of one that has all of them, or null.
+    pub fun parts(t: WitType): List<WitType>? {
+        if t.kind == "tuple" {
+            return t.args
+        }
+        if t.kind == "name" {
+            let d = set.def(t)
+            if d != null and d.kind == "record" {
+                return d.fields.map { it.type }
+            }
+        }
+        return null
+    }
+
+    // How many bytes say which case it is.
+    pub fun tag(cases: Int): Int = if cases <= 256 then 1 else if cases <= 65536 then 2 else 4
+
+    pub fun flagBytes(n: Int): Int = if n <= 8 then 1 else if n <= 16 then 2 else 4
+
+    // Its size and its alignment.
+    pub fun size(of: WitType): (Int, Int) {
+        let t = set.plain(of)
+        let cs = cases(t)
+        if cs != null {
+            var (most, align) = (0, tag(cs.count))
+            for c in cs {
+                let (n, a) = size(c)
+                most = if n > most then n else most
+                align = if a > align then a else align
+            }
+            return (witAlign(payload(cs) + most, align), align)
+        }
+        let ps = parts(t)
+        if ps != null {
+            var (at, align) = (0, 1)
+            for p in ps {
+                let (n, a) = size(p)
+                at = witAlign(at, a) + n
+                align = if a > align then a else align
+            }
+            return (witAlign(at, align), align)
+        }
+        if t.kind == "name" {
+            let d = set.def(t)
+            let n = if d != null and d.kind == "flags" { flagBytes(d.fields.count) } else { 4 }
+            return (n, n)
+        }
+        return match t.kind {
+            "none"                 -> (0, 1)
+            "bool" | "s8" | "u8"   -> (1, 1)
+            "s16" | "u16"          -> (2, 2)
+            "s64" | "u64" | "f64"  -> (8, 8)
+            "string" | "list"      -> (8, 4)
+            _                      -> (4, 4)
+        }
+    }
+
+    // Where what a case holds is.
+    pub fun payload(cs: List<WitType>): Int {
+        var align = 1
+        for c in cs {
+            let (_, a) = size(c)
+            align = if a > align then a else align
+        }
+        return witAlign(tag(cs.count), align)
+    }
+
+    // The numbers of a call that a value is.
+    pub fun flat(of: WitType): List<String> {
+        let t = set.plain(of)
+        let cs = cases(t)
+        if cs != null {
+            var out = ["i32"]
+            for c in cs {
+                let f = flat(c)
+                for k in 0..<f.count {
+                    if k + 1 >= out.count {
+                        out.add(f[k])
+                    } else if out[k + 1] != f[k] {
+                        let both = [out[k + 1], f[k]]
+                        out[k + 1] = if both.contains("i32") and both.contains("f32") then "i32" else "i64"
+                    }
+                }
+            }
+            return out
+        }
+        let ps = parts(t)
+        if ps != null {
+            var out: List<String> = []
+            for p in ps {
+                for f in flat(p) {
+                    out.add(f)
+                }
+            }
+            return out
+        }
+        return match t.kind {
+            "none"             -> []
+            "s64" | "u64"      -> ["i64"]
+            "f32"              -> ["f32"]
+            "f64"              -> ["f64"]
+            "string" | "list"  -> ["i32", "i32"]
+            _                  -> ["i32"]
+        }
+    }
+
+    pub fun flatAll(fields: List<WitField>): List<String> {
+        var out: List<String> = []
+        for f in fields {
+            for x in flat(f.type) {
+                out.add(x)
+            }
+        }
+        return out
+    }
+
+    // Whether a value has something in memory of its own.
+    pub fun points(of: WitType): Bool {
+        let t = set.plain(of)
+        if t.kind == "string" or t.kind == "list" {
+            return true
+        }
+        for c in cases(t) ?? parts(t) ?? [] {
+            if points(c) {
+                return true
+            }
+        }
+        return false
+    }
+
+    // Whether the bindings can pass it.
+    pub fun known(of: WitType): Bool {
+        let t = set.plain(of)
+        if t.kind == "stream" or t.kind == "future" {
+            return false
+        }
+        if t.kind == "name" {
+            let d = set.def(t) ?? return false
+            return d.kind == "resource" or d.fields.all { known(it.type) }
+        }
+        return t.args.all { known(it) }
+    }
+
+    pub fun knownFunc(f: WitFunc): Bool = known(f.result) and f.params.all { known(it.type) }
+}

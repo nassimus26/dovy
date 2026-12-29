@@ -32,6 +32,8 @@ extern crate alloc;
 mod blocks;
 #[cfg(any(target_arch = "arm", target_arch = "riscv32"))]
 mod brief;
+#[cfg(target_os = "wasi")]
+mod component;
 mod fail;
 mod fiber;
 #[path = "../../dovy_runtime/src/half.rs"]
@@ -44,9 +46,13 @@ mod rc;
 mod rust;
 #[path = "../../dovy_runtime/src/search.rs"]
 mod search;
+#[cfg(target_os = "wasi")]
+mod sockets;
 mod text;
 #[cfg(target_os = "wasi")]
 mod wasi;
+#[cfg(target_os = "wasi")]
+mod wit;
 
 #[cfg(target_arch = "wasm32")]
 use heap as blocks;

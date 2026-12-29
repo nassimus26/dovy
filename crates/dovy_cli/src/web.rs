@@ -96,9 +96,100 @@ pub fn link_wasi(
     program: &Program,
     release: bool,
     libs: &[String],
+    wit: &crate::witimport::Component,
+) -> Result<(), String> {
+    // Sockets are of WASI 0.2, whose programs are components.
+    let net = program.functions.iter().any(|f| f.symbol.ends_with(NET));
+    if !net && !wit.is_one() {
+        return link_module(object, runtime, output, program, release, libs, None);
+    }
+    let mut exports: Vec<String> = COMPONENT.map(String::from).to_vec();
+    if net {
+        exports.push("dovy_component_net".into());
+    }
+    // The functions of preview 1 that it calls are only known once it is
+    // linked: the runtime then gives those itself.
+    let core = object.with_extension("core.wasm");
+    let mut started = exports.clone();
+    link_module(object, runtime, &core, program, release, libs, Some(&started))?;
+    let made = std::fs::read(&core).map_err(|e| format!("cannot read {}: {e}", core.display()))?;
+    let calls = preview1(&made).ok_or("the linker made a module that cannot be read")?;
+    if !calls.is_empty() {
+        started.extend(calls.iter().map(|f| format!("dovy_p1_{f}")));
+        link_module(object, runtime, &core, program, release, libs, Some(&started))?;
+    }
+    crate::witimport::make(wit, &core, output)
+}
+
+/// How the symbol ends of the function of `net` that every use of a socket
+/// calls.
+const NET: &str = "3std3net6answer";
+
+/// What the maker of components needs of a program.
+const COMPONENT: [&str; 3] = ["wasi:cli/run@0.2.0#run", "cabi_realloc", "dovy_component_start"];
+
+/// The functions that a linked program imports from WASI preview 1.
+fn preview1(module: &[u8]) -> Option<Vec<String>> {
+    fn number(b: &[u8], at: &mut usize) -> Option<usize> {
+        let (mut v, mut shift) = (0, 0);
+        loop {
+            let c = *b.get(*at)?;
+            *at += 1;
+            v |= ((c & 127) as usize) << shift;
+            shift += 7;
+            if c < 128 {
+                return Some(v);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    let mut at = 8;
+    while at < module.len() {
+        let id = module[at];
+        at += 1;
+        let end = number(module, &mut at)? + at;
+        if id == 2 {
+            for _ in 0..number(module, &mut at)? {
+                let mut text = || {
+                    let n = number(module, &mut at)?;
+                    at += n;
+                    module.get(at - n..at)
+                };
+                let (from, name) = (text()?, text()?);
+                // A function; nothing else is imported.
+                at += 1;
+                number(module, &mut at)?;
+                if from == b"wasi_snapshot_preview1" {
+                    out.push(String::from_utf8_lossy(name).into_owned());
+                }
+            }
+        }
+        at = end;
+    }
+    Some(out)
+}
+
+/// Link the program as one module; `component` is what it exports to be
+/// made a component, whose imports are looked at after.
+fn link_module(
+    object: &Path,
+    runtime: &Path,
+    output: &Path,
+    program: &Program,
+    release: bool,
+    libs: &[String],
+    component: Option<&[String]>,
 ) -> Result<(), String> {
     let mut cmd = crate::toolchain::wasm_ld()?;
-    cmd.args(["--gc-sections", "--fatal-warnings", "--stack-first", "--export=_start"]);
+    cmd.args(["--gc-sections", "--fatal-warnings", "--stack-first"]);
+    match component {
+        None => {
+            cmd.arg("--export=_start");
+        }
+        Some(all) => {
+            cmd.args(["--no-entry", "--allow-undefined"]).args(all.iter().map(|f| format!("--export={f}")));
+        }
+    }
     cmd.arg("-z").arg(format!("stack-size={WASI_STACK}"));
     cmd.args(exports(program).map(|f| format!("--export={f}")));
     if release {
@@ -116,7 +207,8 @@ pub fn link_wasi(
     cmd.arg(object);
     // C's library is there for what a program declares with `@Foreign`
     // too.
-    if !libs.is_empty() || !program.foreigns.is_empty() && crate::toolchain::current()?.wasi_link().is_ok() {
+    let c = program.foreigns.iter().any(|f| !own(&f.symbol));
+    if !libs.is_empty() || c && crate::toolchain::current()?.wasi_link().is_ok() {
         cmd.arg(at_end(object)?);
         c_code(&mut cmd, runtime, libs)?;
     }
@@ -128,6 +220,14 @@ pub fn link_wasi(
             .map_err(|e| format!("cannot write {}: {e}", output.display()))?;
     }
     Ok(())
+}
+
+/// Whether the runtime has the function `symbol`, or an interface of
+/// another component.
+fn own(symbol: &str) -> bool {
+    symbol.contains('#')
+        || symbol.starts_with("dovy_")
+        || ["malloc", "calloc", "realloc", "free", "memcpy", "memmove", "memset", "memcmp", "strlen"].contains(&symbol)
 }
 
 /// What starts a task, by its name in the program's object.
@@ -292,7 +392,7 @@ mod tests {
 
     #[test]
     fn the_loader_names_the_program() {
-        let l = loader("my-app");
+        let l = loader("my-app", &[]);
         assert!(l.contains("const NAME = \"my-app\";"), "{}", &l[..200]);
         assert!(!l.contains("__DOVY_NAME__"));
         assert!(page("A < B & C", "my-app").contains("<title>A &lt; B &amp; C</title>"));

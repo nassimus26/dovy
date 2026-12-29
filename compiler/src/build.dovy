@@ -1096,7 +1096,7 @@ fun linkOrExtension(request: BuildRequest, unit: BuildUnit, program: Program, ob
         return Ok(Unit)
     }
     if extension == "" and isWasm(triple) {
-        linkWasm(program, unit.name, unit.js, objects, runtime, request.output, triple, request.release, libs)?
+        linkWasm(program, unit.name, unit.js, unit.wit, objects, runtime, request.output, triple, request.release, libs)?
         if request.prerender != "" {
             let build = [request.path, "--std", request.std, "--prelude", request.prelude, "--runtime", hostRuntime(request.runtime, targetName(triple))]
             prerenderPage(build, request.prerender, if unit.outDir == "" then "." else unit.outDir, request.output)?

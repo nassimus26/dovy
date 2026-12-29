@@ -54,6 +54,8 @@ pub struct Unit {
     pub java_lib: Option<crate::java::JavaLib>,
     /// The modules `import js` names (chapter 23.5).
     pub js: crate::jsimport::Modules,
+    /// What makes the program a component (chapter 23.5).
+    pub wit: crate::witimport::Component,
     /// The interpreter `[python] version` pins for the target (12.11).
     pub python_home: Option<crate::python::Pinned>,
     /// `[profile.dev] deps = "release"`: dev builds compile dependencies
@@ -586,6 +588,7 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
             python_module: None,
             java_lib: None,
             js: Default::default(),
+            wit: Default::default(),
             python_home: None,
             packages: Vec::new(),
             package_only: false,
@@ -595,6 +598,7 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
         crate::cppbridge::add_bindings(&mut unit)?;
         crate::gobridge::add_bindings(&mut unit)?;
         crate::jsimport::add_bindings(&mut unit)?;
+        crate::witimport::add_bindings(&mut unit)?;
         crate::rustbridge::add_bindings(&mut unit)?;
         crate::openapi::add_bindings(&mut unit)?;
         crate::proto::add_bindings(&mut unit)?;
@@ -723,6 +727,7 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
         python_module: None,
         java_lib: None,
         js: Default::default(),
+        wit: Default::default(),
         python_home,
         packages: graph
             .packages
@@ -755,6 +760,7 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
     crate::cppbridge::add_bindings(&mut unit)?;
     crate::gobridge::add_bindings(&mut unit)?;
     crate::jsimport::add_bindings(&mut unit)?;
+    crate::witimport::add_bindings(&mut unit)?;
     crate::rustbridge::add_bindings(&mut unit)?;
     crate::openapi::add_bindings(&mut unit)?;
     crate::proto::add_bindings(&mut unit)?;

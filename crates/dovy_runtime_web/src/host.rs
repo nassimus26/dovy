@@ -31,7 +31,7 @@ mod system {
 
     /// WASI has no way to leave a call and come back to it, but the
     /// functions of a program with tasks are made to.
-    pub use crate::wasi::{alarm, can_park, forget, start, turn};
+    pub use crate::wasi::{alarm, can_park, forget, start, turn, wait_host};
 
     pub fn park(_: usize) {
         crate::wasi::park()

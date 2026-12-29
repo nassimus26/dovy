@@ -70,6 +70,9 @@ enum Park {
     /// For an interrupt line of a microcontroller.
     #[cfg(not(target_arch = "wasm32"))]
     Line,
+    /// For what the host of a component says is ready.
+    #[cfg(target_os = "wasi")]
+    Host,
 }
 
 pub struct Fiber {
@@ -306,7 +309,8 @@ fn timers() -> &'static mut Vec<(*mut Fiber, u64, u64)> {
 #[cfg(all(target_arch = "wasm32", not(target_os = "wasi")))]
 const NO_PARK: &[u8] = b"this browser cannot wait inside a WebAssembly program: it needs JavaScript Promise Integration (Chrome 137 or Safari 27, or later)";
 #[cfg(target_os = "wasi")]
-const NO_PARK: &[u8] = b"a wait inside a function that C code or the host called: what it waits for is below it on the stack";
+const NO_PARK: &[u8] =
+    b"a wait inside a function that C code or the host called: what it waits for is below it on the stack";
 pub const DEADLOCK: &[u8] = b"deadlock: every fiber is waiting, and nothing can wake one";
 #[cfg(not(target_arch = "wasm32"))]
 const NO_PARK: &[u8] = b"a task cannot wait here";
@@ -348,7 +352,7 @@ fn nest(f: *mut Fiber) -> bool {
             // Those that left the stack go on from here; the time of `f`
             // itself may come as they do.
             #[cfg(target_os = "wasi")]
-            if host::turn() || (*f).parked == Park::None {
+            if host::turn() || (*f).parked == Park::None || host::wait_host(next_due()) {
                 continue;
             }
             match next_due() {
@@ -363,6 +367,36 @@ fn nest(f: *mut Fiber) -> bool {
     host::forget(f as usize);
     resumed(f);
     true
+}
+
+/// The fibers that wait for what the host says is ready, a `pollable` each.
+#[cfg(target_os = "wasi")]
+pub fn waited_for() -> &'static mut Vec<(i32, *mut Fiber)> {
+    static mut WAITED: Vec<(i32, *mut Fiber)> = Vec::new();
+    // SAFETY: one thread, and never held across a call that uses it.
+    unsafe { &mut *(&raw mut WAITED) }
+}
+
+/// Wait until the host says that `pollable` is ready; false when a
+/// cancellation ended the wait.
+#[cfg(target_os = "wasi")]
+pub fn wait_for(pollable: i32) -> bool {
+    let f = me();
+    if current().cancel != 0 {
+        return false;
+    }
+    waited_for().push((pollable, f));
+    current().parked = Park::Host;
+    park();
+    current().cancel == 0
+}
+
+/// `pollable` is ready.
+#[cfg(target_os = "wasi")]
+pub fn ready(pollable: i32) {
+    let Some(i) = waited_for().iter().position(|w| w.0 == pollable) else { return };
+    let (_, f) = waited_for().remove(i);
+    wake(f);
 }
 
 /// `f` goes on.
@@ -620,6 +654,11 @@ fn cancel_from(at: *mut Fiber, reason: u64, outside: bool) {
         #[cfg(not(target_arch = "wasm32"))]
         Park::Line => {
             lines().retain(|l| l.1 != at);
+            wake(at);
+        }
+        #[cfg(target_os = "wasi")]
+        Park::Host => {
+            waited_for().retain(|w| w.1 != at);
             wake(at);
         }
     }

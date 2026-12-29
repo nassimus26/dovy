@@ -100,11 +100,51 @@ fun webExports(program: Program): List<String> {
 
 // Link `objects` with `runtime` into `output`, and for a page write what
 // goes beside it (`link`, `link_wasi`).
-pub fun linkWasm(program: Program, name: String, js: JsModules, objects: List<String>, runtime: String, output: String, triple: String, release: Bool, libs: List<String>): Result<Unit, String> {
+pub fun linkWasm(program: Program, name: String, js: JsModules, wit: WitUse, objects: List<String>, runtime: String, output: String, triple: String, release: Bool, libs: List<String>): Result<Unit, String> {
+    // Sockets are of WASI 0.2, whose programs are components.
+    let net = program.functions.any { textOf(it.symbol).endsWith(WASI_NET) }
+    if targetOs(triple) != "wasi" or not net and not wit.isOne {
+        return linkModule(program, name, js, objects, runtime, output, triple, release, libs, [])
+    }
+    var exports = ["wasi:cli/run@0.2.0#run", "cabi_realloc", "dovy_component_start"]
+    if net {
+        exports.add("dovy_component_net")
+    }
+    // The functions of preview 1 that it calls are only known once it is
+    // linked: the runtime then gives those itself.
+    let core = joinPath(parentOf(objects[0]) ?? ".", "component.core.wasm")
+    linkModule(program, name, js, objects, runtime, core, triple, release, libs, exports)?
+    let bytes = fs.readBytes(core).mapErr { "cannot read $core: ${it.message}" }?
+    let made = WitCore(bytes.toList())
+    made.read()
+    let calls = made.imports.filter { it.module == WIT_PREVIEW1 }
+    if not calls.isEmpty {
+        for c in calls {
+            exports.add("dovy_p1_${c.name}")
+        }
+        linkModule(program, name, js, objects, runtime, core, triple, release, libs, exports)?
+    }
+    return makeComponent(wit, core, output)
+}
+
+// How the symbol ends of the function of `net` that every use of a socket
+// calls.
+const WASI_NET: String = "3std3net6answer"
+
+// Link the program as one module (`link_module`); `component` is what it
+// exports to be made a component, whose imports are looked at after.
+fun linkModule(program: Program, name: String, js: JsModules, objects: List<String>, runtime: String, output: String, triple: String, release: Bool, libs: List<String>, component: List<String>): Result<Unit, String> {
     let wasi = targetOs(triple) == "wasi"
     var args = wasmLinker(triple)?
     if wasi {
-        args.addAll(["--gc-sections", "--fatal-warnings", "--stack-first", "--export=_start", "-z", "stack-size=$WASI_STACK"])
+        args.addAll(["--gc-sections", "--fatal-warnings", "--stack-first"])
+        if component.isEmpty {
+            args.add("--export=_start")
+        } else {
+            args.addAll(["--no-entry", "--allow-undefined"])
+            args.addAll(component.map { "--export=$it" })
+        }
+        args.addAll(["-z", "stack-size=$WASI_STACK"])
     } else {
         args.addAll(["--no-entry", "--gc-sections", "--allow-undefined", "--fatal-warnings", "--stack-first", "-z", "stack-size=$WEB_STACK", "--export=__stack_pointer"])
         for f in WEB_RUNTIME {
@@ -135,7 +175,8 @@ pub fun linkWasm(program: Program, name: String, js: JsModules, objects: List<St
     }
     args.addAll(objects)
     // C's library is there for what a program declares with `@Foreign` too.
-    if not libs.isEmpty or wasi and not program.foreigns.isEmpty and (
+    let c = program.foreigns.any { not runtimeHas(it.symbol) }
+    if not libs.isEmpty or wasi and c and (
         toolchainFor(triple)?
     ).wasiLink().isOk() {
         if wasi {
@@ -187,6 +228,20 @@ pub fun linkWasm(program: Program, name: String, js: JsModules, objects: List<St
     let title = name.replace("&", "&amp;").replace("<", "&lt;")
     return writeWeb("$base.html", WEB_PAGE.replace("__DOVY_TITLE__", title).replace("__DOVY_NAME__", file))
 }
+
+// Whether the runtime has the function `symbol`, or an interface of
+// another component (`own`).
+fun runtimeHas(symbol: String): Bool = symbol.contains("#") or symbol.startsWith("dovy_") or [
+    "malloc",
+    "calloc",
+    "realloc",
+    "free",
+    "memcpy",
+    "memmove",
+    "memset",
+    "memcmp",
+    "strlen",
+].contains(symbol)
 
 // `wasi_c.c`, compiled beside the program's `object` (`at_end`).
 fun wasiAtEnd(object: String, triple: String): Result<String, String> {

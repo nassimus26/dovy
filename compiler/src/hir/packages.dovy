@@ -871,10 +871,10 @@ extend Collector {
             pythonImport(file, tree, decl, target, lit)
             return
         }
-        if lang != "c" and lang != "cpp" and lang != "openapi" and lang != "proto" and lang != "go" and lang != "rust" and lang != "js" {
+        if lang != "c" and lang != "cpp" and lang != "openapi" and lang != "proto" and lang != "go" and lang != "rust" and lang != "js" and lang != "wit" {
             let what = if lang == "java" then "Java" else ""
             if what == "" {
-                problem(file, tree, decl, "Dovy does not import from `$lang`", "the languages are `c`, `cpp`, `go`, `py`, `java`, `rust` and `js` (chapter 15), and schemas are imported with `openapi` and `proto` (chapter 18.8)")
+                problem(file, tree, decl, "Dovy does not import from `$lang`", "the languages are `c`, `cpp`, `go`, `py`, `java`, `rust` and `js` (chapter 15), a component's interfaces are imported with `wit` (chapter 23.5), and schemas are imported with `openapi` and `proto` (chapter 18.8)")
             } else {
                 problem(file, tree, decl, "importing from $what is not compiled yet")
             }
@@ -903,7 +903,7 @@ extend Collector {
             }
             let base = target.__slice(start, target.byteCount)
             let dot = base.__find(".", 0)
-            bind = if dot >= 0 then base.__slice(0, dot) else base
+            bind = if lang == "wit" then witBind(base) else if dot >= 0 then base.__slice(0, dot) else base
         }
         if not isIdentifier(bind) {
             problem(file, tree, lit, "`$target` does not give a name to import it as", "name it: `import $lang \"...\" as name`")
@@ -919,14 +919,14 @@ extend Collector {
         }
         let pkg = pkgs.findFrom(file, "__${lang}_${clean.build()}")
         if pkg < 0 {
-            let what = if lang == "proto" then "the Protocol Buffers file" else if lang == "openapi" then "the OpenAPI document" else if lang == "go" then "the Go package" else if lang == "rust" then "the Rust module" else if lang == "js" then "the JavaScript module" else if lang == "cpp" then "the C++ header" else "the C header"
-            let help = if lang == "proto" then "`import proto` is compiled by the `dovy` command, which reads the file" else if lang == "openapi" then "`import openapi` is compiled by the `dovy` command, which reads the document" else if lang == "go" then "`import go` is compiled by the `dovy` command, which reads the package with the Go toolchain" else if lang == "rust" then "`import rust` is compiled by the `dovy` command, which reads the crate with Cargo" else if lang == "js" then "`import js` is compiled by the `dovy` command, which reads the module with Node" else "`import c` is compiled by the `dovy` command, which reads the header with clang"
+            let what = if lang == "proto" then "the Protocol Buffers file" else if lang == "openapi" then "the OpenAPI document" else if lang == "go" then "the Go package" else if lang == "rust" then "the Rust module" else if lang == "js" then "the JavaScript module" else if lang == "wit" then "the interface" else if lang == "cpp" then "the C++ header" else "the C header"
+            let help = if lang == "proto" then "`import proto` is compiled by the `dovy` command, which reads the file" else if lang == "openapi" then "`import openapi` is compiled by the `dovy` command, which reads the document" else if lang == "go" then "`import go` is compiled by the `dovy` command, which reads the package with the Go toolchain" else if lang == "rust" then "`import rust` is compiled by the `dovy` command, which reads the crate with Cargo" else if lang == "js" then "`import js` is compiled by the `dovy` command, which reads the module with Node" else if lang == "wit" then "`import wit` is compiled by the `dovy` command, which reads the WIT files" else "`import c` is compiled by the `dovy` command, which reads the header with clang"
             problem(file, tree, lit, "$what `$target` was not read", help)
             return
         }
         if not pkgs.foreignPkgs.contains(pkg) {
             pkgs.foreignPkgs.add(pkg)
-            pkgs.foreignShown.add(if lang == "c" then "the C header \"$target\"" else if lang == "proto" then "the Protocol Buffers file \"$target\"" else if lang == "go" then "the Go package \"$target\"" else if lang == "rust" then "the Rust module \"$target\"" else if lang == "js" then "the JavaScript module \"$target\"" else if lang == "cpp" then "the C++ header \"$target\"" else "the OpenAPI document \"$target\"")
+            pkgs.foreignShown.add(if lang == "c" then "the C header \"$target\"" else if lang == "proto" then "the Protocol Buffers file \"$target\"" else if lang == "go" then "the Go package \"$target\"" else if lang == "rust" then "the Rust module \"$target\"" else if lang == "js" then "the JavaScript module \"$target\"" else if lang == "wit" then "the interface \"$target\"" else if lang == "cpp" then "the C++ header \"$target\"" else "the OpenAPI document \"$target\"")
         }
         pushImport(file, IMPORT_PACKAGE, pkg, "", bind, public, tree, decl)
     }
@@ -1115,4 +1115,16 @@ fun goMajor(s: String): Bool {
         i += 1
     }
     return true
+}
+
+// `incomingHandler` for `incoming-handler@0.2.0`.
+fun witBind(name: String): String {
+    var out = ""
+    var i = 0
+    for part in name.split("@")[0].split("-") {
+        let first = part.__slice(0, if part == "" then 0 else 1)
+        out += (if i > 0 then first.upper() else first.lower()) + part.__slice(first.byteCount, part.byteCount)
+        i += 1
+    }
+    return out
 }

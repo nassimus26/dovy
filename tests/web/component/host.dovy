@@ -1,0 +1,42 @@
+import fs
+import os
+import wit "wasi:clocks/monotonic-clock"
+import wit "wasi:random/random"
+import wit "wasi:cli/environment"
+import wit "wasi:filesystem/preopens"
+import wit "wasi:filesystem/types"
+import wit "wasi:clocks/wall-clock" as wall
+
+fun main(args: List<String>): Int {
+    let before = monotonicClock.now()
+    let timer = monotonicClock.subscribeDuration(20000000)
+    let other = async {
+        for i in 0..<3 {
+            print("other $i")
+            sleep(5ms)
+        }
+    }
+    timer.block()
+    print("waited ${monotonicClock.now() - before >= 20000000}")
+    await other
+    print("random ${random.getRandomBytes(12).count}")
+    print("args ${environment.getArguments().drop(1)} $args")
+    print("env ${environment.getEnvironment().contains(("A", "b"))} ${os.env("A") ?? "none"}")
+    for (d, name) in preopens.getDirectories() {
+        print("dir $name ${d.getType().isOk()}")
+        match d.openAt(types.PathFlags(), "x/../../etc", types.OpenFlags(), types.DescriptorFlags(read = true)) {
+            Ok(_) -> print("opened")
+            Err(e) -> print("error $e")
+        }
+    }
+    print("wall ${wall.now().seconds > 1700000000}")
+    print("write ${fs.writeText("d/a.txt", "one\ntwo\n").isOk()} ${fs.readText("d/a.txt").ok()}")
+    print("append ${fs.appendText("d/a.txt", "three\n").isOk()} ${fs.readText("d/a.txt").ok()?.split("\n")}")
+    _ = fs.createDir("d/sub")
+    print("list ${fs.list("d").ok()}")
+    print("info ${fs.readText("nothing").err()?.message}")
+    _ = fs.remove("d/a.txt")
+    _ = fs.removeDir("d/sub")
+    print("list ${fs.list("d").ok()}")
+    return 3
+}

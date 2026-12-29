@@ -10,6 +10,7 @@ This guide covers choosing a bridge, calling Python, Python dependencies and thr
 |---|---|---|
 | A Python library (NumPy, pandas, an SDK) | `dovy add --python pandas`, then `import py "pandas"` | A Python call: microseconds; data converted or lent |
 | A JavaScript module, in a page | `dovy add --js date-fns`, then `import js "date-fns"` | A call through the page |
+| A WebAssembly component, or an edge platform's API | Its `.wit` files in the folder `wit`, then `import wit "wasi:http/types"` | A direct call; strings and lists copied |
 | A Rust crate | `dovy add --rust serde_json`, then `import rust "serde_json"` | A direct call |
 | A library Dovy has rewritten (PyTorch, scikit-learn, psycopg, `requests`, Rust's `regex`) | The same `dovy add` and `import`: the native Dovy library is used | None: it is Dovy code |
 | Python code you own and want faster or typed | `dovy migrate --from python`, function by function | None once moved |
@@ -746,6 +747,45 @@ func main() {
 ```
 
 The Go program's `go.mod` requires `example.com/mathlib` with a `replace` to the `go/mathlib` folder `dovy build` wrote. Calls may come from any goroutine; each runs on a fiber of Dovy's pool.
+
+## WebAssembly components
+
+A component is a WebAssembly program that says, in a language of its own named WIT, what it needs and what it gives. Programs in Rust, Go, Python or Dovy call each other through it, and edge platforms and plugin hosts run them. `import wit` uses an interface, and `@Export` gives one:
+
+```kotlin
+import wit "wasi:http/types"
+
+@Export("wasi:http/incoming-handler#handle")
+pub fun handle(request: types.IncomingRequest, out: types.ResponseOutparam) {
+    let response = types.OutgoingResponse.new(types.Fields.new())
+    let body = response.body().orFail("a new response has a body")
+    types.ResponseOutparam.set(out, Ok(response))
+    let stream = body.write().orFail("a new body has a stream")
+    _ = stream.blockingWriteAndFlush("hello from ${request.pathWithQuery() ?? "/"}\n".bytes())
+    stream.close()
+    _ = types.OutgoingBody.finish(body, null)
+}
+
+fun main() {}
+```
+
+```console
+$ dovy build --target wasm32-wasi -o hello.wasm .
+$ wasmtime serve -S cli hello.wasm
+$ curl http://localhost:8080/abc
+hello from /abc
+```
+
+The interfaces of WASI 0.2 come with `dovy`: files, clocks, random numbers, sockets, HTTP. For others, put their `.wit` files into the project's `wit` folder.
+
+<details><summary>Read more</summary>
+
+- To call another component, import its interface and join the two programs with a tool such as `wac plug app.wasm --plug shapes.wasm -o whole.wasm`.
+- A record is a `value`, a variant an `enum`, a `result` a `Result`, a resource a class with `close()`. Names are written as in Dovy: `path-with-query` is `pathWithQuery`. The [whole table](https://dovy.cc/spec/23-targets-and-execution.html) is in the specification.
+- A program that listens on its own needs no interface: `net` and `http` work under WASI too, where the host allows it: `wasmtime run -S inherit-network,allow-ip-name-lookup app.wasm`.
+- An interface is given whole. `dovy` names the functions that are missing, and you can't yet give one that defines a resource.
+
+</details>
 
 ## Calling Dovy from Java and Kotlin
 

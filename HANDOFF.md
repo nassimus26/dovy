@@ -2351,8 +2351,14 @@ that compares their dumps.
      thumb target is installed on the Mac, so CI alone builds that one. A text
      field of the page holds the program's text and caret (`told`, `sync`
      in `host.js`, `fieldState` in `web.dovy`): iOS's accents delete and
-     type again, so emptying it loses letters. Left:
-     components and sockets on WASI, workers.
+     type again, so emptying it loses letters. On WASI,
+     `turns.rs`/`turns.dovy` rewrite a program with tasks so that fibers
+     leave the stack; `main` runs 64 KB below what the loop between turns
+     uses. Components: `compiler/src/driver/wit*.dovy` is the one
+     implementation; `dovy` builds it as a tool into `~/.dovy/tools/wit-HASH`
+     at the first use (`witimport.rs`), so a change of those files needs a
+     new `dovy`. The tests need `wasmtime` and `wasm-tools` in `PATH`. Left:
+     workers, `crypto` on WASI.
      Known not to pass on wasm: `catch_failure` (the trace has only the
      raise's place), `float_math` (no `lgamma`), `fs_lock` (no files). Was: one renderer interface (front: batching,
      damage, layers, atlas, caches; back end: begin frame, upload, draw

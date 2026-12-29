@@ -1,0 +1,9 @@
+import wit "example:calc/shapes"
+import wit "example:calc/base"
+
+fun main() {
+    let p = shapes.Point(1.5, 2.5, "here")
+    print("${shapes.area(shapes.Shape.Circle(p), shapes.Side.Left, shapes.Marks(bold = true))}")
+    print("${shapes.area(shapes.Shape.None, shapes.Side.Left, shapes.Marks())}")
+    print("${shapes.big("a", "b", "c", "d", "e", "f", "g", "h", 'é')} ${shapes.sum([1, 2], base.Color.Green)}")
+}

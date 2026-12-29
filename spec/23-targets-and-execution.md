@@ -229,20 +229,73 @@ A program that uses them on another target than `wasm32-web` fails at the first 
 
 ### On the server and at the edge
 
-- `wasm32-wasi` output is a WebAssembly component. Its `pub` API is described in the standard interface language, so it can be called from any language that runs components.
-- `import wit "wasi:http/proxy"` imports an interface, which is how a Dovy component plugs into an edge platform's request handler.
-- The standard library's `http`, `fs`, `net`, `time` and `log` modules work unchanged on WASI where the host grants the capability.
+A `wasm32-wasi` program that uses an interface of the component model is a WebAssembly component of WASI 0.2; any other is a module of WASI preview 1, which more hosts run. `dovy` chooses by what the program has: `import wit`, a function it gives, or sockets. Nothing else changes.
 
-**Status (`wasm32-wasi`).** Both compilers build for it.
+**Using an interface.**
 
-- `dovy build --target wasm32-wasi app.dovy` writes `app.wasm`, a module of WASI preview 1 that starts at `_start`: `wasmtime run --dir=. app.wasm`, or any host of preview 1. A component is not written yet.
+```kotlin
+import wit "wasi:clocks/monotonic-clock"
+import wit "example:calc/shapes" as shapes
+
+fun main() {
+    let start = monotonicClock.now()
+    print(shapes.area(shapes.Shape.Circle(2.0)))
+    print("${monotonicClock.now() - start} ns")
+}
+```
+
+- `import wit "namespace:package/interface"` binds a package named after the interface, in lowerCamelCase, or as `as` says. A version may follow, `@0.2.0`; without one, it is the newest known.
+- The interfaces of WASI 0.2 are part of `dovy`. Those of others are `.wit` files in the project's `wit` folder, and in `wit/deps` for the packages they use, a file or a folder for each, as other languages' tools lay them out.
+- A name written `status-code` is `statusCode`, and a type `incoming-request` is `IncomingRequest`.
+
+| WIT | Dovy |
+|---|---|
+| `u8` … `u64`, `s8` … `s64`, `f32`, `f64`, `bool`, `char`, `string` | `u8` … `u64`, `i8` … `i64`, `f32`, `f64`, `Bool`, `Char`, `String` |
+| `list<u8>`, `list<T>` | `Bytes`, `List<T>` |
+| `option<T>` | `T?` |
+| `result<T, E>` | `Result<T, E>` |
+| `tuple<A, B>` | `(A, B)` |
+| `record` | a `value` |
+| `variant`, `enum` | an `enum` |
+| `flags` | a `value` with a `Bool` for each, `false` when not given |
+| `resource` | a class with its functions as methods, `new` and its static functions on the type, and `close()` |
+
+A resource goes back to the host when its last reference does, or with `close()` or `use`. Giving one to a function that takes it, and not a `borrow`, moves it: using it afterwards fails with a message.
+
+A function of an interface runs like any other call. `pollable.block()` waits as `sleep` does: the other tasks go on, and a cancellation ends the wait.
+
+**Giving an interface.** `@Export` with the interface and the function's name in it gives it to the host, and to other components. The function is `pub` or `internal`.
+
+```kotlin
+import wit "wasi:http/types"
+
+@Export("wasi:http/incoming-handler#handle")
+pub fun handle(request: types.IncomingRequest, out: types.ResponseOutparam) {
+    let response = types.OutgoingResponse.new(types.Fields.new())
+    let body = response.body().orFail("a new response has a body")
+    types.ResponseOutparam.set(out, Ok(response))
+    let stream = body.write().orFail("a new body has a stream")
+    _ = stream.blockingWriteAndFlush("hello from ${request.pathWithQuery() ?? "/"}\n".bytes())
+    stream.close()
+    _ = types.OutgoingBody.finish(body, null)
+}
+
+fun main() {}
+```
+
+`wasmtime serve -S cli app.wasm` runs it, and so does any host of `wasi:http/proxy` that gives the command line's interfaces too. `@Export("#add")` gives a function of the component itself, outside of any interface. An interface is given whole: `dovy` lists the functions that are missing. The host may call a given function without having run `main`.
+
+**Status (`wasm32-wasi`).** Both compilers build for it, and write the same bindings.
+
+- `dovy build --target wasm32-wasi app.dovy` writes `app.wasm`: `wasmtime run --dir=. app.wasm`. A module starts at `_start` and runs on any host of preview 1; a component gives `wasi:cli/run`. The status with which a component ends is 0 or 1, all that WASI 0.2 has.
 - A program has its arguments, the environment, the standard streams, the clocks, random numbers and `fs`, on the directories its host opens. A failure prints its message and ends with status 70.
 - Tasks, channels, locks, `sleep`, timeouts and cancellation work on any host, with nothing asked of the engine: each fiber leaves the stack to the next where it waits ("Fibers" in the table above). A program with tasks is larger for it, by about the size of its functions that may wait; one without is as it was. A task has a stack of 256 KB, and `main` one of 8 MB; a call that goes too deep ends the program with a message. When every fiber sleeps, the program waits in the host.
+- `net` works in a component, TCP and UDP, and so do `http` and what is built on it, client and server: `wasmtime run -S inherit-network,allow-ip-name-lookup app.wasm`. The host decides what a program reaches. There are no Unix sockets, and `setNoDelay` changes nothing.
 - C code works as for `wasm32-web`, and a function of C's library can be declared with `@Foreign` alone. C opens the files its host allows.
 - C code for WebAssembly needs wasi-libc: `apt install wasi-libc` on Debian and Ubuntu, or the `sysroot` of wasi-sdk, in `~/.dovy/toolchains/wasm32-wasi/sysroot` or where `DOVY_SYSROOT_WASM32_WASI` says. A program with no C needs none.
 - `dovy test --target wasm32-wasi` runs the tests with `wasmtime` or `wasmer` when one is installed.
 - Built from source, `dovy` carries the runtime when `DOVY_RUNTIME_TARGETS` lists `wasm32-wasip2`.
-- Not yet: components and `import wit`, sockets and HTTP, `crypto`. File permissions are not in preview 1.
+- Not yet: `crypto`, and with it TLS; giving an interface that defines a resource; the asynchronous functions of WASI 0.3. File permissions are not in WASI.
 
 ### Hosting WebAssembly from Dovy
 

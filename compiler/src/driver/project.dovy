@@ -104,6 +104,8 @@ pub class BuildUnit(pub name: String) {
     pub var cLibs: CLibs = CLibs()
     // The modules `import js` names (chapter 23.5).
     pub var js: JsModules = JsModules()
+    // What makes the program a component (chapter 23.5).
+    pub var wit: WitUse = WitUse()
     // The `site-packages` of `[python-dependencies]`, and the interpreter
     // `[python] version` pins (chapter 12.11).
     pub var pythonEnv: String? = null
@@ -649,6 +651,7 @@ fun foreignBindings(unit: BuildUnit): Result<Unit, String> {
     addCppBindings(unit)?
     addGoBindings(unit)?
     addJsBindings(unit)?
+    addWitBindings(unit)?
     addRustBindings(unit)?
     addOpenApiBindings(unit)?
     addProtoBindings(unit)?

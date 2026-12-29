@@ -18,6 +18,9 @@
 //! call it was in and makes it again, until `dovy_wasi_leave` sets the state
 //! to 0 and returns once more.
 //!
+//! In a large function each call writes only the locals that are needed after
+//! it (`MANY`).
+//!
 //! A program that never waits pays for one comparison at the start of a
 //! function that may, and one after each call in it.
 //!
@@ -591,6 +594,9 @@ pub fn rewrite(b: &[u8]) -> Answer<Vec<u8>> {
                 ends: Vec::new(),
                 firsts: Vec::new(),
                 dead: Vec::new(),
+                places: BTreeMap::new(),
+                needed: BTreeMap::new(),
+                room_for: 0,
             };
             w.function(&t.results)?
         } else if let (true, Some((_, c))) = (f != overflow, &code[k]) {
@@ -737,6 +743,105 @@ struct Writer<'a> {
     ends: Vec<usize>,
     firsts: Vec<u32>,
     dead: Vec<bool>,
+    /// Where what the function keeps is, and which of its locals the calls
+    /// that may wait still need after them, when each keeps those alone.
+    places: BTreeMap<u32, u32>,
+    needed: BTreeMap<usize, Needed>,
+    room_for: u32,
+}
+
+/// Which locals, a bit for each.
+type Needed = Vec<u64>;
+
+/// In a function with many calls and many locals, one place that keeps them
+/// all makes every local live at every call, over which a compiler that
+/// gives them registers takes minutes. There each call keeps what is needed
+/// after it.
+const MANY: usize = 100_000;
+
+/// Finds what each call that may wait needs after it, from the end of the
+/// function back to its start.
+struct Needs<'a, 'b> {
+    w: &'a Writer<'b>,
+    /// Where the block that ends at an instruction begins.
+    begins: BTreeMap<usize, usize>,
+    /// What is needed at each label, the innermost last.
+    labels: Vec<Needed>,
+    /// And at the start of each loop, as far as it is known.
+    loops: BTreeMap<usize, Needed>,
+    found: BTreeMap<usize, Needed>,
+}
+
+fn join(to: &mut Needed, from: &Needed) {
+    for (a, b) in to.iter_mut().zip(from) {
+        *a |= b;
+    }
+}
+
+impl Needs<'_, '_> {
+    /// What is needed before the instructions from `from` to before `to`,
+    /// of what is needed after them.
+    fn back(&mut self, from: usize, to: usize, mut set: Needed) -> Answer<Needed> {
+        let mut k = to;
+        while k > from {
+            k -= 1;
+            let i = &self.w.code[k];
+            match i.op {
+                END => {
+                    let end = k;
+                    k = self.begins[&end];
+                    let middle = self.w.ends[k];
+                    match self.w.code[k].op {
+                        LOOP => loop {
+                            let head = self.loops.entry(k).or_insert_with(|| vec![0; set.len()]).clone();
+                            self.labels.push(head.clone());
+                            let mut start = self.back(k + 1, end, set.clone())?;
+                            self.labels.pop();
+                            join(&mut start, &head);
+                            if start == head {
+                                set = head;
+                                break;
+                            }
+                            self.loops.insert(k, start);
+                        },
+                        op => {
+                            self.labels.push(set.clone());
+                            let mut start = self.back(k + 1, middle, set.clone())?;
+                            if middle != end {
+                                let other = self.back(middle + 1, end, set)?;
+                                join(&mut start, &other);
+                            } else if op == IF {
+                                join(&mut start, &set);
+                            }
+                            self.labels.pop();
+                            set = start;
+                        }
+                    }
+                }
+                0x00 | RETURN => set.fill(0),
+                BR => set = self.label(i.index),
+                BR_IF => join(&mut set, &self.label(i.index)),
+                BR_TABLE => {
+                    let mut r = Bytes { b: self.w.body, at: i.from + 1 };
+                    set.fill(0);
+                    for _ in 0..r.number()? + 1 {
+                        join(&mut set, &self.label(r.number()?));
+                    }
+                }
+                0x20 => set[i.index as usize / 64] |= 1 << (i.index % 64),
+                0x21 | 0x22 => set[i.index as usize / 64] &= !(1 << (i.index % 64)),
+                _ if self.w.may_wait(i) => {
+                    self.found.insert(k, set.clone());
+                }
+                _ => {}
+            }
+        }
+        Ok(set)
+    }
+
+    fn label(&self, l: u32) -> Needed {
+        self.labels[self.labels.len() - 1 - l as usize].clone()
+    }
 }
 
 /// The label of the whole function's block, in which one is left.
@@ -877,8 +982,91 @@ impl Writer<'_> {
         }
     }
 
+    /// Whether each call keeps what is needed after it, and what that is.
+    fn needs(&mut self) -> Answer<()> {
+        let calls = self.firsts[self.code.len()] as usize;
+        if calls * self.locals.len() < MANY {
+            return Ok(());
+        }
+        let last = self.code.len() - 1;
+        let mut begins = BTreeMap::new();
+        for k in 0..last {
+            if matches!(self.code[k].op, BLOCK | LOOP | IF) {
+                begins.insert(self.end_of(k), k);
+            }
+        }
+        let none = vec![0; self.locals.len().div_ceil(64)];
+        let mut n =
+            Needs { w: self, begins, labels: vec![none.clone()], loops: BTreeMap::new(), found: BTreeMap::new() };
+        n.back(0, last, none)?;
+        self.needed = n.found;
+        Ok(())
+    }
+
+    /// Where the local `l` is kept.
+    fn place(&mut self, l: u32) -> u32 {
+        let t = self.locals[l as usize];
+        let next = self.room_for;
+        let at = *self.places.entry(l).or_insert(next);
+        if at == next {
+            self.room_for += match t {
+                I32 | F32 => 4,
+                I64 | F64 => 8,
+                _ => 16,
+            };
+        }
+        at
+    }
+
+    fn keep(&mut self, l: u32) {
+        let at = self.place(l);
+        self.op(0x23, self.frames);
+        self.get(l);
+        match self.locals[l as usize] {
+            I32 => self.out.extend([0x36, 2]),
+            I64 => self.out.extend([0x37, 3]),
+            F32 => self.out.extend([0x38, 2]),
+            F64 => self.out.extend([0x39, 3]),
+            _ => self.out.extend([0xfd, 11, 0]),
+        }
+        put(&mut self.out, at);
+    }
+
+    /// After the call `k`: leave the function when the fiber leaves. What
+    /// is under the call's results on the stack is in locals up to `under`.
+    fn leave(&mut self, k: usize, under: usize) {
+        self.op(0x23, self.state);
+        let Some(needed) = self.needed.remove(&k) else {
+            // `$left` is the outermost block.
+            self.op(BR_IF as u8, self.depth - LEFT);
+            return;
+        };
+        self.open(0x04);
+        for (n, word) in needed.iter().enumerate() {
+            for b in 0..64 {
+                if word >> b & 1 != 0 {
+                    self.keep(n as u32 * 64 + b);
+                }
+            }
+        }
+        for h in 0..under {
+            let l = self.spare(h, self.stack[h]);
+            self.keep(l);
+        }
+        if self.code[k].op == CALL_INDIRECT {
+            let h = self.stack.len() - 1;
+            let l = self.spare(h, self.stack[h]);
+            self.keep(l);
+        }
+        self.keep(self.which);
+        self.op(BR as u8, self.depth - LEFT);
+        self.close();
+    }
+
     fn function(&mut self, results: &[u8]) -> Answer<Vec<u8>> {
         self.look();
+        self.needs()?;
+        let each = !self.needed.is_empty();
         self.which = self.locals.len() as u32;
         self.locals.push(I32);
         // block $left; block $body (the function's own label)
@@ -903,29 +1091,22 @@ impl Writer<'_> {
         self.out.push(RETURN as u8);
         let body = std::mem::replace(&mut self.out, before);
 
-        let saved: Vec<(u32, u8, u32)> = {
-            let mut at = 0;
-            let mut place = |l: usize, t: u8| {
-                let here = at;
-                at += match t {
-                    I32 | F32 => 4,
-                    I64 | F64 => 8,
-                    _ => 16,
-                };
-                (l as u32, t, here)
-            };
-            self.locals.iter().enumerate().map(|(l, &t)| place(l, t)).collect()
-        };
-        let size = saved.last().map_or(0, |s| s.2 + 16).next_multiple_of(16);
+        if !each {
+            for l in 0..self.locals.len() as u32 {
+                self.place(l);
+            }
+        }
+        let saved: Vec<(u32, u32)> = self.places.iter().map(|(&l, &at)| (l, at)).collect();
+        let size = self.room_for.next_multiple_of(16);
         self.coming_back();
         self.open(0x04);
         self.op(0x23, self.frames);
         self.number(size);
         self.out.push(0x6b);
         self.op(0x24, self.frames);
-        for &(l, t, at) in &saved {
+        for &(l, at) in &saved {
             self.op(0x23, self.frames);
-            match t {
+            match self.locals[l as usize] {
                 I32 => self.out.extend([0x28, 2]),
                 I64 => self.out.extend([0x29, 3]),
                 F32 => self.out.extend([0x2a, 2]),
@@ -940,17 +1121,10 @@ impl Writer<'_> {
         self.out.extend(body);
         self.close();
         // Left: its locals are kept, and what it returns is not looked at.
-        for &(l, t, at) in &saved {
-            self.op(0x23, self.frames);
-            self.get(l);
-            match t {
-                I32 => self.out.extend([0x36, 2]),
-                I64 => self.out.extend([0x37, 3]),
-                F32 => self.out.extend([0x38, 2]),
-                F64 => self.out.extend([0x39, 3]),
-                _ => self.out.extend([0xfd, 11, 0]),
+        if !each {
+            for &(l, _) in &saved {
+                self.keep(l);
             }
-            put(&mut self.out, at);
         }
         self.op(0x23, self.frames);
         self.number(size);
@@ -1070,9 +1244,7 @@ impl Writer<'_> {
             self.number(self.firsts[k]);
             self.set(self.which);
             self.out.extend(&self.body[i.from..i.to]);
-            self.op(0x23, self.state);
-            // `$left` is the outermost block.
-            self.op(BR_IF as u8, self.depth - LEFT);
+            self.leave(k, under);
             self.stack.truncate(under);
             self.stack.extend(&t.results);
             self.tuck(base, under);

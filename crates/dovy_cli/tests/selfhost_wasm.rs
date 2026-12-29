@@ -8,11 +8,13 @@
 //!
 //! The test runs when this `dovy` carries the two runtimes
 //! (`DOVY_RUNTIME_TARGETS=wasm32-unknown-unknown,wasm32-wasip2`) and
-//! `wasm-ld` and Node 22 or later are installed; `DOVY_WEB_REQUIRED`, as
+//! `wasm-ld` and Node 24 or later are installed; `DOVY_WEB_REQUIRED`, as
 //! in CI, makes it fail instead of being skipped.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+
+mod component;
 
 const PROGRAMS: [&str; 9] =
     ["strings", "maps", "floats", "traits", "json", "fibers", "task_turns", "channels", "fs_files"];
@@ -134,4 +136,5 @@ fn dovyc_builds_webassembly_as_dovy_does() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n---\n"));
+    component::check(&dir.join("component"), &|source, out| dovyc(1, &[], source, out));
 }

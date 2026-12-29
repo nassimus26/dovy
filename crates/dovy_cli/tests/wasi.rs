@@ -4,15 +4,18 @@
 //! Builds for `wasm32-wasi` (chapter 23.5): programs of the conformance
 //! suite run by Node's WASI and compared with their recorded output, leaks
 //! included, and what the host gives a program: arguments, the
-//! environment, the standard input and files.
+//! environment, the standard input and files. Components are run by Wasmtime.
 //!
 //! The target is tested when this `dovy` carries its runtime
-//! (`DOVY_RUNTIME_TARGETS=wasm32-wasip2`) and `wasm-ld` and Node 22 or
+//! (`DOVY_RUNTIME_TARGETS=wasm32-wasip2`) and `wasm-ld` and Node 24 or
 //! later are installed; otherwise the test says what it skipped, or fails
-//! when `DOVY_WEB_REQUIRED` is set, as in CI.
+//! when `DOVY_WEB_REQUIRED` is set, as in CI. Node 22 may crash where its
+//! WASI collects garbage inside a write.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+
+mod component;
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap()
@@ -46,8 +49,8 @@ fn ready(dir: &Path) -> bool {
     }
     let node = Command::new("node").args(["-p", "process.versions.node.split('.')[0]"]).output();
     let version: u32 = node.ok().and_then(|o| text(&o.stdout).trim().parse().ok()).unwrap_or(0);
-    if version < 22 {
-        skipped("Node 22 or later is not installed");
+    if version < 24 {
+        skipped("Node 24 or later is not installed");
         return false;
     }
     true
@@ -175,6 +178,15 @@ fn c_code_runs_under_wasi() {
     // What `c_import` reads.
     std::fs::copy(suite.join("c_import.h"), dir.join("c_import.h")).unwrap();
     check(&dir, &C);
+}
+
+#[test]
+fn components_run_and_are_composed() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("wasi-component");
+    let _ = std::fs::remove_dir_all(&dir);
+    if ready(&dir) {
+        component::check(&dir, &|source, out| build(source, out, &[]).unwrap());
+    }
 }
 
 /// Programs of the conformance suite, built into `dir`, print what is

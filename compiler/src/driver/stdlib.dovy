@@ -226,6 +226,7 @@ internal lazy let STD_FILES: List<StdFile> = [
     StdFile("golang", "golang/golang.dovy"),
     StdFile("javalib", "javalib/javalib.dovy"),
     StdFile("cppbridge", "cppbridge/cppbridge.dovy"),
+    StdFile("witbridge", "witbridge/witbridge.dovy"),
     StdFile("rustbridge", "rustbridge/rustbridge.dovy"),
     StdFile("rustbridge", "rustbridge/serde.dovy"),
     StdFile("python", "python/python.dovy"),

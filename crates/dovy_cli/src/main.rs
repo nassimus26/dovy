@@ -77,6 +77,7 @@ mod toolchains;
 mod turns;
 mod watchrun;
 mod web;
+mod witimport;
 
 use clap::{Parser, Subcommand};
 use std::path::{Path, PathBuf};
@@ -2608,7 +2609,9 @@ fn emit(
     let recording = matches!(extra.profile, dovy_codegen::Profile::Record(_));
     let mut libs = link_libs(unit)?;
     if targets::wasi(targets::current()) {
-        return Ok(timings::time("link", || web::link_wasi(&obj_path, &runtime, exe, program, release, &libs))?);
+        return Ok(timings::time("link", || {
+            web::link_wasi(&obj_path, &runtime, exe, program, release, &libs, &unit.wit)
+        })?);
     }
     if targets::board(targets::current()) {
         return timings::time("link", || board::link(&obj_path, &runtime, exe, release))

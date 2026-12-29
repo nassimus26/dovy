@@ -65,7 +65,7 @@ The build gives the `.wasm` file and the JavaScript that loads it. The `dom` pac
 
 ## On the server and at the edge
 
-`wasm32-wasi` runs outside a browser, on servers and edge platforms. Files, time and logs work as usual where the host allows them.
+`wasm32-wasi` runs outside a browser, on servers and edge platforms. Files, time and logs work as usual where the host allows them. So do sockets and HTTP. `import wit "wasi:http/types"` uses an interface of another component, and `@Export("wasi:http/incoming-handler#handle")` gives one.
 
 ## What is not available on WebAssembly
 

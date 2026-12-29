@@ -233,6 +233,14 @@ jobs:
         if: ${{ !cancelled() }}
         with:
           node-version: 26
+      # What runs and joins components (`wasm32-wasi`, 23.5).
+      - name: Wasmtime
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir -p "$HOME/wasm" && cd "$HOME/wasm"
+          curl -sSfL https://github.com/bytecodealliance/wasmtime/releases/download/v51.0.0/wasmtime-v51.0.0-x86_64-linux.tar.xz | tar xJ --strip-components=1
+          curl -sSfL https://github.com/bytecodealliance/wasm-tools/releases/download/v1.245.1/wasm-tools-1.245.1-x86_64-linux.tar.gz | tar xz --strip-components=1
+          echo "$HOME/wasm" >> "$GITHUB_PATH"
       - name: Web
         if: ${{ !cancelled() }}
         # A missing wasm-ld, Node or Chrome fails the tests instead of

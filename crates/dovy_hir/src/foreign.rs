@@ -504,6 +504,16 @@ fn allocator_pair(cx: &mut Cx) {
 /// Check an `@Export` function: C calls it with values that cross.
 fn export(cx: &mut Cx, f: crate::FuncId, file: usize, node: &SyntaxNode) {
     let def = &cx.hir.funcs[f.0 as usize];
+    // A component gives it (chapter 23.5): what is written for it in
+    // `witGiven0` and so on is what the host calls.
+    let of_component = |a: &SyntaxNode| a.text().to_string().trim_start_matches("@Export").contains('#');
+    if !def.name.starts_with("witGiven")
+        && node
+            .children()
+            .any(|a| a.kind() == ANNOTATION && a.text().to_string().starts_with("@Export") && of_component(&a))
+    {
+        return;
+    }
     let name_range = node.children().find(|n| n.kind() == NAME).map_or(def.span.range, |n| n.text_range());
     if def.kind != FuncKind::Free || !def.generics.is_empty() {
         cx.error(file, name_range, "only a top-level function without type parameters can be `@Export`", None);
