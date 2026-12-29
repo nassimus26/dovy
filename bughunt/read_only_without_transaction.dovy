@@ -1,0 +1,26 @@
+// 24.6: `RequiresNew` runs in a new transaction, and `audit` does not say
+// `readOnly`. It may write when its caller has a transaction, and not when its
+// caller has none.
+import sql
+import sql.{Database, DbError, MemoryDriver}
+
+class Reports(db: Database) {
+    @Transactional(propagation = Propagation.RequiresNew)
+    pub fun audit(): Result<Unit> {
+        db.execute("insert into t (v) values ('x')")?
+        return Ok(())
+    }
+
+    @Transactional(readOnly = true)
+    pub fun inside(): Result<Unit> = audit()
+
+    @Transactional(propagation = Propagation.Supports, readOnly = true)
+    pub fun outside(): Result<Unit> = audit()
+}
+
+fun main() {
+    let db = Database(MemoryDriver())
+    _ = db.execute("create table t (v text)")
+    print(Reports(db).inside())
+    print(Reports(db).outside())
+}

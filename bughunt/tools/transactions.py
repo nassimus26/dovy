@@ -4,13 +4,15 @@
 # embedded Dovy-DB; and the rows and the `afterCommit` that 24.6 says must stay,
 # computed here. Settings: DOVY, WORK; DB=postgres or mysql and URL, as
 # postgres://user:password@host:port/name, for a server in place of Dovy-DB;
-# LEVELS=1: with isolation levels and timeouts too (Dovy-DB and PostgreSQL).
+# LEVELS=1: with isolation levels and timeouts too (Dovy-DB and PostgreSQL);
+# READS=1: some methods are `readOnly`; ROUTED=1: with a replica (Dovy-DB).
 import random,sys,subprocess,os,shutil
 R=os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 DOVY=os.path.abspath(os.environ.get('DOVY',R+'/target/release/dovy')); W=os.path.abspath(os.environ.get('WORK','/tmp/transactions')); os.makedirs(W,exist_ok=True)
 env=dict(os.environ,DOVY_VERIFY_MIR='0')
 P=['Required','RequiresNew','Nested','Mandatory','Supports','NotSupported','Never']
 N=9; LV=os.environ.get('LEVELS'); NAMES=['ReadUncommitted','ReadCommitted','RepeatableRead','Serializable']
+READS=os.environ.get('READS'); ROUTED=os.environ.get('ROUTED')
 def gen(r):
     ms=[]
     for i in range(N):
@@ -22,6 +24,7 @@ def gen(r):
             else: b.append(('hook',) if not LV or r.random()<.4 else ('sleep',))
         ms.append((prop,b,r.choice(['ok','ok','ok','err','fail'] if r.random()<.6 else ['ok']),
           *((r.choice([None,None,1,2,3]),r.random()<.35) if LV and prop in('Required','RequiresNew','Nested','Mandatory') else (None,False))))
+    M.ro=[bool(READS) and m[0] not in(None,'Never') and random.Random(str(m)+str(i)).random()<.35 for i,m in enumerate(ms)]
     return ms
 class Tx:
     def __init__(s,level=1): s.rows=[]; s.hooks=[]; s.doom=False; s.level=level
@@ -29,13 +32,23 @@ class Fail(Exception): pass
 # The time of the outermost method with a `timeout` runs out first.
 class Late(Exception): pass
 class M:
-    def __init__(s,ms): s.ms=ms; s.rows=[]; s.hooks=[]; s.n=0; s.log=[]; s.clocks=[]
+    ro=[]
+    def __init__(s,ms): s.known=False; s.reading=False; s.ms=ms; s.rows=[]; s.hooks=[]; s.n=0; s.log=[]; s.clocks=[]
     # The transaction is a list of parts: the whole, then a savepoint for each `Nested`.
     def call(s,i,tx):
         p,_,_,want,limit=s.ms[i]
         if p is None: return s.body(i,tx)
         if p=='Never' and tx: return False
         if p=='Mandatory' and not tx: return False
+        # Outside the transaction open, nothing of it holds; `readOnly` holds
+        # for all that a method calls but that.
+        was=s.reading; apart=tx and p in('RequiresNew','NotSupported')
+        # Known: replica_read_only_apart.dovy.
+        if apart and was and s.ro[i] and p=='RequiresNew': s.known=True
+        s.reading=(was and not apart) or s.ro[i]
+        try: return s.inside(i,tx,p,want,limit)
+        finally: s.reading=was
+    def inside(s,i,tx,p,want,limit):
         if p in('Never','NotSupported') or p=='Supports' and not tx: return s.body(i,None)
         if tx and p!='RequiresNew' and want and tx[0].level<want: return False
         if tx and p in('Required','Mandatory','Supports'):
@@ -61,7 +74,9 @@ class M:
     def body(s,i,tx):
         for o in s.ms[i][1]:
             if o[0]=='row':
-                s.n+=1; (tx[-1].rows if tx else s.rows).append(s.n)
+                s.n+=1
+                if s.reading: return False
+                (tx[-1].rows if tx else s.rows).append(s.n)
             elif o[0]=='sleep':
                 if s.clocks: raise Late()
             elif o[0]=='hook': s.n+=1; (tx[-1].hooks if tx else s.hooks).append(s.n)
@@ -98,7 +113,7 @@ class S(db: sql.Database) {
     }
 '''
     for i,(p,b,end,want,limit) in enumerate(ms):
-        if p: o+=f'    @Transactional(propagation = Propagation.{p}'+(f', isolation = Isolation.{NAMES[want]}' if want else '')+(', timeout = 300ms' if limit else '')+')\n'
+        if p: o+=f'    @Transactional(propagation = Propagation.{p}'+(f', isolation = Isolation.{NAMES[want]}' if want else '')+(', timeout = 300ms' if limit else '')+(', readOnly = true' if M.ro[i] else '')+')\n'
         o+=f'    pub fun m{i}(): Result<Unit> {{\n'
         for k,x in enumerate(b):
             if x[0]=='row': o+='        row()?\n'
@@ -118,12 +133,14 @@ def served(o):
     return o[:i]+f'    let pool = Pool(need(Config.url("{URL}")), size = 12)\n    let a = pool.database()\n    need(a.execute("drop table if exists t"))\n'+o[j:].replace('}\nfun rows','    pool.close()\n}\nfun rows',1)
 def go(seed):
     r=random.Random(seed); ms=gen(r); d=f'{W}/x{seed}'; shutil.rmtree(d,ignore_errors=True); os.makedirs(d+'/src')
+    if ROUTED: ROUTE=('let s = S(a)','let s = S(sql.routed(a.primary(), [Embedded(d).database.primary()]))')
     open(d+'/dovy.toml','w').write(f'[package]\nname = "x"\nversion = "0.1.0"\n\n[dependencies]\ndovydb = {{ path = "{R}/db/core" }}\ndovydb_migrate = {{ path = "{R}/db/migrate" }}\n' if not DB else f'[package]\nname = "x"\nversion = "0.1.0"\n\n[dependencies]\n{DB} = {{ path = "{R}/db-drivers/{DB}" }}\n')
-    o=program(ms); open(d+'/src/main.dovy','w').write(served(o) if DB else o); want=[]
+    o=program(ms); o=o.replace(*ROUTE) if ROUTED else o; open(d+'/src/main.dovy','w').write(served(o) if DB else o); want=[]
     for i in range(N):
         m=M(ms)
         try: ok=m.call(i,None)
         except (Fail,Late): ok=False
+        if m.known and ROUTED: return []
         want+=m.log+[f'= {i} {str(ok).lower()} in false',str(sorted(m.rows)),str(sorted(m.hooks))]
     try: p=subprocess.run([DOVY,'run'],cwd=d,capture_output=True,text=True,env=env,timeout=110)
     except subprocess.TimeoutExpired: return 'timeout'
