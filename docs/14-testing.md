@@ -519,10 +519,12 @@ bench "making lists" {
 
 ```text
 bench "making lists" (src/main_test.dovy)
-                runs   median     mean  ± spread      p99  allocations/run  bytes/run
-  100 squares    200   585 ns   597 ns     28 ns   710 ns               10       3712
-  1000 squares    50  1.34 µs  1.36 µs     34 ns  1.46 µs               15      26120
+                runs   median     mean  ± spread      p99  allocations/run  bytes/run  peak bytes
+  100 squares    200   585 ns   597 ns     28 ns   710 ns               10       4000        1160
+  1000 squares    50  1.34 µs  1.36 µs     34 ns  1.46 µs               15      26472        8560
 ```
+
+`bytes/run` is all that a run allocates; `peak bytes` is the most it holds at once (`peakLiveBytes`).
 
 A benchmark for several sizes takes a parameter, and `@Param` gives its values; the table has a row for each:
 
@@ -542,7 +544,7 @@ bench "sorting" { size: Int ->
 - `consume(x)` keeps a result from being optimized away, as JMH's `Blackhole` does.
 - Counts cover the whole program, so a test that measures runs nothing else meanwhile. Times depend on the machine: assert on them in release builds (`dovy test --release`).
 - `measureFor(1s) { ... }` runs a block for a time instead of a count, and times short ones in batches; `measureFibers(64, runs = 10_000) { cache.get(key) }` runs it from 64 fibers at once and shows what its locks cost.
-- `assertWithin(200us, m)` puts a limit on a measurement's median, and `assertFasterThan(old, new, by = 10.0)` compares two. Both check in release builds, and say in a dev build that they did not.
+- `assertWithin(200us, m)` puts a limit on a measurement's median, and `assertFasterThan(old, new, by = 10.0)` compares two. `assertRunsWithin(200us) { Json.parse(text) }` measures the block itself, and names the functions the time goes to when it is too slow. All three check in release builds, and say in a dev build that they did not.
 
 Save the results of a run and compare later ones with them:
 

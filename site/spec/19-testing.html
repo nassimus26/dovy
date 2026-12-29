@@ -653,10 +653,15 @@ test "no lock waits under load" {
 <p>A test asserts on what a block of code costs. Counts (allocations, objects, live bytes, lock waits, fibers) are exact and the same in every build, so they are checked in every run.</p>
 <p>Times depend on the machine, so time limits are checked only in release builds (<code>dovy test --release</code>) and are reported as skipped in dev builds; a test that means something only there is left out of the others with <code>@When(profile = "release")</code> (<a href="12-modules-and-packages.html">12.7</a>).</p>
 <ul>
-<li><code>measure</code> returns a value with the median, mean, percentiles and spread of the time, and per run the bytes and objects allocated, the peak live bytes, the cycle-collector time and the lock waits; <code>measureFibers(n)</code> runs the block from that many fibers at once.</li>
+<li><code>measure</code> returns a value with the median, mean, percentiles and spread of the time…<details class="more"><summary>Read more</summary>
+<p>…and per run the bytes and objects allocated, the peak live bytes (<code>peakLiveBytes</code>: the most one run allocated and held at once, seen in the last warm-up run; null without one, and where programs cannot record themselves), the cycle-collector time and the lock waits; <code>measureFibers(n)</code> runs the block from that many fibers at once.</p>
+</details></li>
 <li><code>assertNoAllocation</code>, <code>assertMaxAllocations(n)</code>, <code>memoryDelta</code> and <code>@NoAlloc</code> (<a href="23-targets-and-execution.html">23.8</a>) check allocation; <code>assertFasterThan(other, m, by = 10.0)</code> compares two measurements of one run rather than a time with a fixed figure, which holds across machines; saved results are compared by <code>dovy bench --check</code>.</li>
-<li>A failing performance assertion prints the measured figures and the allocation sites or the hottest functions of the block, from a profile recorded while it ran: <code>3 blocks, 192 bytes: labels (src/main.dovy:4)</code>, the places with the most bytes first.<details class="more"><summary>Read more</summary>
-<p>One check records at a time; when two overlap, the second gives its counts without the places.</p>
+<li>A failing assertion on allocations prints the counts and the places, recorded while the block ran, those with the most bytes first: <code>3 blocks, 192 bytes: labels (src/main.dovy:4)</code>.<details class="more"><summary>Read more</summary>
+<p>One check records at a time; when two overlap, or one runs inside <code>profile(memory = true)</code>, the check gives its counts without the places.</p>
+</details></li>
+<li><code>assertRunsWithin(limit, runs, warmup) { }</code> measures the block and checks its median in release builds.<details class="more"><summary>Read more</summary>
+<p>When it is over, the block runs again under the profiler, and the message lists the functions with the most time of their own: <code>  61.3% json.Lexer.next</code>. <code>assertWithin(limit, m)</code> checks a measurement already made, so it has the figures alone.</p>
 </details></li>
 </ul>
 </details>
@@ -695,7 +700,8 @@ test "parsing time goes to the lexer" {
 </ul>
 <p><code>dovy bench --save NAME</code> writes <code>target/bench/NAME.tsv</code>, <code>--compare NAME</code> shows what changed, and <code>--check</code> fails when a median rose by more than <code>--regress</code> percent (5) with means further apart than twice their standard error, or when a run allocates more.</p>
 <p><code>@Param</code>, <code>@Forks</code>, <code>[bench] forks</code> and <code>regress</code>, <code>measureWith</code>, the places in the message of a failing check on allocations, <code>profile</code>, <code>@Profile</code> and <code>dovy test --profiles</code> are done in both compilers (<code>selfhost_test</code>, <code>run/perf_profile.dovy</code>).</p>
-<p><code>--compare</code> takes a branch, tag or commit too. Not yet: the peak of live bytes per run, a test against a saved baseline, and the hottest functions in the message of a failing time limit. The compiler's own benchmark gates (<code>dovy bench-gate</code>, <a href="27-performance.html#279-benchmark-gates">27.9</a>) are separate.</p>
+<p><code>--compare</code> takes a branch, tag or commit too. <code>peakLiveBytes</code>, the column <code>peak bytes</code> and <code>assertRunsWithin</code> close the list; a time is compared with saved ones by <code>dovy bench --check</code> alone, as only benchmarks save their results.</p>
+<p>The compiler's own benchmark gates (<code>dovy bench-gate</code>, <a href="27-performance.html#279-benchmark-gates">27.9</a>) are separate.</p>
 </details>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page is the author's creative work, licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">Creative Commons Attribution-NonCommercial-NoDerivatives 4.0</a> (CC BY-NC-ND 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Language models may learn from it, but no book, article or other publication may be based on it, written by a person or generated by a model, without written permission. Commercial use needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Its code examples may be used in your programs under MIT or Apache 2.0. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
