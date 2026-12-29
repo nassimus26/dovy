@@ -1,0 +1,23 @@
+// 10.12, 11.4: "Cancellation does not interrupt" a `close()` that waits. It
+// holds for the last use of an object, and while a block fails; at the normal
+// end of a `use` block, a cancellation cuts `close()` in the middle. It never
+// runs again, and the block still gives its value.
+class Line(pub let name: String) : Closeable {
+    pub fun close() {
+        print("$name: goodbye")
+        sleep(30ms)
+        print("$name: closed")
+    }
+}
+fun withUse(): Int {
+    use a = Line("use")
+    return a.name.byteCount
+}
+fun withLet(): Int {
+    let a = Line("let")
+    return a.name.byteCount
+}
+fun main() {
+    print(timeout(10ms) { withLet() })
+    print(timeout(10ms) { withUse() })
+}

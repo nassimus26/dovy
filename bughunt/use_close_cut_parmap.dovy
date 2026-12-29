@@ -1,0 +1,23 @@
+// The same bug, met without a `use` or a `close()` in the program: `parMap`
+// holds its tasks with `use`, so stopping a task that runs it reports, now
+// and then, a `close()` that failed.
+fun work(): Int {
+    let xs = [1, 2, 3].parMap { x -> x * 2 }
+    return xs.sum()
+}
+fun main() {
+    var gave = 0
+    for i in 0..<20000 {
+        let t = async { work() }
+        t.cancel()
+        let r = catchFailure { await t }
+        match r {
+            Ok(n) -> {
+                gave += 1
+            }
+            Err(f) -> {
+            }
+        }
+    }
+    print("done ${gave >= 0}")
+}
