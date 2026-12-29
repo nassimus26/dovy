@@ -546,6 +546,9 @@ internal class Client(internal wire: Wire, internal session: Session, internal n
     // Whether the statements since the last `Sync` run in a transaction
     // this connection opened for them.
     internal var implicit = false
+    // The kind of the message being answered while a failure inside it is
+    // its error alone (0: it ends the connection).
+    internal var answering = 0
 
     internal fun status(): Int {
         let s = if implicit { "I" } else { session.status }
@@ -579,7 +582,7 @@ internal class Client(internal wire: Wire, internal session: Session, internal n
     // and counters without a transaction around them.
     internal fun run(statement: Statement, params: List<Datum>, alone: Bool = false, ready: Ready? = null): Result<ResultSet, SqlError> {
         if session.status == "I" and alone {
-            return session.run(statement, params, ready)
+            return session.runOpen(statement, params, ready)
         }
         if session.status == "I" and not isControl(statement) {
             _ = session.run(Statement.Begin(null))?
@@ -597,18 +600,7 @@ internal class Client(internal wire: Wire, internal session: Session, internal n
                 else -> {}
             }
         }
-        return session.run(statement, params, ready)
-    }
-
-    // Run `body`; a failure inside it is an error sent to the client, and
-    // fails the open block. False when it failed.
-    internal fun guarded(body: () -> Unit): Bool = match catchFailure(body) {
-        Ok(_) -> true
-        Err(e) -> {
-            session.abortBlock()
-            fail(ofFailure(e))
-            false
-        }
+        return session.runOpen(statement, params, ready)
     }
 
     // End the implicit transaction: commit, or roll back after an error.
@@ -1286,58 +1278,85 @@ internal fun serveClient(tcp: TcpStream, db: any Store, schema: Schema, access: 
     if service != null {
         client.catalog = { text -> (replicationService() ?? fail("no service")).catalogQuery(db, user, text, conn) }
     }
-    while true {
-        let (kind, body) = wire.message() ?? break
-        if kind == 88 {
-            break
+    // An error of an extended message: what follows up to `Sync` is skipped.
+    fun refuse(e: SqlError) {
+        client.fail(e)
+        skipping = true
+        failed = true
+        if not client.implicit and client.session.status == "T" {
+            client.session.abortBlock()
         }
-        if kind == 81 {
-            let text = Reader(body).cstring()
-            let refused = if replicating and isReplicationCommand(text) { client.session.mayReplicate().err() } else { null }
-            if refused != null {
-                client.fail(refused)
-                client.ready()
-            } else if replicating and isReplicationCommand(text) {
-                if not replicationCommand(wire, tcp, db, user, replicationService(), text, conn) {
-                    break
-                }
-                client.ready()
-            } else if replicating and catalogCommand(wire, db, user, replicationService(), text, conn) {
-                client.ready()
-            } else if not client.guarded({ client.simple(text) }) {
-                client.settle(true)
-                client.ready()
+    }
+    // Answer messages until the client leaves.
+    fun answerAll() {
+        while true {
+            let (kind, body) = wire.message() ?? return
+            if kind == 88 {
+                return
             }
-            skipping = false
-        } else if kind == 83 {
-            // Sync.
-            client.settle(failed)
+            if kind == 81 {
+                let text = Reader(body).cstring()
+                let refused = if replicating and isReplicationCommand(text) { client.session.mayReplicate().err() } else { null }
+                if refused != null {
+                    client.fail(refused)
+                    client.ready()
+                } else if replicating and isReplicationCommand(text) {
+                    if not replicationCommand(wire, tcp, db, user, replicationService(), text, conn) {
+                        return
+                    }
+                    client.ready()
+                } else if replicating and catalogCommand(wire, db, user, replicationService(), text, conn) {
+                    client.ready()
+                } else {
+                    client.answering = kind
+                    client.simple(text)
+                    client.answering = 0
+                }
+                skipping = false
+            } else if kind == 83 {
+                // Sync.
+                client.settle(failed)
+                client.ready()
+                skipping = false
+                failed = false
+            } else if kind == 72 {
+                // Flush.
+            } else if not skipping {
+                client.answering = kind
+                let refused = client.extended(kind, body).err()
+                client.answering = 0
+                if refused != null {
+                    refuse(refused)
+                }
+            }
+            if kind == 81 or kind == 83 or kind == 72 or wire.out.count > 65536 {
+                if not wire.flush() {
+                    return
+                }
+            }
+        }
+    }
+    // One guard for all of them: a guard for each message costs a tenth of a
+    // read by key.
+    while true {
+        let e = catchFailure({ answerAll() }).err() ?? break
+        let kind = client.answering
+        client.answering = 0
+        if kind == 0 {
+            __raise(e)
+        }
+        let error = client.session.recovered(e)
+        if kind == 81 {
+            client.session.abortBlock()
+            client.fail(error)
+            client.settle(true)
             client.ready()
             skipping = false
-            failed = false
-        } else if kind == 72 {
-            // Flush.
-        } else if not skipping {
-            let done = match catchFailure({ client.extended(kind, body) }) {
-                Ok(r) -> r
-                Err(e) -> Err(ofFailure(e))
-            }
-            match done {
-                Ok(_) -> {}
-                Err(e) -> {
-                    client.fail(e)
-                    skipping = true
-                    failed = true
-                    if not client.implicit and client.session.status == "T" {
-                        client.session.abortBlock()
-                    }
-                }
-            }
-        }
-        if kind == 81 or kind == 83 or kind == 72 or wire.out.count > 65536 {
             if not wire.flush() {
                 break
             }
+        } else {
+            refuse(error)
         }
     }
     // A transaction left open by a client that left is rolled back.

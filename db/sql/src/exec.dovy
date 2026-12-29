@@ -967,6 +967,11 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
     internal var everything = false
     // How many views the statement is reading through now.
     internal var opened = 0
+    // Whether `runOpen` runs a statement, and what it found.
+    internal var running = false
+    internal var actingBefore: Standing? = null
+    internal var everythingBefore = false
+    internal var openedBefore = 0
     internal var passed = Map<String, List<(Standing, Int, Int)>>()
     // `acting` as last worked out, and the commit of the catalog it holds
     // for (-1 for none, -2 for a cluster, where it holds for a second).
@@ -1081,17 +1086,46 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
         return match catchFailure(body) {
             Ok(r) -> r
             Err(e) -> {
-                acting = was
-                everything = all
-                opened = views
-                alone = false
-                cascading = Set()
-                cascades = 0
-                cascadesLeft = []
-                abortBlock()
+                running = false
+                backTo(was, all, views)
                 Err(ofFailure(e))
             }
         }
+    }
+
+    internal fun backTo(was: Standing?, all: Bool, views: Int) {
+        acting = was
+        everything = all
+        opened = views
+        alone = false
+        cascading = Set()
+        cascades = 0
+        cascadesLeft = []
+        abortBlock()
+    }
+
+    // `run` for a caller that guards many statements at once, since a guard
+    // for each costs a tenth of a read by key: it catches what fails, and
+    // then calls `recovered` before anything else.
+    pub fun runOpen(statement: Statement, params: List<Datum> = [], ready: Ready? = null): Result<ResultSet, SqlError> {
+        actingBefore = acting
+        everythingBefore = everything
+        openedBefore = opened
+        running = true
+        let r = runNow(statement, params, ready)
+        running = false
+        return r
+    }
+
+    // The error of a failure the caller caught. When it came out of
+    // `runOpen`, the open block is failed by it, and nothing of the
+    // statement stays in the session.
+    pub fun recovered(e: Failure): SqlError {
+        if running {
+            running = false
+            backTo(actingBefore, everythingBefore, openedBefore)
+        }
+        return ofFailure(e)
     }
 
     // The types of `statement`'s parameters and result columns, before it
@@ -4822,8 +4856,6 @@ internal fun nulls(n: Int): List<Datum> {
     }
     return out
 }
-
-const ABORTED = SqlError("current transaction is aborted, commands ignored until end of transaction block", "25P02")
 
 // Whether one column of `left` and one of `right` hold values of one kind.
 fun sameKinds(left: List<List<Datum>>, lc: Int, right: List<List<Datum>>, rc: Int): Bool {
