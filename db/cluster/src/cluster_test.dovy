@@ -411,9 +411,7 @@ test "a range moves to another node with its rows, and the node it left drops th
     }.must()
     assert cv(r.dbs[2], "apple") == "moved"
     // Node 1 no longer keeps range 1's rows.
-    let local = db0.local.begin(Isolation.ReadCommitted)
-    assert (local.get(dataKey(ck("apple"))).ok() ?? null) == null
-    local.rollback()
+    assert soon { db0.localValue(ck("apple")) == null }
     // Its leader can move too: it steps down once the group leaves it.
     let leader = r.dbs.find({ it.leads(2) }) ?? fail("no leader of range 2")
     let def = leader.layout().range(2) ?? fail("no range 2")
