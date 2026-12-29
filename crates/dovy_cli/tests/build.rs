@@ -1911,22 +1911,28 @@ fn the_validators_package_passes_its_tests() {
     assert!(said.contains("this breaks a constraint of `Client`: account: must be an IBAN"), "{said}");
 }
 
-/// Batch jobs, the outbox, feature flags, the gateway and links in responses
-/// (chapter 24): each package's own tests.
+/// Batch jobs, the outbox, feature flags, the gateway, links in responses and
+/// tools for agents (chapter 24): each package's own tests.
 #[test]
 fn the_service_packages_pass_their_tests() {
     let packages = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages").canonicalize().unwrap();
-    for name in ["batch", "outbox", "kv", "vector", "geo", "graph", "timeseries", "flags", "gateway", "hypermedia"] {
+    for name in
+        ["batch", "outbox", "kv", "vector", "geo", "graph", "timeseries", "flags", "gateway", "hypermedia", "mcp"]
+    {
         let tmp = tempfile::tempdir().unwrap();
-        let read = |f: &str| std::fs::read_to_string(packages.join(name).join(f)).unwrap();
-        write_tree(
-            tmp.path(),
-            &[
-                ("dovy.toml", &read("dovy.toml")),
-                ("src/lib.dovy", &read("src/lib.dovy")),
-                ("src/lib_test.dovy", &read("src/lib_test.dovy")),
-            ],
-        );
+        let mut files = vec!["dovy.toml".to_string()];
+        for f in std::fs::read_dir(packages.join(name).join("src")).unwrap().flatten() {
+            files.push(format!("src/{}", f.file_name().to_string_lossy()));
+        }
+        let files: Vec<(String, String)> = files
+            .into_iter()
+            .map(|f| {
+                let text = std::fs::read_to_string(packages.join(name).join(&f)).unwrap();
+                (f, text)
+            })
+            .collect();
+        let files: Vec<(&str, &str)> = files.iter().map(|(f, t)| (f.as_str(), t.as_str())).collect();
+        write_tree(tmp.path(), &files);
         let t = dovy(tmp.path(), &["test"]);
         assert!(t.status.success(), "{name}: {}{}", String::from_utf8_lossy(&t.stdout), stderr(&t));
     }

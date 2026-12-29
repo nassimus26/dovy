@@ -1,0 +1,178 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+import http.{Headers, Request, Response}
+import json
+import json.{JsonValue}
+
+type Units = Int where it >= 0
+
+value Item(name: String, units: Units)
+
+value NoStock(message: String) : Error
+
+shared class Stock() {
+    var units: Map<String, Int> = ["plumbus": 5]
+
+    @Tool("Units of an item in stock", readOnly = true)
+    pub fun unitsOf(@About("The item's name") item: String): Int = units[item] ?? 0
+
+    @Tool("Every item", name = "list-items", readOnly = true)
+    pub fun all(startingWith: String?): List<Item> {
+        var out: List<Item> = []
+        for (name, n) in units {
+            if name.startsWith(startingWith ?? "") {
+                out.add(Item(name, n))
+            }
+        }
+        return out
+    }
+
+    @Tool("Take units of an item out of the stock", destructive = false)
+    pub fun reserve(@NotEmpty item: String, @Positive @Range(max = 100) count: Int): Result<Item> {
+        let left = units[item] ?? return Err(ToolError("there is no `$item`"))
+        if left < count {
+            return Err(NoStock("table stock, row 7"))
+        }
+        units[item] = left - count
+        return Ok(Item(item, left - count))
+    }
+
+    @Tool("Put an item in stock", idempotent = true)
+    pub fun put(item: Item): Result<Unit> {
+        units[item.name] = item.units
+        return Ok(())
+    }
+
+    @Tool("Breaks")
+    pub fun broken(): Int = [1][units.count + 1]
+
+    pub fun notATool(): Int = 1
+}
+
+fun server(): McpServer =
+    McpServer("shop", version = "2.0.0", origins = ["https://app.example.com"]).offer(Stock())
+
+fun v(text: String): JsonValue = json.parse(text).ok() ?? JsonValue.Null
+
+// A request as an agent of 2026-07-28 sends it.
+fun send(to: McpServer, method: String, params: String = "", headers: Headers? = null): Response {
+    let name = textOf(v("{$params}").get("name")) ?? ""
+    let meta =
+        "\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":{}}"
+    let body = "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"$method\",\"params\":{${if params == "" then "" else "$params,"}$meta}}"
+    let told = headers ?? Headers().with("MCP-Protocol-Version", "2026-07-28").with("Mcp-Method", method).with("Mcp-Name", name)
+    return to.router().handle(Request("POST", "/mcp", headers = told, body = body.bytes()))
+}
+
+fun result(r: Response): JsonValue = v(r.body.decodeUtf8() ?? "").get("result") ?? JsonValue.Null
+
+fun errorCode(r: Response): JsonValue? = v(r.body.decodeUtf8() ?? "").get("error")?.get("code")
+
+fun callOf(tool: String, args: String): String = "\"name\":\"$tool\",\"arguments\":$args"
+
+fun said(r: Response): String {
+    let content = result(r).get("content")?.at(0)?.get("text")
+    return "${if result(r).get("isError") == JsonValue.Bool(true) then "error: " else ""}${textOf(content) ?? "nothing"}"
+}
+
+fun legacy(to: McpServer, body: String): Response = to.answer(Request("POST", "/mcp", body = body.bytes()))
+
+test "the tools, their descriptions and their schemas" {
+    let tools = result(send(server(), "tools/list")).get("tools")
+    assert tools?.at(0) == v("""
+        {"name": "unitsOf", "description": "Units of an item in stock",
+         "inputSchema": {"type": "object", "properties": {"item": {"type": "string", "description": "The item's name"}},
+                         "additionalProperties": false, "required": ["item"]},
+         "outputSchema": {"type": "integer", "format": "int64"},
+         "annotations": {"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true}}
+    """)
+    assert tools?.at(1)?.get("name") == JsonValue.Str("list-items")
+    assert tools?.at(1)?.get("inputSchema")?.get("required") == null
+    assert tools?.at(2)?.get("outputSchema")?.get("type") == JsonValue.Str("object")
+    assert tools?.at(3)?.get("inputSchema")?.get("\$defs")?.get("Item") != null
+    assert tools?.at(3)?.get("outputSchema") == null
+    assert tools?.at(5) == null
+}
+
+test "the names of the tools offered" {
+    assert server().toolNames == ["unitsOf", "list-items", "reserve", "put", "broken"]
+}
+
+test "a call gives text and JSON" {
+    let r = send(server(), "tools/call", callOf("unitsOf", "{\"item\":\"plumbus\"}"))
+    assert r.status == 200
+    assert said(r) == "5"
+    assert result(r).get("structuredContent") == JsonValue.Integer(5)
+    assert result(r).get("resultType") == JsonValue.Str("complete")
+    assert said(send(server(), "tools/call", callOf("list-items", "{}"))) == "[{\"name\":\"plumbus\",\"units\":5}]"
+    assert said(send(server(), "tools/call", callOf("put", "{\"item\":{\"name\":\"gun\",\"units\":2}}"))) == "done"
+}
+
+test "the agent is told what it can correct, and nothing of a bug" {
+    let s = server()
+    assert said(send(s, "tools/call", callOf("unitsOf", "{}"))) == "error: `item` is missing"
+    assert said(send(s, "tools/call", callOf("unitsOf", "{\"item\":3}"))).startsWith("error: `item`: ")
+    assert said(send(s, "tools/call", callOf("unitsOf", "{\"thing\":3}"))) == "error: `thing` is not an argument of `unitsOf`, which takes item"
+    assert said(send(s, "tools/call", callOf("reserve", "{\"item\":\"plumbus\",\"count\":0}"))) == "error: count: must be greater than 0"
+    assert said(send(s, "tools/call", callOf("reserve", "{\"item\":\"plumbus\",\"count\":101}"))) == "error: count: must be at most 100"
+    assert said(send(s, "tools/call", callOf("reserve", "{\"item\":\"\",\"count\":1}"))) == "error: item: must not be empty"
+    assert said(send(s, "tools/call", callOf("reserve", "{\"item\":\"gun\",\"count\":1}"))) == "error: there is no `gun`"
+    assert said(send(s, "tools/call", callOf("reserve", "{\"item\":\"plumbus\",\"count\":9}"))) == "error: the tool failed"
+    assert said(send(s, "tools/call", callOf("broken", "{}"))) == "error: the tool failed"
+    assert said(send(s, "tools/call", callOf("put", "{\"item\":{\"name\":\"gun\",\"units\":-2}}"))).startsWith("error: `item`: ")
+}
+
+test "what the protocol refuses" {
+    let s = server()
+    assert errorCode(send(s, "tools/call", callOf("notATool", "{}"))) == JsonValue.Integer(-32602)
+    let unknown = send(s, "prompts/list")
+    assert unknown.status == 404
+    assert errorCode(unknown) == JsonValue.Integer(-32601)
+    let other = send(s, "tools/list", headers = Headers().with("MCP-Protocol-Version", "2026-07-28").with("Mcp-Method", "ping"))
+    assert other.status == 400
+    assert errorCode(other) == JsonValue.Integer(-32020)
+    let bare = send(s, "tools/list", headers = Headers())
+    assert errorCode(bare) == JsonValue.Integer(-32020)
+    let encoded = Headers().with("MCP-Protocol-Version", "2026-07-28").with("Mcp-Method", "tools/call").with("Mcp-Name", "=?base64?dW5pdHNPZg==?=")
+    assert said(send(s, "tools/call", callOf("unitsOf", "{\"item\":\"plumbus\"}"), encoded)) == "5"
+    assert errorCode(legacy(s, "{")) == JsonValue.Integer(-32700)
+    assert errorCode(legacy(s, "[]")) == JsonValue.Integer(-32600)
+    assert s.router().handle(Request("GET", "/mcp")).status == 405
+}
+
+test "an unknown version is told the ones there are" {
+    let meta = "{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"1900-01-01\",\"io.modelcontextprotocol/clientCapabilities\":{}}}"
+    let headers = Headers().with("MCP-Protocol-Version", "1900-01-01").with("Mcp-Method", "tools/list")
+    let r = server().answer(Request("POST", "/mcp", headers = headers, body = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":$meta}".bytes()))
+    assert r.status == 400
+    assert errorCode(r) == JsonValue.Integer(-32022)
+}
+
+test "a page of another site may not call it" {
+    let s = server()
+    let ping = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}".bytes()
+    fun from(origin: String): Int = s.answer(Request("POST", "/mcp", headers = Headers().with("Origin", origin), body = ping)).status
+    assert from("https://evil.example") == 403
+    assert from("https://app.example.com") == 200
+}
+
+test "an agent of the revisions before begins with initialize" {
+    let s = server()
+    let hello = result(legacy(s, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{}}}"))
+    assert hello.get("protocolVersion") == JsonValue.Str("2025-06-18")
+    assert hello.get("serverInfo") == v("{\"name\":\"shop\",\"version\":\"2.0.0\"}")
+    assert legacy(s, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}").status == 202
+    let r = result(legacy(s, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{${callOf("unitsOf", "{\"item\":\"plumbus\"}")}}}"))
+    // Then a result with a schema was an object: a number is text alone.
+    assert r.get("structuredContent") == null
+    assert textOf(r.get("content")?.at(0)?.get("text")) == "5"
+}
+
+test "two tools of one name stop the program" {
+    let failed = match catchFailure({ server().offer(Stock()).name }) {
+        Ok(_)  -> ""
+        Err(e) -> e.message
+    }
+    assert failed.startsWith("two tools are named `unitsOf`")
+}

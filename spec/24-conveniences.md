@@ -831,6 +831,35 @@ hypermedia.resource(order, [
 
 Status: written in Dovy, in `packages/hypermedia`.
 
+### Tools for AI agents
+
+An agent that works for someone calls tools: functions it is told the name, the purpose and the parameters of. The `mcp` package offers the methods of a service as tools, over the Model Context Protocol, beside the routes the same service may have:
+
+```kotlin dovy
+import mcp.{About, McpServer, Tool, ToolError}
+
+@Controller("/items")
+shared class Stock(items: Items) {
+    @Get("/{item}/stock")
+    @Tool("Get the number of units of an item in stock", readOnly = true)
+    pub fun unitsOf(@About("The item's name") item: String): Int = items.count(item)
+}
+
+let agents = McpServer("shop").offer(stock)
+Server(port = 8080).serve(stock.router().include(agents.router()))   // agents at /mcp
+```
+
+- **What the agent is told** is the method's name (or `name = "..."`), the description, and JSON Schemas of the parameters and of the result, made from their types (24.1). A nullable parameter may be left out; one with a default that is not nullable is a compile error. A type with a condition goes in a field of a parameter, where JSON checks it.
+- **Hints**: `readOnly`, `destructive` and `idempotent` are for the program the agent runs in, which may ask its user first. Nothing checks them.
+- **Errors.** The agent reads what it can correct: a missing argument, a constraint that does not hold, the message of a `ToolError`, and what a route would tell. Any other error, or a failure, is "the tool failed", and goes to the log.
+- **Who may call.** `Routes().with(agents, Rule.signedIn())` asks for a caller who has signed in, and `@Auth` on a method that a tool calls is checked against that caller. `@Allow` is checked on a route only: `@Tool` beside it is a compile error, and a tool must not call a method that relies on it. A parameter of type `Principal` is refused, since the agent would fill it in: read `Principal.current()`. A web page may call the server only when its origin is in `origins`.
+- **Started by the agent.** `agents.serveStdio()` answers on the standard input and output, one call at a time. The program must print nothing else there.
+- **Versions.** It speaks the revision 2026-07-28 of the protocol, where each request stands alone, and 2025-11-25 and 2025-06-18. The protocol's prompts and resources are not offered.
+
+The protocol is young and changes, so it is in a package with versions of its own and nothing of it is in the language.
+
+Status: written in Dovy, in `packages/mcp`. With Dovy 0.5.4, a method that another annotation wraps (`@Auth`, `@Transactional`, `@Retry`...) is not offered, and nothing says so but `agents.toolNames` and the log: put `@Tool` on a method that calls it. Later versions offer it, with what is around it (13.5, `run/reflect_wrapped.dovy`).
+
 ### What a service speaks
 
 | Style | How it is declared | Wire format |

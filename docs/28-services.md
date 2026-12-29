@@ -101,6 +101,7 @@ CustomerView(id=1, label=Ada <ada@example.org>)
 | Togglz, FF4J, Spring Cloud feature flags | The `flags` package: an enum of features, switched by the configuration | [Feature flags](11-application-services.md#feature-flags) |
 | Spring Cloud Gateway | The `gateway` package | [An API gateway](10-web-services.md#an-api-gateway) |
 | Spring HATEOAS | The `hypermedia` package | [Links in responses](10-web-services.md#links-in-responses) |
+| Spring AI's MCP server, `@McpTool` | The `mcp` package: `@Tool` on a method of a service | [Tools for AI agents](10-web-services.md#tools-for-ai-agents) |
 | Spring Modulith, ArchUnit | `[modules]` in `dovy.toml`, checked by the compiler, and events between modules | [Modules](03-building-by-module.md#modules-that-keep-their-distance) |
 | Spring Session, a cache table | Tables whose rows expire in Dovy-DB, or Dovy-Cache | [Rows that expire](../db/docs/queues-expiry-counters.md#rows-that-expire) |
 | Micrometer, SLF4J, OpenTelemetry | Metrics in Prometheus' format, structured logs, traces | [Logs, metrics and traces](11-application-services.md#logs-metrics-and-traces) |
