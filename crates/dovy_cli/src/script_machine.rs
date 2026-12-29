@@ -27,7 +27,7 @@ use dovy_mir::{
 };
 use serde_json::{Value, json};
 
-pub const VERSION: i64 = 1;
+pub const VERSION: i64 = 2;
 
 /// Where the image starts in a call's memory: address 0 is null.
 const IMAGE: i64 = 64;
@@ -46,12 +46,12 @@ ops! {
     LT = 21; FADD = 22; FSUB = 23; FMUL = 24; OFFS = 25; LD8 = 26; LD32 = 27; LD64 = 28; ST8 = 29; ST32 = 30;
     ST64 = 31; LDX8 = 32; LDX64 = 33; STX8 = 34; STX64 = 35; COPY = 36; JMP = 37; LOOP = 38; JNZ = 39; JZ = 40;
     JEQ = 41; JNE = 42; JLT = 43; JLE = 44; JGT = 45; JGE = 46; JEQI = 47; JNEI = 48; JLTI = 49; JLEI = 50;
-    JGTI = 51; JGEI = 52; LEN = 53; CALL = 54; RT = 55; RET = 56; RETV = 57; RESV = 58; HASHF = 59; RETAIN = 60;
-    RELEASE = 61; MULW = 62; FDIV = 63; ITOF = 64; SELECT = 65; CALLI = 66; FLT = 67; DIV = 68; REM = 69;
+    JGTI = 51; JGEI = 52; LEN = 53; CALL = 54; RT = 55; RET = 56; RETV = 57; RESV = 101; HASHF = 100; RETAIN = 60;
+    RELEASE = 61; MULW = 102; FDIV = 63; ITOF = 64; SELECT = 65; CALLI = 66; FLT = 67; DIV = 68; REM = 69;
     NE = 70; LE = 71; GT = 72; GE = 73; LTI = 74; LEI = 75; GTI = 76; GEI = 77; ULT = 78; ULE = 79; FEQ = 80;
     FNE = 81; FLE = 82; FGT = 83; FGE = 84; BIN = 85; NEG = 86; UN = 87; CAST = 88; FTOI = 89; FMA = 90;
     LD16 = 91; ST16 = 92; FAIL = 93; TRAP = 94; UNSUP = 95; MATH = 96; FIND = 97;
-    PUT = 98; FILL = 99;
+    PUT = 98; FILL = 99; NEXT = 59; NEXTI = 58; REMI = 62; DIVI = 103;
 }
 
 /// The number of a function of the runtime, or None for one the machine
@@ -297,6 +297,8 @@ struct Emit<'p> {
     patches: Vec<(usize, u32)>,
     starts: Vec<i32>,
     block: u32,
+    /// Where the code ended when a local was last stepped by a constant.
+    stepped: usize,
     /// Blocks that end by reading a list's length when there is a list
     /// (`x = 0`, then `x = p.len` in a block of its own): the block of the
     /// read, `x`, `p` and the length's place. One instruction does both.
@@ -516,6 +518,7 @@ impl<'p> Emit<'p> {
             patches: Vec::new(),
             starts: Vec::new(),
             block: 0,
+            stepped: 0,
             lengths: lengths(f),
             pool,
         }
@@ -775,6 +778,8 @@ impl<'p> Emit<'p> {
             Shl if wide => k.filter(|k| (0..64).contains(k)).map(|k| (SHLI, k)),
             Shr if wide && signed => k.filter(|k| (0..64).contains(k)).map(|k| (SHRI, k)),
             Add if wide => k.filter(|k| *k >= 0).map(|k| (ADDU, k)),
+            Rem if wide && signed => k.filter(|k| *k > 0).map(|k| (REMI, k)),
+            Div if wide && signed => k.filter(|k| *k > 0).map(|k| (DIVI, k)),
             Eq if int => k.map(|k| (EQI, k)),
             Ne if int => k.map(|k| (NEI, k)),
             Lt if plain => k.map(|k| (LTI, k)),
@@ -786,6 +791,9 @@ impl<'p> Emit<'p> {
         if let Some((op, k)) = quick {
             let a = self.reg(a);
             self.put(&[op, d, a, k]);
+            if a == d && matches!(op, ADDI | ADDWI) {
+                self.stepped = self.code.len();
+            }
             return;
         }
         if op == And
@@ -1115,8 +1123,53 @@ impl<'p> Emit<'p> {
         if t == self.after() {
             return;
         }
+        if t <= self.block && self.next(t) {
+            return;
+        }
         self.put(&[if t <= self.block { LOOP } else { JMP }]);
         self.jump(t);
+    }
+
+    /// The end of a loop that counts: the step just written, the jump back
+    /// and the test `i < limit` there are one instruction.
+    fn next(&mut self, t: u32) -> bool {
+        let at = self.code.len().wrapping_sub(4);
+        let begins = self.starts.last().is_some_and(|s| *s as usize <= at);
+        if self.stepped != self.code.len() || !begins || self.lengths.iter().any(|(b, l)| *b == t || l.0 == t) {
+            return false;
+        }
+        let to = &self.f.blocks[t as usize];
+        let [Statement { kind: Stmt::Assign(d, Rvalue::Bin(BinOp::Lt, num, Operand::Copy(a), b, _)), .. }] =
+            &to.stmts[..]
+        else {
+            return false;
+        };
+        let Terminator::Branch { cond: Operand::Copy(c), then, els } = &to.term else { return false };
+        let (Base::Local(l), Base::Local(m)) = (d.base, c.base) else { return false };
+        let step = self.code[at + 1];
+        if *num != (Num::Int { bits: 64, signed: true })
+            || l != m
+            || self.uses[l.0 as usize] != 2
+            || self.own(d).is_none()
+            || self.own(a) != Some(step)
+        {
+            return false;
+        }
+        let (op, limit) = match (self.small(b), b) {
+            (Some(k), _) => (NEXTI, k),
+            (None, Operand::Copy(p)) => match self.own(p) {
+                Some(r) => (NEXT, r),
+                None => return false,
+            },
+            _ => return false,
+        };
+        let (by, checked) = (self.code[at + 3], self.code[at] == ADDI);
+        self.code.truncate(at);
+        self.put(&[op, step, by, limit]);
+        self.jump(then.0);
+        self.jump(els.0);
+        self.put(&[i32::from(checked)]);
+        true
     }
 
     /// A comparison whose result only the branch after it reads.

@@ -22,8 +22,11 @@
 
 import json.{JsonValue}
 
-internal const MACHINE_VERSION: Int = 1
+internal const MACHINE_VERSION: Int = 2
 internal const IMAGE_AT: Int = 64
+// The smallest of the large blocks: a power of two and room for the head
+// of a list, so that a table of a power of two fits the next exactly.
+const LARGE: Int = 2048 + 64
 internal const FUNCS_AT: Int = 1_099_511_627_776
 internal const VISITOR_AT: Int = 2_199_023_255_552
 
@@ -36,10 +39,10 @@ internal const H_SIZE: Int = 8
 // The runtime's numbers from here on are the host's functions.
 const HOSTED_AT: Int = 200
 const OP_CALL: Int = 54
-const OP_RESV: Int = 58
-const OP_AWAY: Int = 100
+const OP_RESV: Int = 101
+const OP_AWAY: Int = 104
 // A jump, a return, a failure: what a function's code may end with.
-const GOES: List<Int> = [37, 38, 56, 57, 93, 94, 95]
+const GOES: List<Int> = [37, 38, 56, 57, 58, 59, 93, 94, 95]
 
 // A program as the machine runs it; read by every call at once.
 internal shared class MachineCode(
@@ -179,25 +182,44 @@ internal value Room(internal memory: List<Int>, internal registers: List<Int>)
 
 // The numbers of `s`: groups of five bits, lowest first.
 internal fun packedNumbers(s: String): List<Int> {
+    var bytes: List<u8> = []
+    bytes.__appendString(s)
+    let n = bytes.count
     var out: List<Int> = []
-    var i = 0
-    let n = s.byteCount
-    var v = 0
-    var shift = 0
-    while i < n {
-        let c = s.__byte(i)
-        let g = if c > 92 then c - 41 else c - 40
-        v = v | ((g & 31) << shift)
-        if g >= 32 {
-            shift += 5
-        } else {
-            // Zigzag: the sign is the lowest bit.
-            let half = (v >> 1) & 0x7fff_ffff_ffff_ffff
-            out.add(if v & 1 == 0 then half else -1 - half)
-            v = 0
-            shift = 0
+    unsafe {
+        let from = pointerOf(bytes)
+        // The last byte of a number is below 72.
+        var ends = 0
+        for i in 0..<n {
+            ends = ends.wrappingAdd(if from.offset(i).read() < u8(72) { 1 } else { 0 })
         }
-        i += 1
+        out.__addUnset(ends, 0)
+        let to = pointerOf(out)
+        var count = 0
+        var i = 0
+        while count < ends {
+            let c = Int(from.offset(i).read())
+            i = i.wrappingAdd(1)
+            let g = if c > 92 then c.wrappingSub(41) else c.wrappingSub(40)
+            var v = g & 31
+            if g >= 32 {
+                var shift = 5
+                while count < ends {
+                    let d = Int(from.offset(i).read())
+                    i = i.wrappingAdd(1)
+                    let h = if d > 92 then d.wrappingSub(41) else d.wrappingSub(40)
+                    v = v | ((h & 31) << (shift & 63))
+                    shift = shift.wrappingAdd(5)
+                    if h < 32 {
+                        break
+                    }
+                }
+            }
+            // The sign is the lowest bit. What follows the last whole
+            // number is none.
+            to.offset(count).write(((v >> 1) & 0x7fff_ffff_ffff_ffff) ^ (0).wrappingSub(v & 1))
+            count = count.wrappingAdd(1)
+        }
     }
     return out
 }
@@ -264,11 +286,11 @@ lazy let SHAPES: List<String> = [
     "ind",
     "",
     "r",
-    "nd",
-    "rr",
+    "riijji",
+    "rirjji",
     "ri",
     "ri",
-    "rrr",
+    "rri",
     "rrr",
     "rr",
     "rrrr",
@@ -306,7 +328,28 @@ lazy let SHAPES: List<String> = [
     "rrrii",
     "rrrrriiii",
     "rrrriii",
+    "rr",
+    "nd",
+    "rrr",
+    "rri",
 ]
+
+// A shape as a number: how many it has, then three bits for each.
+fun packedShape(s: String): Int {
+    var out = 0
+    for i in 0..<s.byteCount {
+        let kind = match Int(s.__byte(s.byteCount - 1 - i)) {
+            114  -> 1
+            100  -> 2
+            106  -> 3
+            110  -> 4
+            102  -> 5
+            else -> 6
+        }
+        out = (out << 3) | kind
+    }
+    return (out << 4) | s.byteCount
+}
 
 // The program of the worker's answer, or null when it has none this
 // machine runs, or one whose code does not hold together.
@@ -323,10 +366,10 @@ internal fun machineCodeOf(v: JsonValue?, functions: Map<String, FullFunction>, 
     let funs = meta.count / H_SIZE
     // The code, with its jumps as places in the whole list.
     var code: List<i32> = []
-    code.reserve(words.count)
+    code.__addUnset(words.count + 1, i32(0))
     var places: List<Int> = []
     places.reserve(rawPlaces.count)
-    let shapes = SHAPES
+    let shapes = SHAPES.map { packedShape(it) }
     let names = linesOf(memberOf(mv, "names"))
     let sites = linesOf(memberOf(mv, "sites"))
     let files = linesOf(memberOf(mv, "files"))
@@ -338,81 +381,98 @@ internal fun machineCodeOf(v: JsonValue?, functions: Map<String, FullFunction>, 
     var targets: List<Int> = []
     var starts: List<u8> = []
     starts.__addCopies(u8(0), words.count + 1)
+    var done = 0
     var f = 0
     while f < funs {
         let start = meta[f * H_SIZE]
         let end = if f + 1 < funs { meta[(f + 1) * H_SIZE] } else { words.count }
         let regs = meta[f * H_SIZE + 1]
         let frame = meta[f * H_SIZE + 2]
-        if start != code.count or end > words.count or regs < 1 or regs > 1_000_000 or frame < 0 or frame > 1_000_000_000 or meta[f * H_SIZE + 3] >= regs {
+        if start != done or end > words.count or regs < 1 or regs > 1_000_000 or frame < 0 or frame > 1_000_000_000 or meta[f * H_SIZE + 3] >= regs {
             return null
         }
         var at = start
         var last = -1
-        while at < end {
-            let op = words[at]
-            if op < 0 or op >= shapes.count {
-                return null
-            }
-            starts[at] = u8(1)
-            last = op
-            let called = at + 1
-            code.add(i32(op))
-            at += 1
-            let shape = shapes[op]
-            var many = 0
-            var k = 0
-            while k < shape.byteCount {
-                let kind = shape.__byte(k)
-                let x = if at < end { words[at] } else { return null }
-                // `r`, a register.
-                if kind == 114 {
-                    if x < 0 or x >= regs {
-                        return null
-                    }
-                    code.add(i32(x))
-                } else if kind == 106 {
-                    // `j`, a jump.
-                    if x < 0 or x >= end - start {
-                        return null
-                    }
-                    targets.add(x + start)
-                    code.add(i32(x + start))
-                } else if kind == 100 {
-                    // `d`, a register for the result, or none.
-                    if x < -1 or x >= regs {
-                        return null
-                    }
-                    code.add(i32(x))
-                } else {
-                    // `n`, how many registers come last; `f`, a function.
-                    if kind == 110 {
-                        many = x
-                    } else if kind == 102 and (x < 0 or x >= funs) {
-                        return null
-                    }
-                    if x < -2_147_483_648 or x > 2_147_483_647 {
-                        return null
-                    }
-                    code.add(i32(x))
-                }
-                at += 1
-                k += 1
-            }
-            if many < 0 or many > 1000 or (op == OP_CALL and many != meta[words[called] * H_SIZE + 3]) or (op == OP_RESV and many != 5) {
-                return null
-            }
-            while many > 0 {
-                let x = if at < end { words[at] } else { return null }
-                // An argument may be a constant.
-                if x < -pool.count or x >= regs {
+        // `words`, `starts` and `code` have what is before `end`: read and
+        // written here once an instruction is known to end before it.
+        unsafe {
+            let from = pointerOf(words)
+            let to = pointerOf(code)
+            let begins = pointerOf(starts)
+            while at < end {
+                let op = from.offset(at).read()
+                if op < 0 or op >= shapes.count {
                     return null
                 }
-                code.add(i32(x))
-                at += 1
-                many -= 1
+                begins.offset(at).write(u8(1))
+                to.offset(at).write(i32(op))
+                last = op
+                let called = at.wrappingAdd(1)
+                var shape = shapes[op]
+                let after = called.wrappingAdd(shape & 15)
+                if after > end {
+                    return null
+                }
+                shape = shape >> 4
+                var many = 0
+                at = called
+                while at < after {
+                    var x = from.offset(at).read()
+                    let kind = shape & 7
+                    if kind == 1 {
+                        // A register.
+                        if x < 0 or x >= regs {
+                            return null
+                        }
+                    } else if kind == 2 {
+                        // A register for the result, or none.
+                        if x < -1 or x >= regs {
+                            return null
+                        }
+                    } else if kind == 3 {
+                        // A jump.
+                        if x < 0 or x >= end - start {
+                            return null
+                        }
+                        x = x + start
+                        targets.add(x)
+                    } else {
+                        // How many registers come last; a function.
+                        if kind == 4 {
+                            many = x
+                        } else if kind == 5 and (x < 0 or x >= funs) {
+                            return null
+                        }
+                        if x < -2_147_483_648 or x > 2_147_483_647 {
+                            return null
+                        }
+                    }
+                    to.offset(at).write(i32(x))
+                    at = at.wrappingAdd(1)
+                    shape = shape >> 3
+                }
+                if many == 0 {
+                    if op == OP_CALL and meta[from.offset(called).read() * H_SIZE + 3] != 0 or op == OP_RESV {
+                        return null
+                    }
+                    continue
+                }
+                if many < 0 or many > 1000 or many > end - at or (op == OP_CALL and many != meta[from.offset(called).read() * H_SIZE + 3]) or (op == OP_RESV and many != 5) {
+                    return null
+                }
+                while many > 0 {
+                    let x = from.offset(at).read()
+                    // An argument may be a constant.
+                    if x < -pool.count or x >= regs {
+                        return null
+                    }
+                    to.offset(at).write(i32(x))
+                    at = at.wrappingAdd(1)
+                    many = many.wrappingSub(1)
+                }
             }
         }
+        done = at
         // The last instruction goes elsewhere: none runs into the next
         // function.
         if not GOES.contains(last) {
@@ -446,7 +506,7 @@ internal fun machineCodeOf(v: JsonValue?, functions: Map<String, FullFunction>, 
         return null
     }
     // The machine's own instruction, after all of them.
-    code.add(i32(OP_AWAY))
+    code[words.count] = i32(OP_AWAY)
     // The image: a zero is followed by how many there are.
     var image: List<Int> = []
     let packed = packedNumbers(textOf(memberOf(mv, "image")) ?? "")
@@ -558,6 +618,7 @@ internal class Machine(
 ) {
     var memory: List<Int> = first.memory
     var mem: Ptr<u8> = unsafe { pointerOf(memory).cast<u8>() }
+    var reserved: Int = 0
     var memEnd: Int = memory.count * 8
     var regsList: List<Int> = first.registers
     var regs: Ptr<Int> = unsafe { pointerOf(regsList) }
@@ -696,9 +757,14 @@ internal class Machine(
     }
 
     fun grow(need: Int) {
-        var more = memory.count
-        while (memory.count + more) * 8 < need {
-            more *= 2
+        let words = (need + 7) / 8
+        var more = max(words - memory.count, min(memory.count, 65536))
+        // Room is asked for well ahead, and costs nothing until it is
+        // written: a call that grows a lot moves its memory seldom.
+        if memory.count + more > reserved {
+            let ahead = max(more, min(memory.count * 16, memoryLimit / 8))
+            reserved = memory.count + ahead
+            memory.reserve(ahead)
         }
         memory.__addCopies(0, more)
         unsafe {
@@ -732,9 +798,9 @@ internal class Machine(
         var room = kind * 16 + 8
         if n > 1024 {
             kind = 65
-            room = 2048
+            room = LARGE
             while room < n {
-                room *= 2
+                room = room * 2 - 64
                 kind += 1
             }
         }
@@ -770,9 +836,9 @@ internal class Machine(
         var kind = (n + 7) / 16
         if n > 1024 {
             kind = 65
-            var room = 2048
+            var room = LARGE
             while room < n {
-                room *= 2
+                room = room * 2 - 64
                 kind += 1
             }
         }
@@ -1876,6 +1942,15 @@ internal class Machine(
                             let (one, two) = (m.offset(x).cast<Int>().read(), m.offset(x + 8).cast<Int>().read())
                             m.offset(a).cast<Int>().write(one)
                             m.offset(a + 8).cast<Int>().write(two)
+                        } else if n == 32 {
+                            // A map's.
+                            let (from, to) = (m.offset(x).cast<Int>(), m.offset(a).cast<Int>())
+                            let (one, two) = (from.read(), from.offset(1).read())
+                            let (three, four) = (from.offset(2).read(), from.offset(3).read())
+                            to.write(one)
+                            to.offset(1).write(two)
+                            to.offset(2).write(three)
+                            to.offset(3).write(four)
                         } else {
                             copyBytes(m.offset(a), m.offset(x), n)
                         }
@@ -1894,61 +1969,118 @@ internal class Machine(
                         }
                         ip = code.offset(imm(ip, 1))
                     }
-                    // JNZ
+                    // JNZ. A jump taken is a branch and not a choice of places,
+                    // which the next instruction would have to wait for.
                     39   -> {
-                        ip = if reg(ip, r, 1) != 0 { code.offset(imm(ip, 2)) } else { ip.offset(3) }
+                        if reg(ip, r, 1) != 0 {
+                            ip = code.offset(imm(ip, 2))
+                            continue
+                        }
+                        ip = ip.offset(3)
                     }
                     // JZ
                     40   -> {
-                        ip = if reg(ip, r, 1) == 0 { code.offset(imm(ip, 2)) } else { ip.offset(3) }
+                        if reg(ip, r, 1) == 0 {
+                            ip = code.offset(imm(ip, 2))
+                            continue
+                        }
+                        ip = ip.offset(3)
                     }
                     // JEQ
                     41   -> {
-                        ip = if reg(ip, r, 1) == reg(ip, r, 2) { code.offset(imm(ip, 3)) } else { ip.offset(4) }
+                        if reg(ip, r, 1) == reg(ip, r, 2) {
+                            ip = code.offset(imm(ip, 3))
+                            continue
+                        }
+                        ip = ip.offset(4)
                     }
                     // JNE
                     42   -> {
-                        ip = if reg(ip, r, 1) != reg(ip, r, 2) { code.offset(imm(ip, 3)) } else { ip.offset(4) }
+                        if reg(ip, r, 1) != reg(ip, r, 2) {
+                            ip = code.offset(imm(ip, 3))
+                            continue
+                        }
+                        ip = ip.offset(4)
                     }
                     // JLT
                     43   -> {
-                        ip = if reg(ip, r, 1) < reg(ip, r, 2) { code.offset(imm(ip, 3)) } else { ip.offset(4) }
+                        if reg(ip, r, 1) < reg(ip, r, 2) {
+                            ip = code.offset(imm(ip, 3))
+                            continue
+                        }
+                        ip = ip.offset(4)
                     }
                     // JLE
                     44   -> {
-                        ip = if reg(ip, r, 1) <= reg(ip, r, 2) { code.offset(imm(ip, 3)) } else { ip.offset(4) }
+                        if reg(ip, r, 1) <= reg(ip, r, 2) {
+                            ip = code.offset(imm(ip, 3))
+                            continue
+                        }
+                        ip = ip.offset(4)
                     }
                     // JGT
                     45   -> {
-                        ip = if reg(ip, r, 1) > reg(ip, r, 2) { code.offset(imm(ip, 3)) } else { ip.offset(4) }
+                        if reg(ip, r, 1) > reg(ip, r, 2) {
+                            ip = code.offset(imm(ip, 3))
+                            continue
+                        }
+                        ip = ip.offset(4)
                     }
                     // JGE
                     46   -> {
-                        ip = if reg(ip, r, 1) >= reg(ip, r, 2) { code.offset(imm(ip, 3)) } else { ip.offset(4) }
+                        if reg(ip, r, 1) >= reg(ip, r, 2) {
+                            ip = code.offset(imm(ip, 3))
+                            continue
+                        }
+                        ip = ip.offset(4)
                     }
                     // JEQI
                     47   -> {
-                        ip = if reg(ip, r, 1) == imm(ip, 2) { code.offset(imm(ip, 3)) } else { ip.offset(4) }
+                        if reg(ip, r, 1) == imm(ip, 2) {
+                            ip = code.offset(imm(ip, 3))
+                            continue
+                        }
+                        ip = ip.offset(4)
                     }
                     // JNEI
                     48   -> {
-                        ip = if reg(ip, r, 1) != imm(ip, 2) { code.offset(imm(ip, 3)) } else { ip.offset(4) }
+                        if reg(ip, r, 1) != imm(ip, 2) {
+                            ip = code.offset(imm(ip, 3))
+                            continue
+                        }
+                        ip = ip.offset(4)
                     }
                     // JLTI
                     49   -> {
-                        ip = if reg(ip, r, 1) < imm(ip, 2) { code.offset(imm(ip, 3)) } else { ip.offset(4) }
+                        if reg(ip, r, 1) < imm(ip, 2) {
+                            ip = code.offset(imm(ip, 3))
+                            continue
+                        }
+                        ip = ip.offset(4)
                     }
                     // JLEI
                     50   -> {
-                        ip = if reg(ip, r, 1) <= imm(ip, 2) { code.offset(imm(ip, 3)) } else { ip.offset(4) }
+                        if reg(ip, r, 1) <= imm(ip, 2) {
+                            ip = code.offset(imm(ip, 3))
+                            continue
+                        }
+                        ip = ip.offset(4)
                     }
                     // JGTI
                     51   -> {
-                        ip = if reg(ip, r, 1) > imm(ip, 2) { code.offset(imm(ip, 3)) } else { ip.offset(4) }
+                        if reg(ip, r, 1) > imm(ip, 2) {
+                            ip = code.offset(imm(ip, 3))
+                            continue
+                        }
+                        ip = ip.offset(4)
                     }
                     // JGEI
                     52   -> {
-                        ip = if reg(ip, r, 1) >= imm(ip, 2) { code.offset(imm(ip, 3)) } else { ip.offset(4) }
+                        if reg(ip, r, 1) >= imm(ip, 2) {
+                            ip = code.offset(imm(ip, 3))
+                            continue
+                        }
+                        ip = ip.offset(4)
                     }
                     // LEN
                     53   -> {
@@ -2071,7 +2203,7 @@ internal class Machine(
                         ip = from.offset(4 + imm(from, 2))
                     }
                     // RESV
-                    58   -> {
+                    101  -> {
                         // Room there already in a list only this place
                         // holds: nothing to do.
                         let slot = arg(ip, r, pool, 3)
@@ -2096,7 +2228,7 @@ internal class Machine(
                         ip = ip.offset(8)
                     }
                     // HASHF
-                    59   -> {
+                    100  -> {
                         put(ip, r, hashEnd(reg(ip, r, 2)))
                         ip = ip.offset(3)
                     }
@@ -2145,7 +2277,7 @@ internal class Machine(
                         ip = ip.offset(3)
                     }
                     // MULW
-                    62   -> {
+                    102  -> {
                         put(ip, r, reg(ip, r, 2).wrappingMul(reg(ip, r, 3)))
                         ip = ip.offset(4)
                     }
@@ -2233,6 +2365,12 @@ internal class Machine(
                     }
                     // REM
                     69   -> {
+                        let (x, y) = (reg(ip, r, 2), reg(ip, r, 3))
+                        if y > 0 {
+                            put(ip, r, if (x | y) >> 32 == 0 { shortRem(x, y) } else { x % y })
+                            ip = ip.offset(4)
+                            continue
+                        }
                         let v = binary(reg(ip, r, 2), reg(ip, r, 3), 7, 320)
                         if trapped != 0 {
                             at = ordinal(ip, code)
@@ -2444,13 +2582,74 @@ internal class Machine(
                         }
                         ip = ip.offset(4 + n)
                     }
+                    // NEXT: the end of a loop that counts, and its test; the
+                    // last word is 1 when the step may not overflow.
+                    59   -> {
+                        let v = reg(ip, r, 1).checkedAdd(imm(ip, 2)) ?? if imm(ip, 6) == 0 { reg(ip, r, 1).wrappingAdd(imm(ip, 2)) } else {
+                            at = ordinal(ip, code)
+                            bad = trap(1)
+                            ip = away
+                            continue
+                        }
+                        r.offset(imm(ip, 1)).write(v)
+                        if v >= reg(ip, r, 3) {
+                            ip = code.offset(imm(ip, 5))
+                            continue
+                        }
+                        ticks += 1
+                        if ticks & 1023 == 0 and late() {
+                            ip = away
+                            continue
+                        }
+                        ip = code.offset(imm(ip, 4))
+                    }
+                    // NEXTI
+                    58   -> {
+                        let v = reg(ip, r, 1).checkedAdd(imm(ip, 2)) ?? if imm(ip, 6) == 0 { reg(ip, r, 1).wrappingAdd(imm(ip, 2)) } else {
+                            at = ordinal(ip, code)
+                            bad = trap(1)
+                            ip = away
+                            continue
+                        }
+                        r.offset(imm(ip, 1)).write(v)
+                        if v >= imm(ip, 3) {
+                            ip = code.offset(imm(ip, 5))
+                            continue
+                        }
+                        ticks += 1
+                        if ticks & 1023 == 0 and late() {
+                            ip = away
+                            continue
+                        }
+                        ip = code.offset(imm(ip, 4))
+                    }
+                    // REMI, by a number above zero.
+                    62   -> {
+                        let (x, y) = (reg(ip, r, 2), imm(ip, 3))
+                        put(ip, r, if y <= 0 { 0 } else if x >> 32 == 0 { shortRem(x, y) } else { x % y })
+                        ip = ip.offset(4)
+                    }
+                    // DIVI
+                    103  -> {
+                        let (x, y) = (reg(ip, r, 2), imm(ip, 3))
+                        put(ip, r, if y <= 0 { 0 } else if x >> 32 == 0 { shortDiv(x, y) } else { x / y })
+                        ip = ip.offset(4)
+                    }
                     // FIND
-                    97 -> {
-                        put(ip, r, mapFind(reg(ip, r, 2), reg(ip, r, 3), imm(ip, 4), imm(ip, 5)))
+                    97   -> {
+                        put(ip, r, if imm(ip, 4) == 0 { findWord(reg(ip, r, 2), reg(ip, r, 3), imm(ip, 5)) } else { mapFind(reg(ip, r, 2), reg(ip, r, 3), 1, imm(ip, 5)) })
                         ip = ip.offset(6)
                     }
                     // PUT
-                    98 -> {
+                    98   -> {
+                        if imm(ip, 6) == 0 and imm(ip, 7) == 0 {
+                            let done = putWord(reg(ip, r, 2), reg(ip, r, 3), reg(ip, r, 4), reg(ip, r, 5) & 255 != 0, imm(ip, 8), imm(ip, 9))
+                            if done != -2 {
+                                put(ip, r, done)
+                                ip = ip.offset(10)
+                                continue
+                            }
+                        }
                         at = ordinal(ip, code)
                         put(ip, r, mapPut(reg(ip, r, 2), reg(ip, r, 3), reg(ip, r, 4), reg(ip, r, 5) & 255 != 0, imm(ip, 6), imm(ip, 7), imm(ip, 8), imm(ip, 9)))
                         r = regs.offset(b)
@@ -2463,7 +2662,7 @@ internal class Machine(
                         ip = ip.offset(10)
                     }
                     // FILL
-                    99 -> {
+                    99   -> {
                         at = ordinal(ip, code)
                         let from = reg(ip, r, 2)
                         let until = reg(ip, r, 3)
@@ -3283,6 +3482,117 @@ internal class Machine(
         return mapSlot(slots, n, own(map), key, text == 1, mapHash(key, text == 1), size) >> 32
     }
 
+    // `mapFind` for a key of 8 bytes. What is not a map in good order goes
+    // the long way, which says what is wrong.
+    fun findWord(map: Int, key: Int, size: Int): Int {
+        let end = memEnd.wrappingSub(32)
+        if map < IMAGE_AT or map > end {
+            return mapFind(map, key, 0, size)
+        }
+        unsafe {
+            let m = mem
+            let its = m.offset(map).cast<Int>()
+            let (pairs, slots) = (its.read(), its.offset(2).read())
+            if slots == 0 {
+                return -1
+            }
+            if pairs < IMAGE_AT or pairs > end or slots < IMAGE_AT or slots > end {
+                return mapFind(map, key, 0, size)
+            }
+            let count = m.offset(pairs.wrappingAdd(16)).cast<Int>().read()
+            let n = m.offset(slots.wrappingAdd(16)).cast<Int>().read()
+            let last = n.wrappingSub(1)
+            if n <= 0 or n > end or n & last != 0 or slots > end.wrappingSub(n.wrappingMul(8)) or count < 0 or count > end or pairs > end.wrappingSub(count.wrappingMul(size)) {
+                return mapFind(map, key, 0, size)
+            }
+            let first = m.offset(pairs.wrappingAdd(32))
+            // The keys 0, 1, 2 and on, put in that order, are each at the
+            // place of their number. A removed entry keeps its place, with
+            // its key, so a map that lost one has them looked up.
+            if its.offset(1).read() == 0 and key >= 0 and key < count and first.offset(key.wrappingMul(size)).cast<Int>().read() == key {
+                return key
+            }
+            let x = hashEnd(key) >> 32 & 0x7FFF_FFFF
+            let tag = x.wrappingSub(0x8000_0000)
+            var i = (x >> 11 | x << 20) & last
+            let table = m.offset(slots.wrappingAdd(32)).cast<Int>()
+            var left = n
+            while left > 0 {
+                let v = table.offset(i).read()
+                if v >> 32 == tag {
+                    let e = v & 0xFFFF_FFFF
+                    if e < count and first.offset(e.wrappingMul(size)).cast<Int>().read() == key {
+                        return e
+                    }
+                } else if v == 0 {
+                    return -1
+                }
+                i = i.wrappingAdd(1) & last
+                left = left.wrappingSub(1)
+            }
+        }
+        return mapFind(map, key, 0, size)
+    }
+
+    // `mapPut` for a key and a value of 8 bytes; -2 when it is to go the
+    // long way.
+    fun putWord(map: Int, key: Int, v: Int, replace: Bool, size: Int, place: Int): Int {
+        let end = memEnd.wrappingSub(32)
+        if map < IMAGE_AT or map > end {
+            return -2
+        }
+        unsafe {
+            let m = mem
+            let its = m.offset(map).cast<Int>()
+            let (pairs, holes, slots) = (its.read(), its.offset(1).read(), its.offset(2).read())
+            if holes != 0 and (holes < IMAGE_AT or holes > end or m.offset(holes.wrappingAdd(16)).cast<Int>().read() != 0) {
+                return -2
+            }
+            if pairs < IMAGE_AT or pairs > end or slots < IMAGE_AT or slots > end {
+                return -2
+            }
+            let list = m.offset(pairs).cast<Int>()
+            let table = m.offset(slots).cast<Int>()
+            let (count, n) = (list.offset(2).read(), table.offset(2).read())
+            let last = n.wrappingSub(1)
+            if n <= 0 or n > end or n & last != 0 or slots > end.wrappingSub(n.wrappingMul(8)) or count < 0 or count > end or pairs > end.wrappingSub(count.wrappingAdd(1).wrappingMul(size)) or list.read() & ONLY != 1 or table.read() & ONLY != 1 {
+                return -2
+            }
+            let x = hashEnd(key) >> 32 & 0x7FFF_FFFF
+            let tag = x.wrappingSub(0x8000_0000)
+            var i = (x >> 11 | x << 20) & last
+            let first = list.offset(4).cast<u8>()
+            var left = n
+            while left > 0 {
+                let w = table.offset(i.wrappingAdd(4)).read()
+                if w == 0 {
+                    if count.wrappingAdd(1).wrappingMul(4) > n.wrappingMul(3) or count >= list.offset(3).read() {
+                        return -1
+                    }
+                    let to = first.offset(count.wrappingMul(size))
+                    to.cast<Int>().write(key)
+                    to.offset(place).cast<Int>().write(v)
+                    table.offset(i.wrappingAdd(4)).write(tag << 32 | count)
+                    list.offset(2).write(count.wrappingAdd(1))
+                    its.offset(3).write(its.offset(3).read().wrappingAdd(1))
+                    return 1
+                }
+                if w >> 32 == tag {
+                    let e = w & 0xFFFF_FFFF
+                    if e < count and first.offset(e.wrappingMul(size)).cast<Int>().read() == key {
+                        if replace {
+                            first.offset(e.wrappingMul(size).wrappingAdd(place)).cast<Int>().write(v)
+                        }
+                        return 0
+                    }
+                }
+                i = i.wrappingAdd(1) & last
+                left = left.wrappingSub(1)
+            }
+        }
+        return -2
+    }
+
     // The entry for the key of tag `tag` and the slot its search ended at,
     // that entry's or an empty one: the entry's position, or -1, above 32
     // bits of the slot's. A map as no program makes one stops the call.
@@ -3449,6 +3759,7 @@ internal class Machine(
             if more < 4 {
                 more = 4
             }
+            more = filling(size, more)
         }
         if only {
             let new = newList(size, more, ld(old + 8), 0)
@@ -3468,6 +3779,20 @@ internal class Machine(
         }
         release(old)
         st(slot, new)
+    }
+
+    // How many elements of `size` bytes the block for `cap` of them has
+    // room for: a large one is up to twice as long.
+    fun filling(size: Int, cap: Int): Int {
+        let n = 32 + size * cap
+        if n <= 1024 or size == 0 {
+            return cap
+        }
+        var room = LARGE
+        while room < n {
+            room = room * 2 - 64
+        }
+        return if room - 32 > memoryLimit - heap { cap } else { (room - 32) / size }
     }
 
     fun newList(size: Int, cap: Int, info: Int, atomic: Int): Int {
@@ -3963,6 +4288,13 @@ internal class Machine(
     }
 }
 
+// Of numbers of 32 bits without a sign, which the processor divides faster.
+@Inline
+fun shortRem(a: Int, b: Int): Int = Int(u32(a & 0xFFFF_FFFF) % u32(b & 0xFFFF_FFFF))
+
+@Inline
+fun shortDiv(a: Int, b: Int): Int = Int(u32(a & 0xFFFF_FFFF) / u32(b & 0xFFFF_FFFF))
+
 // Whether `a` is less than `b`, as `u64`s.
 @Inline
 fun below(a: Int, b: Int): Bool = (a ^ IMMORTAL) < (b ^ IMMORTAL)
@@ -4082,14 +4414,16 @@ unsafe fun ordinal(ip: Ptr<i32>, code: Ptr<i32>): Int {
 unsafe fun copyBytes(to: Ptr<u8>, from: Ptr<u8>, n: Int) {
     unsafe {
         if to.address <= from.address or to.address >= from.address + n {
+            let words = n >> 3
             var i = 0
-            while i + 8 <= n {
-                to.offset(i).cast<Int>().write(from.offset(i).cast<Int>().read())
-                i += 8
+            while i < words {
+                to.cast<Int>().offset(i).write(from.cast<Int>().offset(i).read())
+                i = i.wrappingAdd(1)
             }
+            i = words << 3
             while i < n {
                 to.offset(i).write(from.offset(i).read())
-                i += 1
+                i = i.wrappingAdd(1)
             }
         } else {
             var i = n

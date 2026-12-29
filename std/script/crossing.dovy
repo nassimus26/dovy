@@ -62,7 +62,11 @@ fun shapeOf(t: TypeRef, types: Map<String, TypeDecl>, depth: Int = 0): Shape? {
         "String"    -> Shape(S_TEXT, text)
         "Unit" | "" -> Shape(S_UNIT, "Unit")
         "Any"       -> Shape(S_ANY, text)
-        "List"      -> if parts.count == 1 and parts[0].kind != S_UNIT { Shape(S_LIST, text, parts) } else { null }
+        "List"      -> if parts.count == 1 and parts[0].kind != S_UNIT { Shape(
+            S_LIST,
+            text,
+            parts,
+        ) } else { null }
         "Map"       -> if parts.count == 2 and parts[0].kind == S_TEXT and parts[1].kind != S_UNIT { Shape(S_MAP, text, [parts[1]]) } else { null }
         "Result"    -> if parts.count == 2 and parts[1].kind != S_UNIT { Shape(S_RESULT, text, parts) } else { null }
         else        -> null
@@ -394,30 +398,30 @@ fun anyParted(v: ScriptValue, out: inout List<ScriptValue>) {
 // Adds the parts of `v` to `out`; false when it is not of the shape.
 internal fun parted(v: ScriptValue, s: Shape, out: inout List<ScriptValue>): Bool {
     match s.kind {
-        S_INT                      -> {
+        S_INT    -> {
             out.add(v)
             return v.asInt() != null
         }
-        S_BOOL                     -> {
+        S_BOOL   -> {
             out.add(v)
             return v.asBool() != null
         }
-        S_TEXT                     -> {
+        S_TEXT   -> {
             out.add(v)
             return v.asString() != null
         }
-        S_FLOAT                    -> {
+        S_FLOAT  -> {
             let x = v.asFloat() ?? return false
             out.add(ScriptValue.Number(x))
             // JSON has no infinity and no NaN.
             return x - x == 0.0
         }
-        S_UNIT                     -> return true
-        S_ANY                      -> {
+        S_UNIT   -> return true
+        S_ANY    -> {
             anyParted(v, &out)
             return true
         }
-        S_MAYBE                    -> {
+        S_MAYBE  -> {
             var none = v.isNull
             if not none and s.parts[0].kind == S_FLOAT {
                 let x = v.asFloat() ?? 0.0
@@ -426,7 +430,7 @@ internal fun parted(v: ScriptValue, s: Shape, out: inout List<ScriptValue>): Boo
             out.add(ScriptValue.Bool(not none))
             return none or parted(v, s.parts[0], &out)
         }
-        S_LIST                     -> {
+        S_LIST   -> {
             match v {
                 ListOf(l) -> {
                     out.add(ScriptValue.Integer(l.items.count))
@@ -440,7 +444,7 @@ internal fun parted(v: ScriptValue, s: Shape, out: inout List<ScriptValue>): Boo
                 else      -> return false
             }
         }
-        S_MAP                      -> {
+        S_MAP    -> {
             match v {
                 MapOf(m) -> {
                     out.add(ScriptValue.Integer(m.entries.count))
@@ -455,7 +459,7 @@ internal fun parted(v: ScriptValue, s: Shape, out: inout List<ScriptValue>): Boo
                 else     -> return false
             }
         }
-        S_RESULT                   -> {
+        S_RESULT -> {
             match v {
                 Variant(_, name, _, values) -> {
                     out.add(ScriptValue.Bool(name == "Ok"))
@@ -465,7 +469,7 @@ internal fun parted(v: ScriptValue, s: Shape, out: inout List<ScriptValue>): Boo
                 else                        -> return false
             }
         }
-        S_RECORD                   -> {
+        S_RECORD -> {
             match v {
                 Record(_, fields, values) -> {
                     for (i, f) in s.fields.indexed() {
@@ -488,7 +492,7 @@ internal fun parted(v: ScriptValue, s: Shape, out: inout List<ScriptValue>): Boo
                 else                      -> return false
             }
         }
-        else                       -> {
+        else     -> {
             match v {
                 Variant(_, name, _, values) -> {
                     for (i, c) in s.parts.indexed() {

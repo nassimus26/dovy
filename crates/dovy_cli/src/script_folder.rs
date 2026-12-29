@@ -486,9 +486,7 @@ fn add_stubs(unit: &mut Unit, folder: &Folder) {
     let (decls, _) = whole(&folder.decls);
     let mut glue = String::new();
     if decls.contains("json.JsonValue") {
-        glue.push_str(
-            "import json\nimport script\n\nfun __anyValues(l: List<dyn>): List<json.JsonValue> = script.anyValues(l)\n",
-        );
+        glue.push_str(ANY_VALUES);
     }
     for decl in dovy_syntax::parse(&decls).tree().decls().filter(|d| d.kind() == SyntaxKind::TRAIT_DECL) {
         let text = decl.text().to_string();
@@ -788,3 +786,41 @@ pub fn build(file: &Path, out: Option<&Path>) -> Result<PathBuf, crate::Failure>
     std::fs::copy(&made, &target).map_err(|e| format!("cannot write {}: {e}", target.display()))?;
     Ok(target)
 }
+
+/// Values of any type as JSON: how the API of a folder of scripts takes a
+/// list of `Any` when `dovy run` and `dovy test` run them. It is here and not
+/// in the `script` package, since a `dyn` in a program keeps the names and
+/// the calls of all its types.
+const ANY_VALUES: &str = r#"import json
+
+fun __anyValues(l: List<dyn>): List<json.JsonValue> = l.map { __anyValue(it) }
+
+fun __anyValue(v: dyn): json.JsonValue {
+    let x = v as? f64
+    if x != null {
+        return json.JsonValue.Number(x)
+    }
+    if v is String {
+        return json.JsonValue.Str(v)
+    }
+    if v is Int {
+        return json.JsonValue.Integer(v)
+    }
+    if v is Bool {
+        return json.JsonValue.Bool(v)
+    }
+    if v is json.JsonValue {
+        return v
+    }
+    if v is List<Int> {
+        return json.JsonValue.Array(v.map { json.JsonValue.Integer(it) })
+    }
+    if v is List<String> {
+        return json.JsonValue.Array(v.map { json.JsonValue.Str(it) })
+    }
+    if v is List<json.JsonValue> {
+        return json.JsonValue.Array(v)
+    }
+    return json.JsonValue.Null
+}
+"#;

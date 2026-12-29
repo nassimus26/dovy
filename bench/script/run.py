@@ -64,4 +64,5 @@ def main():
             cells.append(f"{load:.1f} ms, {call:.1f} ms, {work / pms:.1f}x")
         print(f"| {name} | {n} | {pms:.1f} ms | " + " | ".join(cells) + " |")
 
-main()
+if __name__ == "__main__":
+    main()

@@ -234,7 +234,7 @@ typo.dovy:1: error: expected `Int`, found `String`
 
 The full interpreter's sandbox refuses `import os`, `fs`, `net`, `http` and other packages that reach the machine, code of other languages and `unsafe`, whatever `Allow` lists; the other packages of the standard library are refused unless `Allow(packages = [...])` names them. It has every limit of the compact interpreter: `time`, `memory`, `tasks`, `depth` and `output`. Values cross as JSON: numbers, strings, `Bool`, lists, maps with `String` keys, `T?`, records, enum cases with or without fields, tuples and `Result` (a script's `Err` as its text). A function whose parameters or result cannot cross is not callable by the host (`script.has(name)` is false). The worker also confines itself through the operating system once it starts: on Linux a seccomp filter and a Landlock ruleset stop it starting programs, opening sockets and writing outside its own folder, and on macOS a sandbox profile does the same.
 
-The compiler checks a script in the worker process, and the script then runs in your program's own process. Against CPython 3.13, loops take less than half its time, recursive calls 0.6 of it, lists 0.7, and maps twice its time. A call into a script that returns at once takes under a microsecond.
+The compiler checks a script in the worker process, and the script then runs in your program's own process. Against CPython 3.13, loops take a fifth of its time or less, recursive calls and lists about half, and maps the same time. A call into a script that returns at once takes under a microsecond.
 
 ### What runs where
 

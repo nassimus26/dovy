@@ -29,18 +29,35 @@ fun only(cfg: HostConfig, names: List<String>): HostConfig {
 
 // The file for the script `source`: what the worker answered, and what the
 // script was checked against, for the host that loads it to compare.
-internal fun buildScript(host: ScriptHost, name: String, source: String): Result<String, ScriptError> {
+internal fun buildScript(
+    host: ScriptHost,
+    name: String,
+    source: String,
+): Result<String, ScriptError> {
     let served = host.configFor(source)
     let whole = WholeSource(served.root, name).build(source)
     let cfg = only(served, importedNames(whole).filter { served.apis.containsKey(it) })
     let c = fullCheck(host.copy(inProcess = true), cfg, name, source)?
     if scriptOf(host.copy(inProcess = true), cfg, name, "", c).full?.machine == null {
-        return Err(ScriptError(name, [Diagnostic(name, 0, "the script worker is of another version of Dovy than this program")]))
+        return Err(
+            ScriptError(
+                name,
+                [
+                    Diagnostic(
+                        name,
+                        0,
+                        "the script worker is of another version of Dovy than this program",
+                    ),
+                ],
+            ),
+        )
     }
     let imports = importedNames(whole).filter { not cfg.apis.containsKey(it) }
     let apis = cfg.apis.values.map { a -> "[${quoted(a.name)},${a.version}]" }.join(",")
     let parts = c.whole.parts.map { p -> "[${quoted(p.file)},${p.after}]" }.join(",")
-    return Ok("$BUILT_MARK{\"machine\":$MACHINE_VERSION,\"name\":${quoted(name)},\"hash\":${quoted(sourceHash(source))},\"api\":${quoted(sourceHash(c.api))},\"apis\":[$apis],\"uses\":${json.encode(c.packages)},\"imports\":${json.encode(imports)},\"parts\":[$parts],\"answer\":${json.encode(c.reply)}}\n")
+    return Ok(
+        "$BUILT_MARK{\"machine\":$MACHINE_VERSION,\"name\":${quoted(name)},\"hash\":${quoted(sourceHash(source))},\"api\":${quoted(sourceHash(c.api))},\"apis\":[$apis],\"uses\":${json.encode(c.packages)},\"imports\":${json.encode(imports)},\"parts\":[$parts],\"answer\":${json.encode(c.reply)}}\n",
+    )
 }
 
 // The packages and APIs `source` imports by name.

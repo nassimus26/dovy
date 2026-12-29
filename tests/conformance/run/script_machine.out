@@ -8,7 +8,7 @@ parse: Ok(42)
 parse: Err(`x` is not a number)
 third: c
 third: index out of range
-  at third (shop.dovy:66)
+  at third (shop.dovy:82)
 find: 1
 find: null
 says: 2 after 2 lines
@@ -19,12 +19,13 @@ echo: a "b"
 flip: false
 buy: TEA: 4.5
 buy: `shop.price` failed: no such thing
-  at buy (shop.dovy:89)
+  at buy (shop.dovy:105)
 basket: 2
 wrong: `shop.wrong` did not give a `Int`
-  at wrong (shop.dovy:95)
+  at wrong (shop.dovy:111)
 fill: 100
 fill: the script used more than its memory limit (4194304 bytes)
+left: 11 false 5 null [1: 1, 5: 5, 9: 9, 13: 13, 17: 17, 21: 21, 25: 25, 29: 29, 33: 33, 37: 37, 2: 7]
 both: 45
 both (worker): 45
 missing: the script has no function `missing` the host can call

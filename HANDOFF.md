@@ -3177,15 +3177,24 @@ that compares their dumps.
    starts again in the worker with the host's answers given again.
    `ScriptHost(inProcess = true)` default,
    `script.runsInProcess(name)`. Bench (bench/script, `fast` column):
-   loop 0.4x, while 0.3x, calls 0.6x, lists 0.7x, maps 1.9x CPython 3.13. Tests run/script_typed,
+   loop and while 0.1x, calls 0.5x, lists 0.6x, maps 1.0x CPython 3.13.
+   `bench/script/targets.py` checks every target of 31.9 (known misses in
+   its MISSED). VERSION is 2 (NEXT, NEXTI: a counting loop's step, test and
+   jump in one; REMI, DIVI: by a positive constant). A removed map entry
+   keeps its key in place: the short ways to a map's entry must look at
+   `holes` first. std/script/digests.dovy: md5, sha1, sha256 and the
+   secure bytes, so that no program with scripts links aws-lc. Tests run/script_typed,
    script_plugin, script_cache, script_fast, script_machine, script_crossing (each call both ways). Traits as
    handles: blocked on the language (`any Trait` is not shareable; `shared
    trait` is "not compiled yet"), noted in spec 31.3. Roadmap: Scripts 60%
    -> 70% (Phase 7 figure not recomputed, stays 21%); site/index.html not
    touched.
-   Left, in order: the Dovy-written
-   front end in the host (load under 20 ms with no worker; the compiler in
-   `compiler/` would have to be linkable as a package); traits as handles
+   The Dovy-written front end in the host was measured and left out:
+   about 16 MB of code, 190 ms for a 200-line script (the prelude's
+   declarations take most of it; checking again in a kept `Session` still
+   takes 250 ms, and leaving out what a script does not name keeps half the
+   prelude). It would take a prelude checked ahead of time.
+   Left, in order: traits as handles
    once `shared trait` exists, `@Adapts`, editor support for script
    folders, the WebAssembly component of `dovy build --script` (waits for
    the `wasm` module of 23.5). Built scripts: std/script/built.dovy holds the

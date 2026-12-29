@@ -9,8 +9,6 @@
 import fs
 import json
 import json.{JsonValue}
-import crypto
-import crypto.legacy
 import time.{Instant, ZonedDateTime, DateTime, Date, Time, TimeZone}
 
 // The prelude functions a script may call, with how many arguments each
@@ -917,7 +915,7 @@ internal fun textCall(it: Interp, name: String, args: List<ScriptValue>): Result
             if n < 1 or n > 1024 {
                 return Err(it.bug("`randomToken` takes 1 to 1024 bytes, not $n"))
             }
-            return charged(it, crypto.random(n).hex().lower())
+            return charged(it, randomBytes(n).hex().lower())
         }
         else           -> {}
     }
@@ -926,31 +924,31 @@ internal fun textCall(it: Interp, name: String, args: List<ScriptValue>): Result
     }
     let s = strArg(it, args[0], "the text")?
     match name {
-        "escapeHtml"     -> return charged(it, escapeHtml(s))
-        "urlEncode"      -> return charged(it, urlEncode(s))
-        "urlDecode"      -> return charged(it, urlDecode(s))
-        "isBlank"        -> return Ok(ScriptValue.Bool(s.isBlank))
-        "format"         -> return charged(it, formatText(it, s, args.drop(1))?)
-        "stripTags"      -> return charged(it, stripTags(s))
-        "newlinesToBr"   -> return charged(it, newlinesToBr(s))
-        "slug"           -> return charged(it, slug(s))
-        "base64Encode"   -> return charged(it, s.bytes().base64())
-        "base64Decode"   -> {
+        "escapeHtml"                                                           -> return charged(it, escapeHtml(s))
+        "urlEncode"                                                            -> return charged(it, urlEncode(s))
+        "urlDecode"                                                            -> return charged(it, urlDecode(s))
+        "isBlank"                                                              -> return Ok(ScriptValue.Bool(s.isBlank))
+        "format"                                                               -> return charged(it, formatText(it, s, args.drop(1))?)
+        "stripTags"                                                            -> return charged(it, stripTags(s))
+        "newlinesToBr"                                                         -> return charged(it, newlinesToBr(s))
+        "slug"                                                                 -> return charged(it, slug(s))
+        "base64Encode"                                                         -> return charged(it, s.bytes().base64())
+        "base64Decode"                                                         -> {
             let b = Bytes.fromBase64(s.trim()) ?? return Ok(NULL)
             let t = b.decodeUtf8() ?? return Ok(NULL)
             return charged(it, t)
         }
-        "sha256"         -> return charged(it, crypto.sha256(s.bytes()).hex().lower())
-        "sha1"           -> return charged(it, legacy.sha1(s.bytes()).hex().lower())
-        "md5"            -> return charged(it, legacy.md5(s.bytes()).hex().lower())
-        "hmacSha256"     -> {
+        "sha256"                                                               -> return charged(it, sha256(s.bytes()).hex().lower())
+        "sha1"                                                                 -> return charged(it, sha1(s.bytes()).hex().lower())
+        "md5"                                                                  -> return charged(it, md5(s.bytes()).hex().lower())
+        "hmacSha256"                                                           -> {
             let key = strArg(it, args[1], "the key")?
-            return charged(it, crypto.hmac(key.bytes(), s.bytes()).hex().lower())
+            return charged(it, hmacSha256(key.bytes(), s.bytes()).hex().lower())
         }
         "search" | "searchAll" | "isMatch" | "replacePattern" | "splitPattern" -> {
             return patternCall(it, name, s, args)
         }
-        else             -> return Err(it.bug("`text` has no function `$name`"))
+        else                                                                   -> return Err(it.bug("`text` has no function `$name`"))
     }
 }
 
@@ -1072,26 +1070,26 @@ internal fun formatText(it: Interp, fmt: String, values: List<ScriptValue>): Res
         var body = ""
         var numeric = true
         match kind {
-            's'                       -> {
+            's'                   -> {
                 numeric = false
                 body = showValue(v, false)
                 if precision >= 0 {
                     body = takeChars(body, precision)
                 }
             }
-            'd'                       -> {
+            'd'                   -> {
                 let n = v.asInt() ?? Int((num(it, v)?).trunc())
                 body = signed("$n", n >= 0 and plus)
             }
-            'f' | 'F'                 -> {
+            'f' | 'F'             -> {
                 let x = num(it, v)?
                 body = signed(fixedText(x, if precision < 0 { 6 } else { precision }), x >= 0.0 and plus)
             }
-            'e' | 'E'                 -> {
+            'e' | 'E'             -> {
                 let x = num(it, v)?
                 body = signed(scientificText(x, if precision < 0 { 6 } else { precision }, kind == 'E'), x >= 0.0 and plus)
             }
-            'x' | 'X' | 'o' | 'b'     -> {
+            'x' | 'X' | 'o' | 'b' -> {
                 let n = intArg(it, v, "a `%$kind` value")?
                 let base = match kind {
                     'o'  -> 8
@@ -1103,12 +1101,12 @@ internal fun formatText(it: Interp, fmt: String, values: List<ScriptValue>): Res
                     body = body.upper()
                 }
             }
-            'c'                       -> {
+            'c'                   -> {
                 numeric = false
                 let n = intArg(it, v, "a `%c` value")?
                 body = if (n >= 0 and n < 0xD800) or (n > 0xDFFF and n <= 0x10FFFF) { "${Char(n)}" } else { "?" }
             }
-            else                      -> return Err(it.bug("`text.format`: `%$kind` is not a field (use %s %d %f %e %x %X %o %b %c or %%)"))
+            else                  -> return Err(it.bug("`text.format`: `%$kind` is not a field (use %s %d %f %e %x %X %o %b %c or %%)"))
         }
         let len = body.charCount()
         if len < width {

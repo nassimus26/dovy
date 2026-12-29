@@ -351,17 +351,22 @@ for script in rules.all() {
 <p><code></code><code>toml [script] api = "crm-v2.dovyi" allow = ["json", "regex", "math", "time", "text"] </code><code></code></p>
 <ul>
 <li><strong>Built so far.</strong> <code>ScriptApi.declarations()</code> gives the API file's text (the records and enums, and the API as a trait of the name scripts import, <code>pub trait crm { fun deal(id: String): Deal? }</code>), and <code>api.writeDovyi(dir, allow)</code> writes it as <code>&lt;name&gt;-v&lt;version&gt;.dovyi</code> with a <code>script.toml</code> when the folder has none…<details class="more"><summary>Read more</summary>
-<p>…the host calls it (with <code>crmScriptApi(impl)</code> for an <code>@ScriptApi</code> trait) rather than <code>dovy build</code>.</p>
-<p><code>dovy check DIR</code>, for a folder with a <code>script.toml</code>, checks every script but <code>stubs.dovy</code> against the API file and the allowed packages through the full engine's worker, with the messages of <code>dovy check</code> by each script's lines (Rust <code>dovy</code> only, as the worker is).</p>
-<p>Not yet: <code>dovy lsp</code>, <code>dovy run --api</code>, <code>dovy test</code> for script folders, <code>///</code> documentation in the file. Test: <code>crates/dovy_cli/tests/script_check.rs</code>.</p>
+<p>…the host calls it (with <code>crmScriptApi(impl)</code> for an <code>@ScriptApi</code> trait) rather than <code>dovy build</code>. The <code>///</code> lines of the trait, its functions and its types are written with them.</p>
+<p><code>dovy check DIR</code>, for a folder with a <code>script.toml</code>, checks every script and <code>stubs.dovy</code> against the API file and the allowed packages, with the messages of <code>dovy check</code> by each script's lines.</p>
+<p><code>dovy run rule.dovy</code> runs a script of such a folder, and <code>dovy run --api crm-v2.dovyi rule.dovy</code> one without a <code>script.toml</code>; <code>dovy test</code> in the folder runs the <code>test</code> blocks of its scripts.</p>
+<p>Both answer the host's calls with the class of <code>stubs.dovy</code> that implements the API's trait (a <code>shared class</code> is one object for the whole run), compile the script as a program, and refuse what the sandbox refuses.</p>
+<p><code>dovy lsp</code> reads <code>script.toml</code>: errors, completion and hover come from the API file, and going to a definition opens it. All this is in the Rust <code>dovy</code> only, as the worker is.</p>
+<p>Tests: <code>crates/dovy_cli/tests/script_check.rs</code>, <code>lsp.rs</code> (<code>scripts_are_edited_against_the_hosts_api</code>).</p>
 </details></li>
 <li><strong>The editor.</strong> <code>dovy lsp</code> reads <code>script.toml</code>, so the VS Code extension and the IntelliJ plugin give completion, hover, go to definition into the API file, and the sandbox's refusals as you type.</li>
 <li><strong>Command line.</strong> <code>dovy check</code> checks a folder of scripts against its API file. <code>dovy run script.dovy --api crm-v2.dovyi</code> runs one with the host's API answered by a stub the script folder supplies (<code>stubs.dovy</code>, implementing the trait), and <code>dovy test</code> runs a script folder's tests the same way (<a href="19-testing.html">chapter 19</a>).</li>
 <li><strong>In the application.</strong> <code>host.check(source)</code> returns the diagnostics without loading, for an editor inside the application, and <code>host.complete(source, offset)</code> the completions, so a web CRM can offer its users the same help as an IDE.<details class="more"><summary>Read more</summary>
 <p>Built: <code>host.complete(source, offset)</code> gives a list of <code>Completion(label, kind, detail)</code>, sorted by name and narrowed by what is typed before the byte <code>offset</code>.</p>
-<p>After <code>name.</code> they are the functions of the host's API with their signatures (<code>tag(id: String, label: String): Unit</code>), the members of a package the script imports and the host allows, the cases of an enum of the host or of the script, or the fields of a record when the name is a parameter or a variable written with its type (<code>deal: Deal</code>), or a variable whose value says it: <code>let s = Score(...)</code>, a call of a function of the script written with its result, or a call of a host function (<code>let d = crm.first(...)</code>).</p>
+<p>After <code>name.</code> they are the functions of the host's API with their signatures (<code>tag(id: String, label: String): Unit</code>), the members of a package the script imports and the host allows, the cases of an enum of the host or of the script, or, for a value, the fields of its record or the members of its type (<code>split(separator: String): List&lt;String&gt;</code>, <code>first: Deal?</code>).</p>
+<p>The type is worked out from the text for any expression: a parameter or a variable, <code>deals.filter { it.amount &gt; 10 }.first?.</code>, an element, an <code>if</code> or a <code>match</code>, a call of the host's functions or of the script's, and the names a <code>for</code> or a lambda brings (<code>it</code>, <code>d -&gt;</code>).</p>
+<p>A name with no type found gives nothing.</p>
 <p>Elsewhere they are the names in reach: the script's functions, types, constants, the variables declared before the place and the parameters of the function it is in, the host's types, what the script imports, the built-in functions and the keywords.</p>
-<p>It reads the text as it is written, so a script that does not parse yet is completed too; the members of a value whose type is inferred (<code>let d = crm.deal(id)</code>, then <code>d.</code>) are not given yet, since that needs the types of the full engine.</p>
+<p>It reads the text as it is written, so a script that does not parse yet is completed too.</p>
 </details></li>
 </ul>
 </details>
@@ -370,11 +375,17 @@ for script in rules.all() {
 <details class="deep"><summary>Read more</summary>
 <p>A script that turns out to be hot can be built, unchanged, into a WebAssembly component with <code>dovy build --script rules/big-deals.dovy --api crm-v2.dovyi</code>.</p>
 <p>The host loads the <code>.wasm</code> file with <code>host.load</code> as it loads source, with the same API, grants and limits; the component runs at near native speed, and the source stays the reference. Hosts that accept only built scripts set <code>ScriptHost(sources = false)</code>.</p>
+<p><strong>Built so far: scripts without a compiler beside them.</strong></p>
+<p><code>dovy build --script rules/big-deals.dovy</code> checks the script against the API file of its folder's <code>script.toml</code> (or the one <code>--api FILE</code> names) and writes <code>rules/big-deals.built</code>, or the file <code>-o</code> names: the code the host's process runs (<a href="#3110-how-it-is-built">31.10</a>), with what it was checked against.</p>
+<p><code>host.load</code> and <code>host.compile</code> read it as they read source, and <code>host.build(name, source)</code> gives the same text from a program. Loading it takes under a millisecond and no <code>dovy</code> on the machine; it runs at the speed of the in-process interpreter.</p>
+<p>The host's grants and limits hold. A file built for another version of the API, for functions or types this host has otherwise, for a package it does not allow, or by another version of Dovy is refused with the reason; other APIs of the host do not matter.</p>
+<p>The file holds no source, so a call that only the script worker runs (one that starts tasks) fails and says so. <code>ScriptHost(sources = false)</code> takes built scripts only. Tests: <code>tests/conformance/run/script_built.dovy</code>, <code>crates/dovy_cli/tests/script_check.rs</code>.</p>
+<p>Left: the WebAssembly component, which waits for the <code>wasm</code> module that hosts one (<a href="23-targets-and-execution.html#hosting-webassembly-from-dovy">23.5</a>).</p>
 </details>
 <h2 id="319-performance-and-size-targets">31.9 Performance and size targets</h2>
 <p>Goals: load a script of 200 lines in less than 20 ms, and call it in less than 1 µs.</p>
 <details class="deep"><summary>Read more</summary>
-<p>Gated like the targets of <a href="27-performance.html">chapter 27</a>, on the benchmark suite's interpreter programs:</p>
+<p><code>bench/script/targets.py</code> measures each target below, against CPython 3.13 and Lua 5.5, and fails when one is missed that it does not list as known:</p>
 <div class="table"><table>
 <tr><th>Measure</th><th>Target</th></tr>
 <tr><td>Load and check of a 200-line script</td><td>Under 20 ms; under 1 ms from the cache</td></tr>
@@ -383,6 +394,14 @@ for script in rules.all() {
 <tr><td>Throughput of interpreted scripts</td><td>At least the latest Lua release's interpreter and CPython's, on the same programs</td></tr>
 <tr><td>Size added to a binary that imports <code>script</code></td><td>Under 4 MB (the compiler's front end and the interpreter)</td></tr>
 </table></div>
+<p>Measured on 29 December 2026 on a 4-core Linux x86-64 machine.</p>
+<p>Met: loading in the compact engine (1 ms), a call each way (0.7 µs, and 0.17 µs more than a direct call), and the speed of CPython on every program (0.1 to 0.6 of its time on loops, calls and lists, about the same on maps).</p>
+<p>Against Lua 5.5, loops take 0.5 to 0.9 of its time, recursive calls 1.1 to 1.4x and lists about the same (0.9 to 1.3x); a map with the keys 0, 1, 2 and on takes 6 times as long, since Lua keeps those in an array. Missed:</p>
+<ul>
+<li>A script of the full engine loads in about 320 ms the first time, because the compiler checks the prelude with it. It loads from the disk cache or built ahead of time (31.8) in 0.3 ms when it is small, and in 1.5 ms when it has 200 lines and types that read JSON.</li>
+<li>The size added is 6.5 MB, for the two interpreters and their packages, without the compiler's front end.</li>
+</ul>
+<p>The front end written in Dovy does not reach these two targets from inside the host's process: it is about 16 MB of code, and checks the same script in 190 ms.</p>
 </details>
 <h2 id="3110-how-it-is-built">31.10 How it is built</h2>
 <p>Two engines run scripts. The first is light and is inside your program. The second runs the whole language, in a separate process.</p>
@@ -409,7 +428,9 @@ for script in rules.all() {
 <li>patterns, in the syntax of the prelude's <code>Regex</code>: <code>isMatch(text, pattern)</code> (the whole text), <code>search</code> (the first match and its groups, as a list, or null), <code>searchAll</code>, <code>replacePattern(text, pattern, replacement)</code> (<code>$1</code>, <code>${name}</code>), <code>splitPattern</code>;</li>
 <li>an invalid pattern stops the script with its reason;</li>
 <li><code>stripTags</code>, <code>newlinesToBr</code>, <code>slug</code>;</li>
-<li><code>base64Encode</code>, <code>base64Decode</code> (null when not base64 of UTF-8 text), <code>md5</code>, <code>sha1</code>, <code>sha256</code>, <code>hmacSha256(text, key)</code> as lowercase hex, and <code>randomToken(bytes)</code> from the system's secure generator.</li>
+<li><code>base64Encode</code>, <code>base64Decode</code> (null when not base64 of UTF-8 text), <code>md5</code>, <code>sha1</code>, <code>sha256</code>, <code>hmacSha256(text, key)</code> as lowercase hex…<details class="more"><summary>Read more</summary>
+<p>…and <code>randomToken(bytes)</code> from the system's secure generator (the digests are written in Dovy in <code>std/script/digests.dovy</code>, so a program that runs scripts links no cryptography library).</p>
+</details></li>
 </ul>
 <p><code>time</code>: <code>nowMillis()</code>, <code>nowIso()</code>, <code>today()</code>, <code>format(millis, pattern, zone = "UTC")</code> and <code>parse(text, pattern, zone = "UTC")</code> (milliseconds, or null) in the pattern letters of 17.6; a text with its own zone or offset is read as it says, a date alone is its midnight, and a zone that does not exist stops the script.</p>
 </details></li>
@@ -436,8 +457,10 @@ for script in rules.all() {
 <li>the host's API reaches it as Dovy declarations (its records and enums, and per API a class whose static functions send each call back to the host, which runs <code>HostFunction.call</code> on the caller's fiber);</li>
 <li>values cross as JSON (numbers, <code>String</code>, <code>Bool</code>, <code>List</code>, <code>Set</code>, <code>Map</code> with <code>String</code> keys, <code>T?</code>, records, enum cases with or without fields, tuples, which the host sees as lists, and <code>Result</code>, an <code>Err</code> as its text), and a function whose parameters or result do not cross is not callable by the host.</li>
 </ul>
-<p>A host function that stage 1 types with <code>Any</code> reaches the full engine typed: an <code>Any</code> or <code>Any?</code> parameter becomes a type parameter, so it takes any value that crosses, and <code>Any</code> elsewhere becomes <code>json.JsonValue</code> (so <code>page.session(name)</code> gives a <code>json.JsonValue?</code> to a page that declares a class; test: <code>hosting/serve</code>, <code>a page that declares a class runs in the full engine</code>).</p>
-<p>Its sandbox refuses foreign imports, <code>unsafe</code>, the packages that reach the machine (<code>os</code>, <code>fs</code>, <code>net</code>, <code>http</code>, <code>sql</code>, <code>log</code> and the like) whatever <code>Allow</code> lists, and every other package <code>Allow</code> does not list.</p>
+<p>A host function that stage 1 types with <code>Any</code> reaches the full engine typed: an <code>Any</code> or <code>Any?</code> parameter becomes a type parameter, so it takes any value that crosses, a parameter that is a list of <code>Any</code> takes a list of numbers, strings, <code>Bool</code>, JSON values, lists of them and <code>null</code> (<code>db.query(sql, [id, name])</code>), and <code>Any</code> elsewhere becomes <code>json.JsonValue</code> (so <code>page.session(name)</code> gives a <code>json.JsonValue?</code> to a page that declares a class; test: <code>hosting/serve</code>, <code>a page that declares a class runs in the full engine</code>).</p>
+<p>A file of the host's root is imported by path as in stage 1 (<code>import "lib/shop.dovy"</code>, 31.11): the host joins the text of every imported file to the script's before the worker checks it, refuses statements outside a declaration in it, and gives each message and frame its own file and line; <code>Script.files</code> lists them, and such a script is not kept by source alone.</p>
+<p><code>text</code>, <code>math</code>, <code>time</code> and <code>fs</code> are those stage 1 has, with the same grants, when the script names only what they hold there: <code>math</code> and simple tests run in the worker, the rest is a call the host answers.</p>
+<p>Tests: <code>tests/conformance/run/script_files.dovy</code>. Its sandbox refuses foreign imports, <code>unsafe</code>, the packages that reach the machine (<code>os</code>, <code>fs</code>, <code>net</code>, <code>http</code>, <code>sql</code>, <code>log</code> and the like) whatever <code>Allow</code> lists, and every other package <code>Allow</code> does not list.</p>
 <p>Its limits are <code>time</code> (checked every 1,024 MIR statements and at every block, so an empty loop stops), <code>memory</code> (the heap the run holds, counted at each allocation, with 4 MB more for the wrapper's JSON), <code>tasks</code> (running at once), <code>depth</code> and <code>output</code>, failing with the compact engine's messages; a failure gives its message and the script's frames. It is what <code>Isolation.Process</code> describes, though no <code>Isolation</code> type or <code>ScriptHost(isolation = ...)</code> parameter exists yet to choose it (the engine chooses), with the operating system's confinement:</p>
 <ul>
 <li>once it has its folder the worker installs, on Linux, a seccomp filter that refuses starting programs, sockets, tracing, mounts, namespaces and kernel modules, and a Landlock ruleset (where the kernel has one) that lets it write only inside its folder;</li>
@@ -445,24 +468,36 @@ for script in rules.all() {
 <li>elsewhere nothing more.</li>
 </ul>
 <p>The front end's diagnostics are read back from a file of that folder, so checking a script starts no program. <code>DOVY_SCRIPT_UNCONFINED</code> turns the confinement off for debugging.</p>
-<p><code>ScriptHost(diskCache = dir)</code> is the on-disk cache: the worker keeps each checked program in <code>dir</code> as its MIR (serialized with postcard), keyed by an FNV-1a hash of the script's name and source, the API's declarations, the APIs and packages it may import, and the build of <code>dovy</code> (version, size and time of the executable), and reads it back instead of checking the script again (about 5 ms against about 150 ms, worker start included); a script with errors is not kept, and the worker's confinement lets it write in that folder too.</p>
-<p>Test: <code>tests/conformance/run/script_cache.dovy</code>. The worker alone does not reach the targets of 31.9 (loading about 140 ms, scripts 4 to 23 times slower than CPython 3.13 on loops and calls; <code>bench/script</code>).</p>
-<p><strong>The in-process interpreter</strong>, the first piece of the real stage 2: the worker turns each function the host may call whose MIR holds only <code>Int</code>, <code>Bool</code> and <code>f64</code> scalars (arithmetic, comparisons, conversions between <code>Int</code> and <code>f64</code>, branches, calls of other such functions; no strings, lists, printing or host calls; an <code>f64</code> result that is an infinity or a NaN is null, as it is from the worker, whose answer is JSON) into a flat register code sent with the compiled script (<code>crates/dovy_cli/src/script_fast.rs</code>), and <code>std/script/fast.dovy</code> runs it in the host's process on one list of registers shared by all frames, with the worker's messages, frames, time and depth limits; a call then has no round trip, and runs as fast as CPython 3.13 on loops (<code>loop</code> 1.0x, <code>while</code> 0.7x) and 1.5 times slower on calls (<code>fib</code>).</p>
-<p><code>ScriptHost(inProcess = false)</code> keeps every call in the worker, <code>script.runsInProcess(name)</code> tells which way a call goes. Test: <code>tests/conformance/run/script_fast.dovy</code>, which runs each call both ways. Left of stage 2:</p>
-<ul>
-<li>the <code>Isolation</code> type and <code>ScriptHost(isolation = ...)</code>, so a host picks in-process or confined-process runs itself;</li>
-<li>the in-process interpreter for the rest of the MIR (floats, strings, lists, maps, records, host calls, sharing the runtime's values) and the front end in the host's process, written in Dovy, so a script loads without a worker in under 20 ms;</li>
-<li>the tools of 31.7;</li>
-<li><code>dovy build --script</code>;</li>
-<li>and every <code>tests/run</code> program run as a script.</li>
-</ul>
-<p><code>@ScriptApi</code> traits (31.3) and network grants (31.5) work in both engines. Test: <code>tests/conformance/run/script_full.dovy</code>.</p>
+<p><code>ScriptHost(diskCache = dir)</code> is the on-disk cache: the host keeps each checked program in <code>dir</code> as the code its own process runs, under an FNV-1a hash of the script's name and source, the API's declarations, the APIs and packages it may import, and the build of <code>dovy</code>, and with all of that beside it, compared when it is read.</p>
+<p>A script loaded again takes about 0.3 ms and starts no worker (checking it takes about 250 ms).</p>
+<p>A call that needs the worker loads the script there, and the worker then keeps its MIR (serialized with postcard) in the same folder; its confinement lets it write there too. A script with errors is not kept.</p>
+<p><code>diskCacheLimit</code> is what the folder may take, 64 MB by default: past it the scripts kept longest ago are removed. Test: <code>tests/conformance/run/script_cache.dovy</code>.</p>
+<p>The worker alone does not reach the targets of 31.9 (scripts 4 to 23 times slower than CPython 3.13 on loops and calls; <code>bench/script</code>), so it runs only what needs it.</p>
 </details></li>
 </ul>
+<p><strong>The in-process interpreter.</strong></p>
+<p>With the checked script, the worker sends its whole MIR as a flat register code (<code>crates/dovy_cli/src/script_machine.rs</code>, after <code>script_inline.rs</code> has written the small functions of the prelude out where they are called and put the parts of small values in registers), and <code>std/script/machine.dovy</code> runs it in the host's process: strings, lists, maps, records, enums, classes, traits, closures, <code>Result</code>, printing, failures with their frames, and calls into the host.</p>
+<p>A call has a memory of its own, a run of bytes the code reaches by offsets that are checked, so a fault of the code can only stop the call; the host's memory is out of its reach.</p>
+<p>References are counted there as in a compiled program, cycles included, and the limits of 31.5 hold with the worker's messages.</p>
+<p>A function whose parameters and result are <code>Int</code>, <code>Bool</code>, <code>f64</code> or <code>String</code> takes and gives them as they are (an <code>f64</code> result that is an infinity or a NaN is null), and so does a call into a host function of such types.</p>
+<p>Lists, maps with <code>String</code> keys, records, enum cases, <code>Result</code> and <code>T?</code> made of these, and <code>Any</code> in a result, cross between the script and a host function in their parts, by code written for each type the API names: a query that gives 1,000 rows of five columns takes about 6 ms, 23 ms as JSON.</p>
+<p>JSON is left for sets and tuples of the host's, a parameter typed <code>Any</code>, and the arguments and result of a script's function of other types. The worker sends only what a script can reach: a page with a query is 85 KB.</p>
+<p>What only the worker has (tasks, and the packages whose functions are the runtime's own, such as sockets) moves the call there: the script starts again in the worker, which is given the host's earlier answers, so the host is asked nothing twice, and the next calls of that function go straight to the worker.</p>
+<p><code>ScriptHost(inProcess = false)</code> keeps every call in the worker, <code>script.runsInProcess(name)</code> tells which way a call goes.</p>
+<p>Measured on 29 December 2026 against CPython 3.13 (<code>bench/script</code>): <code>loop</code> and <code>while</code> 0.1x its time, <code>calls</code> 0.5x, <code>lists</code> 0.6x, <code>maps</code> 1.0x (31.9 has the other targets).</p>
+<p>Tests: <code>tests/conformance/run/script_fast.dovy</code> <code>script_machine.dovy</code> and <code>script_crossing.dovy</code>, which run each call both ways.</p>
+<p>Left of stage 2:</p>
+<ul>
+<li>the <code>Isolation</code> type and <code>ScriptHost(isolation = ...)</code>, so a host picks in-process or confined-process runs itself;</li>
+<li>loading in under 20 ms the first time, which needs a check that does not go through the whole prelude (31.9);</li>
+<li>and the WebAssembly component of <code>dovy build --script</code>.</li>
+</ul>
+<p><code>@ScriptApi</code> traits (31.3) and network grants (31.5) work in both engines. Test: <code>tests/conformance/run/script_full.dovy</code>.</p>
 <ul>
 <li><strong>Targets.</strong> Scripting works on every native tier-1 target and on <code>wasm32-wasi</code> and <code>wasm32-web</code>. It is not available in the <code>embedded</code> and <code>freestanding</code> profiles (<a href="23-targets-and-execution.html#238-embedded-and-freestanding-programs">23.8</a>).</li>
 <li><strong>Tests.</strong> <code>tests/conformance/run/script_language.dovy</code> runs the language of stage 1, <code>script_host.dovy</code> the host API, the checks, the sandbox, each limit, formulas and reload.<details class="more"><summary>Read more</summary>
-<p>In stage 2 the conformance suite runs every program of <code>tests/run</code> as a script too, interpreted, and checks the same output; the reference interpreter of <a href="21-implementation.html">21.8</a> runs the scripting tests too, and the two must agree.</p>
+<p>The conformance suite's programs (<code>tests/conformance/run</code>) run as scripts too, through the full engine, and print what the compiled program prints: <code>crates/dovy_cli/tests/script_suite.rs</code>, one in ten by default and all of them with <code>DOVY_SCRIPT_SUITE=all</code>.</p>
+<p>A program that imports what the sandbox keeps from scripts is refused for that and nothing else; those the interpreter does not run yet (cryptography, C functions, sockets, thousands of tasks at once) or runs for more than 20 seconds are listed.</p>
 </details></li>
 </ul>
 </details>
@@ -524,6 +559,11 @@ print("""&lt;form method="post"&gt;&lt;input name="name"&gt;&lt;input name="mess
 <li><strong>Pages are scripts.</strong> A request for <code>/x</code> runs <code>x.dovy</code> (or <code>x/index.dovy</code>; <code>/x</code> without its slash is redirected to <code>/x/</code>).<details class="more"><summary>Read more</summary>
 <p>The page is parsed and checked on its first request, kept, and checked again when its file changes (by modification time and size), so saving a file publishes it.</p>
 <p>A page that does not check answers <code>500</code>, with its diagnostics in the server's log (and on the page with <code>debug = true</code>); the other pages keep working.</p>
+</details></li>
+<li><strong>Slow pages.</strong> A page starts in the simple interpreter of 31.10, which reads it in under a millisecond.<details class="more"><summary>Read more</summary>
+<p>When a run takes 20 ms or more, the next runs try the full engine, which checks the page once (about a quarter of a second); the page stays there when its shortest run is at least a tenth shorter, and goes back when it is not after three runs, when a run fails, or when the full engine refuses the page or the server has none.</p>
+<p>The choice and the checked page are kept in the site's <code>.cache/scripts/</code> (at most 4 MB, never served), so a server run as CGI, which starts for each request, finds both; a changed page starts again. A page that sums 300,000 terms goes from 36 ms to 4 ms.</p>
+<p>Tests: <code>hosting/serve</code> (<code>a page that computes for long moves to the full interpreter, and a short one stays</code>).</p>
 </details></li>
 <li><strong>Template pages.</strong> A request for <code>/x</code> also finds <code>x.dhtml</code> (<code>x.dovy</code> first when both exist; <code>/x.php</code> runs either, and <code>/x.html</code> runs <code>x.dhtml</code> when no <code>x.html</code> file exists).<details class="more"><summary>Read more</summary>
 <p>A template is HTML that the server turns into a page script before checking it: <code>{{ e }}</code> writes <code>e</code> as text escaped for HTML (<code>null</code> writes nothing), <code>{{{ e }}}</code> writes it as it is, <code>{% if c %}</code>, <code>{% else if c %}</code>, <code>{% else %}</code>, <code>{% for p in e %}</code>, <code>{% while c %}</code> and <code>{% end %}</code> (also <code>endif</code>, <code>endfor</code>, <code>endwhile</code>) wrap text, <code>{% include "p.dhtml" %}</code> puts another template in place (a path from the template's folder, or from the site's root with a leading <code>/</code>; never out of the site, at most 16 deep, never itself), <code>{% import x %}</code> imports and any other <code>{% code %}</code> is Dovy code over one line or several; <code>{# ... #}</code> is left out.</p>
@@ -592,8 +632,11 @@ print("""&lt;form method="post"&gt;&lt;input name="name"&gt;&lt;input name="mess
 </details></li>
 </ul>
 <p>PDO and mysqli become <code>db</code>: a prepared statement runs at its <code>execute</code>, <code>while ($row = ...fetch...)</code> becomes a loop over the rows, and SQL built from values (<code>"... id = $id"</code>, <code>"... name = '" . $name . "'"</code>, <code>"... LIKE '%$q%'"</code>) gets <code>?</code> in their place and the values as parameters.</p>
-<p>PHP's truthiness becomes <code>truthy(v)</code>, a loop over an array of unknown kind <code>valuesOf</code> or <code>entriesOf</code>, and a whole number a computed amount is added to starts as an <code>f64</code>; these helpers are written into the page that uses them.</p>
-<p>What it cannot translate (objects, references, <code>eval</code>, variable variables, <code>global</code>, a computed <code>include</code>, SQL whose structure comes from values) is listed with its file and line and marked <code>TODO(php)</code> in the page.</p>
+<p>PHP's truthiness becomes <code>truthy(v)</code>, a loop over an array of unknown kind <code>valuesOf</code> or <code>entriesOf</code>, and a whole number a computed amount is added to starts as an <code>f64</code>; these helpers are written into the page that uses them, or into <code>php-helpers.dovy</code> at the site's root when files share them.</p>
+<p><strong>Classes</strong> become Dovy classes, traits and enums: a class another extends is <code>open</code>, an interface is a <code>trait</code>, a PHP <code>trait</code> is written into each class that uses it, a backed <code>enum</code> keeps its values, constructor parameters that set a property are the class's header and other first assignments the property's start value, <code>__toString</code> is <code>show()</code>, constants are <code>static const</code>, and static properties that hold no object live in a <code>shared class</code> behind <code>static lazy let statics</code>.</p>
+<p>Types come from PHP's own, then <code>@var</code>, <code>@param</code> and <code>@return</code>, then the default value, then what the class assigns or appends; <code>String</code> and a note where nothing tells.</p>
+<p>A file that declares a class and does nothing else becomes a file to import, and a page imports the file of each class it names, as an autoloader finds it. A site with classes has typed helpers, as its pages run in the full engine.</p>
+<p>What it cannot translate (magic methods, exceptions that are caught, static properties that hold objects, references, <code>eval</code>, variable variables, <code>global</code>, a computed <code>include</code>, SQL whose structure comes from values) is listed with its file and line and marked <code>TODO(php)</code> in the page.</p>
 </details></li>
 <li><strong>Modes.</strong></li>
 </ul>

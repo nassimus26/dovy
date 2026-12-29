@@ -459,7 +459,18 @@ pub value ScriptHost(
             return loadBuilt(self, name, source)
         }
         if not sources {
-            return Err(ScriptError(name, [Diagnostic(name, 0, "this host loads built scripts only: `dovy build --script` makes one")]))
+            return Err(
+                ScriptError(
+                    name,
+                    [
+                        Diagnostic(
+                            name,
+                            0,
+                            "this host loads built scripts only: `dovy build --script` makes one",
+                        ),
+                    ],
+                ),
+            )
         }
         let cfg = configFor(source)
         let key = sourceKey(source, inputs, cfg) + "\u{0}" + "${engine}"

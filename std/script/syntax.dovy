@@ -126,7 +126,8 @@ internal const OP_GE: Int = 12
 // A problem found while reading or checking a script.
 pub value Diagnostic(pub script: String, pub line: Int, pub message: String) {
     // Without a line, for what the script lacks.
-    pub fun show(): String = if line > 0 then "$script:$line: error: $message" else "$script: error: $message"
+    pub fun show(): String =
+        if line > 0 then "$script:$line: error: $message" else "$script: error: $message"
 }
 
 // A record or enum a script or its host declares.
@@ -138,7 +139,11 @@ internal value TypeDecl(
 )
 
 // A case of an enum: its fields' names and, for the host's, their types.
-internal value CaseDecl(internal name: String, internal fields: List<String>, internal types: List<String> = []) {
+internal value CaseDecl(
+    internal name: String,
+    internal fields: List<String>,
+    internal types: List<String> = [],
+) {
     // As declared: `Circle(r: f64)`.
     internal fun show(): String {
         if fields.isEmpty {

@@ -1,0 +1,19 @@
+import host
+
+fun same(n: Int): Int = n
+
+fun loop(n: Int): Int {
+    var s = 0
+    for i in 0..<n {
+        s = i
+    }
+    return s
+}
+
+fun asks(n: Int): Int {
+    var s = 0
+    for i in 0..<n {
+        s = host.next(i)
+    }
+    return s
+}

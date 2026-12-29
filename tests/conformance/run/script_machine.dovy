@@ -109,6 +109,22 @@ const SOURCE: String = """
         return all.map { it.name() }.join("+") + " \${c.fall()}"
     }
 
+// A map that lost entries: their keys are found no more, and come back last.
+fun left(n: Int): String {
+    var m: Map<Int, Int> = [:]
+    for i in 0..<n {
+        m[i] = i
+    }
+    for i in 0..<n {
+        if i % 4 != 1 {
+            _ = m.remove(i)
+        }
+    }
+    let gone = m[2]
+    m[2] = 7
+    return "\${m.count} \${m.containsKey(3)} \${m[5]} \$gone \$m"
+}
+
     fun sorted(xs: List<Int>): List<Int> = xs.sorted().reversed()
 
     fun parse(s: String): Result<Int, String> {
@@ -203,6 +219,7 @@ fun main() {
         ("wrong", []),
         ("fill", [ScriptValue.int(100)]),
         ("fill", [ScriptValue.int(1000000)]),
+        ("left", [ScriptValue.int(40)]),
         ("both", [ScriptValue.text("cup")]),
         ("both", [ScriptValue.text("cup")]),
         ("missing", []),

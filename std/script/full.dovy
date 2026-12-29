@@ -262,7 +262,7 @@ internal class WholeSource(root: String, name: String) {
             _ = out.removeLast()
         }
         var asked: List<(String, Int)> = []
-        let toks = Lexer(source, file, 1).run()
+        let toks = if source.contains("import") { Lexer(source, file, 1).run() } else { [] }
         for i in 0..<(toks.count - 1) {
             let starts = i == 0 or toks[i - 1].kind == T_NL
             if not starts or toks[i].kind != T_IDENT or toks[i].text != "import" {
@@ -376,39 +376,6 @@ internal fun anyList(type: String): Bool = type == "List<Any?>" or type == "List
 // The argument `p` of a host function as JSON.
 internal fun argumentJson(p: String): String =
     if anyList(typeOf(p)) { "__dovyList(${nameOf(p)})" } else { "json.encode(${nameOf(p)})" }
-
-// Values of any type as JSON: how the API of a folder of scripts takes a
-// list of `Any` when `dovy run` and `dovy test` run them.
-pub fun anyValues(l: List<dyn>): List<JsonValue> = l.map { anyValue(it) }
-
-fun anyValue(v: dyn): JsonValue {
-    let x = v as? f64
-    if x != null {
-        return JsonValue.Number(x)
-    }
-    if v is String {
-        return JsonValue.Str(v)
-    }
-    if v is Int {
-        return JsonValue.Integer(v)
-    }
-    if v is Bool {
-        return JsonValue.Bool(v)
-    }
-    if v is JsonValue {
-        return v
-    }
-    if v is List<Int> {
-        return JsonValue.Array(v.map { JsonValue.Integer(it) })
-    }
-    if v is List<String> {
-        return JsonValue.Array(v.map { JsonValue.Str(it) })
-    }
-    if v is List<JsonValue> {
-        return JsonValue.Array(v)
-    }
-    return JsonValue.Null
-}
 
 const LIST_JSON: String = """
     fun __dovyList(l: List<dyn>): String = "[" + l.map { __dovyAny(it) }.join(",") + "]"
