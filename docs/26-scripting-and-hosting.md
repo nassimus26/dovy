@@ -273,7 +273,7 @@ The compiler checks a script in the worker process, and the script then runs in 
 
 - A call that starts tasks, or uses a package that needs the machine, moves to the worker by itself, where it is 4 to 25 times slower than CPython on loops. The host is not asked anything twice.
 - `script.runsInProcess("discount")` tells which way a call goes.
-- `ScriptHost(inProcess = false)` sends every call to the worker, so that a script never runs in the program's process.
+- `ScriptHost(inProcess = false)` is for scripts of people you do not trust: every script runs in the worker, small ones included, and none in the program's process. Scripts with inputs, built scripts and WebAssembly components run only in the program, so such a host refuses them.
 - `Int`, `Bool`, `f64` and `String` cross as they are. Lists, maps, records, enums, `Result` and `T?` cross in their parts when a script calls the host: 1,000 rows of five columns take about 6 ms. What the host gives a script's function, other than the four simple types, crosses as JSON.
 - A host function that takes a list of `Any`, as `db.query` does, takes `[id, name, null]`.
 

@@ -417,9 +417,10 @@ pub value ScriptHost(
     pub diskCache: String = "",
     // The bytes the scripts kept there may take: past them the oldest go.
     pub diskCacheLimit: Int = 64_000_000,
-    // Whether the full engine runs calls in the host's process, and in the
-    // worker only those that need it (`runsInProcess`), instead of all of
-    // them in the worker.
+    // Whether scripts run in the host's process, and in the worker only the
+    // calls that need it (`runsInProcess`). `false` keeps every script out
+    // of the host's process (31.5): the full engine runs them all, in the
+    // worker, and what can only run here is refused.
     pub inProcess: Bool = true,
     // Whether scripts load from source too, or only those built ahead of
     // time (`build`, `dovy build --script`).
@@ -537,6 +538,9 @@ pub value ScriptHost(
         inputs: List<String> = [],
     ): Result<Script, ScriptError> {
         if source.startsWith(BUILT_MARK) {
+            if not inProcess {
+                return Err(onlyHere(name, "a built script"))
+            }
             return loadBuilt(self, name, source)
         }
         if not sources {
@@ -554,7 +558,13 @@ pub value ScriptHost(
             )
         }
         let cfg = configFor(source)
-        let key = sourceKey(source, inputs, cfg) + "\u{0}" + "${engine}"
+        if not inProcess and engine is Compact {
+            return Err(onlyHere(name, "a script of `Engine.Compact`"))
+        }
+        if not inProcess and not inputs.isEmpty {
+            return Err(onlyHere(name, "a script with inputs"))
+        }
+        let key = sourceKey(source, inputs, cfg) + "\u{0}" + "${engine} $inProcess"
         let hash = sourceHash(source)
         if cache {
             let kept = store.get(key)
@@ -562,7 +572,7 @@ pub value ScriptHost(
                 return Ok(kept.copy(name = name))
             }
         }
-        if engine is Full {
+        if engine is Full or not inProcess {
             let s = fullCompile(self, cfg, name, source, hash)?
             if cache and s.files.isEmpty {
                 store.put(key, s)
@@ -639,6 +649,9 @@ pub value ScriptHost(
     // from its bytes: `load` of a file whose name ends with `.wasm`.
     @Cold
     pub fun compiled(name: String, data: Bytes): Result<Script, ScriptError> {
+        if not inProcess {
+            return Err(onlyHere(name, "a WebAssembly component"))
+        }
         if not isComponent(data) {
             return Err(ScriptError(name, [Diagnostic(name, 0, "the file is not a WebAssembly component")]))
         }
@@ -719,7 +732,7 @@ pub value ScriptHost(
             names.add(k)
             values.add(v)
         }
-        if engine is Full {
+        if engine is Full or (engine is Auto and not inProcess) {
             return fullEval(expression, names, values, run)
         }
         let script = match compile("<eval>", "return ($expression)", names) {
@@ -833,6 +846,10 @@ fun sourceKey(source: String, inputs: List<String>, cfg: HostConfig): String {
 }
 
 // FNV-1a over the source, in hex: the version a trace or a log names.
+@Cold
+fun onlyHere(name: String, what: String): ScriptError =
+    ScriptError(name, [Diagnostic(name, 0, "$what runs in the program's own process, which `inProcess = false` forbids")])
+
 pub fun sourceHash(source: String): String {
     var h = -3750763034362895579
     for b in source.bytes() {
