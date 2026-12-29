@@ -3345,8 +3345,26 @@ fn panic(_info: &core::panic::PanicInfo<'_>) -> ! {
 /// The prebuilt `core` library is compiled with unwinding and refers to
 /// this symbol from code the runtime never calls. The runtime aborts on
 /// panic, so the personality routine is never invoked; this definition
-/// only satisfies the linker. MSVC's code unwinds without it, and a Rust
-/// crate linked into the program brings its own (chapter 15.4).
-#[cfg(not(target_env = "msvc"))]
+/// only satisfies the linker. MSVC's code unwinds without it. It is weak
+/// where that is known, since a C library written in Rust, or a crate linked
+/// into the program (chapter 15.4), brings the real one.
+#[cfg(all(not(target_env = "msvc"), not(any(target_os = "linux", target_vendor = "apple"))))]
 #[unsafe(no_mangle)]
 pub extern "C" fn rust_eh_personality() {}
+
+#[cfg(target_os = "linux")]
+core::arch::global_asm!(
+    ".weak rust_eh_personality",
+    ".type rust_eh_personality,%function",
+    "rust_eh_personality:",
+    "ret",
+    ".size rust_eh_personality, . - rust_eh_personality",
+);
+
+#[cfg(target_vendor = "apple")]
+core::arch::global_asm!(
+    ".globl _rust_eh_personality",
+    ".weak_definition _rust_eh_personality",
+    "_rust_eh_personality:",
+    "ret",
+);
