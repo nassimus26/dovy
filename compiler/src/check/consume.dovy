@@ -8,10 +8,13 @@
 // on the local consumes it, any other use of it as a value hands the
 // obligation on, and calling its other methods or reading its fields keep
 // it pending. Branches join by keeping what is pending on either; a loop
-// may run no time, unless it is `while true`. Paths that leave by a
-// failure or by `?` with an error are exempt.
+// may run no time, unless it is `while true`, and what a turn leaves
+// pending arrives at the next. The body of a lambda is walked as a function
+// is. A name that a pattern or a `for` gives holds the instance when nothing
+// else does (`sole`). Paths that leave by a failure or by `?` with an error
+// are exempt.
 
-import types.{Type, TypeKind}
+import types.{Type, TypeKind, UNIT}
 import hir.FuncKind
 
 // Every error of `@MustConsume` in the checked program.
@@ -45,16 +48,27 @@ internal fun mustConsume(ck: Checker): List<BodyError> {
     return out
 }
 
-// A loop open in the walk: where its locals start in `scope`, and the
-// states its `break`s leave with.
-class OpenLoop(internal let from: Int) {
-    internal var breaks: List<List<Int>> = []
+// A loop open in the walk: where its locals start in `scope`, and those of
+// its turn in `declared`; what its `break`s and `continue`s leave with.
+class OpenLoop(internal let from: Int, internal let since: Int) {
+    internal var breaks: List<Int>? = null
+    internal var turns: List<Int>? = null
+}
+
+// Whether nothing of an instance can be in a value of the type `ty`.
+fun plain(ty: Type): Bool = match ty.kind {
+    TypeKind.Unit | TypeKind.Bool | TypeKind.Char | TypeKind.Str | TypeKind.Int | TypeKind.Float -> true
+    _                                                                                            -> false
 }
 
 internal class ConsumeWalk(let ck: Checker, let body: Body, let file: Int) {
     // The tracked locals of the blocks open, in order.
     var scope: List<Int> = []
     var loops: List<OpenLoop> = []
+    // The locals declared so far in the function or lambda walked.
+    var declared: List<Int> = []
+    // Walking a turn for what it leaves to the next: nothing is reported.
+    var quiet: Int = 0
     var reported: List<Int> = []
     // Where each tracked local was last given its instance.
     var originLocal: List<Int> = []
@@ -70,7 +84,6 @@ internal class ConsumeWalk(let ck: Checker, let body: Body, let file: Int) {
         return ""
     }
 
-    // The `@Consumes` methods of `ty`, for the help (`consumers` of consume.rs).
     // Whether `close` is one of the `@Consumes` methods of `ty`.
     fun consumesByClose(ty: Type): Bool {
         let program = ck.cx.program
@@ -90,6 +103,7 @@ internal class ConsumeWalk(let ck: Checker, let body: Body, let file: Int) {
         return false
     }
 
+    // The `@Consumes` methods of `ty`, for the help (`consumers` of consume.rs).
     fun consumers(ty: Type): String {
         let program = ck.cx.program
         let adt = program.types.adtOf(ty)
@@ -116,7 +130,7 @@ internal class ConsumeWalk(let ck: Checker, let body: Body, let file: Int) {
     }
 
     fun report(l: Int, how: String) {
-        if reported.contains(l) {
+        if quiet > 0 or reported.contains(l) {
             return
         }
         reported.add(l)
@@ -133,6 +147,105 @@ internal class ConsumeWalk(let ck: Checker, let body: Body, let file: Int) {
             i -= 1
         }
         errors.add(BodyError(file, at, "`${local.name}` holds a `${must(local.ty)}`, which is `@MustConsume`, and $how without being consumed", end, help = "${consumers(local.ty)} on every path, or hand it on"))
+    }
+
+    // Reports the instance that `e` makes and nothing holds.
+    fun dropped(e: Int) {
+        let x = body.exprs[e]
+        let name = must(x.ty)
+        if name != "" and quiet == 0 {
+            errors.add(BodyError(file, x.start, "this `$name` is `@MustConsume`, and is dropped here without being consumed", x.end, help = "keep it in a local and ${consumers(x.ty)}"))
+        }
+    }
+
+    // Whether `e` makes an instance of a `@MustConsume` type by calling its
+    // constructor.
+    fun made(e: Int): Bool {
+        let x = body.exprs[e]
+        return x.kind == E_CALL and must(x.ty) != "" and ck.cx.program.funcs[x.a].kind == FuncKind.Ctor
+    }
+
+    // Whether what `from` gives is held by nothing else, so that the name a
+    // pattern or a `for` (`each`) takes from it holds the instance (`sole`
+    // of consume.rs): it is made there, or in a local of this turn that is
+    // not read after.
+    fun sole(from: Int, each: Bool): Bool {
+        let x = body.exprs[from]
+        if x.kind == E_LOCAL {
+            let since = if loops.isEmpty then 0 else loops[loops.count - 1].since
+            if not declared.drop(since).contains(x.a) {
+                return false
+            }
+            return not body.exprs.any({ o -> o.kind == E_LOCAL and o.a == x.a and o.start > x.start or o.kind == E_LAMBDA and o.places.contains(x.a) })
+        }
+        if x.kind == E_CALL {
+            return not each or x.b < 0
+        }
+        return x.kind != E_FIELD and (not each or x.kind == E_LIST_LIT)
+    }
+
+    // The names that the pattern `p` binds to a `@MustConsume` instance.
+    fun bound(p: Int, out0: List<Int>): List<Int> {
+        var out = out0
+        let x = body.pats[p]
+        if (x.kind == P_BIND or x.kind == P_TYPE) and x.a >= 0 and must(body.locals[x.a].ty) != "" and not out.contains(x.a) {
+            out.add(x.a)
+        }
+        if x.kind == P_SOME {
+            out = bound(x.a, out)
+        }
+        for q in x.items {
+            out = bound(q, out)
+        }
+        if x.kind == P_LIST {
+            for q in x.more {
+                out = bound(q, out)
+            }
+        }
+        return out
+    }
+
+    // Walks `e` with `names`, each given its instance by `from`, to the end
+    // of it.
+    fun holding(names: List<Int>, from: Int, st0: List<Int>, e: Int): List<Int>? {
+        let mark = scope.count
+        var st = st0
+        for l in names {
+            scope.add(l)
+            originLocal.add(l)
+            originExpr.add(from)
+            st.add(l)
+        }
+        return closed(mark, expr(e, st))
+    }
+
+    // The end of what holds the locals of `scope` from `mark` on.
+    fun closed(mark: Int, st: List<Int>?): List<Int>? {
+        var out: List<Int>? = null
+        if st != null {
+            leave(st, mark, "reaches the end of its block")
+            out = withoutFrom(st, mark)
+        }
+        while scope.count > mark {
+            _ = scope.removeLast()
+        }
+        return out
+    }
+
+    // The body of a lambda: it runs apart from what is around it.
+    fun lambda(x: Expr) {
+        let (outerScope, outerLoops, outerDeclared) = (scope, loops, declared)
+        scope = []
+        loops = []
+        declared = []
+        _ = expr(x.a, [])
+        // A lambda that gives nothing drops what its body gives.
+        if ck.cx.program.types.resultOf(x.ty) == UNIT and made(x.a) {
+            dropped(x.a)
+        }
+        scope = outerScope
+        loops = outerLoops
+        declared = outerDeclared
     }
 
     // Reports the locals of `scope` from `from` on still pending in `st`.
@@ -202,6 +315,7 @@ internal class ConsumeWalk(let ck: Checker, let body: Body, let file: Int) {
             return without(st, x.a)
         }
         if k == E_LAMBDA {
+            lambda(x)
             for c in x.places {
                 st = without(st, c)
             }
@@ -210,6 +324,9 @@ internal class ConsumeWalk(let ck: Checker, let body: Body, let file: Int) {
         if k == E_FIELD {
             if body.exprs[x.a].kind == E_LOCAL {
                 return st
+            }
+            if made(x.a) and plain(x.ty) {
+                dropped(x.a)
             }
             return expr(x.a, st)
         }
@@ -221,6 +338,9 @@ internal class ConsumeWalk(let ck: Checker, let body: Body, let file: Int) {
                         st = without(st, r.a)
                     }
                 } else {
+                    if not ck.cx.funcHas(x.a, "Consumes") and made(x.b) and plain(x.ty) {
+                        dropped(x.b)
+                    }
                     st = expr(x.b, st) ?? return null
                 }
             }
@@ -245,37 +365,38 @@ internal class ConsumeWalk(let ck: Checker, let body: Body, let file: Int) {
             }
             var out: List<Int>? = null
             for arm in x.arms {
+                let names = if x.a >= 0 and arm.pat >= 0 and sole(x.a, false) then bound(arm.pat, []) else []
                 var t: List<Int>? = s
                 if arm.guard >= 0 {
                     t = expr(arm.guard, s)
                 }
                 let u = t ?? continue
-                out = join(out, expr(arm.body, u))
+                out = join(out, holding(names, if x.a >= 0 then x.a else arm.body, u, arm.body))
             }
             return out
         }
         if k == E_WHILE {
-            let c = body.exprs[x.a]
-            let forever = c.kind == E_LIT and c.lit.kind == L_BOOL and c.lit.int == 1
-            let s = expr(x.a, st) ?? return null
-            return looped(x.b, s, forever)
+            return looped(x, st, [])
         }
         if k == E_FOR_EACH {
-            let s = expr(x.a, st) ?? return null
-            return looped(x.b, s, false)
+            let names = if must(body.locals[x.c].ty) != "" and sole(x.a, true) then [x.c] else []
+            return looped(x, expr(x.a, st) ?? return null, names)
         }
         if k == E_FOR_RANGE {
-            var s = expr(x.a, st) ?? return null
-            s = expr(x.b, s) ?? return null
-            return looped(x.d, s, false)
+            st = expr(x.a, st) ?? return null
+            return looped(x, expr(x.b, st) ?? return null, [])
         }
         if k == E_BREAK or k == E_CONTINUE {
-            if not loops.isEmpty {
-                let l = loops[loops.count - 1]
+            // The innermost loop is 0, or -1 when the checker wrote the jump.
+            let at = loops.count - 1 - (if x.a > 0 then x.a else 0)
+            if at >= 0 {
+                let l = loops[at]
                 leave(st, l.from, if k == E_BREAK then "leaves its loop by `break`" else "leaves its loop's turn by `continue`")
                 let rest = withoutFrom(st, l.from)
                 if k == E_BREAK {
-                    l.breaks.add(rest)
+                    l.breaks = join(l.breaks, rest)
+                } else {
+                    l.turns = join(l.turns, rest)
                 }
             }
             return null
@@ -301,16 +422,34 @@ internal class ConsumeWalk(let ck: Checker, let body: Body, let file: Int) {
         return st
     }
 
-    fun looped(loopBody: Int, st: List<Int>, forever: Bool): List<Int>? {
-        let l = OpenLoop(scope.count)
+    // One turn of the loop `x`, whose variable is of `names` when it holds
+    // its instance: the state the loop ends with when it takes no other,
+    // the one the turn leaves to the next, and that of its `break`s.
+    fun turn(x: Expr, st: List<Int>, names: List<Int>): (List<Int>?, List<Int>?, List<Int>?) {
+        let l = OpenLoop(scope.count, declared.count)
         loops.add(l)
-        let end = expr(loopBody, st)
-        _ = loops.removeLast()
-        var out: List<Int>? = if forever then null else join(st, end)
-        for b in l.breaks {
-            out = join(out, b)
+        let done = if x.kind == E_WHILE then expr(x.a, st) else st
+        var end: List<Int>? = null
+        if done != null {
+            end = if x.kind == E_FOR_EACH then holding(names, x.a, done, x.b) else expr(if x.kind == E_WHILE then x.b else x.d, done)
         }
-        return out
+        _ = loops.removeLast()
+        declared = declared.take(l.since)
+        return (done, join(end, l.turns), l.breaks)
+    }
+
+    // A loop entered with `st`. What a turn leaves arrives at the top of
+    // the next: a turn consumes a local, gives it another instance or leaves
+    // it as it was, whatever the others do, so two walks find all there is.
+    fun looped(x: Expr, st: List<Int>, names: List<Int>): List<Int>? {
+        quiet += 1
+        let (_, end, _) = turn(x, st, names)
+        quiet -= 1
+        let top = join(st, end) ?? return null
+        let (done, _, breaks) = turn(x, top, names)
+        let c = body.exprs[x.a]
+        let forever = x.kind == E_WHILE and c.kind == E_LIT and c.lit.kind == L_BOOL and c.lit.int == 1
+        return join(if forever then null else done, breaks)
     }
 
     fun block(x: Expr, st0: List<Int>): List<Int>? {
@@ -323,6 +462,7 @@ internal class ConsumeWalk(let ck: Checker, let body: Body, let file: Int) {
                 if s.b >= 0 {
                     next = expr(s.b, cur)
                 }
+                declared.add(s.a)
                 if must(body.locals[s.a].ty) != "" {
                     scope.add(s.a)
                     if s.b >= 0 {
@@ -357,9 +497,8 @@ internal class ConsumeWalk(let ck: Checker, let body: Body, let file: Int) {
                 st = expr(s.a, cur)
                 let ex = body.exprs[s.a]
                 let consumed = ex.kind == E_CALL and ck.cx.funcHas(ex.a, "Consumes")
-                let name = must(ex.ty)
-                if not consumed and ex.kind != E_LOCAL and ex.kind != E_BLOCK and ex.kind != E_IF and ex.kind != E_MATCH and name != "" {
-                    errors.add(BodyError(file, ex.start, "this `$name` is `@MustConsume`, and is dropped here without being consumed", ex.end, help = "keep it in a local and ${consumers(ex.ty)}"))
+                if not consumed and ex.kind != E_LOCAL and ex.kind != E_BLOCK and ex.kind != E_IF and ex.kind != E_MATCH {
+                    dropped(s.a)
                 }
             } else {
                 let next = expr(s.b, cur)
@@ -392,17 +531,6 @@ internal class ConsumeWalk(let ck: Checker, let body: Body, let file: Int) {
                 st = expr(x.a, cur)
             }
         }
-        let fin = st
-        if fin != null {
-            leave(fin, mark, "reaches the end of its block")
-        }
-        var result: List<Int>? = null
-        if fin != null {
-            result = withoutFrom(fin, mark)
-        }
-        while scope.count > mark {
-            _ = scope.removeLast()
-        }
-        return result
+        return closed(mark, st)
     }
 }

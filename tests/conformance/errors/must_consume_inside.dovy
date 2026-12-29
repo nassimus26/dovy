@@ -1,0 +1,171 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `@MustConsume` (10.14) in the body of a lambda, in the names that a
+// pattern and a `for` give, over the turns of a loop, and in one statement.
+
+@MustConsume
+class Tx(pub name: String) {
+    pub fun put(x: Int) {
+        print("$name put $x")
+    }
+
+    pub fun next(): Tx = self
+
+    @Consumes
+    pub fun commit() {
+        print("$name committed")
+    }
+}
+
+class Pool(pub txs: List<Tx>, pub last: Tx?) {
+    pub fun all(): List<Tx> = txs
+}
+
+fun begin(name: String): Result<Tx> = Ok(Tx(name))
+
+fun several(): List<Tx> = [Tx("a"), Tx("b")]
+
+// Errors, one or more in each.
+fun lambdas() {
+    [1, 2].forEach { i ->
+        let t = Tx("each")
+        t.put(i)
+    }
+    let task = async {
+        let t = Tx("task")
+        t.put(1)
+        2
+    }
+    print(await task)
+    let kept = { n: Int ->
+        let t = Tx("kept")
+        if n > 1 {
+            return n
+        }
+        t.commit()
+        3
+    }
+    print(kept(1))
+    [1].forEach { _ -> Tx("dropped") }
+    fun local(n: Int) {
+        let t = Tx("local")
+        t.put(n)
+    }
+    local(1)
+}
+
+fun patterns() {
+    match begin("made") {
+        Ok(t)  -> t.put(1)
+        Err(e) -> print(e.message)
+    }
+    let made = begin("held")
+    match made {
+        Ok(t) if t.name == "x" -> t.commit()
+        Ok(t)                  -> t.put(1)
+        Err(e)                 -> print(e.message)
+    }
+    for t in several() {
+        if t.name == "a" {
+            continue
+        }
+        t.commit()
+    }
+}
+
+fun turns(n: Int) {
+    var t = Tx("first")
+    t.commit()
+    for i in 0..<n {
+        t = Tx("turn $i")
+    }
+    t.commit()
+    var u = Tx("again")
+    u.commit()
+    for i in 0..<n {
+        u = Tx("again $i")
+        if i == 2 {
+            continue
+        }
+        u.commit()
+    }
+    outer: for i in 0..<n {
+        let v = Tx("outer")
+        for k in 0..<n {
+            if k == i {
+                break outer
+            }
+        }
+        v.commit()
+    }
+}
+
+fun statements() {
+    Tx("statement").put(1)
+    print(Tx("field").name)
+}
+
+// Fine: consumed, handed on, or held by something else too.
+fun fine(given: Result<Tx>, pool: Pool): List<Tx> {
+    [1, 2].forEach { i -> Tx("each $i").commit() }
+    let made = [1, 2].map { i -> Tx("made $i") }
+    match begin("ok") {
+        Ok(t)  -> t.commit()
+        Err(_) -> {}
+    }
+    match given {
+        Ok(t)  -> t.put(1)
+        Err(_) -> {}
+    }
+    match pool.last {
+        null -> {}
+        t    -> t.put(2)
+    }
+    for t in pool.txs {
+        t.put(3)
+    }
+    for t in pool.all() {
+        t.put(3)
+    }
+    let two = several()
+    for t in two {
+        t.put(4)
+    }
+    for t in two {
+        t.commit()
+    }
+    let many = several()
+    for i in 0..<2 {
+        for t in many {
+            t.put(i)
+        }
+    }
+    var t = Tx("first")
+    for i in 0..<3 {
+        t.put(i)
+        t.commit()
+        t = Tx("turn $i")
+    }
+    t.commit()
+    var tries = 0
+    while true {
+        let u = Tx("try")
+        tries += 1
+        if tries == 3 {
+            u.commit()
+            break
+        }
+        u.commit()
+    }
+    Tx("chain").next().next().commit()
+    return made
+}
+
+fun main() {
+    lambdas()
+    patterns()
+    turns(3)
+    statements()
+    _ = fine(begin("given"), Pool([], null))
+}

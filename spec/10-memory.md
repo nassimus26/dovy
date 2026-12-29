@@ -234,17 +234,18 @@ fun transfer(flag: Bool) {
 }   // error: `tx` holds a `Tx`, which is `@MustConsume`, and reaches the end of its block without being consumed
 ```
 
-The rules, which the compiler checks over each function body:
+The rules, which the compiler checks over each function body, and over the body of each lambda in it as if it were one:
 
 - A call of a `@Consumes` method on the local consumes the instance. Calling its other methods and reading its fields keep it to consume.
 - Any other use of the local as a value hands the obligation on, and the local is done: passing it as an argument, storing it in a field, a list or another local, returning it, making it the value of a block, or capturing it in a lambda. The receiver of the obligation is checked where it is a local; a parameter or a field is not checked, so a function that takes one is trusted to consume or hand it on.
-- Where branches join, an instance not consumed on one of them is still to consume. A `for` or `while` loop may run no time, so consuming inside one does not count after it, except in `while true`, which is left only by `break`.
-- A local still holding an instance to consume where its block ends, at a `return`, at a `break` or `continue` that leaves its loop, or when it is assigned another instance, is an error. So is an instance made and dropped in one statement, `begin()` or `let _ = begin()`.
+- A name that a pattern gives, `Ok(tx) ->`, or that a `for` gives, holds the instance when nothing else does: what it is taken from is made there, or is a local that is not read after. Taken from a parameter, from a field, from what a method gives in a `for`, or from a local that is read again, it is lent, and is not checked.
+- Where branches join, an instance not consumed on one of them is still to consume. A `for` or `while` loop may run no time, so consuming inside one does not count after it, except in `while true`, which is left only by `break`. What a turn leaves to consume, the next turn finds.
+- A local still holding an instance to consume where its block ends, at a `return`, at a `break` or `continue` that leaves its loop, or when it is assigned another instance, is an error. So is an instance made and dropped in one statement, `begin()`, `let _ = begin()` or `Tx().put(1)`.
 - Paths that leave by a failure or by `?` with an error are exempt. Cleanup on those paths is what `use` and `close` are for ([9.7](09-errors.md#97-deterministic-cleanup)): a type can be both `@MustConsume` and `Closeable`, the second covering the failure paths. A local bound by `use` is held as one bound by `let` is: its implicit `close` at the end of the block does not consume it, unless the type's `close` is itself `@Consumes`.
 
 The other mistake, using an object after it was consumed, is refused for the methods marked `@Live` ([33.2](33-costs-states-compatibility.md#332-a-method-that-needs-a-live-object)).
 
-`@MustConsume` is a compile-time rule only: it changes neither the layout nor the destruction of the type (`errors/must_consume.dovy`, `errors/must_consume_use.dovy`).
+`@MustConsume` is a compile-time rule only: it changes neither the layout nor the destruction of the type (`errors/must_consume.dovy`, `errors/must_consume_inside.dovy`, `errors/must_consume_use.dovy`).
 
 ## 10.15 `@NoCount`: no reference counting, proved
 
