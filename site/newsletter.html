@@ -50,7 +50,6 @@
   gtag('js', new Date());
 </script>
 <link rel="stylesheet" href="ecosystem.css?v=20261229za">
-<style>@media (min-width: 961px) { .side-tagline { font-size: .84rem; white-space: normal; text-wrap: balance; } }</style>
 </head>
 <body>
 <header class="top">
@@ -139,21 +138,6 @@
 <script src="search.js?v=20261220a" defer></script>
 <script src="share.js?v=1" defer></script>
 <script src="code-hints.js?v=20261216a" defer></script>
-<script>
-(function () {
-  var t = document.querySelector('.side-tagline'), e = document.querySelector('.hero-grid .eyebrow'),
-      side = document.querySelector('.hero-side'), grid = document.querySelector('.hero-grid');
-  if (!t || !e || !side || !grid) return;
-  function place() {
-    if (window.innerWidth <= 960) { t.style.cssText = ''; return; }
-    var g = grid.getBoundingClientRect(), r = e.getBoundingClientRect(), s = side.getBoundingClientRect();
-    t.style.left = (s.left - g.left) + 'px';
-    t.style.width = s.width + 'px';
-    t.style.top = (r.top - g.top + r.height / 2 - t.offsetHeight / 2) + 'px';
-  }
-  place(); window.addEventListener('resize', place); window.addEventListener('load', place);
-})();
-</script>
 <script src="video-count.js?v=20261229a" defer></script>
 </body>
 </html>

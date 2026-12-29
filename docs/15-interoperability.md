@@ -860,14 +860,14 @@ fun main(): Result<Unit> {
 <details><summary>Read more</summary>
 
 - `plugin.exports` and `plugin.imports` list the functions with their types: `greet: func(name: string) -> string`.
-- `e.problem` says what stopped it: `Time`, `Memory`, `Stack`, `Trap` or `Exit`. Your program goes on. The instance is finished: start another, which takes less than a millisecond.
+- `e.problem` says what stopped it: `Time`, `Memory`, `Stack`, `Output`, `Trap` or `Exit`. Your program goes on. The instance is finished: start another, which takes less than a millisecond.
 - To give it a folder, an environment or an output, pass `wasi = Wasi(folders = [Folder("data", "/data", writable = true)], stdout = { b -> ... })`. It reaches nothing outside the folder.
 - Loading compiles the component, in about 0.1 s for one of 1.5 MB. A small file made to take minutes is an `Err` at once.
 - For a component whose maker you trust, `Component.open("plugin.wasm", optimized = true)` compiles for ten times longer, and its loops run about twice as fast. Keep `plugin.compiled()?` in a file and load it with `unsafe { Component.restore(code) }?`, in milliseconds. It runs as it is, so nobody else may be able to write that file.
 - The type given to `define` is the one that `plugin.imports` shows. If the component needs another, `start` is an `Err` that shows both.
 - Instances run in parallel, each with its own memory. Your functions may wait for a database or the network.
 - The first build downloads the engine, Wasmtime, which adds about 30 MB to the program.
-- For rules written in Dovy that change while the program runs, see [scripts](26-scripting-and-hosting.md#scripts-in-your-program), which need no build.
+- For rules written in Dovy that change while the program runs, see [scripts](26-scripting-and-hosting.md#scripts-in-your-program), which need no build, or [build one as a component](26-scripting-and-hosting.md#scripts-built-ahead).
 
 </details>
 

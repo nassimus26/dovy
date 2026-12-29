@@ -1,0 +1,13 @@
+// The `crm` API.
+// script: crm 2
+
+pub enum Stage { Won, Lost(why: String, days: Int) }
+pub value Deal(pub id: String, pub amount: Int, pub stage: Stage)
+
+/// What rules may do.
+pub trait crm {
+    fun deal(id: String): Deal?
+    fun close(id: String): Result<Int, String>
+    fun slow(ms: Int)
+    fun broken(): Int
+}

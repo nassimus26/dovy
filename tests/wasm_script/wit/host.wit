@@ -1,0 +1,4 @@
+package dovy:script;
+interface host {
+    call: func(request: string) -> string;
+}

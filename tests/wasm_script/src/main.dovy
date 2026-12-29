@@ -1,0 +1,112 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A script run from its source and as a WebAssembly component (chapter
+// 31.8) gives the same, with the same grants and limits.
+
+import fs
+import script.{Allow, Engine, Limits, RunState, Script, ScriptApi, ScriptHost, ScriptValue}
+import wasm
+
+fun crm(version: Int = 2): ScriptApi = ScriptApi("crm", version = version)
+    .enumType("Stage", ["Won", "Lost(why: String, days: Int)"])
+    .record("Deal", ["id: String", "amount: Int", "stage: Stage"])
+    .function("deal", ["id: String"], "Deal?") { c ->
+        let id = c.args[0]
+        if id.asString() == "no" {
+            return Ok(ScriptValue.Null)
+        }
+        Ok(ScriptValue.record("Deal", ["id": id, "amount": ScriptValue.int(70), "stage": ScriptValue.variant("Stage", "Won")]))
+    }
+    .function("close", ["id: String"], "Result<Int, String>") { c ->
+        Ok(if c.args[0].asString() == "a" { ScriptValue.variant("Result", "Ok", [ScriptValue.int(1)]) } else { ScriptValue.variant("Result", "Err", [ScriptValue.text("no such deal")]) })
+    }
+    .function("slow", ["ms: Int"], "Unit") { c ->
+        sleep((c.args[0].asInt() ?? 0) * 1ms)
+        Ok(ScriptValue.Null)
+    }
+    .function("broken", [], "Int") { _ -> Err("the database is away") }
+
+fun shown(s: Script, name: String, args: List<ScriptValue>): String {
+    let run = RunState()
+    run.echo = false
+    let r = if name == "" { s.run(run = run) } else { s.call(name, args, run) }
+    let said = match r {
+        Ok(v)  -> v.show()
+        Err(e) -> "${e.kind} ${e.message}"
+    }
+    return "$said | ${run.output.take(60).replace("\n", "/")}"
+}
+
+fun main(args: List<String>) {
+    let allow = Allow(packages = ["text", "json"])
+    let limits = Limits(time = 1s, memory = 8_000_000, output = 100_000)
+    let source = ScriptHost(api = crm(), allow = allow, limits = limits, engine = Engine.Full, root = "rules")
+    let built = ScriptHost(api = crm(), allow = allow, limits = limits, sources = false, dovy = "/no/such/program", wasm = wasm.scripts(args[1]))
+    let a = source.compile("deals.dovy", fs.readText("rules/deals.dovy").orFail("it is there")).orFail("the source loads")
+    let b = built.load(args[0]).orFail("the component loads")
+    print("${b.name} ${b.engine} ${b.version} ${b.hash == a.hash} ${b.functions == a.functions} ${b.runsInProcess("squares")}")
+    let text = { t: String -> ScriptValue.text(t) }
+    let int = { n: Int -> ScriptValue.int(n) }
+    let line = { n: String, x: Int -> ScriptValue.record("Line", ["name": ScriptValue.text(n), "amount": ScriptValue.int(x)]) }
+    let calls: List<(String, List<ScriptValue>)> = [
+        ("", []),
+        ("onDeal", [text("a\"b")]),
+        ("onDeal", [text("no")]),
+        ("lines", [ScriptValue.list([line("x", 1), line("y", 2), line("x", 3)])]),
+        ("lost", []),
+        ("halves", [int(8)]),
+        ("halves", [int(7)]),
+        ("closes", [text("a")]),
+        ("closes", [text("b")]),
+        ("fib", [int(15)]),
+        ("noted", [int(3)]),
+        ("squares", []),
+        ("outside", [int(5)]),
+        ("stops", []),
+        ("hostFails", []),
+        ("waits", []),
+        ("endless", []),
+        ("greedy", []),
+        ("deep", [int(0)]),
+        ("talks", []),
+        ("fib", []),
+        ("fib", [text("x")]),
+        ("nothing", []),
+    ]
+    for (name, given) in calls {
+        let x = shown(a, name, given)
+        let y = shown(b, name, given)
+        print("${if name == "" { "top level" } else { name }}: $y")
+        if x != y {
+            print("  from source: $x")
+        }
+    }
+    source.close()
+
+    // A component that is not what it says.
+    let c = built.load(args[2]).orFail("the hostile component loads")
+    for (name, given) in calls {
+        if name in ["onDeal", "lines", "lost", "halves", "closes", "fib"] {
+            print("$name: ${shown(c, name, given)}")
+        }
+    }
+
+    // What is refused, each before anything of the component runs.
+    let data = fs.readBytes(args[0]).orFail("it is there")
+    let engine = wasm.scripts()
+    let load = { host: ScriptHost, bytes: Bytes ->
+        match host.compiled("deals.wasm", bytes) {
+            Ok(_)  -> print("loaded")
+            Err(e) -> print(e.message)
+        }
+    }
+    load(ScriptHost(api = crm(), allow = allow), data)
+    load(ScriptHost(api = crm(3), allow = allow, wasm = engine), data)
+    load(ScriptHost(api = crm().function("more", [], "Int") { _ -> Ok(ScriptValue.int(1)) }, allow = allow, wasm = engine), data)
+    load(ScriptHost(allow = allow, wasm = engine), data)
+    load(ScriptHost(api = crm(), allow = Allow(packages = ["json"]), wasm = engine), data)
+    load(ScriptHost(api = crm(), allow = allow, wasm = engine), data.slice(0, data.count - 40))
+    load(ScriptHost(api = crm(), allow = allow, wasm = engine), "fun f() {}\n".bytes())
+    load(ScriptHost(api = crm(3).serving(crm()), allow = allow, wasm = engine), data)
+}

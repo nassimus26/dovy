@@ -1,0 +1,84 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What a `ScriptHost` runs scripts built as components with (chapter
+// 31.8). Each call has an instance of its own, so it keeps nothing of the
+// last one, as every call of a script.
+
+import crypto
+import fs
+import script.component.{ComponentCall, ComponentEnd, ComponentEngine, LoadedComponent}
+
+// The memory a component of Dovy starts with, most of it the room for the
+// calls of `main`, and what its allocator takes at once: not the script's.
+const ownMemory: Int = 12 * 1024 * 1024
+// Wasmtime's version, for the code that is kept.
+const engineVersion: String = "51.0.0"
+const processor: String = Target.arch()
+
+/// Runs the scripts that `dovy build --script FILE --target wasm32-wasi`
+/// built: `ScriptHost(wasm = scripts())`.
+///
+/// Loading one compiles it to machine code, which takes a fraction of a
+/// second. `cache` is a folder that keeps this code, so that the next start
+/// loads it in milliseconds. The code found there runs as it is, outside
+/// any sandbox: only the program itself may be able to write to the folder.
+pub fun scripts(cache: String = ""): ComponentEngine = ComponentEngine({ data, stack ->
+    match loadKept(data, stack, cache) {
+        Ok(c)  -> Ok(LoadedComponent({ call -> answer(c, call) }))
+        Err(e) -> Err(e.message)
+    }
+})
+
+fun loadKept(data: Bytes, stack: Int, cache: String): Result<Component, WasmError> {
+    if cache == "" {
+        return Component.load(data, stack)
+    }
+    let path = fs.join(cache, "${crypto.sha256(data).hex()}-$stack-$engineVersion-$processor.code")
+    let kept = fs.readBytes(path).ok()
+    if kept != null {
+        let c = unsafe { Component.restore(kept, stack) }.ok()
+        if c != null {
+            return Ok(c)
+        }
+    }
+    let c = Component.load(data, stack)?
+    let code = c.compiled().ok()
+    if code != null {
+        // Whole or not at all, whoever else writes the same.
+        let part = "$path.${crypto.random(8).hex()}"
+        _ = fs.createDir(cache, parents = true)
+        if fs.writeBytes(part, code).ok() == null or fs.rename(part, path).ok() == null {
+            _ = fs.remove(part)
+        }
+    }
+    return Ok(c)
+}
+
+fun answer(c: Component, call: ComponentCall): ComponentEnd {
+    let host = Host()
+    host.define("dovy:script/host", "call", "func(request: string) -> string") { a -> Value.String(call.ask(a[0].asString() ?? "")) }
+    let why = ByteBuffer()
+    let limits = Limits(call.time, call.memory + ownMemory, call.output)
+    let system = Wasi(stdout = call.printed, stderr = { b -> _ = why.addBytes(b) })
+    let request = call.request
+    let done: Result<Value?, WasmError> = match c.start(host, limits, system) {
+        Err(e) -> Err(e)
+        Ok(i)  -> {
+            let r = if request == null { i.call("run") } else { i.call("call", [Value.String(request)]) }
+            i.close()
+            r
+        }
+    }
+    let said = why.toBytes().decodeUtf8() ?? ""
+    return match done {
+        Ok(v)  -> ComponentEnd.Done(v?.asString())
+        Err(e) -> match e.problem {
+            Problem.Time   -> ComponentEnd.Time
+            Problem.Memory -> ComponentEnd.Memory
+            Problem.Stack  -> ComponentEnd.Depth
+            Problem.Output -> ComponentEnd.Output
+            _              -> ComponentEnd.Failed(if said.trim() == "" { e.message } else { said })
+        }
+    }
+}

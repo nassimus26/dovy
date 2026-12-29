@@ -14,6 +14,7 @@
 //     rules.call("onDealChanged", [deal])?
 
 import fs
+import script.component.{ComponentEngine}
 
 // A function the host gives scripts. `params` are written as in Dovy
 // (`"id: String"`); arguments are checked against them on every call.
@@ -356,6 +357,9 @@ pub value Script(
     // tasks: that call and the next ones of `name` run there.
     pub fun runsInProcess(name: String): Bool {
         let f = full ?? return true
+        if f.component != null {
+            return true
+        }
         let m = f.machine ?? return false
         return not m.needsWorker(name)
     }
@@ -420,6 +424,9 @@ pub value ScriptHost(
     pub sources: Bool = true,
     // What makes the requests of scripts granted the network.
     pub fetcher: Fetcher? = null,
+    // What runs scripts built as WebAssembly components (31.8):
+    // `scripts()` of the package `wasm`.
+    pub wasm: ComponentEngine? = null,
     internal store: ScriptStore = ScriptStore(),
     internal worker: ScriptWorker = ScriptWorker(),
     internal end: HostEnd = HostEnd(),
@@ -502,6 +509,12 @@ pub value ScriptHost(
 
     // Loads and checks the script at `path`.
     pub fun load(path: String): Result<Script, ScriptError> {
+        if path.endsWith(".wasm") {
+            return match fs.readBytes(path) {
+                Ok(b)  -> compiled(path, b)
+                Err(e) -> Err(ScriptError(path, [Diagnostic(path, 0, e.message)]))
+            }
+        }
         let src = match fs.readText(path) {
             Ok(s)  -> s
             Err(e) -> return Err(ScriptError(path, [Diagnostic(path, 0, e.message)]))
@@ -614,6 +627,19 @@ pub value ScriptHost(
     // same API, with no compiler beside it. It holds no source: a call
     // that needs the script worker, such as one that starts tasks, fails.
     pub fun build(name: String, source: String): Result<String, ScriptError> = buildScript(self, name, source)
+
+    // A script that `dovy build --script FILE --target wasm32-wasi` built,
+    // from its bytes: `load` of a file whose name ends with `.wasm`.
+    pub fun compiled(name: String, data: Bytes): Result<Script, ScriptError> {
+        if not isComponent(data) {
+            return Err(ScriptError(name, [Diagnostic(name, 0, "the file is not a WebAssembly component")]))
+        }
+        return loadComponent(self, name, data)
+    }
+
+    // The program that `dovy build --script FILE --target wasm32-wasi`
+    // compiles, with what the script was checked against, as JSON.
+    pub fun componentSource(name: String, source: String): Result<String, ScriptError> = componentScript(self, name, source)
 
     internal fun compactCompile(
         cfg: HostConfig,

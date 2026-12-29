@@ -212,6 +212,10 @@ pub fun packageCall(pkg: String, name: String, args: List<String>): String {
 // Answers a call of one of those functions.
 internal fun packageAnswer(program: Program, cfg: HostConfig, pkg: String, name: String, given: List<ScriptValue>, run: RunState): Result<ScriptValue, String> {
     var args = given
+    let arity = PACKAGE_MEMBERS[pkg]?[name] ?? return Err("the package `$pkg` has no function `$name`")
+    if (arity >= 0 and args.count != arity) or arity == -1 or (arity == -2 and args.count < (if pkg == "time" { 2 } else { 1 })) {
+        return Err("`$pkg.$name` does not take ${plural(args.count, "argument")}")
+    }
     if pkg == "text" and (name == "format" or name == "formatNumber") {
         args = args.filter { not isNone(it) }
         for i in 0..<args.count {
@@ -222,11 +226,7 @@ internal fun packageAnswer(program: Program, cfg: HostConfig, pkg: String, name:
     }
     let it = Interp(program, cfg, run)
     it.start()
-    let answer = it.guarded { callPackage(it, pkg, name, args, [], 0) }
-    return match answer {
-        Ok(v)  -> Ok(v)
-        Err(f) -> Err(f.text)
-    }
+    return it.guarded { callPackage(it, pkg, name, args, [], 0) }.mapErr { f -> f.text }
 }
 
 fun isNone(v: ScriptValue): Bool = match v {
