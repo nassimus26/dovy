@@ -1,0 +1,29 @@
+// 10.12, 17.4: a `close()` may use the list that lets its object go. What it adds
+// to the list is lost when `removeWhere` runs it; `removeAt`, `clear` and an
+// assignment keep it.
+class Team {
+    pub var all: List<Member> = []
+
+    pub fun show(): String = all.map { it.name }.join(", ")
+}
+
+class Member(pub let name: String, pub let team: Team, pub let heir: String? = null) : Closeable {
+    pub fun close() {
+        let next = heir
+        if next != null {
+            team.all.add(Member(next, team))
+        }
+    }
+}
+
+fun main() {
+    let a = Team()
+    a.all = [Member("Ada", a), Member("Bob", a, "Cleo")]
+    _ = a.all.removeAt(1)
+    print("removeAt: ${a.show()}")
+
+    let b = Team()
+    b.all = [Member("Ada", b), Member("Bob", b, "Cleo")]
+    b.all.removeWhere { it.name == "Bob" }
+    print("removeWhere: ${b.show()}")
+}
