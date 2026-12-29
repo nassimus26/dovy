@@ -229,16 +229,21 @@ internal value Place(internal lock: Bytes, internal key: Bytes, internal isRow: 
 // where a value is null), and the rows that hold them.
 internal class HeldKeys(internal let keys: List<List<Place?>>, internal var holders: Map<Bytes, Int>) {
     // The unique key of row `at` that another row holds, with its id.
-    internal fun clash(checked: Checked, at: Int): (UniqueKey, Int)? {
+    internal fun clash(checked: Checked, at: Int, wanted: List<String>): (UniqueKey, Int)? {
+        var other: (UniqueKey, Int)? = null
         for (i, key) in keys[at].indexed() {
             if key != null {
                 let id = holders[key.key]
                 if id != null {
-                    return (checked.keys[i].0, id)
+                    let held = checked.keys[i].0
+                    if wanted.isEmpty or sameNames(held.columns, wanted) {
+                        return (held, id)
+                    }
+                    other = other ?? (held, id)
                 }
             }
         }
-        return null
+        return other
     }
 
     // Row `at` is written, with this id: its keys, which it now holds, but

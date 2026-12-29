@@ -419,3 +419,13 @@ test "a packed value is stored as it is and read as its text" {
     assert (v.first("a".bytes()), v.first("cat".bytes()), v.first("dog".bytes()), v.first("zoo".bytes())) == (0, 0, 1, 2)
     assert v.compareTo(0, "ca".bytes()) > 0 and v.compareTo(0, "ca".bytes(), prefix = true) == 0
 }
+
+test "a chunk that says only not-a-number of its values is read" {
+    let nan = Datum.F(0.0 / 0.0)
+    let five = Range(0, Datum.F(5.0), Datum.F(5.0))
+    // As 0.5.5 wrote it for not-a-number, then 5.
+    assert ChunkMeta(2, 1, 2, [nan], [nan]).mayHold(five, Datum.Null)
+    assert ChunkMeta(2, 1, 2, [Datum.F(5.0)], [nan]).mayHold(five, Datum.Null)
+    assert not ChunkMeta(2, 1, 2, [Datum.F(6.0)], [nan]).mayHold(five, Datum.Null)
+    assert not ChunkMeta(2, 1, 2, [Datum.Null], [Datum.Null]).mayHold(five, Datum.Null)
+}

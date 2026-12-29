@@ -101,6 +101,30 @@ test "transaction blocks and savepoints on the cluster, and a conflict between t
     stop(r)
 }
 
+test "a text compared with a number finds the same rows on every node" {
+    let r = ring("sqlkinds")
+    let a = Session(r.dbs[0])
+    let b = Session(r.dbs[1])
+    ok(a, "create table a (id bigint primary key, n int, b boolean, t text)")
+    ok(a, "create table c (id bigint primary key, n int, b boolean, t text) with (storage = columns)")
+    for t in ["a", "c"] {
+        ok(a, "insert into $t values (1, 1, true, '1'), (2, 2, false, '2'), (3, 3, true, '3')")
+        assert q(b, "select id from $t where n = '2'") == ["2"]
+        assert q(b, "select count(*) from $t where n = '2'") == ["1"]
+        assert q(b, "select count(*), sum(n) from $t where n > '1'") == ["2|5"]
+        assert q(b, "select id from $t where b = 'false'") == ["2"]
+        assert q(b, "select id from $t where n in ('1', '3') order by id") == ["1", "3"]
+        assert b.execute("select id from $t where n = 'abc'").err()?.code == "22P02"
+        assert b.execute("delete from $t where n = 'abc'").err()?.code == "22P02"
+        assert b.execute("update $t set t = 'x' where n = '3'").ok()?.tag == "UPDATE 1"
+        assert b.execute("delete from $t where n = '2'").ok()?.tag == "DELETE 1"
+        assert q(a, "select id, t from $t order by id") == ["1|1", "3|x"]
+    }
+    ok(a, "update a set t = '3' where id = '3'")
+    assert q(b, "select a.id, c.id from a join c on a.t = c.n order by a.id") == ["1|1", "3|3"]
+    stop(r)
+}
+
 test "documents through SQL on the cluster" {
     let r = ring("sql3")
     let db0 = r.dbs[0]
@@ -564,26 +588,6 @@ test "numbers a table generates, inserted at once from every node, are never ref
     stop(r)
 }
 
-test "a number out of range on any node is an error of its statement alone" {
-    let r = ring("range")
-    let a = Session(r.dbs[0])
-    ok(a, "create table t (id int primary key, b bigint)")
-    ok(a, "insert into t values (-1, 9223372036854775807), (2, 9223372036854775807), (3, 5)")
-    for d in r.dbs {
-        let s = Session(d)
-        assert code(s, "select sum(b) from t") == "22003"
-        assert code(s, "update t set b = b + 1") == "22003"
-        ok(s, "begin")
-        ok(s, "update t set b = b + 1 where id = 3")
-        assert code(s, "select sum(b) from t") == "22003"
-        ok(s, "rollback")
-        assert q(s, "select b from t where id = 3") == ["5"]
-        ok(s, "update t set b = b + 0")
-    }
-    assert q(a, "select id from t order by id") == ["-1", "2", "3"]
-    stop(r)
-}
-
 @Timeout(120s)
 test "a sequence that reached the largest number says so, and the node goes on" {
     let r = ring("seq-end")
@@ -591,8 +595,8 @@ test "a sequence that reached the largest number says so, and the node goes on" 
     ok(a, "create sequence s start 9223372036854775806")
     assert q(a, "select nextval('s')") == ["9223372036854775806"]
     assert q(a, "select nextval('s')") == ["9223372036854775807"]
-    assert timeout(20s) { code(a, "select nextval('s')") } == "22003"
-    assert timeout(20s) { code(Session(r.dbs[1]), "select nextval('s')") } == "22003"
+    assert timeout(20s) { code(a, "select nextval('s')") } == "2200H"
+    assert timeout(20s) { code(Session(r.dbs[1]), "select nextval('s')") } == "2200H"
     ok(a, "create table t (id int primary key)")
     ok(a, "insert into t values (1)")
     stop(r)

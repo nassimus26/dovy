@@ -30,7 +30,7 @@ test "expressions that go too deep are refused" {
         ("minus", { n: Int -> long("select ", "- ", n, "1") }),
         ("case", { n: Int -> nested("case when true then ", " end", n) }),
         ("not", { n: Int -> long("select 1 from t where ", "not ", n, "id = 1") }),
-        ("in", { n: Int -> nested("1 in (", ")", n) }),
+        ("in", { n: Int -> long(long("select ", "true in (", n, "true"), ")", n) }),
     ]
     for (what, text) in cases {
         assert code(s, text(150)) == "ok", what
