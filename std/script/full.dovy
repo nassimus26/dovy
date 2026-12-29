@@ -738,7 +738,9 @@ internal fun fullCompile(
 }
 
 // Has the worker check a script.
-internal fun fullCheck(host: ScriptHost, cfg: HostConfig, name: String, source: String): Result<Checked, ScriptError> {
+// With `built`, for a file: the answer is the same for the same script,
+// and holds nothing of this process.
+internal fun fullCheck(host: ScriptHost, cfg: HostConfig, name: String, source: String, built: Bool = false): Result<Checked, ScriptError> {
     let why = untypedApi(cfg)
     if why != null {
         return Err(ScriptError(name, [Diagnostic(name, 0, "the full engine needs the types of the host's API: $why")]))
@@ -768,7 +770,7 @@ internal fun fullCheck(host: ScriptHost, cfg: HostConfig, name: String, source: 
     if not parts.all.isEmpty {
         direct.addAll(CARRIERS)
     }
-    let request = "{\"op\":\"compile\",\"plain\":[${direct.map { quoted(it) }.join(",")}],\"machine\":${if host.inProcess { MACHINE_VERSION } else { 0 }},\"name\":${quoted(name)},\"alone\":$alone,\"source\":${quoted(if whole.parts.isEmpty then source else text)},\"api\":${quoted(api)},\"apis\":[${served.map { quoted(it) }.join(",")}],\"allow\":[${cfg.allow.packages.map { quoted(it) }.join(",")}]}"
+    let request = "{\"op\":\"compile\",\"plain\":[${direct.map { quoted(it) }.join(",")}],\"machine\":${if host.inProcess { MACHINE_VERSION } else { 0 }},${if built { "\"built\":true," } else { "" }}\"name\":${quoted(name)},\"alone\":$alone,\"source\":${quoted(if whole.parts.isEmpty then source else text)},\"api\":${quoted(api)},\"apis\":[${served.map { quoted(it) }.join(",")}],\"allow\":[${cfg.allow.packages.map { quoted(it) }.join(",")}]}"
     let kept = if host.inProcess and host.diskCache != "" { keptAnswer(host.diskCache, host.dovy, request) } else { null }
     let answer: Result<JsonValue, String> = if kept != null { Ok(kept) } else {
         _ = host.token.receive()

@@ -523,6 +523,14 @@ internal fun machineCodeOf(v: JsonValue?, functions: Map<String, FullFunction>, 
             i += 1
         }
     }
+    var marker = textOf(memberOf(mv, "marker")) ?? ""
+    if marker == BUILT_MARKER {
+        // The file of a built script is the same each time: what tells the
+        // host's lines from the script's own is made here, where no text
+        // that the script prints can hold it.
+        marker = "\u{1}${randomBytes(12).hex().lower().take(23)}"
+        putMarker(&image, markerWords(BUILT_MARKER), markerWords(marker))
+    }
     var natives: List<Hosted> = []
     var carriers: List<Int> = []
     for item in arrayOf(memberOf(mv, "hosted")) ?? [] {
@@ -551,9 +559,34 @@ internal fun machineCodeOf(v: JsonValue?, functions: Map<String, FullFunction>, 
         natives,
         carriers,
         crossed,
-        textOf(memberOf(mv, "marker")) ?? "",
+        marker,
         intOf(memberOf(mv, "lines"), 0),
     )
+}
+
+// The marker in the file of a built script: three words of the image.
+const BUILT_MARKER: String = "\u{1}00000000000000000000000"
+
+fun markerWords(marker: String): List<Int> {
+    var out: List<Int> = []
+    for w in 0..<3 {
+        var x = 0
+        for b in 0..<8 {
+            x |= Int(marker.__byte(w * 8 + b)) << (b * 8)
+        }
+        out.add(x)
+    }
+    return out
+}
+
+fun putMarker(image: inout List<Int>, old: List<Int>, new: List<Int>) {
+    for i in 0..<max(image.count - 2, 0) {
+        if image[i] == old[0] and image[i + 1] == old[1] and image[i + 2] == old[2] {
+            for k in 0..<3 {
+                image[i + k] = new[k]
+            }
+        }
+    }
 }
 
 fun entriesOf(v: JsonValue?, funs: Int, functions: Map<String, FullFunction>): Map<String, Entry> {

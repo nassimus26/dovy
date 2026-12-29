@@ -28,6 +28,9 @@ use crate::script_worker::{Refusal, blanked, imports};
 /// of `stubs.dovy`.
 pub static RUNS: AtomicBool = AtomicBool::new(false);
 
+/// `dovy build --script`: the file is a script, in whatever folder it is.
+static BUILDS: AtomicBool = AtomicBool::new(false);
+
 /// `dovy run --api FILE`.
 static API: Mutex<Option<PathBuf>> = Mutex::new(None);
 
@@ -73,12 +76,12 @@ fn of(path: &Path) -> Result<Option<Folder>, String> {
     let mut folder = match (found, &given) {
         (Some(dir), _) => settings(dir)?,
         // Without a `script.toml`, what a host allows by itself.
-        (None, Some(_)) => Folder {
+        (None, given) if given.is_some() || BUILDS.load(std::sync::atomic::Ordering::Relaxed) => Folder {
             dir: parent.to_path_buf(),
             allow: ["math", "text", "json", "time"].map(String::from).to_vec(),
             ..Folder::default()
         },
-        (None, None) => return Ok(None),
+        (None, _) => return Ok(None),
     };
     let file = match given {
         Some(file) => Some(file),
@@ -805,13 +808,17 @@ fn api_values(decls: &str) -> Vec<String> {
 pub fn build(file: &Path, out: Option<&Path>) -> Result<PathBuf, crate::Failure> {
     let text = std::fs::read_to_string(file).map_err(|e| format!("cannot read {}: {e}", file.display()))?;
     let scratch = tempfile::tempdir().map_err(|e| format!("cannot make a folder: {e}"))?;
+    BUILDS.store(true, std::sync::atomic::Ordering::Relaxed);
+    let folder = of(file)?.unwrap_or_default();
     // The compiler's own report, with its excerpts.
-    crate::frontend(Some(file), scratch.path())?;
-    let folder = of(file)?.unwrap_or_else(|| Folder {
-        dir: file.parent().unwrap_or(Path::new("")).to_path_buf(),
-        allow: ["math", "text", "json", "time"].map(String::from).to_vec(),
-        ..Folder::default()
-    });
+    if let Err(e) = crate::frontend(Some(file), scratch.path()) {
+        if folder.api.is_none() {
+            eprintln!(
+                "help: the script is checked with no API of a host: name the API's file with `--api FILE`, or as `api` in a `script.toml` beside the script"
+            );
+        }
+        return Err(e);
+    }
     let full = std::fs::canonicalize(file).unwrap_or_else(|_| file.to_path_buf());
     let root = std::fs::canonicalize(if folder.dir.as_os_str().is_empty() { Path::new(".") } else { &folder.dir })
         .map_err(|e| format!("cannot read {}: {e}", folder.dir.display()))?;

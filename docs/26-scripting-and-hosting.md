@@ -291,6 +291,7 @@ The script is checked against the API file its folder's `script.toml` names, or 
 
 - When the host's API changes, the script is built again: a file built for another API is refused, and the message says so.
 - A built script holds no source, and it cannot start tasks.
+- The same script gives the same file each time, so a changed file means a changed script.
 
 ## Websites: `dovy serve`
 

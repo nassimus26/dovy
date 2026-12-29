@@ -214,6 +214,22 @@ fn a_script_is_built_and_loaded_without_a_compiler() {
     let (ok, out, err) = dovy(&["run", "host.dovy"]);
     assert!(ok, "{err}");
     assert_eq!(out, "tag very-big\nWon 1\n", "{err}");
+    // The same script gives the same file, with nothing of the process that
+    // made it.
+    let first = std::fs::read(rules.join("big.built")).unwrap();
+    let (ok, _, err) = dovy(&["build", "--script", "rules/big.dovy", "-o", "again.built"]);
+    assert!(ok, "{err}");
+    assert!(first == std::fs::read(dir.path().join("again.built")).unwrap());
+    assert!(!String::from_utf8_lossy(&first).contains("/dovy-script-"));
+    // In a folder with no `script.toml`.
+    write("alone.dovy", "fun f(): Int = 1\n");
+    let (ok, _, err) = dovy(&["build", "--script", "alone.dovy"]);
+    assert!(ok, "{err}");
+    write("alone.dovy", "import crm\nfun f(): String = \"${crm.deal(\"a\")}\"\n");
+    let (ok, _, err) = dovy(&["build", "--script", "alone.dovy"]);
+    assert!(!ok && err.contains("with `--api FILE`"), "{err}");
+    let (ok, _, err) = dovy(&["build", "--script", "alone.dovy", "--api", "rules/crm-v2.dovyi"]);
+    assert!(ok, "{err}");
     write("rules/big.dovy", "import crm\nfun f(): Int = crm.deals()\n");
     let (ok, _, err) = dovy(&["build", "--script", "rules/big.dovy", "-o", "x.built"]);
     assert!(!ok && err.contains("rules/big.dovy:2"), "{err}");

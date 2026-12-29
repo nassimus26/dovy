@@ -204,7 +204,7 @@ pub fn run(cache: Option<&Path>) -> Result<(), String> {
                     next += 1;
                     let mut answer = json!({"id": next - 1});
                     if for_host(&req) {
-                        answer["machine"] = machine(&programs[&(next - 1)], &functions, &req["plain"]);
+                        answer["machine"] = machine(&programs[&(next - 1)], &functions, &req["plain"], &dir);
                     }
                     answer["functions"] = functions;
                     answer
@@ -241,7 +241,7 @@ pub fn run(cache: Option<&Path>) -> Result<(), String> {
 
 /// The whole program for the host's process, with what a call needs to
 /// read its answer (`machine.dovy`).
-fn machine(c: &Compiled, functions: &Value, plain: &Value) -> Value {
+fn machine(c: &Compiled, functions: &Value, plain: &Value, dir: &Path) -> Value {
     // The host's functions of plain values, called without their JSON.
     let mut hosts = Vec::new();
     let mut hosted = Vec::new();
@@ -259,7 +259,8 @@ fn machine(c: &Compiled, functions: &Value, plain: &Value) -> Value {
     let json = functions.as_array().is_some_and(|all| all.len() > from.len());
     let mut v = crate::script_machine::machine_code(&c.program, &hosts, &from, json);
     v["hosted"] = hosted.into();
-    v["files"] = v["files"].as_str().unwrap_or("").replace(&c.path, &c.name).into();
+    v["files"] =
+        v["files"].as_str().unwrap_or("").replace(&c.path, &c.name).replace(&*dir.to_string_lossy(), "").into();
     v["marker"] = String::from_utf8_lossy(&c.marker).into();
     v["lines"] = c.lines.into();
     v["entries"] = entries;
@@ -507,12 +508,15 @@ fn compile(req: &Value, dir: &Path, id: u64) -> Result<(Compiled, Value), String
         return Err(problems);
     }
 
+    // Of 23 characters, so that the marker fills three words of the image:
+    // the host puts one of its own in the place of a built script's.
     let nonce = format!(
-        "{:x}{:x}",
-        std::process::id(),
+        "{:07x}{:016x}",
+        std::process::id() & 0x0fff_ffff,
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0) as u64
             ^ id
     );
+    let nonce = if req["built"] == true { "0".repeat(23) } else { nonce };
     let marker = format!("\u{1}{nonce}");
     let original_lines = source.lines().count().max(1);
 
