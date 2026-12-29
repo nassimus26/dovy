@@ -1197,9 +1197,8 @@ const SPILL_EVERY: u64 = 2_000_000;
 /// spilled every 2 ms spent most of their time there (40% of a
 /// Dovy-Stream node's processor time).
 const SPILL_EVERY_MAX: u64 = 256_000_000;
-/// A worker that handed out this many blocks of a class since the last
-/// look, and no fewer than were freed into it, keeps its free blocks of
-/// that class.
+/// A worker that handed out this many more blocks of a class than were
+/// freed into it since the last look keeps its free blocks of that class.
 const SPILL_BUSY: u64 = 1024;
 
 /// Move the free blocks this worker holds past `KEEP_BYTES` of each class
@@ -1225,9 +1224,10 @@ pub(crate) unsafe fn spill(pool: *mut Pool) {
         let mut moved_any = false;
         for class in 1..CLASSES {
             let keep = KEEP_BYTES / (class * STEP);
-            // A worker that hands out blocks of this class as fast as they
-            // come back uses its free ones itself: moving them would only
-            // have it take them all back at its next request. And the walk
+            // A worker that uses up its free blocks of this class: moving
+            // them would only have it take them all back at its next
+            // request. One that frees as much as it takes hands them over,
+            // or each burst would leave another pile. And the walk
             // below goes through the blocks in the order they were freed,
             // which for a large collection is no order of memory: 64,000
             // of them take 6 ms. A worker that filled a map after it freed
@@ -1238,7 +1238,7 @@ pub(crate) unsafe fn spill(pool: *mut Pool) {
             let freed = frees.wrapping_sub((*pool).seen_frees[class]);
             (*pool).seen_allocs[class] = allocs;
             (*pool).seen_frees[class] = frees;
-            if made >= SPILL_BUSY && made >= freed {
+            if made >= freed.saturating_add(SPILL_BUSY) {
                 continue;
             }
             // The last block kept.
