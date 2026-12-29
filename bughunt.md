@@ -11,9 +11,9 @@ To run a program again: `cargo build --release -p dovy_cli --bin dovy`, then
 `dovyc build bughunt/NAME.dovy -o out` with `DOVY_STD`, `DOVY_PRELUDE` and
 `DOVY_RUNTIME_DIR` set as `compiler/README.md` says.
 
-Last run of the open bugs, and of the one fixed since 18:12: 2026-12-28, 19:15 Paris time, on `63beba8c1` (main at `1d5d42fcf`, still the newest on 29 December at 07:43), with both compilers; of every other program: 14:40, on `a14047768`. The commits named are those on which each bug was seen.
+Last run of the open bugs, and of the one fixed since 18:12: 2026-12-28, 19:15 Paris time, on `63beba8c1` (main at `1d5d42fcf`, still the newest on 29 December at 08:37), with both compilers; of every other program: 14:40, on `a14047768`. The commits named are those on which each bug was seen.
 
-The random programs are made by `fuzz.py`, `effects.py`, `parks.py`, `copies.py`, `live.py`, `stops.py`, `objects.py`, `handoffs.py`, `inside.py`, `strings.py`, `integers.py`, `transactions.py`, `predicates.py`, `rebuilds.py`, `constants.py`, `floats.py`, `replays.py` and `edits.py` in `bughunt/tools/`, and the renames and the completion of an editor are asked by `bughunt/tools/rename.py` and `bughunt/tools/complete.py`; each says at its top how to run it.
+The random programs are made by `fuzz.py`, `effects.py`, `parks.py`, `copies.py`, `live.py`, `stops.py`, `objects.py`, `handoffs.py`, `inside.py`, `strings.py`, `consumes.py`, `integers.py`, `transactions.py`, `predicates.py`, `rebuilds.py`, `constants.py`, `floats.py`, `replays.py` and `edits.py` in `bughunt/tools/`, and the renames and the completion of an editor are asked by `bughunt/tools/rename.py` and `bughunt/tools/complete.py`; each says at its top how to run it.
 
 # Still there
 
@@ -2650,6 +2650,7 @@ fun main() {
 - With an effect error in the file, `dovyc` leaves out the warning on an unused import that `dovy` gives beside it.
 - 32.2 says that a place of type `Port` is never handed out as an `inout Int`. For an element, `zero(&ports[0])` is accepted and checked when the call returns, as the test `run/type_condition_elements.dovy` asks: the sentence is what is too wide.
 - Read, not run: `moveOut` of `std/cluster/consensus/shards.dovy` holds the calls of an object (`gate.freeze()`), then calls its `snapshot()`. If that fails, nothing lets them go on.
+- 11.3 warns of a task started as a statement of a loop's body. `_ = async { work(i) }` runs one turn after the other just the same, with no warning.
 
 ## Tried, with no bug found
 
@@ -2745,10 +2746,15 @@ fun main() {
   - Named facts (13.6, 32.7): 64 ways to give a fact to a value that has none, through copies, lists, maps, channels, tasks, lambdas, generic functions, `inout`, variants and traits. None was accepted, and what must be accepted was.
   - Types with a condition that come from another package; and conditions deep inside a class that is read from JSON, YAML, TOML, XML, CSV and binary data, whose every byte was changed.
   - New seeds: 35 programs of `inside.py`, 10 of `predicates.py`.
+- On 29 December at 08:37, on `63beba8c1` again:
+  - Loaded relations (24.6): 51 programs that read a relation after `load`, `copy`, `save`, `insert`, a query, another repository or a row made by hand. None that compiles read one that was not loaded; the bug found is in what `load` knows, above.
+  - `bughunt/tools/consumes.py`: `@MustConsume` against the paths of random functions (10.14). 218 programs of 20 functions, 1,611 of them refused: each error where the paths ask for it and none elsewhere, but for the loop above, and the same from both compilers.
+  - The other checks made body by body (`@MustUse`, a `Result` not used, `check-then-act`, `known-condition`, `unresponsive-cancellation`, `@Live`): the same in a lambda as in a function.
+  - New seeds: 8 programs of `handoffs.py`, 10 of `copies.py`.
 
 ## Next
 
-- The loaded relations of `sql` (24.6), which are named facts too.
+- `use` with `@MustConsume` on every way out; the marks of chapter 34 on functions of a package.
 - `--compatibility`, rename and completion again, once their bugs are gone.
 - The lock proof across fibers, once the open bug is gone.
 - `transactions.py` with methods stopped from outside, once the first bug is gone.
