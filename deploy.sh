@@ -56,7 +56,7 @@
 #     DOVY_VIDEO_DIR       the remote folder it goes into
 #     DOVY_VIDEO_PORT      SFTP port (default: 22)
 #
-# When this folder has no such file, or only an older version of main's own,
+# When this folder has no such file, or only an older one than main's,
 # main's is sent. It goes only when its size is not that of the copy there or
 # it is newer, after the site and whatever became of it. Nothing else on that
 # host is read, changed or removed, a host whose key ssh does not know is
@@ -76,8 +76,16 @@ send_video() (
     not_sent() { echo "warning: $DOVY_VIDEO_FILE was not sent to its host: $1" >&2; exit 0; }
     from="$root"
     same_date=""
+    # A video put into this folder before main got its latest one is an older one, also when main never had it.
+    main_is_newer() {
+        local here main
+        here="$(stat -c %Y "$root/$DOVY_VIDEO_FILE" 2>/dev/null || stat -f %m "$root/$DOVY_VIDEO_FILE")"
+        main="$(git -C "$root" log -1 --format=%ct origin/main -- "$DOVY_VIDEO_FILE")"
+        [ "${main:-0}" -gt "${here:-0}" ]
+    }
     # main's copy has the date of its checkout, which says nothing: its size decides.
-    if [ -f "$tree/$DOVY_VIDEO_FILE" ] && { [ ! -f "$root/$DOVY_VIDEO_FILE" ] || older_copy "$DOVY_VIDEO_FILE"; }; then
+    if [ -f "$tree/$DOVY_VIDEO_FILE" ] && { [ ! -f "$root/$DOVY_VIDEO_FILE" ] || older_copy "$DOVY_VIDEO_FILE" || main_is_newer; }; then
+        [ ! -f "$root/$DOVY_VIDEO_FILE" ] || echo "$DOVY_VIDEO_FILE: main's is newer than the one in this folder, and is the one sent"
         from="$tree"
         same_date="--ignore-time"
     fi
