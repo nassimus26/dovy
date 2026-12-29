@@ -43,7 +43,7 @@ pub value PriorityQueue<T>(order: ((T, T) -> Int)? = null, heap: List<T> = []) :
         // queue is whole wherever a comparison stops. The queue's order is
         // read once, and the elements' own order has a loop of its own,
         // with no call through a function value.
-        let before = order ?? return addAt(element, riseOf(element))
+        let before = order ?? return raise(element)
         var i = heap.count
         while i > 0 {
             let parent = (i - 1) / 2
@@ -53,6 +53,26 @@ pub value PriorityQueue<T>(order: ((T, T) -> Int)? = null, heap: List<T> = []) :
             i = parent
         }
         addAt(element, i)
+    }
+
+    // `push` under the elements' own order.
+    mut fun raise(element: T) {
+        if not isNumber<T>() {
+            addAt(element, riseOf(element))
+            return
+        }
+        // Nothing can stop a comparison of numbers: they move at once.
+        heap.add(element)
+        var i = heap.count - 1
+        while i > 0 {
+            let parent = (i - 1) / 2
+            if __compare(element, heap[parent]) >= 0 {
+                break
+            }
+            heap[i] = heap[parent]
+            i = parent
+        }
+        heap[i] = element
     }
 
     // Where a new `element` goes under the elements' own order.
@@ -147,7 +167,7 @@ pub value PriorityQueue<T>(order: ((T, T) -> Int)? = null, heap: List<T> = []) :
     // found first, and the elements move then: a comparison that stops
     // leaves the queue as it was.
     mut fun settle(start: Int, n: Int, item: T) {
-        let before = order ?? return sinkTo(start, placeOf(start, n, item), item)
+        let before = order ?? return sink(start, n, item)
         var i = start
         while true {
             let l = 2 * i + 1
@@ -176,6 +196,33 @@ pub value PriorityQueue<T>(order: ((T, T) -> Int)? = null, heap: List<T> = []) :
             carried = there
             i = (i - 1) / 2
         }
+    }
+
+    // `settle` under the elements' own order.
+    mut fun sink(start: Int, n: Int, item: T) {
+        if not isNumber<T>() {
+            sinkTo(start, placeOf(start, n, item), item)
+            return
+        }
+        var i = start
+        while true {
+            let l = 2 * i + 1
+            if l >= n {
+                break
+            }
+            let m = if l + 1 < n and __compare(heap[l + 1], heap[l]) < 0 { l + 1 } else { l }
+            heap[i] = heap[m]
+            i = m
+        }
+        while i > start {
+            let parent = (i - 1) / 2
+            if __compare(item, heap[parent]) >= 0 {
+                break
+            }
+            heap[i] = heap[parent]
+            i = parent
+        }
+        heap[i] = item
     }
 
     // Where `settle` puts `item` under the elements' own order.
@@ -215,3 +262,6 @@ pub value ListCursor<T>(items: List<T>, at: Int) : Iterator<T> {
         return items[at - 1]
     }
 }
+
+// Whether a `T` is a number of a common type: a constant in each instance.
+fun isNumber<T>(): Bool = __sameType<T, Int>() or __sameType<T, f64>() or __sameType<T, i32>() or __sameType<T, f32>()
