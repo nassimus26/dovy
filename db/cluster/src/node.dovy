@@ -195,6 +195,10 @@ internal value SnapshotReply(leader: Int, served: Bool, index: Int, keys: List<B
 
 internal value MembersRequest(range: Int, voters: List<Int>)
 
+// Whether node `node`, whose log of the range ends at entry `last`, may
+// erase its copy: asked of the range's leader.
+internal value LeaveRequest(range: Int, node: Int, last: Int)
+
 internal value GetRequest(range: Int, key: Bytes)
 
 internal value GetReply(leader: Int, served: Bool, present: Bool, value: Bytes, version: Int, error: String = "", expires: Int = 0)
@@ -202,6 +206,52 @@ internal value GetReply(leader: Int, served: Bool, present: Bool, value: Bytes, 
 internal value ProposeRequest(range: Int, entry: RangeEntry)
 
 internal value VoteReply(leader: Int, served: Bool, vote: Bool, error: String = "", unknown: Bool = false)
+
+// The copies this node was asked to erase and still holds, and those it
+// was given lately.
+shared class Drops() {
+    var asked = Set<Int>()
+    var running = Set<Int>()
+    var given = Map<Int, Int>()
+
+    internal fun ask(range: Int) {
+        asked.add(range)
+    }
+
+    internal fun forget(range: Int) {
+        asked.remove(range)
+    }
+
+    internal fun waiting(): List<Int> = asked.toList().sorted()
+
+    // A copy of `range` comes to this node at `now`: it is kept for a
+    // while, whatever was asked before. False while the last one is being
+    // erased.
+    internal fun give(range: Int, now: Int): Bool {
+        if running.contains(range) {
+            return false
+        }
+        given[range] = now
+        asked.remove(range)
+        return true
+    }
+
+    internal fun givenAt(range: Int): Int = given[range] ?? 0
+
+    // Start to erase `range`, unless a copy came after `seen`.
+    internal fun begin(range: Int, seen: Int): Bool {
+        if running.contains(range) or (given[range] ?? 0) != seen {
+            return false
+        }
+        running.add(range)
+        return true
+    }
+
+    internal fun end(range: Int) {
+        running.remove(range)
+        asked.remove(range)
+    }
+}
 
 // Each range's last applied entry, and the votes of recent entries.
 shared class RangeState() {
@@ -419,6 +469,7 @@ pub shared class ClusterDatabase(
     let applier = TaskScope()
     // Entries of ranges this node runs without their state yet (below).
     internal let held = HeldEntries()
+    internal let drops = Drops()
     let ids = TxnIds()
     let load = RangeLoad()
     internal let archiving = ArchiveDir()
@@ -609,11 +660,17 @@ pub shared class ClusterDatabase(
         // would never come back.
         node.openMissing()
         node.applier.every(Duration(1000000000)) { node.openMissing() }
+        node.applier.every(Duration(2000000000)) {
+            for range in node.drops.waiting() {
+                _ = node.dropCopy(range)
+            }
+        }
         on.handle("dovydb.layout") { r -> node.serveLayout(r) }
         on.handle("dovydb.snapshot") { r -> node.serveSnapshot(r) }
         on.handle("dovydb.receive") { r -> node.serveReceive(r) }
         on.handle("dovydb.members") { r -> node.serveMembers(r) }
         on.handle("dovydb.drop") { r -> node.serveDrop(r) }
+        on.handle("dovydb.mayleave") { r -> node.serveMayLeave(r) }
         on.handle("dovydb.get") { r -> node.serveGet(r) }
         on.handle("dovydb.propose") { r -> node.serveProposal(r) }
         on.handle("dovydb.status") { r -> node.serveStatus(r) }
@@ -2305,6 +2362,9 @@ pub shared class ClusterDatabase(
     // as a member that the leader adds.
     internal fun serveReceive(r: Request): Result<Bytes, String> {
         let req = binary.decode<SnapshotRequest>(r.payload).ok() ?? return Err("not a receive request")
+        if not drops.give(req.range, __monotonicNanos()) {
+            return Ok("the last copy is still being erased".bytes())
+        }
         if service.status(req.range) != null {
             // Asked again after an answer was lost: the copy is done.
             return Ok("ok".bytes())
@@ -2314,6 +2374,10 @@ pub shared class ClusterDatabase(
             return Ok(problem.bytes())
         }
         service.open(req.range, [])
+        // Asked too late, it is a copy nobody takes for a member: whether
+        // it became one is asked of the leader once it had the time to.
+        _ = drops.give(req.range, __monotonicNanos())
+        drops.ask(req.range)
         return Ok("ok".bytes())
     }
 
@@ -2424,35 +2488,123 @@ pub shared class ClusterDatabase(
         }
     }
 
-    // A node a range moved away from: stop its group and drop its copy.
+    // Erase this node's copy of a range, when it is no member any more.
+    // Whoever asks may be late: a node that was cut off, or one that also
+    // coordinated for a moment, finishes a move after the range has come
+    // back here, and what a member erases may be the only other copy of an
+    // acknowledged write. So the range's leader is asked first, and without
+    // its word the copy stays, and is looked at again every two seconds.
     internal fun serveDrop(r: Request): Result<Bytes, String> {
         let req = binary.decode<SnapshotRequest>(r.payload).ok() ?? return Err("not a drop request")
+        drops.ask(req.range)
+        return Ok((if dropCopy(req.range) { "dropped" } else { "kept" }).bytes())
+    }
+
+    internal fun dropCopy(range: Int): Bool {
+        let seen = drops.givenAt(range)
+        // Given to this node a moment ago: it is about to be a member.
+        if seen != 0 and __monotonicNanos() - seen < 6 * limit.nanos {
+            return false
+        }
+        let last = service.status(range)?.lastIndex ?? 0
+        let bytes = callLeader(range, "dovydb.mayleave", binary.encode(LeaveRequest(range, id, last))).ok() ?? return false
+        let reply = binary.decode<VoteReply>(bytes).ok() ?? return false
+        if not reply.vote {
+            if reply.error == MEMBER {
+                drops.forget(range)
+            }
+            return false
+        }
+        if not drops.begin(range, seen) {
+            return false
+        }
+        // An entry came since the leader was asked: this node may be a
+        // member again, and have answered for that entry.
+        if (service.status(range)?.lastIndex ?? 0) != last {
+            drops.end(range)
+            drops.ask(range)
+            return false
+        }
+        let done = eraseCopy(range)
+        drops.end(range)
+        if not done {
+            drops.ask(range)
+        }
+        return done
+    }
+
+    // The leader of a range: whether a node may erase its copy, which it
+    // may once it is in no configuration of the group, committed or about
+    // to be.
+    internal fun serveMayLeave(r: Request): Result<Bytes, String> {
+        let req = binary.decode<LeaveRequest>(r.payload).ok() ?? return Err("not a leave request")
+        let before = service.status(req.range) ?? return Ok(binary.encode(VoteReply(0, false, false)))
+        // Confirmed by a majority, and only then: a leader that was
+        // replaced meanwhile knows an old membership.
+        let leader = readLeader(req.range)
+        if leader != id {
+            return Ok(binary.encode(VoteReply(leader, false, false)))
+        }
+        let now = service.status(req.range) ?? return Ok(binary.encode(VoteReply(0, false, false)))
+        let m = now.membership
+        if now.leader != id or now.term != before.term {
+            return Ok(binary.encode(VoteReply(now.leader, false, false)))
+        }
+        if m.voters.contains(req.node) or m.outgoing.contains(req.node) or m.learners.contains(req.node) {
+            return Ok(binary.encode(VoteReply(id, true, false, MEMBER)))
+        }
+        if now.commit < before.lastIndex or before.membership != m or req.last > now.lastIndex {
+            return Ok(binary.encode(VoteReply(id, true, false, "the change is not committed yet")))
+        }
+        return Ok(binary.encode(VoteReply(id, true, true)))
+    }
+
+    // The rows of the other ranges this node holds stay: its bounds of
+    // this one may be from before a split, and wider than the range is.
+    internal fun eraseCopy(range: Int): Bool {
         // Its Raft log goes too: were the range to come back here, the
         // old log would make this node ask the range's old members for
         // votes before the leader reached it.
-        service.drop(req.range, erase = true)
-        held.forget(req.range)
+        service.drop(range, erase = true)
+        held.forget(range)
         let t = local.begin(Isolation.ReadCommitted)
-        _ = lockedAt(t, req.range)
-        let raw = t.get(boundsKey(req.range)).ok() ?? null
+        if lockedAt(t, range).ok() == null {
+            t.rollback()
+            return false
+        }
+        let raw = t.get(boundsKey(range)).ok() ?? null
         if raw == null {
             t.rollback()
-            return Ok(Bytes.empty())
+            return true
         }
         let def = readRange(raw)
         if def != null {
+            var others = List<RangeDef>()
+            let g = "Q/g/".bytes()
+            for (_, v) in t.scan(g, upTo(g)).ok() ?? [] {
+                let o = readRange(v) ?? continue
+                if o.id != range {
+                    others.add(o)
+                }
+            }
             for span in rangeSpans(def) {
                 for (k, _) in t.scan(span.0, span.1).ok() ?? [] {
+                    let user = userKeyOf(k)
+                    if user != null and others.any({ it.holds(user) }) {
+                        continue
+                    }
                     _ = t.delete(k)
                 }
             }
         }
-        _ = t.delete(appliedKey(req.range))
-        _ = t.commit()
+        _ = t.delete(appliedKey(range))
+        if t.commit().ok() == null {
+            return false
+        }
         // Once more: a look at it before the commit found it still here.
-        held.forget(req.range)
-        state.setApplied(req.range, 0)
-        return Ok(Bytes.empty())
+        held.forget(range)
+        state.setApplied(range, 0)
+        return true
     }
 
     internal fun keepLayout(l: Layout) {
@@ -2761,7 +2913,9 @@ internal fun boundsKey(range: Int): Bytes = "Q/g/$range".bytes()
 // that made it, so versions keep growing across splits.
 internal fun baseKey(range: Int): Bytes = "Q/b/$range".bytes()
 
-internal const MOVED = "moved"
+internal const MEMBER: String = "still a member"
+
+const MOVED = "moved"
 
 // A read found another transaction's intent whose outcome was not decided
 // within `SETTLE_WAIT`: the reader retries (40001).
