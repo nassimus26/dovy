@@ -54,18 +54,38 @@ fn number(o: &Operand, n: i128) -> bool {
 
 pub(crate) fn lists(f: &Function) -> Vec<Listed> {
     let stmts = || f.blocks.iter().flat_map(|b| &b.stmts).map(|s| &s.kind);
+    let made = |s: &Stmt| matches!(s, Stmt::Call { callee: Callee::Runtime(RuntimeFn::ListReserve), .. });
+    if !stmts().any(made) {
+        return Vec::new();
+    }
+    // The copies from one local to another, and the elements reached: read
+    // once for all the lists.
+    let copies = stmts().filter_map(|s| match s {
+        Stmt::Assign(p, Rvalue::Use(Operand::Copy(q))) => Some((local(p)?, local(q)?)),
+        _ => None,
+    });
+    let copies: Vec<(LocalId, LocalId)> = copies.collect();
+    let reached = stmts().filter_map(|s| match s {
+        Stmt::Assign(p, Rvalue::Offset(a, i, _)) => Some((copied(a)?, local(p), copied(i))),
+        _ => None,
+    });
+    let reached: Vec<Reached> = reached.collect();
     let mut out = Vec::new();
     for s in stmts() {
         let Stmt::Call { callee: Callee::Runtime(RuntimeFn::ListReserve), args, .. } = s else { continue };
         let Some(Operand::Addr(at)) = args.first() else { continue };
         let Some(start) = local(at) else { continue };
-        out.extend(list(f, start));
+        out.extend(list(f, start, &copies, &reached));
     }
     out
 }
 
+/// The block of a list, the local that points to an element of it, and the
+/// index of that one.
+type Reached = (LocalId, Option<LocalId>, Option<LocalId>);
+
 /// The list whose block is made in `start`, when all of it is seen.
-fn list(f: &Function, start: LocalId) -> Option<Listed> {
+fn list(f: &Function, start: LocalId, copies: &[(LocalId, LocalId)], reached: &[Reached]) -> Option<Listed> {
     let stmts = || f.blocks.iter().flat_map(|b| &b.stmts).map(|s| &s.kind);
     // The locals that point to the block, and to its elements.
     let mut block: HashSet<LocalId> = [start].into();
@@ -73,25 +93,18 @@ fn list(f: &Function, start: LocalId) -> Option<Listed> {
     let mut indexes: HashSet<LocalId> = HashSet::new();
     loop {
         let before = block.len();
-        for s in stmts() {
-            let Stmt::Assign(p, Rvalue::Use(Operand::Copy(q))) = s else { continue };
-            if let (Some(to), Some(from)) = (local(p), local(q))
-                && (block.contains(&to) || block.contains(&from))
-            {
-                block.extend([to, from]);
+        for (to, from) in copies {
+            if block.contains(to) || block.contains(from) {
+                block.extend([*to, *from]);
             }
         }
         if block.len() == before {
             break;
         }
     }
-    for s in stmts() {
-        if let Stmt::Assign(p, Rvalue::Offset(a, i, _)) = s
-            && copied(a).is_some_and(|a| block.contains(&a))
-        {
-            elements.insert(local(p)?);
-            indexes.insert(copied(i)?);
-        }
+    for (_, element, index) in reached.iter().filter(|(a, ..)| block.contains(a)) {
+        elements.insert((*element)?);
+        indexes.insert((*index)?);
     }
     if elements.is_empty() || f.params.iter().chain(&f.marks.vars).any(|l| block.contains(l) || elements.contains(l)) {
         return None;

@@ -1,0 +1,10 @@
+Int to Int: 0 wrong
+Int to f64: 0 wrong
+i32 to Bool: 0 wrong
+u8 to u8: 0 wrong
+Bool to f32: 0 wrong
+Int to String: 0 wrong
+String to Int: 0 wrong
+String to List: 0 wrong
+Point to Point: 0 wrong
+Clash to Int: 0 wrong

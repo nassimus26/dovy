@@ -3326,10 +3326,8 @@ that compares their dumps.
    over one batch run, tried only in one process; publishing the packages
    in the index.
    Paused by the owner on 27 December at 10:20, for the language upgrade.
-   Open, nobody on it: `ConcurrentMap` as an open-addressed table with 16
-   stripes (local branch `claude/concurrent-map-table`, not timed: reads
-   within 1.3 times a plain `Map` is the target, not met so far); context
-   switches under 50 ns; `mir(instance)`; in Dovy-DB, plain indexes on
+   (`ConcurrentMap` and context switches: item 25, "Speed of collections".)
+   Open, nobody on it: `mir(instance)`; in Dovy-DB, plain indexes on
    several columns and queries inside `from`; an index through `pgvector`
    for `packages/vector`; the repository traits of 24.6 over `kv`,
    `vector`, `graph` and `timeseries`.
@@ -4754,8 +4752,8 @@ that compares their dumps.
    repeat). Front face is COUNTER_CLOCKWISE (the VS flips y, so the image
    is not mirrored). Vulkan matches the reference within 1 level on lavapipe.
    `DOVY_UI_GPU_SCENES=0` falls back to pictures. ui/metal, d3d12 and web
-   draw `sceneImage` as a picture (GpuFrame.canDrawScenes false): a Metal
-   scene pipeline is for the Mac lane. Viewport3D emits Op.Scene on GPU
+   drew `sceneImage` as a picture (GpuFrame.canDrawScenes false) until then.
+   Viewport3D emits Op.Scene on GPU
    windows (points still painter-sorted squares).
    TEXTURES (item 2, done): `Material.baseColorTexture: Texture(name,
    image?)` (std `image.Image`), `textures.dovy` (withTextureFiles: unique
@@ -4776,28 +4774,22 @@ that compares their dumps.
    (`SceneEnvironment`, SceneLight.position/range) and scene.frag; scene
    records are 160 floats (88 env params, 96 rotation, 112 irradiance),
    env levels placed in the pictures texture. GPU limit 8 lights.
-   Left: the viewport on a Mac (Metal) and Windows.
-   METAL / D3D12 SCENE PIPELINE (not started: needs a Mac, then a Windows
-   machine; no machine was attached to the cloud session, and an untested
-   GPU pipeline was not put on main). Today both draw `sceneImage(...)`
-   as a picture (GpuFrame.canDrawScenes false), which is correct but CPU
-   bound. Plan, mirroring ui/vulkan/src/scene.dovy: port
-   shaders/scene.vert|frag to MSL (then HLSL) unchanged in maths; same
-   per-frame records (scene 160 floats, mesh 64; float 48 of a mesh =
-   the environment background triangle); vertex buffers cached by
-   `buffersKey`; an offscreen RGBA8 + Depth32Float target at 2x, opaque
-   pipeline (depth write, LESS_EQUAL) then translucent (no write), CCW
-   front faces, no culling (fragment discards back faces when asked);
-   blit linear into box ∩ clip, then resume the main pass. Test as
-   ui/vulkan/src/scene_test.dovy does: the crossing scene, textures and
-   environment against `Image.drawing` (<=0.1% channels off by >3),
-   then set canDrawScenes true for that back end.
+   METAL / D3D12 SCENE PIPELINES (done, 29 Dec): `ui/metal/src/scene.dovy`
+   and `ui/d3d12/src/scene.dovy`, mirroring ui/vulkan's, from the same
+   records (`ui/core/src/scenerecords.dovy`). The shader is written once in
+   GLSL; `ui/vulkan/shaders/port_scene.py` writes the MSL and HLSL from it
+   into the `.in` templates: run it after a change of scene.frag. Only the
+   web still draws `sceneImage(...)`. Tests: `scene_test.dovy` of each and
+   `3d/ui/src/gpu_test.dovy`, which draws the viewport on every renderer of
+   the system. A missing device passes with a note; `DOVY_UI_NEED_GPU=1`
+   makes it a failure (use it in a GitHub probe: windows-x64 has WARP,
+   macos-arm64 a paravirtual Metal device; two probes of one branch cancel
+   each other).
    BACKGROUND (done): `RenderOptions.showEnvironment` /
    `Scene3D.showEnvironment` draw the environment's level 0 where nothing
-   is covered. Vulkan draws it as a fullscreen triangle first
+   is covered. The GPUs draw it as a fullscreen triangle first
    (`BACKGROUND` SceneMesh, mesh record float 48 = 1, depth 1.0, view
-   direction from the projection's p0/p5/p8/p9); Metal/D3D12 get it
-   through `sceneImage`.
+   direction from the projection's p0/p5/p8/p9).
    SCENES (item 4, done): dovy3d `scene.dovy` (Scene, Node, Instance,
    Animation, Channel with Linear/Step/CubicSpline; `at(i, t, looping)`
    poses). gltf.dovy writer is now `GltfWriter` (meshes, nodes,
@@ -5537,6 +5529,35 @@ review, and two of its findings were withdrawn). State:
   `site/llms-full.txt`): that needs
   `DOVY_BLESS=1 cargo test -p dovy_cli --test tutorials`, a build of the
   compiler, which is not run on the owner's Mac. A cloud lane does it.
+
+25. **Speed of collections, tasks and rebuilds** (cloud thread, 29 Dec; roadmap
+    rows "Performance in depth" and 7.7).
+    - `Set` and `Map`: the index is an open table of the elements' places
+      beside a short piece of their hash (`prelude.dovy`). `Map.insert`,
+      `remove` and `removeAt` own what they are given (`lower.rs`,
+      `lower.dovy`), so an object that closes or a `hash()` that fails in the
+      middle leaves the map whole: `given_away`, `moved_together` and
+      `map_hash_fails` hold that.
+    - The scheduler (`fiber.rs`): a fiber that parks with nothing else to run
+      first leaves its stack for the worker's idle fiber. When a worker slept
+      on the parked fiber's own stack, whoever woke it could not take it
+      along, and one run in fifteen of a channel ping-pong was ten times
+      slower. The epochs' `membarrier` is asked for before the second thread
+      starts (`epoch::prepare`): asked for later, it stops the thread for
+      milliseconds.
+    - `bench/gate.sh BEFORE AFTER` times two compilers on one machine, which
+      need not be quiet or the same each time; `.github/workflows/gates.yml`
+      runs it for each push to `main` that touches the compiler, the runtime
+      or `std`. Machines kept only for the gates need the owner's hardware.
+    - A build does not keep the MIR of each function: 21 says what was
+      measured. What is left to gain in a rebuild is in `effects::held`,
+      `lambdas::ends` and `lockorder::edges`, which still read all functions
+      once.
+    - Direct3D 12 on a machine without a graphics card (WARP): its own shader
+      compiler crashes when several devices draw at once, so the tests of
+      `ui/d3d12` run there with `--jobs 1`.
+    - Two files of `selfhost_*` tests at once build into the same
+      `compiler/target/dev`: a link that fails there passes alone.
 
 ## Deploying dovy.cc
 

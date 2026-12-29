@@ -913,6 +913,8 @@ pub struct Worker {
     previous: *mut Fiber,
     /// What runs when a fiber finishes and no other is ready.
     idler: *mut Fiber,
+    /// Its idle fiber runs because a fiber finished.
+    ended: bool,
     /// The timeouts of this worker's fibers.
     timers: Due<Timer>,
     /// No sooner than the first of `sleepers` and `timers` is due, on
@@ -922,6 +924,11 @@ pub struct Worker {
     due: AtomicU64,
     /// When its current fiber started running, on `sys::now`'s clock.
     slice_start: u64,
+    /// The time as last read for it, by the fiber that queued one here or
+    /// by the ticker: at most a tick old while others wait. A switch
+    /// starts its slice from it instead of reading the clock, which costs
+    /// as much as the switch.
+    time: AtomicU64,
     /// Its current fiber ran past its slice while others wait: it yields
     /// at its next poll (chapter 11.1).
     preempt: bool,
@@ -1431,9 +1438,11 @@ unsafe fn new_worker(w: *mut Worker) {
             zombie: null_mut(),
             previous: null_mut(),
             idler: null_mut(),
+            ended: false,
             timers: Due::new(),
             due: AtomicU64::new(u64::MAX),
             slice_start: 0,
+            time: AtomicU64::new(0),
             preempt: false,
             ffi_stack: null_mut(),
             ffi_depth: 0,
@@ -2817,6 +2826,7 @@ fn enqueue(f: *mut Fiber, locked: bool) {
         if crate::watch::waits_on() {
             (*f).woken_at = (*f).ready_at;
         }
+        (*w).time.store((*f).ready_at, Ordering::Relaxed);
         qlock(w);
         if (*w).ready_tail.is_null() {
             (*w).ready_head = f;
@@ -3420,6 +3430,7 @@ fn park_counted() {
                 // Not wait on the stack of a finished fiber, nor of one
                 // that moves to another carrier.
                 next = idler(w);
+                (*w).ended = true;
             }
             if !next.is_null() {
                 unlock();
@@ -3455,6 +3466,23 @@ fn park_counted() {
                 // Work may have come while `LOCK` was free: look again.
                 spin(w);
                 continue;
+            }
+            // Nor sleep on the stack of a fiber that could run elsewhere:
+            // who wakes it could not take it along, and two fibers that
+            // hand each other values would wake each other's threads for
+            // each one, for as long as they run.
+            if STARTED > 1
+                && !kept
+                && (*w).sim.is_null()
+                && !(*w).pinned
+                && me != (*w).idler
+                && !(*me).stack.is_null()
+                && (*me).pins == 0
+            {
+                next = idler(w);
+                unlock();
+                switch_to(w, me, next);
+                return;
             }
             // A carrier that makes a fiber ready without `LOCK` wakes this
             // one only if it finds it idle: with the queue's lock held,
@@ -3541,7 +3569,7 @@ unsafe fn switch_to(w: *mut Worker, me: *mut Fiber, next: *mut Fiber) {
         if (*next).handed {
             (*next).handed = false;
         } else {
-            (*w).slice_start = sys::now();
+            (*w).slice_start = (*w).time.load(Ordering::Relaxed);
         }
         (*w).preempt = false;
         stats::count(Stat::Switch);
@@ -3895,11 +3923,15 @@ const IDLE_STACK: usize = 64 * 1024;
 /// The idle fiber: waits for work, and is never made ready itself.
 extern "C" fn idle_main(_: *mut u8) {
     loop {
-        // Free blocks this worker holds beyond its share go where other
-        // workers can reuse them (`pool::spill`).
-        // SAFETY: this thread's own pool, used by nothing else while its
-        // idle fiber runs.
-        unsafe { crate::pool::spill(pool(), true) };
+        // Once a fiber finished, free blocks this worker holds beyond its
+        // share go where other workers can reuse them (`pool::spill`).
+        // SAFETY: this thread's own worker and pool, used by nothing else
+        // while its idle fiber runs.
+        unsafe {
+            if core::mem::replace(&mut (*worker()).ended, false) {
+                crate::pool::spill(pool(), true);
+            }
+        }
         park();
     }
 }
@@ -3921,6 +3953,9 @@ fn worker_main(w: *mut u8) {
 fn start_pool() {
     // SAFETY: `LOCK` is held.
     unsafe {
+        if !LIBRARY {
+            crate::epoch::prepare();
+        }
         while STARTED < COUNT {
             let w = WORKERS.add(STARTED);
             if !sys::thread_spawn(worker_main, w.cast()) {
@@ -3964,6 +3999,7 @@ fn ticker(_: *mut u8) {
             TICKER_IDLE.store(true, Ordering::SeqCst);
             let mut lost = SPARES_RUNNING > 0;
             for w in carriers() {
+                (*w).time.store(now, Ordering::Relaxed);
                 look_at_call(w, now);
                 // An idle carrier wakes for its own sleepers and timeouts.
                 // One whose fiber computes does not look at them: they
@@ -5640,7 +5676,8 @@ unsafe fn requeue_waiting(m: *mut Monitor, limit: bool) {
             (*f).same_next = null_mut();
             (*f).same_prev = null_mut();
             (*f).parked = Park::None;
-            (*f).cond.store(null_mut(), Ordering::SeqCst);
+            // Whoever cancels it looks again under this lock.
+            (*f).cond.store(null_mut(), Ordering::Release);
             queue_push(m, f);
             f = after;
         }

@@ -257,7 +257,7 @@ pub class Checker(pub cx: Collected) {
                 if adt >= 0 and cx.member(adt, name) != null {
                     continue
                 }
-                let shape = extensionShape(def)
+                let shape = "${cx.pkgOf(e.file)} ${extensionShape(def)}"
                 if seen.contains(shape) {
                     continue
                 }

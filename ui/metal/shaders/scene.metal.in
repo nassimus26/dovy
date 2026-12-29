@@ -1,0 +1,119 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A 3D scene (`Op.Scene`) on Metal: the Vulkan shaders
+// (`ui/vulkan/shaders/scene.vert` and `scene.frag`) in Metal's language.
+// Written by `ui/vulkan/shaders/port_scene.py` from scene.frag (the
+// pixels) and scene.metal.in (this part): change those and run it, never
+// this file.
+
+#include <metal_stdlib>
+using namespace metal;
+
+// A vertex as `SceneMesh.gpuVertices` writes it: twelve floats.
+struct SceneVertex {
+    packed_float3 pos;
+    packed_float3 normal;   // a line's other end
+    packed_float2 uv;       // a line's side and end
+    packed_float4 color;
+};
+
+struct SceneOut {
+    float4 at [[position]];
+    float3 pos;
+    float3 normal;
+    float2 uv;
+    float4 color;
+};
+
+constant float LINE_BIAS = 0.0006;
+
+static float4x4 matrixAt(const device float* d, int o) {
+    return float4x4(float4(d[o], d[o + 1], d[o + 2], d[o + 3]), float4(d[o + 4], d[o + 5], d[o + 6], d[o + 7]),
+                    float4(d[o + 8], d[o + 9], d[o + 10], d[o + 11]), float4(d[o + 12], d[o + 13], d[o + 14], d[o + 15]));
+}
+
+// scene.vert, over the frame's records (`ui.SceneRecords`); `pc` says
+// which records the draw reads. Metal's depth range is applied last.
+vertex SceneOut scene_vertex(uint vid [[vertex_id]],
+                             const device float* d [[buffer(0)]],
+                             constant int2& pc [[buffer(1)]],
+                             const device SceneVertex* vertices [[buffer(2)]]) {
+    SceneVertex in = vertices[vid];
+    float3 inPos = float3(in.pos);
+    float3 inNormal = float3(in.normal);
+    float2 inUv = float2(in.uv);
+    SceneOut o;
+    int s = pc.x;
+    int m = pc.y;
+    float4x4 proj = matrixAt(d, s);
+    if (d[m + 48] > 0.5) {
+        o.pos = d[s + 83] > 0.5 ? float3(0.0, 0.0, -1.0)
+            : float3((inPos.x + proj[2][0]) / proj[0][0], (inPos.y + proj[2][1]) / proj[1][1], -1.0);
+        o.normal = float3(0.0, 0.0, 1.0);
+        o.uv = float2(0.0);
+        o.color = float4(1.0);
+        o.at = float4(inPos.x, inPos.y, 1.0, 1.0);
+        return o;
+    }
+    float4x4 mv = matrixAt(d, m);
+    float4 view = mv * float4(inPos, 1.0);
+    float4 clip = proj * float4(view.xyz, 1.0);
+    o.pos = view.xyz;
+    o.color = float4(in.color);
+    if (d[m + 39] < 0.5) {
+        o.normal = (matrixAt(d, m + 16) * float4(inNormal, 0.0)).xyz;
+        o.uv = inUv;
+    } else {
+        o.normal = float3(0.0, 0.0, 1.0);
+        o.uv = float2(0.0);
+        float4 ov = mv * float4(inNormal, 1.0);
+        float4 q = proj * float4(ov.xyz, 1.0);
+        float4 p = clip;
+        float d0 = p.z + p.w;
+        float d1 = q.z + q.w;
+        if (d0 < 0.0 && d1 < 0.0) {
+            clip = float4(0.0, 0.0, 2.0, 1.0);
+        } else {
+            if (d0 < 0.0) {
+                p = mix(p, q, d0 / (d0 - d1));
+            }
+            if (d1 < 0.0) {
+                q = mix(q, p, d1 / (d1 - d0));
+            }
+            float hw = d[s + 84] / 2.0;
+            float hh = d[s + 85] / 2.0;
+            float2 sd = (q.xy / q.w - p.xy / p.w) * float2(hw, hh);
+            float len = length(sd);
+            float2 n = len > 0.0 ? float2(-sd.y, sd.x) / len : float2(0.0, 1.0);
+            float across = d[m + 43] * d[s + 86] / 2.0 * inUv.x;
+            clip = float4(p.x + n.x * across / hw * p.w, p.y + n.y * across / hh * p.w, p.z - LINE_BIAS * p.w, p.w);
+        }
+    }
+    o.at = float4(clip.x, clip.y, (clip.z + clip.w) * 0.5, clip.w);
+    return o;
+}
+
+// The drawn scene into the frame: each pixel the mean of its samples.
+// `box` is the scene's corner in the frame and its samples per side.
+struct ResolveOut {
+    float4 at [[position]];
+};
+
+vertex ResolveOut resolve_vertex(uint vid [[vertex_id]]) {
+    ResolveOut o;
+    o.at = float4(vid == 1 ? 3.0 : -1.0, vid == 2 ? 3.0 : -1.0, 0.0, 1.0);
+    return o;
+}
+
+fragment float4 resolve_fragment(ResolveOut in [[stage_in]],
+                                 constant int4& box [[buffer(0)]],
+                                 texture2d<float, access::read> drawn [[texture(0)]]) {
+    int2 p = (int2(floor(in.at.xy)) - box.xy) * box.z;
+    if (box.z == 1) {
+        return drawn.read(uint2(p));
+    }
+    return (drawn.read(uint2(p)) + drawn.read(uint2(p + int2(1, 0)))
+        + drawn.read(uint2(p + int2(0, 1))) + drawn.read(uint2(p + int2(1, 1)))) * 0.25;
+}
+

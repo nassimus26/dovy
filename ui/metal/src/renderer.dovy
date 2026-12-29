@@ -12,6 +12,7 @@
 // finish before it is written. Window frames are never read back; a
 // `Target` is for tests and screenshots.
 
+import os
 import ui.{Op, Image, GlyphAtlas, Window}
 
 /// How many frames may be on the GPU at once.
@@ -19,9 +20,10 @@ pub const FRAMES_IN_FLIGHT: Int = 2
 
 internal const STORAGE_SHARED: u64 = 0
 internal const STORAGE_MEMORYLESS: u64 = 3
-const STORE_DONT_CARE: u64 = 0
+internal const STORE_DONT_CARE: u64 = 0
 internal const USAGE_READ: u64 = 1
 internal const USAGE_TARGET: u64 = 4
+internal const LOAD_KEEP: u64 = 1
 internal const LOAD_CLEAR: u64 = 2
 internal const STORE_STORE: u64 = 1
 internal const TRIANGLE_STRIP: u64 = 4
@@ -35,6 +37,9 @@ internal class Slot {
     internal var lines: Id = null
     internal var lineBytes: Int = 0
     internal var pictures: Id = null
+    // The records of the frame's 3D scenes (`scene.dovy`).
+    internal var records: Id = null
+    internal var recordBytes: Int = 0
     // The frame number this slot's last frame signals, and its command
     // buffer, kept to read its status.
     internal var value: u64 = 0
@@ -50,6 +55,10 @@ pub class Renderer(pub gpu: Gpu) {
     internal var atlasGeneration: Int = -1
     internal var atlasCount: Int = -1
     internal var slots: List<Slot> = []
+    // What draws 3D scenes (`scene.dovy`), made with the first one.
+    internal var scenes: ScenePipeline? = null
+    /// Meshes copied to the GPU so far.
+    pub var meshUploads: Int = 0
     /// True while the application is in the background: nothing is
     /// committed (iOS ends applications that use the GPU there).
     pub var suspended: Bool = false
@@ -70,16 +79,19 @@ pub class Renderer(pub gpu: Gpu) {
         if r.atlasTexture == null {
             return Err(MetalError("no glyph atlas texture"))
         }
+        // 3D scenes drawn by the GPU with a depth buffer
+        // (DOVY_UI_GPU_SCENES=0: by the reference rasterizer, as pictures).
+        r.frame.canDrawScenes = (os.env("DOVY_UI_GPU_SCENES") ?? "1") != "0"
         return Ok(r)
     }
 
-    internal fun texture(w: Int, h: Int, format: u64, usage: u64): Id {
+    internal fun texture(w: Int, h: Int, format: u64, usage: u64, storage: u64 = STORAGE_SHARED): Id {
         let rt = gpu.rt
         let desc = unsafe {
             rt.uuub(rt.cls("MTLTextureDescriptor"), rt.sel("texture2DDescriptorWithPixelFormat:width:height:mipmapped:"), format, u64(w), u64(h), 0)
         }
         let _ = rt.sendU(desc, "setUsage:", usage)
-        let _ = rt.sendU(desc, "setStorageMode:", STORAGE_SHARED)
+        let _ = rt.sendU(desc, "setStorageMode:", storage)
         return rt.send1(gpu.device, "newTextureWithDescriptor:", desc)
     }
 
@@ -206,6 +218,18 @@ pub class Renderer(pub gpu: Gpu) {
     internal fun encode(texture: Id, ops: List<Op>, width: Int, height: Int, scale: f32, store: u64 = STORE_STORE): Result<(Id, Slot), MetalError> {
         let rt = gpu.rt
         frame.build(ops, width, height, f64(scale))
+        if scenes == null and not frame.scenes.isEmpty {
+            match self.openScenes() {
+                Ok(sp) -> {
+                    scenes = sp
+                }
+                // Without its pipeline a scene is drawn on the CPU.
+                Err(_) -> {
+                    frame.canDrawScenes = false
+                    frame.build(ops, width, height, f64(scale))
+                }
+            }
+        }
         let s = self.nextSlot()?
         self.uploadAtlas()?
         self.uploadPictures(s)?
@@ -220,48 +244,81 @@ pub class Renderer(pub gpu: Gpu) {
         }
         self.write(ib, frame.instances)
         self.write(lb, frame.lines)
+        let sp = scenes
+        if sp != null {
+            self.prepareScenes(sp, s)?
+        }
         let cmd = rt.send(gpu.queue, "commandBuffer")
         if cmd == null {
             return Err(MetalError("no command buffer"))
         }
+        var left = frame.scenes.count
+        var enc = self.framePass(cmd, s, texture, width, height, LOAD_CLEAR, if left == 0 then store else STORE_STORE)?
+        let scissor = Raw(32)
+        for b in frame.batches {
+            let c = b.clip
+            if c.empty or b.count == 0 and b.scene < 0 {
+                continue
+            }
+            if b.scene >= 0 and sp != null {
+                // A 3D scene: drawn in a pass of its own, between two of
+                // the frame's.
+                let _ = rt.send(enc, "endEncoding")
+                self.drawScene(sp, cmd, s, b.scene)?
+                left -= 1
+                enc = self.framePass(cmd, s, texture, width, height, LOAD_KEEP, if left == 0 then store else STORE_STORE)?
+            }
+            scissor.u64At(0, u64(c.x0)).u64At(8, u64(c.y0)).u64At(16, u64(c.x1 - c.x0)).u64At(24, u64(c.y1 - c.y0))
+            let _ = rt.send1(enc, "setScissorRect:", scissor.id)
+            if b.scene >= 0 {
+                if sp != null {
+                    self.resolveScene(sp, enc, frame.scenes[b.scene])
+                    self.bindFrame(enc, s, width, height)
+                }
+                continue
+            }
+            let _ = unsafe {
+                rt.uuuuu(enc, rt.sel("drawPrimitives:vertexStart:vertexCount:instanceCount:baseInstance:"), TRIANGLE_STRIP, 0, 4, u64(b.count), u64(b.first))
+            }
+        }
+        let _ = rt.send(enc, "endEncoding")
+        scissor.release()
+        return Ok((cmd, s))
+    }
+
+    // Begins a render pass of the frame on `texture`, with the UI pipeline
+    // and the frame's buffers.
+    internal fun framePass(cmd: Id, s: Slot, texture: Id, width: Int, height: Int, load: u64, store: u64): Result<Id, MetalError> {
+        let rt = gpu.rt
         let pass = rt.send(rt.cls("MTLRenderPassDescriptor"), "renderPassDescriptor")
         let color = rt.sendU(rt.send(pass, "colorAttachments"), "objectAtIndexedSubscript:", 0)
         let _ = rt.send1(color, "setTexture:", texture)
-        let _ = rt.sendU(color, "setLoadAction:", LOAD_CLEAR)
+        let _ = rt.sendU(color, "setLoadAction:", load)
         let _ = unsafe { rt.ffff(color, rt.sel("setClearColor:"), 1, 1, 1, 1) }
         let _ = rt.sendU(color, "setStoreAction:", store)
         let enc = rt.send1(cmd, "renderCommandEncoderWithDescriptor:", pass)
         if enc == null {
             return Err(MetalError("no render encoder"))
         }
+        self.bindFrame(enc, s, width, height)
+        return Ok(enc)
+    }
+
+    // The UI pipeline, with the frame's buffers and textures.
+    internal fun bindFrame(enc: Id, s: Slot, width: Int, height: Int) {
+        let rt = gpu.rt
         let _ = rt.send1(enc, "setRenderPipelineState:", gpu.pipeline)
-        let size = Raw(8)
+        let size = Raw(8).f32At(0, f32(width)).f32At(4, f32(height))
         unsafe {
-            size.at.cast<f32>().write(f32(width))
-            size.at.offset(4).cast<f32>().write(f32(height))
-            let _ = rt.oouu(enc, rt.sel("setVertexBuffer:offset:atIndex:"), ib, 0, 0)
+            let _ = rt.oouu(enc, rt.sel("setVertexBuffer:offset:atIndex:"), s.instances, 0, 0)
             let _ = rt.oouu(enc, rt.sel("setVertexBytes:length:atIndex:"), size.id, 8, 1)
-            let _ = rt.oouu(enc, rt.sel("setFragmentBuffer:offset:atIndex:"), lb, 0, 0)
+            let _ = rt.oouu(enc, rt.sel("setFragmentBuffer:offset:atIndex:"), s.lines, 0, 0)
             let _ = rt.oouu(enc, rt.sel("setFragmentTexture:atIndex:"), atlasTexture, 0, 0)
+            // Texture 1 is read only by pictures; the atlas stands in when
+            // the frame has none.
+            let _ = rt.oouu(enc, rt.sel("setFragmentTexture:atIndex:"), if s.pictures != null then s.pictures else atlasTexture, 1, 0)
         }
-        // Texture 1 is read only by pictures; the atlas stands in when the
-        // frame has none.
-        let _ = unsafe { rt.oouu(enc, rt.sel("setFragmentTexture:atIndex:"), if s.pictures != null then s.pictures else atlasTexture, 1, 0) }
-        let scissor = Raw(32)
-        for b in frame.batches {
-            let c = b.clip
-            if b.count > 0 and not c.empty {
-                scissor.u64At(0, u64(c.x0)).u64At(8, u64(c.y0)).u64At(16, u64(c.x1 - c.x0)).u64At(24, u64(c.y1 - c.y0))
-                let _ = rt.send1(enc, "setScissorRect:", scissor.id)
-                let _ = unsafe {
-                    rt.uuuuu(enc, rt.sel("drawPrimitives:vertexStart:vertexCount:instanceCount:baseInstance:"), TRIANGLE_STRIP, 0, 4, u64(b.count), u64(b.first))
-                }
-            }
-        }
-        let _ = rt.send(enc, "endEncoding")
         size.release()
-        scissor.release()
-        return Ok((cmd, s))
     }
 
     /// Draws `ops` on white into `t`, `scale` pixels per dp, and waits for
@@ -333,11 +390,15 @@ pub class Renderer(pub gpu: Gpu) {
     /// frames in flight finished. The glyph atlas stays.
     pub fun trim() {
         let _ = self.finish()
+        self.closeScenes()
         let rt = gpu.rt
         for s in slots {
             rt.release(s.instances)
             rt.release(s.lines)
             rt.release(s.pictures)
+            rt.release(s.records)
+            s.records = null
+            s.recordBytes = 0
             s.instances = null
             s.lines = null
             s.pictures = null
@@ -382,11 +443,14 @@ pub class Renderer(pub gpu: Gpu) {
     /// them.
     pub fun close() {
         let _ = self.finish()
+        self.closeScenes()
         let rt = gpu.rt
         for s in slots {
             rt.release(s.instances)
             rt.release(s.lines)
             rt.release(s.pictures)
+            rt.release(s.records)
+            s.records = null
             rt.release(s.cmd)
             s.instances = null
             s.lines = null

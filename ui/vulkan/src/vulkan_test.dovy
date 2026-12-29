@@ -6,13 +6,18 @@
 // say so and pass.
 
 import fs
+import os
 import ui.{Color, Op, Rect, Image, Icons, Weight, Window, Screen, Column, Row, Text, Avatar, LazyColumn, Modifier, View, byRole, Role, displayList, dp}
 
-// The device, or null with a note when there is none.
+// The device, or null with a note when there is none, which is a failure
+// where `DOVY_UI_NEED_GPU=1` says that there is one.
 fun gpuOrSkip(): Gpu? {
     return match Gpu.open() {
         Ok(g)  -> g
         Err(e) -> {
+            if os.env("DOVY_UI_NEED_GPU") == "1" {
+                fail("no Vulkan device: ${e.show()}")
+            }
             print("no Vulkan device (${e.show()}): GPU test skipped")
             null
         }

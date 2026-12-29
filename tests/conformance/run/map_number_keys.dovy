@@ -1,0 +1,146 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Whole numbers as keys (chapter 28.3): the index names a number from
+// -67,108,864 to 1,006,632,959 without a look at the entry, and other numbers
+// may share its bits, such as those that are 2^30 or 2^32 apart. A `Map` and a
+// `Set` are compared at each step with lists that hold the same.
+
+const NEAR: Int = 1073741824
+
+// The next of a fixed sequence of numbers, below `limit`.
+class Sequence(var state: Int) {
+    pub fun next(limit: Int): Int {
+        state = (state * 48271) % 2147483647
+        return state / 7 % limit
+    }
+}
+
+// Numbers on both sides of the bounds, and others with the same lower bits.
+fun keys(): List<Int> {
+    var out: List<Int> = []
+    for base in [0, -67108864, 1006632959, NEAR, NEAR * 4, -NEAR * 4, 9223372036854775800, -9223372036854775808 + 8] {
+        for d in -3..<4 {
+            out.add(base + d)
+        }
+    }
+    return out
+}
+
+fun check<K: Hash>(what: String, among: List<K>, seed: Int) {
+    let rng = Sequence(seed)
+    var map: Map<K, Int> = [:]
+    var set: Set<K> = Set()
+    var ks: List<K> = []
+    var vs: List<Int> = []
+    var wrong = 0
+    for step in 0..<6000 {
+        let k = among[rng.next(among.count)]
+        let at = ks.indexOf(k)
+        let has = at != null
+        // Mostly added for a while, then mostly removed.
+        if rng.next(100) < (if step / 500 % 2 == 0 { 70 } else { 25 }) {
+            map[k] = step
+            if set.add(k) == has {
+                wrong += 1
+            }
+            if at != null {
+                vs[at] = step
+            } else {
+                ks.add(k)
+                vs.add(step)
+            }
+        } else {
+            let old = map.remove(k)
+            if set.remove(k) != has or (old == null) == has {
+                wrong += 1
+            }
+            if at != null {
+                if old != vs[at] {
+                    wrong += 1
+                }
+                ks.removeAt(at)
+                vs.removeAt(at)
+            }
+        }
+        for q in among {
+            let i = ks.indexOf(q)
+            if set.contains(q) != (i != null) or map[q] != (if i != null { vs[i] } else { null }) {
+                wrong += 1
+            }
+        }
+        if map.count != ks.count or set.count != ks.count {
+            wrong += 1
+        }
+    }
+    if map.keys != ks or map.values != vs or set.toList() != ks {
+        wrong += 1
+    }
+    print("$what: $wrong wrong, ${ks.count} left")
+}
+
+// Made while the program is compiled, with removals.
+fun early(): Map<Int, String> {
+    var m: Map<Int, String> = [:]
+    for i in 0..<100 {
+        m[i * NEAR / 7] = "v$i"
+    }
+    for i in 0..<100 {
+        if i % 3 != 1 {
+            m.remove(i * NEAR / 7)
+        }
+    }
+    return m
+}
+
+const EARLY: Map<Int, String> = early()
+
+fun main() {
+    let all = keys()
+    check("Int", all, 1)
+    var small: List<i32> = []
+    var plain: List<u32> = []
+    for k in all {
+        if k >= -2147483648 and k <= 2147483647 {
+            small.add(i32(k))
+        }
+        if k >= 0 and k <= 4294967295 {
+            plain.add(u32(k))
+        }
+    }
+    check("i32", small, 2)
+    check("u32", plain, 3)
+    var bytes: List<u8> = []
+    for b in 0..<40 {
+        bytes.add(u8(b * 6))
+    }
+    check("u8", bytes, 4)
+
+    // Consecutive, far apart by the same distance, and all removed.
+    for step in [1, 8, 1000, NEAR / 4096, NEAR, NEAR * 4] {
+        var s: Set<Int> = Set()
+        for i in 0..<3000 {
+            s.add(i * step)
+        }
+        var found = 0
+        for i in 0..<3000 {
+            if s.contains(i * step) {
+                found += 1
+            }
+            if s.contains(i * step + 1) and step > 1 {
+                found += 1000000
+            }
+        }
+        for i in 0..<3000 {
+            s.remove(i * step)
+        }
+        print("$step: $found ${s.count}")
+    }
+    var n = 0
+    for (k, v) in EARLY {
+        if EARLY[k] == v {
+            n += 1
+        }
+    }
+    print("${EARLY.count} $n ${EARLY[NEAR / 7] ?? "none"} ${EARLY[0] ?? "none"}")
+}

@@ -1,0 +1,277 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// 3D scenes (`Op.Scene`) drawn by Metal's scene pipeline, with its depth
+// buffer, against the reference rasterizer (ui/core/src/scene.dovy).
+
+import fs
+import os
+import ui.{Color, Op, Rect, Image, Scene3D, SceneEnvironment, SceneMesh, SceneLight, SceneShading}
+
+// A perspective projection, OpenGL's, by columns.
+fun perspective(fovY: f64, aspect: f64, near: f64, far: f64): List<f32> {
+    let f = 1 / (fovY / 2).tan()
+    return [
+        f32(f / aspect), 0, 0, 0,
+        0, f32(f), 0, 0,
+        0, 0, f32((far + near) / (near - far)), -1,
+        0, 0, f32(2 * far * near / (near - far)), 0,
+    ]
+}
+
+// A view matrix moving the world `d` along -z and turning it by `yaw`
+// about y and `pitch` about x.
+fun viewOf(yaw: f64, pitch: f64, d: f64): List<f32> {
+    let cy = yaw.cos()
+    let sy = yaw.sin()
+    let cp = pitch.cos()
+    let sp = pitch.sin()
+    // Rx(pitch) * Ry(yaw), then translated.
+    return [
+        f32(cy), f32(sp * sy), f32(-cp * sy), 0,
+        0, f32(cp), f32(sp), 0,
+        f32(sy), f32(-sp * cy), f32(cp * cy), 0,
+        0, 0, f32(-d), 1,
+    ]
+}
+
+// Two quads cutting through each other along the y axis, and a third
+// lying across them: what painter's sorting cannot draw.
+fun crossing(view: List<f32>): List<SceneMesh> {
+    let a = SceneMesh(
+        "a", [-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0], [0, 1, 2, 0, 2, 3],
+        normals = [0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1],
+        modelView = view, normalMatrix = view, baseColor = [0.8, 0.1, 0.1, 1], roughness = 0.6,
+    )
+    let b = SceneMesh(
+        "b", [0, -1, -1, 0, -1, 1, 0, 1, 1, 0, 1, -1], [0, 1, 2, 0, 2, 3],
+        modelView = view, normalMatrix = view, baseColor = [0.1, 0.3, 0.9, 1], metallic = 1, roughness = 0.3,
+    )
+    let edges = SceneMesh(
+        "e", [-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0], [0, 1, 1, 2, 2, 3, 3, 0],
+        modelView = view, lines = true, baseColor = [0.02, 0.02, 0.02, 1],
+    )
+    let glass = SceneMesh(
+        "g", [-1.2, -0.3, -1.2, 1.2, -0.3, -1.2, 1.2, -0.3, 1.2, -1.2, -0.3, 1.2], [0, 2, 1, 0, 3, 2],
+        modelView = view, normalMatrix = view, baseColor = [0.2, 0.8, 0.3, 0.5],
+    )
+    return [a, b, edges, glass]
+}
+
+fun sceneOps(w: Int, h: Int, shading: SceneShading): List<Op> {
+    let view = viewOf(0.6, 0.35, 4)
+    let s = Scene3D(
+        crossing(view), perspective(0.8, 140.0 / 100, 0.1, 50),
+        lights = [SceneLight([-0.4, 0.6, 0.7], [0.9, 0.9, 0.9]), SceneLight([0.7, 0.1, 0.4], [0.3, 0.3, 0.35])],
+        shading = shading, background = Color(240, 242, 245, 255),
+    )
+    return [Op.Fill(Rect(0, 0, f32(w), f32(h)), Color(255, 255, 255, 255)), Op.Scene(Rect(10, 10, 140, 100), s)]
+}
+
+test "a scene with faces cutting through each other is drawn on Metal as the reference rasterizer draws it" {
+    let gpu = gpuOrSkip() ?? return Ok(())
+    for shading in [SceneShading.Pbr, SceneShading.Lambert, SceneShading.Unlit] {
+        let ops = sceneOps(160, 120, shading)
+        let r = Renderer.open(gpu).ok() ?? fail("no renderer")
+        assert(r.frame.canDrawScenes)
+        let t = Target.open(gpu, 160, 120).ok() ?? fail("no target")
+        r.draw(t, ops, 1).ok() ?? fail("draw failed")
+        let onGpu = t.read()
+        let reference = Image.drawing(160, 120, ops)
+        let dump = os.env("DOVY_SCENE_DUMP")
+        if dump != null {
+            fs.writeBytes("$dump/gpu-${shading.name}.png", onGpu.png())?
+            fs.writeBytes("$dump/cpu-${shading.name}.png", reference.png())?
+        }
+        // Both drew the red quad in front of the blue one on one side of
+        // their crossing, and behind it on the other.
+        let a = onGpu.rgba()
+        let b = reference.rgba()
+        var differ = 0
+        var worst = 0
+        var i = 0
+        while i < a.count {
+            var w = 0
+            for k in 0..<4 {
+                let d = Int(a[i + k]) - Int(b[i + k])
+                w = max(w, if d < 0 then -d else d)
+            }
+            if w > 12 {
+                differ += 1
+            }
+            worst = max(worst, w)
+            i += 4
+        }
+        print("${shading.name}: $differ pixels differ by more than 12 levels (of ${a.count / 4}), worst $worst")
+        // The same pixels, within rounding: the GPU and the reference
+        // rasterizer agree on every edge and every depth test.
+        assert differ * 1000 <= a.count / 4, "$differ pixels differ"
+        assert worst <= 24, "a channel differs by $worst"
+        // Outside the scene's rectangle, the display list as usual.
+        assert(onGpu.at(2, 2) == Color(255, 255, 255, 255))
+        assert(onGpu.at(150, 115) == Color(255, 255, 255, 255))
+        t.close()
+        r.close()
+    }
+    gpu.close()
+}
+
+test "the scene pipeline keeps a mesh's buffers while its key stays, and drops them after" {
+    let gpu = gpuOrSkip() ?? return Ok(())
+    let r = Renderer.open(gpu).ok() ?? fail("no renderer")
+    let t = Target.open(gpu, 160, 120).ok() ?? fail("no target")
+    r.draw(t, sceneOps(160, 120, SceneShading.Pbr), 1).ok() ?? fail("draw failed")
+    let sp = r.scenes ?? fail("no scene pipeline")
+    assert(sp.meshes.count == 4)
+    let up = r.meshUploads
+    r.draw(t, sceneOps(160, 120, SceneShading.Lambert), 1).ok() ?? fail("draw failed")
+    // The vertices were not copied again.
+    assert(r.meshUploads == up)
+    for _ in 0..<5 {
+        r.draw(t, [Op.Fill(Rect(0, 0, 160, 120), Color(255, 255, 255, 255))], 1).ok() ?? fail("draw failed")
+    }
+    assert(sp.meshes.isEmpty)
+    t.close()
+    r.close()
+    gpu.close()
+}
+
+test "a textured mesh is painted on Metal as the reference rasterizer paints it" {
+    let gpu = gpuOrSkip() ?? return Ok(())
+    // An 8×8 checker of orange and teal, half transparent in one corner.
+    var px: List<u8> = []
+    for y in 0..<8 {
+        for x in 0..<8 {
+            let on = ((x / 2) + (y / 2)) % 2 == 0
+            px.add(if on then 240 else 20)
+            px.add(if on then 140 else 160)
+            px.add(if on then 20 else 170)
+            px.add(if x < 2 and y < 2 then 128 else 255)
+        }
+    }
+    let tex = Image.fromRgba(8, 8, px)
+    let view = viewOf(0.5, 0.4, 3.2)
+    let quad = SceneMesh(
+        "tq", [-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0], [0, 1, 2, 0, 2, 3],
+        uvs = [0, 2, 2, 2, 2, 0, 0, 0],
+        modelView = view, normalMatrix = view, baseColor = [1, 1, 1, 1], texture = tex,
+    )
+    let s = Scene3D([quad], perspective(0.8, 1, 0.1, 50), lights = [SceneLight([0, 0, 1], [1, 1, 1])], shading = SceneShading.Lambert, background = Color(30, 30, 30, 255))
+    let ops = [Op.Scene(Rect(0, 0, 96, 96), s)]
+    let r = Renderer.open(gpu).ok() ?? fail("no renderer")
+    let t = Target.open(gpu, 96, 96).ok() ?? fail("no target")
+    r.draw(t, ops, 1).ok() ?? fail("draw failed")
+    let onGpu = t.read()
+    let reference = Image.drawing(96, 96, ops)
+    let a = onGpu.rgba()
+    let b = reference.rgba()
+    var differ = 0
+    var worst = 0
+    var i = 0
+    while i < a.count {
+        for k in 0..<4 {
+            let d = Int(a[i + k]) - Int(b[i + k])
+            let ad = if d < 0 then -d else d
+            worst = max(worst, ad)
+            if ad > 3 {
+                differ += 1
+            }
+        }
+        i += 4
+    }
+    assert differ * 200 <= a.count, "$differ channels differ by more than 3 (largest $worst)"
+    t.close()
+    r.close()
+    gpu.close()
+}
+
+// The GPU's drawing of `ops`, `w` by `h` pixels.
+fun sceneDrawing(gpu: Gpu, r: Renderer, ops: List<Op>, w: Int, h: Int): Image {
+    let t = Target.open(gpu, w, h).ok() ?? fail("no target")
+    match r.draw(t, ops, 1) {
+        Ok(_)  -> {}
+        Err(e) -> fail("draw failed: ${e.show()}")
+    }
+    let img = t.read()
+    t.close()
+    return img
+}
+
+// Fails unless at most one channel in a thousand differs by more than 3
+// levels from the reference rasterizer's drawing.
+fun assertAsReference(gpu: Gpu, r: Renderer, what: String, ops: List<Op>, w: Int, h: Int) {
+    let a = sceneDrawing(gpu, r, ops, w, h).rgba()
+    let b = Image.drawing(w, h, ops).rgba()
+    assert(a.count == b.count)
+    var differ = 0
+    var worst = 0
+    for i in 0..<a.count {
+        let d = Int(a[i]) - Int(b[i])
+        let ad = if d < 0 then -d else d
+        worst = max(worst, ad)
+        if ad > 3 {
+            differ += 1
+        }
+    }
+    print("$what: $differ channels differ by more than 3 levels (of ${a.count}), worst $worst")
+    assert differ * 1000 <= a.count, "$what: $differ channels differ by more than 3 (largest $worst)"
+}
+
+// Surroundings of two levels, blue above and sand below, with their light.
+fun surroundings(): SceneEnvironment {
+    var px: List<u8> = []
+    for y in 0..<16 {
+        for x in 0..<16 {
+            let above = y % 8 < 4
+            px.add(u8(if above then 60 + x * 4 else 200))
+            px.add(u8(if above then 120 else 170))
+            px.add(u8(if above then 230 else 90 + x * 3))
+            px.add(255)
+        }
+    }
+    var light = List<f32>.generate(27) { _ -> f32(0) }
+    light[0] = 1.6
+    light[1] = 1.8
+    light[2] = 2
+    light[3] = 0.3
+    light[4] = 0.4
+    light[5] = 0.7
+    return SceneEnvironment(light, Image.fromRgba(16, 16, px), 2, intensity = 0.9)
+}
+
+test "surroundings, point lights, hidden back faces, clips and what is drawn over a scene are the reference rasterizer's" {
+    let gpu = gpuOrSkip() ?? return Ok(())
+    let r = Renderer.open(gpu).ok() ?? fail("no renderer")
+    let view = viewOf(0.6, 0.35, 4)
+    let lamp = SceneLight([0, 0, 1], [4, 3, 2], position = [0.5, 0.8, -2.6], range = 6)
+    let base = Scene3D(
+        crossing(view), perspective(0.8, 140.0 / 100, 0.1, 50),
+        lights = [SceneLight([-0.4, 0.6, 0.7], [0.9, 0.9, 0.9]), lamp],
+        background = Color(240, 242, 245, 255),
+    )
+    let env = surroundings()
+    let at = Rect(10, 10, 140, 100)
+    assertAsReference(gpu, r, "a point light", [Op.Scene(at, base)], 160, 120)
+    assertAsReference(gpu, r, "light from the surroundings", [Op.Scene(at, base.copy(environment = env))], 160, 120)
+    assertAsReference(gpu, r, "the surroundings behind", [Op.Scene(at, base.copy(environment = env, showEnvironment = true))], 160, 120)
+    assertAsReference(gpu, r, "the surroundings on matt surfaces", [Op.Scene(at, base.copy(environment = env, shading = SceneShading.Lambert))], 160, 120)
+    assertAsReference(gpu, r, "back faces hidden", [Op.Scene(at, base.copy(cullBackFaces = true))], 160, 120)
+    assertAsReference(gpu, r, "one sample a pixel", [Op.Scene(at, base.copy(samples = 1))], 160, 120)
+    // Two scenes of two sizes, clipped, with operations before, between
+    // and over them.
+    let ops = [
+        Op.Fill(Rect(0, 0, 220, 160), Color(230, 240, 250, 255)),
+        Op.Clip(Rect(20, 16, 90, 70)),
+        Op.Scene(at, base),
+        Op.Unclip,
+        Op.Fill(Rect(30, 30, 40, 20), Color(200, 30, 30, 160)),
+        Op.Scene(Rect(120, 70, 90, 80), base.copy(shading = SceneShading.Lambert)),
+        Op.Fill(Rect(140, 90, 60, 12), Color(20, 90, 40, 255)),
+        Op.Glyphs(30, 120, "over and under", 14, Color(0, 0, 0, 255)),
+    ]
+    assertAsReference(gpu, r, "two scenes among other drawing", ops, 220, 160)
+    // The same renderer without a scene draws as before.
+    assertAsReference(gpu, r, "no scene", [Op.Fill(Rect(5, 5, 40, 20), Color(30, 90, 200, 255))], 60, 40)
+    r.close()
+    gpu.close()
+}

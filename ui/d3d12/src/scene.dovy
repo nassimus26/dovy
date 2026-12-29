@@ -1,0 +1,359 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// 3D scenes (`ui.Op.Scene`) on Direct3D 12, as `ui/vulkan/src/scene.dovy`
+// draws them: each scene into an offscreen colour texture with a depth
+// texture, at the scene's samples per pixel side, then into the frame,
+// each pixel the mean of its samples, inside its batch's clip.
+//
+// Shaders: `shaders/scene.hlsl`, written from Vulkan's by
+// `ui/vulkan/shaders/port_scene.py`, compiled when the first scene is
+// drawn. A float texture holds the frame's records (`ui.SceneRecords`),
+// 4096 to a row; a mesh's vertices and indices are kept in buffers of
+// their own while its key stays the same; textures go in the pictures'
+// texture.
+
+import ui.{GpuFrame, GpuScene, SceneMesh, SceneRecords, SCENE_BACKGROUND, SCENE_VERTEX_FLOATS}
+
+// The records, 4096 floats to a row of their texture.
+const RECORDS_ROW: Int = 4096
+// The scene pipelines' views in the renderer's heap: the records, the
+// pictures, the drawn scene (t0, t1, t2).
+internal const SCENE_VIEWS: Int = 3
+
+// A mesh's vertices and indices on the GPU, and the last frame that drew it.
+internal class SceneBuffers(internal let vertices: GpuBuffer, internal let indices: GpuBuffer, internal let count: Int) {
+    internal var lastFrame: Int = 0
+}
+
+// What draws scenes: its pipelines, the offscreen textures and the meshes'
+// buffers.
+internal class ScenePipeline {
+    internal var root: Com? = null
+    // Opaque meshes write depth, translucent ones only read it.
+    internal var opaque: Com? = null
+    internal var translucent: Com? = null
+    internal var resolve: Com? = null
+    internal var records: GpuImage? = null
+    internal var color: GpuImage? = null
+    internal var depth: GpuImage? = null
+    internal var rtvHeap: Com? = null
+    internal var rtv: u64 = 0
+    internal var dsvHeap: Com? = null
+    internal var dsv: u64 = 0
+    internal var meshes: Map<String, SceneBuffers> = [:]
+    internal var frameNo: Int = 0
+    // This frame's records.
+    internal let frame: SceneRecords = SceneRecords()
+}
+
+extend Renderer {
+    // The root signature, the pipelines and the heaps of the offscreen
+    // textures' views.
+    internal fun openScenes(): Result<ScenePipeline, D3dError> {
+        let sp = ScenePipeline()
+        // b0: which records a draw reads; b1: where a drawn scene goes; and
+        // a table of t0 to t2; all of them for both shaders.
+        let range = Raw(20).u32At(4, 3)
+        let params = Raw(96)
+            .u32At(0, 1).u32At(8, 0).u32At(16, 2)
+            .u32At(32, 1).u32At(40, 1).u32At(48, 3)
+            .u32At(64, 0).u32At(72, 1).ptrAt(80, range.at)
+        // The input assembler's layout is allowed.
+        let desc = Raw(40).u32At(0, 3).ptrAt(8, params.at).u32At(32, 1)
+        let made = self.rootSignature(desc)
+        for raw in [range, params, desc] {
+            raw.release()
+        }
+        sp.root = made?
+        let source = embedBytes("../shaders/scene.hlsl")
+        let vs = gpu.shader(source, "vs", "vs_5_0")?
+        let ps = gpu.shader(source, "ps", "ps_5_0")?
+        sp.opaque = self.scenePipeline(sp, vs, ps, writesDepth = true, resolves = false)?
+        sp.translucent = self.scenePipeline(sp, vs, ps, writesDepth = false, resolves = false)?
+        release(vs)
+        release(ps)
+        let rvs = gpu.shader(source, "resolveVs", "vs_5_0")?
+        let rps = gpu.shader(source, "resolvePs", "ps_5_0")?
+        sp.resolve = self.scenePipeline(sp, rvs, rps, writesDepth = false, resolves = true)?
+        release(rvs)
+        release(rps)
+        let (rtvHeap, rtv) = viewHeapOf(gpu, HEAP_TYPE_RTV)?
+        sp.rtvHeap = rtvHeap
+        sp.rtv = rtv
+        let (dsvHeap, dsv) = viewHeapOf(gpu, HEAP_TYPE_DSV)?
+        sp.dsvHeap = dsvHeap
+        sp.dsv = dsv
+        return Ok(sp)
+    }
+
+    // A pipeline of `vs` and `ps`: a scene's meshes, blended source-over
+    // with a depth test, or the copy of a drawn scene into the frame.
+    internal fun scenePipeline(sp: ScenePipeline, vs: Com, ps: Com, writesDepth: Bool, resolves: Bool): Result<Com, D3dError> {
+        let names = [cText("POSITION"), cText("NORMAL"), cText("TEXCOORD"), cText("COLOR")]
+        let elements = Raw(128)
+        for (i, format, offset) in [(0, FORMAT_R32G32B32_FLOAT, 0), (1, FORMAT_R32G32B32_FLOAT, 12), (2, FORMAT_R32G32_FLOAT, 24), (3, FORMAT_R32G32B32A32_FLOAT, 32)] {
+            elements.ptrAt(i * 32, names[i].at).u32At(i * 32 + 12, format).u32At(i * 32 + 20, u32(offset))
+        }
+        let pso = Raw(656)
+            .ptrAt(0, sp.root)
+            .ptrAt(8, blobAt(vs)).u64At(16, blobSize(vs))
+            .ptrAt(24, blobAt(ps)).u64At(32, blobSize(ps))
+            // Source-over with straight colour: rgb by alpha, alpha added.
+            .u32At(128, if resolves then 0 else 1).u32At(136, 5).u32At(140, 6).u32At(144, 1).u32At(148, 2).u32At(152, 6).u32At(156, 1).u32At(160, 4)
+        unsafe {
+            pso.at.offset(164).write(u8(0xF))
+        }
+        pso.u32At(448, 0xFFFFFFFF)
+            // Solid, no culling (the pixel shader drops back faces when
+            // asked), front faces counter-clockwise, depth clip on.
+            .u32At(452, 3).u32At(456, 1).u32At(460, 1).u32At(476, 1)
+            // The depth test: less or equal.
+            .u32At(496, if resolves then 0 else 1).u32At(500, if writesDepth then 1 else 0).u32At(504, if resolves then 8 else 4)
+            .u32At(516, 1).u32At(520, 1).u32At(524, 1).u32At(528, 8)
+            .u32At(532, 1).u32At(536, 1).u32At(540, 1).u32At(544, 8)
+            .u32At(572, 3).u32At(576, 1).u32At(580, FORMAT_R8G8B8A8_UNORM).u32At(616, 1)
+        if not resolves {
+            pso.ptrAt(552, elements.at).u32At(560, 4).u32At(612, FORMAT_D32_FLOAT)
+        }
+        let made = self.pipelineState(pso)
+        pso.release()
+        elements.release()
+        for n in names {
+            n.release()
+        }
+        return made
+    }
+
+    // Before the frame's batches: the meshes' buffers, the records of the
+    // frame's scenes in their texture, and offscreen textures large enough
+    // for each.
+    internal fun prepareScenes(f: GpuFrame): Result<Unit, D3dError> {
+        if scenes == null and not f.scenes.isEmpty {
+            scenes = self.openScenes()?
+        }
+        let sp = scenes ?? return Ok(())
+        sp.frameNo += 1
+        sp.frame.build(f.scenes)
+        for (key, m) in sp.frame.meshes {
+            self.meshBuffers(sp, key, m)?
+        }
+        self.dropOldMeshes(sp)
+        if f.scenes.isEmpty {
+            return Ok(())
+        }
+        let data = sp.frame.data
+        let rows = (data.count + RECORDS_ROW - 1) / RECORDS_ROW
+        let img = self.recordsFor(sp, rows)?
+        let st = self.grown(up.records, rows * RECORDS_ROW * 4)?
+        up.records = st
+        copyInto(st.mapped, 0, data, 4)
+        gpu.bytesUp += data.count * 4
+        gpu.transition(img, STATE_COPY_DEST)
+        gpu.copyToImage(st, 0, RECORDS_ROW * 4, img, 0, 0, RECORDS_ROW, rows)
+        gpu.transition(img, STATE_ALL_SHADER_RESOURCE)
+        return self.offscreen(sp, sp.frame.width, sp.frame.height)
+    }
+
+    // The records' texture, with room for `rows` rows.
+    internal fun recordsFor(sp: ScenePipeline, rows: Int): Result<GpuImage, D3dError> {
+        let had = sp.records
+        if had != null and had.height >= rows {
+            return Ok(had)
+        }
+        // The frame before may still read the one there, and its view.
+        gpu.idle()
+        release(had?.resource)
+        sp.records = null
+        let made = gpu.image(RECORDS_ROW, rows * 2, FORMAT_R32_FLOAT)?
+        sp.records = made
+        self.view(made, UI_VIEWS)
+        return Ok(made)
+    }
+
+    // The buffers of a mesh, made when its key is new.
+    internal fun meshBuffers(sp: ScenePipeline, key: String, m: SceneMesh): Result<Unit, D3dError> {
+        let kept = sp.meshes[key]
+        if kept != null {
+            kept.lastFrame = sp.frameNo
+            return Ok(())
+        }
+        let (vs, ix) = m.gpuVertices()
+        let vb = gpu.buffer(vs.count * 4)?
+        let ib = gpu.buffer(ix.count * 4)?
+        copyInto(vb.mapped, 0, vs, 4)
+        copyInto(ib.mapped, 0, ix, 4)
+        gpu.bytesUp += vs.count * 4 + ix.count * 4
+        let b = SceneBuffers(vb, ib, ix.count)
+        b.lastFrame = sp.frameNo
+        sp.meshes[key] = b
+        return Ok(())
+    }
+
+    // Lets go of the buffers of meshes no frame in flight can still read.
+    internal fun dropOldMeshes(sp: ScenePipeline) {
+        var gone: List<String> = []
+        for (k, b) in sp.meshes {
+            if b.lastFrame < sp.frameNo - FRAMES_IN_FLIGHT - 1 {
+                gone.add(k)
+            }
+        }
+        for k in gone {
+            let b = sp.meshes[k] ?? continue
+            release(b.vertices.resource)
+            release(b.indices.resource)
+            sp.meshes.remove(k)
+        }
+    }
+
+    // Offscreen colour and depth textures of at least `w` by `h`, with
+    // their views.
+    internal fun offscreen(sp: ScenePipeline, w: Int, h: Int): Result<Unit, D3dError> {
+        let had = sp.color
+        if had != null and had.width >= w and had.height >= h {
+            return Ok(())
+        }
+        gpu.idle()
+        let nw = max(w, had?.width ?? 0)
+        let nh = max(h, had?.height ?? 0)
+        release(had?.resource)
+        release(sp.depth?.resource)
+        sp.color = null
+        sp.depth = null
+        let color = gpu.image(nw, nh, FORMAT_R8G8B8A8_UNORM, target = true)?
+        sp.color = color
+        let depth = gpu.depthImage(nw, nh)?
+        sp.depth = depth
+        let d = gpu.dev
+        unsafe {
+            let rtvOf = method(d, DEVICE_CREATE_RENDER_TARGET_VIEW).cast<FnVPPU64>().read()
+            rtvOf(d, color.resource, null, sp.rtv)
+            let dsvOf = method(d, DEVICE_CREATE_DEPTH_STENCIL_VIEW).cast<FnVPPU64>().read()
+            dsvOf(d, depth.resource, null, sp.dsv)
+        }
+        self.view(color, UI_VIEWS + 2)
+        return Ok(())
+    }
+
+    // Draws scene `index` of the frame offscreen.
+    internal fun drawScene(sp: ScenePipeline, f: GpuFrame, index: Int): Result<Unit, D3dError> {
+        let color = sp.color ?? return Err(D3dError("no scene texture", -1))
+        let depth = sp.depth ?? return Err(D3dError("no scene depth texture", -1))
+        let l = gpu.cmd
+        let gs = f.scenes[index]
+        let s = gs.scene
+        let k = s.supersampling
+        let w = (gs.box.x1 - gs.box.x0) * k
+        let h = (gs.box.y1 - gs.box.y0) * k
+        gpu.transition(color, STATE_RENDER_TARGET)
+        gpu.transition(depth, STATE_DEPTH_WRITE)
+        let bg = s.background
+        let clear = Raw(16)
+            .f32At(0, f32(Int(bg.r)) / 255).f32At(4, f32(Int(bg.g)) / 255).f32At(8, f32(Int(bg.b)) / 255).f32At(12, f32(Int(bg.a)) / 255)
+        let rtv = Raw(8).u64At(0, sp.rtv)
+        let dsv = Raw(8).u64At(0, sp.dsv)
+        let push = Raw(8)
+        self.window(w, h)
+        self.bindScenes(sp)
+        unsafe {
+            let clearColor = method(l, LIST_CLEAR_RENDER_TARGET_VIEW).cast<FnVU64PUP>().read()
+            clearColor(l, sp.rtv, clear.at, 0, null)
+            let clearDepth = method(l, LIST_CLEAR_DEPTH_STENCIL_VIEW).cast<FnVU64UFBUP>().read()
+            clearDepth(l, sp.dsv, 1, 1, 0, 0, null)
+            let targets = method(l, LIST_OM_SET_RENDER_TARGETS).cast<FnVUPIP>().read()
+            targets(l, 1, rtv.at, 0, dsv.at)
+        }
+        // The environment first, at the far plane; then the opaque meshes,
+        // writing depth; then the translucent ones.
+        self.usePipeline(sp.opaque)
+        let bgAt = sp.frame.backgroundAt[index]
+        let back = sp.meshes[SCENE_BACKGROUND.key]
+        if bgAt >= 0 and back != null {
+            self.drawMesh(back, push.i32At(0, sp.frame.sceneAt[index]).i32At(4, bgAt))
+        }
+        for pass in [false, true] {
+            if pass {
+                self.usePipeline(sp.translucent)
+            }
+            for (mi, m) in s.meshes.indexed() {
+                let b = sp.meshes[sp.frame.meshKeys[index][mi]] ?? continue
+                if m.translucent == pass and b.count > 0 {
+                    self.drawMesh(b, push.i32At(0, sp.frame.sceneAt[index]).i32At(4, sp.frame.meshAt[index][mi]))
+                }
+            }
+        }
+        gpu.transition(color, STATE_ALL_SHADER_RESOURCE)
+        for raw in [clear, rtv, dsv, push] {
+            raw.release()
+        }
+        return Ok(())
+    }
+
+    internal fun usePipeline(p: Com?) {
+        let l = gpu.cmd
+        unsafe {
+            let m = method(l, LIST_SET_PIPELINE_STATE).cast<FnVP>().read()
+            m(l, p)
+        }
+    }
+
+    // The scenes' root signature with their table; the heap is the
+    // renderer's, set already.
+    internal fun bindScenes(sp: ScenePipeline) {
+        let l = gpu.cmd
+        unsafe {
+            let root = method(l, LIST_SET_GRAPHICS_ROOT_SIGNATURE).cast<FnVP>().read()
+            root(l, sp.root)
+            let table = method(l, LIST_SET_GRAPHICS_ROOT_DESCRIPTOR_TABLE).cast<FnVUU64>().read()
+            table(l, 2, heapGpu + u64(UI_VIEWS * step))
+        }
+    }
+
+    internal fun drawMesh(b: SceneBuffers, push: Raw) {
+        let l = gpu.cmd
+        let v = Raw(16).u64At(0, b.vertices.address).u32At(8, u32(b.vertices.size)).u32At(12, u32(SCENE_VERTEX_FLOATS * 4))
+        let i = Raw(16).u64At(0, b.indices.address).u32At(8, u32(b.indices.size)).u32At(12, FORMAT_R32_UINT)
+        unsafe {
+            let constants = method(l, LIST_SET_GRAPHICS_ROOT_32BIT_CONSTANTS).cast<FnVUUPU>().read()
+            constants(l, 0, 2, push.at, 0)
+            let vertices = method(l, LIST_IA_SET_VERTEX_BUFFERS).cast<FnVUUP>().read()
+            vertices(l, 0, 1, v.at)
+            let indices = method(l, LIST_IA_SET_INDEX_BUFFER).cast<FnVP>().read()
+            indices(l, i.at)
+            let draw = method(l, LIST_DRAW_INDEXED_INSTANCED).cast<FnVUUUIU>().read()
+            draw(l, u32(b.count), 1, 0, 0, 0)
+        }
+        v.release()
+        i.release()
+    }
+
+    // Copies the drawn scene `gs` into the frame, whose target and scissor
+    // are set.
+    internal fun resolveScene(sp: ScenePipeline, gs: GpuScene) {
+        let l = gpu.cmd
+        self.bindScenes(sp)
+        self.usePipeline(sp.resolve)
+        let box = Raw(12).i32At(0, gs.box.x0).i32At(4, gs.box.y0).i32At(8, gs.scene.supersampling)
+        unsafe {
+            let constants = method(l, LIST_SET_GRAPHICS_ROOT_32BIT_CONSTANTS).cast<FnVUUPU>().read()
+            constants(l, 1, 3, box.at, 0)
+            let draw = method(l, LIST_DRAW_INSTANCED).cast<FnVUUUU>().read()
+            draw(l, 3, 1, 0, 0)
+        }
+        box.release()
+    }
+
+    // Lets go of the scene pipelines; the GPU is idle.
+    internal fun closeScenes() {
+        let sp = scenes ?? return
+        for (_, b) in sp.meshes {
+            release(b.vertices.resource)
+            release(b.indices.resource)
+        }
+        sp.meshes = [:]
+        for o in [sp.records?.resource, sp.color?.resource, sp.depth?.resource, sp.rtvHeap, sp.dsvHeap, sp.opaque, sp.translucent, sp.resolve, sp.root] {
+            release(o)
+        }
+        scenes = null
+    }
+}

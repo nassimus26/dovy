@@ -27,7 +27,7 @@ A `shared class` is simpler to reason about when several fields must change toge
 - **Iteration is weakly consistent.** It never fails and never blocks writers. It sees every element present for the whole iteration once, and may or may not see changes made during it. `snapshot()` gives a plain collection when you need an exact picture.
 - **Memory is reclaimed safely.** Removed nodes are freed through epoch-based reclamation in the runtime, so a reader never touches freed memory.
 - **Elements must be shareable**: values, strings, numbers, immutable data, or `shared class` instances. The compiler rejects a plain `class` instance.
-- **The functions given to `getOrPut`, `compute` and `merge` run at most once per call**, while that key's bin is held. Keep them short: other writers of the same bin wait for them.
+- **The functions given to `getOrPut`, `compute` and `merge` run at most once per call**, while that key's table is held. Keep them short: other writers of the same table wait for them.
 
 The progress terms used below:
 
@@ -36,11 +36,11 @@ The progress terms used below:
 | Wait-free | Every call finishes in a bounded number of its own steps, whatever the other fibers do |
 | Lock-free | Some call always finishes; a call retries only because another one succeeded. No lock is taken, so a fiber descheduled in the middle holds nobody up |
 | Optimistic | A read takes no lock and retries if a write overlapped it |
-| Fine-grained locking | A short internal lock on one small part (one bin of a map), never taken by readers |
+| Fine-grained locking | A short internal lock on one small part (one of the 16 tables of a map), never taken by readers |
 
 ## Concurrent maps and sets
 
-`ConcurrentMap<K, V>` is a hash table of bins. Reads take no lock and write nothing to shared memory. An empty bin is filled with one compare-and-swap; a non-empty bin is changed under that bin's own lock, so writers of different keys rarely meet. `ConcurrentSet<T>` is the same table without values.
+`ConcurrentMap<K, V>` is 16 hash tables; a key's hash says which one holds it. Reads take no lock and write nothing to shared memory, and cost about what a plain `Map`'s do. A write locks the one table its key is in, so writers of different keys rarely meet. `ConcurrentSet<T>` is the same table without values.
 
 ```kotlin dovy
 import sync.{ConcurrentMap, ConcurrentSet, Counter}
@@ -107,7 +107,7 @@ false 2
 
 `ConcurrentSet<T>` has `add` (gives `true` when the element was new), `remove`, `contains`, `count`, `snapshot()` and iteration.
 
-**Costs.** O(1) on average for every operation. Throughput grows with the number of cores as long as fibers touch different keys; a single hot key serializes its writers on its bin. `count` reads a striped counter, O(number of cores).
+**Costs.** O(1) on average for every operation. Throughput grows with the number of cores as long as fibers touch different keys; a single hot key makes its writers take turns. `count` reads a striped counter, O(number of cores).
 
 ## Sorted maps and sets, and the priority queue
 
@@ -269,7 +269,7 @@ stolen [1, 2], owner pops 6 5, left 2
 ## Pitfalls
 
 - **Check-then-act.** Two calls are two atomic steps, not one. Use `putIfAbsent`, `getOrPut`, `merge`, `compute` or `compareAndSet`, which decide and change in one step.
-- **Slow functions inside `getOrPut` and `compute`.** They run while the key's bin is held, so writers of that bin wait. Compute expensive values before, then `putIfAbsent`.
+- **Slow functions inside `getOrPut` and `compute`.** They run while the key's table is held, so writers of that table wait. Compute expensive values before, then `putIfAbsent`.
 - **Changing the map from inside its own `compute`, `merge` or `getOrPut`.** Reading it there is fine, but a change made to the same key from inside the function is overwritten by the function's result when it returns. Compute what you need first, then make one change.
 - **Copy-on-write for write-heavy data.** Every write copies the whole list. A list of a thousand elements written on every request is a thousand copies per request.
 - **Polling an empty queue.** The `sync` queues never park, so a consumer that loops on `pop` burns a core. Use a `Channel` when consumers should wait ([Producers and consumers](21-producer-consumer.md)).

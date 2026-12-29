@@ -54,6 +54,10 @@ pub value DotFeatures(pub vnni512: Bool, pub vnni256: Bool, pub sdot: Bool)
 const POOL_SLOT =
     "call ptr asm sideeffect \"movq dovy_rt_pool_slot@GOTTPOFF(%rip), \$0\\0Amovq %fs:(\$0), \$0\", \"=r,~{dirflag},~{fpsr},~{flags}\"()"
 
+// The thread's slot of the epochs, read as `POOL_SLOT` is.
+const EPOCH_SLOT =
+    "call ptr asm sideeffect \"movq dovy_rt_epoch_slot@GOTTPOFF(%rip), \$0\\0Amovq %fs:(\$0), \$0\", \"=r,~{dirflag},~{fpsr},~{flags}\"()"
+
 // The extension attribute of a narrow integer the C convention widens.
 internal fun ext(t: String, signed: Bool): String {
     let b = intBits(t)
@@ -338,6 +342,27 @@ internal class Module(pub program: Program, pub triple: String, pub dot: DotFeat
         let mask = "-4035225266123964417"
         declare("@llvm.assume", "declare void @llvm.assume(i1 noundef)")
         declare(name, "define internal void $name(ptr %slot, ptr %size, ptr %extra, ptr %retain, ptr %info) #3 {\nentry:\n  %own = alloca ptr, align 8\n  %old = load ptr, ptr %slot, align 8, !tbaa !$slotTag\n  %null = icmp eq ptr %old, null\n  br i1 %null, label %slow, label %head\nhead:\n  %c = load atomic i64, ptr %old monotonic, align 8, !tbaa !$countTag\n  %m = and i64 %c, $mask\n  %unique = icmp eq i64 %m, 1\n  %lp = getelementptr i8, ptr %old, i64 16\n  %len = load i64, ptr %lp, align 8, !tbaa !$lengthTag\n  %cp = getelementptr i8, ptr %old, i64 24\n  %cap = load i64, ptr %cp, align 8, !tbaa !$roomTag\n  %x = ptrtoint ptr %extra to i64\n  %need = add nuw i64 %len, %x\n  %room = icmp ule i64 %need, %cap\n  %none = icmp eq i64 %x, 0\n  %fits = or i1 %room, %none\n  %ok = and i1 %unique, %fits\n  br i1 %ok, label %done, label %slow, !prof !$likely\ndone:\n  ret void\nslow:\n  store ptr %old, ptr %own, align 8\n  call void @\"dovy_rt_list_reserve\"(ptr %own, ptr %size, ptr %extra, ptr %retain, ptr %info)\n  %new = load ptr, ptr %own, align 8\n  %there = icmp ne ptr %new, null\n  %asked = ptrtoint ptr %extra to i64\n  %nothing = icmp eq i64 %asked, 0\n  %known = or i1 %there, %nothing\n  call void @llvm.assume(i1 %known)\n  store ptr %new, ptr %slot, align 8, !tbaa !$slotTag\n  ret void\n}")
+        return name
+    }
+
+    // Entering and leaving an operation on a lock-free collection (chapter
+    // 28.4) without a call, on x86-64 Linux: what the runtime does on a
+    // thread that has a slot, inside no other operation, where the system
+    // has the barrier that spares it one. In a replay no thread has a slot,
+    // and the runtime is called.
+    pub fun epoch(rt: String): String? {
+        let entering = rt == "dovy_rt_epoch_enter"
+        if not poolSlot or program.recorded or not entering and rt != "dovy_rt_epoch_leave" {
+            return null
+        }
+        if entering {
+            declare("dovy_rt_epoch", "@\"dovy_rt_epoch\" = external hidden global i64")
+            declare("dovy_rt_epoch_barrier", "@\"dovy_rt_epoch_barrier\" = external hidden global i8")
+        }
+        runtime(rt, [], null, false)
+        let name = if entering then "@\"dovy.epoch.enter\"" else "@\"dovy.epoch.leave\""
+        let body = if entering then "  %b = load atomic i8, ptr @\"dovy_rt_epoch_barrier\" monotonic, align 1\n  %light = icmp eq i8 %b, 2\n  %sp = getelementptr inbounds i8, ptr %s, i64 8\n  %st = load atomic i64, ptr %sp monotonic, align 8\n  %out = icmp eq i64 %st, 0\n  %ok = and i1 %light, %out\n  br i1 %ok, label %first, label %slow, !prof !$likely\nfirst:\n  %e0 = load atomic i64, ptr @\"dovy_rt_epoch\" seq_cst, align 8\n  br label %try\ntry:\n  %e = phi i64 [ %e0, %first ], [ %now, %try ]\n  %e2 = shl i64 %e, 1\n  %busy = or i64 %e2, 1\n  store atomic i64 %busy, ptr %sp monotonic, align 8\n  fence syncscope(\"singlethread\") seq_cst\n  %now = load atomic i64, ptr @\"dovy_rt_epoch\" seq_cst, align 8\n  %same = icmp eq i64 %now, %e\n  br i1 %same, label %done, label %try, !prof !$likely\n" else "  %d = load i64, ptr %s, align 8\n  %ok = icmp eq i64 %d, 0\n  br i1 %ok, label %last, label %slow, !prof !$likely\nlast:\n  %sp = getelementptr inbounds i8, ptr %s, i64 8\n  store atomic i64 0, ptr %sp release, align 8\n  br label %done\n"
+        declare(name, "define internal void $name() #3 {\nentry:\n  %s = $EPOCH_SLOT\n  %none = icmp eq ptr %s, null\n  br i1 %none, label %slow, label %slot\nslot:\n${body}done:\n  ret void\nslow:\n  call void @\"$rt\"()\n  ret void\n}")
         return name
     }
 

@@ -4913,8 +4913,8 @@ internal fun describeKind(kind: Kind): String = match kind {
 
 // Extensions that could never be called. A member always wins over an
 // extension of the same name, so one on a declared type with such a member
-// is dead; and two of one name whose receivers and bounds are the same up
-// to the names of type parameters are declared twice.
+// is dead; and two of one name and one package whose receivers and bounds
+// are the same up to the names of type parameters are declared twice.
 internal fun Collector.checkExtensions() {
     var names: List<String> = []
     for e in extensionsAt {
@@ -4936,7 +4936,9 @@ internal fun Collector.checkExtensions() {
                 found.add(Problem(e.file, e.tree.starts[e.node], e.tree.ends[e.node], "`${program.adts[adt].name}` already has a member `$name`, so this extension would never be called", "a member always wins over an extension; give the extension another name"))
                 continue
             }
-            let shape = self.extensionShape(def)
+            // Another package may have its own: which one a file sees is for
+            // its imports to say.
+            let shape = "${pkgs.pkgOf(e.file)} ${self.extensionShape(def)}"
             if seen.contains(shape) {
                 found.add(Problem(e.file, e.tree.starts[e.node], e.tree.ends[e.node], "`${def.name}` is declared twice in this package"))
             } else {

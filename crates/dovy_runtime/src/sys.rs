@@ -2153,6 +2153,120 @@ mod pool_slot {
 
 pub use pool_slot::set as pool_slot_set;
 
+/// The current thread's slot of the epochs (`epoch.rs`), null on a thread
+/// that made no operation yet: kept as the worker's, since every read of a
+/// lock-free collection looks it up twice.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod epoch_slot {
+    core::arch::global_asm!(
+        ".section .tbss,\"awT\",@nobits",
+        ".p2align 3",
+        ".globl dovy_rt_epoch_slot",
+        ".hidden dovy_rt_epoch_slot",
+        ".type dovy_rt_epoch_slot, @object",
+        ".size dovy_rt_epoch_slot, 8",
+        "dovy_rt_epoch_slot:",
+        ".zero 8",
+        ".text",
+    );
+
+    #[inline(always)]
+    pub fn get() -> *mut u8 {
+        let v: *mut u8;
+        // SAFETY: reads this thread's slot, as `worker_slot::get`.
+        unsafe {
+            core::arch::asm!(
+                "mov {v}, qword ptr [rip + dovy_rt_epoch_slot@GOTTPOFF]",
+                "mov {v}, qword ptr fs:[{v}]",
+                v = out(reg) v,
+                options(nostack, readonly, preserves_flags),
+            );
+        }
+        v
+    }
+
+    pub fn set(p: *mut u8) {
+        // SAFETY: writes this thread's slot only, as `worker_slot::set`.
+        unsafe {
+            core::arch::asm!(
+                "mov {o}, qword ptr [rip + dovy_rt_epoch_slot@GOTTPOFF]",
+                "mov qword ptr fs:[{o}], {p}",
+                o = out(reg) _,
+                p = in(reg) p,
+                options(nostack, preserves_flags),
+            );
+        }
+    }
+}
+
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+mod epoch_slot {
+    use core::sync::atomic::{AtomicUsize, Ordering};
+
+    /// The key plus one: 0 while there is none.
+    static KEY: AtomicUsize = AtomicUsize::new(0);
+    static MAKING: AtomicUsize = AtomicUsize::new(0);
+
+    #[inline(always)]
+    pub fn get() -> *mut u8 {
+        let k = KEY.load(Ordering::Acquire);
+        if k == 0 { core::ptr::null_mut() } else { super::tls_get(k - 1) }
+    }
+
+    /// Any thread may come first: one makes the key, the others wait.
+    pub fn set(p: *mut u8) {
+        if KEY.load(Ordering::Acquire) == 0 {
+            if MAKING.swap(1, Ordering::AcqRel) == 0 {
+                KEY.store(super::tls_new() + 1, Ordering::Release);
+            }
+            while KEY.load(Ordering::Acquire) == 0 {
+                core::hint::spin_loop();
+            }
+        }
+        super::tls_set(KEY.load(Ordering::Acquire) - 1, p)
+    }
+}
+
+pub use epoch_slot::{get as epoch_get, set as epoch_set};
+
+/// A full barrier on every thread of the process that runs now
+/// (`membarrier`, Linux 4.14): the epochs' rare steps pay for it, and
+/// their frequent ones need none.
+#[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+mod all_threads {
+    use core::ffi::{c_int, c_long};
+
+    unsafe extern "C" {
+        fn syscall(number: c_long, ...) -> c_long;
+    }
+
+    const MEMBARRIER: c_long = if cfg!(target_arch = "x86_64") { 324 } else { 283 };
+    const PRIVATE_EXPEDITED: c_int = 1 << 3;
+    const REGISTER_PRIVATE_EXPEDITED: c_int = 1 << 4;
+
+    /// Asks for it; false where the system has none.
+    pub fn ready() -> bool {
+        // SAFETY: `membarrier` takes a command and flags, and no pointer.
+        unsafe { syscall(MEMBARRIER, REGISTER_PRIVATE_EXPEDITED, 0 as c_int, 0 as c_int) == 0 }
+    }
+
+    pub fn barrier() {
+        // SAFETY: as above.
+        unsafe { syscall(MEMBARRIER, PRIVATE_EXPEDITED, 0 as c_int, 0 as c_int) };
+    }
+}
+
+#[cfg(not(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))))]
+mod all_threads {
+    pub fn ready() -> bool {
+        false
+    }
+
+    pub fn barrier() {}
+}
+
+pub use all_threads::{barrier, ready as barrier_ready};
+
 /// What the system says of this process (chapter 20.10): times in
 /// nanoseconds, sizes in bytes; 0 where the system does not say.
 #[derive(Default)]

@@ -3676,8 +3676,9 @@ fn add_extension(cx: &mut Cx, file: usize, decl: &SyntaxNode, name: String, rang
 
 /// Extensions that could never be called. A member always wins over an
 /// extension of the same name (chapter 3.8), so one on a declared type with
-/// such a member is dead; and two of one name whose receivers and bounds
-/// are the same up to the names of type parameters are declared twice.
+/// such a member is dead; and two of one name and one package whose
+/// receivers and bounds are the same up to the names of type parameters are
+/// declared twice.
 fn check_extensions(cx: &mut Cx) {
     let mut errors = Vec::new();
     let mut dead = Vec::new();
@@ -3685,7 +3686,7 @@ fn check_extensions(cx: &mut Cx) {
     names.sort();
     for name in names {
         let list = &cx.extensions[name];
-        let mut seen: Vec<String> = Vec::new();
+        let mut seen = Vec::new();
         for e in list {
             let def = &cx.hir.funcs[e.func.0 as usize];
             let FuncKind::Extension { recv, .. } = def.kind else { continue };
@@ -3701,7 +3702,9 @@ fn check_extensions(cx: &mut Cx) {
                 dead.push(e.func);
                 continue;
             }
-            let shape = extension_shape(cx, def, recv);
+            // Another package may have its own: which one a file sees is
+            // for its imports to say.
+            let shape = (cx.pkgs.pkg_of(e.file), extension_shape(cx, def, recv));
             if seen.contains(&shape) {
                 errors.push((def.span, format!("`{}` is declared twice in this package", def.name), None));
                 dead.push(e.func);
