@@ -160,7 +160,7 @@
 <tr><td>Dovy code that Python programs should use</td><td>A library with <code>[lib] type = "python"</code> and <code>@Export</code></td><td>A Python call into native code</td></tr>
 <tr><td>Dovy code that C, C++ or Rust should call</td><td><code>@Export("name")</code> with C types</td><td>A direct call</td></tr>
 <tr><td>Dovy code that Go should call</td><td>A C library with <code>[lib] go = "example.com/name"</code>: a Go package is written beside it</td><td>A cgo call</td></tr>
-<tr><td>A Java library</td><td><code>dovy add --java org.apache.pdfbox:pdfbox</code>, then <code>import java "org.apache.pdfbox"</code></td><td>A direct call; strings and lists copied</td></tr>
+<tr><td>A Java library</td><td><code>dovy add --java org.apache.pdfbox:pdfbox</code>, then <code>import java "org.apache.pdfbox"</code></td><td>About a microsecond; strings and lists copied</td></tr>
 <tr><td>Dovy code that Java or Kotlin should call</td><td>A library with <code>[lib] type = "java"</code> and <code>@Export</code>: a jar over Java's Foreign Function and Memory API (<a href="../spec/15-interop.html#155-java">15.5</a>)</td><td>A direct native call from the JVM</td></tr>
 </table></div>
 </details>
