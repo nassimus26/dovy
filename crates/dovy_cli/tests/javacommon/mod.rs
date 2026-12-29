@@ -245,6 +245,13 @@ pub fun fold(n: Int, step: (Int, Span?) -> Int, done: () -> Unit): Int {
 }
 
 @Export
+pub fun pause(ms: Int): Int {
+    let task = async { ms * 2 }
+    sleep(1ms * ms)
+    return await task
+}
+
+@Export
 pub fun counters(n: Int): List<Counter> {
     var out: List<Counter> = []
     for i in 0..<n {
@@ -267,6 +274,10 @@ public class Main {
         Thread t = new Thread(work);
         t.start();
         return t;
+    }
+
+    static long nested(long n) {
+        return n == 0 ? 0 : Textkit.fold(1, (acc, s) -> 1 + nested(n - 1), () -> {});
     }
 
     public static void main(String[] args) throws Exception {
@@ -348,6 +359,41 @@ public class Main {
         } catch (IllegalArgumentException e) {
             System.out.println("threw: " + e.getMessage());
         }
+        // A callback calls its library again: a function, one that waits, one
+        // that fails, an object's method, and a callback within a callback.
+        System.out.println(Textkit.keep(List.of("a", "bb", "cc"), w -> Textkit.add(w.length(), 1) == 3));
+        System.out.println(Textkit.keep(List.of("a", "bb"), w -> Textkit.pause(w.length()) == 4));
+        System.out.println(Textkit.keep(List.of("a", "bb"), w -> {
+            try {
+                return Textkit.boom(w.length() - 1) == 0;
+            } catch (TextkitFailure e) {
+                return false;
+            }
+        }));
+        Counter seen = new Counter(0);
+        System.out.println(Textkit.fold(3, (acc, s) -> seen.add(acc + 1), () -> seen.add(100)) + " " + seen.total());
+        System.out.println(nested(12));
+        try {
+            Textkit.keep(List.of("x"), w -> Textkit.keep(List.of(w + "y"), v -> {
+                throw new IllegalArgumentException("deep " + v);
+            }).isEmpty());
+        } catch (IllegalArgumentException e) {
+            System.out.println("threw: " + e.getMessage());
+        }
+        Thread[] many = new Thread[32];
+        long[] kept = new long[32];
+        for (int i = 0; i < many.length; i++) {
+            final int k = i;
+            many[i] = started(() -> {
+                for (int j = 0; j < 20; j++) {
+                    kept[k] += Textkit.fold(3, (acc, s) -> acc + Textkit.pause(1), () -> {});
+                }
+            }, k % 2 == 0);
+        }
+        for (Thread th : many) {
+            th.join();
+        }
+        System.out.println(Arrays.stream(kept).sum());
     }
 }
 "#;
@@ -381,6 +427,13 @@ this Counter is closed
 [bb, ccc]
 202 done
 threw: no x
+[bb, cc]
+[bb]
+[a]
+7 107
+12
+threw: deep xy
+3840
 ";
 
 /// Compile `PROGRAM` against `jar` and run it.
@@ -501,6 +554,8 @@ pub fn maven_server() -> (u16, Seen) {
             log.lock().unwrap().push((method.clone(), path, body_len, auth));
             let answer: &[u8] = if method == "GET" {
                 b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+            } else if method == "POST" {
+                b"HTTP/1.1 201 Created\r\ncontent-length: 6\r\nconnection: close\r\n\r\n7f-3a\n"
             } else {
                 b"HTTP/1.1 201 Created\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
             };
@@ -584,4 +639,134 @@ pub fn stand_in_ndk(dir: &Path, home: &Path) -> PathBuf {
         std::fs::set_permissions(&clang, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
     dir.join("ndk")
+}
+
+/// Maven Central's bundle of the test project, by `program`: refused until
+/// dovy.toml says what Central asks for, then written signed with a key of
+/// the test's, and sent to a stand-in for the portal. The names in the zip
+/// and the pom, or `None` without gpg.
+#[allow(dead_code)]
+pub fn central_bundle(program: &Path, dir: &Path, project: &Path, home: &Path) -> Option<(Vec<String>, String)> {
+    if cfg!(windows) {
+        // Git's gpg, the one CI's machines have, reads no `C:\` in GNUPGHOME.
+        eprintln!("skipped the bundle: on Windows");
+        return None;
+    }
+    let gnupg = dir.join(format!("central-{}", program.file_stem().unwrap().to_string_lossy()));
+    std::fs::create_dir_all(&gnupg).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&gnupg, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let publish = |args: &[&str], port: u16| {
+        let _ = std::fs::remove_file(project.join("target/release/java/textkit-1.2.0-bundle.zip"));
+        Command::new(program)
+            .args(["publish", "--maven"])
+            .args(args)
+            .current_dir(project)
+            .env("NO_COLOR", "1")
+            .env("JAVA_HOME", home)
+            .env("GNUPGHOME", &gnupg)
+            // What dovyc builds with.
+            .env("DOVY_STD", Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std"))
+            .env("DOVY_PRELUDE", Path::new(env!("CARGO_MANIFEST_DIR")).join("../dovy_hir/src"))
+            .env("DOVY_RUNTIME_DIR", dir.join("runtime/.dovy-build"))
+            .env("DOVY_MAVEN_CENTRAL", format!("http://127.0.0.1:{port}/"))
+            .env("DOVY_MAVEN_USERNAME", "ci")
+            .env("DOVY_MAVEN_PASSWORD", "secret")
+            .env_remove("DOVY_MAVEN_TOKEN")
+            .env_remove("HTTP_PROXY")
+            .env_remove("http_proxy")
+            .env("NO_PROXY", "127.0.0.1")
+            .env("no_proxy", "127.0.0.1")
+            .output()
+            .unwrap()
+    };
+    let toml = project.join("dovy.toml");
+    let plain = std::fs::read_to_string(&toml).unwrap();
+    let out = publish(&["--bundle"], 9);
+    assert!(!out.status.success());
+    assert!(
+        text(&out).contains("Maven Central refuses a library without these") && text(&out).contains("under [lib.java]"),
+        "{}",
+        text(&out)
+    );
+    let key = Command::new("gpg")
+        .args([
+            "--batch",
+            "--passphrase",
+            "",
+            "--quick-gen-key",
+            "dovy-test@example.invalid",
+            "ed25519",
+            "sign",
+            "never",
+        ])
+        .env("GNUPGHOME", &gnupg)
+        .output();
+    let Ok(key) = key else {
+        eprintln!("skipped the bundle: no gpg");
+        return None;
+    };
+    assert!(key.status.success(), "{}", text(&key));
+    write(
+        &toml,
+        &(plain.replace(
+            "[lib]\n",
+            "description = \"Words & spans\"\nlicense = \"MIT OR Apache-2.0\"\nrepository = \"github.com/acme/textkit\"\n\n[lib]\n",
+        ) + "developers = [\"Ada Lovelace <ada@acme.example>\", \"Charles\"]\n"),
+    );
+    let out = publish(&["--bundle"], 9);
+    assert!(out.status.success(), "{}", text(&out));
+    let zip = project.join("target/release/java/textkit-1.2.0-bundle.zip");
+    assert!(text(&out).contains("textkit-1.2.0-bundle.zip"), "{}", text(&out));
+    let bytes = std::fs::metadata(&zip).unwrap().len();
+    let listing = Command::new(home.join("bin/jar")).arg("--list").arg("--file").arg(&zip).output().unwrap();
+    let mut names: Vec<String> =
+        String::from_utf8_lossy(&listing.stdout).lines().filter(|l| !l.ends_with('/')).map(str::to_string).collect();
+    names.sort();
+    for f in ["textkit-1.2.0.jar", "textkit-1.2.0.pom", "textkit-1.2.0-sources.jar", "textkit-1.2.0-javadoc.jar"] {
+        for end in ["", ".md5", ".sha1", ".asc"] {
+            let want = format!("com/acme/textkit/1.2.0/{f}{end}");
+            assert!(names.contains(&want), "{want} is not in {names:?}");
+        }
+        let at = project.join("target/release/java");
+        let verify = Command::new("gpg")
+            .arg("--verify")
+            .arg(at.join(format!("{f}.asc")))
+            .arg(at.join(f))
+            .env("GNUPGHOME", &gnupg)
+            .output()
+            .unwrap();
+        assert!(verify.status.success(), "{f}: {}", text(&verify));
+    }
+    assert_eq!(names.len(), 16, "{names:?}");
+    let pom = std::fs::read_to_string(project.join("target/release/java/textkit-1.2.0.pom")).unwrap();
+    for want in [
+        "<description>Words &amp; spans</description>",
+        "<url>https://github.com/acme/textkit</url>",
+        "<url>https://spdx.org/licenses/Apache-2.0.html</url>",
+        "<email>ada@acme.example</email>",
+        "<connection>scm:git:https://github.com/acme/textkit.git</connection>",
+    ] {
+        assert!(pom.contains(want), "{want} is not in\n{pom}");
+    }
+    let (port, seen) = maven_server();
+    let out = publish(&["--no-build", "--repository", "central"], port);
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(text(&out).contains("as deployment 7f-3a\n") && text(&out).contains("not public yet"), "{}", text(&out));
+    let seen = seen.lock().unwrap();
+    let [(method, path, len, auth)] = &seen[..] else { panic!("{seen:?}") };
+    assert_eq!(
+        (method.as_str(), path.as_str(), auth.as_str()),
+        (
+            "POST",
+            "/api/v1/publisher/upload?name=com.acme:textkit:1.2.0&publishingType=USER_MANAGED",
+            "Bearer Y2k6c2VjcmV0"
+        )
+    );
+    assert!((*len as u64) > bytes / 2, "{len} bytes sent of a {bytes} byte zip");
+    write(&toml, &plain);
+    Some((names, pom))
 }

@@ -741,10 +741,10 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
     if python_module {
         unit.python_module = Some(crate::python::add_extension(&mut unit)?);
     }
-    if let Some(config) = &graph.packages[0].manifest.lib_java {
-        let version =
-            graph.packages[0].manifest.version.as_ref().map_or_else(|| "0.1.0".to_string(), |v| v.to_string());
-        unit.java_lib = Some(crate::java::add_glue(&mut unit, config, &version)?);
+    let top = &graph.packages[0].manifest;
+    if let Some(config) = &top.lib_java {
+        let version = top.version.as_ref().map_or_else(|| "0.1.0".to_string(), |v| v.to_string());
+        unit.java_lib = Some(crate::java::add_glue(&mut unit, top, config, &version)?);
     }
     crate::cimport::add_bindings(&mut unit)?;
     crate::cppbridge::add_bindings(&mut unit)?;

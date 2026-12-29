@@ -334,6 +334,7 @@ internal fun publishCommand(args: List<String>): Int {
     var maven = false
     var repository: String? = null
     var sign = false
+    var bundle = false
     var build = true
     var i = 1
     while i < args.count {
@@ -342,6 +343,8 @@ internal fun publishCommand(args: List<String>): Int {
             maven = true
         } else if a == "--sign" {
             sign = true
+        } else if a == "--bundle" {
+            bundle = true
         } else if a == "--no-build" {
             build = false
         } else if a == "--repository" and i + 1 < args.count {
@@ -363,12 +366,15 @@ internal fun publishCommand(args: List<String>): Int {
         } else if a.startsWith("--index=") {
             index = a.__slice(8, a.byteCount)
         } else {
-            return misused("unexpected `$a`", "usage: dovyc publish [--registry NAME] [--index CLONE] | --maven [--repository URL|DIR] [--sign] [--no-build]")
+            return misused("unexpected `$a`", "usage: dovyc publish [--registry NAME] [--index CLONE] | --maven [--repository URL|DIR|central | --bundle] [--sign] [--no-build]")
         }
         i += 1
     }
+    if bundle and repository != null {
+        return misused("--bundle writes a file; it takes no --repository", "usage: dovyc publish --maven [--repository URL|DIR|central | --bundle] [--sign] [--no-build]")
+    }
     if maven {
-        match publishMaven(".", repository, sign, build) {
+        match publishMaven(".", repository, sign, build, bundle) {
             Ok(said) -> {
                 let _ = fs.stdout().write(said)
                 return 0
@@ -379,8 +385,8 @@ internal fun publishCommand(args: List<String>): Int {
             }
         }
     }
-    if repository != null or sign or not build {
-        return misused("--repository, --sign and --no-build go with --maven", "usage: dovyc publish --maven [--repository URL|DIR] [--sign] [--no-build]")
+    if repository != null or sign or bundle or not build {
+        return misused("--repository, --bundle, --sign and --no-build go with --maven", "usage: dovyc publish --maven [--repository URL|DIR|central | --bundle] [--sign] [--no-build]")
     }
     match publishProject(".", registry, index, offline) {
         Ok(said) -> {

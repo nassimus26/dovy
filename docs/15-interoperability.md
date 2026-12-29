@@ -18,7 +18,7 @@ This guide covers choosing a bridge, calling Python, Python dependencies and thr
 | Dovy code that C, C++ or Rust should call | `@Export("name")` with C types | A direct call |
 | Dovy code that Go should call | A C library with `[lib] go = "example.com/name"`: a Go package is written beside it | A cgo call |
 | A Java library (planned) | `[java-dependencies]`, then `import java "org.apache.pdfbox.pdmodel"` | A native call: the jar is compiled ahead of time by GraalVM Native Image, with no JVM; a JNI call into a JVM inside the program only for libraries Native Image cannot compile |
-| Dovy code that Java or Kotlin should call (planned, Phase 7) | A library with `[lib] type = "java"` and `@Export`: a jar over Java's Foreign Function and Memory API ([15.5](../spec/15-interop.md#155-java)) | A direct native call from the JVM |
+| Dovy code that Java or Kotlin should call | A library with `[lib] type = "java"` and `@Export`: a jar over Java's Foreign Function and Memory API ([15.5](../spec/15-interop.md#155-java)) | A direct native call from the JVM |
 
 ## Calling Python
 
@@ -665,6 +665,65 @@ func main() {
 ```
 
 The Go program's `go.mod` requires `example.com/mathlib` with a `replace` to the `go/mathlib` folder `dovy build` wrote. Calls may come from any goroutine; each runs on a fiber of Dovy's pool.
+
+## Calling Dovy from Java and Kotlin
+
+A project with `[lib] type = "java"` builds a jar that Java and Kotlin use as any other. Its `@Export` functions are static methods, an exported `value` is a record, and a function type takes a lambda.
+
+```toml
+[package]
+name = "textkit"
+version = "1.0.0"
+
+[lib]
+type = "java"
+
+[lib.java]
+group = "com.acme"
+artifact = "textkit"
+```
+
+```kotlin dovy
+@Export
+pub fun keep(words: List<String>, test: (String) -> Bool): List<String> = words.filter(test)
+
+@Export
+pub fun length(word: String): Int = word.count
+```
+
+`dovy build --release` writes `target/release/java/textkit-1.0.0.jar`, which holds the classes and the native library:
+
+```java
+List<String> longer = Textkit.keep(List.of("a", "bb"), w -> Textkit.length(w) > 1);   // [bb]
+```
+
+- An `Err` is thrown as `TextkitException`, a failure as `TextkitFailure`; what a lambda throws comes back to its caller.
+- Any Java thread may call, virtual ones included, and a lambda may call the library again.
+- `release = 17` under `[lib.java]` serves Java 17 to 21 and Android; without it the jar needs Java 22.
+
+`dovy publish --maven` puts the jar, its sources and its Javadoc in your local Maven repository, or in the one `--repository` names.
+
+<details>
+<summary>Publishing on Maven Central</summary>
+
+Say what the library is; Central refuses one without these:
+
+```toml
+[package]
+description = "Splits text into words"
+license = "MIT"
+repository = "github.com/acme/textkit"
+
+[lib.java]
+group = "com.acme"                                  # a namespace you own there
+developers = ["Ada Lovelace <ada@acme.example>"]
+```
+
+Then `dovy publish --maven --bundle` writes one zip of the files signed with `gpg`, to upload yourself, and `dovy publish --maven --repository central` sends it, with a user token in `DOVY_MAVEN_USERNAME` and `DOVY_MAVEN_PASSWORD`. Nothing is public until you press *Publish* on [central.sonatype.com](https://central.sonatype.com).
+
+</details>
+
+More: [Exposing Dovy to Java](../spec/15-interop.md#exposing-dovy-to-java).
 
 ## Native Dovy libraries first
 
