@@ -122,6 +122,7 @@
           <h2><span class="p-grad">Dovy-DB</span></h2>
           <p class="tagline">Every data model, one transaction, any number of nodes.</p>
           <p class="pitch">A transactional database that is relational, document, key-value, vector, geospatial, graph and time series at once, on one node, embedded in your program, or across a self-balancing cluster. Existing PostgreSQL drivers and tools connect to it as they are.</p>
+          <p class="pitch"><a href="dovy-stream.html">Dovy-Stream</a> is the messaging part of Dovy-DB: Kafka clients connect unchanged. It is built on the same storage engine and runs as a server of its own.</p>
         </div>
         <dl class="facts">
           <div><dt>Status</dt><dd><div class="poc-meter"><span class="track"><i style="width:100%"></i></span>Done</div></dd></div>
@@ -204,10 +205,10 @@
     <div class="wrap">
       <div class="product-head">
         <div>
-          <span class="kicker">5.3 · Message broker</span>
+          <span class="kicker">5.3 · Message broker · Part of Dovy-DB</span>
           <h2><span class="p-grad">Dovy-Stream</span></h2>
           <p class="tagline">Kafka's protocol, without the operations burden.</p>
-          <p class="pitch">An event-streaming broker that Kafka producers and consumers connect to unchanged. Topics are partitioned logs on Dovy-DB's write-ahead log, replicated by Raft, rebalanced automatically when nodes come and go, and tiered to object storage.</p>
+          <p class="pitch">Dovy-Stream is the messaging part of <a href="dovy-db.html">Dovy-DB</a>: Kafka clients connect unchanged. It is built on Dovy-DB's storage engine and runs as a server of its own. Topics are partitioned logs on Dovy-DB's write-ahead log, replicated by Raft, rebalanced automatically when nodes come and go, and tiered to object storage.</p>
         </div>
         <dl class="facts">
           <div><dt>Status</dt><dd><div class="poc-meter"><span class="track"><i style="width:100%"></i></span>Done</div></dd></div>
