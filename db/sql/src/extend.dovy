@@ -631,8 +631,8 @@ extend Session {
         var made = List<IndexPart>()
         for p in parts {
             let e = parseExpr(p)?
-            resolve(e, scopeOf(tbl, table))?
             let (x, type) = b.bound(e)?
+            resolve(x, scopeOf(tbl, table))?
             if usesSetting(x) {
                 return Err(SqlError("functions in index expression must be marked IMMUTABLE: name the configuration, as in to_tsvector('english', ...)", "42P17"))
             }
