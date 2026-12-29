@@ -121,6 +121,15 @@ internal fun holdBatches(b: Broker, h: Header, r: Reader): Bytes {
         }
         match heldPart(b, h, topic, index, OP_WRITE) {
             Ok(part) -> {
+                let link = b.link()
+                if link != null and not link.canHold(part.replicaList()) {
+                    work.add(Err(ERR_UNSUPPORTED_VERSION))
+                    continue
+                }
+                if b.topics.get(topic)?.compacted ?? false and not (keylessRecords(batches, topic, index)?.isEmpty ?? false) {
+                    work.add(Err(ERR_INVALID_RECORD))
+                    continue
+                }
                 let raws = batches.map({ it.1 })
                 let sync = b.options.syncWrites
                 let some = batches
