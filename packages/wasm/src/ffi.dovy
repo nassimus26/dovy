@@ -263,6 +263,9 @@ internal unsafe fun giveBack(base: Ptr<u8>, _size: Int) {
 
 internal unsafe fun wordAt(p: Ptr<u8>, at: Int): Int = unsafe { p.offset(at).cast<Int>().read() }
 
+// The 32 bits at `at`, as a number that is not negative.
+internal unsafe fun halfAt(p: Ptr<u8>, at: Int): Int = unsafe { Int(p.offset(at).cast<u32>().read()) }
+
 internal unsafe fun setWord(p: Ptr<u8>, at: Int, v: Int) {
     unsafe { p.offset(at).cast<Int>().write(v) }
 }
