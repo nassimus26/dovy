@@ -1,0 +1,39 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What only a page's workers do (chapter 23.5): the page's tasks go on while
+// they compute, and a cancellation stops them in the middle.
+
+import workers
+
+fun primes(from: Int, to: Int): Int {
+    var found = 0
+    for n in from..<to {
+        var d = 2
+        while d * d <= n and n % d != 0 {
+            d += 1
+        }
+        if n > 1 and d * d > n {
+            found += 1
+        }
+    }
+    return found
+}
+
+fun main() {
+    use pool = workers.Workers(2)
+    let ticking = async {
+        var ticks = 0
+        for _ in 0..<5 {
+            sleep(2ms)
+            ticks += 1
+        }
+        ticks
+    }
+    print("${pool.run { primes(0, 400000) }} ${await ticking}")
+    // The pool has its workers again each time.
+    for _ in 0..<4 {
+        print("stopped ${timeout(30ms, { pool.run { primes(1000000, 1000000000000) } }) == null}")
+    }
+    print("${pool.parMap([10, 100, 1000]) { n -> primes(0, n) }}")
+}

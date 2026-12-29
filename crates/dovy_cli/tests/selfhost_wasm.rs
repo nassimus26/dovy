@@ -93,21 +93,24 @@ fn dovyc_builds_webassembly_as_dovy_does() {
         .expect("node runs");
     assert_eq!(text(&o.stdout), "hello from web\n42\n", "{}", text(&o.stderr));
 
-    // `import js`: the same bindings, modules and loader.
-    let imports = root().join("tests/web/import_js.dovy");
-    dovyc(0, &[], &imports, &dir.join("dovyc/import_js.wasm"));
+    // `import js`: the same bindings, modules and loader; and workers.
+    for name in ["import_js", "workers"] {
+        dovyc(0, &[], &root().join(format!("tests/web/{name}.dovy")), &dir.join(format!("dovyc/{name}.wasm")));
+    }
     let o = Command::new("node")
         .args(["--input-type=module", "-e", "process.exit(typeof WebAssembly.Suspending === 'function' ? 0 : 1)"])
         .status()
         .expect("node runs");
     if o.success() {
-        let o = Command::new("node")
-            .arg(root().join("tests/web/run.mjs"))
-            .arg(dir.join("dovyc/import_js.js"))
-            .output()
-            .expect("node runs");
-        let want = std::fs::read_to_string(root().join("tests/web/import_js.out")).unwrap();
-        assert_eq!(text(&o.stdout), want, "{}", text(&o.stderr));
+        for name in ["import_js", "workers"] {
+            let o = Command::new("node")
+                .arg(root().join("tests/web/run.mjs"))
+                .arg(dir.join(format!("dovyc/{name}.js")))
+                .output()
+                .expect("node runs");
+            let want = std::fs::read_to_string(root().join(format!("tests/web/{name}.out"))).unwrap();
+            assert_eq!(text(&o.stdout), want, "{}", text(&o.stderr));
+        }
     }
 
     let suite = root().join("tests/conformance/run");

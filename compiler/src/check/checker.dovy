@@ -172,6 +172,8 @@ pub class Checker(pub cx: Collected) {
     // The entry points of the remote tasks made, for the manifest and
     // for `cluster.runTask` (`remoteDispatch`).
     pub var remoteEntries: List<RemoteTask> = []
+    // Those of `workers.Workers`, for `workers.runTask`.
+    pub var workerEntries: List<RemoteTask> = []
     // The incremental state, when a session checks (incremental.dovy).
     internal var incr: Incr? = null
     // The fields with a constraint (24.1), found when first asked for, how
@@ -8162,7 +8164,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 }
             }
         }
-        if (name == "run" or name == "spawn" or name == "parMap" or name == "race") and self.isClusterAdt(rt, "Cluster") and rtHas {
+        if (name == "run" or name == "spawn" or name == "parMap" or name == "race") and (self.isClusterAdt(rt, "Cluster") or self.isWorkers(rt)) and rtHas {
             let m = ck.cx.member(rtAdt, name)
             if m != null and m.kind == MEMBER_METHOD {
                 return self.remoteTask(recv, m.id, nameAt, args, start, end, expect)

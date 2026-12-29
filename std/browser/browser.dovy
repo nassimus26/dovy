@@ -58,6 +58,7 @@ const OBJECT: Int = 15
 const FLAG: Int = 16
 const IMPORTED: Int = 17
 const INSTANCE: Int = 18
+const WORKER: Int = 19
 
 @When(os = "web")
 fun page(op: Int, a: Int = 0, b: Int = 0, c: Int = 0): Int = Int(unsafe { dovy_js(i32(op), i32(a), i32(b), i32(c)) })
@@ -259,6 +260,10 @@ pub fun jsImported(file: String): Js {
     let f = file.js()
     return Js(page(IMPORTED, f.handle))
 }
+
+/// A worker with this program in it, for the package `workers`: it starts
+/// when it is given its first work.
+pub fun jsWorker(): Js = Js(page(WORKER))
 
 /// JavaScript's `null`.
 pub fun jsNull(): Js = Js(page(FLAG, -1, 2))

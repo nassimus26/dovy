@@ -52,10 +52,69 @@ async function compile(source) {
   return WebAssembly.compile(source);
 }
 
+// A worker of the package `workers`: this module again, which there loads
+// the program and answers what it is sent (at the end of this file).
+const WORKER = "dovy-worker";
+
+function worker(module, print) {
+  let running = null, last = 0;
+  // How many workers were ended: what one of those still says is not heard.
+  let gone = 0;
+  const waiting = new Map();
+  const ended = (why) => {
+    running = null;
+    gone++;
+    for (const { fail } of waiting.values()) fail(new Error(why));
+    waiting.clear();
+  };
+  async function open() {
+    const threads = globalThis.Worker ? null : await import("node:worker_threads");
+    const at = new URL(import.meta.url), before = gone;
+    const w = threads
+      ? new threads.Worker(at, { workerData: WORKER })
+      : new Worker(at, { type: "module", name: WORKER });
+    const hear = ({ id, value, error, fd, line, status }) => {
+      if (gone !== before) return;
+      if (fd) return print(fd, line);
+      const asked = waiting.get(id);
+      waiting.delete(id);
+      if (value) asked?.done(value);
+      else if (asked) asked.fail(new Error(error));
+      if (threads && waiting.size === 0) w.unref();
+      if (status === undefined) return;
+      w.terminate();
+      ended(`the worker ended with status ${status}`);
+    };
+    const broken = (e) => gone === before && ended(`the worker ended: ${e.message ?? "it could not be loaded"}`);
+    if (threads) {
+      w.on("message", hear).on("error", broken);
+    } else {
+      w.onmessage = (e) => hear(e.data);
+      w.onerror = broken;
+    }
+    w.postMessage({ module });
+    return w;
+  }
+  return {
+    async run(work) {
+      const id = ++last;
+      const answer = new Promise((done, fail) => waiting.set(id, { done, fail }));
+      const w = await (running ??= open());
+      if (waiting.has(id)) w.postMessage({ id, work }, [work.buffer]);
+      w.ref?.();
+      return answer;
+    },
+    stop() {
+      running?.then((w) => w.terminate());
+      ended("the worker was stopped");
+    },
+  };
+}
+
 // The page's side of the package `browser`: the values of the page that the
 // program holds, each by a number that is never used again. What throws
 // gives the number of the error, below zero.
-function page(program, bytes, imported) {
+function page(program, bytes, imported, openWorker) {
   const text = new TextDecoder(), utf8 = new TextEncoder();
   const values = new Map();
   let last = 0;
@@ -113,6 +172,7 @@ function page(program, bytes, imported) {
     /* FLAG */ (a, b) => (a < 0 ? hold([false, true, null, undefined][b]) : +!!v(a)),
     /* IMPORTED */ (a) => hold(imported.get(v(a))),
     /* INSTANCE */ (a, b) => +(v(a) instanceof v(b)),
+    /* WORKER */ () => hold(openWorker()),
   ];
   return {
     dovy_js: (op, a, b, c) => operations[op](a, b, c),
@@ -342,7 +402,7 @@ export async function load(options = {}) {
       const b = bytes().slice(at, at + Number(len));
       program.onmessage?.(isText ? text.decode(b) : b.buffer);
     },
-    ...page(program, bytes, imported),
+    ...page(program, bytes, imported, () => worker(module, print)),
     ...(typeof options.imports === "function" ? options.imports(program) : options.imports),
   };
   // C's library, for a program with C code: what it writes, the time and
@@ -415,4 +475,27 @@ export async function start(options = {}) {
   const program = await load(options);
   program.result = await program.call("main", 0, 0);
   return program;
+}
+
+// In a worker that `worker` opened: the program without its `main`.
+function serve(port, hear) {
+  let program;
+  const answer = async ({ id, work, module }) => {
+    if (module) {
+      const write = (fd, line) => port.postMessage({ fd, line });
+      program = load({ source: module, write }).then(async (p) => (await p.call("dovy_worker"), p));
+      return program.catch((e) => port.postMessage({ error: e.message, status: 70 }));
+    }
+    const p = await program;
+    const value = await globalThis.dovyWorker(work);
+    if (p.status !== null) port.postMessage({ id, error: "the worker's program ended", status: p.status });
+    else port.postMessage({ id, value }, [value.buffer]);
+  };
+  hear(answer);
+}
+const threads = globalThis.process?.getBuiltinModule?.("node:worker_threads");
+if (threads?.workerData === WORKER) {
+  serve(threads.parentPort, (answer) => threads.parentPort.on("message", answer));
+} else if (globalThis.name === WORKER && !globalThis.document) {
+  serve(globalThis, (answer) => { globalThis.onmessage = (e) => answer(e.data); });
 }

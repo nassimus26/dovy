@@ -340,9 +340,10 @@ pub(crate) struct Cx {
     /// The length of each file as written: what lies after it was
     /// generated, and draws no style lints.
     pub written: Vec<usize>,
-    /// The entry points made for remote tasks (chapter 29.4): the key a
+    /// The entry points made for remote tasks (chapter 29.4) and those of
+    /// workers (23.5): the package that sends it, the key a
     /// task is sent under and the function that runs it.
-    pub remote_tasks: Vec<(String, crate::FuncId)>,
+    pub remote_tasks: Vec<(&'static str, String, crate::FuncId)>,
     /// Errors of expansions a generated body asked for: they keep their
     /// own positions, rather than taking the generated body's.
     pub held_diags: Vec<crate::Diagnostic>,

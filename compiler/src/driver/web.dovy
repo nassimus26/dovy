@@ -304,6 +304,10 @@ fun webTypes(program: Program): String {
     let names = webExports(program)
     for i in 0..<min(names.count, program.prototypes.count) {
         let p = program.prototypes[i]
+        // What the loader itself calls.
+        if names[i].startsWith("dovy_") {
+            continue
+        }
         var params: List<String> = []
         for q in p.params {
             // A prototype has the type first (`cDeclare`).

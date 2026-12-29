@@ -124,7 +124,7 @@ WebAssembly is a first-class target, not a port. *(Locked)* No language feature 
 | Memory | Linear memory with Dovy's own allocator and reference counting. Value types stay flat. The WebAssembly garbage-collection extension is not used |
 | Integers | `Int` remains 64-bit. An address is 32-bit for the engine and for C, but a stored reference, a string and a list keep the layout of the 64-bit targets, 8 bytes a reference, so that a program is lowered once and shares its hashes, tables and inline strings with them |
 | Fibers | Fiber progress must follow chapter 11 on every conforming engine. In a page, the runtime uses the engine's stack switching. Under WASI, `dovy` rewrites the linked program of one that has tasks: a function that may wait can leave the stack, its locals kept in the fiber's memory, and go on from there later ([Q22](decisions.md#q22)). **Current deviation (25.10).** In an engine for pages without stack switching, and for a wait inside a function that C or Rust called, a fiber runs the tasks that have not started on its own stack until what it waits for is there: tasks that take turns waiting for each other fail there with a message that says so |
-| Parallelism | One thread by default: fibers interleave but do not run in parallel. With the threads extension, carrier threads map to workers |
+| Parallelism | One thread by default: fibers interleave but do not run in parallel. The package `workers` runs blocks on threads of their own ([23.5](#workers)) |
 | Blocking calls | `fetch`, timers and other asynchronous host APIs park the fiber, so Dovy code stays in direct style with no callbacks and no `await` on promises |
 | Failures | Unwind with the exception-handling extension where available, otherwise by explicit return paths |
 | Size | The runtime is linked selectively: a program that starts no fibers carries no scheduler. Unused code and unused standard-library modules are removed |
@@ -164,7 +164,6 @@ This lets a team write validation, models and business rules once and run them o
 - `--prerender[=WIDTHxHEIGHT]` puts the first frame of a Dovy-UI program in its page (30.7).
 - `size-budget` and `--size-report` count the module compressed with gzip, which is what a visitor downloads.
 - `import js` works in both compilers, as below.
-- Not yet: workers.
 
 ### The page, typed
 
@@ -186,6 +185,35 @@ fun main() {
 - A list of nodes is a `List`, copied when it is read.
 - `js()` gives the object itself, for what `dom` does not have. A declaration of a module that names one of these types gives it (`HTMLElement` is `dom.HTMLElement`).
 - Only what a program uses is in it: one with a form, a canvas and storage is about 60 KB compressed.
+
+### Workers
+
+A page's fibers share its one thread. The package `workers` runs a block on another, a Web Worker, which has the program and a memory of its own:
+
+```kotlin dovy
+import workers
+
+fun joined(words: List<String>): String = words.join("-")
+
+fun main() {
+    use pool = workers.Workers(2)
+    let words = ["a", "worker", "has", "its", "own", "thread"]
+    print(pool.run { joined(words) })
+    print(pool.parMap([[1, 2], [3, 4, 5]]) { list -> list.fold(0) { a, b -> a + b } })
+}
+```
+
+```text
+Ok(a-worker-has-its-own-thread)
+Ok([3, 12])
+```
+
+- `run` gives a `Result<T, WorkerError>`, and `parMap` the values in the items' order or the first error. The caller waits, and the page's other tasks go on. A failure of the block is a `WorkerError` with its message and its stack trace.
+- What a block captures, takes and gives is copied, so it is of the types that cross machines ([29.3](29-distributed-execution.md#293-what-may-cross-machines)). A `var`, a lambda or an object with an identity is an error at the call. A shared object or a value of the top level is each worker's own.
+- A cancellation, by `timeout` or by a scope that ends, stops the block in the middle of its computation, and the worker starts anew.
+- `Workers()` has a worker for each core but one, started at its first block and kept until `close()`. What a block prints goes where the page's does.
+- A block has no page: `document` is not there.
+- On the other targets, whose fibers use every core already, the block runs on the caller's fiber, on copies, so the same program gives the same values. A cancellation is there seen at the block's next wait.
 
 ### JavaScript modules
 

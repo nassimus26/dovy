@@ -75,7 +75,8 @@ fn parks() -> bool {
 }
 
 /// Programs of `tests/conformance/run`, one for each part of the runtime.
-const WAIT: [&str; 26] = [
+const WAIT: [&str; 27] = [
+    "workers",
     "lazy_let",
     "test_clock",
     "fibers",
@@ -242,6 +243,30 @@ fn a_program_imports_modules() {
     assert!(o.status.success(), "{}", text(&o.stderr));
     let o = node("run.mjs", &[out.with_extension("js").to_str().unwrap()], true);
     let want = std::fs::read_to_string(root().join("tests/web/import_js.out")).unwrap();
+    assert_eq!(text(&o.stdout), want, "{}", text(&o.stderr));
+}
+
+/// The package `workers`: a page's tasks go on beside it, and a
+/// cancellation stops a computation. In Node, then in Chrome.
+#[test]
+fn a_program_works_on_other_threads() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("web-workers");
+    if !ready(&dir) || !parks() {
+        return;
+    }
+    let out = dir.join("workers.wasm");
+    let source = root().join("tests/web/workers.dovy");
+    let o = dovy(&["build", "--target", "wasm32-web", "-o", out.to_str().unwrap(), source.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    let program = out.with_extension("js");
+    let want = std::fs::read_to_string(root().join("tests/web/workers.out")).unwrap();
+    let o = node("run.mjs", &[program.to_str().unwrap()], true);
+    assert_eq!(text(&o.stdout), want, "{}", text(&o.stderr));
+    let Some(chrome) = chrome() else {
+        skipped("Chrome is not installed (DOVY_CHROME names it)");
+        return;
+    };
+    let o = node("chrome.mjs", &[chrome.to_str().unwrap(), program.to_str().unwrap()], true);
     assert_eq!(text(&o.stdout), want, "{}", text(&o.stderr));
 }
 

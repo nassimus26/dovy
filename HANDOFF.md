@@ -2357,8 +2357,10 @@ that compares their dumps.
      uses. Components: `compiler/src/driver/wit*.dovy` is the one
      implementation; `dovy` builds it as a tool into `~/.dovy/tools/wit-HASH`
      at the first use (`witimport.rs`), so a change of those files needs a
-     new `dovy`. The tests need `wasmtime` and `wasm-tools` in `PATH`. Left:
-     workers, `crypto` on WASI.
+     new `dovy`. The tests need `wasmtime` and `wasm-tools` in `PATH`. `std/workers`:
+     blocks compiled as the cluster's remote tasks (`check/remote.*`), run by
+     `serve` in `loader.js`, whose copy for dovyc is
+     `compiler/src/driver/web/loader.js`. Left: `crypto` on wasm.
      Known not to pass on wasm: `catch_failure` (the trace has only the
      raise's place), `float_math` (no `lgamma`), `fs_lock` (no files). Was: one renderer interface (front: batching,
      damage, layers, atlas, caches; back end: begin frame, upload, draw

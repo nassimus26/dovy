@@ -1,0 +1,29 @@
+error: a worker's task cannot capture `counter`: its type cannot be copied to a worker
+  --> worker_task.dovy:11:18
+   |
+11 |     _ = pool.run { counter.n }
+   |                  ^^^^^^^^^^^^^
+   |
+help: a worker's task copies what it captures to the worker: capture values of the types of 29.3
+error: a worker's task cannot capture `total`, a `var`
+  --> worker_task.dovy:12:18
+   |
+12 |     _ = pool.run { total + 1 }
+   |                  ^^^^^^^^^^^^^
+   |
+help: the task gets a copy, which the `var` would not follow: `let copy = total` first
+error: a worker's task cannot return `Counter`: it cannot be copied to a worker
+  --> worker_task.dovy:13:18
+   |
+13 |     _ = pool.run { Counter() }
+   |                  ^^^^^^^^^^^^^
+   |
+help: return a value of the types of 29.3
+error: the work of a worker's task is written at the call
+  --> worker_task.dovy:16:14
+   |
+16 |     _ = pool.run(work)
+   |              ^^^
+   |
+help: give it as a trailing block: `pool.run { ... }`
+error: could not compile `worker_task`: 4 errors

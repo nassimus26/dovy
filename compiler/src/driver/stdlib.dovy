@@ -313,6 +313,7 @@ internal lazy let STD_FILES: List<StdFile> = [
     StdFile("validation", "validation/translations.dovy"),
     StdFile("validation", "validation/validation.dovy"),
     StdFile("browser", "browser/browser.dovy"),
+    StdFile("workers", "workers/workers.dovy"),
     StdFile("web", "web/web.dovy"),
     StdFile("web", "web/openapi.dovy"),
     StdFile("xml", "xml/xml.dovy"),

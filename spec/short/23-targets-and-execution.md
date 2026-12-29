@@ -61,7 +61,7 @@ Build for another system from your own machine:
 
 {example}
 
-The build gives the `.wasm` file and the JavaScript that loads it. The `dom` package is the page, with its elements, events and storage. `import js` uses a JavaScript module, or a package of npm that you add with `dovy add --js`. You can use the same rules on the server and in the browser.
+The build gives the `.wasm` file and the JavaScript that loads it. The `dom` package is the page, with its elements, events and storage. `import js` uses a JavaScript module, or a package of npm that you add with `dovy add --js`. The `workers` package runs a long computation on another thread, with `pool.run { ... }`. You can use the same rules on the server and in the browser.
 
 ## On the server and at the edge
 
@@ -69,7 +69,7 @@ The build gives the `.wasm` file and the JavaScript that loads it. The `dom` pac
 
 ## What is not available on WebAssembly
 
-Threads, Python and Java libraries, and raw sockets in a browser. The compiler tells you when your code uses one of them.
+Threads that share memory, Python and Java libraries, and raw sockets in a browser. The compiler tells you when your code uses one of them.
 
 ## 23.6
 

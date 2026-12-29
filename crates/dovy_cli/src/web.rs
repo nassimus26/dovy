@@ -367,6 +367,10 @@ fn with_first_frame(page: &str, title: &str, inner: &str) -> String {
 fn declarations(program: &Program) -> String {
     let mut functions = String::new();
     for (name, p) in exports(program).zip(&program.prototypes) {
+        // What the loader itself calls.
+        if name.starts_with("dovy_") {
+            continue;
+        }
         let params: Vec<String> = p.params.iter().map(|(ty, n)| format!("{n}_: {}", ts_type(ty))).collect();
         functions.push_str(&format!("  {name}({}): {};\n", params.join(", "), ts_type(&p.ret)));
     }
