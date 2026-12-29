@@ -74,10 +74,10 @@ internal fun lexAt(sql: String): Result<(List<Tok>, List<Int>), SqlError> {
         last = i
         if (c >= 48 and c <= 57) or (c == 46 and i + 1 < b.count and Int(b[i + 1]) >= 48 and Int(b[i + 1]) <= 57) {
             var j = i
-            while j < b.count and ((Int(b[j]) >= 48 and Int(b[j]) <= 57) or Int(b[j]) == 46 or Int(b[j]) == 101 or Int(b[j]) == 69 or signsExponent(b, j)) {
+            while j < b.count and ((Int(b[j]) >= 48 and Int(b[j]) <= 57) or Int(b[j]) == 46 or Int(b[j]) == 101 or Int(b[j]) == 69 or signsExponent(b, j) or parts(b, j)) {
                 j += 1
             }
-            out.add(Tok.Num(b.slice(i, j).decodeUtf8() ?? ""))
+            out.add(Tok.Num((b.slice(i, j).decodeUtf8() ?? "").replace("_", "")))
             i = j
             continue
         }
@@ -150,6 +150,9 @@ internal fun lexAt(sql: String): Result<(List<Tok>, List<Int>), SqlError> {
     starts.add(b.count)
     return Ok((out, starts))
 }
+
+// Whether `b[j]` is the `_` of `1_000`, between two digits.
+fun parts(b: Bytes, j: Int): Bool = Int(b[j]) == 95 and j > 0 and j + 1 < b.count and Int(b[j - 1]) >= 48 and Int(b[j - 1]) <= 57 and Int(b[j + 1]) >= 48 and Int(b[j + 1]) <= 57
 
 // Whether byte `j` is the sign of an exponent, as in `1e-3`.
 fun signsExponent(b: Bytes, j: Int): Bool {
@@ -1861,7 +1864,7 @@ internal fun primary(p: Parser): Result<Expr, SqlError> {
             if i != null {
                 return Ok(Expr.Lit(Datum.I(i)))
             }
-            let f = n.toFloat() ?? return Err(SqlError("invalid number $n", "22P02"))
+            let f = floatOf(n) ?? return Err(notFloat(n))
             return Ok(Expr.Lit(Datum.F(f)))
         }
         Tok.Str(s) -> return Ok(Expr.Lit(Datum.S(s)))

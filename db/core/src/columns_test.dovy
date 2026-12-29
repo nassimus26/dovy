@@ -488,3 +488,14 @@ test "a text is read as a float the way PostgreSQL reads it" {
         assert floatOf(t) == null, t
     }
 }
+
+test "a float is written the way PostgreSQL writes it" {
+    for (f, want) in [
+        (1.5, "1.5"), (-0.0, "-0"), (999999999999999.0, "999999999999999"), (1e15, "1e+15"),
+        (123456789012345680.0, "1.2345678901234568e+17"), (-1e308, "-1e+308"), (0.0001, "0.0001"),
+        (0.000012, "1.2e-05"), (-1e-307, "-1e-307"), (5e-324, "5e-324"), (1.0 / 0.0, "Infinity"),
+        (-1.0 / 0.0, "-Infinity"), (0.0 / 0.0, "NaN"),
+    ] {
+        assert floatText(f) == want
+    }
+}
