@@ -195,7 +195,8 @@ fn check(dir: &Path, name: &str, parks: bool, wrong: &mut Vec<String>) {
         let o = node("run.mjs", &[out.with_extension("js").to_str().unwrap()], parks);
         let (got, err) = (text(&o.stdout), text(&o.stderr));
         let failed = run.join(format!("{name}.fail")).exists();
-        if failed {
+        // A page can always wake a program, so none is in a deadlock.
+        if failed && o.status.code() == Some(70) {
             // The message and the trace.
             let want = std::fs::read_to_string(run.join(format!("{name}.fail"))).unwrap();
             let err = err.replace(&format!("{}/", run.display()), "");
@@ -226,6 +227,82 @@ fn a_program_uses_the_page() {
     let o = node("browser.mjs", &[out.with_extension("js").to_str().unwrap()], true);
     let want = std::fs::read_to_string(root().join("tests/web/browser.out")).unwrap();
     assert_eq!(text(&o.stdout), want, "{}", text(&o.stderr));
+}
+
+/// `import js` of files, with TypeScript declarations and without.
+#[test]
+fn a_program_imports_modules() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("web-import-js");
+    if !ready(&dir) || !parks() {
+        return;
+    }
+    let out = dir.join("import_js.wasm");
+    let source = root().join("tests/web/import_js.dovy");
+    let o = dovy(&["build", "--target", "wasm32-web", "-o", out.to_str().unwrap(), source.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    let o = node("run.mjs", &[out.with_extension("js").to_str().unwrap()], true);
+    let want = std::fs::read_to_string(root().join("tests/web/import_js.out")).unwrap();
+    assert_eq!(text(&o.stdout), want, "{}", text(&o.stderr));
+}
+
+/// A package of npm's, here a folder of the project's, so that nothing is
+/// fetched: added, locked, bound, loaded and removed.
+#[test]
+fn a_project_uses_a_package_of_npm() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("web-npm");
+    if !ready(&dir) || !parks() {
+        return;
+    }
+    if !Command::new(if cfg!(windows) { "npm.cmd" } else { "npm" })
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+    {
+        skipped("npm does not run");
+        return;
+    }
+    let project = dir.join("project");
+    let _ = std::fs::remove_dir_all(&project);
+    for (path, of) in [
+        ("dovy.toml", "[package]\nname = \"boxes\"\nversion = \"0.1.0\"\nedition = \"2026\"\n"),
+        (
+            "src/main.dovy",
+            "import js \"@acme/box\" as box\n\nfun main() {\n    let b = box.Box.new(2.0, box.Style(\"red\"))\n    print(\"${b.area} ${b.style.color} ${box.mode}\")\n}\n",
+        ),
+        (
+            "npm/box/package.json",
+            r#"{ "name": "@acme/box", "version": "1.2.3", "license": "MIT", "type": "module", "exports": { ".": { "types": "./types/index.d.ts", "import": "./index.js" } } }"#,
+        ),
+        (
+            "npm/box/index.js",
+            "import { square } from \"./square.js\";\nexport const mode = process.env.NODE_ENV;\nexport class Box {\n  constructor(side, style) { this.side = side; this.style = style; }\n  get area() { return square(this.side); }\n}\n",
+        ),
+        ("npm/box/square.js", "export const square = (n) => n * n;\n"),
+        (
+            "npm/box/types/index.d.ts",
+            "export declare const mode: string;\nexport interface Style { color: string; width?: number }\nexport declare class Box {\n  constructor(side: number, style: Style);\n  side: number;\n  readonly style: Style;\n  get area(): number;\n}\n",
+        ),
+    ] {
+        let at = project.join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, of).unwrap();
+    }
+    let here = |args: &[&str]| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_dovy"));
+        let o = c.args(args).current_dir(&project).env("NO_COLOR", "1").output().expect("dovy runs");
+        assert!(o.status.success(), "{args:?}: {}", text(&o.stderr));
+        text(&o.stderr)
+    };
+    let said = here(&["add", "--js", "--path", "npm/box"]);
+    assert_eq!(said, "Added js @acme/box npm/box\n  use  import js \"@acme/box\"\n");
+    let lock = std::fs::read_to_string(project.join("dovy.lock")).unwrap();
+    assert!(lock.contains("kind     = \"npm\"\nname     = \"@acme/box\""), "{lock}");
+    here(&["build", "--target", "wasm32-web", "--release", "-o", "out/boxes.wasm"]);
+    let o = node("run.mjs", &[project.join("out/boxes.js").to_str().unwrap()], true);
+    assert_eq!(text(&o.stdout), "4 red production\n", "{}", text(&o.stderr));
+    assert_eq!(here(&["remove", "--js", "@acme/box"]), "Removed js @acme/box\n");
+    let lock = std::fs::read_to_string(project.join("dovy.lock")).unwrap();
+    assert!(!lock.contains("npm"), "{lock}");
 }
 
 #[test]

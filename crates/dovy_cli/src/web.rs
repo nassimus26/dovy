@@ -35,11 +35,12 @@ pub fn link(
     object: &Path,
     runtime: &Path,
     output: &Path,
-    name: &str,
+    unit: &crate::project::Unit,
     program: &Program,
     release: bool,
     libs: &[String],
 ) -> Result<(), String> {
+    let name = unit.name.as_str();
     let mut cmd = crate::toolchain::wasm_ld()?;
     // Nothing starts the module by itself; what the page does not define
     // is an import, and a call whose types differ from the function's is
@@ -60,7 +61,14 @@ pub fn link(
     cmd.arg(runtime).arg("-o").arg(output);
     run(cmd)?;
     let file = output.file_stem().and_then(|s| s.to_str()).unwrap_or(name);
-    write(&output.with_extension("js"), &loader(file))?;
+    if !unit.js.files.is_empty() {
+        let to = output.with_file_name(format!("{file}.modules"));
+        std::fs::create_dir_all(&to).map_err(|e| format!("cannot create {}: {e}", to.display()))?;
+        for f in &unit.js.files {
+            std::fs::copy(unit.js.dir.join(f), to.join(f)).map_err(|e| format!("cannot copy the module {f}: {e}"))?;
+        }
+    }
+    write(&output.with_extension("js"), &loader(file, &unit.js.first))?;
     write(&output.with_extension("d.ts"), &declarations(program))?;
     write(&output.with_extension("html"), &page(name, file))
 }
@@ -138,8 +146,11 @@ fn exports(program: &Program) -> impl Iterator<Item = &str> {
 }
 
 /// The loader's module, for the program in `<file>.wasm` beside it.
-fn loader(file: &str) -> String {
-    include_str!("../../dovy_runtime_web/src/loader.js").replace("__DOVY_NAME__", &js_text(file))
+fn loader(file: &str, modules: &[String]) -> String {
+    let modules: Vec<String> = modules.iter().map(|m| format!("\"{}\"", js_text(m))).collect();
+    include_str!("../../dovy_runtime_web/src/loader.js")
+        .replace("__DOVY_NAME__", &js_text(file))
+        .replace("/* __DOVY_MODULES__ */", &modules.join(", "))
 }
 
 fn js_text(s: &str) -> String {

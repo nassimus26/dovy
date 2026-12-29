@@ -187,6 +187,7 @@ Dependencies are packages of the registry, Git repositories with semver tags, or
 | Command | What it does |
 |---|---|
 | `dovy add postgres` | Adds the newest version of a registry package (`dovy search <words>` finds them) |
+| `dovy add --js chart.js` | Adds a package of npm for a page, for `import js` ([15](15-interoperability.md#calling-javascript)) |
 | `dovy add github.com/acme/orm@0.9` | Adds a dependency (`--path ../lib` for a local one, `--dev` for tests only, `--optional` for one a feature enables) |
 | `dovy remove orm` | Removes a dependency |
 | `dovy update [names]` | Moves to the newest versions the requirements allow |

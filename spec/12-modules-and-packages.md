@@ -487,7 +487,8 @@ concurrent = ["net/http.Client"]                    # optional: Go types documen
 "example.com/mathx"      = { path = "go/mathx" }    # a local module
 
 [js-dependencies]
-chart = "npm:chart.js@4.4"                          # for wasm32-web only
+"chart.js" = "^4.4"                                 # a package of npm, for wasm32-web only (23.5)
+shapes     = { path = "js/shapes" }                 # a local one
 ```
 
 ### Where each kind comes from
@@ -500,7 +501,7 @@ chart = "npm:chart.js@4.4"                          # for wasm32-web only
 | Java | Maven Central or other Maven repositories | Coordinates resolve with their transitive dependencies using Maven's own mediation rules, so a library gets the versions it was tested with. Jars are verified against the repository's checksums, and against signatures where published |
 | Rust | crates.io, another Cargo registry, Git or a path | Resolved by Cargo's resolver and built by Cargo with the toolchain `[rust]` pins, all crates of the program into one static library with the bridge `dovy` generates for the items the program uses ([15.4](15-interop.md#154-rust)). An entry takes Cargo's own keys: `version`, `features`, `default-features`, `git` with `tag`, `branch` or `rev`, `path`, `registry`, `package` for a renamed crate |
 | Go | The Go module proxy (`GOPROXY`, proxy.golang.org by default), a version-control host, or a path | Resolved and built by the Go toolchain with minimal version selection, all Go packages of the program into one cgo archive with the bridge `dovy` generates ([15.11](15-interop.md#1511-go)). A value is a module version (`"v1.6.0"`) or `{ version = ... }`, `{ path = ... }` for a local module. `[go] version` pins the Go release, `[go] instantiate` names the instances of generic functions and types to bind. Checksums are `[[foreign]]` entries of kind `go` in `dovy.lock`; `dovy vendor` copies the modules into `vendor/go` |
-| JavaScript | npm | For `wasm32-web`: modules are resolved and bundled with the generated loader |
+| JavaScript | npm, or a path | For `wasm32-web`: resolved by npm, pinned with their hashes, and copied beside the generated loader ([23.5](23-targets-and-execution.md#javascript-modules)) |
 
 - **One step.** `dovy add --<kind> <name>` adds any of these: it writes the entry, pins the interpreter or toolchain the kind needs when the manifest has none, resolves, locks, builds or installs, and makes the typed bindings, and prints the `import` to write. Editing `dovy.toml` by hand and building does the same. The kinds are `--c` (vcpkg by default; `--conan`, `--git`, `--url` and `--system` choose another source), `--python`, `--rust`, `--java` and `--js`.
 - **Native replacements.** Any foreign entry may carry `native`: the name of the Dovy package that serves it (written by `dovy add`, [15.10](15-interop.md#1510-native-dovy-libraries-first)), `"only"` to refuse the foreign library for anything the native one lacks, or `false` to keep the foreign library. The foreign library is then installed only for the names the program uses that the native package does not cover.

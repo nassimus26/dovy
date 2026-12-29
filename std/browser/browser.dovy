@@ -56,6 +56,8 @@ const SAME: Int = 13
 const MODULE: Int = 14
 const OBJECT: Int = 15
 const FLAG: Int = 16
+const IMPORTED: Int = 17
+const INSTANCE: Int = 18
 
 @When(os = "web")
 fun page(op: Int, a: Int = 0, b: Int = 0, c: Int = 0): Int = Int(unsafe { dovy_js(i32(op), i32(a), i32(b), i32(c)) })
@@ -138,6 +140,12 @@ pub shared class Js(internal handle: Int) : Closeable, ToJs {
         return made(page(CALL, handle, 0, list.handle))
     }
 
+    /// Calls it, a function, with `self_` as its `this`.
+    pub fun applyTo(self_: Js, args: List<any ToJs> = []): Result<Js, JsError> {
+        let list = jsArray(args)
+        return made(page(CALL, handle, self_.handle, list.handle))
+    }
+
     /// `new` on it, a class.
     pub fun construct(args: List<any ToJs> = []): Result<Js, JsError> {
         let list = jsArray(args)
@@ -182,6 +190,10 @@ pub shared class Js(internal handle: Int) : Closeable, ToJs {
 
     /// Whether both are the same value (`===`).
     pub fun same(other: Js): Bool = page(SAME, handle, other.handle) == 1
+
+    /// JavaScript's `instanceof`: whether this is an object of the class
+    /// `of`, such as `window().get("HTMLInputElement")`.
+    pub fun isA(of: Js): Bool = page(INSTANCE, handle, of.handle) == 1
 }
 
 extend String : ToJs {
@@ -240,6 +252,19 @@ pub fun jsModule(address: String): Result<Js, JsError> {
     let a = address.js()
     return Js(page(MODULE, a.handle)).settled()
 }
+
+/// The module that `import js` names and the build put at `file`; it was
+/// loaded before the program started. For the bindings (`jsbridge`).
+pub fun jsImported(file: String): Js {
+    let f = file.js()
+    return Js(page(IMPORTED, f.handle))
+}
+
+/// JavaScript's `null`.
+pub fun jsNull(): Js = Js(page(FLAG, -1, 2))
+
+/// JavaScript's `undefined`.
+pub fun jsUndefined(): Js = Js(page(FLAG, -1, 3))
 
 /// The answer to a request of `fetch`.
 pub class FetchResponse(pub js: Js) {

@@ -88,7 +88,7 @@ fun webExports(program: Program): List<String> {
 
 // Link `objects` with `runtime` into `output`, and for a page write what
 // goes beside it (`link`, `link_wasi`).
-pub fun linkWasm(program: Program, name: String, objects: List<String>, runtime: String, output: String, triple: String, release: Bool, libs: List<String>): Result<Unit, String> {
+pub fun linkWasm(program: Program, name: String, js: JsModules, objects: List<String>, runtime: String, output: String, triple: String, release: Bool, libs: List<String>): Result<Unit, String> {
     let wasi = targetOs(triple) == "wasi"
     var args = wasmLinker(triple)?
     if wasi {
@@ -128,7 +128,22 @@ pub fun linkWasm(program: Program, name: String, objects: List<String>, runtime:
     }
     let base = webBase(output)
     let file = jsText(partsOf(base).last ?? name)
-    writeWeb("$base.js", WEB_LOADER.replace("__DOVY_NAME__", file))?
+    if not js.files.isEmpty {
+        let to = "$base.modules"
+        match fs.createDir(to, parents = true) {
+            Err(e) -> return Err("cannot create $to: ${e.message}")
+            else   -> {}
+        }
+        for f in js.files {
+            let copied = fs.readBytes(joinPath(js.dir, f)).andThen { fs.writeBytes(joinPath(to, f), it) }
+            match copied {
+                Err(e) -> return Err("cannot copy the module $f: ${e.message}")
+                else   -> {}
+            }
+        }
+    }
+    let modules = js.first.map { "\"${jsText(it)}\"" }.join(", ")
+    writeWeb("$base.js", WEB_LOADER.replace("__DOVY_NAME__", file).replace("/* __DOVY_MODULES__ */", modules))?
     writeWeb("$base.d.ts", webTypes(program))?
     let title = name.replace("&", "&amp;").replace("<", "&lt;")
     return writeWeb("$base.html", WEB_PAGE.replace("__DOVY_TITLE__", title).replace("__DOVY_NAME__", file))

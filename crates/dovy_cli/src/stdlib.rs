@@ -118,6 +118,7 @@ const FILES: &[(&str, &str, &str)] = &[
     ("http", "http/websocket.dovy", include_str!("../../../std/http/websocket.dovy")),
     ("http.compat.httpx", "http/compat/httpx.dovy", include_str!("../../../std/http/compat/httpx.dovy")),
     ("http.compat.requests", "http/compat/requests.dovy", include_str!("../../../std/http/compat/requests.dovy")),
+    ("jsbridge", "jsbridge/jsbridge.dovy", include_str!("../../../std/jsbridge/jsbridge.dovy")),
     ("json", "json/json.dovy", include_str!("../../../std/json/json.dovy")),
     ("json", "json/broken.dovy", include_str!("../../../std/json/broken.dovy")),
     ("json", "json/patch.dovy", include_str!("../../../std/json/patch.dovy")),

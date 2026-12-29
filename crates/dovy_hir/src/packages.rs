@@ -545,10 +545,10 @@ fn foreign_import(
         && f.lang != "proto"
         && f.lang != "go"
         && f.lang != "rust"
+        && f.lang != "js"
     {
         let what = match f.lang.as_str() {
             "java" => "Java",
-            "js" => "JavaScript",
             _ => {
                 cx.error(
                     file,
@@ -589,6 +589,8 @@ fn foreign_import(
                             format!("the Go package \"{}\"", f.target)
                         } else if f.lang == "rust" {
                             format!("the Rust module \"{}\"", f.target)
+                        } else if f.lang == "js" {
+                            format!("the JavaScript module \"{}\"", f.target)
                         } else {
                             format!("the OpenAPI document \"{}\"", f.target)
                         },
@@ -622,6 +624,12 @@ fn foreign_import(
             f.target_range,
             format!("the Rust module `{}` was not read", f.target),
             Some("`import rust` is compiled by the `dovy` command, which reads the crate with Cargo".into()),
+        ),
+        None if f.lang == "js" => cx.error(
+            file,
+            f.target_range,
+            format!("the JavaScript module `{}` was not read", f.target),
+            Some("`import js` is compiled by the `dovy` command, which reads the module with Node".into()),
         ),
         None if f.lang == "openapi" => cx.error(
             file,

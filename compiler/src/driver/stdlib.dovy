@@ -103,6 +103,7 @@ internal lazy let STD_FILES: List<StdFile> = [
     StdFile("http", "http/websocket.dovy"),
     StdFile("http.compat.httpx", "http/compat/httpx.dovy"),
     StdFile("http.compat.requests", "http/compat/requests.dovy"),
+    StdFile("jsbridge", "jsbridge/jsbridge.dovy"),
     StdFile("json", "json/json.dovy"),
     StdFile("json", "json/broken.dovy"),
     StdFile("json", "json/patch.dovy"),

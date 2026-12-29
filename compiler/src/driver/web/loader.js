@@ -18,6 +18,8 @@
 // Integration does.
 
 const NAME = "__DOVY_NAME__";
+// The modules the program names with `import js`, in the folder beside it.
+const MODULES = [/* __DOVY_MODULES__ */];
 
 /** What ends a program: a call into it is rejected with this. */
 export class DovyExit extends Error {
@@ -53,7 +55,7 @@ async function compile(source) {
 // The page's side of the package `browser`: the values of the page that the
 // program holds, each by a number that is never used again. What throws
 // gives the number of the error, below zero.
-function page(program, bytes) {
+function page(program, bytes, imported) {
   const text = new TextDecoder(), utf8 = new TextEncoder();
   const values = new Map();
   let last = 0;
@@ -108,7 +110,9 @@ function page(program, bytes) {
     /* SAME */ (a, b) => +(v(a) === v(b)),
     /* MODULE */ (a) => hold(import(new URL(v(a), globalThis.document?.baseURI ?? import.meta.url))),
     /* OBJECT */ () => hold({}),
-    /* FLAG */ (a, b) => (a < 0 ? hold(b === 1) : +!!v(a)),
+    /* FLAG */ (a, b) => (a < 0 ? hold([false, true, null, undefined][b]) : +!!v(a)),
+    /* IMPORTED */ (a) => hold(imported.get(v(a))),
+    /* INSTANCE */ (a, b) => +(v(a) instanceof v(b)),
   ];
   return {
     dovy_js: (op, a, b, c) => operations[op](a, b, c),
@@ -128,6 +132,8 @@ function page(program, bytes) {
 export async function load(options = {}) {
   const module = await compile(options.source);
   const parks = options.parks !== false && "Suspending" in WebAssembly && "promising" in WebAssembly;
+  const imported = new Map();
+  for (const file of MODULES) imported.set(file, await import(new URL(`./${NAME}.modules/${file}`, import.meta.url)));
   const text = new TextDecoder(), utf8 = new TextEncoder();
   let x, sp, top, timer;
   let depth = 0;
@@ -336,7 +342,7 @@ export async function load(options = {}) {
       const b = bytes().slice(at, at + Number(len));
       program.onmessage?.(isText ? text.decode(b) : b.buffer);
     },
-    ...page(program, bytes),
+    ...page(program, bytes, imported),
     ...(typeof options.imports === "function" ? options.imports(program) : options.imports),
   };
   // C's library, for a program with C code: what it writes, the time and

@@ -40,11 +40,12 @@ pub fun updateProject(start: String, names: List<String>, offline: Bool): Result
     }
     cLibraries(root, cDeps, how)?
     pyEnvironment(root, g, offline, names, hostTargetName())?
+    let _ = jsInstall(root, names, offline)?
     let after = readLockOf(root) ?? ""
     for f in parseForeign(after)? {
         var found: Foreign? = null
         for o in foreignBefore {
-            if found == null and o.name == f.name and o.source == f.source {
+            if found == null and o.name == f.name and (o.source == f.source or f.kind == "npm" and o.kind == "npm") {
                 found = o
             }
         }
@@ -64,6 +65,12 @@ pub fun updateProject(start: String, names: List<String>, offline: Bool): Result
                 printError(
                     "Updated the Python interpreter ${old.version ?? ""} -> ${f.version ?? ""}",
                 )
+            }
+        } else if f.kind == "npm" {
+            if old == null {
+                printError("Added JavaScript package ${f.name} ${f.version ?? ""}")
+            } else if old.version != f.version {
+                printError("Updated JavaScript package ${f.name} ${old.version ?? ""} -> ${f.version ?? ""}")
             }
         } else if old == null {
             printError("Added C library ${f.name} ${foreignLabel(f)}")

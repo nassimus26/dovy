@@ -2,13 +2,14 @@
 
 Dovy works with the code that already exists, and a library of another language is as easy to use as a Dovy package: one command adds it, one `import` uses it, with types the compiler checks. C libraries are called directly, with no glue code; Python modules are imported like Dovy packages, with a pinned interpreter shipped with the program; Rust crates are added by name and called safely, with no C layer written by anyone; Go packages are imported by their path and compiled into the program by the Go toolchain. Where Dovy has its own rewrite of a library, such as its deep-learning stack for PyTorch or `learn` for scikit-learn, the program gets the native one by itself. Dovy code can also be exported: as a Python extension module, or as C functions that C, C++, Rust or Go call.
 
-This guide covers choosing a bridge, calling Python, Python dependencies and threads, writing Python modules in Dovy, moving Python code to Dovy, calling C (functions, headers, structs, callbacks, memory), calling Rust, calling Go and Go calling Dovy, native Dovy libraries, and the pitfalls of each, with complete programs. The C programs are part of the compiler's test suite and print what is shown. The Python programs need a Python interpreter, so they are shown with the output of a run with CPython 3.12 and are checked by the interop tests.
+This guide covers choosing a bridge, calling Python, Python dependencies and threads, writing Python modules in Dovy, moving Python code to Dovy, calling C (functions, headers, structs, callbacks, memory), calling JavaScript, calling Rust, calling Go and Go calling Dovy, native Dovy libraries, and the pitfalls of each, with complete programs. The C programs are part of the compiler's test suite and print what is shown. The Python programs need a Python interpreter, so they are shown with the output of a run with CPython 3.12 and are checked by the interop tests.
 
 ## Choosing a bridge
 
 | You have | Use | Cost per call |
 |---|---|---|
 | A Python library (NumPy, pandas, an SDK) | `dovy add --python pandas`, then `import py "pandas"` | A Python call: microseconds; data converted or lent |
+| A JavaScript module, in a page | `dovy add --js date-fns`, then `import js "date-fns"` | A call through the page |
 | A Rust crate | `dovy add --rust serde_json`, then `import rust "serde_json"` | A direct call |
 | A library Dovy has rewritten (PyTorch, scikit-learn, psycopg, `requests`, Rust's `regex`) | The same `dovy add` and `import`: the native Dovy library is used | None: it is Dovy code |
 | Python code you own and want faster or typed | `dovy migrate --from python`, function by function | None once moved |
@@ -490,6 +491,37 @@ fun main() {
 ```text
 0
 ```
+
+## Calling JavaScript
+
+In a page (`--target wasm32-web`), `import js` uses an ES module: a file of your project, or a package of npm.
+
+```kotlin
+import js "./shapes.js"
+import js "date-fns" as dates
+
+fun main() {
+    print(shapes.area(2.5, 4.0))
+    print(dates.isWeekend(browser.window().get("Date").construct().orFail("no date")))
+}
+```
+
+```console
+$ dovy add --js date-fns                          # a package of npm
+$ dovy build --target wasm32-web app.dovy
+```
+
+The types come from TypeScript's declarations: `shapes.d.ts` beside the file, or those of the package. `number` is `f64`, `T | null` is `T?`, a `Promise` is waited for and gives a `Result`, a class is a class (`shapes.Shape.new("round")`), and a function you pass is called back.
+
+<details><summary>Read more</summary>
+
+- A module without declarations works too: its functions take any value and give a `Js`, the type of the `browser` package that holds a value of JavaScript.
+- What JavaScript throws is a failure with the function's name; a rejected promise is an `Err`.
+- The build copies every module the program reaches into `app.modules/`, beside `app.js`. Serve the folder as it is: no bundler is needed.
+- npm resolves the packages, and `dovy.lock` pins each with its hash. Node 22 or later must be installed.
+- A package with only a CommonJS build can't be loaded by a page; `dovy` says so. Many have an ES module build under another name, such as `lodash-es`.
+
+</details>
 
 ## Calling Rust
 

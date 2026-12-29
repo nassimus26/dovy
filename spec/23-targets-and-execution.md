@@ -145,7 +145,7 @@ fun showUser(id: Int) {
 
 - `dovy build --target wasm32-web` produces the `.wasm` file, a JavaScript loader and TypeScript declarations for every `@Export`.
 - The `browser` package reaches everything the page has: `Js` holds a value of JavaScript, with `get`, `set`, `call`, `construct` and `on` for events; `settled()` waits for a promise while other tasks run; `jsFunction` makes a function JavaScript calls, on a fiber of its own, so it gets a promise back; `jsModule` loads a module; `fetch` is the browser's. What JavaScript throws is a `JsError`. (`web` is the package of controllers, 24.5.) Typed bindings, generated from the interface definitions of browser APIs, are planned on top of it.
-- `import js "./chart.js" as chart` imports a JavaScript module; its values are `dyn` unless TypeScript declarations are present.
+- `import js "./chart.js" as chart` imports a JavaScript module, and `import js "chart.js"` a package of npm; its values are `Js` unless TypeScript declarations are present ("JavaScript modules" below).
 - Strings, lists and values cross the boundary by copy; large numeric buffers are shared as typed-array views.
 
 This lets a team write validation, models and business rules once and run them on the server natively and in the browser.
@@ -161,7 +161,48 @@ This lets a team write validation, models and business rules once and run them o
 - It needs LLVM's `clang` and `wasm-ld`, found on `PATH`, in Homebrew's `lld`, or in a Rust toolchain; `DOVY_WASM_LD` names another. Releases of `dovy` after 0.5.0 carry the runtime (`crates/dovy_runtime_web`); one built from source does when `DOVY_RUNTIME_TARGETS` lists `wasm32-unknown-unknown`.
 - `--prerender[=WIDTHxHEIGHT]` puts the first frame of a Dovy-UI program in its page (30.7).
 - `size-budget` and `--size-report` count the module compressed with gzip, which is what a visitor downloads.
-- Not yet: typed bindings to browser APIs, `import js`, workers.
+- `import js` works in both compilers, as below.
+- Not yet: typed bindings to browser APIs, workers.
+
+### JavaScript modules
+
+```kotlin
+import js "./shapes.js"
+import js "date-fns" as dates
+
+fun main() {
+    print(shapes.area(2.5, 4.0))
+    let shape = shapes.Shape.new("round")
+    shape.setOnresize { count, what -> print("$what: $count") }
+}
+```
+
+`import js "TARGET" [as NAME]` binds an ES module: a file of the project, named from the file that imports it, or a package of npm that `[js-dependencies]` lists. The name is the last part of the target up to its first dot. Two files in different directories may not import one relative target.
+
+**The types** come from TypeScript's declarations: `shapes.d.ts` beside the file, those a package has, or those of its `@types` package.
+
+| TypeScript | Dovy |
+|---|---|
+| `number`, `bigint`, `string`, `boolean` | `f64`, `Int`, `String`, `Bool` |
+| `T[]`, `Record<string, T>`, `Uint8Array` | `List<T>`, `Map<String, T>`, `Bytes` |
+| `T \| null`, `T \| undefined`, an optional parameter | `T?`, with `null` as its default |
+| `Promise<T>` a function gives | `Result<T, JsError>`: the call waits for it, while other tasks run |
+| `...rest: T[]` | `rest: T...` |
+| `(a: A) => B` as a parameter | a `shared` lambda, called on a fiber of its own |
+| a class, or an interface with methods | a class that holds the JavaScript object: `C.new(...)`, methods, properties, `setX(...)` for one that can be written, `js()` for the object itself, `C.of(value)` for a value that may be one |
+| `class B extends A` | `B` below `A`: a `B` goes where an `A` is asked for |
+| an interface with properties only | a `value`, copied each way |
+| anything else, such as a type with parameters | `Js`; a parameter takes any `ToJs` |
+
+Overloads are one function: a parameter or a result they do not agree on is `Js`. A name that is a word of Dovy's ends in `_`. Without declarations every function takes and gives `Js`. `module_` is the module itself, for what is not bound.
+
+**What JavaScript throws** in a call is a failure of the program with the function's name and the message, and so is a value of another type than declared. A promise that is rejected is the `Err` of its call.
+
+**Packages.** `dovy add --js chart.js[@4]`, or `--js --path js/shapes` for a folder with a `package.json`, writes `[js-dependencies]`, with the `@types` package when the package has no types of its own; `dovy remove --js` takes it out. A version is a range as npm reads it. npm resolves them; `dovy.lock` pins every one with its address and hash, a build installs exactly those into `target/js`, and `dovy update` moves them. No script of a package runs. A package that has only a CommonJS build is refused, with the reason. Node 22 or later and npm must be installed; `DOVY_NODE` names another `node`.
+
+**What the build writes.** `app.modules/` beside `app.js` holds every module the program reaches, copied, with the names of packages resolved to files, so a page needs no bundler and no import map. The loader loads them before `main`. A release's bill of materials lists the packages they are of (18.12).
+
+A program that uses them on another target than `wasm32-web` fails at the first use, as the `browser` package does.
 
 ### On the server and at the edge
 

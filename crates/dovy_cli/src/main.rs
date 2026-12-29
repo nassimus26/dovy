@@ -36,6 +36,7 @@ mod fused;
 mod gobridge;
 mod hot;
 mod java;
+mod jsimport;
 mod jupyter;
 mod jupyter_live;
 mod kernels;
@@ -292,6 +293,9 @@ enum Command {
         /// A library of `[c-dependencies]`.
         #[arg(long, conflicts_with_all = ["go", "rust", "python"])]
         c: bool,
+        /// A package of `[js-dependencies]`.
+        #[arg(long, conflicts_with_all = ["go", "rust", "python", "c"])]
+        js: bool,
     },
     /// Run the project's Python in its own environment: a prompt, a script
     /// or a module, as `dovy python -m pip list` (chapter 15.3).
@@ -862,7 +866,9 @@ fn command(cli: Cli) -> ExitCode {
             Ok(status) => Ok(ExitCode::from(status.clamp(0, 255) as u8)),
             Err(e) => done(Err(e)),
         },
-        Command::Remove { name, go, rust, python, c } => done(if c {
+        Command::Remove { name, go, rust, python, c, js } => done(if js {
+            deps::remove_js(&name)
+        } else if c {
             deps::remove_c(&name)
         } else if python {
             deps::remove_python(&name, cli.offline)
@@ -2608,7 +2614,7 @@ fn emit(
             .map_err(|e| not_on_a_chip(unit, program, e));
     }
     if targets::web(targets::current()) {
-        return Ok(timings::time("link", || web::link(&obj_path, &runtime, exe, &unit.name, program, release, &libs))?);
+        return Ok(timings::time("link", || web::link(&obj_path, &runtime, exe, unit, program, release, &libs))?);
     }
     // A hot program (30.8) gives the patches it loads its symbols.
     if !release && hot::applies(unit) {
