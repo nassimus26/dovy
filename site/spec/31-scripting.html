@@ -426,7 +426,7 @@ rules.call("onDeal", [ScriptValue.text("a")])?</code></pre></div>
 <p>What is left is mostly reading the declarations of the prelude, for every script again. The 20 ms are a goal of version 0.7: they need a prelude that is checked when Dovy is built and loaded as it is.</p>
 <p>A script checked before loads from the disk cache or built ahead of time (31.8) in 0.3 ms when it is small, and in 1.5 ms when it has 200 lines and types that read JSON.</p>
 </details></li>
-<li>The size added is 6.5 MB, for the two interpreters and their packages, without the compiler's front end.</li>
+<li>The size added is 7.1 MB, for the two interpreters and their packages, without the compiler's front end.</li>
 </ul>
 <p>The front end written in Dovy does not reach these two targets from inside the host's process: it is about 16 MB of code, and checks the same script in 190 ms.</p>
 </details>
