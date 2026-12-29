@@ -210,17 +210,20 @@ struct Image {
 }
 
 impl Image {
-    /// What nothing reaches keeps its place, as zeros.
+    /// Bytes that nothing reaches take no place: one of them can name the
+    /// folder of the process that compiles, and the file of a built script
+    /// is the same wherever it is made. Tables keep theirs, as zeros.
     fn new(p: &Program, used: &crate::script_inline::Used) -> Image {
         let mut im = Image { words: Vec::new(), data: Vec::new(), vtables: Vec::new(), infos: Vec::new(), globals: 0 };
         for (bytes, used) in p.data.iter().zip(&used.data) {
             let at = im.next();
             im.data.push(at);
+            if !*used {
+                continue;
+            }
             for c in bytes.chunks(8) {
                 let mut w = [0u8; 8];
-                if *used {
-                    w[..c.len()].copy_from_slice(c);
-                }
+                w[..c.len()].copy_from_slice(c);
                 im.words.push(i64::from_le_bytes(w));
             }
             if bytes.is_empty() {
