@@ -1468,6 +1468,7 @@ mod imp {
     }
 
     pub fn abort() -> ! {
+        crate::diag::closed();
         // SAFETY: always safe to call.
         unsafe { ExitProcess(134) }
     }

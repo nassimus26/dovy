@@ -294,12 +294,14 @@ fn make_directory() {
     }
 }
 
-extern "C" fn remove_socket() {
+extern "C" fn ends() {
     closed();
 }
 
-/// The program ends: its socket's file goes.
+/// The program ends: no thread is stopped any more, and its socket's file
+/// goes.
 pub fn closed() {
+    crate::stacks_windows::no_more_looks();
     if OPENED.swap(false, Ordering::SeqCst) {
         let mut wide = [0; PATH];
         if path(b".sock", &mut wide) != 0 {
@@ -338,7 +340,6 @@ fn open_socket() -> usize {
             return NONE;
         }
         OPENED.store(true, Ordering::SeqCst);
-        atexit(remove_socket);
         s
     }
 }
@@ -351,6 +352,9 @@ extern "system" fn serve(_: *mut c_void) -> u32 {
     let mut fds = [PollFd { fd: NONE, events: POLLIN, revents: 0 }; CLIENTS + 1];
     let mut lines = [const { Line::new() }; CLIENTS];
     let mut tried = false;
+    // Before the first look.
+    // SAFETY: a function that takes and returns nothing.
+    unsafe { atexit(ends) };
     loop {
         let wait = crate::sampler::wait_millis();
         if fds[0].fd == NONE {

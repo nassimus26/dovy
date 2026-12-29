@@ -568,7 +568,7 @@ const COLLECTIONS: u64 = 3_000_000_000;
 /// hold what they need.
 #[cfg(windows)]
 pub(crate) fn still<R>(places: &mut [Place], f: impl FnOnce(&[Place], u64) -> R) -> R {
-    use crate::stacks_windows::Stopped;
+    use crate::stacks_windows::{Look, Stopped};
     let mut carriers = [core::ptr::null(); 256];
     let count = fiber::carrier_list(&mut carriers);
     let since = sys::now();
@@ -577,13 +577,19 @@ pub(crate) fn still<R>(places: &mut [Place], f: impl FnOnce(&[Place], u64) -> R)
         while collects() {
             sys::pause(200_000);
         }
+        // Dropped after the threads that stand. Without it the program ends,
+        // and this thread with it.
+        let Some(look) = Look::begin() else {
+            sys::pause(1_000_000);
+            continue;
+        };
         let mut stopped = [const { None }; 256];
         let at = sys::now();
         let mut n = 0;
         for (to, w) in stopped.iter_mut().zip(&carriers[..count]) {
             // SAFETY: workers live as long as the program.
             let w = unsafe { &**w };
-            if let Some((thread, r)) = Stopped::thread(fiber::thread_of(w)) {
+            if let Some((thread, r)) = Stopped::thread(&look, fiber::thread_of(w)) {
                 *to = Some(thread);
                 if n < places.len() {
                     places[n] = fiber::stopped_place(w, r);

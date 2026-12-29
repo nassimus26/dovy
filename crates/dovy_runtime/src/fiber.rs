@@ -6726,11 +6726,13 @@ fn take_look(_: &Worker, thread: usize) -> bool {
 /// long as a copy of it takes.
 #[cfg(windows)]
 fn take_look(w: &Worker, thread: usize) -> bool {
-    use crate::stacks_windows::{Stopped, copied_frames, copy};
-    let Some((stopped, mut r)) = Stopped::thread(thread) else { return false };
+    use crate::stacks_windows::{Look, Stopped, copied_frames, copy};
+    let Some(look) = Look::begin() else { return false };
+    let Some((stopped, mut r)) = Stopped::thread(&look, thread) else { return false };
     let fiber = stopped_fiber(w, &mut r);
     let n = copy(&r);
     drop(stopped);
+    drop(look);
     let mut pcs = [0; crate::diag::DEPTH];
     // As a return address is, one past the instruction it stands for.
     pcs[0] = r.pc + 1;
