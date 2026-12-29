@@ -1626,7 +1626,26 @@ internal class Machine(
             segment = s
             stackEnd = segments[s * 2 + 1]
         }
-        depth -= 1
+        depth = depth.wrappingSub(1)
+    }
+
+    // Room for one more call, up to register `need` and with `n` bytes of
+    // memory at `stackTop`; false when a limit stops it.
+    @NoInline
+    fun madeRoom(need: Int, n: Int): Bool {
+        if depth >= depthLimit {
+            if stop == MachineStop.Going {
+                stop = MachineStop.Depth
+            }
+            return false
+        }
+        if need > regsCount {
+            growRegisters(need)
+        }
+        if stackTop + n > stackEnd {
+            _ = nextSegment(n)
+        }
+        return true
     }
 
     // Makes the frame of function `f`, whose registers are at `top` and
@@ -2145,34 +2164,45 @@ internal class Machine(
                             ip = away
                             continue
                         }
-                        let top = b + meta.offset(f * H_SIZE + 1).read() + FRAME_WORDS
-                        let need = top + meta.offset(g * H_SIZE + 1).read()
-                        if need > regsCount {
-                            growRegisters(need)
+                        // Both functions are the program's, whose counts are
+                        // at most 1,000,000 registers and 1,000,000,000
+                        // bytes (`machineCodeOf`).
+                        let its = meta.offset(g.wrappingMul(H_SIZE))
+                        let top = b.wrappingAdd(meta.offset(f.wrappingMul(H_SIZE).wrappingAdd(1)).read()).wrappingAdd(FRAME_WORDS)
+                        let need = top.wrappingAdd(its.offset(1).read())
+                        let frame = its.offset(2).read()
+                        let (low, held) = (stackTop, segment)
+                        if need > regsCount or low.wrappingAdd(frame) > stackEnd or depth >= depthLimit {
+                            if not madeRoom(need, frame) {
+                                ip = away
+                                continue
+                            }
                             r = regs.offset(b)
+                            m = mem
+                            end = memEnd - 8
                         }
                         let into = regs.offset(top)
                         into.offset(-6).write(ordinal(ip, code))
                         into.offset(-5).write(f)
                         into.offset(-4).write(b)
-                        into.offset(-3).write(stackTop)
-                        into.offset(-2).write(segment)
+                        into.offset(-3).write(low)
+                        into.offset(-2).write(held)
                         into.offset(-1).write(0)
                         var k = 0
                         while k < n {
-                            into.offset(k + 1).write(arg(ip, r, pool, k + 4))
-                            k += 1
+                            into.offset(k.wrappingAdd(1)).write(arg(ip, r, pool, k.wrappingAdd(4)))
+                            k = k.wrappingAdd(1)
                         }
-                        if not entered(g, top) {
-                            ip = away
-                            continue
-                        }
+                        let a = stackTop
+                        into.write(a)
+                        stackTop = a.wrappingAdd(frame)
+                        depth = depth.wrappingAdd(1)
+                        base = top
+                        fn = g
                         f = g
                         b = top
                         r = into
-                        m = mem
-                        end = memEnd - 8
-                        ip = code.offset(meta.offset(f * H_SIZE).read())
+                        ip = code.offset(its.read())
                     }
                     // RT
                     55   -> {

@@ -19,8 +19,6 @@ MISSED = {
     "load, full engine": "a goal of 0.7: the compiler reads the prelude's declarations with every script; one checked before loads from the disk cache",
     "load, from the disk cache": "a script whose types read JSON is 120,000 words of code, each checked before it runs",
     "loop, against Lua": "Lua 5.5's own loop instruction and remainder are a little shorter",
-    "calls, against Lua": "a call is checked against the script's limits of depth and time",
-    "lists, against Lua": "Lua's tables do not count who holds them",
     "maps, against Lua": "the keys 0, 1, 2 and on are an array in Lua, not a map",
 }
 # The machines this runs on are shared: a miss is one by more than this.
