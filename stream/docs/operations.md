@@ -165,6 +165,8 @@ Alerts worth having: `dovystream_partitions_offline > 0` for a minute; the sum o
 
 Nodes of two releases run side by side while the upgrade goes through the cluster. What they exchange is Raft's messages and the commands of the metadata and partition groups, encoded with `encoding.binary`; a release adds a new command only at the end of its enum and never changes one that exists, so an older node reads every command it knows. A newer node may propose a command an older one does not know yet, so features that need one (a new kind of metadata) are used once every node runs the new release; a release that changes a stored format says so in its notes. Downgrading is upgrading to the older release the same way, as long as no feature of the newer one was used.
 
+The nodes of a cluster may start in any order, and all at once: each keeps asking its `--seeds` until it has met them. Give every node the same list, itself included.
+
 ### Adding a node
 
 Start it with `--join` once every node of the cluster runs the same release, one node after the other. It takes replicas from the busiest nodes, one at a time. A replica leaves its old node only when the new copy holds every record, so for that time the partition has one replica more than its topic asks for (`kafka-topics.sh --describe` shows it), and the disk holds both copies. If the new node stops during the copy, the old replica stays and the copy goes on when the node is back.
