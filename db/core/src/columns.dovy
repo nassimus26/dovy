@@ -1057,12 +1057,12 @@ internal fun decodeColumn(type: ColumnType, b: Bytes, count: Int): List<Datum> {
 pub fun compareDatums(a: Datum, b: Datum): Int = match a {
     Datum.I(x) -> match b {
         Datum.I(y) -> if x < y { -1 } else if x > y { 1 } else { 0 }
-        Datum.F(y) -> if f64(x) < y { -1 } else if f64(x) > y { 1 } else { 0 }
+        Datum.F(y) -> compareFloats(f64(x), y)
         else -> compareKinds(a, b)
     }
     Datum.F(x) -> match b {
-        Datum.F(y) -> if x < y { -1 } else if x > y { 1 } else { 0 }
-        Datum.I(y) -> if x < f64(y) { -1 } else if x > f64(y) { 1 } else { 0 }
+        Datum.F(y) -> compareFloats(x, y)
+        Datum.I(y) -> compareFloats(x, f64(y))
         else -> compareKinds(a, b)
     }
     Datum.S(x) -> match b {
@@ -1079,6 +1079,18 @@ pub fun compareDatums(a: Datum, b: Datum): Int = match a {
         else -> compareKinds(a, b)
     }
     Datum.Null -> 0
+}
+
+// Not-a-number equals itself and comes after every other number, as in
+// PostgreSQL: it is neither below nor above one, and must not equal it.
+fun compareFloats(x: f64, y: f64): Int {
+    if x < y {
+        return -1
+    }
+    if x > y {
+        return 1
+    }
+    return (if x != x { 1 } else { 0 }) - (if y != y { 1 } else { 0 })
 }
 
 fun compareKinds(a: Datum, b: Datum): Int {

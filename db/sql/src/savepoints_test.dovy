@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // A transaction whose statement failed takes nothing but its end or a
 // return to a savepoint made before.
 

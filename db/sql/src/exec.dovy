@@ -214,23 +214,6 @@ internal fun compareValues(a: Datum, b: Datum): Int? {
     if a.isNull or b.isNull {
         return null
     }
-    match a {
-        Datum.I(x) -> match b {
-            Datum.F(y) -> {
-                let fx = f64(x)
-                return if fx < y { -1 } else if fx > y { 1 } else { 0 }
-            }
-            else -> {}
-        }
-        Datum.F(x) -> match b {
-            Datum.I(y) -> {
-                let fy = f64(y)
-                return if x < fy { -1 } else if x > fy { 1 } else { 0 }
-            }
-            else -> {}
-        }
-        else -> {}
-    }
     return compareDatums(a, b)
 }
 
@@ -4258,8 +4241,6 @@ internal fun nulls(n: Int): List<Datum> {
     return out
 }
 
-// A hash of a key that keys `sameKey` finds equal share: numbers by their
-// value as a float, so 1 and 1.0 land together.
 const ABORTED = SqlError("current transaction is aborted, commands ignored until end of transaction block", "25P02")
 
 // Whether one column of `left` and one of `right` hold values of one kind.
@@ -4281,6 +4262,8 @@ fun sameKinds(left: List<List<Datum>>, lc: Int, right: List<List<Datum>>, rc: In
     return true
 }
 
+// A hash of a key that keys `sameKey` finds equal share: numbers by their
+// value as a float, so 1 and 1.0 land together.
 internal fun keyHash(key: List<Datum>): String {
     var out = ""
     for d in key {
@@ -4422,8 +4405,12 @@ internal fun equality(e: Expr, tbl: Table, alias: String, params: List<Datum>): 
                 Datum.S(_) -> if type == ColumnType.Text { v } else { castTo(v, columnTypeName(type)).ok() ?? v }
                 else -> v
             }
-            // A zero of either sign equals both.
-            return if sameType(type, typed) and typed != Datum.F(0.0) { (c, typed) } else { null }
+            // A zero of either sign equals both, and not-a-number has many forms.
+            let plain = match typed {
+                Datum.F(f) -> f != 0.0 and f == f
+                else -> true
+            }
+            return if sameType(type, typed) and plain { (c, typed) } else { null }
         }
         else -> return null
     }

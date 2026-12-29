@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // Values of two kinds in one comparison: a quoted number, a number for a
 // text column, a truth value. A text is read as the kind it meets, as in
 // PostgreSQL, and never equals every row.
@@ -107,5 +110,35 @@ test "columns of two kinds in a join" {
     assert q(s, "select n.id, t.id from n join t on n.n = t.t") == ["2|1"]
     ok(s, "insert into t values (3, 'none')")
     assert code(s, "select n.id, t.id from n join t on n.n = t.t") == "22P02"
+    db.close()
+}
+
+test "not-a-number equals itself and no other number" {
+    let db = open("kinds_nan")
+    let s = Session(db)
+    let nan = Datum.F(0.0 / 0.0)
+    for (t, more) in [("a", ""), ("c", " with (storage = columns)")] {
+        kinds(s, t, more)
+        if t == "a" {
+            ok(s, "create index a_f on a (f)")
+        }
+        for c in ["n", "f", "id", "x"] {
+            assert q(s, "select id from $t where $c = \$1", [nan]) == [], c
+            assert q(s, "select id from $t where $c in (\$1)", [nan]) == [], c
+            assert q(s, "select id from $t where $c > \$1", [nan]) == [], c
+            assert q(s, "select id from $t where $c < \$1 order by id", [nan]) == ["1", "2", "3"], c
+            assert s.execute("delete from $t where $c = \$1", [nan]).ok()?.tag == "DELETE 0", c
+        }
+        assert s.execute("insert into $t values (4, 4, \$1, true, 'd', 4)", [nan]).ok()?.tag == "INSERT 0 1"
+        assert q(s, "select id from $t where f = \$1", [nan]) == ["4"]
+        assert q(s, "select id from $t where f = 1.5") == ["1"]
+        assert q(s, "select id from $t where f > 2 order by id") == ["2", "3", "4"]
+        assert q(s, "select id from $t where f < 3 order by id") == ["1", "2"]
+        assert q(s, "select id from $t order by f desc") == ["4", "3", "2", "1"]
+        assert q(s, "select count(*) from $t where f = 2.5") == ["1"]
+        assert s.execute("delete from $t where f = 1.5").ok()?.tag == "DELETE 1"
+        assert s.execute("delete from $t where f = \$1", [nan]).ok()?.tag == "DELETE 1"
+        assert q(s, "select id from $t order by id") == ["2", "3"]
+    }
     db.close()
 }
