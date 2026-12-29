@@ -81,7 +81,14 @@ pub struct State {
 
 impl State {
     pub const fn new() -> Self {
-        State { roots: Blocks::new(), found: Blocks::new(), collecting: false, waiting: false, closing: core::ptr::null_mut(), limit: THRESHOLD }
+        State {
+            roots: Blocks::new(),
+            found: Blocks::new(),
+            collecting: false,
+            waiting: false,
+            closing: core::ptr::null_mut(),
+            limit: THRESHOLD,
+        }
     }
 }
 

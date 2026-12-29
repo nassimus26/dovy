@@ -264,6 +264,25 @@ const BETWEEN: String = ";"
 @When(os != "windows")
 const BETWEEN: String = ":"
 
+// The system's libraries that a JVM needs, and those of its own that it
+// loads by name, are in `bin`, where Windows looks only for the `java`
+// command: load them first.
+@When(os == "windows")
+fun loadBeside(library: String) {
+    let bin = library.replace("\\", "/").replace("/server/jvm.dll", "")
+    for name in ["vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll", "server/jvm.dll", "java.dll"] {
+        if fs.exists("$bin/$name") {
+            unsafe {
+                _ = dlopen(cText("$bin/$name"), c.Int(2))
+            }
+        }
+    }
+}
+
+@When(os != "windows")
+fun loadBeside(library: String) {
+}
+
 fun start(): Bridge {
     let dir = folder()
     let text = fs.readText("$dir/java.conf").orFail("the program's Java libraries cannot be read")
@@ -297,6 +316,9 @@ fun start(): Bridge {
         let table = (malloc(c.Size(48)) ?? fail("out of memory")).cast<Int>()
         for i in 0..<6 {
             table.offset(i).write(0)
+        }
+        if not compiled {
+            loadBeside(library)
         }
         let loaded = dlopen(cText(library), c.Int(2))
         if loaded == null {

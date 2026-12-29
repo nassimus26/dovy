@@ -256,7 +256,7 @@ fn maven(dovy: &Compiler, dir: &Path, repo: &Path) -> Vec<String> {
     assert!(bindings.contains("The distance") || bindings.contains("pub static fun distance"), "{bindings}");
     left.push(bindings);
     let bill = dovy.done(&project, &["build", "--sbom"]);
-    let sbom = kept("target/dev/walk.sbom.json");
+    let sbom = kept(&format!("target/dev/{}.sbom.json", program("walk")));
     assert!(sbom.contains("pkg:maven/com.acme/units@1.5") && sbom.contains("MIT"), "{bill}{sbom}");
     // A version that the lock file pins stays when a newer one appears.
     write(&project.join("dovy.toml"), &kept("dovy.toml").replace("geo:1.2", "geo:[1.0,)"));
@@ -295,7 +295,11 @@ fn a_library_and_webassembly_refuse_java() {
     let dir = canonical(tmp.path());
     let project = shapes(&home, &dir, "");
     let (ok, said) = rust(&home).run(&project, &["build", "--target", "wasm32-wasi"]);
-    assert!(!ok && said.contains("Java libraries do not run on `wasm32-wasi"), "{said}");
+    // A compiler built without WebAssembly's runtime says that first.
+    assert!(
+        !ok && (said.contains("Java libraries do not run on `wasm32-wasi") || said.contains("DOVY_RUNTIME_TARGETS")),
+        "{said}"
+    );
     let toml = std::fs::read_to_string(project.join("dovy.toml")).unwrap();
     write(&project.join("dovy.toml"), &format!("{toml}\n[lib]\ntype = \"c\"\n"));
     std::fs::rename(project.join("src/main.dovy"), project.join("src/lib.dovy")).unwrap();

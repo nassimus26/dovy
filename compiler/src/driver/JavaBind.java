@@ -2193,6 +2193,9 @@ public final class Compiled {
                     "--enable-native-access=ALL-UNNAMED",
                     // For any processor of the kind, and with every character set, as in a JVM.
                     "-march=compatibility", "-H:+UnlockExperimentalVMOptions", "-H:+AddAllCharsets"));
+            // A Dovy thread keeps 64 KB of its stack back for the report of an
+            // overflow, where the system stops the program: Java stops before.
+            if (windows) cmd.add("-H:StackYellowZoneSize=131072");
             if (!one("config").isEmpty() && Files.isDirectory(config)) cmd.add("-H:ConfigurationFileDirectories=" + config);
             for (String[] o : asked("native")) cmd.add(o[1]);
             Path log = to.resolve("native-image.log");
