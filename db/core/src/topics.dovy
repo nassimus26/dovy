@@ -14,6 +14,7 @@
 //     m<partition(4)> F1               the position the next message gets
 //     m<partition(4)> F2               the first position still kept
 //     m<partition(4)> F3               how far old values were removed
+//     m<partition(4)> F4               how far stream nodes were given them
 //     g<group> 00 <partition(4)>       the position a group reads next
 //
 // A message has no position until its transaction commits. The engine
@@ -26,12 +27,13 @@
 import collections.{SortedMap}
 import crypto
 
-const TOPIC_SPACE: String = "L/"
+internal const TOPIC_SPACE: String = "L/"
 
 const ON_ITS_WAY: Int = 0xF0
 const NEXT_MARK: Int = 0xF1
 const START_MARK: Int = 0xF2
 const CLEAN_MARK: Int = 0xF3
+const HANDED_MARK: Int = 0xF4
 
 // The most partitions a topic may have.
 pub const MAX_PARTITIONS: Int = 10000
@@ -364,6 +366,11 @@ pub value GroupPlace(pub group: String, pub partition: Int, pub position: Int, p
 // A partition's bounds: the first position kept and the next one given.
 pub value PartitionBounds(pub partition: Int, pub start: Int, pub end: Int)
 
+// What stream nodes were given of a partition (db/handover): every message
+// before `position`, under the producer id `producer`, -1 while they gave
+// none. `problem` is what stops the handover, "" for nothing.
+pub value HandedOver(pub producer: Int, pub position: Int, pub problem: String = "")
+
 fun checkTopicName(name: String): Result<Unit, DbError> {
     var good = name != "" and name.byteCount <= 249 and name != "." and name != ".."
     for b in name.bytes() {
@@ -528,6 +535,29 @@ pub value Topic(pub name: String, pub physical: String, pub options: TopicOption
             out.add(PartitionBounds(p, numberAt(kv, mark(p, START_MARK))?, numberAt(kv, mark(p, NEXT_MARK))?))
         }
         return Ok(out)
+    }
+
+    // How far stream nodes were given the messages of `partition`; null
+    // when no server hands this topic over.
+    pub fun handedOver(kv: any Kv, partition: Int): Result<HandedOver?, DbError> {
+        let b = kv.kvGet(mark(partition, HANDED_MARK))? ?? return Ok(null)
+        return Ok(HandedOver(fixedAt(b, 0, 8) - 1, fixedAt(b, 8, 8), b.drop(16).decodeUtf8() ?? ""))
+    }
+
+    // Kept by the server that hands the topic over; messages after
+    // `h.position` are then not cleaned away.
+    pub fun setHandedOver(kv: any Kv, partition: Int, h: HandedOver): Result<Unit, DbError> {
+        if kv.kvGet(mark(partition, NEXT_MARK))? == null {
+            return Err(schemaError("topic \"$name\" does not exist", "42P01"))
+        }
+        return kv.kvPut(mark(partition, HANDED_MARK), beKey(h.producer + 1) + beKey(h.position) + h.problem.bytes())
+    }
+
+    // The first position of `partition` that must stay until stream nodes
+    // have its message.
+    fun owed(kv: any Kv, partition: Int): Result<Int, DbError> {
+        let h = handedOver(kv, partition)?
+        return Ok(h?.position ?? NEVER)
     }
 
     // The position `group` reads next in `partition`: a group that never
@@ -695,11 +725,12 @@ pub value Topic(pub name: String, pub physical: String, pub options: TopicOption
         let retention = options.retention
         let before = if retention == null { -1 } else { __wallNanos() - retention.nanos }
         let keep = options.keep
+        let owed = owed(kv, partition)?
         let cut = if keep == null { 0 } else { end - keep }
         var n = 0
         var next = start
         for m in read(kv, partition, start, CLEAN_STEP)? {
-            if m.sentAt >= before and m.position >= cut {
+            if m.position >= owed or m.sentAt >= before and m.position >= cut {
                 break
             }
             kv.kvDelete(part(partition) + beKey(m.position))?
@@ -738,7 +769,7 @@ pub value Topic(pub name: String, pub physical: String, pub options: TopicOption
     // The positions to remove, how many messages stay, and the position the
     // look went to; null when it is too early.
     fun replaced(kv: any Kv, partition: Int): Result<(List<Int>, Int, Int)?, DbError> {
-        let end = numberAt(kv, mark(partition, NEXT_MARK))?
+        let end = min(numberAt(kv, mark(partition, NEXT_MARK))?, owed(kv, partition)?)
         let last = kv.kvGet(mark(partition, CLEAN_MARK))?
         if last != null and end - fixedAt(last, 0, 8) < max(COMPACT_LEAST, fixedAt(last, 8, 8)) {
             return Ok(null)

@@ -1,0 +1,486 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The handover of topics to stream nodes.
+//
+// A message is committed in the database, with the other writes of its
+// transaction, and only then given to Dovy-Stream nodes, which are
+// processes of their own: they go on serving when the database is gone,
+// and the database goes on committing when they are.
+//
+// Each message keeps its position: the partition's log on the nodes is the
+// partition in the database, up to where it was handed over. So the end of
+// that log is the place to go on from, whatever crashed; nothing else has
+// to agree. The nodes refuse a batch that does not start at the end
+// (stream/broker/src/client.dovy), so two servers of a cluster that hand
+// over at the same time, for the moment the lease takes to pass, do no
+// harm.
+//
+// Only durable commits are handed over: a message the database could
+// forget in a crash would leave its position to another.
+
+import crypto
+import dovydb.{Store, Kv, DbError, Topic, Message, HandedOver, Isolation, Catalog, topicIn}
+import dovystream.{StreamNodes, StreamClient, StreamFault, Handing, HandOutcome, PlacedRecord}
+import sync.{Atomic}
+
+// The most messages and bytes a batch carries, and the bytes one round
+// sends.
+const BATCH_MESSAGES: Int = 2000
+const BATCH_BYTES: Int = 900000
+const ROUND_BYTES: Int = 33554432
+
+// The largest message the topics made on the nodes take.
+const LARGEST_MESSAGE: Int = 16777216
+
+// Failures in a row before the topic shows a problem.
+const PATIENCE: Int = 4
+
+const LEASE_KEY: String = "L/!handover"
+const LEASE: Duration = 10s
+
+// One partition on its way to the nodes.
+class Lane(internal let topic: Topic, internal let partition: Int) {
+    // The producer id its batches carry, -1 before one is given.
+    internal var producer = -1
+    // Where the partition ends on the nodes, -1 when not known.
+    internal var at = -1
+    // What the database says of it.
+    internal var kept: HandedOver? = null
+    internal var failures = 0
+    internal var retryAt = 0
+    internal var problem = ""
+
+    internal fun failed(text: String, last: Bool = false) {
+        at = -1
+        failures += 1
+        let pause = min(5000, 50 * (1 << min(failures, 7)))
+        retryAt = __monotonicNanos() + pause * 1000000
+        if last or failures >= PATIENCE {
+            problem = text
+        }
+    }
+}
+
+class Line(internal var topic: Topic) {
+    internal var lanes = List<Lane>()
+    // `topicMark` at the last look that found nothing left to send.
+    internal var seen: Int? = null
+    internal var busy = true
+}
+
+// The handover of every topic of `store`, until it is closed.
+pub class Handover() {
+    let ended = Atomic(0)
+    let scope = TaskScope()
+
+    pub static fun start<S: Store>(db: S, nodes: StreamNodes): Handover {
+        let h = Handover()
+        let ended = h.ended
+        let store: shared () -> any Store = { db }
+        h.scope.spawn { Relay(store(), StreamClient(nodes), ended).run() }
+        return h
+    }
+
+    // Stop, once the batches under way are answered.
+    pub fun close() {
+        ended.store(1)
+        scope.join()
+    }
+}
+
+fun recordOf(m: Message): PlacedRecord = PlacedRecord(m.position, m.key, m.value, m.headers, m.sentAt / 1000000)
+
+class Relay(store: any Store, client: StreamClient, ended: Atomic<Int>) {
+    let me: Bytes = crypto.random(16)
+    var lines = Map<String, Line>()
+    var listedAt = 0
+    var leaseUntil = 0
+    var settledAt = 0
+
+    internal fun run() {
+        while ended.load() == 0 {
+            let mark = store.topicMark(null)
+            match round() {
+                Ok(moved) -> {
+                    if not moved {
+                        store.awaitMessages(mark, 200ms)
+                    }
+                }
+                Err(_) -> {
+                    // The database is closing, or lost its majority.
+                    for (_, line) in lines {
+                        for lane in line.lanes {
+                            lane.at = -1
+                        }
+                    }
+                    listedAt = 0
+                    sleep(200ms)
+                }
+            }
+        }
+        _ = settle()
+        client.close()
+    }
+
+    // One pass over the topics: whether messages were handed over.
+    fun round(): Result<Bool, DbError> {
+        if not leads()? {
+            lines = Map()
+            listedAt = 0
+            sleep(500ms)
+            return Ok(false)
+        }
+        list()?
+        if __monotonicNanos() - settledAt > 1000000000 {
+            settle()?
+        }
+        let look = store.beginTxn(Isolation.ReadCommitted)
+        let gathered = gather(look)
+        look.txnRollback()
+        let (lanes, handings) = gathered?
+        if lanes.isEmpty {
+            settle()?
+            return Ok(false)
+        }
+        let (sending, sent) = secure(lanes, handings)?
+        if sending.isEmpty {
+            return Ok(true)
+        }
+        // One producer id for each topic.
+        var byProducer = Map<Int, List<Int>>()
+        for (i, lane) in sending.indexed() {
+            var mine = byProducer[lane.producer] ?? []
+            mine.add(i)
+            byProducer[lane.producer] = mine
+        }
+        for (producer, mine) in byProducer {
+            let some = mine.map { sent[it] }
+            for (j, outcome) in client.hand(producer, some).indexed() {
+                let lane = sending[mine[j]]
+                match outcome {
+                    HandOutcome.Stored        -> {
+                        lane.at = some[j].end
+                        lane.failures = 0
+                        lane.problem = ""
+                    }
+                    HandOutcome.Elsewhere     -> lane.failed("something else writes to this topic on the stream nodes")
+                    HandOutcome.Failed(fault) -> lane.failed(fault.text)
+                }
+            }
+        }
+        return Ok(true)
+    }
+
+    // Whether this server hands over: in a cluster, the one that holds the
+    // lease.
+    fun leads(): Result<Bool, DbError> {
+        if store.oneDatabase() != null {
+            return Ok(true)
+        }
+        let now = __wallNanos()
+        if now < leaseUntil - LEASE.nanos / 2 {
+            return Ok(true)
+        }
+        let me = me
+        let until = now + LEASE.nanos
+        let mine = Atomic(0)
+        store.runStep({ kv ->
+            mine.store(0)
+            let held = kv.kvGet(LEASE_KEY.bytes())?
+            if held == null or held.drop(8) == me or held.readI64(0, true) < now {
+                let b = ByteBuffer()
+                b.addI64(until, true)
+                b.addBytes(me)
+                kv.kvPut(LEASE_KEY.bytes(), b.toBytes())?
+                mine.store(1)
+            }
+            Ok(Unit)
+        })?
+        leaseUntil = if mine.load() == 1 { until } else { 0 }
+        return Ok(mine.load() == 1)
+    }
+
+    // The topics there are now, looked up each second and when a message
+    // came to none of those known.
+    fun list(): Result<Unit, DbError> {
+        let now = __monotonicNanos()
+        if now - listedAt < 1000000000 {
+            var changed = false
+            for (_, line) in lines {
+                if line.busy or line.seen != store.topicMark(line.topic) {
+                    changed = true
+                }
+            }
+            if changed or store.topicMark(null) == null {
+                return Ok(Unit)
+            }
+        }
+        let look = store.beginTxn(Isolation.ReadCommitted)
+        let entries = Catalog().list(look)
+        look.txnRollback()
+        listedAt = now
+        var next = Map<String, Line>()
+        for e in entries? {
+            let topic = (topicIn(e) ?? continue)?
+            let line = lines[topic.physical] ?? Line(topic)
+            line.topic = topic
+            while line.lanes.count < topic.options.partitions {
+                line.lanes.add(Lane(topic, line.lanes.count))
+                line.busy = true
+            }
+            next[topic.physical] = line
+        }
+        lines = next
+        return Ok(Unit)
+    }
+
+    // The next messages of every partition that has some, up to a limit.
+    fun gather(kv: any Kv): Result<(List<Lane>, List<Handing>), DbError> {
+        var lanes = List<Lane>()
+        var handings = List<Handing>()
+        var bytes = 0
+        let now = __monotonicNanos()
+        for (_, line) in lines {
+            let mark = store.topicMark(line.topic)
+            if not line.busy and mark != null and mark == line.seen {
+                continue
+            }
+            var left = false
+            let bounds = line.topic.bounds(kv)?
+            for lane in line.lanes {
+                if lane.partition >= bounds.count {
+                    continue
+                }
+                let end = bounds[lane.partition].end
+                if lane.retryAt > now {
+                    left = true
+                    continue
+                }
+                if end < lane.at {
+                    // Dropped, and made again.
+                    lane.at = -1
+                }
+                if lane.at < 0 and not resume(lane, line.topic)? {
+                    left = true
+                    continue
+                }
+                if end <= lane.at or bytes >= ROUND_BYTES {
+                    left = left or end > lane.at
+                    continue
+                }
+                var records = List<PlacedRecord>()
+                var size = 0
+                for m in line.topic.read(kv, lane.partition, lane.at, BATCH_MESSAGES)? {
+                    let n = 40 + (m.key?.count ?? 0) + (m.value?.count ?? 0)
+                    if size > 0 and size + n > BATCH_BYTES {
+                        break
+                    }
+                    size += n
+                    records.add(recordOf(m))
+                }
+                if records.isEmpty {
+                    continue
+                }
+                bytes += size
+                left = true
+                lanes.add(lane)
+                handings.add(Handing(line.topic.name, lane.partition, lane.at, records))
+            }
+            line.busy = left
+            line.seen = mark
+        }
+        return Ok((lanes, handings))
+    }
+
+    // Make sure that what was read is durable, with the place each lane has
+    // reached, and that the topics are still the same: those to send.
+    fun secure(lanes: List<Lane>, handings: List<Handing>): Result<(List<Lane>, List<Handing>), DbError> {
+        write(lanes, true)?
+        var sending = List<Lane>()
+        var sent = List<Handing>()
+        for (i, lane) in lanes.indexed() {
+            if lane.at >= 0 {
+                sending.add(lane)
+                sent.add(handings[i])
+            }
+        }
+        return Ok((sending, sent))
+    }
+
+    // Keep the places and problems of `lanes` in the database. One whose
+    // topic was dropped, or dropped and made again, starts over.
+    fun write(lanes: List<Lane>, sync: Bool): Result<Unit, DbError> {
+        let all = lanes.map { (it.topic, it.partition, it.kept?.producer ?? -2, HandedOver(it.producer, if it.at >= 0 { it.at } else { it.kept?.position ?? 0 }, it.problem)) }
+        let gone = Gone()
+        store.runStep({ kv ->
+            gone.clear()
+            for (i, one) in all.indexed() {
+                let (topic, partition, producer, place) = one
+                let now = topic.handedOver(kv, partition)?
+                if now == null or now.producer != producer {
+                    gone.add(i)
+                    continue
+                }
+                topic.setHandedOver(kv, partition, place)?
+            }
+            Ok(Unit)
+        }, sync = sync)?
+        for (i, lane) in lanes.indexed() {
+            if gone.has(i) {
+                lane.at = -1
+                lane.producer = -1
+                lane.kept = null
+                listedAt = 0
+            } else {
+                lane.kept = all[i].3
+            }
+        }
+        return Ok(Unit)
+    }
+
+    // Keep what changed since it was last kept, once there is nothing to
+    // send.
+    fun settle(): Result<Unit, DbError> {
+        settledAt = __monotonicNanos()
+        var some = List<Lane>()
+        for (_, line) in lines {
+            for lane in line.lanes {
+                let kept = lane.kept ?? continue
+                if lane.problem != kept.problem or (lane.at >= 0 and lane.at != kept.position) {
+                    some.add(lane)
+                }
+            }
+        }
+        return if some.isEmpty { Ok(Unit) } else { write(some, false) }
+    }
+
+    // Find where the nodes stand and what they may be given, before the
+    // first batch and after a failure; whether the lane can go on.
+    fun resume(lane: Lane, topic: Topic): Result<Bool, DbError> {
+        let kept = claim(topic, lane.partition, -1)?
+        lane.kept = kept
+        lane.producer = kept.producer
+        match place(lane, topic) {
+            Ok(done) -> {
+                done?
+                return Ok(lane.at >= 0)
+            }
+            Err(fault) -> {
+                lane.failed(fault.text)
+                return Ok(false)
+            }
+        }
+    }
+
+    // What the database says of the partition, `producer` put in when it
+    // has none.
+    fun claim(topic: Topic, partition: Int, producer: Int): Result<HandedOver, DbError> {
+        let out = Claimed()
+        store.runStep({ kv ->
+            let now = topic.handedOver(kv, partition)?
+            if now != null and (now.producer >= 0 or producer < 0) {
+                out.set(now)
+                return Ok(Unit)
+            }
+            let bounds = topic.bounds(kv)?
+            let next = HandedOver(producer, bounds[partition].start)
+            topic.setHandedOver(kv, partition, next)?
+            out.set(next)
+            Ok(Unit)
+        })?
+        return Ok(out.get())
+    }
+
+    fun place(lane: Lane, topic: Topic): Result<Result<Unit, DbError>, StreamFault> {
+        let name = topic.name
+        let p = lane.partition
+        let there = client.partitions(name)?
+        let wanted = topic.options.partitions
+        if there == 0 {
+            client.createTopic(name, wanted, configs(topic))?
+        } else if there < wanted {
+            client.addPartitions(name, wanted)?
+        } else if there > wanted {
+            lane.failed("the stream nodes' topic has $there partitions, this one $wanted", last = true)
+            return Ok(Ok(Unit))
+        }
+        if lane.producer < 0 {
+            let end = client.end(name, p)?
+            if end > 0 {
+                lane.failed("the stream nodes already have a topic of this name, with messages: remove it there, or name this one differently", last = true)
+                return Ok(Ok(Unit))
+            }
+            match claim(topic, p, client.newProducer()?) {
+                Ok(kept) -> {
+                    lane.kept = kept
+                    lane.producer = kept.producer
+                }
+                Err(e)   -> return Ok(Err(e))
+            }
+        }
+        let end = client.end(name, p)?
+        let last = if end > 0 { client.record(name, p, end - 1)? } else { null }
+        let look = store.beginTxn(Isolation.ReadCommitted)
+        let bounds = topic.bounds(look)
+        let read = topic.read(look, p, end - 1, 1)
+        look.txnRollback()
+        let all = match bounds {
+            Ok(b)  -> b
+            Err(e) -> return Ok(Err(e))
+        }
+        let found = match read {
+            Ok(m)  -> m
+            Err(e) -> return Ok(Err(e))
+        }
+        if end > all[p].end {
+            lane.failed("the stream nodes have $end messages of partition $p, this database ${all[p].end}: it was restored from an older copy, or something else writes to the topic there", last = true)
+            return Ok(Ok(Unit))
+        }
+        if last != null and not found.isEmpty and found[0].position == end - 1 {
+            let ours = recordOf(found[0])
+            if ours.key != last.key or ours.value != last.value or ours.sentAt != last.sentAt {
+                lane.failed("message ${end - 1} of partition $p is another one on the stream nodes: this database was restored from an older copy, or something else writes to the topic there", last = true)
+                return Ok(Ok(Unit))
+            }
+        }
+        lane.at = end
+        return Ok(Ok(Unit))
+    }
+
+    // How the nodes keep the topic they are given: as the database does.
+    // It may be changed there afterwards.
+    fun configs(topic: Topic): Map<String, String> {
+        let o = topic.options
+        let retention = o.retention
+        return [
+            "cleanup.policy": if o.compact { "compact" } else { "delete" },
+            "retention.ms": if retention == null { "-1" } else { "${max(1, retention.nanos / 1000000)}" },
+            "max.message.bytes": "$LARGEST_MESSAGE",
+        ]
+    }
+}
+
+shared class Gone() {
+    var some = Set<Int>()
+
+    internal fun clear() {
+        some = Set()
+    }
+
+    internal fun add(i: Int) {
+        some.add(i)
+    }
+
+    internal fun has(i: Int): Bool = some.contains(i)
+}
+
+shared class Claimed() {
+    var h = HandedOver(-1, 0)
+
+    internal fun set(v: HandedOver) {
+        h = v
+    }
+
+    internal fun get(): HandedOver = h
+}

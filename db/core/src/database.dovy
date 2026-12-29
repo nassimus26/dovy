@@ -314,6 +314,16 @@ pub shared class Database(internal calls: Channel<Call>, pub locks: Locks, inter
         return wakes.untilDue(topic.wake, most.nanos) { messageDue(db, topic, group) }
     }
 
+    override fun topicMark(topic: Topic?): Int? = wakes.mark(topic?.wake ?? TOPIC_SPACE)
+
+    override fun awaitMessages(mark: Int?, most: Duration) {
+        let wakes = wakes
+        _ = timeout(most) {
+            wakes.past(TOPIC_SPACE, mark ?? 0)
+            true
+        }
+    }
+
     // Send every commit through `c` from now on, or straight to the
     // engine again when `c` is null.
     pub fun commitThrough(c: (shared (Transaction) -> Result<Int, DbError>)?) {
@@ -952,6 +962,16 @@ pub trait Store {
             sleep(20ms)
         }
         return Ok(true)
+    }
+
+    // A number that changes with every message sent to `topic`, or to any
+    // topic for null. None from a store that hears no commits.
+    fun topicMark(topic: Topic?): Int? = null
+
+    // Wait until `topicMark(null)` is no longer `mark`, for `most` at the
+    // longest.
+    fun awaitMessages(mark: Int?, most: Duration) {
+        sleep(if most < 20ms { most } else { 20ms })
     }
 
     // The store's counters (counters.dovy).

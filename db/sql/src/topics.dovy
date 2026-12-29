@@ -175,7 +175,12 @@ internal class TopicFunction(internal name: String, internal step: TopicStep) : 
             TopicStep.Wait       -> [Column("due", ColumnType.Boolean)]
             TopicStep.Seek       -> [Column("partition", int), Column("position", int)]
             TopicStep.Groups     -> [Column("consumer", ColumnType.Text), Column("partition", int), Column("position", int), Column("lag", int)]
-            TopicStep.Partitions -> [Column("partition", int), Column("first", int), Column("next", int)]
+            TopicStep.Partitions -> [
+                Column("partition", int), Column("first", int), Column("next", int),
+                // For stream nodes that the server hands the topic over to:
+                // the position they have reached, and what stops them.
+                Column("handed_over", int), Column("problem", ColumnType.Text),
+            ]
         }
     }
 
@@ -212,7 +217,18 @@ internal class TopicFunction(internal name: String, internal step: TopicStep) : 
                 return Ok(out)
             }
             TopicStep.Groups     -> return Ok((topic.groups(kv)?).map { [Datum.S(it.group), Datum.I(it.partition), Datum.I(it.position), Datum.I(it.lag)] })
-            TopicStep.Partitions -> return Ok((topic.bounds(kv)?).map { [Datum.I(it.partition), Datum.I(it.start), Datum.I(it.end)] })
+            TopicStep.Partitions -> {
+                var rows = List<List<Datum>>()
+                for b in topic.bounds(kv)? {
+                    let h = topic.handedOver(kv, b.partition)?
+                    rows.add([
+                        Datum.I(b.partition), Datum.I(b.start), Datum.I(b.end),
+                        if h == null { Datum.Null } else { Datum.I(h.position) },
+                        if h == null or h.problem == "" { Datum.Null } else { Datum.S(h.problem) },
+                    ])
+                }
+                return Ok(rows)
+            }
             // The session waits: it has the store, whose commits it hears.
             TopicStep.Wait       -> return Err(wrong("only a session can wait"))
         }

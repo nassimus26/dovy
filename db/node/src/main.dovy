@@ -32,27 +32,38 @@
 //   --lost-after SECS      how long a node may be missing before its
 //                          ranges get new replicas on the others (10)
 //
+// Topics can be handed over to Dovy-Stream nodes, which run in processes of
+// their own and go on serving when this one stops (topics.md):
+//
+//   --stream HOST:PORT,... some of the nodes; the others are found
+//   --stream-user NAME:FILE  sign in there, with the password in FILE
+//   --stream-tls           connect with TLS, checked with the system's roots
+//   --stream-ca FILE       the same, checked with this PEM certificate
+//
 // SIGTERM or Ctrl-C stops the server in order: no new connections, the
 // database's log synced.
 
 import fs
 import os
-import net.tls.{TlsServerConfig}
+import net.tls.{TlsServerConfig, TlsConfig, TrustStore}
 import cluster
 import cluster.{ClusterConfig}
 import cluster.consensus.{RaftPeer, RaftConfig}
-import dovydb.{Database}
+import dovydb.{Database, Store, cleanTopics}
 import dovydb_cluster.{ClusterDatabase, Layout, databaseLabels}
 import dovydb_geo.{Gis}
+import dovydb_handover.{Handover}
 import dovydb_hybrid.{Hybrid}
 import dovydb_search.{TextSearch, serveSearch}
 import dovydb_server.{PgServer, PgUser}
+import dovystream.{StreamNodes}
+import sync.{Atomic}
 
 value UsageError(text: String) : Error {
     get message = text
 }
 
-fun usage(): String = "usage: dovy-db --data DIR [--listen HOST:PORT] [--user NAME:PASSWORD_FILE]... [--trust] [--tls-cert FILE --tls-key FILE [--require-tls]] [--node-id N --cluster HOST:PORT [--seeds HOST:PORT,...] [--nodes K] [--replicas R] [--join] [--lost-after SECS]]"
+fun usage(): String = "usage: dovy-db --data DIR [--listen HOST:PORT] [--user NAME:PASSWORD_FILE]... [--trust] [--tls-cert FILE --tls-key FILE [--require-tls]] [--stream HOST:PORT,... [--stream-user NAME:PASSWORD_FILE] [--stream-tls | --stream-ca FILE]] [--node-id N --cluster HOST:PORT [--seeds HOST:PORT,...] [--nodes K] [--replicas R] [--join] [--lost-after SECS]]"
 
 fun hostPort(option: String, text: String): Result<(String, Int)> {
     let parts = text.split(":")
@@ -71,6 +82,42 @@ fun readSecret(file: String): Result<String> {
     return Ok(text)
 }
 
+// What the server does beside answering its clients: it hands the topics
+// over to stream nodes, and removes the messages past their limits.
+class Beside(let handover: Handover?) {
+    let ended = Atomic(0)
+    let scope = TaskScope()
+
+    internal static fun start<S: Store>(db: S, nodes: StreamNodes?): Beside {
+        let b = Beside(if nodes == null { null } else { Handover.start(db, nodes) })
+        let ended = b.ended
+        b.scope.spawn {
+            var rest = 0
+            while ended.load() == 0 {
+                sleep(200ms)
+                rest += 1
+                if rest >= CLEAN_EVERY {
+                    rest = 0
+                    if cleanTopics(db).ok() == null {
+                        // Tried again at the next turn.
+                        rest = 0
+                    }
+                }
+            }
+        }
+        return b
+    }
+
+    internal fun close() {
+        ended.store(1)
+        scope.join()
+        handover?.close()
+    }
+}
+
+// Turns of 200 ms between two looks for messages to remove.
+const CLEAN_EVERY: Int = 150
+
 fun main(args: List<String>): Result<Unit> {
     var host = "127.0.0.1"
     var port = 5432
@@ -88,6 +135,9 @@ fun main(args: List<String>): Result<Unit> {
     var replicas = 3
     var join = false
     var lostAfter = 10
+    var stream = List<String>()
+    var streamUser: (String, String)? = null
+    var streamTls: TlsConfig? = null
     var i = 0
     while i < args.count {
         let a = args[i]
@@ -122,6 +172,33 @@ fun main(args: List<String>): Result<Unit> {
             }
             "--require-tls" -> {
                 requireTls = true
+            }
+            "--stream" -> {
+                stream = next.split(",").map({ it.trim() }).filter({ not it.isEmpty })
+                for one in stream {
+                    _ = hostPort(a, one)?
+                }
+                i += 1
+            }
+            "--stream-user" -> {
+                let parts = next.split(":")
+                if parts.count != 2 or parts[0].isEmpty {
+                    return Err(UsageError("--stream-user takes NAME:PASSWORD_FILE"))
+                }
+                streamUser = (parts[0], readSecret(parts[1])?)
+                i += 1
+            }
+            "--stream-tls" -> {
+                streamTls = TlsConfig()
+            }
+            "--stream-ca" -> {
+                let pem = fs.readText(next).ok() ?? return Err(UsageError("cannot read $next"))
+                let roots = TrustStore.fromPem(pem)
+                if roots.roots.isEmpty {
+                    return Err(UsageError("$next holds no certificate"))
+                }
+                streamTls = TlsConfig(roots = roots)
+                i += 1
             }
             "--node-id" -> {
                 nodeId = next.toInt() ?? return Err(UsageError("not a node id: $next"))
@@ -189,6 +266,10 @@ fun main(args: List<String>): Result<Unit> {
     } else if requireTls {
         return Err(UsageError("--require-tls needs --tls-cert and --tls-key"))
     }
+    if stream.isEmpty and (streamUser != null or streamTls != null) {
+        return Err(UsageError("--stream-user, --stream-tls and --stream-ca need --stream HOST:PORT"))
+    }
+    let nodes = if stream.isEmpty { null } else { StreamNodes(stream, streamUser?.0, streamUser?.1 ?? "", streamTls) }
     _ = fs.createDir(dir, parents = true)
     // From here the first SIGTERM or Ctrl-C asks for an orderly stop.
     _ = os.shutdownAsked()
@@ -202,10 +283,12 @@ fun main(args: List<String>): Result<Unit> {
                 return Err(UsageError(e.message))
             }
         }
+        let beside = Beside.start(db, nodes)
         print("dovy-db listening on $host:${server.port}$secured, data in $dir")
         _ = os.awaitShutdown()
         print("stopping")
         server.close()
+        beside.close()
         db.close()
         print("stopped")
         return Ok(())
@@ -260,10 +343,12 @@ fun main(args: List<String>): Result<Unit> {
             return Err(UsageError(e.message))
         }
     }
+    let beside = Beside.start(db, nodes)
     print("dovy-db node $nodeId listening on $host:${server.port}$secured, data in $dir")
     _ = os.awaitShutdown()
     print("stopping")
     server.close()
+    beside.close()
     watch.close()
     db.close()
     on.close()

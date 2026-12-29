@@ -16,3 +16,5 @@ dovydb_server = { path = "../server" }
 dovydb_search = { path = "../search" }
 dovydb_hybrid = { path = "../hybrid" }
 dovydb_geo = { path = "../geo" }
+dovydb_handover = { path = "../handover" }
+dovystream = { path = "../../stream/broker" }
