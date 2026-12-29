@@ -321,6 +321,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             cells: body.locals.iter().map(|x| x.boxed).collect(),
             borrowed: Vec::new(),
             written: None,
+            doubted: false,
             literals: Default::default(),
             origins: Vec::new(),
             lent: Vec::new(),

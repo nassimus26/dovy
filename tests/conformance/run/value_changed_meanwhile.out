@@ -1,0 +1,19 @@
+read: index out of range
+write: index out of range
+given: index out of range
+required: `at` requires `i >= 0 and i < xs.count`: i is 2, xs.count is 0
+private: index out of range
+loop: index out of range
+change: index out of range
+counted: index out of range
+size: `size` ensures `result >= 4`: result is 0
+digit: this is not a `Digit`, which meets `it >= 0 and it < 4`: it is 1099511627776
+pick: this is not a `Digit`, which meets `it >= 0 and it < 4`: it is 1099511627776
+now 1099511627776
+local: index out of range
+quiet: 3
+quiet: 3
+quiet: 10
+quiet: 4
+replace: index out of range
+drop: index out of range

@@ -21,7 +21,7 @@ extend FnLower {
     // The answer of the condition `e`, 1 or 0, where the facts give it, and
     // -1 where they do not.
     fun answer(e: Int): Int {
-        let settled = body.settled[e]
+        let settled = if doubted then null else body.settled[e]
         if settled != null {
             return settled
         }
@@ -89,7 +89,7 @@ extend FnLower {
         if k == E_BINARY {
             let of = ty(x.a).kind
             let isNumber = of == TypeKind.Int or of == TypeKind.Float
-            return isNumber and (x.c >= B_EQ or body.proved.contains(e)) and isQuiet(x.a) and isQuiet(x.b)
+            return isNumber and (x.c >= B_EQ or isProved(e)) and isQuiet(x.a) and isQuiet(x.b)
         }
         if k == E_LOGIC {
             return isQuiet(x.a) and isQuiet(x.b)
