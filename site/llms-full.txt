@@ -4630,7 +4630,7 @@ shared class Mailer(scope: TaskScope, queue: Channel<Mail>) {
 }
 ```
 
-A `TaskScope` is closed like any `Closeable`; closing it cancels and awaits its tasks. The program's root scope lives as long as `main`.
+A `TaskScope` is closed like any `Closeable`; closing it cancels and awaits its tasks. The program's root scope lives as long as `main`: when `main` returns, it closes, and so do the tasks that these start in it as they end. Tasks that start others without end, more than 100 times one after the other, end the program with a failure (`run/root_scope_endless.dovy`).
 
 ### Every way out of a block
 

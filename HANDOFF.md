@@ -273,6 +273,12 @@ digest only: a new source of settings must read with it too. The cost in
 33.4 is processor time, the least of five runs on a busy Mac; the elapsed time is
 still to be measured on a quiet machine.
 
+Hidden options of the command line (33.4): the compiler lists their names in a
+recorded build (`hidden_options` in `check/secret.rs`, `hiddenOptions` in
+`secret.dovy`), the trace table carries them after the files as `<hidden>=name`
+or `<hidden>~name`, and `record.rs` leaves the values out as it writes the
+arguments.
+
 Hidden settings (24.3, 33.4) in `std/config`: `Key.inner` holds the paths of the
 hidden fields of what a map, a list or a variant holds, `Gathered.hidden(path)`
 answers for `explain`, errors and recordings, and `hide` marks a setting made of

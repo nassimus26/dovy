@@ -75,7 +75,7 @@ fn parks() -> bool {
 }
 
 /// Programs of `tests/conformance/run`, one for each part of the runtime.
-const WAIT: [&str; 16] = [
+const WAIT: [&str; 21] = [
     "lazy_let",
     "test_clock",
     "fibers",
@@ -92,6 +92,11 @@ const WAIT: [&str; 16] = [
     "sync_concurrent_map_growth",
     "context_plain_values",
     "fiber_stacks",
+    "root_scope_ends",
+    "root_scope_ends_close",
+    "root_scope_ends_events",
+    "root_scope_ends_again",
+    "root_scope_held",
 ];
 const PLAIN: [&str; 23] = [
     "float_text",

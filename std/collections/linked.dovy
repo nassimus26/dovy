@@ -196,6 +196,8 @@ pub value LinkedList<T>(
     /// Removes every element; every link given so far is no longer valid.
     /// The slots are kept for the elements added next.
     pub mut fun clear() {
+        // Every slot goes on the free list below, those already on it too.
+        free = -1
         var i = 0
         while i < items.count {
             if items[i] != null {

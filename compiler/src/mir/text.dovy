@@ -957,7 +957,7 @@ pub fun programSkeleton(program: Program, funcs: List<String>): String {
     let entry = program.entry
     out.append("ptr ${program.ptrBytes}\nglobals ${program.globals}\nentry ${if entry != null then funcs[entry] else "-"}\n")
     if program.recorded {
-        out.append("recorded\n")
+        out.append("recorded ${program.hidden.join(" ")}\n")
     }
     for f in program.files {
         out.append("file ${f.display} ${f.path}\n")

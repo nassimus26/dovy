@@ -491,8 +491,20 @@ pub fn exe_name(name: &str, triple: &str) -> String {
 /// reports) reads the same on Windows as the documentation shows it; an
 /// absolute path keeps the system's form.
 fn display(path: &Path) -> String {
+    let plain = |p: &Path| PathBuf::from(p.to_string_lossy().trim_start_matches(r"\\?\"));
     let cwd = std::env::current_dir().ok();
-    match cwd.as_deref().and_then(|c| path.strip_prefix(c).ok()) {
+    // The working directory may be written with Windows' short names
+    // (`RUNNER~1`), and the project's root with the long ones.
+    let long = || Some(plain(&cwd.as_ref()?.canonicalize().ok()?));
+    let within = cwd.as_deref().and_then(|c| path.strip_prefix(c).ok()).map(Path::to_path_buf);
+    let within = within.or_else(|| {
+        if cfg!(windows) && path.is_absolute() {
+            Some(plain(path).strip_prefix(long()?).ok()?.to_path_buf())
+        } else {
+            None
+        }
+    });
+    match within {
         Some(rel) if rel.is_relative() => {
             rel.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/")
         }

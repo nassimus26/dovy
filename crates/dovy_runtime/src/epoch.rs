@@ -349,8 +349,7 @@ fn advance() {
 /// array, so the ready ones are moved out first, a few at a time.
 ///
 /// # Safety
-/// `l` is this thread's own `Local`, or every thread is done and `now` is
-/// `u64::MAX` (at exit).
+/// `l` is this thread's own `Local`.
 unsafe fn reclaim(mut l: *mut Local, now: u64) {
     // Recording: each release says how deep in releases it is, and
     // whether it is the first of this round.
@@ -388,9 +387,7 @@ unsafe fn reclaim(mut l: *mut Local, now: u64) {
         }
         // A `close()` that waited may have gone on on another thread: what
         // is left on the first one's array is for that thread.
-        if now != u64::MAX {
-            l = local(slot());
-        }
+        l = local(slot());
     }
     if recorded {
         fiber::depth(fiber::RECLAIMS, -1);
@@ -466,59 +463,90 @@ unsafe fn release_kept(number: u64) {
     }
 }
 
-/// Release every retired block: the program is ending and no operation is
-/// running. Before the leak check.
-pub(crate) fn flush() {
+/// Release every block retired so far, whether there was any: the program
+/// is ending and no task runs. Before the leak check.
+///
+/// The lists are emptied first, and what they held released after: a
+/// `close()` may start a task, which retires blocks from its own thread
+/// meanwhile. Those are for the next call, once that task has ended.
+pub(crate) fn flush() -> bool {
     if record::replaying() {
         // SAFETY: the end of a replay, on the thread that ran it.
-        unsafe {
-            fiber::depth(fiber::RECLAIMS, 1);
-            while let Some(number) = record::reclaim_turn(1, None) {
-                release_kept(number);
-            }
-            fiber::depth(fiber::RECLAIMS, -1);
-            // What the recording did not come to release: a recording
-            // that stopped being exact, or was cut.
-            let mut at = 0;
-            while at < KEPT_LEN {
-                release_kept(at as u64);
-                at += 1;
-            }
-            if !KEPT.is_null() {
-                pool::dealloc(KEPT.cast());
-                KEPT = core::ptr::null_mut();
-                KEPT_ROOM = 0;
-                KEPT_LEN = 0;
-            }
-        }
-        return;
+        return unsafe { flush_recorded() };
     }
     let used = USED.load(Ordering::Acquire);
-    loop {
-        let mut any = false;
+    // SAFETY: no other thread runs operations now; the arrays came from
+    // `pool::alloc`, and so does the one they are copied to.
+    unsafe {
+        let count: usize = (0..used).map(|i| (*local(i)).len).sum();
+        let all: *mut [u64; 3] = if count == 0 { core::ptr::null_mut() } else { pool::alloc(count * 24).cast() };
+        if all.is_null() && count > 0 {
+            sys::write_stderr(b"failure: out of memory\n");
+            sys::exit(crate::FAILURE_STATUS);
+        }
+        let mut n = 0;
         for i in 0..used {
             let l = local(i);
-            // SAFETY: no other thread runs operations now.
-            unsafe {
-                if (*l).len > 0 {
-                    any = true;
-                    reclaim(l, u64::MAX);
-                }
-            }
-        }
-        if !any {
-            break;
-        }
-    }
-    for i in 0..used {
-        let l = local(i);
-        // SAFETY: as above; the arrays came from `pool::alloc`.
-        unsafe {
             if !(*l).retired.is_null() {
+                core::ptr::copy_nonoverlapping((*l).retired, all.add(n), (*l).len);
+                n += (*l).len;
                 pool::dealloc((*l).retired.cast());
                 (*l).retired = core::ptr::null_mut();
+                (*l).len = 0;
                 (*l).cap = 0;
             }
         }
+        if count == 0 {
+            return false;
+        }
+        let recorded = record::on();
+        let depth = if recorded { fiber::depth(fiber::RECLAIMS, 1) } else { 0 };
+        for k in 0..count {
+            let [b, _, number] = *all.add(k);
+            if recorded {
+                record::reclaimed(number, depth, k == 0);
+            }
+            crate::dovy_rt_release(b as usize as *mut u8);
+        }
+        if recorded {
+            fiber::depth(fiber::RECLAIMS, -1);
+        }
+        pool::dealloc(all.cast());
     }
+    true
+}
+
+/// Replaying: what [`flush`] released in the recording, or else what the
+/// recording did not come to release: one that stopped being exact, or was
+/// cut.
+///
+/// # Safety
+/// As for [`keep_retired`].
+unsafe fn flush_recorded() -> bool {
+    let mut any = false;
+    // SAFETY: guaranteed by the caller.
+    unsafe {
+        fiber::depth(fiber::RECLAIMS, 1);
+        while let Some(number) = record::reclaim_turn(1, None) {
+            release_kept(number);
+            any = true;
+        }
+        fiber::depth(fiber::RECLAIMS, -1);
+        if any {
+            return true;
+        }
+        let mut at = 0;
+        while at < KEPT_LEN {
+            any |= *KEPT.add(at) != 0;
+            release_kept(at as u64);
+            at += 1;
+        }
+        if !KEPT.is_null() {
+            pool::dealloc(KEPT.cast());
+            KEPT = core::ptr::null_mut();
+            KEPT_ROOM = 0;
+            KEPT_LEN = 0;
+        }
+    }
+    any
 }

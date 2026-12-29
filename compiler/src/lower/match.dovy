@@ -115,7 +115,7 @@ extend FnLower {
             return own(Val.Mem(out), STR)
         }
         // A check of the compiler's own that every call proves.
-        if b == BI_REQUIRE and body.proved.contains(e) {
+        if b == BI_REQUIRE and isProved(e) {
             return Val.None
         }
         if b == BI_REQUIRE and self.always(args[0], 1) {
@@ -539,7 +539,7 @@ extend FnLower {
         let result = if rm != null then temp(rm) else null
         let join = newBlock()
         for arm in x.arms {
-            if body.neverTaken.contains(arm.pat) {
+            if not doubted and body.neverTaken.contains(arm.pat) {
                 continue
             }
             let next = newBlock()

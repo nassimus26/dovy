@@ -54,7 +54,7 @@ env:
 
 jobs:
   test:
-    name: ${{ matrix.target }}
+    name: ${{ matrix.target }}${{ matrix.part == 'selfhost' && ' selfhost' || '' }}
     runs-on: ${{ matrix.os }}
     # A hang fails the job before GitHub's six hours do: the tests alone take
     # three on Linux and on the Arm Mac, and more on the others. The Intel
@@ -66,7 +66,11 @@ jobs:
         # The native tier-1 targets of chapter 23.2. WebAssembly joins when
         # the LLVM backend exists (Phase 3).
         # A probe runs on the one runner it names.
-        include: ${{ fromJSON(inputs.probe != '' && format('[{{"target":"{0}","os":"{1}"}}]', inputs.target, fromJSON('{"macos-arm64":"macos-latest","macos-x64":"macos-15-intel","linux-x64":"ubuntu-latest","linux-arm64":"ubuntu-24.04-arm","windows-x64":"windows-latest","windows-arm64":"windows-11-arm"}')[inputs.target]) || (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && '[{"target":"macos-arm64","os":"macos-latest"},{"target":"macos-x64","os":"macos-15-intel"},{"target":"linux-x64","os":"ubuntu-latest"},{"target":"linux-arm64","os":"ubuntu-24.04-arm"},{"target":"windows-x64","os":"windows-latest"},{"target":"windows-arm64","os":"windows-11-arm"}]' || '[{"target":"linux-x64","os":"ubuntu-latest"}]') }}
+        # On main and by hand each system has two jobs, since its tests take
+        # longer than one job may: `selfhost` runs those of the compiler
+        # written in Dovy (`selfhost*.rs`), `main` all the others. A push to
+        # another branch runs everything in one.
+        include: ${{ fromJSON(inputs.probe != '' && format('[{{"target":"{0}","os":"{1}"}}]', inputs.target, fromJSON('{"macos-arm64":"macos-latest","macos-x64":"macos-15-intel","linux-x64":"ubuntu-latest","linux-arm64":"ubuntu-24.04-arm","windows-x64":"windows-latest","windows-arm64":"windows-11-arm"}')[inputs.target]) || (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && '[{"target":"macos-arm64","os":"macos-latest","part":"main"},{"target":"macos-arm64","os":"macos-latest","part":"selfhost"},{"target":"macos-x64","os":"macos-15-intel","part":"main"},{"target":"macos-x64","os":"macos-15-intel","part":"selfhost"},{"target":"linux-x64","os":"ubuntu-latest","part":"main"},{"target":"linux-x64","os":"ubuntu-latest","part":"selfhost"},{"target":"linux-arm64","os":"ubuntu-24.04-arm","part":"main"},{"target":"linux-arm64","os":"ubuntu-24.04-arm","part":"selfhost"},{"target":"windows-x64","os":"windows-latest","part":"main"},{"target":"windows-x64","os":"windows-latest","part":"selfhost"},{"target":"windows-arm64","os":"windows-11-arm","part":"main"},{"target":"windows-arm64","os":"windows-11-arm","part":"selfhost"}]' || '[{"target":"linux-x64","os":"ubuntu-latest"}]') }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -94,10 +98,10 @@ jobs:
           playwright install --with-deps chromium
           cargo install naga-cli --version 31.0.1 --locked
       - name: Format
-        if: matrix.target == 'linux-x64' && !inputs.probe
+        if: matrix.target == 'linux-x64' && matrix.part != 'selfhost' && !inputs.probe
         run: cargo fmt --all --check
       - name: Lint
-        if: ${{ !inputs.probe }}
+        if: ${{ !inputs.probe && matrix.part != 'selfhost' }}
         run: cargo clippy --workspace --all-targets
       - name: Test
         if: ${{ !inputs.probe }}
@@ -112,7 +116,22 @@ jobs:
             skip="--skip the_interpreter_runs_the_conformance_suite --skip incremental_check_equals_a_check_from_scratch --skip the_dovy_compiler_warns_as_the_rust_compiler_does --skip the_dovy_compiler_checks_incrementally_as_from_scratch"
             echo "::notice::macos-x64: SKIPPED, run on the other systems: the interpreter's conformance suite, the incremental check of every program by dovy and by dovyc, the comparison of the two compilers' warnings"
           fi
-          cargo test --workspace --no-fail-fast -- $skip
+          failed=0
+          case "${{ matrix.part }}" in
+            selfhost)
+              cargo test --workspace --no-fail-fast --test 'selfhost*' -- $skip || failed=1 ;;
+            main)
+              others=()
+              for f in crates/*/tests/*.rs; do
+                name="$(basename "$f" .rs)"
+                case "$name" in selfhost*) ;; *) others+=(--test "$name") ;; esac
+              done
+              cargo test --workspace --no-fail-fast --lib --bins "${others[@]}" -- $skip || failed=1
+              cargo test --workspace --no-fail-fast --doc || failed=1 ;;
+            *)
+              cargo test --workspace --no-fail-fast -- $skip || failed=1 ;;
+          esac
+          exit $failed
         # Where clang is known to be installed, a missing clang fails the
         # release and mixed conformance runs instead of skipping them.
         # A test build verifies the MIR of every program it compiles,
@@ -129,7 +148,7 @@ jobs:
           DOVY_VERIFY_MIR: "0"
           DOVY_CONFORMANCE_SHARD: 0/6
       - name: Verify MIR
-        if: matrix.target == 'linux-x64' && !inputs.probe && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
+        if: matrix.target == 'linux-x64' && matrix.part != 'selfhost' && !inputs.probe && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
         timeout-minutes: 90
         run: cargo test -p dovy_cli --test conformance programs_run_as_specified
         env:
@@ -148,7 +167,7 @@ jobs:
           export PATH="$PWD/target/debug:$PATH"
           bash -c "$PROBE"
       - name: Hello world
-        if: ${{ !inputs.probe }}
+        if: ${{ !inputs.probe && matrix.part != 'selfhost' }}
         shell: bash
         run: |
           cargo build -p dovy_cli

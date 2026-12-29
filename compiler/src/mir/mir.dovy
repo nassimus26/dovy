@@ -461,6 +461,10 @@ pub class Program(pub var ptrBytes: Int) {
     // sees its atomic operations, the lists it may change in place, the
     // addresses it reads and the C functions it calls.
     pub var recorded: Bool = false
+    // Then, the options of its command line that may give a secret
+    // (`hiddenOptions`); the trace table has them after the files, each
+    // after `<hidden>`, with which no path starts.
+    pub var hidden: List<String> = []
 
     pub fun sizeOf(ty: MTy): Int = match ty {
         MTy.I8           -> 1

@@ -9,7 +9,8 @@
 # it only when it uses it. `dovy db` runs it against real databases.
 [package]
 name = "migrate"
-version = "0.1.0"
+version = "0.2.0"
+dovy = ">=0.5.4"
 description = "Database schema versioning: versioned migrations, history, locks, rollback and schema diffs"
 keywords = ["database", "migrations", "schema", "flyway"]
 license = "MIT OR Apache-2.0"

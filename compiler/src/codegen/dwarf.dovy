@@ -1191,7 +1191,7 @@ pub fun readDebugInfo(program: Program, obj: ObjFile): Result<DebugInfo, String>
             continue
         }
         let name = if macho and sym.name.startsWith("_") then sym.name.__slice(1, sym.name.byteCount) else sym.name
-        let start = sym.address
+        let start = sym.address + obj.apart(sym.section)
         let end = start + size
         // Where the row or the inlined frame changes.
         var points: List<Int> = []

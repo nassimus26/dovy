@@ -1118,6 +1118,13 @@ fun keyed<T>(r: Result<T, DecodeError>, path: String, key: String): Result<T, De
     Err(e) -> Err(DecodeError("${memberPath(path, key)}${e.path}", e.reason))
 }
 
+// What was read of a field. The reason of an error may quote the value,
+// which that of a `@Hidden` one does not show.
+fun readOf<T>(r: Result<T, DecodeError>, hidden: Bool): Result<T, DecodeError> = match r {
+    Ok(x)  -> Ok(x)
+    Err(e) -> Err(if hidden and e.reason != "missing" then DecodeError(e.path, "the value cannot be read") else e)
+}
+
 fun lookup(members: List<JsonMember>, key: String): JsonValue? {
     for m in members {
         if m.key == key {
@@ -1291,9 +1298,9 @@ internal fun read<T, F: Int>(v: JsonValue, path: String): Result<T, DecodeError>
             if not named {
                 return Ok(T.construct { f ->
                     comptime if f.hasCodec(F) {
-                        coded(f.readWith(F, codec.Reader(codec.__format(F), datumOf(v))), path)?
+                        readOf(coded(f.readWith(F, codec.Reader(codec.__format(F), datumOf(v))), path), f.annotation<Hidden>() != null)?
                     } else {
-                        read<f.type, F>(v, path)?
+                        readOf(read<f.type, F>(v, path), f.annotation<Hidden>() != null)?
                     }
                 })
             }
@@ -1332,9 +1339,9 @@ internal fun read<T, F: Int>(v: JsonValue, path: String): Result<T, DecodeError>
                     }
                 } else {
                     comptime if f.hasCodec(F) {
-                        keyed(coded(f.readWith(F, codec.Reader(codec.__format(F), datumOf(m))), ""), path, key)?
+                        keyed(readOf(coded(f.readWith(F, codec.Reader(codec.__format(F), datumOf(m))), ""), f.annotation<Hidden>() != null), path, key)?
                     } else {
-                        keyed(read<f.type, F>(m, ""), path, key)?
+                        keyed(readOf(read<f.type, F>(m, ""), f.annotation<Hidden>() != null), path, key)?
                     }
                 }
             }

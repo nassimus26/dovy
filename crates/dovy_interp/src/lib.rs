@@ -178,6 +178,8 @@ fn run_main(m: &mut Machine<'_>, options: &Options<'_>) -> Result<(), Error> {
         m.drop_task_failure()?;
         let scope = std::mem::take(&mut m.sched.fibers[m.sched.cur].scope);
         m.release(scope)?;
+        // The tasks that still run read what is released below.
+        while m.release_once(true)? {}
         m.epoch_depth = 0;
         m.adopt_ended();
         loop {
@@ -368,6 +370,10 @@ struct Machine<'p> {
     found: Vec<u64>,
     /// The `lazy let` cells used, to release their values at the end.
     onces: Vec<u64>,
+    /// The one that holds the program's root scope, once it is computed.
+    root_scope: Option<u64>,
+    /// The root scopes closed in a row at the end of the program.
+    root_ends: u32,
     /// The text of each live failure block, by address.
     failure_texts: HashMap<u64, Vec<u8>>,
     /// Failures an owner raises itself, or attached to the first failure
@@ -432,6 +438,8 @@ impl<'p> Machine<'p> {
             cycles: Cycles::default(),
             found: Vec::new(),
             onces: Vec::new(),
+            root_scope: None,
+            root_ends: 0,
             failure_texts: HashMap::new(),
             owned_failures: Default::default(),
             dying: Vec::new(),
@@ -2495,18 +2503,46 @@ impl<'p> Machine<'p> {
     /// end.
     fn release_onces(&mut self) -> Result<bool, Raise> {
         // Most recent first, and again for what a release computed afresh.
-        let any = !self.onces.is_empty();
-        while let Some(cell) = self.onces.pop() {
-            let state = self.load(cell, MTy::I64)?;
-            if state >= 2 {
-                let v = self.load(cell + 8, MTy::Ptr)?;
-                self.store(cell, MTy::I64, 0)?;
-                self.release(v)?;
-            }
+        let mut any = false;
+        while self.release_once(false)? {
+            any = true;
         }
         Ok(any)
     }
+
+    /// Give up the root scope, whose tasks read the other `lazy let`s, or
+    /// else, unless it is asked for alone, the most recent value; whether
+    /// there was one.
+    fn release_once(&mut self, root_alone: bool) -> Result<bool, Raise> {
+        let next = match self.onces.iter().position(|c| Some(*c) == self.root_scope) {
+            Some(at) => {
+                self.root_ends += 1;
+                if self.root_ends > ROOT_SCOPES {
+                    self.out.stderr.extend_from_slice(b"failure: the root scope does not end: a task that is cancelled starts another one each time\n");
+                    return Err(Raise::Exit(FAILURE_STATUS));
+                }
+                Some(self.onces.remove(at))
+            }
+            None if root_alone => None,
+            None => {
+                self.root_ends = 0;
+                self.onces.pop()
+            }
+        };
+        let Some(cell) = next else { return Ok(false) };
+        let state = self.load(cell, MTy::I64)?;
+        if state >= 2 {
+            let v = self.load(cell + 8, MTy::Ptr)?;
+            self.store(cell, MTy::I64, 0)?;
+            self.release(v)?;
+        }
+        Ok(true)
+    }
 }
+
+/// How many root scopes the end of the program closes in a row: more are
+/// tasks that never stop starting others.
+const ROOT_SCOPES: u32 = 100;
 
 fn err(r: Raise) -> Error {
     match r {

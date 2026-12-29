@@ -20,7 +20,7 @@ use crate::check::known::said_with;
 use crate::collect::Cx;
 use crate::facts_report::{self, Listed};
 use crate::incremental::move_range;
-use crate::{Builtin, ExprId, ExprKind, FuncId, Hir, LocalId, Span};
+use crate::{AdtKind, Builtin, ExprId, ExprKind, FuncId, FuncKind, Hir, LocalId, Span};
 
 /// The checks of one function that its calls are asked to prove at most, in
 /// the order of the body.
@@ -116,6 +116,18 @@ pub(super) fn asks_callers(cx: &Cx, func: FuncId) -> bool {
         && !has_clause(&cx.hir, func, false)
 }
 
+/// Whether `func` changes a value of its caller where it is: the `self` of
+/// a `mut fun` of a value, or an `inout` parameter.
+pub(super) fn changes_in_place(hir: &Hir, func: FuncId) -> bool {
+    let def = hir.func(func);
+    let on_self = match def.kind {
+        FuncKind::Method { adt, mutates, .. } => mutates && hir.adt(adt).kind != AdtKind::Class,
+        FuncKind::Trait { trait_, index } => hir.trait_def(trait_).members.get(index).is_some_and(|m| m.mutates),
+        _ => false,
+    };
+    on_self || def.params.iter().any(|p| p.inout)
+}
+
 /// The functions that run other than by a call written in a body: what
 /// implements a trait, a remote method and the functions of an annotation.
 fn called_otherwise(hir: &Hir) -> HashSet<FuncId> {
@@ -175,6 +187,8 @@ pub(in crate::check) fn settle_callers(cx: &mut Cx) {
     }
     for (func, o) in open.into_iter().filter(|o| !kept.contains(&o.0)) {
         let calls = &calls[&func];
+        // What is known of a value changed in place may be so no more.
+        let sure = !calls.iter().any(|(from, _)| changes_in_place(&cx.hir, *from));
         let proves = |(_, c): &(FuncId, &Call)| {
             let n = c.args.len();
             let given = |p: &usize| *p < 2 * n && c.args[p % n].is_some();
@@ -189,6 +203,7 @@ pub(in crate::check) fn settle_callers(cx: &mut Cx) {
             continue;
         }
         if let Some(body) = &mut cx.hir.funcs[func.0 as usize].body
+            && sure
             && let Err(at) = body.proved.binary_search_by_key(&o.check.0, |e| e.0)
         {
             body.proved.insert(at, o.check);
@@ -290,6 +305,15 @@ impl Flow<'_, '_> {
         if made.len() == left.len() {
             for (e, (left, listed)) in made.into_iter().zip(left) {
                 self.wait(ExprId(e as u32), left, listed);
+            }
+        }
+    }
+
+    /// The checks written after the expression `from` are of what is proved.
+    pub(super) fn proved_from(&mut self, from: usize) {
+        for e in from..self.ck.body.exprs.len() {
+            if matches!(self.ck.body.exprs[e].kind, ExprKind::Builtin(Builtin::Require, _)) {
+                self.proofs.insert(ExprId(e as u32), true);
             }
         }
     }

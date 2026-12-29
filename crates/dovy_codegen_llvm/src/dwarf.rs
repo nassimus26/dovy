@@ -43,12 +43,15 @@ pub(crate) struct Info {
     pub inlined: Vec<Inlined>,
 }
 
+/// The relocations of a section of debug information, and for each
+/// address among them what tells its section apart ([`apart`]).
 #[derive(Debug, Clone, Default)]
-struct Relocs(Rc<object::read::RelocationMap>);
+struct Relocs(Rc<object::read::RelocationMap>, Rc<HashMap<u64, u64>>);
 
 impl gimli::read::Relocate<usize> for Relocs {
     fn relocate_address(&self, offset: usize, value: u64) -> gimli::Result<u64> {
-        Ok(self.0.relocate(offset as u64, value))
+        let section = self.1.get(&(offset as u64)).copied().unwrap_or(0);
+        Ok(self.0.relocate(offset as u64, value).wrapping_add(section))
     }
 
     fn relocate_offset(&self, offset: usize, value: usize) -> gimli::Result<usize> {
@@ -60,6 +63,21 @@ type R<'a> = gimli::RelocateReader<gimli::EndianSlice<'a, gimli::RunTimeEndian>,
 
 fn err(e: impl std::fmt::Display) -> Error {
     Error(format!("reading LLVM's debug information: {e}"))
+}
+
+/// In an ELF object every section starts at address 0, and LLVM puts the
+/// functions it finds cold (one that never returns) in a section of their
+/// own: an address of the debug information then says where in its section
+/// the code is, and the same address names code of two functions. This is
+/// added to the addresses of a section of code, in the debug information
+/// and in the symbols alike, to keep them apart; nothing for the other
+/// formats, whose sections have addresses of their own.
+fn apart(file: &object::File<'_>, section: Option<object::SectionIndex>) -> u64 {
+    let code = |i| file.section_by_index(i).is_ok_and(|s| s.kind() == object::SectionKind::Text);
+    match section {
+        Some(i) if file.format() == object::BinaryFormat::Elf && code(i) => (i.0 as u64) << 40,
+        _ => 0,
+    }
 }
 
 /// An inlined call: where its code is, how deep, and its frame.
@@ -92,7 +110,16 @@ pub(crate) fn read(program: &Program, bytes: &[u8]) -> Result<Info, Error> {
     ] {
         if let Some(s) = file.section_by_name(id.name()) {
             let data = s.uncompressed_data().map_err(err)?.into_owned();
-            let relocs = Relocs(Rc::new(s.relocation_map().unwrap_or_default()));
+            let sections: HashMap<u64, u64> = s
+                .relocations()
+                .filter_map(|(offset, r)| match r.target() {
+                    object::RelocationTarget::Symbol(i) => {
+                        Some((offset, apart(&file, file.symbol_by_index(i).ok()?.section_index())))
+                    }
+                    _ => None,
+                })
+                .collect();
+            let relocs = Relocs(Rc::new(s.relocation_map().unwrap_or_default()), Rc::new(sections));
             kept.insert(id, (data, relocs));
         }
     }
@@ -256,7 +283,8 @@ pub(crate) fn read(program: &Program, bytes: &[u8]) -> Result<Info, Error> {
             continue;
         }
         let name = if macho { name.strip_prefix('_').unwrap_or(name) } else { name };
-        let (start, end) = (s.address(), s.address() + size);
+        let start = s.address() + apart(&file, s.section_index());
+        let end = start + size;
         // Where the row or the inlined frame changes.
         let mut points: Vec<u64> = lines.iter().map(|l| l.0).filter(|a| *a >= start && *a < end).collect();
         for r in &ranges {

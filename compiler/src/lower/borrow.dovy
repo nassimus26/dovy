@@ -33,6 +33,8 @@ internal class Changes {
     internal var fields: Set<String> = Set()
     internal var calls: List<CalledFn> = []
     internal var unknown: Bool = false
+    // What letting go of its locals, and of what its calls give, may run.
+    internal let gone: Ends = Ends()
 
     internal fun end(ends: Ends) {
         calls.addAll(ends.calls)
@@ -47,6 +49,17 @@ internal class Changes {
 internal class Ends {
     internal var calls: List<CalledFn> = []
     internal var unknown: Bool = false
+
+    internal fun end(ends: Ends) {
+        for call in ends.calls {
+            if not calls.contains(call) {
+                calls.add(call)
+            }
+        }
+        if ends.unknown {
+            unknown = true
+        }
+    }
 }
 
 // The `var` fields a function may assign; `all` when it may be any.
@@ -186,6 +199,8 @@ extend Lower {
                     } else if s.kind == S_USE {
                         // It runs a `close()`.
                         out.unknown = true
+                    } else if s.kind == S_LET {
+                        out.gone.end(endsOf(tys.subst(body.locals[s.a].ty, subst)))
                     }
                 }
             } else if x.kind == E_CALL {
@@ -216,6 +231,7 @@ extend Lower {
                     targs.add(tys.subst(t, subst))
                 }
                 out.calls.add(CalledFn(x.a, targs))
+                out.gone.end(endsOf(tys.subst(x.ty, subst)))
             } else if x.kind == E_CALL_VALUE or x.kind == E_CALL_C or x.kind == E_ASYNC or x.kind == E_AWAIT {
                 // Another fiber may run meanwhile.
                 out.unknown = true
@@ -308,14 +324,15 @@ extend Lower {
     }
 
     // The `var` fields that code which does `first`, and all it calls, may
-    // assign.
-    internal fun writtenBy(first: Changes): Written {
+    // assign; with `gone`, also by a `close()` of what it lets go of without
+    // a write.
+    internal fun writtenBy(first: Changes, gone: Bool): Written {
         var fields: Set<String> = Set()
         var seen: Set<String> = Set()
         var queue = [first]
         while true {
             let c = queue.removeLast() ?? break
-            if c.unknown or seen.count > REACHED {
+            if c.unknown or (gone and c.gone.unknown) or seen.count > REACHED {
                 return Written(true, Set())
             }
             for f in c.fields {
@@ -326,12 +343,55 @@ extend Lower {
                     queue.add(changesOf(call.func, call.targs))
                 }
             }
+            if gone {
+                for call in c.gone.calls {
+                    if seen.add(fkey(call.func, call.targs)) {
+                        queue.add(changesOf(call.func, call.targs))
+                    }
+                }
+            }
         }
         return Written(false, fields)
+    }
+
+    // Whether `field`, written `class.index`, may hold a value with parts,
+    // whose own methods change it where it is.
+    internal fun holdsValue(field: String): Bool {
+        let parts = field.split(".")
+        let def = hir.adts[parts[0].toInt() ?? return true]
+        if def.kind != AdtKind.Class {
+            return false
+        }
+        let index = parts[1].toInt() ?? return true
+        if index >= def.fields.count {
+            return true
+        }
+        let ty = def.fields[index].ty
+        return not isSimple(tys.inner(ty) ?? ty)
+    }
+
+    // A number, a truth, a character, text or a reference to an object.
+    fun isSimple(ty: Type): Bool {
+        let k = ty.kind
+        return k == TypeKind.Int or k == TypeKind.Float or k == TypeKind.Bool or k == TypeKind.Char or k == TypeKind.Str or isClass(ty)
     }
 }
 
 extend FnLower {
+    // Whether the value that this function changes in place, its `self` or
+    // an `inout` parameter, may be changed by other code meanwhile: a
+    // function it calls or a `close()` it runs may reach the class that
+    // holds the value, and change it there. The checker counts on what this
+    // body does itself, so nothing it proved is taken then (32.10).
+    internal fun othersChange(): Bool {
+        let none = body.proved.isEmpty and body.settled.isEmpty and body.neverTaken.isEmpty
+        if none or not params.any({ byRef(it) }) {
+            return false
+        }
+        let w = l.writtenBy(l.changesIn(body, subst), true)
+        return w.all or w.fields.elements.any { l.holdsValue(it) }
+    }
+
     // Finds the locals that borrow: those of which every value does, the
     // largest such set.
     internal fun findBorrowers() {
@@ -482,7 +542,7 @@ extend FnLower {
         if not field.mutable {
             return true
         }
-        let w = written ?? l.writtenBy(l.changesIn(body, subst))
+        let w = written ?? l.writtenBy(l.changesIn(body, subst), false)
         written = w
         return not w.all and not w.fields.contains("${l.topOf(adt)}.$index")
     }

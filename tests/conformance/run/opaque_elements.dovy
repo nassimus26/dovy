@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // A value read from a list of a type whose condition calls a predicate (32.7) is
 // one of that type: in a loop, in a lambda, and once it is found not null.
 

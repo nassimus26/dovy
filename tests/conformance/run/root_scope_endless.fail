@@ -1,0 +1,1 @@
+failure: the root scope does not end: a task that is cancelled starts another one each time

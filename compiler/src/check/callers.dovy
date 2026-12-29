@@ -10,7 +10,7 @@
 // What is known at a call may rest on a check that is left out this way:
 // that check is of a call made earlier, which proved it.
 
-import hir.{Known, Form, Linear, constantSum, exact, placesIn, saidWith}
+import hir.{AdtKind, FuncKind, Known, Form, Linear, constantSum, exact, placesIn, saidWith}
 
 // The checks of one function that its calls are asked to prove at most, in
 // the order of the body.
@@ -136,6 +136,18 @@ extend Checker {
         return out
     }
 
+    // Whether `f` changes a value of its caller where it is: the `self` of
+    // a `mut fun` of a value, or an `inout` parameter.
+    internal fun changesInPlace(f: Int): Bool {
+        let def = program.funcs[f]
+        var onSelf = def.kind == FuncKind.MutMethod and program.adts[def.owner].kind != AdtKind.Class
+        if def.kind == FuncKind.Member {
+            let t = program.traits[def.owner]
+            onSelf = def.index < t.members.count and t.members[def.index].mutates
+        }
+        return onSelf or def.params.any { it.isInout }
+    }
+
     // Leaves out the checks that every call proves, once every body is
     // checked.
     internal fun settleCallers() {
@@ -181,7 +193,10 @@ extend Checker {
                 continue
             }
             let body = bodies[o.func] ?? continue
-            body.proved.add(o.check)
+            // What is known of a value changed in place may be so no more.
+            if not all.any({ c -> self.changesInPlace(c.from) }) {
+                body.proved.add(o.check)
+            }
             let at = o.listed.unproved
             if at >= 0 {
                 unproved[at] = (unproved[at].0, unproved[at].1.copy(proved = true))
