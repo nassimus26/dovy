@@ -2612,7 +2612,7 @@ fn emit(
     if let Some(dir) = exe.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     }
-    timings::time("java", || javaimport::build(unit, exe, release))?;
+    timings::time("link", || javaimport::build(unit, exe, release))?;
     let recording = matches!(extra.profile, dovy_codegen::Profile::Record(_));
     let mut libs = link_libs(unit)?;
     if targets::wasi(targets::current()) {
