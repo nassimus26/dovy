@@ -1,0 +1,34 @@
+stopped: true
+then: 1
+stopped: true
+then: 2
+first: begin
+first: before
+second: begin
+second: apart
+second: commit
+second: goes back
+second: is back
+first: rollback
+first: begin
+first: before
+second: begin
+second: apart
+second: commit
+second: goes back
+second: is back
+first: after
+first: commit
+first: begin
+first: before
+second: outside
+second: goes back
+second: is back
+first: rollback
+first: begin
+first: before
+second: outside
+second: goes back
+second: is back
+first: after
+first: commit
