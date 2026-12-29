@@ -3,14 +3,14 @@
 
 // SCRAM user credentials, as Kafka keeps them for SASL/SCRAM: per user
 // and mechanism (SCRAM-SHA-256 or SCRAM-SHA-512), the iterations, the salt
-// and the salted password the admin client computed. Clients connect
-// without authentication for now, so the credentials are only kept, listed
-// and changed (DescribeUserScramCredentials 50, AlterUserScramCredentials
-// 51); they are stored in Dovy-DB and in a cluster changed through the
-// metadata group, ready for SASL/SCRAM.
+// and the salted password the admin client computed. They are listed and
+// changed by DescribeUserScramCredentials (50) and
+// AlterUserScramCredentials (51), stored in Dovy-DB, in a cluster changed
+// through the metadata group, and checked when a client signs in
+// (sasl.dovy).
 
 import encoding.binary
-import dovydb.{Database, Change, DbError}
+import dovydb.{Database, Change, DbError, DbErrorKind}
 
 internal const SCRAM_SHA_256: Int = 1
 internal const SCRAM_SHA_512: Int = 2
@@ -47,6 +47,27 @@ internal shared class ScramStore(internal db: Database) {
         items = list
     }
 
+    // Put in `upserted` (replacing the same user and mechanism) and take
+    // out `deleted`, stored in one write with `extra`. One change at a
+    // time, so that none is lost to another made at the same moment.
+    @ParksLocked
+    internal fun change(upserted: List<ScramCredential>, deleted: List<ScramDeletion>, extra: List<Change>): Result<Unit, DbError> {
+        var next = List<ScramCredential>()
+        for c in items {
+            let gone = deleted.any({ d -> d.user == c.user and d.mechanism == c.mechanism })
+            let replaced = upserted.any({ u -> u.user == c.user and u.mechanism == c.mechanism })
+            if not gone and not replaced {
+                next.add(c)
+            }
+        }
+        next.addAll(upserted)
+        var writes = extra
+        writes.add(Change(scramKey(), binary.encode(ScramList(next))))
+        db.applyWrites(writes)?
+        items = next
+        return Ok(())
+    }
+
     internal fun has(user: String, mechanism: Int): Bool = items.any({ it.user == user and it.mechanism == mechanism })
 
     internal fun ofUser(user: String): List<ScramCredential> = items.filter({ it.user == user })
@@ -55,32 +76,15 @@ internal shared class ScramStore(internal db: Database) {
 internal fun loadScram(db: Database, into: ScramStore): Result<Unit, DbError> {
     let stored = readKey(db, scramKey())?
     if stored != null {
-        let list = binary.decode<ScramList>(stored).ok()
-        if list != null {
-            into.restore(list.items)
-        }
+        let list = binary.decode<ScramList>(stored).ok() ?? return Err(DbError(DbErrorKind.Corruption, "the stored SCRAM credentials cannot be read"))
+        into.restore(list.items)
     }
     return Ok(())
 }
 
 // Put in `upserted` (replacing the same user and mechanism) and take out
 // `deleted`, stored in one write.
-internal fun changeScram(store: ScramStore, upserted: List<ScramCredential>, deleted: List<ScramDeletion>, extra: List<Change> = []): Result<Unit, DbError> {
-    var next = List<ScramCredential>()
-    for c in store.all() {
-        let gone = deleted.any({ d -> d.user == c.user and d.mechanism == c.mechanism })
-        let replaced = upserted.any({ u -> u.user == c.user and u.mechanism == c.mechanism })
-        if not gone and not replaced {
-            next.add(c)
-        }
-    }
-    next.addAll(upserted)
-    var writes = extra
-    writes.add(Change(scramKey(), binary.encode(ScramList(next))))
-    store.db.applyWrites(writes)?
-    store.restore(next)
-    return Ok(())
-}
+internal fun changeScram(store: ScramStore, upserted: List<ScramCredential>, deleted: List<ScramDeletion>, extra: List<Change> = []): Result<Unit, DbError> = store.change(upserted, deleted, extra)
 
 // Change the credentials here alone, or through the metadata group. An
 // error code.

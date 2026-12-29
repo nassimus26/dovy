@@ -37,19 +37,14 @@ internal fun rawRecords(batch: Bytes, h: BatchHeader): List<RawRecord>? {
     var out = List<RawRecord>()
     for i in 0..<h.recordCount {
         let begin = r.at
-        let length = r.varint()
-        let start = r.at
-        let end = start + length
-        if r.bad or length < 0 or end > body.count {
-            return null
-        }
+        let end = r.recordEnd() ?? return null
         _ = r.int8()
         _ = r.varint()
         let delta = r.varint()
         let kn = r.varint()
         let key: Bytes? = if kn < 0 { null } else { r.take(kn) }
         let vn = r.varint()
-        if r.bad or r.at > end {
+        if r.bad or r.at > end or not h.holds(delta) {
             return null
         }
         r.at = end
@@ -144,7 +139,9 @@ internal fun compactPartition(db: Database, t: Topic, part: Partition, now: Int,
     for (batch, h, records) in batches {
         let rs = records ?? continue
         let aborted = h.transactional and inAborted(view.aborted, h.producerId, h.baseOffset)
-        let expired = now - h.maxTimestamp > deleteMs
+        // A batch with no time counts as old for its tombstones, and as
+        // written now for retention, as when it was added.
+        let expired = h.maxTimestamp < 0 or now - h.maxTimestamp > deleteMs
         var kept = List<RawRecord>()
         for rec in rs {
             let k = rec.key
@@ -157,7 +154,7 @@ internal fun compactPartition(db: Database, t: Topic, part: Partition, now: Int,
             continue
         }
         removed += rs.count - kept.count
-        let e = Entry(h.baseOffset, h.baseOffset + h.lastOffsetDelta, h.maxTimestamp, h.size)
+        let e = Entry(h.baseOffset, h.baseOffset + h.lastOffsetDelta, if h.maxTimestamp < 0 { now } else { h.maxTimestamp }, h.size)
         if kept.isEmpty {
             changes.add((e, null))
         } else {

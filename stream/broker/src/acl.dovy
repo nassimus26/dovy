@@ -12,7 +12,7 @@
 // cluster changed through the metadata group.
 
 import encoding.binary
-import dovydb.{Database, Change, DbError}
+import dovydb.{Database, Change, DbError, DbErrorKind}
 
 internal const RES_ANY: Int = 1
 internal const RES_TOPIC: Int = 2
@@ -121,11 +121,49 @@ internal fun aclsKey(): Bytes = "macls".bytes()
 
 internal shared class AclStore(internal db: Database) {
     var items: List<Acl> = []
+    // The same ACLs by what they name, so that a check reads only those
+    // that may apply: literal ones by resource type and name, prefixed
+    // ones by resource type.
+    var literal: Map<(Int, String), List<Acl>> = Map()
+    var prefixed: Map<Int, List<Acl>> = Map()
 
     internal fun all(): List<Acl> = items
 
     internal fun restore(list: List<Acl>) {
+        var byName: Map<(Int, String), List<Acl>> = Map()
+        var byPrefix: Map<Int, List<Acl>> = Map()
+        for a in list {
+            if a.pattern == PATTERN_LITERAL {
+                var l = byName[(a.resourceType, a.name)] ?? []
+                l.add(a)
+                byName[(a.resourceType, a.name)] = l
+            } else if a.pattern == PATTERN_PREFIXED {
+                var l = byPrefix[a.resourceType] ?? []
+                l.add(a)
+                byPrefix[a.resourceType] = l
+            }
+        }
         items = list
+        literal = byName
+        prefixed = byPrefix
+    }
+
+    // Add `added` and take out `removed`, stored in one write with
+    // `extra`. One change at a time, so that none is lost to another made
+    // at the same moment.
+    @ParksLocked
+    internal fun change(added: List<Acl>, removed: List<Acl>, extra: List<Change>): Result<Unit, DbError> {
+        var next = items.filter({ a -> not removed.contains(a) })
+        for a in added {
+            if not next.contains(a) {
+                next.add(a)
+            }
+        }
+        var writes = extra
+        writes.add(Change(aclsKey(), binary.encode(AclList(next))))
+        db.applyWrites(writes)?
+        restore(next)
+        return Ok(())
     }
 
     // Whether `principal` at `host` may do `op` on the resource; a
@@ -136,52 +174,79 @@ internal shared class AclStore(internal db: Database) {
         }
         var named = false
         var allowed = false
-        for a in items {
-            if a.resourceType != resourceType or not appliesTo(a, name) {
-                continue
+        // The ACLs of the name itself, those of every name, and the
+        // prefixes.
+        for from in 0..<3 {
+            let some = match from {
+                0 -> literal[(resourceType, name)]
+                1 -> if name == "*" { null } else { literal[(resourceType, "*")] }
+                else -> prefixed[resourceType]
             }
-            named = true
-            if (a.principal != "User:*" and a.principal != principal) or (a.host != "*" and a.host != host) {
-                continue
-            }
-            // Implied operations come from ALLOW ACLs only: a DENY of Read
-            // does not deny Describe.
-            if a.permission == PERM_DENY and (a.operation == op or a.operation == OP_ALL) {
-                return false
-            }
-            if a.permission == PERM_ALLOW and covers(a.operation, op) {
-                allowed = true
+            for a in some ?? [] {
+                if from == 2 and not name.startsWith(a.name) {
+                    continue
+                }
+                named = true
+                if not concerns(a, principal, host) {
+                    continue
+                }
+                if denies(a, op) {
+                    return false
+                }
+                if a.permission == PERM_ALLOW and covers(a.operation, op) {
+                    allowed = true
+                }
             }
         }
         return allowed or (not named and openIfUnnamed)
     }
+
+    // Whether `principal` at `host` may do `op` on some resource of the
+    // type, whether it exists yet or not (Kafka's `authorizeByResourceType`).
+    internal fun allowsSome(resourceType: Int, op: Int, host: String, principal: String, openIfUnnamed: Bool): Bool {
+        let mine = items.filter({ a -> a.resourceType == resourceType and concerns(a, principal, host) })
+        let refused = mine.filter({ a -> denies(a, op) })
+        if refused.any({ d -> d.pattern == PATTERN_LITERAL and d.name == "*" }) {
+            return false
+        }
+        for a in mine {
+            if a.permission != PERM_ALLOW or not covers(a.operation, op) {
+                continue
+            }
+            // Every name the ALLOW gives is refused by one DENY.
+            let undone = refused.any({ d ->
+                if d.pattern == PATTERN_PREFIXED { a.name != "*" and a.name.startsWith(d.name) } else { a.pattern == PATTERN_LITERAL and a.name == d.name }
+            })
+            if not undone {
+                return true
+            }
+        }
+        // Some name is left that no ACL names, unless one names them all.
+        return openIfUnnamed and literal[(resourceType, "*")] == null
+    }
 }
+
+// Whether ACL `a` is about `principal` at `host`.
+internal fun concerns(a: Acl, principal: String, host: String): Bool =
+    (a.principal == "User:*" or a.principal == principal) and (a.host == "*" or a.host == host)
+
+// Whether ACL `a` refuses `op`. Implied operations come from ALLOW ACLs
+// only: a DENY of Read does not deny Describe.
+internal fun denies(a: Acl, op: Int): Bool = a.permission == PERM_DENY and (a.operation == op or a.operation == OP_ALL)
 
 internal fun loadAcls(db: Database, into: AclStore): Result<Unit, DbError> {
     let stored = readKey(db, aclsKey())?
     if stored != null {
-        let list = binary.decode<AclList>(stored).ok()
-        if list != null {
-            into.restore(list.items)
-        }
+        // ACLs that cannot be read are never taken for none: that would
+        // open what they close.
+        let list = binary.decode<AclList>(stored).ok() ?? return Err(DbError(DbErrorKind.Corruption, "the stored ACLs cannot be read"))
+        into.restore(list.items)
     }
     return Ok(())
 }
 
 // Add `added` and take out `removed`, stored in one write.
-internal fun changeAcls(store: AclStore, added: List<Acl>, removed: List<Acl>, extra: List<Change> = []): Result<Unit, DbError> {
-    var next = store.all().filter({ a -> not removed.contains(a) })
-    for a in added {
-        if not next.contains(a) {
-            next.add(a)
-        }
-    }
-    var writes = extra
-    writes.add(Change(aclsKey(), binary.encode(AclList(next))))
-    store.db.applyWrites(writes)?
-    store.restore(next)
-    return Ok(())
-}
+internal fun changeAcls(store: AclStore, added: List<Acl>, removed: List<Acl>, extra: List<Change> = []): Result<Unit, DbError> = store.change(added, removed, extra)
 
 // Change the ACLs here alone, or through the metadata group. An error
 // code.
@@ -205,6 +270,14 @@ internal fun permits(b: Broker, h: Header, resourceType: Int, name: String, op: 
         return true
     }
     return b.acls.allows(resourceType, name, op, h.peer, h.principal, b.options.allowIfNoAcl)
+}
+
+// Whether the request `h` may do `op` on some resource of the type.
+internal fun permitsSome(b: Broker, h: Header, resourceType: Int, op: Int): Bool {
+    if b.options.superUsers.contains(h.principal) {
+        return true
+    }
+    return b.acls.allowsSome(resourceType, op, h.peer, h.principal, b.options.allowIfNoAcl)
 }
 
 // The cluster resource's name, as Kafka's ACLs name it.
@@ -355,3 +428,8 @@ internal fun authorizedOperations(b: Broker, h: Header, resourceType: Int, name:
     }
     return bits
 }
+
+// The operations the caller may do on the cluster: none are told to one who
+// may not describe it, as with Kafka.
+internal fun clusterOperations(b: Broker, h: Header): Int =
+    if permitsCluster(b, h, OP_DESCRIBE) { authorizedOperations(b, h, RES_CLUSTER, CLUSTER_NAME) } else { 0 }
