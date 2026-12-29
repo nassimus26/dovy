@@ -1598,6 +1598,27 @@ mod imp {
         unsafe { _msize(p.cast()) }
     }
 
+    /// The same while the other threads stand: one may hold the heap's lock,
+    /// which `_msize` waits for.
+    ///
+    /// # Safety
+    /// As for [`usable_size`], and no other thread runs.
+    pub unsafe fn usable_size_alone(p: *mut u8) -> usize {
+        unsafe extern "C" {
+            fn _get_heap_handle() -> *mut c_void;
+        }
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn HeapSize(heap: *mut c_void, flags: u32, p: *const c_void) -> usize;
+        }
+        const HEAP_NO_SERIALIZE: u32 = 1;
+        // SAFETY: a block of the C library's heap, which nothing changes now.
+        match unsafe { HeapSize(_get_heap_handle(), HEAP_NO_SERIALIZE, p.cast()) } {
+            usize::MAX => 0,
+            n => n,
+        }
+    }
+
     /// # Safety
     /// `p` must come from `alloc` and not be freed yet.
     pub unsafe fn realloc(p: *mut u8, size: usize) -> *mut u8 {
