@@ -131,6 +131,7 @@
 <tr><td><code>--join</code></td><td>Join a running cluster as a new node, taking replicas from the busiest nodes</td></tr>
 <tr><td><code>--reassign-after SECS</code></td><td>30</td><td>How long a node may be lost before its replicas move</td></tr>
 <tr><td><code>--tls-cert FILE</code>, <code>--tls-key FILE</code></td><td>Serve clients over TLS 1.3 with this PEM certificate chain (leaf first) and PKCS#8 PEM key (EC P-256 or P-384, RSA, Ed25519): Kafka's <code>SSL</code> listener, or <code>SASL_SSL</code> with <code>--sasl</code></td></tr>
+<tr><td><code>--user NAME:FILE</code></td><td>An administrator: <code>NAME</code> signs in with the password in <code>FILE</code> and has every right (<a href="#users-and-rights-works-today">Users and rights</a>). Turns on <code>--sasl</code>; repeatable. The password is set if <code>NAME</code> has none yet</td></tr>
 <tr><td><code>--sasl</code></td><td>Clients authenticate with SASL before any other request: Kafka's <code>SASL_PLAINTEXT</code>, or <code>SASL_SSL</code> with TLS</td></tr>
 <tr><td><code>--sasl-mechanisms LIST</code></td><td><code>SCRAM-SHA-256,SCRAM-SHA-512,PLAIN</code></td><td>The mechanisms offered</td></tr>
 <tr><td><code>--super-users LIST</code></td><td>Principals allowed everything whatever the ACLs, as Kafka's <code>super.users</code>: <code>User:admin,User:ops</code></td></tr>
@@ -157,42 +158,98 @@
 <details class="deep"><summary>Read more</summary>
 <p>Both <code>SaslHandshake</code> versions are answered: version 1 with the messages in <code>SaslAuthenticate</code> requests, as current clients do, and version 0 with bare frames, as older ones do.</p>
 <p>A refused authentication is answered with <code>SASL_AUTHENTICATION_FAILED</code> and the connection closed; refusals are counted in the metrics.</p>
-<p>The first administrator comes from the command line, since nothing can authenticate before a credential exists: <code>--scram-user admin:/etc/dovy-stream/admin.password --super-users User:admin</code> gives <code>admin</code> credentials if it has none (in a cluster, through the metadata group, so every node knows them) and makes it a super user.</p>
-<p>More users are then added with Kafka's own tool, authenticated as the administrator:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">kafka-configs.sh --bootstrap-server node1:9092 --command-config admin.properties \
+</details>
+<h3 id="users-and-rights-works-today">Users and rights (works today)</h3>
+<p>Start the node with an administrator. From then on every client signs in, and a user may do only what the administrator allows:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">printf 'choose-a-password' &gt; /etc/dovy-stream/admin.password
+dovy-stream --data /var/lib/dovy-stream --user admin:/etc/dovy-stream/admin.password</code></pre></div>
+<p>Kafka's own tools do the rest. They sign in with a file, <code>admin.properties</code>:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="out">security.protocol=SASL_PLAINTEXT
+sasl.mechanism=SCRAM-SHA-256
+sasl.jaas.config=org.apache.kafka.common.security.scram.ScramLoginModule required username="admin" password="choose-a-password";</code></pre></div>
+<details class="deep"><summary>Read more</summary>
+<p>Make a user, then give it rights:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">kafka-configs.sh --bootstrap-server localhost:9092 --command-config admin.properties \
   --alter --entity-type users --entity-name alice \
-  --add-config 'SCRAM-SHA-512=[iterations=8192,password=alice-secret]'</code></pre></div>
-<p><strong>ACLs.</strong> <code>CreateAcls</code>, <code>DescribeAcls</code> and <code>DeleteAcls</code> keep ACLs on topics, groups, the cluster and transactional ids, literal or prefixed, as Kafka's <code>kafka-acls.sh</code> manages them, stored in Dovy-DB and replicated through the metadata group. They are enforced as Kafka's StandardAuthorizer does:</p>
+  --add-config 'SCRAM-SHA-256=[iterations=8192,password=alice-secret]'
+
+# alice reads the topic orders in the group shop
+kafka-acls.sh --bootstrap-server localhost:9092 --command-config admin.properties \
+  --add --allow-principal User:alice --consumer --topic orders --group shop
+
+# bob writes to every topic whose name starts with orders-
+kafka-acls.sh --bootstrap-server localhost:9092 --command-config admin.properties \
+  --add --allow-principal User:bob --producer --topic orders- --resource-pattern-type prefixed</code></pre></div>
+<p>The console tools take the same kind of file: <code>--producer.config bob.properties</code>, <code>--consumer.config alice.properties</code>. <code>kafka-topics.sh --describe</code> also shows a topic's settings, so it needs <code>DescribeConfigs</code> on the topic as well.</p>
+<p><code>kafka-acls.sh --list</code> shows the rights, and <code>--remove</code> takes them away. A change holds from the next request, also on connections already open; in a cluster, the other nodes follow within moments.</p>
+<div class="table"><table>
+<tr><th>Right</th><th>On a topic</th><th>On a group</th><th>On the cluster</th></tr>
+<tr><td><code>Read</code></td><td>Read records</td><td>Join, and commit offsets</td><td></td></tr>
+<tr><td><code>Write</code></td><td>Write records</td><td></td></tr>
+<tr><td><code>Create</code></td><td>Make this topic</td><td>Make any topic</td></tr>
+<tr><td><code>Delete</code></td><td>Delete the topic or its records</td><td>Delete the group or its offsets</td><td></td></tr>
+<tr><td><code>Alter</code></td><td>Add partitions</td><td>Change rights and passwords: an administrator's right</td></tr>
+<tr><td><code>Describe</code></td><td>See the topic</td><td>See the group</td><td>See all groups, rights and users</td></tr>
+<tr><td><code>DescribeConfigs</code>, <code>AlterConfigs</code></td><td>See or change its settings</td><td>See or change broker and group settings</td></tr>
+<tr><td><code>All</code></td><td>All of these</td><td>All of these</td><td>All of these</td></tr>
+</table></div>
 <ul>
-<li>super users may do everything;</li>
-<li>a resource no ACL names is open with <code>--acl-default allow</code> (the default without SASL, where every client is <code>User:ANONYMOUS</code>) and closed with <code>deny</code> (the default with SASL);</li>
-<li>once ACLs name it, a request needs an ALLOW that matches its principal and host and no DENY that matches;</li>
-<li>READ, WRITE, DELETE and ALTER imply DESCRIBE.</li>
+<li><strong>What no rule names is closed.</strong> A user with no rights sees no topic, group or transaction, and each request that names one is refused, whether it exists or not.</li>
+<li><strong>Transactions</strong> need <code>Write</code> on the transactional id too (<code>kafka-acls.sh --add --allow-principal User:bob --operation Write --transactional-id my-id</code>).</li>
+<li><strong>A <code>--deny-principal</code> rule wins</strong> over any rule that allows.</li>
+<li><strong><code>Read</code>, <code>Write</code>, <code>Delete</code> and <code>Alter</code> include <code>Describe</code>.</strong> <code>AlterConfigs</code> includes <code>DescribeConfigs</code>.</li>
+<li><strong>Refusals</strong> carry Kafka's codes: <code>TOPIC_AUTHORIZATION_FAILED</code>, <code>GROUP_AUTHORIZATION_FAILED</code>, <code>CLUSTER_AUTHORIZATION_FAILED</code>, <code>TRANSACTIONAL_ID_AUTHORIZATION_FAILED</code>.</li>
 </ul>
-<p>Every API checks what Kafka checks:</p>
+<p><strong>An installation that exists already.</strong> Nothing changes on upgrade: without <code>--user</code> or <code>--sasl</code> clients connect as before, and may do everything. The node prints a warning when it then listens beyond its own machine.</p>
+<p>With <code>--sasl</code>, users, rights and <code>--super-users</code> stay as they were; one thing to know is that the metrics that name groups and topics now ask for a user (<a href="#monitoring-works-today">Monitoring</a>).</p>
+<p>To turn sign-in on, make sure clients can be changed at the same time: once a node asks for it, clients that do not sign in are refused.</p>
+<p><strong>In a cluster</strong>, give every node the same <code>--user</code>, <code>--super-users</code> and <code>--acl-default</code>. Users and rights themselves are kept once for the whole cluster.</p>
+<p><strong>Removing a user.</strong> Delete its password with <code>kafka-configs.sh --delete-config 'SCRAM-SHA-256'</code> and its rights with <code>kafka-acls.sh --remove</code>. It cannot sign in again.</p>
+<p>A connection it still has open stays open and signed in, so take away its rights too: they are checked on every request, and without them the connection can do nothing.</p>
+<p><strong>Changing a password.</strong> The new password holds from the next sign-in.</p>
+<p>Connections already open stay open, as with Kafka: when a password is known to someone who should not have it, take away the user's rights until its old connections are closed, or restart the nodes one by one.</p>
+<p><strong>Finer control.</strong> <code>--user admin:FILE</code> is short for <code>--sasl --scram-user admin:FILE --super-users User:admin</code>.</p>
+<p>A program that embeds the broker sets <code>StreamOptions(sasl = true, superUsers = ["User:admin"], allowIfNoAcl = false)</code> and gives the first password with <code>addScramUser</code>. Note <code>allowIfNoAcl = false</code>: its default, <code>true</code>, leaves open whatever no rule names.</p>
+</details>
+<h3 id="what-each-request-needs">What each request needs</h3>
+<p>The rights are Kafka's ACLs, on topics, groups, the cluster and transactional ids, literal or prefixed, kept in Dovy-DB. A resource no ACL names is closed with <code>--acl-default deny</code> (the default once clients sign in) and open with <code>allow</code> (the default otherwise, where every client is <code>User:ANONYMOUS</code>).</p>
 <div class="table"><table>
 <tr><th>Requests</th><th>Needs</th></tr>
 <tr><td><code>Produce</code></td><td>WRITE on the topic, and WRITE on the transactional id for a transactional batch</td></tr>
 <tr><td><code>Fetch</code>, <code>OffsetCommit</code> (each topic), <code>TxnOffsetCommit</code> (each topic), <code>DescribeProducers</code></td><td>READ on the topic</td></tr>
-<tr><td><code>Metadata</code>, <code>ListOffsets</code>, <code>OffsetFetch</code> (each topic)</td><td>DESCRIBE on the topic (topics the caller may not describe are left out)</td></tr>
+<tr><td><code>Metadata</code>, <code>ListOffsets</code>, <code>OffsetFetch</code> (each topic)</td><td>DESCRIBE on the topic. A list of all topics leaves out those the caller may not describe</td></tr>
 <tr><td><code>CreateTopics</code>, topics made on first use</td><td>CREATE on the cluster or on the topic</td></tr>
 <tr><td><code>DeleteTopics</code>, <code>DeleteRecords</code></td><td>DELETE on the topic</td></tr>
 <tr><td><code>CreatePartitions</code></td><td>ALTER on the topic</td></tr>
-<tr><td><code>DescribeConfigs</code>, <code>AlterConfigs</code>, <code>IncrementalAlterConfigs</code></td><td>DESCRIBE_CONFIGS or ALTER_CONFIGS on the topic, or on the cluster for broker settings</td></tr>
+</table></div>
+<details class="deep"><summary>Read more</summary>
+<div class="table"><table>
+<tr><th>Requests</th><th>Needs</th></tr>
+<tr><td><code>DescribeConfigs</code>, <code>AlterConfigs</code>, <code>IncrementalAlterConfigs</code></td><td>DESCRIBE_CONFIGS or ALTER_CONFIGS on the topic, or on the cluster for broker and group settings</td></tr>
 <tr><td><code>JoinGroup</code>, <code>SyncGroup</code>, <code>Heartbeat</code>, <code>LeaveGroup</code>, <code>OffsetCommit</code></td><td>READ on the group</td></tr>
 <tr><td><code>FindCoordinator</code>, <code>DescribeGroups</code>, <code>OffsetFetch</code>, <code>ListGroups</code></td><td>DESCRIBE on the group (<code>ListGroups</code> lists every group with DESCRIBE on the cluster, else those the caller may describe)</td></tr>
 <tr><td><code>DeleteGroups</code>, <code>OffsetDelete</code></td><td>DELETE on the group</td></tr>
 <tr><td><code>InitProducerId</code></td><td>WRITE on the transactional id; for an idempotent producer, IDEMPOTENT_WRITE on the cluster or WRITE on any topic (KIP-679)</td></tr>
 <tr><td><code>AddPartitionsToTxn</code>, <code>AddOffsetsToTxn</code>, <code>EndTxn</code>, <code>TxnOffsetCommit</code></td><td>WRITE on the transactional id (and WRITE on the topics, READ on the group)</td></tr>
-<tr><td><code>DescribeTransactions</code>, <code>ListTransactions</code></td><td>DESCRIBE on the transactional id</td></tr>
-<tr><td><code>DescribeCluster</code>, <code>DescribeAcls</code>, <code>DescribeUserScramCredentials</code></td><td>DESCRIBE on the cluster</td></tr>
+<tr><td><code>DescribeTransactions</code>, <code>ListTransactions</code></td><td>DESCRIBE on the transactional id (topics the caller may not describe are left out)</td></tr>
+<tr><td><code>DescribeAcls</code>, <code>DescribeUserScramCredentials</code></td><td>DESCRIBE on the cluster</td></tr>
 <tr><td><code>CreateAcls</code>, <code>DeleteAcls</code>, <code>AlterUserScramCredentials</code>, <code>ElectLeaders</code></td><td>ALTER on the cluster</td></tr>
+<tr><td><code>DescribeCluster</code>, <code>ApiVersions</code></td><td>Nothing: the nodes' addresses, which every client needs</td></tr>
 </table></div>
-<p><strong>Between the nodes.</strong> The cluster port (<code>--cluster</code>) carries Raft and membership traffic without encryption or authentication: keep it on a private network or a VPN between the nodes, never on an interface clients or the internet reach.</p>
+</details>
+<h3 id="between-the-nodes">Between the nodes</h3>
+<p>The cluster port (<code>--cluster</code>) carries Raft and membership traffic without encryption or authentication: keep it on a private network or a VPN between the nodes, never on an interface clients or the internet reach.</p>
+<details class="more"><summary>Read more</summary>
+<p>Users and rights do not protect it, and the node warns at start when it listens beyond its own machine.</p>
 <p><em>Planned:</em> TLS and a shared cluster secret on the cluster port, in Dovy's cluster runtime, for Dovy-DB, Dovy-Cache and Dovy-Stream at once; OAUTHBEARER; client certificates as principals.</p>
 </details>
 <h2 id="monitoring-works-today">Monitoring (works today)</h2>
-<p><code>--metrics HOST:PORT</code> serves the node's metrics at <code>/metrics</code> in the Prometheus text format, which Prometheus, Grafana Agent, the OpenTelemetry Collector and VictoriaMetrics scrape as they are. <code>StreamServer.metricsText()</code> gives the same text to a program that embeds the broker.</p>
+<p><code>--metrics HOST:PORT</code> serves the node's metrics at <code>/metrics</code> in the Prometheus text format, which Prometheus, Grafana Agent, the OpenTelemetry Collector and VictoriaMetrics scrape as they are. Without sign-in, the page is open to whoever reaches it.</p>
+<details class="more"><summary>Read more</summary>
+<p>Once clients sign in, <code>dovystream_consumer_group_lag</code>, which names groups and topics, is left out unless the scraper signs in too, as a user with <code>Describe</code> on the cluster (<code>basic_auth</code> in Prometheus); the other metrics name nothing and stay open.</p>
+<p>The page is plain HTTP: keep it on a private address.</p>
+</details>
+<p><code>StreamServer.metricsText()</code> gives the same text to a program that embeds the broker.</p>
 <div class="table"><table>
 <tr><th>Metric</th><th>Type</th><th>What</th></tr>
 <tr><td><code>dovystream_request_seconds{api}</code></td><td>histogram</td><td>Time to answer each request, by API (buckets from 100 µs to 10 s): <code>rate(..._count)</code> is the request rate, <code>histogram_quantile</code> the latency percentiles</td></tr>
@@ -200,11 +257,11 @@
 <tr><td><code>dovystream_connections</code>, <code>dovystream_connections_accepted_total</code></td><td>gauge, counter</td><td>Client connections open now, and accepted since start</td></tr>
 <tr><td><code>dovystream_sasl_authentication_failures_total</code></td><td>counter</td><td>Authentications refused: a rise is a misconfigured client or someone guessing passwords</td></tr>
 <tr><td><code>dovystream_topics</code>, <code>dovystream_partitions</code></td><td>gauge</td><td>What the cluster holds</td></tr>
-<tr><td><code>dovystream_partitions_led</code></td><td>gauge</td><td>Partitions this node leads: summed over the nodes, every partition once; uneven across nodes until leadership moves</td></tr>
 </table></div>
 <details class="deep"><summary>Read more</summary>
 <div class="table"><table>
 <tr><th>Metric</th><th>Type</th><th>What</th></tr>
+<tr><td><code>dovystream_partitions_led</code></td><td>gauge</td><td>Partitions this node leads: summed over the nodes, every partition once; uneven across nodes until leadership moves</td></tr>
 <tr><td><code>dovystream_partitions_offline</code></td><td>gauge</td><td>Partitions with no known leader: anything above 0 for more than an election (a second or two) needs attention</td></tr>
 <tr><td><code>dovystream_raft_log_bytes</code></td><td>gauge</td><td>Raft log entries the node's partitions hold until their next snapshot, against <code>raftLogBudget</code> (256 MiB)</td></tr>
 <tr><td><code>dovystream_metadata_leader</code></td><td>gauge</td><td>1 on the node that leads the metadata and coordinates groups and transactions</td></tr>
