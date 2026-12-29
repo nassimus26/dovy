@@ -183,6 +183,7 @@ const FILES: &[(&str, &str, &str)] = &[
     ("script", "script/infer.dovy", include_str!("../../../std/script/infer.dovy")),
     ("script", "script/host.dovy", include_str!("../../../std/script/host.dovy")),
     ("script", "script/full.dovy", include_str!("../../../std/script/full.dovy")),
+    ("script", "script/packages.dovy", include_str!("../../../std/script/packages.dovy")),
     ("script", "script/fast.dovy", include_str!("../../../std/script/fast.dovy")),
     ("script", "script/net.dovy", include_str!("../../../std/script/net.dovy")),
     ("script", "script/typed.dovy", include_str!("../../../std/script/typed.dovy")),
@@ -489,6 +490,11 @@ fn package_of(path: &str) -> Option<&'static str> {
         .map(|(p, _, _)| *p)
         .filter(|p| path == *p || path.strip_prefix(p).is_some_and(|r| r.starts_with('.')))
         .max_by_key(|p| p.len())
+}
+
+/// The text of a file of the standard library.
+pub fn text(path: &str) -> Option<&'static str> {
+    FILES.iter().find(|(_, p, _)| *p == path).map(|(_, _, t)| &t[..])
 }
 
 /// Add to `unit` the standard library's packages its files import. Only

@@ -32,6 +32,8 @@ pub value ScriptApi(
     internal functions: Map<String, HostFunction> = [:],
     internal types: Map<String, TypeDecl> = [:],
     internal older: Map<Int, ScriptApi> = [:],
+    // What its functions and types are for, by name; "" for the API.
+    internal docs: Map<String, String> = [:],
 ) {
     // Also serves `old`, an earlier version of this API: a script whose
     // first lines name that version (`// script: crm 1`) is checked against
@@ -81,6 +83,21 @@ pub value ScriptApi(
         return self.copy(functions = fns)
     }
 
+    // Says what a function or a type is for, or the API itself (`""`): the
+    // API file and an editor show it. `@ScriptApi` gives the `///` lines of
+    // the trait.
+    pub fun documented(name: String, text: String): ScriptApi {
+        var all = docs
+        all[name] = text
+        return self.copy(docs = all)
+    }
+
+    // Its `///` lines in the API file, each after `pad`.
+    fun docLines(name: String, pad: String): String {
+        let text = docs[name] ?? return ""
+        return text.split("\n").map { if it == "" { "$pad///\n" } else { "$pad/// $it\n" } }.join("")
+    }
+
     // Declares a value type scripts may read, build and match: `Deal(...)`.
     pub fun record(name: String, fields: List<String>): ScriptApi {
         var ts = types
@@ -110,6 +127,7 @@ pub value ScriptApi(
         sb.append("// The `$name` API, version $version, for scripts (chapter 31.7).\n")
         sb.append("// script: $name $version\n\n")
         for (_, t) in types {
+            sb.append(docLines(t.name, ""))
             if t.isEnum {
                 sb.append("pub enum ${t.name} { ${t.cases.map { it.show() }.join(", ")} }\n")
             } else {
@@ -119,9 +137,11 @@ pub value ScriptApi(
         if not types.isEmpty {
             sb.append("\n")
         }
+        sb.append(docLines("", ""))
         sb.append("pub trait $name {\n")
         for (_, f) in functions {
             let r = if f.result == "Unit" or f.result == "" { "" } else { ": ${f.result}" }
+            sb.append(docLines(f.name, "    "))
             sb.append("    fun ${f.name}(${f.params.join(", ")})$r\n")
         }
         sb.append("}\n")
@@ -422,7 +442,7 @@ pub value ScriptHost(
         }
         if engine is Full {
             let s = fullCompile(self, cfg, name, source, hash)?
-            if cache {
+            if cache and s.files.isEmpty {
                 store.put(key, s)
             }
             return Ok(s)
@@ -446,7 +466,7 @@ pub value ScriptHost(
             // What stage 1 refuses, the full engine may take.
             if true {
                 let s = fullCompile(self, cfg, name, source, hash)?
-                if cache {
+                if cache and s.files.isEmpty {
                     store.put(key, s)
                 }
                 return Ok(s)
@@ -467,7 +487,7 @@ pub value ScriptHost(
         if unknown and engine is Auto and inputs.isEmpty and untypedApi(cfg) == null {
             match fullCompile(self, cfg, name, source, hash) {
                 Ok(s)  -> {
-                    if cache {
+                    if cache and s.files.isEmpty {
                         store.put(key, s)
                     }
                     return Ok(s)

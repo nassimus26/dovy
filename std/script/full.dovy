@@ -187,7 +187,101 @@ internal value FullScript(
     internal cache: String = "",
     // The in-process code of its scalar functions (`fast.dovy`).
     internal fast: FastProgram? = null,
+    // The files its text is made of, when it imports some.
+    internal parts: List<SourcePart> = [],
 )
+
+// Where the text of a file starts in what the worker checks: at the line
+// after `after`.
+internal value SourcePart(internal file: String, internal after: Int)
+
+// The file and the line of it that a line of the whole text is.
+internal fun placeOf(parts: List<SourcePart>, name: String, line: Int): (String, Int) {
+    var i = parts.count - 1
+    while i >= 0 {
+        if line > parts[i].after {
+            return (parts[i].file, line - parts[i].after)
+        }
+        i -= 1
+    }
+    return (name, line)
+}
+
+// A script with the files it imports by path (`import "lib/shop.dovy"`),
+// as one text: each file's declarations after the script's own, their
+// `import` lines blanked, so that every line keeps its place in its file.
+internal class WholeSource(root: String, name: String) {
+    internal var files: List<String> = []
+    internal var diags: List<Diagnostic> = []
+    internal var parts: List<SourcePart> = []
+    let text = StringBuilder()
+    var lines = 0
+    var packages: Set<String> = Set()
+
+    internal fun build(source: String): String {
+        add(name, source)
+        return text.build()
+    }
+
+    fun add(file: String, source: String) {
+        var out = source.split("\n")
+        // A file that ends with a line end has no line after it.
+        if out.count > 1 and out[out.count - 1] == "" {
+            _ = out.removeLast()
+        }
+        var asked: List<(String, Int)> = []
+        let toks = Lexer(source, file, 1).run()
+        for i in 0..<(toks.count - 1) {
+            let starts = i == 0 or toks[i - 1].kind == T_NL
+            if not starts or toks[i].kind != T_IDENT or toks[i].text != "import" {
+                continue
+            }
+            let line = toks[i].line
+            if line < 1 or line > out.count {
+                continue
+            }
+            let what = toks[i + 1]
+            if what.kind == T_STR and not what.exprs.any({ it }) {
+                asked.add((what.pieces.join(""), line))
+                out[line - 1] = ""
+            } else if what.kind == T_IDENT {
+                // Each file imports the packages it uses: once is enough.
+                let said = out[line - 1].trim()
+                if packages.contains(said) {
+                    out[line - 1] = ""
+                }
+                packages.add(said)
+            }
+        }
+        if file != name {
+            parts.add(SourcePart(file, lines))
+        }
+        for l in out {
+            text.append(l)
+            text.append("\n")
+        }
+        lines += out.count
+        for (path, line) in asked {
+            let rel = resolveImport(file, path) ?? {
+                diags.add(Diagnostic(file, line, "`$path` is not a `.dovy` file inside the site"))
+                continue
+            }
+            if files.contains(rel) or rel == name {
+                continue
+            }
+            files.add(rel)
+            let full = if root == "" { rel } else { fs.join(root, rel) }
+            if fs.isLink(full) {
+                diags.add(Diagnostic(file, line, "`$rel` is a link, which an import does not follow"))
+                continue
+            }
+            match fs.readText(full) {
+                Ok(t)  -> add(rel, t)
+                Err(_) -> diags.add(Diagnostic(file, line, "cannot read `$rel`"))
+            }
+        }
+    }
+}
 
 // Why the full engine cannot serve this host's API, or null when it can.
 internal fun untypedApi(cfg: HostConfig): String? {
@@ -532,7 +626,18 @@ internal fun fullCompile(
         }
         version = a.version
     }
-    let request = "{\"op\":\"compile\",\"name\":${quoted(name)},\"source\":${quoted(source)},\"api\":${quoted(apiSource(cfg))},\"apis\":[${cfg.apis.keys.map { quoted(it) }.join(",")}],\"allow\":[${cfg.allow.packages.map { quoted(it) }.join(",")}]}"
+    let whole = WholeSource(cfg.root, name)
+    let text = whole.build(source)
+    if not whole.diags.isEmpty {
+        return Err(ScriptError(name, whole.diags))
+    }
+    // `text`, `time`, `math` and `fs` as stage 1 has them.
+    let packages = scriptPackages(text, cfg)
+    var served = cfg.apis.keys
+    served.addAll(packages.keys)
+    // The line the imported files start after: they hold declarations only.
+    let alone = whole.parts.first?.after ?? 0
+    let request = "{\"op\":\"compile\",\"name\":${quoted(name)},\"alone\":$alone,\"source\":${quoted(if whole.parts.isEmpty then source else text)},\"api\":${quoted(apiSource(cfg) + packagesSource(packages))},\"apis\":[${served.map { quoted(it) }.join(",")}],\"allow\":[${cfg.allow.packages.map { quoted(it) }.join(",")}]}"
     _ = host.token.receive()
     let answer = exchange(w, host.dovy, request, host.diskCache)
     host.token.send(1)
@@ -542,7 +647,10 @@ internal fun fullCompile(
     }
     let err = textOf(memberOf(reply, "error"))
     if err != null {
-        return Err(ScriptError(name, fullDiagnostics(name, err)))
+        return Err(ScriptError(name, fullDiagnostics(name, err).map { d ->
+            let (file, line) = placeOf(whole.parts, d.script, d.line)
+            Diagnostic(file, line, d.message)
+        }))
     }
     let id = match memberOf(reply, "id") {
         Integer(n) -> n
@@ -559,7 +667,7 @@ internal fun fullCompile(
         fns[fname] = FullFunction(fname, params, textOf(memberOf(item, "result")) ?? "?", line)
     }
     let empty = parseProgram(name, "", []).ok() ?? fail("an empty script parses")
-    return Ok(Script(name, hash, version, compileProgram(empty), cfg, [], FullScript(id, fns, w, host.token, host.dovy, host.diskCache, if host.inProcess then fastProgramOf(memberOf(reply, "fast")) else null)))
+    return Ok(Script(name, hash, version, compileProgram(empty), cfg, whole.files, FullScript(id, fns, w, host.token, host.dovy, host.diskCache, if host.inProcess then fastProgramOf(memberOf(reply, "fast")) else null, whole.parts)))
 }
 
 // Sends a request and reads its answer: one round trip, with no host call.
@@ -637,7 +745,7 @@ internal fun fullCall(
             }
             else -> failure
         }
-        return Err(failureOf(kind, said))
+        return Err(failureOf(kind, said, fs.parts, script.name))
     }
     let r = textOf(memberOf(reply, "result")) ?? return Ok(ScriptValue.Null)
     let v = json.parse(r).ok() ?? return Ok(ScriptValue.text(r))
@@ -649,7 +757,7 @@ internal fun fullCall(
 
 // A failure as the interpreter printed it (`failure: TEXT`, then a line
 // `  at FUNCTION  SCRIPT:LINE` per frame) as a `ScriptFailure`.
-internal fun failureOf(kind: FailureKind, printed: String): ScriptFailure {
+internal fun failureOf(kind: FailureKind, printed: String, parts: List<SourcePart> = [], name: String = ""): ScriptFailure {
     var text: List<String> = []
     var trace: List<TraceLine> = []
     for l in printed.split("\n") {
@@ -661,7 +769,11 @@ internal fun failureOf(kind: FailureKind, printed: String): ScriptFailure {
                 let colon = place.lastIndexOf(":")
                 if colon != null {
                     let line = place.__slice(colon.byte + 1, place.byteCount).toInt() ?? 0
-                    trace.add(TraceLine(words[0], place.__slice(0, colon.byte), line))
+                    // The worker keeps the script in a folder of its own.
+                    let kept = place.__slice(0, colon.byte)
+                    let own = if name != "" and kept.endsWith("/$name") { name } else { kept }
+                    let (file, at) = if kept.startsWith("<std>") { (kept, line) } else { placeOf(parts, own, line) }
+                    trace.add(TraceLine(words[0], file, at))
                     continue
                 }
             }
@@ -697,7 +809,19 @@ internal fun hostAnswer(script: Script, call: JsonValue, run: RunState): String 
     let apiName = textOf(items[0]) ?? ""
     let fname = textOf(items[1]) ?? ""
     let cfg = script.config
-    let api = cfg.apis[apiName] ?? return "{\"err\":${quoted("there is no API `$apiName`")}}"
+    let api = cfg.apis[apiName] ?? {
+        if not PACKAGE_MEMBERS.containsKey(apiName) {
+            return "{\"err\":${quoted("there is no API `$apiName`")}}"
+        }
+        var given: List<ScriptValue> = []
+        for i in 2..<items.count {
+            given.add(generic(json.parse(textOf(items[i]) ?? "null").ok() ?? JsonValue.Null))
+        }
+        return match packageAnswer(script, apiName, fname, given, run) {
+            Ok(v)  -> "{\"ok\":${quoted(toJsonText(v))}}"
+            Err(e) -> "{\"err\":${quoted(e)}}"
+        }
+    }
     let f = api.functions[fname] ?? return "{\"err\":${quoted("`$apiName` has no function `$fname`")}}"
     var args: List<ScriptValue> = []
     for i in 2..<items.count {

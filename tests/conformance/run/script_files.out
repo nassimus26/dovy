@@ -1,0 +1,15 @@
+[lib/shape.dovy, lib/round.dovy]
+12.56
+circle of 012.6, 1,234.50, 7
+order 66 false hello-world not base64
+01/01/1970
+true kept false
+the script may not read `lib/shape.dovy`: the host did not grant it
+  at outside (page.dovy:20)
+index out of range
+  at broken (lib/shape.dovy:15)
+  at fails (page.dovy:24)
+lib/round.dovy:4: error: an imported file holds only declarations (functions, constants, types): put this statement in a function
+lib/round.dovy:3: error: expected `Int`, found `String`
+other.dovy:1: error: cannot read `lib/none.dovy`
+other.dovy:2: error: `../x.dovy` is not a `.dovy` file inside the site
