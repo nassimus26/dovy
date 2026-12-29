@@ -661,7 +661,7 @@ fun main() {
     <div class="wrap two">
       <div>
         <h2>Get started</h2>
-        <p>Install the <code>dovy</code> command for your system. The latest version is <a href="https://github.com/nassimus26/dovy/releases/tag/v0.5.4">Dovy 0.5.4</a>; each way below installs the same binaries and updates them with each release.</p>
+        <p>Install the <code>dovy</code> command for your system. The latest version is <a href="https://github.com/nassimus26/dovy/releases/tag/v0.5.5">Dovy 0.5.5</a>; each way below installs the same binaries and updates them with each release.</p>
         <div class="seg install-tabs" role="tablist" aria-label="Your system">
           <button type="button" role="tab" id="os-macos" aria-controls="install-macos" aria-selected="true" aria-pressed="true">macOS</button>
           <button type="button" role="tab" id="os-linux" aria-controls="install-linux" aria-selected="false" aria-pressed="false">Linux</button>
@@ -672,6 +672,7 @@ fun main() {
           <div class="code-card small"><pre><code class="sh">brew install nassimus26/dovy/dovy</code></pre></div>
           <p class="how"><strong>Install script</strong><span>into ~/.dovy/bin, checksum verified</span></p>
           <div class="code-card small"><pre><code class="sh">curl -fsSL https://dovy.cc/install.sh | sh</code></pre></div>
+          <p class="how-note">The script does not change your <code>PATH</code>: run the <code>export</code> line that it prints, or end the command with <code>sh -s -- --modify-path</code> and it adds the line to your shell's profile.</p>
           <p class="how-note">Then install Xcode's command line tools, which <code>dovy</code> uses to link programs: <code>xcode-select --install</code>.</p>
         </div>
         <div class="install" id="install-linux" role="tabpanel" aria-labelledby="os-linux" hidden>
@@ -683,6 +684,7 @@ sudo apt install dovy</code></pre></div>
 sudo dnf install dovy</code></pre></div>
           <p class="how"><strong>Any distribution</strong><span>install script, or Homebrew</span></p>
           <div class="code-card small"><pre><code class="sh">curl -fsSL https://dovy.cc/install.sh | sh</code></pre></div>
+          <p class="how-note">The script does not change your <code>PATH</code>: run the <code>export</code> line that it prints, or end the command with <code>sh -s -- --modify-path</code> and it adds the line to your shell's profile.</p>
           <p class="how"><strong>Nix</strong><span>flake, Linux and macOS</span></p>
           <div class="code-card small"><pre><code class="sh">nix profile install github:nassimus26/dovy-packages</code></pre></div>
           <p class="how"><strong>Containers</strong><span>Docker or Podman, amd64 and arm64, <a href="#containers">every image</a></span></p>

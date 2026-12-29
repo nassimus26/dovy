@@ -431,6 +431,46 @@ language
 - A block's shared memory in a kernel is `let tile = thread.shared<f32>(256)` (a `GpuSlice`, the count a constant) and its barrier `thread.sync()`; call both in the kernel's own body, not in a helper, and launch a multiple of the block size. Not `__shared__`, `__syncthreads()` or `gpu.shared`. The `gpu` package's own `matmul`, `softmaxRows` and `layerNormRows` take row-major `f32` `GpuSlice`s and the sizes (`matmul(a.slice, b.slice, c.slice, m, k, n, on = dev)?`). Fused attention is `gpu.attention(q, k, v, out, lse, batchHeads, seqQ, seqK, dim, causal, on = dev)?` (head size up to 128; `lse` feeds `gpu.attentionBackward`).
 - Choosing code per device: `dev.has(Feature.Tma)`, `dev.cuda?.computeCapability` (`null` off CUDA), and `gpu.Op<A, R>(name, reference)` with `op.impl(Backend.Cuda, f, minCapability = Capability(9, 0))`, then `op.call(a, on = dev)`; `Device.cuda()` is `Device.openCuda()`. Declared on the functions instead: `@Kernel(variantOf = "scale", on = "Cuda", minCapability = "sm_90")` (same parameters as `scale`, run by `launchScale` on such a device), `@Op fun f(...)` with `@OpImpl(of = "f", on = "Metal")` and `@OpGrad(of = "f")`, called as `fOn(..., on = dev)` or `fOp()`; the arguments are strings. A `@BackendOnly(on = "Cuda")` function is callable only from code of that backend.
 
+## Reading rows with SQL
+
+- `db.query(sql, params)?` returns a `sql.Rows`: `.rows` is a `List<List<SqlValue>>`, one list per row with its columns in the order of the `select`, `.columns` their names and `.count` the number of rows. There is no `row["what"]` and no `row.what`: read `row[0]`, or `row[i]` with `found.column("what")`, an `Int?`.
+- A column is a `SqlValue`: `Null`, `Integer(Int)`, `Real(f64)`, `Text(String)` or `Boolean(Bool)`. Take the value out with `match`; `.show()` gives a text for a log, with quotes around a `Text`. Parameters are `SqlValue`s too, one per `?`.
+- `db.execute(sql, params)?` is for statements that return no rows: `.rows` is how many it changed, an `Int`.
+
+```kotlin dovy
+import sql
+import sql.{SqlValue, Migration}
+
+fun main(): Result<Unit> {
+    let db = sql.memory()
+    db.apply([Migration("0001.sql", "create table notes (id integer primary key, what text not null, stars integer)")])?
+    db.execute("insert into notes (what, stars) values (?, ?)", [SqlValue.Text("tea"), SqlValue.Integer(5)])?
+    db.execute("insert into notes (what) values (?)", [SqlValue.Text("milk")])?
+
+    let found = db.query("select what, stars from notes order by id", [])?
+    print("${found.count} rows of ${found.columns}")
+    for row in found.rows {
+        let what = match row[0] {
+            SqlValue.Text(s) -> s
+            else -> ""
+        }
+        let stars = match row[1] {
+            SqlValue.Integer(n) -> "$n stars"
+            SqlValue.Null -> "no stars"
+            else -> row[1].show()
+        }
+        print("$what: $stars")
+    }
+    return Ok(())
+}
+```
+
+```text
+2 rows of [what, stars]
+tea: 5 stars
+milk: no stars
+```
+
 ## Transactions and loaded rows
 
 - `@Transactional` on a method of a class with a `sql.Database` field, returning a `Result`: it commits on `Ok` and rolls back on `Err` or a failure. A method called inside another joins its transaction; when it fails, the whole transaction rolls back, even if the caller handles the error.
