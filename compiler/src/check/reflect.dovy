@@ -2603,6 +2603,9 @@ extend BodyCk {
         if not e.failed {
             return x
         }
+        // The call may be left without a word of it, and another edit may
+        // repair the expansion: this body is checked again next time.
+        ck.unsettled.add(func)
         let refused = e.refused
         if refused != null and not ck.cx.isPrelude(file) {
             error(start, refused.message, end, refused.help)

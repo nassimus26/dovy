@@ -735,3 +735,28 @@ fn a_member_used_without_its_name_checks_its_users_again() {
     }
     assert!(wrong.is_empty(), "the incremental check differs:\n{}", wrong.join("\n"));
 }
+
+/// `TypeInfo.find` calls code written for the types of the program. An error
+/// in one of these can leave that call without a function, and nothing says
+/// so there: the body that makes the call is checked again after each edit.
+#[test]
+fn a_call_left_without_a_function_is_made_again() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/conformance/run/reflect_run_time_types.dovy");
+    let right = std::fs::read_to_string(source).unwrap();
+    let wrong = right.replace("Account = Account(", "Account = Acount(");
+    assert!(wrong != right && right.contains("class Dog(name: String,"));
+    let steps = [
+        right.clone(),
+        wrong.clone(),
+        wrong.replace("(\"Nobody\")", "(\"None\")"),
+        wrong.replace("class Dog(name: String,", "class Dog(pad: String, name: String,"),
+        right,
+    ];
+    let mut s = Session::new();
+    for (n, text) in steps.iter().enumerate() {
+        let (hir, diags) = s.check(&[text]);
+        let got = summary(&hir, &diags);
+        let (hir, diags) = s.check_from_scratch(&[text]);
+        assert!(got == summary(&hir, &diags), "step {n}: the incremental check differs");
+    }
+}
