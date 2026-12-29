@@ -88,12 +88,16 @@ pub value RecencyMap<K: Hash, V>(
                 let v = vs[oldest]
                 removeAt(oldest)
                 evicted(k, v)
+                // `onEvict` may have changed this map, even put the key.
+                if index.containsKey(key) {
+                    return put(key, value)
+                }
+                require(ks.count < capacity, "`onEvict` filled the map that made room")
             }
-            // `evicted`, or the `close()` of an entry, may have put it.
+            // The `close()` of an entry may have put it.
             if index.containsKey(key) {
                 return put(key, value)
             }
-            require(ks.count < capacity, "`onEvict` filled the map that made room")
         }
         var dropped: List<(K, Int)> = []
         index.__room(&dropped)
