@@ -1,0 +1,10 @@
+// 2.14, 4.7: a class with a generated `==` and a `hash` of its own.
+@Derive(Eq)
+class Key(pub let k: Int, pub let note: String) : Hash {
+    pub override fun hash(): Int = k
+}
+
+fun main() {
+    let m = [Key(1, "a"): 2]
+    print(m[Key(1, "a")])
+}

@@ -1,0 +1,10 @@
+// 3.6: "`{ ... }` without `->` is a lambda where a function type is expected". It is
+// for the default value of a field, and not for that of a function's parameter.
+class Step(pub let f: (Int) -> Int = { it + 1 })
+
+fun apply(n: Int, f: (Int) -> Int = { it + 1 }): Int = f(n)
+
+fun main() {
+    print(Step().f(3))
+    print(apply(3))
+}
