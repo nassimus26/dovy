@@ -99,7 +99,7 @@ function drawAxis(svg, ax, top, bottom, words) {
   return () => el("line", { x1: one, x2: one, y1: top, y2: bottom, class: "base" }, svg);
 }
 
-function words(metric) {
+function sideLabels(metric) {
   return metric === "seconds" ? ["faster than Dovy", "slower than Dovy"]
     : metric === "build" ? ["builds faster", "builds slower"] : ["less memory", "more memory"];
 }
@@ -191,7 +191,7 @@ function drawOverall() {
   const bottom = top + rowH * rows.length;
   const svg = frame(width, bottom + 46);
   const ax = axis(rows.map((r) => r.r), left, width - right);
-  const base = drawAxis(svg, ax, top, bottom, words(metric));
+  const base = drawAxis(svg, ax, top, bottom, sideLabels(metric));
   rows.forEach((row, i) => {
     const y = top + i * rowH + (rowH - barH) / 2;
     const cy = y + barH / 2 + 4;
@@ -228,7 +228,7 @@ function drawPerBench() {
   const all = [];
   benches.forEach((b) => langs.forEach((l) => { const r = ratio(b, l, metric); if (r) all.push(r); }));
   const ax = axis(all, left, width - right);
-  const base = drawAxis(svg, ax, top, bottom, words(metric));
+  const base = drawAxis(svg, ax, top, bottom, sideLabels(metric));
   benches.forEach((b, i) => {
     const gy = top + i * (groupH + groupGap);
     if (i) el("line", { x1: 0, x2: width, y1: gy - groupGap / 2, y2: gy - groupGap / 2, class: "grid" }, svg);
@@ -441,36 +441,6 @@ if (chart) fetch("data/bench.json")
     }
   });
 }
-
-// Home presentation video: full screen button and share links.
-document.querySelectorAll("[data-fullscreen]").forEach((button) => {
-  button.addEventListener("click", () => {
-    const video = document.querySelector(`#${button.dataset.fullscreen} video`);
-    if (!video) return;
-    const enter = video.requestFullscreen || video.webkitRequestFullscreen || video.webkitEnterFullscreen;
-    if (enter) { const r = enter.call(video); if (r && r.catch) r.catch(() => {}); }
-    video.play().catch(() => {});
-  });
-});
-document.querySelectorAll(".share-link").forEach((link) => {
-  let reset;
-  link.addEventListener("click", async (event) => {
-    if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-    event.preventDefault();
-    if (navigator.share) {
-      try { await navigator.share({ title: link.dataset.shareTitle || document.title, url: link.href }); return; }
-      catch (e) { if (e && e.name === "AbortError") return; }
-    }
-    try {
-      await navigator.clipboard.writeText(link.href);
-      link.textContent = "Link copied";
-      clearTimeout(reset);
-      reset = setTimeout(() => { link.textContent = link.dataset.label || "Share"; }, 2200);
-    } catch {
-      window.prompt("Copy the video link", link.href);
-    }
-  });
-});
 
 // Home presentation video: full screen button and share links.
 document.querySelectorAll("[data-fullscreen]").forEach((button) => {
