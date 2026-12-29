@@ -2748,7 +2748,7 @@ fun main() {
   - New seeds: 35 programs of `inside.py`, 10 of `predicates.py`.
 - On 29 December at 08:37, on `63beba8c1` again:
   - Loaded relations (24.6): 51 programs that read a relation after `load`, `copy`, `save`, `insert`, a query, another repository or a row made by hand. None that compiles read one that was not loaded; the bug found is in what `load` knows, above.
-  - `bughunt/tools/consumes.py`: `@MustConsume` against the paths of random functions (10.14). 218 programs of 20 functions, 1,611 of them refused: each error where the paths ask for it and none elsewhere, but for the loop above, and the same from both compilers.
+  - `bughunt/tools/consumes.py`: `@MustConsume` against the paths of random functions (10.14). 158 programs of 20 functions, about 1,160 of these refused: each error where the paths ask for it and none elsewhere, but for the loop above, and the same from both compilers.
   - The other checks made body by body (`@MustUse`, a `Result` not used, `check-then-act`, `known-condition`, `unresponsive-cancellation`, `@Live`): the same in a lambda as in a function.
   - New seeds: 8 programs of `handoffs.py`, 10 of `copies.py`.
 
