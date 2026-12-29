@@ -11,7 +11,7 @@ To run a program again: `cargo build --release -p dovy_cli --bin dovy`, then
 `dovyc build bughunt/NAME.dovy -o out` with `DOVY_STD`, `DOVY_PRELUDE` and
 `DOVY_RUNTIME_DIR` set as `compiler/README.md` says.
 
-Last run of the open bugs, and of the one fixed since 18:12: 2026-12-28, 19:15 Paris time, on `63beba8c1` (main at `1d5d42fcf`, still the newest on 29 December at 08:37), with both compilers; of every other program: 14:40, on `a14047768`. The commits named are those on which each bug was seen.
+Last run of the open bugs: 2026-12-29, 09:55 Paris time, on `41acd8e08` (main at `6424a0956`, version 0.5.4), with both compilers; of the fixed ones: the same, with `dovy`. The commits named are those on which each bug was seen.
 
 The random programs are made by `fuzz.py`, `effects.py`, `parks.py`, `copies.py`, `live.py`, `stops.py`, `objects.py`, `handoffs.py`, `inside.py`, `strings.py`, `consumes.py`, `integers.py`, `transactions.py`, `predicates.py`, `rebuilds.py`, `constants.py`, `floats.py`, `replays.py` and `edits.py` in `bughunt/tools/`, and the renames and the completion of an editor are asked by `bughunt/tools/rename.py` and `bughunt/tools/complete.py`; each says at its top how to run it.
 
@@ -1089,11 +1089,37 @@ fun main() {
 }
 ```
 
+[bughunt/remove_where_loses_multimap.dovy](bughunt/remove_where_loses_multimap.dovy):
+
+```kotlin
+// The same in a `MultiMap`, whose `count` is then wrong too: `[Ada, Cleo]` and 2.
+import collections.{MultiMap}
+class Team {
+    pub var all: MultiMap<Int, Member> = MultiMap()
+}
+class Member(pub let name: String, pub let team: Team, pub let heir: String?) : Closeable {
+    pub fun close() {
+        let h = heir
+        if h != null {
+            team.all.put(1, Member(h, team, null))
+        }
+    }
+}
+fun main() {
+    let a = Team()
+    a.all.put(1, Member("Ada", a, null))
+    a.all.put(1, Member("Bob", a, "Cleo"))
+    _ = a.all.removeWhere(1) { it.name == "Bob" }
+    print(a.all[1].map { it.name })
+    print(a.all.count)
+}
+```
+
 **Command:** `dovy run bughunt/remove_where_loses.dovy`
 
 **Expected:** `Ada, Cleo` twice. `removeAt`, `removeLast`, `clear`, `filter`, `take` and an assignment keep what is added so.
 
-**Real:** `removeAt: Ada, Cleo`, then `removeWhere: Ada`.
+**Real:** `removeAt: Ada, Cleo`, then `removeWhere: Ada`. The `MultiMap` gives `[Ada]` and a `count` of 2.
 
 **Where:** `List.removeWhere` (`crates/dovy_hir/src/prelude.dovy`) moves the elements it keeps to the front, then calls `removeLast` until `count` is their number. The `close()` run there adds an element at the end, which the next `removeLast` takes for one to remove. The list also shows an element twice to a `close()` run in the middle.
 
@@ -2797,10 +2823,18 @@ fun main() {
   - `bughunt/tools/consumes.py`: `@MustConsume` against the paths of random functions (10.14). 158 programs of 20 functions, about 1,160 of these refused: each error where the paths ask for it and none elsewhere, but for the loop above, and the same from both compilers.
   - The other checks made body by body (`@MustUse`, a `Result` not used, `check-then-act`, `known-condition`, `unresponsive-cancellation`, `@Live`): the same in a lambda as in a function.
   - New seeds: 8 programs of `handoffs.py`, 10 of `copies.py`.
+- On 29 December at 09:55, on `41acd8e08`, with `main` at `6424a0956` (0.5.4):
+  - The open bugs again with both compilers, and 29 of those fixed, with `dovy`: none came back.
+  - `aa82483a3`, a value that other code changes while its method runs: 26 ways to change it meanwhile (a getter, `show`, `hash`, `compare`, an iterator, a `close()`, a trait, a lambda, a sort). Each index and condition is checked again.
+  - `bfa357ad9`: 150 calls stopped at different times on a PostgreSQL behind a slow connection, 5 times: no transaction left open, none kept in part.
+  - `e06d6c8ee`: a `@Hidden` field given a text of another type, in 45 inputs of JSON, YAML, TOML, XML and CSV: the bug above, and the key of a `@Hidden` map, which stands in the path (`$.m.KEY`).
+  - The marks of chapter 34 on the functions, traits, classes and default values of another package: 32 programs.
+  - Lists, maps and values that a `close()` changes while they let go of its object: 17 operations with 7 kinds of change; the bug found is above.
+  - New seeds, on the new build: 15 of `handoffs.py`, 22 of `objects.py`, 30 of `fuzz.py`, 12 of `inside.py`, 25 of `consumes.py`, 10 of `live.py`, 10 of `predicates.py`, 10 of `effects.py`, 8 of `parks.py`, 10 of `replays.py`.
 
 ## Next
 
-- `use` with `@MustConsume` on every way out; the marks of chapter 34 on functions of a package.
 - `--compatibility`, rename and completion again, once their bugs are gone.
 - The lock proof across fibers, once the open bug is gone.
-- `transactions.py` with methods stopped from outside, once the first bug is gone.
+- `transactions.py` with methods stopped from outside, which `bfa357ad9` makes possible.
+- What else is new in 0.5.4: the end of `main` with tasks still running, and its recordings.

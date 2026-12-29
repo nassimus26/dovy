@@ -1,0 +1,21 @@
+// The same in a `MultiMap`, whose `count` is then wrong too: `[Ada, Cleo]` and 2.
+import collections.{MultiMap}
+class Team {
+    pub var all: MultiMap<Int, Member> = MultiMap()
+}
+class Member(pub let name: String, pub let team: Team, pub let heir: String?) : Closeable {
+    pub fun close() {
+        let h = heir
+        if h != null {
+            team.all.put(1, Member(h, team, null))
+        }
+    }
+}
+fun main() {
+    let a = Team()
+    a.all.put(1, Member("Ada", a, null))
+    a.all.put(1, Member("Bob", a, "Cleo"))
+    _ = a.all.removeWhere(1) { it.name == "Bob" }
+    print(a.all[1].map { it.name })
+    print(a.all.count)
+}
