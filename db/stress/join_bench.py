@@ -16,6 +16,10 @@ PostgreSQL and in MySQL, so transactions wait for each other, some in a circle
 over both products. It says how many are committed and refused, and fails when
 the rows do not count what was committed.
 
+`circle` is one case by hand: two programs each prepared a part themselves, in
+PostgreSQL and in MySQL, and each commit then needs the other's row. It says
+how both end, and when.
+
 Prints for each case the transactions a second, the time of one in ms (middle
 and slowest 1%), and for how long a row in PostgreSQL stays locked. Take the
 middle of several rounds: everything shares one computer.
@@ -33,7 +37,7 @@ ap.add_argument("--rows", type=int, default=4)
 ap.add_argument("--processes", type=int, default=4)
 a = ap.parse_args()
 cases = a.cases.split(",")
-need = set(cases) | ({"stream", "pg", "my"} if "all" in cases else {"pg", "my"} if "hot" in cases else set())
+need = set(cases) | ({"stream", "pg", "my"} if "all" in cases else {"pg", "my"} if {"hot", "circle"} & set(cases) else set())
 root = tempfile.mkdtemp(prefix="join-bench-")
 os.chmod(root, 0o755)
 running = []
@@ -172,6 +176,45 @@ try:
         wait(lambda: d.execute(f"create participant {name} with (url = 'http://127.0.0.1:{where}', secret = 'a secret for the bench test')"))
     first = 1
     for case in cases:
+        if case == "circle":
+            import threading
+
+            def one(name, prepare, other):
+                c = psycopg.connect(host="127.0.0.1", port=dp, user="dovy", dbname="dovy", autocommit=True)
+                c.execute("begin")
+                c.execute("insert into counted values (%s, 0)", (1 if name == "pg" else 2,))
+                prepare(c.execute("select * from join_transaction(%s)", (name,)).fetchone()[0])
+                both.wait()
+                c.execute("select * from join_transaction(%s, %s)", (other, json.dumps({"sql": "update hot set n = n + 1 where id = 0"})))
+                t = time.perf_counter()
+                try:
+                    c.execute("commit")
+                    end = "committed"
+                except psycopg.Error as e:
+                    end = f"refused ({str(e)[:110]})"
+                print(f"circle    the one that prepared in {name} itself: {end} after {time.perf_counter() - t:.1f} s", flush=True)
+
+            def in_pg(id):
+                p = ask()
+                for x in ("begin", "update hot set n = n + 1 where id = 0", f"prepare transaction '{id}'"):
+                    p.execute(x)
+
+            def in_my(id):
+                m = pymysql.connect(host="127.0.0.1", port=mp, user="root", database="shop", autocommit=True)
+                for x in (f"xa start '{id}'", "update hot set n = n + 1 where id = 0", f"xa end '{id}'", f"xa prepare '{id}'"):
+                    m.cursor().execute(x)
+                m.close()
+
+            both = threading.Barrier(2)
+            ts = [threading.Thread(target=one, args=x) for x in (("pg", in_pg, "my"), ("my", in_my, "pg"))]
+            for t in ts:
+                t.start()
+            for t in ts:
+                t.join()
+            time.sleep(1)
+            left = len(ask().execute("select 1 from pg_prepared_xacts").fetchall())
+            print(f"circle    parts still prepared in PostgreSQL a second later: {left}", flush=True)
+            continue
         for n in map(int, a.clients.split(",")):
             seen = []
             for _ in range(a.rounds):
@@ -219,7 +262,7 @@ try:
             print(f"{case:9} {n:3} clients: {r[0]:8.0f} a second, {r[1]:7.2f} ms, slowest 1% {r[2]:7.2f} ms" + (f", locked {r[3]:6.2f} ms" if r[3] else "") + f"   ({seen[0][0]:.0f} to {seen[-1][0]:.0f})", flush=True)
 finally:
     for p in reversed(running):
-        p.send_signal(signal.SIGKILL if "postgres" not in str(p.args) else signal.SIGQUIT)
+        p.send_signal(signal.SIGQUIT if str(p.args[0]).endswith("/postgres") else signal.SIGKILL)
     for p in running:
         p.wait()
     shutil.rmtree(root, ignore_errors=True)

@@ -453,7 +453,9 @@ def fault():
         mode = rng.choice(["cut", "slow", "refuse", "lose"])
         faults[f"{mode} {l.name}"] += 1
         l.mode = mode
-        time.sleep(rng.uniform(0.5, 7))
+        # Now and then for longer than the 30 s after which Dovy-DB asks for
+        # what was left.
+        time.sleep(rng.uniform(32, 40) if a.seconds >= 60 and rng.random() < 0.3 else rng.uniform(0.5, 7))
         l.mode = "ok"
     else:
         to = rng.choice([l for l in links.values() if l.http])
