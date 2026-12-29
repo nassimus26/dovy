@@ -978,6 +978,14 @@ internal fun createTopic(b: Broker, name: String, partitions: Int, configs: Map<
     return ERR_NONE
 }
 
+// The broker clients send what a controller does to. Any broker takes such
+// a request and hands it on, so while the metadata's leader is not known
+// yet, or has not told its address, it is this one, as Kafka too names a
+// live broker: a client told of none, or of one it has no address of, may
+// not ask again before its request times out (recent versions of librdkafka).
+internal fun controllerOf(brokers: List<BrokerAddress>, me: Int, leader: Int): Int =
+    if brokers.any({ it.node == leader }) { leader } else { me }
+
 // Metadata (3): this broker, and the topics asked for (all when none
 // are named).
 internal fun metadata(b: Broker, h: Header, r: Reader): Bytes {
@@ -1078,7 +1086,7 @@ internal fun metadata(b: Broker, h: Header, r: Reader): Bytes {
     writeMetadataResponse(w, v, MetadataResponse(
         brokers = brokers.map { MetadataResponseMetadataResponseBroker(it.node, it.host, it.port) },
         clusterId = b.options.clusterId,
-        controllerId = if controller == 0 and link != null { -1 } else { controller },
+        controllerId = controllerOf(brokers, me.node, controller),
         topics = topics,
         clusterAuthorizedOperations = if req.includeClusterAuthorizedOperations { clusterOperations(b, h) } else { -2147483648 },
     ))
