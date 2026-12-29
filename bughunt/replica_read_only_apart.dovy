@@ -1,0 +1,26 @@
+// 24.6: a `readOnly` transaction runs on a replica, and `RequiresNew` runs in
+// a transaction of its own. When both methods are `readOnly`, the second one
+// begins on the connection of the first.
+import sql
+import sql.{Database, DbError, MemoryDriver}
+
+class Reports(db: Database) {
+    @Transactional(propagation = Propagation.RequiresNew, readOnly = true)
+    pub fun apart(): Result<Int> {
+        let got = db.query("select v from t", [])?
+        return Ok(got.rows.count)
+    }
+
+    @Transactional(readOnly = true)
+    pub fun report(): Result<Int> = Ok(apart()? + 1)
+}
+
+fun ready(d: MemoryDriver): MemoryDriver {
+    _ = d.execute("create table t (v text)", [])
+    return d
+}
+
+fun main() {
+    print(Reports(Database(ready(MemoryDriver()))).report())
+    print(Reports(sql.routed(ready(MemoryDriver()), [ready(MemoryDriver())])).report())
+}
