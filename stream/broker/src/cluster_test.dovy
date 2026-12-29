@@ -1083,6 +1083,7 @@ test "a node that stops hands its groups over, and all of them stopping at once 
     assert done.receive() == 0 and done.receive() == 0
     assert __monotonicNanos() - started < 5s.nanos
     stopAll(r)
+}
 
 test "a node that starts again is neither missing nor lost" {
     let w = MemberWatch()
