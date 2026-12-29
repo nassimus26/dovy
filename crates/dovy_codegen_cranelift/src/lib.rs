@@ -1318,7 +1318,17 @@ impl<'c, 'b> FnGen<'c, 'b> {
             _ => {
                 let f = self.cx.foreign(self.program, c)?;
                 let fref = self.cx.module.declare_func_in_func(f, self.b.func);
-                self.call(Target::Direct(fref), &values)
+                // Two declarations of one C symbol may give it other types,
+                // as a function called in several ways has. Each call is by
+                // its own declaration.
+                let sig = self.cx.c_signature(self.program, c)?;
+                if self.cx.module.declarations().get_function_decl(f).signature == sig {
+                    self.call(Target::Direct(fref), &values)
+                } else {
+                    let target = self.b.ins().func_addr(self.cx.ptr, fref);
+                    let sigref = self.b.import_signature(sig);
+                    self.call(Target::Indirect(sigref, target), &values)
+                }
             }
         };
         match (&plan.ret, dest) {
