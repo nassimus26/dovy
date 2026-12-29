@@ -2350,6 +2350,17 @@ pub shared class ClusterDatabase(
         if now != null and now.outgoing.isEmpty and now.voters.sorted() == req.voters.sorted() {
             return Ok(binary.encode(VoteReply(id, true, true)))
         }
+        // A leader never takes itself out: a write it took after the change
+        // would go on without it, and its client wait for an answer that
+        // never comes. It hands the range to a voter that stays, another
+        // one each time, and the caller asks again.
+        if not req.voters.contains(id) {
+            let stay = req.voters.filter { now != null and now.voters.contains(it) }
+            if not stay.isEmpty {
+                service.transferLeader(req.range, stay[state.turn() % stay.count])
+                return Ok(binary.encode(VoteReply(id, true, false, "the leader hands the range over first")))
+            }
+        }
         let p = service.changeMembers(req.range, req.voters)
         return Ok(binary.encode(VoteReply(id, true, p.error == null, p.error ?? "")))
     }
