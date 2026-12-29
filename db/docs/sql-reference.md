@@ -155,6 +155,8 @@ A document collection reads as a relation `(id text, doc text)`. `insert into pe
 
 ## Errors
 
+An expression may nest 200 levels deep and chain 1,000 operators, a tsquery 2,000 words, and a view may read through 64 views: more is refused with `54001`. Chains of `and` and `or`, and lists of values, have no such limit, nor have the views and conditions that an earlier version stored.
+
 Errors carry PostgreSQL's SQLSTATE codes: `42601` syntax error, `42P01` undefined object, `42P07` duplicate object, `42703` undefined column, `42883` undefined function, `22023` invalid parameter value, `42501` permission denied, `28P01` wrong password, `28000` may not connect, `0A000` feature not supported, `23502` not null, `23503` foreign key, `23505` unique, `23514` check, `42830` invalid foreign key, `2BP01` dependent objects, `428C9` generated always, `42710` duplicate constraint, and the transaction codes listed in [Transactions](transactions.md#errors).
 
 ---

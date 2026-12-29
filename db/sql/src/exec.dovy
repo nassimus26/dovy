@@ -848,6 +848,8 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
     // and what it was permitted, by object: who, which rights, and at which
     // commit of the catalog.
     internal var acting: Standing? = null
+    // Whether the role had every right when the statement started.
+    internal var everything = false
     // How many views the statement is reading through now.
     internal var opened = 0
     internal var passed = Map<String, List<(Standing, Int, Int)>>()
@@ -1631,6 +1633,18 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
     }
 
     internal fun inTxn(t: any StoreTxn, statement: Statement, params: List<Datum>): Result<ResultSet, SqlError> {
+        let done = permitted(t, statement, params)?
+        match statement {
+            // A role may take its own rights away, which is checked there.
+            Statement.Query(_) | Statement.AlterRole(_, _) | Statement.Guarded(_, _, _) -> {}
+            // It may have waited, for a row or an entry, while the role lost
+            // the right to do it.
+            else -> self.stillEverything(t)?
+        }
+        return Ok(done)
+    }
+
+    internal fun permitted(t: any StoreTxn, statement: Statement, params: List<Datum>): Result<ResultSet, SqlError> {
         match statement {
             // Checked where its relations are known.
             Statement.Query(_) -> {
@@ -1669,6 +1683,8 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                 return Ok(ResultSet([], [], [], "CREATE SEQUENCE"))
             }
             Statement.DropSequence(name) -> {
+                _ = lift(t.txnLockTable(name, TableLock.AccessExclusive, LockWait.Block, null))?
+                self.permitAgain(t, name)?
                 _ = sequenceOf(t, name)?
                 lift(catalog.drop(t, name))?
                 return Ok(ResultSet([], [], [], "DROP SEQUENCE"))
@@ -3340,6 +3356,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
         if expiry != null and meta.foreignKeys.any({ it.table == name }) {
             return Err(SqlError("rows of \"$name\" expire, so no foreign key can point at them", "0A000"))
         }
+        self.holdReferences(t, name, meta)?
         let resolved = resolveMeta(t, name, columns, meta)?
         let tbl = lift(catalog.createTable(t, name, columns, storage, encrypted, expiry, self.freshPhysical(t, name)?))?
         for s in resolved.sequences {
@@ -3480,6 +3497,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
     internal fun alterConstraints(t: any StoreTxn, name: String, add: TableMeta, drop: List<String>, perRow: List<(Int, Expr)> = [], opened: Table? = null): Result<ResultSet, SqlError> {
         writable(t, name)?
         let tbl = opened ?? tableFor(t, name, TableLock.AccessExclusive)?
+        self.holdReferences(t, name, add)?
         _ = lift(t.txnLockTable(tbl.name, TableLock.AccessExclusive, LockWait.Block, null))?
         let old = checkedFor(t, name, tbl)?
         let current = if old == null { TableMeta() } else { old.meta }
@@ -3681,7 +3699,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
         for e in lift(catalog.list(t))? {
             if e.model == "view" {
                 let def = e.definition.decodeUtf8() ?? ""
-                let s = parseSelect(def.__slice(2, def.byteCount))?
+                let s = parseSelect(def.__slice(2, def.byteCount), kept = true)?
                 // One that `relation` itself reads makes a circle, which
                 // could never be dropped.
                 if relationsOf(s).contains(relation) and e.name != matviewName(relation) and not readsThrough(t, relation, e.name)? {
@@ -3707,7 +3725,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
             let e = lift(catalog.find(t, at))?
             if e != null and e.model == "view" {
                 let def = e.definition.decodeUtf8() ?? ""
-                let of = relationsOf(parseSelect(def.__slice(2, def.byteCount))?)
+                let of = relationsOf(parseSelect(def.__slice(2, def.byteCount), kept = true)?)
                 if of.contains(other) {
                     return Ok(true)
                 }
@@ -3998,7 +4016,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
             return Ok(null)
         }
         let def = e.definition.decodeUtf8() ?? ""
-        return Ok(parseSelect(def.__slice(2, def.byteCount))?)
+        return Ok(parseSelect(def.__slice(2, def.byteCount), kept = true)?)
     }
 
     // A view's rows, as a relation.
@@ -4017,6 +4035,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
         for of in relationsOf(s) {
             _ = lift(t.txnLockTable(of, TableLock.AccessShare, LockWait.Block, null))?
         }
+        self.identifyAgain(t)?
         // The query runs once now, so a missing relation or column fails here.
         // It is one more to read through itself.
         opened += 1
@@ -4050,6 +4069,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
 
     internal fun dropView(t: any StoreTxn, name: String, materialized: Bool): Result<ResultSet, SqlError> {
         _ = lift(t.txnLockTable(name, TableLock.AccessExclusive, LockWait.Block, null))?
+        self.identifyAgain(t)?
         self.mustOwn(t, name)?
         if materialized {
             if lift(catalog.find(t, matviewName(name)))? == null {
@@ -4074,9 +4094,11 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
     // the statement's transaction, under an exclusive lock. The owner's
     // rights count, whoever refreshes: they may read what it holds.
     internal fun refresh(t: any StoreTxn, name: String): Result<ResultSet, SqlError> {
+        _ = lift(t.txnLockTable(name, TableLock.Exclusive, LockWait.Block, null))?
+        self.permitAgain(t, name)?
         let e = lift(catalog.find(t, matviewName(name)))? ?? return Err(SqlError("\"$name\" is not a materialized view", "42809"))
         let def = e.definition.decodeUtf8() ?? ""
-        let s = parseSelect(def.__slice(2, def.byteCount))?
+        let s = parseSelect(def.__slice(2, def.byteCount), kept = true)?
         let (found, rows) = self.asOwner(t, name, { -> viewRows(t, s) }, always = true)?
         let tbl = tableNamed(t, name)?
         // `select *` gives the columns its tables have gained since the

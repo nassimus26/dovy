@@ -603,3 +603,97 @@ test "a backup keeps the roles and their rights" {
     assert code(user(back, "other"), "select * from notes") == "42501"
     back.close()
 }
+
+// What `text` of `role` gives when it waits for the open transaction that
+// ran `first`, which then commits.
+fun waited(db: Database, root: Session, first: List<String>, role: String, text: String): String {
+    ok(root, "begin")
+    for f in first {
+        ok(root, f)
+    }
+    let waiting = async { code(user(db, role), text) }
+    sleep(40ms)
+    ok(root, "commit")
+    return await waiting
+}
+
+test "a right lost during a wait is lost" {
+    let (db, root) = notes("rights-waited")
+    for text in ["alter role adm superuser", "grant writer to adm", "drop role adm2", "grant select on notes to adm2",
+        "delete from notes", "drop table notes", "create view nv as select * from notes", "alter table notes owner to adm"] {
+        _ = code(root, "drop role adm")
+        _ = code(root, "drop role adm2")
+        ok(root, "create role adm superuser")
+        ok(root, "create role adm2")
+        let got = waited(db, root, ["alter role adm nosuperuser", "alter role adm2 login", "lock table notes"], "adm", text)
+        assert got == "42501", "$text: $got"
+    }
+    assert q(root, "select superuser, member_of from dovy_roles where name = 'adm'") == ["f|"]
+    // Its own demotion is no loss during a wait.
+    let own = user(db, "adm")
+    ok(root, "alter role adm superuser")
+    ok(own, "alter role adm nosuperuser")
+    assert code(own, "create role y") == "42501"
+
+    // The owner before.
+    ok(root, "grant create on schema public to reader, other")
+    ok(root, "create role team")
+    ok(root, "grant team to other")
+    ok(root, "grant create on schema public to team")
+    for text in ["alter table mine owner to team", "grant select on mine to writer", "drop table mine", "alter table mine add column x int", "create index mi on mine (id)", "truncate mine", "delete from mine"] {
+        ok(root, "drop table if exists mine")
+        ok(user(db, "other"), "create table mine (id int)")
+        let got = waited(db, root, ["alter table mine owner to reader"], "other", text)
+        assert got == "42501", "$text: $got"
+        assert q(root, "select role, rights from dovy_grants where object = 'mine'") == ["reader|OWNER"], text
+    }
+    for (make, kind) in [("create sequence sq", "sequence"), ("create view sq as select 1 as a", "view"), ("create materialized view sq as select 1 as a", "materialized view")] {
+        ok(user(db, "other"), make)
+        let to = if kind == "sequence" { "sequence" } else if kind == "view" { "view" } else { "table" }
+        let got = waited(db, root, ["alter $to sq owner to reader"], "other", "drop $kind sq")
+        assert got == "42501", "$kind: $got"
+        ok(root, "drop $kind sq")
+    }
+
+    // A group left, also by a transaction that has changed the catalog.
+    ok(root, "grant writer to other")
+    assert waited(db, root, ["lock table notes", "revoke writer from other"], "other", "delete from notes") == "42501"
+    ok(root, "grant writer to other")
+    let first = user(db, "root")
+    ok(first, "begin")
+    ok(first, "lock table notes")
+    ok(first, "revoke writer from other")
+    let waiting = async {
+        let s = user(db, "other")
+        ok(s, "begin")
+        ok(s, "create table own (id int)")
+        code(s, "delete from notes")
+    }
+    sleep(40ms)
+    ok(first, "commit")
+    assert await waiting == "42501"
+    assert q(root, "select count(*) from notes") == ["2"]
+
+    // One role made twice at once.
+    assert waited(db, root, ["create role twice"], "root", "create role twice superuser") == "42710"
+    db.close()
+}
+
+test "a foreign key and the drop of the table it points at" {
+    let (db, root) = notes("rights-reference")
+    assert waited(db, root, ["create table kid (id int, n int references notes)"], "root", "drop table notes") == "2BP01"
+    ok(root, "drop table kid")
+    ok(root, "create table kid (id int, n int)")
+    assert waited(db, root, ["alter table kid add foreign key (n) references notes"], "root", "drop table notes") == "2BP01"
+    ok(root, "drop table kid")
+    ok(root, "grant references on notes to other")
+    ok(root, "grant create on schema public to other")
+    assert waited(db, root, ["lock table notes", "revoke references on notes from other"], "other", "create table kid (id int, n int references notes)") == "42501"
+    ok(root, "create table kid (id int)")
+    for text in ["create table kid2 (id int, n int references notes)", "alter table kid add column n int references notes"] {
+        let got = waited(db, root, ["drop table notes"], "root", text)
+        assert got == "42P01", "$text: $got"
+        ok(root, "create table notes (id int primary key)")
+    }
+    db.close()
+}

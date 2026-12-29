@@ -245,11 +245,26 @@ extend Session {
     // statement that starts.
     internal fun identify(kv: any Kv): Result<Unit, SqlError> {
         acting = standing(kv)?
+        everything = acting == null
         if not passed.isEmpty {
             passed = Map()
         }
         return Ok(Unit)
     }
+
+    // The same after a wait, during which the role may have been changed. The
+    // checks of what it was permitted stay to be made again.
+    internal fun identifyAgain(kv: any Kv): Result<Unit, SqlError> {
+        if roleNow != "" {
+            acting = standing(kv)?
+            stillEverything(kv)?
+        }
+        return Ok(Unit)
+    }
+
+    // Refuse what goes on with every right when the role has them no more.
+    internal fun stillEverything(kv: any Kv): Result<Unit, SqlError> =
+        if roleNow != "" and everything and standing(kv)? != null { Err(SqlError("permission denied: role \"$roleNow\" is no longer a superuser", "42501")) } else { Ok(Unit) }
 
     // What the session's role may do, null when nothing holds it back.
     internal fun standing(kv: any Kv): Result<Standing?, SqlError> {
@@ -375,13 +390,14 @@ extend Session {
         // Nobody's is a superuser's, and so is what a user of the server
         // made, also when the server has that user no longer. Any other
         // owner the database does not hold has no right at all.
-        if r.owner == "" {
-            return Ok(null)
+        return if r.owner == "" { Ok(null) } else { standingAsOwner(kv, r.owner, r.given) }
+    }
+
+    internal fun standingAsOwner(kv: any Kv, name: String, given: Bool): Result<Standing?, SqlError> {
+        if lift(roleDef(kv, name))? == null and not isGivenUser(name) {
+            return Ok(if given { null } else { Standing(name, Set(), false) })
         }
-        if lift(roleDef(kv, r.owner))? == null and not isGivenUser(r.owner) {
-            return Ok(if r.given { null } else { Standing(r.owner, Set(), false) })
-        }
-        return standingOf(kv, r.owner)
+        return standingOf(kv, name)
     }
 
     // ------------------------------------------------------- the checks
@@ -408,14 +424,20 @@ extend Session {
     // Once the lock on table `name` is held: whether what was permitted
     // before the wait for it still is.
     internal fun permitAgain(kv: any Kv, name: String): Result<Unit, SqlError> {
+        stillEverything(kv)?
         if passed.isEmpty {
             return Ok(Unit)
         }
+        // Without the number of a commit (this transaction has changed the
+        // catalog) the answer is asked for again. On a cluster nothing waits,
+        // and the commit checks what was read.
         let now = kv.kvCatalog()?.at ?? -1
-        for (who, need, at) in passed[name] ?? [] {
-            if at == now {
+        for (before, need, at) in passed[name] ?? [] {
+            if at == now and (now >= 0 or db.oneDatabase() == null) {
                 continue
             }
+            // Its groups may be others by now.
+            let who = standingAsOwner(kv, before.name, false)? ?? continue
             // No right at all: what was asked is to own it.
             let r = rightsOf(kv, name)?
             if need == 0 and (r == null or not who.owns(r)) or need != 0 and not who.has(r, need) {
@@ -638,6 +660,18 @@ extend Session {
     internal fun freshPhysical(kv: any Kv, name: String): Result<String, SqlError> =
         Ok(if acting != null or lift(kv.kvGet(droppedKey(name)))? != null { "$name~${__wallNanos()}" } else { name })
 
+    // Keep the tables that the foreign keys of `table` point at from being
+    // dropped until this transaction ends.
+    internal fun holdReferences(t: any StoreTxn, table: String, meta: TableMeta): Result<Unit, SqlError> {
+        for f in meta.foreignKeys {
+            if f.table != table {
+                _ = lift(t.txnLockTable(f.table, TableLock.AccessShare, LockWait.Block, null))?
+                self.permitAgain(t, f.table)?
+            }
+        }
+        return Ok(Unit)
+    }
+
     internal fun mayReference(kv: any Kv, table: String, meta: TableMeta): Result<Unit, SqlError> {
         let who = acting ?? return Ok(Unit)
         for f in meta.foreignKeys {
@@ -850,6 +884,8 @@ extend Session {
 
     internal fun createRoleIn(t: any StoreTxn, name: String, o: RoleOptions): Result<ResultSet, SqlError> {
         checkRoleName(name)?
+        // Two that make it at once: the second finds it made.
+        _ = lift(t.txnLockTable("$ROLE_ENTRY$name", TableLock.Exclusive, LockWait.Block, null))?
         if users.contains(name) or lift(roleDef(t, name))? != null {
             return Err(SqlError("role \"$name\" already exists", "42710"))
         }
@@ -862,14 +898,21 @@ extend Session {
         return Ok(ResultSet([], [], [], "CREATE ROLE"))
     }
 
-    internal fun alterRoleIn(t: any StoreTxn, name: String, o: RoleOptions): Result<ResultSet, SqlError> {
+    // A role may change its own password, and nothing else.
+    internal fun mayAlterRole(name: String, o: RoleOptions): Result<Unit, SqlError> {
         let who = acting
-        let given = o.password
-        // A role may change its own password, and nothing else.
-        if who != null and (who.name != name or given == null or o.superuser != null or o.login != null or o.replication != null) {
+        if who != null and (who.name != name or o.password == null or o.superuser != null or o.login != null or o.replication != null) {
             return Err(SqlError("permission denied to alter role", "42501"))
         }
+        return Ok(Unit)
+    }
+
+    internal fun alterRoleIn(t: any StoreTxn, name: String, o: RoleOptions): Result<ResultSet, SqlError> {
+        let given = o.password
+        mayAlterRole(name, o)?
         _ = holdRole(t, name, change = true)?
+        identifyAgain(t)?
+        mayAlterRole(name, o)?
         var d = roleIn(t, name)?
         if given != null {
             if users.contains(name) {
@@ -980,6 +1023,7 @@ extend Session {
         for r in roles {
             _ = holdRole(t, r)?
         }
+        identifyAgain(t)?
         var targets = List<(String, Int, String)>()
         match kind {
             "database" -> {
@@ -1031,6 +1075,7 @@ extend Session {
             else -> {
                 for o in objects {
                     _ = lift(t.txnLockTable(o, TableLock.AccessShare, LockWait.Block, null))?
+                    identifyAgain(t)?
                     let e = lift(catalog.find(t, o))? ?? return Err(SqlError("relation \"$o\" does not exist", "42P01"))
                     let sequence = e.model == "sequence"
                     if isInner(e.model) or o.startsWith("matview:") or kind == "sequence" and not sequence {
@@ -1057,6 +1102,10 @@ extend Session {
                 bits = bits | bit
             }
             holdRights(t, entry)?
+            identifyAgain(t)?
+            if acting != null and entry.startsWith(RIGHTS_ENTRY) {
+                mustOwn(t, entry.__slice(RIGHTS_ENTRY.byteCount, entry.byteCount))?
+            }
             let have = rightsAt(t, entry)? ?? Rights("", Map())
             var grants = have.grants
             for r in roles {
@@ -1071,11 +1120,17 @@ extend Session {
     // `alter table name owner to role`, with the sequences of its columns.
     internal fun alterOwnerIn(t: any StoreTxn, name: String, owner: String): Result<ResultSet, SqlError> {
         mustOwn(t, name)?
+        // What waits for this lock asks who the owner is once it has it.
+        _ = lift(t.txnLockTable(name, TableLock.AccessExclusive, LockWait.Block, null))?
+        let entry = "$RIGHTS_ENTRY$name"
+        holdRights(t, entry)?
+        let held = holdRole(t, owner)?
+        identifyAgain(t)?
+        mustOwn(t, name)?
         let e = lift(catalog.find(t, name))? ?? return Err(SqlError("relation \"$name\" does not exist", "42P01"))
         if isInner(e.model) or name.startsWith("matview:") {
             return Err(SqlError("\"$name\" is not a table", "42809"))
         }
-        let held = holdRole(t, owner)?
         if not held and not isGivenUser(owner) {
             return Err(noRole(owner))
         }
@@ -1089,8 +1144,6 @@ extend Session {
                 return Err(denied("schema public"))
             }
         }
-        let entry = "$RIGHTS_ENTRY$name"
-        holdRights(t, entry)?
         putRights(t, entry, Rights(owner, (rightsAt(t, entry)?)?.grants ?? Map<String, Int>(), not held))?
         if e.model == "table" {
             ownAs(t, name, (checkedFor(t, name, tableNamed(t, name)?)?)?.meta?.sequences ?? List<String>(), made = false)?

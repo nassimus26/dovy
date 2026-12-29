@@ -44,7 +44,7 @@ internal value ViewShape(internal name: String, internal below: String, internal
     internal fun lower(e: Expr): Result<Expr, SqlError> {
         let below = lowerIn(e)?
         // Each view adds the height of its own expressions.
-        return if fits(below, MAX_HEIGHT) { Ok(below) } else { Err(tooComplex()) }
+        return if fits(below, MAX_HEIGHT + MAX_HEIGHT / 2) { Ok(below) } else { Err(tooComplex()) }
     }
 
     internal fun lowerIn(e: Expr): Result<Expr, SqlError> {
@@ -207,7 +207,7 @@ extend Session {
             return Ok(null)
         }
         let def = e.definition.decodeUtf8() ?? ""
-        let s = parseSelect(def.__slice(2, def.byteCount))?
+        let s = parseSelect(def.__slice(2, def.byteCount), kept = true)?
         let refuse = { why: String -> SqlError("cannot write to view \"$name\": $why", "55000") }
         let below = s.from ?? return Err(refuse("it reads no table"))
         if s.fromArgs != null or not s.joins.isEmpty {

@@ -389,21 +389,23 @@ internal fun fits(e: Expr, height: Int): Bool = match e {
     else                                 -> true
 }
 
-internal class Parser(internal toks: List<Tok>, internal var at: Int = 0, internal starts: List<Int> = [], internal source: String = "") {
+internal class Parser(internal toks: List<Tok>, internal var at: Int = 0, internal starts: List<Int> = [], internal source: String = "", internal let kept: Bool = false) {
     // How many expressions the one being read is in, and how tall the last
-    // one read is.
+    // one read is. There is no limit for a definition the database keeps
+    // (`kept`): it was within the limits when it was made, or was made by a
+    // version without any, and must be read to be used, changed or dropped.
     internal var deep: Int = 0
     internal var tall: Int = 0
 
     // One more level around the last operand, and one `other` tall.
     internal fun grown(other: Int): Result<Unit, SqlError> {
         tall = (if other > tall { other } else { tall }) + 1
-        return if tall > MAX_HEIGHT { Err(tooComplex()) } else { Ok(Unit) }
+        return if tall > MAX_HEIGHT and not kept { Err(tooComplex()) } else { Ok(Unit) }
     }
 
     internal fun entered(): Result<Unit, SqlError> {
         deep += 1
-        return if deep > MAX_NESTING { Err(tooComplex()) } else { Ok(Unit) }
+        return if deep > MAX_NESTING and not kept { Err(tooComplex()) } else { Ok(Unit) }
     }
 
     // The text of the tokens from `from` up to the current one.
@@ -2218,10 +2220,11 @@ internal fun tableConstraint(p: Parser, table: String, meta: inout TableMeta): R
     return Ok(true)
 }
 
-// One expression from its text, as a definition keeps it.
+// One expression from its text, as a definition keeps it: read before as
+// part of the statement that made the definition.
 pub fun parseExpr(text: String): Result<Expr, SqlError> {
     let (toks, starts) = lexAt(text)?
-    let p = Parser(toks, 0, starts, text)
+    let p = Parser(toks, 0, starts, text, true)
     let e = expr(p)?
     if not p.ended() {
         return Err(SqlError("syntax error at ${describe(p.peek())}"))
@@ -2229,10 +2232,11 @@ pub fun parseExpr(text: String): Result<Expr, SqlError> {
     return Ok(e)
 }
 
-// A view's query from its text.
-pub fun parseSelect(text: String): Result<Select, SqlError> {
+// A query from its text: `kept` for the one of a view, or of another
+// definition of the database.
+pub fun parseSelect(text: String, kept: Bool = false): Result<Select, SqlError> {
     let (toks, starts) = lexAt(text)?
-    let p = Parser(toks, 0, starts, text)
+    let p = Parser(toks, 0, starts, text, kept)
     p.expectWord("select")?
     let s = select(p)?
     if not p.ended() {

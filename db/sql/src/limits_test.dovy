@@ -140,3 +140,42 @@ test "a long chain of rows deleted by cascade" {
     assert q(s, "select id from k") == ["2"]
     db.close()
 }
+
+test "definitions kept by a version without limits" {
+    let db = open("limits-kept")
+    let s = Session(db)
+    ok(s, "create table t (id int, a int)")
+    ok(s, "create table other (id int)")
+    ok(s, "create table deep (id int check (id > 0), a int)")
+    ok(s, "insert into t values (1, 2)")
+    let far = long(long("", "(", 250, "id"), ")", 250, " > 0")
+    let c = Catalog(modelsOf(List<any SqlExtension>()))
+    let t = db.begin(Isolation.ReadCommitted)
+    assert c.create(t, "v", "view", "v\nselect id from t where $far".bytes()) is Ok
+    let before = c.find(t, "constraints:deep").ok() ?? null
+    let text = before?.definition?.decodeUtf8() ?? ""
+    assert text.contains("id > 0")
+    assert c.redefine(t, "constraints:deep", text.replace("id > 0", far).bytes()) is Ok
+    // Names that are kept for the database's own entries now.
+    assert c.createTable(t, "role:x", [Column("id", ColumnType.Integer)]) is Ok
+    assert t.commit() is Ok
+    assert q(s, "select * from v") == ["1"]
+    ok(s, "update v set id = 3")
+    ok(s, "insert into deep values (1, 1)")
+    assert code(s, "insert into deep values (0, 1)") == "23514"
+    ok(s, "drop table other")
+    ok(s, "alter table t drop column a")
+    ok(s, "alter table deep drop column a")
+    ok(s, "drop view v")
+    ok(s, "drop table deep")
+    // A client's text has the limits still.
+    assert code(s, "select id from t where $far") == "54001"
+    assert code(s, "create view v as select id from t where $far") == "54001"
+    assert code(s, "create table deep (id int check ($far))") == "54001"
+    ok(s, "insert into \"role:x\" values (1)")
+    assert code(s, "create role x") == "42939"
+    let root = Session(db, role = "root", users = ["root"])
+    ok(root, "drop table \"role:x\"")
+    ok(root, "create role x")
+    db.close()
+}

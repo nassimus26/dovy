@@ -429,3 +429,37 @@ test "a column added on one node is read on every node, by rows written before i
     assert q(b, "select id, stage, note from deals order by id") == ["1|lead|n", "2|lead|null", "3|won|null"]
     stop(r)
 }
+
+test "sessions of one node that insert at once lose no row" {
+    let r = ring("sql-ids")
+    let a = Session(r.dbs[0])
+    ok(a, "create table bare (n int)")
+    ok(a, "create table keyed (n int primary key)")
+    ok(a, "create table numbered (id bigint generated always as identity primary key, n int)")
+    let scope = TaskScope()
+    let dbs = r.dbs
+    // Two sessions on each node.
+    for who in 0..<6 {
+        scope.spawn {
+            let s = Session(dbs[who % 3])
+            for i in 0..<20 {
+                let n = who * 100 + i
+                for sql in ["insert into bare values ($n)", "insert into keyed values ($n)", "insert into numbered (n) values ($n)"] {
+                    var tries = 0
+                    while code(s, sql) != "ok" {
+                        tries += 1
+                        assert tries < 400
+                        sleep(Duration(1000000 * (1 + (who * 7 + tries) % 20)))
+                    }
+                }
+            }
+        }
+    }
+    scope.join()
+    let b = Session(r.dbs[1])
+    for table in ["bare", "keyed", "numbered"] {
+        assert q(b, "select count(*) from $table") == ["120"]
+        assert q(b, "select distinct n from $table").count == 120
+    }
+    stop(r)
+}
