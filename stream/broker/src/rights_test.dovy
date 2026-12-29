@@ -1,0 +1,371 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What a user without rights gets from every request, and what a user with
+// some rights gets beyond them: nothing, not even a name.
+
+import dovydb.{Database, Change}
+import fs
+
+const EVE: String = "User:eve"
+const ROOT: String = "User:root"
+
+fun rightsDir(name: String): String {
+    let dir = ".dovy-build/stream-rights-$name-${__wallNanos()}"
+    _ = fs.createDir(dir, parents = true)
+    return dir
+}
+
+fun rightsServer(name: String): StreamServer {
+    let db = Database.open(rightsDir(name)).ok() ?? fail("db")
+    let options = StreamOptions(listen = false, sasl = true, superUsers = [ROOT], allowIfNoAcl = false, retentionCheck = 1h, cleanerBackoff = 1h)
+    return match StreamServer.start(db, options) {
+        Ok(s) -> s
+        Err(e) -> fail(e.detail)
+    }
+}
+
+// The answer to one request of `principal`.
+fun askAs(s: StreamServer, principal: String, api: Int, v: Int, write: (Writer) -> Unit): Bytes {
+    let w = Writer()
+    write(w)
+    let a = apiOf(api) ?? fail("no API $api")
+    return handle(s.broker, Header(api, v, 0, "t", v >= a.flexibleFrom, "10.0.0.9", principal), Reader(w.toBytes(), 0), "10.0.0.9") ?? fail("no answer")
+}
+
+fun allow(s: StreamServer, principal: String, type: Int, name: String, op: Int, pattern: Int = PATTERN_LITERAL) {
+    assert changeAcls(s.broker.acls, [Acl(type, name, pattern, principal, "*", op, PERM_ALLOW)], []).ok() != null
+}
+
+// Whether `text` stands anywhere in an answer.
+fun tells(answer: Bytes, text: String): Bool {
+    let want = text.bytes()
+    for at in 0..<max(answer.count - want.count + 1, 0) {
+        if answer.slice(at, at + want.count) == want {
+            return true
+        }
+    }
+    return false
+}
+
+fun oneRecord(): Bytes = buildBatch(0, 1, -1, -1, -1, 0, [(null, "x".bytes())])
+
+fun produceAs(s: StreamServer, principal: String, topic: String): Int {
+    let out = askAs(s, principal, API_PRODUCE, 9) { w ->
+        writeProduceRequest(w, 9, ProduceRequest(acks = -1, timeoutMs = 5000, topicData = [ProduceRequestTopicProduceData(name = topic, partitionData = [ProduceRequestPartitionProduceData(0, oneRecord())])]))
+    }
+    return readProduceResponse(Reader(out, 0), 9).responses[0].partitionResponses[0].errorCode
+}
+
+fun fetchAs(s: StreamServer, principal: String, topic: String?, offset: Int = 0, session: Int = 0, epoch: Int = -1): FetchResponse {
+    let out = askAs(s, principal, API_FETCH, 11) { w ->
+        let topics = if topic == null { [] } else { [FetchRequestFetchTopic(topic = topic, partitions = [FetchRequestFetchPartition(partition = 0, fetchOffset = offset, partitionMaxBytes = 100000)])] }
+        writeFetchRequest(w, 11, FetchRequest(maxWaitMs = 0, minBytes = 0, maxBytes = 100000, sessionId = session, sessionEpoch = epoch, topics = topics))
+    }
+    return readFetchResponse(Reader(out, 0), 11)
+}
+
+test "a user without rights is refused by every request, and learns no name" {
+    let s = rightsServer("none")
+    assert s.createTopic("secret", 1).ok() != null
+    assert produceAs(s, ROOT, "secret") == ERR_NONE
+    assert commitOffsets(s.broker.offsets, "hidden-group", [("secret", 0, CommittedOffset(1, null, -1))]).ok() != null
+    assert initTransactional(s.broker, "hidden-txn", 60000).error == ERR_NONE
+    assert updateScram(s.broker, [ScramCredential("hidden-user", SCRAM_SHA_256, 4096, "s".bytes(), "p".bytes())], []) == ERR_NONE
+    allow(s, "User:hidden-friend", RES_TOPIC, "secret", OP_READ)
+    let rights = s.broker.acls.all().count
+
+    // Asked by name: refused, whether the thing exists or not.
+    for name in ["secret", "nothing"] {
+        assert produceAs(s, EVE, name) == ERR_TOPIC_AUTHORIZATION_FAILED
+        let f = fetchAs(s, EVE, name).responses[0].partitions[0]
+        assert f.errorCode == ERR_TOPIC_AUTHORIZATION_FAILED and (f.records?.isEmpty ?? true) and f.highWatermark == -1
+        let m = readMetadataResponse(Reader(askAs(s, EVE, API_METADATA, 9) { w -> writeMetadataRequest(w, 9, MetadataRequest(topics = [MetadataRequestMetadataRequestTopic(name = name)], allowAutoTopicCreation = true, includeClusterAuthorizedOperations = true)) }, 0), 9)
+        assert m.topics[0].errorCode == ERR_TOPIC_AUTHORIZATION_FAILED and m.topics[0].partitions.isEmpty
+        assert m.clusterAuthorizedOperations == 0
+        let l = readListOffsetsResponse(Reader(askAs(s, EVE, API_LIST_OFFSETS, 6) { w -> writeListOffsetsRequest(w, 6, ListOffsetsRequest(replicaId = -1, topics = [ListOffsetsRequestListOffsetsTopic(name = name, partitions = [ListOffsetsRequestListOffsetsPartition(partitionIndex = 0, timestamp = -1)])])) }, 0), 6)
+        assert l.topics[0].partitions[0].errorCode == ERR_TOPIC_AUTHORIZATION_FAILED
+        let d = readDeleteTopicsResponse(Reader(askAs(s, EVE, API_DELETE_TOPICS, 5) { w -> writeDeleteTopicsRequest(w, 5, DeleteTopicsRequest(topicNames = [name], timeoutMs = 1000)) }, 0), 5)
+        assert d.responses[0].errorCode == ERR_TOPIC_AUTHORIZATION_FAILED
+        let r = readDeleteRecordsResponse(Reader(askAs(s, EVE, API_DELETE_RECORDS, 2) { w -> writeDeleteRecordsRequest(w, 2, DeleteRecordsRequest(topics = [DeleteRecordsRequestDeleteRecordsTopic(name = name, partitions = [DeleteRecordsRequestDeleteRecordsPartition(partitionIndex = 0, offset = -1)])])) }, 0), 2)
+        assert r.topics[0].partitions[0].errorCode == ERR_TOPIC_AUTHORIZATION_FAILED and r.topics[0].partitions[0].lowWatermark == -1
+        let c = readCreatePartitionsResponse(Reader(askAs(s, EVE, API_CREATE_PARTITIONS, 3) { w -> writeCreatePartitionsRequest(w, 3, CreatePartitionsRequest(topics = [CreatePartitionsRequestCreatePartitionsTopic(name = name, count = 5, assignments = null)])) }, 0), 3)
+        assert c.results[0].errorCode == ERR_TOPIC_AUTHORIZATION_FAILED and c.results[0].errorMessage == null
+        let g = readDescribeConfigsResponse(Reader(askAs(s, EVE, API_DESCRIBE_CONFIGS, 4) { w -> writeDescribeConfigsRequest(w, 4, DescribeConfigsRequest(resources = [DescribeConfigsRequestDescribeConfigsResource(resourceType = 2, resourceName = name, configurationKeys = null), DescribeConfigsRequestDescribeConfigsResource(resourceType = 4, resourceName = "0", configurationKeys = null)])) }, 0), 4)
+        assert g.results[0].errorCode == ERR_TOPIC_AUTHORIZATION_FAILED and g.results[0].configs.isEmpty
+        assert g.results[1].errorCode == ERR_CLUSTER_AUTHORIZATION_FAILED and g.results[1].configs.isEmpty
+        let a = readAlterConfigsResponse(Reader(askAs(s, EVE, API_ALTER_CONFIGS, 2) { w -> writeAlterConfigsRequest(w, 2, AlterConfigsRequest(resources = [AlterConfigsRequestAlterConfigsResource(resourceType = 2, resourceName = name), AlterConfigsRequestAlterConfigsResource(resourceType = 4, resourceName = "0"), AlterConfigsRequestAlterConfigsResource(resourceType = 32, resourceName = "hidden-group")])) }, 0), 2)
+        assert a.responses.map({ it.errorCode }) == [ERR_TOPIC_AUTHORIZATION_FAILED, ERR_CLUSTER_AUTHORIZATION_FAILED, ERR_CLUSTER_AUTHORIZATION_FAILED]
+        let i = readIncrementalAlterConfigsResponse(Reader(askAs(s, EVE, API_INCREMENTAL_ALTER_CONFIGS, 1) { w -> writeIncrementalAlterConfigsRequest(w, 1, IncrementalAlterConfigsRequest(resources = [IncrementalAlterConfigsRequestAlterConfigsResource(resourceType = 2, resourceName = name)])) }, 0), 1)
+        assert i.responses[0].errorCode == ERR_TOPIC_AUTHORIZATION_FAILED and i.responses[0].errorMessage == null
+        let p = readDescribeProducersResponse(Reader(askAs(s, EVE, API_DESCRIBE_PRODUCERS, 0) { w -> writeDescribeProducersRequest(w, 0, DescribeProducersRequest(topics = [DescribeProducersRequestTopicRequest(name = name, partitionIndexes = [0])])) }, 0), 0)
+        assert p.topics[0].partitions[0].errorCode == ERR_TOPIC_AUTHORIZATION_FAILED
+        let n = readCreateTopicsResponse(Reader(askAs(s, EVE, API_CREATE_TOPICS, 7) { w -> writeCreateTopicsRequest(w, 7, CreateTopicsRequest(topics = [CreateTopicsRequestCreatableTopic(name = name, numPartitions = 1, replicationFactor = 1)])) }, 0), 7)
+        assert n.topics[0].errorCode == ERR_TOPIC_AUTHORIZATION_FAILED
+    }
+    assert s.broker.topics.names() == ["secret"] and s.logEnd("secret", 0) == 1
+
+    for name in ["hidden-group", "no-group"] {
+        let j = readJoinGroupResponse(Reader(askAs(s, EVE, API_JOIN_GROUP, 7) { w -> writeJoinGroupRequest(w, 7, JoinGroupRequest(groupId = name, sessionTimeoutMs = 10000, rebalanceTimeoutMs = 10000, protocolType = "consumer")) }, 0), 7)
+        assert j.errorCode == ERR_GROUP_AUTHORIZATION_FAILED
+        let y = readSyncGroupResponse(Reader(askAs(s, EVE, API_SYNC_GROUP, 5) { w -> writeSyncGroupRequest(w, 5, SyncGroupRequest(groupId = name)) }, 0), 5)
+        assert y.errorCode == ERR_GROUP_AUTHORIZATION_FAILED
+        let h = readHeartbeatResponse(Reader(askAs(s, EVE, API_HEARTBEAT, 4) { w -> writeHeartbeatRequest(w, 4, HeartbeatRequest(groupId = name)) }, 0), 4)
+        assert h.errorCode == ERR_GROUP_AUTHORIZATION_FAILED
+        for v in [2, 5] {
+            let l = readLeaveGroupResponse(Reader(askAs(s, EVE, API_LEAVE_GROUP, v) { w -> writeLeaveGroupRequest(w, v, LeaveGroupRequest(groupId = name, memberId = "m")) }, 0), v)
+            assert l.errorCode == ERR_GROUP_AUTHORIZATION_FAILED
+        }
+        let c = readOffsetCommitResponse(Reader(askAs(s, EVE, API_OFFSET_COMMIT, 8) { w -> writeOffsetCommitRequest(w, 8, OffsetCommitRequest(groupId = name, topics = [OffsetCommitRequestOffsetCommitRequestTopic(name = "secret", partitions = [OffsetCommitRequestOffsetCommitRequestPartition(partitionIndex = 0, committedOffset = 7)])])) }, 0), 8)
+        assert c.topics[0].partitions[0].errorCode == ERR_GROUP_AUTHORIZATION_FAILED
+        let f = readOffsetFetchResponse(Reader(askAs(s, EVE, API_OFFSET_FETCH, 8) { w -> writeOffsetFetchRequest(w, 8, OffsetFetchRequest(groups = [OffsetFetchRequestOffsetFetchRequestGroup(groupId = name, topics = null)])) }, 0), 8)
+        assert f.groups[0].errorCode == ERR_GROUP_AUTHORIZATION_FAILED and f.groups[0].topics.isEmpty
+        let d = readDescribeGroupsResponse(Reader(askAs(s, EVE, API_DESCRIBE_GROUPS, 5) { w -> writeDescribeGroupsRequest(w, 5, DescribeGroupsRequest(groups = [name])) }, 0), 5)
+        assert d.groups[0].errorCode == ERR_GROUP_AUTHORIZATION_FAILED and d.groups[0].groupState == ""
+        let x = readDeleteGroupsResponse(Reader(askAs(s, EVE, API_DELETE_GROUPS, 2) { w -> writeDeleteGroupsRequest(w, 2, DeleteGroupsRequest(groupsNames = [name])) }, 0), 2)
+        assert x.results[0].errorCode == ERR_GROUP_AUTHORIZATION_FAILED
+        let o = readOffsetDeleteResponse(Reader(askAs(s, EVE, API_OFFSET_DELETE, 0) { w -> writeOffsetDeleteRequest(w, 0, OffsetDeleteRequest(groupId = name)) }, 0), 0)
+        assert o.errorCode == ERR_GROUP_AUTHORIZATION_FAILED
+        for v in [3, 4] {
+            let k = readFindCoordinatorResponse(Reader(askAs(s, EVE, API_FIND_COORDINATOR, v) { w -> writeFindCoordinatorRequest(w, v, FindCoordinatorRequest(key = name, keyType = 0, coordinatorKeys = [name])) }, 0), v)
+            assert (if v == 3 { k.errorCode } else { k.coordinators[0].errorCode }) == ERR_GROUP_AUTHORIZATION_FAILED
+        }
+    }
+    assert s.broker.offsets.get("hidden-group", "secret", 0)?.offset == 1
+
+    for id in ["hidden-txn", "no-txn"] {
+        let i = readInitProducerIdResponse(Reader(askAs(s, EVE, API_INIT_PRODUCER_ID, 4) { w -> writeInitProducerIdRequest(w, 4, InitProducerIdRequest(transactionalId = id, transactionTimeoutMs = 60000)) }, 0), 4)
+        assert i.errorCode == ERR_TRANSACTIONAL_ID_AUTHORIZATION_FAILED and i.producerId == -1
+        let p = readAddPartitionsToTxnResponse(Reader(askAs(s, EVE, API_ADD_PARTITIONS_TO_TXN, 3) { w -> writeAddPartitionsToTxnRequest(w, 3, AddPartitionsToTxnRequest(v3AndBelowTransactionalId = id, v3AndBelowTopics = [AddPartitionsToTxnRequestAddPartitionsToTxnTopic(name = "secret", partitions = [0]), AddPartitionsToTxnRequestAddPartitionsToTxnTopic(name = "nothing", partitions = [0])])) }, 0), 3)
+        assert p.resultsByTopicV3AndBelow.all({ t -> t.resultsByPartition[0].partitionErrorCode == ERR_TRANSACTIONAL_ID_AUTHORIZATION_FAILED })
+        let o = readAddOffsetsToTxnResponse(Reader(askAs(s, EVE, API_ADD_OFFSETS_TO_TXN, 3) { w -> writeAddOffsetsToTxnRequest(w, 3, AddOffsetsToTxnRequest(transactionalId = id, groupId = "hidden-group")) }, 0), 3)
+        assert o.errorCode == ERR_TRANSACTIONAL_ID_AUTHORIZATION_FAILED
+        let e = readEndTxnResponse(Reader(askAs(s, EVE, API_END_TXN, 3) { w -> writeEndTxnRequest(w, 3, EndTxnRequest(transactionalId = id, committed = true)) }, 0), 3)
+        assert e.errorCode == ERR_TRANSACTIONAL_ID_AUTHORIZATION_FAILED
+        let c = readTxnOffsetCommitResponse(Reader(askAs(s, EVE, API_TXN_OFFSET_COMMIT, 3) { w -> writeTxnOffsetCommitRequest(w, 3, TxnOffsetCommitRequest(transactionalId = id, groupId = "hidden-group", topics = [
+            TxnOffsetCommitRequestTxnOffsetCommitRequestTopic(name = "secret", partitions = [TxnOffsetCommitRequestTxnOffsetCommitRequestPartition(partitionIndex = 0)]),
+            TxnOffsetCommitRequestTxnOffsetCommitRequestTopic(name = "nothing", partitions = [TxnOffsetCommitRequestTxnOffsetCommitRequestPartition(partitionIndex = 0)]),
+        ])) }, 0), 3)
+        // The same answer for a topic that exists and one that does not.
+        assert c.topics.all({ t -> t.partitions[0].errorCode == ERR_TRANSACTIONAL_ID_AUTHORIZATION_FAILED })
+        let d = readDescribeTransactionsResponse(Reader(askAs(s, EVE, API_DESCRIBE_TRANSACTIONS, 0) { w -> writeDescribeTransactionsRequest(w, 0, DescribeTransactionsRequest(transactionalIds = [id])) }, 0), 0)
+        assert d.transactionStates[0].errorCode == ERR_TRANSACTIONAL_ID_AUTHORIZATION_FAILED
+    }
+    let idempotent = readInitProducerIdResponse(Reader(askAs(s, EVE, API_INIT_PRODUCER_ID, 4) { w -> writeInitProducerIdRequest(w, 4, InitProducerIdRequest(transactionalId = null)) }, 0), 4)
+    assert idempotent.errorCode == ERR_CLUSTER_AUTHORIZATION_FAILED
+
+    // Asked for everything: nothing is listed.
+    let lists = [
+        askAs(s, EVE, API_METADATA, 9) { w -> writeMetadataRequest(w, 9, MetadataRequest(topics = null)) },
+        askAs(s, EVE, API_LIST_GROUPS, 5) { w -> writeListGroupsRequest(w, 5, ListGroupsRequest()) },
+        askAs(s, EVE, API_LIST_TRANSACTIONS, 0) { w -> writeListTransactionsRequest(w, 0, ListTransactionsRequest()) },
+        askAs(s, EVE, API_DESCRIBE_CLUSTER, 0) { w -> writeDescribeClusterRequest(w, 0, DescribeClusterRequest(includeClusterAuthorizedOperations = true)) },
+        askAs(s, EVE, API_DESCRIBE_ACLS, 3) { w -> writeDescribeAclsRequest(w, 3, DescribeAclsRequest(resourceTypeFilter = RES_ANY, resourceNameFilter = null, patternTypeFilter = PATTERN_ANY, principalFilter = null, hostFilter = null, operation = OP_ANY, permissionType = PERM_ANY)) },
+        askAs(s, EVE, API_DESCRIBE_USER_SCRAM_CREDENTIALS, 0) { w -> writeDescribeUserScramCredentialsRequest(w, 0, DescribeUserScramCredentialsRequest(users = null)) },
+        askAs(s, EVE, API_ELECT_LEADERS, 2) { w -> writeElectLeadersRequest(w, 2, ElectLeadersRequest(topicPartitions = null)) },
+    ]
+    for answer in lists {
+        for name in ["secret", "hidden", "__consumer"] {
+            assert not tells(answer, name)
+        }
+    }
+
+    // Giving oneself rights or a password is refused too.
+    let made = readCreateAclsResponse(Reader(askAs(s, EVE, API_CREATE_ACLS, 3) { w -> writeCreateAclsRequest(w, 3, CreateAclsRequest(creations = [CreateAclsRequestAclCreation(resourceType = RES_TOPIC, resourceName = "secret", resourcePatternType = PATTERN_LITERAL, principal = EVE, host = "*", operation = OP_ALL, permissionType = PERM_ALLOW)])) }, 0), 3)
+    assert made.results[0].errorCode == ERR_CLUSTER_AUTHORIZATION_FAILED
+    let gone = readDeleteAclsResponse(Reader(askAs(s, EVE, API_DELETE_ACLS, 3) { w -> writeDeleteAclsRequest(w, 3, DeleteAclsRequest(filters = [DeleteAclsRequestDeleteAclsFilter(resourceTypeFilter = RES_ANY, resourceNameFilter = null, patternTypeFilter = PATTERN_ANY, principalFilter = null, hostFilter = null, operation = OP_ANY, permissionType = PERM_ANY)])) }, 0), 3)
+    assert gone.filterResults[0].errorCode == ERR_CLUSTER_AUTHORIZATION_FAILED and gone.filterResults[0].matchingAcls.isEmpty
+    assert s.broker.acls.all().count == rights
+    let user = readAlterUserScramCredentialsResponse(Reader(askAs(s, EVE, API_ALTER_USER_SCRAM_CREDENTIALS, 0) { w -> writeAlterUserScramCredentialsRequest(w, 0, AlterUserScramCredentialsRequest(upsertions = [AlterUserScramCredentialsRequestScramCredentialUpsertion(name = "root", mechanism = SCRAM_SHA_256, iterations = 4096, salt = "a".bytes(), saltedPassword = "b".bytes())])) }, 0), 0)
+    assert user.results[0].errorCode == ERR_CLUSTER_AUTHORIZATION_FAILED
+    assert s.broker.scram.ofUser("root").isEmpty
+    s.close()
+}
+
+test "a reading session belongs to the user who opened it" {
+    let s = rightsServer("sessions")
+    assert s.createTopic("diary", 1).ok() != null
+    allow(s, "User:ana", RES_TOPIC, "diary", OP_READ)
+    for i in 0..<3 {
+        assert produceAs(s, ROOT, "diary") == ERR_NONE
+    }
+    let opened = fetchAs(s, "User:ana", "diary", offset = 3, epoch = 0)
+    assert opened.sessionId != 0
+    // Another user can neither read on in it, nor move it, nor end it.
+    let stolen = fetchAs(s, EVE, null, session = opened.sessionId, epoch = 1)
+    assert stolen.errorCode == ERR_FETCH_SESSION_ID_NOT_FOUND and stolen.responses.isEmpty
+    let moved = fetchAs(s, EVE, "diary", offset = 0, session = opened.sessionId, epoch = 1)
+    assert moved.errorCode == ERR_FETCH_SESSION_ID_NOT_FOUND
+    _ = fetchAs(s, EVE, null, session = opened.sessionId, epoch = -1)
+    let next = fetchAs(s, "User:ana", null, session = opened.sessionId, epoch = 1)
+    assert next.errorCode == ERR_NONE and next.sessionId == opened.sessionId
+    // A right taken away ends what an open session reads.
+    assert produceAs(s, ROOT, "diary") == ERR_NONE
+    assert changeAcls(s.broker.acls, [], s.broker.acls.all()).ok() != null
+    let after = fetchAs(s, "User:ana", null, session = opened.sessionId, epoch = 2)
+    assert after.responses[0].partitions[0].errorCode == ERR_TOPIC_AUTHORIZATION_FAILED
+    assert after.responses[0].partitions[0].records?.isEmpty ?? true
+    s.close()
+}
+
+test "a user with some rights gets those and no more" {
+    let s = rightsServer("some")
+    for name in ["app-in", "app-out", "other"] {
+        assert s.createTopic(name, 1).ok() != null
+    }
+    allow(s, "User:app", RES_TOPIC, "app-", OP_READ, PATTERN_PREFIXED)
+    allow(s, "User:app", RES_TOPIC, "app-out", OP_WRITE)
+    allow(s, "User:app", RES_GROUP, "app", OP_READ)
+    allow(s, "User:app", RES_TRANSACTIONAL_ID, "app-txn", OP_ALL)
+    let app = "User:app"
+    let m = readMetadataResponse(Reader(askAs(s, app, API_METADATA, 9) { w -> writeMetadataRequest(w, 9, MetadataRequest(topics = null, includeTopicAuthorizedOperations = true)) }, 0), 9)
+    assert m.topics.map({ it.name ?? "" }).sorted() == ["app-in", "app-out"]
+    assert produceAs(s, app, "app-out") == ERR_NONE
+    assert produceAs(s, app, "app-in") == ERR_TOPIC_AUTHORIZATION_FAILED
+    assert fetchAs(s, app, "app-out").responses[0].partitions[0].errorCode == ERR_NONE
+    assert fetchAs(s, app, "other").responses[0].partitions[0].errorCode == ERR_TOPIC_AUTHORIZATION_FAILED
+    // A topic is not made for one who may see it but not create it.
+    let n = readMetadataResponse(Reader(askAs(s, app, API_METADATA, 9) { w -> writeMetadataRequest(w, 9, MetadataRequest(topics = [MetadataRequestMetadataRequestTopic(name = "app-new")], allowAutoTopicCreation = true)) }, 0), 9)
+    assert n.topics[0].errorCode == ERR_TOPIC_AUTHORIZATION_FAILED and s.broker.topics.get("app-new") == null
+    allow(s, app, RES_TOPIC, "app-new", OP_CREATE)
+    let c = readMetadataResponse(Reader(askAs(s, app, API_METADATA, 9) { w -> writeMetadataRequest(w, 9, MetadataRequest(topics = [MetadataRequestMetadataRequestTopic(name = "app-new")], allowAutoTopicCreation = true)) }, 0), 9)
+    assert c.topics[0].errorCode == ERR_NONE and s.broker.topics.get("app-new") != null
+    // Offsets: refused for a topic asked for by name, left out of a list.
+    assert commitOffsets(s.broker.offsets, "app", [("other", 0, CommittedOffset(5, null, -1)), ("app-in", 0, CommittedOffset(3, null, -1))]).ok() != null
+    for v in [7, 8] {
+        let asked = [OffsetFetchRequestOffsetFetchRequestTopics(name = "other", partitionIndexes = [0])]
+        let named = readOffsetFetchResponse(Reader(askAs(s, app, API_OFFSET_FETCH, v) { w -> writeOffsetFetchRequest(w, v, OffsetFetchRequest(groupId = "app", topics = [OffsetFetchRequestOffsetFetchRequestTopic(name = "other", partitionIndexes = [0])], groups = [OffsetFetchRequestOffsetFetchRequestGroup(groupId = "app", topics = asked)])) }, 0), v)
+        if v == 8 {
+            assert named.groups[0].topics[0].partitions[0].errorCode == ERR_TOPIC_AUTHORIZATION_FAILED and named.groups[0].topics[0].partitions[0].committedOffset == -1
+        } else {
+            assert named.topics[0].partitions[0].errorCode == ERR_TOPIC_AUTHORIZATION_FAILED and named.topics[0].partitions[0].committedOffset == -1
+        }
+    }
+    let every = readOffsetFetchResponse(Reader(askAs(s, app, API_OFFSET_FETCH, 8) { w -> writeOffsetFetchRequest(w, 8, OffsetFetchRequest(groups = [OffsetFetchRequestOffsetFetchRequestGroup(groupId = "app", topics = null)])) }, 0), 8)
+    assert every.groups[0].topics.map({ it.name }) == ["app-in"]
+    // A transaction's description leaves out topics the caller may not see.
+    let t = initTransactional(s.broker, "app-txn", 60000)
+    assert runTxn(s.broker, TxnCommand.Add("app-txn", t.producerId, t.epoch, [TxnPart("app-out", 0), TxnPart("other", 0)], [], __clockWallNanos() / 1000000)).error == ERR_NONE
+    let d = readDescribeTransactionsResponse(Reader(askAs(s, app, API_DESCRIBE_TRANSACTIONS, 0) { w -> writeDescribeTransactionsRequest(w, 0, DescribeTransactionsRequest(transactionalIds = ["app-txn"])) }, 0), 0)
+    assert d.transactionStates[0].topics.map({ it.topic }) == ["app-out"]
+    // Adding partitions: the refused topic is named, the other not tried.
+    let a = readAddPartitionsToTxnResponse(Reader(askAs(s, app, API_ADD_PARTITIONS_TO_TXN, 3) { w -> writeAddPartitionsToTxnRequest(w, 3, AddPartitionsToTxnRequest(v3AndBelowTransactionalId = "app-txn", v3AndBelowProducerId = t.producerId, v3AndBelowProducerEpoch = t.epoch, v3AndBelowTopics = [AddPartitionsToTxnRequestAddPartitionsToTxnTopic(name = "app-out", partitions = [0]), AddPartitionsToTxnRequestAddPartitionsToTxnTopic(name = "other", partitions = [0])])) }, 0), 3)
+    assert a.resultsByTopicV3AndBelow.map({ it.resultsByPartition[0].partitionErrorCode }) == [ERR_OPERATION_NOT_ATTEMPTED, ERR_TOPIC_AUTHORIZATION_FAILED]
+    s.close()
+}
+
+// The rule as Kafka states it, over the whole list of ACLs.
+fun plainRule(items: List<Acl>, type: Int, name: String, op: Int, host: String, principal: String, open: Bool): Bool {
+    let of = items.filter({ a -> a.resourceType == type and appliesTo(a, name) })
+    if of.isEmpty {
+        return open
+    }
+    let mine = of.filter({ a -> (a.principal == "User:*" or a.principal == principal) and (a.host == "*" or a.host == host) })
+    if mine.any({ a -> a.permission == PERM_DENY and (a.operation == op or a.operation == OP_ALL) }) {
+        return false
+    }
+    return mine.any({ a -> a.permission == PERM_ALLOW and covers(a.operation, op) })
+}
+
+test "a check over the indexed ACLs answers as the rule over all of them" {
+    let db = Database.open(rightsDir("rule")).ok() ?? fail("db")
+    let store = AclStore(db)
+    var seed = 12345
+    var pick = { n: Int ->
+        seed = (seed * 1103515245 + 12345) % 2147483648
+        (seed / 65536) % n
+    }
+    let names = ["a", "ab", "abc", "b", "*", "ba"]
+    let users = ["User:x", "User:y", "User:*"]
+    let hosts = ["*", "h1", "h2"]
+    let ops = [OP_ALL, OP_READ, OP_WRITE, OP_DESCRIBE, OP_CREATE]
+    var wrong = List<String>()
+    for round in 0..<300 {
+        var items = List<Acl>()
+        for i in 0..<pick(7) {
+            items.add(Acl(if pick(4) == 0 { RES_GROUP } else { RES_TOPIC }, names[pick(names.count)], if pick(2) == 0 { PATTERN_LITERAL } else { PATTERN_PREFIXED }, users[pick(3)], hosts[pick(3)], ops[pick(ops.count)], if pick(3) == 0 { PERM_DENY } else { PERM_ALLOW }))
+        }
+        store.restore(items)
+        for open in [true, false] {
+            for op in [OP_READ, OP_WRITE, OP_DESCRIBE] {
+                var some = false
+                // Names enough to stand for every name these ACLs tell apart.
+                for name in ["a", "ab", "abc", "abcd", "ax", "b", "ba", "bax", "c", "*", "*z"] {
+                    let want = plainRule(items, RES_TOPIC, name, op, "h1", "User:x", open)
+                    some = some or want
+                    if store.allows(RES_TOPIC, name, op, "h1", "User:x", open) != want {
+                        wrong.add("$items $name $op $open")
+                    }
+                }
+                let told = store.allowsSome(RES_TOPIC, op, "h1", "User:x", open)
+                if some and not told {
+                    wrong.add("some: $items $op $open")
+                }
+            }
+        }
+    }
+    assert wrong == []
+    db.close()
+}
+
+test "a producer may ask for an id when it may write to a topic not made yet" {
+    let s = rightsServer("some-topic")
+    let h = Header(API_INIT_PRODUCER_ID, 4, 0, "t", true, "10.0.0.9", "User:w")
+    assert not permitsSome(s.broker, h, RES_TOPIC, OP_WRITE)
+    allow(s, "User:w", RES_TOPIC, "logs-", OP_WRITE, PATTERN_PREFIXED)
+    assert permitsSome(s.broker, h, RES_TOPIC, OP_WRITE)
+    let deny = Acl(RES_TOPIC, "logs", PATTERN_PREFIXED, "User:w", "*", OP_WRITE, PERM_DENY)
+    assert changeAcls(s.broker.acls, [deny], []).ok() != null
+    assert not permitsSome(s.broker, h, RES_TOPIC, OP_WRITE)
+    s.close()
+}
+
+test "rights and passwords changed at the same moment are all kept" {
+    let dir = rightsDir("together")
+    let db = Database.open(dir).ok() ?? fail("db")
+    let s = StreamServer.start(db, StreamOptions(listen = false)).ok() ?? fail("server")
+    let b = s.broker
+    let tasks = TaskScope()
+    for i in 0..<40 {
+        tasks.spawn { _ = updateAcls(b, [Acl(RES_TOPIC, "t$i", PATTERN_LITERAL, "User:u", "*", OP_READ, PERM_DENY)], []) }
+        tasks.spawn { _ = updateScram(b, [ScramCredential("u$i", SCRAM_SHA_256, 4096, "s".bytes(), "p".bytes())], []) }
+    }
+    tasks.join()
+    assert b.acls.all().count == 40
+    assert b.scram.all().count == 40
+    s.close()
+    db.close()
+    // Kept over a restart.
+    let again = Database.open(dir).ok() ?? fail("db again")
+    let s2 = StreamServer.start(again, StreamOptions(listen = false)).ok() ?? fail("server again")
+    assert s2.broker.acls.all().count == 40 and s2.broker.scram.all().count == 40
+    s2.close()
+    // Rights that cannot be read stop the broker, rather than count as none.
+    assert again.applyWrites([Change(aclsKey(), "damaged".bytes())]).ok() != null
+    assert StreamServer.start(again, StreamOptions(listen = false)).ok() == null
+    again.close()
+}
+
+test "the metrics name groups and topics only to who may describe the cluster" {
+    let s = rightsServer("metrics")
+    assert s.createTopic("secret", 1).ok() != null
+    assert commitOffsets(s.broker.offsets, "hidden-group", [("secret", 0, CommittedOffset(0, null, -1))]).ok() != null
+    assert s.addScramUser("root", "pw:1").ok() == true
+    assert s.addScramUser("eve", "evil").ok() == true
+    let basic = { user: String, password: String -> "Basic ${"$user:$password".bytes().base64()}" }
+    let anyone = s.metricsFor(null) ?? fail("no text")
+    assert anyone.contains("dovystream_partitions 1") and not anyone.contains("secret") and not anyone.contains("hidden-group")
+    let eve = s.metricsFor(basic("eve", "evil")) ?? fail("no text")
+    assert not eve.contains("secret")
+    let root = s.metricsFor(basic("root", "pw:1")) ?? fail("no text")
+    assert root.contains("dovystream_consumer_group_lag{group=\"hidden-group\",topic=\"secret\"")
+    assert s.metricsFor(basic("root", "wrong")) == null
+    assert s.metricsFor("Bearer x") == null
+    s.close()
+}
+
+test "an IPv4 client is named the same on an IPv6 socket" {
+    assert plainHost("::ffff:192.0.2.1") == "192.0.2.1"
+    assert plainHost("192.0.2.1") == "192.0.2.1"
+    assert plainHost("2001:db8::1") == "2001:db8::1"
+}
