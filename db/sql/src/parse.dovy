@@ -325,7 +325,8 @@ pub enum Statement {
     // `set name = value`, `set transaction isolation level ...`, `set
     // session characteristics as transaction ...`, `reset name` (value
     // `default`): a run-time parameter of the session.
-    SetParameter(name: String, value: String)
+    // `local`: until the end of the transaction.
+    SetParameter(name: String, value: String, local: Bool)
     // `show name`: a run-time parameter's value.
     Show(name: String)
     // `create replication name to 'url' | local db into table [(key c,
@@ -884,34 +885,35 @@ internal fun statement(p: Parser): Result<Statement, SqlError> {
         if p.eatWord("transaction") {
             p.expectWord("isolation")?
             p.expectWord("level")?
-            return Ok(Statement.SetParameter("transaction_isolation", isolationName(isolationLevel(p)?)))
+            return Ok(Statement.SetParameter("transaction_isolation", isolationName(isolationLevel(p)?), false))
         }
+        var here = false
         if p.eatWord("session") {
             if p.eatWord("characteristics") {
                 p.expectWord("as")?
                 p.expectWord("transaction")?
                 p.expectWord("isolation")?
                 p.expectWord("level")?
-                return Ok(Statement.SetParameter("default_transaction_isolation", isolationName(isolationLevel(p)?)))
+                return Ok(Statement.SetParameter("default_transaction_isolation", isolationName(isolationLevel(p)?), false))
             }
         } else {
-            _ = p.eatWord("local")
+            here = p.eatWord("local")
         }
         if p.eatWord("time") {
             p.expectWord("zone")?
-            return Ok(Statement.SetParameter("timezone", parameterValue(p)))
+            return Ok(Statement.SetParameter("timezone", parameterValue(p), false))
         }
         let name = parameterName(p)?
         if not p.eatSym("=") {
             p.expectWord("to")?
         }
-        return Ok(Statement.SetParameter(name, parameterValue(p)))
+        return Ok(Statement.SetParameter(name, parameterValue(p), here))
     }
     if p.eatWord("reset") {
         if p.eatWord("all") {
-            return Ok(Statement.SetParameter("all", "default"))
+            return Ok(Statement.SetParameter("all", "default", false))
         }
-        return Ok(Statement.SetParameter(parameterName(p)?, "default"))
+        return Ok(Statement.SetParameter(parameterName(p)?, "default", false))
     }
     if p.eatWord("show") {
         if p.eatWord("transaction") {

@@ -145,7 +145,16 @@ fun topicOptions(
                     encrypted = on
                 }
             }
-            else                    -> return Err(SqlError("unrecognized parameter \"$name\" of a topic: it has partitions, retention, max_messages, compact and encrypted", "22023"))
+            "delivery"              -> {
+                o = o.copy(
+                    later = match v {
+                        "commit" -> false
+                        "later"  -> true
+                        else     -> return Err(wrong("it is 'commit' or 'later'"))
+                    },
+                )
+            }
+            else                    -> return Err(SqlError("unrecognized parameter \"$name\" of a topic: it has partitions, retention, max_messages, compact, encrypted and delivery", "22023"))
         }
     }
     return Ok((o, encrypted))

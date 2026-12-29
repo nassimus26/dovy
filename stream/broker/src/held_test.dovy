@@ -49,12 +49,12 @@ test "nobody reads what is held, nor anything after it, until it is released" {
     let x = "x".bytes()
     let y = "y".bytes()
     let z = "z".bytes()
-    let some = Holding("t", 0, [(x, one(1, "b")), (y, one(2, "c")), (z, [one(3, "d")[0], one(4, "e")[0]])])
+    let some = Holding("t", 0, 1, [(x, one(1, "b")), (y, one(2, "c")), (z, [one(3, "d")[0], one(4, "e")[0]])])
     assert client.hold(id, [some]) == [HandOutcome.Stored]
     // Asked again: nothing is stored twice.
     assert client.hold(id, [some]) == [HandOutcome.Stored]
     // One that comes too early, or again under other offsets.
-    assert client.hold(id, [Holding("t", 0, [(x, one(9, "late"))])]) == [HandOutcome.Elsewhere]
+    assert client.hold(id, [Holding("t", 0, 9, [(x, one(9, "late"))])]) == [HandOutcome.Elsewhere]
     assert client.hand(id, [Handing("t", 0, 5, one(5, "f"))]) == [HandOutcome.Stored]
     let all = HeldState(6, [HeldRecords(1, 1, x), HeldRecords(2, 2, y), HeldRecords(3, 4, z)])
     assert client.held("t", 0).given() == all

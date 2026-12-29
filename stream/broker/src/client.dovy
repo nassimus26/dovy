@@ -68,10 +68,13 @@ pub enum HandOutcome {
 pub value PartitionEnd(pub partition: Int, pub end: Int)
 
 // Records to hold for one partition: those of each transaction, under its
-// sender's name for it, all in the order of their offsets, none left out.
+// sender's name for it, all in the order of their offsets. None is left
+// out, but those between `from`, where the partition ends now, and the
+// first one: they belong to the first transaction and stay empty.
 pub value Holding(
     pub topic: String,
     pub partition: Int,
+    pub from: Int,
     pub parts: List<(Bytes, List<PlacedRecord>)>,
 )
 
@@ -816,9 +819,10 @@ pub class StreamClient(pub let nodes: StreamNodes) {
             all.map({ (it.topic, it.partition) }),
             { w, i ->
                 w.arrayCount(all[i].parts.count)
-                for (txn, records) in all[i].parts {
+                for (j, (txn, records)) in all[i].parts.indexed() {
+                    let from = if j == 0 { all[i].from } else { records[0].offset }
                     w.bytes(txn)
-                    w.bytes(handingBatch(Handing(all[i].topic, all[i].partition, records[0].offset, records), producer))
+                    w.bytes(handingBatch(Handing(all[i].topic, all[i].partition, from, records), producer))
                 }
             },
             { r, _ -> r.int16() },

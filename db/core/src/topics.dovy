@@ -30,7 +30,7 @@ import crypto
 internal const TOPIC_SPACE: String = "L/"
 
 const ON_ITS_WAY: Int = 0xF0
-const NEXT_MARK: Int = 0xF1
+internal const NEXT_MARK: Int = 0xF1
 const START_MARK: Int = 0xF2
 const CLEAN_MARK: Int = 0xF3
 const HANDED_MARK: Int = 0xF4
@@ -111,10 +111,13 @@ internal fun topicOf(key: Bytes): String? {
 }
 
 // The writes of a commit, its messages placed. `next` reads a partition's
-// next position; none means the topic is gone.
+// next position; none means the topic is gone. `fixed` holds where the
+// messages of some partitions go, when stream nodes hold them already
+// (sending.dovy); a partition may jump forward, never back.
 internal fun placeMessages(
     writes: SortedMap<Bytes, Slot>,
     next: (Bytes) -> Result<Int?, DbError>,
+    fixed: List<(Bytes, Int)> = [],
 ): Result<SortedMap<Bytes, Slot>, DbError> {
     var out = writes
     var at: Bytes? = null
@@ -133,6 +136,14 @@ internal fun placeMessages(
                     "42P01",
                 ),
             )
+            let given = fixed.find({ it.0 == w.next })
+            if given != null {
+                // Only ever forward: these positions were given already.
+                if position > given.1 {
+                    return Err(DbError(DbErrorKind.Conflict, "the positions of its messages were taken"))
+                }
+                position = given.1
+            }
             at = w.next
         }
         _ = out.remove(k)
@@ -172,6 +183,10 @@ pub value TopicOptions(
     pub keep: Int? = null,
     // Keep only the newest message of each key.
     pub compact: Bool = false,
+    // With stream nodes: a transaction commits without waiting for them,
+    // and they are given its messages afterwards. Otherwise the nodes have
+    // the messages when it commits, or it does not commit.
+    pub later: Bool = false,
 ) {
     internal fun encode(): Bytes {
         var lines = ["partitions\t$partitions"]
@@ -184,6 +199,9 @@ pub value TopicOptions(
         }
         if compact {
             lines.add("compact\t1")
+        }
+        if later {
+            lines.add("later\t1")
         }
         return lines.join("\n").bytes()
     }
@@ -208,6 +226,9 @@ pub value TopicOptions(
                 }
                 "compact"    -> {
                     o = o.copy(compact = n == 1)
+                }
+                "later"      -> {
+                    o = o.copy(later = n == 1)
                 }
                 else         -> {}
             }
@@ -282,7 +303,7 @@ fun encodeMessage(key: Bytes?, value: Bytes?, headers: List<(String, Bytes)>, se
     return out.toBytes()
 }
 
-fun decodeMessage(partition: Int, position: Int, b: Bytes): Result<Message, DbError> {
+internal fun decodeMessage(partition: Int, position: Int, b: Bytes): Result<Message, DbError> {
     let r = Reader(b)
     let format = r.fixed(1)
     if format != MESSAGE_FORMAT {
@@ -478,6 +499,9 @@ pub value Topic(pub name: String, pub physical: String, pub options: TopicOption
     internal fun groupKey(group: String, partition: Int): Bytes =
         "$TOPIC_SPACE$physical/g$group".bytes() + Bytes([u8(0)]) + beKey(partition, 4)
 
+    // `OnItsWay.next` of the messages of `partition`.
+    pub fun nextKey(partition: Int): Bytes = mark(partition, NEXT_MARK)
+
     // The name `Wakes` counts its commits under.
     internal get wake: String = "$TOPIC_SPACE$physical"
 
@@ -505,6 +529,9 @@ pub value Topic(pub name: String, pub physical: String, pub options: TopicOption
         checkPartition(p)?
         if options.compact and key == null {
             return Err(schemaError("topic \"$name\" keeps the newest message of each key, so a message needs a key", "23502"))
+        }
+        if options.later {
+            kv.kvSendsLater(part(p))
         }
         kv.kvAppend(part(p) + beKey(ON_ITS_WAY, 1) + sending.next() + beKey(1, 4), encodeMessage(key, value, headers, __wallNanos()))?
         return Ok(p)
@@ -553,6 +580,25 @@ pub value Topic(pub name: String, pub physical: String, pub options: TopicOption
         }
         return Ok(out)
     }
+
+    // The position the next message of `partition` gets, read in a step:
+    // no commit comes between it and what the step writes. Null when the
+    // topic is gone.
+    pub fun nextIn(kv: any Kv, partition: Int): Result<Int?, DbError> {
+        let b = kv.kvGet(mark(partition, NEXT_MARK))? ?? return Ok(null)
+        return Ok(fixedAt(b, 0, 8))
+    }
+
+    // Leave every position before `position` as it is now, in a step: one
+    // without a message stays empty.
+    pub fun pass(kv: any Kv, partition: Int, position: Int): Result<Unit, DbError> {
+        let now = nextIn(kv, partition)? ?? return Ok(Unit)
+        return if now < position { kv.kvPut(mark(partition, NEXT_MARK), beKey(position)) } else { Ok(Unit) }
+    }
+
+    // Whether there is a message at `position`.
+    pub fun has(kv: any Kv, partition: Int, position: Int): Result<Bool, DbError> =
+        Ok(kv.kvGet(part(partition) + beKey(position))? != null)
 
     // How far stream nodes were given the messages of `partition`; null
     // when no server hands this topic over.

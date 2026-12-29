@@ -5,7 +5,7 @@
 // at its own position, whatever stops and comes back.
 
 import dovydb.*
-import dovystream.{StreamServer, StreamOptions, StreamNodes, StreamClient, Handing, PlacedRecord}
+import dovystream.{StreamServer, StreamOptions, StreamNodes, StreamClient, Handing, Holding, HandOutcome, PlacedRecord}
 import kafka.{Consumer}
 import fs
 
@@ -157,7 +157,7 @@ test "every message reaches the nodes once, at its position, when either side st
     let port = portOf(server)
     let address = server.bootstrap
     var db = Database.open(dir).must()
-    let topic = make(db, "orders", TopicOptions(partitions = 3))
+    let topic = make(db, "orders", TopicOptions(partitions = 3, later = true))
     sendNumbers(db, topic, 0, 50)
     var handover = Handover.start(db, nodesAt(address))
     sendNumbers(db, topic, 50, 200)
@@ -189,7 +189,7 @@ test "every message reaches the nodes once, at its position, when either side st
 test "two servers that hand over at once lose and repeat nothing" {
     let (streamDb, server) = node(folder("two-node"))
     let db = Database.open(folder("two")).must()
-    let topic = make(db, "orders", TopicOptions(partitions = 2))
+    let topic = make(db, "orders", TopicOptions(partitions = 2, later = true))
     let a = Handover.start(db, nodesAt(server.bootstrap))
     let b = Handover.start(db, nodesAt(server.bootstrap))
     sendNumbers(db, topic, 0, 3000, each = 5)
@@ -204,7 +204,7 @@ test "two servers that hand over at once lose and repeat nothing" {
 
 test "messages wait in the database until the nodes have them, whatever the topic's limits" {
     let db = Database.open(folder("owed")).must()
-    let topic = make(db, "small", TopicOptions(keep = 10))
+    let topic = make(db, "small", TopicOptions(keep = 10, later = true))
     // No node yet: the address answers nobody.
     let early = Handover.start(db, StreamNodes(["127.0.0.1:1"], patience = 1s))
     sendNumbers(db, topic, 0, 100)
@@ -248,7 +248,8 @@ test "a topic the nodes have from elsewhere is left alone, and says so" {
     let two = Database.open(folder("other-two")).must()
     let taken = make(two, "orders")
     let second = Handover.start(two, nodesAt(server.bootstrap))
-    sendNumbers(two, taken, 0, 5)
+    assert (withRow(two, taken, 1).err()?.message ?? "").contains("already have a topic of this name")
+    withRow(two, taken, 2, later = true).must()
     assert problemOf(two, taken).contains("already have a topic of this name")
     assert client.end("orders", 0).ok() == 20
     second.close()
@@ -258,7 +259,9 @@ test "a topic the nodes have from elsewhere is left alone, and says so" {
     let id = client.newProducer().ok() ?? -1
     _ = client.hand(id, [Handing("orders", 0, 20, [PlacedRecord(20, null, "stray".bytes())])])
     let third = Handover.start(one, nodesAt(server.bootstrap))
-    sendNumbers(one, topic, 20, 30)
+    for n in 20..<30 {
+        withRow(one, topic, n, later = true).must()
+    }
     assert problemOf(one, topic).contains("another one") or problemOf(one, topic).contains("something else")
     assert client.end("orders", 0).ok() == 21
     third.close()
@@ -295,7 +298,12 @@ test "a topic made again, one with more partitions, and one compacted" {
     // Dropped and made again: what the nodes have stays, and is not mixed.
     db.transact(body = { t -> dropTopicNow(t) }).must()
     let anew = make(db, "growing")
-    sendNumbers(db, anew, 0, 5)
+    for _ in 1..2 {
+        assert withRow(db, anew, 1).err()?.sqlState == "57P03"
+    }
+    for n in 0..<5 {
+        withRow(db, anew, n, later = true).must()
+    }
     assert problemOf(db, anew) != ""
     handover.close()
     db.close()
@@ -306,4 +314,140 @@ test "a topic made again, one with more partitions, and one compacted" {
 fun dropTopicNow(t: Transaction): Result<Unit, DbError> {
     _ = Catalog().drop(t, "growing")?
     return Ok(Unit)
+}
+
+// Send one message with a row beside it, in one transaction.
+fun withRow(db: Database, topic: Topic, n: Int, later: Bool? = null): Result<Int, DbError> {
+    let t = db.begin(Isolation.ReadCommitted)
+    t.txnSendLater(later)
+    t.put("row$n".bytes(), "$n".bytes())?
+    _ = topic.send(t, "$n".bytes(), "k${n % 5}".bytes())?
+    return t.commit()
+}
+
+fun hasRow(db: Database, n: Int): Bool {
+    let t = db.begin(Isolation.ReadCommitted)
+    let v = t.get("row$n".bytes()).must()
+    t.rollback()
+    return v != null
+}
+
+test "a transaction commits once the nodes have its messages, or not at all" {
+    let nodeDir = folder("first-node")
+    var (streamDb, server) = node(nodeDir)
+    let port = portOf(server)
+    let address = server.bootstrap
+    let db = Database.open(folder("first")).must()
+    let topic = make(db, "orders", TopicOptions(partitions = 2))
+    let slow = make(db, "slow", TopicOptions(later = true))
+    let handover = Handover.start(db, nodesAt(address))
+    for n in 0..<20 {
+        withRow(db, topic, n).must()
+        // The nodes have it by now.
+        assert kept(address, topic, n + 1).map({ it.count }).sum() == n + 1 or n % 10 != 0
+    }
+
+    // The nodes are gone: nothing of the transaction is kept.
+    server.close()
+    streamDb.close()
+    let e = withRow(db, topic, 100).err() ?? fail("it was committed")
+    assert e.sqlState == "57P03"
+    assert not hasRow(db, 100)
+    // One that said it does not wait, and a topic that never does.
+    withRow(db, topic, 101, later = true).must()
+    withRow(db, slow, 102).must()
+    assert withRow(db, slow, 103, later = false).ok() == null
+    assert hasRow(db, 101) and hasRow(db, 102) and not hasRow(db, 103)
+
+    (streamDb, server) = node(nodeDir, port)
+    withRow(db, topic, 104).must()
+    settled(db, topic)
+    settled(db, slow)
+    same(db, topic, address, 22)
+    same(db, slow, address, 1)
+    handover.close()
+    db.close()
+    server.close()
+    streamDb.close()
+}
+
+test "many senders at once, some of them undone, leave the same messages on both sides" {
+    let (streamDb, server) = node(folder("many-node"))
+    let db = Database.open(folder("many")).must()
+    let a = make(db, "a", TopicOptions(partitions = 3))
+    let b = make(db, "b", TopicOptions(partitions = 2, later = true))
+    let handover = Handover.start(db, nodesAt(server.bootstrap))
+    var work = List<Task<Int>>()
+    for w in 0..<8 {
+        work.add(async {
+            var made = 0
+            for i in 0..<60 {
+                // Those that change the same row at once refuse each other.
+                let t = db.begin(Isolation.Serializable)
+                let row = "shared${i % 3}".bytes()
+                _ = t.get(row).must()
+                _ = a.send(t, "a$w-$i".bytes(), "k${(w + i) % 7}".bytes()).must()
+                if i % 2 == 0 {
+                    _ = b.send(t, "b$w-$i".bytes(), "k${(w + i) % 7}".bytes()).must()
+                }
+                if i % 4 == 0 and t.put(row, "$w".bytes()).ok() == null {
+                    t.rollback()
+                    continue
+                }
+                t.txnSendLater(if i % 5 == 0 { true } else { null })
+                if t.commit().ok() != null {
+                    made += 1
+                }
+            }
+            made
+        })
+    }
+    var made = 0
+    for t in work {
+        made += await t
+    }
+    settled(db, a)
+    settled(db, b)
+    print("$made of 480 committed")
+    assert made < 480
+    same(db, a, server.bootstrap, made)
+    var ofB = 0
+    db.transact { t ->
+        ofB = 0
+        for p in 0..<2 {
+            ofB += (b.scan(t, p)?).count
+        }
+        Ok(Unit)
+    }.must()
+    same(db, b, server.bootstrap, ofB)
+    handover.close()
+    db.close()
+    server.close()
+    streamDb.close()
+}
+
+test "what the nodes still hold after a crash is decided by the database" {
+    let (streamDb, server) = node(folder("crash-node"))
+    let db = Database.open(folder("crash")).must()
+    let topic = make(db, "orders")
+    let first = Handover.start(db, nodesAt(server.bootstrap))
+    withRow(db, topic, 0).must()
+    settled(db, topic)
+    first.close()
+    // The nodes hold two transactions; the database made the first one
+    // before it stopped.
+    let client = StreamClient(nodesAt(server.bootstrap))
+    let id = places(db, topic)[0]?.producer ?? fail("no producer")
+    withRow(db, topic, 1).must()
+    let held = Holding("orders", 0, 1, [("x".bytes(), [PlacedRecord(1, "k1".bytes(), "1".bytes())]), ("y".bytes(), [PlacedRecord(2, "k2".bytes(), "2".bytes())])])
+    assert client.hold(id, [held]) == [HandOutcome.Stored]
+    let second = Handover.start(db, nodesAt(server.bootstrap))
+    withRow(db, topic, 3).must()
+    settled(db, topic)
+    assert kept(server.bootstrap, topic, 3)[0] == [(0, "0"), (1, "1"), (3, "3")]
+    second.close()
+    client.close()
+    db.close()
+    server.close()
+    streamDb.close()
 }

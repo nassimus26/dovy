@@ -104,6 +104,12 @@ pub trait Kv {
     // take and no conflict to look for.
     fun kvAppend(key: Bytes, value: Bytes): Result<Unit, DbError> = kvPut(key, value)
 
+    // A message goes to a topic whose messages reach stream nodes only
+    // after the commit (`TopicOptions.later`); one that is not announced
+    // reaches them with it.
+    fun kvSendsLater(partition: Bytes) {
+    }
+
     // Each key in `low..<high` with its value, in order, given to `visit`
     // until it gives false; a store that can streams them.
     fun kvScanEach(low: Bytes, high: Bytes?, visit: (Bytes, Bytes) -> Bool): Result<Unit, DbError> {

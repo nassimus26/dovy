@@ -193,6 +193,11 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
     // The commit being made asks for no sync of its own; it holds no row
     // locks (a step, or writes applied as they are).
     internal var lazily = false
+    // Where the messages of the transaction being committed go
+    // (`placeMessages`), when it says so.
+    internal var places = List<(Bytes, Int)>()
+    // The partitions steps may not send to now.
+    internal var gate = SendGate()
     internal var lockless = false
     // The last hidden commit that wrote a key of which only the newest
     // version is kept, and the last lockless one that wrote another key.
@@ -1225,7 +1230,7 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
     internal fun write(txn: Txn): Result<Int, DbError> {
         // Each message on its way gets its position here, where commits
         // follow one another (topics.dovy).
-        let writes = placeMessages(txn.writes, { key -> nextPosition(key) })?
+        let writes = placeMessages(txn.writes, { key -> nextPosition(key) }, places)?
         // Values under an encrypted object's prefix are sealed, with keys
         // this transaction made too.
         var pending = ObjectKeys()

@@ -529,7 +529,7 @@ pub fun splitStatements(text: String): List<String> {
 
 internal fun isControl(s: Statement): Bool = match s {
     Statement.Begin(_) | Statement.Commit | Statement.Rollback | Statement.Savepoint(_) |
-        Statement.RollbackTo(_) | Statement.Release(_) | Statement.SetParameter(_, _) | Statement.Show(_) -> true
+        Statement.RollbackTo(_) | Statement.Release(_) | Statement.SetParameter(_, _, _) | Statement.Show(_) -> true
     else -> false
 }
 

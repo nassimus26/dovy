@@ -856,6 +856,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
             "default_transaction_read_only" -> "off"
             "is_superuser" -> "on"
             "lock_timeout" -> "0"
+            "dovydb.delivery" -> "default"
             "default_text_search_config" -> "pg_catalog.english"
             "statement_timeout" -> "0"
             else -> null
@@ -869,6 +870,10 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
         let limit = lockLimit()
         if limit != null {
             t.txnLockLimit(limit)
+        }
+        let delivery = parameters["dovydb.delivery"]
+        if delivery != null {
+            t.txnSendLater(delivery.lower() == "later")
         }
         return t
     }
@@ -1058,7 +1063,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
 
     pub fun run(statement: Statement, params: List<Datum> = []): Result<ResultSet, SqlError> {
         match statement {
-            Statement.SetParameter(name, value) -> {
+            Statement.SetParameter(name, value, local) -> {
                 let n = name.lower()
                 if n == "all" {
                     parameters = Map()
@@ -1085,6 +1090,19 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                 }
                 if n == "lock_timeout" and value != "default" and spanOf(value) == null {
                     return Err(SqlError("invalid value for parameter \"lock_timeout\": \"$value\"", "22023"))
+                }
+                if n == "dovydb.delivery" {
+                    let later = match value.lower() {
+                        "later"   -> true
+                        "commit"  -> false
+                        "default" -> null
+                        else      -> return Err(SqlError("invalid value for parameter \"dovydb.delivery\": \"$value\": it is commit, later or default", "22023"))
+                    }
+                    txn?.txnSendLater(later)
+                    if local {
+                        // Until the transaction ends, so only in one.
+                        return Ok(ResultSet([], [], [], "SET"))
+                    }
                 }
                 if value == "default" {
                     parameters.remove(n)

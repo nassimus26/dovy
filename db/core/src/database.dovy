@@ -37,6 +37,8 @@ internal value Call(
     internal fresh: Bool = false,
     // A table scan run in the engine (`Op.TableScan`).
     internal tableScan: TableScanCall? = null,
+    // Where a commit's messages go (sending.dovy).
+    internal places: List<(Bytes, Int)> = [],
     // A short transaction run whole in the engine (`Op.Step`).
     internal step: Step? = null,
     internal reply: Channel<Answer>
@@ -107,6 +109,16 @@ shared class Hooks() {
     }
 
     internal fun get(): (shared (Transaction) -> Result<Int, DbError>)? = committer
+
+    var sender: (shared (Transaction) -> Result<Int, DbError>)? = null
+
+    internal fun setSender(c: (shared (Transaction) -> Result<Int, DbError>)?): (shared (Transaction) -> Result<Int, DbError>)? {
+        let before = sender
+        sender = c
+        return before
+    }
+
+    internal fun getSender(): (shared (Transaction) -> Result<Int, DbError>)? = sender
 }
 
 pub shared class Database(internal calls: Channel<Call>, pub locks: Locks, internal encryption: Encryption? = null, pub directory: String = "") : Closeable, Store {
@@ -119,6 +131,8 @@ pub shared class Database(internal calls: Channel<Call>, pub locks: Locks, inter
     // Rung as commits add jobs (queue.dovy).
     pub let wakes = Wakes()
     let hooks = Hooks()
+    // The partitions whose next positions are being given (sending.dovy).
+    pub let gate = SendGate()
     let scope = TaskScope()
 
     // Open the database in `dir` and start the fiber that serves it.
@@ -130,7 +144,7 @@ pub shared class Database(internal calls: Channel<Call>, pub locks: Locks, inter
             match Db.open(dir, options) {
                 Ok(engine) -> {
                     ready.send(Answer())
-                    serve(engine, calls, db.commits, db.catalog, db.locks, db.wakes)
+                    serve(engine, calls, db.commits, db.catalog, db.locks, db.wakes, db.gate)
                 }
                 Err(e) -> ready.send(Answer(error = e))
             }
@@ -272,6 +286,13 @@ pub shared class Database(internal calls: Channel<Call>, pub locks: Locks, inter
         }
     }
 
+    // Send `call`, whose answer is read later.
+    internal fun start(call: Call) {
+        if ids.isClosed or catchFailure({ calls.send(call) }).ok() == null {
+            call.reply.send(Answer(error = DbError(DbErrorKind.Closed, "the database is closed")))
+        }
+    }
+
     internal fun ask(call: Call): Answer {
         if ids.isClosed {
             return Answer(error = DbError(DbErrorKind.Closed, "the database is closed"))
@@ -331,6 +352,20 @@ pub shared class Database(internal calls: Channel<Call>, pub locks: Locks, inter
     }
 
     internal fun committer(): (shared (Transaction) -> Result<Int, DbError>)? = hooks.get()
+
+    // Send every commit with messages that must be on the stream nodes
+    // first through `c` from now on, or straight to the engine when `c` is
+    // null: `c` ends the transaction, with `commitAt` or `rollback`.
+    pub fun sendThrough(c: (shared (Transaction) -> Result<Int, DbError>)?) {
+        let _ = hooks.setSender(c)
+    }
+
+    internal fun sender(): (shared (Transaction) -> Result<Int, DbError>)? = hooks.getSender()
+
+    // End the waits for messages (`awaitMessages`).
+    pub fun wakeSenders() {
+        wakes.ring([TOPIC_SPACE])
+    }
 
     // Commit `writes` as they are, with no validation and no row locks:
     // the writes of a transaction prepared on the replica that ran it, in
@@ -490,6 +525,14 @@ class StepKv(internal t: Txn, internal locks: Locks) : Kv {
 
     override fun kvEncryption(): Encryption? = t.kvEncryption()
 
+    override fun kvAppend(key: Bytes, value: Bytes): Result<Unit, DbError> {
+        let w = onItsWay(key)
+        if w != null and t.db.gate.isClosed(w.next) {
+            return Err(DbError(DbErrorKind.Locked, "messages of the partition are being placed"))
+        }
+        return t.kvPut(key, value)
+    }
+
     override fun kvExpiry(key: Bytes): Result<Int, DbError> = t.kvExpiry(key)
 
     // It cannot wait for the holder, who may be waiting for the engine.
@@ -504,7 +547,8 @@ class StepKv(internal t: Txn, internal locks: Locks) : Kv {
 }
 
 // The engine's fiber: one call at a time.
-internal fun serve(db: Db, calls: Channel<Call>, commits: Commits, catalog: CatalogCache, locks: Locks, wakes: Wakes) {
+internal fun serve(db: Db, calls: Channel<Call>, commits: Commits, catalog: CatalogCache, locks: Locks, wakes: Wakes, gate: SendGate) {
+    db.gate = gate
     var txns = Map<Int, Txn>()
     var points = Map<Int, List<Savepoint>>()
     let gone = Answer(error = DbError(DbErrorKind.Closed, "the transaction has ended"))
@@ -586,7 +630,9 @@ internal fun serve(db: Db, calls: Channel<Call>, commits: Commits, catalog: Cata
                     let t = txns[c.txn]
                     if t != null {
                         let wrote = t.hasWrites()
+                        db.places = c.places
                         a = answer(t.commit())
+                        db.places = []
                         txns.remove(c.txn)
                         points.remove(c.txn)
                         if not wrote {
@@ -1031,6 +1077,10 @@ pub trait StoreTxn : Kv {
     // own, as `lock_timeout` says; null for no limit.
     fun txnLockLimit(limit: Duration?) {
     }
+    // Whether the transaction commits without waiting for the stream nodes
+    // to have its messages; null for what its topics say.
+    fun txnSendLater(later: Bool?) {
+    }
     fun txnSavepoint(): Mark
     fun txnRollbackTo(mark: Mark)
     fun txnCommit(): Result<Int, DbError>
@@ -1128,6 +1178,16 @@ pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: 
     let end = TxnEnd(not later)
     // How long a statement waits for a lock (`txnLockLimit`).
     let lockLimit = LockLimit()
+    // The partitions it sent messages to.
+    let sent = SentTo()
+
+    override fun txnSendLater(later: Bool?) {
+        sent.choose(later)
+    }
+
+    override fun kvSendsLater(partition: Bytes) {
+        sent.addLater(partition + beKey(NEXT_MARK, 1))
+    }
 
     override fun txnLockLimit(limit: Duration?) {
         lockLimit.set(limit)
@@ -1345,7 +1405,19 @@ pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: 
             finish()
             return Ok(db.commits.newest)
         }
+        let to = sent.all()
+        if not to.isEmpty {
+            let held = commitThroughNodes()
+            if held != null {
+                return held
+            }
+            // Not between positions that are being given.
+            db.gate.enter(to)
+        }
         let a = ask(Call(Op.Commit, id, isolation, lazy = lazy, reply = Channel<Answer>(capacity = 1)))
+        if not to.isEmpty {
+            db.gate.leave(to)
+        }
         end.set()
         finish()
         let e = a.error
@@ -1353,6 +1425,35 @@ pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: 
             return Err(e)
         }
         return Ok(a.number)
+    }
+
+    // Start the commit, with the messages of each partition at the position
+    // `places` gives for the partition's `OnItsWay.next`. Commits started
+    // one after the other are made in that order.
+    pub fun commitAt(places: List<(Bytes, Int)>): Committing {
+        let reply = Channel<Answer>(capacity = 1)
+        let early = flush()
+        if early.error != null {
+            reply.send(early)
+            return Committing(self, reply)
+        }
+        db.start(Call(Op.Commit, id, isolation, places = places, reply = reply))
+        return Committing(self, reply)
+    }
+
+    // The commit by whoever gives the messages to stream nodes first, null
+    // when nobody does or the transaction does not wait for them.
+    fun commitThroughNodes(): Result<Int, DbError>? {
+        if not sent.waits() {
+            return null
+        }
+        let f = db.sender() ?? return null
+        return f(self)
+    }
+
+    internal fun ended() {
+        end.set()
+        finish()
     }
 
     // The commit by the database's committer, null when it has none; the
@@ -1410,6 +1511,10 @@ pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: 
 
     pub override fun kvAppend(key: Bytes, value: Bytes): Result<Unit, DbError> {
         readOnly()?
+        let w = onItsWay(key)
+        if w != null {
+            sent.add(w.next)
+        }
         if pending.add(Change(key, value)) >= PENDING_PUTS {
             return check(flush())
         }

@@ -1,12 +1,22 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// The handover of topics to stream nodes.
+// The handover of topics to stream nodes, which are processes of their
+// own: they go on serving when the database is gone.
 //
-// A message is committed in the database, with the other writes of its
-// transaction, and only then given to Dovy-Stream nodes, which are
-// processes of their own: they go on serving when the database is gone,
-// and the database goes on committing when they are.
+// A transaction's messages reach them in one of two ways, which its topics
+// say (`TopicOptions.later`), or the transaction itself:
+//
+// - with the commit, unless something else is asked for. The nodes hold
+//   the messages first, unseen; then the database commits, or not, and
+//   the nodes are told (`gate`). No node reached: no commit.
+// - later. The message is committed in the database, with the other writes
+//   of its transaction, and only then given to the nodes. The database
+//   goes on committing when they are gone.
+//
+// The database alone decides: a message is sent when the transaction that
+// sent it is in the database's log. Whatever crashed, what the nodes still
+// hold is looked up there (`undecided`).
 //
 // Each message keeps its position: the partition's log on the nodes is the
 // partition in the database, up to where it was handed over. So the end of
@@ -20,8 +30,8 @@
 // forget in a crash would leave its position to another.
 
 import crypto
-import dovydb.{Store, Kv, DbError, Topic, Message, HandedOver, Isolation, Catalog, topicIn}
-import dovystream.{StreamNodes, StreamClient, StreamFault, Handing, HandOutcome, PlacedRecord}
+import dovydb.{Store, Kv, DbError, DbErrorKind, Topic, Message, HandedOver, Isolation, Catalog, Transaction, Committing, Outgoing, outgoing, topicIn}
+import dovystream.{StreamNodes, StreamClient, StreamFault, Handing, Holding, HandOutcome, PlacedRecord}
 import sync.{Atomic}
 
 // The most messages and bytes a batch carries, and the bytes one round
@@ -35,6 +45,9 @@ const LARGEST_MESSAGE: Int = 16777216
 
 // Failures in a row before the topic shows a problem.
 const PATIENCE: Int = 4
+
+// The transactions whose messages the nodes hold in one go.
+const HELD_AT_ONCE: Int = 256
 
 const LEASE_KEY: String = "L/!handover"
 const LEASE: Duration = 10s
@@ -50,9 +63,15 @@ class Lane(internal let topic: Topic, internal let partition: Int) {
     internal var failures = 0
     internal var retryAt = 0
     internal var problem = ""
+    // The last failure, and whether the nodes can hold messages back.
+    internal var why = ""
+    internal var holds = false
+    // Where the positions given to transactions under way end, -1 for none.
+    internal var given = -1
 
     internal fun failed(text: String, last: Bool = false) {
         at = -1
+        why = text
         failures += 1
         let pause = min(5000, 50 * (1 << min(failures, 7)))
         retryAt = __monotonicNanos() + pause * 1000000
@@ -69,29 +88,59 @@ class Line(internal var topic: Topic) {
     internal var busy = true
 }
 
+// A transaction whose commit waits for the nodes.
+value Order(txn: Transaction, reply: Channel<Result<Int, DbError>>)
+
+// One under way: its messages, and where they go in each partition.
+class Going(internal let order: Order, internal let messages: List<Outgoing>) {
+    internal let name: Bytes = crypto.random(16)
+    internal var places = List<(Bytes, Int)>()
+    internal var problem: DbError? = null
+    internal var made = false
+    // The commit may be in the log, or not.
+    internal var unknown = false
+}
+
+fun refused(why: String): DbError = DbError(DbErrorKind.Schema, "the transaction was not committed: $why", "57P03")
+
 // The handover of every topic of `store`, until it is closed.
-pub class Handover() {
+pub class Handover(let store: shared () -> any Store, let orders: Channel<Order>) {
     let ended = Atomic(0)
     let scope = TaskScope()
 
     pub static fun start<S: Store>(db: S, nodes: StreamNodes): Handover {
-        let h = Handover()
-        let ended = h.ended
         let store: shared () -> any Store = { db }
-        h.scope.spawn { Relay(store(), StreamClient(nodes), ended).run() }
+        let orders = Channel<Order>(capacity = HELD_AT_ONCE)
+        let h = Handover(store, orders)
+        let ended = h.ended
+        h.scope.spawn { Relay(store(), StreamClient(nodes), ended, orders).run() }
+        db.oneDatabase()?.sendThrough({ t ->
+            let reply = Channel<Result<Int, DbError>>(capacity = 1)
+            if catchFailure({ orders.send(Order(t, reply)) }).ok() == null {
+                t.rollback()
+                Err(refused("the server is stopping"))
+            } else {
+                store().oneDatabase()?.wakeSenders()
+                reply.receive() ?? Err(refused("the server is stopping"))
+            }
+        })
         return h
     }
 
     // Stop, once the batches under way are answered.
     pub fun close() {
+        store().oneDatabase()?.sendThrough(null)
+        orders.close()
         ended.store(1)
         scope.join()
     }
 }
 
+fun sizeOf(r: PlacedRecord): Int = 40 + (r.key?.count ?? 0) + (r.value?.count ?? 0)
+
 fun recordOf(m: Message): PlacedRecord = PlacedRecord(m.position, m.key, m.value, m.headers, m.sentAt / 1000000)
 
-class Relay(store: any Store, client: StreamClient, ended: Atomic<Int>) {
+class Relay(store: any Store, client: StreamClient, ended: Atomic<Int>, orders: Channel<Order>) {
     let me: Bytes = crypto.random(16)
     var lines = Map<String, Line>()
     var listedAt = 0
@@ -101,6 +150,10 @@ class Relay(store: any Store, client: StreamClient, ended: Atomic<Int>) {
     internal fun run() {
         while ended.load() == 0 {
             let mark = store.topicMark(null)
+            let waiting = taken()
+            if not waiting.isEmpty {
+                gate(waiting)
+            }
             match round() {
                 Ok(moved) -> {
                     if not moved {
@@ -119,8 +172,322 @@ class Relay(store: any Store, client: StreamClient, ended: Atomic<Int>) {
                 }
             }
         }
+        while true {
+            let left = taken()
+            if left.isEmpty {
+                break
+            }
+            for o in left {
+                o.txn.rollback()
+                o.reply.send(Err(refused("the server is stopping")))
+            }
+        }
         _ = settle()
         client.close()
+    }
+
+    fun taken(): List<Order> {
+        var out = List<Order>()
+        while out.count < HELD_AT_ONCE {
+            out.add(orders.tryReceive() ?? break)
+        }
+        return out
+    }
+
+    // Commit the transactions of `waiting`, each once the nodes hold its
+    // messages.
+    fun gate(waiting: List<Order>) {
+        var going = List<Going>()
+        for o in waiting {
+            let read = match o.txn.prepare() {
+                Ok(writes) -> outgoing(writes)
+                Err(e)     -> Err(e)
+            }
+            match read {
+                Ok(messages) -> going.add(Going(o, messages))
+                Err(e)       -> {
+                    let g = Going(o, [])
+                    g.problem = e
+                    going.add(g)
+                }
+            }
+        }
+        let closed = match hold(going) {
+            Ok(lanes) -> lanes
+            Err(e)    -> {
+                for g in going {
+                    g.problem = g.problem ?? e
+                }
+                List<Lane>()
+            }
+        }
+        // In the order of their positions, which the engine keeps.
+        var commits = List<(Going, Committing)>()
+        for g in going {
+            if g.problem == null {
+                commits.add((g, g.order.txn.commitAt(g.places)))
+            } else {
+                g.order.txn.rollback()
+            }
+        }
+        var answers = List<(Going, Result<Int, DbError>)>()
+        for (g, c) in commits {
+            let r = c.wait()
+            g.made = r.ok() != null
+            let e = r.err()
+            g.unknown = e != null and (e.kind == DbErrorKind.Io or e.kind == DbErrorKind.Closed)
+            answers.add((g, r))
+        }
+        for g in going {
+            let e = g.problem ?? continue
+            answers.add((g, Err(e)))
+        }
+        for (g, r) in answers {
+            g.order.reply.send(r)
+        }
+        release(closed, going)
+        store.oneDatabase()?.gate?.open()
+    }
+
+    // Have the nodes hold the messages of `going`, those a failure touches
+    // marked with it: the lanes held on, whose partitions nobody else sends
+    // to until `SendGate.open`.
+    fun hold(going: List<Going>): Result<List<Lane>, DbError> {
+        // The lanes, and that the nodes answer for them, before anybody is
+        // kept waiting.
+        var known = false
+        var slow = false
+        var lanes = Map<Bytes, Lane>()
+        for g in going {
+            for m in g.messages {
+                if g.problem != null or lanes.containsKey(m.next) {
+                    continue
+                }
+                if lines[m.physical]?.lanes?.getOrNull(m.message.partition) == null and not known {
+                    listedAt = 0
+                    list()?
+                    known = true
+                }
+                let lane = lines[m.physical]?.lanes?.getOrNull(m.message.partition)
+                if lane == null {
+                    g.problem = refused("the topic of a message is new in it. Commit the topic first, or send with dovydb.delivery = 'later'")
+                    continue
+                }
+                if lane.at < 0 and slow {
+                    g.problem = refused("the stream nodes do not answer")
+                    continue
+                }
+                let from = __monotonicNanos()
+                if lane.at < 0 and not resume(lane, lane.topic)? {
+                    // One wait for all of them.
+                    slow = __monotonicNanos() - from > 1000000000
+                    g.problem = refused("the stream nodes do not take messages of topic ${lane.topic.name}: ${lane.why}")
+                    continue
+                }
+                if not lane.holds {
+                    g.problem = refused("the stream nodes cannot hold a message back, as Kafka cannot. Send with dovydb.delivery = 'later'")
+                    continue
+                }
+                lanes[m.next] = lane
+            }
+        }
+        if lanes.isEmpty {
+            return Ok([])
+        }
+        let parts = lanes.keys
+        let used = lanes.values
+        // Most of what is on its way goes first, while others still commit.
+        var now = List<Int>()
+        let look = store.beginTxn(Isolation.ReadCommitted)
+        for lane in used {
+            now.add(match lane.topic.bounds(look) {
+                Ok(b)  -> b.getOrNull(lane.partition)?.end ?? -1
+                Err(_) -> -1
+            })
+        }
+        look.txnRollback()
+        flushTo(used, now)?
+        store.oneDatabase()?.gate?.close(parts)
+        // Every commit so far is durable after this step.
+        let ends = Ends()
+        let topics = used.map({ (it.topic, it.partition, it.producer) })
+        store.runStep({ kv ->
+            ends.clear()
+            for (topic, partition, producer) in topics {
+                let same = (topic.handedOver(kv, partition)?)?.producer == producer
+                ends.add(if same { topic.nextIn(kv, partition)? ?? -1 } else { -1 })
+            }
+            Ok(Unit)
+        })?
+        let at = ends.all()
+        for (i, lane) in used.indexed() {
+            if at[i] < 0 {
+                // Dropped, or dropped and made again: the next transaction
+                // finds out.
+                lane.failed("the topic was made again, try again")
+                lane.producer = -1
+                lane.kept = null
+            }
+        }
+        flushTo(used, at)?
+        var next = Map<Bytes, Int>()
+        var parts2 = Map<Bytes, List<(Bytes, List<PlacedRecord>)>>()
+        for (i, k) in parts.indexed() {
+            next[k] = at[i]
+        }
+        for g in going {
+            if g.problem != null {
+                continue
+            }
+            for m in g.messages {
+                let lane = lanes[m.next] ?? continue
+                if lane.at < 0 {
+                    g.problem = refused("the stream nodes did not take a message of topic ${lane.topic.name}: ${lane.why}")
+                }
+            }
+            if g.problem != null {
+                continue
+            }
+            var mine = Map<Bytes, List<PlacedRecord>>()
+            for m in g.messages {
+                var some = mine[m.next] ?? []
+                let position = (next[m.next] ?? 0) + some.count
+                some.add(recordOf(m.message.copy(position = position)))
+                mine[m.next] = some
+            }
+            for (k, some) in mine {
+                g.places.add((k, some[0].offset))
+                next[k] = some[0].offset + some.count
+                var all = parts2[k] ?? []
+                all.add((g.name, some))
+                parts2[k] = all
+            }
+        }
+        var byProducer = Map<Int, List<Holding>>()
+        for (k, some) in parts2 {
+            let lane = lanes[k] ?? continue
+            var all = byProducer[lane.producer] ?? []
+            all.add(Holding(lane.topic.name, lane.partition, lane.at, some))
+            byProducer[lane.producer] = all
+        }
+        for (producer, all) in byProducer {
+            for (j, outcome) in client.hold(producer, all).indexed() {
+                let lane = used.find({ it.topic.name == all[j].topic and it.partition == all[j].partition }) ?? continue
+                match outcome {
+                    HandOutcome.Stored        -> {
+                        lane.failures = 0
+                        lane.problem = ""
+                    }
+                    HandOutcome.Elsewhere     -> lane.failed("something else writes to this topic on the stream nodes")
+                    HandOutcome.Failed(fault) -> lane.failed(fault.text)
+                }
+            }
+        }
+        for (k, lane) in lanes {
+            // Given, whatever comes of it: a request that was lost may
+            // still arrive.
+            lane.given = next[k] ?? -1
+            if lane.at >= 0 {
+                continue
+            }
+            for g in going {
+                if g.problem == null and g.messages.any({ it.next == k }) {
+                    g.problem = refused("the stream nodes did not take a message of topic ${lane.topic.name}: ${lane.why}")
+                }
+            }
+        }
+        return Ok(used)
+    }
+
+    // Hand over what is committed of `lanes` up to `ends`; a lane that did
+    // not get there has failed.
+    fun flushTo(lanes: List<Lane>, ends: List<Int>): Result<Unit, DbError> {
+        while true {
+            var some = List<Lane>()
+            var handings = List<Handing>()
+            let look = store.beginTxn(Isolation.ReadCommitted)
+            for (i, lane) in lanes.indexed() {
+                if lane.at < 0 or lane.at >= ends[i] {
+                    continue
+                }
+                match batch(look, lane) {
+                    Ok(records) -> {
+                        // Only positions without a message are left.
+                        if not records.isEmpty {
+                            some.add(lane)
+                            handings.add(Handing(lane.topic.name, lane.partition, lane.at, records))
+                        }
+                    }
+                    Err(e)      -> {
+                        look.txnRollback()
+                        return Err(e)
+                    }
+                }
+            }
+            look.txnRollback()
+            if some.isEmpty {
+                return Ok(Unit)
+            }
+            hand(some, handings)?
+        }
+        return Ok(Unit)
+    }
+
+    // Tell the nodes what became of the messages they hold.
+    fun release(lanes: List<Lane>, going: List<Going>) {
+        if lanes.isEmpty {
+            return
+        }
+        // First here: these positions are never given again.
+        let ends = lanes.map({ (it.topic, it.partition, it.given) })
+        let kept = store.runStep({ kv ->
+            for (topic, partition, end) in ends {
+                if end >= 0 {
+                    topic.pass(kv, partition, end)?
+                }
+            }
+            Ok(Unit)
+        })
+        var some = List<Lane>()
+        var orders = List<(String, Int, List<(Int, Bool)>)>()
+        for lane in lanes {
+            if lane.given < 0 or lane.at < 0 {
+                continue
+            }
+            let key = lane.topic.nextKey(lane.partition)
+            if kept.ok() == null or going.any({ g -> g.unknown and g.places.any({ it.0 == key }) }) {
+                // Looked up in the database before anything else is sent
+                // (`undecided`).
+                lane.at = -1
+                lane.given = -1
+                continue
+            }
+            var mine = List<(Int, Bool)>()
+            var from = lane.at
+            for g in going {
+                for (k, position) in g.places {
+                    if key == k {
+                        // The first one starts where the partition ended.
+                        mine.add((if mine.isEmpty { from } else { position }, g.made))
+                    }
+                }
+            }
+            if not mine.isEmpty {
+                some.add(lane)
+                orders.add((lane.topic.name, lane.partition, mine))
+            }
+        }
+        for (i, r) in client.release(orders).indexed() {
+            match r {
+                Ok(_)      -> {
+                    some[i].at = some[i].given
+                }
+                Err(fault) -> some[i].failed(fault.text)
+            }
+        }
+        for lane in lanes {
+            lane.given = -1
+        }
     }
 
     // One pass over the topics: whether messages were handed over.
@@ -147,6 +514,17 @@ class Relay(store: any Store, client: StreamClient, ended: Atomic<Int>) {
         if sending.isEmpty {
             return Ok(true)
         }
+        send(sending, sent)
+        return Ok(true)
+    }
+
+    fun hand(lanes: List<Lane>, handings: List<Handing>): Result<Unit, DbError> {
+        let (sending, sent) = secure(lanes, handings)?
+        send(sending, sent)
+        return Ok(Unit)
+    }
+
+    fun send(sending: List<Lane>, sent: List<Handing>) {
         // One producer id for each topic.
         var byProducer = Map<Int, List<Int>>()
         for (i, lane) in sending.indexed() {
@@ -169,7 +547,6 @@ class Relay(store: any Store, client: StreamClient, ended: Atomic<Int>) {
                 }
             }
         }
-        return Ok(true)
     }
 
     // Whether this server hands over: in a cluster, the one that holds the
@@ -269,20 +646,13 @@ class Relay(store: any Store, client: StreamClient, ended: Atomic<Int>) {
                     left = left or end > lane.at
                     continue
                 }
-                var records = List<PlacedRecord>()
-                var size = 0
-                for m in line.topic.read(kv, lane.partition, lane.at, BATCH_MESSAGES)? {
-                    let n = 40 + (m.key?.count ?? 0) + (m.value?.count ?? 0)
-                    if size > 0 and size + n > BATCH_BYTES {
-                        break
-                    }
-                    size += n
-                    records.add(recordOf(m))
-                }
+                let records = batch(kv, lane)?
                 if records.isEmpty {
                     continue
                 }
-                bytes += size
+                for one in records {
+                    bytes += sizeOf(one)
+                }
                 left = true
                 lanes.add(lane)
                 handings.add(Handing(line.topic.name, lane.partition, lane.at, records))
@@ -291,6 +661,21 @@ class Relay(store: any Store, client: StreamClient, ended: Atomic<Int>) {
             line.seen = mark
         }
         return Ok((lanes, handings))
+    }
+
+    // The next messages of `lane`.
+    fun batch(kv: any Kv, lane: Lane): Result<List<PlacedRecord>, DbError> {
+        var records = List<PlacedRecord>()
+        var size = 0
+        for m in lane.topic.read(kv, lane.partition, lane.at, BATCH_MESSAGES)? {
+            let one = recordOf(m)
+            if size > 0 and size + sizeOf(one) > BATCH_BYTES {
+                break
+            }
+            size += sizeOf(one)
+            records.add(one)
+        }
+        return Ok(records)
     }
 
     // Make sure that what was read is durable, with the place each lane has
@@ -419,6 +804,13 @@ class Relay(store: any Store, client: StreamClient, ended: Atomic<Int>) {
                 Err(e)   -> return Ok(Err(e))
             }
         }
+        lane.holds = client.canHold()?
+        if lane.holds {
+            match undecided(lane, topic)? {
+                Ok(_)  -> {}
+                Err(e) -> return Ok(Err(e))
+            }
+        }
         let end = client.end(name, p)?
         let last = if end > 0 { client.record(name, p, end - 1)? } else { null }
         let look = store.beginTxn(Isolation.ReadCommitted)
@@ -445,6 +837,43 @@ class Relay(store: any Store, client: StreamClient, ended: Atomic<Int>) {
             }
         }
         lane.at = end
+        return Ok(Ok(Unit))
+    }
+
+    // Decide the messages the nodes still hold: those of transactions
+    // under way when this server, or the one before it, or the link with
+    // the nodes went down. They are sent if they are here.
+    fun undecided(lane: Lane, topic: Topic): Result<Result<Unit, DbError>, StreamFault> {
+        let p = lane.partition
+        let held = (client.held(topic.name, p)?).held
+        if held.isEmpty {
+            return Ok(Ok(Unit))
+        }
+        let sent = Ends()
+        let known = Ends()
+        match store.runStep({ kv ->
+            sent.clear()
+            known.clear()
+            let next = topic.nextIn(kv, p)? ?? -1
+            if held[0].first > next {
+                // Not after anything of this database: `place` says so.
+                return Ok(Unit)
+            }
+            known.add(next)
+            for h in held {
+                sent.add(if topic.has(kv, p, h.last)? { 1 } else { 0 })
+            }
+            // A commit that comes late finds the position passed, and is
+            // refused.
+            topic.pass(kv, p, held[held.count - 1].last + 1)
+        }) {
+            Ok(_)  -> {}
+            Err(e) -> return Ok(Err(e))
+        }
+        if not known.all().isEmpty {
+            let kept = sent.all()
+            client.release([(topic.name, p, held.indexed().map({ (i, h) -> (h.first, kept[i] == 1) }))])[0]?
+        }
         return Ok(Ok(Unit))
     }
 
@@ -483,4 +912,18 @@ shared class Claimed() {
     }
 
     internal fun get(): HandedOver = h
+}
+
+shared class Ends() {
+    var some = List<Int>()
+
+    internal fun clear() {
+        some = []
+    }
+
+    internal fun add(n: Int) {
+        some.add(n)
+    }
+
+    internal fun all(): List<Int> = some
 }
