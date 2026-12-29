@@ -3302,6 +3302,7 @@ pub(crate) fn crashed(code: u32, pc: usize, fp: usize) {
     out(b")\n");
     trace::print_interrupted(pc, fp, &mut out);
     sys::write_stderr(&text[..len]);
+    flight::ended();
 }
 
 /// A failure of the runtime itself, with no source position.
