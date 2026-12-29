@@ -97,7 +97,7 @@ class Beside(let handover: Handover?, let joining: Joining, let answers: http.Li
     let scope = TaskScope()
 
     internal static fun start<S: Store>(db: S, nodes: StreamNodes?, asked: http.Listening?): Beside {
-        let joining = Joining.start(db)
+        let joining = Joining.start(db, warn = { print(it) })
         let b = Beside(if nodes == null { null } else { Handover.start(db, nodes) }, joining, asked)
         if asked != null {
             let app = joining.router()

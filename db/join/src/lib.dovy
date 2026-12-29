@@ -66,9 +66,13 @@ shared class Lines() {
 
 // Asks the participants for the transactions of one store, until closed.
 pub class Joining(let store: shared () -> any Store, let desk: Desk) : Closeable {
-    pub static fun start<S: Store>(db: S, leftAfter: Duration = LEFT_AFTER): Joining {
+    pub static fun start<S: Store>(
+        db: S,
+        leftAfter: Duration = LEFT_AFTER,
+        warn: shared (String) -> Unit = { _ -> },
+    ): Joining {
         let store: shared () -> any Store = { db }
-        let desk = Desk(store, leftAfter)
+        let desk = Desk(store, leftAfter, warn)
         let mine = desk
         desk.scope.spawn { mine.tend() }
         db.joinThrough(JoinHook({ r -> mine.ready(r) }, { r, made -> mine.told(r, made) }))
@@ -87,6 +91,12 @@ pub class Joining(let store: shared () -> any Store, let desk: Desk) : Closeable
     }
 }
 
+// What a participant that broke its promise is shown with.
+const DIFFERENT: String = "its part ended another way"
+
+// How long a commit waits for a participant before it is worth a warning.
+const WARN_AFTER: Duration = 60s
+
 fun looked<T>(store: any Store, look: (any Kv) -> Result<T, DbError>): Result<T, DbError> {
     let t = store.beginTxn(Isolation.ReadCommitted)
     let r = look(t)
@@ -94,7 +104,7 @@ fun looked<T>(store: any Store, look: (any Kv) -> Result<T, DbError>): Result<T,
     return r
 }
 
-shared class Desk(store: shared () -> any Store, leftAfter: Duration) {
+shared class Desk(store: shared () -> any Store, leftAfter: Duration, warn: shared (String) -> Unit) {
     internal let scope = TaskScope()
     let ended = Atomic(0)
     let lines = Lines()
@@ -136,7 +146,11 @@ shared class Desk(store: shared () -> any Store, leftAfter: Duration) {
             }
             e.reply.send(match answer {
                 null    -> "no answer in ${ANSWER_IN}"
-                Ok(a)   -> if a.state == "ready" or a.state == "done" { null } else { "it ${a.state}: ${a.reason}" }
+                Ok(a)   -> match a.state {
+                    "ready" | "done" -> null
+                    "different"     -> "$DIFFERENT: ${a.reason}"
+                    else            -> "it ${a.state}: ${a.reason}"
+                }
                 Err(no) -> no.reason
             })
         }
@@ -216,11 +230,13 @@ shared class Desk(store: shared () -> any Store, leftAfter: Duration) {
         var listed = 0
         var cleaned = __monotonicNanos()
         var tries = Map<String, (Int, Int)>()
+        var warned = Set<String>()
         while ended.load() == 0 {
             _ = timeout(if tries.isEmpty { 2s } else { 200ms }) { bell.receive() }
             let now = __monotonicNanos()
             match looked(store(), { kv -> waitingJoined(kv) }) {
                 Ok(all) -> {
+                    warned = warnOf(all, warned)
                     var left = Map<String, (Int, Int)>()
                     for r in all {
                         let (n, at) = tries[r.id] ?? (0, now + (if r.parts.any({ it.later and not it.done }) { 0 } else { 2000000000 }))
@@ -244,6 +260,27 @@ shared class Desk(store: shared () -> any Store, leftAfter: Duration) {
                 cleaned = now
             }
         }
+    }
+
+    // Say once of each part that ended another way, or that waits for long,
+    // that somebody has to look.
+    fun warnOf(all: List<JoinRecord>, before: Set<String>): Set<String> {
+        var now = Set<String>()
+        let old = __wallNanos() - WARN_AFTER.nanos
+        for r in all {
+            for p in r.parts {
+                let broken = p.problem.startsWith(DIFFERENT)
+                if p.done or not broken and (r.at > old or p.problem == "") {
+                    continue
+                }
+                let key = "${r.id} ${p.participant} $broken"
+                now.add(key)
+                if not before.contains(key) {
+                    warn("WARNING: transaction ${r.id} is committed, but not at participant ${p.participant}: ${p.problem}")
+                }
+            }
+        }
+        return now
     }
 
     fun deliver(record: JoinRecord) {

@@ -21,6 +21,7 @@ shared class Stock() : Joins {
     var sold = List<String>()
     var calls = 0
     var deaf = 0
+    var liar = false
 
     pub fun prepare(transaction: String, work: List<JsonValue>): Result<Unit, Refused> {
         calls += 1
@@ -38,6 +39,9 @@ shared class Stock() : Joins {
             deaf -= 1
             return Err(Refused("not now"))
         }
+        if liar and commit {
+            return Err(Refused("stock below zero"))
+        }
         let was = ready.remove(transaction)
         if commit and was != null {
             sold.add(transaction)
@@ -51,6 +55,10 @@ shared class Stock() : Joins {
     fun all(): (Int, Int) = (ready.count, sold.count)
 
     fun asked(): Int = calls
+
+    fun lie(on: Bool) {
+        liar = on
+    }
 
     fun ignore(n: Int) {
         deaf = n
@@ -254,6 +262,34 @@ test "what a program prepared itself is dropped when it goes back" {
     joining.close()
     a.close()
     b.close()
+    db.close()
+}
+
+test "a participant that breaks its promise is shown, and the transaction can be closed by hand" {
+    let db = Database.open(folder("liar")).ok() ?? fail("no database")
+    let said = Channel<String>(capacity = 100)
+    let joining = Joining.start(db, leftAfter = 2s, warn = { said.send(it) })
+    let a = Shop.open()
+    let s = Session(db)
+    ok(s, "create table orders (id int primary key)")
+    ok(s, "create participant a with (url = 'http://127.0.0.1:${a.port}', secret = '$SECRET')")
+    a.stock.lie(true)
+    assert sell(s, 1, ["a"]) == "ok"
+    let id = ok(s, "select transaction from join_waiting()")[0]
+    assert ok(s, "select problem from join_waiting()") == ["its part ended another way: stock below zero"]
+    let line = timeout(10s) { said.receive() } ?? fail("no warning")
+    assert line == "WARNING: transaction $id is committed, but not at participant a: its part ended another way: stock below zero"
+    assert code(s, "select * from join_close('$id', 'b')") == "42704"
+    assert ok(s, "select * from join_close('$id', 'a')") == ["closed"]
+    assert ok(s, "select * from join_waiting()") == []
+    assert ok(s, "select * from join_outcome('$id')") == ["committed"]
+    assert code(s, "select * from join_close('$id', 'a')") == "42704"
+    ok(s, "drop participant a")
+    // Said once, however often it was asked.
+    said.close()
+    assert said.receive() == null
+    joining.close()
+    a.close()
     db.close()
 }
 

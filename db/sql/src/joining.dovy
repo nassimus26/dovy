@@ -12,13 +12,14 @@
 import dovydb
 import dovydb.*
 
-internal enum JoinStep { Join, Outcome, Waiting, Participants }
+internal enum JoinStep { Join, Outcome, Waiting, Close, Participants }
 
 internal fun joinFunction(name: String): JoinFunction? {
     let step = match name {
         "join_transaction"  -> JoinStep.Join
         "join_outcome"      -> JoinStep.Outcome
         "join_waiting"      -> JoinStep.Waiting
+        "join_close"        -> JoinStep.Close
         "join_participants" -> JoinStep.Participants
         else                -> return null
     }
@@ -33,6 +34,7 @@ internal class JoinFunction(internal name: String, internal step: JoinStep) : Ta
         return match step {
             JoinStep.Join         -> [Column("join_transaction", text)]
             JoinStep.Outcome      -> [Column("join_outcome", text)]
+            JoinStep.Close        -> [Column("join_close", text)]
             JoinStep.Waiting      -> [
                 Column("transaction", text),
                 Column("participant", text),
@@ -65,6 +67,15 @@ internal class JoinFunction(internal name: String, internal step: JoinStep) : Ta
                     dovydb.Outcome.Aborted   -> "aborted"
                     dovydb.Outcome.Undecided -> "undecided"
                 })]])
+            }
+            JoinStep.Close        -> {
+                argCount(name, args, 2, 2)?
+                let id = argText(name, args, 0)?
+                let who = argText(name, args, 1)?
+                if not closeJoined(kv, id, who)? {
+                    return Err(DbError(DbErrorKind.Schema, "no commit of transaction $id waits for participant \"$who\"", "42704"))
+                }
+                return Ok([[Datum.S("closed")]])
             }
             JoinStep.Waiting      -> {
                 argCount(name, args, 0, 0)?

@@ -318,6 +318,22 @@ pub fun keepAnswers(store: any Store, id: String, answers: List<(String, String?
         Ok(Unit)
     })
 
+// Somebody looked, and put right what `participant` has of `id`: it is not
+// told of the commit any more. False when it does not wait for that.
+pub fun closeJoined(kv: any Kv, id: String, participant: String): Result<Bool, DbError> {
+    kv.kvLock(joinKey(id))?
+    let r = joinRecord(kv, id)? ?? return Ok(false)
+    if r.aborted or not r.parts.any({ it.participant == participant and not it.done }) {
+        return Ok(false)
+    }
+    let now = r.copy(parts = r.parts.map({ if it.participant == participant { it.copy(done = true, problem = "closed by hand") } else { it } }))
+    kv.kvPut(joinKey(id), json.encode(now).bytes())?
+    if now.done {
+        kv.kvDelete(waitingKey(id))?
+    }
+    return Ok(true)
+}
+
 // Forget the outcomes everybody has known for long; how many.
 pub fun cleanJoined(store: any Store): Result<Int, DbError> {
     let look = store.beginTxn(Isolation.ReadCommitted)

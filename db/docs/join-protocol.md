@@ -41,7 +41,7 @@ Each call is a `POST` of a JSON object to `/dovy-join/v1/<name>`, answered with 
 5. Readers do not see a prepared part.
 6. `list` names every part that is prepared and not finished.
 
-`different` is for one case: somebody finished the part by hand, the other way. Dovy-DB then shows it to its administrator.
+`different` is for one case: somebody finished the part by hand, the other way. Dovy-DB then shows it to its administrator, and goes on asking until the participant answers `done` or a person closes the transaction.
 
 ## Signatures
 

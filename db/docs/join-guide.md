@@ -25,10 +25,17 @@ The order is paid and the warehouse has done its work, or neither. If the wareho
 |---|---|
 | See what is not confirmed yet | `select * from join_waiting()` |
 | Know how a transaction ended | `select * from join_outcome('dovy-...')` |
+| Close one by hand, once you put its product right | `select * from join_close('dovy-...', 'warehouse')` |
 | See the participants | `select * from join_participants()` |
 | Commit without waiting for one | `create participant mail with (..., delivery = 'later')` |
 
 With `later`, the commit does not wait. Dovy-DB keeps the work and delivers it until the participant takes it. Choose it only for work that cannot be refused.
+
+### When a product fails after it said ready
+
+Its rules are checked before it says ready, so the end has nothing left to break. If it stops, or its disk is full, its part is only late: Dovy-DB asks again until it is done.
+
+If it answers that its part ended another way, a promise was broken: a fault in it, or someone undid the part by hand. Dovy-DB's rows stay committed. The server's log says so once (`WARNING: transaction ...`), and `join_waiting()` shows it with the reason. Put the other product right, then close the transaction with `join_close`.
 
 ## PostgreSQL
 
