@@ -902,3 +902,140 @@ test "a replica that moves keeps the records in tiered storage readable" {
     assert consumeAll(r, "moved-readers", "moved", 310) == 310
     stopAll(r)
 }
+
+internal fun copyTree(from: String, to: String) {
+    _ = fs.createDir(to, parents = true)
+    for name in fs.list(from).ok() ?? fail("list $from") {
+        if fs.isDirectory("$from/$name") {
+            copyTree("$from/$name", "$to/$name")
+        } else {
+            _ = fs.writeBytes("$to/$name", fs.readBytes("$from/$name").ok() ?? fail("read $name")).ok() ?? fail("write $name")
+        }
+    }
+}
+
+// Node `i` of a ring started again in `dir`, where it kept its data.
+internal fun again(r: Ring, i: Int, dir: String, options: StreamOptions): (Database, StreamServer) {
+    var peers = List<RaftPeer>()
+    for k in 0..<r.nodes.count {
+        peers.add(RaftPeer(k + 1, r.nodes[k].node))
+    }
+    let db = Database.open("$dir/db").ok() ?? fail("db $i")
+    let s = StreamServer.startCluster(db, r.nodes[i], i + 1, peers, dir, options, config = RaftConfig(seed = i + 1)).ok() ?? fail("start $i")
+    return (db, s)
+}
+
+test "a node that stops after its Raft log took a snapshot, before its records did, gets them at the next start" {
+    let options = StreamOptions(defaultReplicas = 3, snapshotEvery = 5)
+    let name = "hole-${__wallNanos()}"
+    let r = ring(name, options = options)
+    let admin = mustOk(Admin.open(base(r)))
+    mustOk(admin.createTopic("t", 1, replication = 3))
+    admin.close()
+    assert soon({ r.servers.any({ it.leads("t", 0) }) })
+    assert soon({ r.servers.all({ it.replicas("t", 0).count == 3 }) })
+    var x = 0
+    for i in 0..2 {
+        if not r.servers[i].leads("t", 0) and not r.servers[i].coordinates {
+            x = i
+        }
+    }
+    var settings = base(r, skip = x)
+    settings["linger.ms"] = "0"
+    let producer = mustOk(Producer.open(settings))
+    for i in 0..<3 {
+        _ = mustOk(producer.send("t", "rec $i", partition = 0))
+    }
+    assert soon({ r.servers[x].logEnd("t", 0) == 3 })
+    // Its records as they are now, for later.
+    r.servers[x].close()
+    r.dbs[x].close()
+    let found = (fs.list(".dovy-build").ok() ?? fail("list")).filter({ it.startsWith("stream-cluster-$name-$x-") })
+    let dir = ".dovy-build/${found[0]}"
+    copyTree("$dir/db", "$dir/before")
+    let (db1, s1) = again(r, x, dir, options)
+    for i in 3..<20 {
+        _ = mustOk(producer.send("t", "rec $i", partition = 0))
+    }
+    assert soon({ s1.logEnd("t", 0) == 20 })
+    sleep(500ms)
+    s1.close()
+    db1.close()
+    // The Raft log starts at a snapshot now, and the records are older.
+    _ = fs.rename("$dir/db", "$dir/after").ok() ?? fail("rename")
+    _ = fs.rename("$dir/before", "$dir/db").ok() ?? fail("rename")
+    let (db2, s2) = again(r, x, dir, options)
+    assert soon({ s2.logEnd("t", 0) == 20 })
+    for i in 20..<25 {
+        _ = mustOk(producer.send("t", "rec $i", partition = 0))
+    }
+    assert soon({ s2.logEnd("t", 0) == 25 })
+    producer.close()
+    s2.close()
+    db2.close()
+    for i in 0..2 {
+        if i != x {
+            stopNode(r, i)
+        }
+    }
+    r.nodes[x].close()
+}
+
+test "entries of a stay that ended do not reach the partition's next copy" {
+    let r = ring("stay", options = StreamOptions(defaultReplicas = 2))
+    let admin = mustOk(Admin.open(base(r)))
+    mustOk(admin.createTopic("t", 1, replication = 2))
+    admin.close()
+    assert soon({ r.servers.any({ it.leads("t", 0) }) })
+    addTo(r, "t", 20)
+    assert soon({ r.servers.all({ it.replicas("t", 0).count == 2 }) })
+    let holders = r.servers[0].replicas("t", 0)
+    let mover = r.servers[holders[0] - 1]
+    let out = holders[1]
+    let other = 6 - holders[0] - out
+    let b = r.servers[out - 1].broker
+    let link = b.link() ?? fail("a cluster")
+    let p = b.topics.get("t")?.partitions?.first ?? fail("the partition")
+    assert soon({ r.servers[out - 1].logEnd("t", 0) == 20 })
+    let had = link.state.appliedOf(p.group)
+    assert mover.moveReplica("t", 0, out, other).ok() == true
+    assert soon({ link.state.appliedOf(p.group) == 0 })
+    // One was still on its way when the node gave the partition up.
+    let late = Committed(p.group, had + 1, binary.encode(PartCommand.Trim(20)))
+    applyEntry(b, link, link.state, late)
+    assert link.state.appliedOf(p.group) == 0
+    assert p.logEnd == 0 and p.localStart == 0
+    assert keysOf(b.db, "t", 0).isEmpty
+    // The next stay replays the whole log, and goes on after it.
+    assert mover.moveReplica("t", 0, other, out).ok() == true
+    addTo(r, "t", 5)
+    assert soon({ r.servers[out - 1].logEnd("t", 0) == 25 })
+    assert p.localStart == 0
+    assert link.state.appliedOf(p.group) > had
+    stopAll(r)
+}
+
+test "a copy that starts anew takes entries from its first on, or from a snapshot" {
+    let s = ClusterState()
+    assert s.begin(7, 3)
+    s.reached(7, 3)
+    assert not s.leave(7)
+    s.done(7)
+    assert s.leave(7)
+    // Twice in a row, with nothing applied in between.
+    assert s.leave(7)
+    assert not s.begin(7, 4)
+    assert s.begin(7, 2)
+    s.reached(7, 2)
+    s.done(7)
+    assert s.begin(7, 3)
+    s.done(7)
+    // A snapshot cut short: what came after it is of the earlier stay.
+    s.replacing(7, 40)
+    s.forget(7)
+    assert s.leave(7)
+    assert not s.begin(7, 41)
+    s.replacing(7, 60)
+    s.reached(7, 60)
+    assert s.begin(7, 61)
+}
