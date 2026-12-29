@@ -84,21 +84,28 @@ pub value MultiMap<K: Hash, V>(
     }
 
     /// Removes the values under `key` that `remove` accepts and returns
-    /// how many; the key goes when none is left.
+    /// how many; the key goes when none is left. It fails when `remove`
+    /// itself changes the values of `key`.
     pub mut fun removeWhere(key: K, remove: (V) -> Bool): Int {
         let at = index[key] ?? return 0
-        var l = lists[at]
-        lists[at] = []
-        let before = l.count
-        l.removeWhere(remove)
-        total -= before - l.count
-        if l.isEmpty {
+        let before = lists[at]
+        let kept = before.filter { not remove(it) }
+        // As `before` holds the values, a change is made to another block.
+        require(
+            index[key] == at and __address(lists[at]) == __address(before),
+            "the values of a key were changed while `removeWhere` read them",
+        )
+        let gone = before.count - kept.count
+        if gone == 0 {
+            return 0
+        }
+        total -= gone
+        if kept.isEmpty {
             index.remove(key)
             free.add(at)
-        } else {
-            lists[at] = l
         }
-        return before - l.count
+        lists[at] = kept
+        return gone
     }
 
     /// Replaces the values of `key`; an empty list removes it.

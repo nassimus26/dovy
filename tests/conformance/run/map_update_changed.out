@@ -1,0 +1,42 @@
+nothing, key 5: 1005, 6 entries, whole: true
+  then 50, whole: true
+clear, key 5: 1005, 1 entries, whole: true
+  then 50, whole: true
+same key, key 5: 1005, 6 entries, whole: true
+  then 50, whole: true
+removed, key 5: 1005, 6 entries, whole: true
+  then 50, whole: true
+grown, key 5: 1005, 806 entries, whole: true
+  then 850, whole: true
+replaced, key 5: 1005, 2 entries, whole: true
+  then 50, whole: true
+turned over, key 5: 1005, 7 entries, whole: true
+  then 50, whole: true
+nested, key 5: 1005, 6 entries, whole: true
+  then 50, whole: true
+nothing, new: 1000, 7 entries, whole: true
+  then 51, whole: true
+clear, new: 1000, 1 entries, whole: true
+  then 51, whole: true
+same key, new: 1000, 7 entries, whole: true
+  then 51, whole: true
+removed, new: 1000, 7 entries, whole: true
+  then 51, whole: true
+grown, new: 1000, 807 entries, whole: true
+  then 851, whole: true
+replaced, new: 1000, 2 entries, whole: true
+  then 51, whole: true
+turned over, new: 1000, 7 entries, whole: true
+  then 51, whole: true
+nested, new: 1000, 7 entries, whole: true
+  then 51, whole: true
+[6: outer, 7: outer, 8: outer], 3 entries, 5 evicted
+the values of a key were changed while `removeWhere` read them
+[a: [0, 1, 2, 3, 4, 5, 9]], 7
+the values of a key were changed while `removeWhere` read them
+[b: [1], c: [2]], 2
+the values of a key were changed while `removeWhere` read them
+[a: [0, 1, 2, 3, 4, 5, 9]], 7
+1
+0 6
+[c: [2], d: [1]], 2; [a: [9]], 1

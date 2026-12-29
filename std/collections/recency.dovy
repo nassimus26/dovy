@@ -86,6 +86,10 @@ pub value RecencyMap<K: Hash, V>(
             let v = vs[oldest]
             removeAt(oldest)
             evicted(k, v)
+            // `onEvict` may have changed this map, even put the key.
+            if index.containsKey(key) {
+                return put(key, value)
+            }
         }
         let at = ks.count
         ks.add(key)

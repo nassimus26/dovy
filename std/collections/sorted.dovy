@@ -1244,16 +1244,28 @@ pub value SortedMultiMap<K, V>(map: SortedMap<K, List<V>> = SortedMap(), total: 
     }
 
     /// Removes the values under `key` that `remove` accepts and returns
-    /// how many; the key goes when none is left.
+    /// how many; the key goes when none is left. It fails when `remove`
+    /// itself changes the values of `key`.
     pub mut fun removeWhere(key: K, remove: (V) -> Bool): Int {
-        var l = map.remove(key) ?? return 0
-        let before = l.count
-        l.removeWhere(remove)
-        total -= before - l.count
-        if not l.isEmpty {
-            map[key] = l
+        let before = map[key] ?? return 0
+        let kept = before.filter { not remove(it) }
+        // As `before` holds the values, a change is made to another block.
+        let now = map[key]
+        require(
+            now != null and __address(now) == __address(before),
+            "the values of a key were changed while `removeWhere` read them",
+        )
+        let gone = before.count - kept.count
+        if gone == 0 {
+            return 0
         }
-        return before - l.count
+        total -= gone
+        if kept.isEmpty {
+            _ = map.remove(key)
+        } else {
+            map[key] = kept
+        }
+        return gone
     }
 
     /// Removes every element.

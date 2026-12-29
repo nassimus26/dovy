@@ -2748,7 +2748,8 @@ pub value Map<K: Hash, V>(
     /// The map holds the value while `change` runs, so a list changed
     /// there is copied first. To add to a list a map holds, leave another
     /// in its place: `var l = m[k] ?? []`, `m[k] = []`, `l.add(x)`,
-    /// `m[k] = l`.
+    /// `m[k] = l`. When `change` changes this map itself, through the
+    /// object that holds it, the result is stored in the map as it is then.
     pub mut fun update(key: K, change: (V?) -> V) {
         if slots.count == 0 {
             rebuild()
@@ -2760,7 +2761,14 @@ pub value Map<K: Hash, V>(
             if slotValue >> 32 == liveTag {
                 let at = slotValue & 4294967295
                 if pairs[at].0 == key {
-                    pairs.__setSecond(at, change(pairs[at].1))
+                    let value = change(pairs[at].1)
+                    // `change` may have changed this map: when the slot no
+                    // longer leads to the key, its entry is looked for again.
+                    if slots.count == 0 or slots.__masked(i) != slotValue or pairs[at].0 != key {
+                        _ = put(key, value, true)
+                        return
+                    }
+                    pairs.__setSecond(at, value)
                     return
                 }
             } else if slotValue == 0 {
@@ -2771,6 +2779,13 @@ pub value Map<K: Hash, V>(
         let value = change(null)
         if key != key {
             fail("NaN cannot be a key of a Map or Set")
+        }
+        // `change` may have changed this map, even added the key: the slots
+        // from the key's first one are empty from `i` on, as they were, or
+        // its place is looked for again.
+        if slots.count == 0 or not isAbsent(key, liveTag, i) {
+            _ = put(key, value, true)
+            return
         }
         // Room is looked at only when an entry is added: a key that is
         // found pays nothing for it.
@@ -2787,6 +2802,21 @@ pub value Map<K: Hash, V>(
             entryLive.add(true)
         }
         live += 1
+    }
+
+    // Whether the search for `key`, which has no entry, ends at slot `end`.
+    fun isAbsent(key: K, liveTag: Int, end: Int): Bool {
+        var i = mapStart(liveTag)
+        while true {
+            let slotValue = slots.__masked(i)
+            if slotValue == 0 {
+                return i == end
+            }
+            if slotValue >> 32 == liveTag and pairs[slotValue & 4294967295].0 == key {
+                return false
+            }
+            i = (i + 1) & 4611686018427387903
+        }
     }
 
     /// Removes the entry for `key` and returns its value, or null.
