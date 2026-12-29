@@ -263,7 +263,7 @@ Engine features of Dovy-DB, a small package on top, and Dovy-Cache as its second
 | ✅ | Dovy-Cache as the second backend; queues and caches on nodes of their own | 100% | 13% |
 | ✅ | Benchmarks against PostgreSQL and Redis: a job queue, a cache with a time to live, a hot counter, [published](../bench/results/2026-12-24-jobs-vs-postgres-redis-linux-arm64.md) with the cases Dovy loses | 100% | 10% |
 
-### Phase 7. Version 0.6: ready to use: 90%
+### Phase 7. Version 0.6: ready to use: 98%
 
 | | Item | Done | Weight |
 |---|---|---|---|
