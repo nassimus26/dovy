@@ -9,7 +9,7 @@
 import dovydb.{Database}
 import fs
 import cluster
-import cluster.{Cluster, ClusterConfig}
+import cluster.{Cluster, ClusterConfig, Node}
 import cluster.consensus.{RaftPeer, RaftConfig}
 import kafka.{Producer, Consumer, Admin, Outgoing, KafkaError}
 
@@ -155,6 +155,30 @@ test "a topic replicated on three brokers serves producers and a consumer group"
     for i in 0..<3 {
         stopNode(r, i)
     }
+}
+
+test "a broker names a live controller before the cluster has a leader" {
+    // One node of three runs: the metadata group has no leader.
+    let on = cluster.join(ClusterConfig(name = "alone-1", labels = streamLabels(1))).ok() ?? fail("node 1")
+    let peers = [RaftPeer(1, on.node), RaftPeer(2, Node("alone-2", "127.0.0.1", 1)), RaftPeer(3, Node("alone-3", "127.0.0.1", 2))]
+    let (db, server) = startNode("alone", 0, on, peers, StreamOptions())
+    assert not server.coordinates
+    let ask = Writer()
+    writeMetadataRequest(ask, 9, MetadataRequest(topics = null))
+    let told = readMetadataResponse(Reader(server.call(API_METADATA, 9, ask.toBytes()) ?? fail("no answer"), 0), 9)
+    assert told.controllerId == 1
+    assert told.brokers.any({ it.nodeId == told.controllerId })
+    let describe = Writer()
+    writeDescribeClusterRequest(describe, 0, DescribeClusterRequest())
+    let described = readDescribeClusterResponse(Reader(server.call(API_DESCRIBE_CLUSTER, 0, describe.toBytes()) ?? fail("no answer"), 0), 0)
+    assert described.controllerId == 1
+    // Nor does it name a leader that has not told its address.
+    let brokers = [BrokerAddress(1, "h1", 9092), BrokerAddress(2, "h2", 9092)]
+    assert controllerOf(brokers, 1, 2) == 2
+    assert controllerOf(brokers, 1, 3) == 1
+    server.close()
+    on.close()
+    db.close()
 }
 
 test "losing a partition's leader moves it to another replica, and nothing acknowledged is lost" {
