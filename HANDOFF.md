@@ -5937,3 +5937,14 @@ project, under 90 forks, 90 watchers or 225 stars. Revisit then.
   incremental check (one fiber, no task, no `unsafe`), the change from plain to
   atomic counts, the stacks given back, the allocator while allocations are
   sampled.
+- **Tools for AI agents** (24.5): package `packages/mcp` (`tools.dovy`: what is
+  offered, no protocol; `lib.dovy`: the protocol, HTTP and stdio). Not
+  published. It was checked with the official Python client, revisions
+  2026-07-28 and 2025-11-25, on both transports. It compiles with 0.5.4,
+  where reflection leaves out wrapped methods (`@Auth`, `@Transactional`);
+  repaired after it (`reflected_methods`, `reflectedMethods`,
+  `run/reflect_wrapped`). Reflection does not give a parameter's constraints
+  or its default, so the first are missing from a tool's schema and the
+  second is refused. A parameter that can hold a `Principal` or a `Request`,
+  and `@Allow`, `@Body`, `@Validated` and `@RequestHeader`, are refused too:
+  `the_mcp_package_refuses_what_an_agent_must_not_give`.
