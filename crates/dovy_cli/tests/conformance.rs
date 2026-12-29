@@ -204,10 +204,16 @@ fn run_suite(mode: Mode) {
         let built = dovy_with_input(&dir, &build, None, env);
         // What `dovy run` would show of the build: its warnings, not the
         // line naming the executable, nor that the system's linker crashed
-        // and another linked the program (GNU ld on the Arm runner).
+        // and another linked the program (GNU ld on the Arm runner), nor
+        // that the MIR verifier, which only some builds run, gave up on a
+        // large function.
         let build_err: String = text(&built.stderr)
             .lines()
-            .filter(|l| !l.starts_with("Built ") && !l.starts_with("warning: the linker crashed (signal "))
+            .filter(|l| {
+                !["Built ", "warning: the linker crashed (signal ", "warning: the MIR verifier stopped after "]
+                    .iter()
+                    .any(|note| l.starts_with(note))
+            })
             .map(|l| format!("{l}\n"))
             .collect();
         let args: Vec<&str> = extra.lines().collect();
