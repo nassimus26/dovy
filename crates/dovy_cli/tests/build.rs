@@ -1932,6 +1932,90 @@ fn the_service_packages_pass_their_tests() {
     }
 }
 
+/// Tools for agents (chapter 24.5): what an agent would say of who calls,
+/// and what only a route checks, does not compile as a tool.
+#[test]
+fn the_mcp_package_refuses_what_an_agent_must_not_give() {
+    let mcp = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/mcp").canonicalize().unwrap();
+    let manifest =
+        format!("[package]\nname = \"shop\"\n\n[dependencies]\nmcp = {{ path = {:?} }}\n", mcp.display().to_string());
+    let who = Some("a parameter of a tool holds a `Principal`");
+    let route = |a: &str| format!("`S.tried` cannot be a tool: `@{a}` on `p` is for a route");
+    let (header, body, group) = (route("RequestHeader"), route("Body"), route("Validated"));
+    let cases = [
+        ("", "p: Principal", who),
+        ("", "p: Principal?", who),
+        ("", "p: List<Principal>", who),
+        ("", "p: Map<String, Order>", who),
+        ("", "p: Kept", who),
+        ("", "p: Later", who),
+        ("", "p: Asked?", who),
+        ("", "p: Held", who),
+        ("", "p: Box<Principal>", who),
+        ("", "p: Request?", Some("a parameter of a tool holds a `Request`")),
+        ("", "@RequestHeader(\"X-User\") p: String", Some(header.as_str())),
+        ("", "@Body p: Box<Int>", Some(body.as_str())),
+        ("", "@Validated(OnCreate) p: Box<Int>", Some(group.as_str())),
+        ("@Allow(rule = \"even\")", "p: Int", Some("`@Allow` is checked on a route only")),
+        ("", "p: Tree, q: Box<List<String>>, r: Instant?, s: JsonValue?", None),
+    ];
+    std::thread::scope(|scope| {
+        for part in cases.chunks(4) {
+            let manifest = &manifest;
+            scope.spawn(move || {
+                for (above, params, refused) in part {
+                    let tmp = tempfile::tempdir().unwrap();
+                    let main = format!(
+                        r#"import http.{{Request}}
+import json.{{JsonValue}}
+import mcp.{{McpServer, Tool}}
+import security.{{Allow, Principal}}
+import time.{{Instant}}
+
+type Admin = Principal where it.id.byteCount > 3
+value Order(name: String, by: Principal?, parts: List<Order>)
+value Held(by: Admin)
+value Tree(name: String, kids: List<Tree>)
+value Box<T>(x: T)
+class Kept(by: Principal, pub n: Int)
+@Derive(Json)
+class Later(pub n: Int) {{
+    var by: Principal? = null
+    pub fun who(): String = by?.id ?? ""
+}}
+enum Asked {{
+    By(who: Principal)
+    Nobody
+}}
+const OnCreate: Group = Group("create")
+
+fun even(who: Principal, p: Int): Bool = p % 2 == 0
+
+shared class S() {{
+    {above}
+    @Tool("Tries")
+    pub fun tried({params}): Int = 1
+}}
+
+fun main() {{
+    print(McpServer("x").offer(S()).toolNames)
+}}
+"#
+                    );
+                    write_tree(tmp.path(), &[("dovy.toml", manifest), ("src/main.dovy", &main)]);
+                    let o = dovy(tmp.path(), &["check"]);
+                    match refused {
+                        Some(said) => {
+                            assert!(!o.status.success() && stderr(&o).contains(said), "{params}: {}", stderr(&o))
+                        }
+                        None => assert!(o.status.success(), "{params}: {}", stderr(&o)),
+                    }
+                }
+            });
+        }
+    });
+}
+
 /// `[modules]` (chapter 12.3): a module imports the modules it lists, and
 /// only their own package; the root package and tests import anything.
 #[test]

@@ -4,6 +4,7 @@
 import http.{Headers, Request, Response}
 import json
 import json.{JsonValue}
+import web.{HttpStatus}
 
 type Units = Int where it >= 0
 
@@ -175,4 +176,22 @@ test "two tools of one name stop the program" {
         Err(e) -> e.message
     }
     assert failed.startsWith("two tools are named `unitsOf`")
+}
+
+shared class Failing() {
+    @Tool("Fails with a text")
+    pub fun text(): Result<Int, String> = Err("no table users at 10.0.0.1")
+
+    @Tool("Fails with a status")
+    pub fun status(code: Int): Result<Int, HttpStatus> = Err(HttpStatus(code, "item 7"))
+}
+
+test "the text of an error nobody meant for the agent stays in the log" {
+    let s = McpServer("x").offer(Failing())
+    fun said(name: String, args: String): String =
+        send(s, "tools/call", "\"name\":\"$name\",\"arguments\":$args").body.decodeUtf8() ?? ""
+    assert said("text", "{}").contains("the tool failed")
+    assert not said("text", "{}").contains("users")
+    assert said("status", "{\"code\":404}").contains("item 7")
+    assert not said("status", "{\"code\":503}").contains("item 7")
 }

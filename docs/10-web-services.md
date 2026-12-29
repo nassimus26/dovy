@@ -1043,18 +1043,39 @@ shared class Stock() {
 fun main(): Result<Unit> {
     let stock = Stock()
     let agents = McpServer("shop").offer(stock)
-    Server(port = 8080).serve(stock.router().include(agents.router()))?
+    Server(host = "127.0.0.1", port = 8080).serve(stock.router().include(agents.router()))?
     return Ok(())
 }
 ```
 
-`GET /items/plumbus/stock` answers a browser, and agents find both tools at `/mcp`. The names, the parameters and the result are described from the types. An agent reads the message of a `ToolError`; any other error is only "the tool failed", and the details go to your log.
+`GET /items/plumbus/stock` answers a browser, and agents find both tools at `/mcp`. The names, the parameters and the result are described from the types.
+
+**Who can call the tools.** Everyone who can reach the server: this example asks for no sign-in, and `host = "127.0.0.1"` keeps it to your own computer. Without `host`, the whole network can call them. Before you open it, ask for a sign-in:
+
+```kotlin dovy no-run
+let app = Security([bearer(tokens)]).protect(Routes().add(stock).with(agents, Rule.signedIn()))
+Server(port = 8080).serve(app)?
+```
+
+- Each route of the service then says who may call it, with `@Auth` or `@Public`. A controller that does so keeps what changes, such as `units`, in a `shared class` of its own.
+- `@Auth` on a method that a tool calls is then checked for the agent's caller.
+- `@Allow` is checked on routes only, so a tool must not call a method that relies on it.
+- The agent never says who calls: a parameter that holds a `Principal` or a `Request`, at any depth, does not compile. Read `Principal.current()` in the method.
+- A web page on another site needs its address in `McpServer("shop", origins = ["https://app.example.com"])`, and in `Security(..., defences = Defences(cors = Cors(["https://app.example.com"])))`.
+
+**What the agent reads.** The message of a `ToolError`, a constraint that does not hold, and what a route would answer with a status under 500. Any other error, a text in `Err("...")` included, is only "the tool failed", and the details go to your log. A result is written as a route writes it: `@Hidden` fields are in it, and `@Skip` leaves a field out.
+
+**A route that is a tool too.** `@Body`, `@Validated` and `@RequestHeader` do not go on a method marked `@Tool`, since the route's own checks would not run for an agent. Give the tool a method of its own.
 
 For an agent that starts your program itself, call `agents.serveStdio()` instead of serving, and print nothing else.
 
-To ask for a sign-in, serve `Security([bearer(tokens)]).protect(Routes().add(stock).with(agents, Rule.signedIn()))`. `@Auth` on a method that a tool calls is then checked for that caller. `@Allow` is checked on routes only, so a tool must not call a method that relies on it.
+**Test which tools are offered.** With Dovy 0.5.4, a method that has both `@Tool` and an annotation such as `@Auth` or `@Transactional` is not offered, and nothing stops the program. Put `@Tool` on a method that calls the other one, and keep a test with the list you expect:
 
-With Dovy 0.5.4, a method that has both `@Tool` and an annotation such as `@Auth` or `@Transactional` is not offered. `agents.toolNames` lists the tools that are; put `@Tool` on a method that calls the other one.
+```kotlin dovy no-run
+test "the tools offered to agents" {
+    assert McpServer("shop").offer(Stock()).toolNames == ["unitsOf", "reserve"]
+}
+```
 
 ## Pitfalls
 
