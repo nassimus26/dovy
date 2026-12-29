@@ -269,9 +269,19 @@ try:
     q = c.cursor()
     end = time.time() + 60
     while True:
-        q.execute("select partition, next, handed_over, problem from topic_partitions('order_events')")
-        state = q.fetchall()
-        c.commit()
+        try:
+            q.execute("select partition, next, handed_over, problem from topic_partitions('order_events')")
+            state = q.fetchall()
+            c.commit()
+        except psycopg.Error:
+            # A range of the cluster has no leader yet, or moves.
+            if time.time() > end + 60:
+                raise
+            time.sleep(0.5)
+            c.close()
+            c = connect()
+            q = c.cursor()
+            continue
         if all(n == h for _, n, h, _ in state):
             break
         if time.time() > end:
