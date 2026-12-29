@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+import time.{Instant}
 import fs
 import sync.{Atomic}
 
@@ -162,28 +163,33 @@ test "a folder that is replaced by a link at any moment leads nowhere" {
     let over = Atomic(false)
     let swaps = async {
         // `a` is the folder, then the link, then the folder.
-        for _ in 0..<300 {
+        while not over.load() {
             _ = fs.rename(fs.join(at, "in/a"), fs.join(at, "in/b"))
             _ = fs.rename(fs.join(at, "in/link"), fs.join(at, "in/a"))
             _ = fs.rename(fs.join(at, "in/a"), fs.join(at, "in/link"))
             _ = fs.rename(fs.join(at, "in/b"), fs.join(at, "in/a"))
         }
-        over.store(true)
     }
     let s = lent(at)
     let root = firstFolder(s)
     var read = 0
-    while not over.load() {
+    // Until both were met often: the file, and the link in its place.
+    var refused = 0
+    let end = Instant.now() + 20s
+    while (read < 20 or refused < 200) and Instant.now() < end {
         let file = openedAt(s, root, "a/secret")
         if file.handleKind() == descriptor {
             let got = asked(s, "wasi:filesystem/types", "[method]descriptor.read", [file, Value.Int(100), Value.Int(0)])
             assert "$got" == "${Value.Ok(Value.Tuple([Value.Bytes("mine".bytes()), Value.Bool(false)]))}"
             read += 1
             s.drop(file.id())
+        } else {
+            refused += 1
         }
         _ = openedAt(s, root, "a/new", ["create"], ["write"])
         _ = ofFile(s, "[method]descriptor.create-directory-at", [root, Value.String("a/folder")])
     }
+    over.store(true)
     await swaps
     assert read > 0
     assert fs.list(fs.join(at, "out"))? == ["secret"]
