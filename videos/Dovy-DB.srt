@@ -39,277 +39,285 @@ Search, background jobs, live queries and hot backups are built in too.
 Every kind of data. One transaction. Any number of machines.
 
 11
-00:00:38,433 --> 00:00:40,274
-So one question can cross them all.
+00:00:37,169 --> 00:00:39,899
+In a cluster, there is no single point of failure.
 
 12
-00:00:40,474 --> 00:00:43,592
-Find shoes that look like this photo, that are in stock,
+00:00:39,899 --> 00:00:42,342
+Lose one machine, and the others carry on.
 
 13
-00:00:43,592 --> 00:00:46,025
-in a shop less than five kilometres away.
+00:00:43,900 --> 00:00:45,741
+So one question can cross them all.
 
 14
-00:00:46,325 --> 00:00:48,496
-One SQL query, and one answer.
+00:00:45,941 --> 00:00:49,059
+Find shoes that look like this photo, that are in stock,
 
 15
-00:00:50,233 --> 00:00:52,446
-One transaction can write to all of them.
+00:00:49,059 --> 00:00:51,492
+in a shop less than five kilometres away.
 
 16
-00:00:52,646 --> 00:00:56,132
-A new product is a row, a description, a picture, its links,
+00:00:51,792 --> 00:00:53,963
+One SQL query, and one answer.
 
 17
-00:00:56,132 --> 00:00:59,534
-and a message to the other services, all saved together.
+00:00:55,700 --> 00:00:57,913
+One transaction can write to all of them.
 
 18
-00:00:59,834 --> 00:01:02,525
-If one of them fails, none of them was ever written.
+00:00:58,113 --> 00:01:01,598
+A new product is a row, a description, a picture, its links,
 
 19
-00:01:04,067 --> 00:01:06,720
-Two people buy the last seat, at the same moment.
+00:01:01,598 --> 00:01:05,001
+and a message to the other services, all saved together.
 
 20
-00:01:07,020 --> 00:01:10,457
-With a serializable transaction, only one of them can win.
+00:01:05,301 --> 00:01:07,992
+If one of them fails, none of them was ever written.
 
 21
-00:01:10,757 --> 00:01:12,813
-The other is refused, tries again,
+00:01:09,533 --> 00:01:12,186
+Two people buy the last seat, at the same moment.
 
 22
-00:01:12,813 --> 00:01:16,289
-and sees that the seat is taken. Nothing is sold twice.
+00:01:12,486 --> 00:01:15,923
+With a serializable transaction, only one of them can win.
 
 23
-00:01:17,833 --> 00:01:20,764
-A table can keep its data by row, or by column.
+00:01:16,223 --> 00:01:18,279
+The other is refused, tries again,
 
 24
-00:01:21,014 --> 00:01:23,577
-By row, a whole order is read in one go.
+00:01:18,279 --> 00:01:21,755
+and sees that the seat is taken. Nothing is sold twice.
 
 25
-00:01:23,877 --> 00:01:27,830
-By column, a total over all the orders reads one single column.
+00:01:23,300 --> 00:01:26,231
+A table can keep its data by row, or by column.
 
 26
-00:01:27,830 --> 00:01:29,987
-Here, that is five times faster.
+00:01:26,481 --> 00:01:29,044
+By row, a whole order is read in one go.
 
 27
-00:01:30,337 --> 00:01:33,696
-One line of SQL turns a table from one into the other.
+00:01:29,344 --> 00:01:33,296
+By column, a total over all the orders reads one single column.
 
 28
-00:01:34,146 --> 00:01:39,063
-And a single query can join a table kept by row with a table kept by column.
+00:01:33,296 --> 00:01:35,454
+Here, that is five times faster.
 
 29
-00:01:41,100 --> 00:01:43,077
-Search is built in. Mistype a word,
+00:01:35,804 --> 00:01:39,163
+One line of SQL turns a table from one into the other.
 
 30
-00:01:43,077 --> 00:01:46,672
-and it still finds the right pages, with the best ones first.
+00:01:39,613 --> 00:01:44,530
+And a single query can join a table kept by row with a table kept by column.
 
 31
-00:01:47,022 --> 00:01:50,178
-And search by meaning finds what the words alone would miss.
+00:01:46,567 --> 00:01:48,543
+Search is built in. Mistype a word,
 
 32
-00:01:51,733 --> 00:01:55,028
-Stop asking the database what has changed. Let it tell you.
+00:01:48,543 --> 00:01:52,139
+and it still finds the right pages, with the best ones first.
 
 33
-00:01:55,328 --> 00:01:59,556
-A live query sends only the difference: what came in, and what went out.
+00:01:52,489 --> 00:01:55,645
+And search by meaning finds what the words alone would miss.
 
 34
-00:02:01,100 --> 00:02:04,811
-Some work can wait. The database keeps your background jobs too.
+00:01:57,200 --> 00:02:00,495
+Stop asking the database what has changed. Let it tell you.
 
 35
-00:02:05,061 --> 00:02:08,304
-An order and its email are saved together, or not at all.
+00:02:00,795 --> 00:02:05,023
+A live query sends only the difference: what came in, and what went out.
 
 36
-00:02:08,604 --> 00:02:13,776
-If a worker dies, another one takes over its job. If a job fails, it is tried again.
+00:02:06,567 --> 00:02:10,278
+Some work can wait. The database keeps your background jobs too.
 
 37
-00:02:14,076 --> 00:02:16,820
-Run it now, in ten minutes, or every night at three.
+00:02:10,528 --> 00:02:13,771
+An order and its email are saved together, or not at all.
 
 38
-00:02:18,467 --> 00:02:22,271
-Messages live in the database too, and you add one with plain SQL.
+00:02:14,071 --> 00:02:19,243
+If a worker dies, another one takes over its job. If a job fails, it is tried again.
 
 39
-00:02:22,571 --> 00:02:25,972
-Many services read the same messages, each at its own pace,
+00:02:19,543 --> 00:02:22,287
+Run it now, in ten minutes, or every night at three.
 
 40
-00:02:25,972 --> 00:02:29,178
-and a new one can start from the oldest message kept.
+00:02:23,933 --> 00:02:27,737
+Messages live in the database too, and you add one with plain SQL.
 
 41
-00:02:29,478 --> 00:02:32,339
-A service saves its result and its place together,
+00:02:28,037 --> 00:02:31,439
+Many services read the same messages, each at its own pace,
 
 42
-00:02:32,339 --> 00:02:35,579
-so no message is lost, and no result is written twice.
+00:02:31,439 --> 00:02:34,644
+and a new one can start from the oldest message kept.
 
 43
-00:02:37,333 --> 00:02:39,877
-Dovy-Stream runs in processes of its own,
+00:02:34,944 --> 00:02:37,805
+A service saves its result and its place together,
 
 44
-00:02:39,877 --> 00:02:44,060
-and the database passes it every message, in order and only once.
+00:02:37,805 --> 00:02:41,045
+so no message is lost, and no result is written twice.
 
 45
-00:02:44,410 --> 00:02:48,526
-If the database stops, the stream goes on, and the services keep reading.
+00:02:42,800 --> 00:02:45,344
+Dovy-Stream runs in processes of its own,
 
 46
-00:02:48,976 --> 00:02:53,027
-If the stream stops, the database goes on, and the messages wait for it.
+00:02:45,344 --> 00:02:49,527
+and the database passes it every message, in order and only once.
 
 47
-00:02:54,967 --> 00:02:56,734
-Who changed this price, and when?
+00:02:49,877 --> 00:02:53,993
+If the database stops, the stream goes on, and the services keep reading.
 
 48
-00:02:56,984 --> 00:03:00,814
-Turn history on, and every version is kept, with the name of who wrote it.
+00:02:54,443 --> 00:02:58,494
+If the stream stops, the database goes on, and the messages wait for it.
 
 49
-00:03:01,114 --> 00:03:03,480
-You can read the table as it was at any moment.
+00:03:00,433 --> 00:03:02,200
+Who changed this price, and when?
 
 50
-00:03:05,033 --> 00:03:10,496
-Start small. Dovy-DB is a library inside your program, with no server to install.
+00:03:02,450 --> 00:03:06,280
+Turn history on, and every version is kept, with the name of who wrote it.
 
 51
-00:03:10,796 --> 00:03:13,707
-When you need a server, it speaks the PostgreSQL protocol,
+00:03:06,580 --> 00:03:08,946
+You can read the table as it was at any moment.
 
 52
-00:03:13,707 --> 00:03:15,663
-so the tools you know connect to it.
+00:03:10,500 --> 00:03:15,963
+Start small. Dovy-DB is a library inside your program, with no server to install.
 
 53
-00:03:15,963 --> 00:03:18,302
-And when one machine is not enough, add more.
+00:03:16,263 --> 00:03:19,173
+When you need a server, it speaks the PostgreSQL protocol,
 
 54
-00:03:19,767 --> 00:03:23,330
-The data spreads by itself, with as many copies as you choose.
+00:03:19,173 --> 00:03:21,130
+so the tools you know connect to it.
 
 55
-00:03:23,630 --> 00:03:27,447
-Lose a machine, and the others go on, and make the missing copies again.
+00:03:21,430 --> 00:03:23,769
+And when one machine is not enough, add more.
 
 56
-00:03:27,746 --> 00:03:29,708
-And there is no shard key to choose.
+00:03:25,233 --> 00:03:28,796
+The data spreads by itself, with as many copies as you choose.
 
 57
-00:03:31,367 --> 00:03:34,507
-In Dovy, the queries are checked before the program runs.
+00:03:29,096 --> 00:03:32,913
+Lose a machine, and the others go on, and make the missing copies again.
 
 58
-00:03:34,757 --> 00:03:37,177
-Misspell a field, and it does not compile.
+00:03:33,212 --> 00:03:35,174
+And there is no shard key to choose.
 
 59
-00:03:37,377 --> 00:03:39,829
-The compiler even tells you which name you meant.
+00:03:36,833 --> 00:03:39,973
+In Dovy, the queries are checked before the program runs.
 
 60
-00:03:41,367 --> 00:03:44,633
-Services can share a table without sharing a database.
+00:03:40,223 --> 00:03:42,643
+Misspell a field, and it does not compile.
 
 61
-00:03:44,883 --> 00:03:48,349
-The owner says who may copy it, and each service says what it keeps.
+00:03:42,843 --> 00:03:45,295
+The compiler even tells you which name you meant.
 
 62
-00:03:48,649 --> 00:03:51,539
-Then every change arrives in order, and only once.
+00:03:46,833 --> 00:03:50,099
+Services can share a table without sharing a database.
 
 63
-00:03:53,100 --> 00:03:56,558
-Encrypt the whole database, one table, or a single column.
+00:03:50,349 --> 00:03:53,815
+The owner says who may copy it, and each service says what it keeps.
 
 64
-00:03:56,858 --> 00:03:59,131
-Drop the table, and its key is destroyed:
+00:03:54,115 --> 00:03:57,005
+Then every change arrives in order, and only once.
 
 65
-00:03:59,131 --> 00:04:01,887
-what is left in the files cannot be read again.
+00:03:58,567 --> 00:04:02,025
+Encrypt the whole database, one table, or a single column.
 
 66
-00:04:03,533 --> 00:04:06,819
-Back up while the database is running, without stopping anyone.
+00:04:02,325 --> 00:04:04,598
+Drop the table, and its key is destroyed:
 
 67
-00:04:07,119 --> 00:04:08,657
-Then go back to any second,
+00:04:04,598 --> 00:04:07,354
+what is left in the files cannot be read again.
 
 68
-00:04:08,657 --> 00:04:12,110
-or restore one single table while the database stays live.
+00:04:08,000 --> 00:04:12,286
+Back up while the database is running, without stopping anyone.
 
 69
-00:04:13,667 --> 00:04:15,040
-And we do our best to break it.
+00:04:12,586 --> 00:04:14,124
+Then go back to any second,
 
 70
-00:04:15,240 --> 00:04:19,409
-Machines killed, networks cut, and the power lost in the middle of a write.
+00:04:14,124 --> 00:04:17,577
+or restore one single table while the database stays live.
 
 71
-00:04:19,709 --> 00:04:24,077
-Two hundred and sixty thousand transactions were checked, and not one was lost.
+00:04:19,133 --> 00:04:20,506
+And we do our best to break it.
 
 72
-00:04:25,933 --> 00:04:27,705
-Dovy-DB does not come alone.
+00:04:20,706 --> 00:04:24,875
+Machines killed, networks cut, and the power lost in the middle of a write.
 
 73
-00:04:27,705 --> 00:04:31,651
-It is part of a whole ecosystem, built on the Dovy language.
+00:04:25,175 --> 00:04:29,543
+Two hundred and sixty thousand transactions were checked, and not one was lost.
 
 74
-00:04:31,951 --> 00:04:34,760
-Dovy-Stream, the messaging part of Dovy-DB,
+00:04:31,400 --> 00:04:33,172
+Dovy-DB does not come alone.
 
 75
-00:04:34,760 --> 00:04:38,829
-answers Kafka clients, and Dovy-Cache answers Redis clients.
+00:04:33,172 --> 00:04:37,118
+It is part of a whole ecosystem, built on the Dovy language.
 
 76
-00:04:39,129 --> 00:04:43,124
-Dovy-AI trains the models, and Dovy-UI draws the screens.
+00:04:37,418 --> 00:04:40,227
+Dovy-Stream, the messaging part of Dovy-DB,
 
 77
-00:04:43,474 --> 00:04:46,690
-One single language, from the screen all the way to the data.
+00:04:40,227 --> 00:04:44,296
+answers Kafka clients, and Dovy-Cache answers Redis clients.
 
 78
-00:04:48,433 --> 00:04:51,791
-Dovy-DB. Every kind of data, in one database.
+00:04:44,596 --> 00:04:48,591
+Dovy-AI trains the models, and Dovy-UI draws the screens.
 
 79
-00:04:52,041 --> 00:04:54,328
+00:04:48,941 --> 00:04:52,157
+One single language, from the screen all the way to the data.
+
+80
+00:04:53,900 --> 00:04:57,258
+Dovy-DB. Every kind of data, in one database.
+
+81
+00:04:57,508 --> 00:04:59,795
 Try it today, at dovy.cc.
