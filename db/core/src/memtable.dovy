@@ -1,0 +1,497 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What was committed since the last flush, in memory. A key is found by its
+// hash, and has a place with its newest version; older versions hang behind
+// it. The order of the keys is needed by scans and by the flush alone, so
+// new keys are put in order when one of these comes, together: a load that
+// nobody scans is sorted once.
+
+internal const CHUNK_KEYS: Int = 128
+
+// Keys in order, with their places.
+internal class MemChunk(internal var keys: List<Bytes>, internal var places: List<Int>)
+
+internal value MemKey(internal key: Bytes, internal place: Int)
+
+internal class MemTable() {
+    // By place: the key, and its newest version. A place without a version
+    // (`NOTHING`) had its key removed.
+    internal var keys = List<Bytes>()
+    internal var stamps = List<Int>()
+    internal var values = List<Bytes?>()
+    // The next older version, in the lists below, or -1.
+    internal var older = List<Int>()
+    internal var placeOf = Map<Bytes, Int>()
+    internal var pastStamps = List<Int>()
+    internal var pastValues = List<Bytes?>()
+    internal var pastOlder = List<Int>()
+    // The keys in order: those of the places before `settled`, with those
+    // in `gone` still to take out.
+    internal var chunks = List<MemChunk>()
+    internal var settled = 0
+    internal var gone = List<Int>()
+
+    internal get isEmpty: Bool = placeOf.isEmpty
+
+    // Add the version of `key` written at `ts`.
+    internal fun set(key: Bytes, ts: Int, value: Bytes?) {
+        let had = placeOf[key]
+        if had == null {
+            placeOf[key] = keys.count
+            keys.add(key)
+            stamps.add(ts)
+            values.add(value)
+            older.add(-1)
+            return
+        }
+        if stamps[had] == ts {
+            values[had] = value
+            return
+        }
+        if stamps[had] < ts {
+            pastStamps.add(stamps[had])
+            pastValues.add(values[had])
+            pastOlder.add(older[had])
+            older[had] = pastStamps.count - 1
+            stamps[had] = ts
+            values[had] = value
+            return
+        }
+        // Behind the versions newer than it.
+        var before = -1
+        var next = older[had]
+        while next >= 0 and pastStamps[next] > ts {
+            before = next
+            next = pastOlder[next]
+        }
+        if next >= 0 and pastStamps[next] == ts {
+            pastValues[next] = value
+            return
+        }
+        pastStamps.add(ts)
+        pastValues.add(value)
+        pastOlder.add(next)
+        if before < 0 {
+            older[had] = pastStamps.count - 1
+        } else {
+            pastOlder[before] = pastStamps.count - 1
+        }
+    }
+
+    // Make the version written at `ts` the only one of `key`.
+    internal fun replace(key: Bytes, ts: Int, value: Bytes?) {
+        let had = placeOf[key]
+        if had == null {
+            set(key, ts, value)
+            return
+        }
+        stamps[had] = ts
+        values[had] = value
+        older[had] = -1
+    }
+
+    internal fun remove(key: Bytes) {
+        let had = placeOf.remove(key) ?? return
+        stamps[had] = NOTHING
+        values[had] = null
+        older[had] = -1
+        if had < settled {
+            gone.add(had)
+        }
+    }
+
+    // Whether the newest version of `key` is a deletion, written at `ts`.
+    internal fun endsWith(key: Bytes, ts: Int): Bool {
+        let at = placeOf[key] ?? return false
+        return stamps[at] == ts and values[at] == null
+    }
+
+    // Forget the versions of `key` that no snapshot from `floor` on reads:
+    // those behind the newest one at or before it. Whether there were any.
+    internal fun forgetPast(key: Bytes, floor: Int): Bool {
+        let at = placeOf[key] ?? return false
+        if stamps[at] <= floor {
+            let had = older[at] >= 0
+            older[at] = -1
+            return had
+        }
+        var next = older[at]
+        while next >= 0 {
+            if pastStamps[next] <= floor {
+                let had = pastOlder[next] >= 0
+                pastOlder[next] = -1
+                return had
+            }
+            next = pastOlder[next]
+        }
+        return false
+    }
+
+    // The newest version of `key` at or before `ts`.
+    internal fun find(key: Bytes, ts: Int): Slot? {
+        let at = placeOf[key] ?? return null
+        if stamps[at] <= ts {
+            return Slot(values[at])
+        }
+        var next = older[at]
+        while next >= 0 {
+            if pastStamps[next] <= ts {
+                return Slot(pastValues[next])
+            }
+            next = pastOlder[next]
+        }
+        return null
+    }
+
+    // Put the keys that came, and went, since the last time in order.
+    internal fun settle() {
+        if not gone.isEmpty {
+            for place in gone {
+                takeOut(place)
+            }
+            gone = []
+        }
+        if settled == keys.count {
+            return
+        }
+        var fresh = List<MemKey>()
+        var sorted = true
+        for i in settled..<keys.count {
+            if stamps[i] != NOTHING {
+                if sorted and not fresh.isEmpty and keys[i].compare(fresh[fresh.count - 1].key) < 0 {
+                    sorted = false
+                }
+                fresh.add(MemKey(keys[i], i))
+            }
+        }
+        let had = settled
+        settled = keys.count
+        if fresh.isEmpty {
+            return
+        }
+        if not sorted {
+            fresh.sortWith { a, b -> a.key.compare(b.key) }
+        }
+        if fresh.count * 8 > had {
+            merge(fresh)
+            return
+        }
+        for k in fresh {
+            putIn(k)
+        }
+    }
+
+    // Every chunk anew, from those there are and `fresh`.
+    fun merge(fresh: List<MemKey>) {
+        let before = chunks
+        chunks = []
+        var next = MemChunk([], [])
+        var i = 0
+        fun add(key: Bytes, place: Int) {
+            if next.keys.count >= CHUNK_KEYS * 3 / 4 {
+                chunks.add(next)
+                next = MemChunk([], [])
+            }
+            next.keys.add(key)
+            next.places.add(place)
+        }
+        for c in before {
+            for j in 0..<c.keys.count {
+                while i < fresh.count and fresh[i].key.compare(c.keys[j]) < 0 {
+                    add(fresh[i].key, fresh[i].place)
+                    i += 1
+                }
+                add(c.keys[j], c.places[j])
+            }
+        }
+        while i < fresh.count {
+            add(fresh[i].key, fresh[i].place)
+            i += 1
+        }
+        if not next.keys.isEmpty {
+            chunks.add(next)
+        }
+    }
+
+    // The first chunk that has a key at or after `key`.
+    internal fun chunkOf(key: Bytes): Int {
+        var low = 0
+        var high = chunks.count
+        while low < high {
+            let mid = (low + high) / 2
+            let c = chunks[mid]
+            if c.keys[c.keys.count - 1].compare(key) < 0 {
+                low = mid + 1
+            } else {
+                high = mid
+            }
+        }
+        return low
+    }
+
+    // The first key of `c` at or after `key`.
+    internal fun within(c: MemChunk, key: Bytes): Int {
+        var low = 0
+        var high = c.keys.count
+        while low < high {
+            let mid = (low + high) / 2
+            if c.keys[mid].compare(key) < 0 {
+                low = mid + 1
+            } else {
+                high = mid
+            }
+        }
+        return low
+    }
+
+    fun putIn(k: MemKey) {
+        if chunks.isEmpty {
+            chunks.add(MemChunk([k.key], [k.place]))
+            return
+        }
+        let i = min(chunkOf(k.key), chunks.count - 1)
+        let c = chunks[i]
+        let j = within(c, k.key)
+        let last = j == c.keys.count
+        c.keys.insert(j, k.key)
+        c.places.insert(j, k.place)
+        if c.keys.count <= CHUNK_KEYS {
+            return
+        }
+        // Keys that only grow leave full chunks behind.
+        let half = if last { c.keys.count - 1 } else { c.keys.count / 2 }
+        chunks.insert(i + 1, MemChunk(c.keys.drop(half), c.places.drop(half)))
+        c.keys = c.keys.take(half)
+        c.places = c.places.take(half)
+    }
+
+    fun takeOut(place: Int) {
+        let key = keys[place]
+        let i = chunkOf(key)
+        if i >= chunks.count {
+            return
+        }
+        let c = chunks[i]
+        let j = within(c, key)
+        if j >= c.places.count or c.places[j] != place {
+            return
+        }
+        c.keys.removeAt(j)
+        c.places.removeAt(j)
+        if c.keys.isEmpty {
+            chunks.removeAt(i)
+        }
+    }
+
+    // A cursor on the first version at or after `start`.
+    internal fun from(start: IKey): MemCursor {
+        settle()
+        let i = chunkOf(start.key)
+        let at = MemCursor(self, i, if i < chunks.count { within(chunks[i], start.key) } else { 0 })
+        at.enter()
+        while true {
+            let e = at.peek() ?? break
+            if compareIKeys(e.ikey, start) >= 0 {
+                break
+            }
+            at.advance()
+        }
+        return at
+    }
+
+    // The `n`th key back from `high`, null when fewer lie in `low..<high`.
+    internal fun back(low: Bytes, high: Bytes, n: Int): Bytes? {
+        settle()
+        var i = chunkOf(high)
+        var at = if i < chunks.count { within(chunks[i], high) } else { 0 }
+        var left = n
+        while left > at {
+            left -= at
+            i -= 1
+            if i < 0 {
+                return null
+            }
+            at = chunks[i].keys.count
+        }
+        let key = chunks[i].keys[at - left]
+        return if compareBytes(key, low) < 0 { null } else { key }
+    }
+
+    // The `n`th key from `low` on, null when fewer lie in `low..<high`.
+    internal fun ahead(low: Bytes, high: Bytes, n: Int): Bytes? {
+        settle()
+        var i = chunkOf(low)
+        if i >= chunks.count {
+            return null
+        }
+        var at = within(chunks[i], low) + n - 1
+        while at >= chunks[i].keys.count {
+            at -= chunks[i].keys.count
+            i += 1
+            if i >= chunks.count {
+                return null
+            }
+        }
+        let key = chunks[i].keys[at]
+        return if compareBytes(key, high) >= 0 { null } else { key }
+    }
+
+    // Every version of the keys in `low..<high` (no upper bound when null),
+    // in order.
+    internal fun range(low: Bytes, high: Bytes?): List<Entry> {
+        var out = List<Entry>()
+        let at = from(IKey(low, NEWEST))
+        while true {
+            let e = at.peek() ?? break
+            if high != null and compareBytes(e.ikey.key, high) >= 0 {
+                break
+            }
+            out.add(e)
+            at.advance()
+        }
+        return out
+    }
+
+    // Whether it has a key in `low..<high`.
+    internal fun holds(low: Bytes, high: Bytes?): Bool {
+        if isEmpty {
+            return false
+        }
+        let e = from(IKey(low, NEWEST)).peek() ?? return false
+        return high == null or compareBytes(e.ikey.key, high) < 0
+    }
+
+    internal get entries: List<Entry> = range(Bytes.empty(), null)
+}
+
+// The stamp of a place whose key was removed.
+internal const NOTHING: Int = -1
+
+// Goes over a memtable in order, the newest version of a key first. The
+// memtable must not change meanwhile.
+internal class MemCursor(internal let table: MemTable, internal var chunk: Int, internal var index: Int) {
+    // The place of the key, and the older version it is at (-1: the newest).
+    internal var place = -1
+    internal var past = -1
+
+    // Be on the newest version of the key it points at.
+    internal fun enter() {
+        past = -1
+        place = -1
+        while chunk < table.chunks.count {
+            let c = table.chunks[chunk]
+            if index < c.places.count {
+                place = c.places[index]
+                return
+            }
+            chunk += 1
+            index = 0
+        }
+    }
+
+    // The version under the cursor, or null at the end.
+    internal fun peek(): Entry? {
+        if place < 0 {
+            return null
+        }
+        if past >= 0 {
+            return Entry(IKey(table.keys[place], table.pastStamps[past]), table.pastValues[past])
+        }
+        return Entry(IKey(table.keys[place], table.stamps[place]), table.values[place])
+    }
+
+    internal fun advance() {
+        if place < 0 {
+            return
+        }
+        past = if past >= 0 { table.pastOlder[past] } else { table.older[place] }
+        if past < 0 {
+            nextKey()
+        }
+    }
+
+    // Past every version of this key.
+    internal fun nextKey() {
+        index += 1
+        enter()
+    }
+}
+
+// The writes of a transaction: the last one of each key, in the order the
+// keys came, and by key on demand. A few are looked through; more are found
+// by their hash.
+internal value WriteSet(
+    keys: List<Bytes> = [],
+    slots: List<Slot> = [],
+    at: Map<Bytes, Int> = [:],
+    ascending: Bool = true,
+) {
+    internal get count: Int = keys.count
+
+    fun find(key: Bytes): Int {
+        if keys.count > 8 {
+            return at[key] ?? -1
+        }
+        for i in 0..<keys.count {
+            if keys[i] == key {
+                return i
+            }
+        }
+        return -1
+    }
+
+    internal fun get(key: Bytes): Slot? {
+        let i = find(key)
+        return if i < 0 { null } else { slots[i] }
+    }
+
+    internal fun containsKey(key: Bytes): Bool = find(key) >= 0
+
+    internal mut fun set(key: Bytes, slot: Slot) {
+        let i = find(key)
+        if i >= 0 {
+            slots[i] = slot
+            return
+        }
+        if ascending and not keys.isEmpty and compareBytes(keys[keys.count - 1], key) > 0 {
+            ascending = false
+        }
+        keys.add(key)
+        slots.add(slot)
+        if keys.count == 9 {
+            for (j, k) in keys.indexed() {
+                at[k] = j
+            }
+        } else if keys.count > 9 {
+            at[key] = keys.count - 1
+        }
+    }
+
+    // The writes by key.
+    internal get entries: List<(Bytes, Slot)> {
+        var out = List<(Bytes, Slot)>()
+        out.reserve(keys.count)
+        for i in 0..<keys.count {
+            out.add((keys[i], slots[i]))
+        }
+        if not ascending {
+            out.sortWith { a, b -> compareBytes(a.0, b.0) }
+        }
+        return out
+    }
+
+    // Those in `low..<high` (no upper bound when null), by key.
+    internal fun within(low: Bytes, high: Bytes?): List<(Bytes, Slot)> {
+        var out = List<(Bytes, Slot)>()
+        for i in 0..<keys.count {
+            if compareBytes(keys[i], low) >= 0 and (high == null or compareBytes(keys[i], high) < 0) {
+                out.add((keys[i], slots[i]))
+            }
+        }
+        if not ascending {
+            out.sortWith { a, b -> compareBytes(a.0, b.0) }
+        }
+        return out
+    }
+}

@@ -1,0 +1,112 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Numbers a sequence gives, and values a condition reckons before its rows.
+
+import dovydb.*
+
+test "each row and each session gets its own number, and a rollback leaves a gap" {
+    let db = open("numbers")
+    let a = Session(db)
+    let b = Session(db)
+    ok(a, "create table t (id bigserial primary key, v text)")
+    assert q(a, "insert into t (v) values ('a'), ('b'), ('c') returning id") == ["1", "2", "3"]
+    ok(a, "begin")
+    assert q(a, "insert into t (v) values ('d') returning id") == ["4"]
+    // It waits for nobody.
+    assert q(b, "insert into t (v) values ('e') returning id") == ["5"]
+    ok(a, "rollback")
+    assert q(a, "insert into t (v) values ('f') returning id") == ["6"]
+    // A statement that fails keeps nothing for the next.
+    assert code(a, "insert into t (id, v) values (1, 'x'), (default, 'y')") != "ok"
+    let next = q(a, "insert into t (v) values ('g') returning id")
+    assert q(a, "select currval('t_id_seq')") == next
+    assert q(b, "select nextval('t_id_seq')") != next
+    db.close()
+}
+
+test "a sequence made or set in an open transaction is that transaction's until it ends" {
+    let db = open("in-open")
+    let a = Session(db)
+    let b = Session(db)
+    ok(a, "begin")
+    ok(a, "create table t (id bigserial primary key, v text)")
+    assert q(a, "insert into t (v) values ('a'), ('b') returning id") == ["1", "2"]
+    ok(a, "commit")
+    assert q(b, "insert into t (v) values ('c') returning id") == ["3"]
+    ok(a, "begin")
+    ok(a, "select setval('t_id_seq', 100)")
+    assert q(a, "insert into t (v) values ('d') returning id") == ["101"]
+    // The others go on where they were, and wait for nobody.
+    assert q(b, "insert into t (v) values ('e') returning id") == ["4"]
+    ok(a, "commit")
+    assert q(b, "insert into t (v) values ('g') returning id") == ["102"]
+    ok(a, "begin")
+    ok(a, "select setval('t_id_seq', 500)")
+    ok(a, "rollback")
+    assert q(b, "insert into t (v) values ('f') returning id") == ["103"]
+    db.close()
+}
+
+test "numbers go on where they were after the database is opened again" {
+    let at = ".dovy-build/sql-test-again-${__wallNanos()}"
+    let one = match Database.open(at) { Ok(d) -> d
+        Err(e) -> fail(e.detail) }
+    let s = Session(one)
+    ok(s, "create table t (id bigserial primary key, v text)")
+    ok(s, "insert into t (v) values ('a'), ('b')")
+    ok(s, "create sequence q start with 10 increment by 5")
+    assert q(s, "select nextval('q')") == ["10"]
+    one.close()
+    let two = match Database.open(at) { Ok(d) -> d
+        Err(e) -> fail(e.detail) }
+    let u = Session(two)
+    assert q(u, "insert into t (v) values ('c') returning id") == ["3"]
+    assert q(u, "select nextval('q')") == ["15"]
+    ok(u, "drop sequence q")
+    ok(u, "create sequence q")
+    assert q(u, "select nextval('q')") == ["1"]
+    // At its end it says so, and the database goes on.
+    ok(u, "select setval('q', 9223372036854775807)")
+    assert code(u, "select nextval('q')") == "2200H"
+    assert q(u, "insert into t (v) values ('d') returning id") == ["4"]
+    two.close()
+}
+
+test "a value a client got is on disk, also from values taken before" {
+    let db = open("numbers-safe")
+    let s = Session(db)
+    ok(s, "create table t (id bigserial primary key, v text)")
+    for i in 0..<100 {
+        ok(s, "insert into t (v) values ('a')")
+        assert q(s, "select nextval('t_id_seq')") == ["${i * 2 + 2}"]
+    }
+    let scope = TaskScope()
+    for _ in 0..<20 {
+        scope.spawn {
+            let one = Session(db)
+            for i in 0..<100 {
+                ok(one, if i % 10 == 0 { "select nextval('t_id_seq')" } else { "insert into t (v) values ('b'), ('c')" })
+            }
+        }
+    }
+    scope.join()
+    assert q(s, "select count(*) from t") == ["3700"]
+    db.close()
+}
+
+test "a value a condition reckons finds the row by its key" {
+    let db = open("reckoned")
+    let s = Session(db)
+    ok(s, "create table t (id bigint primary key, k text)")
+    ok(s, "insert into t values (-3, 'a'), (6, 'b'), (7, 'c')")
+    assert q(s, "select k from t where id = 13 % 7") == ["b"]
+    assert q(s, "select k from t where id = -3") == ["a"]
+    assert q(s, "select k from t where k = lower('C') and id > 2 * 3") == ["c"]
+    assert q(s, "update t set k = 'z' where id = 5 + 1 returning id") == ["6"]
+    assert q(s, "delete from t where id = abs(-7) returning id") == ["7"]
+    assert code(s, "select k from t where id = 1 / 0") == "22012"
+    assert q(s, "select count(*) from t where id > 100 and id = 1 / 0") == ["0"]
+    assert q(s, "select count(*) from t where now() = now()") == ["2"]
+    db.close()
+}

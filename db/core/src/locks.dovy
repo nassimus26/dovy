@@ -93,8 +93,7 @@ pub shared class Locks() {
     // The grants on each resource, and each transaction's grants in the
     // order they were granted, so a savepoint can release the newer.
     var byResource: Map<String, List<Grant>> = Map()
-    var order: List<Grant> = []
-    var counts: Map<Int, Int> = Map()
+    var byTxn: Map<Int, List<Grant>> = Map()
     var waiting: Map<Int, Request> = Map()
     // The transactions waiting for each resource, first come first: a
     // request waits behind earlier waiters it conflicts with, as in
@@ -214,8 +213,9 @@ pub shared class Locks() {
         }
         on.add(g)
         byResource[g.resource] = on
-        order.add(g)
-        counts[g.txn] = (counts[g.txn] ?? 0) + 1
+        var mine = byTxn.remove(g.txn) ?? []
+        mine.add(g)
+        byTxn[g.txn] = mine
     }
 
     internal fun grantsOn(resource: String): List<Grant> = byResource[resource] ?? []
@@ -336,37 +336,29 @@ pub shared class Locks() {
     }
 
     // The number of locks granted so far to `txn`: a mark for `releaseSince`.
-    pub fun mark(txn: Int): Int = counts[txn] ?? 0
+    pub fun mark(txn: Int): Int = (byTxn[txn] ?? []).count
 
     // Release the locks `txn` took after `mark`: rollback to a savepoint.
     pub fun releaseSince(txn: Int, mark: Int) {
-        let held = counts[txn] ?? 0
-        if mark >= held {
+        let held = byTxn[txn] ?? return
+        if mark >= held.count {
             return
         }
-        var kept = List<Grant>()
-        var n = 0
-        for g in order {
-            if g.txn == txn {
-                n += 1
-                if n > mark {
-                    var on = byResource[g.resource] ?? []
-                    on.removeWhere { it == g }
-                    if on.isEmpty {
-                        _ = byResource.remove(g.resource)
-                    } else {
-                        byResource[g.resource] = on
-                    }
-                    continue
-                }
+        for i in mark..<held.count {
+            let g = held[i]
+            var on = byResource.remove(g.resource) ?? continue
+            if on.count == 1 and on[0] == g {
+                continue
             }
-            kept.add(g)
+            on.removeWhere { it == g }
+            if not on.isEmpty {
+                byResource[g.resource] = on
+            }
         }
-        order = kept
         if mark == 0 {
-            _ = counts.remove(txn)
+            _ = byTxn.remove(txn)
         } else {
-            counts[txn] = mark
+            byTxn[txn] = held.take(mark)
         }
     }
 
@@ -378,15 +370,7 @@ pub shared class Locks() {
 
     // The locks `txn` holds, as `kind:resource:mode` text, for tests and
     // for `pg_locks`.
-    pub fun held(txn: Int): List<String> {
-        var out = List<String>()
-        for g in order {
-            if g.txn == txn {
-                out.add("${g.resource}/${g.mode}")
-            }
-        }
-        return out
-    }
+    pub fun held(txn: Int): List<String> = (byTxn[txn] ?? []).map { "${it.resource}/${it.mode}" }
 
     // The waits and grants as text, one per line: what a hang is
     // diagnosed from (`pg_locks` in PostgreSQL).

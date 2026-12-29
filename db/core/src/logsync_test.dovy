@@ -411,7 +411,7 @@ test "a crash at any moment loses nothing that a commit or a read told" {
         let told = Told()
         disk.run<Unit> {
             // Small enough that some crashes fall in a flush.
-            let db = Database.open("crash", Options(memtableBytes = if seed % 2 == 0 { 3000 } else { 1 << 20 })).must()
+            let db = Database.open("crash", Options(memtableBytes = if seed % 2 == 0 { 3000 } else { 1 << 20 }, backgroundMerges = seed % 4 < 2)).must()
             let load = TaskScope()
             for w in 0..<4 {
                 load.spawn {

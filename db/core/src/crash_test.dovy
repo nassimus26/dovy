@@ -28,7 +28,14 @@ internal fun crashDir(name: String): String {
 internal fun crashCopy(from: String, to: String) {
     _ = fs.createDir(to, parents = true)
     for name in fs.list(from).ok() ?? [] {
-        let data = fs.readBytes("$from/$name").ok() ?? fail("cannot read $from/$name")
+        let data = fs.readBytes("$from/$name").ok() ?? {
+            // A table being written beside the commits had this name until
+            // it was whole.
+            if name.contains(".dovy-new-") {
+                continue
+            }
+            fail("cannot read $from/$name")
+        }
         assert fs.writeBytes("$to/$name", data).ok() != null
     }
 }

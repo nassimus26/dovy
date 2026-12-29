@@ -1,0 +1,104 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The keys a cluster writes and deletes with each transaction (`Q/`): the
+// memtable must not fill with their deletions, and whoever still reads what
+// was deleted finds it.
+
+fun intentStore(name: String): Db =
+    Db.open(
+        ".dovy-build/passing-test-$name-${__wallNanos()}",
+        Options(memtableBytes = 1 << 30, backgroundMerges = false),
+    ).must()
+
+fun one(db: Db, key: String, value: String?) {
+    db.transact<Unit> { t ->
+        if value == null {
+            t.delete(key.bytes())
+        } else {
+            t.put(key.bytes(), value.bytes())
+        }
+        Ok(Unit)
+    }.must()
+}
+
+fun seen(t: Txn): List<String> =
+    t.scan("Q/".bytes(), "Q0".bytes()).must().map { it.0.decodeUtf8() ?? "" }
+
+test "intents that came and went leave nothing behind them" {
+    let db = intentStore("gone")
+    for i in 0..<5000 {
+        one(db, "Q/i/$i", "x")
+        one(db, "Q/i/$i", null)
+        one(db, "Q/n", "$i")
+    }
+    assert entriesOf(db, "Q/i/") <= 2 * BARE_KEYS + 2
+    assert entriesOf(db, "Q/n") <= 2
+    // Of a key that a table holds, the deletion stays.
+    one(db, "Q/i/old", "x")
+    db.flush().must()
+    one(db, "Q/i/old", null)
+    for i in 0..<1000 {
+        one(db, "Q/i/$i", "x")
+        one(db, "Q/i/$i", null)
+    }
+    let t = db.begin()
+    assert t.get("Q/i/old".bytes()).must() == null
+    assert seen(t) == ["Q/n"]
+    t.rollback()
+    let dir = db.dir
+    db.close()
+    let again = Db.open(dir).must()
+    let u = again.begin()
+    assert seen(u) == ["Q/n"]
+    assert u.get("Q/n".bytes()).must() == "4999".bytes()
+    u.rollback()
+    again.close()
+}
+
+test "a transaction that is open, and a slot, still see the intents deleted after them" {
+    let db = intentStore("held")
+    one(db, "Q/i/a", "1")
+    one(db, "Q/n", "1")
+    let old = db.begin(Isolation.RepeatableRead)
+    one(db, "Q/i/a", null)
+    for i in 0..<1000 {
+        one(db, "Q/i/$i", "x")
+        one(db, "Q/i/$i", null)
+        one(db, "Q/n", "n$i")
+    }
+    assert seen(old) == ["Q/i/a", "Q/n"]
+    assert old.get("Q/n".bytes()).must() == "1".bytes()
+    old.rollback()
+    one(db, "Q/i/b", "2")
+    let token = db.lastCommit
+    _ = db.setSlot("s", token).must()
+    one(db, "Q/i/b", null)
+    for i in 0..<3000 {
+        one(db, "Q/i/$i", "x")
+        one(db, "Q/i/$i", null)
+    }
+    let dir = db.dir
+    db.close()
+    // Also after a restart, which reads the log before it knows its slots.
+    let again = Db.open(dir).must()
+    one(again, "Q/i/c", "3")
+    one(again, "Q/i/c", null)
+    let past = again.beginAt(token).must()
+    assert seen(past) == ["Q/i/b", "Q/n"]
+    past.rollback()
+    _ = again.dropSlot("s").must()
+    for i in 0..<6000 {
+        one(again, "Q/i/$i", "x")
+        one(again, "Q/i/$i", null)
+    }
+    assert entriesOf(again, "Q/i/") < 14000
+    // What was let go is refused, never read wrong.
+    match again.beginAt(token) {
+        Ok(_)  -> fail("a released token was read")
+        Err(e) -> {
+            assert e.sqlState == "55000"
+        }
+    }
+    again.close()
+}

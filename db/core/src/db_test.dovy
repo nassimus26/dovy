@@ -6,6 +6,7 @@
 
 import fs
 import collections.*
+import math.{Random}
 
 internal fun Result<T, DbError>.must<T>(): T = match self {
     Ok(v) -> v
@@ -257,6 +258,78 @@ test "background merges keep every live value, and reads stay right while they r
     assert files == 1
 }
 
+test "while a table is written beside the writes, reads, scans and old snapshots are as a sorted map says" {
+    let dir = fresh("beside")
+    let options = Options(memtableBytes = 700, maxTables = 3)
+    let random = Random(11)
+    var db = Db.open(dir, options).must()
+    var model = SortedMap<String, String>()
+    var beside = 0
+    for step in 0..<1500 {
+        let k = "k${random.below(60)}"
+        if random.below(4) == 0 {
+            let t = db.begin()
+            t.delete(b(k))
+            _ = t.commit().must()
+            _ = model.remove(k)
+        } else {
+            write(db, k, "v$step")
+            model.set(k, "v$step")
+        }
+        if db.frozen != null {
+            beside += 1
+        }
+        let asked = "k${random.below(60)}"
+        assert read(db, asked) == (model.get(asked) ?? "-")
+        if step % 20 == 0 {
+            let t = db.begin()
+            let all = t.scan(b("k"), null).must()
+            assert all.map({ (it.0.decodeUtf8() ?? "", it.1.decodeUtf8() ?? "") }) == model.entries
+            let some = t.kvPeek(b("k3"), null, 5).must()
+            assert some.map({ it.0.decodeUtf8() ?? "" }) == model.entries.filter({ it.0 >= "k3" }).take(5).map({ it.0 })
+            // An old snapshot, over the flushes that follow.
+            let before = model.entries
+            for i in 0..<40 {
+                write(db, "k$i", "w$step")
+                model.set("k$i", "w$step")
+            }
+            assert t.scan(b("k"), null).must().map({ (it.0.decodeUtf8() ?? "", it.1.decodeUtf8() ?? "") }) == before
+            t.rollback()
+        }
+        if step % 700 == 699 {
+            // What was not in a table yet comes back from the log.
+            db.close()
+            db = Db.open(dir, options).must()
+        }
+    }
+    assert beside > 150
+    db.close()
+}
+
+test "a table that cannot be written beside the writes loses nothing, and is written again" {
+    let dir = fresh("beside-fails")
+    let db = Db.open(dir, Options(memtableBytes = 700)).must()
+    // Where the first table goes.
+    let taken = tableName(dir, db.nextId)
+    _ = fs.createDir("$taken/in-the-way", parents = true)
+    var i = 0
+    while db.frozen == null {
+        write(db, "a$i", "$i")
+        i += 1
+    }
+    while db.memBytes < 600 {
+        write(db, "b$i", "$i")
+        i += 1
+    }
+    db.flush().err() ?? fail("the flush had no place to go")
+    assert read(db, "a0") == "0"
+    _ = fs.removeAll(taken)
+    db.flush().must()
+    assert db.frozen == null and db.tableCount == 2
+    assert read(db, "a0") == "0" and read(db, "b${i - 1}") == "${i - 1}"
+    db.close()
+}
+
 test "compaction keeps the versions an open snapshot reads" {
     let db = Db.open(fresh("gc"), Options(memtableBytes = 1 << 30, maxTables = 100)).must()
     write(db, "x", "1")
@@ -312,7 +385,7 @@ test "a flush leaves out deletions with nothing under them" {
 }
 
 test "compaction merges the newest tables and leaves a big old one alone" {
-    let db = Db.open(fresh("tiers"), Options(memtableBytes = 1 << 30, maxTables = 3)).must()
+    let db = Db.open(fresh("tiers"), Options(memtableBytes = 1 << 30, maxTables = 3, backgroundMerges = false)).must()
     // One big table, then small ones on top of it.
     for i in 0..<400 {
         write(db, "k$i", "old $i")

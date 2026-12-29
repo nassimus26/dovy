@@ -114,6 +114,21 @@ pub trait Kv {
     fun kvDelete(key: Bytes): Result<Unit, DbError>
     fun kvScan(low: Bytes, high: Bytes?): Result<List<(Bytes, Bytes)>, DbError>
 
+    // `kvPut` of a key that nobody else can write, because it has an id
+    // this transaction took: a new row, or the entries of an index for it.
+    // A store with locks takes none.
+    fun kvPutNew(key: Bytes, value: Bytes): Result<Unit, DbError> = kvPut(key, value)
+
+    // The values of `keys`, each at its place: one trip to a store that is
+    // not in this fiber.
+    fun kvGetAll(keys: List<Bytes>): Result<List<Bytes?>, DbError> {
+        var out = List<Bytes?>()
+        for k in keys {
+            out.add(kvGet(k)?)
+        }
+        return Ok(out)
+    }
+
     // Each key in `low..<high` with its value, in order, given to `visit`
     // until it gives false; a store that can streams them.
     fun kvScanEach(low: Bytes, high: Bytes?, visit: (Bytes, Bytes) -> Bool): Result<Unit, DbError> {
@@ -134,6 +149,13 @@ pub trait Kv {
         return Ok(all.take(limit))
     }
 
+    // Where the first part of `low..<high` with about `n` keys ends, or,
+    // `back`, where the last one begins: how far to scan for as many; not
+    // counted as read. Null from a store that does not know.
+    fun kvReach(low: Bytes, high: Bytes, n: Int, back: Bool): Result<Bytes, DbError>? {
+        return null
+    }
+
     // When the value of `key` expires, in wall-clock nanoseconds; 0 for
     // one that does not (expiry.dovy).
     fun kvExpiry(key: Bytes): Result<Int, DbError> {
@@ -149,6 +171,13 @@ pub trait Kv {
     // The same without waiting: false when another transaction holds it.
     fun kvTryLock(key: Bytes): Result<Bool, DbError> {
         return Ok(true)
+    }
+
+    // Hold the row `key` of `table`, as `lockRow` for an update does, without
+    // waiting: false when another transaction has it, or when `kv` holds no
+    // locks for a transaction (`StoreTxn.txnStep`).
+    fun kvHoldRow(table: String, key: Bytes): Result<Bool, DbError> {
+        return Ok(false)
     }
 
     // Every version of the keys in `low..<high` that the store keeps for
@@ -544,6 +573,20 @@ pub class AggFolder(pub query: AggQuery) {
 }
 
 pub const ID_STRIDE: Int = 4096
+
+// The most parts a table is spread over, and the row ids of one part.
+pub const MAX_SPREAD: Int = 64
+const PART_IDS: Int = 1 << 56
+
+// The highest id after which a table still has room to give ids in turn.
+internal const LAST_ID: Int = 9223372036854775807 - (1 << 40)
+
+internal fun crowded(name: String): DbError = schemaError("the primary key of `$name` holds values too high for its rows to be kept without it", "0A000")
+
+// `key`, the bytes of a unique key or of an index entry, in one of `spread`
+// parts: a byte made from it goes first, so that keys that grow are not all
+// written at one end. Only reads by equality find them.
+pub fun spreadKey(key: Bytes, spread: Int): Bytes = if spread == 1 { key } else { Bytes([u8(crc32c(key) % spread)]).add(key) }
 
 pub const CHUNK_ROWS: Int = 65536
 
@@ -1286,7 +1329,17 @@ internal class RowScan(internal var out: List<Row>) {
     internal var rows = 0
 }
 
-pub shared class Table(pub name: String, pub columns: List<Column>, pub storage: Storage, pub expiry: Expiry? = null) {
+//
+// `spread` is in how many parts the rows are kept, each new row in the next
+// one: the part is the first byte of the row's id. Row ids grow, so without
+// it every insert goes to the last rows of the table, which is one range of
+// a cluster, however many there are.
+//
+// `key` is the whole number column that is the table's primary key, when its
+// value is the row's id (-1: ids are given in turn). The row is then the
+// key's own entry: finding it takes one read instead of two, writing it one
+// key instead of two, which in a cluster are never on different ranges.
+pub shared class Table(pub name: String, pub columns: List<Column>, pub storage: Storage, pub expiry: Expiry? = null, pub spread: Int = 1, pub key: Int = -1) {
     let ids = RowIds()
     // The start of every key of this table, made once: point reads build
     // a key per call.
@@ -1305,19 +1358,76 @@ pub shared class Table(pub name: String, pub columns: List<Column>, pub storage:
         return out.toBytes()
     }
 
+    // Where the rows within every range of `ranges` are: the whole table,
+    // or, when its rows are kept by the key a range is on, the part or the
+    // rows it names. Ids from 0 up come first, then the ones below 0.
+    pub fun spans(ranges: List<Range>): List<(Bytes, Bytes)> {
+        let all = prefix(if storage == Storage.Rows { "" } else { "d/" })
+        let least = -9223372036854775807 - 1
+        let most = 9223372036854775807
+        var low = least
+        var high = most
+        var named = List<Datum>()
+        // No value passes.
+        if ranges.any({ it.values?.isEmpty ?? false }) {
+            return []
+        }
+        if key >= 0 {
+            for r in ranges {
+                if r.column == key {
+                    low = max(low, whole(r.low, least))
+                    high = min(high, whole(r.high, most))
+                    let values = r.values ?? []
+                    if not values.isEmpty and values.count <= 256 {
+                        named = values
+                    }
+                }
+            }
+        }
+        if low == least and high == most {
+            return [(all, after(all))]
+        }
+        var out = List<(Bytes, Bytes)>()
+        if not named.isEmpty {
+            for v in named {
+                let id = whole(v, low)
+                if id >= low and id <= high {
+                    out.add((rowKey(id), after(rowKey(id))))
+                }
+            }
+            return out
+        }
+        if low <= high and high >= 0 {
+            out.add((rowKey(max(low, 0)), after(rowKey(high))))
+        }
+        if low <= high and low < 0 {
+            out.add((rowKey(low), after(rowKey(min(high, -1)))))
+        }
+        return out
+    }
+
+    // The key of the row `id` of a row table.
+    pub fun rowKey(id: Int): Bytes = keyOf("", id)
+
     internal fun takeId(kv: any Kv): Int {
         let node = kv.kvNode()
-        return if node == 0 { ids.take() } else { ids.take() * ID_STRIDE + node }
+        let n = ids.take()
+        let id = if node == 0 { n } else { n * ID_STRIDE + node }
+        return if spread == 1 { id } else { id + n % spread * PART_IDS }
     }
 
     internal fun seen(kv: any Kv, id: Int) {
         let node = kv.kvNode()
-        ids.seen(if node == 0 { id } else { id / ID_STRIDE })
+        let own = if spread == 1 { id } else { id % PART_IDS }
+        ids.seen(if node == 0 { own } else { own / ID_STRIDE })
     }
 
     // Find the highest row id in use, so that ids are never reused after
     // a reopen.
     pub fun recover(kv: any Kv): Result<Unit, DbError> {
+        if key >= 0 {
+            return Ok(Unit)
+        }
         if storage == Storage.Rows {
             for (k, _) in kv.kvScan(prefix(""), after(prefix("")))? {
                 seen(kv, fixedAt(k, k.count - 8, 8))
@@ -1370,12 +1480,44 @@ pub shared class Table(pub name: String, pub columns: List<Column>, pub storage:
     pub fun insert(kv: any Kv, values: List<Datum>): Result<Int, DbError> = insertWith(writer(kv, values)?, values)
 
     // The same through the `writer` the caller made for the row.
-    pub fun insertWith(kv: any Kv, values: List<Datum>): Result<Int, DbError> {
+    // In a table whose rows are kept by key, the key must be free: `free`
+    // says that the caller found it so, and `held` that it holds the lock
+    // on it, too.
+    pub fun insertWith(kv: any Kv, values: List<Datum>, held: Bool = false, free: Bool = false): Result<Int, DbError> {
+        if key >= 0 {
+            let id = idIn(values)?
+            let row = encodeRow(sealRow(kv, values)?)
+            if not held and not free and kv.kvGet(keyOf("", id))? != null {
+                return Err(schemaError("duplicate key value: a row of `$name` has the ${columns[key].name} $id already", "23505"))
+            }
+            if held {
+                kv.kvPutNew(keyOf("", id), row)?
+            } else {
+                kv.kvPut(keyOf("", id), row)?
+            }
+            return Ok(id)
+        }
         let id = takeId(kv)
         let part = if storage == Storage.Rows { "" } else { "d/" }
-        kv.kvPut(keyOf(part, id), encodeRow(sealRow(kv, values)?))?
+        kv.kvPutNew(keyOf(part, id), encodeRow(sealRow(kv, values)?))?
         return Ok(id)
     }
+
+    // The id of a row of `values` in a table whose rows are kept by key.
+    pub fun idIn(values: List<Datum>): Result<Int, DbError> {
+        return match values[key] {
+            Datum.I(n) -> Ok(n)
+            else       -> Err(schemaError("null value in column \"${columns[key].name}\" violates not-null constraint", "23502"))
+        }
+    }
+
+    // Whether a row has an id so high that few are left after it.
+    internal fun crowdedAbove(kv: any Kv): Result<Bool, DbError> =
+        Ok(not (kv.kvPeek(keyOf("", LAST_ID), after(keyOf("", 9223372036854775807)), 1)?).isEmpty)
+
+    // Where the row that had the id `id` went when its key changed, for a
+    // transaction that waited for it.
+    internal fun movedKey(id: Int): Bytes = "C/$name/f/".bytes().add(beKey(id))
 
     // A row as a row table stores it, opened: its values in column order.
     pub fun storedRow(kv: any Kv, raw: Bytes): Result<List<Datum>, DbError> = openRow(kv, decodeRow(raw), null)
@@ -1421,7 +1563,7 @@ pub shared class Table(pub name: String, pub columns: List<Column>, pub storage:
             // As far as at least one row in four is wanted.
             var to = from + 1
             let first = ids[order[from]]
-            while to < order.count and to - from < 512 and ids[order[to]] - first < 4 * (to - from + 1) {
+            while to < order.count and to - from < 512 and (ids[order[to]] < 0) == (first < 0) and ids[order[to]] - first < 4 * (to - from + 1) {
                 to += 1
             }
             if to - from < 8 or storage != Storage.Rows {
@@ -1430,7 +1572,7 @@ pub shared class Table(pub name: String, pub columns: List<Column>, pub storage:
                 continue
             }
             let low = keyOf("", first)
-            for (k, raw) in kv.kvScan(low, keyOf("", ids[order[to - 1]] + 1))? {
+            for (k, raw) in kv.kvScan(low, after(keyOf("", ids[order[to - 1]])))? {
                 let id = fixedAt(k, k.count - 8, 8)
                 while from < to and ids[order[from]] < id {
                     from += 1
@@ -1487,12 +1629,21 @@ pub shared class Table(pub name: String, pub columns: List<Column>, pub storage:
 
     pub fun updateWith(kv: any Kv, id: Int, values: List<Datum>): Result<Int?, DbError> {
         if storage == Storage.Rows {
-            let key = keyOf("", id)
-            if kv.kvGet(key)? == null {
+            let at = keyOf("", id)
+            if kv.kvGet(at)? == null {
                 return Ok(null)
             }
-            kv.kvPut(key, encodeRow(sealRow(kv, values)?))?
-            return Ok(id)
+            let row = encodeRow(sealRow(kv, values)?)
+            let now = if key >= 0 { idIn(values)? } else { id }
+            if now != id {
+                if kv.kvGet(keyOf("", now))? != null {
+                    return Err(schemaError("duplicate key value: a row of `$name` has the ${columns[key].name} $now already", "23505"))
+                }
+                kv.kvDelete(at)?
+                kv.kvPut(movedKey(id), beKey(now))?
+            }
+            kv.kvPut(keyOf("", now), row)?
+            return Ok(now)
         }
         if not delete(kv, id)? {
             return Ok(null)
@@ -1544,10 +1695,10 @@ pub shared class Table(pub name: String, pub columns: List<Column>, pub storage:
             if row != null {
                 return Ok((at, row))
             }
-            if storage == Storage.Rows {
+            if storage == Storage.Rows and key < 0 {
                 return Ok(null)
             }
-            let next = kv.kvGet(keyOf("f/", at))? ?? return Ok(null)
+            let next = kv.kvGet(if key >= 0 { movedKey(at) } else { keyOf("f/", at) })? ?? return Ok(null)
             at = fixedAt(next, 0, 8)
         }
         return Ok(null)
@@ -1857,7 +2008,6 @@ pub shared class Table(pub name: String, pub columns: List<Column>, pub storage:
                 }
             }
         }
-        let part = if storage == Storage.Rows { "" } else { "d/" }
         let rowKeyLength = prefix("").count + 8
         let rows = storage == Storage.Rows
         // Each stored row is read column by column up to the last one the
@@ -1884,45 +2034,47 @@ pub shared class Table(pub name: String, pub columns: List<Column>, pub storage:
         // One reader, moved from row to row; the rows are streamed where
         // the store can.
         let r = Reader(Bytes.empty())
-        kv.kvScanEach(prefix(part), after(prefix(part))) { k, v ->
-            if not rows or k.count == rowKeyLength {
-                acc.rows += 1
-                r.reset(v)
-                let stored = r.varint()
-                var keep = true
-                for c in 0..<(last + 1) {
-                    if c >= stored {
-                        acc.slots[c] = columns[c].missing
-                    } else if used[c] {
-                        acc.slots[c] = readDatum(r, packed)
-                    } else {
-                        skipDatum(r)
-                        continue
-                    }
-                    for range in ranges {
-                        if range.column == c and not inRange(acc.slots[c], range) {
-                            keep = false
+        for (from, to) in spans(ranges) {
+            kv.kvScanEach(from, to) { k, v ->
+                if not rows or k.count == rowKeyLength {
+                    acc.rows += 1
+                    r.reset(v)
+                    let stored = r.varint()
+                    var keep = true
+                    for c in 0..<(last + 1) {
+                        if c >= stored {
+                            acc.slots[c] = columns[c].missing
+                        } else if used[c] {
+                            acc.slots[c] = readDatum(r, packed)
+                        } else {
+                            skipDatum(r)
+                            continue
+                        }
+                        for range in ranges {
+                            if range.column == c and not inRange(acc.slots[c], range) {
+                                keep = false
+                                break
+                            }
+                        }
+                        if not keep {
                             break
                         }
                     }
-                    if not keep {
-                        break
-                    }
-                }
-                if keep {
-                    if fold != null {
-                        fold.folder.addPlaced(acc.slots, fold.identity)
-                    } else {
-                        var values = List<Datum>()
-                        for c in wanted {
-                            values.add(acc.slots[c])
+                    if keep {
+                        if fold != null {
+                            fold.folder.addPlaced(acc.slots, fold.identity)
+                        } else {
+                            var values = List<Datum>()
+                            for c in wanted {
+                                values.add(acc.slots[c])
+                            }
+                            acc.out.add(Row(fixedAt(k, k.count - 8, 8), values))
                         }
-                        acc.out.add(Row(fixedAt(k, k.count - 8, 8), values))
                     }
                 }
-            }
-            true
-        }?
+                true
+            }?
+        }
         out = acc.out
         deltaRows += acc.rows
         return Ok((out, ScanStats(read, skipped, deltaRows)))
@@ -2015,9 +2167,9 @@ pub shared class Table(pub name: String, pub columns: List<Column>, pub storage:
     // The rows of this table with other columns, as a table named `name`:
     // each row is what `change` makes of it, in `to`'s order, and keeps
     // its id and the time it expires.
-    pub fun reshape(kv: any Kv, name: String, to: List<Column>, expiry: Expiry?, change: (List<Datum>) -> Result<List<Datum>, DbError>): Result<Table, DbError> {
+    pub fun reshape(kv: any Kv, name: String, to: List<Column>, expiry: Expiry?, key: Int, change: (List<Datum>) -> Result<List<Datum>, DbError>): Result<Table, DbError> {
         let (rows, _) = scan(kv, packed = true)?
-        return moved(kv, Table(name, to, storage, expiry), rows, change)
+        return moved(kv, Table(name, to, storage, expiry, spread, key), rows, change)
     }
 
     fun moved(kv: any Kv, target: Table, rows: List<Row>, change: (List<Datum>) -> Result<List<Datum>, DbError>): Result<Table, DbError> {
@@ -2025,7 +2177,12 @@ pub shared class Table(pub name: String, pub columns: List<Column>, pub storage:
         var ids = List<Int>()
         var values = List<List<Datum>>()
         for r in rows {
-            target.seen(kv, r.id)
+            if target.key < 0 {
+                if key >= 0 and r.id > LAST_ID {
+                    return Err(crowded(name))
+                }
+                target.seen(kv, r.id)
+            }
             let stored = target.sealRow(kv, change(r.values)?)?
             if target.storage == Storage.Rows {
                 let w: any Kv = if timed { writerOf(kv, r.id)? } else { kv }
@@ -2059,6 +2216,11 @@ pub shared class Table(pub name: String, pub columns: List<Column>, pub storage:
         }
         return Ok(chunk)
     }
+}
+
+internal fun whole(d: Datum, otherwise: Int): Int = match d {
+    Datum.I(n) -> n
+    else       -> otherwise
 }
 
 // The next row id of a table, handed to every transaction that inserts.

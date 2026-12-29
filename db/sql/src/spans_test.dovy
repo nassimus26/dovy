@@ -1,0 +1,104 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Reads that go through a part of a table: spans of its key or of an index,
+// its first and last rows. Each gives what the same read of a table without
+// key or index gives.
+
+import dovydb.*
+
+// The same rows in `k`, kept by key and with indexes, and in `p`, plain.
+fun inBoth(s: Session, sql: String) {
+    ok(s, sql.replace("TAB", "k"))
+    ok(s, sql.replace("TAB", "p"))
+}
+
+fun alike(s: Session, sql: String) {
+    let a = q(s, sql.replace("TAB", "k"))
+    let b = q(s, sql.replace("TAB", "p"))
+    if a != b or a == ["error 42702"] or (a.count == 1 and a[0].startsWith("error")) {
+        fail("$sql: $a, and without key or index $b")
+    }
+}
+
+fun compared(s: Session, seed: Int) {
+    var x = seed
+    for round in 0..<40 {
+        x = (x * 48271 + 11) % 2147483647
+        let lo = x % 700 - 350
+        let hi = lo + x / 700 % 90
+        let n = x / 7 % 12
+        for c in [
+            "id >= $lo and id < $hi", "id > $lo", "id <= $lo", "id between $lo and $hi and g = ${n % 5}", "id in ($lo, $hi, 3, -4, 3)",
+            "v > ${lo * 3} and v < ${hi * 3}", "w >= 'w$n' and w <= 'w${n + 1}'", "v is null and id > $lo", "g = ${n % 5} and v > $lo", "id = $lo or id = $hi", "true",
+        ] {
+            alike(s, "select id, g, v, w from TAB where $c order by id limit $n")
+            alike(s, "select id, g, v, w from TAB where $c order by id desc limit $n offset ${n % 3}")
+            if round % 4 == 0 {
+                alike(s, "select id, v from TAB where $c order by id")
+                alike(s, "select count(*), sum(v), min(id), max(w) from TAB where $c")
+                alike(s, "select g, count(*) from TAB where $c group by g order by g")
+                alike(s, "select a.id, b.id from TAB a join few b on b.g = a.g where a.$c order by a.id, b.id".replace("a.true", "true").replace(" and g", " and a.g").replace(" and v", " and a.v").replace(" and w", " and a.w").replace(" and id", " and a.id").replace(" or id", " or a.id"))
+                alike(s, "select f.id, a.id from few f left join TAB a on a.g = f.g and a.v > 0 where f.id < ${n + 2} order by f.id, a.id")
+            }
+        }
+    }
+}
+
+test "spans, first and last rows and joins give what a whole read gives" {
+    let db = open("spans")
+    let s = Session(db)
+    ok(s, "create table k (id bigint primary key, g int, v bigint, w text)")
+    ok(s, "create index k_g on k (g)")
+    ok(s, "create index k_v on k (v)")
+    ok(s, "create index k_w on k (w)")
+    ok(s, "create table p (id bigint, g int, v bigint, w text)")
+    ok(s, "create table few (id int, g int)")
+    ok(s, "insert into few values (1, 0), (2, 1), (3, 1), (4, 9), (5, null)")
+    alike(s, "select id from TAB order by id desc limit 3")
+    for part in 0..<4 {
+        var rows = List<String>()
+        for i in 0..<150 {
+            let id = (i * 4 + part) * (if i % 2 == 0 { 1 } else { -1 }) + (if part == 0 and i == 0 { 5000 } else { 0 })
+            rows.add("($id, ${i % 5}, ${if i % 9 == 0 { "null" } else { "${id * 3 - 40}" }}, 'w${i % 13}')")
+        }
+        inBoth(s, "insert into TAB values ${rows.join(", ")}")
+        inBoth(s, "delete from TAB where id > ${part * 100} and id < ${part * 100 + 60}")
+        inBoth(s, "update TAB set v = v + 7 where g = $part")
+        if part % 2 == 0 {
+            match db.flush() {
+                Ok(_) -> {}
+                Err(e) -> fail(e.message)
+            }
+        }
+        compared(s, 77 + part)
+    }
+    // With writes of the open transaction, at each level.
+    for level in ["read committed", "serializable"] {
+        ok(s, "begin isolation level $level")
+        inBoth(s, "insert into TAB values (9000, 1, 2, 'w3'), (-9000, 2, 3, 'w4')")
+        inBoth(s, "delete from TAB where id in (5000, 1, 2, 5)")
+        compared(s, 9)
+        ok(s, "rollback")
+    }
+    ok(s, "delete from k where id > -100000")
+    assert q(s, "select id from k order by id desc limit 3") == []
+    db.close()
+}
+
+test "a read of the last rows is refused when another transaction added one" {
+    let db = open("spans-ssi")
+    let a = Session(db)
+    let b = Session(db)
+    ok(a, "create table t (id bigint primary key, n int)")
+    ok(a, "insert into t values (1, 1), (2, 1), (3, 1)")
+    ok(a, "begin isolation level serializable")
+    ok(b, "begin isolation level serializable")
+    assert q(a, "select id from t order by id desc limit 1") == ["3"]
+    assert q(b, "select id from t order by id desc limit 1") == ["3"]
+    ok(a, "insert into t values (4, 1)")
+    ok(b, "insert into t values (5, 1)")
+    ok(a, "commit")
+    assert code(b, "commit") == "40001"
+    db.close()
+}

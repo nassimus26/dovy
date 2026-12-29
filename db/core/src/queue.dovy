@@ -277,13 +277,14 @@ pub value Queue(pub name: String) {
         var low = waiting
         let end = after(waiting)
         while out.count < limit {
-            let head = kv.kvPeek(low, end, 1)?
-            if head.isEmpty {
+            // From one priority on: what is due in it comes first.
+            let ahead = kv.kvPeek(low, end, (limit - out.count) * (1 + spread))?
+            if ahead.isEmpty {
                 break
             }
-            let level = head[0].0.slice(0, waiting.count + 1)
-            let want = (limit - out.count) * (1 + spread)
-            var seen = kv.kvPeek(level, level + beKey(now + 1), want)?
+            let level = ahead[0].0.slice(0, waiting.count + 1)
+            let past = level + beKey(now + 1)
+            var seen = ahead.filter({ compareBytes(it.0, past) < 0 })
             if spread > 0 {
                 seen = Random().shuffled(seen)
             }

@@ -423,3 +423,27 @@ test "a search text that goes too deep is refused" {
     }
     db.close()
 }
+
+test "a view on views is described once for each view, not twice at each level" {
+    let db = open("levels")
+    let s = session(db)
+    assert s.state("create table t (id int primary key, body text)") == "ok"
+    for i in 0..<200 {
+        assert s.state("insert into t values ($i, 'word $i')") == "ok"
+    }
+    assert s.state("create view v1 as select id, body from t where id >= 10") == "ok"
+    for i in 2..12 {
+        assert s.state("create view v$i as select id, body from v${i - 1} where id <> ${i * 10}") == "ok"
+    }
+    let calls: (String) -> Int = { sql ->
+        let before = db.engineCalls()
+        assert s.rows(sql) == "179"
+        db.engineCalls() - before
+    }
+    _ = calls("select count(*) from v12")
+    // It asked 2.6 times more for each level.
+    assert calls("select count(*) from v12") < 200
+    assert s.state("delete from t where id = 199") == "ok"
+    assert s.rows("select count(*) from v12") == "178"
+    db.close()
+}

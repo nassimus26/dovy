@@ -1,0 +1,85 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+import fs
+import sync.{Atomic}
+
+fun spot(name: String): String {
+    let dir = "target/rows-test-$name"
+    if fs.exists(dir) {
+        _ = fs.removeAll(dir)
+    }
+    return dir
+}
+
+test "a held row follows every commit, deletion and roll back" {
+    let db = Database.open(spot("follow")).must()
+    let k = "R/a".bytes()
+    db.transact { t -> t.put(k, "1".bytes()) }.must()
+    fun now(): String? {
+        let r = db.beginTxn(Isolation.ReadCommitted)
+        let v = r.kvGet(k).must()
+        r.txnRollback()
+        return v?.decodeUtf8()
+    }
+    assert now() == "1"
+    let calls = db.engineCalls()
+    assert now() == "1"
+    assert now() == "1"
+    // Asking for the count is a call itself.
+    assert db.engineCalls() - calls == 1
+    db.transact { t -> t.put(k, "2".bytes()) }.must()
+    assert now() == "2"
+    let open = db.beginTxn(Isolation.ReadCommitted)
+    open.kvPut(k, "3".bytes()).must()
+    assert now() == "2"
+    assert open.kvGet(k).must()?.decodeUtf8() == "3"
+    open.txnRollback()
+    assert now() == "2"
+    db.transact { t -> t.delete(k) }.must()
+    assert now() == null
+    db.runStep({ kv -> kv.kvPut(k, "4".bytes()) }).must()
+    assert now() == "4"
+    db.close()
+}
+
+test "readers of two keys never see half of a commit, and a reader sees what it was told is committed" {
+    let db = Database.open(spot("race")).must()
+    let key = "U/x".bytes()
+    let base = "R/".bytes()
+    let wrong = Atomic<Int>(0)
+    let stop = Atomic<Bool>(false)
+    // The entry points at the row that holds its own number.
+    db.transact { t ->
+        t.put(key, "0".bytes())?
+        t.put("R/0".bytes(), "0".bytes())
+    }.must()
+    let tasks = TaskScope()
+    for _ in 0..<4 {
+        tasks.spawn {
+            while not stop.load() {
+                let r = db.beginTxn(Isolation.ReadCommitted)
+                let got = r.kvThrough(key, base).must()
+                r.txnRollback()
+                if got == null or got.0 != got.1 {
+                    _ = wrong.update({ it + 1 })
+                }
+            }
+        }
+    }
+    for n in 1..300 {
+        db.transact { t ->
+            t.delete("R/${n - 1}".bytes())?
+            t.put("R/$n".bytes(), "$n".bytes())?
+            t.put(key, "$n".bytes())
+        }.must()
+        let r = db.beginTxn(Isolation.ReadCommitted)
+        assert r.kvGet(key).must()?.decodeUtf8() == "$n"
+        r.txnRollback()
+    }
+    stop.store(true)
+    tasks.join()
+    tasks.close()
+    assert wrong.load() == 0
+    db.close()
+}

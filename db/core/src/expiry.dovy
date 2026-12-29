@@ -131,6 +131,10 @@ pub class Expiring(internal kv: any Kv, internal at: Int) : Kv {
 
     fun kvPut(key: Bytes, value: Bytes): Result<Unit, DbError> = kv.kvPut(key, withExpiry(value, at))
 
+    override fun kvPutNew(key: Bytes, value: Bytes): Result<Unit, DbError> = kv.kvPutNew(key, withExpiry(value, at))
+
+    override fun kvGetAll(keys: List<Bytes>): Result<List<Bytes?>, DbError> = kv.kvGetAll(keys)
+
     fun kvDelete(key: Bytes): Result<Unit, DbError> = kv.kvDelete(key)
 
     fun kvScan(low: Bytes, high: Bytes?): Result<List<(Bytes, Bytes)>, DbError> = kv.kvScan(low, high)
