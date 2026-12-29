@@ -517,8 +517,9 @@ internal fun listMethod(it: Interp, items: List<ScriptValue>, name: String, args
     match name {
         "contains"                    -> {
             want(it, args, 1, name)?
+            let weight = it.weightOf(args[0])?
             for x in items {
-                if it.same(x, args[0])? {
+                if it.sameAs(x, args[0], weight)? {
                     return Ok(ScriptValue.Bool(true))
                 }
             }
@@ -526,8 +527,9 @@ internal fun listMethod(it: Interp, items: List<ScriptValue>, name: String, args
         }
         "indexOf"                     -> {
             want(it, args, 1, name)?
+            let weight = it.weightOf(args[0])?
             for i in 0..<items.count {
-                if it.same(items[i], args[0])? {
+                if it.sameAs(items[i], args[0], weight)? {
                     return Ok(ScriptValue.Integer(i))
                 }
             }
@@ -699,8 +701,9 @@ internal fun listMethod(it: Interp, items: List<ScriptValue>, name: String, args
             for x in items {
                 var seen = false
                 it.work(out.count)?
+                let weight = it.weightOf(x)?
                 for y in out {
-                    if it.same(x, y)? {
+                    if it.sameAs(y, x, weight)? {
                         seen = true
                         break
                     }
@@ -806,8 +809,9 @@ internal fun mutateList(it: Interp, l: ScriptList, name: String, args: List<Scri
         }
         "remove"     -> {
             want(it, args, 1, name)?
+            let weight = it.weightOf(args[0])?
             for i in 0..<l.items.count {
-                if it.same(l.items[i], args[0])? {
+                if it.sameAs(l.items[i], args[0], weight)? {
                     _ = l.items.removeAt(i)
                     return Ok(ScriptValue.Bool(true))
                 }

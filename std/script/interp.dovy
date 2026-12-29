@@ -87,6 +87,9 @@ pub trait ScriptHandle {}
 // How many handles one run may have.
 const MAX_HANDLES: Int = 100_000
 
+// The number of a handle past that limit.
+const NOT_HELD: Int = 0
+
 // The number of the next handle: each is used once, so a handle kept after
 // its run is over names nothing.
 lazy let nextHandle: Atomic<Int> = Atomic(1)
@@ -113,7 +116,9 @@ pub class RunState(pub context: ScriptValue = ScriptValue.Null) {
     // script to hold and to call. It lasts as long as this run.
     pub fun hold(type: String, object: any ScriptHandle): ScriptValue {
         if handles.count >= MAX_HANDLES {
-            fail("a run holds at most $MAX_HANDLES objects of the host")
+            // A script asked too often: what it gets names nothing, and the
+            // first use of it says why.
+            return ScriptValue.Record(type, [HANDLE_FIELD], [ScriptValue.Integer(NOT_HELD)])
         }
         let n = nextHandle.update { it + 1 }
         handles[n] = object
@@ -122,8 +127,15 @@ pub class RunState(pub context: ScriptValue = ScriptValue.Null) {
 
     // The object behind a handle that `hold` gave in this run.
     pub fun held(handle: ScriptValue): Result<any ScriptHandle, String> {
-        let n = handle.field(HANDLE_FIELD)?.asInt() ?? return Err("${describeValue(handle)} is not a handle")
-        return Ok(handles[n] ?? return Err("the `${handle.typeName}` was held by a run that is over"))
+        let n = handle.field(HANDLE_FIELD)?.asInt() ?? return Err(
+            "${describeValue(handle)} is not a handle",
+        )
+        if n == NOT_HELD {
+            return Err("a run holds at most $MAX_HANDLES objects of the host")
+        }
+        return Ok(
+            handles[n] ?? return Err("the `${handle.typeName}` was held by a run that is over"),
+        )
     }
 
     // Adds `text` to what the run printed, as `print` does without its line
@@ -379,12 +391,20 @@ internal class Interp(
     }
 
     // Whether two values are the same, as `sameValue`.
-    internal fun same(a: ScriptValue, b: ScriptValue): Result<Bool, Halt> {
-        if not isScalar(a) and not isScalar(b) {
-            walkable(a)?
-            walkable(b)?
-        }
-        return Ok(sameValue(a, b))
+    internal fun same(a: ScriptValue, b: ScriptValue): Result<Bool, Halt> =
+        sameAs(a, b, if isScalar(a) { 0 } else { weightOf(b)? })
+
+    // What comparing with `v` may take: 0 for a simple value.
+    internal fun weightOf(v: ScriptValue): Result<Int, Halt> =
+        if isScalar(v) { Ok(0) } else { weigh(v, 0, 0) }
+
+    // As `same`, with the weight of `v`, which a search takes once for all
+    // it compares `v` with. A comparison walks the two side by side and
+    // ends at the first difference: it goes no deeper and no further than
+    // `v` does.
+    internal fun sameAs(x: ScriptValue, v: ScriptValue, weight: Int): Result<Bool, Halt> {
+        work(weight >> 6)?
+        return Ok(sameValue(x, v))
     }
 
     internal fun output(text: String): Result<Unit, Halt> {
@@ -2144,8 +2164,9 @@ internal class Interp(
         match c {
             ListOf(l)      -> {
                 work(l.items.count)?
+                let weight = weightOf(v)?
                 for x in l.items {
-                    if same(x, v)? {
+                    if sameAs(x, v, weight)? {
                         return Ok(true)
                     }
                 }
