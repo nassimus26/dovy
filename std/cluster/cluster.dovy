@@ -1095,43 +1095,81 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, port: Port) : Cl
         }
     }
 
-    // Asks the seeds for the members; the first that answers is enough.
-    // A network that loses messages may lose a request or its answer, so
-    // the seeds are asked in three rounds.
+    // Asks the seeds, in order, for the members, until another node answers.
+    // False when none answered at all; a node that is one of its own seeds
+    // answers itself, and may be the first of its cluster.
     internal fun contactSeeds(): Bool {
         if config.seeds.isEmpty {
             return true
         }
         for _ in 0..<3 {
+            var answered = false
             for seed in config.seeds {
-                let parts = seed.split(":")
-                if parts.count < 2 {
-                    continue
+                if askSeed(seed) {
+                    answered = true
+                    if nodes().count > 1 {
+                        break
+                    }
                 }
-                let port = parts[parts.count - 1].toInt() ?? continue
-                let host = parts.take(parts.count - 1).join(":")
-                let target = Node("seed:$seed", host, port)
-                let r = call(target, "cluster.join", table(), Duration(config.probeTimeout.nanos * 10))
-                forget(target)
-                let body = r.ok() ?? continue
-                merge(body)
+            }
+            if answered {
                 return true
             }
         }
         return false
     }
 
-    // Asks the seeds again until one answers, or until another member has
-    // found this node by itself.
+    // Asks one seed for the members it knows; false when it does not answer.
+    internal fun askSeed(seed: String): Bool {
+        let parts = seed.split(":")
+        if parts.count < 2 {
+            return false
+        }
+        let port = parts[parts.count - 1].toInt() ?? return false
+        let host = parts.take(parts.count - 1).join(":")
+        let target = Node("seed:$seed", host, port)
+        let r = call(target, "cluster.join", table(), Duration(config.probeTimeout.nanos * 10))
+        forget(target)
+        merge(r.ok() ?? return false)
+        return true
+    }
+
+    // Asks the seeds that are not members yet again, until each is. Nodes
+    // started at the same moment find no seed up, or only themselves; and
+    // two groups of nodes that each met through a seed of their own would
+    // never hear of each other. A seed that is gone, or that goes by another
+    // name than its node does, is asked less and less often.
     internal fun keepAskingSeeds() {
+        if unmetSeeds().isEmpty {
+            return
+        }
         scope.spawn {
-            while not state.isClosed() and nodes().count <= 1 {
-                sleep(config.probeInterval)
-                if state.isClosed() or contactSeeds() {
+            var pause = config.probeInterval.nanos
+            while not state.isClosed() {
+                sleep(Duration(pause))
+                let left = unmetSeeds()
+                if left.isEmpty {
                     break
+                }
+                for seed in left {
+                    if state.isClosed() {
+                        break
+                    }
+                    _ = askSeed(seed)
+                }
+                if nodes().count > 1 {
+                    pause = min(pause * 2, max(config.probeInterval.nanos, 30s.nanos))
                 }
             }
         }
+    }
+
+    internal fun unmetSeeds(): List<String> {
+        var met = Set<String>()
+        for n in nodes() {
+            met.add("${n.host}:${n.port}")
+        }
+        return config.seeds.filter({ not met.contains(it) })
     }
 
     // Runs `body` on a fiber of this node's own, stopped with the node
@@ -1197,14 +1235,12 @@ pub fun join(config: ClusterConfig = ClusterConfig()): Result<Cluster, ClusterEr
     let c = Cluster(Node(id, config.host, address.port, config.labels), config, Port(listener, null, "${config.host}:${address.port}"))
     c.start()
     if not c.contactSeeds() {
-        if config.startAlone {
-            c.keepAskingSeeds()
-            joinedNode.offer(c)
-            return Ok(c)
+        if not config.startAlone {
+            c.close()
+            return Err(ClusterError("no seed answered: ${config.seeds.join(", ")}"))
         }
-        c.close()
-        return Err(ClusterError("no seed answered: ${config.seeds.join(", ")}"))
     }
+    c.keepAskingSeeds()
     joinedNode.offer(c)
     return Ok(c)
 }
