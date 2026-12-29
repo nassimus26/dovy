@@ -103,6 +103,23 @@ fn filled(said: &Said, holds: bool, named: &[Named], out: &mut Vec<(usize, Optio
     }
 }
 
+/// `List.second` for `List<(Int) -> Int>.second<T>`.
+fn without_types(name: &str) -> String {
+    let mut out = String::new();
+    let (mut depth, mut last) = (0, ' ');
+    for c in name.chars() {
+        match c {
+            '<' => depth += 1,
+            '>' if last == '-' => {}
+            '>' => depth -= 1,
+            _ if depth == 0 => out.push(c),
+            _ => {}
+        }
+        last = c;
+    }
+    out
+}
+
 impl BodyCk<'_> {
     /// The object of which `e` reads a field, and the number of the field,
     /// where it is a place: any field of a value, a `let` field of a class,
@@ -699,7 +716,7 @@ impl BodyCk<'_> {
         let name = &self.cx.hir.funcs[func.0 as usize].name;
         // `half$body`, the body of a function an annotation wraps, is `half`.
         // `names<P>`, expanded for its types, is `names`.
-        let name = name.split('<').next().unwrap_or(name);
+        let name = &without_types(name);
         let last = name.rsplit('.').next().unwrap_or(name);
         // `grad(sq)`, which is `sq__grad`, asks what `sq` does.
         let of = last.split('$').next().unwrap_or(last);

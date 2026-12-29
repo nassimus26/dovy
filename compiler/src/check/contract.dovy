@@ -92,6 +92,29 @@ fun comparisonOp(op: Comparing): Int = match op {
 fun isUnsigned64(t: Type): Bool =
     t.kind == TypeKind.Int and intBits(t.id) == 64 and not intSigned(t.id)
 
+// `List.second` for `List<(Int) -> Int>.second<T>`.
+fun withoutTypes(name: String): String {
+    if not name.contains("<") {
+        return name
+    }
+    var out = StringBuilder()
+    var depth = 0
+    var last = ' '
+    for c in name.chars() {
+        if c == '<' {
+            depth += 1
+        } else if c == '>' {
+            if last != '-' {
+                depth -= 1
+            }
+        } else if depth == 0 {
+            out.append("$c")
+        }
+        last = c
+    }
+    return out.build()
+}
+
 extend BodyCk {
     // The clauses of `f` of one kind, in the order written.
     internal fun clausesOf(f: Int, ensures: Bool): List<Clause> {
@@ -724,7 +747,7 @@ extend BodyCk {
 
     internal fun shortName(f: Int): String {
         // `names<P>`, expanded for its types, is `names`.
-        let parts = program.funcs[f].name.split("<")[0].split(".")
+        let parts = withoutTypes(program.funcs[f].name).split(".")
         // `half$body`, the body of a function an annotation wraps, is `half`.
         let of = parts[parts.count - 1].split("\$")[0]
         // `grad(sq)`, which is `sq__grad`, asks what `sq` does.
