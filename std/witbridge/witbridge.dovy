@@ -42,6 +42,8 @@ unsafe fun dovy_wit_block(pollable: Int)
 @Foreign
 unsafe fun dovy_wit_enter()
 @Foreign
+unsafe fun dovy_wit_after()
+@Foreign
 unsafe fun dovy_wit_leave()
 @Foreign
 unsafe fun memcpy(dst: Ptr<u8>?, src: Ptr<u8>?, n: c.Size): Ptr<u8>?
@@ -271,10 +273,16 @@ pub fun answer<T>(f: shared () -> T): T {
     return v
 }
 
+/// Keeps what the function returns until `over`. Meanwhile nothing outside
+/// the component may be called, not even the clock that tells a function how
+/// long it has run.
 pub fun keep(a: Area) {
     GIVEN.keep(a.give())
+    unsafe { dovy_wit_after() }
 }
 
+/// The other side has read what `keep` kept.
 pub fun over() {
     GIVEN.free()
+    unsafe { dovy_wit_leave() }
 }
