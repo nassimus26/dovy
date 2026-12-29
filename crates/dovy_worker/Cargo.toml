@@ -22,6 +22,8 @@ dovy_interp.workspace = true
 serde_json = "1"
 # Unpacks the standard library's files, which build.rs packs.
 flate2 = "1"
+# A check allocates and frees all the time: this takes a sixth off it.
+mimalloc = { version = "0.1.52", default-features = false, features = ["v2"] }
 
 [build-dependencies]
 flate2 = "1"

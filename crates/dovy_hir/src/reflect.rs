@@ -158,16 +158,16 @@ pub(crate) fn detect(cx: &mut Cx) {
         .copied()
         .filter(|f| cx.hir.wrappers.iter().any(|(g, _)| g == f) && !cx.hir.switched_off.contains(f))
         .collect();
-    for (f, node, names, _) in &candidates {
+    // A generic function calling a reflective one is expanded too, so the
+    // type it passes on is known. Its text has the other's name, or a type
+    // `dyn`: only one that does is searched for the call.
+    let scans: Vec<Scan> = candidates.iter().map(|(_, node, names, _)| scan(node, names)).collect();
+    for ((f, node, names, _), _) in candidates.iter().zip(&scans).filter(|(_, s)| s.may_reflect) {
         let in_trait = matches!(cx.hir.funcs[f.0 as usize].kind, FuncKind::Trait { .. });
         if reflects(node, names, &props, in_trait) {
             found.insert(*f);
         }
     }
-    // A generic function calling a reflective one is expanded too, so the
-    // type it passes on is known. Its text has the other's name, or a type
-    // `dyn`: only one that does is searched for the call.
-    let words: Vec<HashSet<String>> = candidates.iter().map(|(_, node, ..)| words(node)).collect();
     loop {
         // Each name with its package: a call matches a function of its own
         // package, of the prelude, or of a package it names.
@@ -196,15 +196,16 @@ pub(crate) fn detect(cx: &mut Cx) {
         };
         let (names, on_values) = (named(&plain), named(&extensions));
         let before = found.len();
-        let called: HashSet<&str> = names
+        let called: HashSet<u64> = names
             .iter()
             .chain(&on_values)
             .map(|(_, n)| n.as_str())
             .chain(methods.iter().map(|(_, _, m)| m.as_str()))
             .chain(["dyn"])
+            .map(word)
             .collect();
-        for ((f, node, own, file), words) in candidates.iter().zip(&words) {
-            if !words.iter().any(|w| called.contains(w.as_str())) {
+        for ((f, node, own, file), scan) in candidates.iter().zip(&scans) {
+            if !scan.words.iter().any(|w| called.contains(w)) {
                 continue;
             }
             // One the program finds as it runs is expanded for every type
@@ -298,13 +299,36 @@ fn owner_of(cx: &Cx, f: FuncId) -> Option<crate::AdtId> {
     }
 }
 
-/// The names and the keywords in the text of `decl`.
-fn words(decl: &SyntaxNode) -> HashSet<String> {
-    decl.descendants_with_tokens()
-        .filter_map(|e| e.into_token())
-        .filter(|t| t.text().starts_with(|c: char| c == '_' || c.is_alphabetic()))
-        .map(|t| t.text().to_string())
-        .collect()
+/// What one walk through a declaration tells of it, to leave the closer
+/// looks for the few that need them.
+struct Scan {
+    /// Whether it has a `comptime`, or a type parameter where a value is.
+    may_reflect: bool,
+    /// The names and the keywords in its text, each as a [`word`].
+    words: Vec<u64>,
+}
+
+fn scan(decl: &SyntaxNode, params: &[String]) -> Scan {
+    let mut out = Scan { may_reflect: false, words: Vec::new() };
+    let mut in_path = false;
+    dovy_syntax::walk(decl, &mut |kind, text| match text {
+        None => {
+            in_path |= kind == PATH_EXPR;
+            out.may_reflect |= kind == COMPTIME_EXPR;
+        }
+        Some(t) if t.starts_with(|c: char| c == '_' || c.is_alphabetic()) => {
+            out.may_reflect |= std::mem::take(&mut in_path) && params.iter().any(|p| p == t);
+            out.words.push(word(t));
+        }
+        Some(_) => {}
+    });
+    out
+}
+
+/// A number for a word. Two words with the same one only make a
+/// declaration searched that need not be.
+fn word(text: &str) -> u64 {
+    text.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
 }
 
 /// Whether `f`, declared by `decl`, calls one of `methods` (its type, the

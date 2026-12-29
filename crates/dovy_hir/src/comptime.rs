@@ -250,7 +250,7 @@ impl<'h> Interp<'h> {
             return self.fail(at, format!("`{name}` calls C, which cannot run at compile time"));
         }
         let def = &self.hir.funcs[f.0 as usize];
-        let Some(body) = def.body.as_ref() else {
+        let Some(body) = self.hir.body_of(f) else {
             let name = def.name.clone();
             return self.fail(at, format!("`{name}` has no body to run at compile time"));
         };

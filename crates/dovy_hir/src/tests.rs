@@ -14,6 +14,20 @@ fn ok(src: &str) {
 }
 
 #[test]
+fn the_prelude_in_pieces_is_the_prelude() {
+    let whole = dovy_syntax::parse(crate::PRELUDE);
+    assert!(whole.errors().is_empty());
+    for n in [2, 3, 8, 40] {
+        let pieces = dovy_syntax::pieces(crate::PRELUDE, n);
+        assert_eq!(pieces.len(), n);
+        let parses: Vec<_> = pieces.iter().map(|p| dovy_syntax::parse(p)).collect();
+        assert!(parses.iter().all(|p| p.errors().is_empty()), "a piece has an error, and all is parsed again");
+        let joined = dovy_syntax::joined(crate::PRELUDE, &parses);
+        assert_eq!(joined.syntax().green(), whole.syntax().green());
+    }
+}
+
+#[test]
 fn literals_take_the_expected_type() {
     ok(
         "fun main() {\n    let a: f64 = 3\n    let b: u8 = 255\n    let c = a * 2\n    let d = 2 * a\n    print(c + d)\n}\n",

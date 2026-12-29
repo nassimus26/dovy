@@ -119,24 +119,102 @@ fn run(worker: &mut Worker, program: &Path, packages: &[String]) -> Run {
     Run::Ran
 }
 
-#[test]
-fn the_conformance_programs_run_as_scripts() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+fn programs_of(folder: &str) -> Vec<PathBuf> {
     let every = std::env::var("DOVY_SCRIPT_SUITE").is_ok_and(|v| v == "all");
-    let mut programs: Vec<PathBuf> = std::fs::read_dir(root.join("tests/conformance/run"))
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/conformance").join(folder);
+    let mut programs: Vec<PathBuf> = std::fs::read_dir(root)
         .unwrap()
         .map(|e| e.unwrap().path())
         .filter(|p| p.extension().is_some_and(|e| e == "dovy"))
         .collect();
     programs.sort();
-    let programs: Vec<PathBuf> = programs.into_iter().step_by(if every { 1 } else { 10 }).collect();
-    // The host allows every package: what is refused is refused to all.
-    let packages: Vec<String> = std::fs::read_dir(root.join("std"))
+    programs.into_iter().step_by(if every { 1 } else { 10 }).collect()
+}
+
+/// Every package of the standard library: the host allows them all, and
+/// what is refused is refused to all.
+fn every_package() -> Vec<String> {
+    std::fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std"))
         .unwrap()
         .map(|e| e.unwrap())
         .filter(|e| e.path().is_dir())
         .map(|e| e.file_name().to_string_lossy().into_owned())
-        .collect();
+        .collect()
+}
+
+/// `zeros<f32>$3.<lambda>`, one of several functions of a name, without
+/// its number.
+fn unnumbered(name: &str) -> String {
+    let mut parts = name.split('$');
+    let first = parts.next().unwrap_or("").to_string();
+    parts.fold(first, |whole, part| whole + part.trim_start_matches(|c: char| c.is_ascii_digit()))
+}
+
+/// A script is checked with the part of the standard library it reaches.
+/// That finds the errors of the whole check, and rarely needs it: no
+/// program of the suite, right or wrong, is told anything else, and each
+/// has the same functions.
+#[test]
+fn the_quick_check_agrees_with_the_whole_one() {
+    let mut programs = programs_of("run");
+    programs.extend(programs_of("errors"));
+    let packages = every_package();
+    let next = AtomicUsize::new(0);
+    let (taken, again) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    let differ = Mutex::new(Vec::new());
+    std::thread::scope(|s| {
+        for _ in 0..4 {
+            s.spawn(|| {
+                let mut worker = Worker::start();
+                while let Some(p) = programs.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    let name = p.file_name().unwrap().to_string_lossy();
+                    let source = read(p).unwrap();
+                    let mut ask = |whole: bool| {
+                        let mut made = worker
+                            .ask(&json!({ "op": "compile", "name": name, "source": source, "api": "", "apis": [],
+                                "allow": packages, "whole": whole, "machine": 2, "plain": [] }))
+                            .unwrap_or_else(|| panic!("{name}: the worker died"));
+                        // Of the code, the functions it has and those it
+                        // calls: their numbers follow the order of the check.
+                        let code = made.as_object_mut().unwrap().remove("machine");
+                        assert!(code.is_some() || !made["error"].is_null(), "{name}: another version of the machine");
+                        if let Some(code) = code {
+                            let names = code["names"].as_str().unwrap();
+                            let mut names: Vec<String> = names.lines().map(unnumbered).collect();
+                            names.sort();
+                            names.dedup();
+                            made["names"] = json!(names);
+                        }
+                        if let Some(id) = made.as_object_mut().unwrap().remove("id") {
+                            worker.ask(&json!({ "op": "drop", "id": id }));
+                        }
+                        let checks = worker.ask(&json!({ "op": "confinement" })).unwrap()["wholeChecks"].clone();
+                        (made, checks.as_u64().unwrap())
+                    };
+                    let (whole, before) = ask(true);
+                    let (quick, after) = ask(false);
+                    if whole != quick {
+                        differ.lock().unwrap().push(format!("{name}:\nwhole: {whole}\nquick: {quick}"));
+                    }
+                    if whole["error"].is_null() {
+                        taken.fetch_add(1, Ordering::Relaxed);
+                        again.fetch_add((after - before) as usize, Ordering::Relaxed);
+                    }
+                }
+            });
+        }
+    });
+    let (taken, again) = (taken.into_inner(), again.into_inner());
+    eprintln!("{} programs, {taken} without errors, {again} of them checked whole", programs.len());
+    let differ = differ.into_inner().unwrap();
+    assert!(differ.is_empty(), "{} programs differ:\n\n{}", differ.len(), differ.join("\n"));
+    assert!(again * 20 <= taken, "the quick check was not enough for {again} of {taken} programs");
+}
+
+#[test]
+fn the_conformance_programs_run_as_scripts() {
+    let programs = programs_of("run");
+    let packages = every_package();
     let next = AtomicUsize::new(0);
     let (ran, refused) = (AtomicUsize::new(0), AtomicUsize::new(0));
     let (skipped, failed) = (Mutex::new(Vec::new()), Mutex::new(Vec::new()));

@@ -277,7 +277,7 @@ The compiler checks a script in the worker process, and the script then runs in 
 - `Int`, `Bool`, `f64` and `String` cross as they are. Lists, maps, records, enums, `Result` and `T?` cross in their parts when a script calls the host: 1,000 rows of five columns take about 6 ms. What the host gives a script's function, other than the four simple types, crosses as JSON.
 - A host function that takes a list of `Any`, as `db.query` does, takes `[id, name, null]`.
 
-Loading a script takes about a quarter of a second, because the compiler checks the prelude with it. `ScriptHost(diskCache = dir)` keeps each checked program in `dir`, keyed by the script, the host's API, its grants and the build of `dovy`, so a later run loads the same script in under a millisecond, with no worker while no call needs one. A script with errors is never kept, and a changed script or API is a new entry. `diskCacheLimit` is what the folder may take (64 MB by default); past it, the scripts kept longest ago are removed. The worker may write in that folder and its own, nowhere else.
+The first load of a script that needs the whole language takes 50 to 150 ms, because the compiler checks it. `ScriptHost(diskCache = dir)` keeps each checked program in `dir`, keyed by the script, the host's API, its grants and the build of `dovy`, so a later run loads the same script in under a millisecond, with no worker while no call needs one. A script with errors is never kept, and a changed script or API is a new entry. `diskCacheLimit` is what the folder may take (64 MB by default); past it, the scripts kept longest ago are removed. The worker may write in that folder and its own, nowhere else.
 
 ### Scripts built ahead
 

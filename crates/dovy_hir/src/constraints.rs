@@ -414,7 +414,7 @@ enum Arg {
 fn arg(hir: &Hir, u: &AnnotationUse, param: &str) -> Arg {
     let def = &hir.annotation_defs[u.ann.0 as usize];
     let read = |f: &FuncId| {
-        let body = hir.funcs[f.0 as usize].body.as_ref()?;
+        let body = hir.body_of(*f)?;
         let mut e = body.root?;
         loop {
             e = match &body.expr(e).kind {
@@ -764,7 +764,7 @@ fn ctor_checks(hir: &Hir, ctor: FuncId) -> Vec<(usize, FuncId)> {
 /// The check that `checks`, made for a signature, does of its parameter
 /// number `k`.
 fn argument_check(hir: &Hir, checks: FuncId, k: usize) -> Option<FuncId> {
-    let body = hir.funcs[checks.0 as usize].body.as_ref()?;
+    let body = hir.body_of(checks)?;
     let local = body.params.get(k)?;
     body.exprs.iter().find_map(|e| match &e.kind {
         ExprKind::Call { func, args, .. } if hir.funcs[func.0 as usize].name.starts_with("__ruled<") => {
@@ -904,7 +904,7 @@ pub(crate) fn check_constants(hir: &mut Hir, sites: Vec<ConstantSite>) -> Vec<Di
         help: Some(format!("for a value that may be wrong, `{of}.checked(...)` gives a `Result`")),
     };
     let fails: Vec<Span> = rule_function(hir, "__ruleBroken")
-        .and_then(|f| hir.funcs[f.0 as usize].body.as_ref())
+        .and_then(|f| hir.body_of(f))
         .map(|b| {
             let fail = |e: &&crate::Expr| matches!(e.kind, ExprKind::Builtin(crate::Builtin::Fail, _));
             b.exprs.iter().filter(fail).map(|e| e.span).collect()

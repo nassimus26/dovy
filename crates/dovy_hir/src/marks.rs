@@ -601,7 +601,7 @@ impl Read<'_, '_> {
     fn default(&self, d: Option<FuncId>) -> Option<Given> {
         let d = d?;
         let hir = self.marks.hir;
-        let body = hir.funcs[d.0 as usize].body.as_ref()?;
+        let body = hir.body_of(d)?;
         let mut e = body.root?;
         let t = body.expr(e).ty;
         let t = hir.inner(t).unwrap_or(t);

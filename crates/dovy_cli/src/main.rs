@@ -720,6 +720,10 @@ pub(crate) struct Extra {
     cpu: Option<String>,
 }
 
+/// Faster than the system's for the many small blocks of a check.
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 /// The stack of the thread that compiles. The parser bounds how deeply a
 /// program nests (`dovy_syntax::MAX_NESTING` levels, chains of
 /// `dovy_syntax::MAX_CHAIN` links), and the passes after it recurse along

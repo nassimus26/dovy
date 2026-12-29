@@ -92,6 +92,10 @@ mod project {
     }
 }
 
+/// Faster than the system's for the many small blocks of a check.
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 const PRELUDE_NAME: &str = "<prelude>";
 
 /// The errors of one check that are printed, as `dovy` prints them.

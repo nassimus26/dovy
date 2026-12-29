@@ -2943,6 +2943,8 @@ const HANDS_ITEMS: [&str; 7] =
 /// fields are reached only through its methods, which hold its lock
 /// (chapter 11.6).
 fn check_shared(cx: &mut Cx, adts: &[AdtSyntax]) {
+    // One copy of the types for all the fields that need it.
+    let mut tys: Option<crate::TyTable> = None;
     for a in adts {
         let def = &cx.hir.adts[a.id.0 as usize];
         if !def.shared {
@@ -2963,7 +2965,11 @@ fn check_shared(cx: &mut Cx, adts: &[AdtSyntax]) {
                 // The prelude's task scope keeps its tasks under its lock,
                 // and awaits or cancels them only once taken out (11.3).
                 let held_task = a.file == cx.hir.prelude_file && name == "ScopeTasks";
-                if !held_task && !cx.hir.shareable(ty) {
+                let mut shareable = || {
+                    let known = cx.hir.shareable_at_sight(ty);
+                    known.unwrap_or_else(|| cx.hir.shareable_with(tys.get_or_insert_with(|| cx.hir.tys.clone()), ty))
+                };
+                if !held_task && !shareable() {
                     not_shareable(cx, a.file, range, &name, ty);
                 }
             }

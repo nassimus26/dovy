@@ -175,7 +175,7 @@ pub fn hidden_options(hir: &Hir) -> Vec<String> {
 /// The text a function of an annotation's argument gives, when a literal
 /// does.
 fn literal(hir: &Hir, f: FuncId) -> Option<String> {
-    let body = hir.funcs[f.0 as usize].body.as_ref()?;
+    let body = hir.body_of(f)?;
     match &body.exprs[body.root?.0 as usize].kind {
         ExprKind::Lit(Lit::Str(s)) => Some(s.clone()),
         _ => None,
