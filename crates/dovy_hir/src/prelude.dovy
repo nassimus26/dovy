@@ -2981,8 +2981,8 @@ pub value Map<K: Hash, V>(
                 rebuildHolding()
                 return true
             }
-            compact()
             makeIndex(true)
+            compact()
             return false
         }
         makeIndex(false)
@@ -3003,6 +3003,7 @@ pub value Map<K: Hash, V>(
             makeIndex(false)
             return
         }
+        makeIndex(true)
         if __mayClose<K>() {
             dropped.reserve(pairs.count - live)
             gather()
@@ -3012,10 +3013,11 @@ pub value Map<K: Hash, V>(
         } else {
             compact()
         }
-        makeIndex(true)
     }
 
-    // An index with room to grow, of entries that `moved` or not.
+    // An index with room to grow, of the entries where they are or, when
+    // some were removed, where `gather` puts them: made before they move,
+    // so that a `hash()` that fails leaves the map as it was.
     mut fun makeIndex(moved: Bool) {
         var size = 8
         while size < (live + 1) * 2 {
@@ -3024,14 +3026,18 @@ pub value Map<K: Hash, V>(
         var table: List<Int> = []
         table.appendCopies(0, size)
         if moved {
-            // The entries moved: each key is hashed again.
-            for e in 0..<pairs.count {
-                let liveTag = mapTag(pairs[e].0.hash())
-                var i = mapStart(liveTag)
-                while table.__masked(i) != 0 {
-                    i = (i + 1) & 4611686018427387903
+            // Each key is hashed again.
+            var e = 0
+            for at in 0..<pairs.count {
+                if isLive(at) {
+                    let liveTag = mapTag(pairs[at].0.hash())
+                    var i = mapStart(liveTag)
+                    while table.__masked(i) != 0 {
+                        i = (i + 1) & 4611686018427387903
+                    }
+                    table.__setMasked(i, (liveTag << 32) | e)
+                    e = (e + 1) & 4611686018427387903
                 }
-                table.__setMasked(i, (liveTag << 32) | e)
             }
         } else {
             // A slot holds where its probing starts: the table grows

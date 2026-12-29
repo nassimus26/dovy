@@ -1,0 +1,81 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A `hash()` that fails while a map or a set makes its index again (28.3):
+// after entries were removed, each key left is hashed once more. The
+// collection stays whole, with the entries it had.
+
+class Switch(pub var on: Bool = false)
+
+class Name(pub let text: String, let broken: Switch) : Hash {
+    pub fun equals(other: Name): Bool = text == other.text
+
+    pub override fun hash(): Int {
+        if broken.on and text == "k7" {
+            fail("no hash")
+        }
+        return text.hash()
+    }
+}
+
+fun whole(m: Map<Name, Int>, s: Switch): String {
+    s.on = false
+    var found = 0
+    var seen = 0
+    for (k, v) in m {
+        seen += 1
+        if m[k] == v {
+            found += 1
+        }
+    }
+    return "${m.count} entries, $seen seen, $found found"
+}
+
+fun main() {
+    let s = Switch()
+    var m: Map<Name, Int> = [:]
+    var names: List<Name> = []
+    for i in 0..<12 {
+        names.add(Name("k$i", s))
+        m[names[i]] = i
+    }
+    // Removing: the index is made again once most entries are gone.
+    for i in 0..<12 {
+        if i != 7 and i != 3 {
+            s.on = true
+            let r = catchFailure { m.remove(names[i]) }
+            if r.err() != null {
+                print("remove k$i: ${whole(m, s)}")
+            }
+            s.on = false
+        }
+    }
+    print(whole(m, s))
+    // Adding: the index is made again when it is full, removed ones out.
+    for round in 0..<8 {
+        s.on = true
+        let extra = Name("x$round", s)
+        let r = catchFailure { m[extra] = round }
+        if r.err() != null {
+            print("add x$round: ${whole(m, s)}")
+        }
+        s.on = false
+        if round % 2 == 0 {
+            m.remove(extra)
+        }
+    }
+    print(whole(m, s))
+    var set = Set.of(names)
+    for i in 0..<12 {
+        if i != 7 {
+            s.on = true
+            let r = catchFailure { set.remove(names[i]) }
+            s.on = false
+            if r.err() != null {
+                print(
+                    "set: ${set.count} left, ${set.toList().filter { set.contains(it) }.count} found",
+                )
+            }
+        }
+    }
+}
