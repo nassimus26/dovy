@@ -1,0 +1,163 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A comparison, or a test given to `removeWhere`, that fails in the middle
+// leaves a collection as it was, or whole (17.3, 28.3).
+
+import math.{Random}
+import sync.{Atomic}
+import collections.{SortedMap, SortedSet, SortedMultiMap, SortedMultiSet, PriorityQueue, MultiMap}
+
+// How many comparisons are left before one fails; below 0, none does.
+lazy let left: Atomic<Int> = Atomic(-1)
+
+fun one() {
+    let n = left.update { it - 1 }
+    if n == -1 {
+        fail("stopped")
+    }
+}
+
+value Key(n: Int) : Ord {
+    pub override fun compare(other: Key): Int {
+        one()
+        return n - other.n
+    }
+}
+
+value All(
+    queue: PriorityQueue<Key>,
+    map: SortedMap<Key, Int>,
+    set: SortedSet<Key>,
+    many: SortedMultiMap<Key, Int>,
+    counts: SortedMultiSet<Key>,
+    lists: MultiMap<Int, Int>,
+) {
+    // What it holds, in an order that says nothing of how it is kept.
+    pub fun held(): String = "${queue.toList().map { it.n }.sorted()} $map $set $many $counts $lists"
+
+    pub mut fun step(r: Random, i: Int) {
+        let k = Key(r.below(30))
+        left.store(if r.below(2) == 0 { r.below(9) } else { -1 })
+        match i % 11 {
+            0 | 1 -> queue.push(k)
+            2     -> {
+                _ = queue.pop()
+            }
+            3     -> {
+                _ = map.put(k, i)
+            }
+            4     -> {
+                _ = map.remove(k)
+            }
+            5     -> {
+                _ = set.add(k)
+            }
+            6     -> {
+                _ = set.remove(k)
+            }
+            7     -> many.put(k, i)
+            8     -> {
+                _ = many.removeAll(k)
+            }
+            9     -> {
+                _ = counts.add(k)
+            }
+            else  -> {
+                _ = counts.remove(k)
+            }
+        }
+    }
+
+    // Tests that fail: elements may have changed places, none is lost.
+    pub mut fun filterThem(r: Random, i: Int) {
+        let k = r.below(4)
+        lists.put(k, i)
+        left.store(r.below(6))
+        _ = lists.removeWhere(k) { x ->
+            one()
+            x % 3 == 0
+        }
+    }
+
+    // What is wrong with it, now that no comparison fails.
+    pub fun wrong(): String? {
+        var last = -1
+        for (k, _) in map {
+            if k.n <= last or not map.containsKey(k) {
+                return "the map lost its order at ${k.n}"
+            }
+            last = k.n
+        }
+        if many.keys.map({ many.get(it).count }).sum() != many.count {
+            return "the count of the sorted multimap is wrong"
+        }
+        if lists.keys.map({ lists.get(it).count }).sum() != lists.count {
+            return "the count of the multimap is wrong"
+        }
+        var rest = queue
+        last = -1
+        while true {
+            let k = rest.pop() ?? break
+            if k.n < last {
+                return "the queue lost its order at ${k.n}"
+            }
+            last = k.n
+        }
+        return null
+    }
+}
+
+fun main() {
+    var stopped = 0
+    for seed in 1..40 {
+        let r = Random(seed = seed)
+        var all = All(
+            PriorityQueue(),
+            SortedMap(),
+            SortedSet(),
+            SortedMultiMap(),
+            SortedMultiSet(),
+            MultiMap(),
+        )
+        for i in 0..<250 {
+            let before = all.held()
+            let e = catchFailure {
+                all.step(r, i)
+                0
+            }
+            left.store(-1)
+            if e is Err {
+                stopped += 1
+                if all.held() != before {
+                    print("$seed, $i: changed, though it was stopped")
+                }
+            }
+            _ = catchFailure {
+                all.filterThem(r, i)
+                0
+            }
+            left.store(-1)
+            let w = all.wrong()
+            if w != null {
+                print("$seed, $i: $w")
+                return
+            }
+        }
+    }
+    print("stopped many times: ${stopped > 500}")
+
+    var xs = [1, 2, 3, 4, 5, 6]
+    _ = catchFailure {
+        xs.removeWhere { x -> if x == 5 { fail("stopped") } else { x % 2 == 1 } }
+        0
+    }
+    print("${xs.count} ${xs.sorted()}")
+
+    var names = ["a", "b", "c", "d", "e", "f"]
+    _ = catchFailure {
+        names.removeWhere { x -> if x == "e" { fail("stopped") } else { x < "c" } }
+        0
+    }
+    print("${names.count} ${names.sorted()}")
+}

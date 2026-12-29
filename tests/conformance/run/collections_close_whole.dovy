@@ -1,0 +1,657 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Objects whose `close()` uses the collection that lets them go (10.12,
+// 17.3, 28.3): whatever step removes or replaces them, the collection is
+// whole when `close()` runs, no element is lost and each is closed once.
+
+import collections.{MultiMap, MultiSet, BiMap, Table, SortedMap, SortedMultiMap, SortedMultiSet, RecencyMap, PersistentMap, PersistentList, LinkedList, PriorityQueue}
+import math.{Random}
+
+trait Box {
+    fun step()
+    fun check(): String
+    fun drop()
+}
+
+class World(pub r: Random) {
+    pub var box: (any Box)? = null
+    pub var left: Int = 0
+    pub var made: Int = 0
+    pub var shut: Int = 0
+    pub var twice: Int = 0
+    pub var keep: It? = null
+    pub fun it(): It {
+        made += 1
+        return It(made, self)
+    }
+}
+
+class It(pub n: Int, w: World) : Closeable, Hash {
+    pub var closed: Bool = false
+    pub fun close() {
+        if closed { w.twice += 1 }
+        closed = true
+        w.shut += 1
+        if w.left > 0 {
+            w.left -= 1
+            w.box?.step()
+        }
+    }
+    pub override fun hash(): Int = n % 13
+}
+
+class MultiMapBox(w: World) : Box {
+    var c: MultiMap<It, It> = MultiMap<It, It>()
+    pub fun step() {
+        match w.r.below(8) {
+            0 -> {
+                c.put(w.it(), w.it())
+            }
+            1 -> {
+                c.put(w.it(), w.it())
+            }
+            2 -> {
+                let ks = c.keys
+                if ks.count > 0 { c.put(ks[w.r.below(ks.count)], w.it()) }
+            }
+            3 -> {
+                let ks = c.keys
+                if ks.count > 0 { c.put(ks[w.r.below(ks.count)], w.it()) }
+            }
+            4 -> {
+                let ks = c.keys
+                if ks.count > 0 { _ = c.removeAll(ks[w.r.below(ks.count)]) }
+            }
+            5 -> {
+                let ks = c.keys
+                if ks.count > 0 { _ = c.removeWhere(ks[w.r.below(ks.count)], { v -> v.n % 2 == 0 }) }
+            }
+            6 -> {
+                let ks = c.keys
+                if ks.count > 0 { c.replaceValues(ks[w.r.below(ks.count)], [w.it(), w.it()]) }
+            }
+            _ -> {
+                if w.r.below(8) == 0 { c.clear() }
+            }
+        }
+    }
+    pub fun check(): String {
+        let es = c.entries
+        if es.count != c.count { return "count ${c.count} but ${es.count} entries" }
+        for (k, v) in es {
+            if k.closed or v.closed { return "holds a closed object" }
+            var here = false
+            for g in c.get(k) { if g.n == v.n { here = true } }
+            if not here { return "an entry is not found" }
+        }
+        return "ok"
+    }
+    pub fun drop() { c = MultiMap<It, It>() }
+}
+
+class MultiSetBox(w: World) : Box {
+    var c: MultiSet<It> = MultiSet<It>()
+    pub fun step() {
+        match w.r.below(9) {
+            0 -> {
+                _ = c.add(w.it())
+            }
+            1 -> {
+                _ = c.add(w.it())
+            }
+            2 -> {
+                _ = c.add(w.it())
+            }
+            3 -> {
+                _ = c.add(w.it())
+            }
+            4 -> {
+                let ks = c.elements
+                if ks.count > 0 { _ = c.remove(ks[w.r.below(ks.count)]) }
+            }
+            5 -> {
+                let ks = c.elements
+                if ks.count > 0 { _ = c.remove(ks[w.r.below(ks.count)]) }
+            }
+            6 -> {
+                if w.r.below(8) == 0 { c.clear() }
+            }
+            7 -> {
+                let ks = c.elements
+                for k in ks.take(w.r.below(ks.count + 1)) { _ = c.remove(k) }
+            }
+            _ -> {
+                let ks = c.elements
+                if ks.count > 0 { _ = c.setCount(ks[w.r.below(ks.count)], w.r.below(4)) }
+            }
+        }
+    }
+    pub fun check(): String {
+        let es = c.toList()
+        if es.count != c.count { return "count ${c.count} but ${es.count} elements" }
+        for k in es {
+            if k.closed { return "holds a closed object" }
+            if not c.contains(k) { return "an element is not found" }
+        }
+        return "ok"
+    }
+    pub fun drop() { c = MultiSet<It>() }
+}
+
+class BiMapBox(w: World) : Box {
+    var c: BiMap<It, It> = BiMap<It, It>()
+    pub fun step() {
+        match w.r.below(10) {
+            0 -> {
+                c[w.it()] = w.it()
+            }
+            1 -> {
+                c[w.it()] = w.it()
+            }
+            2 -> {
+                c[w.it()] = w.it()
+            }
+            3 -> {
+                let ks = c.keys
+                if ks.count > 0 { c[ks[w.r.below(ks.count)]] = w.it() }
+            }
+            4 -> {
+                let ks = c.keys
+                if ks.count > 0 { _ = c.remove(ks[w.r.below(ks.count)]) }
+            }
+            5 -> {
+                let ks = c.keys
+                if ks.count > 0 { let v = c.remove(ks[w.r.below(ks.count)])
+                    w.keep = v }
+            }
+            6 -> {
+                if w.r.below(8) == 0 { c.clear() }
+            }
+            7 -> {
+                if w.r.below(12) == 0 { c = BiMap<It, It>() }
+            }
+            8 -> {
+                let ks = c.keys
+                for k in ks.take(w.r.below(ks.count + 1)) { _ = c.remove(k) }
+            }
+            _ -> {
+                let ks = c.values
+                if ks.count > 0 { c.forcePut(w.it(), ks[w.r.below(ks.count)])
+                    return }
+            }
+        }
+    }
+    pub fun check(): String {
+        let es = c.entries
+        if es.count != c.count { return "count ${c.count} but ${es.count} entries" }
+        for (k, v) in es {
+            if k.closed or v.closed { return "holds a closed object" }
+            let got = c.get(k)
+            if got == null { return "an entry is not found" }
+            if got.n != v.n { return "an entry has another value" }
+        }
+        return "ok"
+    }
+    pub fun drop() { c = BiMap<It, It>() }
+}
+
+class TableBox(w: World) : Box {
+    var c: Table<It, It, It> = Table<It, It, It>()
+    pub fun step() {
+        match w.r.below(9) {
+            0 -> {
+                c[w.it(), w.it()] = w.it()
+            }
+            1 -> {
+                c[w.it(), w.it()] = w.it()
+            }
+            2 -> {
+                let ks = c.rowKeys
+                let cs = c.columnKeys
+                if ks.count > 0 { c[ks[w.r.below(ks.count)], cs[w.r.below(cs.count)]] = w.it() }
+            }
+            3 -> {
+                let ks = c.rowKeys
+                let cs = c.columnKeys
+                if ks.count > 0 { c[ks[w.r.below(ks.count)], cs[w.r.below(cs.count)]] = w.it() }
+            }
+            4 -> {
+                let ks = c.rowKeys
+                let cs = c.columnKeys
+                if ks.count > 0 { c[ks[w.r.below(ks.count)], cs[w.r.below(cs.count)]] = w.it() }
+            }
+            5 -> {
+                let es = c.cellList
+                if es.count > 0 { let e = es[w.r.below(es.count)]
+                    _ = c.remove(e.0, e.1) }
+            }
+            6 -> {
+                let ks = c.rowKeys
+                if ks.count > 0 { _ = c.removeRow(ks[w.r.below(ks.count)]) }
+            }
+            7 -> {
+                let ks = c.columnKeys
+                if ks.count > 0 { _ = c.removeColumn(ks[w.r.below(ks.count)]) }
+            }
+            _ -> {
+                if w.r.below(8) == 0 { c.clear() }
+            }
+        }
+    }
+    pub fun check(): String {
+        let es = c.cellList
+        if es.count != c.count { return "count ${c.count} but ${es.count} cells" }
+        for (r, k, v) in es {
+            if r.closed or k.closed or v.closed { return "holds a closed object" }
+            if (c.get(r, k) ?? r).n != v.n { return "a cell is not found" }
+        }
+        return "ok"
+    }
+    pub fun drop() { c = Table<It, It, It>() }
+}
+
+class SortedMapBox(w: World) : Box {
+    var c: SortedMap<It, It> = SortedMap<It, It>(order = { a, b -> a.n - b.n })
+    pub fun step() {
+        match w.r.below(9) {
+            0 -> {
+                c[w.it()] = w.it()
+            }
+            1 -> {
+                c[w.it()] = w.it()
+            }
+            2 -> {
+                c[w.it()] = w.it()
+            }
+            3 -> {
+                let ks = c.keys
+                if ks.count > 0 { c[ks[w.r.below(ks.count)]] = w.it() }
+            }
+            4 -> {
+                let ks = c.keys
+                if ks.count > 0 { _ = c.remove(ks[w.r.below(ks.count)]) }
+            }
+            5 -> {
+                let ks = c.keys
+                if ks.count > 0 { let v = c.remove(ks[w.r.below(ks.count)])
+                    w.keep = v }
+            }
+            6 -> {
+                if w.r.below(8) == 0 { c.clear() }
+            }
+            7 -> {
+                if w.r.below(12) == 0 { c = SortedMap<It, It>(order = { a, b -> a.n - b.n }) }
+            }
+            _ -> {
+                let ks = c.keys
+                for k in ks.take(w.r.below(ks.count + 1)) { _ = c.remove(k) }
+            }
+        }
+    }
+    pub fun check(): String {
+        let es = c.entries
+        if es.count != c.count { return "count ${c.count} but ${es.count} entries" }
+        for (k, v) in es {
+            if k.closed or v.closed { return "holds a closed object" }
+            let got = c.get(k)
+            if got == null { return "an entry is not found" }
+            if got.n != v.n { return "an entry has another value" }
+        }
+        return "ok"
+    }
+    pub fun drop() { c = SortedMap<It, It>(order = { a, b -> a.n - b.n }) }
+}
+
+class SortedMultiMapBox(w: World) : Box {
+    var c: SortedMultiMap<It, It> = SortedMultiMap<It, It>(SortedMap(order = { a, b -> a.n - b.n }))
+    pub fun step() {
+        match w.r.below(7) {
+            0 -> {
+                c.put(w.it(), w.it())
+            }
+            1 -> {
+                c.put(w.it(), w.it())
+            }
+            2 -> {
+                let ks = c.keys
+                if ks.count > 0 { c.put(ks[w.r.below(ks.count)], w.it()) }
+            }
+            3 -> {
+                let ks = c.keys
+                if ks.count > 0 { c.put(ks[w.r.below(ks.count)], w.it()) }
+            }
+            4 -> {
+                let ks = c.keys
+                if ks.count > 0 { _ = c.removeAll(ks[w.r.below(ks.count)]) }
+            }
+            5 -> {
+                let ks = c.keys
+                if ks.count > 0 { _ = c.removeWhere(ks[w.r.below(ks.count)], { v -> v.n % 2 == 0 }) }
+            }
+            _ -> {
+                if w.r.below(8) == 0 { c.clear() }
+            }
+        }
+    }
+    pub fun check(): String {
+        let es = c.entries
+        if es.count != c.count { return "count ${c.count} but ${es.count} entries" }
+        for (k, v) in es {
+            if k.closed or v.closed { return "holds a closed object" }
+            var here = false
+            for g in c.get(k) { if g.n == v.n { here = true } }
+            if not here { return "an entry is not found" }
+        }
+        return "ok"
+    }
+    pub fun drop() { c = SortedMultiMap<It, It>(SortedMap(order = { a, b -> a.n - b.n })) }
+}
+
+class SortedMultiSetBox(w: World) : Box {
+    var c: SortedMultiSet<It> = SortedMultiSet<It>(SortedMap(order = { a, b -> a.n - b.n }))
+    pub fun step() {
+        match w.r.below(8) {
+            0 -> {
+                _ = c.add(w.it())
+            }
+            1 -> {
+                _ = c.add(w.it())
+            }
+            2 -> {
+                _ = c.add(w.it())
+            }
+            3 -> {
+                _ = c.add(w.it())
+            }
+            4 -> {
+                let ks = c.elements
+                if ks.count > 0 { _ = c.remove(ks[w.r.below(ks.count)]) }
+            }
+            5 -> {
+                let ks = c.elements
+                if ks.count > 0 { _ = c.remove(ks[w.r.below(ks.count)]) }
+            }
+            6 -> {
+                if w.r.below(8) == 0 { c.clear() }
+            }
+            _ -> {
+                let ks = c.elements
+                for k in ks.take(w.r.below(ks.count + 1)) { _ = c.remove(k) }
+            }
+        }
+    }
+    pub fun check(): String {
+        let es = c.toList()
+        if es.count != c.count { return "count ${c.count} but ${es.count} elements" }
+        for k in es {
+            if k.closed { return "holds a closed object" }
+            if not c.contains(k) { return "an element is not found" }
+        }
+        return "ok"
+    }
+    pub fun drop() { c = SortedMultiSet<It>(SortedMap(order = { a, b -> a.n - b.n })) }
+}
+
+class RecencyMapBox(w: World) : Box {
+    var c: RecencyMap<It, It> = RecencyMap<It, It>(12)
+    pub fun step() {
+        match w.r.below(9) {
+            0 -> {
+                c[w.it()] = w.it()
+            }
+            1 -> {
+                c[w.it()] = w.it()
+            }
+            2 -> {
+                c[w.it()] = w.it()
+            }
+            3 -> {
+                let ks = c.keys
+                if ks.count > 0 { c[ks[w.r.below(ks.count)]] = w.it() }
+            }
+            4 -> {
+                let ks = c.keys
+                if ks.count > 0 { _ = c.remove(ks[w.r.below(ks.count)]) }
+            }
+            5 -> {
+                let ks = c.keys
+                if ks.count > 0 { let v = c.remove(ks[w.r.below(ks.count)])
+                    w.keep = v }
+            }
+            6 -> {
+                if w.r.below(8) == 0 { c.clear() }
+            }
+            7 -> {
+                if w.r.below(12) == 0 { c = RecencyMap<It, It>(12) }
+            }
+            _ -> {
+                let ks = c.keys
+                for k in ks.take(w.r.below(ks.count + 1)) { _ = c.remove(k) }
+            }
+        }
+    }
+    pub fun check(): String {
+        let es = c.entries
+        if es.count != c.count { return "count ${c.count} but ${es.count} entries" }
+        for (k, v) in es {
+            if k.closed or v.closed { return "holds a closed object" }
+            let got = c.peek(k)
+            if got == null { return "an entry is not found" }
+            if got.n != v.n { return "an entry has another value" }
+        }
+        return "ok"
+    }
+    pub fun drop() { c = RecencyMap<It, It>(12) }
+}
+
+class PersistentMapBox(w: World) : Box {
+    var c: PersistentMap<It, It> = PersistentMap<It, It>()
+    pub fun step() {
+        match w.r.below(9) {
+            0 -> {
+                c[w.it()] = w.it()
+            }
+            1 -> {
+                c[w.it()] = w.it()
+            }
+            2 -> {
+                c[w.it()] = w.it()
+            }
+            3 -> {
+                let ks = c.keys
+                if ks.count > 0 { c[ks[w.r.below(ks.count)]] = w.it() }
+            }
+            4 -> {
+                let ks = c.keys
+                if ks.count > 0 { _ = c.remove(ks[w.r.below(ks.count)]) }
+            }
+            5 -> {
+                let ks = c.keys
+                if ks.count > 0 { let v = c.remove(ks[w.r.below(ks.count)])
+                    w.keep = v }
+            }
+            6 -> {
+                if w.r.below(8) == 0 { c.clear() }
+            }
+            7 -> {
+                if w.r.below(12) == 0 { c = PersistentMap<It, It>() }
+            }
+            _ -> {
+                let ks = c.keys
+                for k in ks.take(w.r.below(ks.count + 1)) { _ = c.remove(k) }
+            }
+        }
+    }
+    pub fun check(): String {
+        let es = c.entries
+        if es.count != c.count { return "count ${c.count} but ${es.count} entries" }
+        for (k, v) in es {
+            if k.closed or v.closed { return "holds a closed object" }
+            let got = c.get(k)
+            if got == null { return "an entry is not found" }
+            if got.n != v.n { return "an entry has another value" }
+        }
+        return "ok"
+    }
+    pub fun drop() { c = PersistentMap<It, It>() }
+}
+
+class PersistentListBox(w: World) : Box {
+    var c: PersistentList<It> = PersistentList<It>()
+    pub fun step() {
+        match w.r.below(6) {
+            0 -> {
+                c.add(w.it())
+            }
+            1 -> {
+                c.add(w.it())
+            }
+            2 -> {
+                for i in 0..<20 { c.add(w.it()) }
+            }
+            3 -> {
+                _ = c.removeLast()
+            }
+            4 -> {
+                if c.count > 0 { c.set(w.r.below(c.count), w.it()) }
+            }
+            _ -> {
+                if w.r.below(8) == 0 { c.clear() }
+            }
+        }
+    }
+    pub fun check(): String {
+        let es = c.toList()
+        if es.count != c.count { return "count ${c.count} but ${es.count} elements" }
+        for k in es { if k.closed { return "holds a closed object" } }
+        return "ok"
+    }
+    pub fun drop() { c = PersistentList<It>() }
+}
+
+class LinkedListBox(w: World) : Box {
+    var c: LinkedList<It> = LinkedList<It>()
+    pub fun step() {
+        match w.r.below(7) {
+            0 -> {
+                c.addFirst(w.it())
+            }
+            1 -> {
+                c.addLast(w.it())
+            }
+            2 -> {
+                c.addLast(w.it())
+            }
+            3 -> {
+                _ = c.removeFirst()
+            }
+            4 -> {
+                _ = c.removeLast()
+            }
+            5 -> {
+                let l = c.firstLink
+                if l != null { c.set(l, w.it()) }
+            }
+            _ -> {
+                if w.r.below(8) == 0 { c.clear() }
+            }
+        }
+    }
+    pub fun check(): String {
+        let es = c.toList()
+        if es.count != c.count { return "count ${c.count} but ${es.count} elements" }
+        for k in es { if k.closed { return "holds a closed object" } }
+        if c.toReversedList().count != es.count { return "another count backwards" }
+        return "ok"
+    }
+    pub fun drop() { c = LinkedList<It>() }
+}
+
+class PriorityQueueBox(w: World) : Box {
+    var c: PriorityQueue<It> = PriorityQueue<It>(order = { a, b -> a.n % 17 - b.n % 17 })
+    pub fun step() {
+        match w.r.below(6) {
+            0 -> {
+                c.push(w.it())
+            }
+            1 -> {
+                c.push(w.it())
+            }
+            2 -> {
+                c.push(w.it())
+            }
+            3 -> {
+                _ = c.pop()
+            }
+            4 -> {
+                _ = c.pop()
+            }
+            _ -> {
+                if w.r.below(8) == 0 { c.clear() }
+            }
+        }
+    }
+    pub fun check(): String {
+        let es = c.toList()
+        if es.count != c.count { return "count ${c.count} but ${es.count} elements" }
+        for k in es { if k.closed { return "holds a closed object" } }
+        for i in 1..<es.count { if es[(i - 1) / 2].n % 17 > es[i].n % 17 { return "out of order" } }
+        return "ok"
+    }
+    pub fun drop() { c = PriorityQueue<It>(order = { a, b -> a.n % 17 - b.n % 17 }) }
+}
+
+// Random steps on one collection, some of them from inside a `close()`:
+// what went wrong.
+fun trial(seed: Int, make: (World) -> any Box): String? {
+    let w = World(Random(seed = seed))
+    let b = make(w)
+    w.box = b
+    for _ in 0..<100 {
+        w.left = w.r.below(5)
+        let e = catchFailure {
+            b.step()
+            0
+        }
+        w.left = 0
+        if e is Err {
+            return "a step failed"
+        }
+        let text = catchFailure { b.check() }.ok() ?? "a check failed"
+        if text != "ok" {
+            return text
+        }
+    }
+    w.box = null
+    w.keep = null
+    b.drop()
+    if w.made != w.shut {
+        return "${w.made} objects made, ${w.shut} closed"
+    }
+    return if w.twice > 0 { "an object was closed twice" } else { null }
+}
+
+fun run(name: String, make: (World) -> any Box) {
+    for seed in 1..25 {
+        let wrong = trial(seed, make) ?? continue
+        print("$name, $seed: $wrong")
+        return
+    }
+    print("$name: ok")
+}
+
+fun main() {
+    run("MultiMap") { w -> MultiMapBox(w) }
+    run("MultiSet") { w -> MultiSetBox(w) }
+    run("BiMap") { w -> BiMapBox(w) }
+    run("Table") { w -> TableBox(w) }
+    run("SortedMap") { w -> SortedMapBox(w) }
+    run("SortedMultiMap") { w -> SortedMultiMapBox(w) }
+    run("SortedMultiSet") { w -> SortedMultiSetBox(w) }
+    run("RecencyMap") { w -> RecencyMapBox(w) }
+    run("PersistentMap") { w -> PersistentMapBox(w) }
+    run("PersistentList") { w -> PersistentListBox(w) }
+    run("LinkedList") { w -> LinkedListBox(w) }
+    run("PriorityQueue") { w -> PriorityQueueBox(w) }
+}
