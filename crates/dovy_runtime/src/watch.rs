@@ -156,7 +156,9 @@ static RATE: AtomicUsize = AtomicUsize::new(0);
 static LEFT: AtomicUsize = AtomicUsize::new(0);
 /// How many more allocations are recorded before that stops by itself.
 static MOST: AtomicU64 = AtomicU64::new(0);
-static mut HEAP: Heap = Heap { made: Stacks::new(), blocks: core::ptr::null_mut(), room: 0, used: 0 };
+static mut HEAP: Heap = Heap { made: Stacks::new(), blocks: core::ptr::null_mut(), room: 0, used: 0, live: 0, peak: 0 };
+/// Only the most bytes held at once is wanted: no stack is taken.
+static PEAK_ONLY: AtomicBool = AtomicBool::new(false);
 static HEAP_FROM: AtomicU64 = AtomicU64::new(0);
 
 /// A recorded block that is still live; `at` 0 for a free place.
@@ -178,6 +180,9 @@ struct Heap {
     blocks: *mut Block,
     room: usize,
     used: usize,
+    /// The bytes of those blocks, and the most they were at once.
+    live: usize,
+    peak: usize,
 }
 
 impl Heap {
@@ -229,6 +234,8 @@ impl Heap {
             let p = self.find(b.at);
             self.used += usize::from((*self.blocks.add(p)).at == 0);
             *self.blocks.add(p) = b;
+            self.live += b.size;
+            self.peak = self.peak.max(self.live);
         }
     }
 
@@ -244,6 +251,7 @@ impl Heap {
                 return;
             }
             self.used -= 1;
+            self.live -= (*self.blocks.add(hole)).size;
             let mut p = hole;
             loop {
                 p = (p + 1) & (self.room - 1);
@@ -268,6 +276,7 @@ impl Heap {
             unsafe { sys::dealloc(self.blocks.cast()) };
         }
         (self.blocks, self.room, self.used) = (core::ptr::null_mut(), 0, 0);
+        (self.live, self.peak) = (0, 0);
     }
 }
 
@@ -306,7 +315,8 @@ pub(crate) fn allocated(p: *mut u8, size: usize) {
         return;
     }
     let mut stack = [0; DEPTH];
-    let n = fiber::own_frames(&mut stack, 0);
+    let plain = PEAK_ONLY.load(Ordering::Relaxed);
+    let n = if plain { 0 } else { fiber::own_frames(&mut stack, 0) };
     let weight = size.max(rate);
     fiber::short_lock(&BUSY);
     // SAFETY: `BUSY` is held.
@@ -314,8 +324,8 @@ pub(crate) fn allocated(p: *mut u8, size: usize) {
         let heap = &mut *(&raw mut HEAP);
         // The block may be one whose release was not seen.
         heap.take(p as usize);
-        let at = heap.made.add(&stack[..n], weight);
-        if at != 0 {
+        let at = if plain { 0 } else { heap.made.add(&stack[..n], weight) };
+        if plain || at != 0 {
             heap.put(Block { at: p as usize, size, weight, stack: at });
         }
     }
@@ -333,7 +343,9 @@ pub(crate) fn freed(p: *mut u8) {
 
 /// Answer `waits` and `memory` requests: `start [NUMBER]`, `read`, `stop`.
 /// `memory start RATE MOST` stops by itself once it recorded that many
-/// allocations.
+/// allocations. `memory peak` counts the bytes allocated from there on and
+/// held at once, unless the memory is recorded already; `memory most` stops
+/// that, and that alone, and gives the most they were.
 pub(crate) fn request(memory: bool, what: &[u8], [number, most]: [Option<u64>; 2], out: &mut Text) {
     match (memory, what) {
         (false, b"start") => {
@@ -347,13 +359,31 @@ pub(crate) fn request(memory: bool, what: &[u8], [number, most]: [Option<u64>; 2
             out.push(b"ok\n");
         }
         (false, b"read") => read_waits(out),
-        (true, b"start") => {
+        (true, b"most") if !heap_on() || !PEAK_ONLY.load(Ordering::Relaxed) => out.push(b"idle\n"),
+        (true, b"most") => {
+            stop_memory();
+            fiber::short_lock(&BUSY);
+            // SAFETY: `BUSY` is held.
+            let peak = unsafe {
+                let heap = &mut *(&raw mut HEAP);
+                let peak = heap.peak;
+                heap.clear();
+                peak
+            };
+            BUSY.store(false, Ordering::Release);
+            out.push(b"ok ");
+            out.int(peak as u64);
+        }
+        (true, b"peak") if heap_on() => out.push(b"busy\n"),
+        (true, b"start" | b"peak") => {
             stop_memory();
             fiber::short_lock(&BUSY);
             // SAFETY: `BUSY` is held.
             unsafe { (*(&raw mut HEAP)).clear() };
             BUSY.store(false, Ordering::Release);
-            let rate = number.unwrap_or(512 * 1024).clamp(1, 1 << 30) as usize;
+            PEAK_ONLY.store(what == b"peak", Ordering::Relaxed);
+            let every = if what == b"peak" { 1 } else { 512 * 1024 };
+            let rate = number.unwrap_or(every).clamp(1, 1 << 30) as usize;
             LEFT.store(rate, Ordering::Relaxed);
             MOST.store(most.unwrap_or(u64::MAX), Ordering::Relaxed);
             HEAP_FROM.store(sys::now(), Ordering::Relaxed);
@@ -378,11 +408,6 @@ pub(crate) fn stop_waits() {
         least();
         WAITS_FOR.store(sys::now() - WAITS_FROM.load(Ordering::Relaxed), Ordering::Relaxed);
     }
-}
-
-/// Whether the memory is recorded.
-pub(crate) fn memory_on() -> bool {
-    RATE.load(Ordering::Relaxed) != 0
 }
 
 /// Stop the recording of the memory; what it holds can still be read.

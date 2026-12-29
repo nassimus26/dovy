@@ -812,6 +812,8 @@ struct Measured {
     allocations: i64,
     bytes: i64,
     samples: i64,
+    /// The most bytes a run held at once; -1 when it is not known.
+    peak: i64,
 }
 
 /// The `\x01measure` lines each `measure` prints after the runner's
@@ -829,7 +831,7 @@ fn measures(stdout: &str, count: usize) -> Vec<Measured> {
             (with, unnamed) = (values, 0);
         } else if let (Some(k), Some(rest)) = (current, line.strip_prefix("\u{1}measure\t")) {
             let f: Vec<&str> = rest.split('\t').collect();
-            if f.len() < 9 {
+            if f.len() < 10 {
                 continue;
             }
             unnamed += 1;
@@ -851,6 +853,7 @@ fn measures(stdout: &str, count: usize) -> Vec<Measured> {
                 allocations: n(6),
                 bytes: n(7),
                 samples: n(8),
+                peak: n(9),
             });
         }
     }
@@ -876,10 +879,10 @@ fn together(mut parts: Vec<Measured>) -> Measured {
     };
     let (median, p99) = (middle(|p| p.median), middle(|p| p.p99));
     let most = |of: fn(&Measured) -> i64| parts.iter().map(of).max().unwrap_or(0);
-    let (allocations, bytes) = (most(|p| p.allocations), most(|p| p.bytes));
+    let (allocations, bytes, peak) = (most(|p| p.allocations), most(|p| p.bytes), most(|p| p.peak));
     let runs = parts.iter().map(|p| p.runs).sum();
     let label = std::mem::take(&mut parts[0].label);
-    Measured { k: parts[0].k, label, runs, median, mean, spread, p99, allocations, bytes, samples }
+    Measured { k: parts[0].k, label, runs, median, mean, spread, p99, allocations, bytes, samples, peak }
 }
 
 /// The results of `dovy bench`: one table per benchmark, a row per
@@ -902,14 +905,14 @@ fn bench_table(stdout: &str, tests: &[TestDecl], ran: &[usize], unit: &project::
         let file = unit.files[t.file].display.to_string();
         writeln!(out, "\nbench \"{}\" ({file})", t.name).unwrap();
         let mut table: Vec<Vec<String>> = vec![
-            ["", "runs", "median", "mean", "± spread", "p99", "allocations/run", "bytes/run"]
+            ["", "runs", "median", "mean", "± spread", "p99", "allocations/run", "bytes/run", "peak bytes"]
                 .map(str::to_string)
                 .into(),
         ];
         for m in all.iter().filter(|m| m.k == *k) {
             let (mean, spread) = (m.mean.round() as i64, m.spread.round() as i64);
-            let kept =
-                [m.runs, m.median, mean, spread, m.p99, m.allocations, m.bytes, m.samples].map(|n| n.to_string());
+            let kept = [m.runs, m.median, mean, spread, m.p99, m.allocations, m.bytes, m.samples, m.peak]
+                .map(|n| n.to_string());
             let kept: Vec<&str> = kept.iter().map(String::as_str).collect();
             results.push_str(&crate::baseline::line(&file, &t.name, &m.label, &kept));
             table.push(vec![
@@ -921,6 +924,7 @@ fn bench_table(stdout: &str, tests: &[TestDecl], ran: &[usize], unit: &project::
                 duration_text(m.p99),
                 m.allocations.to_string(),
                 m.bytes.to_string(),
+                if m.peak < 0 { "-".into() } else { m.peak.to_string() },
             ]);
         }
         if table.len() == 1 {
@@ -928,7 +932,7 @@ fn bench_table(stdout: &str, tests: &[TestDecl], ran: &[usize], unit: &project::
             continue;
         }
         let widths: Vec<usize> =
-            (0..8).map(|c| table.iter().map(|r| r[c].chars().count()).max().unwrap_or(0)).collect();
+            (0..9).map(|c| table.iter().map(|r| r[c].chars().count()).max().unwrap_or(0)).collect();
         for r in &table {
             let mut line = String::from(" ");
             for (c, w) in widths.iter().enumerate() {

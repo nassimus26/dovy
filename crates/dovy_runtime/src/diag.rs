@@ -779,11 +779,14 @@ mod line {
     pub fn request(request: &[u8], who: u64, out: &mut Text) {
         let mut words = request.split(|b| *b == b' ').filter(|w| !w.is_empty());
         let kind = words.next().and_then(|w| KINDS.iter().position(|k| *k == w));
-        let (Some(kind), Some(action @ (b"start" | b"stop"))) = (kind, words.next()) else {
-            return crate::sampler::request(request, out);
+        let starts = match words.next() {
+            Some(b"start" | b"peak") => true,
+            Some(b"stop" | b"most") => false,
+            _ => return crate::sampler::request(request, out),
         };
+        let Some(kind) = kind else { return crate::sampler::request(request, out) };
         let by = RECORDS[kind].load(Ordering::Relaxed);
-        let taken = by != 0 && (by != who || (who == PROGRAM && action == b"start"));
+        let taken = by != 0 && (by != who || (who == PROGRAM && starts));
         if taken && crate::sampler::records(KINDS[kind]) {
             out.push(if by == PROGRAM {
                 b"!the program is recording itself (`perf.profile`)\n"
@@ -793,7 +796,7 @@ mod line {
             return;
         }
         crate::sampler::request(request, out);
-        if action == b"start" {
+        if starts && out.bytes().starts_with(b"ok") {
             RECORDS[kind].store(who, Ordering::Relaxed);
         }
     }

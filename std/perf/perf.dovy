@@ -125,6 +125,17 @@ pub fun consume<T>(value: T) {
     let _ = value
 }
 
+// A time with three significant digits and its unit: `1.34 µs`.
+fun timeText(d: Duration): String {
+    let n = f64(d.nanos)
+    if n < 1000.0 {
+        return "${d.nanos} ns"
+    }
+    let v = if n < 1.0e6 { n / 1.0e3 } else if n < 1.0e9 { n / 1.0e6 } else { n / 1.0e9 }
+    let unit = if n < 1.0e6 { "µs" } else if n < 1.0e9 { "ms" } else { "s" }
+    return if v >= 100.0 { "${v:.0} $unit" } else if v >= 10.0 { "${v:.1} $unit" } else { "${v:.2} $unit" }
+}
+
 // The times and costs of `runs` runs of a block, after `warmup` runs
 // that are not counted.
 pub value Measurement(
@@ -133,6 +144,10 @@ pub value Measurement(
     pub times: List<Duration>,
     // What all the runs cost together.
     pub costs: Costs,
+    // The most bytes one run allocated and held at once, seen in the last
+    // run before those counted: null without `warmup` runs, and where
+    // programs cannot record themselves (`canProfile()`).
+    pub peakLiveBytes: Int? = null,
 ) {
     pub get min: Duration = if times.isEmpty { Duration(0) } else { times[0] }
 
@@ -198,7 +213,7 @@ pub value Measurement(
 
     // One line: the median and spread, and the allocations per run.
     pub fun summary(): String =
-        "median ${median}, mean ${mean} ± ${spread}, p99 ${p99}, ${allocationsPerRun} allocations (${allocatedBytesPerRun} bytes) per run"
+        "median ${timeText(median)}, mean ${timeText(mean)} ± ${timeText(spread)}, p99 ${timeText(p99)}, ${allocationsPerRun} allocations (${allocatedBytesPerRun} bytes) per run"
 }
 
 // Whether `measure` reports its results to `dovy bench`'s runner.
@@ -224,9 +239,7 @@ pub fun reportTo(on: Bool) {
 // counting what they cost together. `label` names the result when one
 // benchmark compares several blocks.
 pub fun measure<T>(label: String = "", runs: Int = 100, warmup: Int = 10, body: () -> T): Measurement {
-    for _ in 0..<warmup {
-        body()
-    }
+    let peak = warmedUp(warmup, body)
     let o = overhead(false)
     // The times' list is made before the counters are read: filling it
     // within its capacity allocates nothing.
@@ -238,7 +251,15 @@ pub fun measure<T>(label: String = "", runs: Int = 100, warmup: Int = 10, body: 
         body()
         nanos.add(__monotonicNanos() - start)
     }
-    return measured(label, runs, nanos, minus(costsNow(false).since(before), o))
+    return measured(label, runs, nanos, minus(costsNow(false).since(before), o), peak)
+}
+
+// Runs `body` `warmup` times: the most bytes the last of them held.
+fun warmedUp<T>(warmup: Int, body: () -> T): Int? {
+    for _ in 1..<warmup {
+        body()
+    }
+    return if warmup > 0 { peakOf(body) } else { null }
 }
 
 // Does `cleanup` when it is closed, also when what was measured failed.
@@ -267,9 +288,14 @@ pub fun measureWith<S, T>(
     var nanos: List<Int> = []
     nanos.reserve(runs)
     var costs = Costs()
+    var peak: Int? = null
     for i in 0..<warmup + runs {
         let state = setup()
         use _ = Closing({ cleanup(state) })
+        if i == warmup - 1 {
+            peak = peakOf { body(state) }
+            continue
+        }
         let o = overhead(false)
         let before = costsNow(false)
         let start = __monotonicNanos()
@@ -281,7 +307,7 @@ pub fun measureWith<S, T>(
             costs = costs.plus(c)
         }
     }
-    return measured(label, runs, nanos, costs)
+    return measured(label, runs, nanos, costs, peak)
 }
 
 // Runs `body` for about `time`, after `warmup`, however short one run is:
@@ -303,6 +329,7 @@ pub fun measureFor<T>(
     }
     let each = max((__monotonicNanos() - first) / tried, 1)
     let batch = max(time.nanos / max(samples, 1) / each, 1)
+    let peak = peakOf(body)
     let o = overhead(false)
     var nanos: List<Int> = []
     nanos.reserve(samples)
@@ -316,7 +343,7 @@ pub fun measureFor<T>(
         nanos.add((__monotonicNanos() - start) / batch)
     }
     let costs = minus(costsNow(false).since(before), o)
-    return measured(label, nanos.count * batch, nanos, costs)
+    return measured(label, nanos.count * batch, nanos, costs, peak)
 }
 
 // Runs `body` `runs` times in all from `fibers` fibers at once: what a lock
@@ -329,9 +356,7 @@ pub fun measureFibers<T>(
     warmup: Int = 10,
     body: shared () -> T,
 ): Measurement {
-    for _ in 0..<warmup {
-        body()
-    }
+    let peak = warmedUp(warmup, body)
     let each = max((runs + fibers - 1) / fibers, 1)
     // The first round of fibers also makes what later ones reuse.
     _ = fromFibers(fibers, each, { -> Unit })
@@ -340,7 +365,7 @@ pub fun measureFibers<T>(
     let o = costsNow(false).since(before)
     let start = costsNow(false)
     let nanos = fromFibers(fibers, each, { -> consume(body()) })
-    return measured(label, nanos.count, nanos, minus(costsNow(false).since(start), o))
+    return measured(label, nanos.count, nanos, minus(costsNow(false).since(start), o), peak)
 }
 
 // The times of `each` runs of `body` in each of `fibers` fibers.
@@ -368,15 +393,15 @@ fun fromFibers(fibers: Int, each: Int, body: shared () -> Unit): List<Int> {
 }
 
 // The measurement of `nanos`, reported when `dovy bench` runs it.
-fun measured(label: String, runs: Int, nanos: List<Int>, costs: Costs): Measurement {
+fun measured(label: String, runs: Int, nanos: List<Int>, costs: Costs, peak: Int?): Measurement {
     var times: List<Duration> = []
     for n in nanos.sorted() {
         times.add(Duration(n))
     }
-    let m = Measurement(runs, times, costs)
+    let m = Measurement(runs, times, costs, peak)
     if reporting.enabled {
         let name = label.replace("\t", " ").replace("\n", " ")
-        print("\u{1}measure\t$name\t$runs\t${m.median.nanos}\t${m.mean.nanos}\t${m.spread.nanos}\t${m.p99.nanos}\t${m.allocationsPerRun}\t${m.allocatedBytesPerRun}\t${m.times.count}")
+        print("\u{1}measure\t$name\t$runs\t${m.median.nanos}\t${m.mean.nanos}\t${m.spread.nanos}\t${m.p99.nanos}\t${m.allocationsPerRun}\t${m.allocatedBytesPerRun}\t${m.times.count}\t${peak ?? -1}")
     }
     return m
 }
@@ -388,11 +413,26 @@ pub fun isRelease(): Bool = __fs(80, "", "").contains("build.profile release")
 // and on the build, so a dev build checks nothing and says so.
 pub fun assertWithin(limit: Duration, m: Measurement) {
     if not isRelease() {
-        printError("the time limit of $limit is checked in release builds only (`dovy test --release`)")
+        printError("the time limit of ${timeText(limit)} is checked in release builds only (`dovy test --release`)")
         return
     }
     if m.median > limit {
-        fail("expected a median of at most $limit: ${m.summary()}")
+        fail("expected a median of at most ${timeText(limit)}: ${m.summary()}")
+    }
+}
+
+// Measures `body` and fails if its median is over `limit`; the message says
+// in which functions the time goes, from a profile of the block made then.
+// In a dev build the block runs once and nothing is checked.
+pub fun assertRunsWithin<T>(limit: Duration, runs: Int = 100, warmup: Int = 10, body: () -> T) {
+    if not isRelease() {
+        body()
+        printError("the time limit of ${timeText(limit)} is checked in release builds only (`dovy test --release`)")
+        return
+    }
+    let m = measure(runs = runs, warmup = warmup, body = body)
+    if m.median > limit {
+        fail("expected a median of at most ${timeText(limit)}: ${m.summary()}${hottestText(body)}")
     }
 }
 

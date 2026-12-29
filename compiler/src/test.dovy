@@ -1278,6 +1278,8 @@ value Measured(
     internal allocations: Int,
     internal bytes: Int,
     internal samples: Int,
+    // The most bytes a run held at once; -1 when it is not known.
+    internal peak: Int,
 )
 
 // The `\x01measure` lines each `measure` prints after the runner's
@@ -1299,14 +1301,14 @@ fun measures(stdout: String, count: Int): List<Measured> {
             unnamed = 0
         } else if current >= 0 and line.startsWith(MARK + "measure\t") {
             let f = line.__slice(9, line.byteCount).split("\t")
-            if f.count < 9 {
+            if f.count < 10 {
                 continue
             }
             unnamed += 1
             let own = if f[0] == "" then "#$unnamed" else f[0]
             let label = if given == "" then own else if f[0] == "" and unnamed == 1 then given else "$given, $own"
             let n = f.map { it.toInt(10) ?? 0 }
-            out.add(Measured(current, label, n[1], n[2], f64(n[3]), f64(n[4]), n[5], n[6], n[7], n[8]))
+            out.add(Measured(current, label, n[1], n[2], f64(n[3]), f64(n[4]), n[5], n[6], n[7], n[8], n[9]))
         }
     }
     return out
@@ -1330,12 +1332,14 @@ fun mergedRuns(parts: List<Measured>): Measured {
     var sum = 0.0
     var allocations = 0
     var bytes = 0
+    var peak = -1
     for p in parts {
         samples += p.samples
         runs += p.runs
         sum += p.mean * f64(p.samples)
         allocations = max(allocations, p.allocations)
         bytes = max(bytes, p.bytes)
+        peak = max(peak, p.peak)
     }
     let total = f64(max(samples, 1))
     let mean = sum / total
@@ -1347,7 +1351,7 @@ fun mergedRuns(parts: List<Measured>): Measured {
     let spread = (squares / (if total > 2.0 then total - 1.0 else 1.0)).sqrt()
     let median = middle(parts.map { it.median })
     let p99 = middle(parts.map { it.p99 })
-    return Measured(parts[0].k, parts[0].label, runs, median, mean, spread, p99, allocations, bytes, samples)
+    return Measured(parts[0].k, parts[0].label, runs, median, mean, spread, p99, allocations, bytes, samples, peak)
 }
 
 // The results of `dovyc bench`: one table per benchmark, a row per
@@ -1373,16 +1377,16 @@ fun benchTable(stdout: String, tests: List<TestDecl>, ran: List<Int>, unit: Buil
         let t = tests[k]
         let file = shown(unit.files[t.file])
         out.append("\nbench \"${t.name}\" ($file)\n")
-        var table: List<List<String>> = [["", "runs", "median", "mean", "± spread", "p99", "allocations/run", "bytes/run"]]
+        var table: List<List<String>> = [["", "runs", "median", "mean", "± spread", "p99", "allocations/run", "bytes/run", "peak bytes"]]
         for m in all {
             if m.k != k {
                 continue
             }
             let mean = Int((m.mean + 0.5).floor())
             let spread = Int((m.spread + 0.5).floor())
-            let kept = [m.runs, m.median, mean, spread, m.p99, m.allocations, m.bytes, m.samples].map { "$it" }
+            let kept = [m.runs, m.median, mean, spread, m.p99, m.allocations, m.bytes, m.samples, m.peak].map { "$it" }
             saved.append(resultLine(file, t.name, m.label, kept))
-            table.add([m.label, kept[0], durationText(kept[1]), durationText(kept[2]), durationText(kept[3]), durationText(kept[4]), kept[5], kept[6]])
+            table.add([m.label, kept[0], durationText(kept[1]), durationText(kept[2]), durationText(kept[3]), durationText(kept[4]), kept[5], kept[6], if m.peak < 0 { "-" } else { kept[8] }])
         }
         if table.count == 1 {
             out.append("  no `measure` ran\n")

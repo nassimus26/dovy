@@ -209,6 +209,7 @@ lazy let checking: Atomic<Bool> = Atomic(false)
 // the message of a check that fails.
 internal fun counted<T>(body: () -> T, tooMany: (Costs) -> Bool): Counted<T> {
     let first = not checking.swap(true)
+    // A profile of the memory around this keeps its recording.
     let recorded = first and ask("memory start 1 $MOST_SITES")
     use _ = Closing(
         {
@@ -226,6 +227,55 @@ internal fun counted<T>(body: () -> T, tooMany: (Costs) -> Bool): Counted<T> {
     let c = minus(costsNow(false).since(before), o)
     let over = tooMany(c)
     return Counted(result, c, over, if over and recorded { sitesText(c.allocatedBlocks) } else { "" })
+}
+
+// Runs `body` and gives the most bytes that it, and whatever else runs
+// meanwhile, allocated and held at once; null where programs cannot record
+// themselves, and while something else records the memory.
+internal fun peakOf<T>(body: () -> T): Int? {
+    let first = not checking.swap(true)
+    // Made before the counting starts, so as not to be counted.
+    use _ = Closing(
+        {
+            if first {
+                _ = ask("memory most")
+                checking.store(false)
+            }
+        },
+    )
+    let counts = first and ask("memory peak")
+    body()
+    let most = if counts { __fs(83, "memory most", "") } else { "" }
+    return if most.startsWith("ok ") { most.drop(3).trim().toInt() } else { null }
+}
+
+// The functions a block spends its time in, a line for each, for the
+// message of a time limit that fails: the block runs again, for a fifth of a
+// second at least, while the profiler looks. The time in native code counts
+// for the Dovy function that called it.
+internal fun hottestText<T>(body: () -> T): String {
+    let start = __monotonicNanos()
+    if not ask("cpu start 997") {
+        return ""
+    }
+    use _ = Closing({ _ = ask("cpu stop") })
+    while __monotonicNanos() - start < 200000000 {
+        consume(body())
+    }
+    _ = ask("cpu stop")
+    let r = parseRecording(__fs(83, "cpu read", ""), 997).ok() ?? return ""
+    var events: List<Event> = []
+    var all = 0
+    for s in r.stacks {
+        let own = s.frames.find({ f -> not f.place.isEmpty and not f.place.contains("<std>/perf/") }) ?? continue
+        events.add(Event("", s.count, s.count, [own]))
+        all += s.count
+    }
+    var out = ""
+    for (name, _, n) in grouped(events, { it.frames[0].name }).take(5) {
+        out += "\n  ${recording.percent(n, all)} $name"
+    }
+    return if out.isEmpty { "" } else { "\nthe time goes to$out" }
 }
 
 // Where the block of a failed check allocated its `blocks`, a line for each

@@ -372,7 +372,7 @@ pub(crate) fn records(kind: &[u8]) -> bool {
     match kind {
         b"cpu" => cpu().every != 0,
         b"waits" => crate::watch::waits_on(),
-        _ => crate::watch::memory_on(),
+        _ => crate::watch::heap_on(),
     }
 }
 

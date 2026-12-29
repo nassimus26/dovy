@@ -77,6 +77,9 @@ fn dovy() -> Command {
 }
 
 fn build(source: &Path, name: &str) -> PathBuf {
+    // Two builds of one project at once write the same objects.
+    static BUILDING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = BUILDING.lock().unwrap_or_else(|e| e.into_inner());
     let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}{EXE_SUFFIX}"));
     let built = dovy().arg("build").arg(source).arg("-o").arg(&out).output().unwrap();
     assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
