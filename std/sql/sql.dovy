@@ -380,6 +380,14 @@ class Resuming(db: Database, was: Suspended, other: any Driver) : Closeable {
     }
 }
 
+// The end of a method of its own inside a read-only one that has no
+// transaction: writes are refused again.
+class ReadOnlyAgain(db: Database) : Closeable {
+    pub fun close() {
+        db.writesNoMore()
+    }
+}
+
 // The end of a read-only method: writes are allowed again.
 class ReadOnly(db: Database) : Closeable {
     pub fun close() {
@@ -1213,6 +1221,22 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
         return body()
     }
 
+    // Run `body`, a method that stands apart from its caller, with writes
+    // refused only when `readOnly` says so itself: the caller may be
+    // read-only and have no transaction to suspend.
+    fun readOnlyAlone<R>(readOnly: Bool, body: () -> Result<R>): Result<R> {
+        if readOnly or not reading {
+            return readOnlyIf(readOnly, body)
+        }
+        reading = false
+        use end = ReadOnlyAgain(self)
+        return body()
+    }
+
+    internal fun writesNoMore() {
+        reading = true
+    }
+
     internal fun writesAgain() {
         reading = false
     }
@@ -1366,7 +1390,7 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
                     return Err(DbError(DbErrorKind.Driver, "`isolation` and `timeout` are for a transaction, and `$propagation` starts none"))
                 }
                 if depth == 0 {
-                    return readOnlyIf(readOnly, body)
+                    return if propagation == Propagation.NotSupported { readOnlyAlone(readOnly, body) } else { readOnlyIf(readOnly, body) }
                 }
                 if propagation == Propagation.Never {
                     return Err(DbError(DbErrorKind.Driver, "a `Never` transactional method was called inside a transaction"))
@@ -1381,7 +1405,10 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
                     if depth == 0 { begun(isolation, timeout, body) } else { nesting(isolation, timeout, body) }
                 }
             }
-            Propagation.RequiresNew if depth > 0 -> {
+            Propagation.RequiresNew -> {
+                if depth == 0 {
+                    return readOnlyAlone(readOnly) { begun(isolation, timeout, body) }
+                }
                 return outside { readOnlyIf(readOnly) { begun(isolation, timeout, body) } }
             }
             else -> {
