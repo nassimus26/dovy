@@ -22,10 +22,13 @@
 // - `T?` is the union `["null", T]`.
 // - `List<T>` and `Set<T>` are arrays, `Map<String, V>` is a map.
 // - A value or a class is a record of its fields, in order, under the
-//   names `@Name` gives them; a `@Skip` field is left out.
+//   names `@Name` gives them; a `@Skip` field is left out. A generic one
+//   is named with its arguments: `Pair<Int, String>` is `PairIntString`.
 // - An enum without fields is an enum. An enum with fields is a record
 //   of one field, `value`, a union of one record per variant named
-//   `Enum.Variant`.
+//   `Enum_Variant`. (Under `Enum.Variant`, its name before 0.6, `Enum` is
+//   a namespace, which Avro gives to the names inside the record too. Data
+//   written under such a schema are still read.)
 //
 // Logical types are read as the types under them. Object container
 // files are not written yet.
@@ -144,6 +147,16 @@ internal class Seen() {
         }
         names.set(name, true)
         return false
+    }
+
+    internal var types: Map<String, String> = Map()
+
+    // The name of the type `full` in the schema: `short`, unless another
+    // type of the program has it.
+    internal fun name(short: String, full: String): String {
+        let of = types[short] ?? full
+        types.set(short, of)
+        return if of == full { short } else { full }
     }
 }
 
@@ -271,6 +284,11 @@ internal fun shortName(full: String): String {
     let parts = full.split(".")
     return parts[parts.count - 1]
 }
+
+// Whether two full names are of one type: namespaces do not count, and
+// `Enum.Variant` is an older name of `Enum_Variant`.
+fun sameName(a: String, b: String): Bool =
+    shortName(a) == shortName(b) or a.replace(".", "_") == b.replace(".", "_")
 
 // The namespace of a full name, empty when it has none.
 fun namespaceOf(full: String): String {
@@ -571,7 +589,7 @@ fun fits(s0: Schema, v: AvroValue, env: Env): Bool {
         AvroValue.Double(_) -> return k == K_FLOAT or k == K_DOUBLE
         AvroValue.Binary(_) -> return k == K_BYTES or k == K_FIXED
         AvroValue.Str(_) -> return k == K_STRING
-        AvroValue.Record(name, _) -> return k == K_RECORD and (name == "" or shortName(name) == shortName(nameOf(s)))
+        AvroValue.Record(name, _) -> return k == K_RECORD and (name == "" or sameName(name, nameOf(s)))
         AvroValue.Symbol(_) -> return k == K_ENUM
         AvroValue.Array(_) -> return k == K_ARRAY
         AvroValue.Dict(_) -> return k == K_MAP
@@ -991,7 +1009,7 @@ fun readable(w: Schema, r: Schema, strict: Bool): Bool {
     let a = kindOf(w)
     let b = kindOf(r)
     if a == K_RECORD or a == K_ENUM or a == K_FIXED {
-        return a == b and (not strict or shortName(nameOf(w)) == shortName(nameOf(r)))
+        return a == b and (not strict or sameName(nameOf(w), nameOf(r)))
     }
     if a == b {
         return true

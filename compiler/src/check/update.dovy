@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // `m[k] = f(m[k])` as one lookup, `m.update(k) { old -> f(old) }`
 // (chapter 27.4): `single_lookup` and `update_lambda` of check.rs.
 

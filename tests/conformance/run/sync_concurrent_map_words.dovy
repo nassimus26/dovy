@@ -1,0 +1,82 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The table of a `ConcurrentMap` holds numbers themselves and other keys and
+// values in entries: each kind against a plain `Map`, through additions,
+// replacements, removals, growth and `clear`, with the numbers a table marks
+// its free places with among the keys and the values.
+
+import sync.{ConcurrentMap}
+
+@Derive(Eq, Hash)
+value Point(let x: Int, let y: Int)
+
+// Few hashes for many keys, all of them small.
+value Clash(let n: Int) : Eq, Hash {
+    fun equals(other: Clash): Bool = n == other.n
+    override fun hash(): Int = n % 3
+}
+
+fun check<K: Hash, V: Eq>(name: String, key: (Int) -> K, value: (Int) -> V) {
+    let map = ConcurrentMap<K, V>()
+    var model: Map<K, V> = [:]
+    var x = 7
+    var wrong = 0
+    for i in 0..<6000 {
+        x = (x * 1103515245 + 12345) % 2147483648
+        let k = key(x / 65536 % 300)
+        let v = value(x / 256 % 1000)
+        let op = x / 16 % 10
+        if op < 4 {
+            if map.put(k, v) != model[k] { wrong += 1 }
+            model[k] = v
+        } else if op < 7 {
+            if map.remove(k) != model[k] { wrong += 1 }
+            _ = model.remove(k)
+        } else if op == 7 {
+            let there = map.putIfAbsent(k, v)
+            if there != model[k] { wrong += 1 }
+            if there == null { model[k] = v }
+        } else if op == 8 {
+            if map.replace(k, v) != model[k] { wrong += 1 }
+            if model.containsKey(k) { model[k] = v }
+        } else {
+            _ = map.compute(k) { old -> if old == null then v else null }
+            if model.containsKey(k) { _ = model.remove(k) } else { model[k] = v }
+        }
+        if map[k] != model[k] or map.containsKey(k) != model.containsKey(k) { wrong += 1 }
+        if i % 500 == 499 {
+            if map.count != model.count { wrong += 1 }
+            let whole = map.snapshot()
+            if whole.count != model.count { wrong += 1 }
+            for (a, b) in model { if whole[a] != b { wrong += 1 } }
+        }
+        if i == 3000 {
+            map.clear()
+            model.clear()
+        }
+    }
+    let removed = map.removeIf { k, _ -> k == key(5) or k == key(6) }
+    let expected = [key(5), key(6)].filter({ model.containsKey(it) }).count
+    if removed != expected { wrong += 1 }
+    print("$name: $wrong wrong")
+}
+
+fun main() {
+    // The words of free places are hashes of small numbers.
+    var marks: List<Int> = [0, 1, -1, 1.hash(), 2.hash()]
+    for i in 3..<151 {
+        marks.add(marks[i].hash().wrappingAdd(1))
+        marks.add(i)
+    }
+    check("Int to Int", { marks[it] }, { marks[it % 300] })
+    check("Int to f64", { it - 100 }, { f64(it) / 8.0 })
+    check("i32 to Bool", { i32(it - 100) }, { it % 2 == 0 })
+    check("u8 to u8", { u8(it % 256) }, { u8(it % 256) })
+    check("Bool to f32", { it % 2 == 0 }, { f32(it) })
+    check("Int to String", { marks[it] }, { "a value of its own: $it" })
+    check("String to Int", { "key $it" }, { marks[it % 300] })
+    check("String to List", { "a rather long key, $it" }, { [it, it + 1] })
+    check("Point to Point", { Point(it, it % 7) }, { Point(it, 0) })
+    check("Clash to Int", { Clash(it) }, { it })
+}

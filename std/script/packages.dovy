@@ -226,7 +226,12 @@ internal fun packageAnswer(program: Program, cfg: HostConfig, pkg: String, name:
         }
     }
     let it = Interp(program, cfg, run)
-    return it.guarded { callPackage(it, pkg, name, args, [], 0) }.mapErr { f -> f.text }
+    it.start()
+    let answer = it.guarded { callPackage(it, pkg, name, args, [], 0) }
+    return match answer {
+        Ok(v)  -> Ok(v)
+        Err(f) -> Err(f.text)
+    }
 }
 
 fun isNone(v: ScriptValue): Bool = match v {

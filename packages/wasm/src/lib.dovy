@@ -16,6 +16,7 @@
 //! Wasmtime runs the components, compiled to machine code.
 
 import fs
+import runtime
 
 /// What went wrong with a component.
 pub enum Problem {
@@ -54,13 +55,14 @@ pub value Limits(
     pub time: Duration? = 1s,
     /// The bytes that all memories of the component have together.
     pub memory: Int = 64 * 1024 * 1024,
-    /// The bytes that it may write to its standard streams, those of all
-    /// its calls together; null for no limit.
-    pub output: Int? = null,
+    /// The bytes that one call may write, to its outputs and into its
+    /// folders together; null for no limit. Each file and folder that it
+    /// makes counts as 4096.
+    pub output: Int? = 64 * 1024 * 1024,
 )
 
 // A function lent to components.
-value Lent(interface: String, name: String, run: (List<Value>) -> Value?)
+value Lent(interface: String, name: String, type: String, run: (List<Value>) -> Value?)
 
 /// The functions that a program lends to a component.
 pub class Host {
@@ -68,51 +70,145 @@ pub class Host {
 
     /// Lends `run` as the function `name` of `interface`, such as
     /// `"demo:plugin/log"`, with or without its version; `""` is the world
-    /// of the component itself. The values have the types that the component
-    /// imports it with, and the result must have the one it expects. `run`
-    /// may wait, as any function does, and its failure goes through to who
-    /// called the component.
-    pub fun define(interface: String, name: String, run: (List<Value>) -> Value?) {
-        lent.add(Lent(interface, name, run))
+    /// of the component itself.
+    ///
+    /// `type` is what it takes and gives, as WIT writes it, such as
+    /// `"func(text: string) -> bool"`, with the types that WIT gives a name
+    /// written out: `record { x: s32, y: s32 }`. A component that imports it
+    /// with another type does not start, so `run` always gets the values that
+    /// it expects. A program that lends functions of any type takes the
+    /// `type` from `component.imports`.
+    ///
+    /// `run` may wait, as any function does, and its failure goes through to
+    /// who called the component.
+    pub fun define(interface: String, name: String, type: String, run: (List<Value>) -> Value?) {
+        lent.add(Lent(interface, name, type, run))
     }
 
-    internal fun find(f: Function): ((List<Value>) -> Value?)? {
+    internal fun find(f: Function): Lent? {
         for l in lent {
             if l.name == f.name and (l.interface == f.interface or l.interface == unversioned(f.interface)) {
-                return l.run
+                return l
             }
         }
         return null
     }
 }
 
+// The text of a type without its white space.
+fun compact(type: String): String = type.split(" ").join("").split("\n").join("").split("\t").join("").replace(",)", ")").replace(",}", "}")
+
 // ------------------------------------------------------------- the engine
 
-// Wasmtime's engine for one depth of stack, which its compiler builds into
-// the code.
+// Wasmtime's engine for one depth of stack and one of its compilers, which
+// the code depends on.
 shared class Engine(internal let at: Ptr<Unit>)
 
 shared class Engines {
-    var made: Map<Int, Engine> = [:]
+    var made: Map<(Int, Bool), Engine> = [:]
 
-    internal fun of(stack: Int): Engine {
-        let old = made[stack]
+    internal fun of(stack: Int, optimized: Bool): Engine {
+        let old = made[(stack, optimized)]
         if old != null {
             return old
         }
-        let e = Engine(unsafe { engineWith(stack) })
-        made[stack] = e
+        let e = Engine(unsafe { engineWith(stack, optimized) })
+        made[(stack, optimized)] = e
         return e
+    }
+
+    internal fun tick() {
+        for e in made.values {
+            unsafe { wasmtime_engine_increment_epoch(e.at) }
+        }
     }
 }
 
 lazy let engines: Engines = Engines()
 
+// A guest gives way when its engine's clock ticks, once in a millisecond
+// while a component runs: then other fibers run, and the end of its time is
+// seen.
+shared class Clock {
+    var calls: Int = 0
+    var ticking: Bool = false
+
+    // Whether the clock has to be started.
+    internal fun begin(): Bool {
+        calls += 1
+        let start = not ticking
+        ticking = true
+        return start
+    }
+
+    internal fun end() {
+        calls -= 1
+    }
+
+    internal fun running(): Bool = calls > 0
+
+    // Whether it goes on, after `idle` ticks without a call.
+    internal fun goesOn(idle: Int): Bool {
+        ticking = calls > 0 or idle < 100
+        return ticking
+    }
+}
+
+lazy let clock: Clock = Clock()
+
+fun tick() {
+    var idle = 0
+    while clock.goesOn(idle) {
+        sleep(1ms)
+        if clock.running() {
+            idle = 0
+            engines.tick()
+        } else {
+            idle += 1
+        }
+    }
+}
+
+// Keeps the clock ticking for a call.
+class Ticks : Closeable {
+    init {
+        if clock.begin() {
+            TaskScope.root.spawn { tick() }
+        }
+    }
+
+    pub fun close() {
+        clock.end()
+    }
+}
+
+// The guests that run at the same moment. Each holds a thread of the
+// runtime's, which starts at most 64 others in their place: some must be left
+// for the clock.
+shared class Turns(var free: Int) {
+    internal fun take() {
+        waitUntil { free > 0 }
+        free -= 1
+    }
+
+    internal fun give() {
+        free += 1
+    }
+}
+
+lazy let turns: Turns = Turns(runtime.stats().scheduler.carriers + 32)
+
+// Wasmtime's compilers: one that optimizes, and one that takes a time in
+// proportion to the code.
+const CRANELIFT: u8 = 1
+const WINCH: u8 = 2
+
 // The memory that Wasmtime reads the functions below from; it copies them.
-unsafe fun engineWith(stack: Int): Ptr<Unit> {
+unsafe fun engineWith(stack: Int, optimized: Bool): Ptr<Unit> {
     unsafe {
         let config = wasm_config_new()
-        wasmtime_config_consume_fuel_set(config, true)
+        wasmtime_config_strategy_set(config, if optimized { CRANELIFT } else { WINCH })
+        wasmtime_config_epoch_interruption_set(config, true)
         wasmtime_config_concurrency_support_set(config, false)
         wasmtime_config_max_wasm_stack_set(config, c.Size(stack))
         // With room for what the host runs on the same stack.
@@ -136,7 +232,7 @@ unsafe fun engineWith(stack: Int): Ptr<Unit> {
 // low bits of its place how much room is left under it, so each stack ends
 // where a multiple of its 8 MB does. On Windows, where nothing is told from
 // the place, the stacks are Wasmtime's.
-const ownStacks: Bool = Target.os() != "windows"
+internal const ownStacks: Bool = Target.os() != "windows"
 const stackPlace: Int = 8 << 20
 const largestStack: Int = 6 << 20
 
@@ -351,13 +447,13 @@ internal unsafe fun check(e: Ptr<Unit>?) {
 
 // ---------------------------------------------------------- the component
 
-class ResourceNames(internal var names: List<(String, String)> = [])
+class ResourceNames(internal let budget: Budget, internal var names: List<(String, String)> = [])
 
 // The functions that a component or an interface has, and its resources. Each name and what is
 // under it is read by `read(i, name, size, out)`.
 unsafe fun functionsIn(engine: Ptr<Unit>, interface: String, count: Int, read: (c.Size, Ptr<Ptr<u8>?>, Ptr<u64>, Ptr<Ptr<Unit>?>) -> Bool, resources: ResourceNames): List<Function> {
     var out: List<Function> = []
-    for i in 0..<count {
+    for i in 0..<resources.budget.counted(count) {
         out.addAll(withBlock(48) { b ->
             unsafe {
                 let item = b.offset(24)
@@ -370,7 +466,7 @@ unsafe fun functionsIn(engine: Ptr<Unit>, interface: String, count: Int, read: (
                     1 -> functionsIn(engine, name, Int(wasmtime_component_instance_type_export_count(of, engine)), { j, n, size, into ->
                         unsafe { wasmtime_component_instance_type_export_nth(of, engine, j, n, size, into) }
                     }, resources)
-                    3 -> [readFunction(interface, name, of)]
+                    3 -> [readFunction(interface, name, of, resources.budget)]
                     4 -> {
                         resources.names.add((interface, name))
                         []
@@ -386,6 +482,20 @@ unsafe fun functionsIn(engine: Ptr<Unit>, interface: String, count: Int, read: (
     return out
 }
 
+const DEFAULT_STACK = 512 * 1024
+const DEFAULT_WORK = 16_000_000
+
+// Why Wasmtime takes no component, in a line.
+unsafe fun invalid(e: Ptr<Unit>?): String = unsafe { takeError(e) }.trim().replace("\n\nCaused by:\n    ", ": ")
+
+internal unsafe fun putBytes(to: Ptr<u8>, data: Bytes) {
+    var i = 0
+    for x in data {
+        unsafe { to.offset(i).write(x) }
+        i += 1
+    }
+}
+
 /// A component, compiled. Fibers may share one, and each may start instances
 /// of its own.
 pub shared class Component(
@@ -397,15 +507,61 @@ pub shared class Component(
     pub let exports: List<Function>,
     // The resources it needs, by interface and name.
     internal let resources: List<(String, String)>,
+    // For each import, the kinds of its handles if it is WASI's.
+    internal let kinds: List<List<Int>?>,
 ) : Closeable {
-    /// The component in the file `path`.
-    pub static fun open(path: String, stack: Int = 512 * 1024): Result<Component> = Ok(load(fs.readBytes(path)?, stack)?)
+    /// The component in the file `path`. The other values are those of `load`.
+    pub static fun open(path: String, stack: Int = DEFAULT_STACK, optimized: Bool = false, most: Int = DEFAULT_WORK): Result<Component> =
+        Ok(load(fs.readBytes(path)?, stack, optimized, most)?)
 
     /// The component that `data` holds. `stack` is how many bytes the calls
     /// inside its instances may take, which is part of the compiled code.
-    pub static fun load(data: Bytes, stack: Int = 512 * 1024): Result<Component, WasmError> =
-        made(data, stack) { engine, bytes, size, out ->
+    ///
+    /// It is compiled in about the time that its size takes, and a small
+    /// file that stands for a lot of code is an `Err`: compiling takes `most`
+    /// steps at most, about one for each byte and each instruction. The
+    /// default is enough for a file of several MB, and ends within about a
+    /// second and half a GB of memory.
+    ///
+    /// With `optimized`, its loops run about twice as fast, and `most` does
+    /// not count: compiling takes several times longer, and a file made for
+    /// it takes minutes and gigabytes. Ask for it only for a component whose
+    /// maker you trust.
+    pub static fun load(data: Bytes, stack: Int = DEFAULT_STACK, optimized: Bool = false, most: Int = DEFAULT_WORK): Result<Component, WasmError> {
+        if data.count < 4 or data[0] != 0 or data[1] != 97 {
+            return Err(WasmError(Problem.Invalid, "it does not begin as WebAssembly does; `Component.parse` takes one that is written as text"))
+        }
+        var code = data
+        if not optimized {
+            code = match Scan.checked(data, most) {
+                Ok(c) -> c
+                Err(r) -> return Err(WasmError(Problem.Invalid, r.text))
+            }
+        }
+        return made(code, stack, optimized) { engine, bytes, size, out ->
             unsafe { wasmtime_component_new(engine, bytes, size, out) }
+        }
+    }
+
+    /// The component that `text` describes in WebAssembly's text format, for
+    /// a test or one of the program's own: reading a long text is not limited.
+    /// The other values are those of `load`.
+    pub static fun parse(text: String, stack: Int = DEFAULT_STACK, optimized: Bool = false, most: Int = DEFAULT_WORK): Result<Component, WasmError> =
+        load(binaryOf(text.bytes())?, stack, optimized, most)
+
+    static fun binaryOf(data: Bytes): Result<Bytes, WasmError> =
+        withBlock(data.count + 17) { b ->
+            unsafe {
+                let text = b.offset(16)
+                putBytes(text, data)
+                let e = wasmtime_wat2wasm(text, c.Size(data.count), b)
+                if e != null {
+                    return Err(WasmError(Problem.Invalid, invalid(e)))
+                }
+                let out = bytesAt(pointerAt(b, 8), wordAt(b, 0))
+                wasm_byte_vec_delete(b)
+                Ok(out)
+            }
         }
 
     /// The machine code of the component, to keep in a file: `restore` loads
@@ -423,44 +579,46 @@ pub shared class Component(
             }
         }
 
-    /// The component whose `compiled()` gave `data`, with the same `stack`.
+    /// The component whose `compiled()` gave `data`, with the same `stack`
+    /// and `optimized`.
     /// Code of another version of this package, or for another processor, is
     /// an `Err`. It is `unsafe` since the code runs as it is: `data` must
     /// come from `compiled()`, and from a place that only you can write.
-    pub unsafe static fun restore(data: Bytes, stack: Int = 512 * 1024): Result<Component, WasmError> =
-        made(data, stack) { engine, bytes, size, out ->
+    pub unsafe static fun restore(data: Bytes, stack: Int = DEFAULT_STACK, optimized: Bool = false): Result<Component, WasmError> =
+        made(data, stack, optimized) { engine, bytes, size, out ->
             unsafe { wasmtime_component_deserialize(engine, bytes, size, out) }
         }
 
-    static fun made(data: Bytes, stack: Int, read: (Ptr<Unit>, Ptr<u8>, c.Size, Ptr<Ptr<Unit>?>) -> Ptr<Unit>?): Result<Component, WasmError> {
+    static fun made(data: Bytes, stack: Int, optimized: Bool, read: (Ptr<Unit>, Ptr<u8>, c.Size, Ptr<Ptr<Unit>?>) -> Ptr<Unit>?): Result<Component, WasmError> {
         if stack < 4096 or stack > largestStack {
             return Err(WasmError(Problem.Invalid, "a stack of $stack bytes: it is 4096 at least, and 6 MB at most"))
         }
-        let engine = engines.of(stack)
+        let engine = engines.of(stack, optimized)
         return withBlock(data.count + 8) { b ->
             unsafe {
                 let bytes = b.offset(8)
-                var i = 0
-                for x in data {
-                    bytes.offset(i).write(x)
-                    i += 1
-                }
+                putBytes(bytes, data)
                 let out = b.cast<Ptr<Unit>?>()
                 let e = read(engine.at, bytes, c.Size(data.count), out)
                 if e != null {
-                    return Err(WasmError(Problem.Invalid, takeError(e).trim().replace("\n\nCaused by:\n    ", ": ")))
+                    return Err(WasmError(Problem.Invalid, invalid(e)))
                 }
                 let at = out.read() ?? fail("no component")
                 let type = wasmtime_component_type(at)
-                let resources = ResourceNames()
+                let budget = Budget()
+                let resources = ResourceNames(budget)
                 let imports = functionsIn(engine.at, "", Int(wasmtime_component_type_import_count(type, engine.at)), { j, n, size, into ->
                     unsafe { wasmtime_component_type_import_nth(type, engine.at, j, n, size, into) }
                 }, resources)
                 let exports = functionsIn(engine.at, "", Int(wasmtime_component_type_export_count(type, engine.at)), { j, n, size, into ->
                     unsafe { wasmtime_component_type_export_nth(type, engine.at, j, n, size, into) }
-                }, ResourceNames())
+                }, ResourceNames(budget))
                 wasmtime_component_type_delete(type)
-                Ok(Component(engine, at, imports, exports, resources.names))
+                if budget.left < 0 {
+                    wasmtime_component_delete(at)
+                    return Err(WasmError(Problem.Invalid, "it imports and exports too much"))
+                }
+                Ok(Component(engine, at, imports, exports, resources.names, imports.map { f -> wasiKinds(f) }))
             }
         }
     }
@@ -497,6 +655,12 @@ class Linker(internal let at: Ptr<Unit>) : Closeable {
     }
 }
 
+// What one interface gets of the host.
+class Lending() {
+    internal var functions: List<Int> = []
+    internal var resources: List<(String, Int)> = []
+}
+
 // The values of a call, which the engine's own functions free.
 class Slots(internal let count: Int) : Closeable {
     internal let at: Ptr<u8> = unsafe { calloc(c.Size(count + 1), c.Size(valueSize)) ?? fail("out of memory") }
@@ -510,6 +674,11 @@ class Slots(internal let count: Int) : Closeable {
         }
     }
 }
+
+const MOST_TABLES = 100
+const MOST_INSTANCES = 200
+// Each takes 4 GB of addresses, though not of memory.
+const MOST_MEMORIES = 50
 
 /// A running component, with its own memory. It stays on the fiber that
 /// started it, as any plain object does, and takes one call at a time.
@@ -527,17 +696,25 @@ pub class Instance(let component: Component, let served: List<Served>, let limit
 
     internal static fun of(component: Component, host: Host, limits: Limits, wasi: Wasi?, trapMissing: Bool): Result<Instance, WasmError> {
         let system = if wasi == null { null } else { System(wasi, limits.output) }
+        let wrong = system?.begin()
+        if wrong != null {
+            return Err(WasmError(Problem.Missing, wrong))
+        }
         var served: List<Served> = []
-        for f in component.imports {
-            let run = host.find(f)
-            if run != null {
+        for (i, f) in component.imports.indexed() {
+            let lent = host.find(f)
+            if lent != null {
+                if compact(lent.type) != compact(f.type) {
+                    return Err(WasmError(Problem.Mismatch, "the component needs `${f.show()}`, which the host lends as `${lent.type.trim()}`"))
+                }
                 if not (f.params.all { p -> known(p.type) } and known(f.result)) {
                     return Err(WasmError(Problem.Missing, "`${f.fullName}` has a type that a host cannot give or take: ${f.show()}"))
                 }
-                served.add(Served(f, run))
+                served.add(Served(f, lent.run))
                 continue
             }
-            let own = system?.find(f)
+            let kinds = component.kinds[i]
+            let own = if kinds == null { null } else { system?.find(f, kinds) }
             if own != null {
                 served.add(Served(f, own))
             } else if not trapMissing and not (system != null and f.interface.startsWith("wasi:")) {
@@ -553,7 +730,9 @@ pub class Instance(let component: Component, let served: List<Served>, let limit
         account.context = context
         account.system = system
         unsafe {
-            wasmtime_store_limiter(store, i64(-1), i64(max(limits.memory / 8, 1024)), i64(-1), i64(-1), i64(-1))
+            // A table's elements take 8 bytes each, and an instance some for
+            // each of its functions: together about as much as the memory.
+            wasmtime_store_limiter(store, i64(-1), i64(max(limits.memory / 8 / MOST_TABLES, 10_000)), i64(MOST_INSTANCES), i64(MOST_TABLES), i64(MOST_MEMORIES))
             use linker = Linker(wasmtime_component_linker_new(component.engine.at) ?? fail("no linker"))
             lend(linker.at, system != null)
             if trapMissing {
@@ -561,53 +740,50 @@ pub class Instance(let component: Component, let served: List<Served>, let limit
             }
             use error = Block(8)
             let slot = error.at.cast<Ptr<Unit>?>()
-            fuel()
             return run(slot) { wasmtime_component_linker_instantiate_async(linker.at, context, component.at, place.at, slot) }
         }
     }
 
-    // Gives the linker the host's functions, those of one interface together.
+    // Gives the linker the host's functions and resources, those of one
+    // interface together: a component may name a great many.
     unsafe fun lend(linker: Ptr<Unit>, system: Bool) {
-        var names: List<String> = []
-        for s in served {
-            if s.function.interface not in names {
-                names.add(s.function.interface)
-            }
+        // What each interface gets: the functions by their places in
+        // `served`, and the resources by name and type.
+        var all: Map<String, Lending> = [:]
+        let of = { interface: String -> all[interface] ?? {
+            let made = Lending()
+            all[interface] = made
+            made
+        } }
+        for (i, s) in served.indexed() {
+            of(s.function.interface).functions.add(i)
         }
-        var resources: List<(String, String, Int)> = []
         if system {
             for (interface, name) in component.resources {
                 for (i, n, type) in RESOURCES {
                     if n == name and i == unversioned(interface) {
-                        resources.add((interface, name, type))
-                        if interface not in names {
-                            names.add(interface)
-                        }
+                        of(interface).resources.add((name, type))
                     }
                 }
             }
         }
         unsafe {
             let root = wasmtime_component_linker_root(linker)
-            for name in names {
+            for (name, lending) in all {
                 use out = Block(8)
                 let inner = out.at.cast<Ptr<Unit>?>()
                 if name != "" {
                     check(wasmtime_component_linker_instance_add_instance(root, name.toC().bytes(), c.Size(name.byteCount), inner))
                 }
                 let at = if name == "" { root } else { inner.read() }
-                for (interface, n, type) in resources {
-                    if interface == name {
-                        let t = wasmtime_component_resource_type_new_host(u32(type))
-                        check(wasmtime_component_linker_instance_add_resource(at, n.toC().bytes(), c.Size(n.byteCount), t, onDrop, null, null))
-                        wasmtime_component_resource_type_delete(t)
-                    }
+                for (n, type) in lending.resources {
+                    let t = wasmtime_component_resource_type_new_host(u32(type))
+                    check(wasmtime_component_linker_instance_add_resource(at, n.toC().bytes(), c.Size(n.byteCount), t, onDrop, null, null))
+                    wasmtime_component_resource_type_delete(t)
                 }
-                for i in 0..<served.count {
+                for i in lending.functions {
                     let f = served[i].function
-                    if f.interface == name {
-                        check(wasmtime_component_linker_instance_add_func_async(at, f.name.toC().bytes(), c.Size(f.name.byteCount), onHost, numbered(i + 1), null))
-                    }
+                    check(wasmtime_component_linker_instance_add_func_async(at, f.name.toC().bytes(), c.Size(f.name.byteCount), onHost, numbered(i + 1), null))
                 }
                 if name != "" {
                     wasmtime_component_linker_instance_delete(at)
@@ -617,20 +793,18 @@ pub class Instance(let component: Component, let served: List<Served>, let limit
         }
     }
 
-    // A guest gives way after this many steps, about a millisecond's.
-    unsafe fun fuel() {
-        unsafe {
-            check(wasmtime_context_set_fuel(context, u64(9_223_372_036_854_775_807)))
-            check(wasmtime_context_fuel_async_yield_interval(context, u64(1_000_000)))
-        }
-    }
-
     // Runs what `begin` starts to its end, within the limits.
     unsafe fun run(error: Ptr<Ptr<Unit>?>, begin: () -> Ptr<Unit>?): Result<Unit, WasmError> {
         busy = true
         ended = "it was stopped in the middle of a call"
         account.refused = false
+        account.system?.beginCall()
         use free = Free(self)
+        use ticks = Ticks()
+        unsafe {
+            wasmtime_context_set_epoch_deadline(context, u64(1))
+            wasmtime_context_epoch_deadline_async_yield_and_update(context, u64(1))
+        }
         let done = running.with(account) {
             use future = Future(begin() ?? fail("no call"))
             let time = limits.time
@@ -650,18 +824,25 @@ pub class Instance(let component: Component, let served: List<Served>, let limit
             return Err(WasmError(Problem.Time, "the component $over"))
         }
         if account.system?.flooded == true {
-            ended = "it wrote more than ${limits.output ?? 0} bytes"
-            return Err(WasmError(Problem.Output, "the component wrote more than ${limits.output ?? 0} bytes"))
+            let over = "wrote more than ${limits.output ?? 0} bytes"
+            ended = "it $over"
+            return Err(WasmError(Problem.Output, "the component $over"))
         }
         let status = account.system?.exited
         if status != null and status != 0 and account.refused {
             // It ended because it got no more memory.
-            ended = "it asked for more than ${limits.memory} bytes of memory"
-            return Err(WasmError(Problem.Memory, "the component asked for more than ${limits.memory} bytes of memory"))
+            let over = "asked for more than ${limits.memory} bytes of memory"
+            ended = "it $over"
+            return Err(WasmError(Problem.Memory, "the component $over"))
         }
         if status != null {
             ended = "it ended itself, with the status $status"
             return Err(WasmError(Problem.Exit, "the component ended itself, with the status $status"))
+        }
+        let why = account.system?.stopped
+        if why != null {
+            ended = why
+            return Err(WasmError(Problem.Trap, why))
         }
         let e = unsafe { error.read() }
         if e == null {
@@ -682,29 +863,23 @@ pub class Instance(let component: Component, let served: List<Served>, let limit
     // fibers may run, a cancellation or the end of the time ends the call,
     // and what the guest asks of the host is done.
     fun drive(future: Future) {
-        use left = Block(8)
-        unsafe {
-            let now = left.at.cast<u64>()
-            var before = u64(0)
-            while not wasmtime_call_future_poll(future.at) {
-                let s = account.asked
-                if s != null {
-                    account.asked = null
-                    answer(s)
-                    account.answered = true
-                    if account.system?.exited != null or account.system?.flooded == true {
-                        return
-                    }
-                    continue
-                }
-                checkCancelled()
-                check(wasmtime_context_get_fuel(context, now))
-                if now.read() == before {
-                    // It waits, for a clock or a file of WASI's.
-                    sleep(500us)
-                }
-                before = now.read()
+        while true {
+            turns.take()
+            let over = unsafe { wasmtime_call_future_poll(future.at) }
+            turns.give()
+            if over {
+                return
             }
+            let s = account.asked
+            if s != null {
+                account.asked = null
+                answer(s)
+                account.answered = true
+                if account.system?.isOver == true {
+                    return
+                }
+            }
+            checkCancelled()
         }
     }
 
@@ -713,6 +888,10 @@ pub class Instance(let component: Component, let served: List<Served>, let limit
         let run = s.run
         let v = run(account.args)
         account.args = []
+        if account.system?.isOver == true {
+            // It ends here, and no answer is read.
+            return
+        }
         let why = resultMisfit(v, f.result)
         if why != null {
             fail("the host's `${f.fullName}` gave a wrong result: $why")
@@ -754,7 +933,6 @@ pub class Instance(let component: Component, let served: List<Served>, let limit
             use got = Slots(count)
             use error = Block(8)
             let slot = error.at.cast<Ptr<Unit>?>()
-            fuel()
             run(slot) { wasmtime_component_func_call_async(target, context, given.at, c.Size(args.count), got.at, c.Size(count), slot) }?
             let t = f.result ?? return Ok(null)
             return Ok(readValue(got.at, t))

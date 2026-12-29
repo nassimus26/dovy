@@ -957,6 +957,12 @@ pub trait Store {
         return retried(self, Isolation.Serializable, body)
     }
 
+    // The next number after the one under `key`, `step` further, `start`
+    // when there is none: taken at once and for good, whatever becomes of
+    // the transaction that asks. Null where that transaction takes it
+    // itself, holding the key's lock, which a cluster does not have.
+    fun drawNumber(key: Bytes, start: Int, step: Int): Result<Int, DbError>? = null
+
     // Wait until a job of `queue` may be there to take, for `most` at the
     // longest; whether one is. A store that hears no commits looks now and
     // then.
@@ -1030,6 +1036,10 @@ fun retried(store: any Store, isolation: Isolation, body: shared (any Kv) -> Res
 // A transaction of a `Store`: its keys, PostgreSQL's row and table locks,
 // savepoints, and its end.
 pub trait StoreTxn : Kv {
+    // Whether this transaction wrote `key`, where numbers are drawn apart
+    // (`Store.drawNumber`): the others do not see that number yet.
+    fun txnWrote(key: Bytes): Bool = false
+
     fun txnLockRow(table: String, key: Bytes, mode: RowLock, wait: LockWait, limit: Duration?): Result<Bool, DbError>
     fun txnLockTable(table: String, mode: TableLock, wait: LockWait, limit: Duration?): Result<Bool, DbError>
     // The longest a statement waits for a lock when it names no limit of its

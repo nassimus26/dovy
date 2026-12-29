@@ -1,0 +1,17 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What an address says of TLS: anything but `true` and `false` is an
+// error, since the password would go out in the clear.
+
+import mongo.{Config}
+
+fun main() {
+    for asked in ["", "?tls=true", "?ssl=true", "?tls=false", "?TLS=true", "?tls=True", "?tls=yes", "?ssl", "?authSource=shop&tls=1"] {
+        match Config.url("mongodb://ana:s3cret@127.0.0.1:27017/shop$asked") {
+            Ok(c)  -> print("'$asked': TLS ${c.tls}")
+            Err(e) -> print("'$asked': ${e.message}")
+        }
+    }
+    print(Config.url("mongodb://ana:s3cret@127.0.0.1:x/shop").err()?.message)
+}

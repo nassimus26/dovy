@@ -39,7 +39,7 @@ The report keeps five things apart, and never adds them into one figure: observe
 6. **Verify.** Run the original test suite and the differential runs of 16.1 against both versions and compare. A unit that fails is translated again with the failure in hand, up to a limit; then it falls back to its compatibility form, or stays on the bridge, and is listed.
 7. **Report.**
 
-**Status.** For Python, `dovy migrate --from python FILES... --model-command CMD` runs steps 1, 3, 4, 5 and part of 6.
+**Status.** For Java, `dovy migrate checks` writes the checks of tests in Dovy ([19.13](19-testing.md#1913-migrated-tests)). For Python, `dovy migrate --from python FILES... --model-command CMD` runs steps 1, 3, 4, 5 and part of 6.
 
 - Each file is split into units (functions, classes, the rest of the module), translated in dependency order.
 - The model is any command that reads a prompt and prints Dovy (`DOVY_MIGRATE_MODEL`), so no model or provider is built in. `--dry-run` writes the prompts instead.

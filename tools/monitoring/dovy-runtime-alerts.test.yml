@@ -1,0 +1,51 @@
+# The alert rules on made-up series: each fires where it should, and only
+# there. Run with `promtool test rules dovy-runtime-alerts.test.yml`.
+rule_files: [dovy-runtime-alerts.yml]
+evaluation_interval: 1m
+tests:
+  # A program that does well: nothing fires.
+  - interval: 1m
+    input_series:
+      - {series: 'dovy_cycle_collector_longest_pause_seconds{instance="a"}', values: '0.001x180'}
+      - {series: 'dovy_cycle_collector_seconds_total{instance="a"}', values: '0+0.1x180'}
+      - {series: 'dovy_memory_live_bytes{instance="a"}', values: '1000000x180'}
+      - {series: 'dovy_memory_budget_limit_bytes{instance="a",budget="cache"}', values: '1000x180'}
+      - {series: 'dovy_memory_budget_used_bytes{instance="a",budget="cache"}', values: '500x180'}
+      - {series: 'dovy_memory_budget_refusals_total{instance="a",budget="cache"}', values: '7x180'}
+      - {series: 'dovy_scheduler_run_queue{instance="a",carrier="0"}', values: '3x180'}
+      - {series: 'dovy_scheduler_blocking_now{instance="a"}', values: '1x180'}
+      - {series: 'dovy_scheduler_io_threads{instance="a"}', values: '4x180'}
+      - {series: 'dovy_lock_wait_seconds_total{instance="a"}', values: '0+0.6x180'}
+      - {series: 'process_open_fds{instance="a"}', values: '40x180'}
+      - {series: 'process_start_time_seconds{instance="a"}', values: '1700000000x180'}
+    alert_rule_test: &quiet
+      - {eval_time: 3h, alertname: DovyCycleCollectorPauses}
+      - {eval_time: 3h, alertname: DovyCycleCollectorBusy}
+      - {eval_time: 3h, alertname: DovyLiveHeapGrowing}
+      - {eval_time: 3h, alertname: DovyMemoryBudgetNearlyFull}
+      - {eval_time: 3h, alertname: DovyMemoryBudgetRefusing}
+      - {eval_time: 3h, alertname: DovyRunQueuesBacklogged}
+      - {eval_time: 3h, alertname: DovyBlockingCallsPiling}
+      - {eval_time: 3h, alertname: DovyLockContention}
+      - {eval_time: 3h, alertname: DovyFileDescriptorsHigh}
+      - {eval_time: 3h, alertname: DovyRestarted}
+  # One in trouble everywhere.
+  - interval: 1m
+    input_series:
+      - {series: 'dovy_cycle_collector_longest_pause_seconds{instance="b"}', values: '0.2x180'}
+      - {series: 'dovy_cycle_collector_seconds_total{instance="b"}', values: '0+6x180'}
+      - {series: 'dovy_memory_live_bytes{instance="b"}', values: '1000+1000x180'}
+      - {series: 'dovy_memory_budget_limit_bytes{instance="b",budget="cache"}', values: '1000x180'}
+      - {series: 'dovy_memory_budget_used_bytes{instance="b",budget="cache"}', values: '950x180'}
+      - {series: 'dovy_memory_budget_refusals_total{instance="b",budget="cache"}', values: '0+1x180'}
+      - {series: 'dovy_scheduler_run_queue{instance="b",carrier="0"}', values: '150x180'}
+      - {series: 'dovy_scheduler_run_queue{instance="b",carrier="1"}', values: '250x180'}
+      - {series: 'dovy_scheduler_blocking_now{instance="b"}', values: '9x180'}
+      - {series: 'dovy_scheduler_io_threads{instance="b"}', values: '4x180'}
+      - {series: 'dovy_lock_wait_seconds_total{instance="b"}', values: '0+30x180'}
+      - {series: 'process_open_fds{instance="b"}', values: '60000x180'}
+      - {series: 'process_start_time_seconds{instance="b"}', values: '1700000000+60x180'}
+    promql_expr_test:
+      - expr: 'count by (instance) (ALERTS{alertstate="firing"})'
+        eval_time: 100m
+        exp_samples: [{labels: '{instance="b"}', value: 10}]

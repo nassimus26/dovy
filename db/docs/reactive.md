@@ -26,7 +26,15 @@ A watch starts now unless it is given a commit token (`since`). It gives the com
 
 ## LISTEN and NOTIFY
 
-Over the PostgreSQL wire protocol, `LISTEN channel`, `UNLISTEN channel` (or `*`) and `NOTIFY channel, 'payload'` work as in PostgreSQL in the simple query protocol: a notification sent inside a transaction block is sent when it commits and dropped when it rolls back, and a listening connection receives it (a `NotificationResponse`) between transactions, before its next ready message. Channel names are lowercased unless quoted.
+Over the PostgreSQL wire protocol, `LISTEN channel`, `UNLISTEN channel` (or `*`), `NOTIFY channel, 'payload'` and `select pg_notify(channel, payload)` work as in PostgreSQL, so drivers use them as they are:
+
+```sql
+LISTEN jobs;
+NOTIFY jobs, 'ready';
+SELECT pg_notify('jobs', state) FROM jobs WHERE id = 7;
+```
+
+A notification sent inside a transaction is delivered when it commits and dropped when it rolls back. A listening connection receives it as soon as it is outside a transaction, also while it waits; over TLS 1.2, with its next query. `LISTEN` takes effect at once, even inside a transaction. `pg_notify` is the only column of its query, and `NOTIFY` and `LISTEN` reach the connections of one server. `NOTIFY` lowercases a channel name unless it is quoted; `pg_notify` takes it as it is.
 
 ## SUBSCRIBE over the wire
 

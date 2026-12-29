@@ -459,6 +459,8 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) : 
         return Ok(out)
     }
 
+    override fun txnWrote(key: Bytes): Bool = writes.containsKey(key.hex())
+
     // As a `StoreTxn`, it runs SQL sessions. Every transaction across
     // ranges is serializable and takes no locks: the rows a statement
     // locks are rows it read, so a concurrent write to them makes one of

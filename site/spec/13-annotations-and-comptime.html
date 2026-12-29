@@ -217,7 +217,7 @@ annotation Route(method: String, path: String) on Function</code></pre></div>
 <details class="deep"><summary>Read more</summary>
 <ul>
 <li>An annotation is declared like a value type, with the <code>annotation</code> keyword. Its parameters are its data.</li>
-<li><code>on</code> lists where it may be used: <code>Type</code>, <code>Function</code>, <code>Field</code>, <code>Parameter</code>, <code>Variant</code>, <code>Property</code>, <code>Constant</code>, <code>Import</code>, <code>Fact</code>, and <code>TypeArgument</code> for validation constraints written on a type argument or a result type (<code>List&lt;@Email String&gt;</code>, 24.1). Several targets are separated by commas. Without <code>on</code>, it may be used anywhere.</li>
+<li><code>on</code> lists where it may be used: <code>Type</code> (a class, a value, an enum or a trait), <code>Trait</code>, <code>Function</code>, <code>Field</code>, <code>Parameter</code>, <code>Variant</code>, <code>Property</code>, <code>Constant</code>, <code>Import</code>, <code>Fact</code>, and <code>TypeArgument</code> for validation constraints written on a type argument or a result type (<code>List&lt;@Email String&gt;</code>, 24.1). Several targets are separated by commas. Without <code>on</code>, it may be used anywhere.</li>
 <li>An annotation with nothing else is <strong>metadata</strong>: it does nothing by itself and can be read by compile-time code.</li>
 <li>Annotations have visibility and are imported like any other declaration.<details class="more"><summary>Read more</summary>
 <p>Their names are their own, read only after <code>@</code>, so an annotation may share a name with a type, a function or a constant: the prelude has both <code>@Range</code> (24.2) and <code>Range&lt;T&gt;</code> (7.8). <code>import pkg.{Name}</code> imports both when the package has both.</p>
@@ -426,11 +426,11 @@ let t = TypeInfo.find("shop.Customer")                // a marked type of the pr
 <p><strong>Status.</strong> Implemented in both compilers, and in releases after 0.5.2.</p>
 </details>
 <h2 id="136-annotations-that-act">13.6 Annotations that act</h2>
-<p>An annotation with an <code>apply</code> function acts on what it is written on. It can check a declaration, register it, wrap a function, or write methods.</p>
+<p>An annotation with an <code>apply</code> function acts on what it is written on. It can check a declaration, register it, wrap a function, write methods, or implement a trait.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">annotation Route(method: String, path: String) on Function {
     comptime fun apply(target: FunctionDecl) {
         if target.returnType.implements&lt;IntoResponse&gt;() == false {
-            compileError("a route must return something convertible to a Response")
+            target.error("a route must return something convertible to a Response")
         }
         routes.add(RouteEntry(method, path, target.reference))
     }
@@ -453,17 +453,46 @@ fun main() {
 <tr><td>Implement the methods of a trait that have no body</td><td><code>@Repository</code>, typed HTTP clients, RPC stubs</td></tr>
 <tr><td>Declare facts that a type's values carry and members that need them</td><td>Loaded relations of the object mapping (24.6), a validated input, an open connection</td></tr>
 </table></div>
-<p><strong>Implementing a trait.</strong> On a trait, <code>target.implement { method -&gt; ... }</code> gives a body to each method that has none, from what reflection says about it: its name, parameters, result and annotations.</p>
-<p>It returns the body as code (13.4), or reports a compile error for that method. The generated class is the trait's only implementation, registered as a component when the annotation says so (24.4).</p>
-<p>This is how <code>@Repository</code> turns <code>findByCode(code)</code> into a query, and any package can do the same for its own kind of interface.</p>
+<p><strong>Implementing a trait.</strong> On a trait, <code>target.implement { method -&gt; ... }</code> gives a body to each method that has none, from what its declaration says: its name, parameters, result and annotations.</p>
+<p>The block ends with the body as code (13.4), or reports what is wrong with that method. The compiler writes a class named after the trait, <code>BillingImpl</code> for <code>Billing</code>, with these methods.</p>
+<p><code>fields = quote { ... }</code> gives the class its fields, and <code>component = true</code> registers it as a component (24.4), which receives those fields.</p>
+<p>This is what <code>@Repository</code> does when it turns <code>findByCode(code)</code> into a query, and any package can do the same for its own kind of interface.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">annotation Rpc(service: String) on Trait {
-    comptime fun apply(target: TraitDecl) = target.implement { method -&gt;
-        if method.returnType.isResult() == false {
-            compileError("an RPC method must return a Result")
+    comptime fun apply(target: TraitDecl) = target.implement(fields = quote { line: Line }, component = true) { method -&gt;
+        if not method.returnType.isResult {
+            method.error("an RPC method must return a `Result`")
         }
-        quote { rpcCall(service, method.name, args) }
+        quote { return line.call($service, "${method.name}", [$(method.params.map { p -&gt; quote { ${p.name}.show() } })]) }
     }
+}
+
+@Component
+class Line() {
+    pub fun call(service: String, method: String, args: List&lt;String&gt;): Result&lt;String&gt; =
+        Ok("$service.$method(${args.join(", ")})")
+}
+
+@Rpc("billing")
+trait Billing {
+    fun invoice(id: Int, currency: String): Result&lt;String&gt;
+}
+
+@Component
+class Shop(billing: any Billing) {
+    pub fun checkout(): Result&lt;String&gt; = billing.invoice(7, "EUR")
+}
+
+fun main(): Result&lt;Unit&gt; {
+    print(wire&lt;Shop&gt;().checkout()?)                    // billing.invoice(7, EUR)
+    return Ok(())
 }</code></pre></div>
+<ul>
+<li>The class has the visibility and the type parameters of the trait. A method written with a body in the trait keeps it, and a class of the same name written by hand in the file replaces the generated one.</li>
+<li><code>apply(target: TraitDecl)</code> runs before the types are known, on the declaration as written: <code>target.name</code>, <code>methods</code>, <code>visibility</code>, <code>annotation&lt;A&gt;()</code>, <code>error</code> and <code>warning</code>, and <code>target.addDeclaration(quote { ... })</code>.<details class="more"><summary>Read more</summary>
+<p>Its statements are <code>let</code>, <code>for</code> and <code>if</code>. A method has <code>name</code>, <code>params</code>, <code>returnType</code>, <code>visibility</code> and <code>annotation&lt;A&gt;()</code>, and a type <code>isResult</code>, <code>isNullable</code>, <code>inner</code> and <code>typeArgs</code>.</p>
+</details></li>
+<li>What does not compile in the generated class is reported at the annotation, with its name and the trait's.</li>
+</ul>
 <p><strong>Generated code.</strong> A quoted body is checked twice: once as written, with each spliced <code>Code</code> at its declared type, and again where it is inserted, as if written there.</p>
 <p>Names are hygienic: a local introduced inside a quote never captures or shadows a name of the code around it, and a name the quote uses refers to what it meant where the quote was written, not at the insertion point.</p>
 <p>Errors in generated code point at the quote, with a note naming the annotation and the declaration it applied to.</p>
@@ -537,7 +566,7 @@ fun main(): Result&lt;Unit, String&gt; {
 <details class="deep status"><summary>Implementation status</summary>
 <ul>
 <li>Status: <code>apply</code> is compiled in two forms.<details class="more"><summary>Read more</summary>
-<ul><li><code>target.wrap { call -&gt; ... }</code> wraps a free function or a method. The block is checked again for each function it wraps, with <code>target.argsType</code> and <code>target.returnType</code> bound to its types.</li><li>Inside the block: <code>call.proceed()</code>, <code>call.args</code>, <code>call.argument(name)</code>, <code>call.site</code> (the call's site, as user interfaces need, 30.2), and <code>target.name</code>, <code>target.qualifiedName</code> and <code>target.params</code>.</li><li>A <code>lazy let</code> at the start of the block is made once per wrapped function: the state of <code>@Cached</code> or <code>@CircuitBreaker</code>.</li><li>Several wrapping annotations nest in the order written, the first outermost.</li><li><code>registry.add(entry)</code> collects entries at compile time, such as <code>@On</code>'s event subscriptions. <code>registry.all()</code> lists them in source order.</li><li>A <code>mut fun</code> of a value is wrapped too, and each retry sees what the previous one changed.</li><li>Errors point into the block and say for which types it failed.</li><li>Facts, in both compilers: <code>fact</code>, <code>T[f]</code> in receivers, parameters, results and bounds, <code>@Gives</code>, <code>@Requires(Paid)</code>, <code>target.gives(...)</code>, <code>@WhenMissing</code>, <code>dovy audit</code>, and the rules above. Loaded relations (24.6) are the fact <code>Loaded</code> of the <code>sql</code> package.</li><li>Not yet: static functions of generic types, <code>quote</code> and <code>implement</code>.</li></ul></details></li>
+<ul><li><code>target.wrap { call -&gt; ... }</code> wraps a free function or a method. The block is checked again for each function it wraps, with <code>target.argsType</code> and <code>target.returnType</code> bound to its types.</li><li>Inside the block: <code>call.proceed()</code>, <code>call.args</code>, <code>call.argument(name)</code>, <code>call.site</code> (the call's site, as user interfaces need, 30.2), and <code>target.name</code>, <code>target.qualifiedName</code> and <code>target.params</code>.</li><li>A <code>lazy let</code> at the start of the block is made once per wrapped function: the state of <code>@Cached</code> or <code>@CircuitBreaker</code>.</li><li>Several wrapping annotations nest in the order written, the first outermost.</li><li><code>registry.add(entry)</code> collects entries at compile time, such as <code>@On</code>'s event subscriptions. <code>registry.all()</code> lists them in source order.</li><li>A <code>mut fun</code> of a value is wrapped too, and each retry sees what the previous one changed.</li><li>Errors point into the block and say for which types it failed.</li><li>Facts, in both compilers: <code>fact</code>, <code>T[f]</code> in receivers, parameters, results and bounds, <code>@Gives</code>, <code>@Requires(Paid)</code>, <code>target.gives(...)</code>, <code>@WhenMissing</code>, <code>dovy audit</code>, and the rules above. Loaded relations (24.6) are the fact <code>Loaded</code> of the <code>sql</code> package.</li><li><code>target.implement { method -&gt; ... }</code> implements a trait, in both compilers (<code>run/annotation_implement</code>, <code>errors/annotation_implement</code>).</li></ul></details></li>
 </ul>
 </details>
 <h3 id="aspects-wrapping-a-whole-type-and-composed-annotations">Aspects: wrapping a whole type, and composed annotations</h3>
@@ -571,6 +600,13 @@ class OrderService(repo: OrderRepository, payments: Payments) {
 class OrderService(...) { ... }</code></pre></div>
 <ul>
 <li>Writing <code>@Service</code> is the same as writing each annotation it lists, in that order, on the same declaration. Arguments can be forwarded: <code>annotation Repository(name: String) = [Component(name = name), Traced]</code>.</li>
+<li>The built-in annotations can be listed too, those that write code included, and what they bring is held to the same rules as when they are written there…<details class="more"><summary>Read more</summary>
+<p>…<code>annotation Entity(table: String) = [Table(table), Derive(Json), Builder]</code>, <code>annotation Active = [Query("select * from todos where done = false")]</code>, <code>annotation Admins = [Auth(role = "admin")]</code>.</p>
+<p>What is wrong with a part is reported where the composed annotation is used.</p>
+</details></li>
+<li>A few are written on the declaration itself, and an error says so…<details class="more"><summary>Read more</summary>
+<p>…those that say how it is compiled or linked (<code>@Kernel</code>, <code>@Foreign</code>, <code>@Export</code>, <code>@Layout</code>, <code>@When</code>, <code>@Differentiable</code>), those that name it outside the program (<code>@Published</code>, <code>@Replicated</code>, <code>@ScriptApi</code>, <code>@PluginInterface</code>, <code>@ConfigRoot</code>), and <code>@Hidden</code> and <code>@Suppress</code>, which a reader looks for there.</p>
+</details></li>
 <li>A team's conventions become one annotation: every class marked <code>@Service</code> gets its transactions, metrics and traces, as a pointcut over a service package would give them, while each class still says what it is.</li>
 </ul>
 <p><strong>Seeing what applies.</strong> Hovering a function in the editor lists every wrapper that runs around it: from the function, its type and composed annotations, outermost first.</p>
@@ -599,10 +635,9 @@ class OrderService(...) { ... }</code></pre></div>
 <li>wrapping from a class, a value or an <code>extend</code> block, with <code>members</code>, <code>only</code>, <code>except</code>, <code>@Unwrapped</code> and the method's own use taking precedence;</li>
 <li>every kind of function above;</li>
 <li><code>call.receiver</code>, <code>call.proceedWith(args)</code> and <code>target.declaringType</code>;</li>
-<li>composed annotations that list wrapping annotations, those the program declares, constraints, serialization annotations, <code>@Component</code>, <code>@Provides</code>, <code>@Controller</code>, the verbs of its routes (<code>@Get</code> and the others), <code>@Produces</code>, <code>@GraphQL</code> and its operations but <code>@Query</code>, <code>@Transactional</code>, <code>@Deprecated</code> and the ones about effects and inlining, with their arguments forwarded;</li>
+<li>composed annotations, on declarations and on parameters, with their arguments forwarded;</li>
 <li><code>dovy explain wrappers &lt;file&gt;</code>, and the same list in the editor's hover and hints.</li>
 </ul>
-<p>Not yet: composed annotations that list the other built-in annotations, which the compiler reads where they are written (<code>@Repository</code>, <code>@Query</code>, <code>@Derive</code>), or on a parameter one that is not a constraint; the forms listed under <em>Not yet</em> above.</p>
 </details>
 <h3 id="changing-what-an-annotation-does">Changing what an annotation does</h3>
 <div class="table"><table>
@@ -668,7 +703,7 @@ annotation Cached(ttl: Duration = 5min) on Function { ... }</code></pre></div>
 <details class="deep"><summary>Read more</summary>
 <p><code>@Derive(Json)</code> asks the package that declares <code>Json</code> to implement it for the type. That package provides the implementation once, generically, using compile-time reflection as in 13.5.</p>
 <p>Derivable traits in the standard library: <code>Eq</code>, <code>Hash</code>, <code>Ord</code>, <code>Show</code>, <code>Default</code>, <code>Json</code>, <code>Binary</code>, <code>Row</code> (database row mapping), <code>Args</code> (command-line parsing) and <code>Reflect</code> (runtime reflection, 13.5).</p>
-<p><code>@Data</code> and <code>@Builder</code> are written the same way, with compile-time reflection, in the standard library. They are built in only in the sense that they need no import.</p>
+<p><code>@Builder</code> is an annotation like yours: its <code>apply</code>, in the standard library, writes the builder with <code>quote</code> (13.9), and it is built in only in the sense that it needs no import. The compiler writes the members of <code>@Data</code> itself.</p>
 </details>
 <h2 id="138-migration-mapping">13.8 Migration mapping</h2>
 <div class="table"><table>
@@ -704,48 +739,58 @@ annotation Cached(ttl: Duration = 5min) on Function { ... }</code></pre></div>
 <h2 id="139-writing-your-own-annotations">13.9 Writing your own annotations</h2>
 <p>You can write annotations as powerful as those of the standard library. They are ordinary Dovy code, tested like the rest.</p>
 <details class="deep"><summary>Read more</summary>
-<p>Every annotation that acts in the standard library (<code>@Timed</code>, <code>@Transactional</code>, <code>@Repository</code>, <code>@Controller</code>, <code>@Derive(Json)</code>, <code>@Builder</code>) is written with the API of this section, and nothing in it is reserved: a package can define annotations of the same power, and its users import them like any other declaration.</p>
+<p>The API of this section is the one <code>@Timed</code>, <code>@Retry</code>, <code>@Cached</code> and <code>@Builder</code> of the standard library are written with, and nothing in it is reserved: a package can define annotations of the same power, and its users import them like any other declaration.</p>
 <p>There is no processor to register and no build plugin. The annotation's <code>apply</code> is ordinary Dovy run by the compiler, so the same code serves <code>dovy build</code>, both compilers, the language server and the debugger.</p>
 </details>
 <h3 id="the-declarations-an-annotation-sees">The declarations an annotation sees</h3>
 <p><code>apply</code> receives the declaration as an object, with its <code>name</code>, its <code>annotations</code>, and <code>error(...)</code> to report a mistake at that place. A type gives its <code>fields</code> and <code>methods</code>; a function gives its <code>params</code> and <code>returnType</code>.</p>
 <details class="deep"><summary>Read more</summary>
-<p><code>apply</code> receives the declaration it is written on, as a compile-time object. Every kind has the same core: <code>name</code>, <code>qualifiedName</code>, <code>visibility</code>, <code>annotations</code> (and <code>annotation&lt;A&gt;()</code>), <code>docs</code>, <code>location</code>, and <code>error</code>, <code>warning</code> and <code>note</code> for diagnostics at that declaration.</p>
+<p><code>apply</code> receives the declaration it is written on, as a compile-time object. Each has <code>name</code>, <code>qualifiedName</code> for a type or a function, <code>annotations</code> and <code>annotation&lt;A&gt;()</code>, and <code>error</code> and <code>warning</code> for a message at that declaration.</p>
 <div class="table"><table>
-<tr><th>Object</th><th>What it adds</th></tr>
-<tr><td><code>TypeDecl</code> (class, value, object, enum, trait)</td><td><code>kind</code>, <code>typeParams</code>, <code>fields</code>, <code>constructor</code>, <code>methods</code>, <code>staticMethods</code>, <code>nestedTypes</code>, <code>variants</code>, <code>traits</code>, <code>supertype</code>, <code>implementations</code> (for a trait), <code>isGeneric</code>, <code>asType</code> (the type itself, for compile-time reflection, 13.5)</td></tr>
-<tr><td><code>FieldDecl</code></td><td><code>type</code>, <code>isVar</code>, <code>default</code>, <code>hasDefault</code>, <code>guards</code>, <code>declaringType</code></td></tr>
-<tr><td><code>FunctionDecl</code></td><td><code>params</code>, <code>returnType</code>, <code>typeParams</code>, <code>isMut</code>, <code>isStatic</code>, <code>isAsync</code>, <code>isComptime</code>, <code>declaringType</code>, <code>body</code> (read only, below), <code>reference</code></td></tr>
-<tr><td><code>ParamDecl</code></td><td><code>type</code>, <code>default</code>, <code>hasDefault</code>, <code>isInout</code>, <code>isLazy</code>, <code>isVariadic</code></td></tr>
-<tr><td><code>VariantDecl</code></td><td><code>fields</code>, <code>value</code>, <code>enumType</code></td></tr>
-<tr><td><code>PackageDecl</code></td><td><code>path</code>, <code>types</code>, <code>functions</code>, <code>constants</code>, the package's manifest entries; reached from any declaration as <code>target.package</code></td></tr>
+<tr><th>Object</th><th>What it gives</th></tr>
+<tr><td><code>TypeDecl</code>, a class, a value or an enum</td><td>What reflection gives of a type (13.5): <code>kind</code>, <code>fields</code>, <code>constructor</code>, <code>methods</code>, <code>variants</code>, <code>traits</code>, <code>supertype</code>, <code>typeArgs</code>; and <code>nestedTypes</code>, the types written in its body, and <code>package</code></td></tr>
+<tr><td>A field</td><td><code>type</code>, <code>isVar</code>, <code>visibility</code>, <code>hasDefault</code> and <code>default</code></td></tr>
+<tr><td><code>FunctionDecl</code>, a function or a method</td><td><code>params</code>, <code>returnType</code>, <code>visibility</code>, <code>isMut</code>, <code>isStatic</code>, <code>isGeneric</code>, <code>declaringType</code> for a member, <code>package</code>, and <code>body</code>, below</td></tr>
+<tr><td>A parameter</td><td><code>type</code>, <code>index</code>, <code>hasDefault</code>, <code>isInout</code>, <code>isLazy</code>, <code>isVariadic</code></td></tr>
+<tr><td>A variant</td><td><code>fields</code>, <code>hasFields</code></td></tr>
+<tr><td><code>package</code></td><td><code>name</code>, <code>types</code> and <code>functions</code>, those of the package the declaration is in</td></tr>
 </table></div>
 <p>Types in these objects are compile-time types with the operations of 13.5 (<code>implements</code>, <code>inner</code>, <code>typeArgs</code>, <code>isResult</code>, <code>isNullable</code>, <code>fields</code>), so an annotation checks and generates code from real types, not from names.</p>
+<p>An annotation sees every member of the declaration it is written on, private ones included.</p>
 </details>
-<h3 id="visiting">Visiting</h3>
-<p>To go through a type level by level, use a visitor and write only the methods you need. For a simple case, <code>comptime for f in target.fields</code> is enough.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">annotation Entity(table: String) on Type {
-    comptime fun apply(target: TypeDecl) {
-        target.visit(object : DeclVisitor {
-            override fun field(f: FieldDecl) {
-                if f.type.isNullable and f.annotation&lt;Id&gt;() != null {
-                    f.error("an @Id field cannot be nullable")
+<h3 id="reading-bodies-and-packages">Reading bodies and packages</h3>
+<p>An annotation reads the code of a function with a <code>for</code>: <code>target.body.calls</code> lists what it calls, <code>target.body.nodes</code> everything it does. <code>target.package.types</code> lists the types of the package.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">annotation Slow on Function
+
+annotation Quick on Function {
+    comptime fun apply(target: FunctionDecl) {
+        for c in target.body.calls {
+            if c.hasFunction {
+                if c.function.annotation&lt;Slow&gt;() != null {
+                    c.error("`${target.name}` is quick, and `${c.function.name}` is not")
                 }
             }
-            override fun method(m: FunctionDecl) {
-                if m.name.startsWith("set") { m.warning("an entity is changed through copy, not setters") }
+        }
+        for n in target.body.nodes {
+            if n.kind == Loop and n.inLoop {
+                n.warning("a loop inside a loop")
             }
-        })
+        }
     }
 }</code></pre></div>
 <details class="deep"><summary>Read more</summary>
-<p>A declaration can be walked with a visitor, for annotations that need more than one level:</p>
+<p>Everything a declaration holds is a list, and <code>for</code> goes over it. There is no visitor to write:</p>
 <ul>
-<li><code>DeclVisitor</code> has a method with a default empty body for each kind (<code>type</code>, <code>field</code>, <code>method</code>, <code>constructor</code>, <code>variant</code>, <code>nestedType</code>), so a visitor overrides only what it needs. <code>comptime for f in target.fields</code> works too, for the common case.</li>
-<li><strong>Function bodies are readable, not writable.</strong> <code>m.body.visit(SyntaxVisitor)</code> walks a function's statements and expressions with their resolved types and the declarations they call…<details class="more"><summary>Read more</summary>
-<p>…enough for checks such as "no blocking call inside a <code>@NonBlocking</code> function" or "every query in a <code>@ReadOnly</code> method is a select". An annotation can report what it finds but cannot change the body; to change behaviour it wraps the function (13.6).</p>
+<li><strong>A function's body is read, never changed.</strong> <code>target.body.nodes</code> lists its statements and expressions in the order written, each before what it is made of, and <code>target.body.calls</code> the calls among them. To change behaviour, an annotation wraps the function (13.6).</li>
+<li><strong>Each piece of code</strong> has <code>kind</code>, a <code>CodeKind</code> (<code>Call</code>, <code>Literal</code>, <code>Name</code>, <code>Field</code>, <code>Index</code>, <code>Operator</code>, <code>Lambda</code>, <code>Async</code>, <code>Await</code>, <code>Try</code>, <code>Loop</code>, <code>If</code>, <code>Match</code>, <code>Return</code>, <code>Jump</code>, <code>Let</code>, <code>Assign</code>, <code>Unsafe</code>)…<details class="more"><summary>Read more</summary>
+<p>…<code>type</code>, its type as checked, <code>Unit</code> for a statement; <code>text</code>, as written; <code>literal</code>, the text of a string without interpolation, empty for other code; <code>name</code>, what a call calls, a name, the member read or what a <code>let</code> declares; and <code>inLoop</code>, <code>inLambda</code> and <code>inAsync</code>.</p>
+<p><code>error</code> and <code>warning</code> report at that code.</p>
 </details></li>
-<li><strong>Whole-package checks.</strong> <code>target.package.visit(...)</code> walks every declaration of the package, for an annotation such as <code>@Layered</code> on a package's main type that checks which packages its code may call.</li>
+<li><strong>A call</strong> has <code>args</code>, pieces of code too, <code>receiver</code> where <code>hasReceiver</code> is true, and <code>function</code> where <code>hasFunction</code> is true: the function or the method it calls, with its annotations, its parameters and its own <code>body</code>.<details class="more"><summary>Read more</summary>
+<p>A call of a function value, or of what the compiler makes itself, such as <code>print</code>, has a <code>name</code> and no <code>function</code>.</p>
+</details></li>
+<li><strong>Whole-package checks.</strong> <code>target.package.types</code> and <code>target.package.functions</code> list the declarations of the package, for an annotation such as <code>@Layered</code> on the main type of a package.</li>
+<li><strong>On a type that wraps.</strong> An <code>apply</code> may both read the function and wrap it. Written on a type, such an annotation reads each method it wraps.</li>
 </ul>
 </details>
 <h3 id="what-an-annotation-may-produce">What an annotation may produce</h3>
@@ -758,17 +803,16 @@ annotation Cached(ttl: Duration = 5min) on Function { ... }</code></pre></div>
 <tr><td>Add top-level declarations to the target's package</td><td>A mapper class generated from a <code>@Mapper</code> trait; a typed client for an <code>@Api</code></td></tr>
 <tr><td>Write a resource file into the build's output</td><td>An OpenAPI document from <code>@Controller</code>s, a SQL schema from <code>@Entity</code> types, a JSON schema</td></tr>
 </table></div>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">annotation Builder on Type {
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">annotation Draft on Type {
     comptime fun apply(target: TypeDecl) {
         let fields = target.constructor.params
-        target.addNestedType(quote {
-            pub class Builder {
-                $(fields.map { p -&gt; quote { var ${p.name}: ${p.type}? = null } })
-                pub fun build(): ${target.asType} =
-                    ${target.asType}($(fields.map { p -&gt; quote { ${p.name} ?? fail("${p.name} is required") } }))
+        target.addDeclaration(quote {
+            ${target.constructor.visibility} class ${target.name}Draft${target.typeParams} {
+                $(fields.map { f -&gt; quote { pub var ${f.name}: ${f.type.orNull} = null } })
+                pub fun finish(): ${target.asType} =
+                    ${target.name}($(fields.map { f -&gt; quote { ${f.name} ?? fail("${f.name} is required") } }))
             }
         })
-        target.addStaticMethod(quote { pub fun builder(): Builder = Builder() })
     }
 }</code></pre></div>
 <ul>
@@ -844,11 +888,11 @@ test "Builder generates build()" {
 <tr><td>Annotation processors (<code>javax.annotation.processing</code>, <code>AbstractProcessor</code>, rounds, <code>Filer</code>)</td><td><code>apply</code> and <code>finish</code> of the annotation itself, <code>addNestedType</code>, <code>addStaticMethod</code> and package declarations, <code>emitResource</code></td></tr>
 <tr><td>Kotlin KSP and compiler plugins</td><td>The same API, with no plugin to register</td></tr>
 <tr><td>Lombok (<code>@Builder</code>, <code>@With</code>, <code>@Getter</code>)</td><td>Annotations written with this API; most need nothing (13.8)</td></tr>
-<tr><td>Element visitors (<code>ElementVisitor</code>), the Tree API for method bodies</td><td><code>DeclVisitor</code>, and <code>SyntaxVisitor</code> over a body, read only</td></tr>
+<tr><td>Element visitors (<code>ElementVisitor</code>), the Tree API for method bodies</td><td><code>for</code> over <code>fields</code>, <code>methods</code>, <code>nestedTypes</code> and <code>package.types</code>, and over <code>body.nodes</code> and <code>body.calls</code>, read only</td></tr>
 <tr><td>Compile-testing (google/compile-testing)</td><td><code>assertCompiles</code>, <code>assertCompileError</code>, <code>assertExpands</code></td></tr>
 </table></div>
-<p><strong>Checks on a type, as compiled today.</strong> <code>comptime fun apply(target: TypeDecl)</code> on an annotation <code>on Type</code> runs for each class or value it is written on.</p>
 <details class="deep"><summary>Read more</summary>
+<p><strong>Checks on a type, as compiled today.</strong> <code>comptime fun apply(target: TypeDecl)</code> on an annotation <code>on Type</code> runs for each class or value it is written on.</p>
 <p><code>target</code> is the type itself as reflection sees it (13.5): <code>target.name</code>, <code>target.kind</code>, <code>target.fields</code>, <code>target.constructor</code>, <code>target.methods</code>, <code>target.traits</code>, <code>target.supertype</code>, and each field, parameter and method with its own members (<code>f.type.isNullable</code>, <code>f.annotation&lt;Id&gt;()</code>, <code>m.name</code>).</p>
 <p>Inside <code>apply</code>, <code>if</code> and <code>for</code> over what reflection gives are taken while compiling, as <code>comptime if</code> and <code>comptime for</code>, and the annotation's parameters hold the use's arguments.</p>
 <p><code>error(message)</code> and <code>warning(message)</code>, called on the type, a field, a method or a parameter, report at that declaration's name, with text the compiler knows; an error stops the build, a warning does not.</p>
@@ -865,7 +909,7 @@ test "Builder generates build()" {
 <p><strong>Generated methods, as compiled today.</strong></p>
 <p>In the same <code>apply</code>, <code>target.addMethod(quote { ... })</code> and <code>target.addStaticMethod(quote { ... })</code> add a method to the type, seen by every body of the program like one written by hand; a method of the same name written in the type replaces the generated one (4.8).</p>
 <p>The quote is filled in from the declaration as written, before any body is checked: <code>$name</code> and <code>${expr}</code> put in a value (a name or a type as written, a string as a literal, code as it is), <code>$(list)</code> puts in each element, separated by commas inside brackets and by line breaks elsewhere, and inside a string of the quote <code>$name</code> and <code>${expr}</code> put in the text itself.</p>
-<p>The expressions are <code>target.name</code>, <code>target.asType</code>, <code>target.kind</code>, <code>target.fields</code>, <code>target.constructor.params</code>, <code>target.methods</code>, each field's or parameter's <code>name</code>, <code>type</code>, <code>hasDefault</code>, <code>default</code> and <code>isVar</code>, <code>map</code>, <code>filter</code>, <code>join</code>, <code>count</code> and <code>isEmpty</code> on lists, <code>==</code>, <code>!=</code>, <code>and</code>, <code>or</code>, <code>not</code>, a nested <code>quote { }</code>, <code>let</code> names written before the call and the annotation's parameters.</p>
+<p>The expressions are <code>target.name</code>, <code>target.asType</code>, <code>target.kind</code>, <code>target.fields</code>, <code>target.constructor.params</code>, <code>target.methods</code>, <code>target.typeParams</code> (<code>&lt;T: Ord&gt;</code>, nothing when there are none), <code>target.typeArgs</code>, <code>target.constructor.visibility</code>, each field's or parameter's <code>name</code>, <code>type</code>, <code>hasDefault</code>, <code>default</code> and <code>isVar</code>, a type's <code>isNullable</code>, <code>inner</code> and <code>orNull</code> (the type itself when it is nullable, <code>T?</code> otherwise), <code>map</code>, <code>filter</code>, <code>join</code>, <code>count</code> and <code>isEmpty</code> on lists, <code>==</code>, <code>!=</code>, <code>and</code>, <code>or</code>, <code>not</code>, a nested <code>quote { }</code>, <code>let</code> names written before the call and the annotation's parameters.</p>
 <p>A splice that cannot be filled in, or generated code that does not parse, is an error at the annotation's code.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">annotation Describe(prefix: String = "a") on Type {
     comptime fun apply(target: TypeDecl) {
@@ -907,8 +951,7 @@ test "Builder generates build()" {
 </details>
 <details class="deep status"><summary>Implementation status</summary>
 <p><strong>Status:</strong> declaring annotations, <code>apply</code> with checks on functions and types, registries, <code>wrap</code>, <code>@Derive</code>, the reflection of 13.5, <code>quote</code> with generated methods, static methods, nested types and package declarations (<code>run/quote_methods</code>, <code>run/quote_types</code>), <code>finish</code> over every use (<code>run/annotation_finish</code>, <code>errors/annotation_finish</code>), <code>emitResource</code>, <code>assertCompiles</code>, <code>assertCompileError</code>, <code>assertCompileWarning</code>, <code>assertExpands</code> and <code>dovy expand</code> are done in both compilers.</p>
-<p>Checks on generic and nested types (<code>run/annotation_generic</code>, <code>errors/annotation_generic</code>) are done too.</p>
-<p>Checks on a type nested in a generic one, <code>DeclVisitor</code> and <code>SyntaxVisitor</code> (which need object expressions), and generated code in the editor (completion and navigation of generated members, the generated code opened read only, hovering an annotation) are planned: roadmap Phase 7, <em>Your own annotations</em>.</p>
+<p>Checks on generic and nested types (<code>run/annotation_generic</code>, <code>errors/annotation_generic</code>), and on functions, their bodies and their package (<code>errors/annotation_reads</code>), are done too, as are generated members and declarations in the editor.</p>
 </details>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page is the author's creative work, licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">Creative Commons Attribution-NonCommercial-NoDerivatives 4.0</a> (CC BY-NC-ND 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Language models may learn from it, but no book, article or other publication may be based on it, written by a person or generated by a model, without written permission. Commercial use needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Its code examples may be used in your programs under MIT or Apache 2.0. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>

@@ -198,7 +198,7 @@
 </ol>
 </details>
 <details class="deep status"><summary>Implementation status</summary>
-<p><strong>Status.</strong> For Python, <code>dovy migrate --from python FILES... --model-command CMD</code> runs steps 1, 3, 4, 5 and part of 6.</p>
+<p><strong>Status.</strong> For Java, <code>dovy migrate checks</code> writes the checks of tests in Dovy (<a href="19-testing.html#1913-migrated-tests">19.13</a>). For Python, <code>dovy migrate --from python FILES... --model-command CMD</code> runs steps 1, 3, 4, 5 and part of 6.</p>
 <ul>
 <li>Each file is split into units (functions, classes, the rest of the module), translated in dependency order.</li>
 <li>The model is any command that reads a prompt and prints Dovy (<code>DOVY_MIGRATE_MODEL</code>), so no model or provider is built in. <code>--dry-run</code> writes the prompts instead.</li>

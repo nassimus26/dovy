@@ -260,6 +260,7 @@ test result: ok. 1 passed, 0 failed, 4 filtered out
 | `dovy test --schedule <seed>` | Replays the one schedule a `--race` failure named |
 | `dovy test --format teamcity` | Reports in the format IDE test trees read |
 | `dovy test --target linux-arm64` | Builds the tests for another target and runs them through qemu, wine or the `runner` of `[target.linux-arm64]` in `dovy.toml` |
+| `dovy test --profiles` | Records what every test does, and writes a flame graph of each ([below](#where-the-time-of-a-test-goes)) |
 | `dovy test --no-run` | Builds the test runner and prints its path |
 | `dovy test --update-snapshots` | Writes the files `assertSnapshot` compares with, instead of comparing |
 | `dovy test --update-goldens` | Writes the golden images of user-interface tests instead of comparing with them |
@@ -430,6 +431,8 @@ softly {
 - `softly { }` reports every failed check of its block at once, and `@Softly` on a test does so for the whole test; a message starts with the expression you check, `[order.total] expected ...`, and `.describedAs("the invoice of $id")` puts a name of yours there. Your own checks can do the same with a parameter `@ArgumentText expression: String = ""`.
 - A project adds its own checks as extensions: `extend Subject<Invoice> { pub fun isPaid(): Subject<Invoice> { if not actual.paid { failWith("expected $actual to be paid") }; return self } }`.
 
+**Coming from Java:** `dovy migrate checks CartTest.java --out src/cart_test.dovy` writes the checks of JUnit, AssertJ, Hamcrest and Truth in Dovy, one for one, and leaves what has no plain form as a comment with its line ([spec 19.13](../spec/19-testing.md#1913-migrated-tests)).
+
 ## Turning an annotation off in a test
 
 A test sometimes needs the plain function under `@Cached`, `@Retry` or a wrapping annotation of yours. `disabling` runs a block without it, and `replacing` puts another annotation in its place ([spec 13.6](../spec/13-annotations-and-comptime.md#changing-what-an-annotation-does)):
@@ -490,7 +493,7 @@ import perf.{measure, consume, assertNoAllocation, assertMaxAllocations, memoryD
 
 test "the hot path does not allocate" {
     let xs = squares(100)
-    assertNoAllocation { total(xs) }          // fails with the count if it does
+    assertNoAllocation { total(xs) }          // if it does, the failure says where
 }
 
 test "parsing stays lean" {
@@ -516,22 +519,39 @@ bench "making lists" {
 
 ```text
 bench "making lists" (src/main_test.dovy)
-                runs   median     mean  ± spread      p99  allocations/run  bytes/run
-  100 squares    200   585 ns   597 ns     28 ns   710 ns               10       3712
-  1000 squares    50  1.34 µs  1.36 µs     34 ns  1.46 µs               15      26120
+                runs   median     mean  ± spread      p99  allocations/run  bytes/run  peak bytes
+  100 squares    200   585 ns   597 ns     28 ns   710 ns               10       4000        1160
+  1000 squares    50  1.34 µs  1.36 µs     34 ns  1.46 µs               15      26472        8560
 ```
 
+`bytes/run` is all that a run allocates; `peak bytes` is the most it holds at once (`peakLiveBytes`).
+
+A benchmark for several sizes takes a parameter, and `@Param` gives its values; the table has a row for each:
+
+```kotlin
+import perf.{measure, measureWith, consume}
+
+@Param("size", [100, 10_000])
+bench "sorting" { size: Int ->
+    // Sorting in place changes the list: each run gets a new one.
+    measureWith({ shuffled(size) }) { xs -> consume(sortedInPlace(xs)) }
+}
+```
+
+- `measureWith(setup, cleanup) { value -> ... }` makes a value before each run and puts it away after, outside what is timed and counted.
+- `@Forks(5)` on a benchmark, `dovy bench --forks 5`, or `forks = 5` under `[bench]` in `dovy.toml` runs it in five processes one after the other and reports them together, so that the luck of one process weighs less.
 - `dovy bench making` runs the benchmarks whose name contains `making`; `--dev` builds without optimizing, to check them quickly.
 - `consume(x)` keeps a result from being optimized away, as JMH's `Blackhole` does.
 - Counts cover the whole program, so a test that measures runs nothing else meanwhile. Times depend on the machine: assert on them in release builds (`dovy test --release`).
 - `measureFor(1s) { ... }` runs a block for a time instead of a count, and times short ones in batches; `measureFibers(64, runs = 10_000) { cache.get(key) }` runs it from 64 fibers at once and shows what its locks cost.
-- `assertWithin(200us, m)` puts a limit on a measurement's median, and `assertFasterThan(old, new, by = 10.0)` compares two. Both check in release builds, and say in a dev build that they did not.
+- `assertWithin(200us, m)` puts a limit on a measurement's median, and `assertFasterThan(old, new, by = 10.0)` compares two. `assertRunsWithin(200us) { Json.parse(text) }` measures the block itself, and names the functions the time goes to when it is too slow. All three check in release builds, and say in a dev build that they did not.
 
 Save the results of a run and compare later ones with them:
 
 ```sh
 dovy bench --save baseline      # writes target/bench/baseline.tsv
 dovy bench --compare baseline   # shows what changed
+dovy bench --compare main       # runs the benchmarks of a Git branch first, then compares
 dovy bench --check              # fails when something got worse
 ```
 
@@ -542,7 +562,51 @@ against `baseline`
   making lists: 1000 squares  1.34 µs  1.33 µs   -0.7%  same
 ```
 
-A measurement is slower when its median rose by more than 5% (`--regress 10` for another limit) and the two means are further apart than noise explains (twice their standard error). `--check` also fails when a run allocates more than before, which is exact on every machine. Times only compare on one machine: in CI, save the baseline on the machine that checks.
+A measurement is slower when its median rose by more than 5% (`--regress 10`, or `regress = "10%"` under `[bench]` in `dovy.toml`, for another limit) and the two means are further apart than noise explains (twice their standard error). `--check` also fails when a run allocates more than before, which is exact on every machine. Times only compare on one machine: in CI, save the baseline on the machine that checks.
+
+### Where the time of a test goes
+
+Put `@Profile` on a test and it runs with the profilers of [`dovy profile`](24-tools-and-plugins.md), which look at the running code a thousand times a second:
+
+```kotlin
+@Profile(memory = true)
+test "a day of orders" {
+    simulate(orders)
+}
+```
+
+```text
+profiles:
+  "a day of orders": target/test/profiles/shop_test.a_day_of_orders.html
+  "a day of orders": target/test/profiles/shop_test.a_day_of_orders.memory.html
+```
+
+Open the pages in a browser: they are flame graphs of the time, and of the memory it allocated. `waits = true` adds what it waited for (locks, channels, tasks). `dovy test --profiles` records every test, without an annotation.
+
+A test can also check a profile itself:
+
+```kotlin
+import perf.profile
+
+@Serial                                       // a profile sees the whole program
+test "parsing spends its time in the lexer" {
+    let p = profile(memory = true) {
+        for _ in 0..<500 { parse(text) }
+    }
+    assert p.share("json.Lexer") > 50.0       // percent of the time, in it and what it calls
+    print(p.hottest(3))                       // the functions that ran the most
+    print(p.allocations.take(3))              // the places that allocated the most
+}
+```
+
+<details><summary>Read more</summary>
+
+- `p.waits` lists what the block waited for, and `p.save("target/parse")` writes the recording and its flame graph.
+- With `memory = true` every allocation is recorded, which slows down a block that allocates a lot: look at its time without it.
+- Each profiler makes one recording at a time: a `profile` inside another one runs its block and records nothing.
+- Programs record themselves on Linux and macOS. Elsewhere, or with `monitor = false` under `[profile]`, the block runs and nothing is recorded; `canProfile()` says which.
+
+</details>
 
 ## Habits that keep a suite fast and trustworthy
 

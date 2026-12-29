@@ -340,6 +340,8 @@ pub(crate) struct Cx {
     /// The length of each file as written: what lies after it was
     /// generated, and draws no style lints.
     pub written: Vec<usize>,
+    /// What `brought` writes after each file, with the use it is for.
+    pub brought: Vec<Vec<(TextRange, TextRange)>>,
     /// The entry points made for remote tasks (chapter 29.4) and those of
     /// workers (23.5): the package that sends it, the key a
     /// task is sent under and the function that runs it.
@@ -371,6 +373,8 @@ pub(crate) struct Cx {
     pub adt_spans: HashMap<AdtId, (usize, TextRange)>,
     /// Where the name of each trait is, by its number.
     pub trait_spans: Vec<Span>,
+    /// Where the declarations annotations generate are written.
+    pub declared_at: Vec<crate::declared::Place>,
     /// Each `@Builder` type: the builder, the type it builds, and the
     /// position of the latter's name.
     pub builders: Vec<(AdtId, AdtId, TextRange)>,
@@ -397,6 +401,8 @@ pub(crate) struct Cx {
     pub synthetic: HashMap<FuncId, TextRange>,
     /// The bodies written around the functions that annotations wrap.
     pub wrap_bodies: std::collections::HashSet<FuncId>,
+    /// The function written, of one that annotations wrap.
+    pub wrapped_as: HashMap<FuncId, FuncId>,
     /// The members an annotation's `quote` made (13.9): the annotation's
     /// file and, for each byte of the member's text, where it is written
     /// there. Their code takes those positions, for a debugger.
@@ -448,7 +454,7 @@ pub(crate) struct Cx {
     pub check_templates: std::collections::HashSet<FuncId>,
     /// For each check and the type it checks, the annotation's parameters
     /// and the functions computing the use's arguments.
-    pub check_args: HashMap<(FuncId, AdtId), Vec<(String, FuncId)>>,
+    pub check_args: HashMap<(FuncId, crate::Annotated), Vec<(String, FuncId)>>,
     /// `comptime let` registries (13.6).
     pub registries: Vec<crate::wrap::RegistryDecl>,
 }
@@ -468,6 +474,9 @@ pub(crate) struct Extension {
 
 impl Cx {
     pub fn error(&mut self, file: usize, range: TextRange, message: impl Into<String>, help: Option<String>) {
+        // What a composed annotation brings is reported where it is used.
+        let places = self.brought.get(file).into_iter().flatten();
+        let range = places.into_iter().find(|(at, _)| at.contains_range(range)).map_or(range, |(_, used)| *used);
         self.diags.push(Diagnostic { file, range, message: message.into(), help });
     }
 
@@ -672,7 +681,8 @@ impl Cx {
     }
 
     /// Whether the extension `name` is seen from `file`: in its own
-    /// package as any declaration is; from another, once imported.
+    /// package as any declaration is; from another, once imported, by its
+    /// name or as part of a library that stands for a Python module.
     pub fn extension_visible(&self, e: &Extension, name: &str, file: usize) -> bool {
         let (own, theirs) = (self.pkgs.pkg_of(file), self.pkgs.pkg_of(e.file));
         if own == theirs {
@@ -689,7 +699,11 @@ impl Cx {
                 && match i.kind {
                     crate::packages::ImportKind::Name => i.name == name,
                     crate::packages::ImportKind::Star => true,
-                    crate::packages::ImportKind::Package => false,
+                    // `import py "numpy"` bound to Dovy's own library (15.10)
+                    // has the names Python gives the library's values.
+                    crate::packages::ImportKind::Package => {
+                        self.pkgs.facades.get(&(file, i.bind.clone())).is_some_and(|f| f.1 == theirs)
+                    }
                 }
         });
         if let Some(k) = found {
@@ -2145,10 +2159,8 @@ fn annotation_range(decl: &SyntaxNode, name: &str) -> Option<TextRange> {
     if !crate::GENERATED_FILE.load(std::sync::atomic::Ordering::Relaxed) {
         return None;
     }
-    decl.children()
-        .filter(|n| n.kind() == ANNOTATION)
-        .find(|a| a.children().find(|n| n.kind() == PATH).is_some_and(|p| p.text() == name))
-        .map(|a| a.text_range())
+    let written = crate::web::written_annotation(decl, name).map(|a| a.text_range());
+    written.or_else(|| crate::brought::annotation(decl, name).map(|(_, used)| used))
 }
 
 impl Cx {
@@ -2201,10 +2213,13 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         crate::when::without_excluded(files, &crate::when::Build::current(layout.tests.is_some()));
     let files: &[Parse] = kept.as_deref().unwrap_or(files);
     // The types and declarations annotations generate (chapter 13.9).
-    let (made, made_errors, declared) = crate::declared::with_declared(files);
-    let files: &[Parse] = made.as_deref().unwrap_or(files);
+    let made = crate::declared::with_declared(files);
+    let files: &[Parse] = made.files.as_deref().unwrap_or(files);
+    // What composed annotations bring that is read from the text.
+    let brought = crate::brought::with_brought(files, layout.packages);
+    let files: &[Parse] = brought.as_deref().unwrap_or(files);
     let (augmented, mut generated_errors, inherited) = crate::web::with_generated(files);
-    generated_errors.splice(0..0, when_errors.into_iter().chain(made_errors));
+    generated_errors.splice(0..0, when_errors.into_iter().chain(made.problems));
     let files: &[Parse] = augmented.as_deref().unwrap_or(files);
     // `@Differentiable` functions get their derivatives (chapter 27.8).
     let derived = crate::diff::with_derivatives(files);
@@ -2225,7 +2240,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         None => files,
     };
     let mut cx = Cx {
-        hir: Hir { tys, declared, ..Hir::default() },
+        hir: Hir { tys, declared: made.declared, ..Hir::default() },
         incr: Default::default(),
         unproved_lint: None,
         unproved: Vec::new(),
@@ -2277,6 +2292,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         in_generated_body: false,
         in_generated_code: false,
         written,
+        brought: files.iter().map(crate::brought::places).collect(),
         remote_tasks: Vec::new(),
         held_diags: Vec::new(),
         meta_types: Vec::new(),
@@ -2290,6 +2306,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         pending_annotations: Vec::new(),
         adt_spans: HashMap::new(),
         trait_spans: Vec::new(),
+        declared_at: made.places,
         builders: Vec::new(),
         repeats_types: false,
         lambda_impls: HashMap::new(),
@@ -2300,6 +2317,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         func_views: HashMap::new(),
         synthetic: HashMap::new(),
         wrap_bodies: Default::default(),
+        wrapped_as: HashMap::new(),
         quoted_at: HashMap::new(),
         gen_place: HashMap::new(),
         gen_types: HashMap::new(),
@@ -2331,6 +2349,9 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
     };
     for (file, range, message) in generated_errors {
         cx.error(file, range, message, None);
+    }
+    for (file, range, message) in made.warnings {
+        cx.hir.warnings.push(crate::Diagnostic { file, range, message, help: None });
     }
     for (file, parse) in prelude_first(files) {
         for e in parse.errors() {
@@ -2399,9 +2420,10 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
             let Some(id) = declare_adt(&mut cx, file, &decl, kind) else { continue };
             crate::foreign::read_repr(&mut cx, file, &decl, id, kind);
             // `@Builder` (chapter 4.8): a value type declared next to it.
-            let builder = (kind != AdtKind::Enum).then(|| crate::derive::builder_decl(&mut cx, file, &decl)).flatten();
+            let named = name_of(&decl).map(|(n, _)| n).unwrap_or_default();
+            let builder = made.beside.iter().find(|b| b.file == file && b.on == named);
             adts.push(AdtSyntax { id, file, node: decl.clone() });
-            if let Some(node) = builder
+            if let Some((node, used)) = builder.map(|b| (b.node.clone(), b.used))
                 && let Some(b) = declare_adt(&mut cx, file, &node, AdtKind::Value)
             {
                 let at = name_of(&decl).map_or(decl.text_range(), |(_, r)| r);
@@ -2410,9 +2432,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
                 let whole = node.ancestors().last().map_or_else(|| node.text().to_string(), |r| r.text().to_string());
                 if let Some(base) = cx.write_generated(file, id, "@Builder", &whole) {
                     cx.gen_types.insert(b, base);
-                    if let Some(entry) = annotation_range(&decl, "Builder") {
-                        cx.gen_entries.insert(b, entry);
-                    }
+                    cx.gen_entries.insert(b, used);
                 }
                 adts.push(AdtSyntax { id: b, file, node });
             }
@@ -2599,6 +2619,9 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
                 }
                 CONST_DECL => {
                     let Some((name, range)) = name_of(&decl) else { continue };
+                    if crate::brought::is_place(&name) {
+                        continue;
+                    }
                     if !declare(&mut cx, file, &name, range) {
                         continue;
                     }
@@ -2738,6 +2761,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
     resolve_bounds(&mut cx);
     crate::contracts::fields::read_all(&mut cx);
     crate::check::opaque::resolve(&mut cx);
+    crate::contracts::beside::share(&mut cx);
     crate::contracts::inherit(&mut cx);
     crate::conds::inherit(&mut cx);
     // Defaults no reference needed are still checked.
@@ -2884,7 +2908,6 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
     crate::derive::equality(&mut cx, &shown);
     crate::derive::orders(&mut cx, &shown);
     crate::derive::defaults(&mut cx, &shown);
-    crate::derive::builders(&mut cx);
     crate::derive::shows(&mut cx, &shown);
     crate::inherit::open_shows(&mut cx, &adts);
     crate::derive::enum_members(&mut cx, &shown);
@@ -3659,8 +3682,9 @@ fn add_extension(cx: &mut Cx, file: usize, decl: &SyntaxNode, name: String, rang
 
 /// Extensions that could never be called. A member always wins over an
 /// extension of the same name (chapter 3.8), so one on a declared type with
-/// such a member is dead; and two of one name whose receivers and bounds
-/// are the same up to the names of type parameters are declared twice.
+/// such a member is dead; and two of one name and one package whose
+/// receivers and bounds are the same up to the names of type parameters are
+/// declared twice.
 fn check_extensions(cx: &mut Cx) {
     let mut errors = Vec::new();
     let mut dead = Vec::new();
@@ -3668,7 +3692,7 @@ fn check_extensions(cx: &mut Cx) {
     names.sort();
     for name in names {
         let list = &cx.extensions[name];
-        let mut seen: Vec<String> = Vec::new();
+        let mut seen = Vec::new();
         for e in list {
             let def = &cx.hir.funcs[e.func.0 as usize];
             let FuncKind::Extension { recv, .. } = def.kind else { continue };
@@ -3684,7 +3708,9 @@ fn check_extensions(cx: &mut Cx) {
                 dead.push(e.func);
                 continue;
             }
-            let shape = extension_shape(cx, def, recv);
+            // Another package may have its own: which one a file sees is
+            // for its imports to say.
+            let shape = (cx.pkgs.pkg_of(e.file), extension_shape(cx, def, recv));
             if seen.contains(&shape) {
                 errors.push((def.span, format!("`{}` is declared twice in this package", def.name), None));
                 dead.push(e.func);
@@ -3758,10 +3784,15 @@ fn test_decl(cx: &mut Cx, file: usize, decl: &SyntaxNode, k: usize) {
     let err = cx.hir.dyn_(TraitRef { trait_: error, args: Vec::new() });
     let ret = cx.hir.tys.app(result, vec![Ty::Unit, err]);
     let name = crate::testing::test_fn_name(k);
+    let mut params = Vec::new();
+    for (name, _, ty) in crate::testing::bench_params(decl) {
+        let ty = ty.map_or(Ty::Error, |t| cx.resolve_type(file, &t, None));
+        params.push(Param { name, ty, default: None, inout: false, lazy: false, variadic: false });
+    }
     let def = FuncDef {
         name: name.clone(),
         kind: FuncKind::Free,
-        params: Vec::new(),
+        params,
         ret,
         body: None,
         span: Span { file, range: t.range },
@@ -5551,7 +5582,7 @@ pub(crate) fn property_signature(
 /// have no body (chapter 5.2).
 fn trait_members(cx: &mut Cx, id: TraitId, file: usize, node: &SyntaxNode) {
     let tname = cx.hir.traits[id.0 as usize].name.clone();
-    annotations::note(cx, file, node, Annotated::Trait(id), Target::Type);
+    annotations::note(cx, file, node, Annotated::Trait(id), Target::Trait);
     for m in modifiers(node) {
         cx.not_yet(file, m.text_range(), &format!("a `{}` trait", m.text()));
     }

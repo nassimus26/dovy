@@ -1,0 +1,31 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// One C function declared twice with other types (chapter 15.2): each call
+// is by the declaration it names.
+
+@Foreign("abs")
+unsafe fun absolute(n: c.Int): c.Int
+
+@Foreign("abs")
+unsafe fun called(n: c.Int)
+
+@Foreign("strlen")
+unsafe fun lengthOf(s: c.Str): c.Size
+
+@Foreign("strlen")
+unsafe fun signedLength(s: c.Str): Int
+
+@Foreign("strlen")
+unsafe fun shortLength(s: c.Str): i32
+
+fun main() {
+    unsafe {
+        called(-1)
+        print(absolute(-3))
+        called(-2)
+        print(shortLength("four".toC()))
+        print(lengthOf("eleven".toC()))
+        print(signedLength("one".toC()))
+    }
+}

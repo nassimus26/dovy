@@ -365,11 +365,13 @@ typo.dovy:1: error: expected `Int`, found `String`</div></div>
 <ul>
 <li>A call that starts tasks, or uses a package that needs the machine, moves to the worker by itself, where it is 4 to 25 times slower than CPython on loops. The host is not asked anything twice.</li>
 <li><code>script.runsInProcess("discount")</code> tells which way a call goes.</li>
-<li><code>ScriptHost(inProcess = false)</code> sends every call to the worker, so that a script never runs in the program's process.</li>
+<li><code>ScriptHost(inProcess = false)</code> is for scripts of people you do not trust: every script runs in the worker, small ones included, and none in the program's process. Scripts with inputs, built scripts and WebAssembly components run only in the program, so such a host refuses them.</li>
+</ul>
+<details class="deep"><summary>Read more</summary>
+<ul>
 <li><code>Int</code>, <code>Bool</code>, <code>f64</code> and <code>String</code> cross as they are. Lists, maps, records, enums, <code>Result</code> and <code>T?</code> cross in their parts when a script calls the host: 1,000 rows of five columns take about 6 ms. What the host gives a script's function, other than the four simple types, crosses as JSON.</li>
 <li>A host function that takes a list of <code>Any</code>, as <code>db.query</code> does, takes <code>[id, name, null]</code>.</li>
 </ul>
-<details class="deep"><summary>Read more</summary>
 <p>The first load of a script that needs the whole language takes 50 to 150 ms, because the compiler checks it.</p>
 <p><code>ScriptHost(diskCache = dir)</code> keeps each checked program in <code>dir</code>, keyed by the script, the host's API, its grants and the build of <code>dovy</code>, so a later run loads the same script in under a millisecond, with no worker while no call needs one.</p>
 <p>A script with errors is never kept, and a changed script or API is a new entry. <code>diskCacheLimit</code> is what the folder may take (64 MB by default); past it, the scripts kept longest ago are removed. The worker may write in that folder and its own, nowhere else.</p>

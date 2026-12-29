@@ -54,6 +54,8 @@ mod rust;
 mod search;
 #[cfg(target_os = "wasi")]
 mod sockets;
+#[path = "../../dovy_runtime/src/spread.rs"]
+mod spread;
 mod text;
 #[cfg(target_os = "wasi")]
 mod wasi;
@@ -107,18 +109,22 @@ pub extern "C" fn dovy_rt_main_closed_bare(argc: i32, argv: W, entry: W) -> i32 
 /// Set the hash keys: called once, before any code of the program.
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_web_init() {
-    let mut bytes = [0u8; 32];
+    let mut bytes = [0u8; 48];
     #[cfg(target_arch = "wasm32")]
     host::random(&mut bytes);
     // A microcontroller has nothing random that every one of them shares:
     // its hashes are the same each time.
     #[cfg(not(target_arch = "wasm32"))]
     bytes.iter_mut().zip(1u8..).for_each(|(b, i)| *b = i.wrapping_mul(0x9d) ^ 0x5a);
-    for (i, b) in bytes.chunks_exact(8).enumerate() {
+    for (i, b) in bytes.chunks_exact(8).take(4).enumerate() {
         // Odd, so that no key multiplies a hash to zero.
         // SAFETY: one thread.
         unsafe { dovy_rt_hash_keys[i] = u64::from_le_bytes(b.try_into().unwrap()) | 1 };
     }
+    // The one that multiplies integers spreads consecutive ones evenly.
+    let random = [32, 40].map(|i| u64::from_le_bytes(bytes[i..i + 8].try_into().unwrap()));
+    // SAFETY: one thread.
+    unsafe { dovy_rt_hash_keys[1] = spread::even_multiplier(key(1), random) };
 }
 
 /// `main` is over; the page is not, so nothing is left to it.
@@ -815,8 +821,8 @@ pub extern "C" fn dovy_rt_rehash(table: W, old: W) {
     }
     let mask = table.len() as u64 - 1;
     for &slot in elements::<i64>(old).iter().filter(|&&s| s < 0) {
-        let bits = (slot >> 32) as u64 & 0x7fff_ffff;
-        let mut i = (bits >> 11 | bits << 20) & 0x7fff_ffff & mask;
+        let bits = (slot >> 33) as u64 & 0x3fff_ffff;
+        let mut i = bits * (mask + 1) >> 30;
         for _ in 0..table.len() {
             if table[i as usize] == 0 {
                 table[i as usize] = slot;

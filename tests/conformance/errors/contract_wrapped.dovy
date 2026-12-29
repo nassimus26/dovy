@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 // `requires` and `ensures` beside annotations (32.6): what a call never
-// meets is an error as anywhere, and some annotations are not read yet.
+// meets is an error as anywhere.
 
 annotation Logged on Function {
     comptime fun apply(target: FunctionDecl) = target.wrap { call -> call.proceed() }
@@ -32,14 +32,8 @@ fun first<T>(xs: List<T>): T
     return xs[0]
 }
 
-@Init
-fun route(n: Int): Int
-    requires n > 0
-{
-    return n / 2
-}
-
 fun main() {
     print(half(0))
-    print(first([1]))
+    print(even(4))
+    print(first<Int>([]))
 }

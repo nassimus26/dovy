@@ -1,0 +1,45 @@
+error: a composed annotation cannot list `@Kernel`
+  --> composed_built_in.dovy:16:20
+   |
+16 | annotation Fast = [Kernel]
+   |                    ^^^^^^
+   |
+help: write it on the declaration it is for
+error: a composed annotation cannot list `@When`
+  --> composed_built_in.dovy:17:21
+   |
+17 | annotation Linux = [When(os = "linux")]
+   |                     ^^^^^^^^^^^^^^^^^^
+   |
+help: write it on the declaration it is for
+error: `Json` is listed twice
+  --> composed_built_in.dovy:20:9
+   |
+20 | @Derive(Json)
+   |         ^^^^
+error: `byTitle`: its query names `:title`, which is not one of its parameters
+  --> composed_built_in.dovy:26:9
+   |
+26 |     fun byTitle(name: String): Result<List<Todo>>
+   |         ^^^^^^^
+error: `@Query` is written twice here
+  --> composed_built_in.dovy:29:5
+   |
+29 |     @Query("select * from todos")
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+error: `@Entity` is not used on a function: it lists `@Table`
+  --> composed_built_in.dovy:33:1
+   |
+33 | @Entity("nothing")
+   | ^^^^^^^^^^^^^^^^^^
+error: `@Derive` is used on a type: a value, a class or an enum
+  --> composed_built_in.dovy:33:1
+   |
+33 | @Entity("nothing")
+   | ^^^^^^^^^^^^^^^^^^
+error: `@Given` lists `@Body`, which says nothing of a result
+  --> composed_built_in.dovy:36:15
+   |
+36 | fun result(): @Given Int = 1
+   |               ^^^^^^
+error: could not compile `composed_built_in`: 8 errors

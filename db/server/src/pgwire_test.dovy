@@ -368,18 +368,111 @@ test "LISTEN and NOTIFY between connections, sent at commit" {
     let sender = rawClient(server)
     assert simpleQuery(listener, "LISTEN jobs") == "CZ"
     assert simpleQuery(sender, "NOTIFY jobs, 'it''s ready'") == "CZ"
-    // Delivered before the listener's next ready message.
-    assert simpleQuery(listener, "select 1") == "TDCAZ"
+    // Delivered while the listener waits, or before the ready message
+    // that ends its transaction.
+    assert readKinds(listener, 65) == "A"
+    assert simpleQuery(listener, "begin") == "CZ"
+    assert simpleQuery(sender, "notify jobs") == "CZ"
+    assert simpleQuery(listener, "select 1") == "TDCZ"
+    assert simpleQuery(listener, "commit") == "CAZ"
     // Inside a block: only once it commits, and not after a rollback.
     assert simpleQuery(sender, "begin; notify Jobs, 'one'") == "CCZ"
     assert simpleQuery(listener, "select 1") == "TDCZ"
     assert simpleQuery(sender, "commit") == "CZ"
-    assert simpleQuery(listener, "select 1") == "TDCAZ"
+    assert readKinds(listener, 65) == "A"
     assert simpleQuery(sender, "begin; notify jobs; rollback") == "CCCZ"
     assert simpleQuery(listener, "UNLISTEN *") == "CZ"
     assert simpleQuery(sender, "notify jobs, 'two'") == "CZ"
     assert simpleQuery(listener, "select 1") == "TDCZ"
     assert simpleQuery(sender, "notify") == "EZ"
+    listener.close()
+    sender.close()
+    server.close()
+    db.close()
+}
+
+// What `c` hears next, waiting for it.
+fun heard(c: postgres.Connection): String = match c.nextNotification() {
+    Ok(n) -> "${n.channel}: ${n.payload}"
+    Err(e) -> fail("$e")
+}
+
+fun talk(server: PgServer, tls: Bool) {
+    let config = if tls {
+        postgres.Config(host = "localhost", port = server.port, tls = postgres.TlsMode.Require, tlsConfig = clientTls())
+    } else {
+        postgres.Config(host = "127.0.0.1", port = server.port, tls = postgres.TlsMode.Disable)
+    }
+    let listener = postgres.Connection.open(config).ok() ?? fail("connect")
+    let sender = postgres.Connection.open(config).ok() ?? fail("connect")
+    assert listener.listen("Jobs").ok() != null
+    // It hears while it waits, with no query of its own.
+    let port = server.port
+    let late = async {
+        let own = postgres.Connection.open(postgres.Config(host = "127.0.0.1", port = port, tls = postgres.TlsMode.Disable)).ok() ?? fail("connect")
+        sleep(100ms)
+        let sent = own.notify("Jobs", "it's ready").ok() != null
+        own.close()
+        sent
+    }
+    assert heard(listener) == "Jobs: it's ready"
+    assert await late
+    // One for each row, in order, once the transaction commits.
+    assert sender.run("begin", []).ok() != null
+    assert sender.run("select pg_notify('Jobs', v) as sent from w where id > ? order by id", [sql.SqlValue.Integer(1)]).ok()?.rows?.count == 2
+    assert listener.run("select 1", []).ok() != null
+    assert listener.notifications().isEmpty
+    assert sender.run("commit", []).ok() != null
+    assert heard(listener) == "Jobs: two"
+    assert heard(listener) == "Jobs: three"
+    // Dropped by a rollback; queries and notifications take turns.
+    assert sender.run("begin", []).ok() != null
+    assert sender.notify("Jobs", "never").ok() != null
+    assert sender.run("rollback", []).ok() != null
+    for i in 0..<50 {
+        assert sender.notify("Jobs", "$i").ok() != null
+        assert listener.run("select 1", []).ok()?.rows?.count == 1
+    }
+    for i in 0..<50 {
+        assert heard(listener) == "Jobs: $i"
+    }
+    assert sender.notify("", "x").err() != null
+    assert listener.unlisten("Jobs").ok() != null
+    assert sender.notify("Jobs", "gone").ok() != null
+    assert listener.run("select 1", []).ok() != null
+    assert listener.notifications().isEmpty
+    listener.close()
+    sender.close()
+}
+
+test "a driver listens, hears while it waits, and notifies from a query" {
+    let (db, server) = serverFor("driver-notify")
+    let made = rawClient(server)
+    assert simpleQuery(made, "create table w (id integer primary key, v text); insert into w values (1, 'one'), (2, 'two'), (3, 'three')") == "CCZ"
+    made.close()
+    talk(server, false)
+    server.close()
+    let secure = match PgServer.start(db, port = 0, tls = serverTls()) {
+        Ok(s) -> s
+        Err(e) -> fail(e.message)
+    }
+    talk(secure, true)
+    secure.close()
+    db.close()
+}
+
+test "a notification of an implicit transaction waits for its commit" {
+    let (db, server) = serverFor("implicit-notify")
+    let listener = rawClient(server)
+    let sender = rawClient(server)
+    assert simpleQuery(listener, "listen jobs") == "CZ"
+    assert simpleQuery(sender, "select 1; notify jobs, 'kept'") == "TDCCZ"
+    assert readKinds(listener, 65) == "A"
+    assert simpleQuery(sender, "select 1; notify jobs, 'lost'; select x") == "TDCCEZ"
+    assert simpleQuery(sender, "begin; select x") == "CEZ"
+    assert simpleQuery(sender, "notify jobs") == "EZ"
+    assert simpleQuery(sender, "rollback") == "CZ"
+    assert simpleQuery(listener, "select 1") == "TDCZ"
     listener.close()
     sender.close()
     server.close()

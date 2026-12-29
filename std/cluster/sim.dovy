@@ -9,8 +9,7 @@
 // source: lost, or delivered after `delay` plus up to `jitter`, so that
 // messages also arrive out of order. `partition` cuts nodes off, `heal`
 // joins them again, `crash` stops a node without a word to the others,
-// and `restart` brings a crashed node back as a new node, since a lost
-// node is never readmitted under its old identity (29.2).
+// and `restart` brings a crashed node back as a new node (29.2).
 //
 // Each node has a simulated disk of its own (`fs.SimDisk`), which every
 // call of `fs` on the node's fibers uses, and which outlives its crashes:
@@ -175,7 +174,7 @@ pub shared class SimNet(pub faults: Faults) : Closeable {
     }
 }
 
-fun address(n: Node): String = "${n.host}:${n.port}"
+internal fun address(n: Node): String = "${n.host}:${n.port}"
 
 // A cluster in this process: `size` nodes over one simulated network.
 pub shared class Simulation(pub net: SimNet, config: ClusterConfig, diskFaults: DiskFaults) : Closeable {
@@ -276,7 +275,7 @@ pub shared class Simulation(pub net: SimNet, config: ClusterConfig, diskFaults: 
         }
     }
 
-    // Joins every side again. Nodes declared lost meanwhile stay lost.
+    // Joins every side again. Nodes declared lost meanwhile come back.
     pub fun heal() {
         net.heal()
     }

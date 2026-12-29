@@ -160,6 +160,7 @@ dovy-stream --data /var/lib/ds3 --listen 0.0.0.0:9092 --node-id 3 --cluster 10.0
 </ul>
 <details class="deep"><summary>Read more</summary>
 <ul>
+<li><strong>A lost node that was only frozen or cut off</strong> comes back by itself and catches up from its log. If another node was started under its id meanwhile, the first one stays out.</li>
 <li><strong>A partition with no leader does not move.</strong> Changing a Raft group's voters needs its leader, so a partition that lost a majority of its replicas keeps them until enough are back.<details class="more"><summary>Read more</summary>
 <p>With two replicas, losing either one stops the partition; three replicas keep serving through the loss of one, which is why 3 is the default.</p>
 </details></li>

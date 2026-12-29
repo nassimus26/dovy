@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // The members of a workspace built or checked at once (12.6), as
 // crates/dovy_cli/src/members.rs does it.
 //

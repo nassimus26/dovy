@@ -7,6 +7,7 @@
 mod arms;
 mod assigned;
 mod autoshard;
+mod code;
 mod compiles;
 mod contract;
 mod dynamic;
@@ -1339,6 +1340,11 @@ impl<'a> BodyCk<'a> {
         let ret = self.ret.unwrap_or(Ty::Error);
         let range = block.text_range();
         let end = TextRange::empty(range.end());
+        // A benchmark's parameters (19.14).
+        for p in self.cx.hir.funcs[self.func.0 as usize].params.clone() {
+            let l = self.add_local(p.name, p.ty, false, false);
+            self.body.params.push(l);
+        }
         let body = self.block(&block, Expect::Discard);
         let Some(result) = self.cx.hir.result else { return };
         let unit = self.alloc(ExprKind::Lit(Lit::Unit), Ty::Unit, end);
@@ -8105,7 +8111,9 @@ impl<'a> BodyCk<'a> {
                 self.error_expr(range)
             }
             Some(Item::Adt(id)) => {
-                if self.cx.read_only.contains(&id) && self.self_adt != Some(id) && !self.tests_see(id) {
+                // Its builder calls the constructor for it (4.8).
+                let builds = self.self_adt.is_some_and(|b| self.cx.builders.iter().any(|x| (x.0, x.1) == (b, id)));
+                if self.cx.read_only.contains(&id) && self.self_adt != Some(id) && !builds && !self.tests_see(id) {
                     self.error_help(
                         name_range,
                         format!("`{name}` is `pub(read)`, so only `{name}` itself can make one"),
@@ -9365,12 +9373,10 @@ impl<'a> BodyCk<'a> {
         let given = |written: &[(usize, ExprId)]| -> Vec<usize> {
             (0..params.len()).filter(|i| !written.iter().any(|(w, _)| w == i)).collect()
         };
-        let defaults = given(&written);
         self.hold_object(func, receiver);
         // A reflective member found by the type of a value: the call names
         // it, and its expansion is made now when the types are known.
         if self.found_late(func) {
-            self.refuse_reflective(func, &fname, range);
             if !self.expand_member(func, &targs, range) {
                 return self.error_expr(range);
             }
@@ -9378,7 +9384,10 @@ impl<'a> BodyCk<'a> {
         } else if let Some(found) = self.expand(func, &targs, range) {
             let Some(x) = found else { return self.error_expr(range) };
             self.hold_arguments(func, receiver, &written);
-            self.refuse_reflective(func, &fname, range);
+            if self.has_clause(x, false) {
+                self.pledge(x, receiver, &mut written, &inf, range);
+            }
+            let defaults = given(&written);
             return self.alloc(
                 ExprKind::Call { func: x, receiver, args: written, defaults, targs: Vec::new() },
                 ty,

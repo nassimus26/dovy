@@ -13,3 +13,7 @@ license = "MIT OR Apache-2.0"
 
 [c-dependencies]
 sqlite3 = { system = "sqlite3", install = { brew = "sqlite", apt = "libsqlite3-dev", dnf = "sqlite-devel" } }
+
+# `import py "sqlite3"` over this driver (chapter 15.10).
+[provides]
+python = { package = "sqlite3", facade = "compat" }

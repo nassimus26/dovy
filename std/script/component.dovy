@@ -138,8 +138,8 @@ internal fun componentCall(fs: FullScript, part: ComponentScript, name: String, 
         Done(t) -> t
         else    -> null
     }
-    if said != null and resultType != "?" and resultType != "Unit" {
-        let v = json.parse(said).ok()
+    if end is Done and name != "" and resultType != "?" and resultType != "Unit" {
+        let v = json.parse(said ?? "").ok()
         if v == null or not jsonFits(v, parseTypeText(resultType), fs.config) {
             return Err(ScriptFailure(FailureKind.Failure, "`$name` did not give a `$resultType`"))
         }

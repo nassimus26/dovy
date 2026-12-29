@@ -245,6 +245,15 @@ pub class Gpu {
         return Ok(GpuImage(r?, width, height, format))
     }
 
+    /// A `width` by `height` depth texture, 32-bit floats.
+    pub fun depthImage(width: Int, height: Int): Result<GpuImage, D3dError> {
+        let desc = Raw(56).u32At(0, DIMENSION_TEXTURE2D).u64At(16, u64(width)).u32At(24, u32(height))
+            .u16At(28, 1).u16At(30, 1).u32At(32, FORMAT_D32_FLOAT).u32At(36, 1).u32At(48, FLAG_ALLOW_DEPTH_STENCIL)
+        let r = self.resource(HEAP_DEFAULT, desc, STATE_COMMON)
+        desc.release()
+        return Ok(GpuImage(r?, width, height, FORMAT_D32_FLOAT))
+    }
+
     // Records that `img` goes to `state`.
     internal fun transition(img: GpuImage, state: u32) {
         if img.state == state {

@@ -25,7 +25,9 @@ internal unsafe fun memcpy(dst: Ptr<u8>?, src: Ptr<u8>?, n: c.Size): Ptr<u8>?
 @Foreign
 internal unsafe fun wasm_config_new(): Ptr<Unit>?
 @Foreign
-internal unsafe fun wasmtime_config_consume_fuel_set(config: Ptr<Unit>?, on: Bool)
+internal unsafe fun wasmtime_config_epoch_interruption_set(config: Ptr<Unit>?, on: Bool)
+@Foreign
+internal unsafe fun wasmtime_config_strategy_set(config: Ptr<Unit>?, strategy: u8)
 @Foreign
 internal unsafe fun wasmtime_config_concurrency_support_set(config: Ptr<Unit>?, on: Bool)
 @Foreign
@@ -49,11 +51,11 @@ internal unsafe fun wasmtime_store_limiter(store: Ptr<Unit>?, memory: i64, eleme
 @Foreign
 internal unsafe fun wasmtime_store_delete(store: Ptr<Unit>?)
 @Foreign
-internal unsafe fun wasmtime_context_set_fuel(context: Ptr<Unit>?, fuel: u64): Ptr<Unit>?
+internal unsafe fun wasmtime_engine_increment_epoch(engine: Ptr<Unit>?)
 @Foreign
-internal unsafe fun wasmtime_context_get_fuel(context: Ptr<Unit>?, fuel: Ptr<u64>): Ptr<Unit>?
+internal unsafe fun wasmtime_context_set_epoch_deadline(context: Ptr<Unit>?, ticks: u64)
 @Foreign
-internal unsafe fun wasmtime_context_fuel_async_yield_interval(context: Ptr<Unit>?, fuel: u64): Ptr<Unit>?
+internal unsafe fun wasmtime_context_epoch_deadline_async_yield_and_update(context: Ptr<Unit>?, ticks: u64)
 @Foreign
 internal unsafe fun wasmtime_error_new(message: c.Str): Ptr<Unit>?
 @Foreign
@@ -64,6 +66,9 @@ internal unsafe fun wasmtime_error_delete(e: Ptr<Unit>?)
 internal unsafe fun wasm_byte_vec_new(out: Ptr<u8>, size: c.Size, data: Ptr<u8>?)
 @Foreign
 internal unsafe fun wasm_byte_vec_delete(v: Ptr<u8>)
+
+@Foreign
+internal unsafe fun wasmtime_wat2wasm(text: Ptr<u8>, size: c.Size, out: Ptr<u8>): Ptr<Unit>?
 
 // ----------------------------------------------------------- components
 
@@ -257,6 +262,9 @@ internal unsafe fun giveBack(base: Ptr<u8>, _size: Int) {
 // ------------------------------------------------------- reading memory
 
 internal unsafe fun wordAt(p: Ptr<u8>, at: Int): Int = unsafe { p.offset(at).cast<Int>().read() }
+
+// The 32 bits at `at`, as a number that is not negative.
+internal unsafe fun halfAt(p: Ptr<u8>, at: Int): Int = unsafe { Int(p.offset(at).cast<u32>().read()) }
 
 internal unsafe fun setWord(p: Ptr<u8>, at: Int, v: Int) {
     unsafe { p.offset(at).cast<Int>().write(v) }

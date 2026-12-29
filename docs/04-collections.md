@@ -227,7 +227,7 @@ When many fibers must change **the same** collection, use a thread-safe collecti
 
 | Need | Thread-safe collection | Progress guarantee |
 |---|---|---|
-| A map | `ConcurrentMap<K, V>` | Reads lock-free; writes lock-free into an empty bin, otherwise a short per-bin lock |
+| A map | `ConcurrentMap<K, V>` | Reads lock-free; a write locks one of its 16 tables for a moment |
 | A sorted map or set | `ConcurrentSortedMap`, `ConcurrentSortedSet` | Lock-free skip list |
 | A set | `ConcurrentSet<T>` | As `ConcurrentMap` |
 | A list that is read far more than written | `CopyOnWriteList<T>`, `CopyOnWriteSet<T>` | Reads wait-free over a snapshot; writes copy |

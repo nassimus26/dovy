@@ -86,6 +86,16 @@ extend Collector {
         return out
     }
 
+    // The function whose signature the type `adt` holds, or -1.
+    internal fun functionOf(adt: Int): Int {
+        for (f, s) in signatures {
+            if s.adt == adt {
+                return f
+            }
+        }
+        return -1
+    }
+
     // Read the annotations of the parameters of `f`, declared by `node`,
     // and of its result: a constraint belongs to the signature.
     internal fun readSignature(file: Int, tree: Tree, node: Int, f: Int) {

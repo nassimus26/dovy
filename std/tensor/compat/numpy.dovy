@@ -1,0 +1,376 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The names of Python's `numpy` over `tensor` (chapter 15.10): what
+// `import py "numpy"` binds in a project that says `numpy = { native =
+// "tensor" }`. An array is a `Tensor<f64>`, a value: a change to one is
+// never seen through another. Functions have NumPy's names, parameters and
+// defaults, and a file that imports the module has NumPy's members on its
+// tensors, `a.T`, `a.shape`, `a[0]`, `a.reshape(2, -1)`. What NumPy raises,
+// such as shapes that do not fit, stops the program.
+//
+// A number of the whole array is an array of no dimension, as in NumPy, and
+// `item()` takes it out. `var` is a word of Dovy, so the variance is `var_`;
+// `where` is `where_`. A seed gives the same numbers on every run, and not
+// those of NumPy's own generators.
+//
+// The element type is `f64`; arrays of `f32`, integers or texts are those of
+// `tensor` itself, or of Python.
+
+import tensor
+import tensor.{Tensor}
+
+pub type ndarray = Tensor<f64>
+
+pub const pi: f64 = 3.141592653589793
+pub const e: f64 = 2.718281828459045
+pub const inf: f64 = 1.0 / 0.0
+pub const nan: f64 = 0.0 / 0.0
+
+// ------------------------------------------------------ making arrays
+
+// An array of numbers, of lists of numbers nested to any depth, or of
+// arrays: `array([[1, 2], [3, 4]])`.
+pub fun array<X>(values: X): Tensor<f64> {
+    var shape: List<Int> = []
+    var out: List<f64> = []
+    gather<X>(values, 0, &shape, &out)
+    return tensor.tensor(out, shape)
+}
+
+pub fun asarray<X>(values: X): Tensor<f64> = array<X>(values)
+
+fun gather<X>(x: X, depth: Int, shape: inout List<Int>, out: inout List<f64>) {
+    comptime if X.name == "List" {
+        fits(depth, x.count, &shape)
+        comptime for item in X.typeArgs {
+            for v in x {
+                gather<item>(v, depth + 1, &shape, &out)
+            }
+        }
+    } else if X.name == "Tensor" {
+        for (i, d) in x.shape.indexed() {
+            fits(depth + i, d, &shape)
+        }
+        for v in x.toList() {
+            out.add(f64(v))
+        }
+    } else {
+        out.add(f64(x))
+    }
+}
+
+fun fits(depth: Int, count: Int, shape: inout List<Int>) {
+    if depth == shape.count {
+        shape.add(count)
+    } else if shape[depth] != count {
+        fail("array: a list of $count values among lists of ${shape[depth]}")
+    }
+}
+
+// A shape as NumPy takes one: a number, a tuple or a list.
+internal fun dims<S>(shape: S): List<Int> {
+    comptime if S.name == "Int" {
+        return [shape]
+    } else if S.name == "List" {
+        return shape
+    } else {
+        var out: List<Int> = []
+        comptime for f in S.fields {
+            out.add(shape.get(f))
+        }
+        return out
+    }
+}
+
+pub fun zeros<S>(shape: S): Tensor<f64> = tensor.zeros(dims<S>(shape))
+
+pub fun ones<S>(shape: S): Tensor<f64> = tensor.ones(dims<S>(shape))
+
+pub fun full<S>(shape: S, fillValue: f64): Tensor<f64> = tensor.full(dims<S>(shape), fillValue)
+
+pub fun zerosLike(a: Tensor<f64>): Tensor<f64> = tensor.zeros(a.shape)
+
+pub fun onesLike(a: Tensor<f64>): Tensor<f64> = tensor.ones(a.shape)
+
+pub fun fullLike(a: Tensor<f64>, fillValue: f64): Tensor<f64> = tensor.full(a.shape, fillValue)
+
+pub fun eye(N: Int): Tensor<f64> = tensor.eye(N)
+
+pub fun identity(n: Int): Tensor<f64> = tensor.eye(n)
+
+// `arange(stop)` counts from 0, `arange(start, stop, step)` from `start`.
+pub fun arange(start: f64, stop: f64? = null, step: f64 = 1.0): Tensor<f64> {
+    let (from, to) = if stop == null { (0.0, start) } else { (start, stop) }
+    if step == 0.0 {
+        fail("arange: the step is 0")
+    }
+    let n = Int(((to - from) / step).ceil())
+    return tensor.vector((0..<(if n < 0 { 0 } else { n })).toList().map { from + f64(it) * step })
+}
+
+pub fun linspace(start: f64, stop: f64, num: Int = 50, endpoint: Bool = true): Tensor<f64> {
+    let gaps = if endpoint { num - 1 } else { num }
+    let step = if gaps > 0 { (stop - start) / f64(gaps) } else { 0.0 }
+    return tensor.vector(
+        (0..<num).toList().map { i -> if endpoint and i == num - 1 and i > 0 { stop } else { start + f64(i) * step } },
+    )
+}
+
+// The diagonal of a matrix, or the matrix that has `v` as its diagonal.
+pub fun diag(v: Tensor<f64>): Tensor<f64> {
+    let x = v.toList()
+    if v.rank == 1 {
+        let n = x.count
+        return tensor.tensor((0..<n * n).toList().map { if it % (n + 1) == 0 { x[it / (n + 1)] } else { 0.0 } }, [n, n])
+    }
+    let (rows, columns) = sides(v, "diag", false)
+    return tensor.vector((0..<(if rows < columns { rows } else { columns })).toList().map { x[it * (columns + 1)] })
+}
+
+// ---------------------------------------------------- element by element
+
+fun each<X>(x: X, f: (f64) -> f64): X {
+    comptime if X.name == "Tensor" {
+        return x.map(f)
+    } else {
+        return f(x)
+    }
+}
+
+// Each takes an array or a number, and gives the same.
+pub fun exp<X>(x: X): X = each<X>(x, { it.exp() })
+
+pub fun log<X>(x: X): X = each<X>(x, { it.log() })
+
+pub fun log2<X>(x: X): X = each<X>(x, { it.log2() })
+
+pub fun log10<X>(x: X): X = each<X>(x, { it.log10() })
+
+pub fun log1p<X>(x: X): X = each<X>(x, { it.log1p() })
+
+pub fun sqrt<X>(x: X): X = each<X>(x, { it.sqrt() })
+
+pub fun square<X>(x: X): X = each<X>(x, { it * it })
+
+pub fun abs<X>(x: X): X = each<X>(x, { it.abs() })
+
+pub fun sign<X>(x: X): X = each<X>(x, { if it > 0.0 { 1.0 } else if it < 0.0 { -1.0 } else { it } })
+
+pub fun sin<X>(x: X): X = each<X>(x, { it.sin() })
+
+pub fun cos<X>(x: X): X = each<X>(x, { it.cos() })
+
+pub fun tan<X>(x: X): X = each<X>(x, { it.tan() })
+
+pub fun tanh<X>(x: X): X = each<X>(x, { it.tanh() })
+
+pub fun floor<X>(x: X): X = each<X>(x, { it.floor() })
+
+pub fun ceil<X>(x: X): X = each<X>(x, { it.ceil() })
+
+pub fun power(x1: Tensor<f64>, x2: f64): Tensor<f64> = x1.map { it.pow(x2) }
+
+pub fun clip(a: Tensor<f64>, aMin: f64, aMax: f64): Tensor<f64> = a.clamp(aMin, aMax)
+
+pub fun maximum(x1: Tensor<f64>, x2: Tensor<f64>): Tensor<f64> = x1.maximum(x2)
+
+pub fun minimum(x1: Tensor<f64>, x2: Tensor<f64>): Tensor<f64> = x1.minimum(x2)
+
+// 1 where the condition holds and 0 where it does not: what `where_` and
+// `sum` read.
+pub fun greater(x1: Tensor<f64>, x2: Tensor<f64>): Tensor<f64> = x1.zip(x2, { a, b -> if a > b { 1.0 } else { 0.0 } })
+
+pub fun less(x1: Tensor<f64>, x2: Tensor<f64>): Tensor<f64> = x1.zip(x2, { a, b -> if a < b { 1.0 } else { 0.0 } })
+
+pub fun equal(x1: Tensor<f64>, x2: Tensor<f64>): Tensor<f64> = x1.zip(x2, { a, b -> if a == b { 1.0 } else { 0.0 } })
+
+pub fun isnan(x: Tensor<f64>): Tensor<f64> = x.map { if it.isNaN { 1.0 } else { 0.0 } }
+
+// The elements of `x` where `condition` is not 0, and those of `y` where it
+// is.
+pub fun where_(condition: Tensor<f64>, x: Tensor<f64>, y: Tensor<f64>): Tensor<f64> = tensor.select(condition, x, y)
+
+// ----------------------------------------------------------- reductions
+
+pub fun sum(a: Tensor<f64>, axis: Int? = null, keepdims: Bool = false): Tensor<f64> = a.sum(axis, keepdims)
+
+pub fun mean(a: Tensor<f64>, axis: Int? = null, keepdims: Bool = false): Tensor<f64> = a.mean(axis, keepdims)
+
+pub fun max(a: Tensor<f64>, axis: Int? = null, keepdims: Bool = false): Tensor<f64> = a.max(axis, keepdims)
+
+pub fun min(a: Tensor<f64>, axis: Int? = null, keepdims: Bool = false): Tensor<f64> = a.min(axis, keepdims)
+
+pub fun var_(a: Tensor<f64>, axis: Int? = null, ddof: Int = 0, keepdims: Bool = false): Tensor<f64> =
+    variance(a, axis, ddof, keepdims)
+
+pub fun std(a: Tensor<f64>, axis: Int? = null, ddof: Int = 0, keepdims: Bool = false): Tensor<f64> =
+    variance(a, axis, ddof, keepdims).map { it.sqrt() }
+
+internal fun variance(a: Tensor<f64>, axis: Int?, ddof: Int, keepdims: Bool = false): Tensor<f64> {
+    let away = a - a.mean(axis, true)
+    let n = if axis == null { a.count } else { a.shape[along(a, axis)] }
+    return (away * away).sum(axis, keepdims) / f64(n - ddof)
+}
+
+pub fun prod(a: Tensor<f64>, axis: Int? = null): Tensor<f64> = lines(a, axis, { row -> row.fold(1.0) { p, x -> p * x } })
+
+pub fun median(a: Tensor<f64>, axis: Int? = null): Tensor<f64> = lines(a, axis, { row ->
+    let s = row.sorted()
+    let half = s.count / 2
+    if s.count % 2 == 1 { s[half] } else { (s[half - 1] + s[half]) / 2.0 }
+})
+
+// Where the largest is: its place in the array read row by row, or along
+// `axis`.
+pub fun argmax(a: Tensor<f64>, axis: Int? = null): Tensor<f64> = lines(a, axis, { row -> f64(place(row, { x, y -> x > y })) })
+
+pub fun argmin(a: Tensor<f64>, axis: Int? = null): Tensor<f64> = lowest(a, axis)
+
+internal fun lowest(a: Tensor<f64>, axis: Int?): Tensor<f64> = lines(a, axis, { row -> f64(place(row, { x, y -> x < y })) })
+
+fun place(row: List<f64>, better: (f64, f64) -> Bool): Int {
+    var best = 0
+    for i in 1..<row.count {
+        if better(row[i], row[best]) {
+            best = i
+        }
+    }
+    return best
+}
+
+pub fun cumsum(a: Tensor<f64>, axis: Int? = null): Tensor<f64> = running(a, axis)
+
+internal fun running(a: Tensor<f64>, axis: Int?): Tensor<f64> = rewritten(a, axis, { row ->
+    var total = 0.0
+    row.map { x ->
+        total += x
+        total
+    }
+})
+
+// Sorted along `axis`; every element, as one line, when it is null.
+pub fun sort(a: Tensor<f64>, axis: Int? = -1): Tensor<f64> = rewritten(a, axis, { it.sorted() })
+
+pub fun argsort(a: Tensor<f64>, axis: Int? = -1): Tensor<f64> = rewritten(a, axis, { row ->
+    (0..<row.count).toList().sortedBy({ row[it] }).map { f64(it) }
+})
+
+pub fun unique(ar: Tensor<f64>): Tensor<f64> {
+    var out: List<f64> = []
+    for x in ar.toList().sorted() {
+        if out.isEmpty or out[out.count - 1] != x {
+            out.add(x)
+        }
+    }
+    return tensor.vector(out)
+}
+
+fun along(a: Tensor<f64>, axis: Int): Int {
+    let i = if axis < 0 { a.rank + axis } else { axis }
+    if i < 0 or i >= a.rank {
+        fail("axis $axis is outside an array of ${a.rank} dimensions")
+    }
+    return i
+}
+
+// `f` of each line along `axis`, which goes away.
+fun lines(a: Tensor<f64>, axis: Int?, f: (List<f64>) -> f64): Tensor<f64> {
+    if axis == null {
+        return tensor.scalar(f(a.toList()))
+    }
+    let k = along(a, axis)
+    let n = a.shape[k]
+    let x = a.transposed(k, -1).toList()
+    var out: List<f64> = []
+    for i in 0..<(if n == 0 { 0 } else { x.count / n }) {
+        out.add(f(x.slice(i * n, (i + 1) * n)))
+    }
+    var shape = a.transposed(k, -1).shape
+    shape.removeAt(shape.count - 1)
+    // What stood last is at `k` now: back to its place, the last.
+    let r: Tensor<f64> = tensor.tensor(out, shape)
+    return if k == a.rank - 1 { r } else { moved(r, k, r.rank - 1) }
+}
+
+// Each line along `axis` as `f` makes it, of the same length.
+fun rewritten(a: Tensor<f64>, axis: Int?, f: (List<f64>) -> List<f64>): Tensor<f64> {
+    if axis == null {
+        return tensor.vector(f(a.toList()))
+    }
+    let k = along(a, axis)
+    let n = a.shape[k]
+    let turned = a.transposed(k, -1)
+    let x = turned.toList()
+    var out: List<f64> = []
+    for i in 0..<(if n == 0 { 0 } else { x.count / n }) {
+        out.addAll(f(x.slice(i * n, (i + 1) * n)))
+    }
+    let r: Tensor<f64> = tensor.tensor(out, turned.shape)
+    return r.transposed(k, -1).contiguous()
+}
+
+// Axis `from` moved to `to`, after it, the others in their order.
+fun moved(a: Tensor<f64>, from: Int, to: Int): Tensor<f64> {
+    var out = a
+    for i in from..<to {
+        out = out.transposed(i, i + 1)
+    }
+    return out.contiguous()
+}
+
+// --------------------------------------------------- shapes and joining
+
+pub fun reshape<S>(a: Tensor<f64>, newshape: S): Tensor<f64> = a.reshaped(dims<S>(newshape))
+
+pub fun ravel(a: Tensor<f64>): Tensor<f64> = a.reshaped([a.count])
+
+pub fun transpose(a: Tensor<f64>): Tensor<f64> = a.t
+
+pub fun swapaxes(a: Tensor<f64>, axis1: Int, axis2: Int): Tensor<f64> = a.transposed(axis1, axis2)
+
+pub fun expandDims(a: Tensor<f64>, axis: Int): Tensor<f64> {
+    var shape = a.shape
+    shape.insert(if axis < 0 { a.rank + 1 + axis } else { axis }, 1)
+    return a.reshaped(shape)
+}
+
+// Without the dimensions of size 1.
+pub fun squeeze(a: Tensor<f64>): Tensor<f64> = a.reshaped(a.shape.filter { it != 1 })
+
+pub fun concatenate(arrays: List<Tensor<f64>>, axis: Int = 0): Tensor<f64> {
+    if arrays.isEmpty {
+        fail("concatenate: no array")
+    }
+    var out = arrays[0]
+    for i in 1..<arrays.count {
+        out = out.concatenated(arrays[i], axis)
+    }
+    return out
+}
+
+pub fun stack(arrays: List<Tensor<f64>>, axis: Int = 0): Tensor<f64> = concatenate(arrays.map { expandDims(it, axis) }, axis)
+
+pub fun vstack(tup: List<Tensor<f64>>): Tensor<f64> =
+    concatenate(tup.map { if it.rank == 1 { it.reshaped([1, it.count]) } else { it } }, 0)
+
+pub fun hstack(tup: List<Tensor<f64>>): Tensor<f64> = concatenate(tup, if tup.isEmpty or tup[0].rank == 1 { 0 } else { 1 })
+
+// ------------------------------------------------------------- products
+
+// Of two vectors, their scalar product; else the product of matrices.
+pub fun dot(a: Tensor<f64>, b: Tensor<f64>): Tensor<f64> = a.matmul(b)
+
+pub fun matmul(x1: Tensor<f64>, x2: Tensor<f64>): Tensor<f64> = x1.matmul(x2)
+
+pub fun outer(a: Tensor<f64>, b: Tensor<f64>): Tensor<f64> = a.reshaped([-1, 1]) * b.reshaped([1, -1])
+
+pub fun trace(a: Tensor<f64>): Tensor<f64> = diag(a).sum()
+
+// ----------------------------------------------------------- comparisons
+
+pub fun arrayEqual(a1: Tensor<f64>, a2: Tensor<f64>): Bool = a1.shape == a2.shape and a1.toList() == a2.toList()
+
+// Whether each `|a - b| <= atol + rtol * |b|`.
+pub fun allclose(a: Tensor<f64>, b: Tensor<f64>, rtol: f64 = 1e-5, atol: f64 = 1e-8): Bool =
+    a.zip(b, { x, y -> if x == y or (x - y).abs() <= atol + rtol * y.abs() { 0.0 } else { 1.0 } }).sum().item() == 0.0

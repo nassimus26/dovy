@@ -95,7 +95,12 @@ value LockUnder(internal param: Int, internal locks: List<Int>)
 // What a function that runs a parameter under locks is given: the type of the
 // parameter, and in `by` the function when only its type says that it is the
 // one called, or -1.
-value GivenUnder(internal ty: Int, internal froms: List<Int>, internal locks: List<Int>, internal by: Int)
+value GivenUnder(
+    internal ty: Int,
+    internal froms: List<Int>,
+    internal locks: List<Int>,
+    internal by: Int,
+)
 
 fun holds(locks: List<Int>, class_: Int, whose: Int): Bool {
     for i in 0..<locks.count / 2 {
@@ -165,6 +170,31 @@ fun innerClasses(program: Program): Set<Int> {
         }
     }
     return out
+}
+
+// What has changed since each function was last looked at, in a fixed point
+// over the calls: a caller reads again only the functions it calls that have
+// something new, and finds what it would have found in all of them.
+internal class News(functions: Int) {
+    // Counts the changes; never 0.
+    var now: Int = 1
+    var changed: List<Int> = (0..<functions).toList().map { 1 }
+    var looked: List<Int> = (0..<functions).toList().map { 0 }
+
+    // `f` looks now; when it did last.
+    internal fun look(f: Int): Int {
+        let last = looked[f]
+        looked[f] = now
+        return last
+    }
+
+    // Something was added to what is known of `f`.
+    internal fun of(f: Int) {
+        now += 1
+        changed[f] = now
+    }
+
+    internal fun since(f: Int, last: Int): Bool = changed[f] > last
 }
 
 // With `guess`, what only may be called counts too.
@@ -299,13 +329,18 @@ class LockOrder(program: Program, found: EffectsFound, inner: Set<Int>, guess: B
             }
             me += 1
         }
+        let news = News(runs.count)
         var changed = true
         while changed {
             changed = false
             var i = 0
             for steps in runs {
+                let last = news.look(i)
                 for ran in steps {
                     for run in ran {
+                        if not news.since(run.to, last) {
+                            continue
+                        }
                         for t in takes[run.to] {
                             if self.take(
                                 i,
@@ -318,6 +353,7 @@ class LockOrder(program: Program, found: EffectsFound, inner: Set<Int>, guess: B
                                 ),
                             ) {
                                 changed = true
+                                news.of(i)
                             }
                         }
                     }
@@ -345,14 +381,19 @@ class LockOrder(program: Program, found: EffectsFound, inner: Set<Int>, guess: B
                 }
             }
         }
+        let news = News(runs.count)
         var changed = not none
         while changed {
             changed = false
             var i = 0
             for steps in runs {
+                let last = news.look(i)
                 for ran in steps {
                     for run in ran {
-                        if not run.known or origins[run.to].isEmpty {
+                        if not run.known or origins[run.to].isEmpty or not news.since(
+                            run.to,
+                            last,
+                        ) {
                             continue
                         }
                         let there = origins[run.to]
@@ -363,6 +404,7 @@ class LockOrder(program: Program, found: EffectsFound, inner: Set<Int>, guess: B
                                 if not have.contains(here) {
                                     self.setOrigin(i, one, withFrom(have, here))
                                     changed = true
+                                    news.of(i)
                                 }
                             }
                         }
@@ -398,9 +440,20 @@ class LockOrder(program: Program, found: EffectsFound, inner: Set<Int>, guess: B
                 }
                 var locks = own
                 for i in 0..<u.locks.count / 2 {
-                    locks = withLock(locks, u.locks[2 * i], self.seenFrom(me, run, u.locks[2 * i + 1]))
+                    locks = withLock(
+                        locks,
+                        u.locks[2 * i],
+                        self.seenFrom(me, run, u.locks[2 * i + 1]),
+                    )
                 }
-                out.add(GivenUnder(found.types[c.to * FROM_AT + u.param] ?? -1, s.args[u.param], locks, if c.known then -1 else c.to))
+                out.add(
+                    GivenUnder(
+                        found.types[c.to * FROM_AT + u.param] ?? -1,
+                        s.args[u.param],
+                        locks,
+                        if c.known then -1 else c.to,
+                    ),
+                )
             }
         }
         return out
@@ -529,7 +582,10 @@ class LockOrder(program: Program, found: EffectsFound, inner: Set<Int>, guess: B
     // them in (`all`), else that of their declarations. Each is a new edge.
     // One that some class of the program makes impossible both ways is in a
     // cycle.
-    internal fun choose(sure: inout Map<Int, List<Int>>, all: inout Map<Int, List<Int>>): List<LockEdge> {
+    internal fun choose(
+        sure: inout Map<Int, List<Int>>,
+        all: inout Map<Int, List<Int>>,
+    ): List<LockEdge> {
         program.lockFirsts = Set()
         var out: List<LockEdge> = []
         var i = -1
@@ -624,6 +680,16 @@ class LockOrder(program: Program, found: EffectsFound, inner: Set<Int>, guess: B
         }
     }
 
+    // Whether a lock of `class_` is known to be taken after each of `locks`.
+    fun said(locks: List<Int>, class_: Int): Bool {
+        for i in 0..<locks.count / 2 {
+            if not seen.contains((locks[2 * i], class_)) {
+                return false
+            }
+        }
+        return true
+    }
+
     // `run` in `me` while `locks` are held.
     fun add(locks: List<Int>, run: LockRun, me: Int, s: EffectStep, by: Int) {
         if locks.isEmpty {
@@ -633,6 +699,10 @@ class LockOrder(program: Program, found: EffectsFound, inner: Set<Int>, guess: B
         let who = if by >= 0 then by else me
         let place = if by >= 0 then program.functions[by].loc else s.at
         for t in takes[run.to] {
+            // What is taken after a lock is said once.
+            if self.said(locks, t.class_) {
+                continue
+            }
             // One read while it is computed fails at once: no fiber waits.
             if t.class_ >= LAZY and self.holdsClass(locks, t.class_) {
                 continue

@@ -10,20 +10,12 @@
 //
 // Shaders: `shaders/scene.vert` and `scene.frag`, which mirror the
 // reference rasterizer of ui/core/src/scene.dovy. Per draw, a storage
-// buffer holds the frame's records (160 floats a scene: projection,
-// eight lights, parameters, the environment; 64 a mesh: model-view and normal matrices,
-// material, texture), and two push constants say which. A mesh's vertices
-// and indices (`SceneMesh.gpuVertices`) are kept in buffers of their own
-// while its key stays the same; textures go in the pictures' texture.
+// buffer holds the frame's records (`SceneRecords`), and two push constants
+// say which. A mesh's vertices and indices (`SceneMesh.gpuVertices`) are
+// kept in buffers of their own while its key stays the same; textures go
+// in the pictures' texture.
 
-import ui.{GpuFrame, GpuClip, SceneMesh, SceneShading, SCENE_VERTEX_FLOATS, SCENE_MAX_LIGHTS}
-
-internal const SCENE_FLOATS: Int = 160
-internal const MESH_FLOATS: Int = 64
-
-// The triangle that covers the whole target, in clip space: the
-// environment's background.
-internal const BACKGROUND: SceneMesh = SceneMesh("scene:background", [-1, -1, 0, 3, -1, 0, -1, 3, 0], [0, 1, 2])
+import ui.{GpuFrame, GpuClip, SceneMesh, SceneRecords, SCENE_BACKGROUND, SCENE_VERTEX_FLOATS}
 
 // A mesh's vertices and indices on the GPU, and the last frame that drew it.
 internal class SceneBuffers(internal let vertices: GpuBuffer, internal let indices: GpuBuffer, internal let count: Int) {
@@ -46,22 +38,8 @@ internal class ScenePipeline {
     internal var framebuffer: u64 = 0
     internal var meshes: Map<String, SceneBuffers> = [:]
     internal var frameNo: Int = 0
-    // This frame's record offsets (in floats) and mesh keys, by scene.
-    internal var sceneAt: List<Int> = []
-    internal var meshAt: List<List<Int>> = []
-    internal var meshKeys: List<List<String>> = []
-    // For each scene, the record of its environment background, or -1.
-    internal var backgroundAt: List<Int> = []
-}
-
-// The key a mesh's buffers are kept under: its vertices, and its base
-// colour where it has no colours of its own.
-internal fun buffersKey(m: SceneMesh): String {
-    var k = "${m.key}|${m.lines}"
-    if not m.hasColors {
-        k += "|" + m.baseColor.map { "$it" }.join(",")
-    }
-    return k
+    // This frame's records.
+    internal let records: SceneRecords = SceneRecords()
 }
 
 extend Renderer {
@@ -192,137 +170,17 @@ extend Renderer {
         let sp = scenes ?? return Ok(())
         let sl = slot ?? return Err(VulkanError("no frame begun", -1))
         sp.frameNo += 1
-        sp.sceneAt = []
-        sp.meshAt = []
-        sp.meshKeys = []
-        sp.backgroundAt = []
+        sp.records.build(f.scenes)
         if f.scenes.isEmpty {
             self.dropOldMeshes(sp)
             return Ok(())
         }
-        var data: List<f32> = []
-        var maxW = 1
-        var maxH = 1
-        for gs in f.scenes {
-            let s = gs.scene
-            let k = s.supersampling
-            let w = (gs.box.x1 - gs.box.x0) * k
-            let h = (gs.box.y1 - gs.box.y0) * k
-            maxW = max(maxW, w)
-            maxH = max(maxH, h)
-            let start = data.count
-            sp.sceneAt.add(start)
-            for v in s.projection {
-                data.add(v)
-            }
-            // Each light: its direction or, for a point light, its position,
-            // then 1 for a point light; its colour, then its range.
-            for i in 0..<SCENE_MAX_LIGHTS {
-                let l = s.lights.getOrNull(i)
-                for j in 0..<3 {
-                    data.add(if l == null then 0 else if l.isPoint then l.position[j] else l.direction[j])
-                }
-                data.add(if l != null and l.isPoint then 1 else 0)
-                for j in 0..<3 {
-                    data.add(if l != null then l.color[j] else 0)
-                }
-                data.add(l?.range ?? 0)
-            }
-            let shading: f32 = match s.shading {
-                SceneShading.Unlit   -> 0
-                SceneShading.Lambert -> 1
-                SceneShading.Pbr     -> 2
-            }
-            data.add(s.ambient)
-            data.add(shading)
-            data.add(f32(min(s.lights.count, SCENE_MAX_LIGHTS)))
-            data.add(if s.orthographic then 1 else 0)
-            data.add(f32(w))
-            data.add(f32(h))
-            data.add(f32(k))
-            data.add(if s.cullBackFaces then 1 else 0)
-            // 88: the environment, its image in the pictures' texture; 96
-            // its rotation; 112 its irradiance.
-            let env = s.environment
-            let usable = env != null and gs.environmentAt >= 0
-            data.add(if usable then 1 else 0)
-            data.add(f32(max(gs.environmentAt, 0)))
-            data.add(if env != null then f32(env.levels.width) else 1)
-            data.add(if env != null then f32(env.levels.height) else 1)
-            data.add(if env != null then f32(env.levelCount) else 1)
-            data.add(env?.intensity ?? 0)
-            while data.count < start + 96 {
-                data.add(0)
-            }
-            for j in 0..<9 {
-                data.add(env?.rotation?.getOrNull(j) ?? 0)
-            }
-            while data.count < start + 112 {
-                data.add(0)
-            }
-            for j in 0..<27 {
-                data.add(env?.irradiance?.getOrNull(j) ?? 0)
-            }
-            while data.count < start + SCENE_FLOATS {
-                data.add(0)
-            }
-            // The environment behind the meshes: a triangle over the whole
-            // target, its record flagged at 48.
-            if usable and s.showEnvironment {
-                self.meshBuffers(sp, BACKGROUND.key, BACKGROUND)?
-                let bgStart = data.count
-                sp.backgroundAt.add(bgStart)
-                while data.count < bgStart + 48 {
-                    data.add(0)
-                }
-                data.add(1)
-                while data.count < bgStart + MESH_FLOATS {
-                    data.add(0)
-                }
-            } else {
-                sp.backgroundAt.add(-1)
-            }
-            var ats: List<Int> = []
-            var keys: List<String> = []
-            for (mi, m) in s.meshes.indexed() {
-                let key = buffersKey(m)
-                keys.add(key)
-                self.meshBuffers(sp, key, m)?
-                let meshStart = data.count
-                ats.add(meshStart)
-                for v in m.modelView {
-                    data.add(v)
-                }
-                for v in m.normalMatrix {
-                    data.add(v)
-                }
-                for j in 0..<4 {
-                    data.add(m.baseColor.getOrNull(j) ?? 1)
-                }
-                data.add(m.metallic)
-                data.add(m.roughness)
-                data.add(if m.hasNormals then 1 else 0)
-                data.add(if m.lines then 1 else 0)
-                for j in 0..<3 {
-                    data.add(m.emissive.getOrNull(j) ?? 0)
-                }
-                data.add(m.lineWidth)
-                let at = gs.textureAt.getOrNull(mi) ?? -1
-                let t = m.texture
-                let textured = at >= 0 and t != null and m.hasUvs
-                data.add(f32(max(at, 0)))
-                data.add(if t != null then f32(t.width) else 1)
-                data.add(if t != null then f32(t.height) else 1)
-                data.add(if textured then 1 else 0)
-                while data.count < meshStart + MESH_FLOATS {
-                    data.add(0)
-                }
-            }
-            sp.meshAt.add(ats)
-            sp.meshKeys.add(keys)
+        for (key, m) in sp.records.meshes {
+            self.meshBuffers(sp, key, m)?
         }
         // The records, in this frame's buffer; its descriptor written again
         // when the buffer is made again.
+        let data = sp.records.data
         let bytes = data.count * 4
         let old = sl.sceneData
         if old == null or old.size < bytes {
@@ -348,7 +206,7 @@ extend Renderer {
         let buf = sl.sceneData ?? return Err(VulkanError("no scene buffer", -1))
         copyInto(buf.mapped, 0, data, 4)
         gpu.bytesUp += bytes
-        self.offscreen(sp, maxW, maxH)?
+        self.offscreen(sp, sp.records.width, sp.records.height)?
         self.dropOldMeshes(sp)
         return Ok(())
     }
@@ -476,10 +334,10 @@ extend Renderer {
         }
         // The environment first, at the far plane; then the opaque meshes,
         // writing depth; then the translucent ones.
-        let bgAt = sp.backgroundAt.getOrNull(index) ?? -1
-        let back = sp.meshes[BACKGROUND.key]
+        let bgAt = sp.records.backgroundAt.getOrNull(index) ?? -1
+        let back = sp.meshes[SCENE_BACKGROUND.key]
         if bgAt >= 0 and back != null {
-            push.i32At(0, (sp.sceneAt[index])).i32At(4, bgAt)
+            push.i32At(0, (sp.records.sceneAt[index])).i32At(4, bgAt)
             bufs.u64At(0, back.vertices.buffer)
             unsafe {
                 vkCmdBindPipeline(gpu.cmd, 0, sp.opaque)
@@ -497,11 +355,11 @@ extend Renderer {
                 if m.translucent != pass {
                     continue
                 }
-                let b = sp.meshes[sp.meshKeys[index][mi]] ?? continue
+                let b = sp.meshes[sp.records.meshKeys[index][mi]] ?? continue
                 if b.count == 0 {
                     continue
                 }
-                push.i32At(0, (sp.sceneAt[index])).i32At(4, (sp.meshAt[index][mi]))
+                push.i32At(0, (sp.records.sceneAt[index])).i32At(4, (sp.records.meshAt[index][mi]))
                 bufs.u64At(0, b.vertices.buffer)
                 unsafe {
                     vkCmdPushConstants(gpu.cmd, sp.layout, SHADER_VERTEX | SHADER_FRAGMENT, 0, 8, push.at)

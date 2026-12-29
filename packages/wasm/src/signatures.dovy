@@ -1,0 +1,174 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The types of WASI's functions. A component says itself with which types it
+// imports a function, and could say others than those that `system.dovy`
+// answers with: such an import is not WASI's, and stays without an
+// answer.
+
+const DATETIME = "record { seconds: u64, nanoseconds: u32 }"
+const ERROR_CODE = "enum { access, would-block, already, bad-descriptor, busy, deadlock, quota, exist, file-too-large, illegal-byte-sequence, in-progress, interrupted, invalid, io, is-directory, loop, too-many-links, message-size, name-too-long, no-device, no-entry, no-lock, insufficient-memory, insufficient-space, not-directory, not-empty, not-recoverable, unsupported, no-tty, no-such-device, overflow, not-permitted, pipe, read-only, invalid-seek, text-file-busy, cross-device }"
+const DESCRIPTOR_TYPE = "enum { unknown, block-device, character-device, directory, fifo, symbolic-link, regular-file, socket }"
+const DESCRIPTOR_FLAGS = "flags { read, write, file-integrity-sync, data-integrity-sync, requested-write-sync, mutate-directory }"
+const PATH_FLAGS = "flags { symlink-follow }"
+const OPEN_FLAGS = "flags { create, directory, exclusive, truncate }"
+const ADVICE = "enum { normal, sequential, random, will-need, dont-need, no-reuse }"
+const METADATA_HASH_VALUE = "record { lower: u64, upper: u64 }"
+const DIRECTORY_ENTRY = "record { type: $DESCRIPTOR_TYPE, name: string }"
+const DESCRIPTOR_STAT = "record { type: $DESCRIPTOR_TYPE, link-count: u64, size: u64, data-access-timestamp: option<$DATETIME>, data-modification-timestamp: option<$DATETIME>, status-change-timestamp: option<$DATETIME> }"
+const NEW_TIMESTAMP = "variant { no-change, now, timestamp($DATETIME) }"
+const STREAM_ERROR = "variant { last-operation-failed(own<error>), closed }"
+
+// By interface: the name of each function, what it takes, and what it gives.
+const FUNCTIONS: List<(String, List<(String, String)>)> = [
+    ("wasi:io/poll", [
+        ("[method]pollable.ready", "borrow<pollable> -> bool"),
+        ("[method]pollable.block", "borrow<pollable>"),
+        ("poll", "list<borrow<pollable>> -> list<u32>"),
+    ]),
+    ("wasi:io/error", [
+        ("[method]error.to-debug-string", "borrow<error> -> string"),
+    ]),
+    ("wasi:io/streams", [
+        ("[method]input-stream.read", "borrow<input-stream>, u64 -> result<list<u8>, $STREAM_ERROR>"),
+        ("[method]input-stream.blocking-read", "borrow<input-stream>, u64 -> result<list<u8>, $STREAM_ERROR>"),
+        ("[method]input-stream.skip", "borrow<input-stream>, u64 -> result<u64, $STREAM_ERROR>"),
+        ("[method]input-stream.blocking-skip", "borrow<input-stream>, u64 -> result<u64, $STREAM_ERROR>"),
+        ("[method]input-stream.subscribe", "borrow<input-stream> -> own<pollable>"),
+        ("[method]output-stream.check-write", "borrow<output-stream> -> result<u64, $STREAM_ERROR>"),
+        ("[method]output-stream.write", "borrow<output-stream>, list<u8> -> result<_, $STREAM_ERROR>"),
+        ("[method]output-stream.blocking-write-and-flush", "borrow<output-stream>, list<u8> -> result<_, $STREAM_ERROR>"),
+        ("[method]output-stream.flush", "borrow<output-stream> -> result<_, $STREAM_ERROR>"),
+        ("[method]output-stream.blocking-flush", "borrow<output-stream> -> result<_, $STREAM_ERROR>"),
+        ("[method]output-stream.subscribe", "borrow<output-stream> -> own<pollable>"),
+        ("[method]output-stream.write-zeroes", "borrow<output-stream>, u64 -> result<_, $STREAM_ERROR>"),
+        ("[method]output-stream.blocking-write-zeroes-and-flush", "borrow<output-stream>, u64 -> result<_, $STREAM_ERROR>"),
+        ("[method]output-stream.splice", "borrow<output-stream>, borrow<input-stream>, u64 -> result<u64, $STREAM_ERROR>"),
+        ("[method]output-stream.blocking-splice", "borrow<output-stream>, borrow<input-stream>, u64 -> result<u64, $STREAM_ERROR>"),
+    ]),
+    ("wasi:filesystem/types", [
+        ("[method]descriptor.read-via-stream", "borrow<descriptor>, u64 -> result<own<input-stream>, $ERROR_CODE>"),
+        ("[method]descriptor.write-via-stream", "borrow<descriptor>, u64 -> result<own<output-stream>, $ERROR_CODE>"),
+        ("[method]descriptor.append-via-stream", "borrow<descriptor> -> result<own<output-stream>, $ERROR_CODE>"),
+        ("[method]descriptor.advise", "borrow<descriptor>, u64, u64, $ADVICE -> result<_, $ERROR_CODE>"),
+        ("[method]descriptor.sync-data", "borrow<descriptor> -> result<_, $ERROR_CODE>"),
+        ("[method]descriptor.get-flags", "borrow<descriptor> -> result<$DESCRIPTOR_FLAGS, $ERROR_CODE>"),
+        ("[method]descriptor.get-type", "borrow<descriptor> -> result<$DESCRIPTOR_TYPE, $ERROR_CODE>"),
+        ("[method]descriptor.set-size", "borrow<descriptor>, u64 -> result<_, $ERROR_CODE>"),
+        ("[method]descriptor.set-times", "borrow<descriptor>, $NEW_TIMESTAMP, $NEW_TIMESTAMP -> result<_, $ERROR_CODE>"),
+        ("[method]descriptor.read", "borrow<descriptor>, u64, u64 -> result<tuple<list<u8>, bool>, $ERROR_CODE>"),
+        ("[method]descriptor.write", "borrow<descriptor>, list<u8>, u64 -> result<u64, $ERROR_CODE>"),
+        ("[method]descriptor.read-directory", "borrow<descriptor> -> result<own<directory-entry-stream>, $ERROR_CODE>"),
+        ("[method]descriptor.sync", "borrow<descriptor> -> result<_, $ERROR_CODE>"),
+        ("[method]descriptor.create-directory-at", "borrow<descriptor>, string -> result<_, $ERROR_CODE>"),
+        ("[method]descriptor.stat", "borrow<descriptor> -> result<$DESCRIPTOR_STAT, $ERROR_CODE>"),
+        ("[method]descriptor.stat-at", "borrow<descriptor>, $PATH_FLAGS, string -> result<$DESCRIPTOR_STAT, $ERROR_CODE>"),
+        ("[method]descriptor.set-times-at", "borrow<descriptor>, $PATH_FLAGS, string, $NEW_TIMESTAMP, $NEW_TIMESTAMP -> result<_, $ERROR_CODE>"),
+        ("[method]descriptor.link-at", "borrow<descriptor>, $PATH_FLAGS, string, borrow<descriptor>, string -> result<_, $ERROR_CODE>"),
+        ("[method]descriptor.open-at", "borrow<descriptor>, $PATH_FLAGS, string, $OPEN_FLAGS, $DESCRIPTOR_FLAGS -> result<own<descriptor>, $ERROR_CODE>"),
+        ("[method]descriptor.readlink-at", "borrow<descriptor>, string -> result<string, $ERROR_CODE>"),
+        ("[method]descriptor.remove-directory-at", "borrow<descriptor>, string -> result<_, $ERROR_CODE>"),
+        ("[method]descriptor.rename-at", "borrow<descriptor>, string, borrow<descriptor>, string -> result<_, $ERROR_CODE>"),
+        ("[method]descriptor.symlink-at", "borrow<descriptor>, string, string -> result<_, $ERROR_CODE>"),
+        ("[method]descriptor.unlink-file-at", "borrow<descriptor>, string -> result<_, $ERROR_CODE>"),
+        ("[method]descriptor.is-same-object", "borrow<descriptor>, borrow<descriptor> -> bool"),
+        ("[method]descriptor.metadata-hash", "borrow<descriptor> -> result<$METADATA_HASH_VALUE, $ERROR_CODE>"),
+        ("[method]descriptor.metadata-hash-at", "borrow<descriptor>, $PATH_FLAGS, string -> result<$METADATA_HASH_VALUE, $ERROR_CODE>"),
+        ("[method]directory-entry-stream.read-directory-entry", "borrow<directory-entry-stream> -> result<option<$DIRECTORY_ENTRY>, $ERROR_CODE>"),
+        ("filesystem-error-code", "borrow<error> -> option<$ERROR_CODE>"),
+    ]),
+    ("wasi:filesystem/preopens", [
+        ("get-directories", "-> list<tuple<own<descriptor>, string>>"),
+    ]),
+    ("wasi:cli/environment", [
+        ("get-environment", "-> list<tuple<string, string>>"),
+        ("get-arguments", "-> list<string>"),
+        ("initial-cwd", "-> option<string>"),
+    ]),
+    ("wasi:cli/exit", [
+        ("exit", "result"),
+        ("exit-with-code", "u8"),
+    ]),
+    ("wasi:cli/stdin", [
+        ("get-stdin", "-> own<input-stream>"),
+    ]),
+    ("wasi:cli/stdout", [
+        ("get-stdout", "-> own<output-stream>"),
+    ]),
+    ("wasi:cli/stderr", [
+        ("get-stderr", "-> own<output-stream>"),
+    ]),
+    ("wasi:cli/terminal-stdin", [
+        ("get-terminal-stdin", "-> option<own<terminal-input>>"),
+    ]),
+    ("wasi:cli/terminal-stdout", [
+        ("get-terminal-stdout", "-> option<own<terminal-output>>"),
+    ]),
+    ("wasi:cli/terminal-stderr", [
+        ("get-terminal-stderr", "-> option<own<terminal-output>>"),
+    ]),
+    ("wasi:clocks/monotonic-clock", [
+        ("now", "-> u64"),
+        ("resolution", "-> u64"),
+        ("subscribe-instant", "u64 -> own<pollable>"),
+        ("subscribe-duration", "u64 -> own<pollable>"),
+    ]),
+    ("wasi:clocks/wall-clock", [
+        ("now", "-> $DATETIME"),
+        ("resolution", "-> $DATETIME"),
+    ]),
+    ("wasi:random/random", [
+        ("get-random-bytes", "u64 -> list<u8>"),
+        ("get-random-u64", "-> u64"),
+    ]),
+    ("wasi:random/insecure", [
+        ("get-insecure-random-bytes", "u64 -> list<u8>"),
+        ("get-insecure-random-u64", "-> u64"),
+    ]),
+    ("wasi:random/insecure-seed", [
+        ("insecure-seed", "-> tuple<u64, u64>"),
+    ]),
+]
+
+// The kind of handle that each argument of `f` is, 0 for none; null when `f`
+// is no function of WASI's, or has other types than there.
+internal fun wasiKinds(f: Function): List<Int>? {
+    let interface = unversioned(f.interface)
+    for (i, functions) in FUNCTIONS {
+        if i != interface {
+            continue
+        }
+        for (name, text) in functions {
+            if name == f.name {
+                return if shown(f) == unnamed(text) { kindsIn(text) } else { null }
+            }
+        }
+    }
+    return null
+}
+
+fun shown(f: Function): String {
+    let takes = f.params.map { p -> p.type.show() }.join(", ")
+    let result = f.result ?? return takes
+    return "$takes -> ${result.show()}".trim()
+}
+
+// `text` as `Type.show` writes it, where a resource has no name.
+fun unnamed(text: String): String {
+    var out = text
+    for (_, name, _) in RESOURCES {
+        out = out.replace("<$name>", "<resource>")
+    }
+    // These two are never handed out.
+    return out.replace("<terminal-input>", "<resource>").replace("<terminal-output>", "<resource>")
+}
+
+fun kindsIn(text: String): List<Int> = (text.split("->")[0]).split(",").map { t ->
+    var kind = 0
+    for (_, name, number) in RESOURCES {
+        if t.contains("borrow<$name>") {
+            kind = number
+        }
+    }
+    kind
+}

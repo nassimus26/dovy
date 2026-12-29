@@ -1,0 +1,1038 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// How much work a component is to compile, told from its bytes before the
+// compiler sees them. The simple compiler takes one step after another, so
+// its time and memory follow what a file stands for, which can be far more
+// than its size: a call of two bytes may move a thousand values, one byte
+// may declare thousands of locals, and components that start each other
+// twice double at every level.
+//
+// Wasmtime checks everything again: what is read here is only counted. What
+// is not known here is refused, so nothing passes uncounted.
+//
+// The code is changed in one way. It looks at the time limit where a function
+// or a loop begins, and nowhere else, so one that fills 60 MB a thousand
+// times in a row would run on. An empty loop, `loop end`, is such a look, and
+// does nothing else: one goes before each instruction that works on many
+// bytes or elements, and one after every few thousand others.
+
+value Refusal(text: String)
+
+// What a function costs before its first instruction.
+const FUNCTION = 400
+// What a block costs that is open at the same time as all before it.
+const BLOCK = 40
+// The largest type that Wasmtime takes, and how deep parts may lie in each
+// other.
+const LARGEST_TYPE = 1_000_000
+const DEEPEST = 100
+// A table's first elements are laid out when a module is compiled.
+const LARGEST_TABLE = 1 << 20
+
+// The numbers of values that a function, or a block, takes and gives.
+value Arity(takes: Int, gives: Int) {
+    internal get all: Int = takes + gives
+}
+
+// A block that is open: the operands under it, and what a branch to it moves.
+value Open(base: Int, arity: Arity, label: Int)
+
+// Reads `data` up to `end`. A read past the end marks it as broken.
+// `loop end`, and after how many instructions one is put.
+lazy let LOOK: List<u8> = [0x03, 0x40, 0x0b]
+const LOOK_EVERY: Int = 4096
+
+// A part of what is written: bytes of the file, new ones, or an inner part.
+value Part(from: Int, to: Int, bytes: List<u8>?, inner: Out?)
+
+// The file as it is compiled, in parts.
+class Out(let data: Bytes) {
+    var parts: List<Part> = []
+    var size: Int = 0
+    internal var changed: Bool = false
+
+    internal fun keep(from: Int, to: Int) {
+        if to > from {
+            parts.add(Part(from, to, null, null))
+            size += to - from
+        }
+    }
+
+    internal fun put(bytes: List<u8>) {
+        parts.add(Part(0, 0, bytes, null))
+        size += bytes.count
+        changed = true
+    }
+
+    // What `inner` holds, with its size before it, and `id` before that.
+    internal fun section(id: Int?, inner: Out) {
+        var head: List<u8> = []
+        if id != null {
+            head.add(u8(id))
+        }
+        var n = inner.size
+        while n >= 128 {
+            head.add(u8(n & 127 | 128))
+            n = n >> 7
+        }
+        head.add(u8(n))
+        parts.add(Part(0, 0, head, null))
+        parts.add(Part(0, 0, null, inner))
+        size += head.count + inner.size
+        changed = changed or inner.changed
+    }
+
+    internal fun bytes(): Bytes {
+        let all = ByteBuffer(size)
+        write(all)
+        return all.toBytes()
+    }
+
+    fun write(all: ByteBuffer) {
+        for p in parts {
+            for b in p.bytes ?? [] {
+                all.add(b)
+            }
+            p.inner?.write(all)
+            if p.to > p.from {
+                all.addBytes(data.slice(p.from, p.to))
+            }
+        }
+    }
+}
+
+class Reader(internal let data: Bytes, internal var at: Int, internal let end: Int) {
+    internal var broken: Bool = false
+
+    internal get more: Bool = at < end and not broken
+
+    internal fun byte(): Int {
+        if at >= end {
+            broken = true
+            return 0
+        }
+        at += 1
+        return Int(data[at - 1])
+    }
+
+    // An unsigned number, of at most ten bytes.
+    internal fun number(): Int {
+        let first = byte()
+        if first < 128 {
+            return first
+        }
+        var n = first & 127
+        var shift = 7
+        while true {
+            let b = byte()
+            if shift < 63 {
+                n = n | (b & 127) << shift
+            }
+            if b < 128 {
+                return n
+            }
+            shift += 7
+            if shift >= 70 {
+                broken = true
+                return 0
+            }
+        }
+    }
+
+    internal fun skip(n: Int) {
+        if n < 0 or n > end - at {
+            broken = true
+            at = end
+        } else {
+            at += n
+        }
+    }
+
+    // A number that says nothing about the work.
+    internal fun pass() {
+        _ = number()
+    }
+
+    internal fun name() {
+        skip(number())
+    }
+
+    internal fun text(): String {
+        let n = number()
+        let from = at
+        skip(n)
+        return if broken { "" } else { data.slice(from, at).decodeUtf8() ?? "" }
+    }
+
+    // The byte that `byte` gives, which stays; 0 at the end.
+    internal get next: Int = if at < end { Int(data[at]) } else { 0 }
+
+    // The type of a value, whose name may be a number of a type.
+    internal fun type() {
+        let b = byte()
+        if b == 0x63 or b == 0x64 {
+            _ = number()
+        } else if b < 0x40 or b > 0x7f {
+            broken = true
+        }
+    }
+}
+
+// A component that is being read, or the type of one, or of an instance: the
+// sizes of the types and of the functions' types that it has named so far,
+// and what each component inside it costs when it is started.
+class Level(internal let above: Level?, internal let depth: Int = 0) {
+    internal var components: List<Int> = []
+    internal var types: List<Int> = []
+    internal var functions: List<Int> = []
+    // What starting it costs.
+    internal var cost: Int = 0
+
+    internal fun has(sort: Int, i: Int): Int? = match sort {
+        1 -> functions.getOrNull(i)
+        3 -> types.getOrNull(i)
+        4 -> components.getOrNull(i)
+        _ -> 1
+    }
+
+    internal fun add(sort: Int, size: Int) {
+        match sort {
+            1 -> functions.add(size)
+            3 -> types.add(size)
+            4 -> components.add(size)
+            _ -> {}
+        }
+    }
+
+    internal fun charge(n: Int) {
+        cost = cost.saturatingAdd(n)
+    }
+}
+
+internal class Scan(let data: Bytes, let most: Int) {
+    var work: Int = 0
+    // The largest type under each name that anything in the file exports: an
+    // alias says only the name.
+    var named: Map<String, Int> = [:]
+
+    // The component as it is to be compiled, or why it is refused.
+    internal static fun checked(data: Bytes, most: Int): Result<Bytes, Refusal> {
+        // Anything else than a component is for Wasmtime to refuse.
+        if data.count < 8 or data[4] != 13 or data[6] != 1 {
+            return Ok(data)
+        }
+        let s = Scan(data, most)
+        let out = Out(data)
+        s.spend(s.component(Reader(data, 0, data.count), null, out)?)?
+        return Ok(if out.changed { out.bytes() } else { data })
+    }
+
+    internal fun spend(n: Int): Result<Unit, Refusal> {
+        work = work.saturatingAdd(n)
+        return if work > most { Err(Refusal("compiling it takes more than $most steps, the `most` that is allowed")) } else { Ok(()) }
+    }
+
+    internal fun unknown(r: Reader, what: String): Refusal = Refusal("$what at byte ${r.at} cannot be read")
+
+    // Counts a component, and gives what starting it costs.
+    fun component(r: Reader, above: Level?, out: Out): Result<Int, Refusal> {
+        let level = inside(above)?
+        let head = r.at
+        r.skip(8)
+        out.keep(head, r.at)
+        while r.more {
+            let begin = r.at
+            let id = r.byte()
+            let size = r.number()
+            let from = r.at
+            r.skip(size)
+            if r.broken {
+                return Err(unknown(r, "a section"))
+            }
+            let part = Reader(data, from, from + size)
+            spend(size)?
+            if id == 1 or id == 4 {
+                let inner = Out(data)
+                if id == 1 {
+                    module(part, inner)?
+                } else {
+                    level.add(4, component(part, level, inner)?)
+                }
+                if inner.changed {
+                    out.section(id, inner)
+                } else {
+                    out.keep(begin, r.at)
+                }
+                continue
+            }
+            out.keep(begin, r.at)
+            if id != 0 {
+                level.charge(size * 4)
+                if id >= 5 and id != 9 {
+                    let count = part.number()
+                    for _ in 0..<count {
+                        if not part.more {
+                            break
+                        }
+                        match id {
+                            5 -> instance(part, level)?
+                            6 -> alias(part, level)?
+                            7 -> level.add(3, type(part, level)?)
+                            8 -> canonical(part, level)?
+                            10 -> needed(part, level)?
+                            11 -> offered(part, level)?
+                            _ -> return Err(unknown(part, "a section"))
+                        }
+                    }
+                    if part.broken {
+                        return Err(unknown(part, "a section"))
+                    }
+                }
+            }
+        }
+        return Ok(level.cost)
+    }
+
+    fun inside(above: Level?): Result<Level, Refusal> {
+        let depth = (above?.depth ?? 0) + 1
+        return if depth > DEEPEST { Err(Refusal("its parts lie in each other more than $DEEPEST deep")) } else { Ok(Level(above, depth)) }
+    }
+
+    // What an index names; nothing passes that was not counted.
+    fun known(r: Reader, level: Level, sort: Int, i: Int): Result<Int, Refusal> = Ok(level.has(sort, i) ?? return Err(unknown(r, "an index")))
+
+    // The kind of thing that is named.
+    fun sorted(r: Reader): Result<Int, Refusal> {
+        let sort = r.byte()
+        if sort == 0 {
+            r.pass()
+        }
+        return if sort > 5 { Err(unknown(r, "a name")) } else { Ok(sort) }
+    }
+
+    // A component whose cost is not known when the file is read.
+    fun passed(): Result<Unit, Refusal> = Err(Refusal("it is given a component to start, whose size is not known"))
+
+    fun instance(r: Reader, level: Level): Result<Unit, Refusal> {
+        let starts = r.byte() == 0
+        if starts {
+            level.charge(known(r, level, 4, r.number())?)
+            // Parts that start each other twice double at each level.
+            if level.cost > most {
+                return spend(level.cost)
+            }
+        }
+        let count = r.number()
+        for _ in 0..<count {
+            if not r.more {
+                break
+            }
+            let name = r.text()
+            let sort = sorted(r)?
+            let i = r.number()
+            if sort == 4 {
+                return passed()
+            }
+            if not starts {
+                call(name, known(r, level, sort, i)?)
+            }
+        }
+        return Ok(())
+    }
+
+    // Notes the size of the type that `name` exports.
+    fun call(name: String, size: Int) {
+        named[name] = max(named[name] ?? 0, size)
+    }
+
+    fun alias(r: Reader, level: Level): Result<Unit, Refusal> {
+        let sort = sorted(r)?
+        match r.byte() {
+            0 | 1 -> {
+                r.pass()
+                let name = r.text()
+                if sort == 4 {
+                    return passed()
+                }
+                level.add(sort, named[name] ?? LARGEST_TYPE)
+            }
+            2 -> {
+                var up = r.number()
+                let i = r.number()
+                var at: Level? = level
+                while up > 0 and at != null {
+                    at = at?.above
+                    up -= 1
+                }
+                level.add(sort, known(r, at ?? return Err(unknown(r, "an alias")), sort, i)?)
+            }
+            _ -> return Err(unknown(r, "an alias"))
+        }
+        return Ok(())
+    }
+
+    fun needed(r: Reader, level: Level): Result<Unit, Refusal> {
+        _ = nameOf(r)?
+        let (sort, size) = described(r, level)?
+        if sort == 4 {
+            return passed()
+        }
+        level.add(sort, size)
+        return Ok(())
+    }
+
+    fun offered(r: Reader, level: Level): Result<Unit, Refusal> {
+        let name = nameOf(r)?
+        let sort = sorted(r)?
+        var size = known(r, level, sort, r.number())?
+        if sort == 4 {
+            return passed()
+        }
+        if r.byte() == 1 {
+            let (_, declared) = described(r, level)?
+            size = max(size, declared)
+        }
+        call(name, size)
+        level.add(sort, size)
+        return Ok(())
+    }
+
+    fun nameOf(r: Reader): Result<String, Refusal> = if r.byte() > 1 { Err(unknown(r, "a name")) } else { Ok(r.text()) }
+
+    // What an import or an export is, and the size of its type.
+    fun described(r: Reader, level: Level): Result<(Int, Int), Refusal> {
+        let sort = sorted(r)?
+        return Ok((sort, match sort {
+            1 -> known(r, level, 3, r.number())?
+            2 -> value(r, level)?
+            3 -> if r.byte() == 0 { known(r, level, 3, r.number())? } else { 1 }
+            _ -> {
+                r.pass()
+                1
+            }
+        }))
+    }
+
+    // Functions that pass between a core module and the component: the code
+    // for each follows the whole type, shared parts again and again.
+    fun canonical(r: Reader, level: Level): Result<Unit, Refusal> {
+        match r.byte() {
+            0 -> {
+                r.pass()
+                r.pass()
+                options(r)?
+                level.add(1, known(r, level, 3, r.number())?)
+            }
+            1 -> {
+                r.pass()
+                level.charge(known(r, level, 1, r.number())?)
+                options(r)?
+            }
+            2 | 3 | 4 -> r.pass()
+            _ -> return Err(Refusal(NOT_SIMPLE))
+        }
+        return Ok(())
+    }
+
+    fun options(r: Reader): Result<Unit, Refusal> {
+        let count = r.number()
+        for _ in 0..<count {
+            if not r.more {
+                break
+            }
+            match r.byte() {
+                0 | 1 | 2 -> {}
+                3 | 4 | 5 -> r.pass()
+                _ -> return Err(Refusal(NOT_SIMPLE))
+            }
+        }
+        return Ok(())
+    }
+
+    // The size of a type of values: how many parts it has when each is
+    // written out where it is used.
+    fun value(r: Reader, level: Level): Result<Int, Refusal> {
+        let b = r.next
+        if b == 0x64 or b >= 0x73 and b <= 0x7f {
+            r.pass()
+            return Ok(1)
+        }
+        return known(r, level, 3, r.number())
+    }
+
+    fun type(r: Reader, level: Level): Result<Int, Refusal> {
+        let kind = r.next
+        if kind >= 0x73 or kind == 0x64 {
+            return value(r, level)
+        }
+        r.pass()
+        var size = 1
+        match kind {
+            0x72 | 0x71 | 0x6f | 0x40 -> {
+                let count = r.number()
+                for _ in 0..<count {
+                    if not r.more {
+                        break
+                    }
+                    if kind != 0x6f {
+                        r.name()
+                    }
+                    if kind != 0x71 or r.byte() == 1 {
+                        size = size.saturatingAdd(value(r, level)?)
+                    }
+                    if kind == 0x71 {
+                        r.pass()
+                        size += 1
+                    }
+                }
+                if kind == 0x40 {
+                    // A result, or none in two bytes.
+                    if r.byte() == 0 {
+                        size = size.saturatingAdd(value(r, level)?)
+                    } else {
+                        r.pass()
+                    }
+                }
+            }
+            0x70 | 0x6b -> {
+                size += value(r, level)?
+            }
+            0x6e | 0x6d -> {
+                let count = r.number()
+                for _ in 0..<count {
+                    if not r.more {
+                        break
+                    }
+                    r.name()
+                    size += 1
+                }
+            }
+            0x6a -> {
+                for _ in 0..<2 {
+                    if r.byte() == 1 {
+                        size = size.saturatingAdd(value(r, level)?)
+                    }
+                }
+            }
+            0x69 | 0x68 -> r.pass()
+            0x3f -> {
+                r.pass()
+                if r.byte() == 1 {
+                    r.pass()
+                }
+            }
+            0x41 | 0x42 -> {
+                let inner = inside(level)?
+                let count = r.number()
+                for _ in 0..<count {
+                    if not r.more {
+                        break
+                    }
+                    match r.byte() {
+                        1 -> inner.add(3, type(r, inner)?)
+                        2 -> alias(r, inner)?
+                        3 -> {
+                            _ = nameOf(r)?
+                            let (sort, n) = described(r, inner)?
+                            inner.add(sort, n)
+                        }
+                        4 -> {
+                            let name = nameOf(r)?
+                            let (sort, n) = described(r, inner)?
+                            call(name, n)
+                            inner.add(sort, n)
+                        }
+                        _ -> return Err(Refusal(NOT_SIMPLE))
+                    }
+                }
+            }
+            _ -> return Err(Refusal(NOT_SIMPLE))
+        }
+        return Ok(size)
+    }
+
+    // ------------------------------------------------------ core modules
+
+    internal fun module(r: Reader, out: Out): Result<Unit, Refusal> {
+        let head = r.at
+        r.skip(8)
+        out.keep(head, r.at)
+        var types: List<Arity> = []
+        // The type of each function, those that are imported first, and of
+        // each tag.
+        var functions: List<Int> = []
+        var tags: List<Int> = []
+        var imported = 0
+        while r.more {
+            let begin = r.at
+            let id = r.byte()
+            let size = r.number()
+            let from = r.at
+            r.skip(size)
+            if r.broken {
+                return Err(unknown(r, "a section"))
+            }
+            let part = Reader(data, from, from + size)
+            if id == 0 and part.text().startsWith("metadata.code.") {
+                // Hints, about places in the code that move.
+                out.changed = true
+                continue
+            }
+            if id != 10 {
+                out.keep(begin, r.at)
+            }
+            if id < 1 or id > 4 and id != 10 and id != 13 {
+                continue
+            }
+            let count = part.number()
+            let code = Out(data)
+            code.keep(from, part.at)
+            for i in 0..<count {
+                if not part.more {
+                    break
+                }
+                match id {
+                    1 -> types.add(functionType(part)?)
+                    2 -> {
+                        part.name()
+                        part.name()
+                        match part.byte() {
+                            0 -> functions.add(part.number())
+                            1 -> spend(table(part))?
+                            2 -> {
+                                _ = limits(part)
+                            }
+                            3 -> {
+                                part.type()
+                                _ = part.byte()
+                            }
+                            4 -> {
+                                _ = part.byte()
+                                tags.add(part.number())
+                            }
+                            _ -> return Err(unknown(part, "an import"))
+                        }
+                        imported = functions.count
+                    }
+                    3 -> functions.add(part.number())
+                    4 -> {
+                        // One with a value to begin with has it as an
+                        // expression, up to its end.
+                        if part.at < part.end and part.data[part.at] == 0x40 {
+                            return Err(Refusal(NOT_SIMPLE))
+                        }
+                        spend(table(part))?
+                    }
+                    13 -> {
+                        _ = part.byte()
+                        tags.add(part.number())
+                    }
+                    _ -> {
+                        let length = part.number()
+                        let start = part.at
+                        part.skip(length)
+                        if part.broken {
+                            break
+                        }
+                        let f = functions.getOrNull(imported + i) ?? return Err(unknown(part, "a function"))
+                        let arity = types.getOrNull(f) ?? return Err(unknown(part, "a function"))
+                        let body = Out(data)
+                        Body(self, Reader(data, start, start + length), types, functions, tags, body).count(arity)?
+                        code.section(null, body)
+                    }
+                }
+            }
+            if part.broken {
+                return Err(unknown(part, "a section"))
+            }
+            if id == 10 {
+                // What is left over is for Wasmtime to refuse.
+                code.keep(part.at, part.end)
+                out.section(id, code)
+            }
+        }
+        return Ok(())
+    }
+
+    internal fun functionType(r: Reader): Result<Arity, Refusal> {
+        if r.byte() != 0x60 {
+            return Err(Refusal(NOT_SIMPLE))
+        }
+        let takes = r.number()
+        for _ in 0..<takes {
+            if not r.more {
+                break
+            }
+            r.type()
+        }
+        let gives = r.number()
+        for _ in 0..<gives {
+            if not r.more {
+                break
+            }
+            r.type()
+        }
+        return if r.broken { Err(unknown(r, "a type")) } else { Ok(Arity(takes, gives)) }
+    }
+
+    // What the first elements of a table cost.
+    internal fun table(r: Reader): Int {
+        r.type()
+        return min(limits(r), LARGEST_TABLE) / 8
+    }
+
+    // The smallest size of a table or a memory.
+    internal fun limits(r: Reader): Int {
+        let flags = r.byte()
+        let least = r.number()
+        if flags & 1 != 0 {
+            r.pass()
+        }
+        if flags & 8 != 0 {
+            r.pass()
+        }
+        return least
+    }
+}
+
+const NOT_SIMPLE = "it uses what only the optimizing compiler takes: load it with `optimized`, if you trust its maker"
+
+// ------------------------------------------------------- function bodies
+
+// Follows the instructions of a function as the compiler does, with the
+// number of operands on the stack: a call moves its arguments and results, a
+// branch what its block gives, and many instructions look at every operand
+// that waits.
+class Body(let scan: Scan, let r: Reader, let types: List<Arity>, let functions: List<Int>, let tags: List<Int>, let out: Out) {
+    var blocks: List<Open> = []
+    var depth: Int = 0
+    var base: Int = 0
+    var work: Int = FUNCTION
+    var deepest: Int = 0
+    // How far the code is in `out`, and how many instructions came since the
+    // last look at the time.
+    var kept: Int = r.at
+    var straight: Int = 0
+
+    internal fun count(arity: Arity): Result<Unit, Refusal> {
+        for _ in 0..<r.number() {
+            if not r.more {
+                break
+            }
+            work = work.saturatingAdd(r.number())
+            r.type()
+        }
+        blocks.add(Open(0, arity, arity.gives))
+        work += arity.all
+        while r.more {
+            if straight >= LOOK_EVERY {
+                look(r.at)
+            }
+            straight += 1
+            let op = r.byte()
+            work += 1 + (depth >> 6)
+            if op >= 0x45 and op <= 0xc4 {
+                depth += EFFECTS[op - 0x45]
+            } else {
+                step(op)?
+            }
+            if depth < base {
+                // After a jump nothing is known, and nothing is needed.
+                depth = base
+            }
+            if work > 100_000 {
+                scan.spend(work)?
+                work = 0
+            }
+        }
+        if r.broken {
+            return Err(scan.unknown(r, "an instruction"))
+        }
+        out.keep(kept, r.at)
+        return scan.spend(work)
+    }
+
+    // Puts a look at the time before the instruction at `at`.
+    fun look(at: Int) {
+        out.keep(kept, at)
+        out.put(LOOK)
+        kept = at
+        straight = 0
+        // The compiler saves what the function holds before each loop.
+        work += BLOCK + depth
+    }
+
+    internal fun step(op: Int): Result<Unit, Refusal> {
+        match op {
+            0x00 | 0x0a | 0x0f -> {
+                work += blocks[0].arity.gives
+                depth = base
+            }
+            0x01 -> {}
+            0x02 | 0x03 -> open(op == 0x03)?
+            0x04 -> {
+                depth -= 1
+                open(false)?
+            }
+            0x05 -> {
+                let b = blocks.last ?? return Ok(())
+                work += b.arity.all
+                depth = b.base + b.arity.takes
+            }
+            0x0b -> {
+                let b = blocks.removeLast() ?? return Ok(())
+                work += b.arity.gives
+                depth = b.base + b.arity.gives
+                base = blocks.last?.base ?? 0
+            }
+            0x0c -> {
+                branch(r.number())?
+                depth = base
+            }
+            0x0d -> {
+                depth -= 1
+                branch(r.number())?
+            }
+            0x0e -> {
+                for _ in 0..r.number() {
+                    if not r.more {
+                        break
+                    }
+                    branch(r.number())?
+                }
+                depth = base
+            }
+            0x08 -> {
+                move(tags.getOrNull(r.number()))?
+                depth = base
+            }
+            0x10 -> move(functions.getOrNull(r.number()))?
+            0x12 -> {
+                move(functions.getOrNull(r.number()))?
+                depth = base
+            }
+            0x11 | 0x13 -> {
+                depth -= 1
+                move(r.number())?
+                r.pass()
+                if op == 0x13 {
+                    depth = base
+                }
+            }
+            0x14 | 0x15 -> {
+                depth -= 1
+                move(r.number())?
+                if op == 0x15 {
+                    depth = base
+                }
+            }
+            0x1a -> {
+                depth -= 1
+            }
+            0x1b -> {
+                depth -= 2
+            }
+            0x1c -> {
+                if r.number() != 1 {
+                    return refused()
+                }
+                r.type()
+                depth -= 2
+            }
+            0x1f -> {
+                open(false)?
+                for _ in 0..<r.number() {
+                    if not r.more {
+                        break
+                    }
+                    if r.byte() < 2 {
+                        move(tags.getOrNull(r.number()))?
+                    }
+                    branch(r.number())?
+                }
+                // What the tags moved stays on no stack.
+                let b = blocks.last ?? return Ok(())
+                depth = base + b.arity.takes
+            }
+            0x20 | 0x23 | 0xd2 -> {
+                r.pass()
+                depth += 1
+            }
+            0x21 | 0x24 -> {
+                r.pass()
+                depth -= 1
+            }
+            0x22 | 0x25 | 0x40 -> r.pass()
+            0x26 -> {
+                r.pass()
+                depth -= 2
+            }
+            0x3f | 0x41 | 0x42 -> {
+                r.pass()
+                depth += 1
+            }
+            0x43 -> {
+                r.skip(4)
+                depth += 1
+            }
+            0x44 -> {
+                r.skip(8)
+                depth += 1
+            }
+            0xd0 -> {
+                r.pass()
+                depth += 1
+            }
+            0xd1 | 0xd4 -> {}
+            0xd3 -> {
+                depth -= 1
+            }
+            0xd5 | 0xd6 -> branch(r.number())?
+            0xfc -> bulk()?
+            0xfd -> vector()?
+            0xfe -> {
+                if r.number() == 3 {
+                    _ = r.byte()
+                } else {
+                    place()
+                }
+            }
+            _ -> {
+                if op < 0x28 or op > 0x3e {
+                    return refused()
+                }
+                place()
+                if op >= 0x36 {
+                    depth -= 2
+                }
+            }
+        }
+        return Ok(())
+    }
+
+    internal fun refused(): Result<Unit, Refusal> = Err(Refusal(NOT_SIMPLE))
+
+    // Where in a memory: the alignment, the memory if not the first, and how
+    // far from the address.
+    internal fun place() {
+        if r.number() & 64 != 0 {
+            r.pass()
+        }
+        r.pass()
+    }
+
+    // The block type is no result, one result, or a type's number.
+    internal fun open(loops: Bool): Result<Unit, Refusal> {
+        let b = if r.at < r.end { Int(r.data[r.at]) } else { 0 }
+        var arity = Arity(0, 0)
+        if b == 0x40 {
+            _ = r.byte()
+        } else if b > 0x40 and b < 0x80 {
+            r.type()
+            arity = Arity(0, 1)
+        } else {
+            arity = types.getOrNull(r.number()) ?? return Err(scan.unknown(r, "a block"))
+        }
+        work += arity.all
+        base = max(depth - arity.takes, base)
+        blocks.add(Open(base, arity, if loops { arity.takes } else { arity.gives }))
+        depth = base + arity.takes
+        if blocks.count > deepest {
+            deepest = blocks.count
+            work += BLOCK
+        }
+        return Ok(())
+    }
+
+    internal fun branch(up: Int): Result<Unit, Refusal> {
+        let b = blocks.getOrNull(blocks.count - 1 - up) ?? return Err(scan.unknown(r, "a branch"))
+        work += 1 + b.label
+        return Ok(())
+    }
+
+    // A call of a function of the type `t`.
+    internal fun move(t: Int?): Result<Unit, Refusal> {
+        let a = types.getOrNull(t ?? -1) ?? return Err(scan.unknown(r, "a call"))
+        work += 2 * a.all
+        depth = max(depth - a.takes, base) + a.gives
+        return Ok(())
+    }
+
+    internal fun bulk(): Result<Unit, Refusal> {
+        let at = r.at - 1
+        let op = r.number()
+        if op >= 8 and op <= 17 {
+            look(at)
+        }
+        match op {
+            0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 21 | 22 -> {}
+            8 | 10 | 12 | 14 -> {
+                r.pass()
+                r.pass()
+                depth -= 3
+            }
+            9 | 13 -> r.pass()
+            11 | 17 -> {
+                r.pass()
+                depth -= 3
+            }
+            15 -> {
+                r.pass()
+                depth -= 1
+            }
+            16 -> {
+                r.pass()
+                depth += 1
+            }
+            19 | 20 -> {
+                depth -= 2
+            }
+            _ -> return refused()
+        }
+        return Ok(())
+    }
+
+    internal fun vector(): Result<Unit, Refusal> {
+        let op = r.number()
+        match {
+            op <= 11 or op == 92 or op == 93 -> {
+                place()
+                if op == 11 {
+                    depth -= 2
+                }
+            }
+            op == 12 -> {
+                r.skip(16)
+                depth += 1
+            }
+            op == 13 -> {
+                r.skip(16)
+                depth -= 1
+            }
+            op >= 21 and op <= 34 -> r.skip(1)
+            op >= 84 and op <= 91 -> {
+                place()
+                r.skip(1)
+                depth -= if op < 88 then 1 else 2
+            }
+            // The others take one operand to three, and give one: as if each
+            // took one, which counts too many operands and never too few.
+            op < 256 -> {}
+            else -> return refused()
+        }
+        return Ok(())
+    }
+}
+
+// How many operands more there are after each instruction from 0x45 to 0xc4.
+const EFFECTS: List<Int> = effects()
+
+fun effects(): List<Int> {
+    var out: List<Int> = []
+    for op in 0x45..0xc4 {
+        let one = op == 0x45 or op == 0x50 or op >= 0x67 and op <= 0x69 or op >= 0x79 and op <= 0x7b or op >= 0x8b and op <= 0x91 or op >= 0x99 and op <= 0x9f or op >= 0xa7
+        out.add(if one then 0 else -1)
+    }
+    return out
+}

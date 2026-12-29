@@ -33,6 +33,7 @@ internal fun migrateCommand(args: List<String>): Int {
     let done = match action {
         "kit"     -> kitAction(args)
         "profile" -> profileAction(args)
+        "checks"  -> checksAction(args)
         else      -> migrateProgram(args)
     }
     match done {
@@ -78,7 +79,7 @@ fun migrateWords(args: List<String>, names: List<String>, usage: String): Result
     return Ok(words)
 }
 
-fun asciiLower(text: String): String {
+internal fun asciiLower(text: String): String {
     var out: List<u8> = []
     var i = 0
     while i < text.byteCount {
@@ -170,6 +171,28 @@ fun kitListed(dir: String, shown: String): Result<List<String>, String> {
     let names = fs.list(dir).ok() ?? return Err("the porting kit is read beside the standard library, and `$shown` is not there ($dir): run `dovyc` with the `std` of a Dovy repository or installation")
     let ordered = names.sorted()
     return Ok(ordered)
+}
+
+// `dovyc migrate checks FILES`: the checks of Java tests, in Dovy (19.13).
+fun checksAction(args: List<String>): Result<Int, String> {
+    let usage = "dovyc migrate checks FILES... [--out FILE]"
+    let words = migrateWords(args, ["--out"], usage)?
+    if words.plain.isEmpty {
+        return Err("usage: $usage")
+    }
+    var files: List<(String, String)> = []
+    for p in words.plain {
+        files.add((p, mgRead(p)?))
+    }
+    let (text, summary) = javaTranslated(files)
+    let out = words.options["--out"]
+    if out != null {
+        migrateWrite(fs.writeText(out, text), "cannot write $out")?
+    } else {
+        let _ = fs.stdout().write(text)
+    }
+    printError(summary)
+    return Ok(0)
 }
 
 fun profileAction(args: List<String>): Result<Int, String> {
@@ -596,7 +619,7 @@ fun migrateOptions(args: List<String>): Result<MigrateOptions, String> {
 }
 
 // The lines of a text, without their ends; a last empty line is none.
-fun mgLines(text: String): List<String> {
+internal fun mgLines(text: String): List<String> {
     var out: List<String> = []
     for line in text.split("\n") {
         out.add(if line.endsWith("\r") then line.__slice(0, line.byteCount - 1) else line)
@@ -610,9 +633,9 @@ fun mgLines(text: String): List<String> {
     return out
 }
 
-fun mgBlank(b: Int): Bool = b == 0x20 or b == 0x0A or b == 0x0D or b == 0x09 or b == 0x0B or b == 0x0C
+internal fun mgBlank(b: Int): Bool = b == 0x20 or b == 0x0A or b == 0x0D or b == 0x09 or b == 0x0B or b == 0x0C
 
-fun mgTrimEnd(text: String): String {
+internal fun mgTrimEnd(text: String): String {
     var end = text.byteCount
     while end > 0 and mgBlank(text.__byte(end - 1)) {
         end -= 1
@@ -641,7 +664,7 @@ fun mgTrimNewlines(text: String): String {
     return text.__slice(start, end)
 }
 
-fun mgWordByte(b: Int): Bool = (b >= 0x30 and b <= 0x39) or (b >= 0x41 and b <= 0x5A) or (b >= 0x61 and b <= 0x7A) or b == 0x5F
+internal fun mgWordByte(b: Int): Bool = (b >= 0x30 and b <= 0x39) or (b >= 0x41 and b <= 0x5A) or (b >= 0x61 and b <= 0x7A) or b == 0x5F
 
 fun mgLastIndex(text: String, needle: String): Int {
     var found = -1
@@ -654,7 +677,7 @@ fun mgLastIndex(text: String, needle: String): Int {
 }
 
 // How many times `needle` is in `text`, one after the other.
-fun mgCount(text: String, needle: String): Int {
+internal fun mgCount(text: String, needle: String): Int {
     var n = 0
     var at = text.__find(needle, 0)
     while at >= 0 {
@@ -677,7 +700,7 @@ fun mgFileName(path: String): String {
     return path.__slice(start, end)
 }
 
-fun mgRead(path: String): Result<String, String> = match fs.readText(path) {
+internal fun mgRead(path: String): Result<String, String> = match fs.readText(path) {
     Ok(t)  -> Ok(t)
     Err(e) -> Err("cannot read $path: ${e.message}")
 }

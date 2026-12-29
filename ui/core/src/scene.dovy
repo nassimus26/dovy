@@ -9,9 +9,11 @@
 //
 // Two renderers draw it with one set of rules: this file's reference
 // rasterizer (the pixels of tests, of the CPU, and of back ends that have
-// no scene pipeline: they draw this image as a picture), and the Vulkan
-// back end's scene pipeline (`ui/vulkan/shaders/scene.vert`,
-// `scene.frag`), which mirrors it line for line. Both take their
+// no scene pipeline: they draw this image as a picture), and the scene
+// pipelines of Vulkan, Metal and Direct3D 12. Their shader is written once
+// (`ui/vulkan/shaders/scene.vert`, `scene.frag`, from which
+// `port_scene.py` writes the other two) and mirrors this file line for
+// line. Both take their
 // vertices from `SceneMesh.gpuVertices`, where a line becomes a quad of
 // two triangles widened on the screen, so lines are drawn the same way
 // too. Shading is done in linear light: unlit, Lambert, or Cook-Torrance

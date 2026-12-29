@@ -32,6 +32,15 @@ pub enum TlsMode {
     Prefer
     // Always: a server without TLS is an error.
     Require
+
+    // The mode that the `sslmode` of an address or of `psycopg` names.
+    // TLS always checks the server's certificate and its name.
+    pub static fun named(sslmode: String): Result<TlsMode, DbError> = match sslmode {
+        "disable"                               -> Ok(TlsMode.Disable)
+        "allow" | "prefer"                      -> Ok(TlsMode.Prefer)
+        "require" | "verify-ca" | "verify-full" -> Ok(TlsMode.Require)
+        else                                    -> Err(driverError("`$sslmode` is no `sslmode`"))
+    }
 }
 
 // Where and how to connect.
@@ -61,11 +70,7 @@ pub value Config(
         let q = rest.indexOf("?")
         if q != null {
             for pair in rest.slice(StrIndex(q.byte + 1)).split("&") {
-                if pair == "sslmode=disable" {
-                    mode = TlsMode.Disable
-                } else if ["sslmode=require", "sslmode=verify-ca", "sslmode=verify-full"].contains(pair) {
-                    mode = TlsMode.Require
-                }
+                mode = tlsAsked(pair)? ?? mode
             }
             rest = rest.slice(StrIndex(0), q)
         }
@@ -95,7 +100,7 @@ pub value Config(
         if colon != null {
             host = rest.slice(StrIndex(0), colon)
             port = rest.slice(StrIndex(colon.byte + 1)).toInt() ?? return Err(
-                DbError(DbErrorKind.Driver, "`$text` has no valid port"),
+                DbError(DbErrorKind.Driver, "the address has no valid port"),
             )
         }
         if host == "" {
@@ -105,6 +110,32 @@ pub value Config(
             Config(host, port, user, password, if database == "" { user } else { database }, mode),
         )
     }
+}
+
+// What a setting of an address says of TLS, or null when it speaks of
+// something else. A mode that is misspelled, or said as another driver has
+// it, is an error: read as "when the server offers it", the password could
+// go out in the clear.
+fun tlsAsked(pair: String): Result<TlsMode?, DbError> {
+    let name = pair.split("=")[0]
+    if name == "sslmode" {
+        return Ok(TlsMode.named(pair.drop(8))?)
+    }
+    if [
+        "sslmode",
+        "ssl",
+        "tls",
+        "usessl",
+        "requiressl",
+        "requiretls",
+    ].contains(name.lower().replace("_", "").replace("-", "")) {
+        return Err(
+            driverError(
+                "`$name` is no setting of this driver: write `sslmode=verify-full` for TLS",
+            ),
+        )
+    }
+    return Ok(null)
 }
 
 // A message sent with `NOTIFY` on a channel this connection listens to.
@@ -398,9 +429,9 @@ pub class Connection(internal transport: Transport, internal config: Config) : C
             }
             let q = if at < queued.count { queued[at] } else { Queued("", "", false, []) }
             match m.type {
-                '1'  -> {
+                '1'       -> {
                 }
-                't'  -> {
+                't'       -> {
                     let count = f.int16()
                     var ps: List<Int> = []
                     var i = 0
@@ -410,7 +441,7 @@ pub class Connection(internal transport: Transport, internal config: Config) : C
                     }
                     parameterTypes[q.sqlText] = ps
                 }
-                'T'  -> {
+                'T'       -> {
                     let count = f.int16()
                     var ts: List<Int> = []
                     var ns: List<String> = []
@@ -430,13 +461,13 @@ pub class Connection(internal transport: Transport, internal config: Config) : C
                     columnTypes[q.sqlText] = ts
                     columnNames[q.sqlText] = ns
                 }
-                'n'  -> {
+                'n'       -> {
                     columnTypes[q.sqlText] = []
                     columnNames[q.sqlText] = []
                 }
-                '2'  -> {
+                '2'       -> {
                 }
-                'D'  -> {
+                'D'       -> {
                     let count = f.int16()
                     var row: List<SqlValue> = []
                     var i = 0
@@ -462,9 +493,9 @@ pub class Connection(internal transport: Transport, internal config: Config) : C
                     at += 1
                     started = false
                 }
-                's'  -> {
+                's'       -> {
                 }
-                'E'  -> {
+                'E'       -> {
                     if failure == null {
                         failure = serverError(m.body)
                     }
@@ -480,14 +511,14 @@ pub class Connection(internal transport: Transport, internal config: Config) : C
                     }
                     at = queued.count
                 }
-                'N'  -> {
+                'N'       -> {
                 }
-                'S'  -> {
+                'S'       -> {
                     let pname = f.cstring()
                     parameters[pname] = f.cstring()
                 }
-                'A'  -> waiting.add(notification(f))
-                'Z'  -> {
+                'A'       -> waiting.add(notification(f))
+                'Z'       -> {
                     inTransaction = f.byte() != 73
                     let e = failure
                     if e != null {
@@ -495,7 +526,7 @@ pub class Connection(internal transport: Transport, internal config: Config) : C
                     }
                     return Ok(done)
                 }
-                else -> {
+                else      -> {
                     transport.broken = true
                     return Err(driverError("unexpected message `${m.type}`"))
                 }
@@ -726,7 +757,7 @@ fun binaryParameter(v: SqlValue, oid: Int): Bytes? {
             }
             out.add(u8(if b { 1 } else { 0 }))
         }
-        else -> return null
+        else                -> return null
     }
     return out.toBytes()
 }
@@ -897,7 +928,7 @@ fun namesDovyDb(rows: Rows?): Bool? {
     }
     return match rows.rows[0][0] {
         SqlValue.Text(t) -> t.contains("Dovy-DB")
-        else -> false
+        else             -> false
     }
 }
 
@@ -909,7 +940,7 @@ fun execOf(text: String, o: Outcome): Result<Exec, DbError> {
     if o.rows.count > 0 and o.rows.columns.count > 0 {
         match o.rows.rows[0][0] {
             SqlValue.Integer(n) -> { last = n }
-            else -> {}
+            else                -> {}
         }
     }
     return Ok(Exec(o.changed, last))
@@ -964,7 +995,7 @@ pub class PgDriver(pub connection: Connection) : Driver {
 // and Dovy-DB read committed rows at the least, whatever their default.
 fun given(isolation: Isolation): Isolation = match isolation {
     Isolation.Default | Isolation.ReadUncommitted -> Isolation.ReadCommitted
-    else -> isolation
+    else                                          -> isolation
 }
 
 // The statement that begins a transaction at `isolation`. A server without

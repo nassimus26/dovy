@@ -1,0 +1,176 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What a GPU's scene pipeline reads of a frame's 3D scenes, the same for
+// every back end (`ui/vulkan`, `ui/metal`, `ui/d3d12`): a list of floats
+// holding one record a scene (160 floats: projection, eight lights,
+// parameters, the environment) and one a mesh (64: model-view and normal
+// matrices, material, texture), and which vertices to keep on the GPU.
+// `ui/vulkan/shaders/scene.vert` and `scene.frag` say what each float is.
+
+/// The floats of a scene's record, and of a mesh's.
+pub const SCENE_RECORD_FLOATS: Int = 160
+pub const SCENE_MESH_FLOATS: Int = 64
+
+/// The triangle that covers the whole target, in clip space: the
+/// environment's background.
+pub const SCENE_BACKGROUND: SceneMesh = SceneMesh("scene:background", [-1, -1, 0, 3, -1, 0, -1, 3, 0], [0, 1, 2])
+
+/// The key a mesh's vertices are kept under on the GPU: its own, and its
+/// base colour where it has no colours of its own.
+pub fun sceneBuffersKey(m: SceneMesh): String {
+    var k = "${m.key}|${m.lines}"
+    if not m.hasColors {
+        k += "|" + m.baseColor.map { "$it" }.join(",")
+    }
+    return k
+}
+
+/// The records of one frame's scenes.
+pub class SceneRecords {
+    /// The records, one after another.
+    pub var data: List<f32> = []
+    /// Where each scene's record starts in `data`.
+    pub var sceneAt: List<Int> = []
+    /// Where each mesh's record starts, and the key of its vertices, by
+    /// scene.
+    pub var meshAt: List<List<Int>> = []
+    pub var meshKeys: List<List<String>> = []
+    /// For each scene, the record of its environment's background, or -1.
+    pub var backgroundAt: List<Int> = []
+    /// The meshes whose vertices this frame draws, by key.
+    pub var meshes: Map<String, SceneMesh> = [:]
+    /// The size of the target that holds the largest scene, in samples.
+    pub var width: Int = 1
+    pub var height: Int = 1
+
+    /// Writes the records of `scenes`.
+    pub fun build(scenes: List<GpuScene>) {
+        data = []
+        sceneAt = []
+        meshAt = []
+        meshKeys = []
+        backgroundAt = []
+        meshes = [:]
+        width = 1
+        height = 1
+        for gs in scenes {
+            let s = gs.scene
+            let k = s.supersampling
+            let w = (gs.box.x1 - gs.box.x0) * k
+            let h = (gs.box.y1 - gs.box.y0) * k
+            width = max(width, w)
+            height = max(height, h)
+            let start = data.count
+            sceneAt.add(start)
+            for v in s.projection {
+                data.add(v)
+            }
+            // Each light: its direction or, for a point light, its position,
+            // then 1 for a point light; its colour, then its range.
+            for i in 0..<SCENE_MAX_LIGHTS {
+                let l = s.lights.getOrNull(i)
+                for j in 0..<3 {
+                    data.add(if l == null then 0 else if l.isPoint then l.position[j] else l.direction[j])
+                }
+                data.add(if l != null and l.isPoint then 1 else 0)
+                for j in 0..<3 {
+                    data.add(if l != null then l.color[j] else 0)
+                }
+                data.add(l?.range ?? 0)
+            }
+            let shading: f32 = match s.shading {
+                SceneShading.Unlit   -> 0
+                SceneShading.Lambert -> 1
+                SceneShading.Pbr     -> 2
+            }
+            data.add(s.ambient)
+            data.add(shading)
+            data.add(f32(min(s.lights.count, SCENE_MAX_LIGHTS)))
+            data.add(if s.orthographic then 1 else 0)
+            data.add(f32(w))
+            data.add(f32(h))
+            data.add(f32(k))
+            data.add(if s.cullBackFaces then 1 else 0)
+            // 88: the environment, its image in the pictures' texture; 96
+            // its rotation; 112 its irradiance.
+            let env = s.environment
+            let usable = env != null and gs.environmentAt >= 0
+            data.add(if usable then 1 else 0)
+            data.add(f32(max(gs.environmentAt, 0)))
+            data.add(if env != null then f32(env.levels.width) else 1)
+            data.add(if env != null then f32(env.levels.height) else 1)
+            data.add(if env != null then f32(env.levelCount) else 1)
+            data.add(env?.intensity ?? 0)
+            while data.count < start + 96 {
+                data.add(0)
+            }
+            for j in 0..<9 {
+                data.add(env?.rotation?.getOrNull(j) ?? 0)
+            }
+            while data.count < start + 112 {
+                data.add(0)
+            }
+            for j in 0..<27 {
+                data.add(env?.irradiance?.getOrNull(j) ?? 0)
+            }
+            while data.count < start + SCENE_RECORD_FLOATS {
+                data.add(0)
+            }
+            // The environment behind the meshes: a triangle over the whole
+            // target, its record flagged at 48.
+            if usable and s.showEnvironment {
+                meshes[SCENE_BACKGROUND.key] = SCENE_BACKGROUND
+                let bgStart = data.count
+                backgroundAt.add(bgStart)
+                while data.count < bgStart + 48 {
+                    data.add(0)
+                }
+                data.add(1)
+                while data.count < bgStart + SCENE_MESH_FLOATS {
+                    data.add(0)
+                }
+            } else {
+                backgroundAt.add(-1)
+            }
+            var ats: List<Int> = []
+            var keys: List<String> = []
+            for (mi, m) in s.meshes.indexed() {
+                let key = sceneBuffersKey(m)
+                keys.add(key)
+                meshes[key] = m
+                let meshStart = data.count
+                ats.add(meshStart)
+                for v in m.modelView {
+                    data.add(v)
+                }
+                for v in m.normalMatrix {
+                    data.add(v)
+                }
+                for j in 0..<4 {
+                    data.add(m.baseColor.getOrNull(j) ?? 1)
+                }
+                data.add(m.metallic)
+                data.add(m.roughness)
+                data.add(if m.hasNormals then 1 else 0)
+                data.add(if m.lines then 1 else 0)
+                for j in 0..<3 {
+                    data.add(m.emissive.getOrNull(j) ?? 0)
+                }
+                data.add(m.lineWidth)
+                let at = gs.textureAt.getOrNull(mi) ?? -1
+                let t = m.texture
+                let textured = at >= 0 and t != null and m.hasUvs
+                data.add(f32(max(at, 0)))
+                data.add(if t != null then f32(t.width) else 1)
+                data.add(if t != null then f32(t.height) else 1)
+                data.add(if textured then 1 else 0)
+                while data.count < meshStart + SCENE_MESH_FLOATS {
+                    data.add(0)
+                }
+            }
+            meshAt.add(ats)
+            meshKeys.add(keys)
+        }
+    }
+}

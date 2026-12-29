@@ -13,6 +13,7 @@
 import cluster
 import cluster.{Cluster, Faults, Simulation}
 import cluster.consensus.{RaftPeer, RaftConfig}
+import os
 import fs
 import fs.{DiskFaults}
 import dovydb.{Database}
@@ -86,7 +87,7 @@ fun simLeader(servers: List<StreamServer?>, topic: String, partition: Int): Stre
     return null
 }
 
-fun simChaos(seed: Int): String {
+fun simChaos(seed: Int, away: Int = 400): String {
     return deterministic<String>(seed = seed, explore = true) {
         let start = __monotonicNanos()
         var log = List<String>()
@@ -144,8 +145,12 @@ fun simChaos(seed: Int): String {
         }
         sleep(Duration(150000000))
         sim.isolate(2)
-        sleep(Duration(400000000))
+        sleep(Duration(away * 1000000))
+        if away > 2000 {
+            assert not nodes.any({ it.nodes().count == 3 })
+        }
         sim.heal()
+        assert soon({ nodes.all({ it.nodes().count == 3 }) })
         sleep(Duration(200000000))
         // Node 3 crashes, its unsynced writes torn; a new node, 4, joins in
         // its place, and the cluster moves node 3's replicas to it.
@@ -207,8 +212,9 @@ fun simChaos(seed: Int): String {
             assert found.contains(value)
         }
         // A partition led from the node cut off takes writes again once
-        // another replica leads it: only the writes of that gap may fail.
-        assert told.count >= 110
+        // another replica leads it: only the writes of that gap may fail,
+        // two while the node is cut off and those of one election.
+        assert told.count >= 100
         log.add("${told.count} acknowledged, ${maybe.count} unknown, $total read, done at ${(__monotonicNanos() - start) / 1000000}ms")
         for s in now {
             s?.close()
@@ -252,10 +258,22 @@ test "a simulated cluster keeps every acknowledged record through a cut, a crash
 // node from what it matched before it left.
 @Serial
 test "simulated clusters keep every acknowledged record under other seeds" {
-    // Not 6: there, a node takes another for lost although it is not, which
-    // `std/cluster` never takes back, and the partitions of the two stay
-    // without a leader (no record is lost). About one seed in 200 does so.
-    for seed in [2, 3, 7, 11, 16] {
-        assert simChaos(seed).contains("acknowledged")
+    // `DOVY_STREAM_SIM_SEEDS=FIRST:COUNT` runs other seeds.
+    var seeds = [2, 3, 6, 11, 16]
+    let wanted = (os.env("DOVY_STREAM_SIM_SEEDS") ?? "").split(":").map { it.toInt() ?? 0 }
+    if wanted.count == 2 {
+        seeds = (wanted[0]..<(wanted[0] + wanted[1])).toList()
+    }
+    for seed in seeds {
+        assert simChaos(seed).contains("acknowledged") or fail("seed $seed")
+    }
+}
+
+// Cut off for so long that the others call the node lost: it comes back
+// without a restart.
+@Serial
+test "a node that was called lost while cut off comes back by itself" {
+    for seed in [3, 7] {
+        assert simChaos(seed, away = 3000).contains("acknowledged")
     }
 }

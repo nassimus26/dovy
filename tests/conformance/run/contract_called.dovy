@@ -1,0 +1,148 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `requires` and `ensures` on functions that code the compiler writes calls
+// (32.6): the makers and the starts of components, the hooks and the methods
+// of a repository, a mapper, a client and a job. Such a call runs a
+// predicate that nothing says is true (32.7).
+
+import http
+import schedule
+import schedule.{Every}
+import sql
+import sql.{Crud}
+import web
+
+value Size(n: Int)
+
+@Provides
+pub fun size(): Size
+    ensures result.n > 0
+{
+    return Size(3)
+}
+
+value Label(text: String)
+
+fun isBig(s: Size): Bool = s.n > 1
+
+@Provides
+pub fun label(s: Size): Label
+    requires isBig(s)
+    requires s.n < 10
+{
+    return Label("size ${s.n}")
+}
+
+fun isReady(p: Pool): Bool = p.size.n == 3
+
+@Component
+class Pool(pub size: Size, label: Label) {
+    @Init
+    pub fun start()
+        requires isReady(self)
+    {
+        print("start ${label.text}")
+    }
+}
+
+fun isFull(p: Full): Bool = p.size.n == 4
+
+@Component
+class Full(pub size: Size) {
+    @Init
+    pub fun start()
+        requires isFull(self)
+    {
+        print("never")
+    }
+}
+
+@Table("accounts")
+value Account(@Id id: Int, owner: String, balance: Int) {
+    @BeforeWrite
+    internal fun trimmed(): Account
+        ensures result.owner.byteCount > 0
+    {
+        return self.copy(owner = owner.trim())
+    }
+
+    @BeforeInsert
+    internal fun opened(): Account
+        requires balance >= 0
+    {
+        return self
+    }
+}
+
+@Repository
+trait Accounts : Crud<Account, Int> {
+    @Query("select * from accounts where balance > :low")
+    fun over(low: Int): Result<List<Account>, sql.DbError>
+        requires low >= 0
+
+    fun findByOwner(owner: String): Result<List<Account>, sql.DbError>
+        requires owner.byteCount > 0
+}
+
+value User(id: Int, name: String)
+
+value Dto(id: Int, name: String)
+
+@Mapper
+trait Users {
+    fun toDto(u: User): Dto
+        requires u.id > 0
+        ensures result.id == u.id
+}
+
+@HttpClient
+trait Remote {
+    @Get("/users/{id}")
+    fun user(id: Int): Result<User>
+        requires id > 0
+}
+
+@Every(1ms)
+fun tick(): Int
+    ensures result > 0
+{
+    print("tick")
+    return 1
+}
+
+fun why<T>(f: () -> T) {
+    match catchFailure({ f() }) {
+        Ok(_)  -> print("done")
+        Err(e) -> print(e.message)
+    }
+}
+
+fun main(): Result<Unit> {
+    let pool = wire<Pool>()
+    print(pool.size.n)
+    why { wire<Full>() }
+    let db = sql.memory()
+    db.apply(
+        [
+            sql.Migration(
+                "0001.sql",
+                "create table accounts (id bigint primary key, owner text not null, balance bigint not null)",
+            ),
+        ],
+    )?
+    let accounts = AccountsImpl(db)
+    let zero = "0".toInt() ?? 1
+    print((accounts.insert(Account(1, " ana ", 5))?).owner)
+    why { accounts.insert(Account(2, "  ", 5)) }
+    why { accounts.insert(Account(2, "bo", zero - 5)) }
+    print((accounts.over(1)?).count)
+    print((accounts.findByOwner("ana")?).count)
+    why { accounts.over(zero - 1) }
+    why { accounts.findByOwner("".trim()) }
+    print(UsersImpl().toDto(User(3, "ana")))
+    why { UsersImpl().toDto(User(zero, "ana")) }
+    why { RemoteClient("http://127.0.0.1:1").user(zero) }
+    schedule.scheduled(times = 2).run()
+    return Ok(())
+}

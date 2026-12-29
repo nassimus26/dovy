@@ -144,6 +144,7 @@ jobs:
         # below runs the other five on linux-x64.
         env:
           DOVY_CONFORMANCE: ${{ (matrix.target == 'linux-x64' || matrix.target == 'macos-arm64') && 'required' || '' }}
+          DOVY_MONITORING: ${{ matrix.target == 'linux-x64' && 'required' || '' }}
           DOVY_GPU_REQUIRED: ${{ matrix.target == 'linux-x64' && 'vulkan,webgpu,clang,naga' || '' }}
           DOVY_VERIFY_MIR: "0"
           DOVY_CONFORMANCE_SHARD: 0/6
@@ -220,6 +221,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-unknown-linux-gnu,x86_64-unknown-linux-musl,x86_64-pc-windows-gnu,wasm32-unknown-unknown,wasm32-wasip2
+          # `import rust` in a program for the web builds Rust's own library.
+          components: rust-src
       - uses: Swatinem/rust-cache@v2
       - name: Toolchains
         run: |
@@ -251,4 +254,4 @@ jobs:
           wasm-ld --version
           node --version
           google-chrome --version
-          cargo test --release -p dovy_cli --test web --test wasi --test rust_wasm --test selfhost_wasm --test wasm_host --test wasm_script -- --nocapture
+          cargo test --no-fail-fast --release -p dovy_cli --test web --test wasi --test rust_wasm --test selfhost_wasm --test wasm_host --test wasm_script -- --nocapture

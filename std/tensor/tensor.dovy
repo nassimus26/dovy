@@ -218,6 +218,10 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
     // The element at `index`, one number per dimension.
     pub fun at(index: List<Int>): T = data[offset(index)]
 
+    // `t[i]`: row `i` of the first axis, with one dimension less; `t[-1]` is
+    // the last. A view.
+    pub fun get(i: Int): Tensor<T> = row(if i < 0 and rank > 0 { dims[0] + i } else { i })
+
     // The only element of a tensor of one element.
     pub fun item(): T {
         if count != 1 {

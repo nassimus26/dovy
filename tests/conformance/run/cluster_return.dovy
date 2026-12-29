@@ -1,0 +1,112 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A node called lost that was only cut off comes back by itself (chapter
+// 29.2), as the same member. One that left, or whose place another node
+// took meanwhile, stays out. Objects that live as long as their node
+// (29.5) start anew on one that was lost.
+import cluster
+import cluster.{Cluster, ClusterConfig, MemberState, Node}
+
+// Waits up to twenty seconds for `ready`, polling.
+fun waitFor(ready: () -> Bool): Bool {
+    var tries = 0
+    while tries < 1000 {
+        if ready() {
+            return true
+        }
+        sleep(20ms)
+        tries += 1
+    }
+    return false
+}
+
+fun lost(on: Cluster, node: Node): Bool = on.stateOf(node) == MemberState.Lost
+
+fun alive(on: Cluster, node: Node): Bool = on.stateOf(node) == MemberState.Alive
+
+fun placeOf(n: Node): Int? {
+    for l in n.labels {
+        if l.startsWith("place:") {
+            return l.drop(6).toInt()
+        }
+    }
+    return null
+}
+
+shared class Tally(pub key: Int) {
+    var total = 0
+
+    pub fun add(n: Int): Int {
+        total += n
+        return total
+    }
+}
+
+fun main() {
+    let config = ClusterConfig(probeInterval = 20ms, probeTimeout = 60ms, suspectTimeout = 200ms)
+    let sim = cluster.simulate(3, config = config, labels = [["kv", "place:1"], ["kv", "place:2"], ["kv", "place:3"]]).ok() ?? fail("start")
+    let a = sim.at(0) ?? fail("a node")
+    let b = sim.at(1) ?? fail("a node")
+    let c = sim.at(2) ?? fail("a node")
+    for n in [a, b, c] {
+        n.handle("who") { r -> Ok(n.node.id.bytes()) }
+    }
+    print(waitFor { [a, b, c].all { it.nodes().count == 3 } })
+
+    // One object per key: `mine` is one that `c` holds.
+    let shards = [a, b, c].map { cluster.sharded<Int, Tally>(it, "tally") { key -> Tally(key) } }
+    var mine = 0
+    while shards[0].owner(mine)?.id != c.node.id {
+        mine += 1
+    }
+    print((shards[0].at(mine).ok() ?? fail("shard")).add(5).ok())
+
+    // Cut off until each side holds the other for lost, then joined again.
+    for round in 1..3 {
+        sim.isolate(2)
+        let parted = waitFor { lost(a, c.node) and lost(b, c.node) and lost(c, a.node) and lost(c, b.node) }
+        sim.heal()
+        let back = waitFor { alive(a, c.node) and alive(b, c.node) and alive(c, a.node) and alive(c, b.node) }
+        let answer = a.call(c.node, "who", Bytes.empty()).ok()?.decodeUtf8()
+        print("cut $round: $parted, back: $back, the same member: ${answer == c.node.id}")
+    }
+
+    // Its keys went elsewhere meanwhile: it holds them anew.
+    print("${shards[0].owner(mine)?.id == c.node.id} ${(shards[0].at(mine).ok() ?? fail("shard")).add(1).ok()}")
+
+    // Cut off again, and another node takes its place: `c` stays out, and
+    // learns why.
+    let settle: shared () -> Unit = {
+        for n in sim.running() {
+            cluster.settlePlaces(n, "kv", { placeOf(it) })
+        }
+    }
+    sim.isolate(2)
+    print(waitFor { lost(a, c.node) and lost(b, c.node) })
+    let d = sim.restart(3, ["kv", "place:3"]).ok() ?? fail("the new node")
+    // `c` is cut off from the new node too.
+    sim.isolate(2)
+    print(waitFor {
+        settle()
+        alive(a, d.node) and alive(b, d.node)
+    })
+    sim.heal()
+    print(waitFor {
+        settle()
+        c.isReplaced
+    })
+    sleep(1s)
+    settle()
+    print("old out: ${lost(a, c.node) and lost(b, c.node) and lost(d, c.node)}, new in: ${alive(a, d.node) and alive(b, d.node) and not d.isReplaced}")
+    // Nothing it asks is answered.
+    print(c.call(a.node, "who", Bytes.empty()).ok() == null)
+
+    // A node that leaves stays out.
+    let gone = d.node
+    d.close()
+    print(waitFor { lost(a, gone) and lost(b, gone) })
+    sleep(1s)
+    print("left: ${lost(a, gone) and lost(b, gone)}, ${a.nodes().count} and ${b.nodes().count} members")
+    sim.close()
+}

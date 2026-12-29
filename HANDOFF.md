@@ -54,6 +54,32 @@ These come from Nassim MOUALEK (GitHub `nassimus26`), and they hold for every se
   detailed roadmap are not pages of the site (`work_page` in
   `crates/dovy_cli/tests/tutorials.rs`).
 
+## Release 0.5.5 (29 December 2026)
+
+- Released from `main` ec70b7761, with 23 downloads. No language package got a new number. `postgres` and `mysql` 0.2.1 wait for the
+  owner's yes.
+- **Create a release with `--latest=false`.** As "latest" without files it breaks the default install command: that happened for
+  4 minutes. Once all 23 files are there and `SHA256SUMS` names the 22 others: `gh release edit vX.Y.Z --latest`. Not a draft: a draft
+  does not start `release.yml`. Then `bump.yml` and `publish.yml`, since both read "latest".
+- In zsh, write `"${SHA}:release/notes.md"`: without the braces `:r` is a modifier, and the file comes out empty.
+- A push to `main` that touches `hosting/serve/`, `std/script/` or `site/run-snippets-full.json` starts `pilot-serve.yml`, which uploads
+  to dovy.cc. `[skip ci]` in the head commit prevents it.
+
+Left for 0.6.0:
+
+- `dovyc` orders the local slots of `Simd.loadPtr` otherwise than `dovy` (15 variants in `db/bench`, seen with `DOVY_SELFHOST_ALL=1`).
+- The tests of Dovy-Stream and Dovy-Cache are in no part of CI, and the Kafka tests are skipped where librdkafka is missing.
+- `std/cluster/cluster.dovy`: `merge` never takes a node back that it once called lost (Dovy-Stream's simulation, seed 6).
+- `simChaos(7) == one` failed once: the simulation may not be fully repeatable.
+- Dovy-DB: after network cuts, nodes can refuse new connections for a minute, rarely longer. A stopped task can wait for ever on
+  `syncer.done` in `abandon()` and `joinSync` (seen in the code only).
+- Windows: `File.append` can't be locked (`crates/dovy_runtime/src/fs.rs`). It also concerns `compiler/src/driver/cachelock.dovy` and
+  `compiler/src/dbcmd.dovy`.
+- Scripts: `contains` and `distinct` are slower than in 0.5.4; the interpreter's time check should call `checkCancelled()`; on a web page
+  the stack is 1 MB.
+- Weak tests: `db` `logsync_test.dovy` (`assert seen > 0` depends on timing); `stream/broker/src/admin_test.dovy` names its folders by the
+  clock alone, and two tests can share one on a Mac.
+
 ## Release 0.5.4 (29 December 2026)
 
 - Released from `main` 6424a095, with 23 downloads. Packages in dovy-index: `migrate`, `postgres`, `mysql`, `sqlite` 0.2.0;
@@ -3367,10 +3393,8 @@ that compares their dumps.
    over one batch run, tried only in one process; publishing the packages
    in the index.
    Paused by the owner on 27 December at 10:20, for the language upgrade.
-   Open, nobody on it: `ConcurrentMap` as an open-addressed table with 16
-   stripes (local branch `claude/concurrent-map-table`, not timed: reads
-   within 1.3 times a plain `Map` is the target, not met so far); context
-   switches under 50 ns; `mir(instance)`; in Dovy-DB, plain indexes on
+   (`ConcurrentMap` and context switches: item 25, "Speed of collections".)
+   Open, nobody on it: `mir(instance)`; in Dovy-DB, plain indexes on
    several columns and queries inside `from`; an index through `pgvector`
    for `packages/vector`; the repository traits of 24.6 over `kv`,
    `vector`, `graph` and `timeseries`.
@@ -4177,7 +4201,19 @@ that compares their dumps.
      from traces: the runtime reads a block's type there. Same in dovyc.
    - Tool: `tools/monitor` -> `dovy-monitor`, run by `dovy monitor` and
      `dovy profile` (and dovyc's) from beside the program, or
-     `DOVY_MONITOR`; release archives of macOS and Linux, not the deb/rpm.
+     `DOVY_MONITOR`; in the release archives, not the deb/rpm.
+   - Windows (29 Dec): `diag_windows.rs` (the program listens by itself on
+     `%LOCALAPPDATA%\dovy\PID.sock` after half a second) and
+     `stacks_windows.rs` (a carrier is suspended, its registers and stack
+     copied, the copy unwound with the system's tables). `heap` walks in the
+     program itself while the carriers stand still, so nothing it calls may
+     take a lock: not the scheduler's, nor one of the C library (`_msize` does). A program
+     that ends stops all looks first (`no_more_looks`): the system ends the
+     other threads, and one ended while it had `main` stand left it so. Dev
+     builds have no unwind tables there, so a crash is reported by the
+     vectored handler (`trace::search_ends`). Under Wine 9 there is no
+     `AF_UNIX`, and it cannot unwind a crash in Dovy code: prove those with a
+     `windows-x64` probe.
      Test `cargo test -p dovy_cli --test monitor`.
    - `profile wall` is the tool's own (it asks `stacks` again and again);
      `waits` also records `carrier` (ready to running) and `holder`.
@@ -4783,8 +4819,8 @@ that compares their dumps.
    repeat). Front face is COUNTER_CLOCKWISE (the VS flips y, so the image
    is not mirrored). Vulkan matches the reference within 1 level on lavapipe.
    `DOVY_UI_GPU_SCENES=0` falls back to pictures. ui/metal, d3d12 and web
-   draw `sceneImage` as a picture (GpuFrame.canDrawScenes false): a Metal
-   scene pipeline is for the Mac lane. Viewport3D emits Op.Scene on GPU
+   drew `sceneImage` as a picture (GpuFrame.canDrawScenes false) until then.
+   Viewport3D emits Op.Scene on GPU
    windows (points still painter-sorted squares).
    TEXTURES (item 2, done): `Material.baseColorTexture: Texture(name,
    image?)` (std `image.Image`), `textures.dovy` (withTextureFiles: unique
@@ -4805,28 +4841,22 @@ that compares their dumps.
    (`SceneEnvironment`, SceneLight.position/range) and scene.frag; scene
    records are 160 floats (88 env params, 96 rotation, 112 irradiance),
    env levels placed in the pictures texture. GPU limit 8 lights.
-   Left: the viewport on a Mac (Metal) and Windows.
-   METAL / D3D12 SCENE PIPELINE (not started: needs a Mac, then a Windows
-   machine; no machine was attached to the cloud session, and an untested
-   GPU pipeline was not put on main). Today both draw `sceneImage(...)`
-   as a picture (GpuFrame.canDrawScenes false), which is correct but CPU
-   bound. Plan, mirroring ui/vulkan/src/scene.dovy: port
-   shaders/scene.vert|frag to MSL (then HLSL) unchanged in maths; same
-   per-frame records (scene 160 floats, mesh 64; float 48 of a mesh =
-   the environment background triangle); vertex buffers cached by
-   `buffersKey`; an offscreen RGBA8 + Depth32Float target at 2x, opaque
-   pipeline (depth write, LESS_EQUAL) then translucent (no write), CCW
-   front faces, no culling (fragment discards back faces when asked);
-   blit linear into box ∩ clip, then resume the main pass. Test as
-   ui/vulkan/src/scene_test.dovy does: the crossing scene, textures and
-   environment against `Image.drawing` (<=0.1% channels off by >3),
-   then set canDrawScenes true for that back end.
+   METAL / D3D12 SCENE PIPELINES (done, 29 Dec): `ui/metal/src/scene.dovy`
+   and `ui/d3d12/src/scene.dovy`, mirroring ui/vulkan's, from the same
+   records (`ui/core/src/scenerecords.dovy`). The shader is written once in
+   GLSL; `ui/vulkan/shaders/port_scene.py` writes the MSL and HLSL from it
+   into the `.in` templates: run it after a change of scene.frag. Only the
+   web still draws `sceneImage(...)`. Tests: `scene_test.dovy` of each and
+   `3d/ui/src/gpu_test.dovy`, which draws the viewport on every renderer of
+   the system. A missing device passes with a note; `DOVY_UI_NEED_GPU=1`
+   makes it a failure (use it in a GitHub probe: windows-x64 has WARP,
+   macos-arm64 a paravirtual Metal device; two probes of one branch cancel
+   each other).
    BACKGROUND (done): `RenderOptions.showEnvironment` /
    `Scene3D.showEnvironment` draw the environment's level 0 where nothing
-   is covered. Vulkan draws it as a fullscreen triangle first
+   is covered. The GPUs draw it as a fullscreen triangle first
    (`BACKGROUND` SceneMesh, mesh record float 48 = 1, depth 1.0, view
-   direction from the projection's p0/p5/p8/p9); Metal/D3D12 get it
-   through `sceneImage`.
+   direction from the projection's p0/p5/p8/p9).
    SCENES (item 4, done): dovy3d `scene.dovy` (Scene, Node, Instance,
    Animation, Channel with Linear/Step/CubicSpline; `at(i, t, looping)`
    poses). gltf.dovy writer is now `GltfWriter` (meshes, nodes,
@@ -5567,6 +5597,47 @@ review, and two of its findings were withdrawn). State:
   `DOVY_BLESS=1 cargo test -p dovy_cli --test tutorials`, a build of the
   compiler, which is not run on the owner's Mac. A cloud lane does it.
 
+25. **Speed of collections, tasks and rebuilds** (cloud thread, 29 Dec; roadmap
+    rows "Performance in depth" and 7.7).
+    - `Set` and `Map`: the index is an open table of the elements' places
+      beside a short piece of their hash (`prelude.dovy`). `Map.insert`,
+      `remove` and `removeAt` own what they are given (`lower.rs`,
+      `lower.dovy`), so an object that closes or a `hash()` that fails in the
+      middle leaves the map whole: `given_away`, `moved_together` and
+      `map_hash_fails` hold that.
+    - A remainder whose left operand is known not to be negative is `urem`
+      (`remainder` in `crates/dovy_codegen_llvm` and `codegen/function.dovy`):
+      it brought `List` level with C. `Set` stays at 1.28x
+      of GCC's program and about 1.45x of Clang's, which the gate uses: each removal marks
+      two tables and checks that the buffers are its own.
+    - The scheduler (`fiber.rs`): a fiber that parks with nothing else to run
+      first leaves its stack for the worker's idle fiber. When a worker slept
+      on the parked fiber's own stack, whoever woke it could not take it
+      along, and one run in fifteen of a channel ping-pong was ten times
+      slower. The epochs' `membarrier` is asked for before `main`
+      (`dovy_rt_epoch_prepare`, a constructor beside `dovy.epoch.enter`):
+      asked for later, it stops the thread for 10 to 30 ms. Only programs
+      that use the lock-free collections ask, since after it each thread
+      that wakes costs more (5% of `tls-handshake`).
+    - `bench/gate.sh BEFORE AFTER` times two compilers on one machine, which
+      need not be quiet or the same each time. What looks slower is timed
+      again, then once more built in one part (`DOVY_UNITS=1`): the place of
+      the code in the program alone changed a time by up to 13%. Since then
+      release builds for x86-64 start each function on a multiple of 64
+      bytes, which removes most of that;
+      `.github/workflows/gates.yml`
+      runs it for each push to `main` that touches the compiler, the runtime
+      or `std`. Machines kept only for the gates need the owner's hardware.
+    - A build does not keep the MIR of each function: 21 says what was
+      measured. What is left to gain in a rebuild is in `effects::held`,
+      `lambdas::ends` and `lockorder::edges`, which still read all functions
+      once.
+    - Direct3D 12 on a machine without a graphics card (WARP): its own shader
+      compiler crashes when several devices draw at once, so the tests of
+      `ui/d3d12` run there with `--jobs 1`.
+    - Two files of `selfhost_*` tests at once build into the same
+      `compiler/target/dev`: a link that fails there passes alone.
+
 ## Deploying dovy.cc
 
 - **The `deploy-site` workflow is disabled (owner, 2026-12-22).** Its slow
@@ -5745,7 +5816,8 @@ together and re-bless the site pages.
    `editors/vscode/package.json` and `package-lock.json`,
    `editors/intellij/gradle.properties`; `cargo update -w`; merge to main.
 2. On the Mac (cloud sessions cannot create releases: the API refuses):
-   `gh release create vX.Y.Z --repo nassimus26/dovy --target <main sha> --title "Dovy X.Y.Z" --notes-file NOTES --latest`.
+   `gh release create vX.Y.Z --repo nassimus26/dovy --target <main sha> --title "Dovy X.Y.Z" --notes-file NOTES --latest=false`,
+   and `gh release edit vX.Y.Z --latest` only when all its files are there (see Release 0.5.5).
    Never mark it as a pre-release: `releases/latest` skips those, and so does
    every channel.
    Then change the version, and its link, under "Install" in `site/index.html`

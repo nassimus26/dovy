@@ -1477,7 +1477,7 @@ internal class Machine(
         }
         let kept = raised
         raised = 0
-        _ = enter(f - FUNCS_AT, [a, b])
+        _ = enter(f.wrappingSub(FUNCS_AT), [a, b])
         if raised != 0 {
             exits(failureText(raised))
         }
@@ -3421,7 +3421,8 @@ internal class Machine(
     }
 
     // Puts the places of an old hash table in a new one, twice as long: a
-    // place is negative when used, with 31 bits of its key's hash.
+    // place is negative when used, and says where the search for its key
+    // begins (`firstSlot`).
     fun rehash(table: Int, old: Int) {
         if table == 0 or old == 0 {
             return
@@ -3441,8 +3442,7 @@ internal class Machine(
                 if s >= 0 {
                     continue
                 }
-                let bits = (s >> 32) & 0x7FFF_FFFF
-                var i = ((bits >> 11) | (bits << 20)) & 0x7FFF_FFFF & (size - 1)
+                var i = firstSlot(s >> 32, size) & (size - 1)
                 var tries = 0
                 while tries < size {
                     if into.offset(i).read() == 0 {
@@ -3497,13 +3497,28 @@ internal class Machine(
 
     // ---------------------------------------------------------- maps
 
-    // A word of a map's hash and the slot its search begins at, as the
-    // prelude's `mapTag` and `mapStart` have them.
+    // The upper half of the slot of a key, as the prelude's `mapTag` has it:
+    // of an integer, or of a text given by its address.
     @Inline
     fun mapHash(key: Int, text: Bool): Int {
-        let h = if text { mix(seeds[0] ^ hashBytes(ptr(ld(key)), len(key + 8))) } else { key }
-        return (hashEnd(h) >> 32 & 0x7FFF_FFFF) - 0x8000_0000
+        if text {
+            return (hashEnd(mix(seeds[0] ^ hashBytes(ptr(ld(key)), len(key + 8)))) >> 32 & 0x7FFF_FFFE) - 0x8000_0000
+        }
+        return wordTag(key)
     }
+
+    @Inline
+    fun wordTag(key: Int): Int {
+        let h = hashEnd(key)
+        if key >= -67_108_864 and key < 1_006_632_960 {
+            return ((h ^ (h >> 32)) & 0x3FFF_FFFF) * 2 - 0x7FFF_FFFF
+        }
+        return (h.wrappingMul(-7046029254386353131) >> 32 & 0x7FFF_FFFE) - 0x8000_0000
+    }
+
+    // The slot a search begins at in a table of `size` slots (`mapStart`).
+    @Inline
+    fun firstSlot(tag: Int, size: Int): Int = ((tag >> 1) & 0x3FFF_FFFF).wrappingMul(size) >> 30
 
     // The word at `a`, known to be the call's.
     @Inline
@@ -3579,9 +3594,8 @@ internal class Machine(
             if its.offset(1).read() == 0 and key >= 0 and key < count and first.offset(key.wrappingMul(size)).cast<Int>().read() == key {
                 return key
             }
-            let x = hashEnd(key) >> 32 & 0x7FFF_FFFF
-            let tag = x.wrappingSub(0x8000_0000)
-            var i = (x >> 11 | x << 20) & last
+            let tag = wordTag(key)
+            var i = firstSlot(tag, n) & last
             let table = m.offset(slots.wrappingAdd(32)).cast<Int>()
             var left = n
             while left > 0 {
@@ -3625,9 +3639,8 @@ internal class Machine(
             if n <= 0 or n > end or n & last != 0 or slots > end.wrappingSub(n.wrappingMul(8)) or count < 0 or count > end or pairs > end.wrappingSub(count.wrappingAdd(1).wrappingMul(size)) or list.read() & ONLY != 1 or table.read() & ONLY != 1 {
                 return -2
             }
-            let x = hashEnd(key) >> 32 & 0x7FFF_FFFF
-            let tag = x.wrappingSub(0x8000_0000)
-            var i = (x >> 11 | x << 20) & last
+            let tag = wordTag(key)
+            var i = firstSlot(tag, n) & last
             let first = list.offset(4).cast<u8>()
             var left = n
             while left > 0 {
@@ -3670,8 +3683,7 @@ internal class Machine(
             _ = broken("a map that is not one")
             return -1
         }
-        let x = tag & 0x7FFF_FFFF
-        var i = (x >> 11 | x << 20) & 0x7FFF_FFFF & last
+        var i = firstSlot(tag, n) & last
         var left = n
         unsafe {
             let table = mem.offset(slots.wrappingAdd(32)).cast<Int>()

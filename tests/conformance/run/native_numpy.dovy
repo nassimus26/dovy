@@ -1,0 +1,95 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// NumPy's names over `tensor` (15.10); the results are those of NumPy.
+
+import tensor.Tensor
+import tensor.compat.numpy as np
+import tensor.compat.numpy.*
+
+fun show(name: String, x: Tensor<f64>) {
+    // Rounded, and no `-0`.
+    let values = (np.round(x, 5) + 0.0).toList()
+    print("$name ${x.shape} ${values.join(" ")}")
+}
+
+fun main() {
+    let a = np.array([[1.0, 2.0, 3.0], [4.0, 5.5, -6.0]])
+    let b = np.array([[2, 0, 1], [1, 3, 2]])
+    show("product", a @ b.T)
+    show("broadcast", a * np.array([1, 10, 100]) + 1.0)
+    show("row", a[1])
+    show("last", a[-1][-1])
+    show("reshape", a.reshape(3, -1))
+    show("zeros", np.zeros((2, 2)))
+    show("full", np.full([3], 7.0))
+    show("arange", np.arange(5.0))
+    show("arange2", np.arange(1.0, 2.0, 0.25))
+    show("linspace", np.linspace(0.0, 1.0, 5))
+    show("linspace2", np.linspace(0.0, 1.0, num = 4, endpoint = false))
+    show("diag", np.diag(a) + np.trace(a))
+    show("diag2", np.diag(np.array([1, 2])))
+    show("sum", np.sum(a))
+    show("sum0", np.sum(a, axis = 0))
+    show("mean1", np.mean(a, axis = 1, keepdims = true))
+    show("std", np.std(a, axis = 1))
+    show("std1", a.std(ddof = 1))
+    show("var", np.var_(a, axis = 0))
+    show("prod", np.prod(b, axis = 1))
+    show("median", np.median(a))
+    show("median0", np.median(a, axis = 0))
+    show("argmax", np.argmax(a, axis = 1))
+    show("argmax0", np.argmax(a))
+    show("argmin", a.argmin(axis = 0))
+    show("cumsum", np.cumsum(a, axis = 0))
+    show("cumsum1", a.cumsum())
+    show("sort", np.sort(a, axis = 1))
+    show("argsort", np.argsort(a, axis = 0))
+    show("unique", np.unique(np.array([3, 1, 2, 3, 1])))
+    show("round", np.array([0.5, 1.5, -2.5, 2.345]).round())
+    show("round2", np.round(np.array([0.126, -1.005, 2.5]), 2))
+    show("exp", np.exp(a) - np.log(np.abs(a)))
+    show("clip", np.clip(a, 0.0, 3.0))
+    show("where", np.where_(np.greater(a, np.zerosLike(a)), a, np.fullLike(a, 9.0)))
+    show("isnan", np.isnan(np.array([1.0, np.nan, np.inf])))
+    show("vstack", np.vstack([a, b]))
+    show("hstack", np.hstack([a, b]))
+    show("stack", np.stack([a, b], axis = 1))
+    show("concatenate", np.concatenate([np.arange(2.0), np.ones(2)]))
+    show("expand", np.expandDims(np.arange(3.0), axis = -1))
+    show("squeeze", np.squeeze(np.ones((1, 2, 1))))
+    show("outer", np.outer(np.array([1, 2]), np.array([3, 4, 5])))
+    show("dot", np.dot(np.array([1, 2, 3]), np.array([4, 5, 6])))
+    show("dot2", a.dot(np.array([1, 2, 3])))
+    let cube = np.arange(24.0).reshape(2, 3, 4)
+    show("cube", np.max(cube, axis = 1) + np.median(cube, axis = 0)[1])
+    show("cube2", np.cumsum(cube, axis = 1)[1])
+    print(
+        "${np.sqrt(2.0)} ${np.floor(-1.5)} ${np.allclose(a, a + 1e-9)} ${np.arrayEqual(a, b)} ${a.ndim} ${a.size}",
+    )
+
+    let m = np.array([[4, 1, 2], [1, 3, 0], [2, 0, 5]])
+    show("inv", np.linalg.inv(m))
+    print("det ${np.linalg.det(m).round()} ${np.linalg.det(np.ones((2, 2)))}")
+    show("solve", np.linalg.solve(m, np.array([1, 2, 3])))
+    show("solve2", np.linalg.solve(np.array([[0, 2], [1, 1]]), np.array([[2, 4], [3, 5]])))
+    show("norm", np.linalg.norm(a))
+    show("norm1", np.linalg.norm(a, axis = 1))
+    show("cholesky", np.linalg.cholesky(m))
+    let (q, r) = np.linalg.qr(np.array([[1, 2], [3, 4], [5, 6]]))
+    show("q", q)
+    show("r", r)
+    show("lstsq", np.linalg.lstsq(np.array([[1, 0], [1, 1], [1, 2]]), np.array([1, 3, 4])))
+    let (w, v) = np.linalg.eigh(m)
+    show("eigenvalues", w)
+    show("eigen", m @ v - v * w)
+
+    // The same numbers for the same seed.
+    let rng = np.random.default_rng(3)
+    let u = rng.uniform(2.0, 4.0, (50, 2))
+    print("${np.min(u).item() >= 2.0} ${np.max(u).item() < 4.0} ${np.arrayEqual(u, np.random.default_rng(3).uniform(2.0, 4.0, (50, 2)))}")
+    let z = rng.normal(5.0, 0.1, 2000)
+    print("${np.round(np.mean(z), 1)} ${np.round(np.std(z), 1)}")
+    show("permutation", np.sort(rng.permutation(np.arange(5.0))))
+    show("integers", np.unique(rng.integers(0, 3, 100)))
+}

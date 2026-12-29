@@ -172,30 +172,18 @@ fun exported(): JsonValue {
     return json.parse(received.all()[0]).ok() ?? JsonValue.Null
 }
 
-// Windows has no flight recorder yet: the export says so.
-fun refused(): JsonValue {
-    use exporter = otel.Exporter("http://127.0.0.1:1", serviceName = "trees")
-    match exporter.exportProfiles() {
-        Ok(_)  -> fail("a profile without a flight recorder")
-        Err(e) -> require(e.message.contains("a program on Windows has no flight recorder yet"))
-    }
-    return JsonValue.Null
-}
-
-const WINDOWS: Bool = Target.os() == "windows"
-
 fun main() {
     waitForLock()
     print(build(1500ms) > 0)
-    let r = Reader(if WINDOWS then refused() else exported())
-    print("zero values first: ${WINDOWS or r.zeros()}")
+    let r = Reader(exported())
+    print("zero values first: ${r.zeros()}")
     for kind in ["cpu in nanoseconds", "off_cpu in nanoseconds", "allocated_space in bytes"] {
         let p = r.profiles().find { r.kind(it) == kind } ?? JsonValue.Null
-        print("$kind, some: ${WINDOWS or total(p) > 0}")
+        print("$kind, some: ${total(p) > 0}")
         if kind.startsWith("off_cpu") {
-            print("a wait for a lock: ${WINDOWS or r.waits(p).contains("dovy.wait lock")}")
+            print("a wait for a lock: ${r.waits(p).contains("dovy.wait lock")}")
         } else {
-            print("build seen: ${WINDOWS or r.names(p).contains("build")}")
+            print("build seen: ${r.names(p).contains("build")}")
         }
         if kind.startsWith("cpu") {
             // It ran for 1.5 s; a busy machine gives it less.

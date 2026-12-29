@@ -1,0 +1,48 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Nodes that all list the same seeds, themselves among them, meet in
+// whatever order they start (chapter 29.2): the first finds only itself,
+// and keeps asking.
+import cluster
+import cluster.{Cluster, ClusterConfig}
+import net.{TcpListener}
+
+fun freePorts(count: Int): List<Int> {
+    var held = List<TcpListener>()
+    for _ in 0..<count {
+        held.add(TcpListener.bind("127.0.0.1", 0).ok() ?? fail("no port"))
+    }
+    let ports = held.map { it.localAddress().ok()?.port ?? 0 }
+    for l in held {
+        l.close()
+    }
+    return ports
+}
+
+fun main() {
+    let ports = freePorts(3)
+    let seeds = ports.map { "127.0.0.1:$it" }
+    var nodes = List<Cluster>()
+    // The last of the list first: the seeds before it are not up.
+    for i in [2, 1, 0] {
+        nodes.add(cluster.join(ClusterConfig(name = "n$i", port = ports[i], seeds = seeds)).ok() ?? fail("n$i"))
+        print("n$i is in")
+    }
+    var tries = 0
+    let all = nodes
+    while tries < 200 and not all.all({ it.nodes().count == 3 }) {
+        sleep(50ms)
+        tries += 1
+    }
+    print(all.map { it.nodes().count })
+    // One whose seeds are all down is told so.
+    let nobody = freePorts(1)
+    match cluster.join(ClusterConfig(name = "alone", seeds = ["127.0.0.1:${nobody[0]}"])) {
+        Ok(_) -> print("joined?")
+        Err(e) -> print(e.message.startsWith("no seed answered"))
+    }
+    for n in nodes {
+        n.close()
+    }
+}

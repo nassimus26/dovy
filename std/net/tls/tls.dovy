@@ -1678,6 +1678,10 @@ pub class TlsStream(internal tcp: TcpStream, internal isServer: Bool) : Closeabl
         let master = crypto.hkdfExtract(deriveSecret(hash, handshakeSecret, "derived", Bytes.empty()), zeros, hash)
         let clientAp = deriveSecret(hash, master, "c ap traffic", transcriptBytes())
         let serverAp = deriveSecret(hash, master, "s ap traffic", transcriptBytes())
+        // The server's Finished ends what it writes with the handshake's
+        // keys (RFC 8446 4.4.4): the client could not read an alert that
+        // refuses its certificate under them.
+        writer = Protection(found, serverAp)
         if clients != null {
             clientCertificate = readClientCertificate(clients, hash)?
         }
@@ -1687,7 +1691,6 @@ pub class TlsStream(internal tcp: TcpStream, internal isServer: Bool) : Closeabl
             return Err(protocol("the client's Finished does not verify"))
         }
         wholeMessages()?
-        writer = Protection(found, serverAp)
         reader = Protection(found, clientAp)
         established = true
         return Ok(Unit)

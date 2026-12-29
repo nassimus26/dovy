@@ -86,6 +86,37 @@ type Under = Vec<BTreeSet<(usize, Vec<Lock>)>>;
 /// knows it from the calls it makes of the one that wrote the lambda.
 type Origins = Vec<BTreeMap<From, BTreeSet<Whose>>>;
 
+/// What has changed since each function was last looked at, in a fixed point
+/// over the calls: a caller reads again only the functions it calls that
+/// have something new, and finds what it would have found in all of them.
+pub(crate) struct News {
+    /// Counts the changes; never 0.
+    now: usize,
+    changed: Vec<usize>,
+    looked: Vec<usize>,
+}
+
+impl News {
+    pub(crate) fn new(functions: usize) -> News {
+        News { now: 1, changed: vec![1; functions], looked: vec![0; functions] }
+    }
+
+    /// `f` looks now; when it did last.
+    pub(crate) fn look(&mut self, f: usize) -> usize {
+        std::mem::replace(&mut self.looked[f], self.now)
+    }
+
+    /// Something was added to what is known of `f`.
+    pub(crate) fn of(&mut self, f: usize) {
+        self.now += 1;
+        self.changed[f] = self.now;
+    }
+
+    pub(crate) fn since(&self, f: FuncId, last: usize) -> bool {
+        self.changed[f.0 as usize] > last
+    }
+}
+
 /// What is taken after a lock.
 #[derive(Clone)]
 struct Edge {
@@ -261,16 +292,22 @@ impl<'a> Order<'a> {
             }
             out.push(mine);
         }
+        let mut news = News::new(runs.len());
         loop {
             let mut changed = false;
             for (i, steps) in runs.iter().enumerate() {
+                let last = news.look(i);
                 for run in steps.iter().flatten() {
+                    if !news.since(run.to, last) {
+                        continue;
+                    }
                     let there: Vec<Lock> = out[run.to.0 as usize].keys().copied().collect();
                     for (class, whose) in there {
                         let here = (class, self.seen_from(FuncId(i as u32), *run, whose));
                         if let Entry::Vacant(v) = out[i].entry(here) {
                             v.insert(Take::Via(run.to, whose));
                             changed = true;
+                            news.of(i);
                         }
                     }
                 }
@@ -297,15 +334,23 @@ impl<'a> Order<'a> {
         if captured.is_empty() {
             return out;
         }
+        let mut news = News::new(runs.len());
         loop {
             let mut changed = false;
             for (i, steps) in runs.iter().enumerate() {
+                let last = news.look(i);
                 for run in steps.iter().flatten().filter(|run| run.known) {
+                    if !news.since(run.to, last) {
+                        continue;
+                    }
                     let there = out[run.to.0 as usize].iter().flat_map(|(one, all)| all.iter().map(|w| (*one, *w)));
                     let all: Vec<(From, Whose)> = there.collect();
                     for (one, whose) in all {
                         let whose = self.seen_from(FuncId(i as u32), *run, whose);
-                        changed |= out[i].entry(one).or_default().insert(whose);
+                        if out[i].entry(one).or_default().insert(whose) {
+                            changed = true;
+                            news.of(i);
+                        }
                     }
                 }
             }
@@ -439,9 +484,17 @@ impl<'a> Order<'a> {
             let own = self.held(me);
             for ((s, at), runs) in steps.iter().zip(&runs[i]) {
                 let mut add = |held: &[Lock], run: Run, by: Option<FuncId>| {
+                    // Most functions hold nothing, and what is taken after a
+                    // lock is said once.
+                    if held.is_empty() {
+                        return;
+                    }
                     // Who holds the locks, and where that is said.
                     let (who, at) = by.map_or((me, *at), |l| (l, self.program.functions[l.0 as usize].loc));
                     for (class, there) in takes[run.to.0 as usize].keys() {
+                        if held.iter().all(|(from, _)| seen.contains(&(*from, *class))) {
+                            continue;
+                        }
                         // One read while it is computed fails at once: no
                         // fiber waits.
                         if *class >= LAZY && held.iter().any(|(a, _)| a == class) {

@@ -127,3 +127,74 @@ test "a node that joins takes its share of the ranges, and a lost node's ranges 
         n.close()
     }
 }
+
+// A node that is lost and comes back at a new address, while the
+// coordinator repairs the range that only the lost node holds: it cannot,
+// and tries for minutes. The range serves again from every node
+// as soon as its node is back.
+test "a node that came back is reached at its new address while a move that needs it waits" {
+    let a = cluster.join(ClusterConfig(name = "back-a", labels = databaseLabels(1))).ok() ?? fail("a")
+    let seed = "127.0.0.1:${a.node.port}"
+    let b = cluster.join(ClusterConfig(name = "back-b", seeds = [seed], labels = databaseLabels(2))).ok() ?? fail("b")
+    var c = cluster.join(ClusterConfig(name = "back-c", seeds = [seed], labels = databaseLabels(3))).ok() ?? fail("c")
+    assert within(10) { [a, b, c].all({ it.nodes().count == 3 }) }
+    let peers = [RaftPeer(1, a.node), RaftPeer(2, b.node), RaftPeer(3, c.node)]
+    let layout = Layout([RangeDef(1, Bytes.empty(), ck("m"), [1, 2]), RangeDef(2, ck("m"), null, [3])])
+    let dirs = [dbDir("back", 1), dbDir("back", 2), dbDir("back", 3)]
+    let one = ClusterDatabase.start(dirs[0], a, 1, peers, layout, config = RaftConfig(seed = 1)).must()
+    let two = ClusterDatabase.start(dirs[1], b, 2, peers, layout, config = RaftConfig(seed = 2)).must()
+    var three = ClusterDatabase.start(dirs[2], c, 3, peers, layout, config = RaftConfig(seed = 3)).must()
+    let watches = [one, two].map({ it.rebalanceOnMembership(grace = 500ms, every = 100ms) })
+    assert within(10) { tryWrite(one, "zebra", "1") }
+
+    three.close()
+    c.close()
+    // Time for the coordinator to begin what needs the lost node.
+    assert within(10) { a.nodes().count == 2 }
+    sleep(1500ms)
+    c = cluster.join(ClusterConfig(name = "back-c", seeds = [seed], labels = databaseLabels(3))).ok() ?? fail("c again")
+    let now = [RaftPeer(1, a.node), RaftPeer(2, b.node), RaftPeer(3, c.node)]
+    three = ClusterDatabase.start(dirs[2], c, 3, now, layout, config = RaftConfig(seed = 3)).must()
+    let since = __monotonicNanos()
+    assert within(30) { tryWrite(one, "zebra", "2") and tryWrite(two, "zulu", "3") }
+    assert __monotonicNanos() - since < 5s.nanos
+
+    for w in watches {
+        w.close()
+    }
+    for db in [one, two, three] {
+        db.close()
+    }
+    for n in [a, b, c] {
+        n.close()
+    }
+}
+
+
+test "a node started again is used at its new address when both its processes are first seen in one look" {
+    let a = cluster.join(ClusterConfig(name = "bs-a", labels = databaseLabels(1))).ok() ?? fail("a")
+    let seed = "127.0.0.1:${a.node.port}"
+    let peers = [RaftPeer(1, a.node)]
+    let layout = Layout([RangeDef(1, Bytes.empty(), null, [1])])
+    let one = ClusterDatabase.start(dbDir("bs", 1), a, 1, peers, layout, config = RaftConfig(seed = 1)).must()
+    let w = one.rebalanceOnMembership(grace = 1s, every = 3s)
+    sleep(2200ms)
+    let old = cluster.join(ClusterConfig(name = "bs-c", seeds = [seed], labels = databaseLabels(3))).ok() ?? fail("c")
+    assert within(1) { a.nodes().count == 2 }
+    var c = old
+    for i in 0..<12 {
+        // Labelled only when its id sorts before the old one's.
+        c = cluster.join(ClusterConfig(name = "bs-c", port = old.node.port - 1 - i, seeds = [seed], labels = databaseLabels(3))).ok() ?? continue
+        break
+    }
+    assert c.node.id < old.node.id
+    assert within(1) { a.nodes().count == 3 }
+    sleep(1500ms)
+    old.close()
+    sleep(12s)
+    assert one.nodeOf(3)?.id == c.node.id, "still the old one"
+    w.close()
+    one.close()
+    a.close()
+    c.close()
+}

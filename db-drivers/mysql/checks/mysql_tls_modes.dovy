@@ -74,5 +74,11 @@ fun main(): Result<Unit> {
             print("  '$mode': $refused; the server was told who connects: ${await server}")
         }
     }
+    print("not a mode, so an error")
+    for wrong in ["ssl-mode=verify-full", "ssl-mode=require", "useSSL=true", "tls=true"] {
+        print("  $wrong: ${Config.url("mysql://ana:s3cret@127.0.0.1:$port/shop?$wrong").err()?.message ?? "taken"}")
+    }
+    print("Java's spelling: ${(Config.url("mysql://ana@127.0.0.1/shop?sslMode=VERIFY_IDENTITY")?).tls}")
+    print(Config.url("mysql://ana:s3cret@127.0.0.1:x/shop").err()?.message)
     return Ok(())
 }

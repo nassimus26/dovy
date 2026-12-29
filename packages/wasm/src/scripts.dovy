@@ -57,9 +57,9 @@ fun loadKept(data: Bytes, stack: Int, cache: String): Result<Component, WasmErro
 
 fun answer(c: Component, call: ComponentCall): ComponentEnd {
     let host = Host()
-    host.define("dovy:script/host", "call") { a -> Value.String(call.ask(a[0].asString() ?? "")) }
+    host.define("dovy:script/host", "call", "func(request: string) -> string") { a -> Value.String(call.ask(a[0].asString() ?? "")) }
     let why = ByteBuffer()
-    let limits = Limits(call.time, call.memory + ownMemory, call.output)
+    let limits = Limits(call.time, call.memory.saturatingAdd(ownMemory), call.output)
     let system = Wasi(stdout = call.printed, stderr = { b -> _ = why.addBytes(b) })
     let request = call.request
     let done: Result<Value?, WasmError> = match c.start(host, limits, system) {

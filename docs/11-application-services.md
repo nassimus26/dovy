@@ -1396,7 +1396,9 @@ annotation Service = [Component, Transactional, Timed, Traced]
 class OrderService(repo: OrderRepository) { ... }
 ```
 
-A composed annotation also carries what a route needs, and its arguments go to its parts: after `annotation CsvGet(path: String) = [Get(path), Produces(Format.Csv), Timed]`, the method marked `@CsvGet("/export")` is a `GET` route answered in CSV and timed. The methods of an `@HttpClient` trait take `@Get` and the other verbs directly.
+A composed annotation also carries what a route needs, and its arguments go to its parts: after `annotation CsvGet(path: String) = [Get(path), Produces(Format.Csv), Timed]`, the method marked `@CsvGet("/export")` is a `GET` route answered in CSV and timed.
+
+The annotations that write code go in one as well: `annotation Entity(table: String) = [Table(table), Derive(Json), Builder]` makes a type a table, gives it JSON and a builder with `@Entity("todos")`, and `annotation Admins = [Auth(role = "admin")]` names a rule once for many routes.
 
 There are no pointcut expressions: an aspect only reaches code that names it, directly or through a composed annotation, and the editor lists every wrapper of a function.
 
@@ -1414,7 +1416,7 @@ let router = Router().get("/hello") { _ -> Response.text("hello") }
 let server = Server(port = 8080, metrics = true).bind()?
 server.serve(router)
 ```
-- **Watching a running program**: `dovy monitor` lists the Dovy programs of this machine and `dovy monitor <pid>` shows one live: processor time, memory, allocations, fibers, the scheduler, waits. `--stacks` prints the stack of every fiber, as `kill -QUIT <pid>` makes the program do itself, and `--web` opens the same as a page. `dovy profile cpu`, `locks` and `memory <pid>` record where the time goes, what fibers wait for, and what allocates and stays live, with a flame graph; `dovy profile diff` compares two recordings and `dovy profile export` writes pprof or folded stacks. A flight recorder keeps the last stretch of every program: `dovy profile dump <pid>` reads it, and a program that ran ten seconds or more and then fails leaves it in a file, named after the failure. No flag, restart or agent is needed, in dev and release builds, on macOS and Linux; `DOVY_DIAGNOSTICS=off` closes all of it, `DOVY_FLIGHT_RECORDER=off` the recorder ([spec 20.9](../spec/20-debugging.md#209-profiling)).
+- **Watching a running program**: `dovy monitor` lists the Dovy programs of this machine and `dovy monitor <pid>` shows one live: processor time, memory, allocations, fibers, the scheduler, waits, every live object by type, the tree of tasks and the profilers. `--stacks` prints the stack of every fiber, as `kill -QUIT <pid>` makes the program do itself, `--tasks` shows which task started which, and `--web` opens the live console as a page, where two snapshots of the heap compare and a flame graph fills while the program runs. `dovy profile cpu`, `locks` and `memory <pid>` record where the time goes, what fibers wait for, and what allocates and stays live, with a flame graph; `dovy profile heap <pid>` lists every live object and what keeps it in memory; `dovy profile diff` compares two recordings and `dovy profile export` writes pprof or folded stacks. A flight recorder keeps the last stretch of every program: `dovy profile dump <pid>` reads it, and a program that ran ten seconds or more and then fails leaves it in a file, named after the failure. No flag, restart or agent is needed, in dev and release builds; `DOVY_DIAGNOSTICS=off` closes all of it, `DOVY_FLIGHT_RECORDER=off` the recorder ([spec 20.9](../spec/20-debugging.md#209-profiling)).
 - **Traces**: `trace.span("checkout") { s -> s.span("charge") { … } }` nests spans into one trace, continues a trace from its `traceparent` header, and the `otel` package exports to OpenTelemetry.
 - **Continuous profiling**: `otel.install("http://collector:4318", serviceName = "orders", profiles = true)` also sends what the flight recorder saw since the last send: where the program ran, what it waited for and where it allocated, as OpenTelemetry profiles. These are not stable in OpenTelemetry yet, so the collector must accept `/v1development/profiles`.
 
@@ -1595,6 +1597,38 @@ true
 true true
 true
 ```
+
+### Watching a program on another machine
+
+Nothing listens unless the program serves it, and then only for whoever has a token, or a certificate you signed. As a route of your server:
+
+```kotlin
+import runtime.remote
+
+let app = remote.mounted(router, token = os.env("MONITOR_TOKEN") ?? fail("no token"))
+```
+
+Then, from your own machine, with the token in `DOVY_MONITOR_TOKEN`:
+
+```sh
+dovy monitor --remote https://orders.example.com
+dovy profile cpu --remote https://orders.example.com --for 30s
+```
+
+A token has at least 32 characters: `openssl rand -hex 32` makes one.
+
+On a port of its own, for tools with a certificate that your authority signed (mutual TLS):
+
+```kotlin
+let tls = TlsServerConfig.fromPem(certificate, key)?
+async { remote.serve(9465, host = "0.0.0.0", tls = tls.copy(clients = TrustStore.fromPem(authority))) }
+```
+
+```sh
+dovy monitor --remote https://HOST:9465 --cert me.pem --key me.key
+```
+
+`--ca` names who signed the program's own certificate, when that is not a public authority. Without `tls`, `remote.serve` listens on this machine only, which is enough behind an SSH tunnel.
 
 ## Resilience
 

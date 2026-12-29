@@ -13,14 +13,13 @@ Dovy-3D is row 7.7 of the [roadmap](../../spec/roadmap.md): about 85% done.
 | Picking: rays through pixels, boxes, spheres, triangles; a bounding volume hierarchy per mesh; scenes picked by instance; `onPick` on both viewports | Done; rays agree with the rasterizer's coverage, the hierarchy with testing every face | `pick_test.dovy`, `3d/ui/src/viewport_test.dovy` |
 | Textures: MTL `map_Kd`, PLY `TextureFile`, glTF images read and written; sampled by the CPU rasterizer and by the GPU scene path | Done; checked against trimesh both ways | `textures_test.dovy`, golden of a textured cube, `ui/vulkan/src/scene_test.dovy` |
 | `Viewport3D`: orbit, pan and zoom by mouse, touch and keys | Done | `3d/ui/src/viewport_test.dovy` |
-| The viewport on a GPU window: `Op.Scene`, drawn by Vulkan's scene pipeline with a depth buffer and per-pixel shading | Done; Vulkan checked on lavapipe; Metal and Direct3D 12 draw the reference rasterizer's image | `3d/ui/src/gpu_test.dovy`, `ui/vulkan/src/scene_test.dovy`, `ui/core/src/scene_test.dovy` |
+| The viewport on a GPU window: `Op.Scene`, drawn by Vulkan, Metal and Direct3D 12 with a depth buffer and per-pixel shading | Done; matches the reference rasterizer on Metal (an Apple Silicon Mac), on Direct3D 12 (Windows' software renderer) and on Vulkan (lavapipe) | `3d/ui/src/gpu_test.dovy`, `ui/vulkan/src/scene_test.dovy`, `ui/core/src/scene_test.dovy` |
 | On the package registry: `dovy3d` 0.1.0 (tag `3d/v0.1.0`) | Published; `dovy add dovy3d` checked from an empty project | — |
 | Model viewer | Runs on Linux (X11, Vulkan or CPU) | `3d/examples/viewer` |
 
 Left:
 
 - Publishing `dovy3dui` to the registry, once its dependencies (`ui`) are published by version.
-- A scene pipeline in ui/metal and ui/d3d12 (they draw the reference rasterizer's image of a scene for now).
-- The viewport checked on a Mac's Metal renderer and on Windows.
+- A scene pipeline for the web, which draws the reference rasterizer's image of a scene for now.
 
 `dovy test` in `3d` and `3d/ui` runs the suite; `cargo test -p dovy_cli --test build the_3d_packages` runs both from the compiler's tests, and `DOVY_MODULES=3d` selects them.

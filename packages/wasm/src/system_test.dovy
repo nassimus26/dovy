@@ -1,0 +1,295 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+import time.{Instant}
+import fs
+import sync.{Atomic}
+
+// What WASI answers, asked as a component would.
+fun asked(s: System, interface: String, name: String, args: List<Value>): Value? {
+    let f = s.find(Function(interface, name, [], null), args.map { a -> a.handleKind() }) ?? fail("no $name")
+    return f(args)
+}
+
+fun ofFile(s: System, name: String, args: List<Value>): String =
+    match asked(s, "wasi:filesystem/types@0.2.0", name, args) ?? Value.Option(null) {
+        Value.Ok(_)                 -> "ok"
+        Value.Err(Value.Enum(code)) -> code
+        other                       -> "$other"
+    }
+
+fun openedAt(
+    s: System,
+    folder: Value,
+    path: String,
+    how: List<String> = [],
+    flags: List<String> = ["read"],
+): Value =
+    match asked(
+        s,
+        "wasi:filesystem/types@0.2.0",
+        "[method]descriptor.open-at",
+        [folder, Value.Flags([]), Value.String(path), Value.Flags(how), Value.Flags(flags)],
+    ) ?? Value.Option(null) {
+        Value.Ok(v) -> v ?? fail("no descriptor")
+        e           -> e
+    }
+
+fun firstFolder(s: System): Value =
+    match (asked(s, "wasi:filesystem/preopens@0.2.0", "get-directories", [])?.asList() ?? [])[0] {
+        Value.Tuple(parts) -> parts[0]
+        _                  -> fail("no folder")
+    }
+
+test "a folder that was moved does not lead out through a link" {
+    let at = "target/wasm-moved-${__wallNanos()}"
+    fs.createDir(fs.join(at, "in/a/sub"), parents = true)?
+    fs.createDir(fs.join(at, "in/b"), parents = true)?
+    fs.createDir(fs.join(at, "out"), parents = true)?
+    fs.writeText(fs.join(at, "out/secret"), "s")?
+    if fs.symlink("../../out", fs.join(at, "in/b/sub")).ok() == null {
+        return Ok(())
+    }
+    let s = System(Wasi(folders = [Folder(fs.join(at, "in"), "/", writable = true)]), null)
+    assert s.begin() == null
+    let root = firstFolder(s)
+    let sub = openedAt(s, root, "a/sub")
+    assert ofFile(
+        s,
+        "[method]descriptor.stat-at",
+        [sub, Value.Flags([]), Value.String("secret")],
+    ) == "no-entry"
+    assert ofFile(
+        s,
+        "[method]descriptor.rename-at",
+        [root, Value.String("a"), root, Value.String("c")],
+    ) == "ok"
+    assert ofFile(
+        s,
+        "[method]descriptor.rename-at",
+        [root, Value.String("b"), root, Value.String("a")],
+    ) == "ok"
+    // `a/sub` is the link now, and the open folder is `c/sub`, as it was.
+    assert ofFile(s, "[method]descriptor.stat", [sub]) == "ok"
+    assert ofFile(s, "[method]descriptor.read-directory", [sub]) == "ok"
+    assert "${openedAt(s, sub, "secret")}" == "${codeOf("no-entry")}"
+    assert openedAt(s, sub, "new", ["create"], ["write"]).handleKind() == descriptor
+    assert fs.exists(fs.join(at, "in/c/sub/new")) and not fs.exists(fs.join(at, "out/new"))
+    // The link leads nowhere, whatever is asked.
+    for path in ["a/sub/secret", "a/sub/new"] {
+        assert ofFile(
+            s,
+            "[method]descriptor.stat-at",
+            [root, Value.Flags([]), Value.String(path)],
+        ) == "not-permitted"
+        assert "${openedAt(s, root, path, ["create"], ["write"])}" == "${codeOf("not-permitted")}"
+    }
+    assert "${openedAt(s, root, "a/sub")}" == "${codeOf("not-permitted")}"
+    // The granted folder itself stays where it is.
+    assert ofFile(
+        s,
+        "[method]descriptor.rename-at",
+        [root, Value.String("."), root, Value.String("c/x")],
+    ) == "not-permitted"
+    assert ofFile(
+        s,
+        "[method]descriptor.remove-directory-at",
+        [root, Value.String("a/..")],
+    ) == "not-permitted"
+    fs.removeAll(at)?
+}
+
+test "a place past the end of every file, and too many random bytes, end nothing but the call" {
+    let at = "target/wasm-far-${__wallNanos()}"
+    fs.createDir(at, parents = true)?
+    fs.writeText(fs.join(at, "a"), "hello")?
+    let s = System(Wasi(folders = [Folder(at, "/", writable = true)]), null)
+    assert s.begin() == null
+    let file = openedAt(s, firstFolder(s), "a", flags = ["read", "write"])
+    for from in [LARGEST, LARGEST - 1, 5] {
+        let stream = match asked(
+            s,
+            "wasi:filesystem/types",
+            "[method]descriptor.read-via-stream",
+            [file, Value.Int(from)],
+        ) ?? fail("nothing") {
+            Value.Ok(v) -> v ?? fail("no stream")
+            other       -> fail("$other")
+        }
+        let read = asked(
+            s,
+            "wasi:io/streams",
+            "[method]input-stream.read",
+            [stream, Value.Int(10)],
+        ) ?? fail("nothing")
+        match read {
+            Value.Err(_) -> {}
+            other        -> fail("$other")
+        }
+    }
+    assert ofFile(
+        s,
+        "[method]descriptor.write",
+        [file, Value.Bytes("x".bytes()), Value.Int(LARGEST)],
+    ) != "ok"
+    assert s.stopped == null
+    _ = asked(s, "wasi:random/random", "get-random-bytes", [Value.Int(LARGEST)])
+    assert s.stopped == "it asked for ${LARGEST} random bytes at once"
+    fs.removeAll(at)?
+}
+
+// A folder of its own for a test, `in` for the component and `out` beside it.
+fun ground(name: String): Result<String> {
+    let at = "target/wasm-$name-${__wallNanos()}"
+    fs.createDir(fs.join(at, "in"), parents = true)?
+    fs.createDir(fs.join(at, "out"), parents = true)?
+    return Ok(at)
+}
+
+fun lent(at: String, output: Int? = null): System {
+    let s = System(Wasi(folders = [Folder(fs.join(at, "in"), "/", writable = true)]), output)
+    assert s.begin() == null
+    return s
+}
+
+test "a folder that is replaced by a link at any moment leads nowhere" {
+    let at = ground("race")?
+    fs.createDir(fs.join(at, "in/a"))?
+    fs.writeText(fs.join(at, "in/a/secret"), "mine")?
+    fs.writeText(fs.join(at, "out/secret"), "not for the component")?
+    if fs.symlink("../out", fs.join(at, "in/link")).ok() == null {
+        return Ok(())
+    }
+    let over = Atomic(false)
+    let swaps = async {
+        // `a` is the folder, then the link, then the folder.
+        while not over.load() {
+            _ = fs.rename(fs.join(at, "in/a"), fs.join(at, "in/b"))
+            _ = fs.rename(fs.join(at, "in/link"), fs.join(at, "in/a"))
+            _ = fs.rename(fs.join(at, "in/a"), fs.join(at, "in/link"))
+            _ = fs.rename(fs.join(at, "in/b"), fs.join(at, "in/a"))
+        }
+    }
+    let s = lent(at)
+    let root = firstFolder(s)
+    var read = 0
+    // Until both were met often: the file, and the link in its place.
+    var refused = 0
+    let end = Instant.now() + 20s
+    while (read < 20 or refused < 200) and Instant.now() < end {
+        let file = openedAt(s, root, "a/secret")
+        if file.handleKind() == descriptor {
+            let got = asked(s, "wasi:filesystem/types", "[method]descriptor.read", [file, Value.Int(100), Value.Int(0)])
+            assert "$got" == "${Value.Ok(Value.Tuple([Value.Bytes("mine".bytes()), Value.Bool(false)]))}"
+            read += 1
+            s.drop(file.id())
+        } else {
+            refused += 1
+        }
+        _ = openedAt(s, root, "a/new", ["create"], ["write"])
+        _ = ofFile(s, "[method]descriptor.create-directory-at", [root, Value.String("a/folder")])
+    }
+    over.store(true)
+    await swaps
+    assert read > 0
+    assert fs.list(fs.join(at, "out"))? == ["secret"]
+    fs.removeAll(at)?
+}
+
+test "handles, open files and what is written have limits" {
+    let at = ground("limits")?
+    let s = lent(at, 100_000)
+    let root = firstFolder(s)
+    let writes = { from: Int, n: Int ->
+        let file = openedAt(s, root, "a", ["create"], ["write"])
+        ofFile(s, "[method]descriptor.write", [file, Value.Bytes(Bytes.zeros(n)), Value.Int(from)])
+    }
+    // A new file counts as 4096 bytes, and so does what is left out.
+    assert writes(0, 50_000) == "ok"
+    assert not s.flooded
+    assert writes(60_000, 40_000) == "quota"
+    // The call ends there.
+    assert s.flooded
+    assert writes(80_000, 10) == "ok"
+    assert writes(0, 40_000) == "quota"
+    s.beginCall()
+    s.beginCall()
+    s.beginCall()
+    assert writes(0, 40_000) == "ok"
+    var made = 0
+    while ofFile(s, "[method]descriptor.create-directory-at", [root, Value.String("d$made")]) == "ok" {
+        made += 1
+    }
+    assert made == 60_000 / 4096
+    // Its output is part of it.
+    let out = asked(s, "wasi:cli/stdout", "get-stdout", []) ?? fail("no stream")
+    let zeros = { n: Int -> asked(s, "wasi:io/streams", "[method]output-stream.write", [out, Value.Bytes(Bytes.zeros(n))]) ?? fail("nothing") }
+    assert zeros(100) == Value.Ok(null)
+    match zeros(60_000) {
+        Value.Err(_) -> {}
+        other        -> fail("$other")
+    }
+    let some = lent(at)
+    let folder = firstFolder(some)
+    var files = 0
+    while openedAt(some, folder, "a").handleKind() == descriptor {
+        files += 1
+    }
+    assert files == MOST_OPEN - 1
+    assert "${openedAt(some, folder, "a")}" == "${codeOf("insufficient-memory")}"
+    let other = lent(at)
+    for _ in 0..<MOST_HANDLES {
+        _ = asked(other, "wasi:clocks/monotonic-clock", "subscribe-duration", [Value.Int(0)])
+    }
+    assert other.stopped == null
+    _ = asked(other, "wasi:clocks/monotonic-clock", "subscribe-duration", [Value.Int(0)])
+    assert other.stopped == "it holds more than 10000 handles"
+    fs.removeAll(at)?
+}
+
+test "a handle of another kind stops the component" {
+    let s = System(Wasi(), null)
+    let ready = asked(s, "wasi:clocks/monotonic-clock", "subscribe-duration", [Value.Int(0)]) ?? fail("nothing")
+    let read = Function("wasi:io/streams@0.2.0", "[method]input-stream.read", [], null)
+    let run = s.find(read, [input, 0]) ?? fail("no function")
+    assert run([ready, Value.Int(10)]) == null
+    assert s.stopped == "it gave `wasi:io/streams@0.2.0#[method]input-stream.read` a handle of another kind"
+}
+
+test "a path has a length, and only names that mean themselves" {
+    let at = ground("names")?
+    let s = lent(at)
+    let root = firstFolder(s)
+    let tried = { path: String -> ofFile(s, "[method]descriptor.create-directory-at", [root, Value.String(path)]) }
+    assert tried("x".repeat(5000)) == "name-too-long"
+    assert tried("a/".repeat(2000)) == "no-entry"
+    assert tried("/a") == "not-permitted" and tried("..") == "not-permitted" and tried("a\0b") == "not-permitted"
+    // On Windows, which alone keeps the stacks of its own.
+    if not ownStacks {
+        for name in ["a:b", "nul", "Com1.txt", "a.", "a ", "a\\b", "..\\out\\b", "C:"] {
+            assert (name, tried(name)) == (name, "not-permitted")
+        }
+    }
+    assert tried("été") == "ok" and tried("été/b") == "ok"
+    assert openedAt(s, root, "été/😀", ["create"], ["write"]).handleKind() == descriptor
+    let folder = openedAt(s, root, "été")
+    let list = match asked(s, "wasi:filesystem/types", "[method]descriptor.read-directory", [folder]) ?? fail("nothing") {
+        Value.Ok(v) -> v ?? fail("no list")
+        e -> fail("$e")
+    }
+    var names: List<String> = []
+    while true {
+        match asked(s, "wasi:filesystem/types", "[method]directory-entry-stream.read-directory-entry", [list]) ?? fail("nothing") {
+            Value.Ok(Value.Option(Value.Record(fields))) -> names.add("${fields[0].1} ${fields[1].1}")
+            _ -> break
+        }
+    }
+    assert names.sorted() == ["${Value.Enum("directory")} ${Value.String("b")}", "${Value.Enum("regular-file")} ${Value.String("😀")}"]
+    assert tried("été/b") == "exist"
+    assert ofFile(s, "[method]descriptor.remove-directory-at", [root, Value.String("été")]) == "not-empty"
+    assert ofFile(s, "[method]descriptor.remove-directory-at", [root, Value.String("été/b")]) == "ok"
+    assert ofFile(s, "[method]descriptor.unlink-file-at", [root, Value.String("été/😀")]) == "ok"
+    assert ofFile(s, "[method]descriptor.unlink-file-at", [root, Value.String("été")]) != "ok"
+    assert ofFile(s, "[method]descriptor.remove-directory-at", [root, Value.String("été")]) == "ok"
+    fs.removeAll(at)?
+}

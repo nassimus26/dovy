@@ -1,0 +1,11 @@
+not supported: the diagnostics need a token, or a `tls` whose `clients` says which certificates are let in
+not supported: the diagnostics are served on 0.0.0.0 only with `tls`
+the token of the diagnostics needs 32 bytes or more, made at random
+malformed HTTP: the server refused the upgrade: `HTTP/1.1 401 Unauthorized`
+malformed HTTP: the server refused the upgrade: `HTTP/1.1 401 Unauthorized`
+true
+true
+?
+?
+true
+true

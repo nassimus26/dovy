@@ -1,0 +1,13 @@
+2
+String a 2
+`changed` requires `isEven(n)`
+2
+`same` ensures `isOrdered(result)`
+7
+`first` requires `xs.count > 0`: xs.count is 0
+[x, y]
+`names` requires `n > 0`: n is 0
+`names` ensures `result.count >= n`: result.count is 2, n is 3
+2
+`fields` requires `least > 0`: least is 0
+`fields` ensures `result >= least`: result is 2, least is 3

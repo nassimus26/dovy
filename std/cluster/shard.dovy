@@ -65,6 +65,10 @@ pub fun sharded<K, T: Published>(on: Cluster, name: String, make: shared (K) -> 
     let made = ShardTable()
     on.handle("shard:$name") { r ->
         let object = objectName(name, r.payload)
+        // The others lost this node and took it back: they may have used
+        // the keys elsewhere meanwhile, so what it held is gone, as if it
+        // had started again.
+        made.keepSince(on.losses())
         if made.claim(object) {
             let decoded = binary.decode<K>(r.payload)
             match decoded {
@@ -91,6 +95,18 @@ pub fun sharded<K, T: Published>(on: Cluster, name: String, make: shared (K) -> 
 internal shared class ShardTable {
     var names: Set<String> = Set()
     var made: Set<String> = Set()
+    var losses = 0
+
+    // Forgets the objects made before the node's loss number `n`.
+    internal fun keepSince(n: Int) {
+        if n > losses {
+            losses = n
+            for object in made {
+                names.remove(object)
+            }
+            made = Set()
+        }
+    }
 
     internal fun ready(object: String) {
         made.add(object)

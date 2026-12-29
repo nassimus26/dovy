@@ -6,7 +6,10 @@
 /// element is the smallest by the element type's `Ord`, or by `order`
 /// when one is given: `PriorityQueue<Job>(order = { a, b -> b.priority -
 /// a.priority })` puts the highest priority first.
-pub value PriorityQueue<T>(order: ((T, T) -> Int)? = null, heap: List<T> = []) : Queue<T>, Buildable<T> {
+pub value PriorityQueue<T>(
+    order: ((T, T) -> Int)? = null,
+    heap: List<T> = [],
+) : Queue<T>, Buildable<T> {
     /// Adds `element` as `push` does: the `Buildable` member that
     /// `collect(into = ...)` calls.
     pub mut fun include(element: T) {
@@ -169,12 +172,13 @@ pub value PriorityQueue<T>(order: ((T, T) -> Int)? = null, heap: List<T> = []) :
     mut fun settle(start: Int, n: Int, item: T) {
         let before = order ?? return sink(start, n, item)
         var i = start
-        while true {
-            let l = 2 * i + 1
-            if l >= n {
-                break
-            }
-            i = if l + 1 < n and before(heap[l + 1], heap[l]) < 0 { l + 1 } else { l }
+        var l = 2 * i + 1
+        while l + 1 < n {
+            i = if before(heap[l + 1], heap[l]) < 0 { l + 1 } else { l }
+            l = 2 * i + 1
+        }
+        if l < n {
+            i = l
         }
         while i > start and before(item, heap[i]) < 0 {
             i = (i - 1) / 2
@@ -187,15 +191,13 @@ pub value PriorityQueue<T>(order: ((T, T) -> Int)? = null, heap: List<T> = []) :
     mut fun sinkTo(start: Int, place: Int, item: T) {
         var i = place
         var carried = item
-        while true {
+        while i > start {
             let there = heap[i]
             heap[i] = carried
-            if i <= start {
-                break
-            }
             carried = there
             i = (i - 1) / 2
         }
+        heap[start] = carried
     }
 
     // `settle` under the elements' own order.
@@ -228,12 +230,13 @@ pub value PriorityQueue<T>(order: ((T, T) -> Int)? = null, heap: List<T> = []) :
     // Where `settle` puts `item` under the elements' own order.
     fun placeOf(start: Int, n: Int, item: T): Int {
         var i = start
-        while true {
-            let l = 2 * i + 1
-            if l >= n {
-                break
-            }
-            i = if l + 1 < n and __compare(heap[l + 1], heap[l]) < 0 { l + 1 } else { l }
+        var l = 2 * i + 1
+        while l + 1 < n {
+            i = if __compare(heap[l + 1], heap[l]) < 0 { l + 1 } else { l }
+            l = 2 * i + 1
+        }
+        if l < n {
+            i = l
         }
         while i > start and __compare(item, heap[i]) < 0 {
             i = (i - 1) / 2
@@ -264,4 +267,5 @@ pub value ListCursor<T>(items: List<T>, at: Int) : Iterator<T> {
 }
 
 // Whether a `T` is a number of a common type: a constant in each instance.
-fun isNumber<T>(): Bool = __sameType<T, Int>() or __sameType<T, f64>() or __sameType<T, i32>() or __sameType<T, f32>()
+fun isNumber<T>(): Bool =
+    __sameType<T, Int>() or __sameType<T, f64>() or __sameType<T, i32>() or __sameType<T, f32>()

@@ -16,6 +16,7 @@
 
 mod annotations;
 mod bodies;
+mod brought;
 mod check;
 pub use check::secret::hidden_options;
 pub use check::{PythonUsed, request_python_used, take_python_used};
@@ -234,7 +235,10 @@ pub struct AnnParam {
 /// The kinds of declaration an annotation may be written on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Target {
+    /// A class, a value, an enum or a trait.
     Type,
+    /// A trait only.
+    Trait,
     Function,
     Field,
     Parameter,
@@ -249,8 +253,9 @@ pub enum Target {
 }
 
 impl Target {
-    pub const ALL: [Target; 10] = [
+    pub const ALL: [Target; 11] = [
         Target::Type,
+        Target::Trait,
         Target::Function,
         Target::Field,
         Target::Parameter,
@@ -265,6 +270,7 @@ impl Target {
     pub fn name(self) -> &'static str {
         match self {
             Target::Type => "Type",
+            Target::Trait => "Trait",
             Target::Function => "Function",
             Target::Field => "Field",
             Target::Parameter => "Parameter",
@@ -282,6 +288,7 @@ impl Target {
     pub fn describe(self) -> &'static str {
         match self {
             Target::Type => "a type",
+            Target::Trait => "a trait",
             Target::Extend => "an `extend` block",
             Target::Function => "a function",
             Target::Field => "a field",
@@ -405,6 +412,9 @@ pub struct Hir {
     pub field_conds: bool,
     /// The `requires` and `ensures` of functions (32.6), in the order written.
     pub(crate) contracts: std::collections::HashMap<FuncId, Vec<contracts::Clause>>,
+    /// Those with clauses that code the compiler writes calls: see
+    /// `named::called`.
+    pub(crate) called: std::collections::HashSet<FuncId>,
     /// The functions a clause calls (32.7).
     pub(crate) predicates: std::collections::HashSet<FuncId>,
     /// The facts that packages declare (13.6), those the parameters and
@@ -2237,12 +2247,14 @@ pub fn schema_diff(
     dialect: &str,
 ) -> Result<(Vec<String>, Vec<String>), String> {
     let schema = schema::build(migrations)?;
-    Ok(repo::diff(files, &schema, dialect))
+    let brought = brought::with_brought(files, &[]);
+    Ok(repo::diff(brought.as_deref().unwrap_or(files), &schema, dialect))
 }
 
 /// Every `@Repository` of `files`, with each method and the SQL it runs.
 pub fn repository_queries(files: &[Parse]) -> Vec<(String, Vec<(String, Vec<String>)>)> {
-    repo::queries(files)
+    let brought = brought::with_brought(files, &[]);
+    repo::queries(brought.as_deref().unwrap_or(files))
 }
 
 /// Check a package. Its files are followed by the prelude, which has the
@@ -2548,7 +2560,11 @@ pub fn expansion(text: &str, hir: &Hir, at: usize, quoted: &[(AdtId, String, boo
             .lines()
             .enumerate()
             .map(|(i, l)| {
-                let l = if i == 0 && *is_static { format!("static {l}") } else { l.to_string() };
+                let l = match l.strip_prefix("pub ") {
+                    _ if i > 0 || !*is_static => l.to_string(),
+                    Some(l) => format!("pub static {l}"),
+                    None => format!("static {l}"),
+                };
                 if l.is_empty() { l } else { format!("    {l}") }
             })
             .collect();
@@ -2575,8 +2591,8 @@ pub fn expansion(text: &str, hir: &Hir, at: usize, quoted: &[(AdtId, String, boo
 pub fn expanded(files: &[Parse]) -> String {
     let mut all = files.to_vec();
     all.push(prelude());
-    let (declared, _, _) = crate::declared::with_declared(&all);
-    let all: Vec<Parse> = declared.unwrap_or(all);
+    let all: Vec<Parse> = crate::declared::with_declared(&all).files.unwrap_or(all);
+    let all: Vec<Parse> = crate::brought::with_brought(&all, &[]).unwrap_or(all);
     let (augmented, _, _) = crate::web::with_generated(&all);
     let all: Vec<Parse> = augmented.unwrap_or(all);
     let all = match crate::diff::with_derivatives(&all) {
@@ -3021,6 +3037,7 @@ pub(crate) fn check_parses(
     check::remote_dispatch(&mut cx);
     let mut diags = std::mem::take(&mut cx.diags);
     after_bodies(&mut cx, all, &mut diags, !layout.library);
+    declared::placed(&cx.declared_at, &mut diags);
     diags.sort_by_key(|d| (d.file, d.range.start()));
     let unused = packages::unused_imports(&cx);
     cx.hir.warnings.extend(unused);

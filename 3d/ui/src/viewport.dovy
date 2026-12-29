@@ -15,11 +15,11 @@
 // | Home                          | Frame the whole mesh again          |
 //
 // Drawing: on a window a GPU renderer draws (`Window.gpuDrawn`, set by
-// ui/vulkan and ui/metal), the mesh goes into the display list as a 3D
-// scene (`Op.Scene`): its vertices, matrices, material and lights, which
-// ui/vulkan's scene pipeline draws with a depth buffer and per-pixel
-// shading (back ends without one draw the reference rasterizer's image of
-// it). Points are the exception: they go in as small squares sorted from
+// ui/vulkan, ui/metal and ui/d3d12), the mesh goes into the display list as
+// a 3D scene (`Op.Scene`): its vertices, matrices, material and lights,
+// which the renderer draws with a depth buffer and per-pixel shading (the
+// web, which has no such renderer yet, draws the reference rasterizer's
+// image of it). Points are the exception: they go in as small squares sorted from
 // far to near (`dovy3d.project`). Elsewhere (tests, a machine without a
 // GPU) Dovy-3D's CPU rasterizer draws the mesh into a picture.
 // `renderer` forces either.

@@ -23,7 +23,7 @@
 import dovydb.*
 import dovydb_sql.*
 import net.{TcpListener, TcpStream}
-import net.tls.{TlsStream, TlsServerConfig}
+import net.tls.{TlsStream, TlsServerConfig, TlsWriter}
 import crypto
 import crypto.{Hash}
 
@@ -104,7 +104,7 @@ pub shared class PgServer(internal listener: TcpListener, internal store: shared
                     let more = extensions
                     scope.spawn {
                         // Whatever ends it, its client is not left waiting.
-                        let ended = catchFailure({ serveClient(tcp, database(), schema, rules, notices, service, more) })
+                        let ended = catchFailure({ serveClient(tcp, database(), schema, rules, notices, service, more, scope) })
                         connections.remove(tcp)
                         tcp.close()
                         match ended {
@@ -231,6 +231,9 @@ internal class Wire(internal tcp: TcpStream) {
         return (kind, body)
     }
 
+    // Whether bytes of the next message are here already.
+    internal get hasMore: Bool = buffer.count > at
+
     // Whether the message after the last one read is here already and is a
     // `Sync`.
     internal fun syncNext(): Bool = buffer.count - at >= 5 and buffer.readU8(at) == 83
@@ -338,7 +341,7 @@ internal fun typeOfOid(oid: Int): ColumnType? {
 }
 
 // A statement prepared by `Parse`: null for an empty query.
-internal class Prepared(internal statement: Statement?, internal given: List<ColumnType?>, internal text: String = "", internal canned: Bool = false) {
+internal class Prepared(internal statement: Statement?, internal given: List<ColumnType?>, internal text: String = "", internal canned: Bool = false, internal notice: NoticeCommand? = null) {
     internal var described: Description? = null
 }
 
@@ -539,7 +542,10 @@ internal fun isControl(s: Statement): Bool = match s {
 }
 
 // One connection's state: its session and its statements and portals.
-internal class Client(internal wire: Wire, internal session: Session, internal notifier: Notifier, internal id: Int) {
+internal class Client(internal wire: Wire, internal session: Session, internal notifier: Notifier, internal id: Int, internal box: Mailbox, internal scope: TaskScope?) {
+    // Whether a fiber sends the notifications that arrive while the client
+    // waits.
+    internal var pushes = false
     // Answers PostgreSQL's catalog queries a replication service knows.
     internal var catalog: ((String) -> Result<CatalogAnswer?, SqlError>)? = null
     // `NOTIFY`s of the open transaction block, sent when it commits.
@@ -559,12 +565,8 @@ internal class Client(internal wire: Wire, internal session: Session, internal n
         // Notifications are delivered between transactions, before the
         // connection is ready for its next query.
         if session.status == "I" {
-            for n in notifier.take(id) {
-                let a = ByteBuffer()
-                a.addU32(n.pid, true)
-                cstr(a, n.channel)
-                cstr(a, n.payload)
-                wire.send(65, a.toBytes())
+            for n in box.take() {
+                wire.send(65, n.body())
             }
         }
         let b = ByteBuffer()
@@ -581,6 +583,18 @@ internal class Client(internal wire: Wire, internal session: Session, internal n
     // it again after a serialization failure and takes the steps of queues
     // and counters without a transaction around them.
     internal fun run(statement: Statement, params: List<Datum>, alone: Bool = false): Result<ResultSet, SqlError> {
+        let call = notifyCall(statement)
+        if call != null {
+            let rs = step(call.arguments, params, alone)?
+            for row in rs.rows {
+                notice(textOf(row[0]), textOf(row[1]))?
+            }
+            return Ok(ResultSet([call.name], [ColumnType.Text], rs.rows.map { _ -> [Datum.S("")] }, rs.tag))
+        }
+        return step(statement, params, alone)
+    }
+
+    fun step(statement: Statement, params: List<Datum>, alone: Bool): Result<ResultSet, SqlError> {
         if session.status == "I" and alone {
             return session.run(statement, params)
         }
@@ -600,7 +614,37 @@ internal class Client(internal wire: Wire, internal session: Session, internal n
                 else -> {}
             }
         }
-        return session.run(statement, params)
+        let rs = session.run(statement, params)?
+        match statement {
+            Statement.Commit -> ended(rs.tag == "COMMIT")
+            Statement.Rollback -> ended(false)
+            else -> {}
+        }
+        return Ok(rs)
+    }
+
+    // The transaction is over: its notifications are sent, or dropped.
+    fun ended(committed: Bool) {
+        let sent = pending
+        pending = []
+        if committed {
+            for (channel, payload) in sent {
+                notifier.notify(id, channel, payload)
+            }
+        }
+    }
+
+    // Send a notification now, or at the commit of the open transaction.
+    fun notice(channel: String, payload: String): Result<Unit, SqlError> {
+        if channel == "" {
+            return Err(SqlError("channel name cannot be empty", "22023"))
+        }
+        if session.status == "I" {
+            notifier.notify(id, channel, payload)
+        } else {
+            pending.add((channel, payload))
+        }
+        return Ok(Unit)
     }
 
     // Run `body`; a failure inside it is an error sent to the client, and
@@ -623,15 +667,20 @@ internal class Client(internal wire: Wire, internal session: Session, internal n
         implicit = false
         if failed or session.status == "E" {
             _ = session.run(Statement.Rollback)
+            ended(false)
             return
         }
         match session.run(Statement.Commit) {
             Ok(rs) -> {
+                ended(rs.tag == "COMMIT")
                 if rs.tag == "ROLLBACK" {
                     fail(SqlError("the transaction was rolled back", "40001"))
                 }
             }
-            Err(e) -> fail(e)
+            Err(e) -> {
+                ended(false)
+                fail(e)
+            }
         }
     }
 
@@ -680,17 +729,17 @@ internal class Client(internal wire: Wire, internal session: Session, internal n
             }
             let notice = noticeCommand(piece)
             if notice != null {
-                match notice {
-                    Ok(c) -> {
-                        listenOrNotify(c)
-                        continue
-                    }
-                    Err(e) -> {
-                        fail(e)
-                        failed = true
-                        break
-                    }
+                let done: Result<Unit, SqlError> = match notice {
+                    Ok(c) -> listenOrNotify(c)
+                    Err(e) -> Err(e)
                 }
+                let refused = done.err()
+                if refused != null {
+                    fail(refused)
+                    failed = true
+                    break
+                }
+                continue
             }
             let statement = match parse(piece) {
                 Ok(s) -> s
@@ -712,20 +761,6 @@ internal class Client(internal wire: Wire, internal session: Session, internal n
             }
             match run(statement, [], alone = pieces.count == 1 and not implicit) {
                 Ok(rs) -> {
-                    match statement {
-                        Statement.Commit -> {
-                            if rs.tag == "COMMIT" {
-                                for (ch, payload) in pending {
-                                    notifier.notify(id, ch, payload)
-                                }
-                            }
-                            pending = []
-                        }
-                        Statement.Rollback -> {
-                            pending = []
-                        }
-                        else -> {}
-                    }
                     if not rs.columns.isEmpty or rs.tag.startsWith("SELECT") {
                         wire.send(84, rowDescription(rs.columns, rs.types, []))
                         for r in rs.rows {
@@ -937,19 +972,47 @@ internal class Client(internal wire: Wire, internal session: Session, internal n
 
     // `LISTEN`, `UNLISTEN` or `NOTIFY`: a notification sent inside a
     // transaction block waits for its commit.
-    internal fun listenOrNotify(c: NoticeCommand) {
+    internal fun listenOrNotify(c: NoticeCommand): Result<Unit, SqlError> {
+        if session.status == "E" {
+            return Err(SqlError("current transaction is aborted, commands ignored until end of transaction block", "25P02"))
+        }
         match c.verb {
-            "listen" -> notifier.listen(id, c.channel)
-            "unlisten" -> if c.channel == "*" { notifier.unlistenAll(id) } else { notifier.unlisten(id, c.channel) }
-            else -> {
-                if session.status == "T" {
-                    pending.add((c.channel, c.payload))
-                } else {
-                    notifier.notify(id, c.channel, c.payload)
-                }
+            "listen" -> {
+                notifier.listen(id, c.channel)
+                push()
             }
+            "unlisten" -> if c.channel == "*" { notifier.unlistenAll(id) } else { notifier.unlisten(id, c.channel) }
+            else -> notice(c.channel, c.payload)?
         }
         complete(c.verb.upper())
+        return Ok(Unit)
+    }
+
+    // From its first `LISTEN`, a fiber sends the client the notifications
+    // that arrive while it waits. A TLS 1.2 connection has only one fiber:
+    // there they go before the next ready message.
+    fun push() {
+        let s = scope ?? return
+        if pushes {
+            return
+        }
+        let secure = wire.secure
+        let half = if secure != null { secure.writeHalf().ok() ?? return } else { null }
+        let tcp = wire.tcp
+        let mail = box
+        pushes = true
+        s.spawn { deliver(mail, tcp, half) }
+    }
+
+    // The next message of the client, null once it has left.
+    internal fun next(): (Int, Bytes)? {
+        if not pushes or implicit or session.status != "I" or wire.hasMore {
+            return wire.message()
+        }
+        box.rest()
+        let m = wire.message()
+        box.wake()
+        return m
     }
 
     // The catalog's answer to `text`, or null when it is not a catalog query.
@@ -990,7 +1053,13 @@ internal class Client(internal wire: Wire, internal session: Session, internal n
             return Ok(known)
         }
         let s = p.statement ?? return Ok(Description([], [], []))
-        let d = session.describe(s)?
+        let call = notifyCall(s)
+        let d = if call != null {
+            let asked = session.describe(call.arguments)?
+            Description(asked.params, [call.name], [ColumnType.Text])
+        } else {
+            session.describe(s)?
+        }
         // The types the client gave come first.
         var params = d.params
         for i in 0..<p.given.count {
@@ -1028,6 +1097,12 @@ internal class Client(internal wire: Wire, internal session: Session, internal n
             let probe = withParams(text, (0..<paramCount(text)).toList().map { _ -> Datum.S("") })
             if catalog != null and not pieces.isEmpty and cannedAnswer(probe)? != null {
                 statements[name] = Prepared(null, given, text, true)
+                wire.send(49, Bytes.empty())
+                return Ok(Unit)
+            }
+            let notice = if pieces.isEmpty { null } else { noticeCommand(pieces[0]) }
+            if notice != null {
+                statements[name] = Prepared(null, given, notice = notice?)
                 wire.send(49, Bytes.empty())
                 return Ok(Unit)
             }
@@ -1129,6 +1204,10 @@ internal class Client(internal wire: Wire, internal session: Session, internal n
                 sendRows(portalAnswer(portal)?, portal.formats)
                 return Ok(Unit)
             }
+            let notice = portal.prepared.notice
+            if notice != null {
+                return listenOrNotify(notice)
+            }
             let statement = portal.prepared.statement
             if statement == null {
                 wire.send(73, Bytes.empty())
@@ -1161,7 +1240,7 @@ internal class Client(internal wire: Wire, internal session: Session, internal n
 }
 
 // Serve one client until it leaves.
-internal fun serveClient(tcp: TcpStream, db: any Store, schema: Schema, access: Access, notifier: Notifier = Notifier(), service: (shared () -> any ReplicationService)? = null, extensions: (shared () -> List<any SqlExtension>)? = null) {
+internal fun serveClient(tcp: TcpStream, db: any Store, schema: Schema, access: Access, notifier: Notifier = Notifier(), service: (shared () -> any ReplicationService)? = null, extensions: (shared () -> List<any SqlExtension>)? = null, scope: TaskScope? = null) {
     _ = tcp.setNoDelay(true)
     let wire = Wire(tcp)
     // Start-up: TLS when asked for and offered, no GSS encryption, then
@@ -1262,7 +1341,8 @@ internal fun serveClient(tcp: TcpStream, db: any Store, schema: Schema, access: 
         let f: shared () -> List<any SqlExtension> = making
         more = f()
     }
-    let client = Client(wire, Session(db, schema, extensions = more, role = user, users = access.users.map({ it.user }), trusted = not login.guarded), notifier, notifier.join())
+    let (id, box) = notifier.join()
+    let client = Client(wire, Session(db, schema, extensions = more, role = user, users = access.users.map({ it.user }), trusted = not login.guarded), notifier, id, box, scope)
     client.ready()
     if not wire.flush() {
         return
@@ -1290,7 +1370,7 @@ internal fun serveClient(tcp: TcpStream, db: any Store, schema: Schema, access: 
         client.catalog = { text -> (replicationService() ?? fail("no service")).catalogQuery(db, user, text, conn) }
     }
     while true {
-        let (kind, body) = wire.message() ?? break
+        let (kind, body) = client.next() ?? break
         if kind == 88 {
             break
         }
@@ -1354,6 +1434,9 @@ internal fun serveClient(tcp: TcpStream, db: any Store, schema: Schema, access: 
 // server asks one of every client.
 internal value Login(internal proved: Bool, internal guarded: Bool)
 
+// How long a new connection waits for the roles.
+const ROLES_WITHIN: Duration = Duration(5000000000)
+
 // Let `user` in. A user the server was started with proves the password it
 // was started with; a role of the database, its own. A server without users
 // lets anyone in, until the database has a superuser with a password; a
@@ -1362,10 +1445,18 @@ internal fun admit(wire: Wire, db: any Store, access: Access, user: String): Res
     let given = access.users.find({ it.user == user })
     var stored: RoleDef? = null
     var guarded = not access.users.isEmpty
+    // A node of a cluster asks another one for the roles: a client is told
+    // soon when none answers, rather than left waiting.
+    let every = not guarded
     let t = db.beginTxn(Isolation.ReadCommitted)
-    let read = roleDef(t, user)
-    let all: Result<List<RoleDef>, DbError> = if guarded { Ok(List<RoleDef>()) } else { roleDefs(t) }
+    let found = timeout(ROLES_WITHIN) {
+        let one = roleDef(t, user)
+        let rest: Result<List<RoleDef>, DbError> = if every { roleDefs(t) } else { Ok(List<RoleDef>()) }
+        (one, rest)
+    }
     t.txnRollback()
+    let late = DbError(DbErrorKind.Io, "the database does not answer yet", "57P03")
+    let (read, all) = found ?? (Err(late), if every { Err(late) } else { Ok(List<RoleDef>()) })
     match read {
         Ok(d) -> {
             stored = d
@@ -1491,25 +1582,110 @@ internal fun same(a: ColumnType?, b: ColumnType): Bool {
 // ------------------------------------------------------- LISTEN / NOTIFY
 
 // A notification: the connection that sent it, its channel and payload.
-internal value Notice(internal pid: Int, internal channel: String, internal payload: String)
+internal value Notice(internal pid: Int, internal channel: String, internal payload: String) {
+    // The body of its `NotificationResponse`.
+    internal fun body(): Bytes {
+        let b = ByteBuffer()
+        b.addU32(pid, true)
+        cstr(b, channel)
+        cstr(b, payload)
+        return b.toBytes()
+    }
+}
+
+// The notifications waiting for one connection, and who sends them: the
+// connection's own fiber before a ready message, or the fiber of `deliver`
+// while the client rests. Only one of the two writes at a time.
+internal shared class Mailbox() {
+    var waiting = List<Notice>()
+    var resting = false
+    var writing = false
+    var closed = false
+
+    internal fun add(n: Notice) {
+        if not closed {
+            waiting.add(n)
+        }
+    }
+
+    internal fun take(): List<Notice> {
+        if waiting.isEmpty {
+            return []
+        }
+        let all = waiting
+        waiting = []
+        return all
+    }
+
+    // The client is between transactions and has asked nothing.
+    internal fun rest() {
+        resting = true
+    }
+
+    // The client asked something: its own fiber writes again.
+    internal fun wake() {
+        resting = false
+        waitUntil { not writing }
+    }
+
+    internal fun close() {
+        closed = true
+        waiting = []
+    }
+
+    // The next ones to send while the client rests; null once it has left.
+    internal fun toSend(): List<Notice>? {
+        waitUntil { closed or (resting and not waiting.isEmpty) }
+        if closed {
+            return null
+        }
+        writing = true
+        return take()
+    }
+
+    internal fun sent() {
+        writing = false
+    }
+}
+
+// Send what arrives in `box` while its client rests, until it leaves.
+internal fun deliver(box: Mailbox, tcp: TcpStream, half: TlsWriter?) {
+    while true {
+        let all = box.toSend() ?? return
+        let b = ByteBuffer()
+        for n in all {
+            let body = n.body()
+            b.add(u8(65))
+            b.addU32(body.count + 4, true)
+            b.addBytes(body)
+        }
+        if half != null {
+            _ = half.write(b.toBytes())
+        } else {
+            _ = tcp.write(b.toBytes())
+        }
+        box.sent()
+    }
+}
 
 // The channels the server's connections listen on, and the notifications
 // waiting for each connection.
 internal shared class Notifier() {
     var last = 0
     var channels = Map<String, List<Int>>()
-    var queues = Map<Int, List<Notice>>()
+    var boxes = Map<Int, Mailbox>()
 
-    // A new connection's id.
-    internal fun join(): Int {
+    // A new connection's id, and where its notifications wait.
+    internal fun join(): (Int, Mailbox) {
         last += 1
-        queues[last] = []
-        return last
+        let box = Mailbox()
+        boxes[last] = box
+        return (last, box)
     }
 
     internal fun leave(id: Int) {
         unlistenAll(id)
-        _ = queues.remove(id)
+        boxes.remove(id)?.close()
     }
 
     internal fun listen(id: Int, channel: String) {
@@ -1535,21 +1711,30 @@ internal shared class Notifier() {
 
     internal fun notify(from: Int, channel: String, payload: String) {
         for id in channels[channel] ?? List<Int>() {
-            var q = queues[id] ?? List<Notice>()
-            q.add(Notice(from, channel, payload))
-            queues[id] = q
+            boxes[id]?.add(Notice(from, channel, payload))
         }
     }
+}
 
-    // The notifications waiting for `id`, taken.
-    internal fun take(id: Int): List<Notice> {
-        let q = queues[id] ?? return []
-        if q.isEmpty {
-            return []
+// `select pg_notify(channel, payload) ...`: the query that gives the
+// channel and the payload of each notification, and the column's name.
+internal value NotifyCall(internal arguments: Statement, internal name: String)
+
+internal fun notifyCall(s: Statement): NotifyCall? = match s {
+    Statement.Query(q) -> {
+        if q.items.count != 1 {
+            return null
         }
-        queues[id] = []
-        return q
+        let item = q.items[0]
+        match item.expr {
+            Expr.Call(name, args, _) if name == "pg_notify" and args.count == 2 -> {
+                let items = args.map { SelectItem(it, "", null) }
+                NotifyCall(Statement.Query(q.copy(items = items)), if item.alias == "" { name } else { item.alias })
+            }
+            else -> null
+        }
     }
+    else -> null
 }
 
 internal value NoticeCommand(internal verb: String, internal channel: String, internal payload: String = "")

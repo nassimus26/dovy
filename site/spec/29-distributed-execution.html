@@ -196,7 +196,9 @@ identity = "certs/node.pem"                  # mutual TLS is required outside `d
 <tr><td><code>cluster.any</code>, <code>cluster.least(load)</code>, <code>cluster.owner(key)</code></td><td>Placement choices: any live node, the least loaded, or the node that owns a key by consistent hashing</td></tr>
 </table></div>
 <p><strong>Membership</strong> uses a gossip protocol with indirect probing (SWIM): each node probes a few others, a node that misses its probes is first suspected and then declared lost, and the declaration reaches every member in a time logarithmic in the size of the cluster.</p>
-<p>A node declared lost is never readmitted under the same identity; if it was only partitioned away, it rejoins as a new node, so no member ever sees the same node die and come back.</p>
+<p>A node declared lost that was only slow, frozen or partitioned away comes back as the same member, without a restart: the members ask the lost ones again, less and less often, and a node that learns it was held for lost refutes it with a new incarnation.</p>
+<p>What was settled by the loss stays settled: its leases and remote tasks are over, its channels are closed, and the sharded objects it held start anew.</p>
+<p>Two kinds of node never come back: one that left, and one whose place another node took meanwhile (<code>cluster.settlePlaces</code>). A process that starts again is always a new member.</p>
 <p><strong>Transport.</strong> Nodes on one host talk through shared memory, other nodes through QUIC or TCP with TLS 1.3 and mutual authentication by certificate.</p>
 <p>Messages to one node share one connection, with separate streams so that a large transfer does not delay small messages.</p>
 </details>
@@ -205,7 +207,7 @@ identity = "certs/node.pem"                  # mutual TLS is required outside `d
 <p>Done:</p>
 <ul>
 <li><code>cluster.join(ClusterConfig)</code> gives a <code>Cluster</code> handle. Closing it leaves the cluster.</li>
-<li>Membership by SWIM: probes, indirect probes, suspicion, refutation and announced leaves. <code>nodes(label)</code> and <code>stateOf(node)</code> read it.</li>
+<li>Membership by SWIM: probes, indirect probes, suspicion, refutation, announced leaves and the return of a node that was only away. <code>nodes(label)</code> and <code>stateOf(node)</code> read it.</li>
 <li>Named entry points: <code>handle(name) { request -&gt; ... }</code> serves one, <code>call(node, name, payload, limit)</code> calls it.</li>
 <li>Typed entry points: <code>Endpoint&lt;A, R&gt;(name)</code>, served with <code>cluster.serve</code> and called with <code>cluster.request</code>, their values in the binary format of 29.3.</li>
 <li>Errors are <code>RemoteError</code>: <code>NodeLost</code>, <code>Unreachable</code>, <code>TimedOut</code>, <code>Gone</code>, <code>Failed</code> or <code>Incompatible</code>.</li>

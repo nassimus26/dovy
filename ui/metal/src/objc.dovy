@@ -12,11 +12,24 @@
 /// An Objective-C object, or a selector or class.
 pub type Id = Ptr<Unit>?
 
+@When(os != "windows")
 @Foreign("dlopen")
 internal unsafe fun dlopen(path: c.Str, mode: c.Int): Ptr<Unit>?
 
+@When(os != "windows")
 @Foreign("dlsym")
 internal unsafe fun dlsym(lib: Ptr<Unit>?, name: c.Str): Ptr<Unit>?
+
+// Windows has none of these, and a package for every system may depend on
+// this one: it links there, and `loadObjc` says that Metal is not there.
+@When(os == "windows")
+internal unsafe fun dlopen(path: c.Str, mode: c.Int): Ptr<Unit>? = null
+
+@When(os == "windows")
+internal unsafe fun dlsym(lib: Ptr<Unit>?, name: c.Str): Ptr<Unit>? = null
+
+@When(os == "windows")
+internal unsafe fun usleep(us: u32): c.Int = 0
 
 @Foreign
 internal unsafe fun calloc(count: c.Size, size: c.Size): Ptr<u8>?
@@ -27,6 +40,14 @@ internal unsafe fun free(p: Ptr<u8>?)
 @Foreign
 internal unsafe fun memcpy(to: Ptr<u8>?, from: Ptr<u8>?, n: c.Size): Ptr<u8>?
 
+// Dovy's runtime: the task keeps its thread to itself between the two.
+@Foreign
+internal unsafe fun dovy_rt_stay_enter(): u8
+
+@Foreign
+internal unsafe fun dovy_rt_stay_leave()
+
+@When(os != "windows")
 @Foreign("usleep")
 internal unsafe fun usleep(us: u32): c.Int
 
@@ -46,6 +67,7 @@ pub type SendOU = @Convention(C) (Id, Id, u64) -> Id
 pub type SendOUU = @Convention(C) (Id, Id, u64, u64) -> Id
 pub type SendOOUU = @Convention(C) (Id, Id, Id, u64, u64) -> Id
 pub type SendUUUUU = @Convention(C) (Id, Id, u64, u64, u64, u64, u64) -> Id
+pub type SendIndexed = @Convention(C) (Id, Id, u64, u64, u64, Id, u64) -> Id
 pub type SendUUUB = @Convention(C) (Id, Id, u64, u64, u64, u8) -> Id
 pub type SendRegion = @Convention(C) (Id, Id, Id, u64, Id, u64) -> Id
 pub type SendB = @Convention(C) (Id, Id, u8) -> Id
@@ -77,6 +99,7 @@ pub class Objc(
     pub ouu: SendOUU,
     pub oouu: SendOOUU,
     pub uuuuu: SendUUUUU,
+    pub indexed: SendIndexed,
     pub uuub: SendUUUB,
     pub region: SendRegion,
     pub b: SendB,
@@ -171,14 +194,28 @@ pub class Objc(
     pub fun describe(err: Id): String = if err == null then "no reason given" else self.text(self.send(err, "localizedDescription"))
 
     /// Runs `body` inside an autorelease pool, so what the frame's calls
-    /// autoreleased goes when it ends.
+    /// autoreleased goes when it ends, also when `body` fails. The pools
+    /// of a thread nest, so the task keeps its thread to itself meanwhile:
+    /// `body` should not wait (for a file, a lock or another task), or
+    /// another task may open a pool above this one.
     pub fun pool<T>(body: () -> T): T {
-        let p = unsafe { push() }
-        let r = body()
+        use open = OpenPool(self)
+        return body()
+    }
+}
+
+// An autorelease pool of the thread, until it is closed.
+internal class OpenPool(rt: Objc) : Closeable {
+    let stays: Bool = unsafe { dovy_rt_stay_enter() } == 1
+    let at: Ptr<Unit>? = unsafe { rt.push() }
+
+    pub fun close() {
         unsafe {
-            pop(p)
+            rt.pop(at)
+            if stays {
+                dovy_rt_stay_leave()
+            }
         }
-        return r
     }
 }
 
@@ -245,6 +282,7 @@ pub fun loadObjc(): Result<Objc, MetalError> {
         unsafe { slot.cast<SendOUU>().read() },
         unsafe { slot.cast<SendOOUU>().read() },
         unsafe { slot.cast<SendUUUUU>().read() },
+        unsafe { slot.cast<SendIndexed>().read() },
         unsafe { slot.cast<SendUUUB>().read() },
         unsafe { slot.cast<SendRegion>().read() },
         unsafe { slot.cast<SendB>().read() },
@@ -286,6 +324,27 @@ pub class Raw(pub size: Int) {
     pub fun u64At(off: Int, v: u64): Raw {
         unsafe {
             at.offset(off).cast<u64>().write(v)
+        }
+        return self
+    }
+
+    pub fun f32At(off: Int, v: f32): Raw {
+        unsafe {
+            at.offset(off).cast<f32>().write(v)
+        }
+        return self
+    }
+
+    pub fun f64At(off: Int, v: f64): Raw {
+        unsafe {
+            at.offset(off).cast<f64>().write(v)
+        }
+        return self
+    }
+
+    pub fun i32At(off: Int, v: Int): Raw {
+        unsafe {
+            at.offset(off).cast<i32>().write(i32(v))
         }
         return self
     }

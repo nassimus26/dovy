@@ -31,6 +31,11 @@ class Shop(pub name: String) {
     pub fun shelf(): Shelf = Shelf(3, "s")
 }
 
+class Tree<T>(pub root: T) {
+    @Described("a node")
+    pub class Node<U>(pub item: U, pub next: U?)
+}
+
 fun main() {
     print(Box(1, 2).what())
     print(Box("x", null).what())

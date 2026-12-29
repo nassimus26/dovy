@@ -64,6 +64,10 @@ fun main(args: List<String>): Result<Unit> {
             print(usage())
             return Ok(())
         }
+        if opt == "--version" {
+            print("dovy-cache $DOVY_CACHE_VERSION")
+            return Ok(())
+        }
         if opt == "--join" {
             options = options.copy(join = true)
             i += 1

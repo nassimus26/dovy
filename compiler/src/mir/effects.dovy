@@ -1221,6 +1221,8 @@ fun parkingLambda(any: EffectsFound, runs: Map<Int, String>, s: EffectStep): (In
 fun returnedFroms(program: Program, effect: Effect): Map<Int, List<Int>> {
     var out: Map<Int, List<Int>> = [:]
     var more = effect == Effect.Lock
+    // One is read again only when more is known of a function it calls.
+    let news = News(program.functions.count)
     while more {
         more = false
         var me = -1
@@ -1241,18 +1243,40 @@ fun returnedFroms(program: Program, effect: Effect): Map<Int, List<Int>> {
             if places.isEmpty {
                 continue
             }
+            let last = news.look(me)
+            if last > 0 and not callsNew(f, news, last) {
+                continue
+            }
             let held = heldFroms(program, f, me, effect, out)
             for o in places {
                 let all = held[insideAt(r, o)] ?? continue
                 let seen = all.all { x -> fromKind(x) == FROM_FUNC or x == FROM_FREE or (fromKind(x) == FROM_PARAM and fromFunc(x) == me) }
                 if seen and all.any({ it != FROM_FREE }) {
                     out[me * FROM_AT + o] = all
+                    news.of(me)
                     more = true
                 }
             }
         }
     }
     return out
+}
+
+// Whether `f` calls a function of which something is known since `last`.
+fun callsNew(f: Function, news: News, last: Int): Bool {
+    for b in f.blocks {
+        for s in b.stmts {
+            match s.kind {
+                Stmt.Call(_, Callee.Func(g), _) -> {
+                    if news.since(g, last) {
+                        return true
+                    }
+                }
+                else                            -> {}
+            }
+        }
+    }
+    return false
 }
 
 // Where a value of the type `ty`, a tuple or a `value`, has a function after
@@ -1610,10 +1634,20 @@ fun heldFroms(program: Program, f: Function, me: Int, effect: Effect, returned: 
     for (to, _) in copies {
         filled.add(to)
     }
+    // A copy is made again only when what it copies has grown since.
+    var grown: Map<Int, Int> = [:]
+    var now = 1
+    var made = copies.map { 0 }
     var changed = true
     while changed {
         changed = false
+        var c = -1
         for (to, from) in copies {
+            c += 1
+            if (grown[from] ?? 1) <= made[c] {
+                continue
+            }
+            made[c] = now
             // Not known yet: later, in another turn.
             if out[from] == null and filled.contains(from) {
                 continue
@@ -1626,6 +1660,8 @@ fun heldFroms(program: Program, f: Function, me: Int, effect: Effect, returned: 
             if all.count != before.count {
                 out[to] = all
                 changed = true
+                now += 1
+                grown[to] = now
             }
         }
     }

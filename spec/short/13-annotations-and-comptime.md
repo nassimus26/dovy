@@ -56,7 +56,7 @@ Only the marked types can be read this way. `TypeInfo.find(name)` finds one by i
 
 ## 13.6
 
-An annotation with an `apply` function acts on what it is written on. It can check a declaration, register it, wrap a function, or write methods.
+An annotation with an `apply` function acts on what it is written on. It can check a declaration, register it, wrap a function, write methods, or implement a trait.
 
 {example}
 
@@ -89,9 +89,9 @@ You can write annotations as powerful as those of the standard library. They are
 
 `apply` receives the declaration as an object, with its `name`, its `annotations`, and `error(...)` to report a mistake at that place. A type gives its `fields` and `methods`; a function gives its `params` and `returnType`.
 
-## Visiting
+## Reading bodies and packages
 
-To go through a type level by level, use a visitor and write only the methods you need. For a simple case, `comptime for f in target.fields` is enough.
+An annotation reads the code of a function with a `for`: `target.body.calls` lists what it calls, `target.body.nodes` everything it does. `target.package.types` lists the types of the package.
 
 {example}
 

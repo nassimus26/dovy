@@ -1,0 +1,392 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `numpy.linalg` and `numpy.random` (chapter 15.10): their functions are
+// those of `import py "numpy.linalg"`, and members of `np.linalg` and
+// `np.random`.
+
+import tensor
+import tensor.{Tensor}
+
+pub value Linalg() {
+    pub fun inv(a: Tensor<f64>): Tensor<f64> = inverse(a)
+    pub fun det(a: Tensor<f64>): f64 = determinant(a)
+    pub fun solve(a: Tensor<f64>, b: Tensor<f64>): Tensor<f64> = solution(a, b)
+    pub fun lstsq(a: Tensor<f64>, b: Tensor<f64>): Tensor<f64> = leastSquares(a, b)
+    pub fun norm(x: Tensor<f64>, axis: Int? = null): Tensor<f64> = lengths(x, axis)
+    pub fun cholesky(a: Tensor<f64>): Tensor<f64> = choleskyFactor(a)
+    pub fun qr(a: Tensor<f64>): (Tensor<f64>, Tensor<f64>) = orthogonal(a)
+    pub fun eigh(a: Tensor<f64>): (Tensor<f64>, Tensor<f64>) = symmetricEigen(a)
+}
+
+pub const linalg: Linalg = Linalg()
+
+pub fun inv(a: Tensor<f64>): Tensor<f64> = inverse(a)
+
+pub fun det(a: Tensor<f64>): f64 = determinant(a)
+
+// `x` such that `a @ x` is `b`, a vector or the columns of a matrix.
+pub fun solve(a: Tensor<f64>, b: Tensor<f64>): Tensor<f64> = solution(a, b)
+
+// The `x` for which `a @ x` is nearest to `b`, for an `a` with more rows
+// than columns and independent columns. NumPy gives the residuals, the rank
+// and the singular values with it.
+pub fun lstsq(a: Tensor<f64>, b: Tensor<f64>): Tensor<f64> = leastSquares(a, b)
+
+// The square root of the sum of the squares.
+pub fun norm(x: Tensor<f64>, axis: Int? = null): Tensor<f64> = lengths(x, axis)
+
+pub fun cholesky(a: Tensor<f64>): Tensor<f64> = choleskyFactor(a)
+
+pub fun qr(a: Tensor<f64>): (Tensor<f64>, Tensor<f64>) = orthogonal(a)
+
+// The eigenvalues of a symmetric matrix, the smallest first, and its
+// eigenvectors, one a column.
+pub fun eigh(a: Tensor<f64>): (Tensor<f64>, Tensor<f64>) = symmetricEigen(a)
+
+// The rows and columns of a matrix, square unless `any`.
+internal fun sides(a: Tensor<f64>, what: String, must: Bool = true): (Int, Int) {
+    if a.rank != 2 or (must and a.shape[0] != a.shape[1]) {
+        fail("$what: ${a.shape} is not the shape of a ${if must { "square " } else { "" }}matrix")
+    }
+    return (a.shape[0], a.shape[1])
+}
+
+// `P a = L U`, both in one list: the order of the rows, the sign of that
+// order, and whether a pivot is 0.
+value Factors(lu: List<f64>, order: List<Int>, sign: f64, singular: Bool)
+
+fun factors(a: Tensor<f64>, n: Int): Factors {
+    var x = a.toList()
+    var order = (0..<n).toList()
+    var sign = 1.0
+    for k in 0..<n {
+        var at = k
+        for i in k + 1..<n {
+            if x[i * n + k].abs() > x[at * n + k].abs() {
+                at = i
+            }
+        }
+        if x[at * n + k] == 0.0 {
+            return Factors(x, order, 0.0, true)
+        }
+        if at != k {
+            for j in 0..<n {
+                let v = x[k * n + j]
+                x[k * n + j] = x[at * n + j]
+                x[at * n + j] = v
+            }
+            let r = order[k]
+            order[k] = order[at]
+            order[at] = r
+            sign = -sign
+        }
+        for i in k + 1..<n {
+            let f = x[i * n + k] / x[k * n + k]
+            x[i * n + k] = f
+            if f != 0.0 {
+                for j in k + 1..<n {
+                    x[i * n + j] -= f * x[k * n + j]
+                }
+            }
+        }
+    }
+    return Factors(x, order, sign, false)
+}
+
+fun determinant(a: Tensor<f64>): f64 {
+    let (n, _) = sides(a, "det")
+    let f = factors(a, n)
+    var d = f.sign
+    for i in 0..<n {
+        d *= f.lu[i * n + i]
+    }
+    return d
+}
+
+fun inverse(a: Tensor<f64>): Tensor<f64> {
+    let (n, _) = sides(a, "inv")
+    return solution(a, tensor.eye(n))
+}
+
+fun solution(a: Tensor<f64>, b: Tensor<f64>): Tensor<f64> {
+    let (n, _) = sides(a, "solve")
+    if b.rank < 1 or b.rank > 2 or b.shape[0] != n {
+        fail("solve: ${b.shape} does not fit a matrix of $n rows")
+    }
+    let f = factors(a, n)
+    if f.singular {
+        fail("the matrix is singular")
+    }
+    let k = if b.rank == 1 { 1 } else { b.shape[1] }
+    let given = b.toList()
+    var x: List<f64> = []
+    x.reserve(given.count)
+    for i in 0..<n {
+        for c in 0..<k {
+            x.add(given[f.order[i] * k + c])
+        }
+    }
+    for i in 0..<n {
+        for p in 0..<i {
+            let m = f.lu[i * n + p]
+            for c in 0..<k {
+                x[i * k + c] -= m * x[p * k + c]
+            }
+        }
+    }
+    for back in 0..<n {
+        let i = n - 1 - back
+        for p in i + 1..<n {
+            let m = f.lu[i * n + p]
+            for c in 0..<k {
+                x[i * k + c] -= m * x[p * k + c]
+            }
+        }
+        for c in 0..<k {
+            x[i * k + c] /= f.lu[i * n + i]
+        }
+    }
+    return tensor.tensor(x, b.shape)
+}
+
+fun leastSquares(a: Tensor<f64>, b: Tensor<f64>): Tensor<f64> {
+    let (q, r) = orthogonal(a)
+    return solution(r, q.t.contiguous().matmul(b))
+}
+
+fun lengths(x: Tensor<f64>, axis: Int?): Tensor<f64> = (x * x).sum(axis).map { it.sqrt() }
+
+fun choleskyFactor(a: Tensor<f64>): Tensor<f64> {
+    let (n, _) = sides(a, "cholesky")
+    let x = a.toList()
+    var l: List<f64> = (0..<n * n).toList().map { _ -> 0.0 }
+    for i in 0..<n {
+        for j in 0..<i + 1 {
+            var s = x[i * n + j]
+            for p in 0..<j {
+                s -= l[i * n + p] * l[j * n + p]
+            }
+            if i > j {
+                l[i * n + j] = s / l[j * n + j]
+            } else if s > 0.0 {
+                l[i * n + i] = s.sqrt()
+            } else {
+                fail("the matrix is not positive definite")
+            }
+        }
+    }
+    return tensor.tensor(l, [n, n])
+}
+
+// Householder's reflections, with the signs LAPACK gives: `q` has as many
+// columns as `a`, whose rows are at least as many.
+fun orthogonal(a: Tensor<f64>): (Tensor<f64>, Tensor<f64>) {
+    let (m, n) = sides(a, "qr", false)
+    if m < n {
+        fail("qr: ${a.shape} has fewer rows than columns")
+    }
+    var r = a.toList()
+    var reflections: List<List<f64>> = []
+    for k in 0..<n {
+        var size = 0.0
+        for i in k..<m {
+            size += r[i * n + k] * r[i * n + k]
+        }
+        let head = r[k * n + k]
+        let new = if head > 0.0 { -size.sqrt() } else { size.sqrt() }
+        // `v` is the column less its image, its first element first.
+        var v: List<f64> = []
+        for i in k..<m {
+            v.add(r[i * n + k])
+        }
+        v[0] = head - new
+        reflect(&r, n, v, k)
+        reflections.add(v)
+    }
+    var q: List<f64> = (0..<m * n).toList().map { if it / n == it % n { 1.0 } else { 0.0 } }
+    for back in 0..<n {
+        let k = n - 1 - back
+        reflect(&q, n, reflections[k], k)
+    }
+    var upper: List<f64> = []
+    for at in 0..<n * n {
+        upper.add(if at / n > at % n { 0.0 } else { r[at] })
+    }
+    return (tensor.tensor(q, [m, n]), tensor.tensor(upper, [n, n]))
+}
+
+// Each column of `x`, of `n` columns, reflected by `v` from row `k` on.
+fun reflect(x: inout List<f64>, n: Int, v: List<f64>, k: Int) {
+    let size = v.map { it * it }.sum()
+    if size == 0.0 {
+        return
+    }
+    for j in 0..<n {
+        var s = 0.0
+        for (i, e) in v.indexed() {
+            s += e * x[(k + i) * n + j]
+        }
+        let f = 2.0 * s / size
+        for (i, e) in v.indexed() {
+            x[(k + i) * n + j] -= f * e
+        }
+    }
+}
+
+// Jacobi's rotations.
+fun symmetricEigen(a: Tensor<f64>): (Tensor<f64>, Tensor<f64>) {
+    let (n, _) = sides(a, "eigh")
+    let given = a.toList()
+    // The lower triangle is read, as LAPACK does.
+    var x: List<f64> = []
+    for i in 0..<n {
+        for j in 0..<n {
+            x.add(if j > i { given[j * n + i] } else { given[i * n + j] })
+        }
+    }
+    var v: List<f64> = (0..<n * n).toList().map { if it / n == it % n { 1.0 } else { 0.0 } }
+    var sweeps = 0
+    while sweeps < 60 {
+        sweeps += 1
+        var off = 0.0
+        var whole = 0.0
+        for i in 0..<n * n {
+            whole += x[i] * x[i]
+            if i / n != i % n {
+                off += x[i] * x[i]
+            }
+        }
+        if off <= whole * 1e-32 {
+            break
+        }
+        for p in 0..<n {
+            for q in p + 1..<n {
+                let apq = x[p * n + q]
+                if apq == 0.0 {
+                    continue
+                }
+                let theta = (x[q * n + q] - x[p * n + p]) / (2.0 * apq)
+                let t = (if theta < 0.0 { -1.0 } else { 1.0 }) / (
+                    theta.abs() + (theta * theta + 1.0).sqrt()
+                )
+                let c = 1.0 / (t * t + 1.0).sqrt()
+                let s = t * c
+                for k in 0..<n {
+                    let (kp, kq) = (x[k * n + p], x[k * n + q])
+                    x[k * n + p] = c * kp - s * kq
+                    x[k * n + q] = s * kp + c * kq
+                }
+                for k in 0..<n {
+                    let (pk, qk) = (x[p * n + k], x[q * n + k])
+                    x[p * n + k] = c * pk - s * qk
+                    x[q * n + k] = s * pk + c * qk
+                }
+                for k in 0..<n {
+                    let (kp, kq) = (v[k * n + p], v[k * n + q])
+                    v[k * n + p] = c * kp - s * kq
+                    v[k * n + q] = s * kp + c * kq
+                }
+            }
+        }
+    }
+    let order = (0..<n).toList().sortedBy({ x[it * n + it] })
+    let values = order.map { x[it * n + it] }
+    let vectors = (0..<n * n).toList().map { v[it / n * n + order[it % n]] }
+    return (tensor.vector(values), tensor.tensor(vectors, [n, n]))
+}
+
+// --------------------------------------------------------------- random
+
+// What `np.random` has: `default_rng(seed)`. The functions that share one
+// hidden generator, `np.random.rand` and the like, are Python's.
+pub value Random() {
+    pub fun defaultRng(seed: Int = 0): Generator = Generator(seed)
+    pub fun default_rng(seed: Int = 0): Generator = Generator(seed)
+}
+
+pub const random: Random = Random()
+
+pub fun defaultRng(seed: Int = 0): Generator = Generator(seed)
+
+// Numbers drawn at random from a seed; `size` is a shape, a number or a
+// tuple.
+pub class Generator(seed: Int) {
+    var draws: Int = 0
+
+    // A seed of its own for each draw.
+    fun next(): Int {
+        draws += 1
+        return (seed % 1000000007) * 1000003 + draws
+    }
+
+    // In `[0, 1)`.
+    pub fun random<S>(size: S): Tensor<f64> = tensor.uniform(dims<S>(size), seed = next())
+
+    pub fun uniform<S>(low: f64, high: f64, size: S): Tensor<f64> =
+        tensor.uniform(dims<S>(size), low, high, next())
+
+    pub fun normal<S>(loc: f64, scale: f64, size: S): Tensor<f64> {
+        let z: Tensor<f64> = tensor.randn(dims<S>(size), next())
+        return z * scale + loc
+    }
+
+    pub fun standardNormal<S>(size: S): Tensor<f64> = tensor.randn(dims<S>(size), next())
+
+    // Whole numbers from `low` up to `high`, left out.
+    pub fun integers<S>(low: Int, high: Int, size: S): Tensor<f64> {
+        let u: Tensor<f64> = tensor.uniform(dims<S>(size), seed = next())
+        return u.map { f64(low) + (it * f64(high - low)).floor() }
+    }
+
+    // The rows of `x` in another order.
+    pub fun permutation(x: Tensor<f64>): Tensor<f64> {
+        let n = x.shape[0]
+        let keys: Tensor<f64> = tensor.uniform([n], seed = next())
+        let k = keys.toList()
+        let order = (0..<n).toList().sortedBy({ k[it] })
+        return if x.rank == 1 { tensor.vector(order.map { x.at([it]) }) } else { x.rows(order) }
+    }
+}
+
+// ------------------------------------------------- members of an array
+
+extend Tensor<f64> {
+    pub get T: Tensor<f64> = self.t
+    pub get ndim: Int = self.rank
+    pub get size: Int = self.count
+
+    // `a.reshape(2, -1)`: the size -1 is found from the others.
+    pub fun reshape(shape: Int...): Tensor<f64> = self.reshaped(shape)
+
+    pub fun flatten(): Tensor<f64> = self.reshaped([self.count])
+
+    pub fun ravel(): Tensor<f64> = self.reshaped([self.count])
+
+    pub fun dot(b: Tensor<f64>): Tensor<f64> = self.matmul(b)
+
+    pub fun std(axis: Int? = null, ddof: Int = 0): Tensor<f64> =
+        variance(self, axis, ddof).map { it.sqrt() }
+
+    pub fun var_(axis: Int? = null, ddof: Int = 0): Tensor<f64> = variance(self, axis, ddof)
+
+    pub fun cumsum(axis: Int? = null): Tensor<f64> = running(self, axis)
+
+    pub fun argmin(axis: Int? = null): Tensor<f64> = lowest(self, axis)
+
+    pub fun round(decimals: Int = 0): Tensor<f64> = self.map { roundedTo(it, decimals) }
+
+    pub fun tolist(): List<f64> = self.toList()
+}
+
+pub fun round(a: Tensor<f64>, decimals: Int = 0): Tensor<f64> = a.map { roundedTo(it, decimals) }
+
+// To the nearest, a half to the even one.
+fun roundedTo(x: f64, decimals: Int): f64 {
+    let scale = 10.0.pow(f64(decimals))
+    let y = x * scale
+    let down = y.floor()
+    let rest = y - down
+    let up = rest > 0.5 or (rest == 0.5 and down % 2.0 != 0.0)
+    return (if up { down + 1.0 } else { down }) / scale
+}

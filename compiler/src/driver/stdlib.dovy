@@ -116,8 +116,11 @@ internal lazy let STD_FILES: List<StdFile> = [
     StdFile("memory", "memory/budget.dovy"),
     StdFile("memory", "memory/size.dovy"),
     StdFile("runtime", "runtime/runtime.dovy"),
+    StdFile("runtime.remote", "runtime/remote/remote.dovy"),
     StdFile("perf", "perf/assertions.dovy"),
+    StdFile("perf", "perf/profile.dovy"),
     StdFile("perf", "perf/perf.dovy"),
+    StdFile("perf.recording", "perf/recording.dovy"),
     StdFile("net.dns", "net/dns.dovy"),
     StdFile("net", "net/net.dovy"),
     StdFile("objectstore", "objectstore/objectstore.dovy"),
@@ -313,6 +316,10 @@ internal lazy let STD_FILES: List<StdFile> = [
     StdFile("security", "security/testing.dovy"),
     StdFile("security", "security/totp.dovy"),
     StdFile("security.settings", "security/settings/settings.dovy"),
+    StdFile("sql.compat.dbapi", "sql/compat/dbapi.dovy"),
+    StdFile("ml.compat.torch", "ml/compat/torch.dovy"),
+    StdFile("tensor.compat.numpy", "tensor/compat/numpy.dovy"),
+    StdFile("tensor.compat.numpy", "tensor/compat/numpy_linalg.dovy"),
     StdFile("sql", "sql/sql.dovy"),
     StdFile("sql", "sql/memory.dovy"),
     StdFile("sql", "sql/datasource.dovy"),
@@ -593,6 +600,9 @@ internal fun addStd(unit: BuildUnit, std: String): Result<Unit, String> {
             }
         }
         f += 1
+    }
+    if unit.recorded {
+        queue.add("perf")
     }
     var texts: Map<String, String> = [:]
     var wanted: Map<String, Bool> = [:]

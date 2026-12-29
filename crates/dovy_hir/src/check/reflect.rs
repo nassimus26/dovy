@@ -46,6 +46,12 @@ pub(super) enum Meta {
     /// An annotation written on a declaration, from `field.annotations`:
     /// its place among the annotations.
     Annotation { at: usize },
+    /// The body of `func`, from `method.body` (13.9).
+    Body { func: FuncId },
+    /// A statement or an expression of a body.
+    Code(super::code::Code),
+    /// The package a declaration is in, from `target.package`.
+    Package { pkg: usize },
 }
 
 /// The names of the variants of the prelude's enum `name`.
@@ -97,8 +103,8 @@ impl BodyCk<'_> {
                 let p = self.cx.scope.iter().rev().find(|p| self.cx.hir.params[p.0 as usize].name == name)?;
                 let t = self.cx.reflect.bindings.iter().find(|(q, _)| q == p).map(|(_, t)| *t)?;
                 // A size parameter is a number, read as one.
-                if matches!(t, Ty::Size(_)) {
-                    return None;
+                if let Ty::Size(n) = t {
+                    return self.checked_function(n);
                 }
                 Some(Meta::Type(t))
             }
@@ -106,7 +112,18 @@ impl BodyCk<'_> {
                 // Only these members give meta-objects; checking the name
                 // first keeps a long chain `a.b.c...` linear.
                 let name = child(node, NAME_REF)?.text().to_string();
-                if !matches!(name.as_str(), "inner" | "type" | "supertype" | "returnType") {
+                if !matches!(
+                    name.as_str(),
+                    "inner"
+                        | "type"
+                        | "supertype"
+                        | "returnType"
+                        | "body"
+                        | "function"
+                        | "receiver"
+                        | "declaringType"
+                        | "package"
+                ) {
                     return None;
                 }
                 let base = node.children().next()?;
@@ -127,7 +144,7 @@ impl BodyCk<'_> {
                     (Meta::VariantField { owner, adt, variant, index }, "type") => {
                         Some(Meta::Type(self.variant_field_ty(owner, adt, variant, index)))
                     }
-                    _ => None,
+                    (base, name) => self.code_part(base, name),
                 }
             }
             PAREN_EXPR => self.meta_of(&node.children().next()?),
@@ -422,6 +439,7 @@ impl BodyCk<'_> {
         // A type that derives a format asked for every field to be read
         // (chapter 13.5).
         if site.adt == Some(adt)
+            || self.in_check()
             || self.cx.hir.derive_formats.iter().any(|(a, _)| *a == adt)
             || (site.test && self.cx.pkgs.same_project(self.file, self.cx.adt_pkg[adt.0 as usize]))
         {
@@ -467,7 +485,13 @@ impl BodyCk<'_> {
             Meta::Method { func, .. } => crate::Annotated::Func(self.cx.reflect.written(func)),
             Meta::Param { func, index, .. } => crate::Annotated::Param(self.cx.reflect.written(func), index),
             Meta::Trait { tr } => crate::Annotated::Trait(tr),
-            Meta::VariantField { .. } | Meta::Constant { .. } | Meta::Rule { .. } | Meta::Annotation { .. } => {
+            Meta::VariantField { .. }
+            | Meta::Constant { .. }
+            | Meta::Rule { .. }
+            | Meta::Annotation { .. }
+            | Meta::Body { .. }
+            | Meta::Code(_)
+            | Meta::Package { .. } => {
                 return None;
             }
         })
@@ -854,8 +878,29 @@ impl BodyCk<'_> {
             let uses = self.cx.hir.annotations.iter().enumerate().filter(|(_, u)| own(u));
             return Some(uses.map(|(at, _)| Meta::Rule { at }).collect());
         }
+        if let Some(list) = self.code_list(meta, &name) {
+            return Some(list);
+        }
         let Meta::Type(t) = meta else { return None };
         match name.as_str() {
+            // The types written inside its body, not those inside them.
+            "nestedTypes" => {
+                self.reads_beside();
+                let Some((adt, _)) = self.cx.hir.adt_of(t) else { return Some(Vec::new()) };
+                let outer = format!("{}.", self.cx.hir.adts[adt.0 as usize].name);
+                let found: Vec<AdtId> = (0..self.cx.hir.adts.len() as u32)
+                    .map(AdtId)
+                    .filter(|a| {
+                        self.cx.adt_pkg[a.0 as usize] == self.cx.adt_pkg[adt.0 as usize]
+                            && self.cx.adt_nodes.contains_key(a)
+                            && self.cx.hir.adts[a.0 as usize]
+                                .name
+                                .strip_prefix(&outer)
+                                .is_some_and(|rest| !rest.contains('.'))
+                    })
+                    .collect();
+                Some(found.into_iter().map(|a| Meta::Type(self.cx.hir.self_ty(a))).collect())
+            }
             "fields" => Some(self.reflected_fields(t)),
             "places" => {
                 let mut out = Vec::new();
@@ -1033,6 +1078,15 @@ impl BodyCk<'_> {
                 let n = self.method_name(func);
                 self.alloc(ExprKind::Lit(Lit::Str(n)), Ty::Str, range)
             }
+            (Meta::Method { func, .. }, "qualifiedName") => {
+                let f = self.as_written(func);
+                let def = &self.cx.hir.funcs[f.0 as usize];
+                let own = def.name.split('$').next().unwrap_or(&def.name).to_string();
+                let pkg = &self.cx.pkgs.names[self.cx.pkgs.pkg_of(def.span.file)];
+                let n = if pkg.is_empty() { own } else { format!("{pkg}.{own}") };
+                self.alloc(ExprKind::Lit(Lit::Str(n)), Ty::Str, range)
+            }
+            (Meta::Body { .. } | Meta::Code(_) | Meta::Package { .. }, _) => self.code_member(meta, &name_node, range),
             (Meta::Method { func, .. }, "isMut" | "isStatic") => {
                 let kind = self.cx.hir.funcs[func.0 as usize].kind;
                 let yes = match name.as_str() {
@@ -1067,7 +1121,7 @@ impl BodyCk<'_> {
                 self.error_help(
                     name_node.text_range(),
                     format!("a method has no `{name}` at compile time"),
-                    "a method gives `name`, `params`, `returnType`, `visibility`, `isMut`, `isStatic` and `isGeneric`; call it with `x.call(method, args...)`",
+                    "a method gives `name`, `qualifiedName`, `params`, `returnType`, `visibility`, `isMut`, `isStatic`, `isGeneric`, `body` and `package`; call it with `x.call(method, args...)`",
                 );
                 self.error_expr(range)
             }
@@ -1538,7 +1592,7 @@ impl BodyCk<'_> {
             crate::collect::Source::Ctor { file, node } => Some((*file, node.clone())),
             _ => None,
         };
-        let fun_node = |f: FuncId| match &self.cx.sources[f.0 as usize] {
+        let fun_node = |f: FuncId| match &self.cx.sources[self.as_written(f).0 as usize] {
             crate::collect::Source::Fun { file, node } => Some((*file, node.clone())),
             _ => None,
         };
@@ -1599,7 +1653,8 @@ impl BodyCk<'_> {
                 let span = self.cx.hir.annotations[at].span;
                 Some((span.file, span.range))
             }
-            Meta::Trait { .. } | Meta::Constant { .. } => None,
+            Meta::Body { .. } | Meta::Code(_) => self.code_location(m),
+            Meta::Trait { .. } | Meta::Constant { .. } | Meta::Package { .. } => None,
         }
     }
 
@@ -2193,7 +2248,12 @@ impl BodyCk<'_> {
                     (name.clone(), Ty::Error, true)
                 }
                 // A trait names no type.
-                Meta::Trait { .. } | Meta::Rule { .. } | Meta::Annotation { .. } => (name.clone(), Ty::Error, true),
+                Meta::Trait { .. }
+                | Meta::Rule { .. }
+                | Meta::Annotation { .. }
+                | Meta::Body { .. }
+                | Meta::Package { .. } => (name.clone(), Ty::Error, true),
+                Meta::Code(code) => (name.clone(), self.code_ty(code), true),
                 Meta::Constant { func } => (name.clone(), self.cx.hir.funcs[func.0 as usize].ret, true),
             };
             self.cx.meta_types.push(named);
@@ -2327,8 +2387,11 @@ impl BodyCk<'_> {
         if !self.cx.check_templates.contains(&x.template) {
             return None;
         }
-        let (adt, _) = self.cx.hir.adt_of(x.bindings.first()?.1)?;
-        self.cx.check_args.get(&(x.template, adt))?.iter().find(|(n, _)| n == name).map(|(_, f)| *f)
+        let on = match x.bindings.first()?.1 {
+            Ty::Size(n) => crate::Annotated::Func(FuncId(n)),
+            t => crate::Annotated::Adt(self.cx.hir.adt_of(t)?.0),
+        };
+        self.cx.check_args.get(&(x.template, on))?.iter().find(|(n, _)| n == name).map(|(_, f)| *f)
     }
 
     /// The value of a condition, computed now.
@@ -2609,7 +2672,16 @@ impl BodyCk<'_> {
         if self.cx.reflect.is_expansion(self.func) || fname.starts_with("__") {
             return None;
         }
-        let shown = targs.iter().map(|t| format!("`{}`", self.show(*t))).collect::<Vec<_>>().join(", ");
+        let shown = targs
+            .iter()
+            .map(|t| match t {
+                Ty::Size(n) if self.cx.check_templates.contains(&self.cx.reflect.expansions[&x].template) => {
+                    format!("`{}`", self.cx.hir.funcs[*n as usize].name)
+                }
+                _ => format!("`{}`", self.show(*t)),
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
         self.error_help(
             range,
             format!("`{fname}` does not compile for {shown}"),
@@ -2683,6 +2755,19 @@ pub(super) fn specialize(
     let source = cx.sources[func.0 as usize].clone();
     let id = cx.add_func(spec, source, RetState::Known);
     cx.reflect.made.insert(key, id);
+    // The clauses of the function are those of each expansion (32.6).
+    if let Some(mut all) = cx.hir.contracts.get(&func).cloned() {
+        for n in all.iter_mut().flat_map(|c| &mut c.named) {
+            n.ty = cx.hir.subst(n.ty, &bindings);
+            if let crate::contracts::Asks::Is(t) = n.asks {
+                n.asks = crate::contracts::Asks::Is(cx.hir.subst(t, &bindings));
+            }
+        }
+        cx.hir.contracts.insert(id, all);
+        if cx.hir.called.contains(&func) {
+            cx.hir.called.insert(id);
+        }
+    }
     cx.reflect.expansions.insert(id, Expansion { template: func, bindings, site, failed: false, refused: None });
     let before = cx.diags.len();
     cx.reflect.nesting += 1;

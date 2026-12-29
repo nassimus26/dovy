@@ -103,6 +103,23 @@ fn filled(said: &Said, holds: bool, named: &[Named], out: &mut Vec<(usize, Optio
     }
 }
 
+/// `List.second` for `List<(Int) -> Int>.second<T>`.
+fn without_types(name: &str) -> String {
+    let mut out = String::new();
+    let (mut depth, mut last) = (0, ' ');
+    for c in name.chars() {
+        match c {
+            '<' => depth += 1,
+            '>' if last == '-' => {}
+            '>' => depth -= 1,
+            _ if depth == 0 => out.push(c),
+            _ => {}
+        }
+        last = c;
+    }
+    out
+}
+
 impl BodyCk<'_> {
     /// The object of which `e` reads a field, and the number of the field,
     /// where it is a place: any field of a value, a `let` field of a class,
@@ -126,17 +143,6 @@ impl BodyCk<'_> {
                 Some((self.object_of(on), at))
             }
             _ => None,
-        }
-    }
-
-    /// The clauses of a function expanded for its types are not checked.
-    pub(super) fn refuse_reflective(&mut self, func: FuncId, name: &str, range: TextRange) {
-        if self.cx.hir.contracts.contains_key(&func) {
-            self.error_help(
-                range,
-                format!("`{name}` reads its types while compiling, and its `requires` or `ensures` is not checked yet"),
-                "leave the clauses out, and write `require(...)` in the body (32.16)",
-            );
         }
     }
 
@@ -198,10 +204,11 @@ impl BodyCk<'_> {
         let mut pledges: Vec<_> = std::mem::take(&mut self.pledges).into_iter().collect();
         pledges.sort_by_key(|p| p.0.0);
         for (at, pledge) in pledges {
+            let runs = self.cx.hir.called.contains(&pledge.func);
             let (opaque, clauses): (Vec<_>, Vec<_>) = self
                 .clauses(pledge.func, pledge.ensures())
                 .into_iter()
-                .partition(|c| !c.ensures && !c.calls.is_empty());
+                .partition(|c| !c.ensures && !c.calls.is_empty() && !runs);
             opaque.iter().for_each(|c| self.not_known(c, &pledge));
             self.check_pledge(at, &clauses, &pledge);
         }
@@ -708,8 +715,12 @@ impl BodyCk<'_> {
     pub(super) fn short_name(&self, func: FuncId) -> String {
         let name = &self.cx.hir.funcs[func.0 as usize].name;
         // `half$body`, the body of a function an annotation wraps, is `half`.
+        // `names<P>`, expanded for its types, is `names`.
+        let name = &without_types(name);
         let last = name.rsplit('.').next().unwrap_or(name);
-        last.split('$').next().unwrap_or(last).to_string()
+        // `grad(sq)`, which is `sq__grad`, asks what `sq` does.
+        let of = last.split('$').next().unwrap_or(last);
+        of.find("__").filter(|i| *i > 0).map_or(of, |i| &of[..i]).to_string()
     }
 
     /// The count of the collection `read`, or the `byteCount` of a string.

@@ -1,0 +1,87 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The names of Python's `sqlite3` over the driver (spec 15.10).
+
+import fs
+import os
+import sqlite.compat as sqlite3
+
+value Item(id: Int, name: String, price: f64?)
+
+value Named(name: String, price: f64)
+
+fun main() {
+    match shop() {
+        Ok(_)  -> {}
+        Err(e) -> print("failed: ${e.message}")
+    }
+}
+
+fun shop(): Result<Unit> {
+    let path = fs.join(
+        os.env("TEMP") ?? os.env("TMPDIR") ?? "/tmp",
+        "dovy-sqlite3-${__monotonicNanos()}.db",
+    )
+    {
+        use conn = sqlite3.connect(path)?
+        let cur = conn.cursor()
+        cur.execute(
+            "create table items (id integer primary key, name text unique, price real)",
+            (),
+        )?
+        print("in a transaction: ${conn.inTransaction}")
+        cur.execute("insert into items (name, price) values (?, ?)", ("pen", 1.5))?
+        print(
+            "changed ${cur.rowcount}, key ${cur.lastrowid}, in a transaction: ${conn.inTransaction}",
+        )
+        cur.executemany("insert into items (name, price) values (:name, :price)", [Named("ink", 4.0), Named("it's ?", 0.25)])?
+        print("changed ${cur.rowcount}, key ${cur.lastrowid}")
+        conn.commit()?
+
+        cur.execute("select id, name, price from items order by id", ())?
+        print("${cur.description?.map { it.name }}, ${cur.rowcount}")
+        print(cur.fetchone())
+        print(cur.fetchmany(1))
+        print(cur.fetchall())
+        print(cur.fetchone())
+        for row in conn.execute("select * from items where price > ? and name <> ':x ?'", [1])? {
+            let item: Item = row.to()?
+            print("${row[0]} ${row[-1]} ${row.named<String>("NAME")?} ${item.price}")
+        }
+        print(conn.execute("select count(*) from items where name = \$n", ["n": "pen"]).map { it.fetchone() })
+
+        // Not committed: gone when the connection is closed.
+        conn.execute("delete from items", ())?
+    }
+    use conn = sqlite3.connect(path, timeout = 0.1)?
+    print((conn.execute("select count(*) from items", ())?).fetchone()?.value<Int>(0))
+
+    // A block that fails is undone, one that ends well is kept.
+    let failed = conn.transaction {
+        conn.execute("update items set price = 0 where id = 1", ())?
+        Ok(conn.execute("insert into items (name) values ('ink')", ())?)
+    }
+    match failed {
+        Ok(_)  -> print("kept")
+        Err(e) -> print(e.message)
+    }
+    let kept = conn.transaction {
+        Ok((conn.execute("update items set price = ? where id = 1 returning price", [2.5])?).fetchall())
+    }
+    print(kept)
+    print((conn.execute("select price from items where id = 1", ())?).fetchall())
+
+    // What is wrong with a statement.
+    for text in ["select ?", "select ?, ?, ?", "select :a", "selec 1"] {
+        match conn.execute(text, [1, 2]) {
+            Ok(_)  -> print("ran")
+            Err(e) -> print(e.message)
+        }
+    }
+    let r = (conn.execute("select 'a', null", ())?).fetchone() ?? return Ok(Unit)
+    print("${r}: ${r.value<Int>(0).err()?.message}; ${r.named<Int>("b").err()?.message}; ${r.value<String?>(1)?}")
+    conn.close()
+    print(conn.execute("select 1", ()).err()?.message)
+    return Ok(fs.remove(path)?)
+}

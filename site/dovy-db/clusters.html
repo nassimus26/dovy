@@ -158,6 +158,7 @@ let db = ClusterDatabase.start("/var/lib/dovydb", on, 1, peers, layout)?</code><
 <p>SQL runs on a cluster unchanged: <code>Session(db)</code> takes any <code>Store</code>, and <code>PgServer.start(db, ...)</code> serves the PostgreSQL wire protocol from any node. Aggregates are folded on the range leaders where the rows are, and joins run where the rows are.</p>
 <p>A statement with one join of two tables on equal columns of one type is repartitioned: every node that holds ranges takes a share of the join values (a CRC-32C of the value's encoding, modulo the number of nodes), asks each range's leader of both tables for the rows of its share only, and joins them by hash; the node that asked gets back only the joined rows, and every span the shares read counts for the transaction's serializable check.</p>
 <p>Joins of other shapes push the key set of one side down to the other's ranges, then join by hash on the node that asked.</p>
+<p>A sequence, and so a <code>serial</code> or identity column, gives its numbers apart from the transaction that asks, as PostgreSQL does: inserts from every node never wait for each other or fail over a number, and a transaction that rolls back leaves a gap.</p>
 </details>
 <h2 id="growing-shrinking-and-balancing">Growing, shrinking and balancing</h2>
 <div class="table"><table>
@@ -201,9 +202,14 @@ let db = ClusterDatabase.start("/var/lib/dovydb", on, 1, peers, layout)?</code><
 <li><strong>A coordinator is lost between prepare and decision.</strong> The prepared ranges keep its intents. After <code>resolveAfter</code>, each range's leader looks up the outcome on the anchor. If the anchor has no decision yet, the leader aborts the transaction there first, so the outcome is decided exactly once.</li>
 <li><strong>No majority answers in time.</strong> A commit fails with <code>08007</code>: its outcome is unknown, and it may still apply. A leader cut off from the others stops answering reads when its lease ends.</li>
 <li><strong>A replica falls behind the trimmed log.</strong> The leader sends a snapshot marker, and the replica copies the range from it.</li>
+</ul>
+<details class="deep"><summary>Read more</summary>
+<ul>
+<li><strong>A node freezes or is cut off, then answers again.</strong> It comes back by itself and catches up from its log, whether it was away for a moment or lost for long enough to be drained; in that case it is given ranges again. A node you drained stays drained, and one whose id another node took meanwhile stays out.</li>
 <li><strong>A node restarts.</strong> It reopens its Raft logs and its engine, skips the entries it had applied, and catches up. A node that comes back under a new address joins as a new member.</li>
 </ul>
 <p>These cases are tested on real clusters over loopback, with partitions and crashes injected, and over the simulated network and disks of chapter 29.11 (<a href="replication.html#what-is-guaranteed-and-tested">What is guaranteed and tested</a>).</p>
+</details>
 <h2 id="upgrades">Upgrades</h2>
 <p>Each binary carries its cluster manifest: the entry points, remote methods and value shapes it speaks. A node refuses a call that its build cannot read as <code>Incompatible</code>, instead of misreading it. A rolling upgrade therefore works between builds whose manifests agree. Translating between builds that disagree (field ids, 29.8) comes later.</p>
 <aside class="licence" aria-label="Licence">

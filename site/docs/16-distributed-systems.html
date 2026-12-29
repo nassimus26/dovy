@@ -173,7 +173,11 @@
 </table></div>
 <p><code>e.isTransient</code> tells whether the same call may succeed if tried again, and <code>retry</code> from the <code>resilience</code> package does that with back-off.</p>
 <h2 id="joining-a-cluster">Joining a cluster</h2>
-<p><code>cluster.join(ClusterConfig(...))</code> starts a node and joins the others through seed addresses. Membership is kept by gossip: each node probes a few others every <code>probeInterval</code>, a node that does not answer is suspected, then declared lost after <code>suspectTimeout</code> on every side, and a node that comes back is a new node. Labels let a node say what it is for (<code>"worker"</code>, <code>"gpu"</code>), and <code>nodes(label = ...)</code> finds them.</p>
+<p><code>cluster.join(ClusterConfig(...))</code> starts a node and joins the others through seed addresses.</p>
+<details class="more"><summary>Read more</summary>
+<p>Membership is kept by gossip: each node probes a few others every <code>probeInterval</code>, a node that does not answer is suspected, then declared lost after <code>suspectTimeout</code> on every side.</p>
+<p>One that was only slow, frozen or cut off comes back by itself; a process that starts again is a new node. Labels let a node say what it is for (<code>"worker"</code>, <code>"gpu"</code>), and <code>nodes(label = ...)</code> finds them.</p>
+</details>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import cluster
 import cluster.{Cluster, ClusterConfig, Endpoint, RemoteErrorKind, MemberState, Node}
 
@@ -261,15 +265,10 @@ true true</div></div>
 <tr><td><code>labels</code></td><td>none</td><td>What this node offers, for placements</td></tr>
 <tr><td><code>probeInterval</code>, <code>probeTimeout</code>, <code>suspectTimeout</code></td><td>200 ms, 150 ms, 1 s</td><td>Failure detection: how fast a lost node is noticed, against how many false alarms</td></tr>
 <tr><td><code>callTimeout</code></td><td>10 s</td><td>The longest a remote call waits</td></tr>
-</table></div>
-<details class="deep"><summary>Read more</summary>
-<div class="table"><table>
-<tr><th><code>ClusterConfig</code> field</th><th>Default</th><th>Meaning</th></tr>
 <tr><td><code>taskTimeout</code></td><td>1 h</td><td>The longest a caller waits for a remote task; it is then cancelled where it runs</td></tr>
 <tr><td><code>leaseTtl</code></td><td>10 s</td><td>A remote task whose starting node stops renewing its lease stops</td></tr>
 </table></div>
 <p>Typed endpoints (<code>Endpoint&lt;Order, Quote&gt;</code>, served with <code>cluster.serve</code> and called with <code>cluster.request</code>) encode their values in Dovy's binary format and check both sides agree, which is how the mismatched endpoint above fails with <code>Incompatible</code> instead of decoding garbage.</p>
-</details>
 <h2 id="remote-tasks">Remote tasks</h2>
 <p><code>on.run(node) { }</code> runs a block on another node and gives its value back as a <code>Result</code>. What the block captures is copied there, and the block reads that node's own state, such as its disk. A failure in the block comes back as <code>Failed</code>; a lost node as <code>NodeLost</code>. The task stops when its caller stops waiting, and once the node that started it is lost.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import cluster
@@ -985,8 +984,7 @@ fun main() {
         Err(e) -&gt; print("${e.kind == RemoteErrorKind.NodeLost} ${e.isTransient}")
     }
     sim.heal()
-    sleep(Duration(300000000))
-    print("${lost(a, d.node)} ${a.nodes().count}")
+    print("${waitFor { a.nodes().count == 5 and d.nodes().count == 5 }} ${lost(a, d.node)}")
     sim.crash(4)
 
     // Node 3 crashes without a word; the others find out, and a restart
@@ -1016,7 +1014,7 @@ true on b false
 true
 true
 true true
-true 4
+true false
 true
 true
 true
@@ -1090,6 +1088,7 @@ another seed, another run: true</div></div>
 </ul>
 <details class="deep"><summary>Read more</summary>
 <ul>
+<li><strong>Assuming that lost means gone.</strong> A lost node may only be cut off, and come back. If your service gives nodes numbers and starts another under the number of a lost one, call <code>cluster.settlePlaces(on, label, place)</code> when you look at the members: the old one then stays out.</li>
 <li><strong>Split brain.</strong> During a network cut, both sides may think the other is lost. Use replicated state, leases and fencing tokens for anything that must have a single owner, never "the node with the smallest id".</li>
 <li><strong>Clocks.</strong> Nodes' clocks drift. Order events with a replicated log or version numbers, not with timestamps from different machines.</li>
 <li><strong>Testing only the happy path.</strong> Run the cluster tests under <code>Faults</code> and several seeds; that is what the simulator is for.</li>

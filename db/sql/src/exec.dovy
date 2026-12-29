@@ -3269,6 +3269,14 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
     internal fun nextval(t: any StoreTxn, name: String): Result<Int, SqlError> {
         let (start, step) = sequenceOf(t, name)?
         let key = "N/$name".bytes()
+        if not t.txnWrote(key) {
+            let drawn = db.drawNumber(key, start, step)
+            if drawn != null {
+                let v = lift(drawn)?
+                currvals[name] = v
+                return Ok(v)
+            }
+        }
         // One caller at a time takes a value.
         _ = lift(t.txnLockRow("seq", key, RowLock.Update, LockWait.Block, null))?
         let raw = lift(t.kvGet(key))?
@@ -3283,6 +3291,8 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
 
     internal fun createSequence(t: any StoreTxn, name: String, start: Int, step: Int): Result<Unit, SqlError> {
         _ = lift(catalog.create(t, name, "sequence", "$start\n$step".bytes()))?
+        // A number drawn from one of that name while it was dropped.
+        lift(t.kvDelete("N/$name".bytes()))?
         return Ok(Unit)
     }
 

@@ -48,6 +48,16 @@ value OrderV2(
 // A type that holds itself.
 value Folder(pub name: String, pub inside: List<Folder> = [])
 
+// A variant that holds a named type, and a generic type with two shapes.
+enum Mark {
+    Plain
+    Painted(colour: Status, by: Line)
+}
+
+value Pair<A, B>(pub first: A, pub second: B)
+
+value Marks(pub mark: Mark, pub status: Status, pub pair: Pair<Int, String>, pub other: Pair<Status, Bool?>)
+
 fun main(): Result<Unit> {
     // The examples of the Avro specification.
     let test = avro.parseSchema("""
@@ -117,6 +127,20 @@ fun main(): Result<Unit> {
     let single = avro.single(schema, bytes)
     print(single.take(2).hex())
     print((avro.splitSingle(single)?).0 == schema.fingerprint())
+
+    // The names of a schema are its own wherever they come again.
+    let marks = Marks(Mark.Painted(Status.Shipped, Line("pen", 1.5)), Status.Open, Pair(1, "one"), Pair(Status.Shipped, null))
+    let written = avro.schemaOf<Marks>()
+    print(written.json())
+    print((avro.parseSchema(written.json())?).canonical() == written.canonical())
+    print(avro.decodeAs<Marks>(avro.encode(marks), written)? == marks)
+    // The variants had a dot in their names before 0.6.
+    let old = avro.parseSchema("""
+        {"type": "record", "name": "Shape", "fields": [{"name": "value", "type": [
+            {"type": "record", "name": "Shape.Circle", "fields": [{"name": "r", "type": "double"}]},
+            {"type": "record", "name": "Shape.Dot", "fields": []}]}]}
+    """)?
+    print(avro.decodeAs<Shape>(Bytes.of([u8(2)]), old)?)
 
     // What is refused.
     print(avro.decode<Order>(bytes.take(5)))

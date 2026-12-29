@@ -1573,6 +1573,7 @@ internal fun startLink(store: Store, scope: TaskScope, on: Cluster, id: Int, pee
         while true {
             var live: List<Int> = []
             var readers: List<Int> = []
+            cluster.settlePlaces(on, CACHE_LABEL, { cacheNodeId(it) })
             for n in on.nodes(CACHE_LABEL) {
                 let nid = cacheNodeId(n) ?? continue
                 live.add(nid)

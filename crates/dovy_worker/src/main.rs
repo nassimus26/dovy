@@ -67,6 +67,8 @@ mod project {
         /// For each file, the index of its project in `scopes`.
         pub file_scope: Vec<usize>,
         pub scopes: Vec<dovy_hir::ProjectScope>,
+        /// Its tests are recorded: never those of a script.
+        pub recorded: bool,
     }
 
     impl Unit {
@@ -139,6 +141,7 @@ fn frontend(path: Option<&Path>, _out: &Path) -> Result<((), dovy_mir::Program),
         }],
         file_scope: Vec::new(),
         scopes: Vec::new(),
+        recorded: false,
     };
     stdlib::add(&mut unit);
 

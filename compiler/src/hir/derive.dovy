@@ -1,8 +1,8 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// Declarations the compiler writes for the program: so far the builder of
-// a type marked `@Builder`. It is written as Dovy text and parsed, as in
+// Declarations the compiler writes for the program: the columns
+// of a type marked `@Soa`. They are written as Dovy text and parsed, as in
 // the compiler written in Rust (crates/dovy_hir/src/derive.rs).
 
 import syntax.{Tree, Kind}
@@ -73,110 +73,6 @@ pub fun initializer(tree: Tree, node: Int): Int {
     return -1
 }
 
-// What `@Builder` on a type comes to: the text of the builder's
-// declaration, or why there is none (`refused`, said at the annotation
-// `at`), or neither when the type cannot have one and says why elsewhere.
-pub value Builder(pub at: Int, pub text: String, pub refused: String)
-
-// The builder of the type declared at `decl` when it is marked
-// `@Builder`: a value holding each header field, required ones as `T?`
-// until set, with one method per field and `build()`.
-pub fun builderOf(tree: Tree, decl: Int): Builder? {
-    var marked = -1
-    for a in tree.nodes(decl) {
-        if marked < 0 and tree.kinds[a] == Kind.ANNOTATION {
-            let path = tree.child(a, Kind.PATH)
-            if path >= 0 and tree.textOf(path) == "Builder" {
-                marked = a
-            }
-        }
-    }
-    if marked < 0 {
-        return null
-    }
-    let nameAt = tree.child(decl, Kind.NAME)
-    if nameAt < 0 {
-        return null
-    }
-    let name = tree.textOf(nameAt)
-    let vis = visOf(tree, decl)
-    if vis == Vis.PubRead {
-        return Builder(marked, "", "`@Builder` on a `pub(read)` type")
-    }
-    let builder = "${name}Builder"
-    let params = tree.child(decl, Kind.TYPE_PARAMS)
-    var args = ""
-    var paramsText = ""
-    if params >= 0 {
-        paramsText = tree.textOf(params)
-        var names: List<String> = []
-        for tp in tree.nodes(params) {
-            if tree.kinds[tp] == Kind.TYPE_PARAM {
-                let n = tree.child(tp, Kind.NAME)
-                if n >= 0 {
-                    names.add(tree.textOf(n))
-                }
-            }
-        }
-        if names.count > 0 {
-            args = "<${names.join(", ")}>"
-        }
-    }
-    let header = tree.child(decl, Kind.HEADER)
-    if header < 0 {
-        return Builder(marked, "", "")
-    }
-    var fields: List<String> = []
-    var methods = StringBuilder()
-    var checks = StringBuilder()
-    var ctorArgs: List<String> = []
-    for f in tree.nodes(header) {
-        if tree.kinds[f] != Kind.FIELD {
-            continue
-        }
-        let fieldName = tree.child(f, Kind.NAME)
-        let typeAt = typeNode(tree, f)
-        if fieldName < 0 or typeAt < 0 {
-            return Builder(marked, "", "")
-        }
-        let fname = tree.textOf(fieldName)
-        let ty = tree.textOf(typeAt)
-        if ty.contains("->") {
-            return Builder(marked, "", "`@Builder` with a field of function type")
-        }
-        let slot = "__${fname}"
-        let init = initializer(tree, f)
-        if init >= 0 {
-            fields.add("    ${slot}: ${ty} = ${tree.textOf(init)},")
-            ctorArgs.add("${fname} = ${slot}")
-            methods.append("    pub fun ${fname}(value: ${ty}): ${builder}${args} = self.copy(${slot} = value)\n")
-        } else if ty.trimEnd().endsWith("?") {
-            fields.add("    ${slot}: ${ty} = null,")
-            fields.add("    __has_${fname}: Bool = false,")
-            ctorArgs.add("${fname} = ${slot}")
-            methods.append("    pub fun ${fname}(value: ${ty}): ${builder}${args} = self.copy(${slot} = value, __has_${fname} = true)\n")
-            checks.append("        if not __has_${fname} {\n            return Err(BuildError.MissingField(\"${fname}\"))\n        }\n")
-        } else {
-            fields.add("    ${slot}: ${ty}? = null,")
-            ctorArgs.add("${fname} = __v_${fname}")
-            methods.append("    pub fun ${fname}(value: ${ty}): ${builder}${args} = self.copy(${slot} = value)\n")
-            checks.append("        let __v_${fname} = ${slot}\n        if __v_${fname} == null {\n            return Err(BuildError.MissingField(\"${fname}\"))\n        }\n")
-        }
-    }
-    let shown = match vis {
-        Vis.Pub -> "pub "
-        Vis.Internal -> "internal "
-        _ -> ""
-    }
-    var text = StringBuilder()
-    text.append("${shown}value ${builder}${paramsText}(\n${fields.join("\n")}\n) {\n")
-    text.append(methods.build())
-    text.append("    pub fun build(): Result<${name}${args}, BuildError> {\n")
-    text.append(checks.build())
-    text.append("        return Ok(${name}(${ctorArgs.join(", ")}))\n    }\n}\n")
-    return Builder(marked, text.build(), "")
-}
-
 // What `@Soa` on a type comes to: the text of the columns' declaration,
 // or why there is none (`refused`, with `help`, said at the annotation
 // `at`).
@@ -186,15 +82,7 @@ pub value Soa(pub at: Int, pub text: String, pub refused: String, pub help: Stri
 // growable list of `Name` kept as one list per field, each a public
 // column, read and written as a list of `Name` is.
 pub fun soaOf(tree: Tree, decl: Int, isValue: Bool): Soa? {
-    var marked = -1
-    for a in tree.nodes(decl) {
-        if marked < 0 and tree.kinds[a] == Kind.ANNOTATION {
-            let path = tree.child(a, Kind.PATH)
-            if path >= 0 and tree.textOf(path) == "Soa" {
-                marked = a
-            }
-        }
-    }
+    let marked = annotationNamed(tree, decl, "Soa")
     if marked < 0 {
         return null
     }

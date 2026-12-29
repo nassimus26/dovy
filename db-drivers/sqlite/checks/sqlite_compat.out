@@ -1,0 +1,21 @@
+in a transaction: false
+changed 1, key 1, in a transaction: true
+changed 2, key 3
+[id, name, price], -1
+(1, 'pen', 1.5)
+[(2, 'ink', 4)]
+[(3, 'it's ?', 0.25)]
+null
+1 1.5 pen 1.5
+2 4 ink 4
+Ok((1,))
+Ok(3)
+UNIQUE constraint failed: items.name [2067]
+Ok([(2.5,)])
+[(2.5,)]
+parameters: 1 in the statement, 2 given
+parameters: more in the statement than the 2 given
+no value is given for the parameter `a`
+parameters: 0 in the statement, 2 given
+('a', null): `'a'`: expected a whole number, found 'a'; the row has no column `b`; it has 'a', null; null
+the connection is closed
