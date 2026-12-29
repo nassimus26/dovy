@@ -24,7 +24,7 @@ Prints for each case the transactions a second, the time of one in ms (middle
 and slowest 1%), and for how long a row in PostgreSQL stays locked. Take the
 middle of several rounds: everything shares one computer.
 """
-import random, argparse, glob, json, multiprocessing, os, shutil, signal, socket, subprocess, tempfile, time
+import argparse, glob, json, multiprocessing, os, shutil, signal, socket, subprocess, tempfile, time
 import psycopg
 
 ap = argparse.ArgumentParser()
@@ -45,9 +45,14 @@ running = []
 
 # Below the ports the system gives to clients, so that a server that comes
 # back finds its own still free.
+given = []
+
+
 def port():
     while True:
-        p = random.SystemRandom().randrange(11000, 32000)
+        # Runs beside this one look elsewhere.
+        p = 11000 + os.getpid() % 200 * 100 + len(given)
+        given.append(p)
         with socket.socket() as s:
             try:
                 s.bind(("127.0.0.1", p))

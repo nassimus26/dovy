@@ -58,9 +58,14 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 
 # Below the ports the system gives to clients, so that a server that comes
 # back finds its own still free.
+given = []
+
+
 def port():
     while True:
-        p = random.SystemRandom().randrange(11000, 32000)
+        # Runs beside this one look elsewhere.
+        p = 11000 + os.getpid() % 200 * 100 + len(given)
+        given.append(p)
         with socket.socket() as s:
             try:
                 s.bind(("127.0.0.1", p))
