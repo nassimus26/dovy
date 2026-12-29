@@ -42,11 +42,14 @@ def port():
 
 
 class Server:
-    def __init__(self, name, cmd):
-        self.name, self.cmd, self.p = name, cmd, None
+    def __init__(self, name, cmd, others=None):
+        self.name, self.cmd, self.others, self.p = name, cmd, others, None
 
-    def start(self):
-        self.p = subprocess.Popen(self.cmd, stdout=open(f"{root}/{self.name}.log", "a"), stderr=subprocess.STDOUT)
+    def start(self, first=False):
+        # The first node of a cluster has no other to join through; started
+        # again, it has.
+        seeds = ["--seeds", ",".join(self.others)] if self.others and not first else []
+        self.p = subprocess.Popen(self.cmd + seeds, stdout=open(f"{root}/{self.name}.log", "a"), stderr=subprocess.STDOUT)
 
     def kill(self):
         self.p.kill()
@@ -59,17 +62,16 @@ class Server:
 
 
 sp, sc = [port() for _ in range(3)], [port() for _ in range(3)]
-seeds = ",".join(f"127.0.0.1:{p}" for p in sc)
 nodes = [Server(f"stream{i+1}", [a.stream, "--data", f"{root}/s{i+1}", "--listen", f"127.0.0.1:{sp[i]}", "--node-id", str(i + 1),
-                                 "--cluster", f"127.0.0.1:{sc[i]}", "--seeds", seeds, "--nodes", "3", "--no-auto-create"]) for i in range(3)]
+                                 "--cluster", f"127.0.0.1:{sc[i]}", "--nodes", "3", "--no-auto-create"], [f"127.0.0.1:{p}" for p in sc if p != sc[i]]) for i in range(3)]
 boot = ",".join(f"127.0.0.1:{p}" for p in sp)
 dp, dc = [port() for _ in range(a.db_nodes)], [port() for _ in range(a.db_nodes)]
 dbs = []
 for i in range(a.db_nodes):
     cmd = [a.db, "--data", f"{root}/d{i+1}", "--listen", f"127.0.0.1:{dp[i]}", "--stream", boot]
     if a.db_nodes > 1:
-        cmd += ["--node-id", str(i + 1), "--cluster", f"127.0.0.1:{dc[i]}", "--seeds", ",".join(f"127.0.0.1:{p}" for p in dc), "--nodes", str(a.db_nodes)]
-    dbs.append(Server(f"db{i+1}", cmd))
+        cmd += ["--node-id", str(i + 1), "--cluster", f"127.0.0.1:{dc[i]}", "--nodes", str(a.db_nodes)]
+    dbs.append(Server(f"db{i+1}", cmd, [f"127.0.0.1:{p}" for p in dc if p != dc[i]]))
 
 
 def connect(limit=60, which=None):
@@ -143,11 +145,21 @@ def bystander():
         time.sleep(0.01)
 
 
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
 db_down = threading.Event()
 failed = []
 try:
-    for s in nodes + dbs:
-        s.start()
+    for group in (nodes, dbs):
+        for s in group:
+            s.start(first=s is group[0])
+            time.sleep(0.3)
+    end = time.time() + 30
+    while any("listening" not in open(f"{root}/{s.name}.log").read() for s in nodes + dbs):
+        if time.time() > end:
+            sys.exit(f"the servers did not start: logs in {root}")
+        time.sleep(0.1)
+    while AdminClient({"bootstrap.servers": boot}).list_topics(timeout=10).controller_id < 1:
+        time.sleep(0.2)
     admin = AdminClient({"bootstrap.servers": boot})
     for t in admin.create_topics([NewTopic("other", 1, 3)], operation_timeout=20).values():
         t.result()
