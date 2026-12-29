@@ -143,8 +143,8 @@ internal fun handingBatch(h: Handing, producer: Int): Bytes {
     tail.int64(first)
     tail.int64(newest)
     tail.int64(producer)
-    tail.int16(0)
-    tail.int32(h.from % SEQUENCES)
+    tail.int16(if producer < 0 { -1 } else { 0 })
+    tail.int32(if producer < 0 { -1 } else { h.from % SEQUENCES })
     tail.int32(h.records.count)
     tail.raw(if whole { body.toBytes() } else { compress.gzip(body.toBytes()) })
     let covered = tail.toBytes()
@@ -392,7 +392,7 @@ fun serveNode(nodes: StreamNodes, n: Contact) {
     conn?.tcp?.close()
 }
 
-pub class StreamClient(pub let nodes: StreamNodes) {
+pub class StreamClient(pub let nodes: StreamNodes) : Closeable {
     let known = Leaders()
     let scope = TaskScope()
 
@@ -481,6 +481,18 @@ pub class StreamClient(pub let nodes: StreamNodes) {
         }
         known.learn(brokers, topic, leaders)
         return Ok(leaders.count)
+    }
+
+    // The topics this user may see, each with its number of partitions.
+    pub fun topics(): Result<List<(String, Int)>, StreamFault> {
+        let w = Writer()
+        writeMetadataRequest(w, 4, MetadataRequest(null, allowAutoTopicCreation = false))
+        let m = readMetadataResponse(Reader(anyone(API_METADATA, 4, w.toBytes())?), 4)
+        return Ok(
+            m.topics.filter(
+                { it.errorCode == ERR_NONE and not it.isInternal },
+            ).map({ (it.name ?? "", it.partitions.count) }),
+        )
     }
 
     // Make `topic`; one that exists already is left as it is.
@@ -812,7 +824,9 @@ pub class StreamClient(pub let nodes: StreamNodes) {
 
     // Like `hand`, but nobody reads the records, nor any after them, until
     // `release`. The parts of a `Holding` are stored together or not at
-    // all, one after the other from where the partition ends.
+    // all, one after the other from where the partition ends. A producer
+    // that is not the only writer of the partition is -1, and asks `held`
+    // when an answer is lost.
     pub fun hold(producer: Int, all: List<Holding>): List<HandOutcome> {
         let codes = atLeaders(
             API_HOLD,
@@ -867,8 +881,11 @@ pub class StreamClient(pub let nodes: StreamNodes) {
     }
 
     // Where a partition ends, what is held counted in, and what is held.
-    pub fun held(topic: String, partition: Int): Result<HeldState, StreamFault> {
-        let got = atLeaders(API_HELD, [(topic, partition)], { _, _ -> {} }, { r, _ ->
+    pub fun held(topic: String, partition: Int): Result<HeldState, StreamFault> = heldIn([(topic, partition)])[0]
+
+    // The same of many partitions at once.
+    pub fun heldIn(parts: List<(String, Int)>): List<Result<HeldState, StreamFault>> {
+        let got = atLeaders(API_HELD, parts, { _, _ -> {} }, { r, _ ->
             let code = r.int16()
             let end = r.int64()
             var all = List<HeldRecords>()
@@ -877,11 +894,17 @@ pub class StreamClient(pub let nodes: StreamNodes) {
             }
             (code, HeldState(end, all))
         })
-        let (code, state) = got[0]?
-        if code != ERR_NONE {
-            known.forget(topic)
-            return Err(fault("partition $partition of topic $topic", code))
+        var out = List<Result<HeldState, StreamFault>>()
+        for (i, one) in got.indexed() {
+            let (topic, partition) = parts[i]
+            out.add(match one {
+                Ok((code, state)) -> if code == ERR_NONE { Ok(state) } else {
+                    known.forget(topic)
+                    Err(fault("partition $partition of topic $topic", code))
+                }
+                Err(e)            -> Err(e)
+            })
         }
-        return Ok(state)
+        return out
     }
 }

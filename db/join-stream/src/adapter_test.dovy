@@ -1,0 +1,14 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+test "a key goes to the partition of Kafka's Java client" {
+    // Its own test's figures (UtilsTest.testMurmur2).
+    assert murmur2("21".bytes()) == (-973932308 & 0x7fffffff)
+    assert murmur2("foobar".bytes()) == (-790332482 & 0x7fffffff)
+    assert murmur2("a-little-bit-long-string".bytes()) == (-985981536 & 0x7fffffff)
+    assert murmur2("a-little-bit-longer-string".bytes()) == (-1486304829 & 0x7fffffff)
+    assert murmur2(
+        "lkjh234lh9fiuh90y23oiuhsafujhadof229phr9h19h89h8".bytes(),
+    ) == (-58897971 & 0x7fffffff)
+    assert murmur2("abc".bytes()) == 479470107
+}

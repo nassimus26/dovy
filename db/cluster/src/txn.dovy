@@ -226,8 +226,14 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) : 
     // Its id with the other products that take part in it.
     internal var joined: String? = null
 
-    override fun kvJoin(id: String): Bool {
+    // Where the program prepared its part itself, to be told of a rollback.
+    internal var own = List<String>()
+
+    override fun kvJoin(id: String, own: String?): Bool {
         joined = id
+        if own != null {
+            self.own.add(own)
+        }
         return true
     }
 
@@ -599,6 +605,11 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) : 
 
     pub fun rollback() {
         done = true
+        let id = joined
+        if id != null and not own.isEmpty {
+            joined = null
+            tellUndone(node.joins.get(), JoinRecord(id, 0, own.map({ JoinPart(it) })))
+        }
     }
 
     // Commit; the error 40001 when a concurrent transaction got in the way.

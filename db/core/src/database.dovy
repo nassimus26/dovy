@@ -41,7 +41,7 @@ internal value Call(
     internal places: List<(Bytes, Int)> = [],
     // A short transaction run whole in the engine (`Op.Step`).
     internal step: Step? = null,
-    internal reply: Channel<Answer>
+    internal reply: Channel<Answer>,
 ) {
     // It writes to the log, with the others of its group.
     internal get commits: Bool = op == Op.Commit or op == Op.Apply or op == Op.Step
@@ -64,7 +64,7 @@ internal value Answer(
     internal stats: ScanStats? = null,
     internal versions: List<KeyVersion> = [],
     // The engine started the transaction to answer (`Call.fresh`).
-    internal opened: Bool = false
+    internal opened: Bool = false,
 )
 
 // The table, columns and ranges of a scan run in the engine, where the
@@ -147,7 +147,7 @@ pub shared class Database(internal calls: Channel<Call>, pub locks: Locks, inter
                     ready.send(Answer())
                     serve(engine, calls, db.commits, db.catalog, db.locks, db.wakes, db.gate, db.openedAt)
                 }
-                Err(e) -> ready.send(Answer(error = e))
+                Err(e)     -> ready.send(Answer(error = e))
             }
         }
         let answer = ready.receive() ?? Answer(error = DbError(DbErrorKind.Closed, "the engine did not start"))
@@ -260,8 +260,8 @@ pub shared class Database(internal calls: Channel<Call>, pub locks: Locks, inter
             let txn = begin(isolation)
             let id = txn.id
             let result = match body(txn) {
-                Ok(v) -> match txn.commit() {
-                    Ok(_) -> return Ok(v)
+                Ok(v)  -> match txn.commit() {
+                    Ok(_)  -> return Ok(v)
                     Err(e) -> e
                 }
                 Err(e) -> {
@@ -495,7 +495,7 @@ pub shared class Database(internal calls: Channel<Call>, pub locks: Locks, inter
 }
 
 internal fun answer(r: Result<Int, DbError>): Answer = match r {
-    Ok(n) -> Answer(number = n)
+    Ok(n)  -> Answer(number = n)
     Err(e) -> Answer(error = e)
 }
 
@@ -506,10 +506,10 @@ fun runBody(db: Db, locks: Locks, step: Step): Result<Int, DbError> {
     let body = step.body
     let r = match catchFailure({ body(StepKv(t, locks)) }) {
         Ok(done) -> done
-        Err(e) -> Err(DbError(DbErrorKind.Schema, "a step failed: ${e.message}", "XX000"))
+        Err(e)   -> Err(DbError(DbErrorKind.Schema, "a step failed: ${e.message}", "XX000"))
     }
     match r {
-        Ok(_) -> return t.commit()
+        Ok(_)  -> return t.commit()
         Err(e) -> {
             t.rollback()
             return Err(e)
@@ -709,7 +709,7 @@ internal fun serve(db: Db, calls: Channel<Call>, commits: Commits, catalog: Cata
         }
         if call.op == Op.BackupStart {
             call.reply.send(match db.startBackup() {
-                Ok(p) -> Answer(point = p)
+                Ok(p)  -> Answer(point = p)
                 Err(e) -> Answer(error = e)
             })
             continue
@@ -729,21 +729,21 @@ internal fun serve(db: Db, calls: Channel<Call>, commits: Commits, catalog: Cata
         if call.op == Op.Rewrap {
             let master = call.master ?? fail("a rewrap call without a key")
             call.reply.send(match db.rewrapKeys(master) {
-                Ok(_) -> Answer()
+                Ok(_)  -> Answer()
                 Err(e) -> Answer(error = e)
             })
             continue
         }
         if call.op == Op.Rotate {
             call.reply.send(match db.rotateLog() {
-                Ok(_) -> Answer(number = db.lastCommit)
+                Ok(_)  -> Answer(number = db.lastCommit)
                 Err(e) -> Answer(error = e)
             })
             continue
         }
         if call.op == Op.Flush {
             call.reply.send(match db.flush() {
-                Ok(_) -> Answer(number = db.tableCount)
+                Ok(_)  -> Answer(number = db.tableCount)
                 Err(e) -> Answer(error = e)
             })
             continue
@@ -752,7 +752,7 @@ internal fun serve(db: Db, calls: Channel<Call>, commits: Commits, catalog: Cata
             let live = call.feed ?? fail("a follow call without a channel")
             call.reply.send(match db.follow(call.point, live) {
                 Ok(events) -> Answer(events = events)
-                Err(e) -> {
+                Err(e)     -> {
                     live.close()
                     Answer(error = e)
                 }
@@ -770,7 +770,7 @@ internal fun serve(db: Db, calls: Channel<Call>, commits: Commits, catalog: Cata
                     points[call.txn] = []
                     Answer(number = begun.readTs)
                 }
-                Err(e) -> Answer(error = e)
+                Err(e)    -> Answer(error = e)
             })
             continue
         }
@@ -781,7 +781,7 @@ internal fun serve(db: Db, calls: Channel<Call>, commits: Commits, catalog: Cata
         if call.op == Op.DropSlot {
             call.reply.send(match db.dropSlot(call.key.decodeUtf8() ?? "") {
                 Ok(had) -> Answer(flag = had)
-                Err(e) -> Answer(error = e)
+                Err(e)  -> Answer(error = e)
             })
             continue
         }
@@ -830,22 +830,22 @@ internal fun serve(db: Db, calls: Channel<Call>, commits: Commits, catalog: Cata
         }
         db.owed = 0
         var reply = match call.op {
-            Op.Get -> match if call.point == 1 { expiryIn(t, call.key) } else { t.get(call.key) } {
-                Ok(v) -> Answer(value = v)
+            Op.Get            -> match if call.point == 1 { expiryIn(t, call.key) } else { t.get(call.key) } {
+                Ok(v)  -> Answer(value = v)
                 Err(e) -> Answer(error = e)
             }
-            Op.Through -> match t.kvThrough(call.key, call.value) {
-                Ok(v) -> Answer(rows = if v == null { [] } else { [v] })
+            Op.Through        -> match t.kvThrough(call.key, call.value) {
+                Ok(v)  -> Answer(rows = if v == null { [] } else { [v] })
                 Err(e) -> Answer(error = e)
             }
-            Op.TableScan -> {
+            Op.TableScan      -> {
                 let req = call.tableScan ?? fail("a table scan call without its scan")
                 match req.table.scan(t, req.select, req.ranges) {
                     Ok((rows, stats)) -> Answer(scanned = rows, stats = stats)
-                    Err(e) -> Answer(error = e)
+                    Err(e)            -> Answer(error = e)
                 }
             }
-            Op.PutMany -> {
+            Op.PutMany        -> {
                 var refused: Answer? = null
                 for ch in call.changes {
                     if call.point == 1 and t.changedSince(ch.key) {
@@ -860,23 +860,23 @@ internal fun serve(db: Db, calls: Channel<Call>, commits: Commits, catalog: Cata
                 let req = call.tableScan ?? fail("a table aggregate call without its scan")
                 match req.table.aggregate(t, req.query ?? fail("a table aggregate call without its query"), req.ranges) {
                     Ok(groups) -> Answer(groups = groups)
-                    Err(e) -> Answer(error = e)
+                    Err(e)     -> Answer(error = e)
                 }
             }
-            Op.Versions -> match t.versions(call.key, call.high) {
+            Op.Versions       -> match t.versions(call.key, call.high) {
                 Ok(vs) -> Answer(versions = vs)
                 Err(e) -> Answer(error = e)
             }
-            Op.CommitAt -> answer(db.commitAt(call.point))
-            Op.Peek -> match t.kvPeek(call.key, call.high, call.point) {
+            Op.CommitAt       -> answer(db.commitAt(call.point))
+            Op.Peek           -> match t.kvPeek(call.key, call.high, call.point) {
                 Ok(rows) -> Answer(rows = rows)
-                Err(e) -> Answer(error = e)
+                Err(e)   -> Answer(error = e)
             }
-            Op.Scan -> match if call.point == 2 { t.scanStored(call.key, call.high) } else { t.scan(call.key, call.high) } {
+            Op.Scan           -> match if call.point == 2 { t.scanStored(call.key, call.high) } else { t.scan(call.key, call.high) } {
                 Ok(rows) -> Answer(rows = rows)
-                Err(e) -> Answer(error = e)
+                Err(e)   -> Answer(error = e)
             }
-            Op.Put -> {
+            Op.Put            -> {
                 if call.point == 1 and t.changedSince(call.key) {
                     Answer(error = DbError(DbErrorKind.Conflict, "the row was changed by a concurrent update"))
                 } else {
@@ -884,7 +884,7 @@ internal fun serve(db: Db, calls: Channel<Call>, commits: Commits, catalog: Cata
                     Answer()
                 }
             }
-            Op.Delete -> {
+            Op.Delete         -> {
                 if call.point == 1 and t.changedSince(call.key) {
                     Answer(error = DbError(DbErrorKind.Conflict, "the row was changed by a concurrent update"))
                 } else {
@@ -892,18 +892,18 @@ internal fun serve(db: Db, calls: Channel<Call>, commits: Commits, catalog: Cata
                     Answer()
                 }
             }
-            Op.Changed -> Answer(flag = t.changedSince(call.key))
-            Op.Prepare -> match db.prepare(t) {
+            Op.Changed        -> Answer(flag = t.changedSince(call.key))
+            Op.Prepare        -> match db.prepare(t) {
                 Ok(changes) -> Answer(changes = changes)
-                Err(e) -> Answer(error = e)
+                Err(e)      -> Answer(error = e)
             }
-            Op.Savepoint -> {
+            Op.Savepoint      -> {
                 var list = points[call.txn] ?? []
                 list.add(t.savepoint())
                 points[call.txn] = list
                 Answer(number = list.count - 1)
             }
-            Op.RollbackTo -> {
+            Op.RollbackTo     -> {
                 var list = points[call.txn] ?? []
                 if call.point < list.count {
                     t.rollbackTo(list[call.point])
@@ -912,13 +912,13 @@ internal fun serve(db: Db, calls: Channel<Call>, commits: Commits, catalog: Cata
                 }
                 Answer()
             }
-            Op.Rollback -> {
+            Op.Rollback       -> {
                 t.rollback()
                 txns.remove(call.txn)
                 points.remove(call.txn)
                 Answer()
             }
-            else -> Answer()
+            else              -> Answer()
         }
         if opened {
             reply = reply.copy(opened = true)
@@ -935,7 +935,7 @@ internal fun serve(db: Db, calls: Channel<Call>, commits: Commits, catalog: Cata
 // Whether `op` reads what is committed now and leaves nothing behind.
 fun onlyReads(op: Op): Bool = match op {
     Op.Get | Op.Through | Op.Scan | Op.Peek | Op.TableScan | Op.TableAggregate | Op.Versions | Op.CommitAt -> true
-    else -> false
+    else                                                                                                   -> false
 }
 
 // Send the answers whose commits are there now, and give the others back.
@@ -1068,8 +1068,8 @@ fun retried(store: any Store, isolation: Isolation, body: shared (any Kv) -> Res
         let txn = store.beginTxn(isolation)
         txn.txnSendLater(true)
         let failed = match body(txn) {
-            Ok(_) -> match txn.txnCommit() {
-                Ok(_) -> return Ok(Unit)
+            Ok(_)  -> match txn.txnCommit() {
+                Ok(_)  -> return Ok(Unit)
                 Err(e) -> e
             }
             Err(e) -> {
@@ -1203,8 +1203,8 @@ pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: 
         sent.choose(later)
     }
 
-    override fun kvJoin(id: String): Bool {
-        sent.join(id)
+    override fun kvJoin(id: String, own: String?): Bool {
+        sent.join(id, own)
         return true
     }
 
@@ -1361,7 +1361,7 @@ pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: 
     // skipped it.
     pub fun lockRow(table: String, key: Bytes, mode: RowLock, wait: LockWait = LockWait.Block, limit: Duration? = null): Result<Bool, DbError> {
         return match db.locks.lockRow(id, table, key, mode, wait, limit ?? lockLimit.get()) {
-            Ok(b) -> Ok(b)
+            Ok(b)  -> Ok(b)
             Err(e) -> Err(locked(e))
         }
     }
@@ -1369,7 +1369,7 @@ pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: 
     // `lock table ... in <mode> mode`.
     pub fun lockTable(table: String, mode: TableLock, wait: LockWait = LockWait.Block, limit: Duration? = null): Result<Bool, DbError> {
         return match db.locks.lockTable(id, table, mode, wait, limit ?? lockLimit.get()) {
-            Ok(b) -> Ok(b)
+            Ok(b)  -> Ok(b)
             Err(e) -> Err(locked(e))
         }
     }
@@ -1377,7 +1377,7 @@ pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: 
     // `pg_advisory_xact_lock(id)`, shared or not.
     pub fun lockAdvisory(key: Int, shared: Bool = false, wait: LockWait = LockWait.Block, limit: Duration? = null): Result<Bool, DbError> {
         return match db.locks.lockAdvisory(id, key, shared, wait, limit ?? lockLimit.get()) {
-            Ok(b) -> Ok(b)
+            Ok(b)  -> Ok(b)
             Err(e) -> Err(locked(e))
         }
     }
@@ -1628,6 +1628,10 @@ pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: 
         drop()
         end.set()
         finish()
+        let left = sent.left()
+        if left != null {
+            tellUndone(db.joins.get(), left)
+        }
     }
 
     // The engine forgets it, when it knows it. Nobody ever saw its writes,
@@ -1697,7 +1701,7 @@ pub class ChangeFeed(internal db: Database, internal var last: Int, internal cap
             }
             // Dropped for lagging, or the database closed.
             match subscribe() {
-                Ok(_) -> {}
+                Ok(_)    -> {}
                 Err(err) -> return if err.kind == DbErrorKind.Closed { null } else { Err(err) }
             }
         }
@@ -1731,7 +1735,7 @@ pub class ChangeFeed(internal db: Database, internal var last: Int, internal cap
             }
             // Dropped for lagging, or the database closed.
             match subscribe() {
-                Ok(_) -> {}
+                Ok(_)    -> {}
                 Err(err) -> {
                     if err.kind == DbErrorKind.Closed {
                         stopped = true

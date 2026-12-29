@@ -33,8 +33,22 @@ internal shared class SentTo() {
     // Its id with the other products that take part in it.
     var joined: String? = null
 
-    internal fun join(id: String?) {
+    // The participants where the program prepared its part itself: they are
+    // told of a rollback, since nobody else would.
+    var own = List<String>()
+
+    internal fun join(id: String?, own: String? = null) {
         joined = id
+        if own != null {
+            self.own.add(own)
+        }
+    }
+
+    // For a rollback: what to tell, once.
+    internal fun left(): JoinRecord? {
+        let id = joined ?? return null
+        joined = null
+        return if own.isEmpty { null } else { JoinRecord(id, 0, own.map({ JoinPart(it) })) }
     }
 
     internal fun joinedAs(): String? = joined

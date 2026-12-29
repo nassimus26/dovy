@@ -27,7 +27,8 @@ pub const SIGNATURE: String = "Dovy-Join-Signature"
 // How far the clocks of both sides may be apart, in seconds.
 const CLOCKS: Int = 300
 
-// What the calls carry. A receiver ignores the fields it does not know.
+// What the calls carry: always a JSON object, so that a later version can
+// add a field. A receiver ignores the fields it does not know.
 @Derive(Json)
 pub value Hello(pub database: String, pub versions: List<Int> = [])
 
@@ -46,6 +47,7 @@ pub value Finish(pub transaction: String, pub outcome: String)
 pub value Answer(pub state: String, pub reason: String = "")
 
 @Derive(Json)
+@AsObject
 pub value Listing(pub database: String = "")
 
 // A part that is prepared, and for how many seconds.
@@ -53,17 +55,21 @@ pub value Listing(pub database: String = "")
 pub value Waiting(pub transaction: String, pub seconds: Int = 0)
 
 @Derive(Json)
+@AsObject
 pub value ListReply(pub transactions: List<Waiting> = [])
 
 @Derive(Json)
+@AsObject
 pub value Ask(pub transaction: String)
 
 // "commit", "abort" or "undecided".
 @Derive(Json)
+@AsObject
 pub value OutcomeReply(pub outcome: String)
 
-// Why a participant does not do what it is asked.
-pub value Refused(pub reason: String) : Error {
+// Why a participant does not do what it is asked. With `again`, it could
+// not say now, and is to be asked later.
+pub value Refused(pub reason: String, pub again: Bool = false) : Error {
     pub get message: String = reason
 }
 
@@ -76,8 +82,8 @@ pub trait Joins {
     fun prepare(transaction: String, work: List<JsonValue>): Result<Unit, Refused>
 
     // Show the part, or drop it. A transaction it does not know is done
-    // when it is dropped. Refused only when somebody decided the other way
-    // by hand.
+    // when it is dropped. Refused with `again` when that is not possible
+    // now, and without when somebody decided the other way by hand.
     fun finish(transaction: String, commit: Bool): Result<Unit, Refused>
 
     // The parts prepared and not finished.
@@ -86,7 +92,12 @@ pub trait Joins {
 
 // The signature of a call: the time, and the HMAC-SHA256 of the time, the
 // path and the body.
-pub fun signed(secret: String, path: String, body: Bytes, at: Int = __wallNanos() / 1000000000): String =
+pub fun signed(
+    secret: String,
+    path: String,
+    body: Bytes,
+    at: Int = __wallNanos() / 1000000000,
+): String =
     "t=$at,v1=${crypto.hmac(secret.bytes(), "$at\n$path\n".bytes() + body).hex()}"
 
 // Whether `signature` is right, and recent.
@@ -106,7 +117,14 @@ pub fun signedReply(secret: String, call: String, body: Bytes): String =
 // An answer to `request`, signed.
 pub fun reply<T>(request: Request, secret: String, value: T, status: Int = 200): Response {
     let body = json.encode(value).bytes()
-    return Response(status, Headers().with("Content-Type", "application/json").with(SIGNATURE, signedReply(secret, request.header(SIGNATURE) ?? "", body)), body)
+    return Response(
+        status,
+        Headers().with("Content-Type", "application/json").with(
+            SIGNATURE,
+            signedReply(secret, request.header(SIGNATURE) ?? "", body),
+        ),
+        body,
+    )
 }
 
 // The call in `request`, when it is signed with `secret`; else the answer
@@ -117,7 +135,9 @@ pub fun read<T>(request: Request, secret: String): Result<T, Response> {
     if not isSigned(secret, path, request.body, request.header(SIGNATURE) ?? "") {
         return Err(Response.text("the signature is missing, wrong or too old", 401))
     }
-    return json.decode<T>(request.body.decodeUtf8() ?? "").mapErr({ Response.text("the call does not decode: ${it.message}", 400) })
+    return json.decode<T>(request.body.decodeUtf8() ?? "").mapErr(
+        { Response.text("the call does not decode: ${it.message}", 400) },
+    )
 }
 
 // The server of a participant, for `http.Server.serve`.
@@ -146,7 +166,11 @@ pub fun participant<J: Joins>(joins: J, name: String, secret: String): Router {
             } else {
                 match joins.finish(f.transaction, f.outcome == "commit") {
                     Ok(_)  -> reply(r, secret, Answer("done"))
-                    Err(e) -> reply(r, secret, Answer("different", e.reason))
+                    Err(e) -> if e.again { Response.text(e.reason, 503) } else { reply(
+                        r,
+                        secret,
+                        Answer("different", e.reason),
+                    ) }
                 }
             }
             Err(e) -> e
@@ -178,10 +202,15 @@ pub class Caller(url: String, secret: String, client: http.Client = http.Client(
         if r.status != 200 {
             return Err(Refused("answered ${r.status}: ${(r.body.decodeUtf8() ?? "").take(200)}"))
         }
-        if not crypto.equal(signedReply(secret, signature, r.body).bytes(), (r.headers.get(SIGNATURE) ?? "").bytes()) {
+        if not crypto.equal(
+            signedReply(secret, signature, r.body).bytes(),
+            (r.headers.get(SIGNATURE) ?? "").bytes(),
+        ) {
             return Err(Refused("its answer is not signed with the secret"))
         }
-        return json.decode<B>(r.body.decodeUtf8() ?? "").mapErr({ Refused("its answer does not decode: ${it.message}") })
+        return json.decode<B>(r.body.decodeUtf8() ?? "").mapErr(
+            { Refused("its answer does not decode: ${it.message}") },
+        )
     }
 
     pub fun close() {

@@ -290,7 +290,7 @@ shared class Desk(store: shared () -> any Store, leftAfter: Duration) {
                 if w.seconds * 1000000000 < leftAfter.nanos or not w.transaction.startsWith("dovy-$mine-") {
                     continue
                 }
-                let commit = match decideJoined(store(), w.transaction)? {
+                let commit = match decideJoined(store(), w.transaction, p.name)? {
                     Outcome.Committed -> true
                     Outcome.Aborted   -> false
                     Outcome.Undecided -> continue
@@ -305,12 +305,14 @@ shared class Desk(store: shared () -> any Store, leftAfter: Duration) {
         // Signed with the secret of one of the participants, which may ask
         // about the transactions it is in.
         let all = looked(store(), { kv -> participants(kv) }).ok() ?? return Response.text("the database does not answer", 503)
-        for p in all {
+        // Some may share a secret.
+        let some = all.filter({ join.read<join.Ask>(request, it.secret).ok() != null })
+        for p in some.take(1) {
             let ask = join.read<join.Ask>(request, p.secret).ok() ?? continue
             let found = looked(store(), { kv -> joinRecord(kv, ask.transaction) }).ok() ?? return Response.text("the database does not answer", 503)
             let what = if found == null {
                 "undecided"
-            } else if found.aborted or not found.parts.any({ it.participant == p.name }) {
+            } else if found.aborted or not found.parts.any({ part -> some.any({ it.name == part.participant }) }) {
                 "abort"
             } else {
                 "commit"

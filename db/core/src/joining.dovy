@@ -50,7 +50,12 @@ pub value JoinPart(
 pub enum Outcome { Committed, Aborted, Undecided }
 
 @Derive(Json)
-pub value JoinRecord(pub id: String, pub at: Int, pub parts: List<JoinPart> = [], pub aborted: Bool = false) {
+pub value JoinRecord(
+    pub id: String,
+    pub at: Int,
+    pub parts: List<JoinPart> = [],
+    pub aborted: Bool = false,
+) {
     pub get done: Bool = parts.all({ it.done })
 }
 
@@ -81,7 +86,12 @@ pub fun joinKey(id: String): Bytes = "${JOIN_SPACE}t/$id".bytes()
 fun waitingKey(id: String): Bytes = "${JOIN_SPACE}w/$id".bytes()
 
 fun decoded<T>(b: Bytes): Result<T, DbError> =
-    json.decode<T>(b.decodeUtf8() ?? "").mapErr({ DbError(DbErrorKind.Corruption, "a record of a joined transaction does not decode: ${it.message}") })
+    json.decode<T>(b.decodeUtf8() ?? "").mapErr(
+        { DbError(
+            DbErrorKind.Corruption,
+            "a record of a joined transaction does not decode: ${it.message}",
+        ) },
+    )
 
 // The name of this database to its participants, made at first use.
 pub fun joinName(kv: any Kv): Result<String, DbError> {
@@ -96,9 +106,16 @@ pub fun joinName(kv: any Kv): Result<String, DbError> {
 }
 
 pub fun createParticipant(kv: any Kv, p: Participant): Result<Unit, DbError> {
-    let local = ["http://127.0.0.1", "http://localhost", "http://[::1]"].any({ p.url == it or p.url.startsWith("$it:") or p.url.startsWith("$it/") })
+    let local = ["http://127.0.0.1", "http://localhost", "http://[::1]"].any(
+        { p.url == it or p.url.startsWith("$it:") or p.url.startsWith("$it/") },
+    )
     if not p.url.startsWith("https://") and not local {
-        return Err(schemaError("the url of a participant starts with https://; only one on this machine may use http://", "22023"))
+        return Err(
+            schemaError(
+                "the url of a participant starts with https://; only one on this machine may use http://",
+                "22023",
+            ),
+        )
     }
     if p.secret.byteCount < 16 {
         return Err(schemaError("the secret of a participant has 16 characters or more", "22023"))
@@ -145,7 +162,7 @@ pub fun joinTransaction(kv: any Kv, name: String, work: String? = null): Result<
         return Err(schemaError("the work of participant \"$name\" is not JSON", "22P02"))
     }
     let id = kv.kvJoined() ?? "dovy-${joinName(kv)?}-${crypto.random(16).hex()}"
-    if not kv.kvJoin(id) {
+    if not kv.kvJoin(id, if work == null { name } else { null }) {
         return Err(schemaError("participants join only transactions that a program begins", "0A000"))
     }
     let key = joinKey(id)
@@ -232,15 +249,22 @@ pub fun commitJoined<T>(hook: JoinHook?, record: JoinRecord, undo: () -> Unit, c
     return r
 }
 
-// What was decided of the transaction `id`. One that is neither committed
+// A transaction with parts elsewhere was rolled back.
+pub fun tellUndone(hook: JoinHook?, record: JoinRecord) {
+    let h = hook ?? return
+    h.ended(record, false)
+}
+
+// What was decided for the part of `participant` in the transaction `id`,
+// which it has no more after a rollback to a savepoint. One that is neither committed
 // nor under way is marked, so that it never is: ask only for one that has
 // waited long enough. Undecided while it still runs.
-pub fun decideJoined(store: any Store, id: String): Result<Outcome, DbError> {
+pub fun decideJoined(store: any Store, id: String, participant: String): Result<Outcome, DbError> {
     var tries = 0
     while true {
         let t = store.beginTxn(Isolation.Serializable)
         t.txnSendLater(true)
-        let r = decideIn(t, id)
+        let r = decideIn(t, id, participant)
         let e = match r {
             Ok(_)  -> t.txnCommit().err() ?? return r
             Err(e) -> {
@@ -257,13 +281,13 @@ pub fun decideJoined(store: any Store, id: String): Result<Outcome, DbError> {
     fail("unreachable")
 }
 
-fun decideIn(t: any StoreTxn, id: String): Result<Outcome, DbError> {
+fun decideIn(t: any StoreTxn, id: String, participant: String): Result<Outcome, DbError> {
     if not t.kvTryLock(joinKey(id))? {
         return Ok(Outcome.Undecided)
     }
     let r = joinRecord(t, id)?
     if r != null {
-        return Ok(if r.aborted { Outcome.Aborted } else { Outcome.Committed })
+        return Ok(if r.aborted or not r.parts.any({ it.participant == participant }) { Outcome.Aborted } else { Outcome.Committed })
     }
     t.kvPut(joinKey(id), json.encode(JoinRecord(id, __wallNanos(), aborted = true)).bytes())?
     return Ok(Outcome.Aborted)

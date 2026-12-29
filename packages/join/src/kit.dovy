@@ -15,8 +15,10 @@ import json.{JsonValue}
 
 pub value Finding(pub rule: String, pub ok: Bool, pub detail: String = "")
 
-class Kit(caller: Caller, work: List<JsonValue>, wrong: Caller, stops: Bool, restart: () -> Unit) {
+class Kit(caller: Caller, work: String, wrong: Caller, stops: Bool, restart: () -> Unit) {
     var found = List<Finding>()
+    var parts = 0
+    var works = Map<String, JsonValue>()
 
     fun id(): String = "dovy-testkit-${crypto.random(16).hex()}"
 
@@ -24,19 +26,36 @@ class Kit(caller: Caller, work: List<JsonValue>, wrong: Caller, stops: Bool, res
         found.add(Finding(rule, problem == null, problem ?? ""))
     }
 
-    fun prepare(id: String): String? = match caller.call<Prepare, Answer>("prepare", Prepare(id, work)) {
-        Ok(a)  -> if a.state == "ready" { null } else { "it answered ${a.state} to prepare: ${a.reason}" }
-        Err(e) -> e.reason
+    // One call, which is a broken promise after ten seconds.
+    fun soon<B>(ask: () -> Result<B, Refused>): Result<B, Refused> =
+        timeout(10s, ask) ?? Err(Refused("no answer in 10 seconds"))
+
+    // Each part has its own number, and keeps it when it is sent again.
+    fun workOf(id: String): JsonValue {
+        let same = works[id]
+        if same != null {
+            return same
+        }
+        parts += 1
+        let one = json.parse(work.replace("{n}", "$parts")).ok() ?? JsonValue.Null
+        works[id] = one
+        return one
     }
 
-    fun finish(id: String, outcome: String): String? = match caller.call<Finish, Answer>("finish", Finish(id, outcome)) {
+    fun prepare(id: String): String? =
+        match soon({ caller.call<Prepare, Answer>("prepare", Prepare(id, [workOf(id)])) }) {
+            Ok(a)  -> if a.state == "ready" { null } else { "it answered ${a.state} to prepare: ${a.reason}" }
+            Err(e) -> e.reason
+        }
+
+    fun finish(id: String, outcome: String): String? = match soon({ caller.call<Finish, Answer>("finish", Finish(id, outcome)) }) {
         Ok(a)  -> if a.state == "done" { null } else { "it answered ${a.state} to $outcome: ${a.reason}" }
         Err(e) -> e.reason
     }
 
     // Whether `id` waits, as `list` tells it; the problem when that is not
     // `wanted`.
-    fun waits(id: String, wanted: Bool): String? = match caller.call<Listing, ListReply>("list", Listing("testkit")) {
+    fun waits(id: String, wanted: Bool): String? = match soon({ caller.call<Listing, ListReply>("list", Listing("testkit")) }) {
         Ok(l)  -> {
             let there = l.transactions.any({ it.transaction == id })
             if there == wanted {
@@ -51,7 +70,7 @@ class Kit(caller: Caller, work: List<JsonValue>, wrong: Caller, stops: Bool, res
     }
 
     internal fun run(): List<Finding> {
-        note("hello names version $VERSION", match caller.call<Hello, HelloReply>("hello", Hello("testkit", [VERSION, 999])) {
+        note("hello names version $VERSION", match soon({ caller.call<Hello, HelloReply>("hello", Hello("testkit", [VERSION, 999])) }) {
             Ok(h)  -> if h.version == VERSION { null } else { "it chose version ${h.version}" }
             Err(e) -> e.reason
         })
@@ -105,14 +124,15 @@ class Kit(caller: Caller, work: List<JsonValue>, wrong: Caller, stops: Bool, res
 }
 
 // Check the participant at `url`; what was found, one line a rule. `work`
-// is a piece of work it accepts, as JSON. It does that work twice or three
-// times, so use a test instance.
+// is a piece of work it accepts, as JSON, in which `{n}` stands for a
+// number, another one for each part: two parts are prepared at once, and
+// must not wait for each other. Use a test instance: some are committed.
 pub fun check(url: String, secret: String, work: String, restart: (() -> Unit)? = null): Result<List<Finding>, Refused> {
-    let one = match json.parse(work) {
-        Ok(v)  -> v
-        Err(e) -> return Err(Refused("the work is not JSON: ${e.message}"))
+    let wrong = json.parse(work.replace("{n}", "1")).err()
+    if wrong != null {
+        return Err(Refused("the work is not JSON: ${wrong.message}"))
     }
     use caller = Caller(url, secret)
-    use wrong = Caller(url, "$secret, but another")
-    return Ok(Kit(caller, [one], wrong, restart != null, restart ?? { }).run())
+    use other = Caller(url, "$secret, but another")
+    return Ok(Kit(caller, work, other, restart != null, restart ?? {}).run())
 }

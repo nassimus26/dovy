@@ -31,6 +31,7 @@ ap.add_argument("--rounds", type=int, default=12)
 ap.add_argument("--seed", type=int, default=1)
 ap.add_argument("--clients", type=int, default=8)
 ap.add_argument("--freeze", type=float, default=6, help="the longest freeze, in seconds")
+ap.add_argument("--keep", type=int, default=0, help="seconds to leave everything running when the messages do not arrive")
 ap.add_argument("--db-nodes", type=int, default=1)
 ap.add_argument("--delivery", choices=["commit", "later", "mixed"], default="commit",
                 help="the nodes have the messages when a transaction commits, or later, or each transaction says")
@@ -157,11 +158,7 @@ def bystander():
 again = []
 
 
-def nodes_again(why):
-    """Start the stream nodes again: whether they agree on who is there is
-    another matter than what they keep. Printed, never silent."""
-    again.append(why)
-    print(f"NODES APART: {why}")
+def views():
     for p in sp:
         try:
             m = AdminClient({"bootstrap.servers": f"127.0.0.1:{p}"}).list_topics(timeout=5)
@@ -169,6 +166,14 @@ def nodes_again(why):
                   f"{[(t, q) for t, x in m.topics.items() for q, v in x.partitions.items() if v.leader < 0]}")
         except Exception as e:
             print(f"  the node at {p}: {e}")
+
+
+def nodes_again(why):
+    """Start the stream nodes again: whether they agree on who is there is
+    another matter than what they keep. Printed, never silent."""
+    again.append(why)
+    print(f"NODES APART: {why}")
+    views()
     for s in nodes:
         s.kill()
     for s in nodes:
@@ -272,6 +277,10 @@ try:
         if time.time() > end:
             if again:
                 failed.append(f"not handed over: {state}")
+                views()
+                if a.keep:
+                    print(f"kept as it is for {a.keep} s: {root}, databases {dp}, nodes {sp}", flush=True)
+                    time.sleep(a.keep)
                 break
             nodes_again(f"not handed over in 60 s: {state}")
             end = time.time() + 60

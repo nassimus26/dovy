@@ -45,14 +45,17 @@ internal fun encodeHeld(h: Held): Bytes {
     return w.toBytes()
 }
 
-internal fun decodeHeld(base: Int, b: Bytes): Held? = if b.count < 8 { null } else { Held(base, b.readI64(0, true), b.drop(8)) }
+internal fun decodeHeld(base: Int, b: Bytes): Held? =
+    if b.count < 8 { null } else { Held(base, b.readI64(0, true), b.drop(8)) }
 
 // The partition a request may use here, or why not.
 fun heldPart(b: Broker, h: Header, topic: String, index: Int, right: Int): Result<Partition, Int> {
     if not permits(b, h, RES_TOPIC, topic, right) {
         return Err(ERR_TOPIC_AUTHORIZATION_FAILED)
     }
-    let part = b.topics.get(topic)?.partitions?.getOrNull(index) ?? return Err(ERR_UNKNOWN_TOPIC_OR_PARTITION)
+    let part = b.topics.get(topic)?.partitions?.getOrNull(index) ?? return Err(
+        ERR_UNKNOWN_TOPIC_OR_PARTITION,
+    )
     return if b.leads(part) { Ok(part) } else { Err(ERR_NOT_LEADER_OR_FOLLOWER) }
 }
 
@@ -72,7 +75,11 @@ fun heldAnswers(work: List<Result<Task<Int>, Int>>): Bytes {
 
 fun changePart(b: Broker, part: Partition, cmd: PartCommand, here: shared () -> Int): Int {
     let link = b.link() ?? return here()
-    let answer = link.proposeHere(part.group, binary.encode(cmd), 10s).ok() ?? return ERR_NOT_LEADER_OR_FOLLOWER
+    let answer = link.proposeHere(
+        part.group,
+        binary.encode(cmd),
+        10s,
+    ).ok() ?? return ERR_NOT_LEADER_OR_FOLLOWER
     for a in decodeAppended(answer) ?? [Appended(ERR_UNKNOWN_SERVER_ERROR)] {
         if a.error != ERR_NONE {
             return a.error
@@ -100,9 +107,11 @@ internal fun holdBatches(b: Broker, h: Header, r: Reader): Bytes {
             }
             match readHeader(raw, 0) {
                 Ok(head) -> {
-                    if head.size != raw.count or head.control or head.transactional or head.producerId < 0 {
+                    if head.size != raw.count or head.control or head.transactional {
                         problem = ERR_INVALID_RECORD
-                    } else if raw.count > (b.topics.get(topic)?.maxMessageBytes ?? DEFAULT_MAX_MESSAGE_BYTES) {
+                    } else if raw.count > (
+                        b.topics.get(topic)?.maxMessageBytes ?? DEFAULT_MAX_MESSAGE_BYTES
+                    ) {
                         problem = ERR_MESSAGE_TOO_LARGE
                     }
                     batches.add((head, raw))
@@ -166,7 +175,15 @@ internal fun releaseBatches(b: Broker, h: Header, r: Reader): Bytes {
                 let sync = b.options.syncWrites
                 let all = done
                 work.add(Ok(async {
-                    changePart(b, part, PartCommand.Release(all), { if part.release(all, sync) { ERR_NONE } else { ERR_KAFKA_STORAGE_ERROR } })
+                    changePart(
+                        b,
+                        part,
+                        PartCommand.Release(all),
+                        { if part.release(
+                            all,
+                            sync,
+                        ) { ERR_NONE } else { ERR_KAFKA_STORAGE_ERROR } },
+                    )
                 }))
             }
             Err(e)   -> work.add(Err(e))

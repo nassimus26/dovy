@@ -45,7 +45,8 @@ shared class Stock() : Joins {
         return Ok(Unit)
     }
 
-    pub fun waiting(): List<Waiting> = ready.entries.map({ (k, v) -> Waiting(k, (__wallNanos() - v.0) / 1000000000) })
+    pub fun waiting(): List<Waiting> =
+        ready.entries.map({ (k, v) -> Waiting(k, (__wallNanos() - v.0) / 1000000000) })
 
     fun all(): (Int, Int) = (ready.count, sold.count)
 
@@ -125,7 +126,10 @@ test "a transaction is made everywhere, or nowhere when one refuses or does not 
     ok(s, "create table orders (id int primary key)")
     ok(s, "create participant a with (url = 'http://127.0.0.1:${a.port}', secret = '$SECRET')")
     ok(s, "create participant b with (url = 'http://127.0.0.1:${b.port}', secret = '$SECRET')")
-    assert code(s, "create participant c with (url = 'http://example.com', secret = '$SECRET')") == "22023"
+    assert code(
+        s,
+        "create participant c with (url = 'http://example.com', secret = '$SECRET')",
+    ) == "22023"
     assert sell(s, 1, ["a", "b"]) == "ok"
     // Told before the commit answered.
     assert a.stock.all() == (0, 1) and b.stock.all() == (0, 1)
@@ -203,6 +207,53 @@ test "a commit is told until it is confirmed, work sent later waits, and what is
     joining.close()
     a.close()
     again.close()
+    db.close()
+}
+
+test "what a program prepared itself is dropped when it goes back" {
+    let db = Database.open(folder("back")).ok() ?? fail("no database")
+    let joining = Joining.start(db, leftAfter = 3s)
+    let a = Shop.open()
+    let b = Shop.open()
+    let s = Session(db)
+    ok(s, "create participant a with (url = 'http://127.0.0.1:${a.port}', secret = '$SECRET')")
+    ok(s, "create participant b with (url = 'http://127.0.0.1:${b.port}', secret = '$SECRET')")
+    // The whole transaction: told at once.
+    ok(s, "begin")
+    let first = ok(s, "select * from join_transaction('a')")[0]
+    _ = a.stock.prepare(first, [])
+    ok(s, "rollback")
+    let since = __monotonicNanos()
+    soon("a dropped its part") { a.stock.all() == (0, 0) }
+    assert __monotonicNanos() - since < 2000000000
+
+    // One part, to a savepoint: the commit of the others is not its commit.
+    ok(s, "begin")
+    ok(s, "savepoint p")
+    let second = ok(s, "select * from join_transaction('a')")[0]
+    _ = a.stock.prepare(second, [])
+    ok(s, "rollback to savepoint p")
+    assert ok(s, "select * from join_transaction('b', '1')") == [second]
+    ok(s, "commit")
+    assert b.stock.all() == (0, 1)
+    soon("a dropped the part it had left") { a.stock.all().0 == 0 }
+    assert a.stock.all() == (0, 0)
+
+    // Whoever asks for the outcome with a secret that both have is told of
+    // both.
+    let on = http.Server(host = "127.0.0.1", port = 0).bind().ok() ?? fail("no port")
+    let scope = TaskScope()
+    let app = joining.router()
+    scope.spawn { _ = on.serve(app) }
+    let caller = join.Caller("http://127.0.0.1:${on.port}", SECRET)
+    assert caller.call<join.Ask, join.OutcomeReply>("outcome", join.Ask(second)).ok()?.outcome == "commit"
+    assert caller.call<join.Ask, join.OutcomeReply>("outcome", join.Ask("dovy-none")).ok()?.outcome == "undecided"
+    caller.close()
+    on.close()
+    scope.join()
+    joining.close()
+    a.close()
+    b.close()
     db.close()
 }
 

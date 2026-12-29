@@ -1,0 +1,308 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Dovy-Stream as a participant. Its work is a message:
+//
+//     {"topic": "orders", "key": "42", "value": "paid", "headers": {"by": "shop"}}
+//
+// The nodes hold the messages of a transaction, unread, under its id
+// (stream/broker/src/held.dovy), and that is all there is to remember:
+// what is prepared is what they hold, on whichever node, after any crash.
+//
+// A topic of Dovy-DB itself needs none of this, and must not be written
+// here: the database gives its messages their positions.
+
+import dovystream.{HeldState, HandOutcome, Holding, PlacedRecord, StreamClient, StreamFault, StreamNodes}
+import json.{JsonValue}
+import join.{Joins, Refused, Waiting}
+
+// The transactions worked on at once. One transaction always goes to the
+// same worker, so its calls never overlap.
+const WORKERS: Int = 8
+
+// The finished transactions a worker remembers, so that a prepare that
+// comes late does not bring one back.
+const REMEMBERED: Int = 20000
+
+// Dovy-DB does not wait longer for the answer to a prepare.
+const PREPARE_IN: Duration = 4s
+
+enum Todo {
+    Prepare(String, List<JsonValue>)
+    Finish(String, Bool)
+    Look
+}
+
+value Errand(todo: Todo, reply: Channel<Result<List<String>, Refused>>)
+
+value Part(topic: String, partition: Int)
+
+fun later(f: StreamFault): Refused = Refused(f.text, again = true)
+
+// When each part was first seen here: the nodes do not say since when they
+// hold it.
+shared class Ages {
+    var seen = Map<String, Int>()
+
+    internal fun of(ids: List<String>): List<Waiting> {
+        let now = __monotonicNanos()
+        var still = Map<String, Int>()
+        for id in ids {
+            still[id] = seen[id] ?? now
+        }
+        seen = still
+        return ids.map({ Waiting(it, (now - (still[it] ?? now)) / 1000000000) })
+    }
+}
+
+pub shared class Streams(lines: List<Channel<Errand>>, scope: TaskScope, ages: Ages) : Joins, Closeable {
+    pub static fun open(nodes: StreamNodes): Result<Streams, Refused> {
+        use client = StreamClient(nodes)
+        if not client.canHold().mapErr({ later(it) })? {
+            return Err(Refused("these nodes cannot hold messages back: Dovy-Stream 0.6 or later can"))
+        }
+        let scope = TaskScope()
+        var lines = List<Channel<Errand>>()
+        for _ in 0..<WORKERS {
+            let line = Channel<Errand>(capacity = 64)
+            lines.add(line)
+            scope.spawn { serve(nodes, line) }
+        }
+        return Ok(Streams(lines, scope, Ages()))
+    }
+
+    fun ask(id: String, todo: Todo): Result<List<String>, Refused> {
+        if not id.startsWith("dovy-") or id.byteCount > 64 {
+            return Err(Refused("\"$id\" is not the id of a transaction of Dovy-DB"))
+        }
+        let reply = Channel<Result<List<String>, Refused>>(capacity = 1)
+        let line = lines[murmur2(id.bytes()) % WORKERS]
+        if catchFailure({ line.send(Errand(todo, reply)) }).ok() == null {
+            return Err(Refused("the adapter is stopping", again = true))
+        }
+        return reply.receive() ?? Err(Refused("the adapter is stopping", again = true))
+    }
+
+    pub fun prepare(transaction: String, work: List<JsonValue>): Result<Unit, Refused> = ask(transaction, Todo.Prepare(transaction, work)).map({ _ -> Unit })
+
+    pub fun finish(transaction: String, commit: Bool): Result<Unit, Refused> = ask(transaction, Todo.Finish(transaction, commit)).map({ _ -> Unit })
+
+    pub fun waiting(): List<Waiting> {
+        let ids = ask("dovy-", Todo.Look).ok() ?? return []
+        return ages.of(ids)
+    }
+
+    pub fun close() {
+        for line in lines {
+            line.close()
+        }
+        scope.join()
+    }
+}
+
+fun serve(nodes: StreamNodes, line: Channel<Errand>) {
+    use client = StreamClient(nodes)
+    var finished = Map<String, Bool>()
+    while true {
+        let next = line.receive() ?? return
+        next.reply.send(match next.todo {
+            Todo.Prepare(id, work)  -> match finished[id] {
+                true  -> Ok([])
+                false -> Err(Refused("the part was aborted"))
+                null  -> {
+                    prepareIn(client, id, work).map({ _ -> [] })
+                }
+            }
+            Todo.Finish(id, commit) -> {
+                let r = finishIn(client, id, commit)
+                if r.ok() != null {
+                    if finished.count >= REMEMBERED {
+                        finished = Map()
+                    }
+                    finished[id] = commit
+                }
+                r.map({ _ -> [] })
+            }
+            Todo.Look               -> waitingIn(client).mapErr({ later(it) })
+        })
+    }
+}
+
+fun allParts(client: StreamClient): Result<List<Part>, StreamFault> {
+    var out = List<Part>()
+    for (topic, partitions) in client.topics()? {
+        for p in 0..<partitions {
+            out.add(Part(topic, p))
+        }
+    }
+    return Ok(out)
+}
+
+// The transactions with something held. A partition that does not answer is
+// asked again at the next call.
+fun waitingIn(client: StreamClient): Result<List<String>, StreamFault> {
+    let parts = allParts(client)?
+    var ids = Set<String>()
+    for state in client.heldIn(parts.map({ (it.topic, it.partition) })) {
+        for h in state.ok()?.held ?? [] {
+            let id = h.txn.decodeUtf8() ?? ""
+            if id.startsWith("dovy-") {
+                ids.add(id)
+            }
+        }
+    }
+    return Ok(ids.toList())
+}
+
+fun prepareIn(client: StreamClient, id: String, work: List<JsonValue>): Result<Unit, Refused> {
+    let name = id.bytes()
+    let until = __monotonicNanos() + PREPARE_IN.nanos
+    if work.isEmpty {
+        return Err(Refused("the work is {\"topic\": \"...\", \"key\": \"...\", \"value\": \"...\"}"))
+    }
+    var sizes = Map<String, Int>()
+    var left = Map<Part, List<PlacedRecord>>()
+    for one in work {
+        let topic = textIn(one, "topic") ?? return Err(Refused("the work names no topic"))
+        if sizes[topic] == null {
+            sizes[topic] = client.partitions(topic).mapErr({ later(it) })?
+        }
+        let count = sizes[topic] ?? 0
+        if count == 0 {
+            return Err(Refused("there is no topic $topic"))
+        }
+        let key = textIn(one, "key")?.bytes()
+        let asked = textIn(one, "partition")
+        let named: Int? = if asked == null { null } else { asked.toInt() ?? -1 }
+        // As Kafka's clients do it. Without a key, a transaction's messages
+        // stay together.
+        let partition = named ?? murmur2(key ?? name) % count
+        if partition < 0 or partition >= count {
+            return Err(Refused("topic $topic has the partitions 0 to ${count - 1}"))
+        }
+        var headers = List<(String, Bytes)>()
+        match one.get("headers") {
+            JsonValue.Object(all) -> {
+                for (k, v) in all {
+                    headers.add((k, written(v)))
+                }
+            }
+            else                  -> {}
+        }
+        let part = Part(topic, partition)
+        let given = one.get("value") ?? JsonValue.Null
+        let body: Bytes? = if given == JsonValue.Null { null } else { written(given) }
+        var mine = left[part] ?? []
+        mine.add(PlacedRecord(0, key, body, headers, __clockWallNanos() / 1000000))
+        left[part] = mine
+    }
+    var why = "the stream nodes do not answer"
+    while not left.isEmpty and __monotonicNanos() < until {
+        let parts = left.keys
+        let states = client.heldIn(parts.map({ (it.topic, it.partition) }))
+        var going = List<Part>()
+        var holds = List<Holding>()
+        for (i, part) in parts.indexed() {
+            match states[i] {
+                Ok(s)  -> {
+                    // Held already: the same call before, or one whose
+                    // answer was lost.
+                    if s.held.any({ it.txn == name }) {
+                        left.remove(part)
+                        continue
+                    }
+                    let end = s.end
+                    let records = (left[part] ?? []).indexed().map({ (j, r) -> r.copy(offset = end + j) })
+                    going.add(part)
+                    holds.add(Holding(part.topic, part.partition, end, [(name, records)]))
+                }
+                Err(f) -> {
+                    why = f.text
+                }
+            }
+        }
+        // Others write there too: a hold is stored only where the partition
+        // ends, and is asked for again when it does not end there any more.
+        for (i, one) in client.hold(-1, holds).indexed() {
+            match one {
+                HandOutcome.Stored    -> {
+                    left.remove(going[i])
+                }
+                // Another message came first.
+                HandOutcome.Elsewhere -> {
+                    why = "partition ${going[i].partition} of topic ${going[i].topic} is written too much by others"
+                }
+                HandOutcome.Failed(f) -> {
+                    why = f.text
+                }
+            }
+        }
+        if not left.isEmpty {
+            sleep(5ms)
+        }
+    }
+    // What is held of it already is dropped by the abort that follows.
+    return if left.isEmpty { Ok(Unit) } else { Err(Refused(why, again = true)) }
+}
+
+// The nodes keep no list of what was finished. Every part that was ever
+// prepared is held until it is, so nothing held means that it is done.
+fun finishIn(client: StreamClient, id: String, commit: Bool): Result<Unit, Refused> {
+    let name = id.bytes()
+    let parts = allParts(client).mapErr({ later(it) })?
+    var orders = List<(String, Int, List<(Int, Bool)>)>()
+    for (i, one) in client.heldIn(parts.map({ (it.topic, it.partition) })).indexed() {
+        let state = one.mapErr({ later(it) })?
+        let mine = state.held.filter({ it.txn == name }).map({ (it.first, commit) })
+        if not mine.isEmpty {
+            orders.add((parts[i].topic, parts[i].partition, mine))
+        }
+    }
+    for one in client.release(orders) {
+        one.mapErr({ later(it) })?
+    }
+    return Ok(Unit)
+}
+
+fun textIn(one: JsonValue, name: String): String? {
+    let v = one.get(name) ?? return null
+    return match v {
+        JsonValue.Str(s) -> s
+        JsonValue.Null   -> null
+        else             -> v.show()
+    }
+}
+
+// A text as it is, anything else as JSON.
+fun written(v: JsonValue): Bytes = match v {
+    JsonValue.Str(s) -> s.bytes()
+    else             -> v.show().bytes()
+}
+
+// The hash of a key in Kafka's Java client, without its sign: a key goes to
+// the partition it has there.
+internal fun murmur2(data: Bytes): Int {
+    let m = u32(0x5bd1e995)
+    var h = u32(0x9747b28c) ^ u32(data.count)
+    var i = 0
+    while i + 4 <= data.count {
+        var k = u32(data[i]) | (u32(data[i + 1]) << 8) | (u32(data[i + 2]) << 16) | (u32(data[i + 3]) << 24)
+        k = k.wrappingMul(m)
+        k = k ^ (k >> 24)
+        h = h.wrappingMul(m) ^ k.wrappingMul(m)
+        i += 4
+    }
+    let rest = data.count - i
+    if rest == 3 {
+        h = h ^ (u32(data[i + 2]) << 16)
+    }
+    if rest >= 2 {
+        h = h ^ (u32(data[i + 1]) << 8)
+    }
+    if rest >= 1 {
+        h = (h ^ u32(data[i])).wrappingMul(m)
+    }
+    h = (h ^ (h >> 13)).wrappingMul(m)
+    h = h ^ (h >> 15)
+    return Int(h) & 0x7fffffff
+}
