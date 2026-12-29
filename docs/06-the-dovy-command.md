@@ -237,7 +237,8 @@ The VS Code and IntelliJ extensions start both for you.
 | Command | What it does |
 |---|---|
 | `dovy monitor` | The Dovy programs that run on this machine (macOS and Linux) |
-| `dovy monitor PID` | What one of them does, live: processor, memory, fibers, scheduler, waits; `--once`, `--stacks` for the stack of every fiber, `--tasks` for who started whom and who waits, `--web` for a page |
+| `dovy monitor PID` | The live console: processor, memory, fibers and waits, every live object by type, the tree of tasks and the profilers. A letter and Enter choose the view; `--web` opens the same as a page, with flame graphs |
+| `dovy monitor PID --once` | One look and out: `--memory` for every live object, `--stacks` for the stack of every fiber, `--tasks` for who started whom and who waits |
 | `dovy profile cpu PID` | Where its time goes, with a flame graph; `wall` for where every fiber is, waiting ones too, `locks` for what fibers wait for and who held the locks, `memory` for what allocates and stays live (two such recordings compare with `dovy profile diff`) |
 | `dovy profile heap PID` | Every live object by type, and what keeps it in memory: `Order < List<Order> < Cache < (global values)` |
 | `dovy profile tasks PID` | What each task does, under the task that started it |

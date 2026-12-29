@@ -1,0 +1,236 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `dovy monitor PID --web`: the live console as a page of this machine.
+
+import http.{Server, Router, Response, Request}
+import time.{Instant}
+
+const ROWS: Int = 40
+
+pub fun web(console: Console, port: Int): Result<Unit, any Error> {
+    let router = Router()
+        .get("/") { _ -> Response.html(
+            WEB.replace(
+                "@NAME@",
+                "Process ${console.pid}",
+            ).replace("@STYLE@", FLAME_STYLE).replace("@FLAME@", FLAME_SCRIPT),
+        ) }
+        .get("/stats") { r -> reply(r) { console.ask("stats") } }
+        .get("/stacks") { r -> reply(r) { console.ask("stacks") } }
+        .get("/tasks") { r -> reply(r) { tasksJson(console) } }
+        .get("/heap") { r -> reply(r) { heapJson(console, r) } }
+        .post("/heap") { r -> change(r) { console.snapshot().map { _ -> "" } } }
+        .get("/heap.dovyrec") { r -> file(
+            r,
+            "heap-${console.pid}.dovyrec",
+        ) { snapshotOf(console, r, "of").map { it.text } } }
+        .get("/profile") { r -> reply(r) { profileJson(console) } }
+        .post("/profile/start") { r -> change(r) { console.start(
+            r.queryParam("what") ?? "",
+        ).map { _ -> "" } } }
+        .post("/profile/stop") { r -> change(r) { console.stop().map { _ -> "" } } }
+        .get("/profile.dovyrec") { r -> file(
+            r,
+            "${r.queryParam("what") ?? "profile"}-${console.pid}.dovyrec",
+        ) { recorded(console) } }
+    let server = Server(host = "127.0.0.1", port = port).bind()?
+    print("http://127.0.0.1:${server.port}")
+    async { keepLooking(console) }
+    server.serve(router)?
+    return Ok(Unit)
+}
+
+// Only pages this server gave may ask: a site open in the same browser
+// could otherwise name this address as its own (DNS rebinding).
+fun fromHere(r: Request): Bool {
+    let host = r.headers.get("Host") ?? ""
+    return host.startsWith("127.0.0.1:") or host.startsWith("localhost:")
+}
+
+fun reply(r: Request, answer: () -> Result<String, any Error>): Response {
+    if not fromHere(r) {
+        return Response.text("not from here", status = 403)
+    }
+    return match answer() {
+        Ok(t)  -> Response.text(t)
+        Err(e) -> Response.text(e.message, status = 502)
+    }
+}
+
+// As `reply`, for what does something to the program. Another site may send
+// such a request without reading the answer, but not with a header of its
+// own.
+fun change(r: Request, answer: () -> Result<String, any Error>): Response =
+    if r.headers.get("X-Dovy-Monitor") == null { Response.text(
+        "not from here",
+        status = 403,
+    ) } else { reply(r, answer) }
+
+fun file(r: Request, name: String, answer: () -> Result<String, any Error>): Response =
+    reply(r, answer).withHeader("Content-Disposition", "attachment; filename=\"$name\"")
+
+fun recorded(console: Console): Result<String, any Error> {
+    let p = console.profile(1)? ?? return Err(ToolError("nothing was recorded"))
+    return Ok(p.file)
+}
+
+fun snapshotOf(console: Console, r: Request, name: String): Result<Snapshot, any Error> {
+    let id = (r.queryParam(name) ?? "").toInt() ?? 0
+    for s in console.snapshots() {
+        if s.id == id {
+            return Ok(s)
+        }
+    }
+    return Err(ToolError("that snapshot is no longer kept"))
+}
+
+fun listJson<T>(items: List<T>, one: (T) -> String): String = "[${items.map(one).join(",")}]"
+
+fun gridsJson(grids: List<Grid>): String = listJson(grids) { g ->
+    "{\"head\":${listJson(g.head) { quoted(it) }},\"rows\":${listJson(g.rows) { row -> listJson(row) { quoted(it) } }}}"
+}
+
+// Every snapshot kept, and the tables of the one asked for: `of` alone, or
+// what changed in it `since` another.
+fun heapJson(console: Console, r: Request): Result<String, any Error> {
+    let now = Instant.now()
+    let list = listJson(console.snapshots()) { s -> "{\"id\":${s.id},\"ago\":${(now - s.at).nanos / 1000000},\"blocks\":${s.blocks},\"bytes\":${s.bytes}}" }
+    if r.queryParam("of") == null {
+        return Ok("{\"snapshots\":$list}")
+    }
+    let asked = snapshotOf(console, r, "of")?
+    let h = parseHeap(asked.text)?
+    if r.queryParam("since") != null {
+        let earlier = snapshotOf(console, r, "since")?
+        let before = parseHeap(earlier.text)?
+        return Ok("{\"snapshots\":$list,\"grids\":${gridsJson(heapChanges(before, h, ROWS))}}")
+    }
+    return Ok("{\"snapshots\":$list,\"pause\":${quoted(brief(h.pause))},\"whole\":${h.whole},\"grids\":${gridsJson(heapGrids(h, ROWS))},\"tree\":${flameTree(heapStacks(h))}}")
+}
+
+fun tasksJson(console: Console): Result<String, any Error> {
+    let tasks = console.tasksNow()?
+    let text = listJson(tasks) { t ->
+        let frames = listJson(t.frames) { f -> quoted(if f.place.isEmpty { f.name } else { "${f.name}  ${f.place}" }) }
+        "{\"id\":${t.id},\"by\":${t.startedBy},\"owned\":${t.owned},\"name\":${quoted(t.name)},\"state\":${quoted(t.state)},\"waits\":${t.waits},\"since\":${t.since},\"place\":${quoted(t.place)},\"frames\":$frames}"
+    }
+    return Ok("{\"states\":${quoted(states(tasks))},\"tasks\":$text}")
+}
+
+fun profileJson(console: Console): Result<String, any Error> {
+    let p = console.profile(ROWS)? ?? return Ok("{}")
+    return Ok("{\"what\":${quoted(p.what)},\"running\":${p.running},\"time\":${quoted(brief(p.nanos))},\"counts\":${quoted(p.counts)},\"grids\":${gridsJson(p.grids)},\"tree\":${flameTree(p.stacks)}}")
+}
+
+const WEB: String = r"""
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>@NAME@</title>
+<style>
+:root{color-scheme:light dark;--bg:#fcfcfb;--ink:#1c1c1a;--dim:#6b6a65;--line:#2a78d6;--rule:#e4e3dd}
+@media(prefers-color-scheme:dark){:root{--bg:#1a1a19;--ink:#f1f0ec;--dim:#a3a29b;--line:#3987e5;--rule:#383835}}
+body{margin:24px;background:var(--bg);color:var(--ink);font:14px system-ui,sans-serif}
+h1{font-size:18px;margin:0}header{display:flex;gap:24px;align-items:baseline;border-bottom:1px solid var(--rule);margin-bottom:20px;flex-wrap:wrap}
+nav button{border:0;background:none;color:var(--dim);font:inherit;padding:8px 10px;cursor:pointer;border-bottom:2px solid transparent}
+nav button[aria-selected=true]{color:var(--ink);border-color:var(--line)}
+section{display:none}section.on{display:block}
+#c{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:20px}
+h2{font-size:13px;color:var(--dim);font-weight:500;margin:0}.v{font-size:22px;margin:2px 0 6px}
+#c svg{width:100%;height:80px;border-bottom:1px solid var(--rule)}pre{overflow:auto;font-size:12px}
+.bar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:12px}.dim{color:var(--dim)}
+table{border-collapse:collapse;margin:16px 0 0;font-size:13px}th{text-align:left;color:var(--dim);font-weight:500}
+td,th{padding:3px 16px 3px 0;border-bottom:1px solid var(--rule);vertical-align:top}td:last-child{font-family:ui-monospace,monospace;font-size:12px;overflow-wrap:anywhere}
+td:not(:last-child){white-space:nowrap;font-variant-numeric:tabular-nums}
+#tree ul{list-style:none;margin:0;padding-left:20px}#tree>ul{padding:0}#tree summary{cursor:pointer;padding:2px 0}#tree summary:hover{color:var(--line)}
+#tree pre{margin:4px 0 8px 18px;color:var(--dim)}#err{color:#c0392b;white-space:pre-wrap}
+@STYLE@</style></head><body>
+<header><h1>@NAME@</h1><nav role="tablist">
+<button data-t="over" role="tab">Overview</button><button data-t="mem" role="tab">Memory</button><button data-t="task" role="tab">Tasks</button><button data-t="prof" role="tab">Profiler</button></nav></header>
+<p id="err"></p>
+<section id="over"><div id="c"></div></section>
+<section id="mem"><div class="bar"><button id="snap">Take a snapshot</button>
+<label>Show <select id="of"></select></label><label>compared with <select id="since"></select></label><a id="hsave">Save</a><span class="dim" id="hsay"></span></div>
+<div id="hbox"><div class="info" id="hinfo"></div><div class="flame" id="hflame"></div></div><div id="hgrids"></div></section>
+<section id="task"><div class="bar"><span id="states"></span><label><input type="checkbox" id="hold"> hold still</label></div><div id="tree"></div></section>
+<section id="prof"><div class="bar"><select id="what"><option value="cpu">Processor<option value="wall">Every fiber, waiting too<option value="tasks">Tasks<option value="locks">Waits and locks<option value="memory">Allocations</select>
+<button id="start">Start</button><button id="stop">Stop</button><a id="psave">Save</a><label>Find <input id="find" type="search"></label><button id="whole">Whole graph</button><span class="dim" id="psay"></span></div>
+<div class="info" id="pinfo"></div><div class="flame" id="pflame"></div><div id="pgrids"></div></section>
+<script>@FLAME@
+const $=id=>document.getElementById(id),make=(tag,text)=>{const e=document.createElement(tag);if(text!=null)e.textContent=text;return e};
+const mb=v=>(v/1048576).toFixed(1)+' MiB',n=v=>Math.round(v).toLocaleString(),pc=v=>(v*100).toFixed(1)+'%';
+async function get(path,post){
+ const r=await fetch(path,post?{method:'POST',headers:{'X-Dovy-Monitor':'1'}}:{}),text=await r.text();
+ if(!r.ok)throw Error(text);$('err').textContent='';return text}
+const told=f=>async(...a)=>{try{return await f(...a)}catch(e){$('err').textContent=e.message}};
+let tab='over';
+function pick(t){tab=t;for(const b of document.querySelectorAll('nav button'))b.setAttribute('aria-selected',b.dataset.t==t);
+ for(const s of document.querySelectorAll('section'))s.className=s.id==t?'on':'';history.replaceState(0,'','#'+t);({mem:heaps,task:tasks,prof:profile}[t]||(()=>{}))()}
+const charts=[
+['Processor (1 = one core)',(a,b,t)=>(b['process.userNanos']+b['process.systemNanos']-a['process.userNanos']-a['process.systemNanos'])/t/1e9,pc],
+['Resident memory',(a,b)=>b['process.residentBytes'],mb],
+['Live memory',(a,b)=>b['memory.allocatedBytes']-b['memory.freedBytes'],mb],
+['Allocations per second',(a,b,t)=>(b['memory.allocatedBlocks']-a['memory.allocatedBlocks'])/t,n],
+['Live fibers',(a,b)=>b['fibers.started']-b['fibers.finished'],n],
+['Fibers ready to run',(a,b)=>b['scheduler.ready'],n],
+['Switches per second',(a,b,t)=>(b['scheduler.switches']-a['scheduler.switches'])/t,n],
+['Time waiting for locks, per second',(a,b,t)=>(b['locks.waitNanos']-a['locks.waitNanos'])/t/1e9,v=>v.toFixed(3)+' s'],
+['Cycle collector, objects freed per second',(a,b,t)=>(b['cycles.freed']-a['cycles.freed'])/t,n],
+['Open files and sockets',(a,b)=>b['process.openFiles']??b['io.openFiles'],n],
+['Bytes read per second',(a,b,t)=>(b['io.bytesRead']-a['io.bytesRead'])/t,mb],
+['Bytes written per second',(a,b,t)=>(b['io.bytesWritten']-a['io.bytesWritten'])/t,mb],
+].map(([t,f,show])=>{const d=document.createElement('div');d.innerHTML='<h2></h2><div class="v">…</div><svg viewBox="0 0 300 80" preserveAspectRatio="none"><path fill="none" stroke="var(--line)" stroke-width="2" vector-effect="non-scaling-stroke"/></svg>';
+d.querySelector('h2').textContent=t;$('c').append(d);return{f,show,d,p:[]}});
+let last=null,when=0;
+async function look(){
+ const s={};for(const l of (await get('/stats')).split('\n')){const w=l.split(' ');if(w.length==2)s[w[0]]=+w[1]}
+ const now=performance.now();
+ if(last)for(const c of charts){const v=c.f(last,s,(now-when)/1000)||0;c.p.push(v);if(c.p.length>120)c.p.shift();
+  const m=Math.max(...c.p,1e-9);c.d.querySelector('.v').textContent=c.show(v);
+  c.d.querySelector('path').setAttribute('d',c.p.map((y,i)=>(i?'L':'M')+(300-(c.p.length-1-i)*2.5)+' '+(78-74*y/m)).join(''))}
+ last=s;when=now;
+}
+function grids(to,list){to.replaceChildren(...(list||[]).filter(g=>g.rows.length).map(g=>{const t=make('table'),h=t.createTHead().insertRow();for(const x of g.head)h.append(make('th',x));
+ const b=t.createTBody();for(const row of g.rows){const r=b.insertRow();for(const x of row)r.append(make('td',x))}return t}))}
+// Memory
+const hf=flame($('hflame'),$('hinfo'),'bytes');let shown='';
+async function heaps(){
+ const list=JSON.parse(await get('/heap')).snapshots,of=$('of').value,since=$('since').value;
+ const fill=(sel,first,keep)=>{sel.replaceChildren(...first,...list.map(s=>{const o=make('option',`#${s.id}, ${mb(s.bytes)}, ${n(s.blocks)} blocks, ${n(s.ago/1000)} s ago`);o.value=s.id;return o}).reverse());if([...sel.options].some(o=>o.value==keep))sel.value=keep};
+ const none=make('option','nothing');none.value='';fill($('of'),[],of);fill($('since'),[none],since);
+ $('hsay').textContent=list.length?'':'Every live object by type, and what keeps it in memory. The program stands still for some milliseconds.';
+ await heap();
+}
+async function heap(){
+ const of=$('of').value,since=$('since').value;$('hsave').hidden=!of;if(!of)return;$('hsave').href='/heap.dovyrec?of='+of;
+ if(shown==of+' '+since)return;const h=JSON.parse(await get(`/heap?of=${of}`+(since?`&since=${since}`:'')));shown=of+' '+since;
+ $('hbox').hidden=!h.tree;grids($('hgrids'),h.grids);if(h.tree){hf.show(h.tree);$('hsay').textContent=`the program stood still for ${h.pause}${h.whole?'':'; not the whole heap: too little memory to look at the rest'}`}
+}
+$('snap').onclick=told(async()=>{$('snap').disabled=true;try{await get('/heap',true);$('of').value='';$('of').replaceChildren();await heaps()}finally{$('snap').disabled=false}});
+$('of').onchange=$('since').onchange=told(heap);
+// Tasks
+const opened=new Set();const time=v=>v<1e6?(v/1e3).toFixed(0)+' µs':v<1e9?(v/1e6).toFixed(0)+' ms':(v/1e9).toFixed(1)+' s';
+async function tasks(){
+ const got=JSON.parse(await get('/tasks')),by=new Map(),alive=new Set(got.tasks.map(t=>t.id));
+ for(const t of got.tasks){const up=t.id&&alive.has(t.by)?t.by:-1;if(!by.has(up))by.set(up,[]);by.get(up).push(t)}
+ $('states').textContent=`${n(got.tasks.length)} fibers: ${got.states}`;
+ const list=up=>{const ul=make('ul'),all=by.get(up)||[];for(const t of all.slice(0,200)){const li=make('li'),d=make('details'),s=make('summary',t.id?`${t.name} #${t.id} `:'main ');
+  s.append(Object.assign(make('span',`${t.state}${t.waits&&t.since?' '+time(t.since):''}${t.id&&!t.owned?', may outlive the call that started it':''}  ${t.place}`),{className:'dim'}));
+  d.append(s,make('pre',t.frames.join('\n')));d.open=opened.has(t.id);d.ontoggle=()=>d.open?opened.add(t.id):opened.delete(t.id);li.append(d);if(by.has(t.id))li.append(list(t.id));ul.append(li)}
+  if(all.length>200)ul.append(make('li',`… ${n(all.length-200)} more`));return ul};
+ $('tree').replaceChildren(list(-1));
+}
+// Profiler
+const pf=flame($('pflame'),$('pinfo'),'samples');let runs=false;
+async function profile(){
+ const p=JSON.parse(await get('/profile'));runs=!!p.running;$('start').disabled=runs;$('stop').disabled=!runs;$('psave').hidden=!p.what;
+ if(!p.what){$('psay').textContent='No flag and no restart: the program goes on while it is looked at.';return}
+ $('what').value=p.what;$('psave').href='/profile.dovyrec?what='+p.what;$('psay').textContent=`${runs?'recording for':'recorded'} ${p.time}`;pf.show(p.tree,p.counts);grids($('pgrids'),p.grids);
+}
+$('start').onclick=told(async()=>{await get('/profile/start?what='+$('what').value,true);await profile()});
+$('stop').onclick=told(async()=>{await get('/profile/stop',true);await profile()});
+$('find').oninput=()=>pf.find($('find').value);$('whole').onclick=()=>pf.whole();
+for(const b of document.querySelectorAll('nav button'))b.onclick=()=>told(async()=>pick(b.dataset.t))();
+let turn=0;const beat=told(async()=>{turn++;await look();if(tab=='task'&&!$('hold').checked)await tasks();if(tab=='prof'&&runs&&turn%2==0)await profile()});
+(async()=>{pick(['mem','task','prof'].includes(location.hash.slice(1))?location.hash.slice(1):'over');for(;;){await beat();await new Promise(r=>setTimeout(r,1000))}})();
+</script></body></html>
+"""

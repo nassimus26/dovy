@@ -1376,8 +1376,8 @@ let router = Router().get("/hello") { _ -&gt; Response.text("hello") }
 let server = Server(port = 8080, metrics = true).bind()?
 server.serve(router)</code></pre></div>
 <ul>
-<li><strong>Watching a running program</strong>: <code>dovy monitor</code> lists the Dovy programs of this machine and <code>dovy monitor &lt;pid&gt;</code> shows one live: processor time, memory, allocations, fibers, the scheduler, waits.<details class="more"><summary>Read more</summary>
-<p><code>--stacks</code> prints the stack of every fiber, as <code>kill -QUIT &lt;pid&gt;</code> makes the program do itself, <code>--tasks</code> shows which task started which, and <code>--web</code> opens the same as a page.</p>
+<li><strong>Watching a running program</strong>: <code>dovy monitor</code> lists the Dovy programs of this machine and <code>dovy monitor &lt;pid&gt;</code> shows one live: processor time, memory, allocations, fibers, the scheduler, waits, every live object by type, the tree of tasks and the profilers.<details class="more"><summary>Read more</summary>
+<p><code>--stacks</code> prints the stack of every fiber, as <code>kill -QUIT &lt;pid&gt;</code> makes the program do itself, <code>--tasks</code> shows which task started which, and <code>--web</code> opens the live console as a page, where two snapshots of the heap compare and a flame graph fills while the program runs.</p>
 <ul>
 <li><code>dovy profile cpu</code>, <code>locks</code> and <code>memory &lt;pid&gt;</code> record where the time goes, what fibers wait for, and what allocates and stays live, with a flame graph;</li>
 <li><code>dovy profile heap &lt;pid&gt;</code> lists every live object and what keeps it in memory;</li>

@@ -1,0 +1,190 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What a look or a recording says, as tables: printed by `dovy profile`,
+// and shown by the live console in the terminal and on its page.
+
+import term
+
+pub value Grid(pub head: List<String>, pub rows: List<List<String>>) {
+    pub get text: String = term.table(rows, header = head, border = term.Border.None)
+}
+
+internal fun brief(nanos: Int): String {
+    if nanos < 1000 {
+        return "$nanos ns"
+    }
+    let v = f64(nanos)
+    return if nanos < 1000000 { "${tenth(v / 1.0e3)} µs" } else if nanos < 1000000000 { "${tenth(v / 1.0e6)} ms" } else { "${tenth(v / 1.0e9)} s" }
+}
+
+internal fun size(bytes: Int): String {
+    if bytes < 1024 {
+        return "$bytes B"
+    }
+    var v = f64(bytes) / 1024.0
+    var unit = "KiB"
+    for next in ["MiB", "GiB", "TiB"] {
+        if v < 1024.0 {
+            break
+        }
+        v /= 1024.0
+        unit = next
+    }
+    return "${tenth(v)} $unit"
+}
+
+internal fun tenth(v: f64): String {
+    let n = Int((v.abs() * 10.0).round())
+    return "${n / 10}.${n % 10}"
+}
+
+internal fun signed(v: f64): String = "${if v < 0.0 { "-" } else { "+" }}${tenth(v)}%"
+
+// The events added up by `key`, the largest first.
+pub fun eventGrid(list: List<Event>, title: String, key: (Event) -> String, top: Int, show: (Int) -> String): Grid {
+    var rows: List<List<String>> = []
+    for (name, count, amount) in grouped(list, key).take(top) {
+        rows.add([show(amount), "$count", name])
+    }
+    return Grid(["total", "count", title], rows)
+}
+
+pub fun heapGrids(h: Heap, top: Int): List<Grid> = [
+    eventGrid(h.held, "type", { it.what }, top) { n -> size(n) },
+    eventGrid(h.held, "held from", rootOf, top) { n -> size(n) },
+    eventGrid(h.held, "path, from the block to what holds it", heldBy, top) { n -> size(n) },
+]
+
+pub fun memoryGrids(made: List<Event>, live: List<Event>, top: Int): List<Grid> = [
+    eventGrid(made, "allocated at", { it.site }, top) { n -> size(n) },
+    eventGrid(live, "still live, by type", { it.what }, top) { n -> size(n) },
+    eventGrid(live, "still live, by site", { it.site }, top) { n -> size(n) },
+]
+
+pub fun lockGrids(recorded: List<Event>, top: Int): List<Grid> {
+    let waits = recorded.filter { it.what != "holder" }
+    return [
+        eventGrid(waits, "waits for", { it.what }, top) { n -> brief(n) },
+        eventGrid(waits, "where", { "${it.what}: ${it.site}" }, top) { n -> brief(n) },
+        eventGrid(recorded.filter { it.what == "holder" }, "lock held by", { it.site }, top) { n -> brief(n) },
+    ]
+}
+
+// The functions that take the most time, then the lines.
+pub fun reportGrids(r: Recording, top: Int): List<Grid> {
+    var out: List<Grid> = []
+    for (title, key) in [("function", { f: Frame -> f.name }), ("line", { f: Frame -> f.place })] {
+        var rows: List<List<String>> = []
+        for s in shares(r, key).take(top) {
+            rows.add([percent(s.own, r.kept), percent(s.total, r.kept), s.name])
+        }
+        out.add(Grid(["own", "total", title], rows))
+    }
+    return out
+}
+
+// What the tasks did, by the function they run.
+pub fun taskGrid(looks: List<List<Task>>, top: Int): Grid {
+    var rows: List<List<String>> = []
+    for u in taskUses(looks).take(top) {
+        let waits = u.waits.keys.sorted().sortedBy { -(u.waits.get(it) ?? 0) }.map { "${percent(u.waits.get(it) ?? 0, u.seen)} $it" }
+        rows.add([tenth(f64(u.seen) / f64(looks.count)), "${u.fibers}", percent(u.running, u.seen), waits.join(", "), u.name])
+    }
+    return Grid(["at a time", "seen", "ran", "waited", "task"], rows)
+}
+
+// What two recordings hold by `key`, the largest change first.
+pub fun changeGrid(
+    before: List<Event>,
+    after: List<Event>,
+    title: String,
+    key: (Event) -> String,
+    top: Int,
+    show: (Int) -> String,
+): Grid {
+    var held: Map<String, Int> = Map()
+    var rows: List<(Int, Int, String)> = []
+    for (name, _, amount) in grouped(before, key) {
+        held[name] = amount
+    }
+    for (name, _, amount) in grouped(after, key) {
+        let was = held.get(name) ?? 0
+        rows.add((was, amount, name))
+        held[name] = -1
+    }
+    for (name, was) in held {
+        if was >= 0 {
+            rows.add((was, 0, name))
+        }
+    }
+    var shown: List<List<String>> = []
+    let largest = rows.sortedBy { it.2 }.sortedBy { -max(it.1 - it.0, it.0 - it.1) }.take(top)
+    for (was, amount, name) in largest {
+        let change = amount - was
+        if change == 0 {
+            continue
+        }
+        shown.add(["${if change < 0 { "-" } else { "+" }}${show(if change < 0 { -change } else { change })}", show(was), show(amount), name])
+    }
+    return Grid(["change", "before", "after", title], shown)
+}
+
+// As `heldBy`, without the lines: a function that runs is seldom at the
+// same one twice.
+fun heldIn(e: Event): String {
+    var steps: List<String> = [e.what]
+    for f in e.frames {
+        steps.add(f.name)
+    }
+    return steps.join(" < ")
+}
+
+pub fun heapChanges(before: Heap, after: Heap, top: Int): List<Grid> = [
+    changeGrid(before.held, after.held, "live, by type", { it.what }, top) { n -> size(n) },
+    changeGrid(before.held, after.held, "live, by what holds it", heldIn, top) { n -> size(n) },
+]
+
+// The tables of a recording of the memory or of the waits.
+pub fun gridsOf(text: String, top: Int): Result<List<Grid>, any Error> {
+    if isHeap(text) {
+        return Ok(heapGrids(parseHeap(text)?, top))
+    }
+    if isWaits(text) {
+        return Ok(lockGrids(parseWaits(text), top))
+    }
+    let (made, live) = parseMemory(text)
+    return Ok(memoryGrids(made, live, top))
+}
+
+// What such a recording draws as a flame graph.
+pub fun stacksIn(text: String): Result<Recording, any Error> {
+    if isHeap(text) {
+        return Ok(heapStacks(parseHeap(text)?))
+    }
+    if isWaits(text) {
+        return Ok(weighed(parseWaits(text).filter { it.what != "holder" }))
+    }
+    let (made, _) = parseMemory(text)
+    return Ok(weighed(made))
+}
+
+// What changed between two such recordings of one kind.
+pub fun changesIn(before: String, after: String, top: Int): Result<List<Grid>, any Error> {
+    if isHeap(before) {
+        return Ok(heapChanges(parseHeap(before)?, parseHeap(after)?, top))
+    }
+    if isWaits(before) {
+        let (x, y) = (parseWaits(before), parseWaits(after))
+        return Ok([
+            changeGrid(x, y, "waits for", { it.what }, top) { n -> brief(n) },
+            changeGrid(x, y, "where", { "${it.what}: ${it.site}" }, top) { n -> brief(n) },
+        ])
+    }
+    let (_, x) = parseMemory(before)
+    let (_, y) = parseMemory(after)
+    return Ok([
+        changeGrid(x, y, "still live, by type", { it.what }, top) { n -> size(n) },
+        changeGrid(x, y, "still live, by site", { it.site }, top) { n -> size(n) },
+    ])
+}

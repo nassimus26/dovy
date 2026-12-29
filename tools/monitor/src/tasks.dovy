@@ -16,7 +16,8 @@ pub value Task(
     pub frames: List<Frame>,
 ) {
     // What it runs: the function it started with.
-    pub get name: String = if id == 0 { "main" } else if frames.isEmpty { "(starting)" } else { frames[frames.count - 1].name }
+    pub get name: String =
+        if id == 0 { "main" } else if frames.isEmpty { if state == "not started" { "(not started)" } else { "(its stack was not read)" } } else { frames[frames.count - 1].name }
 
     // Where it is now, in the program and not in the library.
     pub get place: String {
@@ -58,14 +59,33 @@ fun stacksOf(text: String): Map<Int, List<Frame>> {
     return out
 }
 
-// Reads the answers to `tasks` and `stacks`, asked for one after the other:
-// a fiber that ended in between has no stack.
-pub fun parseTasks(text: String, stacks: String): Result<List<Task>, any Error> {
+// Asks for the tasks and their stacks. The stack of a fiber that was just
+// changing carriers is not in an answer, so it is asked for again.
+pub fun lookAtTasks(program: Attached): Result<List<Task>, any Error> {
+    let tree = program.ask("tasks")?
+    var known: Map<Int, List<Frame>> = [:]
+    var tasks: List<Task> = []
+    for _ in 0..<4 {
+        for (id, frames) in stacksOf(program.ask("stacks")?) {
+            if not frames.isEmpty and not known.containsKey(id) {
+                known[id] = frames
+            }
+        }
+        tasks = parseTasks(tree, known)?
+        if tasks.all({ not it.frames.isEmpty or it.state == "not started" }) {
+            break
+        }
+    }
+    return Ok(tasks)
+}
+
+// Reads the answer to `tasks`; `known` are the stacks, asked for after it:
+// a fiber that ended in between has none.
+fun parseTasks(text: String, known: Map<Int, List<Frame>>): Result<List<Task>, any Error> {
     let lines = text.split("\n")
     if not lines[0].startsWith("tasks ") {
         return Err(ToolError("not a tree of tasks"))
     }
-    let known = stacksOf(stacks)
     var out: List<Task> = []
     for line in lines.drop(1) {
         let words = line.split(" ")

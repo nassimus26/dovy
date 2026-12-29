@@ -1,0 +1,221 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What the live console keeps of the program it looks at (chapter 20.10):
+// the connection, the snapshots of the heap and the profile that runs. The
+// terminal and the page show the same one.
+
+import time.{Instant}
+
+// The most snapshots kept; the oldest go first.
+const SNAPSHOTS: Int = 12
+
+// The most looks at the stacks kept: a profile of every fiber, or of the
+// tasks, stops then.
+const LOOKS: Int = 6000
+
+// The kinds of profile the console runs.
+pub const PROFILES: List<String> = ["cpu", "wall", "tasks", "locks", "memory"]
+
+pub value Snapshot(pub id: Int, pub at: Instant, pub text: String, pub blocks: Int, pub bytes: Int)
+
+// What a profile says so far: its tables, what its flame graph draws and
+// counts, and the file that `dovy profile show` reads.
+pub value Profile(
+    pub what: String,
+    pub running: Bool,
+    pub nanos: Int,
+    pub grids: List<Grid>,
+    pub stacks: Recording,
+    pub counts: String,
+    pub file: String,
+)
+
+pub shared class Console(pub pid: Int) {
+    var program: Attached? = null
+    var kept: List<Snapshot> = []
+    var made = 0
+    var what = ""
+    var running = false
+    var since: Instant = Instant.now()
+    var nanos = 0
+    var text = ""
+    var stacks: List<String> = []
+    var tasks: List<List<Task>> = []
+
+    @ParksLocked
+    pub fun ask(request: String): Result<String, any Error> = asked(request)
+
+    // The tree of tasks now.
+    @ParksLocked
+    pub fun tasksNow(): Result<List<Task>, any Error> {
+        return lookAtTasks(connected()?)
+    }
+
+    // The connection there is, or a new one.
+    @ParksLocked
+    fun connected(): Result<Attached, any Error> {
+        let open = program
+        if open != null {
+            return Ok(open)
+        }
+        let fresh = attach(pid)?
+        program = fresh
+        return Ok(fresh)
+    }
+
+    @ParksLocked
+    fun asked(request: String): Result<String, any Error> {
+        let open = connected()?
+        let answer = open.ask(request)
+        let failed = match answer {
+            Ok(_)  -> false
+            Err(_) -> true
+        }
+        // A copy of the process answers this one, and then ends.
+        if failed or request == "heap" {
+            open.close()
+            program = null
+        }
+        return answer
+    }
+
+    // Takes a snapshot of the heap.
+    @ParksLocked
+    pub fun snapshot(): Result<Snapshot, any Error> {
+        let text = asked("heap")?
+        let h = parseHeap(text)?
+        made += 1
+        let s = Snapshot(made, Instant.now(), text, h.blocks, h.bytes)
+        kept.add(s)
+        if kept.count > SNAPSHOTS {
+            kept = kept.drop(1)
+        }
+        return Ok(s)
+    }
+
+    pub fun snapshots(): List<Snapshot> = kept
+
+    @ParksLocked
+    pub fun start(kind: String): Result<Unit, any Error> {
+        if not PROFILES.contains(kind) {
+            return Err(ToolError("no profiler `$kind`"))
+        }
+        if running {
+            halt()?
+        }
+        (stacks, tasks, text) = ([], [], "")
+        match kind {
+            "cpu"    -> asked("cpu start 99")?
+            "locks"  -> asked("waits start")?
+            "memory" -> asked("memory start")?
+            _        -> ""
+        }
+        (what, running, since) = (kind, true, Instant.now())
+        return Ok(Unit)
+    }
+
+    @ParksLocked
+    pub fun stop(): Result<Unit, any Error> {
+        return if running { halt() } else { Ok(Unit) }
+    }
+
+    @ParksLocked
+    fun halt(): Result<Unit, any Error> {
+        read()?
+        running = false
+        match what {
+            "cpu"    -> asked("cpu stop")?
+            "locks"  -> asked("waits stop")?
+            "memory" -> asked("memory stop")?
+            _        -> ""
+        }
+        return Ok(Unit)
+    }
+
+    // Reads what the runtime has recorded.
+    @ParksLocked
+    fun read(): Result<Unit, any Error> {
+        nanos = (Instant.now() - since).nanos
+        text = match what {
+            "cpu"    -> asked("cpu read")?
+            "locks"  -> asked("waits read")?
+            "memory" -> asked("memory read")?
+            _        -> ""
+        }
+        return Ok(Unit)
+    }
+
+    // One more look at the stacks, for the profiles that are made of them.
+    // Called ten times a second.
+    @ParksLocked
+    pub fun look(): Result<Unit, any Error> {
+        if not running or (what != "wall" and what != "tasks") {
+            return Ok(Unit)
+        }
+        if what == "wall" {
+            stacks.add(asked("stacks")?)
+        } else {
+            tasks.add(lookAtTasks(connected()?)?)
+        }
+        if stacks.count + tasks.count >= LOOKS {
+            halt()?
+        }
+        return Ok(Unit)
+    }
+
+    // The profile so far, null when none was started.
+    @ParksLocked
+    pub fun profile(top: Int): Result<Profile?, any Error> {
+        if what.isEmpty {
+            return Ok(null)
+        }
+        if running {
+            read()?
+        }
+        if what == "locks" or what == "memory" {
+            let counts = if what == "locks" { "ns" } else { "bytes" }
+            return Ok(
+                Profile(what, running, nanos, gridsOf(text, top)?, stacksIn(text)?, counts, text),
+            )
+        }
+        if what == "tasks" {
+            let r = taskStacks(tasks, nanos, 10)
+            let grids = if tasks.isEmpty { [] } else { [taskGrid(tasks, top)] }
+            return Ok(
+                Profile(
+                    what,
+                    running,
+                    nanos,
+                    grids,
+                    r,
+                    "samples",
+                    recordingFile(recordingText(r), 10),
+                ),
+            )
+        }
+        let hz = if what == "cpu" { 99 } else { 10 }
+        let recorded = if what == "cpu" { text } else { wallText(stacks, nanos) }
+        let r = parseRecording(recorded, hz)?
+        return Ok(
+            Profile(
+                what,
+                running,
+                nanos,
+                reportGrids(r, top),
+                r,
+                "samples",
+                recordingFile(recorded, hz),
+            ),
+        )
+    }
+}
+
+// Looks at the stacks ten times a second for as long as the tool runs; an
+// answer that fails shows where the program is asked next.
+pub fun keepLooking(c: Console) {
+    while true {
+        sleep(100ms)
+        let _ = c.look()
+    }
+}

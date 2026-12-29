@@ -7,7 +7,7 @@
 
 #![cfg(any(target_os = "macos", target_os = "linux"))]
 
-use std::io::BufRead as _;
+use std::io::{BufRead as _, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
@@ -133,6 +133,7 @@ fn a_running_program_is_watched_and_profiled() {
     let arms: Vec<&str> =
         text.lines().filter(|l| l.starts_with("├─ main.<lambda:") || l.starts_with("└─ main.<lambda:")).collect();
     assert_eq!(arms.len(), 3, "the tasks of `main` are not under it: {text}");
+    ok(&["monitor", &pid, "--memory"], &[" live blocks, ", "Item < List<Item> < "]);
     let recording = tmp.join("tasks.dovyrec");
     let recording = recording.to_str().unwrap();
     ok(&["profile", "tasks", &pid, "--for", "1s", "-o", recording], &["at a time", "sleeping", "└─ main.<lambda:"]);
@@ -170,6 +171,8 @@ fn a_running_program_is_watched_and_profiled() {
     let page = tmp.join("watched.html");
     let page = page.to_str().unwrap();
     ok(&["profile", "locks", &pid, "--for", "1s", "-o", page], &["lock: Box.", "lock held by", "Box.rest ("]);
+    let locks = tmp.join("watched.dovyrec");
+    ok(&["profile", "show", locks.to_str().unwrap()], &["lock: Box.", "lock held by"]);
     let wall = tmp.join("wall.dovyrec");
     let wall = wall.to_str().unwrap();
     ok(&["profile", "wall", &pid, "--for", "1s", "-o", wall], &["(sleeping)", "hot"]);
@@ -181,9 +184,11 @@ fn a_running_program_is_watched_and_profiled() {
     let memory = tmp.join("watched.dovyrec");
     let memory = memory.to_str().unwrap();
     ok(&["profile", "show", memory], &["still live, by type", "Item"]);
-    ok(&["profile", "diff", memory, memory], &["change", "Item"]);
+    let text = ok(&["profile", "diff", memory, memory], &["change"]);
+    assert!(!text.contains("Item"), "a recording differs from itself: {text}");
     assert!(!run(&["profile", "diff", memory, wall]).0, "a memory recording was compared with another kind");
     ok(&["monitor", &pid, "--once"], &["Processor"]);
+    the_page_shows_the_program(&tool, &pid);
     // What the flight recorder kept since the start.
     let flight = tmp.join("flight.dovyrec");
     let flight = flight.to_str().unwrap();
@@ -203,6 +208,54 @@ fn a_running_program_is_watched_and_profiled() {
     let (done, text) = run(&["monitor", &pid, "--once"]);
     assert!(!done && text.contains("does not answer"), "{text}");
     assert!(closed.0.try_wait().unwrap().is_none(), "attaching ended the program");
+}
+
+/// `dovy monitor PID --web`: the figures, two snapshots of the heap
+/// compared, the tasks and a profile, and nothing for another site.
+fn the_page_shows_the_program(tool: &Path, pid: &str) {
+    // Not through `dovy`, which it would outlive.
+    let mut page = Command::new(tool).args(["monitor", pid, "--web"]).stdout(Stdio::piped()).spawn().unwrap();
+    let mut address = String::new();
+    std::io::BufReader::new(page.stdout.take().unwrap()).read_line(&mut address).unwrap();
+    let page = Running(page);
+    let host = address.trim().strip_prefix("http://").unwrap().to_string();
+    let ask = |method: &str, path: &str, head: &str| {
+        let mut s = std::net::TcpStream::connect(&host).unwrap();
+        write!(s, "{method} {path} HTTP/1.1\r\n{head}Content-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+        let mut text = String::new();
+        s.read_to_string(&mut text).unwrap();
+        let (head, body) = text.split_once("\r\n\r\n").unwrap();
+        (head.split(' ').nth(1).unwrap().to_string(), body.replace("\\u003c", "<"))
+    };
+    let own = format!("Host: {host}\r\n");
+    let does = format!("{own}X-Dovy-Monitor: 1\r\n");
+    let get = |path: &str, wanted: &str| {
+        let (status, body) = ask("GET", path, &own);
+        assert!(status == "200" && body.contains(wanted), "{path}: {status} {body}");
+        body
+    };
+    let post = |path: &str| assert_eq!(ask("POST", path, &does).0, "200", "{path}");
+    get("/", "Take a snapshot");
+    get("/stats", "scheduler.switches");
+    get("/tasks", "\"name\":\"main.<lambda:");
+    post("/heap");
+    post("/heap");
+    get("/heap?of=1", "Item < List<Item> < ");
+    get("/heap?of=2&since=1", "live, by type");
+    get("/heap.dovyrec?of=2", "heap ");
+    for (what, wanted) in [("cpu", "hot"), ("tasks", "sleeping"), ("locks", "lock: Box."), ("memory", "build (")] {
+        post(&format!("/profile/start?what={what}"));
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        get("/profile", "\"running\":true");
+        post("/profile/stop");
+        get("/profile", wanted);
+        get("/profile.dovyrec", "\n");
+    }
+    // Another site may reach the port, by its own name or without a header
+    // that a page of its own cannot send.
+    assert_eq!(ask("GET", "/stats", "Host: other.test\r\n").0, "403");
+    assert_eq!(ask("POST", "/heap", &own).0, "403");
+    drop(page);
 }
 
 /// `[profile] flight-recorder` in `dovy.toml`: off, back on by the

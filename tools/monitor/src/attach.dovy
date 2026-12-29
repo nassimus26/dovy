@@ -4,7 +4,7 @@
 // The running Dovy programs, and the connection to one.
 
 import fs
-import net.{TcpStream, StreamReader}
+import net.{TcpStream}
 import os
 
 pub value ToolError(text: String) : Error {
@@ -91,23 +91,30 @@ fun has(bytes: Bytes, part: Bytes): Bool {
 }
 
 // A connection to the runtime of a program.
-pub class Attached(pub pid: Int, stream: TcpStream) {
-    let reader: StreamReader = stream.reader()
-
-    // Sends a request and gives its answer.
+pub shared class Attached(pub pid: Int, stream: TcpStream) {
+    // Sends a request and gives its answer: a line with its length, then
+    // the text.
     pub fun ask(request: String): Result<String, any Error> {
         stream.writeLine(request)?
-        let head = reader.readLine()? ?? return Err(ToolError("process $pid has ended"))
-        let count = head.trim().toInt() ?? return Err(
-            ToolError("process $pid gave an answer this version does not know"),
-        )
+        var count = -1
         let body = ByteBuffer()
-        while body.count < count {
-            let part = reader.read(count - body.count)?
+        while count < 0 or body.count < count {
+            let part = stream.read(65536)?
             if part.isEmpty {
                 return Err(ToolError("process $pid has ended"))
             }
-            body.addBytes(part)
+            if count >= 0 {
+                body.addBytes(part)
+                continue
+            }
+            // The first line comes at once: nothing else was asked for.
+            let end = part.toList().indexOf(10) ?? return Err(
+                ToolError("process $pid gave an answer this version does not know"),
+            )
+            count = __string(part.slice(0, end).toList()).trim().toInt() ?? return Err(
+                ToolError("process $pid gave an answer this version does not know"),
+            )
+            body.addBytes(part.slice(end + 1, part.count))
         }
         let text = __string(body.toBytes().toList())
         if text == "?" {
