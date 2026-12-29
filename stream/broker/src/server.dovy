@@ -252,10 +252,12 @@ pub shared class StreamServer(internal listener: TcpListener?, internal broker: 
     }
 
     // Move `topic`'s `partition`'s replica from node `from` to node `to`.
-    pub fun moveReplica(topic: String, partition: Int, from: Int, to: Int): Result<Bool, StreamError> {
+    // The old copy goes once the new one holds every record; past `limit`
+    // this gives an error that says so, and the move ends by itself later.
+    pub fun moveReplica(topic: String, partition: Int, from: Int, to: Int, limit: Duration = 600s): Result<Bool, StreamError> {
         let link = broker.link() ?? return Err(StreamError("not in a cluster"))
         let p = broker.topics.get(topic)?.partitions?.getOrNull(partition) ?? return Err(StreamError("no partition $topic-$partition"))
-        return match relocate(link, topic, p, from, to) {
+        return match relocate(link, topic, p, from, to, limit) {
             Ok(m) -> Ok(m)
             Err(e) -> Err(StreamError(e))
         }
