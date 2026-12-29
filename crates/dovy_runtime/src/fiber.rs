@@ -3834,7 +3834,7 @@ extern "C" fn idle_main(_: *mut u8) {
         // workers can reuse them (`pool::spill`).
         // SAFETY: this thread's own pool, used by nothing else while its
         // idle fiber runs.
-        unsafe { crate::pool::spill(pool()) };
+        unsafe { crate::pool::spill(pool(), true) };
         park();
     }
 }
