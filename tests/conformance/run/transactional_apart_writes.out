@@ -1,0 +1,16 @@
+in a transaction
+  RequiresNew: Ok(())
+  NotSupported: Ok(())
+  RequiresNew, readOnly: Err(a write in a read-only transaction: insert into t (v) values ('look'))
+  Required: Err(a write in a read-only transaction: insert into t (v) values ('join'))
+  Nested: Err(a write in a read-only transaction: insert into t (v) values ('nest'))
+  itself: Err(a write in a read-only transaction: insert into t (v) values ('itself'))
+without one
+  RequiresNew: Ok(())
+  NotSupported: Ok(())
+  RequiresNew, readOnly: Err(a write in a read-only transaction: insert into t (v) values ('look'))
+  Required: Err(a write in a read-only transaction: insert into t (v) values ('join'))
+  Nested: Err(a write in a read-only transaction: insert into t (v) values ('nest'))
+  itself: Err(a write in a read-only transaction: insert into t (v) values ('itself'))
+after: Ok(())
+['audit', 'note', 'audit', 'note', 'join']
