@@ -66,6 +66,21 @@ pub fun wholePartition(key: Bytes): Bytes {
     return key.slice(0, p.body)
 }
 
+// Where to cut a cluster's range that starts at `start` and ends at `end`
+// (null: no end), near `key`: never inside a partition. Null when the
+// whole range is one partition.
+pub fun cutNear(key: Bytes, start: Bytes, end: Bytes?): Bytes? {
+    let whole = wholePartition(key)
+    if compareBytes(whole, start) > 0 {
+        return whole
+    }
+    if whole == key {
+        return key
+    }
+    let next = after(whole)
+    return if end == null or compareBytes(next, end) < 0 { next } else { null }
+}
+
 // A message on its way becomes one with a position, for whoever applies a
 // commit: how many messages the entry holds and the key of the partition's
 // next position; null for any other key.
@@ -523,9 +538,11 @@ pub value Topic(pub name: String, pub physical: String, pub options: TopicOption
         return messages(partition, kv.kvScan(low + beKey(if from < 0 { 0 } else { from }), if to == NEVER { low + beKey(ON_ITS_WAY, 1) } else { low + beKey(to + 1) })?)
     }
 
+    // A partition's mark as committed now: a look, so that messages sent
+    // by others meanwhile do not undo the transaction that reads it.
     fun numberAt(kv: any Kv, key: Bytes): Result<Int, DbError> {
-        let b = kv.kvGet(key)?
-        return Ok(if b == null { 0 } else { fixedAt(b, 0, 8) })
+        let found = kv.kvPeek(key, key + Bytes([u8(0)]), 1)?
+        return Ok(if found.isEmpty { 0 } else { fixedAt(found[0].1, 0, 8) })
     }
 
     // The bounds of each partition.
@@ -547,7 +564,8 @@ pub value Topic(pub name: String, pub physical: String, pub options: TopicOption
     // Kept by the server that hands the topic over; messages after
     // `h.position` are then not cleaned away.
     pub fun setHandedOver(kv: any Kv, partition: Int, h: HandedOver): Result<Unit, DbError> {
-        if kv.kvGet(mark(partition, NEXT_MARK))? == null {
+        // A look: a message sent meanwhile must not undo this.
+        if (kv.kvPeek(mark(partition, NEXT_MARK), mark(partition, START_MARK), 1)?).isEmpty {
             return Err(schemaError("topic \"$name\" does not exist", "42P01"))
         }
         return kv.kvPut(mark(partition, HANDED_MARK), beKey(h.producer + 1) + beKey(h.position) + h.problem.bytes())
@@ -720,7 +738,8 @@ pub value Topic(pub name: String, pub physical: String, pub options: TopicOption
     // One step of `clean`: the oldest messages past a limit, and the start
     // of the partition moved after them.
     fun trim(kv: any Kv, partition: Int): Result<Int, DbError> {
-        let start = numberAt(kv, mark(partition, START_MARK))?
+        let first = kv.kvGet(mark(partition, START_MARK))?
+        let start = if first == null { 0 } else { fixedAt(first, 0, 8) }
         let end = numberAt(kv, mark(partition, NEXT_MARK))?
         let retention = options.retention
         let before = if retention == null { -1 } else { __wallNanos() - retention.nanos }
@@ -728,17 +747,17 @@ pub value Topic(pub name: String, pub physical: String, pub options: TopicOption
         let owed = owed(kv, partition)?
         let cut = if keep == null { 0 } else { end - keep }
         var n = 0
-        var next = start
+        var left = start
         for m in read(kv, partition, start, CLEAN_STEP)? {
             if m.position >= owed or m.sentAt >= before and m.position >= cut {
                 break
             }
             kv.kvDelete(part(partition) + beKey(m.position))?
-            next = m.position + 1
+            left = m.position + 1
             n += 1
         }
         if n > 0 {
-            kv.kvPut(mark(partition, START_MARK), beKey(next))?
+            kv.kvPut(mark(partition, START_MARK), beKey(left))?
         }
         return Ok(n)
     }

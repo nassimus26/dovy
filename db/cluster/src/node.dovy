@@ -677,7 +677,12 @@ pub shared class ClusterDatabase(
     // range on the same replicas, which serves them at once, since every
     // replica already holds them. Refused (false) while a transaction holds
     // intents in the part that moves, or when `at` is not inside the range.
-    pub fun split(range: Int, at: Bytes): Result<Int?, DbError> {
+    //
+    // A partition of a topic is never split, as one range gives its
+    // messages their positions: the cut is made at one of its ends.
+    pub fun split(range: Int, near: Bytes): Result<Int?, DbError> {
+        let def = layout().range(range)
+        let at = if def == null { wholePartition(near) } else { cutNear(near, def.start, def.end) ?? return Ok(null) }
         let raw = crypto.random(4)
         var newId = 0
         for b in raw {
@@ -829,6 +834,11 @@ pub shared class ClusterDatabase(
         }
         return Ok(binary.encode(WaitReply(id, true, due.ok() ?? false)))
     }
+
+    // Sessions on this node share what they cache: two that each kept a
+    // table's next row id gave two rows the same one, and the later commit
+    // overwrote the earlier's row.
+    override fun storeKey(): String = "cluster ${local.storeKey()}"
 
     // Ask the leader of each range that holds a part of the queue, and
     // take the first that has a job. Each is asked for a second at most,
@@ -2814,6 +2824,42 @@ internal fun putStored(t: Transaction, key: Bytes, value: Bytes?, index: Int): R
     return t.put(dataKey(key), encodeStored(Stored(value != null, value ?? Bytes.empty(), index)))
 }
 
+// `writes`, the topics' messages after the rest: a topic made in the same
+// transaction comes before its messages.
+internal fun messagesLast(writes: List<Change>): List<Change> {
+    let first = writes.filter({ onItsWay(it.key) == null })
+    if first.count == writes.count {
+        return writes
+    }
+    var all = first
+    all.addAll(writes.filter({ onItsWay(it.key) != null }))
+    return all
+}
+
+// Write a change of a commit; the changes made. A topic's message on its
+// way gets the next position of its partition here, in the order of the
+// range's log, the same on every replica.
+internal fun putChange(t: Transaction, w: Change, index: Int): Result<List<Change>, DbError> {
+    let message = onItsWay(w.key)
+    if message == null {
+        putStored(t, w.key, w.value, index)?
+        return Ok([w])
+    }
+    let next = decodeStored(t.get(dataKey(message.next))?)
+    if not next.present or next.value.count != 8 {
+        // The topic was dropped since the vote.
+        return Ok([])
+    }
+    let position = fixed8At(next.value, 0)
+    let out = ByteBuffer()
+    putFixed8(out, position + message.count)
+    let made = [Change(message.placed(position), w.value), Change(message.next, out.toBytes())]
+    for c in made {
+        putStored(t, c.key, c.value, index)?
+    }
+    return Ok(made)
+}
+
 internal fun encodeStored(s: Stored): Bytes {
     let out = ByteBuffer()
     putFixed8(out, s.version)
@@ -3008,11 +3054,12 @@ internal fun applyIn(t: Transaction, e: RangeEntry, range: Int, index: Int, arch
         return Ok(false)
     }
     if e.kind == 3 {
-        for w in p.writes {
-            putStored(t, w.key, w.value, index)?
+        var made = List<Change>()
+        for w in messagesLast(p.writes) {
+            made.addAll(putChange(t, w, index)?)
         }
-        if archiving and not p.writes.isEmpty {
-            keepForArchive(t, range, ArchiveRecord(p.txn, p.wall, index, p.writes))?
+        if archiving and not made.isEmpty {
+            keepForArchive(t, range, ArchiveRecord(p.txn, p.wall, index, made))?
         }
         t.put(stateKey(range, p.txn), record("C", p.wall))?
         return Ok(true)
@@ -3033,6 +3080,13 @@ internal fun applyIn(t: Transaction, e: RangeEntry, range: Int, index: Int, arch
 // Whether `p` may go on: every key it read is still at the version it
 // read, and no other transaction holds a conflicting intent.
 internal fun valid(t: Transaction, p: PrepareEntry): Result<Bool, DbError> {
+    for w in p.writes {
+        let message = onItsWay(w.key) ?? continue
+        if not decodeStored(t.get(dataKey(message.next))?).present and not p.writes.any({ it.key == message.next }) {
+            // The message's topic is gone.
+            return Ok(false)
+        }
+    }
     for m in p.reads {
         if decodeStored(t.get(dataKey(m.key))?).version != m.version {
             return Ok(false)
@@ -3115,17 +3169,21 @@ internal fun decide(t: Transaction, d: DecideEntry, range: Int, index: Int, arch
         // whatever intents this entry names.
         commit = now == "C"
     }
-    for k in d.writes {
+    // A topic made in the same transaction comes before its messages.
+    var ordered = d.writes.filter({ onItsWay(it) == null })
+    if ordered.count < d.writes.count {
+        ordered.addAll(d.writes.filter({ onItsWay(it) != null }))
+    }
+    for k in ordered {
         let raw = t.get(intentKey(k))? ?? continue
         let i = binary.decode<Intent>(raw).ok() ?? continue
         if i.txn != d.txn {
             continue
         }
         if commit {
-            let v = i.change.value
-            putStored(t, k, v, index)?
+            let made = putChange(t, i.change, index)?
             if archiving {
-                archived.add(i.change)
+                archived.addAll(made)
             }
         }
         t.delete(intentKey(k))?

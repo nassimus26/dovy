@@ -1,0 +1,251 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+"""Topics handed over to stream nodes, with every side killed under load.
+
+    python3 topics_kill.py DOVY_DB DOVY_STREAM [--rounds N] [--seed N] [--db-nodes 1|3]
+
+Three `dovy-stream` nodes and the database run as processes. Clients commit
+transactions that write a row and send a message with the same id, and roll
+some back. Each round kills one side with SIGKILL, or freezes it with
+SIGSTOP: the database, a stream node, or both. While the database is dead,
+the nodes must go on serving: another program writes to them and reads.
+
+At the end the topic on the nodes must hold exactly the messages of the
+rows, each once and at the position the database gave it.
+
+Needs psycopg and confluent-kafka.
+"""
+import argparse, os, random, shutil, signal, socket, subprocess, sys, tempfile, threading, time
+import psycopg
+from confluent_kafka import Consumer, Producer, TopicPartition
+from confluent_kafka.admin import AdminClient, NewTopic
+
+ap = argparse.ArgumentParser()
+ap.add_argument("db")
+ap.add_argument("stream")
+ap.add_argument("--rounds", type=int, default=12)
+ap.add_argument("--seed", type=int, default=1)
+ap.add_argument("--clients", type=int, default=8)
+ap.add_argument("--db-nodes", type=int, default=1)
+a = ap.parse_args()
+rng = random.Random(a.seed)
+root = tempfile.mkdtemp(prefix="topics-kill-")
+PARTS = 3
+
+
+def port():
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    p = s.getsockname()[1]
+    s.close()
+    return p
+
+
+class Server:
+    def __init__(self, name, cmd):
+        self.name, self.cmd, self.p = name, cmd, None
+
+    def start(self):
+        self.p = subprocess.Popen(self.cmd, stdout=open(f"{root}/{self.name}.log", "a"), stderr=subprocess.STDOUT)
+
+    def kill(self):
+        self.p.kill()
+        self.p.wait()
+
+    def freeze(self, seconds):
+        self.p.send_signal(signal.SIGSTOP)
+        time.sleep(seconds)
+        self.p.send_signal(signal.SIGCONT)
+
+
+sp, sc = [port() for _ in range(3)], [port() for _ in range(3)]
+seeds = ",".join(f"127.0.0.1:{p}" for p in sc)
+nodes = [Server(f"stream{i+1}", [a.stream, "--data", f"{root}/s{i+1}", "--listen", f"127.0.0.1:{sp[i]}", "--node-id", str(i + 1),
+                                 "--cluster", f"127.0.0.1:{sc[i]}", "--seeds", seeds, "--nodes", "3", "--no-auto-create"]) for i in range(3)]
+boot = ",".join(f"127.0.0.1:{p}" for p in sp)
+dp, dc = [port() for _ in range(a.db_nodes)], [port() for _ in range(a.db_nodes)]
+dbs = []
+for i in range(a.db_nodes):
+    cmd = [a.db, "--data", f"{root}/d{i+1}", "--listen", f"127.0.0.1:{dp[i]}", "--stream", boot]
+    if a.db_nodes > 1:
+        cmd += ["--node-id", str(i + 1), "--cluster", f"127.0.0.1:{dc[i]}", "--seeds", ",".join(f"127.0.0.1:{p}" for p in dc), "--nodes", str(a.db_nodes)]
+    dbs.append(Server(f"db{i+1}", cmd))
+
+
+def connect(limit=60, which=None):
+    end = time.time() + limit
+    while True:
+        try:
+            return psycopg.connect(host="127.0.0.1", port=which or rng.choice(dp), user="dovy", dbname="dovy", autocommit=False, connect_timeout=3)
+        except psycopg.Error:
+            if time.time() > end:
+                raise
+            time.sleep(0.05)
+
+
+stop = threading.Event()
+acked, undone, doubt = set(), set(), set()
+lock = threading.Lock()
+
+
+def client(n):
+    r = random.Random(a.seed * 1000 + n)
+    conn, i = None, 0
+    while not stop.is_set():
+        i += 1
+        first = n * 10_000_000 + i * 10
+        ids = [first + k for k in range(r.randint(1, 4))]
+        state = "none"
+        try:
+            if conn is None or conn.closed:
+                conn = psycopg.connect(host="127.0.0.1", port=r.choice(dp), user="dovy", dbname="dovy", connect_timeout=2)
+            with conn.cursor() as c:
+                for x in ids:
+                    c.execute("insert into orders values (%s, %s)", (x, f"order {x}"))
+                    c.execute("insert into order_events (key, value) values (%s, %s)", (str(x % 97), str(x)))
+                if r.random() < 0.1:
+                    conn.rollback()
+                    with lock:
+                        undone.update(ids)
+                    continue
+            state = "sent"
+            conn.commit()
+            with lock:
+                acked.update(ids)
+        except psycopg.Error as e:
+            with lock:
+                # A refusal from the server is certain; a lost connection
+                # during the commit is not.
+                (doubt if state == "sent" and e.sqlstate is None else undone).update(ids)
+            try:
+                conn and conn.close()
+            except Exception:
+                pass
+            conn = None
+            time.sleep(0.02)
+
+
+side = {"sent": 0, "during": 0}
+
+
+def bystander():
+    """Another program of the stream nodes, that knows nothing of the database."""
+    p = Producer({"bootstrap.servers": boot, "enable.idempotence": True, "linger.ms": 1})
+    while not stop.is_set():
+        down = db_down.is_set()
+        got = []
+        p.produce("other", b"x", callback=lambda e, m: got.append(e))
+        p.flush(20)
+        if got and got[0] is None:
+            side["sent"] += 1
+            if down and db_down.is_set():
+                side["during"] += 1
+        time.sleep(0.01)
+
+
+db_down = threading.Event()
+failed = []
+try:
+    for s in nodes + dbs:
+        s.start()
+    admin = AdminClient({"bootstrap.servers": boot})
+    for t in admin.create_topics([NewTopic("other", 1, 3)], operation_timeout=20).values():
+        t.result()
+    c = connect()
+    with c.cursor() as q:
+        q.execute("create table orders (id bigint primary key, what text)")
+        q.execute(f"create topic order_events with (partitions = {PARTS})")
+    c.commit()
+    c.close()
+    threads = [threading.Thread(target=client, args=(n + 1,)) for n in range(a.clients)] + [threading.Thread(target=bystander)]
+    for t in threads:
+        t.start()
+    for r in range(a.rounds):
+        time.sleep(rng.uniform(0.5, 2))
+        what = rng.choice(["db", "db", "stream", "stream", "both", "freeze stream", "freeze db"])
+        d, s = rng.choice(dbs), rng.choice(nodes)
+        print(f"round {r + 1}: {what}, {len(acked)} commits acknowledged", flush=True)
+        if what in ("db", "both"):
+            d.kill()
+            if a.db_nodes == 1:
+                db_down.set()
+        if what in ("stream", "both"):
+            s.kill()
+        if what == "freeze stream":
+            s.freeze(rng.uniform(1, 6))
+        elif what == "freeze db":
+            d.freeze(rng.uniform(1, 4))
+        else:
+            time.sleep(rng.uniform(0.2, 3))
+        if what in ("db", "both"):
+            db_down.clear()
+            d.start()
+        if what in ("stream", "both"):
+            time.sleep(rng.uniform(0, 1))
+            s.start()
+    time.sleep(2)
+    stop.set()
+    for t in threads:
+        t.join()
+
+    c = connect()
+    q = c.cursor()
+    end = time.time() + 90
+    while True:
+        q.execute("select partition, next, handed_over, problem from topic_partitions('order_events')")
+        state = q.fetchall()
+        c.commit()
+        if all(n == h for _, n, h, _ in state):
+            break
+        if time.time() > end:
+            failed.append(f"not handed over: {state}")
+            break
+        time.sleep(0.1)
+    rows = {x for (x,) in q.execute("select id from orders").fetchall()}
+    ours = {(p, n): int(v) for p, n, v in q.execute("select partition, position, value from order_events").fetchall()}
+    c.close()
+    total = sum(n for _, n, _, _ in state)
+
+    k = Consumer({"bootstrap.servers": boot, "group.id": "check", "enable.auto.commit": False, "enable.partition.eof": False})
+    k.assign([TopicPartition("order_events", p, 0) for p in range(PARTS)])
+    theirs, quiet = [], 0
+    while quiet < 5:
+        got = k.consume(5000, 1)
+        quiet = 0 if got else quiet + 1
+        for m in got:
+            if m.error():
+                continue
+            theirs.append(((m.partition(), m.offset()), int(m.value())))
+        if len(theirs) >= total and not got:
+            break
+    k.close()
+    values = [v for _, v in theirs]
+    if len(values) != len(set(values)):
+        failed.append(f"{len(values) - len(set(values))} messages twice on the nodes")
+    if set(values) != rows:
+        failed.append(f"{len(rows - set(values))} rows without a message, {len(set(values) - rows)} messages without a row")
+    if dict(theirs) != ours:
+        failed.append("positions differ between the database and the nodes")
+    if acked - rows:
+        failed.append(f"{len(acked - rows)} acknowledged rows lost")
+    if rows & undone:
+        failed.append(f"{len(rows & undone)} rows of transactions that were undone")
+    if rows - acked - doubt:
+        failed.append("rows nobody sent")
+    if a.db_nodes == 1 and side["during"] == 0:
+        failed.append("the nodes took nothing while the database was down")
+    print(f"{len(rows)} messages on the nodes, {len(acked)} acknowledged, {len(doubt & rows)} of {len(doubt)} in doubt kept, {len(undone)} undone; "
+          f"another program wrote {side['sent']} messages, {side['during']} while the database was down")
+finally:
+    stop.set()
+    for s in nodes + dbs:
+        if s.p and s.p.poll() is None:
+            s.p.send_signal(signal.SIGCONT)
+            s.kill()
+for f in failed:
+    print("FAIL:", f)
+if failed:
+    print("logs in", root)
+    sys.exit(1)
+shutil.rmtree(root)
+print("PASS")
