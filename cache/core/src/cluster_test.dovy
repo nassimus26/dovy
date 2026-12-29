@@ -511,7 +511,8 @@ test "replica-only nodes each read one group, answer reads after READONLY, and a
     assert reader.call(["SET", mine, "x"]).startsWith("(error) MOVED")
     assert reader.call(["READONLY"]) == "OK"
     assert soon({ reader.call(["GET", mine]) == "\"v${mine.drop(3)}\"" })
-    assert reader.call(["GET", other]).startsWith("(error) MOVED")
+    // Until it heard who leads that group, it answers TRYAGAIN.
+    assert soon({ reader.call(["GET", other]).startsWith("(error) MOVED") })
     assert reader.call(["SET", mine, "x"]).startsWith("(error) MOVED")
     // New writes reach it.
     assert f0.call(["SET", mine, "again"]) == "OK"

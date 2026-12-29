@@ -278,7 +278,7 @@ kafka-acls.sh --bootstrap-server localhost:9092 --command-config admin.propertie
 <p><em>Planned:</em> traces in OpenTelemetry through Dovy's <code>otel</code> package, and per-topic byte rates.</p>
 </details>
 <h2 id="rolling-upgrades-works-today">Rolling upgrades (works today)</h2>
-<p>Upgrade, restart or move a node one at a time:</p>
+<p><strong>From 0.5.4, don't upgrade node by node.</strong> Stop all nodes, then start them all on the new release, node 1 first (<a href="https://github.com/nassimus26/dovy/blob/main/release/v0.5.5-upgrading.md#check-first-a-dovy-stream-server">why</a>). From 0.5.5 on, upgrade, restart or move a node one at a time:</p>
 <ol>
 <li>Send the node <code>SIGTERM</code> (<code>systemctl stop</code>, <code>kubectl delete pod</code>, Ctrl-C).<details class="more"><summary>Read more</summary>
 <p>It hands the leadership of every Raft group it leads, the metadata's and each partition's, to another live replica (Raft's leadership transfer), waits until it leads nothing or <code>--drain-timeout</code> passes, closes its connections and syncs its database.</p>
