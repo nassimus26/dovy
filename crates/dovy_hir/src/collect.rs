@@ -2754,6 +2754,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
     resolve_bounds(&mut cx);
     crate::contracts::fields::read_all(&mut cx);
     crate::check::opaque::resolve(&mut cx);
+    crate::contracts::beside::share(&mut cx);
     crate::contracts::inherit(&mut cx);
     crate::conds::inherit(&mut cx);
     // Defaults no reference needed are still checked.

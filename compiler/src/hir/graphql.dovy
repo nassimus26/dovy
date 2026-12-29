@@ -14,6 +14,13 @@ import types.{UNIT, NEVER}
 // field is it, and its line of the schema; or why it has none.
 internal value Computed(text: String, test: String, ext: String, error: String)
 
+// The test of what the arguments of a field break, by its method `asks`.
+fun testedBy(asks: String, args: List<String>): String {
+    var given = args
+    given.add("path")
+    return "    let __asked = $asks(${given.join(", ")})\n    if __asked != null {\n        return Err(__asked)\n    }"
+}
+
 extend Collector {
     internal fun graphqlSchemas() {
         var a = 0
@@ -86,7 +93,7 @@ extend Collector {
             let name = methodNames[k]
             k += 1
             if hasBuiltin(ON_FUNC, f, 0, "Field") {
-                let c = computedField(gql, json, name, f)
+                let c = computedField(id, file, gql, json, name, f)
                 if c.error != "" {
                     return c.error
                 }
@@ -129,6 +136,10 @@ extend Collector {
                 let shownDefault = if fallback != null then " = ${fallback.replace("\"", "\\\"")}" else ""
                 sdlArgs.add("${p.name}: \${$gql.inputRef<$ty>(b)}$shownDefault")
                 args.add(local)
+            }
+            let asks = self.fieldAsks(id, file, name, f, gql)
+            if asks != "" {
+                lines.add(testedBy(asks, args))
             }
             let call = "$name(${args.join(", ")})"
             let okType = resultOk(def.ret)
@@ -201,6 +212,10 @@ extend Collector {
             sdlArgs.add("${p.name}: \${$gql.inputRef<$ty>(b)}$shownDefault")
             args.add(local)
         }
+        let asks = self.fieldAsks(id, file, name, f, gql)
+        if asks != "" {
+            lines.add(testedBy(asks, args))
+        }
         lines.add("    let events = $name(${args.join(", ")})")
         let each = "{ v -> __gql_event(s, { pending -> $gql.select(v, s.fields, path, pending) }) }"
         if error == NEVER {
@@ -216,7 +231,7 @@ extend Collector {
     }
 
     // The code that fills the computed field `name` (`@Field`).
-    fun computedField(gql: String, json: String, name: String, f: Int): Computed {
+    fun computedField(id: Int, file: Int, gql: String, json: String, name: String, f: Int): Computed {
         let def = program.funcs[f]
         let batch = hasBuiltin(ON_FUNC, f, 0, "Batch")
         if def.params.count == 0 {
@@ -295,18 +310,26 @@ extend Collector {
         let test = "(p.on == \"$on\" and p.field.name == \"$name\")"
         let place = "match $gql.select(v, at[i].field.fields, at[i].path, pending) {\n                Ok(j) -> {\n                    data = $gql.place(data, at[i].path, j)\n                }\n                Err(e) -> {\n                    pending.errors.add(e)\n                }\n            }"
         var body = ""
+        let asks = self.fieldAsks(id, file, name, f, gql)
+        var tested = ""
         if batch {
+            if asks != "" {
+                tested = "        let __asked = $asks(parents$extra, \"\")\n        if __asked != null {\n            for p in at {\n                pending.errors.add($gql.GraphQLFailure(__asked.text, p.path))\n            }\n            return data\n        }\n"
+            }
             var got = "$name(parents$extra)"
             if fallible {
                 got = "match $got {\n            Ok(v) -> v\n            Err(e) -> {\n                for p in at {\n                    pending.errors.add($gql.failureOf(e, p.path))\n                }\n                return data\n            }\n        }"
             }
-            body = "        let found = $got\n        for i in 0..<at.count {\n            let v = found.get(parents[i].$key)\n            $place\n        }\n"
+            body = "$tested        let found = $got\n        for i in 0..<at.count {\n            let v = found.get(parents[i].$key)\n            $place\n        }\n"
         } else {
+            if asks != "" {
+                tested = "            let __asked = $asks(parents[i]$extra, at[i].path)\n            if __asked != null {\n                pending.errors.add(__asked)\n                continue\n            }\n"
+            }
             var got = "$name(parents[i]$extra)"
             if fallible {
                 got = "match $name(parents[i]$extra) {\n                Ok(v) -> v\n                Err(e) -> {\n                    pending.errors.add($gql.failureOf(e, at[i].path))\n                    continue\n                }\n            }"
             }
-            body = "        for i in 0..<at.count {\n            let v = $got\n            $place\n        }\n"
+            body = "        for i in 0..<at.count {\n$tested            let v = $got\n            $place\n        }\n"
         }
         let text = "    var parents_$name = List<$pty>()\n    var at_$name = List<$gql.PendingField>()\n    for p in level {\n        if $test {\n            match $json.fromJson<$pty>(p.parent) {\n                Ok(x) -> {\n                    parents_$name.add(x)\n                    at_$name.add(p)\n                }\n                Err(e) -> {\n                    pending.errors.add($gql.GraphQLFailure(\"internal error\", p.path))\n                }\n            }\n        }\n    }\n    if not at_$name.isEmpty {\n        let parents = parents_$name\n        let at = at_$name\n        let level0 = at[0]\n${reads.build()}$body    }\n"
         let params = if sdlArgs.count == 0 then "" else "(${sdlArgs.join(", ")})"

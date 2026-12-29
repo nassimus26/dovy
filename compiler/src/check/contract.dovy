@@ -111,12 +111,13 @@ extend BodyCk {
         for at in pledges.keys.sorted() {
             let p = pledges[at] ?? continue
             let clauses = clausesOf(p.func, p.ensures)
+            let runs = program.called.contains(p.func)
             for c in clauses {
-                if not c.ensures and not c.calls.isEmpty {
+                if not c.ensures and not c.calls.isEmpty and not runs {
                     self.notKnown(c, p)
                 }
             }
-            checkPledge(at, clauses.filter { c -> c.ensures or c.calls.isEmpty }, p)
+            checkPledge(at, clauses.filter { c -> c.ensures or c.calls.isEmpty or runs }, p)
         }
         pledges = [:]
         let clauses = clausesOf(func, true)
@@ -568,18 +569,6 @@ extend BodyCk {
         return at
     }
 
-    // The clauses of a function expanded for its types are not checked.
-    internal fun refuseReflective(f: Int, start: Int, end: Int) {
-        if program.contracts[f] != null {
-            error(
-                start,
-                "`${program.funcs[f].name}` reads its types while compiling, and its `requires` or `ensures` is not checked yet",
-                end,
-                "leave the clauses out, and write `require(...)` in the body (32.16)",
-            )
-        }
-    }
-
     // Reports the calls of a function with a `requires` that were not made
     // by naming it, such as an operator: nothing checks the clauses there.
     internal fun unpledged() {
@@ -734,9 +723,13 @@ extend BodyCk {
     }
 
     internal fun shortName(f: Int): String {
-        let parts = program.funcs[f].name.split(".")
+        // `names<P>`, expanded for its types, is `names`.
+        let parts = program.funcs[f].name.split("<")[0].split(".")
         // `half$body`, the body of a function an annotation wraps, is `half`.
-        return parts[parts.count - 1].split("\$")[0]
+        let of = parts[parts.count - 1].split("\$")[0]
+        // `grad(sq)`, which is `sq__grad`, asks what `sq` does.
+        let first = of.split("__")[0]
+        return if first == "" then of else first
     }
 
     fun readNamed(reads: List<NamedRead>, at: Int, start: Int, end: Int): Int {

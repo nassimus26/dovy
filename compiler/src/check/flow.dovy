@@ -3092,7 +3092,7 @@ internal class FactFlow(internal ck: BodyCk) {
                 each.add(read(l, t) ?? continue)
             }
             let all = parted(c, each)
-            if not c.ensures and not c.calls.isEmpty {
+            if not c.ensures and not c.calls.isEmpty and not ck.program.called.contains(p.func) {
                 self.pledgedOpaque(c, p, all)
                 continue
             }

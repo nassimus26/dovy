@@ -4675,6 +4675,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         resolveBounds()
         self.readClauses()
         self.resolvePredicates()
+        self.shareContracts()
         self.inheritContracts()
         self.inheritConds()
         resolveDefaults()

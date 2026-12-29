@@ -390,6 +390,9 @@ pub struct Hir {
     pub field_conds: bool,
     /// The `requires` and `ensures` of functions (32.6), in the order written.
     pub(crate) contracts: std::collections::HashMap<FuncId, Vec<contracts::Clause>>,
+    /// Those with clauses that code the compiler writes calls: see
+    /// `named::called`.
+    pub(crate) called: std::collections::HashSet<FuncId>,
     /// The functions a clause calls (32.7).
     pub(crate) predicates: std::collections::HashSet<FuncId>,
     /// The facts that packages declare (13.6), those the parameters and

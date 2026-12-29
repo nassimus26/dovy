@@ -1,0 +1,50 @@
+error: `@Interrupt` leaves nothing that can meet a `requires`
+  --> contract_called.dovy:17:5
+   |
+17 |     requires 1 < 2
+   |     ^^^^^^^^^^^^^^
+   |
+help: the program does not call this function: test what it needs in its body
+error: `scaleCuda` takes the `requires` of `scale`, and cannot write one
+  --> contract_called.dovy:29:14
+   |
+29 |     requires a > 1
+   |              ^^^^^
+   |
+help: write it on `scale`, so that every caller meets it
+error: the `requires` of a kernel is met by its launch, which knows no `Thread`
+  --> contract_called.dovy:36:14
+   |
+36 |     requires thread.global.x == 0
+   |              ^^^^^^^^^^^^^^^^^^^^
+   |
+help: test what one thread needs in the body
+error: `timesCpu` takes the `requires` of `times`, and cannot write one
+  --> contract_called.dovy:50:14
+   |
+50 |     requires n > 1
+   |              ^^^^^
+   |
+help: write it on `times`, so that every caller meets it
+error: `power` requires `n > 0`, which never holds here: `n` is 0
+  --> contract_called.dovy:68:20
+   |
+68 |     print(grad(power, wrt = (0))(3.0, 0))
+   |                    ^^^^^^^^^^^^^^^^^^^^^
+   |
+help: test the values before the call, or pass others
+error: `power` requires `isSmall(n)`, which is not known here
+  --> contract_called.dovy:68:20
+   |
+68 |     print(grad(power, wrt = (0))(3.0, 0))
+   |                    ^^^^^^^^^^^^^^^^^^^^^
+   |
+help: keep each argument in a variable, and test `isSmall(n)` on them before the call
+error: `power` requires `isSmall(n)`, which is not known here
+  --> contract_called.dovy:69:20
+   |
+69 |     print(grad(power, wrt = (0))(3.0, "2".toInt() ?? 1))
+   |                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: keep each argument in a variable, and test `isSmall(n)` on them before the call
+error: could not compile `contract_called`: 7 errors

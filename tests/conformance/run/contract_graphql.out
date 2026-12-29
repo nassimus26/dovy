@@ -1,0 +1,11 @@
+{"data":{"user":{"name":"u","shout":"uu"}}}
+{"errors":[{"message":"must meet `id > 0`","path":["user"]}],"data":{"user":null}}
+{"errors":[{"message":"must meet `times >= 0 and times < 5`","path":["user","shout"]}],"data":{"user":{"shout":null}}}
+{"errors":[{"message":"must meet `id > 0`","path":["rename"]}],"data":{"rename":null}}
+{"errors":[{"message":"must meet `us.count > 1`","path":["user","ages"]}],"data":{"user":{"ages":null}}}
+{"errors":[{"message":"must meet `isEven(n)`","path":["half"]}],"data":{"half":null}}
+{"data":{"half":2}}
+{"errors":[{"message":"must meet `n > 0`","path":["half"]}],"data":{"half":null}}
+{"data":{"ticks":1}}
+{"data":{"ticks":2}}
+{"errors":[{"message":"must meet `count < 3`","path":["ticks"]}]}

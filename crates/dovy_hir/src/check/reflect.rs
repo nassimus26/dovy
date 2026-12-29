@@ -2755,6 +2755,19 @@ pub(super) fn specialize(
     let source = cx.sources[func.0 as usize].clone();
     let id = cx.add_func(spec, source, RetState::Known);
     cx.reflect.made.insert(key, id);
+    // The clauses of the function are those of each expansion (32.6).
+    if let Some(mut all) = cx.hir.contracts.get(&func).cloned() {
+        for n in all.iter_mut().flat_map(|c| &mut c.named) {
+            n.ty = cx.hir.subst(n.ty, &bindings);
+            if let crate::contracts::Asks::Is(t) = n.asks {
+                n.asks = crate::contracts::Asks::Is(cx.hir.subst(t, &bindings));
+            }
+        }
+        cx.hir.contracts.insert(id, all);
+        if cx.hir.called.contains(&func) {
+            cx.hir.called.insert(id);
+        }
+    }
     cx.reflect.expansions.insert(id, Expansion { template: func, bindings, site, failed: false, refused: None });
     let before = cx.diags.len();
     cx.reflect.nesting += 1;

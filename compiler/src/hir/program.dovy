@@ -350,6 +350,9 @@ pub class Program {
     pub var fieldConds: Bool = false
     // The `requires` and `ensures` of functions (32.6), in the order written.
     pub var contracts: Map<Int, List<Clause>> = [:]
+    // Those with clauses that code the compiler writes calls: see
+    // `calledByCode` in `named.dovy`.
+    pub var called: Set<Int> = Set()
     // The functions a clause calls (32.7).
     pub var predicates: Set<Int> = Set()
     // The facts that packages declare (13.6), those the parameters and

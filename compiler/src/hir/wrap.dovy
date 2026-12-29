@@ -830,9 +830,7 @@ extend Collector {
                 }
             }
             if on.uses.count > 0 {
-                if (program.contracts[w.func] ?? []).any({ c -> not c.calls.isEmpty }) {
-                    self.contractProblem(w.func, "`${program.funcs[w.func].name}` is wrapped by an annotation, and its `requires` or `ensures` calls a predicate, which is not checked yet", "write `require(...)` in the body (32.16)")
-                } else if not self.wrappable(w.func) {
+                if not self.wrappable(w.func) {
                     self.contractProblem(w.func, "`${program.funcs[w.func].name}` is wrapped by an annotation, and a condition in its types is not checked there yet", "a wrap checks a plain parameter or a result whose type compares with constants: write the others without a condition, and test the values in the body (32.16)")
                     self.asksNothing(w.func)
                 }
@@ -1224,10 +1222,12 @@ extend Collector {
         // The body as written, under a name of its own.
         var next = copied(def, "${def.name}\$body")
         // The body has the clauses too: what is around it may give it other
-        // arguments, or give another result.
+        // arguments, or give another result. A predicate that is not known
+        // of them runs again.
         let clauses = program.contracts[f]
-        if clauses != null and clauses.all({ c -> c.calls.isEmpty }) {
+        if clauses != null {
             program.contracts[next] = clauses
+            program.called.add(next)
         }
         funcSpots[next] = spot
         program.wrappedAs[f] = next

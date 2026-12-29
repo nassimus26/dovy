@@ -832,16 +832,7 @@ pub(crate) fn generate(cx: &mut Cx) {
         if list.is_empty() {
             cx.hir.switched_off.push(f);
         } else {
-            if cx.hir.contracts.get(&f).is_some_and(|all| all.iter().any(|c| !c.calls.is_empty())) {
-                let def = &cx.hir.funcs[f.0 as usize];
-                let (span, name) = (def.span, def.name.clone());
-                cx.error(
-                    span.file,
-                    span.range,
-                    format!("`{name}` is wrapped by an annotation, and its `requires` or `ensures` calls a predicate, which is not checked yet"),
-                    Some("write `require(...)` in the body (32.16)".into()),
-                );
-            } else if !crate::conds::wrappable(cx, f) {
+            if !crate::conds::wrappable(cx, f) {
                 let def = &cx.hir.funcs[f.0 as usize];
                 let (span, name) = (def.span, def.name.clone());
                 cx.error(
@@ -1104,9 +1095,11 @@ fn wrap_function(cx: &mut Cx, f: FuncId, list: &[(usize, crate::AnnotationUse)])
     let mut next = cx.add_func(orig, Source::Fun { file: uf, node: body_node }, state);
     cx.wrapped_as.insert(f, next);
     // The body has the clauses too: what is around it may give it other
-    // arguments, or give another result.
-    if let Some(all) = cx.hir.contracts.get(&f).filter(|all| all.iter().all(|c| c.calls.is_empty())).cloned() {
+    // arguments, or give another result. A predicate that is not known of
+    // them runs again.
+    if let Some(all) = cx.hir.contracts.get(&f).cloned() {
         cx.hir.contracts.insert(next, all);
+        cx.hir.called.insert(next);
     }
     crate::conds::asks_too(cx, f, next);
     let names: Vec<&str> = s.params.iter().map(|(n, _)| n.as_str()).collect();

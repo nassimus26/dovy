@@ -1,0 +1,123 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `requires` and `ensures` on functions that read their types while
+// compiling, and predicates in the clauses of a function an annotation wraps
+// (32.6, 32.7).
+
+annotation Logged on Function {
+    comptime fun apply(target: FunctionDecl) = target.wrap { call -> call.proceed() }
+}
+
+annotation Three on Function {
+    comptime fun apply(target: FunctionDecl) = target.wrap { call -> call.proceedWith(3) }
+}
+
+fun isEven(n: Int): Bool = n % 2 == 0
+
+fun isOrdered(xs: List<Int>): Bool {
+    for i in 1..<xs.count {
+        if xs[i - 1] > xs[i] {
+            return false
+        }
+    }
+    return true
+}
+
+@Logged
+fun half(n: Int): Int
+    requires isEven(n)
+{
+    return n / 2
+}
+
+// What is around it gives the body another number.
+@Three
+fun changed(n: Int): Int
+    requires isEven(n)
+{
+    return n / 2
+}
+
+@Logged
+fun same(xs: List<Int>): List<Int>
+    ensures isOrdered(result)
+{
+    return xs
+}
+
+@Logged
+fun first<T>(xs: List<T>): T
+    requires xs.count > 0
+{
+    return xs[0]
+}
+
+class Box() {
+    @Logged
+    pub fun size(xs: List<Int>): Int
+        requires isOrdered(xs)
+    {
+        return xs.count
+    }
+}
+
+value Point(x: Int, y: Int)
+
+fun names<T>(x: T, n: Int): List<String>
+    requires n > 0
+    ensures result.count >= n
+{
+    var out: List<String> = []
+    comptime for f in T.fields {
+        out.add(f.name)
+    }
+    return out
+}
+
+fun shown<T: Show>(x: T, n: Int): String
+    requires isEven(n)
+{
+    return "${T.name} $x ${n / 2}"
+}
+
+class Holder<T>(pub item: T) {
+    pub fun fields(least: Int): Int
+        requires least > 0
+        ensures result >= least
+    {
+        var n = 0
+        comptime for f in T.fields {
+            n += 1
+        }
+        return n
+    }
+}
+
+fun why<T>(f: () -> T) {
+    match catchFailure({ f() }) {
+        Ok(_)  -> print("done")
+        Err(e) -> print(e.message)
+    }
+}
+
+fun main() {
+    let zero = "0".toInt() ?? 1
+    let four = zero + 4
+    if isEven(four) {
+        print(half(four))
+        print(shown("a", four))
+        why { changed(four) }
+    }
+    print(Box().size(same([1, 2])))
+    why { same([2, 1]) }
+    print(first([7]))
+    why { first([7].take(zero)) }
+    let p = Point(1, 2)
+    print(names(p, 2))
+    why { names(p, zero) }
+    why { names(p, 3) }
+    print(Holder(p).fields(1))
+    why { Holder(p).fields(zero) }
+    why { Holder(p).fields(3) }
+}
