@@ -436,7 +436,9 @@ What JMH gives a Java project for benchmarks, and what a Java team builds by han
 
 `bench` blocks ([19.11](#1911-benchmarks)) have what JMH has:
 
-```kotlin dovy design
+```kotlin dovy
+import perf.{consume, measure}
+
 @Param("size", [100, 10_000, 1_000_000])
 bench "sorting" { size: Int ->
     let items = randomList(size, seed = 1)
