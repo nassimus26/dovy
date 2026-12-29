@@ -193,6 +193,11 @@ pub(crate) struct Sched {
 }
 
 impl Sched {
+    /// Whether a task has not ended.
+    pub(crate) fn tasks_live(&self) -> bool {
+        self.live > 0
+    }
+
     /// Fibers started and finished, the main one aside, and those ready.
     pub fn counts(&self) -> (u64, u64, u64) {
         let started = self.fibers.len() - 1;
@@ -987,9 +992,15 @@ impl Machine<'_> {
     /// Whether the caller computes the cell; parks while another fiber
     /// does.
     pub(crate) fn once_begin(&mut self, cell: u64, name: u64) -> Result<bool, Raise> {
+        // A name that starts with a 1 is of a value that may hold a task.
+        let holds = self.load(name, MTy::I8)? as u8 == 1;
+        let name = name + u64::from(holds);
         loop {
             match self.load(cell, MTy::I64)? {
                 0 => {
+                    if holds {
+                        self.once_tasks.insert(cell);
+                    }
                     if self.named(name, ROOT_SCOPE_NAME)? {
                         self.root_scope = Some(cell);
                     }
