@@ -27,6 +27,8 @@ internal unsafe fun wasm_config_new(): Ptr<Unit>?
 @Foreign
 internal unsafe fun wasmtime_config_consume_fuel_set(config: Ptr<Unit>?, on: Bool)
 @Foreign
+internal unsafe fun wasmtime_config_strategy_set(config: Ptr<Unit>?, strategy: u8)
+@Foreign
 internal unsafe fun wasmtime_config_concurrency_support_set(config: Ptr<Unit>?, on: Bool)
 @Foreign
 internal unsafe fun wasmtime_config_max_wasm_stack_set(config: Ptr<Unit>?, size: c.Size)
@@ -64,6 +66,9 @@ internal unsafe fun wasmtime_error_delete(e: Ptr<Unit>?)
 internal unsafe fun wasm_byte_vec_new(out: Ptr<u8>, size: c.Size, data: Ptr<u8>?)
 @Foreign
 internal unsafe fun wasm_byte_vec_delete(v: Ptr<u8>)
+
+@Foreign
+internal unsafe fun wasmtime_wat2wasm(text: Ptr<u8>, size: c.Size, out: Ptr<u8>): Ptr<Unit>?
 
 // ----------------------------------------------------------- components
 

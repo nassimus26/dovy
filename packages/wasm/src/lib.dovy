@@ -83,30 +83,36 @@ pub class Host {
 
 // ------------------------------------------------------------- the engine
 
-// Wasmtime's engine for one depth of stack, which its compiler builds into
-// the code.
+// Wasmtime's engine for one depth of stack and one of its compilers, which
+// the code depends on.
 shared class Engine(internal let at: Ptr<Unit>)
 
 shared class Engines {
-    var made: Map<Int, Engine> = [:]
+    var made: Map<(Int, Bool), Engine> = [:]
 
-    internal fun of(stack: Int): Engine {
-        let old = made[stack]
+    internal fun of(stack: Int, optimized: Bool): Engine {
+        let old = made[(stack, optimized)]
         if old != null {
             return old
         }
-        let e = Engine(unsafe { engineWith(stack) })
-        made[stack] = e
+        let e = Engine(unsafe { engineWith(stack, optimized) })
+        made[(stack, optimized)] = e
         return e
     }
 }
 
 lazy let engines: Engines = Engines()
 
+// Wasmtime's compilers: one that optimizes, and one that takes a time in
+// proportion to the code.
+const CRANELIFT: u8 = 1
+const WINCH: u8 = 2
+
 // The memory that Wasmtime reads the functions below from; it copies them.
-unsafe fun engineWith(stack: Int): Ptr<Unit> {
+unsafe fun engineWith(stack: Int, optimized: Bool): Ptr<Unit> {
     unsafe {
         let config = wasm_config_new()
+        wasmtime_config_strategy_set(config, if optimized { CRANELIFT } else { WINCH })
         wasmtime_config_consume_fuel_set(config, true)
         wasmtime_config_concurrency_support_set(config, false)
         wasmtime_config_max_wasm_stack_set(config, c.Size(stack))
@@ -381,6 +387,20 @@ unsafe fun functionsIn(engine: Ptr<Unit>, interface: String, count: Int, read: (
     return out
 }
 
+const DEFAULT_STACK = 512 * 1024
+const DEFAULT_WORK = 16_000_000
+
+// Why Wasmtime takes no component, in a line.
+unsafe fun invalid(e: Ptr<Unit>?): String = unsafe { takeError(e) }.trim().replace("\n\nCaused by:\n    ", ": ")
+
+unsafe fun putBytes(to: Ptr<u8>, data: Bytes) {
+    var i = 0
+    for x in data {
+        unsafe { to.offset(i).write(x) }
+        i += 1
+    }
+}
+
 /// A component, compiled. Fibers may share one, and each may start instances
 /// of its own.
 pub shared class Component(
@@ -393,14 +413,50 @@ pub shared class Component(
     // The resources it needs, by interface and name.
     internal let resources: List<(String, String)>,
 ) : Closeable {
-    /// The component in the file `path`.
-    pub static fun open(path: String, stack: Int = 512 * 1024): Result<Component> = Ok(load(fs.readBytes(path)?, stack)?)
+    /// The component in the file `path`. The other values are those of `load`.
+    pub static fun open(path: String, stack: Int = DEFAULT_STACK, optimized: Bool = false, most: Int = DEFAULT_WORK): Result<Component> =
+        Ok(load(fs.readBytes(path)?, stack, optimized, most)?)
 
     /// The component that `data` holds. `stack` is how many bytes the calls
     /// inside its instances may take, which is part of the compiled code.
-    pub static fun load(data: Bytes, stack: Int = 512 * 1024): Result<Component, WasmError> =
-        made(data, stack) { engine, bytes, size, out ->
+    ///
+    /// It is compiled in about the time that its size takes, and a small
+    /// file that stands for a lot of code is an `Err`: compiling takes `most`
+    /// steps at most, about one for each byte and each instruction. The
+    /// default is enough for a file of several MB, and ends within about a
+    /// second and half a GB of memory.
+    ///
+    /// With `optimized`, its loops run about twice as fast, and `most` does
+    /// not count: compiling takes several times longer, and a file made for
+    /// it takes minutes and gigabytes. Ask for it only for a component whose
+    /// maker you trust.
+    pub static fun load(data: Bytes, stack: Int = DEFAULT_STACK, optimized: Bool = false, most: Int = DEFAULT_WORK): Result<Component, WasmError> {
+        let binary = if data.count >= 4 and data[0] == 0 { data } else { fromText(data)? }
+        if not optimized {
+            let why = Scan.refusal(binary, most)
+            if why != null {
+                return Err(WasmError(Problem.Invalid, why))
+            }
+        }
+        return made(binary, stack, optimized) { engine, bytes, size, out ->
             unsafe { wasmtime_component_new(engine, bytes, size, out) }
+        }
+    }
+
+    // The bytes of a component that is written as text.
+    static fun fromText(data: Bytes): Result<Bytes, WasmError> =
+        withBlock(data.count + 17) { b ->
+            unsafe {
+                let text = b.offset(16)
+                putBytes(text, data)
+                let e = wasmtime_wat2wasm(text, c.Size(data.count), b)
+                if e != null {
+                    return Err(WasmError(Problem.Invalid, invalid(e)))
+                }
+                let out = bytesAt(pointerAt(b, 8), wordAt(b, 0))
+                wasm_byte_vec_delete(b)
+                Ok(out)
+            }
         }
 
     /// The machine code of the component, to keep in a file: `restore` loads
@@ -418,32 +474,29 @@ pub shared class Component(
             }
         }
 
-    /// The component whose `compiled()` gave `data`, with the same `stack`.
+    /// The component whose `compiled()` gave `data`, with the same `stack`
+    /// and `optimized`.
     /// Code of another version of this package, or for another processor, is
     /// an `Err`. It is `unsafe` since the code runs as it is: `data` must
     /// come from `compiled()`, and from a place that only you can write.
-    pub unsafe static fun restore(data: Bytes, stack: Int = 512 * 1024): Result<Component, WasmError> =
-        made(data, stack) { engine, bytes, size, out ->
+    pub unsafe static fun restore(data: Bytes, stack: Int = DEFAULT_STACK, optimized: Bool = false): Result<Component, WasmError> =
+        made(data, stack, optimized) { engine, bytes, size, out ->
             unsafe { wasmtime_component_deserialize(engine, bytes, size, out) }
         }
 
-    static fun made(data: Bytes, stack: Int, read: (Ptr<Unit>, Ptr<u8>, c.Size, Ptr<Ptr<Unit>?>) -> Ptr<Unit>?): Result<Component, WasmError> {
+    static fun made(data: Bytes, stack: Int, optimized: Bool, read: (Ptr<Unit>, Ptr<u8>, c.Size, Ptr<Ptr<Unit>?>) -> Ptr<Unit>?): Result<Component, WasmError> {
         if stack < 4096 or stack > largestStack {
             return Err(WasmError(Problem.Invalid, "a stack of $stack bytes: it is 4096 at least, and 6 MB at most"))
         }
-        let engine = engines.of(stack)
+        let engine = engines.of(stack, optimized)
         return withBlock(data.count + 8) { b ->
             unsafe {
                 let bytes = b.offset(8)
-                var i = 0
-                for x in data {
-                    bytes.offset(i).write(x)
-                    i += 1
-                }
+                putBytes(bytes, data)
                 let out = b.cast<Ptr<Unit>?>()
                 let e = read(engine.at, bytes, c.Size(data.count), out)
                 if e != null {
-                    return Err(WasmError(Problem.Invalid, takeError(e).trim().replace("\n\nCaused by:\n    ", ": ")))
+                    return Err(WasmError(Problem.Invalid, invalid(e)))
                 }
                 let at = out.read() ?? fail("no component")
                 let type = wasmtime_component_type(at)

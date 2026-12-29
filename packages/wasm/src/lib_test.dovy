@@ -342,7 +342,7 @@ test "the time limit holds for a component that only calls the host" {
         for i in 0..<20_000 {
             n = (n * 31 + i) % 1_000_003
         }
-        if n < 0 then Value.Int(n) else null
+        if n == 7 then Value.Int(n) else null
     }
     use i = Component.load(ASKS.bytes()).must().start(host, Limits(time = 50ms)).must()
     let from = time.Instant.now()
@@ -353,4 +353,74 @@ test "the time limit holds for a component that only calls the host" {
 test "tables have a limit too" {
     let c = Component.load(r"(component (core module $m (table 8000000 funcref)) (core instance (instantiate $m)))".bytes()).must()
     assert c.start().problem().startsWith("Trap: table minimum size of 8000000 elements exceeds")
+}
+
+// `%` stands for the `$` of a name.
+fun names(text: String): Bytes = text.replace("%", "\$").bytes()
+
+// Components that are small, and stand for a lot of code, memory or work.
+fun hostile(): List<(String, String)> {
+    let body = { types: String, code: String -> "(component (core module $types (func $code)))" }
+    var doubled = "(component %c0 (core module %m) (core instance (instantiate %m)))"
+    for i in 1..30 {
+        doubled += "(component %c$i (alias outer 1 %c${i - 1} (component %x)) (instance (instantiate %x)) (instance (instantiate %x)))"
+    }
+    var shared = "(type %t0 (tuple string u32))"
+    for i in 1..14 {
+        shared += "(type %t$i (tuple %t${i - 1} %t${i - 1}))"
+    }
+    let lowered = "(core func (canon lower (func %f) (memory (core memory %i \"m\")) (realloc (core func %i \"r\"))))"
+    return [
+        ("operands that wait", body("", "${"i64.const 0 ".repeat(20_000)}${"block end ".repeat(20_000)} unreachable")),
+        ("locals", "(component (core module ${"(func (local ${"i64 ".repeat(40_000)}))".repeat(30)}))"),
+        ("calls of many values", body("(type %t (func ${"(param i64)".repeat(500)}${"(result i64)".repeat(500)})) (func %f (type %t) unreachable)", "unreachable ${"call %f ".repeat(1_000)} unreachable")),
+        ("branches with many values", body("(type %t (func ${"(result i64)".repeat(900)})) (func %f (type %t) unreachable)", "block (type %t) call %f (br_table ${"0 ".repeat(2_000)} (i32.const 0)) end unreachable")),
+        ("blocks in blocks", body("", "${"block ".repeat(30_000)}${"end ".repeat(30_000)}")),
+        ("functions", "(component (core module ${"(func)".repeat(3_000)}))"),
+        ("tables", "(component ${"(core module ${"(table 1048576 funcref)".repeat(10)})"})"),
+        ("parts that start each other twice", "(component $doubled (instance (instantiate %c30)))"),
+        ("a large type passed again and again", "(component $shared (import \"f\" (func %f (param \"a\" (list %t14)))) (core module %m (memory (export \"m\") 1) (func (export \"r\") (param i32 i32 i32 i32) (result i32) i32.const 0)) (core instance %i (instantiate %m)) ${lowered.repeat(40)})"),
+    ]
+}
+
+// Components in each other, in Wasmtime's binary form.
+fun nested(depth: Int): Bytes {
+    let head = [u8(0), 97, 115, 109, 13, 0, 1, 0]
+    // From the inside out, each one's bytes the other way round.
+    var out = head.reversed()
+    for _ in 0..<depth {
+        var n = out.count
+        var size: List<u8> = []
+        while n >= 128 {
+            size.add(u8(n & 127 | 128))
+            n = n >> 7
+        }
+        size.add(u8(n))
+        out.addAll(size.reversed())
+        out.add(4)
+        out.addAll(head.reversed())
+    }
+    return Bytes.of(out.reversed())
+}
+
+test "a small file that stands for a lot of work is refused before it is compiled" {
+    for (what, text) in hostile() {
+        assert (what, Component.load(names(text), most = 1_000_000).problem()) == (what, "Invalid: compiling it takes more than 1000000 steps, the `most` that is allowed")
+    }
+    assert Component.load(nested(99)).problem() == "none"
+    assert Component.load(nested(1000)).problem() == "Invalid: its parts lie in each other more than 100 deep"
+    assert Component.load("(component (import \"c\" (component %c)) (instance (instantiate %c)))".replace("%", "\$").bytes()).problem() == "Invalid: it is given a component to start, whose size is not known"
+    // As many steps as are asked for, and no more.
+    assert Component.load(PLAIN.bytes(), most = 100).problem().startsWith("Invalid: compiling it takes more than 100 steps")
+}
+
+test "a component is compiled for speed when it is asked for" {
+    let garbage = "(component (core module (type (array (mut i8)))))"
+    assert Component.load(garbage.bytes()).problem() == "Invalid: it uses what only the optimizing compiler takes: load it with `optimized`, if you trust its maker"
+    assert Component.load(garbage.bytes(), optimized = true).problem() == "none"
+    let c = Component.load(PLAIN.bytes(), optimized = true, most = 1).must()
+    let code = c.compiled().must()
+    let again = unsafe { Component.restore(code, optimized = true) }.must()
+    use i = again.start().must()
+    assert i.call("add", [Value.Int(2), Value.Int(40)]).must() == Value.Int(42)
 }
