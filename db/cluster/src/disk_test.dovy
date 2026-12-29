@@ -1,0 +1,56 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Nodes whose disks fail for a while. db/stress/full_disk.py does the same
+// to real processes.
+
+import cluster
+import cluster.{Cluster, ClusterConfig}
+import cluster.consensus.{RaftConfig, RaftPeer}
+import dovydb.*
+import fs.{SimDisk, DiskFaults}
+
+// Three nodes with one range on all of them, each on a disk of its own.
+internal value DiskRing(internal nodes: List<Cluster>, internal peers: List<RaftPeer>, internal disks: List<SimDisk>, internal dbs: List<ClusterDatabase>)
+
+internal fun diskRing(name: String): DiskRing {
+    let a = cluster.join(ClusterConfig(name = "$name-a")).ok() ?? fail("a")
+    let seed = "127.0.0.1:${a.node.port}"
+    let b = cluster.join(ClusterConfig(name = "$name-b", seeds = [seed])).ok() ?? fail("b")
+    let c = cluster.join(ClusterConfig(name = "$name-c", seeds = [seed])).ok() ?? fail("c")
+    let nodes = [a, b, c]
+    assert soon { nodes.all({ it.nodes().count == 3 }) }
+    let peers = [RaftPeer(1, a.node), RaftPeer(2, b.node), RaftPeer(3, c.node)]
+    let disks = [SimDisk(), SimDisk(), SimDisk()]
+    var dbs = List<ClusterDatabase>()
+    for i in 0..2 {
+        dbs.add(disks[i].run { ClusterDatabase.start("node", nodes[i], i + 1, peers, Layout.spread([], [1, 2, 3], factor = 3), config = RaftConfig(seed = i + 1)).must() })
+    }
+    assert soon { dbs.any({ it.leads(1) }) }
+    return DiskRing(nodes, peers, disks, dbs)
+}
+
+test "a node whose disk is full waits, the others go on, and it catches up once there is room" {
+    let r = diskRing("full")
+    // First the leader's disk, then the disk of a node that follows.
+    for round in 0..1 {
+        let at = (0..2).toList().find({ r.dbs[it].leads(1) == (round == 0) }) ?? fail("no such node")
+        let other = r.dbs[(at + 1) % 3]
+        write(other, "before$round", "1")
+        assert soon { kept(r.dbs[at], "before$round") == "1" }
+        r.disks[at].setFaults(DiskFaults(capacity = 1))
+        assert soon { tryWrite(other, "during$round", "1") }
+        assert soon { tryWrite(other, "later$round", "1") }
+        assert kept(r.dbs[at], "later$round") == "-"
+        r.disks[at].setFaults(DiskFaults())
+        for key in ["during$round", "later$round"] {
+            assert soon { kept(r.dbs[at], key) == "1" }
+        }
+        assert soon { tryWrite(r.dbs[at], "after$round", "1") }
+        assert soon { r.dbs.any({ it.leads(1) }) }
+    }
+    for i in 0..2 {
+        r.dbs[i].close()
+        r.nodes[i].close()
+    }
+}

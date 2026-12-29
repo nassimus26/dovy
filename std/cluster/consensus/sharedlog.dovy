@@ -214,7 +214,7 @@ pub class SharedLog(pub dir: String, internal var file: File, internal var size:
     }
 
     internal fun writeRecord(record: Bytes) {
-        sure(file.writeBytesAt(size, record))
+        kept("the Raft log", { file.writeBytesAt(size, record) })
         size += record.count
         let r = rewriting
         if r != null {
@@ -272,7 +272,17 @@ pub class SharedLog(pub dir: String, internal var file: File, internal var size:
             return
         }
         rewriting = null
-        sure(swapRewrite(r))
+        match swapRewrite(r) {
+            Ok(_) -> {}
+            Err(e) -> {
+                if not isFull(e) or not fs.exists("$dir/shared.log") {
+                    return sure(Err(e))
+                }
+                // No room for the end of the new file: the old one stays.
+                _ = fs.remove(r.path)
+                rewritten = size
+            }
+        }
     }
 
     // Copies what was appended since the rewrite's last copy to the new
@@ -294,7 +304,9 @@ pub class SharedLog(pub dir: String, internal var file: File, internal var size:
         let old = "$path.old"
         fs.rename(path, old)?
         fs.rename(r.path, path)?
-        fs.syncDir(dir)?
+        // The new file is the log from here on: what is written next must
+        // not go to the old one.
+        kept("the Raft log", { fs.syncDir(dir) })
         retired.add(file)
         rewriteScope.spawn {
             _ = fs.remove(old)
@@ -426,7 +438,7 @@ pub class GroupLog(internal shared: SharedLog, pub group: Int, pub dir: String, 
     // says the group's earlier entries in the shared file are gone.
     pub fun install(snapshot: Snapshot) {
         mem.install(snapshot)
-        sure(writeSnapshot(dir, snapshot))
+        kept("the Raft log", { writeSnapshot(dir, snapshot) })
         shared.write(group, Bytes([u8(RECORD_RESET)]))
     }
 
@@ -434,7 +446,7 @@ pub class GroupLog(internal shared: SharedLog, pub group: Int, pub dir: String, 
     // file are skipped on replay, since the snapshot comes first.
     pub fun compact(snapshot: Snapshot) {
         mem.compact(snapshot)
-        sure(writeSnapshot(dir, snapshot))
+        kept("the Raft log", { writeSnapshot(dir, snapshot) })
     }
 
     pub fun sync() {
