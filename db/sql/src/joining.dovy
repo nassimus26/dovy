@@ -151,6 +151,12 @@ extend Session {
 
     internal fun dropParticipantIn(t: any StoreTxn, name: String): Result<ResultSet, SqlError> {
         lift(dropParticipant(t, name))?
+        // One made again under the name starts without grants.
+        let entry = "$PARTICIPANT_ENTRY$name"
+        self.holdRights(t, entry)?
+        if lift(catalog.find(t, entry))? != null {
+            lift(catalog.drop(t, entry))?
+        }
         return Ok(ResultSet([], [], [], "DROP PARTICIPANT"))
     }
 }

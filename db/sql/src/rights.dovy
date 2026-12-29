@@ -27,6 +27,7 @@ pub const ROLE_ENTRY: String = "role:"
 internal const SCHEMA_ENTRY: String = "schemarights:public"
 internal const QUEUE_ENTRY: String = "queuerights:"
 internal const COUNTER_ENTRY: String = "counterrights:"
+internal const PARTICIPANT_ENTRY: String = "participantrights:"
 
 internal const SELECT = 1
 internal const INSERT = 2
@@ -46,6 +47,7 @@ internal const ON_SEQUENCE = 69
 internal const ON_QUEUE = 7
 internal const ON_COUNTER = 5
 internal const ON_SCHEMA = 192
+internal const ON_PARTICIPANT = 64
 
 // The groups every database has: members read, or write, every object.
 internal const READ_ALL: String = "pg_read_all_data"
@@ -229,7 +231,7 @@ internal fun isInner(model: String): Bool = match model {
     else -> false
 }
 
-internal const INNER_NAMES: List<String> = ["constraints:", "matview:", "replication:", "publication:", "subscription:", "role:", "rights:", "schemarights:", "queuerights:", "counterrights:"]
+internal const INNER_NAMES: List<String> = ["constraints:", "matview:", "replication:", "publication:", "subscription:", "role:", "rights:", "schemarights:", "queuerights:", "counterrights:", "participantrights:"]
 
 // How many views may be read through each other: two that read each other,
 // as a database made before views were locked can hold, must not take all of
@@ -532,6 +534,16 @@ extend Session {
             "dovy_publications" | "dovy_roles" | "dovy_grants" -> return Ok(Unit)
             // Its rows are those of the counters the role may read.
             "counters" -> return Ok(Unit)
+            // An id is a secret of who took part.
+            "join_outcome" -> return Ok(Unit)
+            "join_transaction" -> {
+                for n in argObject(values, 0) {
+                    if not who.has(rightsAt(kv, "$PARTICIPANT_ENTRY$n")?, USAGE) {
+                        return Err(denied("participant $n"))
+                    }
+                }
+                return Ok(Unit)
+            }
             else -> {}
         }
         let q = queueFunction(name)
@@ -543,6 +555,12 @@ extend Session {
             }
             for n in argObject(values, 0) {
                 permitNamed(kv, who, QUEUE_ENTRY, n, need, "queue")?
+            }
+            return Ok(Unit)
+        }
+        if topicFunction(name) != null {
+            for n in argObject(values, 0) {
+                permit(kv, who, n, SELECT)?
             }
             return Ok(Unit)
         }
@@ -695,7 +713,7 @@ extend Session {
                 }
                 return mayReference(kv, name, meta)
             }
-            Statement.CreateSequence(name, _, _) | Statement.CreateView(name, _, _, _, _) -> return mayCreate(kv, name)
+            Statement.CreateSequence(name, _, _) | Statement.CreateView(name, _, _, _, _) | Statement.CreateTopic(name, _) -> return mayCreate(kv, name)
             Statement.CreateIndex(name, _, _) | Statement.CreateMethodIndex(name, _, _, _, _) -> notInner(name)?
             Statement.AddColumns(_, columns, _, _) -> {
                 for c in columns {
@@ -716,7 +734,8 @@ extend Session {
             // Checked with their names, by what runs them.
             Statement.Grant(_, _, _, _, _) | Statement.AlterOwner(_, _) | Statement.AlterRole(_, _) | Statement.DropTables(_, _) -> return Ok(Unit)
             Statement.DropTable(name) | Statement.DropSequence(name) | Statement.DropView(name, _) | Statement.Refresh(name) |
-                Statement.AlterStorage(name, _) | Statement.AlterHistory(name, _) | Statement.AlterExpiry(name, _) -> return mustOwn(kv, name)
+                Statement.AlterStorage(name, _) | Statement.AlterHistory(name, _) | Statement.AlterExpiry(name, _) |
+                Statement.AlterTopic(name, _) | Statement.DropTopic(name) -> return mustOwn(kv, name)
             Statement.ChangeColumns(name, _, _) -> return mustOwn(kv, name)
             Statement.AlterConstraints(name, add, _) -> {
                 mustOwn(kv, name)?
@@ -1016,7 +1035,7 @@ extend Session {
     }
 
     // `grant rights on kind objects to roles` and `revoke`: `kind` is
-    // `table`, `sequence`, `queue`, `counter`, `schema` or `database`, or
+    // `table`, `sequence`, `queue`, `counter`, `participant`, `schema` or `database`, or
     // `all tables` and the like, without objects.
     internal fun grantIn(t: any StoreTxn, grant: Bool, words: List<String>, kind: String, objects: List<String>, roles: List<String>): Result<ResultSet, SqlError> {
         let done: Result<ResultSet, SqlError> = Ok(ResultSet([], [], [], if grant { "GRANT" } else { "REVOKE" }))
@@ -1057,6 +1076,15 @@ extend Session {
                 }
                 for o in objects {
                     targets.add(("$entry$o", most, kind))
+                }
+            }
+            "participant" -> {
+                mustBeSuper("grant rights on participants")?
+                for o in objects {
+                    if lift(participant(t, o))? == null {
+                        return Err(SqlError("participant \"$o\" does not exist", "42704"))
+                    }
+                    targets.add(("$PARTICIPANT_ENTRY$o", ON_PARTICIPANT, kind))
                 }
             }
             "all tables" | "all sequences" -> {
@@ -1318,6 +1346,9 @@ internal fun shownEntry(name: String): String {
     }
     if name.startsWith(COUNTER_ENTRY) {
         return if rest(COUNTER_ENTRY) == "" { "all counters" } else { "counter ${rest(COUNTER_ENTRY)}" }
+    }
+    if name.startsWith(PARTICIPANT_ENTRY) {
+        return "participant ${rest(PARTICIPANT_ENTRY)}"
     }
     return if name.startsWith(RIGHTS_ENTRY) { rest(RIGHTS_ENTRY) } else { name }
 }

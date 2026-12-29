@@ -311,11 +311,13 @@ extend Session {
     internal fun createTopicIn(t: any StoreTxn, name: String, given: List<(String, String)>): Result<ResultSet, SqlError> {
         let (options, encrypted) = topicOptions(TopicOptions(), given)?
         _ = lift(createTopic(catalog, t, name, options, encrypted))?
+        self.own(t, name)?
         return Ok(ResultSet([], [], [], "CREATE TOPIC"))
     }
 
     internal fun alterTopicIn(t: any StoreTxn, name: String, given: List<(String, String)>): Result<ResultSet, SqlError> {
         _ = lift(t.txnLockTable(name, TableLock.AccessExclusive, LockWait.Block, null))?
+        self.permitAgain(t, name)?
         let before = lift(dovydb.topic(catalog, t, name))?
         if given.any({ it.0 == "encrypted" }) {
             return Err(SqlError("whether a topic is encrypted is said when it is created", "0A000"))
@@ -327,6 +329,7 @@ extend Session {
 
     internal fun dropTopicIn(t: any StoreTxn, name: String): Result<ResultSet, SqlError> {
         _ = lift(t.txnLockTable(name, TableLock.AccessExclusive, LockWait.Block, null))?
+        self.permitAgain(t, name)?
         _ = lift(dovydb.topic(catalog, t, name))?
         self.dependentViews(t, name)?
         lift(catalog.drop(t, name))?

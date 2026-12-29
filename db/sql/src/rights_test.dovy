@@ -697,3 +697,60 @@ test "a foreign key and the drop of the table it points at" {
     }
     db.close()
 }
+
+test "topics and participants" {
+    let (db, root) = notes("rights-topics")
+    let reader = user(db, "reader")
+    let other = user(db, "other")
+    ok(root, "create topic sold")
+    ok(root, "insert into sold (key, value) values ('1', 'a')")
+    let calls = ["topic_poll('sold', 'g', 10)", "topic_wait('sold', 'g', 0)", "topic_seek('sold', 'g', 'start')", "topic_groups('sold')", "topic_partitions('sold')"]
+    for f in calls {
+        assert code(reader, "select * from $f") == "42501", f
+    }
+    for text in ["select * from sold", "insert into sold (value) values ('x')", "alter topic sold set (partitions = 3)", "drop topic sold", "create topic mine"] {
+        assert code(reader, text) == "42501", text
+    }
+    ok(root, "grant select on sold to reader")
+    assert q(reader, "select value from topic_poll('sold', 'g', 10)") == ["a"]
+    for f in calls {
+        ok(reader, "select * from $f")
+    }
+    assert code(reader, "insert into sold (value) values ('x')") == "42501"
+    ok(root, "grant insert on sold to other")
+    ok(other, "insert into sold (value) values ('x')")
+    assert code(other, "select * from topic_poll('sold', 'g', 10)") == "42501"
+    // Who makes a topic owns it.
+    ok(root, "grant create on schema public to other")
+    ok(other, "create topic mine")
+    ok(other, "insert into mine (value) values ('x')")
+    ok(other, "alter topic mine set (retention = '1 day')")
+    assert code(reader, "select * from mine") == "42501"
+    ok(other, "grant select on mine to reader")
+    ok(reader, "select * from mine")
+    ok(other, "drop topic mine")
+
+    ok(root, "create participant shop with (url = 'http://127.0.0.1:1', secret = 'a secret of the test')")
+    fun joins(s: Session): String {
+        ok(s, "begin")
+        let c = code(s, "select * from join_transaction('shop', '{}')")
+        ok(s, "rollback")
+        return c
+    }
+    assert joins(reader) == "42501"
+    for text in ["select * from join_waiting()", "select * from join_participants()", "select * from join_close('dovy-1', 'shop')", "drop participant shop",
+        "create participant s with (url = 'http://127.0.0.1:1', secret = 'a secret of the test')", "grant usage on participant shop to reader"] {
+        assert code(reader, text) == "42501", text
+    }
+    assert code(root, "grant usage on participant shops to reader") == "42704"
+    assert code(root, "grant select on participant shop to reader") == "0LP01"
+    ok(root, "grant usage on participant shop to reader")
+    assert joins(reader) == joins(root)
+    assert joins(other) == "42501"
+    assert q(root, "select role, rights from dovy_grants where object = 'participant shop'") == ["reader|USAGE"]
+    // Another one of the same name is another participant.
+    ok(root, "drop participant shop")
+    ok(root, "create participant shop with (url = 'http://127.0.0.1:1', secret = 'a secret of the test')")
+    assert joins(reader) == "42501"
+    db.close()
+}

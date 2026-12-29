@@ -10,6 +10,8 @@ Register it once, with its address and the secret you share with it:
 create participant warehouse with (url = 'https://warehouse:7443', secret = 'a long secret');
 ```
 
+Only a superuser registers one. Another user needs the right to use it: `grant usage on participant warehouse to app`.
+
 Then give it work in a transaction. The work is JSON, in the shape the participant understands:
 
 ```sql
