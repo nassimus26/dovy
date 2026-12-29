@@ -38,7 +38,7 @@ internal fun describeCluster(b: Broker, h: Header, r: Reader): Bytes {
     writeDescribeClusterResponse(w, v, DescribeClusterResponse(
         endpointType = req.endpointType,
         clusterId = b.options.clusterId,
-        controllerId = if controller == 0 { -1 } else { controller },
+        controllerId = controllerOf(brokers, me.node, controller),
         brokers = brokers.map { DescribeClusterResponseDescribeClusterBroker(it.node, it.host, it.port) },
         clusterAuthorizedOperations = if req.includeClusterAuthorizedOperations { clusterOperations(b, h) } else { -2147483648 },
     ))
