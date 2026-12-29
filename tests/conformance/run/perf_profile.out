@@ -9,6 +9,9 @@ in spin: true, elsewhere: 0
 hottest: true
 points: true
 channel: true
+inside another: 0
+the outer one: true
+to its end: true
 true
 failed: true
 files: true

@@ -24,7 +24,7 @@ internal const MOST_SITES: Int = 100000
 internal fun ask(request: String): Bool = __fs(83, request, "").startsWith("ok")
 
 // Whether this program can profile itself.
-pub fun canProfile(): Bool = ask("cpu stop")
+pub fun canProfile(): Bool = ask("can")
 
 // Where a program allocated: the place in the source, with how many heap
 // blocks and bytes were allocated there.
@@ -99,7 +99,8 @@ pub class Profile(cpu: Recording?, cpuText: String, memoryText: String, waitsTex
 
 // Runs `body` while the profilers record: with `cpu`, which code runs, looked
 // at `rate` times a second; with `memory`, where it allocates, all of it; with
-// `waits`, what it waits for.
+// `waits`, what it waits for. Each profiler makes one recording at a time:
+// while `dovy profile` or another `profile` uses it, it records nothing here.
 pub fun profile<T>(
     cpu: Bool = true,
     memory: Bool = false,
@@ -108,11 +109,11 @@ pub fun profile<T>(
     body: () -> T,
 ): Profile {
     let kinds = kindsOf(cpu, memory, waits)
+    let started = start(kinds, rate)
     // Stopped also when the block fails.
-    use _ = Closing({ stop(kinds) })
-    start(kinds, rate)
+    use _ = Closing({ stop(started) })
     consume(body())
-    return taken(kinds, rate)
+    return taken(started, rate)
 }
 
 // Runs `body` while the profilers record, and saves the profile at `path`
@@ -127,15 +128,19 @@ pub fun profileTo<T>(
     body: () -> T,
 ): T {
     let kinds = kindsOf(cpu, memory, waits)
+    let started = start(kinds, rate)
+    if started.count < kinds.count and canProfile() {
+        let left = kinds.filter { not started.contains(it) }
+        printError("the profile at $path is without ${left.join(", ")}: another recording is running")
+    }
     use _ = Closing(
         {
-            match taken(kinds, rate).save(path) {
+            match taken(started, rate).save(path) {
                 Ok(_)  -> {}
                 Err(e) -> printError("cannot save the profile: ${e.message}")
             }
         },
     )
-    start(kinds, rate)
     return body()
 }
 
@@ -154,10 +159,15 @@ fun kindsOf(cpu: Bool, memory: Bool, waits: Bool): List<String> {
     return out
 }
 
-fun start(kinds: List<String>, rate: Int) {
+// Starts the recordings: those that began.
+fun start(kinds: List<String>, rate: Int): List<String> {
+    var out: List<String> = []
     for k in kinds {
-        _ = ask("$k start ${if k == "cpu" { rate } else { 1 }}")
+        if ask("$k start ${if k == "cpu" { rate } else { 1 }}") {
+            out.add(k)
+        }
     }
+    return out
 }
 
 fun stop(kinds: List<String>) {
@@ -169,7 +179,7 @@ fun stop(kinds: List<String>) {
 // Stops what `start` started: what was recorded.
 fun taken(kinds: List<String>, rate: Int): Profile {
     stop(kinds)
-    let read = { k: String -> if kinds.contains(k) and canProfile() { __fs(83, "$k read", "") } else { "" } }
+    let read = { k: String -> if kinds.contains(k) { __fs(83, "$k read", "") } else { "" } }
     let cpu = read("cpu")
     return Profile(parseRecording(cpu, rate).ok(), cpu, read("memory"), read("waits"))
 }
@@ -199,15 +209,17 @@ lazy let checking: Atomic<Bool> = Atomic(false)
 // the message of a check that fails.
 internal fun counted<T>(body: () -> T, tooMany: (Costs) -> Bool): Counted<T> {
     let first = not checking.swap(true)
+    let recorded = first and ask("memory start 1 $MOST_SITES")
     use _ = Closing(
         {
-            if first {
+            if recorded {
                 _ = ask("memory stop")
+            }
+            if first {
                 checking.store(false)
             }
         },
     )
-    let recorded = first and ask("memory start 1 $MOST_SITES")
     let o = overhead(false)
     let before = costsNow(false)
     let result = body()

@@ -390,8 +390,7 @@ mod os {
         // SAFETY: `ask` waits until it is told that this is done, and
         // nothing else uses what it points at meanwhile.
         unsafe {
-            super::line::recorded_by(&*(*ask).line, super::line::PROGRAM);
-            crate::sampler::request(&*(*ask).line, &mut *(*ask).out);
+            super::line::request(&*(*ask).line, super::line::PROGRAM, &mut *(*ask).out);
             ASK.store(core::ptr::null_mut(), Ordering::Release);
             (*ask).done.store(true, Ordering::Release);
         }
@@ -763,19 +762,39 @@ mod line {
     use super::os::{Client, receive, send};
     use core::sync::atomic::{AtomicU64, Ordering};
 
-    /// The number of the last connection, and of the one that started the
-    /// recording that runs; 0 when that one is another process's now.
+    /// The number of the last connection.
     static LAST: AtomicU64 = AtomicU64::new(0);
-    static RECORDS: AtomicU64 = AtomicU64::new(0);
+    /// The profilers, each of which makes one recording at a time.
+    const KINDS: [&[u8]; 3] = [b"cpu", b"waits", b"memory"];
+    /// Of each, the number of the connection that started its recording; 0
+    /// when that one is another process's now.
+    static RECORDS: [AtomicU64; KINDS.len()] = [const { AtomicU64::new(0) }; KINDS.len()];
     /// In `RECORDS`, the program itself (`perf.profile`), which no tool's
     /// leaving stops.
-    #[cfg(unix)]
     pub const PROGRAM: u64 = u64::MAX;
 
-    /// `who` sends `request`: a recording that it starts is its own.
-    pub fn recorded_by(request: &[u8], who: u64) {
-        if request.windows(6).any(|w| w == b" start") {
-            RECORDS.store(who, Ordering::Relaxed);
+    /// Answer `request` of `who`. A recording that it starts is its own: until
+    /// it ends, nobody else stops it or starts it anew, and neither does
+    /// another part of the program itself.
+    pub fn request(request: &[u8], who: u64, out: &mut Text) {
+        let mut words = request.split(|b| *b == b' ').filter(|w| !w.is_empty());
+        let kind = words.next().and_then(|w| KINDS.iter().position(|k| *k == w));
+        let (Some(kind), Some(action @ (b"start" | b"stop"))) = (kind, words.next()) else {
+            return crate::sampler::request(request, out);
+        };
+        let by = RECORDS[kind].load(Ordering::Relaxed);
+        let taken = by != 0 && (by != who || (who == PROGRAM && action == b"start"));
+        if taken && crate::sampler::records(KINDS[kind]) {
+            out.push(if by == PROGRAM {
+                b"!the program is recording itself (`perf.profile`)\n"
+            } else {
+                b"!another tool is recording this program\n"
+            });
+            return;
+        }
+        crate::sampler::request(request, out);
+        if action == b"start" {
+            RECORDS[kind].store(who, Ordering::Relaxed);
         }
     }
 
@@ -809,12 +828,13 @@ mod line {
             Line { number: LAST.fetch_add(1, Ordering::Relaxed) + 1, ..Line::new() }
         }
 
-        /// The tool left: the recording that it started, if any, ends, and
-        /// not one of another tool.
+        /// The tool left: the recordings that it started end, so that a tool
+        /// that was killed leaves nothing running, and not those of another.
         pub fn left(&self) {
-            let by = RECORDS.load(Ordering::Relaxed);
-            if by == 0 || by == self.number {
-                crate::sampler::left();
+            for (kind, by) in KINDS.iter().zip(&RECORDS) {
+                if [0, self.number].contains(&by.load(Ordering::Relaxed)) {
+                    crate::sampler::stop(kind);
+                }
             }
         }
 
@@ -832,14 +852,15 @@ mod line {
                     if crate::heap::answer(tool, &mut out) {
                         // The copy of the process answers, and has the
                         // connection.
-                        let _ = RECORDS.compare_exchange(self.number, 0, Ordering::Relaxed, Ordering::Relaxed);
+                        for by in &RECORDS {
+                            let _ = by.compare_exchange(self.number, 0, Ordering::Relaxed, Ordering::Relaxed);
+                        }
                         return Next::HandedOn;
                     }
                     #[cfg(windows)]
                     crate::heap::answer(&mut out);
                 } else {
-                    recorded_by(&self.bytes[..end], self.number);
-                    crate::sampler::request(&self.bytes[..end], &mut out);
+                    request(&self.bytes[..end], self.number, &mut out);
                 }
                 if !send_answer(tool, &out) {
                     return Next::Left;

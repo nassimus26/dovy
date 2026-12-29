@@ -70,6 +70,23 @@ fun main() {
     print("points: ${not can or p.allocations.any { it.place.startsWith("points (") and it.blocks >= 1000 }}")
     print("channel: ${not can or p.waits.any { it.what == "channel" and it.time >= 10ms }}")
 
+    // One recording at a time: what asks for another meanwhile gets none, and
+    // the first one goes on, whatever ends inside it.
+    var inner = 0
+    let outer = profile(memory = true) {
+        let nested = profile(memory = true) { points(3) }
+        inner = nested.samples + nested.allocations.count
+        assert canProfile() == can
+        assertMaxAllocations(100) { points(3) }
+        assert spin(30_000_000) >= 0
+        assert points(1000).count == 1000
+    }
+    print("inside another: $inner")
+    print("the outer one: ${not can or outer.share("spin") > 50.0}")
+    print(
+        "to its end: ${not can or outer.allocations.any { it.place.startsWith("points (") and it.blocks >= 1000 }}",
+    )
+
     // Written also when the block fails, and what the block gives is given.
     let dir = fs.join(os.env("TEMP") ?? os.env("TMPDIR") ?? "/tmp", "dovy-perf-profile-${__monotonicNanos()}")
     _ = fs.createDir(dir)

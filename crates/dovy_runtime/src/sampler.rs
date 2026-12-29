@@ -367,14 +367,25 @@ fn collect() {
     });
 }
 
-/// A tool left: the profiler it may have started stops, so that a tool
-/// that was killed leaves nothing running.
-pub(crate) fn left() {
-    stop();
-    crate::watch::stop();
+/// Whether the profiler `kind` records.
+pub(crate) fn records(kind: &[u8]) -> bool {
+    match kind {
+        b"cpu" => cpu().every != 0,
+        b"waits" => crate::watch::waits_on(),
+        _ => crate::watch::memory_on(),
+    }
 }
 
-fn stop() {
+/// Stop the profiler `kind`; what it recorded can still be read.
+pub(crate) fn stop(kind: &[u8]) {
+    match kind {
+        b"cpu" => stop_cpu(),
+        b"waits" => crate::watch::stop_waits(),
+        _ => crate::watch::stop_memory(),
+    }
+}
+
+fn stop_cpu() {
     let c = cpu();
     if c.every != 0 {
         c.ran = sys::now() - c.started;
@@ -386,6 +397,8 @@ fn stop() {
 pub(crate) fn request(line: &[u8], out: &mut Text) {
     let mut words = line.split(|b| *b == b' ').filter(|w| !w.is_empty());
     match (words.next().unwrap_or(b""), words.next().unwrap_or(b"")) {
+        // Whether the program can record itself.
+        (b"can", _) => out.push(b"ok\n"),
         (b"stats", _) => crate::fs::stats_text(&mut |b| out.push(b)),
         (b"program", _) => {
             let mut path = [0; 4096];
@@ -413,7 +426,7 @@ pub(crate) fn request(line: &[u8], out: &mut Text) {
             out.push(b"ok\n");
         }
         (b"cpu", b"stop") => {
-            stop();
+            stop_cpu();
             collect();
             out.push(b"ok\n");
         }

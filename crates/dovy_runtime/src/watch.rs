@@ -363,25 +363,30 @@ pub(crate) fn request(memory: bool, what: &[u8], [number, most]: [Option<u64>; 2
         }
         (true, b"read") => read_heap(out),
         (_, b"stop") => {
-            stop();
+            if memory { stop_memory() } else { stop_waits() }
             out.push(b"ok\n");
         }
         _ => out.push(b"?"),
     }
 }
 
-/// Stop both recordings; what they hold can still be read.
-pub(crate) fn stop() {
+/// Stop the recording of the waits; what it holds can still be read.
+pub(crate) fn stop_waits() {
     if waits_on() {
         unfinished(WAITS_FROM.load(Ordering::Relaxed), LEAST.load(Ordering::Relaxed), &mut record);
         LEAST.store(u64::MAX, Ordering::Relaxed);
         least();
         WAITS_FOR.store(sys::now() - WAITS_FROM.load(Ordering::Relaxed), Ordering::Relaxed);
     }
-    stop_memory();
 }
 
-fn stop_memory() {
+/// Whether the memory is recorded.
+pub(crate) fn memory_on() -> bool {
+    RATE.load(Ordering::Relaxed) != 0
+}
+
+/// Stop the recording of the memory; what it holds can still be read.
+pub(crate) fn stop_memory() {
     if RATE.swap(0, Ordering::Relaxed) != 0 {
         fiber::tell_mode();
     }

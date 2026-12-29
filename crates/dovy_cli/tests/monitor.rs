@@ -393,6 +393,80 @@ fun main(args: List<String>) {
     drop(served);
 }
 
+/// A program that records itself, until a file is there: the samples that
+/// it kept are written to another.
+const RECORDS_ITSELF: &str = r#"import fs
+import os
+import perf.{profile}
+
+fun work(n: Int): Int {
+    var s = 0
+    for i in 0..<n {
+        s = (s * 31 + i) % 1000003
+    }
+    return s
+}
+
+fun main() {
+    let dir = os.env("DOVY_TEST_DIR") ?? ""
+    let p = profile(rate = 1000) {
+        while not fs.exists("$dir/enough") {
+            _ = work(1000000)
+        }
+        for _ in 0..<50 {
+            _ = work(3000000)
+        }
+    }
+    _ = fs.writeText("$dir/kept.new", "${p.samples} ${p.share("work") > 90.0}")
+    _ = fs.rename("$dir/kept.new", "$dir/kept")
+    while true {
+        _ = work(1000000)
+    }
+}
+"#;
+
+/// A tool does not take over the recording that a program makes of itself
+/// (chapter 19.14), nor stop it as it leaves, and records once that ended.
+#[test]
+fn a_tool_leaves_a_programs_own_profile_alone() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("records-itself");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = dir.join("itself.dovy");
+    std::fs::write(&source, RECORDS_ITSELF).unwrap();
+    let program = build(&source, "itself");
+    let child = Command::new(&program)
+        .env("DOVY_TEST_DIR", &dir)
+        .env("DOVY_DIAGNOSTICS", "on")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let child = Running(child);
+    let pid = child.0.id().to_string();
+    std::thread::sleep(std::time::Duration::from_millis(1000));
+    let tool = tool();
+    let cpu = || {
+        let args = ["profile", "cpu", &pid, "--for", "1s", "-o", "of-itself.dovyrec"];
+        let out = dovy().args(args).env("DOVY_MONITOR", &tool).output().unwrap();
+        (out.status.success(), String::from_utf8(out.stdout).unwrap() + &String::from_utf8_lossy(&out.stderr))
+    };
+    let (done, text) = cpu();
+    assert!(!done && text.contains("the program is recording itself"), "{text}");
+    std::fs::write(dir.join("enough"), "").unwrap();
+    let kept = dir.join("kept");
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while !kept.exists() {
+        assert!(std::time::Instant::now() < until, "the program did not end its profile");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let kept = std::fs::read_to_string(&kept).unwrap();
+    let (samples, right) = kept.split_once(' ').unwrap();
+    assert!(samples.parse::<u32>().unwrap() > 300 && right == "true", "the program's profile was cut short: {kept}");
+    let (done, text) = cpu();
+    assert!(done && text.contains(" work"), "{text}");
+}
+
 /// `[profile] flight-recorder` in `dovy.toml`: off, back on by the
 /// environment for one run, and how often it looks; a changed setting is in
 /// the next build.
