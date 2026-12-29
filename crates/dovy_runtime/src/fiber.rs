@@ -450,6 +450,9 @@ pub struct Fiber {
     listed_prev: *mut Fiber,
     /// Since when it waits for a lock (`sys::now`); 0 when it does not.
     lock_since: AtomicU64,
+    /// How many times in a row it was woken for that lock and another fiber
+    /// had taken it: see [`LOST_TURNS`].
+    lost: u32,
     /// Up to when that wait was laid to the fibers that held the lock.
     held_until: AtomicU64,
     /// The fiber that started this one as a task of its call (chapter
@@ -1057,6 +1060,7 @@ const fn thread_fiber() -> Fiber {
         listed_next: null_mut(),
         listed_prev: null_mut(),
         lock_since: AtomicU64::new(0),
+        lost: 0,
         held_until: AtomicU64::new(0),
         owner: null_mut(),
         owner_region: 0,
@@ -5629,10 +5633,12 @@ unsafe fn ring_checked(m: *mut Monitor, me: *mut Fiber, found: bool) {
 /// ready ([`ready_here`]) once the lock of the queues is let go; null if
 /// none waits. The fiber takes `m` when it runs if it is free then.
 ///
-/// The lock is not handed to that fiber: until its carrier runs it, any
-/// fiber may take the lock. A hand-over makes every call of a busy object
-/// a switch to another thread, with every caller queued behind a fiber
-/// that has not started running (a lock convoy).
+/// The lock is not handed to that fiber at once: until its carrier runs it,
+/// any fiber may take the lock. A hand-over makes every call of a busy
+/// object a switch to another thread, with every caller queued behind a
+/// fiber that has not started running (a lock convoy). It is handed to a
+/// fiber that lost it [`LOST_TURNS`] times, which others that call the
+/// object in a loop would keep from it.
 ///
 /// # Safety
 /// `m` must be a live lock; the lock of its queues is held.
@@ -5651,6 +5657,78 @@ unsafe fn take_next(m: *mut Monitor) -> *mut Fiber {
         }
         f
     }
+}
+
+/// How many times a fiber is woken for a lock and finds it taken again
+/// before the lock is handed to it.
+const LOST_TURNS: u32 = 4;
+
+/// The owner a lock let go of gets, `next` being the fiber taken out of its
+/// queue: that fiber when it lost its turn too often, or else none.
+///
+/// # Safety
+/// `next` is null or was just returned by [`take_next`].
+unsafe fn heir(next: *mut Fiber) -> *mut Fiber {
+    // SAFETY: guaranteed by the caller: it is parked, and not ready yet.
+    if !next.is_null() && unsafe { (*next).lost } >= LOST_TURNS { next } else { null_mut() }
+}
+
+/// Take `m` for the fiber `me`, woken for it: it was handed over, or is
+/// free, now or in a moment. Counts the turn as lost otherwise.
+///
+/// # Safety
+/// As for [`acquire`].
+unsafe fn take_turn(m: *mut Monitor, me: *mut Fiber) -> bool {
+    // SAFETY: guaranteed by the caller; only `me` makes itself wait.
+    unsafe {
+        if owner(m).load(Ordering::Acquire) == me || try_take(m, me) || spin_take(m, me) {
+            return true;
+        }
+        (*me).lost = (*me).lost.saturating_add(1);
+        false
+    }
+}
+
+/// The running fiber `me` lets go of `m`, for which others wait: hand it to
+/// the first of them when it lost its turn too often; whether it did.
+///
+/// # Safety
+/// `me` holds `m`, once.
+#[cold]
+#[inline(never)]
+unsafe fn give_turn(m: *mut Monitor, me: *mut Fiber) -> bool {
+    let locked = outside_pool(worker());
+    if locked {
+        lock();
+    }
+    let at = mlock(m);
+    // SAFETY: guaranteed by the caller; the queue changes under `mlock`,
+    // and the fibers in it are parked.
+    let since = unsafe {
+        let first = (*m).queue;
+        if heir(first).is_null() {
+            None
+        } else {
+            ring_checked(m, me, true);
+            requeue_waiting(m, !locked);
+            let next = take_next(m);
+            owner(m).store(next, Ordering::SeqCst);
+            Some((next, kept_waiting(next)))
+        }
+    };
+    munlock(at);
+    if let Some((next, _)) = since {
+        ready_here(next, locked);
+    }
+    if locked {
+        unlock();
+    }
+    if let Some((_, since)) = since
+        && since != 0
+    {
+        crate::watch::held(since);
+    }
+    since.is_some()
 }
 
 /// Take the lock `m` for the current fiber `me`, `depth` times, parking
@@ -5710,7 +5788,7 @@ unsafe fn acquire(m: *mut Monitor, me: *mut Fiber, depth: usize, locked: bool) {
             // Woken as the first of the queue: a fiber that came meanwhile
             // may hold the lock for a moment, which is no reason to go to
             // the back of the queue and park a second time.
-            if try_take(m, me) || spin_take(m, me) {
+            if take_turn(m, me) {
                 (*m).depth = depth;
                 return;
             }
@@ -5920,6 +5998,7 @@ unsafe fn enter_waiting(m: *mut Monitor, me: *mut Fiber) {
     // SAFETY: guaranteed by the caller.
     unsafe {
         (*me).lock_since.store(since, Ordering::Relaxed);
+        (*me).lost = 0;
         acquire(m, me, 1, locked);
         (*me).lock_since.store(0, Ordering::Relaxed);
     }
@@ -5946,6 +6025,11 @@ pub unsafe extern "C" fn dovy_rt_monitor_exit(obj: *mut u8) {
             // free for another fiber (chapter 33.4).
             let want = crate::record::turn_on(crate::record::RELEASE, obj);
             crate::record::result_on(crate::record::RELEASE, obj, 0, want);
+        }
+        // Read before the lock is free: only its owner can hand it over.
+        if !AtomicPtr::from_ptr(&raw mut (*m).queue).load(Ordering::Relaxed).is_null() && give_turn(m, me) {
+            let_go(me);
+            return;
         }
         owner(m).store(null_mut(), Ordering::SeqCst);
         if contended(m) {
@@ -6063,8 +6147,9 @@ pub unsafe extern "C" fn monitor_wait(obj: usize, key: u64, again: bool) -> *mut
         if recorded {
             crate::record::result_on(crate::record::RELEASE, named, 0, 0);
         }
-        owner(m).store(null_mut(), Ordering::SeqCst);
+        (*me).lost = 0;
         let woken = take_next(m);
+        owner(m).store(heir(woken), Ordering::SeqCst);
         // Cancelled since the look above, before `cond` said where this
         // fiber waits: whoever cancelled it found it nowhere, so it does
         // not wait.
@@ -6090,7 +6175,7 @@ pub unsafe extern "C" fn monitor_wait(obj: usize, key: u64, again: bool) -> *mut
         // Woken from the queue of the lock: take it again, without
         // queueing a second time behind a fiber that holds it for a
         // moment.
-        if try_take(m, me) || spin_take(m, me) {
+        if take_turn(m, me) {
             (*m).depth = depth;
         } else {
             if locked {

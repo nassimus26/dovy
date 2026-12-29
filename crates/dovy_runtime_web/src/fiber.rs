@@ -77,6 +77,8 @@ pub struct Fiber {
     saved: usize,
     started: bool,
     done: bool,
+    /// How many times it waited for the lock it waits for now.
+    lost: u32,
     parked: Park,
     waiter: *mut Fiber,
     /// Blocks being destroyed (chapter 10.12).
@@ -129,6 +131,7 @@ impl Fiber {
             saved: 0,
             started: true,
             done: false,
+            lost: 0,
             parked: Park::None,
             waiter: null_mut(),
             dying: Vec::new(),
@@ -1234,15 +1237,22 @@ fn monitor(obj: W) -> *mut Monitor {
     (obj + 16) as usize as *mut Monitor
 }
 
+/// How many times a fiber waits for a lock and finds it taken again before
+/// the lock is handed to it, as in the native runtime.
+const LOST_TURNS: u32 = 4;
+
 unsafe fn acquire(m: *mut Monitor, depth: u64) {
     // SAFETY: guaranteed by the caller: the lock of a live object.
     unsafe {
-        while (*m).owner != 0 {
+        let own = me() as usize as u64;
+        current().lost = 0;
+        while (*m).owner != 0 && (*m).owner != own {
             link(&raw mut (*m).queue, me());
             current().parked = Park::Lock;
             park();
+            current().lost += 1;
         }
-        (*m).owner = me() as usize as u64;
+        (*m).owner = own;
         (*m).depth = depth;
     }
 }
@@ -1256,7 +1266,19 @@ unsafe fn give_back(m: *mut Monitor, changed: bool) {
             take_all(&raw mut (*m).waiting).into_iter().for_each(wake);
         }
         if (*m).queue != 0 {
-            take_all(&raw mut (*m).queue).into_iter().for_each(wake);
+            let queue = take_all(&raw mut (*m).queue);
+            // Not where a fiber cannot leave the stack: the one that waits
+            // is below this one, and goes on after it.
+            let heir = queue.iter().position(|&f| (*f).lost >= LOST_TURNS && host::can_park());
+            match heir {
+                None => queue.into_iter().for_each(wake),
+                Some(i) => {
+                    (*m).owner = queue[i] as usize as u64;
+                    for (n, f) in queue.into_iter().enumerate() {
+                        if n == i { wake(f) } else { link(&raw mut (*m).queue, f) }
+                    }
+                }
+            }
         }
     }
 }
