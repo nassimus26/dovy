@@ -328,7 +328,7 @@ fun rankName(kind: Int): String = match kind {
 internal fun text(d: Datum): String = match d {
     Datum.Null -> ""
     Datum.I(v) -> "$v"
-    Datum.F(v) -> "$v"
+    Datum.F(v) -> floatText(v)
     Datum.S(v) -> v
     Datum.B(v) -> if v { "true" } else { "false" }
     Datum.P(v) -> packedText(v)
@@ -579,6 +579,14 @@ internal fun jsonMember(doc: Datum, key: Datum, asText: Bool): Result<Datum, Sql
     })
 }
 
+// Why `text` is no `double precision`: too large or too small, or no number.
+fun notFloat(text: String): SqlError {
+    if not text.contains("_") and text.trim().toFloat() != null {
+        return SqlError("\"$text\" is out of range for type double precision", "22003")
+    }
+    return SqlError("invalid input syntax for type double precision: \"$text\"", "22P02")
+}
+
 internal fun castTo(v: Datum, type: String): Result<Datum, SqlError> {
     if v.isNull {
         return Ok(Datum.Null)
@@ -604,7 +612,7 @@ internal fun castTo(v: Datum, type: String): Result<Datum, SqlError> {
             Datum.F(_) -> Ok(v)
             Datum.I(i) -> Ok(Datum.F(f64(i)))
             else -> {
-                let f = text(v).trim().toFloat() ?? return Err(SqlError("invalid input syntax for type double precision: \"${text(v)}\"", "22P02"))
+                let f = floatOf(text(v)) ?? return Err(notFloat(text(v)))
                 Ok(Datum.F(f))
             }
         }
@@ -2149,9 +2157,9 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
             ColumnType.Float -> match v {
                 Datum.F(_) -> Ok(v)
                 Datum.I(i) -> Ok(Datum.F(f64(i)))
-                Datum.S(s) -> match s.trim().toFloat() {
-                    null -> Err(SqlError("invalid input syntax for type double precision: \"$s\"", "22P02"))
-                    else -> Ok(Datum.F(s.trim().toFloat() ?? 0.0))
+                Datum.S(s) -> match floatOf(s) {
+                    null -> Err(notFloat(s))
+                    else -> Ok(Datum.F(floatOf(s) ?? 0.0))
                 }
                 else -> Err(SqlError("column \"${column.name}\" is of type double precision", "42804"))
             }

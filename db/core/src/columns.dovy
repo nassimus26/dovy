@@ -99,12 +99,67 @@ pub fun argInt(function: String, args: List<Datum>, i: Int): Result<Int, DbError
 pub fun argFloat(function: String, args: List<Datum>, i: Int): Result<f64, DbError> = match args[i] {
     Datum.F(v) -> Ok(v)
     Datum.I(v) -> Ok(f64(v))
-    Datum.S(v) -> match v.trim().toFloat() {
+    Datum.S(v) -> match floatOf(v) {
         null -> Err(argError(function, "argument ${i + 1} must be a number"))
-        else -> Ok(v.trim().toFloat() ?? 0.0)
+        else -> Ok(floatOf(v) ?? 0.0)
     }
     else -> Err(argError(function, "argument ${i + 1} must be a number"))
 }
+
+// The number a text holds, as PostgreSQL reads a `double precision`: also
+// `NaN` and `Infinity` in any case, `.5` and `5.`. Null for another text, and
+// for a number beyond what the type holds (`1e400`, `1e-400`).
+pub fun floatOf(text: String): f64? {
+    let t = text.trim()
+    if t.contains("_") {
+        return null
+    }
+    let f = t.toFloat()
+    if f != null {
+        return if beyondFloat(t, f) { null } else { f }
+    }
+    match t.lower() {
+        "nan" | "+nan" | "-nan" -> return 0.0 / 0.0
+        "infinity" | "+infinity" | "inf" | "+inf" -> return 1.0 / 0.0
+        "-infinity" | "-inf" -> return -1.0 / 0.0
+        else -> {}
+    }
+    // A point with digits on one side only.
+    let parts = t.split(".")
+    if parts.count != 2 {
+        return null
+    }
+    let before = parts[0]
+    let after = parts[1]
+    let bare = before == "" or before == "+" or before == "-"
+    let digit = after != "" and after.byteAt(0) >= 48 and after.byteAt(0) <= 57
+    if bare == digit {
+        let full = if bare { "${before}0.$after" } else { before + after }
+        let v = full.toFloat() ?? return null
+        return if beyondFloat(full, v) { null } else { v }
+    }
+    return null
+}
+
+// Whether the digits `text` were too large or too small for the `f` they gave.
+pub fun beyondFloat(text: String, f: f64): Bool {
+    if f != 0.0 {
+        return f.isInfinite
+    }
+    for b in text.bytes() {
+        if b == 101 or b == 69 {
+            return false
+        }
+        if b >= 49 and b <= 57 {
+            return true
+        }
+    }
+    return false
+}
+
+// A float as PostgreSQL writes it: `Infinity`, not `inf`, which clients read
+// as no number.
+pub fun floatText(f: f64): String = if f.isInfinite { if f > 0.0 { "Infinity" } else { "-Infinity" } } else { "$f" }
 
 // The operations of a transaction that tables need, from the engine's
 // own transactions (`Txn`) and from those of a shared `Database`.

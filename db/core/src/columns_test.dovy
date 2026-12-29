@@ -429,3 +429,19 @@ test "a chunk that says only not-a-number of its values is read" {
     assert not ChunkMeta(2, 1, 2, [Datum.F(6.0)], [nan]).mayHold(five, Datum.Null)
     assert not ChunkMeta(2, 1, 2, [Datum.Null], [Datum.Null]).mayHold(five, Datum.Null)
 }
+
+test "a text is read as a float the way PostgreSQL reads it" {
+    for t in ["NaN", " nan ", "+nan"] {
+        assert floatOf(t)?.isNaN == true, t
+    }
+    let read = [
+        "Infinity": "Infinity", "-inf": "-Infinity", "+Inf": "Infinity", ".5": "0.5", "-.5e1": "-5",
+        "5.": "5", "5.e3": "5000", "1e3": "1000", "0e999": "0", "0.0": "0",
+    ]
+    for (t, want) in read {
+        assert floatText(floatOf(t) ?? 9.0) == want, t
+    }
+    for t in ["", ".", "-", ".e3", "infin", "1_000", "1e400", "-1e400", "1e-400", "1..2", "0x"] {
+        assert floatOf(t) == null, t
+    }
+}
