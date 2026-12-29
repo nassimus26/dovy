@@ -1383,11 +1383,12 @@ fn owned_param(f: &Field) -> String {
 /// The use of `@Owned` on a type, under whatever name its package has in
 /// the file: one written `@security.Owned` must not go unseen.
 fn owned_annotation(decl: &SyntaxNode) -> Option<SyntaxNode> {
-    decl.children().filter(|n| n.kind() == ANNOTATION).find(|a| {
+    let written = decl.children().filter(|n| n.kind() == ANNOTATION).find(|a| {
         a.children()
             .find(|n| n.kind() == PATH)
             .is_some_and(|p| p.text().to_string().rsplit('.').next().map(str::trim) == Some("Owned"))
-    })
+    });
+    written.or_else(|| annotation_named(decl, "Owned"))
 }
 
 /// Whether the type `row` is `@Owned`.

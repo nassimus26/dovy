@@ -131,6 +131,10 @@ pub(crate) fn read_all(cx: &mut Cx) {
         let clauses = clauses_of(cx, &u, &params);
         cx.scope = outer;
         if !clauses.is_empty() {
+            let member = matches!(cx.hir.funcs[u.func.0 as usize].kind, FuncKind::Trait { .. });
+            if !member && crate::named::called(cx, u.file, &u.decl) {
+                cx.hir.called.insert(u.func);
+            }
             cx.hir.contracts.insert(u.func, clauses);
         }
     }
@@ -154,23 +158,22 @@ pub(crate) fn object_of(cx: &mut Cx, func: FuncId) -> Option<Param> {
 fn clauses_of(cx: &mut Cx, u: &Unread, params: &[Param]) -> Vec<Clause> {
     let mut out = Vec::new();
     let counted = cx.counted();
-    let foreign = crate::foreign::is_foreign_decl(&u.decl);
-    let changed = if foreign { None } else { crate::named::changes_calls(cx, u.file, &u.decl) };
     for node in u.decl.children().filter(|n| n.kind() == CONTRACT) {
         let ensures = node.first_token().is_some_and(|t| t.kind() == ENSURES_KW);
-        if !u.checked || changed.is_some() {
+        if !u.checked {
             let word = if ensures { "ensures" } else { "requires" };
             cx.error(
                 u.file,
                 node.text_range(),
-                match &changed {
-                    Some(a) => format!("`{word}` is not checked yet on a function with `@{}`", annotation_name(a)),
-                    None => {
-                        format!("`{word}` is checked for now only on a function with a body that the program calls")
-                    }
-                },
+                format!("`{word}` is checked for now only on a function with a body that the program calls"),
                 Some("write `require(...)` in the body (32.16)".into()),
             );
+            return Vec::new();
+        }
+        if !ensures && let Some(a) = crate::named::unasked(&u.decl) {
+            let what = format!("`@{}` leaves nothing that can meet a `requires`", annotation_name(&a));
+            let help = "the program does not call this function: test what it needs in its body";
+            cx.error(u.file, node.text_range(), what, Some(help.into()));
             return Vec::new();
         }
         if !ensures && shows_itself(cx, u) {

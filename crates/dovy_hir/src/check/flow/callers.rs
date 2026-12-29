@@ -266,6 +266,10 @@ impl Flow<'_, '_> {
     /// when it names anything else.
     pub(super) fn left_to_callers(&self, goal: Option<&Form>) -> Option<Vec<Form>> {
         let goal = goal.filter(|_| self.asks_callers && self.trying == 0 && self.st.live)?;
+        // What a predicate says is nothing a caller proves.
+        if goal.places().into_iter().any(|p| p >= self.places.len()) {
+            return None;
+        }
         let params = self.ck.own_params();
         let locals = &self.ck.body.locals;
         let given = |p: usize| match self.places[p].key {

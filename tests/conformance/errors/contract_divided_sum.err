@@ -12,25 +12,18 @@ error: a clause divides by a positive constant only
   |                                          ^^^^^^^^^^^
   |
 help: for now a clause compares sums of the function's integers, of the counts of its collections and of the `byteCount` of its strings, or a float with a constant, or asks whether a `Bool` is true, whether a name is null, and which variant or type it is, joined by `and`, `or` and `not` (32.16)
-error: `requires` is not checked yet on a function with `@Init`
-  --> contract_divided_sum.dovy:16:24
-   |
-16 | fun route(n: Int): Int requires n > 0 = n
-   |                        ^^^^^^^^^^^^^^
-   |
-help: write `require(...)` in the body (32.16)
 error: `even` requires `(a + b) % 2 == 0`, which never holds here: `a` is 1, `b` is 2
-  --> contract_divided_sum.dovy:19:11
+  --> contract_divided_sum.dovy:16:11
    |
-19 |     print(even(1, 2))
+16 |     print(even(1, 2))
    |           ^^^^^^^^^^
    |
 help: test the values before the call, or pass others
 error: `cAbs` requires `n > 0`, which never holds here: `n` is -1
-  --> contract_divided_sum.dovy:20:20
+  --> contract_divided_sum.dovy:17:20
    |
-20 |     print(unsafe { cAbs(-1) })
+17 |     print(unsafe { cAbs(-1) })
    |                    ^^^^^^^^
    |
 help: test the values before the call, or pass others
-error: could not compile `contract_divided_sum`: 5 errors
+error: could not compile `contract_divided_sum`: 4 errors

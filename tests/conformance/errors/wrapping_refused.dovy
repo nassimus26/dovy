@@ -2,8 +2,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 // What an annotation that wraps (chapter 13.6) cannot be written on: a
-// generic function when it keeps a value for each function, and what a
-// composed annotation cannot list.
+// generic function when it keeps a value for each function.
 
 annotation Counted on Function {
     comptime fun apply(target: FunctionDecl) = target.wrap { call ->
@@ -14,8 +13,6 @@ annotation Counted on Function {
 }
 
 annotation Note(text: String) on Type
-
-annotation Stored = [Counted, Repository]
 
 @Counted
 fun same<T>(x: T): T = x

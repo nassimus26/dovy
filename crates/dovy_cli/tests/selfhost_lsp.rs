@@ -1356,7 +1356,7 @@ fn fix_and_check_json_as_the_rust_compiler_gives_them() {
         "c_calls",
         "c_variadic",
         "call_mistakes",
-        "composed_routes",
+        "composed_built_in",
         "cpp_callbacks",
         "distributed",
         "generics",

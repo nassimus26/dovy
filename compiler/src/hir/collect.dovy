@@ -348,6 +348,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
     internal var backings: Map<Int, Backing> = [:]
     // Each builder with the type it builds.
     internal var builders: List<BuilderOf> = []
+    internal var beside: List<Beside> = []
     // Whether the members of a generated type are being declared: it
     // repeats the types of the fields of the type that asked for it, and a
     // condition where none is kept says nothing there (32.2).
@@ -470,7 +471,24 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
     // What is not compiled yet says so, with `NOT_YET` as its help.
     internal fun problem(file: Int, tree: Tree, node: Int, message: String, help: String = "") {
         let shown = if help == "" and message.endsWith(" is not compiled yet") then NOT_YET else help
-        program.problems.add(Problem(file, tree.starts[node], tree.ends[node], message, shown))
+        self.problemAt(file, tree.starts[node], tree.ends[node], message, shown)
+    }
+
+    // What a composed annotation brings is reported where it is used.
+    internal fun problemAt(file: Int, start: Int, end: Int, message: String, help: String) {
+        if file < files.count and file < written.count and start >= written[file] and files[file].hasBrought() {
+            let tree = files[file]
+            for d in tree.nodes(0) {
+                let at = if tree.kinds[d] == Kind.CONST_DECL then tree.child(d, Kind.NAME) else -1
+                if at >= 0 and tree.starts[d] <= start and end <= tree.ends[d] and isBroughtPlace(tree.textOf(at)) {
+                    let place = tree.textOf(at).split("_")
+                    let used = place.count - 2
+                    program.problems.add(Problem(file, place[used].toInt() ?? start, place[used + 1].toInt() ?? end, message, help))
+                    return
+                }
+            }
+        }
+        program.problems.add(Problem(file, start, end, message, help))
     }
 
     // The files in the order every phase reads them: the prelude first.
@@ -1349,18 +1367,9 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
     // `@Builder` on the type `id` declared at `decl`: its builder, a value
     // type declared next to it.
     fun declareBuilder(file: Int, tree: Tree, decl: Int, id: Int) {
-        let builder = builderOf(tree, decl) ?? return
-        if builder.refused != "" {
-            problem(file, tree, builder.at, "${builder.refused} is not compiled yet")
-        }
-        if builder.text == "" {
-            return
-        }
+        let name = nameOf(tree, decl) ?? return
+        let builder = beside.filter({ b -> b.file == file and b.on == name }).first ?? return
         let written = parse(builder.text)
-        if written.errors.count > 0 {
-            problem(file, tree, builder.at, "`@Builder` on this type is not compiled yet")
-            return
-        }
         for node in written.nodes(0) {
             if written.kinds[node] == Kind.VALUE_DECL {
                 let b = declareAdt(file, written, node, AdtKind.Value)
@@ -1434,7 +1443,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                     topFunction(file, tree, decl)
                 } else if kind == Kind.CONST_DECL {
                     let at = tree.child(decl, Kind.NAME)
-                    if at < 0 or not declare(file, tree, tree.textOf(at), at) {
+                    if at < 0 or isBroughtPlace(tree.textOf(at)) or not declare(file, tree, tree.textOf(at), at) {
                         continue
                     }
                     let written = writtenType(tree, decl)
@@ -2506,7 +2515,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         let tree = written.tree
         let node = written.node
         let def = program.traits[id]
-        self.note(file, tree, node, ON_TRAIT, id, 0, "Type")
+        self.note(file, tree, node, ON_TRAIT, id, 0, "Trait")
         scope = def.generics
         scope.add(def.selfParam)
         inTrait = id
@@ -4666,6 +4675,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         resolveBounds()
         self.readClauses()
         self.resolvePredicates()
+        self.shareContracts()
         self.inheritContracts()
         self.inheritConds()
         resolveDefaults()
@@ -4813,19 +4823,20 @@ pub fun collect(files: List<Tree>): Program = collectProject(files, Layout())
 pub fun collectProject(files: List<Tree>, layout: Layout): Program {
     // What `@When` leaves out of this build (chapter 12.7).
     let kept = withoutExcluded(files, buildOf(layout))
-    let g = withGeneratedFor(kept.files, schemaOf(layout.migrations))
+    let g = withGeneratedFor(kept.files, schemaOf(layout.migrations), layout.packages)
     let c = Collector(g.files, layout)
     c.written = writtenLengths(files)
     c.prelude = c.pkgs.declared[c.pkgs.prelude]
     c.inheritedKeys = g.inheritedKeys
-    c.program.declared = g.declared
+    g.tell(c.program)
+    c.beside = g.beside
     c.inheritedTrees = g.inheritedTrees
     addWhenProblems(c, kept)
     // The problems found in `@Repository` traits come first.
     var i = 0
     while i < g.errors.count {
         let e = g.errors[i]
-        c.program.problems.add(Problem(g.errorFiles[i], e.start, e.end, e.message))
+        c.problemAt(g.errorFiles[i], e.start, e.end, e.message, "")
         i += 1
     }
     c.run()

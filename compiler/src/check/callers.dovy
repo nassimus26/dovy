@@ -245,7 +245,8 @@ internal fun leftToCallers(known: Known, goal: Form?, each: List<Linear?>): List
         if known.prove(p).proved {
             continue
         }
-        if not placesIn(p).all({ n -> each[n] != null }) {
+        // What a predicate says is nothing a caller proves.
+        if not placesIn(p).all({ n -> n < each.count and each[n] != null }) {
             return null
         }
         out.add(saidWith(p, all) ?? return null)

@@ -268,48 +268,40 @@ internal value FactGives(ann: Int, file: Int, tree: Tree, call: Int, params: Lis
 // neither what a function is called with nor who calls it.
 const BESIDE: List<String> = ["Gives", "Deprecated", "Inline", "NoInline", "Cold", "NoAlloc", "NoFail", "NoSuspend", "Requires", "Unwrapped", "Experimental"]
 
-// Those beside which a function has a `requires` or an `ensures` (32.6):
-// what checks the code of the function, or says how it is compiled.
-const COMPILED: List<String> = ["AsWritten", "Binds", "Consumes", "Hot", "Live", "MustUse", "NoCopy", "NoCount", "Optimize", "ParksLocked", "Suppress"]
+// The functions that the processor, a failure or the heap calls (23.8), with
+// no caller that could meet a `requires`.
+const UNASKED: List<String> = ["Interrupt", "PanicHandler", "Allocate", "Deallocate"]
 
-// Those of a route (24.5): the call that a controller makes for a request
-// tests the `requires` first (`webclauses.dovy`), and an `@HttpClient` is
-// called by the program.
-const ROUTED: List<String> = ["Get", "Post", "Put", "Patch", "Delete", "Produces", "Auth", "Allow", "Public"]
+// Those that code the compiler writes calls with what it was given: a call
+// where a predicate of a `requires` is not known runs it (32.7), since the
+// program has no place to test it before.
+const CALLED_BY_CODE: List<String> = ["Init", "Destroy", "Provides", "BeforeInsert", "BeforeUpdate", "BeforeWrite", "Query", "Mutation", "Subscription", "Field", "Op", "OpImpl", "OpGrad"]
 
-// `@On` gives the function to a topic as a value, which checks its
-// `requires` on entry, and C calls the gate of an `@Export` (`gates.dovy`).
-const ENTERED: List<String> = ["On", "Export"]
+// The first annotation of `decl` whose name is in `of`, or -1.
+fun annotationIn(tree: Tree, decl: Int, of: List<String>): Int {
+    for a in tree.nodes(decl) {
+        if tree.kinds[a] == Kind.ANNOTATION and of.contains(annotationName(tree, a)) {
+            return a
+        }
+    }
+    return -1
+}
 
-// The method around the transaction has the same clauses as its body
-// (`tx.dovy`).
-const TRANSACTIONAL = "Transactional"
+// The annotation of `decl` by which nothing that calls it can be asked for a
+// `requires`, or -1.
+internal fun unasked(tree: Tree, decl: Int): Int = annotationIn(tree, decl, UNASKED)
 
 extend Collector {
-    // The first annotation of `decl` that may change what it is called with,
-    // or who calls it, or -1. One that wraps the function, `@Timed`, does
-    // not: the function around it has the same clauses (`wrap.dovy`).
-    internal fun changesCalls(file: Int, tree: Tree, decl: Int): Int {
-        for a in tree.nodes(decl) {
-            if tree.kinds[a] == Kind.ANNOTATION {
-                let name = annotationName(tree, a)
-                // Another language calls an export through code of its own.
-                let s = pkgs.scopeOfFile(file)
-                if name == "Export" and s >= 0 and (pkgs.scopes[s].pythonModule or pkgs.scopes[s].javaModule) {
-                    return a
-                }
-                if not BESIDE.contains(name) and not COMPILED.contains(name) and not ROUTED.contains(name) and not ENTERED.contains(name) and name != TRANSACTIONAL and not self.wrapsHere(file, name) {
-                    return a
-                }
-            }
+    // Whether code that the compiler writes calls `decl`, for one of its
+    // annotations. An `@Export` is called by Python or by Java through a
+    // function of their module, and by C through its gate (`gates.dovy`).
+    internal fun calledByCode(file: Int, tree: Tree, decl: Int): Bool {
+        if annotationIn(tree, decl, CALLED_BY_CODE) >= 0 {
+            return true
         }
-        return -1
-    }
-
-    // Whether `@name` in this file is an annotation that wraps functions.
-    fun wrapsHere(file: Int, name: String): Bool {
-        let got = lookup(file, "@$name") ?? return false
-        return name != "View" and got.kind == ANNOTATION and applies.any({ a -> a.ann == got.id and a.isWrap })
+        let s = pkgs.scopeOfFile(file)
+        let inModule = s >= 0 and (pkgs.scopes[s].pythonModule or pkgs.scopes[s].javaModule)
+        return inModule and annotationIn(tree, decl, ["Export"]) >= 0
     }
 
     // `fact Paid on Order depends total`: the names first.

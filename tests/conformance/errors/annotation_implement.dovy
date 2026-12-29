@@ -1,0 +1,76 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What an annotation on a trait refuses is said at the method, and what is
+// wrong in the annotation itself at its code (13.6).
+
+annotation Rpc(service: String) on Trait {
+    comptime fun apply(target: TraitDecl) = target.implement { method ->
+        if not method.returnType.isResult {
+            method.error("an RPC method must return a `Result`")
+        } else {
+            quote { return Err(Gone($service)) }
+        }
+    }
+}
+
+value Gone(service: String) : Error {
+    get message = "$service is gone"
+}
+
+@Rpc("billing")
+trait Billing {
+    fun charge(cents: Int): Result<Int>
+    fun total(): Int
+    get currency: String
+}
+
+annotation Silent on Trait {
+    comptime fun apply(target: TraitDecl) {
+        target.implement { method -> method.name }
+    }
+}
+
+@Silent
+trait Quiet {
+    fun a(): Int
+}
+
+annotation Odd on Trait {
+    comptime fun apply(target: TraitDecl) {
+        target.implement(component = "yes") { method -> quote { 1 } }
+        while true { }
+    }
+}
+
+@Odd
+trait One {
+    fun a(): Int
+}
+
+annotation Two on Trait {
+    comptime fun apply(target: TraitDecl) {
+        for m in target.methods {
+            if m.annotation<Missing>() != null { m.error("never") }
+        }
+    }
+}
+
+@Two
+trait Other {
+    fun a(): Int
+}
+
+// The code does not fit the method.
+annotation Text on Trait {
+    comptime fun apply(target: TraitDecl) = target.implement { method -> quote { "text" } }
+}
+
+@Text
+trait Number {
+    fun a(): Int
+}
+
+fun main() {
+    print(BillingImpl().total())
+}

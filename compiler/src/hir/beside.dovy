@@ -1,0 +1,169 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What the functions written beside another take from its `requires`
+// (chapter 32.6): the derivatives of a `@Differentiable` function (27.8),
+// the launcher of a `@Kernel` and the `twiceOn` of an `@Op` (27.7) are
+// called in its place, and the variants of a kernel and the implementations
+// of an operation run where it would. It follows
+// crates/dovy_hir/src/contracts/beside.rs of the compiler written in Rust.
+
+import syntax.{Tree, Kind}
+
+// What a derivative is named after its function and `__`, before the
+// parameters it is by.
+const DERIVATIVES: List<String> =
+    ["vjpSized", "vjp", "jvp", "grad", "valueAndGrad", "valueAndStep", "jacobian"]
+
+// Whether `name` is `sq__grad`, `sq__vjp_0` and so on for `sq`.
+fun isDerivative(name: String, of: String): Bool {
+    if not name.startsWith("${of}__") {
+        return false
+    }
+    let rest = name.drop(of.byteCount + 2)
+    for d in DERIVATIVES {
+        if rest.startsWith(d) {
+            for c in rest.drop(d.byteCount).chars() {
+                if c != '_' and not c.isDigit {
+                    return false
+                }
+            }
+            return true
+        }
+    }
+    return false
+}
+
+extend Collector {
+    internal fun shareContracts() {
+        let all = program.contracts.keys.sorted().filter { f -> self.asksCallers(f) }
+        for f in all {
+            self.ownRefused(f)
+        }
+        for f in all {
+            if program.funcs[f].kind != FuncKind.Free or not self.asksCallers(f) {
+                continue
+            }
+            let spot = funcSpots[f] ?? continue
+            let name = program.funcs[f].name
+            for (n, item) in self.namesOf(spot.file).items {
+                if item.kind == FUNC and isDerivative(n, name) {
+                    self.giveClauses(f, item.id, 0)
+                }
+            }
+            let tree = spot.tree
+            if isKernelDecl(tree, spot.node) {
+                let g = self.freeHere(spot.file, launcherName(name))
+                if g >= 0 {
+                    self.launched(f, g, spot)
+                }
+            } else if annotatedWith(tree, spot.node, "Op") {
+                let g = self.freeHere(spot.file, "${name}On")
+                if g >= 0 {
+                    self.giveClauses(f, g, 0)
+                }
+            } else {
+                continue
+            }
+            for d in tree.nodes(0) {
+                if tree.kinds[d] == Kind.FUN_DECL and standsFor(tree, d) == name {
+                    let g = self.freeHere(spot.file, kernelNameOf(tree, d))
+                    if g >= 0 {
+                        self.giveClauses(f, g, 0)
+                        program.called.add(g)
+                    }
+                }
+            }
+        }
+    }
+
+    // Whether `f` has a `requires`.
+    fun asksCallers(f: Int): Bool = (program.contracts[f] ?? []).any { c -> not c.ensures }
+
+    // The function `name` of `file`, or -1.
+    fun freeHere(file: Int, name: String): Int {
+        let item = self.namesOf(file).items[name] ?? return -1
+        return if item.kind == FUNC then item.id else -1
+    }
+
+    // The clauses of `f` also hold for the calls of `g`, whose parameters
+    // are those of `f` after the first `skipped`.
+    fun giveClauses(f: Int, g: Int, skipped: Int) {
+        var all = program.contracts[g] ?? []
+        for c in program.contracts[f] ?? [] {
+            if c.ensures {
+                continue
+            }
+            if skipped == 0 {
+                all.add(c)
+                continue
+            }
+            let named =
+                c.named.map { n -> if n.param < 0 then n else n.copy(param = n.param - skipped) }
+            let calls = c.calls.map { k ->
+                let args =
+                    k.args.map { a -> if a.param < 0 then a else a.copy(param = a.param - skipped) }
+                let moved = ClauseCall(k.name, k.node, k.start, k.end, args)
+                moved.file = k.file
+                moved.func = k.func
+                moved.of = k.of
+                moved.isRead = true
+                moved
+            }
+            all.add(Clause(c.ensures, c.text, c.start, c.end, named, c.said, c.form, calls, c.sums))
+        }
+        program.contracts[g] = all
+    }
+
+    // The launcher `g` of the kernel `f`, which is given everything but the
+    // `Thread`.
+    fun launched(f: Int, g: Int, at: Spot) {
+        for c in program.contracts[f] ?? [] {
+            if not c.ensures and (
+                c.named.any({ n -> n.param == 0 }) or c.calls.any(
+                    { k -> k.args.any { a -> a.param == 0 } },
+                )
+            ) {
+                program.problems.add(
+                    Problem(
+                        at.file,
+                        c.start,
+                        c.end,
+                        "the `requires` of a kernel is met by its launch, which knows no `Thread`",
+                        "test what one thread needs in the body",
+                    ),
+                )
+                program.contracts.remove(f)
+                return
+            }
+        }
+        self.giveClauses(f, g, 1)
+    }
+
+    // A variant of a kernel, and an implementation or the derivative of an
+    // operation, writes no `requires` of its own: its callers name the
+    // kernel or the operation.
+    fun ownRefused(f: Int) {
+        let spot = funcSpots[f] ?? return
+        let base = standsFor(spot.tree, spot.node)
+        if base == "" {
+            return
+        }
+        let all = program.contracts[f] ?? return
+        for c in all {
+            if not c.ensures {
+                program.problems.add(
+                    Problem(
+                        spot.file,
+                        c.start,
+                        c.end,
+                        "`${program.funcs[f].name}` takes the `requires` of `$base`, and cannot write one",
+                        "write it on `$base`, so that every caller meets it",
+                    ),
+                )
+                break
+            }
+        }
+        program.contracts[f] = all.filter { c -> c.ensures }
+    }
+}

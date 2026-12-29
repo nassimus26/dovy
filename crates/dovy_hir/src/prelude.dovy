@@ -7007,8 +7007,61 @@ pub annotation MustUse on Function, Type
 pub annotation Data on Type
 
 /// Generate a builder: `T.builder()`, one method per header field, then
-/// `build()` (chapter 4.8).
-pub annotation Builder on Type
+/// `build()` (chapter 4.8). The builder is a value holding each header
+/// field, a required one as `T?` until it is set.
+pub annotation Builder on Type {
+    comptime fun apply(target: TypeDecl) {
+        let fields = target.constructor.params
+        let args = if target.typeArgs.isEmpty { quote { } } else { quote { <${target.typeArgs.map { a -> quote { $a } }.join(", ")}> } }
+        let slots = fields.map { f ->
+            if f.hasDefault {
+                quote { __${f.name}: ${f.type} = ${f.default} }
+            } else if f.type.isNullable {
+                quote {
+                    __${f.name}: ${f.type} = null,
+                    __has_${f.name}: Bool = false
+                }
+            } else {
+                quote { __${f.name}: ${f.type.orNull} = null }
+            }
+        }
+        target.addDeclaration(quote {
+            ${target.constructor.visibility} value ${target.name}Builder${target.typeParams}(
+                ${slots.join(",\n")}
+            ) {
+                $(fields.map { f ->
+                    if f.hasDefault or not f.type.isNullable {
+                        quote { pub fun ${f.name}(value: ${f.type}): ${target.name}Builder$args = self.copy(__${f.name} = value) }
+                    } else {
+                        quote { pub fun ${f.name}(value: ${f.type}): ${target.name}Builder$args = self.copy(__${f.name} = value, __has_${f.name} = true) }
+                    }
+                })
+                pub fun build(): Result<${target.asType}, BuildError> {
+                    $(fields.filter { f -> not f.hasDefault }.map { f ->
+                        if f.type.isNullable {
+                            quote {
+                                if not __has_${f.name} {
+                                    return Err(BuildError.MissingField("${f.name}"))
+                                }
+                            }
+                        } else {
+                            quote {
+                                let __v_${f.name} = __${f.name}
+                                if __v_${f.name} == null {
+                                    return Err(BuildError.MissingField("${f.name}"))
+                                }
+                            }
+                        }
+                    })
+                    return Ok(${target.name}($(fields.map { f ->
+                        if f.hasDefault or f.type.isNullable { quote { ${f.name} = __${f.name} } } else { quote { ${f.name} = __v_${f.name} } }
+                    })))
+                }
+            }
+        })
+        target.addStaticMethod(quote { ${target.constructor.visibility} fun builder(): ${target.name}Builder$args = ${target.name}Builder() })
+    }
+}
 
 /// Keep lists of a value type as one list per field: `@Soa value P(...)`
 /// declares `PSoa`, a growable list of `P` whose columns are its public
@@ -7027,6 +7080,10 @@ pub enum BuildError : Error {
 /// What kind of type `T` is, in a function that reflects on it:
 /// `T.kind` (chapter 13.5).
 pub enum TypeKind { Value, Class, Enum, Trait, Primitive, Tuple, Function, Nullable }
+
+/// What a statement or an expression is, in an annotation that reads the
+/// body of a function: `code.kind` (chapter 13.9).
+pub enum CodeKind { Call, Literal, Name, Field, Index, Operator, Lambda, Async, Await, Try, Loop, If, Match, Return, Jump, Let, Assign, Unsafe }
 
 /// Who may use a field, in a function that reflects on it:
 /// `field.visibility` (chapter 13.5). `Pub` is as visible as its type.

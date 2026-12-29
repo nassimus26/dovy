@@ -1,0 +1,15 @@
+start size 3
+3
+`start` requires `isFull(self)`
+ana
+`trimmed` ensures `result.owner.byteCount > 0`: result.owner.byteCount is 0
+`opened` requires `balance >= 0`: balance is -5
+1
+1
+`over` requires `low >= 0`: low is -1
+`findByOwner` requires `owner.byteCount > 0`: owner.byteCount is 0
+Dto(id=3, name=ana)
+`toDto` requires `u.id > 0`: u.id is 0
+`user` requires `id > 0`: id is 0
+tick
+tick

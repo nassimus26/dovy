@@ -1,0 +1,74 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The derivatives of a function ask what the function does (27.8, 32.6).
+
+import math.diff.{grad, jvp, valueAndGrad}
+import tensor.{Tensor, vector}
+
+fun isSmall(n: Int): Bool = n < 5
+
+@Differentiable
+fun power(x: f64, n: Int): f64
+    requires n > 0
+    requires isSmall(n)
+    ensures result >= 0.0
+{
+    var y = x
+    for i in 1..<n {
+        y = y * x
+    }
+    return y
+}
+
+@Differentiable
+fun twice(x: f64, n: Int): f64
+    requires n > 0
+    requires isSmall(n)
+{
+    return power(x, n) * 2.0
+}
+
+value Line(w: Tensor<f64>, k: f64)
+
+@Differentiable
+fun sum(p: Line, n: Int): f64
+    requires n > 0
+{
+    var y = p.k
+    for i in 1..n {
+        y = y * 2.0
+    }
+    return (p.w * y).sum().item()
+}
+
+@Differentiable
+fun ratio(x: f64, k: f64): f64
+    requires k > 0.0
+{
+    return x * x / k
+}
+
+fun why<T>(f: () -> T) {
+    match catchFailure({ f() }) {
+        Ok(_)  -> print("done")
+        Err(e) -> print(e.message)
+    }
+}
+
+fun main() {
+    let n = "2".toInt() ?? 1
+    let zero = n - 2
+    let none = f64(zero)
+    if isSmall(n) and isSmall(zero) {
+        print(grad(power, wrt = (0))(3.0, n))
+        print(grad(twice, wrt = (0))(3.0, n))
+        why { grad(power, wrt = (0))(3.0, zero) }
+    }
+    let p = Line(vector([1.0, 2.0]), 3.0)
+    print(grad(sum, wrt = (0))(p, n))
+    why { grad(sum, wrt = (0))(p, zero) }
+    print(jvp(ratio)(2.0, 1.0, 1.0, 0.0))
+    print(valueAndGrad(ratio)(2.0, 1.0))
+    why { jvp(ratio)(2.0, none, 1.0, 0.0) }
+}

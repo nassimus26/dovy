@@ -1,0 +1,8 @@
+6
+12
+`power` requires `n > 0`: n is 0
+Line(w=Tensor[2]([12, 12]), k=12)
+`sum` requires `n > 0`: n is 0
+(4, 4)
+(4, (4, -4))
+`ratio` requires `k > 0.0`: k is 0

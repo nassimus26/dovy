@@ -961,6 +961,16 @@ pub fun halve(x: f64): Result<f64> {
 
 value Invalid(pub message: String) : Error
 
+fun isEven(n: Int): Bool = n % 2 == 0
+
+@Export
+pub fun half(n: Int): Int
+    requires n > 0
+    requires isEven(n)
+{
+    return n / 2
+}
+
 @Export
 pub fun greet(name: String, greeting: String = "Hello", times: Int = 1, end: String? = "!"): String {
     var s = ""
@@ -987,9 +997,9 @@ print(f.tokenize("a b c"))
 print(f.add(2, b=3))
 s = f.Span(1, 4)
 print(f.widen(s, 2), f.widen(s, 2) == f.Span(-1, 6), hash(s) == hash(f.Span(1, 4)))
-print(f.first([7, 8]), f.halve(3))
+print(f.first([7, 8]), f.halve(3), f.half(4))
 print(f.greet("Ada"), "|", f.greet("Ada", "Hi"), "|", f.greet("Ada", times=2), "|", f.greet(name="Bo", end=None), "|", f.greet("Cy", "Yo", 1, "?"))
-for call in [lambda: f.halve(-1.0), lambda: f.add("x", 1), lambda: f.add(1), lambda: f.first([]), lambda: f.add(1, 2, 3), lambda: f.greet()]:
+for call in [lambda: f.halve(-1.0), lambda: f.half(0), lambda: f.half(3), lambda: f.add("x", 1), lambda: f.add(1), lambda: f.first([]), lambda: f.add(1, 2, 3), lambda: f.greet()]:
     try:
         call()
     except Exception as e:
@@ -1013,7 +1023,7 @@ print(sorted(totals))
     assert!(run.status.success(), "{}", text(&run.stderr));
     assert_eq!(
         text(&run.stdout),
-        "['a', 'b', 'c']\n5\nSpan(start=-1, end=6) True True\n7 1.5\nHello, Ada! | Hi, Ada! | Hello, Ada! Hello, Ada! | Hello, Bo | Yo, Cy?\nRuntimeError negative\n\
+        "['a', 'b', 'c']\n5\nSpan(start=-1, end=6) True True\n7 1.5 2\nHello, Ada! | Hi, Ada! | Hello, Ada! Hello, Ada! | Hello, Bo | Yo, Cy?\nRuntimeError negative\nRuntimeError `half` requires `n > 0`: n is 0\nRuntimeError `half` requires `isEven(n)`\n\
          TypeError add(): the argument `a` must be Int\nTypeError add() is missing the argument `b`\n\
          RuntimeError index out of range\nTypeError add() takes 2 arguments (3 given)\nTypeError greet() is missing the argument `name`\nimmutable\n\
          [4950, 5050, 5150, 5250]\n"

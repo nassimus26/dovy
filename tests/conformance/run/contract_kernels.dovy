@@ -1,0 +1,63 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The launch of a kernel and the call of an operation on a device ask what
+// the kernel or the operation does (27.7, 32.6), as do its variants.
+
+import gpu.{Device, GpuSlice, Thread}
+
+fun isEven(n: Int): Bool = n % 2 == 0
+
+@Kernel
+fun scale(thread: Thread, a: Int, x: GpuSlice<Int>)
+    requires a > 0
+    requires isEven(a)
+{
+    let i = thread.global.x
+    x[i] = a * x[i]
+}
+
+@Kernel(variantOf = "scale", on = "Cpu")
+fun scaleCpu(thread: Thread, a: Int, x: GpuSlice<Int>) {
+    let i = thread.global.x
+    x[i] = a * x[i] + 100 / a
+}
+
+@Op
+fun times(x: f64, n: Int): f64
+    requires n > 0
+{
+    return x * f64(n)
+}
+
+@OpImpl(of = "times", on = "Cpu")
+fun timesCpu(x: f64, n: Int): f64 {
+    return x * f64(n) + f64(1 / n)
+}
+
+@OpGrad(of = "times")
+fun timesGrad(x: f64, n: Int, dy: f64): (f64, Int) {
+    return (dy * f64(n), 0)
+}
+
+fun why<T>(f: () -> T) {
+    match catchFailure({ f() }) {
+        Ok(_)  -> print("done")
+        Err(e) -> print(e.message)
+    }
+}
+
+fun main(): Result<Unit> {
+    let dev = Device.cpu()
+    let x = dev.upload([1, 2, 3])?
+    let two = "2".toInt() ?? 0
+    let zero = two - 2
+    if isEven(two) and isEven(zero) {
+        launchScale(two, x.slice, on = dev, threads = 3, block = 1)?
+        print(x.download()?)
+        why { launchScale(zero, x.slice, on = dev, threads = 3, block = 1) }
+    }
+    print(timesOn(2.0, 1, on = dev))
+    why { timesOn(2.0, zero, on = dev) }
+    return Ok(())
+}

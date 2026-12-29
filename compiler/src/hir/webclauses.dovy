@@ -3,26 +3,59 @@
 
 // The `requires` of a controller's route (chapters 24.5 and 32.6). Its call
 // is made for a request, so what breaks a clause is told in a 400, as what
-// breaks a constraint is, and the route is not called. It follows
+// breaks a constraint is, and the route is not called. A field of a
+// `@GraphQL` class answers with an error at its path in the same way. It follows
 // crates/dovy_hir/src/web_clauses.rs of the compiler written in Rust.
 
 import syntax.{Kind}
 
+// The text of `c`, inside a string of the code that is written.
+fun quotedClause(c: Clause): String =
+    c.text.replace("\\", "\\\\").replace("\"", "\\\"").replace("\$", "\\\$")
+
 extend Collector {
-    // Gives the controller `id` a method that says which `requires` of the
-    // route `f`, its method `name`, the values read from a request break:
-    // the first, since one may rest on those before it. The method's name,
-    // or "", and that of the method which calls the route.
-    internal fun routeAsks(id: Int, file: Int, name: String, f: Int): (String, String) {
-        let spot = funcSpots[f] ?? return ("", name)
+    // The `requires` that `f` writes.
+    fun askedBy(f: Int): List<Clause> {
+        let spot = funcSpots[f] ?? return []
         // Those of a trait's member name its parameters: a call checks them.
         let tree = spot.tree
         if not tree.nodes(spot.node).any(
             { n -> tree.kinds[n] == Kind.CONTRACT and tree.token(n, Kind.REQUIRES_KW) >= 0 },
         ) {
+            return []
+        }
+        return (program.contracts[f] ?? []).filter { c -> not c.ensures }
+    }
+
+    // Gives the `@GraphQL` class `id` a method that says which `requires` of
+    // its field `name`, the method `f`, the arguments of a request break:
+    // the first, since one may rest on those before it. The method's name,
+    // or "".
+    internal fun fieldAsks(id: Int, file: Int, name: String, f: Int, gql: String): String {
+        let clauses = self.askedBy(f)
+        if clauses.isEmpty {
+            return ""
+        }
+        var tests = ""
+        for c in clauses {
+            tests += "    if not (${c.text}) {\n        return $gql.GraphQLFailure(\"must meet `${quotedClause(c)}`\", __path)\n    }\n"
+        }
+        let method = "__gql_asks_$name"
+        var params = program.funcs[f].params.map { p -> "${p.name}: ${self.shownType(p.ty)}" }
+        params.add("__path: String")
+        self.addMember(id, file, method, "fun $method(${params.join(", ")}): $gql.GraphQLFailure? {\n$tests    return null\n}\n", false)
+        return method
+    }
+
+    // Gives the controller `id` a method that says which `requires` of the
+    // route `f`, its method `name`, the values read from a request break:
+    // the first, since one may rest on those before it. The method's name,
+    // or "", and that of the method which calls the route.
+    internal fun routeAsks(id: Int, file: Int, name: String, f: Int): (String, String) {
+        let clauses = self.askedBy(f)
+        if clauses.isEmpty {
             return ("", name)
         }
-        let clauses = (program.contracts[f] ?? return ("", name)).filter { c -> not c.ensures }
         let params = program.funcs[f].params
         let violation = self.validationCall(file, "Violation")
         if violation == "" {
@@ -48,7 +81,7 @@ extend Collector {
             let given = of.toList().filter { i -> i >= 0 }
             let one = if given.count == 1 then given[0] else -1
             let path = if one >= 0 and one < params.count then params[one].name else ""
-            let said = c.text.replace("\\", "\\\\").replace("\"", "\\\"").replace("\$", "\\\$")
+            let said = quotedClause(c)
             tests += "    if not (${c.text}) {\n        return [$violation(\"$path\", \"must meet `$said`\", \"requires\")]\n    }\n"
         }
         let asks = params.map({ p -> "${p.name}: ${self.shownType(p.ty)}" }).join(", ")

@@ -14,6 +14,16 @@ pub value HttpRequest(
 @Builder
 class Box<T>(pub item: T, pub count: Int = 1)
 
+// A field of a function type, and one that gives something that may be null.
+@Builder
+class Filter(pub name: String, pub keep: (Int) -> Bool, pub label: (Int) -> String? = { _ -> null }, pub seen: ((Int) -> Unit)?)
+
+// Its constructor is private to it, and so is its builder.
+@Builder
+pub(read) value Token(id: Int, note: String = "none") {
+    pub static fun numbered(id: Int): Token? = Token.builder().id(id).build().ok()
+}
+
 fun main() {
     let b = HttpRequest.builder().url("https://example.com/api")
     let r = b.note(null).build()
@@ -26,4 +36,14 @@ fun main() {
         Ok(x) -> print(x.count)
         Err(e) -> print(e)
     }
+    match Filter.builder().name("even").keep({ n -> n % 2 == 0 }).seen(null).build() {
+        Ok(f) -> print("${f.name}: ${[1, 2, 3, 4].filter { n -> f.keep(n) }} ${f.label(1) ?? "-"}")
+        Err(e) -> print(e)
+    }
+    print(Filter.builder().name("odd"))
+    match Filter.builder().name("none").build() {
+        Ok(_) -> print("?")
+        Err(e) -> print(e)
+    }
+    print(Token.numbered(4))
 }

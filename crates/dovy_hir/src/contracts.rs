@@ -8,6 +8,7 @@
 //! its floats, which `conds.rs` makes integers of. `check/contract.rs`
 //! says it of the arguments of a call and of what a `return` gives.
 
+pub(crate) mod beside;
 pub mod compat;
 pub(crate) mod fields;
 pub(crate) mod kinds;

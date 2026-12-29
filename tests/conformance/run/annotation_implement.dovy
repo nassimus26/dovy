@@ -1,0 +1,128 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// An annotation that implements the trait it is written on (13.6):
+// `target.implement { method -> quote { ... } }` gives each method without
+// a body the code its declaration asks for, in a class named after the
+// trait.
+
+annotation Get(path: String, cached: Bool = false) on Function
+
+// What a client sends through: here, a function that shows the call.
+@Component
+class Wire() {
+    pub fun send(service: String, path: String, args: List<String>): Result<String> =
+        if path == "/broken" then Err(Down(service)) else Ok("$service$path(${args.join(", ")})")
+}
+
+value Down(service: String) : Error {
+    get message = "$service is down"
+}
+
+annotation Client(service: String) on Trait {
+    comptime fun apply(target: TraitDecl) {
+        target.implement(fields = quote { wire: Wire }, component = true) { method ->
+            let path = method.annotation<Get>()?.path ?? "/${method.name}"
+            let args = method.params.map { p -> quote { "${p.name}=" + ${p.name}.show() } }
+            if not method.returnType.isResult {
+                method.error("a call over the network can fail: return a `Result`")
+            }
+            if method.annotation<Get>()?.cached ?? false {
+                quote { return wire.send($service, "cache:$path", [$(args)]) }
+            } else {
+                quote {
+                    let sent: List<String> = [$(args)]
+                    return wire.send($service, $path, sent)
+                }
+            }
+        }
+    }
+}
+
+@Client("users")
+trait Users {
+    @Get("/users/find")
+    fun find(id: Int): Result<String>
+
+    @Get(path = "/users/all", cached = true)
+    fun all(): Result<String>
+
+    fun rename(id: Int, to: String): Result<String>
+
+    @Get("/broken")
+    fun broken(): Result<String>
+
+    // It has a body: it stays as written.
+    fun first(): Result<String> = find(1)
+}
+
+@Component
+class Page(users: any Users) {
+    pub fun show(): Result<String> = users.find(7)
+}
+
+// The form with `=`, on a trait with type parameters.
+annotation Empty on Trait {
+    comptime fun apply(target: TraitDecl) = target.implement { method ->
+        if method.returnType.isNullable { quote { null } } else if method.returnType == "Int" { quote { 0 } } else { quote { fail("${target.name}.${method.name} is not there") } }
+    }
+}
+
+@Empty
+trait Store<K: Show, V> {
+    fun get(key: K): V?
+    mut fun put(key: K, value: V)
+    fun count(): Int
+}
+
+// What it makes can be replaced by hand; a composed one does the same.
+annotation Quiet = [Empty]
+
+@Quiet
+trait Log {
+    fun size(): Int
+}
+
+class LogImpl() : Log {
+    pub fun size(): Int = 12
+}
+
+// More than one class, and a list of the methods.
+annotation Listed on Trait {
+    comptime fun apply(target: TraitDecl) {
+        let own = target.methods.filter { m -> m.visibility == Visibility.Private or m.params.isEmpty }
+        for m in own {
+            target.addDeclaration(quote { fun ${target.name}_${m.name}(): String = "${m.name}: ${m.returnType}" })
+        }
+        if target.kind == Trait {
+            target.warning("`${target.name}` has ${own.count} methods")
+        }
+    }
+}
+
+@Listed
+trait Shape {
+    fun area(): f64
+    fun sides(): Int
+}
+
+fun main(): Result<Unit> {
+    let users: any Users = UsersImpl(Wire())
+    print(users.find(3)?)
+    print(users.all()?)
+    print(users.rename(4, "Ada")?)
+    print(users.first()?)
+    print(users.broken())
+    print(wire<Page>().show()?)
+    let store = StoreImpl<Int, String>()
+    print(store.get(1))
+    print(store.count())
+    match catchFailure({ store.put(1, "one") }) {
+        Ok(_) -> print("?")
+        Err(f) -> print(f.message)
+    }
+    print(LogImpl().size())
+    print(Shape_area())
+    print(Shape_sides())
+    return Ok(())
+}

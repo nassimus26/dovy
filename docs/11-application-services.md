@@ -1396,7 +1396,9 @@ annotation Service = [Component, Transactional, Timed, Traced]
 class OrderService(repo: OrderRepository) { ... }
 ```
 
-A composed annotation also carries what a route needs, and its arguments go to its parts: after `annotation CsvGet(path: String) = [Get(path), Produces(Format.Csv), Timed]`, the method marked `@CsvGet("/export")` is a `GET` route answered in CSV and timed. The methods of an `@HttpClient` trait take `@Get` and the other verbs directly.
+A composed annotation also carries what a route needs, and its arguments go to its parts: after `annotation CsvGet(path: String) = [Get(path), Produces(Format.Csv), Timed]`, the method marked `@CsvGet("/export")` is a `GET` route answered in CSV and timed.
+
+The annotations that write code go in one as well: `annotation Entity(table: String) = [Table(table), Derive(Json), Builder]` makes a type a table, gives it JSON and a builder with `@Entity("todos")`, and `annotation Admins = [Auth(role = "admin")]` names a rule once for many routes.
 
 There are no pointcut expressions: an aspect only reaches code that names it, directly or through a composed annotation, and the editor lists every wrapper of a function.
 

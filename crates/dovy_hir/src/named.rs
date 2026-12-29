@@ -757,51 +757,45 @@ const BESIDE: &[&str] = &[
     "Experimental",
 ];
 
-/// Those beside which a function has a `requires` or an `ensures` (32.6):
-/// what checks the code of the function, or says how it is compiled.
-const COMPILED: &[&str] = &[
-    "AsWritten",
-    "Binds",
-    "Consumes",
-    "Hot",
-    "Live",
-    "MustUse",
-    "NoCopy",
-    "NoCount",
-    "Optimize",
-    "ParksLocked",
-    "Suppress",
+/// The functions that the processor, a failure or the heap calls (23.8),
+/// with no caller that could meet a `requires`.
+const UNASKED: &[&str] = &["Interrupt", "PanicHandler", "Allocate", "Deallocate"];
+
+/// Those that code the compiler writes calls with what it was given: a call
+/// where a predicate of a `requires` is not known runs it (32.7), since the
+/// program has no place to test it before.
+const CALLED: &[&str] = &[
+    "Init",
+    "Destroy",
+    "Provides",
+    "BeforeInsert",
+    "BeforeUpdate",
+    "BeforeWrite",
+    "Query",
+    "Mutation",
+    "Subscription",
+    "Field",
+    "Op",
+    "OpImpl",
+    "OpGrad",
 ];
 
-/// Those of a route (24.5): the call that a controller makes for a request
-/// tests the `requires` first (`web_clauses.rs`), and an `@HttpClient` is
-/// called by the program.
-const ROUTED: &[&str] = &["Get", "Post", "Put", "Patch", "Delete", "Produces", "Auth", "Allow", "Public"];
+fn has_annotation(decl: &SyntaxNode, of: &[&str]) -> Option<SyntaxNode> {
+    decl.children().filter(|n| n.kind() == ANNOTATION).find(|a| of.contains(&annotation_name(a).as_str()))
+}
 
-/// `@On` gives the function to a topic as a value, which checks its
-/// `requires` on entry, and C calls the gate of an `@Export` (`gates.rs`).
-const ENTERED: &[&str] = &["On", "Export"];
+/// The annotation of `decl` by which nothing that calls it can be asked for
+/// a `requires`.
+pub(crate) fn unasked(decl: &SyntaxNode) -> Option<SyntaxNode> {
+    has_annotation(decl, UNASKED)
+}
 
-/// The method around the transaction has the same clauses as its body
-/// (`tx.rs`).
-const TRANSACTIONAL: &[&str] = &["Transactional"];
-
-/// The first annotation of `decl` that may change what it is called with, or
-/// who calls it. One that wraps the function, `@Timed`, does not: the
-/// function around it has the same clauses (`wrap.rs`).
-pub(crate) fn changes_calls(cx: &Cx, file: usize, decl: &SyntaxNode) -> Option<SyntaxNode> {
-    decl.children().filter(|n| n.kind() == ANNOTATION).find(|a| {
-        let name = annotation_name(a);
-        let wraps = || match cx.lookup(file, &format!("@{name}")) {
-            Some(crate::collect::Item::Annotation(id)) => name != "View" && crate::wrap::wraps(cx, id),
-            _ => false,
-        };
-        // Another language calls an export through code of its own.
-        let foreign = name == "Export" && (cx.pkgs.in_python_module(file) || cx.pkgs.in_java_module(file));
-        foreign
-            || ![BESIDE, COMPILED, ROUTED, ENTERED, TRANSACTIONAL].iter().any(|of| of.contains(&name.as_str()))
-                && !wraps()
-    })
+/// Whether code that the compiler writes calls `decl`, for one of its
+/// annotations. An `@Export` is called by Python or by Java through a
+/// function of their module, and by C through its gate (`gates.rs`).
+pub(crate) fn called(cx: &Cx, file: usize, decl: &SyntaxNode) -> bool {
+    let module = cx.pkgs.in_python_module(file) || cx.pkgs.in_java_module(file);
+    has_annotation(decl, CALLED).is_some() || module && has_annotation(decl, &["Export"]).is_some()
 }
 
 /// The facts a function's signature names, noted for the function `id`.

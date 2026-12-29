@@ -6889,7 +6889,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 error(nameAt, "`$name` is an enum", nameAt + name.byteCount, enumHelp(item.id))
                 return errorExpr(start, end)
             }
-            if ck.cx.isReadOnly(item.id) and selfAdt != item.id and not ck.cx.testsSee(file, item.id) {
+            if ck.cx.isReadOnly(item.id) and selfAdt != item.id and not ck.cx.buildsAdt(selfAdt, item.id) and not ck.cx.testsSee(file, item.id) {
                 error(nameAt, "`$name` is `pub(read)`, so only `$name` itself can make one", nameAt + name.byteCount, "use one of its static functions")
             }
             return finishCall(adef.ctor, -1, args, start, end, expect)
@@ -8905,7 +8905,6 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         var callee = f
         var callTargs = targs
         if self.foundLate(f) {
-            self.refuseReflective(f, start, end)
             if not self.expandMember(f, targs, start, end) {
                 return errorExpr(start, end)
             }
@@ -8914,7 +8913,6 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             if x == -1 {
                 return errorExpr(start, end)
             }
-            self.refuseReflective(f, start, end)
             if x >= 0 {
                 let why = ck.leftOut(x)
                 if why != null {
@@ -8930,8 +8928,8 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         self.holdArguments(f, receiver, written.items, written.places)
         let isAfter = callee == f and self.ensuredByCaller(f)
         var held: Pledge? = null
-        if isAfter or (callee == f and self.hasClause(f, false)) {
-            written = self.pledge(f, receiver, written, inf, start, end)
+        if isAfter or self.hasClause(callee, false) {
+            written = self.pledge(callee, receiver, written, inf, start, end)
             // The statement that checks what it requires was made last.
             held = pledges[inoutPre[inoutPre.count - 1].a]
         }
