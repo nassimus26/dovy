@@ -506,6 +506,9 @@ class Slots(internal let count: Int) : Closeable {
     }
 }
 
+const MOST_TABLES = 100
+const MOST_INSTANCES = 200
+
 /// A running component, with its own memory. It stays on the fiber that
 /// started it, as any plain object does, and takes one call at a time.
 pub class Instance(let component: Component, let served: List<Served>, let limits: Limits) : Closeable {
@@ -548,7 +551,9 @@ pub class Instance(let component: Component, let served: List<Served>, let limit
         account.context = context
         account.system = system
         unsafe {
-            wasmtime_store_limiter(store, i64(-1), i64(max(limits.memory / 8, 1024)), i64(-1), i64(-1), i64(-1))
+            // A table's elements take 8 bytes each, and an instance some for
+            // each of its functions: together about as much as the memory.
+            wasmtime_store_limiter(store, i64(-1), i64(max(limits.memory / 8 / MOST_TABLES, 10_000)), i64(MOST_INSTANCES), i64(MOST_TABLES), i64(-1))
             use linker = Linker(wasmtime_component_linker_new(component.engine.at) ?? fail("no linker"))
             lend(linker.at, system != null)
             if trapMissing {
@@ -649,6 +654,11 @@ pub class Instance(let component: Component, let served: List<Served>, let limit
             ended = "it ended itself, with the status $status"
             return Err(WasmError(Problem.Exit, "the component ended itself, with the status $status"))
         }
+        let why = account.system?.stopped
+        if why != null {
+            ended = why
+            return Err(WasmError(Problem.Trap, why))
+        }
         let e = unsafe { error.read() }
         if e == null {
             ended = null
@@ -678,9 +688,11 @@ pub class Instance(let component: Component, let served: List<Served>, let limit
                     account.asked = null
                     answer(s)
                     account.answered = true
-                    if account.system?.exited != null {
+                    if account.system?.exited != null or account.system?.stopped != null {
                         return
                     }
+                    // A guest that only calls the host takes few steps.
+                    checkCancelled()
                     continue
                 }
                 checkCancelled()

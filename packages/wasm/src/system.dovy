@@ -48,6 +48,8 @@ internal const RESOURCES: List<(String, String, Int)> = [
 ]
 
 const CHUNK = 65536
+// What a component gets of random bytes at once.
+const MOST_RANDOM = 1 << 20
 
 // What a handle of the guest stands for.
 enum Thing {
@@ -62,10 +64,32 @@ enum Thing {
 
 class Input(internal let data: Bytes, internal let file: fs.File?, internal var at: Int)
 class Output(internal let write: (Bytes) -> Result<Unit, IoError>)
-class Names(internal let folder: String, internal let names: List<String>, internal var at: Int = 0)
+class Names(internal let folder: Node, internal let names: List<String>, internal var at: Int = 0)
 
-// A file or a folder that is open. `file` is null for a folder.
-class Node(internal let path: String, internal let file: fs.File?, internal let writable: Bool)
+// A file or a folder that is open. `file` is null for a folder. It is
+// `parts` below the folder `root` that was granted, and is looked for from
+// there each time: since it was opened, the component may have moved the
+// folders on the way, and a link to where they were.
+class Node(
+    internal let root: String,
+    internal let parts: List<String>,
+    internal let file: fs.File?,
+    internal let writable: Bool,
+) {
+    internal get path: String = if parts.isEmpty { root } else { fs.join(root, parts.join("/")) }
+
+    // The path, once no link is on the way.
+    internal fun whole(): Result<String, IoError> {
+        var at = root
+        for p in parts {
+            at = fs.join(at, p)
+            if fs.isLink(at) {
+                return Err(IoError(IoErrorKind.LinkLoop, at))
+            }
+        }
+        return Ok(at)
+    }
+}
 
 /// The end of a component that calls `exit`.
 internal class System(let wasi: Wasi) {
@@ -73,6 +97,8 @@ internal class System(let wasi: Wasi) {
     var last: Int = 0
     // The status it ended itself with.
     internal var exited: Int? = null
+    // Why it is stopped, when it asks for what it can't be given.
+    internal var stopped: String? = null
 
     fun give(kind: Int, t: Thing): Value {
         last += 1
@@ -135,7 +161,7 @@ internal class System(let wasi: Wasi) {
             }
             "wasi:io/streams" -> stream(name)
             "wasi:filesystem/preopens" -> { _ ->
-                Value.List(wasi.folders.map { f -> Value.Tuple([give(descriptor, Thing.Opened(Node(f.path, null, f.writable))), Value.String(f.name)]) })
+                Value.List(wasi.folders.map { f -> Value.Tuple([give(descriptor, Thing.Opened(Node(f.path, [], null, f.writable))), Value.String(f.name)]) })
             }
             "wasi:filesystem/types" -> files(name)
             _ -> null
@@ -170,7 +196,13 @@ internal class System(let wasi: Wasi) {
     }
 
     fun random(name: String): ((List<Value>) -> Value?)? = match name {
-        "get-random-bytes" -> { a -> Value.Bytes(crypto.random(small(a[0]))) }
+        "get-random-bytes" -> { a ->
+            let n = small(a[0])
+            if n > MOST_RANDOM {
+                stopped = "it asked for $n random bytes at once"
+            }
+            Value.Bytes(crypto.random(if n > MOST_RANDOM then 0 else n))
+        }
         "get-random-u64" -> { _ -> number() }
         _ -> null
     }
@@ -199,9 +231,8 @@ internal class System(let wasi: Wasi) {
         match thing(v) {
             Thing.Input(s) -> {
                 let n = min(max, CHUNK)
-                let end = min(s.at + n, s.data.count)
                 let f = s.file
-                let b = if f != null { f.readBytesAt(s.at, n)? } else { s.data.slice(s.at, end) }
+                let b = if f != null { bytesOf(f, s.at, n)? } else { s.data.slice(s.at, s.at + min(n, s.data.count - s.at)) }
                 s.at += b.count
                 return Ok(b)
             }
@@ -282,30 +313,30 @@ internal class System(let wasi: Wasi) {
         "[method]descriptor.get-type" -> { a -> Value.Ok(kindOfNode(node(a[0]).file == null)) }
         "[method]descriptor.read" -> { a -> answered {
             let f = opened(node(a[0]))?
-            let b = f.readBytesAt(small(a[2]), min(small(a[1]), CHUNK))?
+            let b = bytesOf(f, small(a[2]), min(small(a[1]), CHUNK))?
             Ok(Value.Tuple([Value.Bytes(b), Value.Bool(b.count == 0)]))
         } }
         "[method]descriptor.write" -> { a -> answered {
             let b = a[1].asBytes() ?? fail("no bytes")
             let f = changed(node(a[0]))?
-            f.writeBytesAt(small(a[2]), b)?
+            placed(f, small(a[2]), b)?
             Ok(Value.Int(b.count))
         } }
         "[method]descriptor.read-directory" -> { a -> answered {
             let n = node(a[0])
-            Ok(give(entries, Thing.Entries(Names(n.path, fs.list(n.path)?))))
+            Ok(give(entries, Thing.Entries(Names(n, fs.list(n.whole()?)?))))
         } }
         "[method]directory-entry-stream.read-directory-entry" -> { a -> Value.Ok(Value.Option(nextEntry(a[0]))) }
-        "[method]descriptor.stat" -> { a -> answered { statOf(node(a[0]).path) } }
-        "[method]descriptor.stat-at" -> { a -> answered { statOf(within(node(a[0]), a[2], false)?) } }
+        "[method]descriptor.stat" -> { a -> answered { statOf(node(a[0]).whole()?) } }
+        "[method]descriptor.stat-at" -> { a -> answered { statOf(pathOf(node(a[0]), a[2])?) } }
         "[method]descriptor.open-at" -> { a -> answered { Ok(give(descriptor, Thing.Opened(openAt(node(a[0]), a[2], a[3], a[4])?))) } }
-        "[method]descriptor.create-directory-at" -> { a -> done { fs.createDir(within(node(a[0]), a[1], true)?) } }
-        "[method]descriptor.remove-directory-at" -> { a -> done { fs.removeDir(within(node(a[0]), a[1], true)?) } }
-        "[method]descriptor.unlink-file-at" -> { a -> done { fs.remove(within(node(a[0]), a[1], true)?) } }
-        "[method]descriptor.rename-at" -> { a -> done { fs.rename(within(node(a[0]), a[1], true)?, within(node(a[2]), a[3], true)?) } }
+        "[method]descriptor.create-directory-at" -> { a -> done { fs.createDir(entry(node(a[0]), a[1])?) } }
+        "[method]descriptor.remove-directory-at" -> { a -> done { fs.removeDir(entry(node(a[0]), a[1])?) } }
+        "[method]descriptor.unlink-file-at" -> { a -> done { fs.remove(entry(node(a[0]), a[1])?) } }
+        "[method]descriptor.rename-at" -> { a -> done { fs.rename(entry(node(a[0]), a[1])?, entry(node(a[2]), a[3])?) } }
         "[method]descriptor.is-same-object" -> { a -> Value.Bool(node(a[0]).path == node(a[1]).path) }
         "[method]descriptor.metadata-hash" -> { a -> Value.Ok(hashOf(node(a[0]).path)) }
-        "[method]descriptor.metadata-hash-at" -> { a -> answered { Ok(hashOf(within(node(a[0]), a[2], false)?)) } }
+        "[method]descriptor.metadata-hash-at" -> { a -> answered { Ok(hashOf(pathOf(node(a[0]), a[2])?)) } }
         "[method]descriptor.readlink-at" -> { _ -> codeOf("invalid") }
         "[method]descriptor.set-size" -> { _ -> codeOf("unsupported") }
         "[method]descriptor.set-times" -> { _ -> codeOf("unsupported") }
@@ -319,7 +350,7 @@ internal class System(let wasi: Wasi) {
     fun writer(f: fs.File, from: Int): Value {
         var at = from
         return give(output, Thing.Output(Output({ b ->
-            f.writeBytesAt(at, b)?
+            placed(f, at, b)?
             at += b.count
             Ok(())
         })))
@@ -333,7 +364,7 @@ internal class System(let wasi: Wasi) {
                 }
                 s.at += 1
                 let name = s.names[s.at - 1]
-                return Value.Record([("type", kindOfNode(fs.isDirectory(fs.join(s.folder, name)))), ("name", Value.String(name))])
+                return Value.Record([("type", kindOfNode(fs.isDirectory(fs.join(s.folder.path, name)))), ("name", Value.String(name))])
             }
             _ -> return null
         }
@@ -418,18 +449,29 @@ fun hashOf(path: String): Value {
     return Value.Record([("lower", Value.Int(h.readI64(0) & LARGEST)), ("upper", Value.Int(h.readI64(8) & LARGEST))])
 }
 
-// Where `path` is on the computer, for the open folder `n`. It never leaves
-// the folder: `..` may not go above it, and a link is refused, wherever it
-// leads.
-fun within(n: Node, path: Value, change: Bool): Result<String, IoError> {
+// A place in a file that no file reaches reads as its end.
+fun bytesOf(f: fs.File, at: Int, n: Int): Result<Bytes, IoError> = if at > LARGEST - n { Ok(Bytes.of([])) } else { f.readBytesAt(at, n) }
+
+fun placed(f: fs.File, at: Int, b: Bytes): Result<Unit, IoError> {
+    if at > LARGEST - b.count {
+        return Err(IoError(IoErrorKind.Other, "a place that no file reaches"))
+    }
+    return f.writeBytesAt(at, b)
+}
+
+// Where `path` is, for the open folder `n`; the answer has no file. It never
+// leaves the folder: `..` may not go above it, and a link is refused,
+// wherever it leads.
+fun within(n: Node, path: Value, change: Bool): Result<Node, IoError> {
     let text = path.asString() ?? ""
-    let refused: Result<String, IoError> = Err(IoError(IoErrorKind.PermissionDenied, text))
+    let refused: Result<Node, IoError> = Err(IoError(IoErrorKind.PermissionDenied, text))
     if n.file != null {
         return Err(IoError(IoErrorKind.NotADirectory, text))
     }
     if change and not n.writable or text.startsWith("/") {
         return refused
     }
+    let base = n.whole()?
     var parts: List<String> = []
     for p in text.split("/") {
         if p == ".." {
@@ -443,12 +485,26 @@ fun within(n: Node, path: Value, change: Bool): Result<String, IoError> {
                 return refused
             }
             parts.add(p)
-            if fs.isLink(fs.join(n.path, parts.join("/"))) {
+            if fs.isLink(fs.join(base, parts.join("/"))) {
                 return Err(IoError(IoErrorKind.LinkLoop, text))
             }
         }
     }
-    return Ok(if parts.isEmpty { n.path } else { fs.join(n.path, parts.join("/")) })
+    var all = n.parts
+    all.addAll(parts)
+    return Ok(Node(n.root, all, null, n.writable))
+}
+
+fun pathOf(n: Node, path: Value): Result<String, IoError> {
+    let at = within(n, path, false)?
+    return Ok(at.path)
+}
+
+// The path of what is made, removed or moved, which is never the open
+// folder itself: its name belongs to the folder that holds it.
+fun entry(n: Node, path: Value): Result<String, IoError> {
+    let at = within(n, path, true)?
+    return if at.parts.count == n.parts.count { Err(IoError(IoErrorKind.LinkLoop, at.path)) } else { Ok(at.path) }
 }
 
 fun openAt(n: Node, path: Value, how: Value, flags: Value): Result<Node, IoError> {
@@ -459,10 +515,11 @@ fun openAt(n: Node, path: Value, how: Value, flags: Value): Result<Node, IoError
     let writes = wants(flags, "write")
     let creates = wants(how, "create")
     let cuts = wants(how, "truncate")
-    let at = within(n, path, writes or creates or cuts)?
+    let to = within(n, path, writes or creates or cuts)?
+    let at = to.path
     let there = fs.exists(at)
     if fs.isDirectory(at) {
-        return if creates and wants(how, "exclusive") { Err(IoError(IoErrorKind.AlreadyExists, at)) } else { Ok(Node(at, null, n.writable)) }
+        return if creates and wants(how, "exclusive") { Err(IoError(IoErrorKind.AlreadyExists, at)) } else { Ok(to) }
     }
     if wants(how, "directory") {
         return Err(IoError(if there { IoErrorKind.NotADirectory } else { IoErrorKind.NotFound }, at))
@@ -476,5 +533,5 @@ fun openAt(n: Node, path: Value, how: Value, flags: Value): Result<Node, IoError
     if cuts and there {
         fs.writeBytes(at, Bytes.of([]))?
     }
-    return Ok(Node(at, if writes or creates { fs.File.update(at)? } else { fs.File.open(at)? }, writes))
+    return Ok(Node(to.root, to.parts, if writes or creates { fs.File.update(at)? } else { fs.File.open(at)? }, writes))
 }
