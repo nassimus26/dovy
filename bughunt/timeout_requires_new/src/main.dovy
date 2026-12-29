@@ -1,0 +1,63 @@
+// 24.6, 11.4: `place` is one transaction, and `audit`, inside it, another. A
+// `timeout` stops `place`: then no row of it may stay, and nothing may be left
+// open. When the time runs out while `audit` gives its connection back, the
+// transaction of `place` is forgotten: it stays open in the database, with its
+// locks, and the row `after`, written next, is kept without the row `outer`.
+import postgres.{Config, Pool, connect}
+import sql.{Database, DbError, SqlValue}
+
+fun need<R>(r: Result<R, DbError>): R = match r {
+    Ok(v) -> v
+    Err(e) -> fail(e.message)
+}
+
+class Orders(db: Database) {
+    fun put(i: Int, kind: String): Result<Unit, DbError> {
+        db.execute("insert into t (a, kind) values (?, ?)", [SqlValue.Integer(i), SqlValue.Text(kind)])?
+        return Ok(())
+    }
+
+    @Transactional(propagation = Propagation.RequiresNew)
+    pub fun audit(i: Int): Result<Int> {
+        put(i, "apart")?
+        return Ok(1)
+    }
+
+    @Transactional
+    pub fun place(i: Int): Result<Int> {
+        put(i, "outer")?
+        let n = audit(i)?
+        put(i, "after")?
+        return Ok(n)
+    }
+}
+
+fun main() {
+    let config = need(Config.url("postgres://postgres:x@127.0.0.1:5545/postgres?sslmode=disable"))
+    let pool = Pool(config, size = 4)
+    let admin = need(connect(config))
+    need(admin.execute("drop table if exists t"))
+    need(admin.execute("create table t (a int, kind text)"))
+    var open = 0
+    for i in 0..<150 {
+        let db = pool.database()
+        // One takes about 70 ms with the slow connection.
+        let r = timeout(Duration((i % 75 + 5) * 1000000)) { Orders(db).place(i) }
+        if r != null {
+            match r {
+                Ok(_) -> {}
+                Err(e) -> print("$i: ${e.message}")
+            }
+        }
+        let rows = need(admin.query("select kind from t where a = ? order by kind", [SqlValue.Integer(i)])).rows
+        if r == null and rows.count > 1 {
+            print("$i, stopped, left $rows")
+        }
+        let now = need(admin.query("select 1 from pg_stat_activity where state = 'idle in transaction'", [])).rows.count
+        if now > open {
+            print("$i, stopped: ${r == null}, left a transaction open")
+            open = now
+        }
+    }
+    print("transactions left open: $open")
+}

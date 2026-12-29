@@ -19,12 +19,12 @@ The random programs are made by `fuzz.py`, `effects.py`, `parks.py`, `copies.py`
 
 | # | Bug | How serious | Area |
 |---|---|---|---|
-| 1 | A function that parks runs under an object lock when it is handed on | High | effects and locks (11.6, 34.9) |
-| 2 | A cycle that is closed by the last use of an object is never collected, and its `close()` never runs | High | memory (10.5, 10.12, 10.15) |
-| 3 | `dovy check --compatibility` does not see the members that a public type has from one that is not public | High | compatibility (33.5) |
-| 4 | `dovy check --compatibility` says nothing of a trait method that is given a default body | High | compatibility (33.5, 2.14) |
-| 5 | A recorded run holds a `@Hidden` setting that is given as an option of the command line | High | recorded runs (33.4, 24.3) |
-| 6 | A cancellation cuts the `close()` of a `use` block in the middle, when the block ends normally | Medium | cleanup and cancellation (10.12, 11.4) |
+| 1 | A cancellation cuts the `close()` of a `use` block in the middle: a stopped transaction stays open, and part of it is kept | High | cleanup, cancellation and transactions (10.12, 11.4, 24.6) |
+| 2 | A function that parks runs under an object lock when it is handed on | High | effects and locks (11.6, 34.9) |
+| 3 | A cycle that is closed by the last use of an object is never collected, and its `close()` never runs | High | memory (10.5, 10.12, 10.15) |
+| 4 | `dovy check --compatibility` does not see the members that a public type has from one that is not public | High | compatibility (33.5) |
+| 5 | `dovy check --compatibility` says nothing of a trait method that is given a default body | High | compatibility (33.5, 2.14) |
+| 6 | A recorded run holds a `@Hidden` setting that is given as an option of the command line | High | recorded runs (33.4, 24.3) |
 | 7 | A kept `() -> Unit` can never be called under an object lock, because of a lambda of the prelude | Medium | effects and locks (11.6) |
 | 8 | `dovy check --compatibility` misses what a public type does through a private one: `close`, `show`, `compare`, an iterator | Medium | compatibility and effects (33.5, 11.6) |
 | 9 | `@NoCopy` refuses the use of what `List.generate`, `sorted`, `sortedBy` or `toList` give | Medium | `@NoCopy` and costs (33.1) |
@@ -81,209 +81,9 @@ The random programs are made by `fuzz.py`, `effects.py`, `parks.py`, `copies.py`
 
 Also fixed: `@NoCount` refused a function that makes a map and returns it, `[:]` and `Map()` alike, on `566bebc37` ([bughunt/no_count_map_made.dovy](bughunt/no_count_map_made.dovy)); it runs on `eeb364108`.
 
-## 1. A function that parks runs under an object lock when it is handed on
+## 1. A cancellation cuts the `close()` of a `use` block in the middle: a stopped transaction stays open, and part of it is kept
 
-**How serious:** High. The proof that rules out this kind of deadlock at compile time has a hole. **Commit:** `2ed0fec9f`, `12e2526d6` and `a14047768`. **Compilers:** both, dev and release.
-
-[bughunt/lock_given_through.dovy](bughunt/lock_given_through.dovy):
-
-```kotlin
-// 11.6, 34.9: a call that may park under an object lock is refused. `nap`
-// reaches the locked method through `hand`, and nothing is said.
-shared class Store(var n: Int = 0) {
-    pub fun change(f: () -> Unit) {
-        f()
-        n += 1
-    }
-}
-
-fun nap() {
-    sleep(1ms)
-    print("slept under the lock")
-}
-
-fun hand(s: Store, f: () -> Unit) {
-    s.change(f)
-}
-
-fun main() {
-    hand(Store(), nap)
-}
-```
-
-**Command:** `dovy run bughunt/lock_given_through.dovy`
-
-**Expected:** the error that `Store().change(nap)` gives when it is written directly: ``` `Store.change` holds the lock of `Store` while it runs this lambda, and `nap` may park (nap → `sleep`) ```.
-
-**Real:** accepted; it prints `slept under the lock`. The same with a lambda, through a method, a generic function or two functions, with a nullable function (`let g = f ?? return`), and with `locked(s, s) { f() }`. The lock-order proof (`handA(a) { -> b.up() }` in one fiber, the reverse in another) and `@NoSuspend` do follow a function that is handed on.
-
-## 2. A cycle that is closed by the last use of an object is never collected, and its `close()` never runs
-
-**How serious:** High. Found with the moves that `@NoCount` rests on; already there on 27 December. The memory is never given back: 6.4 MB for 100,000 calls of `open` in a release build, 0 for `kept`. A program that runs for long grows until it ends. **Commit:** `63beba8c1`. **Compilers:** both, dev and release.
-
-[bughunt/cycle_never_closed.dovy](bughunt/cycle_never_closed.dovy):
-
-```kotlin
-// 10.5, 10.12, 10.15: `s` is last used where it is given to its own handler,
-// which moves it there. Nothing lets go of it after that, so the collector
-// never looks at the two objects: they stay, and `close()` never runs.
-class Session(pub let id: Int, pub var handler: Handler? = null) : Closeable {
-    pub fun close() {
-        print("close $id")
-    }
-}
-
-class Handler(pub let session: Session)
-
-fun open(id: Int) {
-    let s = Session(id)
-    s.handler = Handler(s)
-}
-
-fun kept(id: Int) {
-    let s = Session(id)
-    s.handler = Handler(s)
-    print("opened ${s.id}")
-}
-
-fun main() {
-    open(1)
-    open(2)
-    kept(3)
-    print("end")
-}
-```
-
-**Command:** `DOVY_CHECK_LEAKS=1 dovy run bughunt/cycle_never_closed.dovy`
-
-**Expected:** `close 1`, `close 2` and `close 3`, and nothing left. 10.12: the collector runs "when the program ends", and "Garbage cycles close first, then free".
-
-**Real:** only `close 3`, then `leak check: 4 block(s) not freed`. `open` and `kept` differ by one line that reads `s` after the cycle is made. The same with `v.next = v`, `v.all = [v]` and `v.byId[1] = v` as the last use of `v`; not with a method, `v.link(v)`.
-
-**Where:** the last use of `s` moves it into `Handler(s)`, so no count goes down after the cycle is closed, and only a release that leaves a count makes an object a candidate for the collector.
-
-## 3. `dovy check --compatibility` does not see the members that a public type has from one that is not public
-
-**How serious:** High. A breaking change is said to be none, so `dovy release` would give it a minor version, and callers stop compiling. **Commit:** `63beba8c1`. **Compilers:** both.
-
-[bughunt/compatibility_inherited/old.dovy](bughunt/compatibility_inherited/old.dovy):
-
-```kotlin
-// 33.5: a client uses `Circle.sides`, declared by a class that is not `pub`.
-open class Shape {
-    pub fun sides(): Int = 0
-}
-
-pub class Circle : Shape() {}
-```
-
-[bughunt/compatibility_inherited/new.dovy](bughunt/compatibility_inherited/new.dovy):
-
-```kotlin
-open class Shape {
-}
-
-pub class Circle : Shape() {}
-```
-
-[bughunt/compatibility_inherited/client.dovy](bughunt/compatibility_inherited/client.dovy):
-
-```kotlin
-import lib
-
-fun main() {
-    print(lib.Circle().sides())
-}
-```
-
-**Command:** `bughunt/tools/compatibility.sh bughunt/compatibility_inherited dovy`
-
-**Expected:** `breaking`, `Circle.sides` removed. 33.5: "Every `pub` and `protected` declaration under `src/`" is compared, "types and their members", and "A declaration removed or with another signature is breaking".
-
-**Real:** "no breaking change since v1.0.0"; the client then has ``error: `Circle` has no member `sides` ``. The same for the members of a private type that a public function gives or a public field holds (`lib.f().k()`), when a public value can no longer be a key of a map or cross to a task because of a private type inside it, when the inherited method may now park, and when a `pub trait` has a parent trait that is not `pub` whose method loses its default body: every implementation stops compiling.
-
-## 4. `dovy check --compatibility` says nothing of a trait method that is given a default body
-
-**How serious:** High. A breaking change is said to be none, as above. The contrary, a default body that is lost, is reported since `2ed0fec9f`. **Commit:** `63beba8c1`. **Compilers:** both.
-
-[bughunt/compatibility_default_added/old.dovy](bughunt/compatibility_default_added/old.dovy):
-
-```kotlin
-// 33.5, 2.14: a trait's method is given a default body.
-pub trait Shape {
-    fun sides(): Int
-}
-```
-
-[bughunt/compatibility_default_added/new.dovy](bughunt/compatibility_default_added/new.dovy):
-
-```kotlin
-pub trait Shape {
-    fun sides(): Int = 0
-}
-```
-
-[bughunt/compatibility_default_added/client.dovy](bughunt/compatibility_default_added/client.dovy):
-
-```kotlin
-import lib
-
-class Square : lib.Shape {
-    pub fun sides(): Int = 4
-}
-
-fun main() {
-    print(Square().sides())
-}
-```
-
-**Command:** `bughunt/tools/compatibility.sh bughunt/compatibility_default_added dovy`
-
-**Expected:** `breaking`: every implementation that writes the method without `override` stops compiling.
-
-**Real:** "no breaking change since v1.0.0"; the client then has ``error: `sides` replaces the default method from `Shape` ``.
-
-## 5. A recorded run holds a `@Hidden` setting that is given as an option of the command line
-
-**How serious:** High. A password or a key is in clear in a file that is made to be sent to somebody else. **Commit:** `63beba8c1`. **Compilers:** both, dev and release.
-
-[bughunt/recorded_hidden_option/t.dovy](bughunt/recorded_hidden_option/t.dovy):
-
-```kotlin
-// 33.4, 24.3: a `@Hidden` setting given as an option of the command line.
-import config
-
-@Derive(Config)
-@ConfigRoot("login")
-value Login(user: String = "ada", @Hidden password: String)
-
-fun main() {
-    print(config.explain<Login>().ok() ?? "refused")
-}
-```
-
-[bughunt/recorded_hidden_option/run.sh](bughunt/recorded_hidden_option/run.sh):
-
-```sh
-#!/bin/sh
-# run.sh COMPILER: records the program, then looks for the password.
-cd "$(dirname "$0")" || exit 2
-"$1" run --record t.dovytrace t.dovy -- --login.password=hunter-two
-if grep -a -q hunter-two t.dovytrace; then echo "the recording holds the password"; else echo "clean"; fi
-rm -f t.dovytrace t.dovytrace.key
-```
-
-**Command:** `bughunt/recorded_hidden_option/run.sh dovy`
-
-**Expected:** `clean`. 33.4: "The settings of a configuration type marked `@Hidden` are not in the recording, which holds a keyed digest of each." Options are the sixth source that 24.3 lists. The sentence that follows in 33.4 names the other sources and not this one.
-
-**Real:** `the recording holds the password`, while `config.explain` masks it in the same run. The same with `--login.password hunter-two`. A hidden setting written in plain text in a configuration file is in the recording too; there the build warns that it is written so.
-
-**Where:** the recording keeps the arguments of the program whole.
-
-## 6. A cancellation cuts the `close()` of a `use` block in the middle, when the block ends normally
-
-**How serious:** Medium. What `close()` had left to do is never done: it does not run twice. The block still gives its value, so the caller sees a success. Not new in 0.6; met while testing objects shared between tasks. **Commit:** `63beba8c1`. **Compilers:** both, dev and release.
+**How serious:** High. When a block ends normally, what `close()` had left to do is never done, and the caller sees a success. `@Transactional` relies on it: a `timeout` or a cancellation that comes at the end of a `RequiresNew` or `NotSupported` method leaves the outer transaction open in the database, with its locks, and writes what follows outside it. The rule is older than 0.6. **Commit:** `63beba8c1`. **Compilers:** both, dev and release.
 
 [bughunt/use_close_cut.dovy](bughunt/use_close_cut.dovy):
 
@@ -341,13 +141,303 @@ fun main() {
 }
 ```
 
+[bughunt/timeout_requires_new/src/main.dovy](bughunt/timeout_requires_new/src/main.dovy):
+
+```kotlin
+// 24.6, 11.4: `place` is one transaction, and `audit`, inside it, another. A
+// `timeout` stops `place`: then no row of it may stay, and nothing may be left
+// open. When the time runs out while `audit` gives its connection back, the
+// transaction of `place` is forgotten: it stays open in the database, with its
+// locks, and the row `after`, written next, is kept without the row `outer`.
+import postgres.{Config, Pool, connect}
+import sql.{Database, DbError, SqlValue}
+
+fun need<R>(r: Result<R, DbError>): R = match r {
+    Ok(v) -> v
+    Err(e) -> fail(e.message)
+}
+
+class Orders(db: Database) {
+    fun put(i: Int, kind: String): Result<Unit, DbError> {
+        db.execute("insert into t (a, kind) values (?, ?)", [SqlValue.Integer(i), SqlValue.Text(kind)])?
+        return Ok(())
+    }
+
+    @Transactional(propagation = Propagation.RequiresNew)
+    pub fun audit(i: Int): Result<Int> {
+        put(i, "apart")?
+        return Ok(1)
+    }
+
+    @Transactional
+    pub fun place(i: Int): Result<Int> {
+        put(i, "outer")?
+        let n = audit(i)?
+        put(i, "after")?
+        return Ok(n)
+    }
+}
+
+fun main() {
+    let config = need(Config.url("postgres://postgres:x@127.0.0.1:5545/postgres?sslmode=disable"))
+    let pool = Pool(config, size = 4)
+    let admin = need(connect(config))
+    need(admin.execute("drop table if exists t"))
+    need(admin.execute("create table t (a int, kind text)"))
+    var open = 0
+    for i in 0..<150 {
+        let db = pool.database()
+        // One takes about 70 ms with the slow connection.
+        let r = timeout(Duration((i % 75 + 5) * 1000000)) { Orders(db).place(i) }
+        if r != null {
+            match r {
+                Ok(_) -> {}
+                Err(e) -> print("$i: ${e.message}")
+            }
+        }
+        let rows = need(admin.query("select kind from t where a = ? order by kind", [SqlValue.Integer(i)])).rows
+        if r == null and rows.count > 1 {
+            print("$i, stopped, left $rows")
+        }
+        let now = need(admin.query("select 1 from pg_stat_activity where state = 'idle in transaction'", [])).rows.count
+        if now > open {
+            print("$i, stopped: ${r == null}, left a transaction open")
+            open = now
+        }
+    }
+    print("transactions left open: $open")
+}
+```
+
+[bughunt/timeout_requires_new/slow.py](bughunt/timeout_requires_new/slow.py):
+
+```kotlin
+# A database behind a slow connection: python3 slow.py 5545 5432 3
+# slow.py PORT TO MS: a server at PORT that passes everything on to TO, MS later.
+import asyncio,sys
+P,T,D=int(sys.argv[1]),int(sys.argv[2]),float(sys.argv[3])/1000
+async def pipe(r,w):
+    try:
+        while b:=await r.read(65536):
+            await asyncio.sleep(D); w.write(b); await w.drain()
+    except OSError: pass
+    w.close()
+async def one(r,w):
+    a,b=await asyncio.open_connection('127.0.0.1',T); await asyncio.gather(pipe(r,b),pipe(a,w))
+async def main():
+    s=await asyncio.start_server(one,'127.0.0.1',P); await s.serve_forever()
+asyncio.run(main())
+```
+
 **Command:** `dovy run bughunt/use_close_cut.dovy`
 
-**Expected:** `use: closed` after `use: goodbye`, as for `let`. 10.12: "A `close()` that parks parks its fiber like any other code. Cancellation does not interrupt it."
+**Expected:** `use: closed` after `use: goodbye`, as for `let`. 10.12: "A `close()` that parks parks its fiber like any other code. Cancellation does not interrupt it." And of the third program, no row but `apart` of a method that was stopped, and `transactions left open: 0`; 24.6: a transaction "rolls back on `Err`, on a failure and on cancellation".
 
-**Real:** `use: goodbye`, then `3`; `use: closed` is never printed, and the standard error has `failure in close(), and the cleanup goes on: timed out`. The same at the end of the block, on `return` and on `break`, with `timeout` and with `task.cancel()`. With `let` in place of `use`, or when the block fails, `close()` finishes. The second program shows it in the library: `parMap` holds its tasks with `use`, and cancelling 20,000 tasks that call it prints that line 30 to 270 times, for a `close()` that the program does not have.
+**Real:** `use: goodbye`, then `3`; `use: closed` is never printed, and the standard error has `failure in close(), and the cleanup goes on: timed out`. The same at the end of the block, on `return` and on `break`, with `timeout` and with `task.cancel()`. With `let` in place of `use`, or when the block fails, `close()` finishes. `parMap` holds its tasks with `use`: cancelling 20,000 tasks that call it (the second program) prints that line 30 to 270 times.
 
-**Where:** the cancellation is held back around `close()` only when the block is failing (`close_use` of `crates/dovy_mir/src/lower/close.rs`); 11.4 has only that case ("while its fiber unwinds"), 10.12 has them all.
+The third program is a project: `dovy run` in `bughunt/timeout_requires_new`, with PostgreSQL behind `python3 slow.py 5545 5432 3`, which makes each message 3 ms late, as for a server that is not on the same machine. In dev and in release builds of `dovy` (`dovyc` builds no packages), of 150 calls stopped at different times, 2 leave their transaction open, `idle in transaction` with the row `outer` locked, and one or both of them print `left [['after'], ['apart']]`: the row written after `audit` is kept, and the row before it is not. The connection never comes back to the pool. Without the delay, about 1 call of 3,000.
+
+**Where:** the cancellation is held back around `close()` only when the block is failing (`close_use` of `crates/dovy_mir/src/lower/close.rs`); 11.4 has only that case ("while its fiber unwinds"), 10.12 has them all. `Resuming.close()` of `std/sql/sql.dovy` gives the second connection back, which sends SQL and waits, and only then puts the outer transaction back.
+
+## 2. A function that parks runs under an object lock when it is handed on
+
+**How serious:** High. The proof that rules out this kind of deadlock at compile time has a hole. **Commit:** `2ed0fec9f`, `12e2526d6` and `a14047768`. **Compilers:** both, dev and release.
+
+[bughunt/lock_given_through.dovy](bughunt/lock_given_through.dovy):
+
+```kotlin
+// 11.6, 34.9: a call that may park under an object lock is refused. `nap`
+// reaches the locked method through `hand`, and nothing is said.
+shared class Store(var n: Int = 0) {
+    pub fun change(f: () -> Unit) {
+        f()
+        n += 1
+    }
+}
+
+fun nap() {
+    sleep(1ms)
+    print("slept under the lock")
+}
+
+fun hand(s: Store, f: () -> Unit) {
+    s.change(f)
+}
+
+fun main() {
+    hand(Store(), nap)
+}
+```
+
+**Command:** `dovy run bughunt/lock_given_through.dovy`
+
+**Expected:** the error that `Store().change(nap)` gives when it is written directly: ``` `Store.change` holds the lock of `Store` while it runs this lambda, and `nap` may park (nap → `sleep`) ```.
+
+**Real:** accepted; it prints `slept under the lock`. The same with a lambda, through a method, a generic function or two functions, with a nullable function (`let g = f ?? return`), and with `locked(s, s) { f() }`. The lock-order proof (`handA(a) { -> b.up() }` in one fiber, the reverse in another) and `@NoSuspend` do follow a function that is handed on.
+
+## 3. A cycle that is closed by the last use of an object is never collected, and its `close()` never runs
+
+**How serious:** High. Found with the moves that `@NoCount` rests on; already there on 27 December. The memory is never given back: 6.4 MB for 100,000 calls of `open` in a release build, 0 for `kept`. A program that runs for long grows until it ends. **Commit:** `63beba8c1`. **Compilers:** both, dev and release.
+
+[bughunt/cycle_never_closed.dovy](bughunt/cycle_never_closed.dovy):
+
+```kotlin
+// 10.5, 10.12, 10.15: `s` is last used where it is given to its own handler,
+// which moves it there. Nothing lets go of it after that, so the collector
+// never looks at the two objects: they stay, and `close()` never runs.
+class Session(pub let id: Int, pub var handler: Handler? = null) : Closeable {
+    pub fun close() {
+        print("close $id")
+    }
+}
+
+class Handler(pub let session: Session)
+
+fun open(id: Int) {
+    let s = Session(id)
+    s.handler = Handler(s)
+}
+
+fun kept(id: Int) {
+    let s = Session(id)
+    s.handler = Handler(s)
+    print("opened ${s.id}")
+}
+
+fun main() {
+    open(1)
+    open(2)
+    kept(3)
+    print("end")
+}
+```
+
+**Command:** `DOVY_CHECK_LEAKS=1 dovy run bughunt/cycle_never_closed.dovy`
+
+**Expected:** `close 1`, `close 2` and `close 3`, and nothing left. 10.12: the collector runs "when the program ends", and "Garbage cycles close first, then free".
+
+**Real:** only `close 3`, then `leak check: 4 block(s) not freed`. `open` and `kept` differ by one line that reads `s` after the cycle is made. The same with `v.next = v`, `v.all = [v]` and `v.byId[1] = v` as the last use of `v`; not with a method, `v.link(v)`.
+
+**Where:** the last use of `s` moves it into `Handler(s)`, so no count goes down after the cycle is closed, and only a release that leaves a count makes an object a candidate for the collector.
+
+## 4. `dovy check --compatibility` does not see the members that a public type has from one that is not public
+
+**How serious:** High. A breaking change is said to be none, so `dovy release` would give it a minor version, and callers stop compiling. **Commit:** `63beba8c1`. **Compilers:** both.
+
+[bughunt/compatibility_inherited/old.dovy](bughunt/compatibility_inherited/old.dovy):
+
+```kotlin
+// 33.5: a client uses `Circle.sides`, declared by a class that is not `pub`.
+open class Shape {
+    pub fun sides(): Int = 0
+}
+
+pub class Circle : Shape() {}
+```
+
+[bughunt/compatibility_inherited/new.dovy](bughunt/compatibility_inherited/new.dovy):
+
+```kotlin
+open class Shape {
+}
+
+pub class Circle : Shape() {}
+```
+
+[bughunt/compatibility_inherited/client.dovy](bughunt/compatibility_inherited/client.dovy):
+
+```kotlin
+import lib
+
+fun main() {
+    print(lib.Circle().sides())
+}
+```
+
+**Command:** `bughunt/tools/compatibility.sh bughunt/compatibility_inherited dovy`
+
+**Expected:** `breaking`, `Circle.sides` removed. 33.5: "Every `pub` and `protected` declaration under `src/`" is compared, "types and their members", and "A declaration removed or with another signature is breaking".
+
+**Real:** "no breaking change since v1.0.0"; the client then has ``error: `Circle` has no member `sides` ``. The same for the members of a private type that a public function gives or a public field holds (`lib.f().k()`), when a public value can no longer be a key of a map or cross to a task because of a private type inside it, when the inherited method may now park, and when a `pub trait` has a parent trait that is not `pub` whose method loses its default body: every implementation stops compiling.
+
+## 5. `dovy check --compatibility` says nothing of a trait method that is given a default body
+
+**How serious:** High. A breaking change is said to be none, as above. The contrary, a default body that is lost, is reported since `2ed0fec9f`. **Commit:** `63beba8c1`. **Compilers:** both.
+
+[bughunt/compatibility_default_added/old.dovy](bughunt/compatibility_default_added/old.dovy):
+
+```kotlin
+// 33.5, 2.14: a trait's method is given a default body.
+pub trait Shape {
+    fun sides(): Int
+}
+```
+
+[bughunt/compatibility_default_added/new.dovy](bughunt/compatibility_default_added/new.dovy):
+
+```kotlin
+pub trait Shape {
+    fun sides(): Int = 0
+}
+```
+
+[bughunt/compatibility_default_added/client.dovy](bughunt/compatibility_default_added/client.dovy):
+
+```kotlin
+import lib
+
+class Square : lib.Shape {
+    pub fun sides(): Int = 4
+}
+
+fun main() {
+    print(Square().sides())
+}
+```
+
+**Command:** `bughunt/tools/compatibility.sh bughunt/compatibility_default_added dovy`
+
+**Expected:** `breaking`: every implementation that writes the method without `override` stops compiling.
+
+**Real:** "no breaking change since v1.0.0"; the client then has ``error: `sides` replaces the default method from `Shape` ``.
+
+## 6. A recorded run holds a `@Hidden` setting that is given as an option of the command line
+
+**How serious:** High. A password or a key is in clear in a file that is made to be sent to somebody else. **Commit:** `63beba8c1`. **Compilers:** both, dev and release.
+
+[bughunt/recorded_hidden_option/t.dovy](bughunt/recorded_hidden_option/t.dovy):
+
+```kotlin
+// 33.4, 24.3: a `@Hidden` setting given as an option of the command line.
+import config
+
+@Derive(Config)
+@ConfigRoot("login")
+value Login(user: String = "ada", @Hidden password: String)
+
+fun main() {
+    print(config.explain<Login>().ok() ?? "refused")
+}
+```
+
+[bughunt/recorded_hidden_option/run.sh](bughunt/recorded_hidden_option/run.sh):
+
+```sh
+#!/bin/sh
+# run.sh COMPILER: records the program, then looks for the password.
+cd "$(dirname "$0")" || exit 2
+"$1" run --record t.dovytrace t.dovy -- --login.password=hunter-two
+if grep -a -q hunter-two t.dovytrace; then echo "the recording holds the password"; else echo "clean"; fi
+rm -f t.dovytrace t.dovytrace.key
+```
+
+**Command:** `bughunt/recorded_hidden_option/run.sh dovy`
+
+**Expected:** `clean`. 33.4: "The settings of a configuration type marked `@Hidden` are not in the recording, which holds a keyed digest of each." Options are the sixth source that 24.3 lists. The sentence that follows in 33.4 names the other sources and not this one.
+
+**Real:** `the recording holds the password`, while `config.explain` masks it in the same run. The same with `--login.password hunter-two`. A hidden setting written in plain text in a configuration file is in the recording too; there the build warns that it is written so.
+
+**Where:** the recording keeps the arguments of the program whole.
 
 ## 7. A kept `() -> Unit` can never be called under an object lock, because of a lambda of the prelude
 
