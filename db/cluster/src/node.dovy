@@ -2529,7 +2529,7 @@ pub shared class ClusterDatabase(
         for r in layout().rangesOf(id) {
             let a = rows[r.id] ?? 0
             if a > 0 {
-                service.compactKeeping(r.id, a - keep, keepBytes)
+                service.compactKeeping(r.id, a - keep, keepBytes, a)
             }
         }
     }

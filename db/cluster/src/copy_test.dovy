@@ -271,3 +271,47 @@ test "a decision the anchor no longer records is never guessed" {
     assert cv(db, "z") != "-"
     stop(r)
 }
+
+test "the log keeps every entry whose rows are not on disk yet" {
+    let r = ring("log-cut", factor = 1)
+    let node = r.dbs.find({ it.leads(1) }) ?? fail("no leader")
+    write(node, "a", "1")
+    assert soon { kept(node, "a") == "1" }
+    // The rows of range 1 cannot be written for a while.
+    let hold = node.local.begin(Isolation.ReadCommitted)
+    _ = lockedAt(hold, 1).must()
+    let scope = TaskScope()
+    for i in 0..<8 {
+        scope.spawn {
+            _ = node.transact<Unit> { t ->
+                t.put(ck("b$i"), ck("2"))
+                Ok(Unit)
+            }
+        }
+    }
+    let before = node.applied(1)
+    assert soon { node.service.status(1)?.commit ?? 0 >= before + 8 }
+    // More of them than the log is to keep.
+    node.compactLogs(0, 1)
+    _ = node.service.status(1)
+    // The node stops there, as in a power cut.
+    let at = node.id - 1
+    let peers = [RaftPeer(1, r.nodes[0].node), RaftPeer(2, r.nodes[1].node), RaftPeer(3, r.nodes[2].node)]
+    let layout = node.layout()
+    node.service.close()
+    hold.rollback()
+    scope.close()
+    node.close()
+    let again = ClusterDatabase.start(r.dirs[at], r.nodes[at], node.id, peers, layout, config = RaftConfig(seed = node.id)).must()
+    assert soon { again.leads(1) }
+    for i in 0..<8 {
+        assert soon { kept(again, "b$i") == "2" }
+    }
+    again.close()
+    for i in 0..2 {
+        if i != at {
+            r.dbs[i].close()
+        }
+        r.nodes[i].close()
+    }
+}
