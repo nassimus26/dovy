@@ -5234,7 +5234,7 @@ fn lazy_field(
         mutable: true,
         weak: false,
         cond: None,
-        parts: Within::default(),
+        parts: Within::of(None, vec![cond.without_own()]),
     });
     let def = FuncDef {
         name: format!("{adt_name}.{fname}"),

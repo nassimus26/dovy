@@ -487,6 +487,24 @@ fn a_changed_inferred_field_type_checks_its_readers_again() {
     assert!(diags.iter().any(|d| d.message.contains("String")), "{diags:?}");
 }
 
+#[test]
+fn a_changed_condition_inside_an_inferred_type_checks_its_readers_again() {
+    let before = "type Port = Int where it in 1..65535\n\nclass Box<T>(pub var one: T)\n\nfun made() = Box<Int>(1)\n\nclass Holder {\n    internal let kept = Box<Int>(2)\n}\n\nfun first() {\n    made().one = 0\n}\n\nfun second(h: Holder) {\n    h.kept.one = 0\n}\n\nfun main() {\n    first()\n    second(Holder())\n}\n";
+    let mut s = Session::new();
+    let (_, diags) = s.check(&[before]);
+    assert!(diags.is_empty(), "{diags:?}");
+    // The types are the same, a `Box` of an `Int`: what is inside is not.
+    let changed = before.replace("made() = Box<Int>", "made() = Box<Port>");
+    let (_, diags) = s.check(&[&changed]);
+    assert!(diags.len() == 1 && diags[0].message.contains("never a `Port`"), "{diags:?}");
+    // Taken from the check before, it still has it.
+    let (_, again) = s.check(&[&changed.replace("one = 0\n}\n\nfun second", "one = 1\n}\n\nfun second")]);
+    assert!(again.is_empty(), "{again:?}");
+    let field = before.replace("kept = Box<Int>", "kept = Box<Port>");
+    let (_, diags) = s.check(&[&field]);
+    assert!(diags.len() == 1 && diags[0].message.contains("never a `Port`"), "{diags:?}");
+}
+
 /// The lock proofs of chapter 11.6 are queries too: `effects(fn)` per
 /// body, `lockOrder(program)` over them, and the walk of each body.
 const LOCKS: &str = "shared class Account {\n    var balance = 0\n\n    pub fun deposit(n: Int) {\n        balance += n\n    }\n}\n\nshared class Ledger {\n    var count = 0\n\n    pub fun post(a: Account, n: Int) {\n        count += 1\n        a.deposit(n)\n    }\n}\n\nfun report(n: Int): Int {\n    return n * 2\n}\n\nfun main() {\n    let a = Account()\n    Ledger().post(a, report(3))\n}\n";

@@ -1,0 +1,20 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// 32.2, 32.6: what a literal without a written type holds keeps its
+// condition, and a lambda has the type that its `let` says.
+type Port = Int where it in 1..65535
+
+class Holder<T>(pub var one: T)
+
+fun named<T>(xs: Map<String, T>): T = xs["a"] ?? fail("none")
+
+fun main() {
+    named(["a": Holder<Port>(1)]).one = 0
+    let web = ["web": Holder<Port>(1)]
+    (web["web"] ?? fail("none")).one = 0
+    let mixed = ["a": Holder<Port>(1), "b": Holder<Int>(0)]
+    let ints: Map<String, Holder<Int>> = ["a": Holder<Port>(1)]
+    let f: (Int) -> Int = { p: Port -> 100 / p }
+    print(f(0))
+}

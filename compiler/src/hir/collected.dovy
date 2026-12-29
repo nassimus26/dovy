@@ -382,6 +382,13 @@ pub class Collected(c: Collector) {
     // The value type holding the fields of class `adt` for a subclass.
     pub fun parentParts(adt: Int): Int = partsOf[adt] ?? -1
 
+    // Whether `f` implements a member of a trait or replaces a method, or
+    // another function does so for `f`.
+    pub fun standsForAnother(f: Int): Bool {
+        let of = c.statedBy().of
+        return (of[f] ?? []).count > 0 or of.values.any { all -> all.contains(f) }
+    }
+
     // The class whose fields `state` holds while a subclass is being
     // constructed; `state` itself when it is another type.
     pub fun partsOwner(state: Int): Int {

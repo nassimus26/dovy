@@ -1,0 +1,36 @@
+error: this is never a `Port`: it is 0
+  --> type_condition_literals.dovy:13:41
+   |
+13 |     named(["a": Holder<Port>(1)]).one = 0
+   |                                         ^
+   |
+help: a `Port` meets `it in 1..65535`
+error: this is never a `Port`: it is 0
+  --> type_condition_literals.dovy:15:40
+   |
+15 |     (web["web"] ?? fail("none")).one = 0
+   |                                        ^
+   |
+help: a `Port` meets `it in 1..65535`
+error: expected `Holder<Int>`, found `Holder<Port>`
+  --> type_condition_literals.dovy:16:23
+   |
+16 |     let mixed = ["a": Holder<Port>(1), "b": Holder<Int>(0)]
+   |                       ^^^^^^^^^^^^^^^
+   |
+help: what is written or given through a `Holder<Int>` would not be checked: write `Holder<Port>` here too
+error: expected `Holder<Int>`, found `Holder<Port>`
+  --> type_condition_literals.dovy:17:48
+   |
+17 |     let ints: Map<String, Holder<Int>> = ["a": Holder<Port>(1)]
+   |                                                ^^^^^^^^^^^^^^^
+   |
+help: what is written or given through a `Holder<Int>` would not be checked: write `Holder<Port>` here too
+error: expected `(Int) -> Int`, found `(Port) -> Int`
+  --> type_condition_literals.dovy:18:27
+   |
+18 |     let f: (Int) -> Int = { p: Port -> 100 / p }
+   |                           ^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: this function takes only a `Port`: write `(Port) -> Int` here too, or give a lambda that checks
+error: could not compile `type_condition_literals`: 5 errors
