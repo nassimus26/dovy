@@ -302,6 +302,14 @@ internal shared class PeerBook(first: List<RaftPeer>) {
     // Nodes missing from the members right now, lost or not yet: no new
     // replicas go there either, as Kafka places only on live brokers.
     var absent = Set<Int>()
+    // Nodes that said they stop (`Node.id`, which a restart changes).
+    var stopping = Set<String>()
+
+    internal fun stops(node: String) {
+        stopping.add(node)
+    }
+
+    internal fun isStopping(node: Int): Bool = peers.any { it.id == node and stopping.contains(it.node.id) }
 
     internal fun all(): List<RaftPeer> = peers
 
@@ -370,6 +378,30 @@ internal shared class Replication(
     // The brokers Metadata and DescribeCluster list: the live ones, as
     // Kafka leaves a fenced broker out.
     internal fun isGone(node: Int): Bool = book.gone(node)
+
+    // Whether `node` may be handed a leadership: it is up, and does not
+    // stop itself.
+    internal fun takesLeads(node: Int): Bool = node != id and not book.gone(node) and not book.isStopping(node)
+
+    internal fun heardStop(node: Node) {
+        book.stops(node.id)
+    }
+
+    // Tell the other nodes that this one stops, so that those that stop
+    // too do not hand their leaderships to it.
+    internal fun tellStop() {
+        for p in book.all() {
+            if takesLeads(p.id) {
+                on.background {
+                    var tries = 0
+                    while tries < 5 and on.call(p.node, "stream.stopping", Bytes.empty(), 1s).ok() == null {
+                        sleep(200ms)
+                        tries += 1
+                    }
+                }
+            }
+        }
+    }
 
     // The metadata group's term: a new one each time its leader changes.
     internal fun metaTerm(): Int = service.term(META_GROUP)
@@ -557,6 +589,10 @@ internal fun startReplication(b: Broker, scope: TaskScope, on: Cluster, id: Int,
     on.handle("stream.members") { r -> serveMembers(link, r) }
     on.handle("stream.batches") { r -> Ok(serveBatches(b, r.payload)) }
     on.handle("stream.holds") { r -> serveHolds(link, r) }
+    on.handle("stream.stopping") { r ->
+        link.heardStop(r.from)
+        Ok(Bytes.empty())
+    }
     // Two appliers: the metadata's entries (offsets, transactions, synced
     // one by one) do not wait behind the partitions' records, nor the
     // records behind them. Each keeps its groups' order. The Raft service

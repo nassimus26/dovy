@@ -1076,3 +1076,27 @@ test "a copy without its first batches takes its start from the log, not from th
     assert trimmed.logStart == 40 and trimmed.localStart == 40
     db.close()
 }
+
+test "a node that stops hands its groups over, and all of them stopping at once do not wait for each other" {
+    let r = ring("stopping")
+    let six = [0, 1, 2, 3, 4, 5]
+    let admin = mustOk(Admin.open(base(r)))
+    mustOk(admin.createTopic("t", 6, replication = 3))
+    admin.close()
+    assert soon({ six.all({ p -> r.servers.any({ it.leads("t", p) }) }) })
+    let one = r.servers[0]
+    assert one.drain(10s) == 0
+    assert not one.coordinates
+    assert six.all({ not one.leads("t", it) })
+    assert soon({ six.all({ p -> r.servers[1].leads("t", p) or r.servers[2].leads("t", p) }) })
+    // The two others go together now, with no node left to take their groups.
+    let done = Channel<Int>(capacity = 2)
+    let started = __monotonicNanos()
+    let scope = TaskScope()
+    for i in 1..2 {
+        scope.spawn { done.send(r.servers[i].drain(20s)) }
+    }
+    assert done.receive() == 0 and done.receive() == 0
+    assert __monotonicNanos() - started < 5s.nanos
+    stopAll(r)
+}
