@@ -142,7 +142,7 @@ impl Lower<'_> {
     /// thread waits. A failure of `f` cannot unwind through C frames, so it
     /// ends the program (chapter 15.9).
     pub(super) fn callback_wrapper(&mut self, f: hir::FuncId, package: &[&str]) -> Function {
-        let target = self.func_id(f, Vec::new());
+        let target = self.func_id(self.hir.gates.get(&f).copied().unwrap_or(f), Vec::new());
         let (entry, layout) = self.callback_entry_id(f);
         let def = self.hir.func(f);
         let loc = self.loc(def.span);
@@ -265,7 +265,7 @@ impl Lower<'_> {
     /// temporary fiber; it calls `f` with the arguments in the slots and
     /// writes the result into the last one.
     pub(super) fn callback_entry(&mut self, f: hir::FuncId, package: &[&str]) -> Function {
-        let target = self.func_id(f, Vec::new());
+        let target = self.func_id(self.hir.gates.get(&f).copied().unwrap_or(f), Vec::new());
         let def = self.hir.func(f);
         let loc = self.loc(def.span);
         let data = LocalId(0);

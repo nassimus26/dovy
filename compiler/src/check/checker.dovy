@@ -4193,7 +4193,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             }
             let cb = self.cCallback(item.id, expect, start, end)
             if cb != -2 {
-                if self.hasClause(item.id, false) {
+                if self.hasClause(item.id, false) and not ck.cx.hasGate(item.id) {
                     error(start, "`$name` has a `requires`, which nothing checks when C calls it", end, "leave the clause out, and test the values in the body")
                     return errorExpr(start, end)
                 }

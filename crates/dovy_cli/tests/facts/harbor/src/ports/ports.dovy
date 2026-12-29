@@ -1,0 +1,15 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+pub type Port = Int where it >= 1 and it <= 65535
+
+pub type Names = List<String> where it.count > 0
+
+pub const LAST: Int = 65535
+
+pub value Berth(pub port: Int, pub depth: Int)
+
+pub enum Tide {
+    High
+    Low
+}

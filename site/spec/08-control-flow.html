@@ -273,6 +273,7 @@ fun main() {
 <li>A guard <code>if cond</code> may use the names the pattern binds.</li>
 <li>The value of a <code>match</code> joins the types of its arms. An arm that is an empty <code>[]</code> or <code>[:]</code> takes the type of the other arms, so <code>match n { 0 -&gt; [], _ -&gt; [n, n] }</code> needs no written type.</li>
 </ul>
+<p>A path may name a type of another package, or one declared inside another type: <code>e is sql.DbError</code>, the arm <code>ports.Port -&gt;</code>, <code>geo.Point(x, y) -&gt;</code>.</p>
 <p>Patterns are also used in <code>let</code>, in <code>for</code> and after <code>is</code>:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let (q, r) = divmod(a, b)
 for (key, value) in map { ... }

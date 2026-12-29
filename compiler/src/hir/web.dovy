@@ -178,7 +178,8 @@ extend Collector {
             if secured and guard == null {
                 continue
             }
-            let routed = route(web, name, f, pattern, file, guard, checks.of)
+            let (asks, called) = self.routeAsks(id, file, name, f)
+            let routed = route(web, name, f, pattern, file, guard, checks.of, asks, called)
             if routed.error != "" {
                 return routed.error
             }
@@ -461,7 +462,7 @@ extend Collector {
     }
 
     // The function that answers a request with the method `name`.
-    fun route(web: String, name: String, f: Int, pattern: String, file: Int, guard: Guard?, checks: List<Type>): Routed {
+    fun route(web: String, name: String, f: Int, pattern: String, file: Int, guard: Guard?, checks: List<Type>, asks: String, called: String): Routed {
         if unproduced(f) {
             return Routed("", "", true)
         }
@@ -523,7 +524,7 @@ extend Collector {
                 args[i] = "__given.${def.params[i].name}"
             }
         }
-        let call = "$name(${args.join(", ")})"
+        let call = "$called(${args.join(", ")})"
         let okType = resultOk(def.ret)
         // The result `x`, in the format of `@Produces` or the one asked for.
         let place = self.produced(f)
@@ -544,6 +545,10 @@ extend Collector {
         }
         if asked != "" {
             checked.add("    let __broken = $asked\n    if __broken.count > 0 {\n        return $web.invalid(__broken, request)\n    }")
+        }
+        // Then its `requires`, which count on both.
+        if asks != "" {
+            checked.add("    let __asked = $asks(${args.join(", ")})\n    if __asked.count > 0 {\n        return $web.invalid(__asked, request)\n    }")
         }
         // Then what the `Check` components say of the body.
         for i in 0..<def.params.count {

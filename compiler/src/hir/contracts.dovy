@@ -486,7 +486,7 @@ internal class ClauseReader(
     // Whether `node` is a name, or a field read from one, in parentheses, in
     // `old(...)` or alone.
     fun isNamed(node: Int): Bool = match {
-        node < 0                             -> false
+        node < 0                            -> false
         tree.kinds[node] == Kind.PAREN_EXPR -> isNamed(tree.firstNode(node))
         tree.kinds[node] == Kind.CALL_EXPR  -> isNamed(oldOf(node))
         else                                -> isPath(node)
@@ -1142,7 +1142,7 @@ extend Collector {
             FuncKind.Method    -> self.selfOf(def.owner)
             FuncKind.MutMethod -> self.selfOf(def.owner)
             FuncKind.Extension -> def.recv
-            FuncKind.Member     -> Type(TypeKind.Param, program.traits[def.owner].selfParam)
+            FuncKind.Member    -> Type(TypeKind.Param, program.traits[def.owner].selfParam)
             else               -> return null
         }
         var changes = def.kind == FuncKind.MutMethod

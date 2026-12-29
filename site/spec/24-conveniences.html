@@ -331,6 +331,9 @@ let made = validation.checked([OnUpdate]) { UserForm(id, name, null) }</code></p
 <li><strong>Routes.</strong> A controller checks the constraints of a route's parameters before it calls the route, and answers a broken one with the 400 of <a href="#messages-translations-and-errors">Messages, translations and errors</a>, after the rules of <code>@Allow</code>.<details class="more"><summary>Read more</summary>
 <p>A parameter whose type has a condition (<code>@Query port: Port</code>, <a href="32-facts.html#322-types-with-a-condition">32.2</a>) is tested there too, with the same answer.</p>
 </details></li>
+<li><strong>A route's <code>requires</code></strong> (<a href="32-facts.html">32.6</a>) is tested after them: <code>fun list(@Query low: Int, @Query high: Int): String requires low &lt;= high</code>.<details class="more"><summary>Read more</summary>
+<p>A request that breaks one is answered with the same 400, code <code>requires</code>, and the route is not called. The first one broken is told, since a clause may rest on those before it. A broken <code>ensures</code> is the program's mistake: a 500.</p>
+</details></li>
 </ul>
 </details>
 <h3 id="rules-that-need-the-outside-world">Rules that need the outside world</h3>
@@ -1989,6 +1992,7 @@ class Checkout(orders: OrderRepo, stock: StockRepo, audit: AuditRepo, events: Ev
 <p>The annotation goes on the method of the class, which has the database: on a method of a trait it is a compile error.</p>
 </details></li>
 <li><strong>The signature stays.</strong> The method is called as it is written: with values left out, with <code>T...</code>, with its type parameters. A parameter cannot be <code>inout</code>, since a rollback does not undo a change of the caller's variable: give the new value back in the result.</li>
+<li><strong><code>requires</code> and <code>ensures</code></strong> (<a href="32-facts.html">32.6</a>) stay too. A broken <code>requires</code> is found before the transaction begins. A broken <code>ensures</code> is a failure of the method, so what it wrote is rolled back.</li>
 <li><strong>Retries are whole.</strong> <code>@Retry</code> on a <code>@Transactional</code> function retries the whole transaction, a new one each time, when the error <code>isTransient</code> (a serialization failure, a deadlock, a lost connection before commit).<details class="more"><summary>Read more</summary>
 <p><code>@Retry</code> inside a transaction, on a function it calls, is a compile error, since retrying part of a transaction repeats work the transaction already holds.</p>
 </details></li>

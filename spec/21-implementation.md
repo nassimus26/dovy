@@ -132,6 +132,7 @@ Every pass that changes MIR is followed, in the compiler's own debug builds and 
 - an `inout` place is reached only through its parameter for the duration of the call;
 - a `dup` and `drop` pair removed by an optimization had no observable effect between them: no `close()` could have run, and no count could have been observed;
 - a count is atomic exactly where the type is shareable;
+- a local is read only where some path has set it;
 - every operation that can fail (overflow, bounds, conversion) has its check or a recorded proof that it cannot fail.
 
 A pass that breaks an invariant is a compiler bug reported with the pass, the function and the path, before any code is generated. Release builds of the compiler can run it with `--verify-mir`.

@@ -34,7 +34,13 @@ internal const FACT: Int = 7
 
 // `type Name<T> = Type` (chapter 2.12): another name for a type, resolved
 // when first named.
-internal class AliasDecl(internal name: String, internal file: Int, internal tree: Tree, internal node: Int, internal generics: List<Int>) {
+internal class AliasDecl(
+    internal name: String,
+    internal file: Int,
+    internal tree: Tree,
+    internal node: Int,
+    internal generics: List<Int>,
+) {
     internal var ty: Type? = null
     // Being resolved: met again, the alias names itself.
     internal var busy = false
@@ -69,11 +75,22 @@ value BuiltinExtend(file: Int, tree: Tree, node: Int, recv: Type, own: List<Int>
 
 // The default of a type parameter, until something needs it: where it is
 // written and the type parameters it may name.
-class PendingDefault(internal file: Int, internal tree: Tree, internal node: Int, internal var scope: List<Int>)
+class PendingDefault(
+    internal file: Int,
+    internal tree: Tree,
+    internal node: Int,
+    internal var scope: List<Int>,
+)
 
 // The bounds written on a type parameter, until every trait is known:
 // `T: Shape + Show`, a `where` clause, or `some Shape`.
-internal class PendingBound(internal param: Int, internal file: Int, internal tree: Tree, internal node: Int, internal scope: List<Int>)
+internal class PendingBound(
+    internal param: Int,
+    internal file: Int,
+    internal tree: Tree,
+    internal node: Int,
+    internal scope: List<Int>,
+)
 
 // A member of a type: what it is, and its number among the functions
 // (or, for a field or a variant, in the type).
@@ -93,7 +110,8 @@ internal const VARIANT: Int = 4
 internal const STATIC_GETTER: Int = 5
 
 // The kind of a trait's default member, as a member of a type that takes it.
-internal fun defaultKind(m: TraitMember): Int = if m.getter and m.isStatic then STATIC_GETTER else if m.getter then GETTER else if m.isStatic then STATIC else METHOD
+internal fun defaultKind(m: TraitMember): Int =
+    if m.getter and m.isStatic then STATIC_GETTER else if m.getter then GETTER else if m.isStatic then STATIC else METHOD
 
 // What an enum can be backed by, besides C's integer types.
 const BACKING_TYPES: List<String> = ["Int", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "String"]
@@ -157,6 +175,10 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
     internal var lazyEnd: Map<String, Int> = [:]
     // The `@Export` functions C may call, in the order they are declared.
     internal var exports: List<Int> = []
+    // The function that C calls in the place of an export with a `requires`,
+    // and the file of each: see `gates.dovy`.
+    internal var gates: Map<Int, Int> = [:]
+    internal var gateFiles: Map<Int, Int> = [:]
     // The `@Interrupt(line)` functions, by line (chapter 23.8).
     internal var interrupts: Map<Int, Int> = [:]
     // The functions a microcontroller's runtime calls, by their annotation
@@ -917,8 +939,8 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
             let kind = match tree.kinds[m] {
                 Kind.VALUE_DECL -> AdtKind.Value
                 Kind.CLASS_DECL -> AdtKind.Class
-                Kind.ENUM_DECL -> AdtKind.Enum
-                _ -> continue
+                Kind.ENUM_DECL  -> AdtKind.Enum
+                _               -> continue
             }
             let at = tree.child(m, Kind.NAME)
             if at < 0 {
@@ -1050,8 +1072,8 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
             let kind = match tree.kinds[m] {
                 Kind.VALUE_DECL -> AdtKind.Value
                 Kind.CLASS_DECL -> AdtKind.Class
-                Kind.ENUM_DECL -> AdtKind.Enum
-                _ -> continue
+                Kind.ENUM_DECL  -> AdtKind.Enum
+                _               -> continue
             }
             let at = tree.child(m, Kind.NAME)
             if at < 0 {
@@ -1194,8 +1216,8 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                 let kind = match tree.kinds[decl] {
                     Kind.VALUE_DECL -> AdtKind.Value
                     Kind.CLASS_DECL -> AdtKind.Class
-                    Kind.ENUM_DECL -> AdtKind.Enum
-                    _ -> continue
+                    Kind.ENUM_DECL  -> AdtKind.Enum
+                    _               -> continue
                 }
                 let id = declareAdt(file, tree, decl, kind)
                 if id < 0 {
@@ -2572,109 +2594,109 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         }
         var mi = 0
         while mi < mNodes.count {
-                let mt = mTrees[mi]
-                let m = mNodes[mi]
-                mi += 1
-                let what = mt.kinds[m]
-                let at = mt.child(m, Kind.NAME)
-                // `static const NAME = ...` and `static lazy let name = ...`
-                // (5.2): one value for the trait, whatever implements it.
-                let sm = mt.child(m, Kind.MODIFIERS)
-                if (what == Kind.CONST_DECL or what == Kind.BODY_FIELD) and at >= 0 and sm >= 0 and mt.token(sm, Kind.STATIC_KW) >= 0 {
-                    let sname = mt.textOf(at)
-                    let isLazy = what == Kind.BODY_FIELD
-                    if isLazy and (mt.token(sm, Kind.LAZY_KW) < 0 or mt.token(m, Kind.LET_KW) < 0) {
-                        problem(file, mt, at, "a trait has no `static` variables: its state is computed once with `static lazy let`")
-                        continue
-                    }
-                    let other = firstOtherToken(mt, sm, Kind.STATIC_KW, Kind.LAZY_KW)
-                    if other >= 0 {
-                        problem(file, mt, other, "`${mt.textOf(other)}` on a static value of a trait is not compiled yet")
-                        continue
-                    }
-                    if isLazy and initializer(mt, m) < 0 {
-                        problem(file, mt, at, "`static lazy let $sname` needs its value")
-                        continue
-                    }
-                    var taken = traitStatics.containsKey("$id.$sname")
-                    for x in members {
-                        taken = taken or x.name == sname
-                    }
-                    if taken {
-                        problem(file, mt, at, "`$sname` is declared twice in `${def.name}`")
-                        continue
-                    }
-                    let f = self.traitStatic(file, mt, m, at, def.name, isLazy)
-                    traitStatics["$id.$sname"] = f
-                    traitStaticPub[f] = visOf(mt, m) != Vis.Private
+            let mt = mTrees[mi]
+            let m = mNodes[mi]
+            mi += 1
+            let what = mt.kinds[m]
+            let at = mt.child(m, Kind.NAME)
+            // `static const NAME = ...` and `static lazy let name = ...`
+            // (5.2): one value for the trait, whatever implements it.
+            let sm = mt.child(m, Kind.MODIFIERS)
+            if (what == Kind.CONST_DECL or what == Kind.BODY_FIELD) and at >= 0 and sm >= 0 and mt.token(sm, Kind.STATIC_KW) >= 0 {
+                let sname = mt.textOf(at)
+                let isLazy = what == Kind.BODY_FIELD
+                if isLazy and (mt.token(sm, Kind.LAZY_KW) < 0 or mt.token(m, Kind.LET_KW) < 0) {
+                    problem(file, mt, at, "a trait has no `static` variables: its state is computed once with `static lazy let`")
                     continue
                 }
-                if what == Kind.INIT_BLOCK and header < 0 {
-                    problem(file, mt, m, "`${def.name}` has no fields for an `init` block to check", "declare its fields in a header: `trait ${def.name}(id: Int)`")
+                let other = firstOtherToken(mt, sm, Kind.STATIC_KW, Kind.LAZY_KW)
+                if other >= 0 {
+                    problem(file, mt, other, "`${mt.textOf(other)}` on a static value of a trait is not compiled yet")
                     continue
                 }
-                if (what != Kind.FUN_DECL and what != Kind.PROPERTY) or at < 0 {
+                if isLazy and initializer(mt, m) < 0 {
+                    problem(file, mt, at, "`static lazy let $sname` needs its value")
                     continue
                 }
-                let name = mt.textOf(at)
-                let modifiers = mt.child(m, Kind.MODIFIERS)
-                var mutates = false
-                var isStatic = false
-                if modifiers >= 0 {
-                    mutates = mt.token(modifiers, Kind.MUT_KW) >= 0
-                    isStatic = mt.token(modifiers, Kind.STATIC_KW) >= 0
-                    var ok = true
-                    var t = mt.first(modifiers)
-                    while t >= 0 {
-                        let k = mt.kinds[t]
-                        if mt.isToken(t) and not isTrivia(k) {
-                            if k == Kind.OVERRIDE_KW {
-                                problem(file, mt, t, "a trait has nothing to override; remove `override`")
-                            } else if k != Kind.STATIC_KW and not (k == Kind.MUT_KW and what == Kind.FUN_DECL) {
-                                problem(file, mt, t, "`${mt.textOf(t)}` in a trait is not compiled yet")
-                                ok = false
-                            }
-                        }
-                        t = mt.next(t)
-                    }
-                    if not ok {
-                        continue
-                    }
-                }
-                var twice = false
+                var taken = traitStatics.containsKey("$id.$sname")
                 for x in members {
-                    twice = twice or x.name == name
+                    taken = taken or x.name == sname
                 }
-                if twice {
-                    problem(file, mt, at, "`$name` is declared twice in `${def.name}`")
+                if taken {
+                    problem(file, mt, at, "`$sname` is declared twice in `${def.name}`")
                     continue
                 }
-                // `T.name` and the like are what reflection reads on a type
-                // parameter (13.4), so a static property cannot take their
-                // names.
-                if what == Kind.PROPERTY and isStatic and META_PROPS.contains(name) {
-                    problem(file, mt, at, "`T.$name` is what reflection reads on a type", "give the static property another name")
+                let f = self.traitStatic(file, mt, m, at, def.name, isLazy)
+                traitStatics["$id.$sname"] = f
+                traitStaticPub[f] = visOf(mt, m) != Vis.Private
+                continue
+            }
+            if what == Kind.INIT_BLOCK and header < 0 {
+                problem(file, mt, m, "`${def.name}` has no fields for an `init` block to check", "declare its fields in a header: `trait ${def.name}(id: Int)`")
+                continue
+            }
+            if (what != Kind.FUN_DECL and what != Kind.PROPERTY) or at < 0 {
+                continue
+            }
+            let name = mt.textOf(at)
+            let modifiers = mt.child(m, Kind.MODIFIERS)
+            var mutates = false
+            var isStatic = false
+            if modifiers >= 0 {
+                mutates = mt.token(modifiers, Kind.MUT_KW) >= 0
+                isStatic = mt.token(modifiers, Kind.STATIC_KW) >= 0
+                var ok = true
+                var t = mt.first(modifiers)
+                while t >= 0 {
+                    let k = mt.kinds[t]
+                    if mt.isToken(t) and not isTrivia(k) {
+                        if k == Kind.OVERRIDE_KW {
+                            problem(file, mt, t, "a trait has nothing to override; remove `override`")
+                        } else if k != Kind.STATIC_KW and not (k == Kind.MUT_KW and what == Kind.FUN_DECL) {
+                            problem(file, mt, t, "`${mt.textOf(t)}` in a trait is not compiled yet")
+                            ok = false
+                        }
+                    }
+                    t = mt.next(t)
+                }
+                if not ok {
                     continue
                 }
-                var func = -1
-                if what == Kind.PROPERTY {
-                    if mt.child(m, Kind.RECEIVER) >= 0 {
-                        continue
-                    }
-                    func = propertySignature(file, mt, m, def.name, FuncKind.Member, -1, true)
-                } else {
-                    func = funSignature(file, mt, m, "${def.name}.$name", FuncKind.Member, -1)
-                    if func < 0 {
-                        continue
-                    }
+            }
+            var twice = false
+            for x in members {
+                twice = twice or x.name == name
+            }
+            if twice {
+                problem(file, mt, at, "`$name` is declared twice in `${def.name}`")
+                continue
+            }
+            // `T.name` and the like are what reflection reads on a type
+            // parameter (13.4), so a static property cannot take their
+            // names.
+            if what == Kind.PROPERTY and isStatic and META_PROPS.contains(name) {
+                problem(file, mt, at, "`T.$name` is what reflection reads on a type", "give the static property another name")
+                continue
+            }
+            var func = -1
+            if what == Kind.PROPERTY {
+                if mt.child(m, Kind.RECEIVER) >= 0 {
+                    continue
                 }
-                self.note(file, mt, m, ON_FUNC, func, 0, if what == Kind.PROPERTY then "Property" else "Function")
-                program.funcs[func].owner = id
-                program.funcs[func].index = members.count
-                if isStatic and mutates {
-                    problem(file, mt, at, "a static function has no `self` to change; remove `mut`")
+                func = propertySignature(file, mt, m, def.name, FuncKind.Member, -1, true)
+            } else {
+                func = funSignature(file, mt, m, "${def.name}.$name", FuncKind.Member, -1)
+                if func < 0 {
+                    continue
                 }
-                members.add(TraitMember(name, func, mt.child(m, Kind.FUN_BODY) < 0, what == Kind.PROPERTY, mutates, isStatic))
+            }
+            self.note(file, mt, m, ON_FUNC, func, 0, if what == Kind.PROPERTY then "Property" else "Function")
+            program.funcs[func].owner = id
+            program.funcs[func].index = members.count
+            if isStatic and mutates {
+                problem(file, mt, at, "a static function has no `self` to change; remove `mut`")
+            }
+            members.add(TraitMember(name, func, mt.child(m, Kind.FUN_BODY) < 0, what == Kind.PROPERTY, mutates, isStatic))
         }
         def.members = members
         scope = []
@@ -4755,14 +4777,14 @@ internal fun isTrivia(kind: Kind): Bool =
     kind == Kind.WHITESPACE or kind == Kind.NEWLINE or kind == Kind.COMMENT or kind == Kind.DOC_COMMENT
 
 internal fun isStatement(kind: Kind): Bool = match kind {
-    Kind.EXPR_STMT -> true
-    Kind.LOCAL_DECL -> true
+    Kind.EXPR_STMT   -> true
+    Kind.LOCAL_DECL  -> true
     Kind.ASSIGN_STMT -> true
-    Kind.WHILE_STMT -> true
-    Kind.FOR_STMT -> true
+    Kind.WHILE_STMT  -> true
+    Kind.FOR_STMT    -> true
     Kind.ASSERT_STMT -> true
-    Kind.USE_STMT -> true
-    _ -> false
+    Kind.USE_STMT    -> true
+    _                -> false
 }
 
 // `text` without its white space.
@@ -4862,20 +4884,20 @@ internal fun firstBelow(tree: Tree, node: Int, kind: Kind): Int {
 
 // How a declaration not compiled yet is named.
 internal fun describeKind(kind: Kind): String = match kind {
-    Kind.IMPORT -> "an import"
-    Kind.TRAIT_DECL -> "a trait"
-    Kind.ENUM_DECL -> "an enum"
-    Kind.EXTEND_DECL -> "an `extend` block"
-    Kind.TYPE_ALIAS -> "a type alias"
+    Kind.IMPORT          -> "an import"
+    Kind.TRAIT_DECL      -> "a trait"
+    Kind.ENUM_DECL       -> "an enum"
+    Kind.EXTEND_DECL     -> "an `extend` block"
+    Kind.TYPE_ALIAS      -> "a type alias"
     Kind.ANNOTATION_DECL -> "an annotation declaration"
-    Kind.FACT_DECL -> "a `fact`"
-    Kind.LET_DECL -> "a top-level `let`"
-    Kind.TEST_DECL -> "a test"
-    Kind.BENCH_DECL -> "a benchmark"
-    Kind.SETTER -> "a setter"
-    Kind.PROPERTY -> "a property"
-    Kind.BODY_FIELD -> "a body field"
-    else -> "this declaration"
+    Kind.FACT_DECL       -> "a `fact`"
+    Kind.LET_DECL        -> "a top-level `let`"
+    Kind.TEST_DECL       -> "a test"
+    Kind.BENCH_DECL      -> "a benchmark"
+    Kind.SETTER          -> "a setter"
+    Kind.PROPERTY        -> "a property"
+    Kind.BODY_FIELD      -> "a body field"
+    else                 -> "this declaration"
 }
 
 // Extensions that could never be called. A member always wins over an

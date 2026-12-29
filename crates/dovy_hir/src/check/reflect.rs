@@ -2588,6 +2588,9 @@ impl BodyCk<'_> {
         if !self.cx.reflect.expansions.get(&x).is_some_and(|e| e.failed) {
             return Some(x);
         }
+        // The call may be left without a word of it, and another edit may
+        // repair the expansion: this body is checked again next time.
+        self.cx.incr.unsettled.insert(self.func);
         let prelude = self.cx.hir.prelude_file;
         if self.file != prelude
             && let Some((message, help)) = self.cx.reflect.expansions.get(&x).and_then(|e| e.refused.clone())

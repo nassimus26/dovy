@@ -321,6 +321,12 @@ fn wrap(cx: &mut Cx, id: AdtId, name: &str, f: FuncId) -> Result<(), String> {
     let span = func.span;
     if let Some(made) = crate::derive::add_member(cx, id, span.file, span.range, name, &text, false) {
         cx.reflect.carried.push((made, f));
+        // What its callers meet and are given (32.6): a broken `requires`
+        // is found before the transaction begins, and a broken `ensures` in
+        // the body, where it undoes it.
+        if let Some(all) = cx.hir.contracts.get(&f).cloned() {
+            cx.hir.contracts.insert(made, all);
+        }
         stand_in(cx, id, name, f, made);
     }
     Ok(())

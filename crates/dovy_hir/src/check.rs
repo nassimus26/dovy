@@ -24,6 +24,7 @@ mod lanes;
 mod late;
 mod named;
 pub(crate) mod opaque;
+mod paths;
 mod pattern;
 pub(crate) mod prove;
 mod reflect;
@@ -6384,7 +6385,7 @@ impl<'a> BodyCk<'a> {
                     return self.error_expr(range);
                 }
                 if let Some(e) = self.c_callback(f, expect, range) {
-                    if self.has_clause(f, false) {
+                    if self.has_clause(f, false) && !self.cx.hir.gates.contains_key(&f) {
                         self.error_help(
                             range,
                             format!("`{name}` has a `requires`, which nothing checks when C calls it"),

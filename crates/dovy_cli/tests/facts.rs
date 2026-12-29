@@ -164,6 +164,18 @@ fn the_code_behind_a_settled_test_is_left_out() {
     std::fs::remove_file(&out).unwrap();
 }
 
+/// A type with a condition of another package is tested by its path (22.7),
+/// after `is`, in a clause and in an arm.
+#[test]
+fn a_condition_of_another_package_is_tested() {
+    let harbor = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/facts/harbor");
+    let out = Command::new(env!("CARGO_BIN_EXE_dovy")).arg("run").current_dir(&harbor).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let said = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let wanted = "80 81\nlast port none\ncrew of 1 nobody\n0 9\ntrue\n8 is a port\n8\n-1\n";
+    assert_eq!(said, wanted);
+}
+
 /// `--facts --json` on facts/data.dovy gives facts/data.json, laid out here
 /// for reading.
 #[test]

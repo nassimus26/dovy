@@ -97,21 +97,11 @@ pub(super) fn variant_of(cx: &Cx, u: &Unread, adt: AdtId, node: &SyntaxNode) -> 
     let Some(Member::Variant(v)) = cx.members[adt.0 as usize].get(name) else {
         return Err((format!("`{name}` is not a variant of `{}`", def.name), String::new()));
     };
-    if let Some((first, rest)) = outer.split_first() {
-        let mut rest = rest.iter();
-        let mut at = cx.lookup_scoped(u.file, first, u.within);
-        if at.is_none()
-            && let Some(pkg) = cx.pkgs.alias(u.file, first)
-        {
-            at = rest.next().and_then(|n| cx.pkgs.exported(pkg, n));
-        }
-        for n in rest {
-            at = at.and_then(|a| cx.nested_of(a, n));
-        }
-        if at != Some(Item::Adt(adt)) {
-            let help = format!("write `{}.{name}`", def.name);
-            return Err((format!("`{}` is not the enum `{}`", outer.join("."), def.name), help));
-        }
+    if let Some((first, rest)) = outer.split_first()
+        && item_at(cx, u, first, rest) != Some(Item::Adt(adt))
+    {
+        let help = format!("write `{}.{name}`", def.name);
+        return Err((format!("`{}` is not the enum `{}`", outer.join("."), def.name), help));
     }
     Ok(Kind::Variant(adt, *v))
 }
@@ -167,6 +157,20 @@ fn meets(cx: &mut Cx, from: Ty, to: Ty, c: u32, node: &SyntaxNode) -> Result<Kin
     Ok(Kind::Meets(Meets { name, parts }))
 }
 
+/// The declaration that `first` and the names after it reach, from a type in
+/// scope or from a package.
+fn item_at<S: AsRef<str>>(cx: &Cx, u: &Unread, first: &S, rest: &[S]) -> Option<Item> {
+    let mut rest = rest.iter().map(AsRef::as_ref);
+    let mut at = match cx.lookup_scoped(u.file, first.as_ref(), u.within) {
+        Some(at) => at,
+        None => cx.pkgs.exported(cx.pkgs.alias(u.file, first.as_ref())?, rest.next()?)?,
+    };
+    for n in rest {
+        at = cx.nested_of(at, n)?;
+    }
+    Some(at)
+}
+
 /// The type `node` names, if it does, and its condition.
 fn type_named(cx: &mut Cx, u: &Unread, node: &SyntaxNode) -> Option<Result<(Ty, Option<u32>), Why>> {
     let whole = |(ty, within): (Ty, Within)| {
@@ -182,25 +186,22 @@ fn type_named(cx: &mut Cx, u: &Unread, node: &SyntaxNode) -> Option<Result<(Ty, 
     }
     let words = names(node)?;
     let (first, rest) = words.split_first()?;
-    let mut at = cx.lookup_scoped(u.file, first, u.within);
-    for n in rest {
-        at = at.and_then(|a| cx.nested_of(a, n));
-    }
-    Some(match at {
+    let written = words.join(".");
+    Some(match item_at(cx, u, first, rest) {
         Some(Item::Adt(id)) if cx.hir.adt(id).generics.is_empty() => Ok((cx.hir.app(id, Vec::new()), None)),
         Some(Item::Adt(_)) => Err((
-            format!("`{first}` takes type arguments, so the test names them"),
-            format!("write `x is {first}<...>`"),
+            format!("`{written}` takes type arguments, so the test names them"),
+            format!("write `x is {written}<...>`"),
         )),
         Some(Item::Alias(id)) if cx.aliases[id].generics.is_empty() => {
             let ty = cx.alias_type(id);
             whole((ty, Within { own: cx.aliases[id].cond, ..cx.aliases[id].parts.clone() }))
         }
         Some(Item::Alias(_)) => Err((
-            format!("`{first}` takes type arguments, so the test names them"),
-            format!("write `x is {first}<...>`"),
+            format!("`{written}` takes type arguments, so the test names them"),
+            format!("write `x is {written}<...>`"),
         )),
-        Some(_) => Err((format!("`{first}` is not a type a value can be tested for"), String::new())),
+        Some(_) => Err((format!("`{written}` is not a type a value can be tested for"), String::new())),
         None => Ok((Ty::primitive(first).filter(|_| rest.is_empty())?, None)),
     })
 }

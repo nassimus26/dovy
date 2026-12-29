@@ -441,6 +441,15 @@ pub class Collected(c: Collector) {
             }
             return false
         }
+        if name.startsWith("__entry_") {
+            for (gate, file) in c.gateFiles {
+                if c.program.funcs[gate].name == name and sources[gate].kind == SOURCE_NONE {
+                    sources[gate] = FuncSource(SOURCE_GENERATED, file, g, decl)
+                    return true
+                }
+            }
+            return false
+        }
         if not name.startsWith("__dovy_") {
             return false
         }
@@ -1937,6 +1946,11 @@ pub class Collected(c: Collector) {
 
     // The `@Export` functions, which C may call.
     pub fun exports(): List<Int> = c.exports
+
+    // The function that C calls for the export `f`, or `f`.
+    pub fun gateOf(f: Int): Int = c.gates[f] ?? f
+
+    pub fun hasGate(f: Int): Bool = c.gates.containsKey(f)
 
     // The `@Interrupt` functions, in the order of their lines.
     pub fun interrupts(): List<Int> {
