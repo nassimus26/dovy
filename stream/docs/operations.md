@@ -157,7 +157,7 @@ Alerts worth having: `dovystream_partitions_offline > 0` for a minute; the sum o
 
 ## Rolling upgrades (works today)
 
-Upgrade, restart or move a node one at a time:
+**From 0.5.4, don't upgrade node by node.** Stop all nodes, then start them all on the new release, node 1 first ([why](../../release/v0.5.5-upgrading.md#check-first-a-dovy-stream-server)). From 0.5.5 on, upgrade, restart or move a node one at a time:
 
 1. Send the node `SIGTERM` (`systemctl stop`, `kubectl delete pod`, Ctrl-C). It hands the leadership of every Raft group it leads, the metadata's and each partition's, to another live replica (Raft's leadership transfer), waits until it leads nothing or `--drain-timeout` passes, closes its connections and syncs its database. Clients see `NOT_LEADER_OR_FOLLOWER`, refresh their metadata and carry on with the new leaders, with no failed request: a producer writing 5,000 records a second while one of three nodes was stopped this way saw no error, a worst latency of 0.6 s, and every record was read back. A second `SIGTERM` stops it at once.
 2. Replace the binary and start the node again with the same `--data`, `--node-id` and `--cluster`. It rejoins, catches up from the Raft logs of its groups (or a snapshot) and leads again when elections give it groups. Its replicas stay where they are as long as it is back within `--reassign-after` (30 s by default): raise it for upgrades that take longer, or the cluster starts copying its replicas elsewhere.
