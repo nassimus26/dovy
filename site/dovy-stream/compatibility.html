@@ -140,7 +140,7 @@
 <tr><td><code>CreateAcls</code>, <code>DescribeAcls</code>, <code>DeleteAcls</code></td><td>1 to 3 each</td><td>Literal and prefixed ACLs on topics, groups, the cluster and transactional ids, enforced as Kafka's StandardAuthorizer does (<a href="operations.html">Operations</a>)</td></tr>
 <tr><td><code>DescribeUserScramCredentials</code>, <code>AlterUserScramCredentials</code></td><td>0, 0</td><td>SCRAM-SHA-256 and SCRAM-SHA-512 credentials kept per user, the ones SASL checks</td></tr>
 <tr><td><code>SaslHandshake</code>, <code>SaslAuthenticate</code></td><td>0 to 1, 0 to 2</td><td>SASL authentication with <code>--sasl</code>: SCRAM-SHA-256, SCRAM-SHA-512 and PLAIN; version 0 of the handshake with bare frames for older clients (<a href="operations.html#security-works-today">Operations</a>)</td></tr>
-<tr><td><code>DescribeCluster</code></td><td>0 to 1</td><td>The brokers, the cluster id and the controller (the metadata group's leader)</td></tr>
+<tr><td><code>DescribeCluster</code></td><td>0 to 1</td><td>The brokers, the cluster id and the controller (the metadata group's leader), to every client that has signed in</td></tr>
 <tr><td><code>ListTransactions</code>, <code>DescribeTransactions</code></td><td>0 to 2, 0</td><td>What <code>kafka-transactions.sh list</code> and <code>describe</code> show: filters by state, producer id, duration and transactional id pattern; only the coordinator lists, so each transaction is listed once</td></tr>
 <tr><td><code>DescribeProducers</code></td><td>0</td><td>The producers that wrote to a partition, their epoch, last sequence and open transaction's first offset (<code>kafka-transactions.sh describe-producers</code>, <code>find-hanging</code>)</td></tr>
 </table></div>

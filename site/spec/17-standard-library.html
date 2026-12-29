@@ -620,7 +620,7 @@ fun rebuilt(out: String): Result&lt;Unit, fs.IoError&gt; {
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import fs
 
 fun rewrite(state: String): Result&lt;Unit, fs.IoError&gt; {
-    use lock = fs.File.append("state.lock")?
+    use lock = fs.File.update("state.lock")?
     lock.lock()?                         // parks until no other program holds it
     fs.writeText("state.json", state)?
     return Ok(Unit)                      // closing the file gives the lock back
