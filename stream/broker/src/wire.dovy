@@ -10,6 +10,9 @@
 // Reading never fails: a field past the end of the body reads as zero or
 // empty and sets `bad`, which the server answers as a malformed request.
 
+internal const LARGEST_INT: Int = 0x7FFFFFFFFFFFFFFF
+internal const SMALLEST_INT: Int = -0x7FFFFFFFFFFFFFFF - 1
+
 // The fields of a request body, read in order.
 internal class Reader(internal body: Bytes, internal var at: Int = 0) {
     internal var bad = false
@@ -17,7 +20,7 @@ internal class Reader(internal body: Bytes, internal var at: Int = 0) {
     internal get left: Int = body.count - at
 
     fun need(n: Int): Bool {
-        if n < 0 or at + n > body.count {
+        if n < 0 or n > body.count - at {
             at = body.count
             bad = true
             return false
@@ -64,8 +67,20 @@ internal class Reader(internal body: Bytes, internal var at: Int = 0) {
     }
 
     // An unsigned varint (protobuf's encoding: seven bits a byte, low
-    // bits first).
+    // bits first): a length, a count or a tag, so one past the largest
+    // Int is malformed.
     internal fun uvarint(): Int {
+        let v = varintBits()
+        if v < 0 {
+            at = body.count
+            bad = true
+            return 0
+        }
+        return v
+    }
+
+    // The 64 bits of a varint.
+    fun varintBits(): Int {
         var v = 0
         var shift = 0
         while true {
@@ -89,7 +104,7 @@ internal class Reader(internal body: Bytes, internal var at: Int = 0) {
 
     // A signed varint, zigzag encoded.
     internal fun varint(): Int {
-        let u = uvarint()
+        let u = varintBits()
         return ((u >> 1) & 0x7FFFFFFFFFFFFFFF) ^ (0 - (u & 1))
     }
 
@@ -162,12 +177,44 @@ internal class Reader(internal body: Bytes, internal var at: Int = 0) {
         let n = uvarint()
         for i in 0..<n {
             _ = uvarint()
-            let size = uvarint()
-            _ = take(size)
+            _ = take(uvarint())
             if bad {
                 return
             }
         }
+    }
+
+    // The length of a record, then where the record ends; null when the
+    // body does not hold it.
+    internal fun recordEnd(): Int? {
+        let length = varint()
+        if bad or not need(length) {
+            return null
+        }
+        return at + length
+    }
+
+    // Where a tagged field of `size` bytes ends.
+    internal fun tagEnd(size: Int): Int {
+        if not need(size) {
+            return at
+        }
+        return at + size
+    }
+
+    // Go to the end of a tagged field; false when the body is malformed
+    // (a field cut short, or longer than its size said), so that a false
+    // count of fields ends there.
+    internal fun tagDone(end: Int): Bool {
+        if at > end {
+            bad = true
+        }
+        if bad {
+            at = body.count
+            return false
+        }
+        at = end
+        return true
     }
 
     // Read a string in the encoding of the version.

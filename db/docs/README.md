@@ -17,6 +17,7 @@ The documentation of the database written in Dovy, the first product of the Dovy
 | What a statement costs | The round trips to the engine: the catalog held in memory, transactions that only read, a row found by its key | [Written](statement-cost.md) |
 | History | Keeping every version of a table's rows: `alter table ... set history = on`, `for system_time all` and `as of`, and `@History` in the ORM | [Written](history.md) |
 | Security | Encryption at rest per database, table or collection, column or field; keys and rotation | [Specified](security.md), being built |
+| Users and rights | Users who may only read, or change, some tables; groups, owners, what each right allows | [Guide](user-rights.md) |
 | Replication | One design: Raft-replicated ranges that balance themselves (full copies when nodes equal the factor), read replicas, change feed | [Written](replication.md) |
 | Sharing a table between services | Who decides what: the owner lists the databases it shares with and names them in `@Published(to = [...])`, each consumer names the source and its own table in `@Replicated`; enforced on the wire, revocable, drawn by `dovy doc --data` | [Runs](sharing-tables-between-services.md)
 | Replicating between databases | Keeping a table of another database (another service's, PostgreSQL) equal to a query over this one: whole tables, some columns, computed columns, joins and groups, exactly once and in order, with backfill, schema changes and lag | [Specified](cross-database-replication.md), being built |

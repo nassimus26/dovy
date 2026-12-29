@@ -7,7 +7,9 @@
 //   --listen HOST:PORT     where to listen (default 127.0.0.1:5432)
 //   --data DIR             where the database is kept (required)
 //   --user NAME:FILE       a user, with the password in FILE (repeatable);
-//                          clients then authenticate with SCRAM-SHA-256
+//                          clients then authenticate with SCRAM-SHA-256;
+//                          it has every right, and creates the roles that
+//                          have fewer (db/docs/user-rights.md)
 //   --tls-cert FILE        serve TLS with this PEM chain (leaf first)
 //   --tls-key FILE         and this PKCS#8 PEM key
 //   --require-tls          refuse connections that do not ask for TLS

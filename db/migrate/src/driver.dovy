@@ -46,7 +46,7 @@ pub class EmbeddedDriver(pub session: Session, patience: Duration = 5s) : Driver
 
     // A session of its own on the same database.
     override fun another(): Result<any Driver, DbError> {
-        let s = Session(session.db, isolation = session.isolation, functions = session.functions, extensions = session.extensions)
+        let s = Session(session.db, isolation = session.isolation, functions = session.functions, extensions = session.extensions, role = session.role, users = session.users, trusted = session.trusted)
         let d = EmbeddedDriver(s, patience)
         d.execute("set lock_timeout = '${max(patience.millis, 1)}ms'", [])?
         return Ok(d)

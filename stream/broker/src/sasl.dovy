@@ -148,14 +148,37 @@ internal fun plainStep(b: Broker, s: SaslSession, message: Bytes): SaslStep {
     if user.isEmpty or (not authzid.isEmpty and authzid != user) {
         return refused(MECH_PLAIN)
     }
+    if passwordFits(b, user, password) {
+        return SaslStep.Done("User:$user", Bytes.empty())
+    }
+    return refused(MECH_PLAIN)
+}
+
+// Whether `password` is `user`'s, by either of its SCRAM credentials.
+internal fun passwordFits(b: Broker, user: String, password: String): Bool {
     for c in b.scram.ofUser(user) {
         let length = if c.mechanism == SCRAM_SHA_512 { 64 } else { 32 }
         let salted = crypto.pbkdf2(password.bytes(), c.salt, c.iterations, length, hashOf(c.mechanism)).ok() ?? continue
         if crypto.equal(salted, c.saltedPassword) {
-            return SaslStep.Done("User:$user", Bytes.empty())
+            return true
         }
     }
-    return refused(MECH_PLAIN)
+    return false
+}
+
+// Who an HTTP `Authorization: Basic` header signs in, or null.
+internal fun basicPrincipal(b: Broker, header: String): String? {
+    let scheme = "basic "
+    if not header.lower().startsWith(scheme) {
+        return null
+    }
+    let text = Bytes.fromBase64(header.slice(StrIndex(scheme.byteCount)).trim())?.decodeUtf8() ?? return null
+    let colon = text.indexOf(":") ?? return null
+    let user = text.slice(StrIndex(0), colon)
+    if user.isEmpty or not passwordFits(b, user, text.slice(StrIndex(colon.byte + 1))) {
+        return null
+    }
+    return "User:$user"
 }
 
 // SCRAM's two rounds: the client's first message gets the server's
