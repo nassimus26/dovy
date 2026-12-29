@@ -7,6 +7,8 @@
 //          [with (storage = rows | columns, encrypted = true | false)]
 //   create index i on t (c)          drop table t      drop index i
 //   alter table t set storage = rows | columns
+//   create topic t [with (option = value, ...)]      drop topic t
+//   alter topic t set (option = value, ...)
 //   alter table t add [column] [if not exists] c type [constraints], ...
 //   insert into t [(c, ...)] values (e, ...), ...
 //   select [distinct] items from t [a] [[left] join u [b] on e]...
@@ -255,6 +257,11 @@ pub enum Statement {
     CreateTable(name: String, columns: List<Column>, storage: Storage, encrypted: Bool, meta: TableMeta, expiry: ExpiryRule?)
     CreateSequence(name: String, start: Int, step: Int)
     DropSequence(name: String)
+    // `create topic t with (partitions = 4, ...)`, `alter topic t set
+    // (...)`, `drop topic t` (topics.dovy).
+    CreateTopic(name: String, options: List<(String, String)>)
+    AlterTopic(name: String, options: List<(String, String)>)
+    DropTopic(name: String)
     // `option` is `cascaded` or `local` for a view created `with check
     // option`, "" for one without.
     CreateView(name: String, query: Select, text: String, materialized: Bool, option: String)
@@ -637,6 +644,15 @@ internal fun statement(p: Parser): Result<Statement, SqlError> {
             p.expectSym(")")?
             return Ok(Statement.CreateIndex(if name == "" { "${table}_${column}_idx" } else { name }, table, column))
         }
+        if p.eatWord("topic") {
+            let name = p.name()?
+            var options = List<(String, String)>()
+            if p.eatWord("with") {
+                p.expectSym("(")?
+                options = replicationOptions(p)?
+            }
+            return Ok(Statement.CreateTopic(name, options))
+        }
         if p.eatWord("sequence") {
             let name = p.name()?
             var start = 1
@@ -754,6 +770,9 @@ internal fun statement(p: Parser): Result<Statement, SqlError> {
         }
         if p.eatWord("sequence") {
             return Ok(Statement.DropSequence(p.name()?))
+        }
+        if p.eatWord("topic") {
+            return Ok(Statement.DropTopic(p.name()?))
         }
         let materialized = p.eatWord("materialized")
         if materialized or p.isWord("view") {
@@ -924,6 +943,12 @@ internal fun statement(p: Parser): Result<Statement, SqlError> {
         return Ok(Statement.SetConstraints(names, deferred))
     }
     if p.eatWord("alter") {
+        if p.eatWord("topic") {
+            let name = p.name()?
+            p.expectWord("set")?
+            p.expectSym("(")?
+            return Ok(Statement.AlterTopic(name, replicationOptions(p)?))
+        }
         if p.eatWord("replication") {
             return alterReplication(p)
         }

@@ -309,6 +309,11 @@ pub shared class Database(internal calls: Channel<Call>, pub locks: Locks, inter
         return wakes.untilDue(queue, most.nanos) { nextJob(db, queue) }
     }
 
+    override fun awaitTopic(topic: Topic, group: String, most: Duration): Result<Bool, DbError> {
+        let db = self
+        return wakes.untilDue(topic.wake, most.nanos) { messageDue(db, topic, group) }
+    }
+
     // Send every commit through `c` from now on, or straight to the
     // engine again when `c` is null.
     pub fun commitThrough(c: (shared (Transaction) -> Result<Int, DbError>)?) {
@@ -936,6 +941,19 @@ pub trait Store {
         return Ok(false)
     }
 
+    // Wait until a message of `topic` waits for `group`, for `most` at the
+    // longest; whether one does.
+    fun awaitTopic(topic: Topic, group: String, most: Duration): Result<Bool, DbError> {
+        let end = __monotonicNanos() + most.nanos
+        while messageDue(self, topic, group)? == null {
+            if __monotonicNanos() >= end {
+                return Ok(false)
+            }
+            sleep(20ms)
+        }
+        return Ok(true)
+    }
+
     // The store's counters (counters.dovy).
     fun counters(window: Duration = 50ms): Counters {
         fail("this store has no counters")
@@ -1370,6 +1388,14 @@ pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: 
 
     pub fun kvPut(key: Bytes, value: Bytes): Result<Unit, DbError> = put(key, value)
 
+    pub override fun kvAppend(key: Bytes, value: Bytes): Result<Unit, DbError> {
+        readOnly()?
+        if pending.add(Change(key, value)) >= PENDING_PUTS {
+            return check(flush())
+        }
+        return Ok(Unit)
+    }
+
     pub fun kvDelete(key: Bytes): Result<Unit, DbError> = delete(key)
 
     pub fun kvScan(low: Bytes, high: Bytes?): Result<List<(Bytes, Bytes)>, DbError> = scan(low, high)
@@ -1569,6 +1595,15 @@ fun nextJob(store: any Store, queue: String): Result<Int?, DbError> {
     let at = Queue(queue).nextAt(t)
     t.txnRollback()
     return at
+}
+
+// 0 when a message of `topic` waits for `group`, null when none does: as
+// `Wakes.untilDue` asks when the next is due.
+fun messageDue(store: any Store, topic: Topic, group: String): Result<Int?, DbError> {
+    let t = store.beginTxn(Isolation.ReadCommitted)
+    let waits = topic.waiting(t, group)
+    t.txnRollback()
+    return Ok(if waits? { 0 } else { null })
 }
 
 // The counters of a store, made when first asked for: outside the lock,

@@ -100,6 +100,10 @@ pub trait Kv {
     fun kvDelete(key: Bytes): Result<Unit, DbError>
     fun kvScan(low: Bytes, high: Bytes?): Result<List<(Bytes, Bytes)>, DbError>
 
+    // Write `key`, which no other transaction can name: with no lock to
+    // take and no conflict to look for.
+    fun kvAppend(key: Bytes, value: Bytes): Result<Unit, DbError> = kvPut(key, value)
+
     // Each key in `low..<high` with its value, in order, given to `visit`
     // until it gives false; a store that can streams them.
     fun kvScanEach(low: Bytes, high: Bytes?, visit: (Bytes, Bytes) -> Bool): Result<Unit, DbError> {

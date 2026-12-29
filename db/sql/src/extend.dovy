@@ -304,8 +304,10 @@ extend Session {
             }
             return Ok(out)
         }
-        if collectionNamed(t, name)? != null {
-            return typed(documentColumns(), alias, null)
+        match self.special(t, name)? {
+            null -> {}
+            Special.Documents(_) -> return typed(documentColumns(), alias, null)
+            Special.Messages(_) -> return typed(topicColumns(), alias, null)
         }
         let builtIn = (name == "dovy_replications" or name == "dovy_publications") and lift(catalog.find(t, name))? == null
         if builtIn {

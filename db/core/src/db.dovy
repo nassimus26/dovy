@@ -1223,12 +1223,15 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
     }
 
     internal fun write(txn: Txn): Result<Int, DbError> {
+        // Each message on its way gets its position here, where commits
+        // follow one another (topics.dovy).
+        let writes = placeMessages(txn.writes, { key -> nextPosition(key) })?
         // Values under an encrypted object's prefix are sealed, with keys
         // this transaction made too.
         var pending = ObjectKeys()
         pending.entries = objectKeys.entries
         let space = KEY_SPACE.bytes()
-        for (k, s) in txn.writes.entries {
+        for (k, s) in writes.entries {
             if k.count >= space.count and compareBytes(k.slice(0, space.count), space) == 0 {
                 let prefix = k.slice(space.count, k.count)
                 let v = s.value
@@ -1244,7 +1247,7 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         var rung = List<String>()
         let byKey = CHANGED_BY_KEY.bytes()
         var by: Bytes? = null
-        for (k, s) in txn.writes.entries {
+        for (k, s) in writes.entries {
             if compareBytes(k, byKey) == 0 {
                 by = s.value
                 continue
@@ -1264,7 +1267,7 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
             changes.add(Change(k, value))
             keys.add(k)
             if v != null {
-                let q = queueOf(k)
+                let q = queueOf(k) ?? topicOf(k)
                 if q != null {
                     rung.add(q)
                 }
@@ -1298,14 +1301,14 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         }
         var event: ChangeEvent? = null
         if feeds.count > 0 {
-            var writes = List<Change>()
-            for (k, s) in txn.writes.entries {
+            var shown = List<Change>()
+            for (k, s) in writes.entries {
                 if compareBytes(k, byKey) != 0 {
                     let v = s.value
-                    writes.add(Change(k, if v == null { null } else { withoutExpiry(v) }))
+                    shown.add(Change(k, if v == null { null } else { withoutExpiry(v) }))
                 }
             }
-            event = ChangeEvent(c.ts, c.wall, writes)
+            event = ChangeEvent(c.ts, c.wall, shown)
         }
         let made = Hidden(c.ts, lazily, rung, event, keys.any({ inCatalog(it) }))
         if hide {
@@ -1330,6 +1333,12 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
             flush()?
         }
         return Ok(c.ts)
+    }
+
+    // The number under `key` as the last commit left it, null for none.
+    internal fun nextPosition(key: Bytes): Result<Int?, DbError> {
+        let raw = read(key, clock)? ?? return Ok(null)
+        return Ok(fixedAt(opened(key, raw)?, 0, 8))
     }
 
     internal fun takeWoken(): Set<String> {

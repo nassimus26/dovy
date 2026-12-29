@@ -1,0 +1,440 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Topics from SQL (db/docs/topics.md). A topic reads as a table of its
+// messages, and a message is sent by an insert, so both stand in the same
+// transaction as any other statement:
+//
+//     create topic order_events with (partitions = 4, retention = '7 days');
+//     insert into order_events (key, value) values ('42', '{"state":"paid"}');
+//     select * from order_events where partition = 0 and position >= 100;
+//     select key, value from topic_poll('order_events', 'billing', 100);
+
+import dovydb
+import dovydb.*
+import dovydb_documents.{Collection}
+import json
+import json.{JsonValue, JsonMember}
+import time.{Instant}
+
+// What a name in `from` or `insert into` stands for, beside a table.
+internal enum Special {
+    Documents(Collection)
+    Messages(Topic)
+}
+
+// A topic's columns: those an insert gives come first.
+internal fun topicColumns(): List<Column> = [
+    Column("key", ColumnType.Text),
+    Column("value", ColumnType.Text),
+    Column("headers", ColumnType.Text),
+    Column("partition", ColumnType.Integer),
+    Column("position", ColumnType.Integer),
+    Column("sent_at", ColumnType.Text),
+]
+
+const GIVEN: Int = 4
+const PARTITION: Int = 3
+const POSITION: Int = 4
+
+// Bytes as SQL shows them: text, or PostgreSQL's `\x...` for what is none.
+fun shownBytes(b: Bytes?): Datum {
+    if b == null {
+        return Datum.Null
+    }
+    return Datum.S(b.decodeUtf8() ?? "\\x${b.hex()}")
+}
+
+fun messageRow(m: Message): List<Datum> {
+    var headers = Datum.Null
+    if not m.headers.isEmpty {
+        headers = Datum.S(
+            JsonValue.Object(
+                m.headers.map { h -> JsonMember(
+                    h.0,
+                    JsonValue.Str(h.1.decodeUtf8() ?? "\\x${h.1.hex()}"),
+                ) },
+            ).show(),
+        )
+    }
+    return [
+        shownBytes(m.key),
+        shownBytes(m.value),
+        headers,
+        Datum.I(m.partition),
+        Datum.I(m.position),
+        Datum.S(timeText(m.sentAt)),
+    ]
+}
+
+// A time as PostgreSQL writes it, in UTC, always to the microsecond so that
+// the texts sort as the times do.
+fun timeText(nanos: Int): String {
+    let whole = nanos / 1000000000
+    let day = Instant(whole * 1000000000).toDateTime().iso().split("T")
+    let clock = day[1].split(".")[0]
+    return "${day[0]} $clock.${"${1000000 + nanos % 1000000000 / 1000}".drop(1)}+00"
+}
+
+fun headersOf(d: Datum): Result<List<(String, Bytes)>, SqlError> {
+    if d.isNull {
+        return Ok([])
+    }
+    let wrong = SqlError(
+        "the headers of a message are a JSON object, such as '{\"source\": \"shop\"}'",
+        "22023",
+    )
+    let parsed = json.parse(text(d)).ok() ?? return Err(wrong)
+    return match parsed {
+        JsonValue.Object(members) -> Ok(members.map { m -> (m.key, (match m.value {
+            JsonValue.Str(s) -> s
+            else             -> m.value.show()
+        }).bytes()) })
+        else                      -> Err(wrong)
+    }
+}
+
+// The options of `create topic` and `alter topic`, over those there are;
+// whether it is encrypted.
+fun topicOptions(
+    before: TopicOptions,
+    given: List<(String, String)>,
+): Result<(TopicOptions, Bool), SqlError> {
+    var o = before
+    var encrypted = false
+    for (name, value) in given {
+        let v = value.lower()
+        fun wrong(what: String): SqlError =
+            SqlError("invalid value \"$value\" for $name: $what", "22023")
+        match name {
+            "partitions"            -> {
+                o = o.copy(
+                    partitions = v.toInt() ?? return Err(wrong("give a number of partitions")),
+                )
+            }
+            "retention"             -> {
+                if v == "forever" {
+                    o = o.copy(retention = null)
+                } else {
+                    o = o.copy(
+                        retention = Duration(
+                            nanosIn(v) ?? return Err(
+                                wrong(
+                                    "write it as '7 days', '12 hours', a number of seconds or 'forever'",
+                                ),
+                            ),
+                        ),
+                    )
+                }
+            }
+            "max_messages"          -> {
+                if v == "unlimited" {
+                    o = o.copy(keep = null)
+                } else {
+                    o = o.copy(keep = v.toInt() ?? return Err(wrong("give how many messages a partition keeps, or 'unlimited'")))
+                }
+            }
+            "compact" | "encrypted" -> {
+                let on = v == "true" or v == "on"
+                if not on and v != "false" and v != "off" {
+                    return Err(wrong("it is true or false"))
+                }
+                if name == "compact" {
+                    o = o.copy(compact = on)
+                } else {
+                    encrypted = on
+                }
+            }
+            else                    -> return Err(SqlError("unrecognized parameter \"$name\" of a topic: it has partitions, retention, max_messages, compact and encrypted", "22023"))
+        }
+    }
+    return Ok((o, encrypted))
+}
+
+internal enum TopicStep { Poll, Wait, Seek, Groups, Partitions }
+
+internal fun topicFunction(name: String): TopicFunction? {
+    let step = match name {
+        "topic_poll"       -> TopicStep.Poll
+        "topic_wait"       -> TopicStep.Wait
+        "topic_seek"       -> TopicStep.Seek
+        "topic_groups"     -> TopicStep.Groups
+        "topic_partitions" -> TopicStep.Partitions
+        else               -> return null
+    }
+    return TopicFunction(name, step)
+}
+
+internal class TopicFunction(internal name: String, internal step: TopicStep) : TableFunction {
+    fun functionName(): String = name
+
+    fun functionColumns(): List<Column> {
+        let int = ColumnType.Integer
+        return match step {
+            TopicStep.Poll       -> topicColumns()
+            TopicStep.Wait       -> [Column("due", ColumnType.Boolean)]
+            TopicStep.Seek       -> [Column("partition", int), Column("position", int)]
+            TopicStep.Groups     -> [Column("consumer", ColumnType.Text), Column("partition", int), Column("position", int), Column("lag", int)]
+            TopicStep.Partitions -> [Column("partition", int), Column("first", int), Column("next", int)]
+        }
+    }
+
+    fun functionRows(catalog: Catalog, kv: any Kv, args: List<Datum>): Result<List<List<Datum>>, DbError> {
+        let (least, most) = match step {
+            TopicStep.Poll       -> (2, 3)
+            TopicStep.Wait       -> (3, 3)
+            TopicStep.Seek       -> (3, 4)
+            TopicStep.Groups     -> (1, 1)
+            TopicStep.Partitions -> (1, 1)
+        }
+        argCount(name, args, least, most)?
+        let topic = dovydb.topic(catalog, kv, argText(name, args, 0)?)?
+        match step {
+            TopicStep.Poll       -> {
+                // topic, group [, how many]
+                let limit = if args.count > 2 { argInt(name, args, 2)? } else { 100 }
+                if limit < 1 or limit > 100000 {
+                    return Err(wrong("ask for 1 to 100000 messages at once"))
+                }
+                return Ok((topic.poll(kv, argText(name, args, 1)?, limit)?).map { messageRow(it) })
+            }
+            TopicStep.Seek       -> {
+                // topic, group, place [, partition]
+                let group = argText(name, args, 1)?
+                let partition: Int? = if args.count > 3 { argInt(name, args, 3)? } else { null }
+                topic.seek(kv, group, place(args[2])?, partition)?
+                var out = List<List<Datum>>()
+                for p in 0..<topic.options.partitions {
+                    if partition == null or partition == p {
+                        out.add([Datum.I(p), Datum.I(topic.position(kv, group, p)?)])
+                    }
+                }
+                return Ok(out)
+            }
+            TopicStep.Groups     -> return Ok((topic.groups(kv)?).map { [Datum.S(it.group), Datum.I(it.partition), Datum.I(it.position), Datum.I(it.lag)] })
+            TopicStep.Partitions -> return Ok((topic.bounds(kv)?).map { [Datum.I(it.partition), Datum.I(it.start), Datum.I(it.end)] })
+            // The session waits: it has the store, whose commits it hears.
+            TopicStep.Wait       -> return Err(wrong("only a session can wait"))
+        }
+    }
+
+    fun wrong(detail: String): DbError = DbError(DbErrorKind.Schema, "$name: $detail", "22023")
+
+    // 'start', 'end', a position, or a time.
+    fun place(d: Datum): Result<Place, DbError> {
+        match d {
+            Datum.I(n) -> return Ok(Place.At(n))
+            Datum.S(s) -> {
+                let v = s.trim()
+                if v.lower() == "start" {
+                    return Ok(Place.Start)
+                }
+                if v.lower() == "end" {
+                    return Ok(Place.End)
+                }
+                let n = v.toInt()
+                if n != null {
+                    return Ok(Place.At(n))
+                }
+                let at = timeIn(v)
+                if at != null {
+                    return Ok(Place.Since(at))
+                }
+            }
+            else       -> {}
+        }
+        return Err(wrong("the place is 'start', 'end', a position or a time such as '2026-12-31 08:00:00'"))
+    }
+}
+
+// A time as SQL writes it, UTC unless it names another zone.
+fun timeIn(text: String): Int? {
+    var t = text.replace(" ", "T")
+    if t.byteCount == 10 {
+        t = "${t}T00:00:00"
+    }
+    if t.byteCount < 19 {
+        return null
+    }
+    let zone = t.drop(19)
+    if zone.endsWith("+00") {
+        t = "${t.dropLast(3)}Z"
+    } else if not zone.contains("Z") and not zone.contains("+") and not zone.contains("-") {
+        t = "${t}Z"
+    }
+    return Instant.parse(t)?.nanos
+}
+
+extend Session {
+    // The collection or the topic named `name`, null for anything else.
+    internal fun special(t: any StoreTxn, name: String): Result<Special?, SqlError> {
+        let entry = lift(catalog.find(t, name))? ?? return Ok(null)
+        if entry.model == "collection" {
+            let c = self.collectionNamed(t, name)? ?? return Ok(null)
+            return Ok(Special.Documents(c))
+        }
+        let topic = topicIn(entry) ?? return Ok(null)
+        return Ok(Special.Messages(lift(topic)?))
+    }
+
+    internal fun topicAt(t: any StoreTxn, name: String): Result<Topic?, SqlError> = match self.special(t, name) {
+        Ok(Special.Messages(topic)) -> Ok(topic)
+        Ok(_)                       -> Ok(null)
+        Err(e)                      -> Err(e)
+    }
+
+    internal fun createTopicIn(t: any StoreTxn, name: String, given: List<(String, String)>): Result<ResultSet, SqlError> {
+        let (options, encrypted) = topicOptions(TopicOptions(), given)?
+        _ = lift(createTopic(catalog, t, name, options, encrypted))?
+        return Ok(ResultSet([], [], [], "CREATE TOPIC"))
+    }
+
+    internal fun alterTopicIn(t: any StoreTxn, name: String, given: List<(String, String)>): Result<ResultSet, SqlError> {
+        _ = lift(t.txnLockTable(name, TableLock.AccessExclusive, LockWait.Block, null))?
+        let before = lift(dovydb.topic(catalog, t, name))?
+        if given.any({ it.0 == "encrypted" }) {
+            return Err(SqlError("whether a topic is encrypted is said when it is created", "0A000"))
+        }
+        let (options, _) = topicOptions(before.options, given)?
+        _ = lift(alterTopic(catalog, t, name, options))?
+        return Ok(ResultSet([], [], [], "ALTER TOPIC"))
+    }
+
+    internal fun dropTopicIn(t: any StoreTxn, name: String): Result<ResultSet, SqlError> {
+        _ = lift(t.txnLockTable(name, TableLock.AccessExclusive, LockWait.Block, null))?
+        _ = lift(dovydb.topic(catalog, t, name))?
+        self.dependentViews(t, name)?
+        lift(catalog.drop(t, name))?
+        return Ok(ResultSet([], [], [], "DROP TOPIC"))
+    }
+
+    // `insert into topic (key, value, headers, partition) values ...`: each
+    // row is a message, sent when the transaction commits.
+    internal fun sendRows(t: any StoreTxn, topic: Topic, columns: List<String>, rows: List<List<Expr>>, params: List<Datum>): Result<ResultSet, SqlError> {
+        _ = lift(t.txnLockTable(topic.name, TableLock.RowExclusive, LockWait.Block, null))?
+        let all = topicColumns()
+        var places = List<Int>()
+        for (i, c) in columns.indexed() {
+            let at = all.map({ it.name }).indexOf(c) ?? return Err(SqlError("column \"$c\" of topic \"${topic.name}\" does not exist: a message has key, value, headers and partition", "42703"))
+            if at >= GIVEN {
+                return Err(SqlError("column \"$c\" of topic \"${topic.name}\" is given by the database when the message is committed", "428C9"))
+            }
+            if columns.take(i).contains(c) {
+                return Err(SqlError("column \"$c\" specified more than once", "42701"))
+            }
+            places.add(at)
+        }
+        if columns.isEmpty {
+            places = (0..<GIVEN).toList()
+        }
+        let binder = self.binderOver([], [], params)
+        let empty = Scope([])
+        for exprs in rows {
+            if exprs.count > places.count {
+                return Err(SqlError("INSERT has more expressions than target columns", "42601"))
+            }
+            if exprs.count < columns.count {
+                return Err(SqlError("INSERT has more target columns than expressions", "42601"))
+            }
+            var row: List<Datum> = [Datum.Null, Datum.Null, Datum.Null, Datum.Null]
+            for (i, e) in exprs.indexed() {
+                row[places[i]] = eval(self.bind(t, binder.expression(e)?, params)?, [], empty, params)?
+            }
+            let key: Bytes? = if row[0].isNull { null } else { text(row[0]).bytes() }
+            let value: Bytes? = if row[1].isNull { null } else { text(row[1]).bytes() }
+            let partition = match self.coerce(all[PARTITION], row[PARTITION])? {
+                Datum.I(p) -> p
+                else       -> null
+            }
+            _ = lift(topic.send(t, value, key, headersOf(row[2])?, partition))?
+        }
+        return Ok(ResultSet([], [], [], "INSERT 0 ${rows.count}"))
+    }
+
+    // The messages of `topic` that `filter` may want, by partition and then
+    // position: only those partitions and positions are read which it names.
+    // `most` is how many are enough when every one read is wanted.
+    internal fun messagesOf(t: any StoreTxn, topic: Topic, alias: String, filter: Expr?, params: List<Datum>, most: Int?): Result<List<List<Datum>>, SqlError> {
+        _ = lift(t.txnLockTable(topic.name, TableLock.AccessShare, LockWait.Block, null))?
+        let shape = Table(topic.name, topicColumns(), Storage.Rows)
+        var conjuncts = List<Expr>()
+        if filter != null {
+            flatten(filter, &conjuncts)
+        }
+        var from = 0
+        var to = 9223372036854775806
+        var wanted = (0..<topic.options.partitions).toList()
+        for c in conjuncts {
+            let r = rangeOf(c, shape, alias, params) ?? continue
+            if r.column == PARTITION {
+                wanted = wanted.filter { mayBe(r, it) }
+            } else if r.column == POSITION {
+                match r.low {
+                    Datum.I(n) -> {
+                        from = max(from, n)
+                    }
+                    else       -> {}
+                }
+                match r.high {
+                    Datum.I(n) -> {
+                        to = min(to, n)
+                    }
+                    else       -> {}
+                }
+            }
+        }
+        let exact = exactRanges(filter, shape, alias, params)
+        let enough = if exact != null and exact.all({ it.values == null and (it.column == PARTITION or it.column == POSITION) }) { most } else { null }
+        var out = List<List<Datum>>()
+        for p in wanted {
+            if enough != null {
+                if out.count >= enough {
+                    break
+                }
+                for m in lift(topic.read(t, p, from, enough - out.count))? {
+                    if m.position <= to {
+                        out.add(messageRow(m))
+                    }
+                }
+                continue
+            }
+            for m in lift(topic.scan(t, p, from, to))? {
+                out.add(messageRow(m))
+            }
+        }
+        return Ok(out)
+    }
+
+    // `topic_wait(topic, group, seconds)`: until a message waits for the
+    // group, for a minute at the longest.
+    internal fun waitForMessage(t: any StoreTxn, values: List<Datum>): Result<Bool, SqlError> {
+        lift(argCount("topic_wait", values, 3, 3))?
+        let topic = lift(dovydb.topic(catalog, t, lift(argText("topic_wait", values, 0))?))?
+        let group = lift(argText("topic_wait", values, 1))?
+        let seconds = lift(argFloat("topic_wait", values, 2))?
+        if seconds < 0.0 or seconds > 60.0 {
+            return Err(SqlError("topic_wait: wait from 0 to 60 seconds", "22023"))
+        }
+        return lift(db.awaitTopic(topic, group, Duration(Int((seconds * 1000.0).floor()) * 1000000)))
+    }
+}
+
+// Whether a partition may be in `r`.
+fun mayBe(r: Range, partition: Int): Bool {
+    let values = r.values
+    if values != null {
+        return values.any({ match it {
+            Datum.I(n) -> n == partition
+            else       -> false
+        } })
+    }
+    let low = match r.low {
+        Datum.I(n) -> n
+        else       -> 0
+    }
+    let high = match r.high {
+        Datum.I(n) -> n
+        else       -> partition
+    }
+    return partition >= low and partition <= high
+}
