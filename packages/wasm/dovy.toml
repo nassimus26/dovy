@@ -20,3 +20,5 @@ wasmtime-macos-x64 = { url = "https://github.com/bytecodealliance/wasmtime/relea
 wasmtime-macos-arm64 = { url = "https://github.com/bytecodealliance/wasmtime/releases/download/v51.0.0/wasmtime-v51.0.0-aarch64-macos-c-api.tar.xz", sha256 = "2965f060948d38c635580a4a36b58947069d07109c82fcc871a3dc9abf542438", build = "none", libs = ["wasmtime"], targets = ["macos-arm64"] }
 wasmtime-windows-x64 = { url = "https://github.com/bytecodealliance/wasmtime/releases/download/v51.0.0/wasmtime-v51.0.0-x86_64-windows-c-api.zip", sha256 = "223aa083396c4501783e0013237620bc62afb37e0c695f7deea727123d649e2c", build = "none", libs = ["wasmtime"], targets = ["windows-x64"] }
 wasmtime-windows-arm64 = { url = "https://github.com/bytecodealliance/wasmtime/releases/download/v51.0.0/wasmtime-v51.0.0-aarch64-windows-c-api.zip", sha256 = "ba7a010baf6777d67fead51e221b3817bb54a0e31edbd02dd9d8072776c0d1e0", build = "none", libs = ["wasmtime"], targets = ["windows-arm64"] }
+# What Wasmtime needs of Windows, beside what every program has.
+ntdll = { system = "ntdll", targets = ["windows-x64", "windows-arm64"] }
