@@ -11,7 +11,7 @@ To run a program again: `cargo build --release -p dovy_cli --bin dovy`, then
 `dovyc build bughunt/NAME.dovy -o out` with `DOVY_STD`, `DOVY_PRELUDE` and
 `DOVY_RUNTIME_DIR` set as `compiler/README.md` says.
 
-Last run of the open bugs, and of the one fixed since 18:12: 2026-12-28, 19:15 Paris time, on `63beba8c1` (main at `1d5d42fcf`, still the newest on 29 December at 02:40), with both compilers; of every other program: 14:40, on `a14047768`. The commits named are those on which each bug was seen.
+Last run of the open bugs, and of the one fixed since 18:12: 2026-12-28, 19:15 Paris time, on `63beba8c1` (main at `1d5d42fcf`, still the newest on 29 December at 03:39), with both compilers; of every other program: 14:40, on `a14047768`. The commits named are those on which each bug was seen.
 
 The random programs are made by `fuzz.py`, `effects.py`, `parks.py`, `copies.py`, `live.py`, `stops.py`, `objects.py`, `handoffs.py`, `integers.py`, `transactions.py`, `predicates.py`, `rebuilds.py`, `constants.py`, `floats.py`, `replays.py` and `edits.py` in `bughunt/tools/`, and the renames and the completion of an editor are asked by `bughunt/tools/rename.py` and `bughunt/tools/complete.py`; each says at its top how to run it.
 
@@ -2410,9 +2410,14 @@ fun main() {
   - `TaskScope`, `tryParMap`, `raceOk`, `race` and `async` stopped while they wait for their tasks: no task ran past the call.
   - 10 ways for an object to end while its fiber is stopped (a loop, a `match`, an assignment, a value without a name, a map): each `close()` finished. Four of these programs replayed the same from a recording.
   - New seeds: 12 programs of `transactions.py` with levels and timeouts on PostgreSQL, 12 of `handoffs.py`, 15 of `live.py`, 15 of `predicates.py`, 12 of `stops.py`.
+- On 29 December at 03:39, on `63beba8c1` again:
+  - The same transactions stopped at 220 moments on MariaDB 10.11: all of the rows or none, nothing left open.
+  - Fields and elements with a condition whose change stops halfway, by a failure or a `timeout` (`inout`, a list, the `init` of a value): each kept a valid value.
+  - `sql.routed` with every way for a `readOnly` method to call another; the bug found is above.
+  - New seeds: 10 programs of `transactions.py` on PostgreSQL, 12 of `handoffs.py`, 12 of `objects.py`, 15 of `effects.py`, 12 of `parks.py`, 15 of `integers.py`.
 
 ## Next
 
-- Transactions stopped at every moment on MySQL, and with replicas; the servers of the library when a request is stopped.
+- Random `readOnly` methods with replicas; the servers of the library when a request is stopped.
 - `--compatibility`, rename and completion again, once their bugs are gone.
 - The lock proof across fibers, once the open bug is gone.
