@@ -373,17 +373,8 @@ class Suspended(
 // The end of a method that ran outside the transaction open, which goes on.
 class Resuming(db: Database, was: Suspended, other: any Driver) : Closeable {
     pub fun close() {
-        // First, since it does not wait: a cancellation that comes while the
-        // other connection is given back must not lose the transaction.
+        // First, since it does not wait.
         db.resume(was)
-        _ = LettingGo(other)
-    }
-}
-
-// Gives a connection back when it is let go: nothing cuts that short, while
-// a cancellation cuts the `close()` of a `use` block that ends (11.4).
-class LettingGo(other: any Driver) : Closeable {
-    pub fun close() {
         other.letGo()
     }
 }
