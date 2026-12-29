@@ -1,0 +1,51 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A class with a derived `==` and a `hash()` of its own (chapters 2.14 and
+// 4.8): a map and a set call the one written.
+
+@Derive(Eq)
+class Key(pub let k: Int, pub let note: String) : Hash {
+    pub override fun hash(): Int {
+        print("hash of $k")
+        return k
+    }
+}
+
+// Not the trait's: another name's business, and no key's.
+@Data
+class Named(pub let hash: Int)
+
+@Derive(Eq)
+class Pair<T: Hash>(pub let a: T, pub let b: T) : Hash {
+    pub override fun hash(): Int = 7
+}
+
+value Holder(key: Key, n: Int)
+
+@Derive(Eq, Hash)
+open class Base(pub let id: Int) : Hash {
+    pub open override fun hash(): Int = 1
+}
+
+@Derive(Eq)
+class Under(id: Int, pub let more: Int) : Base(id) {
+    pub override fun hash(): Int = 2
+}
+
+fun hashOf<T: Hash>(x: T): Int = x.hash()
+
+fun main() {
+    let m = [Key(1, "a"): 2]
+    print(m[Key(1, "a")])
+    print(m[Key(1, "b")])
+    print(Set.of([Key(3, "x"), Key(3, "x")]).count)
+    print(Key(1, "a") == Key(1, "a"))
+    print(hashOf(Key(4, "y")))
+    print(Named(3) == Named(3))
+    print([Pair("a", "b"): 1][Pair("a", "b")])
+    print([Holder(Key(1, "a"), 2): 5][Holder(Key(1, "a"), 2)])
+    print(
+        "${hashOf(Base(4))} ${hashOf(Under(4, 5))} ${Under(4, 5) == Under(4, 5)} ${Under(4, 5) == Under(4, 6)}",
+    )
+}

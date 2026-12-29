@@ -311,6 +311,20 @@ pub fn recorder() -> u32 {
     RECORDER.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// The runtime function a program's `main` enters through: one built with
+/// `[profile] monitor = false` (the twelfth bit of [`recorder`], as
+/// `dovy_pkg::manifest::MONITOR_OFF`) enters through a name that leaves
+/// out what answers `dovy monitor` and `dovy profile` (chapter 20.6).
+/// `closed` is for a program of Dovy code alone (chapter 10.4).
+pub fn runtime_main(closed: bool) -> &'static str {
+    match (closed, recorder() & 1 << 11 != 0) {
+        (false, false) => "dovy_rt_main",
+        (true, false) => "dovy_rt_main_closed",
+        (false, true) => "dovy_rt_main_bare",
+        (true, true) => "dovy_rt_main_closed_bare",
+    }
+}
+
 /// Whether the program is built for a recorded run (chapter 33.4).
 pub use dovy_mir::{recorded_build, set_recorded_build};
 

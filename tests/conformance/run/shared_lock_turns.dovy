@@ -1,0 +1,54 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Two tasks call an object again and again, each call holding its lock for
+// a while: a third fiber that waits for the lock gets it after a bounded
+// number of their calls (11.6).
+
+import sync.{Atomic, increment}
+
+lazy let calls: Atomic<Int> = Atomic(0)
+lazy let stop: Atomic<Bool> = Atomic(false)
+
+shared class Counter() {
+    var sum: Int = 0
+
+    pub fun work(steps: Int) {
+        for i in 0..<steps {
+            sum = (sum + i) % 1000
+        }
+        _ = calls.increment()
+    }
+
+    /// The calls of the others by the time this one has the lock.
+    pub fun turn(): Int {
+        sum = 0
+        return calls.load()
+    }
+}
+
+fun main() {
+    let counter = Counter()
+    use scope = TaskScope()
+    for _ in 0..<2 {
+        scope.spawn {
+            while not stop.load() {
+                counter.work(50000)
+            }
+        }
+    }
+    waitFor(2)
+    var most = 0
+    for _ in 0..<10 {
+        let before = calls.load()
+        most = max(most, counter.turn() - before)
+    }
+    stop.store(true)
+    print(if most < 5000 then "each turn came" else "a turn came after $most calls")
+}
+
+fun waitFor(n: Int) {
+    while calls.load() < n {
+        sleep(1ms)
+    }
+}

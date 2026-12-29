@@ -1,0 +1,54 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Tasks of a `TaskScope` that a `lazy let` holds still read other `lazy
+// let`s, computed after it, when `main` returns (3.1, 11.2): each value is
+// released once no task is reading it, and one that failed still fails.
+
+import sync.ConcurrentMap
+
+value Names(first: String, all: List<Int>)
+
+shared class Pool() {
+    let scope: TaskScope = TaskScope()
+    pub get tasks: TaskScope = scope
+}
+
+lazy let pool: Pool = Pool()
+lazy let names: Names = Names("a name that is long enough for the heap", [1, 2, 3])
+lazy let more: Names = Names("another name that is long enough for the heap", [4, 5, 6])
+lazy let most: Names = Names("the last name that is long enough for the heap", [7, 8, 9])
+lazy let seen: ConcurrentMap<Int, String> = ConcurrentMap<Int, String>()
+lazy let broken: Names = Names("never", [10 / (names.all.count - 3)])
+
+fun work(started: Channel<Int>) {
+    started.send(names.all.count)
+    var turn = 0
+    while true {
+        turn += 1
+        for _ in 0..<50 {
+            if names.all.count + more.all.count + most.all.count != 9 {
+                print("wrong names")
+            }
+        }
+        seen.set(turn % 20, "a long text for the entry $turn")
+        seen.remove((turn + 7) % 20)
+        let read = catchFailure { broken.all.count }
+        if read.ok() != null {
+            print("it did not fail")
+        }
+        checkCancelled()
+    }
+}
+
+fun main() {
+    let started = Channel<Int>()
+    let tasks = pool.tasks
+    for _ in 0..<12 {
+        tasks.spawn { work(started) }
+    }
+    for _ in 0..<12 {
+        _ = started.receive()
+    }
+    print("main ends")
+}

@@ -1,0 +1,28 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A call that is stopped while it waits for a place of a `Bulkhead` waits no
+// more (24.7).
+
+import resilience.{Bulkhead}
+
+fun main() {
+    let two = Bulkhead(maxConcurrent = 1, maxWaiting = 1)
+    let busy = async {
+        two.call {
+            sleep(60ms)
+            Ok(1)
+        }
+    }
+    sleep(5ms)
+    print(timeout(5ms) { two.call { Ok(2) } })
+    print("waiting ${two.waiting}")
+    let waits = async { two.call { Ok(4) } }
+    sleep(5ms)
+    waits.cancel()
+    print(catchFailure { await waits }.ok() == null)
+    print("waiting ${two.waiting}")
+    print(two.call { Ok(3) })
+    print(await busy)
+    print("active ${two.active}, waiting ${two.waiting}")
+}

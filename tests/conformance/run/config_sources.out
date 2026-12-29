@@ -19,6 +19,17 @@ greeting: `${nope}` names no setting (from <dir>/bad.toml))
 Err(url: placeholders refer to each other: url -> greeting -> url (from <dir>/loop.toml)
 greeting: placeholders refer to each other: greeting -> url -> greeting (from <dir>/loop.toml))
 Err(--pool.idle-timeout: `soon` is not a duration: write `90s`, `5min`, `1h30min` or `250ms`)
+pool.minIdle = 5  (<dir>/env SHOP_POOL_MAX_IDLE)
+warning: <dir>/app.yaml: `pool.max_idle` was renamed `pool.min-idle`
+warning: <dir>/env SHOP_POOL_MAX_IDLE: `pool.max-idle` was renamed `pool.min-idle`
+pool.minIdle = ****  (secret <dir>/secrets/pool.max-idle)
+warning: <dir>/app.yaml: `pool.max_idle` was renamed `pool.min-idle`
+warning: secret <dir>/secrets/pool.max-idle: `pool.max-idle` was renamed `pool.min-idle`
+pool.minIdle = ****  (env SHOP_POOL_MAX_IDLE)
+warning: <dir>/app.yaml: `pool.max_idle` was renamed `pool.min-idle`
+warning: env SHOP_POOL_MAX_IDLE: `pool.max-idle` was renamed `pool.min-idle`
+pool.minIdle = 8  (env SHOP_POOL_MIN_IDLE)
+warning: <dir>/app.yaml: `pool.max_idle` was renamed `pool.min-idle`
 Ok(false)
 changed: 30 -> 77
 Ok(true)

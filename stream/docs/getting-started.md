@@ -24,6 +24,7 @@ dovy build stream/server --release -o dovy-stream
 | `--listen HOST:PORT` | Where it listens (`127.0.0.1:9092` by default) |
 | `--advertise HOST` | The host clients are told to connect to, when it differs from the one it listens on |
 | `--partitions N` | Partitions of a topic made on first use (1) |
+| `--user NAME:FILE` | Clients sign in, and `NAME`, with the password in `FILE`, is the administrator who gives the others their rights ([Users and rights](operations.md#users-and-rights-works-today)). Without it, whoever reaches the broker may read and write everything |
 | `--no-auto-create` | Refuse topics no one created, as `auto.create.topics.enable=false` does |
 | `--no-sync` | Acknowledge a produce before the log is synced (in a cluster, durability then comes from the replicas, as with Kafka; see [Operations](operations.md)) |
 

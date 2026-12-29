@@ -1,0 +1,72 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The operations of `List` and `Map` that let go of no element run under the
+// lock of an object, whatever `close()` does (chapter 11.6): a sort, an
+// element added or taken out to be given back, and a new list of some of
+// them. Each object is closed once, when the last list that has it goes.
+shared class Conn(pub let k: Int) : Closeable, Ord {
+    pub override fun compare(other: Conn): Int = k.compare(other.k)
+
+    pub fun close() {
+        sleep(1ms)
+        print("close $k")
+    }
+}
+
+shared class Pool {
+    var all: List<Conn> = []
+    var byKey: Map<Int, Conn> = [:]
+
+    pub fun open(keys: List<Int>) {
+        for k in keys { all.add(Conn(k)) }
+        all.insert(1, Conn(9))
+        all.addAll([Conn(7), Conn(8)])
+    }
+
+    pub fun order(): String {
+        all.sort()
+        let up = keys()
+        all.sortDescending()
+        let down = keys()
+        all.sortBy { (it.k * 7) % 10 }
+        let by = keys()
+        all.sortWith({ a, b -> a.k.compare(b.k) })
+        all.swap(0, 1)
+        return "$up | $down | $by | ${keys()}"
+    }
+
+    pub fun ends(): String =
+        "${all.min()?.k ?? 0} ${all.max()?.k ?? 0} ${all.minBy({ -it.k })?.k ?? 0}"
+
+    pub fun some(): List<Conn> = all.filter({ it.k > 2 }).take(3)
+
+    pub fun low(): Int = all.sorted().reversed().drop(2).count
+
+    pub fun first(): Conn = all.removeAt(0)
+
+    pub fun keep(c: Conn) {
+        all.add(c)
+    }
+
+    pub fun known(): Int = byKey.values.count + byKey.keys.count
+
+    fun keys(): String = all.map({ it.k }).join(" ")
+}
+
+fun main() {
+    let pool = Pool()
+    pool.open([3, 1, 2])
+    print(pool.order())
+    print(pool.ends())
+    print("${pool.some().map({ it.k })} ${pool.low()}")
+    let c = pool.first()
+    print("taken ${c.k}")
+    pool.keep(c)
+    print("${pool.known()} by key")
+    print(floats([2.5, -1.0, 7.0]))
+    print(floats([]))
+}
+
+fun floats(xs: List<Float>): String =
+    "${xs.min() ?? 0.0} ${xs.max() ?? 0.0} ${["b", "a", "c"].min() ?? ""}"

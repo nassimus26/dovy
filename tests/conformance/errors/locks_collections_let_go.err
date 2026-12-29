@@ -1,0 +1,43 @@
+error: `Pool.replace` holds the lock of `Pool` and `List.set<Conn>` may park (List.set<Conn> → Conn.close → `sleep`)
+  --> locks_collections_let_go.dovy:25:9
+   |
+25 |         all[0] = c
+   |         ^
+   |
+help: do the slow work outside the lock and call a short locked method to store the result; or mark the method `@ParksLocked` if waiting under the lock is intended
+error: `Pool.put` holds the lock of `Pool` and `Map.set<Int, Conn>` may park (Map.set<Int, Conn> → Map.put<Int, Conn> → List.__setSecond<(Int, Conn), Conn> → Conn.close → `sleep`)
+  --> locks_collections_let_go.dovy:29:9
+   |
+29 |         byKey[c.k] = c
+   |         ^
+   |
+help: do the slow work outside the lock and call a short locked method to store the result; or mark the method `@ParksLocked` if waiting under the lock is intended
+error: `Pool.drop` holds the lock of `Pool` and `Conn.close`, which letting go of an object runs, may park (Conn.close → `sleep`)
+  --> locks_collections_let_go.dovy:33:13
+   |
+33 |         _ = all.removeAt(0)
+   |             ^
+   |
+help: do the slow work outside the lock and call a short locked method to store the result; or mark the method `@ParksLocked` if waiting under the lock is intended
+error: `Pool.clear` holds the lock of `Pool` and `List.clear<Conn>` may park (List.clear<Conn> → Conn.close → `sleep`)
+  --> locks_collections_let_go.dovy:37:9
+   |
+37 |         all.clear()
+   |         ^
+   |
+help: do the slow work outside the lock and call a short locked method to store the result; or mark the method `@ParksLocked` if waiting under the lock is intended
+error: `Pool.byNewKeys` holds the lock of `Pool` and `List.sortedBy<Conn, Conn>` may park (List.sortedBy<Conn, Conn> → Conn.close → `sleep`)
+  --> locks_collections_let_go.dovy:40:32
+   |
+40 |     pub fun byNewKeys(): Int = all.sortedBy({ Conn(it.k) }).count
+   |                                ^
+   |
+help: do the slow work outside the lock and call a short locked method to store the result; or mark the method `@ParksLocked` if waiting under the lock is intended
+error: `Pool.partThenClear` holds the lock of `Pool` and `List.clear<Conn>` may park (List.clear<Conn> → Conn.close → `sleep`)
+  --> locks_collections_let_go.dovy:44:9
+   |
+44 |         all.clear()
+   |         ^
+   |
+help: do the slow work outside the lock and call a short locked method to store the result; or mark the method `@ParksLocked` if waiting under the lock is intended
+error: could not compile `locks_collections_let_go`: 6 errors

@@ -1,0 +1,10 @@
+error: lock-order cycle: `Page` → `Log` → `Page`
+  --> locks_known_values.dovy:43:5
+   |
+43 |     page.with(second)
+   |     ^
+   |
+help: main holds Page and calls Log.add
+main holds Log and calls Page.add
+take the locks in one order everywhere, or together with `locked(a, b) { ... }`
+error: could not compile `locks_known_values`: 1 error

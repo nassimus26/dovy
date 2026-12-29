@@ -187,6 +187,9 @@ unsafe fun rd_kafka_mock_cluster_destroy(cluster: Ptr<Unit>?)
 unsafe fun rd_kafka_mock_topic_create(cluster: Ptr<Unit>?, topic: c.Str, partitions: c.Int, replication: c.Int): c.Int
 
 @Foreign
+unsafe fun rd_kafka_mock_broker_set_rtt(cluster: Ptr<Unit>?, broker: c.Int, millis: c.Int): c.Int
+
+@Foreign
 unsafe fun rd_kafka_NewTopic_new(topic: c.Str, partitions: c.Int, replication: c.Int, errstr: Ptr<u8>?, size: c.Size): Ptr<Unit>?
 
 @Foreign
@@ -587,7 +590,10 @@ pub class Producer(internal handle: Ptr<Unit>?, internal queue: Ptr<Unit>?, pub 
 
     // Run `body` in a transaction: what it sends is stored atomically when
     // it returns `Ok`, and aborted when it returns `Err` or fails. An
-    // abortable error from the commit aborts too.
+    // abortable error from the commit aborts too. After a commit that ran
+    // out of time (`_TIMED_OUT`) the records may be stored or not, and this
+    // producer refuses other transactions (`_CONFLICT`): close it, and read
+    // what is stored before sending again.
     pub fun transaction<T>(timeout: Duration = 30s, body: () -> Result<T, KafkaError>): Result<T, KafkaError> {
         usable()?
         initTransactions(timeout)?
@@ -1040,6 +1046,16 @@ pub class MockCluster(internal owner: Ptr<Unit>?, internal cluster: Ptr<Unit>?, 
         }
         whole("topic", name)?
         let rc = unsafe { Int(rd_kafka_mock_topic_create(cluster, name.toC(), i32(partitions), i32(replication))) }
+        if rc != 0 {
+            return Err(codeError(rc))
+        }
+        return Ok(())
+    }
+
+    // Make every broker answer `time` late from now on, as a far or a busy
+    // cluster does.
+    pub fun delay(time: Duration): Result<Unit, KafkaError> {
+        let rc = unsafe { Int(rd_kafka_mock_broker_set_rtt(cluster, -1, i32(time.millis))) }
         if rc != 0 {
             return Err(codeError(rc))
         }

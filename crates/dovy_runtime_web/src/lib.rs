@@ -78,6 +78,18 @@ pub extern "C" fn dovy_rt_main_closed(argc: i32, argv: W, entry: W) -> i32 {
     dovy_rt_main(argc, argv, entry)
 }
 
+/// The names a program built with `[profile] monitor = false` enters
+/// through (chapter 20.6): nothing watches a program here.
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_main_bare(argc: i32, argv: W, entry: W) -> i32 {
+    dovy_rt_main(argc, argv, entry)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_main_closed_bare(argc: i32, argv: W, entry: W) -> i32 {
+    dovy_rt_main(argc, argv, entry)
+}
+
 /// Set the hash keys: called once, before any code of the program.
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_web_init() {
@@ -894,11 +906,11 @@ pub extern "C" fn dovy_rt_word_release(w: i64) {
     rc::dovy_rt_release(w.unsigned_abs() as W)
 }
 
-/// No other operation is in the middle of reading the word: a fiber gives
-/// way in none of them ([`dovy_rt_epoch_enter`]).
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_word_retire(w: i64) {
-    rc::dovy_rt_release(w as W)
+    if w != 0 {
+        fiber::retire(w.unsigned_abs() as W)
+    }
 }
 
 #[unsafe(no_mangle)]

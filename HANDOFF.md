@@ -126,7 +126,8 @@ Chapter 33 (costs and `@NoCopy`, `@Live`, the check-then-act lint, recorded
 runs, compatibility checking) is a frozen design;
 `check-then-act` (33.3: `lints.rs`, `lints.dovy`), `dovy check --compatibility`
 (33.5: `compat.rs` of `dovy_cli`, `driver/compat.dovy`, over the lines
-`dovy check --summaries` prints; contracts in `contracts/compat.rs` of `dovy_hir` and
+`dovy check --summaries` prints, with the questions `probes.rs` and `driver/probes.dovy`
+add to each version about the values a caller holds; contracts in `contracts/compat.rs` of `dovy_hir` and
 `hir/implied.dovy`, with the cases of `tests/facts/contracts.txt`), `@NoCopy` and `dovy check --costs` (33.1: `costs.rs` and `costs_report.rs` of
 `dovy_hir`, `costs.dovy` and `costsreport.dovy` of `compiler/src/check`),
 `@Live` with the lint `maybe-finished` (33.2: `finished.rs` of `dovy_hir`,
@@ -269,6 +270,12 @@ second, so no test that is false for NaN proves anything of it. They are kept on
 program that has a condition or a clause on a float. A string is known by its `byteCount`.
 A check proved needless is `Body.proved` (the expressions) and the site `PROVED` in the MIR.
 
+An argument written before the one that tells its type (25.4): `match_args` keeps it with
+the type it is for, and `check/given.rs` (`check/given.dovy`) makes a literal, a branch or a
+block what it is for once that type is known. A `@Repository` trait extends its parent for
+real, with the parent's members written out again: a trait may do that, and
+`collect.rs` forwards such a member to a part once (`run/trait_member_again.dovy`).
+
 Recorded runs, where things are: the format and the replay in
 `crates/dovy_runtime/src/record.rs`; the commands in `crates/dovy_cli/src/replay.rs`
 and `compiler/src/replay.dovy`; what a program built for recording does
@@ -290,7 +297,8 @@ Hidden options of the command line (33.4): the compiler lists their names in a
 recorded build (`hidden_options` in `check/secret.rs`, `hiddenOptions` in
 `secret.dovy`), the trace table carries them after the files as `<hidden>=name`
 or `<hidden>~name`, and `record.rs` leaves the values out as it writes the
-arguments.
+arguments. `<hidden>@root` and `<hidden>+key` tell it which options under a
+configuration's root name no setting, whose values are left out too.
 
 Hidden settings (24.3, 33.4) in `std/config`: `Key.inner` holds the paths of the
 hidden fields of what a map, a list or a variant holds, `Gathered.hidden(path)`
@@ -5944,7 +5952,11 @@ project, under 90 forks, 90 watchers or 225 stars. Revisit then.
   answer for an abort and stopped. Seen in a C program with librdkafka 2.0.2 on
   one busy core; the code is the same up to 2.10. Each call is now made once,
   with all its time. To confirm: repeat `dovy test -p dovydb_replicate_stream`
-  on Linux.
+  on Linux. Read in the source too (`rd_kafka_txn_endtxn_complete` tells a
+  commit from an abort by the name of the call under way, which a first step
+  that runs out of time clears); the newest librdkafka does the same. A commit
+  that runs out of time in one call keeps its name, so its late answer is
+  harmless. `packages/kafka` tests both with `MockCluster.delay`.
 - `the_dovy_compiler_checks_incrementally_as_from_scratch`, a memory fault with
   no message, once, on x86-64: the flight recorder's look at the stack
   (`crates/dovy_runtime/src/walk.rs`) read outside it when the frame register
@@ -5955,3 +5967,14 @@ project, under 90 forks, 90 watchers or 225 stars. Revisit then.
   incremental check (one fiber, no task, no `unsafe`), the change from plain to
   atomic counts, the stacks given back, the allocator while allocations are
   sampled.
+- **Tools for AI agents** (24.5): package `packages/mcp` (`tools.dovy`: what is
+  offered, no protocol; `lib.dovy`: the protocol, HTTP and stdio). Not
+  published. It was checked with the official Python client, revisions
+  2026-07-28 and 2025-11-25, on both transports. It compiles with 0.5.4,
+  where reflection leaves out wrapped methods (`@Auth`, `@Transactional`);
+  repaired after it (`reflected_methods`, `reflectedMethods`,
+  `run/reflect_wrapped`). Reflection does not give a parameter's constraints
+  or its default, so the first are missing from a tool's schema and the
+  second is refused. A parameter that can hold a `Principal` or a `Request`,
+  and `@Allow`, `@Body`, `@Validated` and `@RequestHeader`, are refused too:
+  `the_mcp_package_refuses_what_an_agent_must_not_give`.

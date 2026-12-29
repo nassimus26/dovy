@@ -1,0 +1,49 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `ObjectGate.freeze` waits for the running calls (29.5). When a `timeout`
+// stops that wait the object is not frozen: later calls are answered.
+
+import cluster
+import cluster.{ObjectGate}
+
+shared class Desk {
+    let open: Channel<Int> = Channel<Int>(1)
+
+    pub fun long(): Int = open.receive() ?? 0
+
+    pub fun short(): Int = 7
+
+    pub fun finish() {
+        open.send(1)
+    }
+}
+
+fun main() {
+    let sim = cluster.simulate(nodes = 2).ok() ?? fail("start")
+    let a = sim.at(0) ?? fail("a")
+    let b = sim.at(1) ?? fail("b")
+    while not sim.running().all({ it.nodes().count == 2 }) {
+        sleep(50ms)
+    }
+    let gate = ObjectGate()
+    let desk = Desk()
+    cluster.publishGated(b, "desk", desk, gate)
+    let remote = cluster.lookup<Desk>(a, "desk").ok() ?? fail("lookup")
+    let running = async { remote.long() }
+    sleep(200ms)
+    let frozen = timeout(100ms) {
+        gate.freeze()
+        true
+    }
+    print("frozen ${frozen ?? false}")
+    print(timeout(2s) { remote.short() })
+    desk.finish()
+    print(await running)
+    // Nothing runs now, so it is frozen at once, until `thaw`.
+    gate.freeze()
+    print(timeout(300ms) { remote.short() })
+    gate.thaw()
+    print(remote.short())
+    sim.close()
+}

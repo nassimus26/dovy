@@ -40,7 +40,7 @@ class Cache(capacity: Int) {
 - A value type declares all its fields in the header, so that its layout and its generated `copy` and equality are visible in one place.
 - `lazy let` runs its initializer on first access and stores the result.
 - `weak var` holds a reference that does not count. It reads as null once the object is gone. Its type must be a nullable class type.
-- Status: `lazy let` fields are implemented in classes: each keeps its value in a hidden field, empty until the first read, and is read through a getter that computes it then; a `pub` one writes its type, and one with a setter is an error (`run/setters_lazy_fields.dovy`, `errors/setters_lazy_fields.dovy`). The value is computed by the fiber that reads it first, as any method of the class runs; a `shared class` serializes it like its other members.
+- Status: `lazy let` fields are implemented in classes: each keeps its value in a hidden field, empty until the first read, and is read through a getter that computes it then; a `pub` one writes its type, and one with a setter is an error (`run/setters_lazy_fields.dovy`, `errors/setters_lazy_fields.dovy`). The value is computed by the fiber that reads it first, as any method of the class runs; a `shared class` serializes it like its other members, so its `lazy let` may be `pub` where a `var` may not (`run/shared_lazy_field.dovy`).
 
 ## 4.2 Construction
 
@@ -325,7 +325,7 @@ let seen: Set<Order> = [a, b]   // one element
 ```
 
 - `@Derive(Eq, Hash)` on a class compares and hashes the header fields. When any field is marked `@Key`, only the `@Key` fields count. Several fields may be marked, forming a composite key.
-- `Eq` and `Hash` always use the same fields, so equal objects always have equal hashes. Deriving `Eq` derives `Hash` with it, and writing `==` by hand without writing `hash()` is a compile error.
+- `Eq` and `Hash` always use the same fields, so equal objects always have equal hashes. Deriving `Eq` derives `Hash` with it. A class with a derived `==` may write its own `hash()`, which a map or a set calls for its keys; it must give equal objects equal hashes. Writing `==` by hand without writing `hash()` is a compile error.
 - `@Key` works the same under `@Data`: `show()` and `copy` still cover every field, while `==` and `hash()` use the keys.
 - A `@Key` field should not change. A lint reports `var` on a `@Key` field.
 - Without `Eq`, `==` on a class is a compile error. `===` always compares identity.

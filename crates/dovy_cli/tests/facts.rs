@@ -25,6 +25,13 @@ fn a_copy_keeps_what_is_known_of_the_fields() {
     listed("copied", &[&[]]);
 }
 
+/// The count of a list given to a field is one place, and a proof about it
+/// stays within its limits.
+#[test]
+fn a_list_given_to_a_field_keeps_its_count() {
+    listed("assigned", &[&[]]);
+}
+
 /// The named facts that the calls ask for, with the package that gives each
 /// (13.6).
 #[test]
@@ -155,6 +162,18 @@ fn the_code_behind_a_settled_test_is_left_out() {
     let holds = |text: &str| binary.windows(text.len()).any(|w| w == text.as_bytes());
     assert!(holds("live noisy or") && !holds("DEAD "));
     std::fs::remove_file(&out).unwrap();
+}
+
+/// A type with a condition of another package is tested by its path (22.7),
+/// after `is`, in a clause and in an arm.
+#[test]
+fn a_condition_of_another_package_is_tested() {
+    let harbor = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/facts/harbor");
+    let out = Command::new(env!("CARGO_BIN_EXE_dovy")).arg("run").current_dir(&harbor).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let said = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let wanted = "80 81\nlast port none\ncrew of 1 nobody\n0 9\ntrue\n8 is a port\n8\n-1\n";
+    assert_eq!(said, wanted);
 }
 
 /// `--facts --json` on facts/data.dovy gives facts/data.json, laid out here

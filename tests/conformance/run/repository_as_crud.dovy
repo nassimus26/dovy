@@ -1,0 +1,45 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A repository is a value of the trait it extends (24.6): code written
+// against `Crud<T, K>` calls its members by name, whichever others the
+// repository has.
+
+import sql
+import sql.{Crud, Migration, Page, Paging}
+
+@Table("todos")
+value Todo(@Id pub id: Int, pub title: String)
+
+@Repository
+trait TodoRepo : Crud<Todo, Int> {
+    fun findByTitle(title: String): Result<List<Todo>>
+}
+
+@Repository
+trait PagedRepo : Paging<Todo, Int> {
+}
+
+fun use<T, K>(repo: any Crud<T, K>, id: K): Result<String> {
+    let before = repo.count()?
+    let there = repo.exists(id)?
+    let gone = repo.delete(id)?
+    return Ok("$before $there $gone ${repo.count()?} ${repo.deleteAll([id])?}")
+}
+
+fun titled<T, K>(repo: any Paging<T, K>, n: K): Result<Int> = Ok((repo.page(Page(0, 10))?).items.count)
+
+fun main(): Result<Unit> {
+    let db = sql.memory()
+    db.apply([Migration("0001.sql", "create table todos (id integer primary key, title text)")])?
+    let repo: any TodoRepo = TodoRepoImpl(db)
+    let crud: any Crud<Todo, Int> = repo
+    crud.insert(Todo(1, "a"))?
+    crud.insertAll([Todo(2, "b"), Todo(3, "b")])?
+    print("${repo.count()?} ${(repo.findByTitle("b")?).count}")
+    print(use<Todo, Int>(repo, 1)?)
+    print(use<Todo, Int>(TodoRepoImpl(db), 2)?)
+    let paged: any PagedRepo = PagedRepoImpl(db)
+    print(titled<Todo, Int>(paged, 0)?)
+    return Ok(())
+}

@@ -1,0 +1,9 @@
+Ok(4)
+`pay` requires `cents > 0`: cents is 0
+Ok(3)
+`both` requires `0 <= first and first < second`: first is 9, second is 0
+4
+Ok(20)
+`put` ensures `isSmall(cents)`
+5
+false

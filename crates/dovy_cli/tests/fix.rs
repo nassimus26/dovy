@@ -34,6 +34,19 @@ fn dovy(dir: &Path, args: &[&str]) -> std::process::Output {
     Command::new(env!("CARGO_BIN_EXE_dovy")).current_dir(dir).args(args).output().expect("runs dovy")
 }
 
+/// An error in the code an annotation makes, which stands after the text
+/// of the file, and a file that `embed` reads.
+#[test]
+fn check_json_of_made_code_and_of_a_file_read() {
+    let programs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/conformance");
+    let out = dovy(&programs.join("errors"), &["check", "--json", "composed_routes.dovy"]);
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).expect("JSON");
+    let errors = v["problems"].as_array().unwrap().iter().filter(|p| p["severity"] == "error").count();
+    assert_eq!((out.status.code(), errors), (Some(1), 2), "{v:#}");
+    let out = dovy(&programs.join("run"), &["check", "--json", "graphql_client.dovy"]);
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stdout));
+}
+
 #[test]
 fn check_json_gives_fixes_their_class_and_groups_by_cause() {
     let dir = tempfile::tempdir().unwrap();

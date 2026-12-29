@@ -897,6 +897,12 @@ impl<'p> Module<'p> {
 
     /// Declare a C function with the parameters C declares for it.
     fn foreign(&mut self, c: &dovy_mir::Foreign) -> Result<(), Error> {
+        // The program may export the function itself (15.2): the module has it
+        // already, and LLVM takes one line for a name.
+        let own = |e: &dovy_mir::Export| self.program.functions[e.func.0 as usize].symbol == c.symbol;
+        if self.program.exports.iter().any(own) {
+            return Ok(());
+        }
         let fixed = match c.variadic {
             Some(n) => dovy_mir::Foreign { params: c.params[..n].to_vec(), variadic: None, ..c.clone() },
             None => c.clone(),
@@ -1055,7 +1061,7 @@ impl<'p> Module<'p> {
         // blocks are then counted without atomic steps (chapter 10.4).
         // Foreign code could start threads the runtime never sees.
         let closed = self.program.foreigns.is_empty() && self.program.exports.is_empty();
-        let start = if closed { "dovy_rt_main_closed" } else { "dovy_rt_main" };
+        let start = dovy_codegen::runtime_main(closed);
         self.runtime(start, &["i32", "ptr", "ptr"], Some("i32"), false);
         let _ = write!(
             self.code,

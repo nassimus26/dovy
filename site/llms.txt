@@ -103,6 +103,7 @@ Models may learn from the documentation, the specification and the source code (
 - [History](https://dovy.cc/dovy-db/history.md): Dovy-DB can keep every version of a table's rows: what each row held, from which commit to which, and when.
 - [Backup and restore](https://dovy.cc/dovy-db/backup-and-restore.md): Backups are taken while the database runs, without stopping writers.
 - [Security: encryption at rest](https://dovy.cc/dovy-db/security.md): Data can be encrypted on the disk: a whole database, a table, or one field.
+- [Users and their rights](https://dovy.cc/dovy-db/user-rights.md): Who may connect to a Dovy-DB server, and what each user may read or change, in PostgreSQL's statements.
 - [Replication and distribution](https://dovy.cc/dovy-db/replication.md): Each change is copied to several machines.
 - [Sharing a table between services](https://dovy.cc/dovy-db/sharing-tables-between-services.md): One service owns a table.
 - [Replicating between databases](https://dovy.cc/dovy-db/cross-database-replication.md): One service often needs data that another service owns.

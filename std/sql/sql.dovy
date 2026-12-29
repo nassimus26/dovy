@@ -362,6 +362,7 @@ class Suspended(
     internal let gone: Bool,
     internal let publishing: events.Held?,
     internal let onReplica: Int,
+    internal let busy: List<Int>,
     internal let versioned: List<String>,
     internal let onCommit: List<() -> Unit>,
     internal let onRollback: List<() -> Unit>,
@@ -373,18 +374,17 @@ class Suspended(
 // The end of a method that ran outside the transaction open, which goes on.
 class Resuming(db: Database, was: Suspended, other: any Driver) : Closeable {
     pub fun close() {
-        // First, since it does not wait: a cancellation that comes while the
-        // other connection is given back must not lose the transaction.
+        // First, since it does not wait.
         db.resume(was)
-        _ = LettingGo(other)
+        other.letGo()
     }
 }
 
-// Gives a connection back when it is let go: nothing cuts that short, while
-// a cancellation cuts the `close()` of a `use` block that ends (11.4).
-class LettingGo(other: any Driver) : Closeable {
+// The end of a method of its own inside a read-only one that has no
+// transaction: writes are refused again.
+class ReadOnlyAgain(db: Database) : Closeable {
     pub fun close() {
-        other.letGo()
+        db.writesNoMore()
     }
 }
 
@@ -418,6 +418,8 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
     // The replica the open transaction runs on, or -1 for the primary.
     var onReplica = -1
     var nextReplica = 0
+    // The replicas that transactions which wait are open on (`outside`).
+    var busy: List<Int> = []
     var wroteAt: Instant? = null
     // Tables whose rows keep every version (`@History`), with their key.
     var histories: Map<String, String> = Map()
@@ -573,6 +575,19 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
         return primary()
     }
 
+    // The next replica in turn, or -1 when each has a transaction open that
+    // waits: what runs outside it must not run in it.
+    fun freeReplica(): Int {
+        for _ in 0..<replicas.count {
+            let r = nextReplica % replicas.count
+            nextReplica += 1
+            if not busy.contains(r) {
+                return r
+            }
+        }
+        return -1
+    }
+
     // The driver a read goes to.
     fun reader(): any Driver {
         if depth > 0 or replicas.count == 0 {
@@ -582,9 +597,8 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
         if w != null and now() - w < stickiness {
             return primary()
         }
-        let r = replicas[nextReplica % replicas.count]
-        nextReplica += 1
-        return r
+        let r = freeReplica()
+        return if r >= 0 { replicas[r] } else { primary() }
     }
 
     pub fun execute(text: String, params: List<SqlValue> = []): Result<Exec, DbError> {
@@ -947,8 +961,7 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
         onCommit = []
         onRollback = []
         if reading and replicas.count > 0 {
-            onReplica = nextReplica % replicas.count
-            nextReplica += 1
+            onReplica = freeReplica()
         }
         // A failure inside (a bug, a cancellation) rolls back too, then
         // goes on failing. Events published inside wait for the commit
@@ -1139,7 +1152,10 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
             Ok(d) -> d
             Err(e) -> return Err(DbError(e.kind, "a method that runs outside the open transaction needs a second connection: ${e.detail}"))
         }
-        let was = Suspended(second, depth, reading, level, doomed, gone, publishing, onReplica, versioned, onCommit, onRollback, touched, fence, guards)
+        let was = Suspended(second, depth, reading, level, doomed, gone, publishing, onReplica, busy, versioned, onCommit, onRollback, touched, fence, guards)
+        if onReplica >= 0 {
+            busy.add(onReplica)
+        }
         let holds = fence
         if holds != null {
             var held = guards
@@ -1167,6 +1183,7 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
         gone = was.gone
         publishing = was.publishing
         onReplica = was.onReplica
+        busy = was.busy
         versioned = was.versioned
         onCommit = was.onCommit
         onRollback = was.onRollback
@@ -1202,6 +1219,22 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
         reading = true
         use end = ReadOnly(self)
         return body()
+    }
+
+    // Run `body`, a method that stands apart from its caller, with writes
+    // refused only when `readOnly` says so itself: the caller may be
+    // read-only and have no transaction to suspend.
+    fun readOnlyAlone<R>(readOnly: Bool, body: () -> Result<R>): Result<R> {
+        if readOnly or not reading {
+            return readOnlyIf(readOnly, body)
+        }
+        reading = false
+        use end = ReadOnlyAgain(self)
+        return body()
+    }
+
+    internal fun writesNoMore() {
+        reading = true
     }
 
     internal fun writesAgain() {
@@ -1357,7 +1390,7 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
                     return Err(DbError(DbErrorKind.Driver, "`isolation` and `timeout` are for a transaction, and `$propagation` starts none"))
                 }
                 if depth == 0 {
-                    return readOnlyIf(readOnly, body)
+                    return if propagation == Propagation.NotSupported { readOnlyAlone(readOnly, body) } else { readOnlyIf(readOnly, body) }
                 }
                 if propagation == Propagation.Never {
                     return Err(DbError(DbErrorKind.Driver, "a `Never` transactional method was called inside a transaction"))
@@ -1372,7 +1405,10 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
                     if depth == 0 { begun(isolation, timeout, body) } else { nesting(isolation, timeout, body) }
                 }
             }
-            Propagation.RequiresNew if depth > 0 -> {
+            Propagation.RequiresNew -> {
+                if depth == 0 {
+                    return readOnlyAlone(readOnly) { begun(isolation, timeout, body) }
+                }
                 return outside { readOnlyIf(readOnly) { begun(isolation, timeout, body) } }
             }
             else -> {
@@ -1863,7 +1899,7 @@ pub fun fromValue<T>(v: SqlValue, column: String): Result<T, DbError> {
     } else if T.kind == Value and T.fields.count == 1 {
         return validation.decode<T, DbError>({ found ->
             DbError(DbErrorKind.Mapping, "`$column`: ${found.map { it.message }.join("; ")}")
-        }) { Ok(T.construct { f -> fromValue(v, column)? }) }
+        }) { Ok(T.construct { f -> readOf(fromValue(v, column), column, f.annotation<Hidden>() != null)? }) }
     } else {
         compileError("a column is read as a number, `Bool`, `String`, an enum or a one-field value, not a `${T.name}`")
     }

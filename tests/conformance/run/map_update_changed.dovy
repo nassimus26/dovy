@@ -1,0 +1,74 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `update` with a function that changes the map itself: the entry is looked
+// for again, so that the value goes to its key (17.3, 28.3).
+
+class Store() {
+    var m: Map<String, Int> = Map()
+
+    // The value of `key` changed by a function that fills the map.
+    pub fun fill(key: String, others: Int) {
+        m.update(key) { old ->
+            for i in 0..<others {
+                m["other $i"] = i
+            }
+            (old ?? 0) + 1
+        }
+    }
+
+    // As above, by one that empties it.
+    pub fun empty(key: String) {
+        m.update(key) { old ->
+            m.clear()
+            (old ?? 0) + 10
+        }
+    }
+
+    // By one that sets the same key.
+    pub fun twice(key: String) {
+        m.update(key) { old ->
+            m[key] = 5
+            (old ?? 0) + 100
+        }
+    }
+
+    // By one that removes entries before it.
+    pub fun shrink(key: String, others: Int) {
+        m.update(key) { old ->
+            for i in 0..<others {
+                m.remove("other $i")
+            }
+            (old ?? 0) + 1000
+        }
+    }
+
+    pub fun state(): String {
+        var sum = 0
+        var n = 0
+        for (k, v) in m {
+            n += 1
+            sum += v
+            if m[k] != v {
+                return "$k is not found"
+            }
+        }
+        return "${m.count} $n $sum ${m["a"]} ${m["b"]}"
+    }
+}
+
+fun main() {
+    let s = Store()
+    s.fill("a", 40)
+    print(s.state())
+    s.shrink("a", 40)
+    print(s.state())
+    s.empty("a")
+    print(s.state())
+    s.twice("b")
+    print(s.state())
+    s.fill("b", 100)
+    print(s.state())
+    s.empty("c")
+    print(s.state())
+}

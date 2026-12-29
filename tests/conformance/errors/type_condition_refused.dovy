@@ -1,0 +1,38 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A condition that is refused where it is written (32.2) is refused once: the
+// conditions and the clauses that ask for it say nothing more (32.7).
+
+value Pair(low: Nope, high: Int)
+type Span = Pair where it.low <= it.high
+type Wide = Pair where it is Span and it.high > 3
+type Same = Pair where it is Span
+
+fun width(p: Pair): Int
+    requires p is Span
+{
+    return p.high
+}
+
+fun wide(p: Pair, n: Int): Int
+    requires p is Wide or n > 2
+    ensures p is Span or result > 0
+{
+    return p.high
+}
+
+fun other(p: Pair): Int
+    requires p is not Same
+{
+    return p.high
+}
+
+fun over(low: Int, f: () -> Int): Int = f()
+
+fun main() {
+    let p = Pair(1, 2)
+    print(over(1) { width(p) })
+    print(over(1) { wide(p, 1) })
+    print(other(p))
+}

@@ -1,0 +1,38 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What a TOML file holds where a value should be is in no error: it may be
+// a `@Hidden` setting whose quotes were forgotten (chapter 24.3).
+
+import toml
+
+@Derive(Json)
+value Login(@Hidden password: String)
+
+fun main() {
+    for text in [
+        "hunter2",
+        "hunter2 and more",
+        "0xhunter2",
+        "0x",
+        "0b12",
+        "0xffffffffffffffffffff",
+        "12hunter",
+        "'hunter2",
+        "\"hunter2",
+        "\"hunter2\" hunter2",
+        "[hunter2]",
+        "{ hunter2 }",
+        "{ a = hunter2 }",
+        "\"hunter\\q\"",
+        "",
+        "77",
+    ] {
+        match toml.decode<Login>("password = $text\n") {
+            Ok(_)  -> print("read")
+            Err(e) -> print(
+                if e.message.contains("hunter") then "SHOWN: ${e.message}" else e.message,
+            )
+        }
+    }
+}

@@ -75,7 +75,7 @@ fn parks() -> bool {
 }
 
 /// Programs of `tests/conformance/run`, one for each part of the runtime.
-const WAIT: [&str; 21] = [
+const WAIT: [&str; 26] = [
     "lazy_let",
     "test_clock",
     "fibers",
@@ -86,6 +86,8 @@ const WAIT: [&str; 21] = [
     "timeout_cancelled_from_outside",
     "task_failure",
     "task_turns",
+    "task_drop_moves",
+    "tasks_kept_done",
     "unawaited_failure",
     "deadlock",
     "par_map_race",
@@ -97,8 +99,12 @@ const WAIT: [&str; 21] = [
     "root_scope_ends_events",
     "root_scope_ends_again",
     "root_scope_held",
+    "shared_lock_turns",
+    "lazy_scope_ends",
+    // A task that computes without a pause lets the page end the program.
+    "lazy_scope_ends_first",
 ];
-const PLAIN: [&str; 23] = [
+const PLAIN: [&str; 24] = [
     "float_text",
     "append_parts",
     "string_append",
@@ -113,6 +119,7 @@ const PLAIN: [&str; 23] = [
     "generics",
     "classes",
     "cycles",
+    "cycles_made_by_close",
     "collections_weak_cache",
     "close_failure",
     "cast_failure",

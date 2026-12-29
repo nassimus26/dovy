@@ -8,15 +8,15 @@
 // and lose no acknowledged commit.
 
 import cluster
-import cluster.{Cluster, ClusterConfig}
 import cluster.consensus.{RaftPeer, RaftConfig}
-import fs
+import cluster.{Cluster, ClusterConfig}
 import dovydb.*
+import fs
 
 internal fun rk(s: String): Bytes = s.bytes()
 
 internal fun Result<T, DbError>.must<T>(): T = match self {
-    Ok(v) -> v
+    Ok(v)  -> v
     Err(e) -> fail(e.message)
 }
 
@@ -41,7 +41,12 @@ internal fun eventually(ready: () -> Bool): Bool {
 
 internal fun amount(v: Bytes?): Int = (v?.decodeUtf8() ?? "0").toInt() ?? 0
 
-internal value Trio(nodes: List<Cluster>, dbs: List<ReplicatedDatabase>, dirs: List<String>, peers: List<RaftPeer>)
+internal value Trio(
+    nodes: List<Cluster>,
+    dbs: List<ReplicatedDatabase>,
+    dirs: List<String>,
+    peers: List<RaftPeer>,
+)
 
 internal fun trio(name: String, keep: Int = 10000, every: Duration = Duration(30000000000)): Trio {
     let a = cluster.join(ClusterConfig(name = "$name-a")).ok() ?? fail("a")
@@ -57,7 +62,17 @@ internal fun trio(name: String, keep: Int = 10000, every: Duration = Duration(30
         let dir = ".dovy-build/replica-test-$name-$i-${__wallNanos()}"
         _ = fs.createDir(dir, parents = true)
         dirs.add(dir)
-        dbs.add(ReplicatedDatabase.start(dir, nodes[i], i + 1, peers, config = RaftConfig(seed = i + 1), keepEntries = keep, compactEvery = every).must())
+        dbs.add(
+            ReplicatedDatabase.start(
+                dir,
+                nodes[i],
+                i + 1,
+                peers,
+                config = RaftConfig(seed = i + 1),
+                keepEntries = keep,
+                compactEvery = every,
+            ).must(),
+        )
     }
     assert eventually { dbs.any({ it.isLeader() }) }
     return Trio(nodes, dbs, dirs, peers)
@@ -88,7 +103,7 @@ test "writes on the leader reach every replica; replicas refuse writes and name 
     let r = other.begin()
     r.put(rk("x"), rk("9")).must()
     match r.commit() {
-        Ok(_) -> fail("a replica took a write")
+        Ok(_)  -> fail("a replica took a write")
         Err(e) -> {
             assert e.sqlState == "25006"
             assert e.message.contains("the leader is node ${leader.id}")
@@ -152,7 +167,10 @@ test "concurrent transfers on the leader keep the total on every replica" {
         assert total == 500
     }
     for i in 1..4 {
-        assert rv(t.dbs[0], "acct$i") == rv(t.dbs[1], "acct$i") and rv(t.dbs[1], "acct$i") == rv(t.dbs[2], "acct$i")
+        assert rv(
+            t.dbs[0],
+            "acct$i",
+        ) == rv(t.dbs[1], "acct$i") and rv(t.dbs[1], "acct$i") == rv(t.dbs[2], "acct$i")
     }
     for i in 0..2 {
         t.dbs[i].close()
@@ -176,10 +194,11 @@ test "when the leader's node is lost another leads and no acknowledged commit is
     let rest = [0, 1, 2].filter { it != gone }
     assert eventually { t.dbs[rest[0]].isLeader() or t.dbs[rest[1]].isLeader() }
     let next = if t.dbs[rest[0]].isLeader() { t.dbs[rest[0]] } else { t.dbs[rest[1]] }
-    // Every commit acknowledged by the old leader is on the new one.
+    // Every commit acknowledged by the old leader is on the new one, which
+    // may still have to apply the last of them.
     n = 0
     while n < 20 {
-        assert rv(next, "k$n") == "v$n"
+        assert eventually { rv(next, "k$n") == "v$n" }
         n += 1
     }
     let w = next.begin()
@@ -217,8 +236,16 @@ test "a replica that restarts keeps its copy, skips what it applied and catches 
     w2.put(rk("before"), rk("changed")).must()
     let i2 = w2.commit().must()
     let seed = "127.0.0.1:${t.nodes[leader.id - 1].node.port}"
-    let back = cluster.join(ClusterConfig(name = "restart-again", port = port, seeds = [seed])).ok() ?? fail("rejoin")
-    let again = ReplicatedDatabase.start(t.dirs[down], back, down + 1, t.peers, config = RaftConfig(seed = 9)).must()
+    let back = cluster.join(
+        ClusterConfig(name = "restart-again", port = port, seeds = [seed]),
+    ).ok() ?? fail("rejoin")
+    let again = ReplicatedDatabase.start(
+        t.dirs[down],
+        back,
+        down + 1,
+        t.peers,
+        config = RaftConfig(seed = 9),
+    ).must()
     // What it applied before is there at once, and it catches up.
     assert again.applied() >= i1
     assert eventually { again.applied() >= i2 }
@@ -265,7 +292,7 @@ test "a read replica (learner) gets every commit, never takes writes or leads, a
     let refused = reader.begin()
     refused.put(rk("x"), rk("2")).must()
     match refused.commit() {
-        Ok(_) -> fail("a read replica took a write")
+        Ok(_)  -> fail("a read replica took a write")
         Err(e) -> {
             assert e.sqlState == "25006"
         }
@@ -382,7 +409,7 @@ test "a partitioned leader cannot commit; the majority elects another; after hea
     let lost = old.begin()
     lost.put(rk("x"), rk("lost")).must()
     match lost.commit() {
-        Ok(_) -> fail("a minority committed")
+        Ok(_)  -> fail("a minority committed")
         Err(e) -> {
             assert e.sqlState == "08007" or e.sqlState == "40001" or e.sqlState == "25006"
         }
@@ -399,9 +426,8 @@ test "a partitioned leader cannot commit; the majority elects another; after hea
         o.partition([])
     }
     assert old.waitFor(token)
-    assert eventually { rv(old, "x") == "after" }
     for d in dbs {
-        assert rv(d, "x") == "after"
+        assert eventually { rv(d, "x") == "after" }
     }
     assert not old.isLeader() or next.isLeader() == false
     for i in 0..2 {
@@ -421,12 +447,12 @@ internal fun commitOnLeader(t: Trio, body: (Transaction) -> Result<Unit, DbError
         if d != null {
             let w = d.begin()
             let r = match body(w) {
-                Ok(_) -> w.commit()
+                Ok(_)  -> w.commit()
                 Err(e) -> Err(e)
             }
             match r {
                 Ok(token) -> return (d, token)
-                Err(e) -> if e.sqlState != "25006" and e.sqlState != "40001" { fail("${e.sqlState} ${e.message}") }
+                Err(e)    -> if e.sqlState != "25006" and e.sqlState != "40001" { fail("${e.sqlState} ${e.message}") }
             }
         }
         sleep(Duration(25000000))

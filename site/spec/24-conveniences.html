@@ -331,6 +331,9 @@ let made = validation.checked([OnUpdate]) { UserForm(id, name, null) }</code></p
 <li><strong>Routes.</strong> A controller checks the constraints of a route's parameters before it calls the route, and answers a broken one with the 400 of <a href="#messages-translations-and-errors">Messages, translations and errors</a>, after the rules of <code>@Allow</code>.<details class="more"><summary>Read more</summary>
 <p>A parameter whose type has a condition (<code>@Query port: Port</code>, <a href="32-facts.html#322-types-with-a-condition">32.2</a>) is tested there too, with the same answer.</p>
 </details></li>
+<li><strong>A route's <code>requires</code></strong> (<a href="32-facts.html">32.6</a>) is tested after them: <code>fun list(@Query low: Int, @Query high: Int): String requires low &lt;= high</code>.<details class="more"><summary>Read more</summary>
+<p>A request that breaks one is answered with the same 400, code <code>requires</code>, and the route is not called. The first one broken is told, since a clause may rest on those before it. A broken <code>ensures</code> is the program's mistake: a 500.</p>
+</details></li>
 </ul>
 </details>
 <h3 id="rules-that-need-the-outside-world">Rules that need the outside world</h3>
@@ -365,7 +368,9 @@ shared class UsernameFree(users: UserRepository) : Check&lt;SignUp&gt; {
 </ul>
 <details class="deep"><summary>Read more</summary>
 <ul>
-<li><strong><code>ValidationErrors</code></strong> is a list of <code>Violation</code>s, each with its <code>path</code>, a <code>code</code> (<code>length.min</code>, <code>email</code>, <code>username.taken</code>), the <code>message</code>, the constraint's <code>args</code> and the <code>rejected</code> value as text. <code>rejected</code> is left out for <code>@Hidden</code> fields, so a password never reaches a log, and no response holds it.</li>
+<li><strong><code>ValidationErrors</code></strong> is a list of <code>Violation</code>s, each with its <code>path</code>, a <code>code</code> (<code>length.min</code>, <code>email</code>, <code>username.taken</code>), the <code>message</code>, the constraint's <code>args</code> and the <code>rejected</code> value as text.<details class="more"><summary>Read more</summary>
+<p><code>rejected</code> is left out for <code>@Hidden</code> fields, so a password never reaches a log, and no response holds it. The <code>path</code> in a <code>@Hidden</code> map tells the place of the entry, <code>tokens[0]</code>, and not its key.</p>
+</details></li>
 <li><strong>Messages.</strong> Each built-in constraint has an English message.<details class="more"><summary>Read more</summary>
 <p><code>message = "between {min} and {max} characters"</code> replaces it; the braces name the constraint's arguments and are filled when the message is reported, in the reader's language. <code>messageKey = "signup.username"</code> takes it from the program's catalogue instead.</p>
 </details></li>
@@ -818,7 +823,10 @@ idle-timeout = "90s"</code></pre></div>
 <ul>
 <li>A setting's key is the field's name, or its <code>@Name</code>, under the field names of the values that hold it: <code>pool.maxSize</code>. <code>@ConfigRoot("pool")</code> binds a type to the table under that key, so a library's settings type can be loaded on its own, <code>config.load&lt;PoolConfig&gt;()</code>, from the same files as the application's.</li>
 <li><strong>Relaxed keys.</strong> A key matches its field whatever its case and separators: <code>maxSize</code>, <code>max-size</code>, <code>max_size</code> and <code>MAX_SIZE</code> are the same key in files and options; kebab case is the recommended spelling in files. An environment variable is the key in screaming snake case after the prefix.</li>
-<li><strong>Renamed keys.</strong> <code>@Renamed("pool.max-idle")</code> keeps reading an old key: the value is used, and a warning at start-up and in the editor names the new key, with a quick fix that renames it in the file. <code>@Deprecated("...")</code> on a field warns the same way wherever the key is set.</li>
+<li><strong>Renamed keys.</strong> <code>@Renamed("pool.max-idle")</code> keeps reading an old key, in every source (<code>APP_POOL_MAX_IDLE</code> for a variable)…<details class="more"><summary>Read more</summary>
+<p>…the value is used unless the same source gives the new key, and a warning on standard error at start-up, and one in the editor, name the new key, with a quick fix that renames it in the file.</p>
+<p><code>@Deprecated("...")</code> on a field warns the same way wherever the key is set.</p>
+</details></li>
 <li><strong>Unknown keys.</strong> A key that no configuration type of the program reads is an error at build time and in the editor, with the nearest known key suggested (<code>did you mean max-size?</code>).<details class="more"><summary>Read more</summary>
 <p>A file meant for something else can opt out with <code>dovy.ignore = ["legacy.*"]</code>. At run time <code>config.load&lt;T&gt;()</code> cannot know the other types, so it reports only the unknown keys under its own root.</p>
 </details></li>
@@ -843,7 +851,9 @@ idle-timeout = "90s"</code></pre></div>
 <p>Mark a secret with <code>@Hidden</code>: it is shown as <code>****</code> everywhere, and never written to the logs. Kubernetes and Docker secrets are read directly.</p>
 <details class="deep"><summary>Read more</summary>
 <ul>
-<li><code>@Hidden</code> marks a setting as a secret: masked as <code>****</code> by <code>show()</code>, <code>config.explain</code> and the observability endpoints (24.8), and never written to logs. A recorded run holds a digest of it only (<a href="33-costs-states-compatibility.html#334-recorded-runs">33.4</a>).</li>
+<li><code>@Hidden</code> marks a setting as a secret: masked as <code>****</code> by <code>show()</code>, <code>config.explain</code> and the observability endpoints (24.8), and never written to logs.<details class="more"><summary>Read more</summary>
+<p>When one is not of its type, in a configuration, a request, a row or a file of any format, the error names the field and does not quote what it held, nor the keys of its map. A recorded run holds a digest of it only (<a href="33-costs-states-compatibility.html#334-recorded-runs">33.4</a>).</p>
+</details></li>
 <li><code>Sources(secrets = "/run/secrets")</code> or <code>DOVY_CONFIG_SECRETS</code> reads a directory of one file per setting, named by its key (<code>database-url</code>, <code>pool.max-size</code>) or by its environment variable name: the layout of Kubernetes secrets and Docker secrets. Every value read from it is hidden as well.</li>
 <li>Writing a <code>@Hidden</code> setting in plain text in a configuration file kept in the repository is a warning in the build and the editor, which suggests <code>${env:...}</code> or <code>${file:...}</code>.</li>
 </ul>
@@ -1237,6 +1247,7 @@ Server(host = "127.0.0.1", port = 8080).serve(stock.router().include(agents.rout
 <details class="deep status"><summary>Implementation status</summary>
 <p>Status: written in Dovy, in <code>packages/mcp</code>.</p>
 <p>With Dovy 0.5.4, a method that another annotation wraps (<code>@Auth</code>, <code>@Transactional</code>, <code>@Retry</code>...) is not offered, and nothing says so but <code>agents.toolNames</code>, which a test should compare with the list expected, and the log: put <code>@Tool</code> on a method that calls it.</p>
+<p>Dovy 0.5.5 and later offer it, with what is around it (13.5, <code>run/reflect_wrapped.dovy</code>).</p>
 </details>
 <h3 id="what-a-service-speaks">What a service speaks</h3>
 <p>One program can offer REST, GraphQL, gRPC and WebSocket at the same time, from the same components.</p>
@@ -1710,7 +1721,7 @@ fun invoiceTotal(@Loaded("orders") c: Customer): Decimal =
 <p>A relation field has the type <code>Rel&lt;T&gt;</code>: the related rows, or nothing loaded yet. <code>@Embedded</code> maps a value's fields to columns of the same table, prefixed by the field's name.</p>
 <p><strong>Loading is in the type.</strong> Whether a relation is loaded is known at compile time, as the fact <code>sql.Loaded</code> on the value's type (13.6).</p>
 <p>A value read by a method with <code>@Load("orders.lines")</code>, by <code>repo.load(c, "orders")</code>, or by a query that names the relation, has a type that records the loaded paths (shown as <code>Customer[orders.lines, profile]</code> in messages and the editor).</p>
-<p>Reading a loaded relation gives the value itself: <code>c.orders</code> is a <code>List&lt;Order&gt;</code>. <code>c.orders.value</code> gives the same rows, with a warning that says to drop <code>.value</code>, which <code>dovy fix</code> does; the version after 0.5.4 refuses it.</p>
+<p>Reading a loaded relation gives the value itself: <code>c.orders</code> is a <code>List&lt;Order&gt;</code>. <code>c.orders.value</code> gives the same rows, with a warning that says to drop <code>.value</code>, which <code>dovy fix</code> does; a later version refuses it.</p>
 <p>Reading one that is not loaded is a compile error, never a hidden query: *<code>orders</code> is not loaded here: add <code>@Load("orders")</code> to <code>findById</code>, or call <code>customers.load(c, "orders")</code>*.</p>
 <p>A parameter asks for what it reads with <code>@Loaded("orders")</code>, so the requirement shows in the signature and is checked at each call; <code>c: Customer[sql.Loaded("orders")]</code> says the same, and a result type may name it too: <code>Result&lt;Customer[sql.Loaded("orders")]&gt;</code>.</p>
 <p>Loading never runs one query per row: each level of a path is one query with <code>where key in (...)</code>, so <code>orders.lines</code> for 500 customers is three queries, whatever the data.</p>
@@ -1874,6 +1885,7 @@ value Person(@Id id: Int, price: Money, @AsJson prefs: Prefs, @Separated(";") ta
 <p><strong>Read replicas.</strong></p>
 <p><code>sql.routed(primary, replicas, stickiness = 1s)</code> is a <code>Database</code> that sends reads outside a transaction to a replica, in turn, and <code>readOnly</code> transactions (24.6) to one replica from <code>begin</code> to <code>commit</code>, and everything else to the primary, as Django's database routers, Rails' <code>connects_to</code> and Prisma's read replicas do.</p>
 <p>A read within <code>stickiness</code> of a write through the database reads the primary, so a client sees its own writes.</p>
+<p>A <code>RequiresNew</code> or <code>NotSupported</code> method called inside a <code>readOnly</code> transaction reads from a replica that has no transaction waiting, and when each has one, from its second connection to the primary.</p>
 <p><strong>Composite and natural keys.</strong> <code>@Id</code> on an <code>@Embedded</code> value makes the key composite, as JPA's <code>@EmbeddedId</code> and Diesel's composite keys do: <code>Crud&lt;T, K&gt;</code>'s <code>K</code> is that value.</p>
 <p>A relation to or from such a row names, in <code>by</code>, an <code>@Embedded</code> field of the key's type on the side holding the other's key: <code>@HasMany(by = "line") notes: Rel&lt;List&lt;LineNote&gt;&gt;</code> on the line, <code>@Embedded line: LineKey</code> on the note.</p>
 <p><code>@NaturalId</code> marks a unique business key besides the generated one, as Hibernate's <code>@NaturalId</code>: the repository gets <code>getByNaturalId</code> and <code>findByNaturalId</code>, cached with the row when the type is <code>@CachedRows</code>.</p>
@@ -1979,7 +1991,7 @@ class Checkout(orders: OrderRepo, stock: StockRepo, audit: AuditRepo, events: Ev
 <tr><th>Parameter</th><th>Values</th><th>Default</th></tr>
 <tr><td><code>propagation</code></td><td><code>Required</code>: join the current transaction or start one.<details class="more"><summary>Read more</summary><ul><li><code>RequiresNew</code>: suspend the current one and run in a new one, committed or rolled back on its own.</li><li><code>Nested</code>: a savepoint inside the current one, rolled back alone on <code>Err</code> (a new transaction when there is none).</li><li><code>Mandatory</code>: there must be one.</li><li><code>Supports</code>: join one if there is one.</li><li><code>NotSupported</code>: run outside, suspending the current one.</li><li><code>Never</code>: there must be none</li></ul></details></td><td><code>Required</code></td></tr>
 <tr><td><code>isolation</code></td><td><code>Default</code> (the database's), <code>ReadCommitted</code>, <code>RepeatableRead</code>, <code>Serializable</code>; <code>ReadUncommitted</code> where the database has it. The transaction has the level asked for or a stronger one, or the call is an error and the method does not run</td><td><code>Default</code></td></tr>
-<tr><td><code>readOnly</code></td><td><code>true</code> starts a read-only transaction; a write inside it is an error from the database, and a repository method that writes, called inside it, is a compile error when the call is visible.<details class="more"><summary>Read more</summary><ul><li>It holds for the method also when it joins a transaction that writes</li></ul></details></td><td><code>false</code></td></tr>
+<tr><td><code>readOnly</code></td><td><code>true</code> starts a read-only transaction; a write inside it is an error from the database, and a repository method that writes, called inside it, is a compile error when the call is visible.<details class="more"><summary>Read more</summary><ul><li>It holds for the method also when it joins a transaction that writes, and for the methods it calls, except those that stand apart, <code>RequiresNew</code> and <code>NotSupported</code>: they write unless they are <code>readOnly</code> themselves</li></ul></details></td><td><code>false</code></td></tr>
 <tr><td><code>timeout</code></td><td>a <code>Duration</code>: past it the transaction is cancelled and rolled back, and the call returns an <code>Err</code> of the kind <code>TimedOut</code></td><td>none</td></tr>
 <tr><td><code>db</code></td><td>which database, when the program has more than one (24.4)</td><td>the only one</td></tr>
 </table></div>
@@ -2023,6 +2035,7 @@ class Checkout(orders: OrderRepo, stock: StockRepo, audit: AuditRepo, events: Ev
 <p>The annotation goes on the method of the class, which has the database: on a method of a trait it is a compile error.</p>
 </details></li>
 <li><strong>The signature stays.</strong> The method is called as it is written: with values left out, with <code>T...</code>, with its type parameters. A parameter cannot be <code>inout</code>, since a rollback does not undo a change of the caller's variable: give the new value back in the result.</li>
+<li><strong><code>requires</code> and <code>ensures</code></strong> (<a href="32-facts.html">32.6</a>) stay too. A broken <code>requires</code> is found before the transaction begins. A broken <code>ensures</code> is a failure of the method, so what it wrote is rolled back.</li>
 <li><strong>Retries are whole.</strong> <code>@Retry</code> on a <code>@Transactional</code> function retries the whole transaction, a new one each time, when the error <code>isTransient</code> (a serialization failure, a deadlock, a lost connection before commit).<details class="more"><summary>Read more</summary>
 <p><code>@Retry</code> inside a transaction, on a function it calls, is a compile error, since retrying part of a transaction repeats work the transaction already holds.</p>
 </details></li>
@@ -2034,7 +2047,8 @@ class Checkout(orders: OrderRepo, stock: StockRepo, audit: AuditRepo, events: Ev
 </details>
 <details class="deep status"><summary>Implementation status</summary>
 <p>Status: <code>@Transactional</code> is implemented on methods of a class with a <code>sql.Database</code> field: the method's body moves to a private <code>__tx_&lt;name&gt;</code> and the method runs it through <code>Database.run</code>, so calls from inside the class go through the transaction too.</p>
-<p><code>Required</code>, <code>RequiresNew</code>, <code>Nested</code> (a savepoint), <code>Mandatory</code>, <code>Supports</code>, <code>NotSupported</code> and <code>Never</code> are honoured, and <code>readOnly</code> refuses writes with an error. A function that is not a method, a class with no database and a method not returning <code>Result&lt;T&gt;</code> are compile errors.</p>
+<p><code>Required</code>, <code>RequiresNew</code>, <code>Nested</code> (a savepoint), <code>Mandatory</code>, <code>Supports</code>, <code>NotSupported</code> and <code>Never</code> are honoured, and <code>readOnly</code> refuses writes with an error.</p>
+<p>The database is the first one the class can name, else one that its superclass keeps private. A function that is not a method, a class with no database and a method not returning <code>Result&lt;T&gt;</code> are compile errors.</p>
 <p><code>db.afterCommit { }</code> and <code>db.afterRollback { }</code> run once the outermost transaction ends that way, outside it. <code>isolation</code> and <code>timeout</code> are applied.</p>
 <p>PostgreSQL takes the level with <code>begin</code> and MySQL just before it. SQLite and the database in memory run every transaction as serializable, unless SQLite was told to read uncommitted rows.</p>
 <p>Dovy-DB has the three levels from <code>ReadCommitted</code> up, and runs <code>ReadUncommitted</code> as <code>ReadCommitted</code>, as PostgreSQL does.</p>

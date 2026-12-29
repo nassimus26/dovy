@@ -11,7 +11,8 @@ use std::net::TcpStream;
 
 use aws_lc_rs::{digest, hmac, pbkdf2, rand};
 
-/// Where to connect: `postgresql://user[:password]@host[:port]/database`.
+/// Where to connect: `postgresql://user[:password]@host[:port]/database`,
+/// with `?sslmode=disable` or none.
 pub struct Url {
     pub user: String,
     pub password: Option<String>,
@@ -44,7 +45,16 @@ pub fn parse_url(url: &str) -> Result<Url, String> {
         .strip_prefix("postgresql://")
         .or_else(|| url.strip_prefix("postgres://"))
         .ok_or_else(|| format!("`{url}` is not a postgresql:// URL"))?;
-    let rest = rest.split('?').next().unwrap_or(rest);
+    let (rest, options) = rest.split_once('?').unwrap_or((rest, ""));
+    // This client has no TLS: an address that asks for it is refused
+    // before anything is sent, and so is a value it does not know.
+    for mode in options.split('&').filter_map(|o| o.strip_prefix("sslmode=")) {
+        if !["disable", "allow", "prefer"].contains(&mode) {
+            return Err(format!(
+                "`dovy db contracts` connects without TLS, so it cannot keep `sslmode={mode}`: reach the server through a tunnel, or on its own machine, with `sslmode=disable`"
+            ));
+        }
+    }
     let (auth, place) = rest.rsplit_once('@').unwrap_or(("", rest));
     let (user, password) = match auth.split_once(':') {
         Some((u, p)) => (unpercent(u), Some(unpercent(p))),
@@ -365,6 +375,12 @@ mod tests {
         );
         let d = parse_url("postgres://h").unwrap();
         assert_eq!((d.user.as_str(), d.port, d.database.as_str()), ("postgres", 5432, "postgres"));
+        for mode in ["require", "verify-ca", "verify-full", "REQUIRE"] {
+            let refused =
+                parse_url(&format!("postgres://ana:pw@h/shop?application_name=x&sslmode={mode}")).err().unwrap();
+            assert!(refused.contains("without TLS") && !refused.contains("pw"), "{refused}");
+        }
+        assert!(parse_url("postgres://h/shop?sslmode=prefer").is_ok());
         assert_eq!(md5_hex(b""), "d41d8cd98f00b204e9800998ecf8427e");
         assert_eq!(md5_hex(b"The quick brown fox jumps over the lazy dog"), "9e107d9d372bb6826bd81d3542a419d6");
         assert_eq!(b64(b"foobar"), "Zm9vYmFy");

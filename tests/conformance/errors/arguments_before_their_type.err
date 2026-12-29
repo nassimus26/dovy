@@ -1,0 +1,66 @@
+error: expected `any Keep<Int>`, found `Other`
+  --> arguments_before_their_type.dovy:28:17
+   |
+28 |     print(first(Other(), 1))
+   |                 ^^^^^^^
+   |
+help: `Other` does not implement `Keep<Int>`; list it after `:` where `Other` is declared
+error: expected `any Keep<String>`, found `Same`
+  --> arguments_before_their_type.dovy:29:17
+   |
+29 |     print(first(Same(), "a"))
+   |                 ^^^^^^
+   |
+help: `Same` does not implement `Keep<String>`; list it after `:` where `Same` is declared
+error: expected `List<Int>`, found `String`
+  --> arguments_before_their_type.dovy:30:16
+   |
+30 |     print(size("abc", 1))
+   |                ^^^^^
+error: expected `List<Int>?`, found `Int`
+  --> arguments_before_their_type.dovy:31:17
+   |
+31 |     print(maybe(3, 1))
+   |                 ^
+error: expected `(Int) -> Int`, found `Int`
+  --> arguments_before_their_type.dovy:32:17
+   |
+32 |     print(apply(4, 1))
+   |                 ^
+error: expected `List<Int>`, found `String`
+  --> arguments_before_their_type.dovy:33:15
+   |
+33 |     print(Row("abc", 1))
+   |               ^^^^^
+error: expected `List<Int>`, found `String`
+  --> arguments_before_their_type.dovy:34:19
+   |
+34 |     print(Step.Go("abc", 1))
+   |                   ^^^^^
+error: expected `any Keep<String>`, found `Same`
+  --> arguments_before_their_type.dovy:35:16
+   |
+35 |     print(all([Same(), Same()], "a"))
+   |                ^^^^^^
+   |
+help: `Same` does not implement `Keep<String>`; list it after `:` where `Same` is declared
+error: expected `any Keep<String>`, found `Same`
+  --> arguments_before_their_type.dovy:35:24
+   |
+35 |     print(all([Same(), Same()], "a"))
+   |                        ^^^^^^
+   |
+help: `Same` does not implement `Keep<String>`; list it after `:` where `Same` is declared
+error: expected `List<Int>`, found `String`
+  --> arguments_before_their_type.dovy:36:43
+   |
+36 |     print(maybe(if size([1], 1) == 1 then "abc" else null, 1))
+   |                                           ^^^^^
+error: cannot tell what this empty list holds
+  --> arguments_before_their_type.dovy:37:17
+   |
+37 |     print(rows([[]], 2))
+   |                 ^^
+   |
+help: write the type: `let xs: List<Int> = []`
+error: could not compile `arguments_before_their_type`: 11 errors

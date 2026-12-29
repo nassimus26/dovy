@@ -1,4 +1,4 @@
-error: `Box.fire` holds the lock of `Box` and a function value may park (a lambda in raceAll → Channel.send → `waitUntil`)
+error: `Box.fire` holds the lock of `Box` and a function value may park (a lambda in passed → `sleep`)
   --> lock_given_to_function.dovy:28:9
    |
 28 |         f()

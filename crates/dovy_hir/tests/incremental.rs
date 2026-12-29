@@ -23,7 +23,7 @@ fn summary(hir: &Hir, diags: &[Diagnostic]) -> String {
         let fields: Vec<_> = a.fields.iter().map(|f| (&f.name, f.ty)).collect();
         out += &format!("type {} {:?}\n", a.name, fields);
     }
-    let mut ds: Vec<String> = diags.iter().map(|d| format!("{d:?}")).collect();
+    let mut ds: Vec<String> = diags.iter().chain(&hir.warnings).map(|d| format!("{d:?}")).collect();
     ds.sort();
     out + &ds.join("\n")
 }
@@ -41,6 +41,30 @@ fn programs() -> Vec<(String, String)> {
     out.push(("inferred facts".into(), INFERRED.into()));
     out
 }
+
+/// A component whose `expose { }` block, in its body, declares members of
+/// its type (30.2), and a body that uses them.
+const EXPOSED: &str = r#"annotation View on Function {
+    comptime fun apply(target: FunctionDecl) = target.wrap { call ->
+        call.proceed()
+    }
+}
+
+@View
+fun Clock(n: Int): Unit {
+    expose {
+        fun twice(n: Int): Int = n * 2
+        let now: Int = n
+    }
+    print(n)
+}
+
+fun sum(c: Clock): Int = c.now + c.twice(1)
+
+fun main() {
+    Clock(1)
+}
+"#;
 
 /// A program whose bodies read many facts other bodies infer: result
 /// types, constants and the field types a constructor infers.
@@ -252,6 +276,34 @@ fn a_clause_that_comes_or_goes_reads_every_body_again() {
     }
 }
 
+/// A failure shows a clause and a condition as they are written: a space
+/// less in one changes what the bodies that show it say, and no other body.
+#[test]
+fn a_space_in_a_clause_checks_the_bodies_that_show_it_again() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/conformance/run");
+    let mut edits = 0;
+    for name in ["contract_condition_parameters", "no_alloc_condition"] {
+        let before = std::fs::read_to_string(root.join(name).with_extension("dovy")).unwrap();
+        let mut s = Session::new();
+        s.check(&[&before]);
+        let said = |line: &str| ["requires ", "ensures ", "type "].iter().any(|w| line.trim_start().starts_with(w));
+        let mut at = 0;
+        for line in before.split_inclusive('\n') {
+            let spaces = line.match_indices(" <").chain(line.match_indices(" >")).map(|(i, _)| i);
+            for i in spaces.filter(|_| said(line)).take(1) {
+                let after = format!("{}{}", &before[..at + i], &before[at + i + 1..]);
+                let (hir, diags) = s.check(&[&after]);
+                let got = summary(&hir, &diags);
+                let (hir, diags) = s.check_from_scratch(&[&after]);
+                assert!(got == summary(&hir, &diags), "{name}: a space less in `{}`", line.trim());
+                edits += 1;
+            }
+            at += line.len();
+        }
+    }
+    assert!(edits > 10, "{edits}");
+}
+
 /// The bodies every check makes afresh, whatever changed: the expansions
 /// of the prelude's reflective functions (`TypeInfo.all`, 13.5) and the
 /// members that call them, whose ids no check keeps.
@@ -457,6 +509,24 @@ fn a_changed_inferred_field_type_checks_its_readers_again() {
     assert!(!s.stats().items_changed);
     assert_eq!(s.stats().checked, 4 + afresh(), "{:?}", s.stats());
     assert!(diags.iter().any(|d| d.message.contains("String")), "{diags:?}");
+}
+
+#[test]
+fn a_changed_condition_inside_an_inferred_type_checks_its_readers_again() {
+    let before = "type Port = Int where it in 1..65535\n\nclass Box<T>(pub var one: T)\n\nfun made() = Box<Int>(1)\n\nclass Holder {\n    internal let kept = Box<Int>(2)\n}\n\nfun first() {\n    made().one = 0\n}\n\nfun second(h: Holder) {\n    h.kept.one = 0\n}\n\nfun main() {\n    first()\n    second(Holder())\n}\n";
+    let mut s = Session::new();
+    let (_, diags) = s.check(&[before]);
+    assert!(diags.is_empty(), "{diags:?}");
+    // The types are the same, a `Box` of an `Int`: what is inside is not.
+    let changed = before.replace("made() = Box<Int>", "made() = Box<Port>");
+    let (_, diags) = s.check(&[&changed]);
+    assert!(diags.len() == 1 && diags[0].message.contains("never a `Port`"), "{diags:?}");
+    // Taken from the check before, it still has it.
+    let (_, again) = s.check(&[&changed.replace("one = 0\n}\n\nfun second", "one = 1\n}\n\nfun second")]);
+    assert!(again.is_empty(), "{again:?}");
+    let field = before.replace("kept = Box<Int>", "kept = Box<Port>");
+    let (_, diags) = s.check(&[&field]);
+    assert!(diags.len() == 1 && diags[0].message.contains("never a `Port`"), "{diags:?}");
 }
 
 /// The lock proofs of chapter 11.6 are queries too: `effects(fn)` per
@@ -670,6 +740,14 @@ fn a_member_used_without_its_name_checks_its_users_again() {
             "put(x: Int)",
             "put(x: String)",
         ),
+        ("a member an `expose` block declares", EXPOSED, "let now: Int", "let then: Int"),
+        ("the type of a member an `expose` block declares", EXPOSED, "let now: Int", "let now: Int?"),
+        (
+            "the result of a function an `expose` block declares",
+            EXPOSED,
+            "fun twice(n: Int): Int",
+            "fun twice(n: Int): Int?",
+        ),
         (
             "`==` of values",
             "class Thing(n: Int)\n\nvalue P(x: Int)\n\nfun make(): P = P(1)\n\nfun same(): Bool = make() == make()\n\nfun main() {\n    print(same())\n}\n",
@@ -706,4 +784,59 @@ fn a_member_used_without_its_name_checks_its_users_again() {
         }
     }
     assert!(wrong.is_empty(), "the incremental check differs:\n{}", wrong.join("\n"));
+}
+
+/// `TypeInfo.find` calls code written for the types of the program. An error
+/// in one of these can leave that call without a function, and nothing says
+/// so there: the body that makes the call is checked again after each edit.
+#[test]
+fn a_call_left_without_a_function_is_made_again() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/conformance/run/reflect_run_time_types.dovy");
+    let right = std::fs::read_to_string(source).unwrap();
+    let wrong = right.replace("Account = Account(", "Account = Acount(");
+    assert!(wrong != right && right.contains("class Dog(name: String,"));
+    let steps = [
+        right.clone(),
+        wrong.clone(),
+        wrong.replace("(\"Nobody\")", "(\"None\")"),
+        wrong.replace("class Dog(name: String,", "class Dog(pad: String, name: String,"),
+        right,
+    ];
+    let mut s = Session::new();
+    for (n, text) in steps.iter().enumerate() {
+        let (hir, diags) = s.check(&[text]);
+        let got = summary(&hir, &diags);
+        let (hir, diags) = s.check_from_scratch(&[text]);
+        assert!(got == summary(&hir, &diags), "step {n}: the incremental check differs");
+    }
+}
+
+/// An import that only a body uses is used still when that body is taken
+/// from the last check, wherever the import moved; and no longer once the
+/// body that used it does not.
+#[test]
+fn the_imports_of_a_body_not_checked_again_are_used() {
+    let library = "pub fun one(): Int = 1\n\npub fun two(): Int = 2\n";
+    let program = |import: &str, body: &str, k: u32| {
+        format!("{import}\n\nfun kept(): Int {{\n    return {body}\n}}\n\nfun main() {{\n    print(kept() + {k})\n}}\n")
+    };
+    let steps = [
+        (program("import lib.{one, two}", "one()", 1), 1),
+        (program("import lib.{one, two}", "one()", 2), 1),
+        (program("import lib.{two, one}", "one()", 2), 1),
+        (program("import lib.{two, one}", "two()", 2), 1),
+        (program("import lib.{two, one}", "two()", 3), 1),
+        (program("import lib.*", "two()", 3), 0),
+        (program("import lib.*", "two()", 4), 0),
+        (program("import lib.*", "2", 4), 1),
+        (program("import lib as l", "l.two()", 4), 0),
+        (program("import lib as l", "l.two()", 5), 0),
+    ];
+    let mut s = Session::new();
+    s.set_packages(&["", "lib"]);
+    for (n, (text, unused)) in steps.iter().enumerate() {
+        let (hir, diags) = s.check(&[text, library]);
+        assert!(diags.is_empty(), "step {n}: {diags:?}");
+        assert_eq!(hir.warnings.len(), *unused, "step {n}: {:?}", hir.warnings);
+    }
 }

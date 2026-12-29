@@ -1,0 +1,74 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `load(x, path)` and `query().load(path)` take the paths that `@Load`
+// takes (24.6), however deep, through relations that come back too.
+
+import sql
+import sql.{Crud, Rel}
+
+@Table("countries")
+value Country(@Id id: Int, name: String, @HasMany(by = "countryId") towns: Rel<List<Town>> = Rel())
+
+@Table("towns")
+value Town(@Id id: Int, countryId: Int, @HasMany(by = "townId") streets: Rel<List<Street>> = Rel(), @BelongsTo(by = "countryId") country: Rel<Country> = Rel())
+
+@Table("streets")
+value Street(@Id id: Int, townId: Int, @HasMany(by = "streetId") houses: Rel<List<House>> = Rel(), @HasOne(by = "streetId") lamp: Rel<Lamp?> = Rel())
+
+@Table("houses")
+value House(@Id id: Int, streetId: Int)
+
+@Table("lamps")
+value Lamp(@Id id: Int, streetId: Int)
+
+@Repository
+trait Countries : Crud<Country, Int> {
+    @Load("towns.streets.houses")
+    fun findById(id: Int): Result<Country?>
+}
+
+@Repository
+trait Houses : Crud<House, Int> { }
+
+fun shown(@Loaded("towns.streets.houses") c: Country): String {
+    let towns = c.towns.map { t -> t.streets.map { s -> s.houses.map { it.id } } }
+    return "${c.name} $towns"
+}
+
+fun said(r: Result<List<Country>>): String = match r {
+    Ok(all) -> "${all.count} loaded"
+    Err(e)  -> e.message
+}
+
+fun main(): Result<Unit> {
+    let db = sql.memory()
+    for table in ["countries (id integer, name text)", "towns (id integer, countryId integer)", "streets (id integer, townId integer)", "houses (id integer, streetId integer)", "lamps (id integer, streetId integer)"] {
+        db.execute("create table $table")?
+    }
+    db.execute("insert into towns values (10, 1), (11, 1), (20, 2)")?
+    db.execute("insert into streets values (100, 10), (101, 10), (200, 20)")?
+    db.execute("insert into houses values (1000, 100), (1001, 100), (1010, 101), (2000, 200)")?
+    db.execute("insert into lamps values (1, 101)")?
+    let countries: any Countries = CountriesImpl(db)
+    let first = countries.insert(Country(1, "Aland"))?
+    _ = countries.insert(Country(2, "Beland"))?
+    print(shown(countries.findById(1)? ?? fail("none")))
+    print(shown(countries.load(first, "towns.streets.houses")?))
+    for c in countries.query().load("towns.streets.houses").list()? {
+        print(shown(c))
+    }
+    let lit = countries.load(first, "towns.streets.lamp")?
+    print(lit.towns.map { t -> t.streets.map { it.lamp?.id } })
+    let back = countries.load(first, "towns.country.towns.country.towns.streets.houses")?
+    print(shown(back.towns[0].country.towns[1].country))
+    let near = countries.load(first, "towns")?
+    print(near.towns.count)
+    // A path there is not is refused before anything is read.
+    for path in ["", ".", "towns.", "streets", "towns.houses", "towns.streets.houses.lamp", "towns.streets.houses.", "Country"] {
+        print(said(countries.query().load(path).list()))
+    }
+    let houses: any Houses = HousesImpl(db)
+    print(houses.query().load("street").list().err()?.message)
+    return Ok(())
+}

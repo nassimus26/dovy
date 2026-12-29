@@ -44,6 +44,21 @@ internal value BatchHeader(
     internal get control: Bool = (attributes & 32) != 0
     internal get compression: Int = attributes & 7
     internal get lastSequence: Int = if baseSequence < 0 { -1 } else { (baseSequence + lastOffsetDelta) % 2147483648 }
+
+    // Whether the batch takes the offset `delta` past its first one.
+    internal fun holds(delta: Int): Bool = delta >= 0 and delta <= lastOffsetDelta
+
+    // The time of a record `delta` past the batch's base time. A client
+    // writes both, so the sum stays within the range of Int.
+    internal fun timeOf(delta: Int): Int {
+        if delta > 0 and baseTimestamp > LARGEST_INT - delta {
+            return LARGEST_INT
+        }
+        if delta < 0 and baseTimestamp < SMALLEST_INT - delta {
+            return SMALLEST_INT
+        }
+        return baseTimestamp + delta
+    }
 }
 
 internal enum BatchProblem {
@@ -211,17 +226,16 @@ internal fun recordAtTime(batch: Bytes, timestamp: Int): (Int, Int)? {
     let body = decompress(h.compression, batch.drop(HEADER_BYTES)).ok() ?? return null
     let r = Reader(body)
     for i in 0..<h.recordCount {
-        let length = r.varint()
-        let end = r.at + length
+        let end = r.recordEnd() ?? return null
         _ = r.int8()
-        let tsDelta = r.varint()
+        let stamp = h.timeOf(r.varint())
         let offsetDelta = r.varint()
-        if r.bad or end > body.count {
+        if r.bad or r.at > end or not h.holds(offsetDelta) {
             return null
         }
         r.at = end
-        if h.baseTimestamp + tsDelta >= timestamp {
-            return (h.baseOffset + offsetDelta, h.baseTimestamp + tsDelta)
+        if stamp >= timestamp {
+            return (h.baseOffset + offsetDelta, stamp)
         }
     }
     return null
@@ -235,20 +249,19 @@ internal fun recordsOf(batch: Bytes): List<StoredRecord>? {
     let r = Reader(batch, HEADER_BYTES)
     var out = List<StoredRecord>()
     for i in 0..<h.recordCount {
-        let length = r.varint()
-        let end = r.at + length
+        let end = r.recordEnd() ?? return null
         _ = r.int8()
-        let tsDelta = r.varint()
+        let stamp = h.timeOf(r.varint())
         let offsetDelta = r.varint()
         let kn = r.varint()
         let key: Bytes? = if kn < 0 { null } else { r.take(kn) }
         let vn = r.varint()
         let value: Bytes? = if vn < 0 { null } else { r.take(vn) }
-        if r.bad or r.at > end {
+        if r.bad or r.at > end or not h.holds(offsetDelta) {
             return null
         }
         r.at = end
-        out.add(StoredRecord(h.baseOffset + offsetDelta, h.baseTimestamp + tsDelta, key, value))
+        out.add(StoredRecord(h.baseOffset + offsetDelta, stamp, key, value))
     }
     return out
 }

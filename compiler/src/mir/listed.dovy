@@ -1,0 +1,345 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The lists of a function that hold only what the function is seen to put
+// there, and that it goes through from the first element to the last, as
+// crates/dovy_mir/src/listed.rs finds them:
+//
+//     let steps = [{ a.hit() }, { b.hit() }]
+//     for f in steps {
+//         f()    // one, then the other
+//     }
+//
+// The order of the locks (lockorder.dovy) then knows what `f` is. Nothing is
+// known of a list that goes anywhere else, to a call, a lambda or another
+// place, nor of one read by an index (`steps[0]()`), as the other elements
+// are then not called.
+
+// Where a list's block has the number of its elements, and the first one.
+const COUNT_AT: Int = 16
+const FIRST_AT: Int = 32
+
+// One list: the locals put in it, and those that point to its elements.
+internal class Listed(internal let stored: List<Int>, internal let elements: Set<Int>)
+
+fun wholeLocal(p: Place): Int = if p.deref or p.offset != 0 then -1 else p.local
+
+fun copiedLocal(o: Operand): Int = match o {
+    Operand.Copy(p) -> wholeLocal(p)
+    else            -> -1
+}
+
+fun isNumber(o: Operand, n: Int): Bool = match o {
+    Operand.Const(Const.Int(v, _)) -> v == n
+    else                           -> false
+}
+
+internal fun listsOf(f: Function): List<Listed> {
+    let reserve = runtimeSymbol(RuntimeFn.ListReserve)
+    var out: List<Listed> = []
+    for b in f.blocks {
+        for s in b.stmts {
+            match s.kind {
+                Stmt.Call(_, Callee.Runtime(symbol), args) -> {
+                    if symbol == reserve and not args.isEmpty {
+                        match args[0] {
+                            Operand.Addr(p) -> {
+                                if wholeLocal(p) >= 0 {
+                                    let one = SeenList(f, p.local).find()
+                                    if one != null {
+                                        out.add(one)
+                                    }
+                                }
+                            }
+                            else            -> {}
+                        }
+                    }
+                }
+                else                                       -> {}
+            }
+        }
+    }
+    return out
+}
+
+// The list of `f` whose block is made in `start`.
+class SeenList(f: Function, start: Int) {
+    // The locals that point to the block, and to its elements.
+    var block: Set<Int> = Set()
+    var elements: Set<Int> = Set()
+    var indexes: Set<Int> = Set()
+    var counts: Set<Int> = Set()
+    var stored: List<Int> = []
+    var made: Int = 0
+
+    // The list, when all of it is seen.
+    internal fun find(): Listed? {
+        _ = block.add(start)
+        self.findBlock()
+        for b in f.blocks {
+            for s in b.stmts {
+                match s.kind {
+                    Stmt.Assign(p, Rvalue.Offset(a, i, _)) -> {
+                        if block.contains(copiedLocal(a)) {
+                            if wholeLocal(p) < 0 or copiedLocal(i) < 0 {
+                                return null
+                            }
+                            _ = elements.add(p.local)
+                            _ = indexes.add(copiedLocal(i))
+                        }
+                    }
+                    else                                   -> {}
+                }
+            }
+        }
+        if elements.isEmpty or f.params.any({ self.has(it) }) or f.loose.any({ self.has(it) }) {
+            return null
+        }
+        for b in f.blocks {
+            for s in b.stmts {
+                if not self.allows(s.kind) {
+                    return null
+                }
+            }
+            let ends = match b.term {
+                Terminator.Branch(cond, _, _) -> self.named(cond)
+                Terminator.Fail(message, _)   -> self.named(message)
+                else                          -> false
+            }
+            if ends {
+                return null
+            }
+        }
+        for i in indexes {
+            if not self.goesThrough(i) {
+                return null
+            }
+        }
+        return Listed(stored, elements)
+    }
+
+    fun findBlock() {
+        var before = 0
+        while block.count != before {
+            before = block.count
+            for b in f.blocks {
+                for s in b.stmts {
+                    match s.kind {
+                        Stmt.Assign(p, Rvalue.Use(o)) -> {
+                            let to = wholeLocal(p)
+                            let from = copiedLocal(o)
+                            if to >= 0 and from >= 0 and (
+                                block.contains(to) or block.contains(from)
+                            ) {
+                                _ = block.add(to)
+                                _ = block.add(from)
+                            }
+                        }
+                        else                          -> {}
+                    }
+                }
+            }
+        }
+    }
+
+    fun has(l: Int): Bool = block.contains(l) or elements.contains(l)
+
+    fun ours(p: Place): Bool = self.has(p.local)
+
+    fun named(o: Operand): Bool {
+        let p = operandPlace(o) ?? return false
+        return self.ours(p)
+    }
+
+    // Whether `s` leaves the list known.
+    fun allows(s: Stmt): Bool = match s {
+        Stmt.Assign(p, rv)            -> self.allowsAssign(p, rv)
+        Stmt.Copy(dst, src)           -> self.allowsCopy(dst, src)
+        Stmt.Call(dest, callee, args) -> {
+            if dest != null and self.ours(dest) {
+                return false
+            }
+            return self.allowsCall(callee, args)
+        }
+    }
+
+    fun allowsAssign(p: Place, rv: Rvalue): Bool {
+        let mine = self.ours(p)
+        if mine and wholeLocal(p) >= 0 {
+            return match rv {
+                Rvalue.Offset(_, _, _) -> elements.contains(p.local)
+                Rvalue.Use(o)          -> block.contains(p.local) and (
+                    isNumber(o, 0) or block.contains(copiedLocal(o))
+                )
+                else                   -> false
+            }
+        }
+        return match rv {
+            Rvalue.Use(o)              -> {
+                // The number of elements, written and read.
+                if mine {
+                    return p.offset == COUNT_AT and not self.named(o)
+                }
+                match o {
+                    Operand.Copy(q) -> {
+                        if not self.ours(q) {
+                            return true
+                        }
+                        if wholeLocal(p) >= 0 {
+                            _ = counts.add(p.local)
+                        }
+                        return q.deref and block.contains(q.local) and q.offset == COUNT_AT
+                    }
+                    else            -> {
+                        return not self.named(o)
+                    }
+                }
+            }
+            Rvalue.Bin(op, _, a, b, _) -> {
+                if mine {
+                    return false
+                }
+                let equal = op == BinOp.Eq or op == BinOp.Ne
+                return (
+                    not self.named(a) or (equal and copiedLocal(a) >= 0)
+                ) and (not self.named(b) or (equal and copiedLocal(b) >= 0))
+            }
+            else                       -> not mine and not operandsOf(rv).any({ self.named(it) })
+        }
+    }
+
+    fun allowsCopy(dst: Place, src: Place): Bool {
+        if self.ours(dst) {
+            if self.ours(src) or wholeLocal(src) < 0 or not dst.deref or not block.contains(dst.local) or dst.offset < FIRST_AT {
+                return false
+            }
+            stored.add(src.local)
+            return true
+        }
+        return not self.ours(src) or (src.deref and elements.contains(src.local) and wholeLocal(dst) >= 0)
+    }
+
+    fun allowsCall(callee: Callee, args: List<Operand>): Bool {
+        match callee {
+            Callee.Runtime(symbol)  -> {
+                if symbol == runtimeSymbol(RuntimeFn.ListReserve) and not args.isEmpty and self.named(args[0]) {
+                    made += 1
+                    return made == 1 and not args.drop(1).any({ self.named(it) })
+                }
+                if symbol == runtimeSymbol(RuntimeFn.Retain) or symbol == runtimeSymbol(RuntimeFn.Release) {
+                    return not args.any({ a ->
+                        match a {
+                            Operand.Addr(p) -> self.ours(p)
+                            else            -> false
+                        }
+                    })
+                }
+            }
+            Callee.Indirect(p)      -> {
+                if self.ours(p) {
+                    return false
+                }
+            }
+            Callee.IndirectC(p)     -> {
+                if self.ours(p) {
+                    return false
+                }
+            }
+            Callee.ForeignPtr(_, p) -> {
+                if self.ours(p) {
+                    return false
+                }
+            }
+            else                    -> {}
+        }
+        return not args.any({ self.named(it) })
+    }
+
+    // Whether `n` is the number of elements, or 0 for a list with no block.
+    fun isWhole(n: Int): Bool {
+        if not counts.contains(n) {
+            return false
+        }
+        for b in f.blocks {
+            for s in b.stmts {
+                match s.kind {
+                    Stmt.Assign(p, rv) -> {
+                        if wholeLocal(p) == n {
+                            let good = match rv {
+                                Rvalue.Use(Operand.Copy(q)) -> q.deref and block.contains(q.local) and q.offset == COUNT_AT
+                                Rvalue.Use(o)               -> isNumber(o, 0)
+                                else                        -> false
+                            }
+                            if not good {
+                                return false
+                            }
+                        }
+                    }
+                    else               -> {}
+                }
+            }
+        }
+        return true
+    }
+
+    // Whether `i` counts from 0, by 1, to the number of elements, and is used
+    // for nothing else.
+    fun goesThrough(i: Int): Bool {
+        var starts = false
+        var adds = false
+        var ends = false
+        for b in f.blocks {
+            for s in b.stmts {
+                match s.kind {
+                    Stmt.Assign(p, rv)    -> {
+                        if wholeLocal(p) == i {
+                            match rv {
+                                Rvalue.Use(o)              -> {
+                                    if not isNumber(o, 0) {
+                                        return false
+                                    }
+                                    starts = true
+                                }
+                                Rvalue.Bin(op, _, x, y, _) -> {
+                                    if op != BinOp.Add or copiedLocal(x) != i or not isNumber(y, 1) {
+                                        return false
+                                    }
+                                    adds = true
+                                }
+                                else                       -> {
+                                    return false
+                                }
+                            }
+                            continue
+                        }
+                        match rv {
+                            Rvalue.Offset(_, _, _)     -> {
+                                continue
+                            }
+                            Rvalue.Bin(op, _, x, y, _) -> {
+                                if op == BinOp.Lt and copiedLocal(x) == i {
+                                    ends = true
+                                    if not self.isWhole(copiedLocal(y)) {
+                                        return false
+                                    }
+                                    continue
+                                }
+                            }
+                            else                       -> {}
+                        }
+                        if operandsOf(rv).any({ copiedLocal(it) == i }) {
+                            return false
+                        }
+                    }
+                    Stmt.Call(_, _, args) -> {
+                        if args.any({ copiedLocal(it) == i }) {
+                            return false
+                        }
+                    }
+                    else                  -> {}
+                }
+            }
+        }
+        return starts and adds and ends and not f.params.contains(i) and not f.loose.contains(i)
+    }
+}

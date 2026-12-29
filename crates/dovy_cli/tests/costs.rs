@@ -34,6 +34,36 @@ const ASKED: [&[&str]; 23] = [
     &["List.map", "--counts"],
 ];
 
+/// The report of a function of the prelude, with its lines counted from the
+/// one that declares it, so that a change above it is none here.
+fn counted_from_the_function(report: &str) -> String {
+    let Some((name, rest)) = report.split_once(" (<prelude>:") else {
+        return report.to_string();
+    };
+    let Some((first, rest)) = rest.split_once(")\n") else {
+        return report.to_string();
+    };
+    let first: usize = first.parse().unwrap();
+    let mut said = format!("{name} (<prelude>)\n");
+    for line in rest.lines() {
+        let number = line.trim_start().split("  ").next().unwrap_or("");
+        let line = match number.parse::<usize>() {
+            Ok(n) => line.replacen(number, &format!("{:>+1$}", n - first, number.len()), 1),
+            Err(_) => match line.split_once("in the loop of line ") {
+                Some((before, after)) => {
+                    let (n, after) = after.split_once(':').unwrap();
+                    let n: usize = n.parse().unwrap();
+                    format!("{before}in the loop of line +{}:{after}", n - first)
+                }
+                None => line.to_string(),
+            },
+        };
+        said += &line;
+        said.push('\n');
+    }
+    said
+}
+
 #[test]
 fn costs_are_reported_line_by_line() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/costs");
@@ -48,7 +78,7 @@ fn costs_are_reported_line_by_line() {
             .unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         actual += &format!("$ dovy check report.dovy --costs {}\n", args.join(" "));
-        actual += &String::from_utf8_lossy(&out.stdout);
+        actual += &counted_from_the_function(&String::from_utf8_lossy(&out.stdout));
     }
     let file = dir.join("report.txt");
     if std::env::var_os("DOVY_BLESS").is_some() {
@@ -80,6 +110,29 @@ fn generated_code_is_where_it_was_asked_for() {
         let number = text.lines().position(|l| l.trim().starts_with(line)).unwrap() + 1;
         assert!(said.contains(&format!("{at} ({file}:")), "{said}");
         assert!(said.lines().any(|l| l.trim_start().starts_with(&format!("{number}  {line}"))), "{line}:\n{said}");
+    }
+}
+
+/// The code of `made.dovy` that annotations make, line by line.
+#[test]
+fn made_code_costs_at_the_lines_that_ask_for_it() {
+    let out = Command::new(env!("CARGO_BIN_EXE_dovy"))
+        .args(["check", "made.dovy", "--costs", "all", "--deep"])
+        .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/costs"))
+        .env("NO_COLOR", "1")
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stdout);
+    for line in [
+        "@Logged<Int, Int> (made.dovy:10)",
+        "11  print(\"> ${target.name}\")  allocation always: a new string",
+        "Person.show (made.dovy:28)",
+        "Plain.label (made.dovy:31)",
+        "19  fun label(): String",
+        "SentBuilder.build (made.dovy:34)",
+        "cube__valueAndGrad (made.dovy:38)",
+    ] {
+        assert!(said.contains(line), "{line}:\n{said}");
     }
 }
 

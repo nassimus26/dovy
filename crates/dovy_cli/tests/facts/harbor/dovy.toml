@@ -1,0 +1,7 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# Types with a condition, declared in one package and tested in another.
+[package]
+name = "harbor"
+version = "0.1.0"

@@ -1,0 +1,14 @@
+the list was changed while it was being sorted
+[10, 11, 12] [3, 2, 1]
+the list was changed while it was being sorted
+[3, 2, 1] [10, 11, 12]
+sorted
+[1, 2, 3] [10, 11, 12]
+the list was changed while it was being sorted
+[9, 9, 9, 3, 2, 1]
+close 10
+close 11
+close 12
+close 1
+close 2
+close 3

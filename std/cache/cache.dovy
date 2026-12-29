@@ -45,6 +45,7 @@ shared class Store<K: Hash, V>(capacity: Int, ttlNanos: Int) {
         }
         let entry = e
         if entry.expires != 0 and __monotonicNanos() >= entry.expires {
+            letGo(key)
             map.remove(key)
             expirations += 1
             misses += 1
@@ -65,7 +66,9 @@ shared class Store<K: Hash, V>(capacity: Int, ttlNanos: Int) {
     internal fun put(key: K, value: V, ttl: Int) {
         if capacity > 0 and map.count >= capacity and not map.containsKey(key) {
             evictions += 1
+            __letGo(map.eldest)
         }
+        letGo(key)
         let expires = if ttl > 0 { __monotonicNanos() + ttl } else { 0 }
         map.put(key, Entry(value, expires))
     }
@@ -92,9 +95,23 @@ shared class Store<K: Hash, V>(capacity: Int, ttlNanos: Int) {
         loading.remove(key)
     }
 
-    internal fun remove(key: K): Bool = map.remove(key) != null
+    // The entry of `key` is about to be removed: what it holds is let go of
+    // once no lock is held.
+    fun letGo(key: K) {
+        if __mayClose<(K, V)>() {
+            __letGo(map.__entry(key))
+        }
+    }
+
+    internal fun remove(key: K): Bool {
+        letGo(key)
+        return map.remove(key) != null
+    }
 
     internal fun clear() {
+        if __mayClose<(K, V)>() {
+            __letGo(map)
+        }
         map.clear()
     }
 
@@ -108,6 +125,7 @@ shared class Store<K: Hash, V>(capacity: Int, ttlNanos: Int) {
             }
         }
         for k in gone {
+            letGo(k)
             map.remove(k)
         }
         expirations += gone.count

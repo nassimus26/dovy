@@ -529,7 +529,7 @@ internal class Interp(internal ck: Checker) {
     // The generated `__eq` and `hash()` of a class, when it has both.
     fun eqMethod(adt: Int): Int {
         let eq = cx.member(adt, "__eq") ?? return -1
-        let h = cx.member(adt, "hash") ?? return -1
+        let h = cx.member(adt, "__hash") ?? cx.member(adt, "hash") ?? return -1
         if cx.source(h.id).kind != SOURCE_GENERATED {
             return -1
         }
@@ -540,7 +540,7 @@ internal class Interp(internal ck: Checker) {
         if eqMethod(adt) < 0 {
             return -1
         }
-        return (cx.member(adt, "hash") ?? return -1).id
+        return (cx.member(adt, "__hash") ?? cx.member(adt, "hash") ?? return -1).id
     }
 
     // The generated `compare` of `@Derive(Ord)`.

@@ -1,0 +1,30 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A task cancelled while it computes, which has not seen it yet, starts
+// another one: the end of its block cancels that one too, and does not wait
+// for its whole time (11.3, 11.4).
+
+import sync.Atomic
+
+lazy let started: Atomic<Bool> = Atomic(false)
+lazy let cancelled: Atomic<Bool> = Atomic(false)
+
+fun main() {
+    let scope = TaskScope()
+    scope.spawn {
+        started.store(true)
+        while not cancelled.load() {}
+        async { sleep(1h) }
+    }
+    while not started.load() {
+        sleep(1ms)
+    }
+    let later = async {
+        sleep(20ms)
+        cancelled.store(true)
+    }
+    scope.close()
+    await later
+    print("closed")
+}

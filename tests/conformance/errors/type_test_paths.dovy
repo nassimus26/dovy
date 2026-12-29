@@ -1,0 +1,23 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A path in a pattern that names nothing a value can be tested for (22.7).
+
+import compress
+
+open class Shape {
+    class Hidden() : Shape()
+}
+
+fun main() {
+    let e: any Error = compress.CompressError("short")
+    print(e is compress.Missing)
+    print(e is compress.gzip)
+    print(3 is compress.CompressError)
+    print(Shape() is Shape.Hidden)
+    match 3 {
+        compress.CompressError(d) -> print(d)
+        nowhere.Thing             -> print("no")
+        else                      -> print("else")
+    }
+}

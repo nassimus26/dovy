@@ -60,6 +60,7 @@ pub shared class Cache<K: Hash, V>(
     /// `maxBytes` is not kept.
     pub fun put(key: K, value: V): V? {
         let size = weigh(key, value)
+        letGo(key)
         let old = map.remove(key)
         if old != null {
             bytes -= old.1
@@ -91,6 +92,7 @@ pub shared class Cache<K: Hash, V>(
 
     /// Removes `key` and returns its value, or null.
     pub fun remove(key: K): V? {
+        letGo(key)
         let old = map.remove(key) ?? return null
         bytes -= old.1
         charge()
@@ -99,6 +101,9 @@ pub shared class Cache<K: Hash, V>(
 
     /// Removes every element.
     pub fun clear() {
+        if __mayClose<(K, V)>() {
+            __letGo(map)
+        }
         map.clear()
         bytes = 0
         charge()
@@ -126,8 +131,17 @@ pub shared class Cache<K: Hash, V>(
         return f(key, value)
     }
 
+    // The entry of `key` is about to be removed: what it holds is let go of
+    // once no lock is held.
+    fun letGo(key: K) {
+        if __mayClose<(K, V)>() {
+            __letGo(map.__entry(key))
+        }
+    }
+
     fun evictOldest() {
         let e = map.eldest ?? return
+        __letGo(e)
         _ = map.remove(e.0)
         bytes -= e.1.1
         evicted += 1

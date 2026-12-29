@@ -89,6 +89,9 @@ pub class Checker(pub cx: Collected) {
     pub var names: TypeNames = cx.program.names()
     internal var checked: List<Int> = []
     internal var retState: List<Int> = []
+    // The fields, as `earlyKey`, read while the constructor that infers
+    // their type was still being checked.
+    internal var readEarly: Set<Int> = Set()
     // What each private function was found to say of its result, place 0,
     // and of its parameters, from place 1 (32.6).
     internal var said: Map<Int, Form> = [:]
@@ -615,10 +618,11 @@ pub class Checker(pub cx: Collected) {
         // Generated code has the position of what asked for it.
         let at = self.generatedAt(f)
         if at >= 0 {
+            let end = cx.generatedAt(f, true)
             var i = errorsBefore
             while i < errors.count {
                 let d = errors[i]
-                errors[i] = BodyError(d.file, at, d.message, -1, d.help)
+                errors[i] = BodyError(d.file, at, d.message, end, d.help)
                 i += 1
             }
             for d in held {
@@ -695,6 +699,7 @@ pub class Checker(pub cx: Collected) {
                 if settled and selfContained(cx, f, body, own) {
                     let c = Cached(key, declStartOf(cx, f), movedBody(body, 0))
                     c.exports = self.exportsOf(f)
+                    c.inside = self.insideOf(f)
                     c.says = said[f]
                     c.reflective = reflective[f] ?? false
                     c.errors = own
@@ -705,6 +710,7 @@ pub class Checker(pub cx: Collected) {
                             seen[g] = true
                             c.reads.add(g)
                             c.readExports.add(self.exportsOf(g))
+                            c.readInside.add(self.insideOf(g))
                         }
                     }
                     c.words = wordsRead[wordsRead.count - 1]
@@ -1159,6 +1165,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     // `inside.dovy` finds that a value meets, and the arguments of a value
     // made for a decoder, tested just before (32.2).
     internal var writtenOn: Map<Int, Within> = [:]
+    // The variables of a constructor that become fields without a written
+    // type, each with its field.
+    internal var unwritten: Map<Int, Int> = [:]
     internal var givesWritten: Map<Int, Within> = [:]
     internal var knownOf: Map<Int, Int> = [:]
     // The conditions of the type arguments written at a call,
@@ -1192,6 +1201,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     // Type arguments written on the call being checked, with where.
     internal var explicitTargs: List<Type>? = null
     internal var explicitAt: Int = -1
+    internal var explicitEnd: Int = -1
     // The locals `parentPart` made, holding the superclass's fields.
     internal var partLocals: List<Int> = []
     // The method `remoteMethodWhy` found.
@@ -1211,6 +1221,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     // its receiver, or -1.
     internal var callingFunc: Int = -1
     internal var callingOn: Int = -1
+    // The arguments that the last `matchArgs` left as they are, with the
+    // types they are for, which nothing in the call told yet.
+    internal var lateArgs: List<LateArg> = []
     // What `annotationCall` read.
     internal var annOn: Int = -1
     internal var annOwner: Int = -1
@@ -1674,6 +1687,10 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             return
         }
         def.ret = t
+        let inside = program.retParts[init]
+        if inside != null {
+            program.retParts[func] = inside
+        }
         if t != ERROR and not self.shareable(t, []) {
             let help = self.shareHelp(t, "use a value type or a `shared class`")
             errorAt(at, "`${def.name}` is read from any fiber, so its type must be safe to share, and `${show(t)}` is not", help)
@@ -1952,6 +1969,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                     // As the type written on a variable.
                     if typed and not old.whole().isNone {
                         writtenOn[l] = old.whole()
+                    }
+                    if not typed {
+                        unwritten[l] = next
                     }
                     if old.cond >= 0 {
                         self.meets(l, old.cond)
@@ -2312,7 +2332,14 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             }
         }
         alloc(E_LIST_LIT, slot, start, end)
-        return addLocal("$name\$lazy", slot, true, false)
+        let l = addLocal("$name\$lazy", slot, true, false)
+        // Empty until the first read, it is a list of whatever is kept there.
+        let whole = program.adts[adt].fields[index].whole()
+        if not whole.isNone {
+            ck.setField(adt, index, whole)
+            writtenOn[l] = whole
+        }
+        return l
     }
 
     // The getter of `lazy let name = init` (chapter 4.1): `{ if
@@ -2424,6 +2451,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         }
         explicitTargs = types.argsOf(ptype)
         explicitAt = tree.starts[list]
+        explicitEnd = tree.ends[list]
         let call = finishCall(init, -1, args, tree.starts[list], tree.ends[list], INFER)
         let sty = ty(call)
         if sty.kind == TypeKind.Error {
@@ -2533,6 +2561,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         }
         explicitTargs = ck.cx.traitStateArgs(adt)
         explicitAt = tree.starts[list]
+        explicitEnd = tree.ends[list]
         let call = finishCall(init, -1, args, tree.starts[list], tree.ends[list], INFER)
         let sty = ty(call)
         if sty.kind == TypeKind.Error {
@@ -3291,7 +3320,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         let both = operands(ends[0], ends[1], INFER)
         let start = both[0]
         let end = both[1]
-        let t = sameType(start, end, "..", tree.starts[head])
+        let t = sameType(start, end, "..", tree.starts[head], tree.ends[head])
         if t.kind != TypeKind.Int and t.kind != TypeKind.Error {
             notYetSaid(tree.starts[head], tree.ends[head], "`for` over a range of `${show(t)}`")
         }
@@ -3526,7 +3555,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             return false
         }
         let pk = tree.kinds[parent]
-        let inExpr = pk == Kind.ARG or pk == Kind.CALL_EXPR or pk == Kind.RETURN_EXPR or pk == Kind.LOCAL_DECL or pk == Kind.ASSIGN_STMT or pk == Kind.PAREN_EXPR or pk == Kind.LIST_EXPR or pk == Kind.MAP_ENTRY or pk == Kind.BIN_EXPR or pk == Kind.FIELD
+        let inExpr = pk == Kind.ARG or pk == Kind.CALL_EXPR or pk == Kind.RETURN_EXPR or pk == Kind.LOCAL_DECL or pk == Kind.ASSIGN_STMT or pk == Kind.PAREN_EXPR or pk == Kind.LIST_EXPR or pk == Kind.MAP_ENTRY or pk == Kind.BIN_EXPR or pk == Kind.FIELD or pk == Kind.PARAM or pk == Kind.BODY_FIELD or pk == Kind.LET_DECL or pk == Kind.CONST_DECL
         if not inExpr {
             return false
         }
@@ -4186,7 +4215,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             }
             let cb = self.cCallback(item.id, expect, start, end)
             if cb != -2 {
-                if self.hasClause(item.id, false) {
+                if self.hasClause(item.id, false) and not ck.cx.hasGate(item.id) {
                     error(start, "`$name` has a `requires`, which nothing checks when C calls it", end, "leave the clause out, and test the values in the body")
                     return errorExpr(start, end)
                 }
@@ -4293,6 +4322,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     // when that is not ported.
     internal fun fieldTy(adt: Int, index: Int): Type? {
         ck.noteFields(adt)
+        ck.noteEarly(func, adt, index)
         let t = program.adts[adt].fields[index].ty
         if t.kind != TypeKind.Error {
             return t
@@ -4314,6 +4344,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 let t = types.subst(raw, binds)
                 let old = program.adts[adt].fields[index]
                 program.adts[adt].fields[index] = FieldDef(old.name, t, old.mutable, old.isWeak, old.cond, old.parts)
+                ck.inheritField(adt, parent, index)
                 return t
             }
         }
@@ -4374,7 +4405,8 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             return
         }
         let v = ck.cx.memberVis(adt, name) ?? return
-        if v == Vis.Protected and selfAdt >= 0 and ancestor(selfTy(selfAdt), owner) != null {
+        let below = v == Vis.Protected or v == Vis.Private and selfAdt >= 0 and ck.cx.runsTransaction(selfAdt, func)
+        if below and selfAdt >= 0 and ancestor(selfTy(selfAdt), owner) != null {
             return
         }
         var adtName = program.adts[owner].name
@@ -4396,8 +4428,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     // ------------------------------------------------------- coercions
 
     internal fun coerce(e: Int, w: Type) {
-        let got = ty(e)
         let target = strip(w)
+        self.neverReturns(e, target)
+        let got = ty(e)
         // A `shared` or marked function where a plain one is expected; a
         // named function, which captures nothing, where a `shared` one is,
         // and any lambda where a marked one is: the pass over the call graph
@@ -4844,8 +4877,8 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         let value = both[0]
         let lo = both[1]
         let hi = expr(ends[1], hintOf(ty(value)))
-        let t = sameType(value, lo, "in", start)
-        let t2 = sameType(value, hi, "in", start)
+        let t = sameType(value, lo, "in", start, end)
+        let t2 = sameType(value, hi, "in", start, end)
         if t.kind == TypeKind.Error or t2.kind == TypeKind.Error {
             return errorExpr(start, end)
         }
@@ -4894,7 +4927,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         let both = operands(lhs, bound, INFER)
         let value = both[0]
         let b = both[1]
-        let t = sameType(value, b, "in", start)
+        let t = sameType(value, b, "in", start, end)
         if t.kind == TypeKind.Error {
             return errorExpr(start, end)
         }
@@ -6078,7 +6111,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             params.add(addLocal(itName, t, false, false))
         } else {
             if wp != null and wp.count != written.count {
-                error(start, "this lambda takes ${written.count} parameter${if written.count == 1 then "" else "s"}, and ${wp.count} ${if wp.count == 1 then "is" else "are"} expected")
+                error(start, "this lambda takes ${written.count} parameter${if written.count == 1 then "" else "s"}, and ${wp.count} ${if wp.count == 1 then "is" else "are"} expected", end)
                 ok = false
             }
             var i = 0
@@ -6219,7 +6252,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             return errorExpr(start, end)
         }
         if (marks & SHARED) != 0 {
-            self.checkSharedCaptures(captures, start)
+            self.checkSharedCaptures(captures, start, end)
         }
         let e = alloc(E_LAMBDA, types.marked(ptys, r, marks), start, end)
         e.items = params
@@ -6657,6 +6690,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         }
         let outerTargs = explicitTargs
         let outerAt = explicitAt
+        let outerEnd = explicitEnd
         explicitTargs = null
         let ta = tree.child(node, Kind.TYPE_ARGS)
         var wholes: List<Within> = []
@@ -6670,6 +6704,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             explicitTargs = tys
             written = tys
             explicitAt = tree.starts[ta]
+            explicitEnd = tree.ends[ta]
         }
         let outerExtra = extraArg
         extraArg = trailing
@@ -6679,7 +6714,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         }
         extraArg = outerExtra
         if explicitTargs != null {
-            error(explicitAt, "type arguments are given only to a generic function or type")
+            error(explicitAt, "type arguments are given only to a generic function or type", explicitEnd)
         } else if wholes.any({ w -> not w.isNone }) and not self.aroundWrapped() and ty(e).kind != TypeKind.Error {
             let x = body.exprs[e]
             let made = if x.kind == E_CALL then ck.expansions[x.a] else null
@@ -6691,6 +6726,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         }
         explicitTargs = outerTargs
         explicitAt = outerAt
+        explicitEnd = outerEnd
         return e
     }
 
@@ -6742,7 +6778,15 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                         let cal = expr(callee, INFER)
                         return callValue(cal, args, start, end)
                     }
-                    if lt.kind != TypeKind.Error {
+                    if isFn(inner) {
+                        // Checked against null before, it is a function.
+                        let read = expr(callee, INFER)
+                        if isFn(ty(read)) {
+                            return callValue(read, args, start, end)
+                        }
+                        let help = if body.locals[l].mutable then "copy it to a `let` and check that against null" else "check it first, as in `if $name != null`"
+                        error(nameAt, "`$name` may be null, so it cannot be called", nameAt + name.byteCount, help)
+                    } else if lt.kind != TypeKind.Error {
                         error(nameAt, "`$name` is not a function", nameAt + name.byteCount)
                     }
                     extraArg = -1
@@ -7238,7 +7282,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             let e = expr(exprs[0], want(STR))
             let text = self.knownText(e)
             if text != null {
-                error(start, text)
+                error(start, text, end)
             } else {
                 error(start, "`compileError` takes text the compiler knows", end, "write a string, with reflection such as `\${T.name}` inside")
             }
@@ -7714,7 +7758,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         let ta = tree.child(base, Kind.TYPE_ARGS)
         let tat = if ta >= 0 then tree.starts[ta] else tree.starts[base]
         if targs.count != wanted {
-            error(tat, "`$adtName` takes $wanted type argument${if wanted == 1 then "" else "s"}, and ${targs.count} ${if targs.count == 1 then "is" else "are"} given")
+            error(tat, "`$adtName` takes $wanted type argument${if wanted == 1 then "" else "s"}, and ${targs.count} ${if targs.count == 1 then "is" else "are"} given", if ta >= 0 then tree.ends[ta] else tree.ends[base])
             return errorExpr(start, end)
         }
         return self.staticCallAt(adt, targs, tat, name, nameAt, args, start, end, expect)
@@ -7761,6 +7805,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             if name == "checked" and self.hasChecked(adt) {
                 explicitTargs = targs
                 explicitAt = tat
+                explicitEnd = -1
                 let made = itemCall(ItemRef(ITEM_ADT, adt), adtName, nameAt, args, start, end, INFER)
                 explicitTargs = null
                 return self.checkedCall(made, start, end)
@@ -8684,6 +8729,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     internal fun finishCallArgs(f: Int, receiver: Int, args: List<Int>, start: Int, end: Int, expect: Expect): Int {
         let explicit = explicitTargs
         let explicitWhere = explicitAt
+        let explicitTo = explicitEnd
         explicitTargs = null
         let fd = program.funcs[f]
         // The receiver of a method a class inherits, seen as an instance
@@ -8751,7 +8797,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             }
             if own.count != explicit.count {
                 let n = own.count
-                error(explicitWhere, "`${fd.name}` takes $n type argument${if n == 1 then "" else "s"}, and ${explicit.count} ${if explicit.count == 1 then "is" else "are"} given")
+                error(explicitWhere, "`${fd.name}` takes $n type argument${if n == 1 then "" else "s"}, and ${explicit.count} ${if explicit.count == 1 then "is" else "are"} given", explicitTo)
             }
             var i = 0
             while i < own.count and i < explicit.count {
@@ -8762,7 +8808,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                     let pd = program.params[p]
                     let want = if pd.size then "a compile-time integer" else "a type"
                     let got = if pd.size then "a type" else "a compile-time integer"
-                    error(explicitWhere, "`${pd.name}` of `${fd.name}` is $want, and `${show(t)}` is $got")
+                    error(explicitWhere, "`${pd.name}` of `${fd.name}` is $want, and `${show(t)}` is $got", explicitTo)
                 } else {
                     inf.set(p, t)
                 }
@@ -8806,6 +8852,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         callingFunc = f
         callingOn = receiver
         var written = matchArgs(fd.name, fd.params, args, start, end, inf) ?? return errorExpr(start, end)
+        let late = lateArgs
         written = self.fillFunctionNames(f, written, start, end)
         written = self.fillCallSites(f, written, start, end)
         if fd.kind == FuncKind.MutMethod and receiver >= 0 {
@@ -8839,10 +8886,13 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             error(start, "cannot tell which type `${program.params[open].name}` is in this call to `${fd.name}`", end, "give it: `${fd.name}<Type>(...)`, or write the type of the result")
             return errorExpr(start, end)
         }
+        for x in late {
+            _ = self.coerceKnown(x.arg, x.want, inf)
+        }
         let t = inf.apply(types, r)
         let targs = inf.solution()
         self.checkBounds(fd.name, generics, targs, start, end)
-        self.checkPtrElem(f, targs, start)
+        self.checkPtrElem(f, targs, start, end)
         written = self.dependentDefaults(f, written, inf, start, end)
         self.holdObject(f, receiver)
         // A reflective member found by the type of a value: the call names
@@ -9517,6 +9567,8 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         var spreadItems: List<Int> = []
         var spreadFlags: List<Bool> = []
         var spreadAt = -1
+        // The arguments given before the type they are for was known.
+        var late: List<LateArg> = []
         // Each argument: its name node or -1, its expression, its node.
         var names: List<Int> = []
         var exprs: List<Int> = []
@@ -9591,7 +9643,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         var placeStart: List<Int> = []
         var placeRoot: List<Int> = []
         var placePath: List<List<Int>> = []
-        var placeAt: List<Int> = []
+        var placeArg: List<Int> = []
         var deferredIndex: List<Int> = []
         var deferredExpr: List<Int> = []
         var deferredNode: List<Int> = []
@@ -9646,9 +9698,8 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                     if inf.open(types, wantT) {
                         v = expr(e, INFER)
                         inf.unify(types, wantT, ty(v))
-                        let w2 = inf.apply(types, wantT)
-                        if not inf.open(types, w2) {
-                            coerce(v, w2)
+                        if not self.coerceKnown(v, wantT, inf) {
+                            late.add(LateArg(v, wantT))
                         }
                     } else {
                         v = expr(e, want(wantT))
@@ -9662,7 +9713,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 }
                 if positional > params.count and cVar and not amps[here] {
                     let v = expr(e, INFER)
-                    if not self.cVararg(v, tree.starts[a]) {
+                    if not self.cVararg(v, tree.starts[a], tree.ends[a]) {
                         ok = false
                     }
                     items.add(v)
@@ -9716,7 +9767,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 placeStart.add(firstExpr)
                 placeRoot.add(if place.count > 0 then place[0] else -1)
                 placePath.add(if place.count > 0 then place.drop(1) else [])
-                placeAt.add(tree.starts[a])
+                placeArg.add(a)
                 if given[index] >= 0 {
                     errorAt(a, "`$pname` is given twice")
                     ok = false
@@ -9737,7 +9788,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 placeStart.add(firstExpr)
                 placeRoot.add(-1)
                 placePath.add([])
-                placeAt.add(tree.starts[a])
+                placeArg.add(a)
                 given[index] = v
                 items.add(v)
                 places.add(index)
@@ -9754,9 +9805,8 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             if inf.open(types, pt) {
                 v = expr(e, INFER)
                 inf.unify(types, pt, ty(v))
-                let pt2 = inf.apply(types, pt)
-                if not inf.open(types, pt2) {
-                    coerce(v, pt2)
+                if not self.coerceKnown(v, pt, inf) {
+                    late.add(LateArg(v, pt))
                 }
             } else {
                 if ek == Kind.LAMBDA {
@@ -9772,13 +9822,13 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             placeStart.add(firstExpr)
             placeRoot.add(-1)
             placePath.add([])
-            placeAt.add(tree.starts[a])
+            placeArg.add(a)
             given[index] = v
             items.add(v)
             places.add(index)
         }
         if ok {
-            self.checkExclusive(placeStart, placeRoot, placePath, placeAt)
+            self.checkExclusive(placeStart, placeRoot, placePath, placeArg)
         }
         var d = 0
         while d < deferredIndex.count {
@@ -9793,9 +9843,8 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             let v = if dk == Kind.LAMBDA or dk == Kind.BLOCK then lambda(de, want(pt)) else expr(de, hintOf(pt))
             openInf = null
             inf.unify(types, pt, ty(v))
-            let pt2 = inf.apply(types, pt)
-            if not inf.open(types, pt2) {
-                coerce(v, pt2)
+            if not self.coerceKnown(v, pt, inf) {
+                late.add(LateArg(v, pt))
             }
             if given[index] >= 0 {
                 errorAt(deferredNode[d], "`${params[index].name}` is given twice")
@@ -9807,6 +9856,13 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             items.add(v)
             places.add(index)
             d += 1
+        }
+        // What came after them may have told their types.
+        var left: List<LateArg> = []
+        for x in late {
+            if not self.coerceKnown(x.arg, x.want, inf) {
+                left.add(x)
+            }
         }
         if variadic >= 0 {
             if given[variadic] >= 0 and spreadItems.count > 0 {
@@ -9834,9 +9890,24 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 ok = false
             }
         }
+        lateArgs = left
         return if ok then Written(items, places) else null
     }
+
+    // Makes the argument `e` a `wanted`; `false`, leaving it as it is, when
+    // nothing in the call tells yet which type that is.
+    fun coerceKnown(e: Int, wanted: Type, inf: Infer): Bool {
+        let t = inf.apply(types, wanted)
+        if inf.open(types, t) {
+            return false
+        }
+        self.giveType(e, t)
+        return true
+    }
 }
+
+// An argument written before the type `want` of its parameter was known.
+internal value LateArg(internal arg: Int, internal want: Type)
 
 // The arguments written in a call, with the parameter each fills.
 internal value Written(internal items: List<Int>, internal places: List<Int>)
@@ -10050,7 +10121,7 @@ extend BodyCk {
             return self.errorExpr(start, end)
         }
         if got.startsWith("-") {
-            self.error(x.start, "cannot embed `$path`: ${got.drop(1)}")
+            self.error(x.start, "cannot embed `$path`: ${got.drop(1)}", x.end)
             return self.errorExpr(start, end)
         }
         let hex = got.drop(1)

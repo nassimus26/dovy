@@ -344,7 +344,7 @@ extend Session {
         }
         let opts = checkOptions(options)?
         let d = ReplicationDef(name, target, local, table, key, query, opts)
-        let s = parseSelect(d.select)?
+        let s = parseSelect(d.select, kept = true)?
         checkReplicationQuery(s)?
         let (columns, _) = resultIn(t, s)?
         let k = replicationKey(t, s, columns, key)?

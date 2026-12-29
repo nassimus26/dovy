@@ -1,0 +1,13 @@
+7 10 ``
+8 0 ``
+9 0 ``
+10 0 ``
+11 0 ``
+12 0 `12 12`
+env APP_POOL_MAX_IDLE: `x` is not a whole number
+pool.minIdle = 7  (env APP_POOL_MAX_IDLE)
+pool.password = ****  (env APP_POOL_OLD_SECRET)
+pool.name = ""  (default)
+warning: env APP_POOL_MAX_IDLE: `pool.max-idle` was renamed `pool.min-idle`
+warning: env APP_POOL_OLD_SECRET: `pool.old.secret` was renamed `pool.password`
+

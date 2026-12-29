@@ -4,7 +4,7 @@
 // Map literals, as `map_lit` of crates/dovy_hir/src/check.rs checks them:
 // `[k: v, ...]` becomes a new `Map` filled by `set`.
 
-import hir.{MEMBER_METHOD, MEMBER_STATIC, ITEM_FUNC}
+import hir.{MEMBER_METHOD, ITEM_FUNC}
 import syntax.{Kind}
 import types.{Type, TypeKind, UNIT, NEVER, BOOL}
 
@@ -214,33 +214,8 @@ extend BodyCk {
         let end = tree.ends[node]
         let h0 = expect.hint ?? return -1
         let h = types.inner(h0) ?? h0
-        let a = types.adtOf(h)
-        if a < 0 or a == preludeAdt("List") or a == preludeAdt("Array") or a == preludeAdt("Map") {
-            return -1
-        }
-        let of = ck.cx.member(a, "of") ?? return -1
-        if of.kind != MEMBER_STATIC {
-            return -1
-        }
-        let f = of.id
-        let def = program.funcs[f]
-        if def.params.count == 0 {
-            return -1
-        }
-        var i = 1
-        while i < def.params.count {
-            if def.params[i].fallback < 0 {
-                return -1
-            }
-            i += 1
-        }
-        let adtGenerics = program.adts[a].generics
-        for g in def.generics {
-            if not adtGenerics.contains(g) {
-                return -1
-            }
-        }
-        let wanted = types.subst(def.params[0].ty, adtSubst(h))
+        let of = self.builds(h) ?? return -1
+        let wanted = of.first
         var lit = -1
         if isMap {
             lit = self.entriesLit(node, wanted)
@@ -253,15 +228,13 @@ extend BodyCk {
             lit = if isMap then self.mapLit(node, want(wanted)) else self.listLit(node, want(wanted))
         }
         let c = alloc(E_CALL, h, start, end)
-        c.a = f
+        c.a = of.func
         c.b = -1
         c.items = [lit]
         c.places = [0]
         var defaults: List<Int> = []
-        i = 1
-        while i < def.params.count {
+        for i in 1..<of.params {
             defaults.add(i)
-            i += 1
         }
         c.more = defaults
         c.tys = types.argsOf(h)

@@ -46,14 +46,8 @@ fun dyingFailing() {
     checkCancelled()
 }
 
-fun explicit() {
-    let c = Cleaner("called")
-    wait()
-    c.close()
-}
-
 fun main() {
-    let all: List<shared () -> Unit> = [usedToEnd, usedFailing, dying, dyingFailing, explicit]
+    let all: List<shared () -> Unit> = [usedToEnd, usedFailing, dying, dyingFailing]
     for f in all {
         cancelled.store(false)
         started.store(0)

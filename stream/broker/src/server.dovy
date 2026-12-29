@@ -252,10 +252,12 @@ pub shared class StreamServer(internal listener: TcpListener?, internal broker: 
     }
 
     // Move `topic`'s `partition`'s replica from node `from` to node `to`.
-    pub fun moveReplica(topic: String, partition: Int, from: Int, to: Int): Result<Bool, StreamError> {
+    // The old copy goes once the new one holds every record; past `limit`
+    // this gives an error that says so, and the move ends by itself later.
+    pub fun moveReplica(topic: String, partition: Int, from: Int, to: Int, limit: Duration = 600s): Result<Bool, StreamError> {
         let link = broker.link() ?? return Err(StreamError("not in a cluster"))
         let p = broker.topics.get(topic)?.partitions?.getOrNull(partition) ?? return Err(StreamError("no partition $topic-$partition"))
-        return match relocate(link, topic, p, from, to) {
+        return match relocate(link, topic, p, from, to, limit) {
             Ok(m) -> Ok(m)
             Err(e) -> Err(StreamError(e))
         }
@@ -266,6 +268,25 @@ pub shared class StreamServer(internal listener: TcpListener?, internal broker: 
 
     // The node's metrics in the Prometheus text format (see metrics.dovy).
     pub fun metricsText(): String = brokerMetricsText(broker)
+
+    // The metrics for whoever asks over HTTP from `host` with this
+    // `Authorization` header; null when it names a user with a wrong
+    // password. Without SASL everyone reads them all. With it, the lines that
+    // name consumer groups and topics are only for a user who may describe
+    // the cluster.
+    pub fun metricsFor(authorization: String?, host: String = ""): String? {
+        if not broker.options.sasl {
+            return brokerMetricsText(broker)
+        }
+        let sent = authorization ?? return brokerMetricsText(broker, names = false)
+        let principal = basicPrincipal(broker, sent)
+        if principal == null {
+            broker.metrics.authFailed()
+            return null
+        }
+        let h = Header(API_DESCRIBE_CLUSTER, 0, 0, "metrics", false, plainHost(host), principal)
+        return brokerMetricsText(broker, names = permitsCluster(broker, h, OP_DESCRIBE))
+    }
 
     // Hand every Raft group this node leads (the metadata's, partitions')
     // to another of its live voters, as Kafka's controlled shutdown moves
@@ -715,12 +736,26 @@ internal fun serveClient(b: Broker, tcp: TcpStream) {
         tls = TlsStream.accept(tcp, config).ok() ?? return
     }
     let conn = Conn(tcp, tls)
-    let peer = (tcp.peerAddress().ok()?.host) ?? "unknown"
+    let peer = plainHost((tcp.peerAddress().ok()?.host) ?? "unknown")
     let session = SaslSession()
     b.metrics.connected()
     serveRequests(b, conn, peer, session)
     b.metrics.disconnected()
 }
+
+// The address of an IPv4 client as ACLs name it, also when it came in on an
+// IPv6 socket (`::ffff:192.0.2.1`).
+internal fun plainHost(host: String): String {
+    let mapped = "::ffff:"
+    if host.lower().startsWith(mapped) and host.contains(".") {
+        return host.slice(StrIndex(mapped.byteCount))
+    }
+    return host
+}
+
+// The largest request read from a client that has not signed in yet, as
+// Kafka's `sasl.server.max.receive.size`.
+internal const MAX_UNSIGNED_BYTES: Int = 524288
 
 internal fun serveRequests(b: Broker, conn: Conn, peer: String, session: SaslSession) {
     while true {
@@ -736,7 +771,8 @@ internal fun serveRequests(b: Broker, conn: Conn, peer: String, session: SaslSes
             }
             continue
         }
-        let req = conn.request(b.options.maxRequestBytes) ?? return
+        let signedIn = not b.options.sasl or session.authenticated
+        let req = conn.request(if signedIn { b.options.maxRequestBytes } else { min(b.options.maxRequestBytes, MAX_UNSIGNED_BYTES) }) ?? return
         let started = __monotonicNanos()
         let r = Reader(req)
         let api = r.int16()
@@ -944,6 +980,14 @@ internal fun createTopic(b: Broker, name: String, partitions: Int, configs: Map<
     return ERR_NONE
 }
 
+// The broker clients send what a controller does to. Any broker takes such
+// a request and hands it on, so while the metadata's leader is not known
+// yet, or has not told its address, it is this one, as Kafka too names a
+// live broker: a client told of none, or of one it has no address of, may
+// not ask again before its request times out (recent versions of librdkafka).
+internal fun controllerOf(brokers: List<BrokerAddress>, me: Int, leader: Int): Int =
+    if brokers.any({ it.node == leader }) { leader } else { me }
+
 // Metadata (3): this broker, and the topics asked for (all when none
 // are named).
 internal fun metadata(b: Broker, h: Header, r: Reader): Bytes {
@@ -999,7 +1043,9 @@ internal fun metadata(b: Broker, h: Header, r: Reader): Bytes {
             error = ERR_UNKNOWN_TOPIC_OR_PARTITION
             if not validTopicName(name) {
                 error = ERR_INVALID_TOPIC_EXCEPTION
-            } else if autoCreate and b.options.autoCreateTopics and (permits(b, h, RES_CLUSTER, "kafka-cluster", OP_CREATE) or permits(b, h, RES_TOPIC, name, OP_CREATE)) {
+            } else if autoCreate and b.options.autoCreateTopics and not permitsCluster(b, h, OP_CREATE) and not permits(b, h, RES_TOPIC, name, OP_CREATE) {
+                error = ERR_TOPIC_AUTHORIZATION_FAILED
+            } else if autoCreate and b.options.autoCreateTopics {
                 let made = createTopic(b, name, b.options.defaultPartitions, Map())
                 if made == ERR_NONE or made == ERR_TOPIC_ALREADY_EXISTS {
                     t = b.topics.get(name)
@@ -1042,9 +1088,9 @@ internal fun metadata(b: Broker, h: Header, r: Reader): Bytes {
     writeMetadataResponse(w, v, MetadataResponse(
         brokers = brokers.map { MetadataResponseMetadataResponseBroker(it.node, it.host, it.port) },
         clusterId = b.options.clusterId,
-        controllerId = if controller == 0 and link != null { -1 } else { controller },
+        controllerId = controllerOf(brokers, me.node, controller),
         topics = topics,
-        clusterAuthorizedOperations = if req.includeClusterAuthorizedOperations { authorizedOperations(b, h, RES_CLUSTER, "kafka-cluster") } else { -2147483648 },
+        clusterAuthorizedOperations = if req.includeClusterAuthorizedOperations { clusterOperations(b, h) } else { -2147483648 },
     ))
     return w.toBytes()
 }
@@ -1593,7 +1639,7 @@ internal fun leaveGroup(b: Broker, h: Header, r: Reader): Bytes {
     }
     let w = Writer()
     if v >= 3 {
-        writeLeaveGroupResponse(w, v, LeaveGroupResponse(members = members))
+        writeLeaveGroupResponse(w, v, if allowed { LeaveGroupResponse(members = members) } else { LeaveGroupResponse(errorCode = ERR_GROUP_AUTHORIZATION_FAILED) })
     } else {
         writeLeaveGroupResponse(w, v, LeaveGroupResponse(errorCode = members.first?.errorCode ?? ERR_NONE))
     }
@@ -1690,7 +1736,7 @@ internal fun offsetFetch(b: Broker, h: Header, r: Reader): Bytes {
             }
             let topics = fetchedOffsets(b, h, g.groupId, asked).map { t ->
                 OffsetFetchResponseOffsetFetchResponseTopics(name = t.0, partitions = t.1.map { p ->
-                    OffsetFetchResponseOffsetFetchResponsePartitions(partitionIndex = p.partition, committedOffset = p.offset, committedLeaderEpoch = p.leaderEpoch, metadata = p.metadata)
+                    OffsetFetchResponseOffsetFetchResponsePartitions(partitionIndex = p.partition, committedOffset = p.offset, committedLeaderEpoch = p.leaderEpoch, metadata = p.metadata, errorCode = p.error)
                 })
             }
             groups.add(OffsetFetchResponseOffsetFetchResponseGroup(groupId = g.groupId, topics = topics))
@@ -1709,7 +1755,7 @@ internal fun offsetFetch(b: Broker, h: Header, r: Reader): Bytes {
     let asked = req.topics?.map { (it.name, it.partitionIndexes) }
     let topics = fetchedOffsets(b, h, req.groupId, asked).map { t ->
         OffsetFetchResponseOffsetFetchResponseTopic(name = t.0, partitions = t.1.map { p ->
-            OffsetFetchResponseOffsetFetchResponsePartition(partitionIndex = p.partition, committedOffset = p.offset, committedLeaderEpoch = p.leaderEpoch, metadata = p.metadata)
+            OffsetFetchResponseOffsetFetchResponsePartition(partitionIndex = p.partition, committedOffset = p.offset, committedLeaderEpoch = p.leaderEpoch, metadata = p.metadata, errorCode = p.error)
         })
     }
     writeOffsetFetchResponse(w, v, OffsetFetchResponse(topics = topics))
@@ -1717,9 +1763,9 @@ internal fun offsetFetch(b: Broker, h: Header, r: Reader): Bytes {
 }
 
 // A group's committed offsets for the partitions asked for (all it has
-// when `asked` is null), per topic; topics the caller may not describe
-// are left out.
-internal value FetchedOffset(partition: Int, offset: Int, metadata: String?, leaderEpoch: Int)
+// when `asked` is null), per topic. A topic the caller may not describe is
+// refused when it was asked for by name, and left out otherwise.
+internal value FetchedOffset(partition: Int, offset: Int, metadata: String?, leaderEpoch: Int, error: Int = ERR_NONE)
 
 internal fun fetchedOffsets(b: Broker, h: Header, group: String, asked: List<(String, List<Int>)>?): List<(String, List<FetchedOffset>)> {
     var wanted = List<(String, List<Int>)>()
@@ -1739,6 +1785,9 @@ internal fun fetchedOffsets(b: Broker, h: Header, group: String, asked: List<(St
     var out = List<(String, List<FetchedOffset>)>()
     for (name, parts) in wanted {
         if not permits(b, h, RES_TOPIC, name, OP_DESCRIBE) {
+            if asked != null {
+                out.add((name, parts.map({ FetchedOffset(it, -1, "", -1, ERR_TOPIC_AUTHORIZATION_FAILED) })))
+            }
             continue
         }
         var found = List<FetchedOffset>()
@@ -1829,7 +1878,7 @@ internal fun initProducerId(b: Broker, h: Header, r: Reader): Bytes {
     let allowed = if transactionalId != null {
         permits(b, h, RES_TRANSACTIONAL_ID, transactionalId, OP_WRITE)
     } else {
-        permitsCluster(b, h, OP_IDEMPOTENT_WRITE) or b.topics.names().any({ n -> permits(b, h, RES_TOPIC, n, OP_WRITE) })
+        permitsCluster(b, h, OP_IDEMPOTENT_WRITE) or permitsSome(b, h, RES_TOPIC, OP_WRITE)
     }
     if not allowed {
         writeInitProducerIdResponse(w, v, InitProducerIdResponse(errorCode = if transactionalId != null { ERR_TRANSACTIONAL_ID_AUTHORIZATION_FAILED } else { ERR_CLUSTER_AUTHORIZATION_FAILED }, producerId = -1, producerEpoch = -1))
@@ -2039,7 +2088,7 @@ internal fun addPartitionsToTxn(b: Broker, h: Header, r: Reader): Bytes {
         let t = b.topics.get(name)
         results.add(AddPartitionsToTxnResponseAddPartitionsToTxnTopicResult(name, ps.map { p ->
             let exists = t != null and p >= 0 and p < t.partitions.count
-            let code = if not missing { error } else if exists { ERR_OPERATION_NOT_ATTEMPTED } else { ERR_UNKNOWN_TOPIC_OR_PARTITION }
+            let code = if error == ERR_TOPIC_AUTHORIZATION_FAILED and permits(b, h, RES_TOPIC, name, OP_WRITE) { ERR_OPERATION_NOT_ATTEMPTED } else if not missing { error } else if exists { ERR_OPERATION_NOT_ATTEMPTED } else { ERR_UNKNOWN_TOPIC_OR_PARTITION }
             AddPartitionsToTxnResponseAddPartitionsToTxnPartitionResult(p, code)
         }))
     }
@@ -2115,6 +2164,8 @@ internal fun txnOffsetCommit(b: Broker, h: Header, r: Reader): Bytes {
         }
     }
     var error = ERR_NONE
+    // A refusal says nothing of which topics exist.
+    var refused = true
     if not permits(b, h, RES_TRANSACTIONAL_ID, req.transactionalId, OP_WRITE) {
         error = ERR_TRANSACTIONAL_ID_AUTHORIZATION_FAILED
     } else if not permits(b, h, RES_GROUP, group, OP_READ) {
@@ -2126,6 +2177,7 @@ internal fun txnOffsetCommit(b: Broker, h: Header, r: Reader): Bytes {
     } else if group.isEmpty {
         error = ERR_INVALID_GROUP_ID
     } else {
+        refused = false
         // From version 3 the producer says which group member it reads
         // as (KIP-447): a member of an older generation is fenced.
         let g = b.groups.find(group)
@@ -2140,7 +2192,7 @@ internal fun txnOffsetCommit(b: Broker, h: Header, r: Reader): Bytes {
     writeTxnOffsetCommitResponse(w, v, TxnOffsetCommitResponse(topics = req.topics.map { t ->
         TxnOffsetCommitResponseTxnOffsetCommitResponseTopic(name = t.name, partitions = t.partitions.map { p ->
             let key = "${t.name}/${p.partitionIndex}"
-            TxnOffsetCommitResponseTxnOffsetCommitResponsePartition(p.partitionIndex, if unknown.contains(key) { ERR_UNKNOWN_TOPIC_OR_PARTITION } else { error })
+            TxnOffsetCommitResponseTxnOffsetCommitResponsePartition(p.partitionIndex, if not refused and unknown.contains(key) { ERR_UNKNOWN_TOPIC_OR_PARTITION } else { error })
         })
     }))
     return w.toBytes()

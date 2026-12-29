@@ -1362,6 +1362,12 @@ fn workspace_groups_choose_what_is_built_and_tested() {
     let out = dovy(ws, &["check", "--group", "all", "--watch"]);
     assert!(!out.status.success());
     assert!(stderr(&out).contains("choose a member of the workspace with `-p`"), "{}", stderr(&out));
+    // A wrong name is not the whole workspace.
+    for command in ["check", "build"] {
+        let out = dovy(ws, &[command, "packages/utils"]);
+        assert!(!out.status.success(), "{command}");
+        assert!(stderr(&out).contains("cannot open packages/utils"), "{}", stderr(&out));
+    }
     // A member is still a project of its own.
     let out = dovy(&ws.join("packages/extra"), &["build"]);
     assert!(out.status.success(), "{}", stderr(&out));
@@ -1398,7 +1404,7 @@ fn the_kafka_package_passes_its_tests() {
     let out = dovy(&root, &["test", "--group", "kafka"]);
     assert!(out.status.success(), "{}{}", stdout(&out), stderr(&out));
     let both = stdout(&out) + &stderr(&out);
-    assert!(both.contains("10 passed, 0 failed"), "{both}");
+    assert!(both.contains("12 passed, 0 failed"), "{both}");
 }
 
 /// Whether the shared library `name` (`libxgboost`) is installed where

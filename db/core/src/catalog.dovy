@@ -34,6 +34,10 @@ pub value CatalogEntry(pub name: String, pub model: String, pub physical: String
 
 internal const CATALOG: String = "S/catalog/"
 
+// Who owns the object `<name>` and who may use it is the entry
+// `rights:<name>` (db/docs/user-rights.md), which goes with the object.
+pub const RIGHTS_ENTRY: String = "rights:"
+
 internal fun entryKey(name: String): Bytes = "$CATALOG$name".bytes()
 
 lazy let catalogKeys: Bytes = CATALOG.bytes()
@@ -92,7 +96,11 @@ pub shared class CatalogCache() {
 internal const HELD_ENTRIES: Int = 65536
 
 // The held catalog as one transaction may use it: that of `version`.
-pub value CatalogView(internal cache: CatalogCache, internal version: Int)
+pub value CatalogView(internal cache: CatalogCache, internal version: Int) {
+    // Which commit's catalog this is: what was worked out from it holds
+    // while this stays the same.
+    pub get at: Int = version
+}
 
 internal fun encodeEntry(e: CatalogEntry): Bytes {
     let out = ByteBuffer()
@@ -278,14 +286,14 @@ pub class Catalog(internal models: List<any DataModel> = [Tables(), Buckets()]) 
     // Add an object of `model`; fails with 42P07 when the name is taken.
     // With `encrypted`, the object gets a data key of its own and its
     // values are sealed with it (db/docs/security.md).
-    pub fun create(kv: any Kv, name: String, model: String, definition: Bytes, encrypted: Bool = false): Result<CatalogEntry, DbError> {
+    pub fun create(kv: any Kv, name: String, model: String, definition: Bytes, encrypted: Bool = false, physical: String = name): Result<CatalogEntry, DbError> {
         let m = modelNamed(model) ?? return Err(schemaError("no data model `$model` is linked into this program", "42704"))
         if find(kv, name)? != null {
             return Err(schemaError("`$name` already exists", "42P07"))
         }
-        let e = CatalogEntry(name, model, name, definition, encrypted)
+        let e = CatalogEntry(name, model, physical, definition, encrypted)
         if encrypted {
-            createKeys(kv, m, name)?
+            createKeys(kv, m, physical)?
         }
         kv.kvPut(entryKey(name), encodeEntry(e))?
         return Ok(e)
@@ -337,22 +345,29 @@ pub class Catalog(internal models: List<any DataModel> = [Tables(), Buckets()]) 
             }
         }
         kv.kvDelete(entryKey(name))?
+        // Another object of the same name must not inherit its rights.
+        if find(kv, "$RIGHTS_ENTRY$name")? != null {
+            kv.kvDelete(entryKey("$RIGHTS_ENTRY$name"))?
+        }
         return Ok(Unit)
     }
 
+    // Remove the entry `name` alone: one that no model keeps data for.
+    pub fun forget(kv: any Kv, name: String): Result<Unit, DbError> = kv.kvDelete(entryKey(name))
+
     // `create table`.
-    pub fun createTable(kv: any Kv, name: String, columns: List<Column>, storage: Storage = Storage.Rows, encrypted: Bool = false, expiry: Expiry? = null): Result<Table, DbError> {
+    pub fun createTable(kv: any Kv, name: String, columns: List<Column>, storage: Storage = Storage.Rows, encrypted: Bool = false, expiry: Expiry? = null, physical: String = name): Result<Table, DbError> {
         checkExpiry(columns, storage, expiry)?
-        _ = create(kv, name, "table", encodeColumns(columns, storage, expiry), encrypted)?
+        _ = create(kv, name, "table", encodeColumns(columns, storage, expiry), encrypted, physical)?
         for c in columns {
             if c.sealing != Sealing.Plain {
-                createObjectKey(kv, fieldKeyName(name, c.name))?
+                createObjectKey(kv, fieldKeyName(physical, c.name))?
             }
         }
         if expiry != null {
-            noteExpiring(kv, name)?
+            noteExpiring(kv, physical)?
         }
-        return Ok(Table(name, columns, storage, expiry))
+        return Ok(Table(physical, columns, storage, expiry))
     }
 
     fun checkExpiry(columns: List<Column>, storage: Storage, expiry: Expiry?): Result<Unit, DbError> {
