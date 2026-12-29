@@ -7028,6 +7028,10 @@ pub enum BuildError : Error {
 /// `T.kind` (chapter 13.5).
 pub enum TypeKind { Value, Class, Enum, Trait, Primitive, Tuple, Function, Nullable }
 
+/// What a statement or an expression is, in an annotation that reads the
+/// body of a function: `code.kind` (chapter 13.9).
+pub enum CodeKind { Call, Literal, Name, Field, Index, Operator, Lambda, Async, Await, Try, Loop, If, Match, Return, Jump, Let, Assign, Unsafe }
+
 /// Who may use a field, in a function that reflects on it:
 /// `field.visibility` (chapter 13.5). `Pub` is as visible as its type.
 pub enum Visibility { Pub, PubRead, Internal, Protected, Private }

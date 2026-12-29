@@ -35,6 +35,12 @@ internal const META_RULE: Int = 9           // a use of one of the program's own
 
 internal const META_ANNOTATION: Int = 10    // an annotation written on a declaration: index
 
+internal const META_BODY: Int = 11          // the body of a function: adt is the function (13.9)
+
+internal const META_CODE: Int = 12          // a statement or an expression of a body: adt is the function, index the node
+
+internal const META_PACKAGE: Int = 13       // the package a declaration is in: index
+
 internal value Meta(internal kind: Int, internal owner: Type, internal adt: Int, internal index: Int, internal variant: Int)
 
 internal value MetaVar(internal name: String, internal meta: Meta)
@@ -237,7 +243,7 @@ extend BodyCk {
             let t = self.boundNamed(name) ?? return null
             // A size parameter is a number, read as one.
             if t.kind == TypeKind.Size {
-                return null
+                return self.checkedFunction(t.id)
             }
             return Meta(META_TYPE, t, -1, 0, 0)
         }
@@ -248,7 +254,7 @@ extend BodyCk {
                 return null
             }
             let name = tree.textOf(nameN)
-            if name != "inner" and name != "type" and name != "supertype" and name != "returnType" {
+            if not ["inner", "type", "supertype", "returnType", "body", "function", "receiver", "declaringType", "package"].contains(name) {
                 return null
             }
             let base = tree.firstNode(node)
@@ -279,7 +285,7 @@ extend BodyCk {
             if m.kind == META_VARIANT_FIELD and name == "type" {
                 return Meta(META_TYPE, self.variantFieldTy(m.owner, m.adt, m.variant, m.index), -1, 0, 0)
             }
-            return null
+            return self.codePart(m, name)
         }
         if k == Kind.PAREN_EXPR {
             let inner = tree.firstNode(node)
@@ -572,7 +578,7 @@ extend BodyCk {
             return if v == Vis.Internal then reach >= REACH_INTERNAL else reach == REACH_ALL
         }
         // A type that derives a format asked for every field to be read.
-        if site.adt == adt or ck.cx.derivesFormat(adt) or (site.test and ck.cx.sameProject(file, ck.cx.adtPkg(adt))) {
+        if site.adt == adt or self.inCheck() or ck.cx.derivesFormat(adt) or (site.test and ck.cx.sameProject(file, ck.cx.adtPkg(adt))) {
             return true
         }
         // Validation checks the constraints of private fields too (24.1).
@@ -697,10 +703,30 @@ extend BodyCk {
             }
             return out
         }
+        let code = self.codeList(meta, name)
+        if code != null {
+            return code
+        }
         if meta.kind != META_TYPE {
             return null
         }
         let t = meta.owner
+        // The types written inside its body, not those inside them.
+        if name == "nestedTypes" {
+            self.readsBeside()
+            let adt = types.adtOf(t)
+            if adt < 0 {
+                return out
+            }
+            let outer = "${program.adts[adt].name}."
+            for a in ck.cx.adtsIn(ck.cx.adtPkg(adt)) {
+                let n = program.adts[a].name
+                if n.startsWith(outer) and not n.drop(outer.charCount()).contains(".") {
+                    out.add(Meta(META_TYPE, self.selfTy(a), -1, 0, 0))
+                }
+            }
+            return out
+        }
         if name == "fields" {
             return self.reflectedFields(t)
         }
@@ -840,6 +866,15 @@ extend BodyCk {
             return self.metaAsValue(node)
         }
         let k = meta.kind
+        if k == META_BODY or k == META_CODE or k == META_PACKAGE {
+            return self.codeMember(meta, name, nameN, start, end)
+        }
+        if k == META_METHOD and name == "qualifiedName" {
+            let f = self.asWritten(meta.adt)
+            let own = program.funcs[f].name.split("\$")[0]
+            let pkg = ck.cx.pkgName(ck.cx.pkgOf(ck.cx.source(f).file))
+            return self.strExpr(if pkg == "" then own else "$pkg.$own", start, end)
+        }
         if k == META_TYPE {
             let t = meta.owner
             if name == "name" {
@@ -855,7 +890,7 @@ extend BodyCk {
                 return self.boolExpr(t.kind == TypeKind.Nullable or t.kind == TypeKind.Null, start, end)
             }
             if name == "isResult" {
-                return self.boolExpr(types.resultOf(t) != null, start, end)
+                return self.boolExpr(program.result >= 0 and types.adtOf(t) == program.result, start, end)
             }
             // Whether making one may break the condition of a field, of its
             // own or of what its constructor makes (32.2): a type of the
@@ -982,7 +1017,7 @@ extend BodyCk {
                 let odd = program.funcs[meta.adt].params.any { p -> p.isInout or p.isLazy or p.variadic }
                 return self.boolExpr(not odd and not self.hasOwnTypes(meta.adt) and not self.isUnsafe(meta.adt), start, end)
             }
-            error(nameAt, "a method has no `$name` at compile time", help = "a method gives `name`, `params`, `returnType`, `visibility`, `isMut`, `isStatic` and `isGeneric`; call it with `x.call(method, args...)`")
+            error(nameAt, "a method has no `$name` at compile time", help = "a method gives `name`, `qualifiedName`, `params`, `returnType`, `visibility`, `isMut`, `isStatic`, `isGeneric`, `body` and `package`; call it with `x.call(method, args...)`")
             return errorExpr(start, end)
         }
         if k == META_PARAM {
@@ -1237,7 +1272,7 @@ extend BodyCk {
     }
 
     // The value of the variant `name`, without fields, of the enum `adt`.
-    fun variantNamed(adt: Int, name: String, start: Int, end: Int): Int {
+    internal fun variantNamed(adt: Int, name: String, start: Int, end: Int): Int {
         let at = program.adts[adt].variants.indexed().find { (_, v) -> v.name == name }
         let e = alloc(E_VARIANT, adtType(adt), start, end)
         e.a = adt
@@ -1737,11 +1772,12 @@ extend BodyCk {
         if not ck.cx.isCheckTemplate(x.template) or x.bindings.count == 0 {
             return -1
         }
-        let adt = types.adtOf(x.bindings[0].ty)
-        if adt < 0 {
-            return -1
+        let on = x.bindings[0].ty
+        if on.kind == TypeKind.Size {
+            return ck.cx.checkArg(x.template, "f${on.id}", name)
         }
-        return ck.cx.checkArg(x.template, adt, name)
+        let adt = types.adtOf(on)
+        return if adt < 0 then -1 else ck.cx.checkArg(x.template, "$adt", name)
     }
 
     // The text of a string expression, computed now; null when it cannot
@@ -1793,6 +1829,9 @@ extend BodyCk {
     // Where the declaration reflection gives is written, its name: the
     // file, then the start and the end; null when not known.
     internal fun declLocation(m: Meta): List<Int>? {
+        if m.kind == META_CODE or m.kind == META_BODY {
+            return self.codeLocation(m)
+        }
         var src = FuncSource(SOURCE_NONE, -1, tree, -1)
         var kinds: List<Kind> = []
         var name = ""
@@ -1815,15 +1854,15 @@ extend BodyCk {
                 name = program.adts[adt].variants[m.variant].name
             }
         } else if m.kind == META_METHOD {
-            src = ck.cx.source(m.adt)
+            src = ck.cx.source(self.asWritten(m.adt))
         } else if m.kind == META_PARAM {
             let fd = program.funcs[m.adt]
             name = fd.params[m.index].name
             if fd.kind == FuncKind.Ctor {
-                src = ck.cx.source(m.adt)
+                src = ck.cx.source(self.asWritten(m.adt))
                 kinds = [Kind.FIELD]
             } else {
-                src = ck.cx.source(m.adt)
+                src = ck.cx.source(self.asWritten(m.adt))
                 kinds = [Kind.PARAM]
             }
         } else {
@@ -2257,6 +2296,8 @@ extend BodyCk {
             } else if m.kind == META_METHOD {
                 // `m.returnType` is a type, and the method itself is none.
                 metaTypes.add(MetaType("$name.returnType", self.inMethod(m.owner, m.adt, program.funcs[m.adt].ret), false))
+            } else if m.kind == META_CODE {
+                t = self.codeTy(m)
             } else if m.kind == META_CONSTANT {
                 t = ck.cx.program.funcs[m.adt].ret
             }
@@ -2632,7 +2673,7 @@ extend BodyCk {
         }
         var shown: List<String> = []
         for t in targs {
-            shown.add("`${show(t)}`")
+            shown.add(if t.kind == TypeKind.Size and ck.cx.isCheckTemplate(e.template) then "`${program.funcs[t.id].name}`" else "`${show(t)}`")
         }
         error(start, "`$fname` does not compile for ${shown.join(", ")}", end, "its body, expanded for these types, has the errors reported with it")
         return -1

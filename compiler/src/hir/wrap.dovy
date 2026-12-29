@@ -344,6 +344,19 @@ extend Collector {
                 given = true
             }
         }
+        var block = tree.child(applyFun, Kind.BLOCK)
+        if block < 0 {
+            let fb = tree.child(applyFun, Kind.FUN_BODY)
+            block = if fb >= 0 then tree.child(fb, Kind.BLOCK) else -1
+        }
+        let targetType = if param >= 0 then writtenType(tree, param) else -1
+        let ofType = targetType >= 0 and tree.textOf(targetType) == "TypeDecl"
+        // What a function's `apply` does besides wrapping, registering or
+        // giving a fact reads the function, as that of a type does.
+        if not ofType and block >= 0 and checksFunction(tree, block, target) {
+            applies.add(Apply(ann, file, tree, target, names, types, false, "", block, "", -1, true))
+            given = true
+        }
         for c in calls {
             let callee = tree.firstNode(c)
             if callee < 0 or tree.textOf(callee) != "$target.wrap" {
@@ -364,13 +377,7 @@ extend Collector {
             applies.add(Apply(ann, file, tree, target, names, types, true, call, lambda, "", -1))
             return
         }
-        let targetType = if param >= 0 then writtenType(tree, param) else -1
-        if targetType >= 0 and tree.textOf(targetType) == "TypeDecl" {
-            var block = tree.child(applyFun, Kind.BLOCK)
-            if block < 0 {
-                let fb = tree.child(applyFun, Kind.FUN_BODY)
-                block = if fb >= 0 then tree.child(fb, Kind.BLOCK) else -1
-            }
+        if ofType {
             if block < 0 {
                 problem(file, tree, applyFun, "`apply` on a type has a block: `comptime fun apply(target: TypeDecl) { ... }`")
                 return
@@ -403,7 +410,7 @@ extend Collector {
         if given {
             return
         }
-        problem(file, tree, applyFun, "an `apply` that neither wraps the function (`target.wrap { }`) nor adds it to a registry is not compiled yet")
+        problem(file, tree, applyFun, "an `apply` that neither reads the function, wraps it (`target.wrap { }`) nor adds it to a registry is not compiled yet")
     }
 
     // `comptime let name = Registry<E>()` at the top of a file.
@@ -828,10 +835,27 @@ extend Collector {
                 wrapFunction(on)
             }
         }
-        // Checks: each use on a type, in the order written.
+        // Checks: each use on a type or a function, in the order written.
         at = -1
         for u in uses {
             at += 1
+            if typeWraps[wrapKey(u.on, u.id, u.index, u.ann)] != null and applies.any({ a -> a.ann == u.ann and a.isWrap and not a.isCheck }) {
+                // The methods it wraps, each of them.
+                let k = self.checkApply(u.ann)
+                for w in wrapped {
+                    if k >= 0 and w.uses.any({ x -> x.ann == u.ann and x.on == u.on and x.id == u.id and x.index == u.index }) {
+                        self.checkFunction(k, w.func, u, useSpots[at])
+                    }
+                }
+                continue
+            }
+            if u.on == ON_FUNC {
+                let k = self.checkApply(u.ann)
+                if k >= 0 {
+                    self.checkFunction(k, u.id, u, useSpots[at])
+                }
+                continue
+            }
             if u.on != ON_ADT {
                 continue
             }
@@ -849,6 +873,16 @@ extend Collector {
         for r in all {
             registry(r, uses)
         }
+    }
+
+    // The check of the annotation `ann`, or -1.
+    fun checkApply(ann: Int): Int {
+        for (i, a) in applies.indexed() {
+            if a.ann == ann and a.isCheck {
+                return i
+            }
+        }
+        return -1
     }
 
     // The `extend` block of its file the function `f` is written in, or -1.
@@ -997,8 +1031,9 @@ extend Collector {
     // The function made from a check's block, once: generic over the type
     // it checks, named as `apply`'s parameter, so `target.fields` is
     // reflection on it (13.5), and expanded for each type it is used on;
-    // -1 when its code has an error, reported.
-    fun makeCheck(k: Int): Int {
+    // -1 when its code has an error, reported. That of a function has a
+    // number instead, the function's own.
+    fun makeCheck(k: Int, ofFunction: Bool = false): Int {
         let done = made[k]
         if done != null {
             return done.template
@@ -1026,7 +1061,7 @@ extend Collector {
             params.add("${a.paramNames[i]}: ${a.paramTypes[i]}")
             i += 1
         }
-        let header = "fun __dovy_check${a.ann}<${a.target}>(${params.join(", ")}): Unit {"
+        let header = "fun __dovy_check${a.ann}<${a.target}${if ofFunction then ": Int" else ""}>(${params.join(", ")}): Unit {"
         let annName = program.annotationDefs[a.ann].name
         let template = placedFun(a.file, tree, block, "@$annName", header, start, withoutGeneration(tree, block, a.target, start, end))
         if template < 0 {
@@ -1082,6 +1117,41 @@ extend Collector {
         if f >= 0 {
             checkCallers.add(f)
             bindName(file, caller, f)
+        }
+    }
+
+    // A check on the function `f`, asked for in the same way.
+    fun checkFunction(k: Int, f: Int, u: AnnotationUse, spot: Spot) {
+        var written = program.wrappedAs[f] ?? f
+        for (made, body) in program.carried {
+            if made == written {
+                written = body
+                break
+            }
+        }
+        let at = funcSpots[written]
+        if at == null {
+            problem(spot.file, spot.tree, spot.node, "an annotation that checks a function the compiler wrote is not compiled yet")
+            return
+        }
+        let file = at.file
+        let template = self.makeCheck(k, true)
+        if template < 0 {
+            return
+        }
+        let a = applies[k]
+        checkArgs["$template:f$f"] = CheckArgs(a.paramNames, u.args)
+        let name = bindName(file, "__dovy_check${a.ann}", template)
+        var argText = argsText(file, u.args)
+        if argText.startsWith(", ") {
+            argText = argText.__slice(2, argText.byteCount)
+        }
+        let annName = program.annotationDefs[a.ann].name
+        let caller = "__dovy_checked${a.ann}_f$f"
+        let made = generatedFun(file, spot.tree, spot.node, "@$annName", "fun $caller() {\n    $name<$f>($argText)\n}\n")
+        if made >= 0 {
+            checkCallers.add(made)
+            bindName(file, caller, made)
         }
     }
 
@@ -1156,6 +1226,7 @@ extend Collector {
             program.contracts[next] = clauses
         }
         funcSpots[next] = spot
+        program.wrappedAs[f] = next
         self.asksToo(f, next)
         // A component's `expose { }` block: its body is checked with the
         // block opened into it and the handle made at its end (30.2).

@@ -1210,6 +1210,40 @@ extend QVal {
     }
 }
 
+// The text of a string literal without interpolation; null for other code.
+pub fun quotedString(tree: Tree, e: Int): String? {
+    let v = quoteLiteral(tree, e) ?? return null
+    return if v.kind == Q_STR then v.text else null
+}
+
+// The name `node` declares, or the pattern in it; empty when none.
+pub fun writtenName(tree: Tree, node: Int): String {
+    let pattern = tree.child(node, Kind.BIND_PAT)
+    return nameOf(tree, node) ?? (if pattern >= 0 then nameOf(tree, pattern) else null) ?? ""
+}
+
+// Whether the statement `s` of an `apply` is one that another part of the
+// compiler runs: what generates code, wraps, gives a fact or adds to a
+// registry.
+fun acts(tree: Tree, s: Int, target: String): Bool {
+    let call = if tree.kinds[s] == Kind.CALL_EXPR then s else tree.child(s, Kind.CALL_EXPR)
+    let callee = if call >= 0 then tree.firstNode(call) else -1
+    if callee < 0 {
+        return false
+    }
+    let text = tree.textOf(callee)
+    if text == "emitResource" or ["addMethod", "addStaticMethod", "addNestedType", "addDeclaration", "wrap", "gives"].any({ m -> text == "$target.$m" }) {
+        return true
+    }
+    let name = tree.child(callee, Kind.NAME_REF)
+    return tree.kinds[callee] == Kind.FIELD_EXPR and name >= 0 and tree.textOf(name) == "add"
+}
+
+// Whether the block of a function's `apply` reads the function: it has a
+// statement of its own, and not only names for what the others use.
+internal fun checksFunction(tree: Tree, block: Int, target: String): Bool =
+    tree.nodes(block).any { s -> tree.kinds[s] != Kind.LOCAL_DECL and not acts(tree, s, target) }
+
 // A literal written in code: a string without interpolation, a number, a
 // boolean.
 internal fun quoteLiteral(tree: Tree, e: Int): QVal? {
@@ -1565,13 +1599,7 @@ internal fun withoutGeneration(tree: Tree, block: Int, target: String, start: In
     var blanks: List<(Int, Int)> = []
     let stmts = tree.nodes(block)
     for s in stmts {
-        let call = if tree.kinds[s] == Kind.CALL_EXPR then s else tree.child(s, Kind.CALL_EXPR)
-        let callee = if call >= 0 then tree.firstNode(call) else -1
-        if callee < 0 {
-            continue
-        }
-        let text = tree.textOf(callee)
-        if text == "emitResource" or text == "$target.addMethod" or text == "$target.addStaticMethod" or text == "$target.addNestedType" or text == "$target.addDeclaration" {
+        if acts(tree, s, target) {
             blanks.add((tree.starts[s], tree.ends[s]))
         }
     }

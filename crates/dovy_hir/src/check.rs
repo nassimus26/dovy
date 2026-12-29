@@ -7,6 +7,7 @@
 mod arms;
 mod assigned;
 mod autoshard;
+mod code;
 mod compiles;
 mod contract;
 mod dynamic;

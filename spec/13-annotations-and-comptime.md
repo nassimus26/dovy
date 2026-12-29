@@ -221,7 +221,7 @@ An annotation may define `apply`, which the compiler runs for each use.
 annotation Route(method: String, path: String) on Function {
     comptime fun apply(target: FunctionDecl) {
         if target.returnType.implements<IntoResponse>() == false {
-            compileError("a route must return something convertible to a Response")
+            target.error("a route must return something convertible to a Response")
         }
         routes.add(RouteEntry(method, path, target.reference))
     }
@@ -460,43 +460,49 @@ Every annotation that acts in the standard library (`@Timed`, `@Transactional`, 
 
 ### The declarations an annotation sees
 
-`apply` receives the declaration it is written on, as a compile-time object. Every kind has the same core: `name`, `qualifiedName`, `visibility`, `annotations` (and `annotation<A>()`), `docs`, `location`, and `error`, `warning` and `note` for diagnostics at that declaration.
+`apply` receives the declaration it is written on, as a compile-time object. Each has `name`, `qualifiedName` for a type or a function, `annotations` and `annotation<A>()`, and `error` and `warning` for a message at that declaration.
 
-| Object | What it adds |
+| Object | What it gives |
 |---|---|
-| `TypeDecl` (class, value, object, enum, trait) | `kind`, `typeParams`, `fields`, `constructor`, `methods`, `staticMethods`, `nestedTypes`, `variants`, `traits`, `supertype`, `implementations` (for a trait), `isGeneric`, `asType` (the type itself, for compile-time reflection, 13.5) |
-| `FieldDecl` | `type`, `isVar`, `default`, `hasDefault`, `guards`, `declaringType` |
-| `FunctionDecl` | `params`, `returnType`, `typeParams`, `isMut`, `isStatic`, `isAsync`, `isComptime`, `declaringType`, `body` (read only, below), `reference` |
-| `ParamDecl` | `type`, `default`, `hasDefault`, `isInout`, `isLazy`, `isVariadic` |
-| `VariantDecl` | `fields`, `value`, `enumType` |
-| `PackageDecl` | `path`, `types`, `functions`, `constants`, the package's manifest entries; reached from any declaration as `target.package` |
+| `TypeDecl`, a class, a value or an enum | What reflection gives of a type (13.5): `kind`, `fields`, `constructor`, `methods`, `variants`, `traits`, `supertype`, `typeArgs`; and `nestedTypes`, the types written in its body, and `package` |
+| A field | `type`, `isVar`, `visibility`, `hasDefault` and `default` |
+| `FunctionDecl`, a function or a method | `params`, `returnType`, `visibility`, `isMut`, `isStatic`, `isGeneric`, `declaringType` for a member, `package`, and `body`, below |
+| A parameter | `type`, `index`, `hasDefault`, `isInout`, `isLazy`, `isVariadic` |
+| A variant | `fields`, `hasFields` |
+| `package` | `name`, `types` and `functions`, those of the package the declaration is in |
 
-Types in these objects are compile-time types with the operations of 13.5 (`implements`, `inner`, `typeArgs`, `isResult`, `isNullable`, `fields`), so an annotation checks and generates code from real types, not from names.
+Types in these objects are compile-time types with the operations of 13.5 (`implements`, `inner`, `typeArgs`, `isResult`, `isNullable`, `fields`), so an annotation checks and generates code from real types, not from names. An annotation sees every member of the declaration it is written on, private ones included.
 
-### Visiting
+### Reading bodies and packages
 
-A declaration can be walked with a visitor, for annotations that need more than one level:
+Everything a declaration holds is a list, and `for` goes over it. There is no visitor to write:
 
-```kotlin dovy design
-annotation Entity(table: String) on Type {
-    comptime fun apply(target: TypeDecl) {
-        target.visit(object : DeclVisitor {
-            override fun field(f: FieldDecl) {
-                if f.type.isNullable and f.annotation<Id>() != null {
-                    f.error("an @Id field cannot be nullable")
+```kotlin dovy
+annotation Slow on Function
+
+annotation Quick on Function {
+    comptime fun apply(target: FunctionDecl) {
+        for c in target.body.calls {
+            if c.hasFunction {
+                if c.function.annotation<Slow>() != null {
+                    c.error("`${target.name}` is quick, and `${c.function.name}` is not")
                 }
             }
-            override fun method(m: FunctionDecl) {
-                if m.name.startsWith("set") { m.warning("an entity is changed through copy, not setters") }
+        }
+        for n in target.body.nodes {
+            if n.kind == Loop and n.inLoop {
+                n.warning("a loop inside a loop")
             }
-        })
+        }
     }
 }
 ```
 
-- `DeclVisitor` has a method with a default empty body for each kind (`type`, `field`, `method`, `constructor`, `variant`, `nestedType`), so a visitor overrides only what it needs. `comptime for f in target.fields` works too, for the common case.
-- **Function bodies are readable, not writable.** `m.body.visit(SyntaxVisitor)` walks a function's statements and expressions with their resolved types and the declarations they call: enough for checks such as "no blocking call inside a `@NonBlocking` function" or "every query in a `@ReadOnly` method is a select". An annotation can report what it finds but cannot change the body; to change behaviour it wraps the function (13.6).
-- **Whole-package checks.** `target.package.visit(...)` walks every declaration of the package, for an annotation such as `@Layered` on a package's main type that checks which packages its code may call.
+- **A function's body is read, never changed.** `target.body.nodes` lists its statements and expressions in the order written, each before what it is made of, and `target.body.calls` the calls among them. To change behaviour, an annotation wraps the function (13.6).
+- **Each piece of code** has `kind`, a `CodeKind` (`Call`, `Literal`, `Name`, `Field`, `Index`, `Operator`, `Lambda`, `Async`, `Await`, `Try`, `Loop`, `If`, `Match`, `Return`, `Jump`, `Let`, `Assign`, `Unsafe`); `type`, its type as checked, `Unit` for a statement; `text`, as written; `literal`, the text of a string without interpolation, empty for other code; `name`, what a call calls, a name, the member read or what a `let` declares; and `inLoop`, `inLambda` and `inAsync`. `error` and `warning` report at that code.
+- **A call** has `args`, pieces of code too, `receiver` where `hasReceiver` is true, and `function` where `hasFunction` is true: the function or the method it calls, with its annotations, its parameters and its own `body`. A call of a function value, or of what the compiler makes itself, such as `print`, has a `name` and no `function`.
+- **Whole-package checks.** `target.package.types` and `target.package.functions` list the declarations of the package, for an annotation such as `@Layered` on the main type of a package.
+- **On a type that wraps.** An `apply` may both read the function and wrap it. Written on a type, such an annotation reads each method it wraps.
 
 ### What an annotation may produce
 
@@ -588,7 +594,7 @@ test "Builder generates build()" {
 | Annotation processors (`javax.annotation.processing`, `AbstractProcessor`, rounds, `Filer`) | `apply` and `finish` of the annotation itself, `addNestedType`, `addStaticMethod` and package declarations, `emitResource` |
 | Kotlin KSP and compiler plugins | The same API, with no plugin to register |
 | Lombok (`@Builder`, `@With`, `@Getter`) | Annotations written with this API; most need nothing (13.8) |
-| Element visitors (`ElementVisitor`), the Tree API for method bodies | `DeclVisitor`, and `SyntaxVisitor` over a body, read only |
+| Element visitors (`ElementVisitor`), the Tree API for method bodies | `for` over `fields`, `methods`, `nestedTypes` and `package.types`, and over `body.nodes` and `body.calls`, read only |
 | Compile-testing (google/compile-testing) | `assertCompiles`, `assertCompileError`, `assertExpands` |
 
 **Checks on a type, as compiled today.** `comptime fun apply(target: TypeDecl)` on an annotation `on Type` runs for each class or value it is written on. `target` is the type itself as reflection sees it (13.5): `target.name`, `target.kind`, `target.fields`, `target.constructor`, `target.methods`, `target.traits`, `target.supertype`, and each field, parameter and method with its own members (`f.type.isNullable`, `f.annotation<Id>()`, `m.name`). Inside `apply`, `if` and `for` over what reflection gives are taken while compiling, as `comptime if` and `comptime for`, and the annotation's parameters hold the use's arguments. `error(message)` and `warning(message)`, called on the type, a field, a method or a parameter, report at that declaration's name, with text the compiler knows; an error stops the build, a warning does not. A generic type is checked once, where it is declared, with its parameters standing for themselves: the type of `item: T` is `T`, and `other: T?` is nullable. A nested type is checked like any other, under its full name, `Shop.Shelf`.
@@ -640,7 +646,7 @@ annotation Table(name: String) on Type {
 
 **Debugging generated methods, as compiled today.** The code of a method made with `quote` has the positions of the quote's own lines, in the file that declares the annotation: each statement is at the line of the quote it is written on, and what a splice puts in is at the splice. So a debugger shows the quote as the method's source: a breakpoint set on a line of the quote stops in the generated method of each type the annotation is written on, stepping goes through the quote's statements one line at a time and back to the caller, and the method's locals are shown with their values (20.2). A panic or a stack trace inside the method names that line too. The method itself is still declared at the annotation's use, where its errors are reported. The members the compiler writes itself for `@Data`, `@Builder`, `@Derive` and `@Soa` have a source too: a build writes their Dovy text in one file beside its output, `generated/NAME.generated.dovy`, and their code has its positions there (20.2). A breakpoint on the line of `@Builder` or `@Data` stops in each member written for it, in that file; stepping goes through its statements one line at a time, with its locals, and back to the caller in the program's own file. `==` and `hash` of `@Data` are made by the compiler without Dovy code: they stop at the annotation and are stepped over as one line. So are wrappers and what the standard annotations generate. Only the Rust compiler does this today; the one written in Dovy keeps these members at the line of the annotation's use.
 
-**Status:** declaring annotations, `apply` with checks on functions and types, registries, `wrap`, `@Derive`, the reflection of 13.5, `quote` with generated methods, static methods, nested types and package declarations (`run/quote_methods`, `run/quote_types`), `finish` over every use (`run/annotation_finish`, `errors/annotation_finish`), `emitResource`, `assertCompiles`, `assertCompileError`, `assertCompileWarning`, `assertExpands` and `dovy expand` are done in both compilers. Checks on generic and nested types (`run/annotation_generic`, `errors/annotation_generic`) are done too. Checks on a type nested in a generic one, `DeclVisitor` and `SyntaxVisitor` (which need object expressions), and generated code in the editor (completion and navigation of generated members, the generated code opened read only, hovering an annotation) are planned: roadmap Phase 7, *Your own annotations*.
+**Status:** declaring annotations, `apply` with checks on functions and types, registries, `wrap`, `@Derive`, the reflection of 13.5, `quote` with generated methods, static methods, nested types and package declarations (`run/quote_methods`, `run/quote_types`), `finish` over every use (`run/annotation_finish`, `errors/annotation_finish`), `emitResource`, `assertCompiles`, `assertCompileError`, `assertCompileWarning`, `assertExpands` and `dovy expand` are done in both compilers. Checks on generic and nested types (`run/annotation_generic`, `errors/annotation_generic`), and on functions, their bodies and their package (`errors/annotation_reads`), are done too. Checks on a type nested in a generic one, and generated code in the editor (completion and navigation of generated members, the generated code opened read only, hovering an annotation) are planned: roadmap Phase 7, *Your own annotations*.
 
 ---
 

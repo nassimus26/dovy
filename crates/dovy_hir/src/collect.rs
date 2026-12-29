@@ -398,6 +398,8 @@ pub(crate) struct Cx {
     pub synthetic: HashMap<FuncId, TextRange>,
     /// The bodies written around the functions that annotations wrap.
     pub wrap_bodies: std::collections::HashSet<FuncId>,
+    /// The function written, of one that annotations wrap.
+    pub wrapped_as: HashMap<FuncId, FuncId>,
     /// The members an annotation's `quote` made (13.9): the annotation's
     /// file and, for each byte of the member's text, where it is written
     /// there. Their code takes those positions, for a debugger.
@@ -449,7 +451,7 @@ pub(crate) struct Cx {
     pub check_templates: std::collections::HashSet<FuncId>,
     /// For each check and the type it checks, the annotation's parameters
     /// and the functions computing the use's arguments.
-    pub check_args: HashMap<(FuncId, AdtId), Vec<(String, FuncId)>>,
+    pub check_args: HashMap<(FuncId, crate::Annotated), Vec<(String, FuncId)>>,
     /// `comptime let` registries (13.6).
     pub registries: Vec<crate::wrap::RegistryDecl>,
 }
@@ -2305,6 +2307,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         func_views: HashMap::new(),
         synthetic: HashMap::new(),
         wrap_bodies: Default::default(),
+        wrapped_as: HashMap::new(),
         quoted_at: HashMap::new(),
         gen_place: HashMap::new(),
         gen_types: HashMap::new(),

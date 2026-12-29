@@ -456,6 +456,8 @@ pub class Program {
     pub var carried: List<(Int, Int)> = []
     // The bodies written around the functions that annotations wrap.
     pub var wrapBodies: Set<Int> = Set()
+    // The function written, of one that annotations wrap.
+    pub var wrappedAs: Map<Int, Int> = [:]
     // Every route of the controllers, for `dovy explain security`.
     pub var ruledRoutes: List<RuledRoute> = []
 

@@ -1637,6 +1637,17 @@ pub class Collected(c: Collector) {
     // The package `adt` is declared in.
     pub fun adtPkg(adt: Int): Int = c.pkgs.pkgOf(fileOfAdt(adt))
 
+    // The types the package `pkg` declares, in the order declared.
+    pub fun adtsIn(pkg: Int): List<Int> {
+        var found: Set<Int> = []
+        for s in c.syntax {
+            if c.pkgs.pkgOf(s.file) == pkg and not c.program.adts[s.id].name.startsWith("__") {
+                found.add(s.id)
+            }
+        }
+        return found.toList().sorted()
+    }
+
     // The name of the package numbered `pkg`, empty for a file alone.
     pub fun pkgName(pkg: Int): String = c.pkgs.names[pkg]
 
@@ -1738,8 +1749,9 @@ pub class Collected(c: Collector) {
     // such a check on `adt`, or -1.
     pub fun isCheckTemplate(f: Int): Bool = c.checkTemplates.contains(f)
     pub fun isCheckCaller(f: Int): Bool = c.checkCallers.contains(f)
-    pub fun checkArg(template: Int, adt: Int, name: String): Int {
-        let found = c.checkArgs["$template:$adt"] ?? return -1
+    // `on` is the number of the type, or `f` and that of a function.
+    pub fun checkArg(template: Int, on: String, name: String): Int {
+        let found = c.checkArgs["$template:$on"] ?? return -1
         var i = 0
         while i < found.names.count {
             if found.names[i] == name {

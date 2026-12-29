@@ -1,0 +1,44 @@
+error: `warning` takes text the compiler knows
+  --> annotation_reads.dovy:92:17
+   |
+92 |                 n.warning(n.size)
+   |                 ^^^^^^^^^^^^^^^^^
+   |
+help: write a string, with reflection such as `${f.name}` inside
+error: a piece of code has no `size` at compile time
+  --> annotation_reads.dovy:92:29
+   |
+92 |                 n.warning(n.size)
+   |                             ^^^^
+   |
+help: it gives `kind`, `text`, `name`, `literal`, `type`, `inLoop`, `inLambda` and `inAsync`, and a call `args`, `hasFunction`, `function`, `hasReceiver` and `receiver`
+error: a body has no `isShort` at compile time
+  --> annotation_reads.dovy:95:24
+   |
+95 |         if target.body.isShort {
+   |                        ^^^^^^^
+   |
+help: a body gives `nodes`, its statements and expressions, and `calls`, the calls among them
+error: `total` is quick, and `fetch` is not
+   --> annotation_reads.dovy:114:22
+    |
+114 |     let shown = show(fetch(n), true, n > 3)
+    |                      ^^^^^^^^
+error: `later` answers at once, so it gives no `Result`
+   --> annotation_reads.dovy:119:5
+    |
+119 | fun later(): Result<Int> = Ok(1)
+    |     ^^^^^
+error: `forget` of `Store` only reads, and this writes to `rows`: Rows
+   --> annotation_reads.dovy:132:28
+    |
+132 |         let n = rows.query("delete from users")
+    |                            ^^^^^^^^^^^^^^^^^^^
+error: `@Wrong` does not compile for `one`
+   --> annotation_reads.dovy:150:1
+    |
+150 | @Wrong
+    | ^^^^^^
+    |
+help: its body, expanded for these types, has the errors reported with it
+error: could not compile `annotation_reads`: 7 errors

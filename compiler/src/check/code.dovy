@@ -1,0 +1,359 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What an annotation's check reads besides the declaration it is written
+// on (chapter 13.9): the body of a function, as the list of its
+// statements and expressions with their types and the functions they
+// call, and the declarations of a package. Both are read only
+// (check/code.rs of the compiler written in Rust).
+
+import syntax.{Kind, Tree}
+import types.{Type, TypeKind, UNIT, ERROR}
+import hir.{FuncKind, SOURCE_FUN, writtenName, quotedString}
+
+// The `CodeKind` of a node; empty for one a body does not list.
+fun codeKind(kind: Kind): String = match kind {
+    Kind.CALL_EXPR -> "Call"
+    Kind.LITERAL -> "Literal"
+    Kind.STRING_LIT -> "Literal"
+    Kind.PATH_EXPR -> "Name"
+    Kind.SELF_EXPR -> "Name"
+    Kind.SUPER_EXPR -> "Name"
+    Kind.FIELD_EXPR -> "Field"
+    Kind.INDEX_EXPR -> "Index"
+    Kind.BIN_EXPR -> "Operator"
+    Kind.PREFIX_EXPR -> "Operator"
+    Kind.RANGE_EXPR -> "Operator"
+    Kind.CAST_EXPR -> "Operator"
+    Kind.IS_EXPR -> "Operator"
+    Kind.LAMBDA -> "Lambda"
+    Kind.ASYNC_EXPR -> "Async"
+    Kind.AWAIT_EXPR -> "Await"
+    Kind.TRY_EXPR -> "Try"
+    Kind.FOR_STMT -> "Loop"
+    Kind.WHILE_STMT -> "Loop"
+    Kind.IF_EXPR -> "If"
+    Kind.MATCH_EXPR -> "Match"
+    Kind.RETURN_EXPR -> "Return"
+    Kind.BREAK_EXPR -> "Jump"
+    Kind.CONTINUE_EXPR -> "Jump"
+    Kind.LOCAL_DECL -> "Let"
+    Kind.USE_STMT -> "Let"
+    Kind.ASSIGN_STMT -> "Assign"
+    Kind.UNSAFE_EXPR -> "Unsafe"
+    else -> ""
+}
+
+// What a call names: `f` in `f(x)`, `a.f` in `a.f<T>(x)`; -1 when nothing.
+fun calleeOf(tree: Tree, call: Int): Int {
+    let first = tree.firstNode(call)
+    return if first >= 0 and tree.kinds[first] == Kind.GENERIC_EXPR then tree.firstNode(first) else first
+}
+
+// The body of a function as written: its file, its tree and its node.
+value WrittenBody(file: Int, tree: Tree, node: Int)
+
+extend BodyCk {
+    // The function written, of `f` as its callers call it: under what
+    // annotations wrap around it, or the transaction it runs in.
+    internal fun asWritten(f0: Int): Int {
+        var f = self.writtenOf(f0)
+        while true {
+            f = program.wrappedAs[f] ?? return f
+        }
+        return f
+    }
+
+    fun bodyWritten(f: Int): WrittenBody? {
+        let src = ck.cx.source(f)
+        if src.kind != SOURCE_FUN {
+            return null
+        }
+        let expression = src.tree.child(src.node, Kind.FUN_BODY)
+        let at = if expression >= 0 then expression else src.tree.child(src.node, Kind.BLOCK)
+        return if at >= 0 then WrittenBody(src.file, src.tree, at) else null
+    }
+
+    fun codeOf(f: Int, node: Int): Meta = Meta(META_CODE, ERROR, f, node, 0)
+
+    // The statements and expressions of the body of `f`, each before what
+    // it is made of, in the order written; its calls alone.
+    fun bodyCodes(f: Int, calls: Bool): List<Meta> {
+        var out: List<Meta> = []
+        self.readsBeside()
+        let b = self.bodyWritten(f) ?? return out
+        let tr = b.tree
+        // What only names what a call around it calls.
+        var callees: Set<Int> = []
+        for at in b.node..<tr.afters[b.node] {
+            if tr.isToken(at) {
+                continue
+            }
+            let k = tr.kinds[at]
+            if k == Kind.CALL_EXPR {
+                let c = calleeOf(tr, at)
+                if c >= 0 and (tr.kinds[c] == Kind.PATH_EXPR or tr.kinds[c] == Kind.FIELD_EXPR) {
+                    callees.add(c)
+                }
+            }
+            if calls {
+                if k == Kind.CALL_EXPR {
+                    out.add(self.codeOf(f, at))
+                }
+            } else if codeKind(k) != "" and not callees.contains(at) {
+                out.add(self.codeOf(f, at))
+            }
+        }
+        return out
+    }
+
+    // An edit elsewhere may change what this check finds: the functions
+    // being checked are checked again next time.
+    internal fun readsBeside() {
+        for f in ck.running {
+            ck.unsettled.add(f)
+        }
+    }
+
+    // Have the body of `f` checked, so that its types are known. The checks
+    // of annotations are the last functions of a program, so what is wrong
+    // in it is already told.
+    fun bodyRead(f: Int): Body? {
+        self.readsBeside()
+        if ck.reflective[f] == null {
+            ck.ensure(f)
+        }
+        return ck.bodies[f]
+    }
+
+    // The function a call calls, with the type it is called on; null for
+    // one that calls a value, or something the compiler makes itself.
+    fun calledBy(m: Meta): Meta? {
+        let w = self.bodyWritten(m.adt) ?? return null
+        if w.tree.kinds[m.index] != Kind.CALL_EXPR {
+            return null
+        }
+        let b = self.bodyRead(m.adt) ?? return null
+        for e in b.exprs {
+            if e.kind != E_CALL or e.start != w.tree.starts[m.index] or e.end != w.tree.ends[m.index] {
+                continue
+            }
+            let fd = program.funcs[e.a]
+            var owner = UNIT
+            if fd.kind == FuncKind.Method or fd.kind == FuncKind.MutMethod {
+                let on = if e.b >= 0 then b.exprs[e.b].ty else ERROR
+                owner = if types.adtOf(on) >= 0 then on else self.selfTy(fd.owner)
+            } else if fd.kind == FuncKind.Static or fd.kind == FuncKind.Ctor {
+                owner = self.selfTy(fd.owner)
+            }
+            return Meta(META_METHOD, owner, e.a, 0, 0)
+        }
+        return null
+    }
+
+    // The type of a piece of code: `Unit` for a statement.
+    internal fun codeTy(m: Meta): Type {
+        let w = self.bodyWritten(m.adt) ?? return UNIT
+        let b = self.bodyRead(m.adt) ?? return UNIT
+        // The last made of it is the whole of it, but for what gives it the
+        // type expected there.
+        var i = b.exprs.count - 1
+        while i >= 0 {
+            let e = b.exprs[i]
+            if e.start == w.tree.starts[m.index] and e.end == w.tree.ends[m.index] and e.kind != E_LIFT and e.kind != E_TO_DYN and e.kind != E_UPCAST {
+                return e.ty
+            }
+            i -= 1
+        }
+        return UNIT
+    }
+
+    // `method.body`, `call.function`, `call.receiver`, `code.type`,
+    // `method.declaringType` and `decl.package`; null for another.
+    internal fun codePart(m: Meta, name: String): Meta? {
+        if m.kind == META_METHOD {
+            if name == "body" {
+                return Meta(META_BODY, ERROR, self.asWritten(m.adt), 0, 0)
+            }
+            if name == "declaringType" and m.owner != UNIT {
+                return Meta(META_TYPE, m.owner, -1, 0, 0)
+            }
+            if name == "package" {
+                return Meta(META_PACKAGE, ERROR, -1, ck.cx.pkgOf(ck.cx.source(self.asWritten(m.adt)).file), 0)
+            }
+            return null
+        }
+        if m.kind == META_TYPE and name == "package" {
+            let adt = types.adtOf(m.owner)
+            return if adt >= 0 then Meta(META_PACKAGE, ERROR, -1, ck.cx.adtPkg(adt), 0) else null
+        }
+        if m.kind != META_CODE {
+            return null
+        }
+        if name == "function" {
+            return self.calledBy(m)
+        }
+        if name == "type" {
+            return Meta(META_TYPE, self.codeTy(m), -1, 0, 0)
+        }
+        if name == "receiver" {
+            let tr = (self.bodyWritten(m.adt) ?? return null).tree
+            if tr.kinds[m.index] != Kind.CALL_EXPR {
+                return null
+            }
+            let c = calleeOf(tr, m.index)
+            if c < 0 or tr.kinds[c] != Kind.FIELD_EXPR {
+                return null
+            }
+            return self.codeOf(m.adt, tr.firstNode(c))
+        }
+        return null
+    }
+
+    // `body.nodes`, `body.calls`, `call.args`, `package.types` and
+    // `package.functions`; null for another.
+    internal fun codeList(m: Meta, name: String): List<Meta>? {
+        if m.kind == META_BODY and (name == "nodes" or name == "calls") {
+            return self.bodyCodes(m.adt, name == "calls")
+        }
+        var out: List<Meta> = []
+        if m.kind == META_CODE and name == "args" {
+            let tr = (self.bodyWritten(m.adt) ?? return out).tree
+            let list = tr.child(m.index, Kind.ARG_LIST)
+            if list < 0 {
+                return out
+            }
+            for a in tr.nodes(list) {
+                if tr.kinds[a] != Kind.ARG {
+                    continue
+                }
+                let given = tr.nodes(a).filter { n -> tr.kinds[n] != Kind.NAME }
+                let last = given.last ?? continue
+                out.add(self.codeOf(m.adt, last))
+            }
+            return out
+        }
+        if m.kind == META_PACKAGE {
+            self.readsBeside()
+        }
+        if m.kind == META_PACKAGE and name == "types" {
+            for adt in ck.cx.adtsIn(m.index) {
+                out.add(Meta(META_TYPE, self.selfTy(adt), -1, 0, 0))
+            }
+            return out
+        }
+        if m.kind == META_PACKAGE and name == "functions" {
+            for f in 0..<program.funcs.count {
+                let fd = program.funcs[f]
+                if fd.kind != FuncKind.Free or fd.name.startsWith("__") or fd.name.contains("\$") {
+                    continue
+                }
+                let src = ck.cx.source(self.asWritten(f))
+                if src.kind == SOURCE_FUN and ck.cx.pkgOf(src.file) == m.index {
+                    out.add(Meta(META_METHOD, UNIT, f, 0, 0))
+                }
+            }
+            return out
+        }
+        return null
+    }
+
+    // The members of a body, of what it is made of and of a package that
+    // are data.
+    internal fun codeMember(m: Meta, name: String, nameN: Int, start: Int, end: Int): Int {
+        if m.kind == META_PACKAGE and name == "name" {
+            return self.strExpr(ck.cx.pkgName(m.index), start, end)
+        }
+        let w = if m.kind == META_CODE then self.bodyWritten(m.adt) else null
+        if w != null {
+            let tr = w.tree
+            let node = m.index
+            let k = tr.kinds[node]
+            if name == "kind" {
+                let of = self.preludeAdt("CodeKind")
+                let shown = codeKind(k)
+                return if of < 0 then errorExpr(start, end) else self.variantNamed(of, if shown == "" then "Operator" else shown, start, end)
+            }
+            if name == "text" {
+                return self.strExpr(tr.textOf(node).trim(), start, end)
+            }
+            if name == "literal" {
+                return self.strExpr(quotedString(tr, node) ?? "", start, end)
+            }
+            if name == "name" {
+                return self.strExpr(self.codeName(tr, node), start, end)
+            }
+            if name == "hasFunction" {
+                return self.boolExpr(self.calledBy(m) != null, start, end)
+            }
+            if name == "hasReceiver" {
+                return self.boolExpr(self.codePart(m, "receiver") != null, start, end)
+            }
+            if name == "inLoop" or name == "inLambda" or name == "inAsync" {
+                var inside = false
+                for at in (w.node + 1)..<node {
+                    if tr.isToken(at) or tr.afters[at] <= node {
+                        continue
+                    }
+                    let a = tr.kinds[at]
+                    if (name == "inLoop" and (a == Kind.FOR_STMT or a == Kind.WHILE_STMT)) or (name == "inLambda" and a == Kind.LAMBDA) or (name == "inAsync" and a == Kind.ASYNC_EXPR) {
+                        inside = true
+                    }
+                }
+                return self.boolExpr(inside, start, end)
+            }
+            if name == "function" or name == "receiver" {
+                errorAt(nameN, "this code has no `$name`", if name == "function" then "ask first with `if c.hasFunction`" else "ask first with `if c.hasReceiver`")
+                return errorExpr(start, end)
+            }
+        }
+        if m.kind == META_PACKAGE {
+            errorAt(nameN, "a package has no `$name` at compile time", "a package gives `name`, `types` and `functions`")
+        } else if m.kind == META_BODY {
+            errorAt(nameN, "a body has no `$name` at compile time", "a body gives `nodes`, its statements and expressions, and `calls`, the calls among them")
+        } else {
+            errorAt(nameN, "a piece of code has no `$name` at compile time", "it gives `kind`, `text`, `name`, `literal`, `type`, `inLoop`, `inLambda` and `inAsync`, and a call `args`, `hasFunction`, `function`, `hasReceiver` and `receiver`")
+        }
+        return errorExpr(start, end)
+    }
+
+    // The name a piece of code has: what a call calls, a name, the member
+    // read, or what a `let` declares.
+    fun codeName(tr: Tree, node: Int): String {
+        let at = if tr.kinds[node] == Kind.CALL_EXPR then calleeOf(tr, node) else node
+        if at < 0 {
+            return ""
+        }
+        if tr.kinds[at] == Kind.FIELD_EXPR {
+            let n = tr.child(at, Kind.NAME_REF)
+            return if n >= 0 then tr.textOf(n) else ""
+        }
+        if tr.kinds[at] == Kind.PATH_EXPR {
+            let parts = tr.textOf(at).split(".")
+            return parts[parts.count - 1].trim()
+        }
+        return writtenName(tr, at)
+    }
+
+    // Where `m`, of a body or a package, is written.
+    internal fun codeLocation(m: Meta): List<Int>? {
+        if m.kind != META_CODE and m.kind != META_BODY {
+            return null
+        }
+        let w = self.bodyWritten(m.adt) ?? return null
+        let at = if m.kind == META_CODE then m.index else w.node
+        return [w.file, w.tree.starts[at], w.tree.ends[at]]
+    }
+
+    // What `target` is in the check of a function (13.9): the function,
+    // whose number is what the check is expanded for.
+    internal fun checkedFunction(f: Int): Meta? {
+        if not self.inCheck() {
+            return null
+        }
+        let fd = program.funcs[f]
+        let k = fd.kind
+        let owner = if k == FuncKind.Method or k == FuncKind.MutMethod or k == FuncKind.Static then self.selfTy(fd.owner) else if k == FuncKind.Extension or k == FuncKind.Getter then fd.recv else UNIT
+        return Meta(META_METHOD, owner, f, 0, 0)
+    }
+}

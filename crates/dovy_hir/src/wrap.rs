@@ -239,6 +239,32 @@ pub(crate) struct RegistryDecl {
     pub range: TextRange,
 }
 
+/// The block of `fun apply(...) { ... }`.
+fn block_of_fun(fun: &SyntaxNode) -> Option<SyntaxNode> {
+    child(fun, BLOCK).or_else(|| child(fun, FUN_BODY).and_then(|b| child(&b, BLOCK)))
+}
+
+/// Whether the statement `s` of an `apply` is one that another part of the
+/// compiler runs: what generates code, wraps, gives a fact, implements a
+/// trait or adds to a registry.
+fn acts(s: &SyntaxNode, target: &str) -> bool {
+    let call = if s.kind() == CALL_EXPR { Some(s.clone()) } else { child(s, CALL_EXPR) };
+    call.and_then(|c| c.children().next()).is_some_and(|callee| {
+        let text = callee.text().to_string();
+        text == "emitResource"
+            || ["addMethod", "addStaticMethod", "addNestedType", "addDeclaration", "wrap", "gives"]
+                .iter()
+                .any(|m| text == format!("{target}.{m}"))
+            || callee.kind() == FIELD_EXPR && child(&callee, NAME_REF).is_some_and(|n| n.text() == "add")
+    })
+}
+
+/// Whether the block of a function's `apply` reads the function: it has a
+/// statement of its own, and not only names for what the others use.
+fn checks(block: &SyntaxNode, target: &str) -> bool {
+    block.children().any(|s| s.kind() != LOCAL_DECL && !acts(&s, target))
+}
+
 /// Read the body of `annotation Name(...) on ... { comptime fun apply(target: FunctionDecl) ... }`.
 pub(crate) fn read_apply(cx: &mut Cx, file: usize, ann: AnnId, decl: &SyntaxNode, body: &SyntaxNode) {
     let named =
@@ -312,6 +338,14 @@ pub(crate) fn read_apply(cx: &mut Cx, file: usize, ann: AnnId, decl: &SyntaxNode
     }
     let wrap =
         calls.iter().find(|c| c.children().next().is_some_and(|f| f.text().to_string() == format!("{target}.wrap")));
+    let of_type = target_type.as_deref() == Some("TypeDecl");
+    // What a function's `apply` does besides wrapping, registering or
+    // giving a fact reads the function, as that of a type does.
+    if !of_type && let Some(block) = block_of_fun(&fun).filter(|b| checks(b, &target)) {
+        let (target, params) = (target.clone(), params.clone());
+        cx.applies.push(Apply { ann, file, target, params, act: Act::Check { block }, made: None });
+        given = true;
+    }
     let act = if let Some(c) = wrap {
         let Some(lambda) = c.descendants().find(|n| n.kind() == LAMBDA) else {
             cx.error(
@@ -330,12 +364,8 @@ pub(crate) fn read_apply(cx: &mut Cx, file: usize, ann: AnnId, decl: &SyntaxNode
             return;
         };
         Act::Wrap { call, lambda }
-    } else if target_type.as_deref() == Some("TypeDecl") {
-        let block = fun
-            .children()
-            .find(|n| n.kind() == BLOCK)
-            .or_else(|| child(&fun, FUN_BODY).and_then(|b| b.children().find(|n| n.kind() == BLOCK)));
-        let Some(block) = block else {
+    } else if of_type {
+        let Some(block) = block_of_fun(&fun) else {
             cx.error(
                 file,
                 fun.text_range(),
@@ -366,7 +396,7 @@ pub(crate) fn read_apply(cx: &mut Cx, file: usize, ann: AnnId, decl: &SyntaxNode
                 cx.not_yet(
                     file,
                     fun.text_range(),
-                    "an `apply` that neither wraps the function (`target.wrap { }`) nor adds it to a registry",
+                    "an `apply` that neither reads the function, wraps it (`target.wrap { }`) nor adds it to a registry",
                 );
                 return;
             }
@@ -791,6 +821,7 @@ pub(crate) fn generate(cx: &mut Cx) {
         let shown = list.iter().map(|(_, u)| (u.span, from(u))).collect();
         cx.hir.wrappers.push((*f, shown));
     }
+    let checked = wrapped.clone();
     for (f, mut list) in wrapped {
         // A use whose annotation is switched off is shown, and does nothing.
         list.retain(|(_, u)| crate::switches::off(cx, u.ann).is_none());
@@ -822,11 +853,27 @@ pub(crate) fn generate(cx: &mut Cx) {
             wrap_function(cx, f, &list);
         }
     }
-    // Checks: each use on a type, in the order written.
+    // Checks: each use on a type or a function, in the order written.
     for u in &uses {
-        let Annotated::Adt(adt) = u.owner else { continue };
         let Some(k) = cx.applies.iter().position(|a| a.ann == u.ann && matches!(a.act, Act::Check { .. })) else {
             continue;
+        };
+        if wraps(cx, u.ann) && cx.type_wraps.contains_key(&(u.owner, u.ann)) {
+            // The methods it wraps, each of them.
+            for (f, _) in
+                checked.iter().filter(|(_, list)| list.iter().any(|(_, w)| w.ann == u.ann && w.owner == u.owner))
+            {
+                check_function(cx, k, *f, u);
+            }
+            continue;
+        }
+        let adt = match u.owner {
+            Annotated::Adt(adt) => adt,
+            Annotated::Func(f) => {
+                check_function(cx, k, f, u);
+                continue;
+            }
+            _ => continue,
         };
         let a = cx.applies[k].clone();
         if let Act::Check { block } = &a.act {
@@ -842,7 +889,8 @@ pub(crate) fn generate(cx: &mut Cx) {
 /// The function made from a check's block, once: generic over the type
 /// it checks, named as `apply`'s parameter, so `target.fields` is
 /// reflection on it (13.5), and expanded for each type it is used on.
-fn make_check(cx: &mut Cx, k: usize) -> Option<FuncId> {
+/// That of a function has a number instead, the function's own.
+fn make_check(cx: &mut Cx, k: usize, of_function: bool) -> Option<FuncId> {
     if let Some(m) = &cx.applies[k].made {
         return Some(m.template);
     }
@@ -857,7 +905,8 @@ fn make_check(cx: &mut Cx, k: usize) -> Option<FuncId> {
     let rest = &whole[usize::from(start - at.start())..usize::from(end - at.start())];
     let rest = &without_generation(block, &a.target, usize::from(start), rest);
     let params: Vec<String> = a.params.iter().map(|(p, t)| format!("{p}: {t}")).collect();
-    let header = format!("fun __dovy_check{n}<{}>({}): Unit {{", a.target, params.join(", "));
+    let size = if of_function { ": Int" } else { "" };
+    let header = format!("fun __dovy_check{n}<{}{size}>({}): Unit {{", a.target, params.join(", "));
     let label = format!("@{}", ann_name(cx, a.ann));
     let template = placed_fun(cx, a.file, at, &label, &header, usize::from(start), rest)?;
     cx.reflect.reflective.insert(template);
@@ -883,15 +932,7 @@ fn without_generation(block: &SyntaxNode, target: &str, start: usize, rest: &str
     };
     let stmts: Vec<SyntaxNode> = block.children().collect();
     for s in &stmts {
-        let call = if s.kind() == CALL_EXPR { Some(s.clone()) } else { child(s, CALL_EXPR) };
-        let generates = call.and_then(|c| c.children().next()).is_some_and(|callee| {
-            let text = callee.text().to_string();
-            text == "emitResource"
-                || ["addMethod", "addStaticMethod", "addNestedType", "addDeclaration"]
-                    .iter()
-                    .any(|m| text == format!("{target}.{m}"))
-        });
-        if generates {
+        if acts(s, target) {
             blank(&mut out, s.text_range());
         }
     }
@@ -949,10 +990,10 @@ fn check_type(cx: &mut Cx, k: usize, adt: crate::AdtId, u: &crate::AnnotationUse
         cx.not_yet(at.0, at.1, "an annotation that checks a type nested in a generic one");
         return;
     }
-    let Some(template) = make_check(cx, k) else { return };
+    let Some(template) = make_check(cx, k, false) else { return };
     let n = cx.applies[k].ann.0;
     let names: Vec<String> = cx.applies[k].params.iter().map(|(p, _)| p.clone()).collect();
-    cx.check_args.insert((template, adt), names.into_iter().zip(u.args.iter().copied()).collect());
+    cx.check_args.insert((template, Annotated::Adt(adt)), names.into_iter().zip(u.args.iter().copied()).collect());
     let name = bind(cx, file, format!("__dovy_check{n}"), template);
     let args = args_text(cx, file, &u.args);
     let args = args.strip_prefix(", ").unwrap_or(&args);
@@ -962,6 +1003,25 @@ fn check_type(cx: &mut Cx, k: usize, adt: crate::AdtId, u: &crate::AnnotationUse
         tname = format!("{tname}<{}>", given.join(", "));
     }
     let text = format!("fun __dovy_checked{n}_{}{own}(){rules} {{\n    {name}<{tname}>({args})\n}}\n", adt.0);
+    let label = format!("@{}", ann_name(cx, cx.applies[k].ann));
+    generated_fun(cx, file, u.span.range, &label, &text);
+}
+
+/// A check on the function `f`, asked for in the same way.
+fn check_function(cx: &mut Cx, k: usize, f: FuncId, u: &crate::AnnotationUse) {
+    let written = cx.wrapped_as.get(&f).copied().unwrap_or(f);
+    let Source::Fun { file, .. } = cx.sources[cx.reflect.written(written).0 as usize].clone() else {
+        cx.not_yet(u.span.file, u.span.range, "an annotation that checks a function the compiler wrote");
+        return;
+    };
+    let Some(template) = make_check(cx, k, true) else { return };
+    let n = cx.applies[k].ann.0;
+    let names: Vec<String> = cx.applies[k].params.iter().map(|(p, _)| p.clone()).collect();
+    cx.check_args.insert((template, Annotated::Func(f)), names.into_iter().zip(u.args.iter().copied()).collect());
+    let name = bind(cx, file, format!("__dovy_check{n}"), template);
+    let args = args_text(cx, file, &u.args);
+    let args = args.strip_prefix(", ").unwrap_or(&args);
+    let text = format!("fun __dovy_checked{n}_f{}() {{\n    {name}<{}>({args})\n}}\n", f.0, f.0);
     let label = format!("@{}", ann_name(cx, cx.applies[k].ann));
     generated_fun(cx, file, u.span.range, &label, &text);
 }
@@ -1038,6 +1098,7 @@ fn wrap_function(cx: &mut Cx, f: FuncId, list: &[(usize, crate::AnnotationUse)])
         }
     }
     let mut next = cx.add_func(orig, Source::Fun { file: uf, node: body_node }, state);
+    cx.wrapped_as.insert(f, next);
     // The body has the clauses too: what is around it may give it other
     // arguments, or give another result.
     if let Some(all) = cx.hir.contracts.get(&f).filter(|all| all.iter().all(|c| c.calls.is_empty())).cloned() {

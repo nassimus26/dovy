@@ -1120,6 +1120,27 @@ annotation Entity(table: String) on Type {
 }
 ```
 
+An annotation on a function reads what the function does. `target.body.calls` lists its calls, each with the function it calls, and `target.body.nodes` everything it holds, in the order written:
+
+```kotlin
+annotation Slow on Function
+
+annotation Quick on Function {
+    comptime fun apply(target: FunctionDecl) {
+        for c in target.body.calls {
+            if c.hasFunction {
+                if c.function.annotation<Slow>() != null { c.error("`${c.function.name}` is not quick") }
+            }
+        }
+        for n in target.body.nodes {
+            if n.kind == Loop and n.inLoop { n.warning("a loop inside a loop") }
+        }
+    }
+}
+```
+
+`target.package.types` and `target.package.functions` list what the package declares, for a rule about a whole package ([spec 13.9](../spec/13-annotations-and-comptime.md#reading-bodies-and-packages)).
+
 `finish` sees every use of the annotation at once, after the whole program was read. It is the place for a rule between declarations, or for a file that lists them:
 
 ```kotlin
