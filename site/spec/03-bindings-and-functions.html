@@ -201,7 +201,10 @@ lazy let config = loadConfig()   // top-level: computed once, on first use</code
 <p><code>lazy</code> puts that fact at the declaration, with the same meaning it has on a field (<a href="04-type-members.html#body-fields">4.1</a>). A failure in the initializer fails the first use, and every later use fails with the same message; it is never retried.</p>
 </details></li>
 <li>There is no top-level <code>var</code>. Global mutable state is a <code>shared class</code> instance or an <code>Atomic&lt;T&gt;</code> held in a top-level <code>lazy let</code>, so every access is synchronized by construction.</li>
-<li>Fibers that read a <code>lazy let</code> while another computes it wait for it. An initializer that reads its own binding, directly or through another <code>lazy let</code>, fails at run time naming it. Values still held when <code>main</code> returns are released then, so their <code>close()</code> runs.</li>
+<li>Fibers that read a <code>lazy let</code> while another computes it wait for it. An initializer that reads its own binding, directly or through another <code>lazy let</code>, fails at run time naming it.<details class="more"><summary>Read more</summary>
+<p>Values still held when <code>main</code> returns are released then, so their <code>close()</code> runs.</p>
+<p>Tasks of a <code>TaskScope</code> that a <code>lazy let</code> holds may still run at that time, until that scope closes: one that reads a <code>lazy let</code> already released computes it again.</p>
+</details></li>
 </ul>
 </details>
 <details class="deep status"><summary>Implementation status</summary>
