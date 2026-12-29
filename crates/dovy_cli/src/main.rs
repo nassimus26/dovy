@@ -120,7 +120,19 @@ enum Command {
     /// Create a project in a new directory.
     New { name: PathBuf },
     /// Build an executable from a project or a single `.dovy` file.
-    Build(BuildArgs),
+    Build {
+        #[command(flatten)]
+        build: BuildArgs,
+        /// Build the script FILE of an application (chapter 31.8) into a
+        /// file its host loads with no compiler beside it: `FILE` with
+        /// `.built` for its ending, or the one `-o` names.
+        #[arg(long, value_name = "FILE")]
+        script: Option<PathBuf>,
+        /// The host's API file, for a script in no folder with a
+        /// `script.toml`.
+        #[arg(long, value_name = "FILE", requires = "script")]
+        api: Option<PathBuf>,
+    },
     /// Build and run. Arguments after `--` go to the program.
     Run {
         #[command(flatten)]
@@ -793,7 +805,16 @@ fn command(cli: Cli) -> ExitCode {
             eprintln!("Created {}. Run it with: cd {} && dovy run", name.display(), name.display());
             ExitCode::SUCCESS
         }),
-        Command::Build(args) => build_selected(&args).map(|outputs| {
+        Command::Build { build: args, script: Some(file), api } => {
+            if let Some(api) = api {
+                script_folder::set_api(api);
+            }
+            script_folder::build(&file, args.output.as_deref()).map(|out| {
+                eprintln!("Built {}", out.display());
+                ExitCode::SUCCESS
+            })
+        }
+        Command::Build { build: args, .. } => build_selected(&args).map(|outputs| {
             for out in outputs {
                 eprintln!("Built {}", out.display());
             }

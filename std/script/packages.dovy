@@ -137,7 +137,7 @@ internal fun scriptPackages(source: String, cfg: HostConfig): Map<String, List<S
     return out
 }
 
-fun allowedPackage(cfg: HostConfig, pkg: String): Bool = cfg.allow.packages.contains(pkg)
+internal fun allowedPackage(cfg: HostConfig, pkg: String): Bool = cfg.allow.packages.contains(pkg)
 
 // Those packages as Dovy source.
 internal fun packagesSource(packages: Map<String, List<String>>, parts: Crossings): String {

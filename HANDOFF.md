@@ -3187,7 +3187,11 @@ that compares their dumps.
    front end in the host (load under 20 ms with no worker; the compiler in
    `compiler/` would have to be linkable as a package); traits as handles
    once `shared trait` exists, `@Adapts`, editor support for script
-   folders, `dovy build --script`. Old list: stage 2 (compiler front end + MIR interpreter, `@ScriptApi`,
+   folders, the WebAssembly component of `dovy build --script` (waits for
+   the `wasm` module of 23.5). Built scripts: std/script/built.dovy holds the
+   worker's answer with hashes of the API; `dovy build --script`
+   (script_folder.rs `build`) runs a small generated program that calls
+   `host.build`. Old list: stage 2 (compiler front end + MIR interpreter, `@ScriptApi`,
    tasks, network grants, `Isolation.Process`, disk cache, editor support)
    and the speed target (12-18 Dec: vm.dovy fuses local/Int ops, compare+jump,
    `x op= y`, methods on locals, compiles lambdas, fast calls; vs CPython

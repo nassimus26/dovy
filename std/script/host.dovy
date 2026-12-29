@@ -353,6 +353,9 @@ pub value ScriptHost(
     // worker only those that need it (`runsInProcess`), instead of all of
     // them in the worker.
     pub inProcess: Bool = true,
+    // Whether scripts load from source too, or only those built ahead of
+    // time (`build`, `dovy build --script`).
+    pub sources: Bool = true,
     // What makes the requests of scripts granted the network.
     pub fetcher: Fetcher? = null,
     internal store: ScriptStore = ScriptStore(),
@@ -385,14 +388,17 @@ pub value ScriptHost(
     // `config()` with each API at the version `source` is written for, when
     // the host serves it (31.3). A version it does not serve is left for the
     // check, which says so.
-    internal fun configFor(source: String): HostConfig {
+    internal fun configFor(source: String): HostConfig = configAt { declaredApiVersion(source, it) }
+
+    // The same with the versions `versionOf` gives by the APIs' names.
+    internal fun configAt(versionOf: (String) -> Int?): HostConfig {
         let cfg = config()
         var all: Map<String, ScriptApi> = [:]
         var types: Map<String, TypeDecl> = [:]
         var changed = false
         for (n, a) in cfg.apis {
             var use = a
-            let asked = declaredApiVersion(source, a.name)
+            let asked = versionOf(a.name)
             if asked != null and asked != a.version {
                 let old = a.older[asked]
                 if old != null {
@@ -449,6 +455,12 @@ pub value ScriptHost(
         source: String,
         inputs: List<String> = [],
     ): Result<Script, ScriptError> {
+        if source.startsWith(BUILT_MARK) {
+            return loadBuilt(self, name, source)
+        }
+        if not sources {
+            return Err(ScriptError(name, [Diagnostic(name, 0, "this host loads built scripts only: `dovy build --script` makes one")]))
+        }
         let cfg = configFor(source)
         let key = sourceKey(source, inputs, cfg) + "\u{0}" + "${engine}"
         let hash = sourceHash(source)
@@ -523,6 +535,12 @@ pub value ScriptHost(
         }
         return Ok(script)
     }
+
+    // The script `source` built ahead of time (31.8): text for a file that
+    // `load` reads as it reads source, on this host or another with the
+    // same API, with no compiler beside it. It holds no source: a call
+    // that needs the script worker, such as one that starts tasks, fails.
+    pub fun build(name: String, source: String): Result<String, ScriptError> = buildScript(self, name, source)
 
     internal fun compactCompile(
         cfg: HostConfig,

@@ -377,6 +377,39 @@ internal fun anyList(type: String): Bool = type == "List<Any?>" or type == "List
 internal fun argumentJson(p: String): String =
     if anyList(typeOf(p)) { "__dovyList(${nameOf(p)})" } else { "json.encode(${nameOf(p)})" }
 
+// Values of any type as JSON: how the API of a folder of scripts takes a
+// list of `Any` when `dovy run` and `dovy test` run them.
+pub fun anyValues(l: List<dyn>): List<JsonValue> = l.map { anyValue(it) }
+
+fun anyValue(v: dyn): JsonValue {
+    let x = v as? f64
+    if x != null {
+        return JsonValue.Number(x)
+    }
+    if v is String {
+        return JsonValue.Str(v)
+    }
+    if v is Int {
+        return JsonValue.Integer(v)
+    }
+    if v is Bool {
+        return JsonValue.Bool(v)
+    }
+    if v is JsonValue {
+        return v
+    }
+    if v is List<Int> {
+        return JsonValue.Array(v.map { JsonValue.Integer(it) })
+    }
+    if v is List<String> {
+        return JsonValue.Array(v.map { JsonValue.Str(it) })
+    }
+    if v is List<JsonValue> {
+        return JsonValue.Array(v)
+    }
+    return JsonValue.Null
+}
+
 const LIST_JSON: String = """
     fun __dovyList(l: List<dyn>): String = "[" + l.map { __dovyAny(it) }.join(",") + "]"
 
@@ -688,6 +721,20 @@ internal fun fullDiagnostics(name: String, text: String): List<Diagnostic> {
     return out
 }
 
+// A script the worker checked: its answer, and what it was asked.
+internal value Checked(
+    internal request: String,
+    internal reply: JsonValue,
+    // Whether the answer is one an earlier run kept.
+    internal kept: Bool,
+    internal whole: WholeSource,
+    // The Dovy the script was checked with: the host's API, and the
+    // packages scripts know, each with the members it names.
+    internal api: String,
+    internal packages: Map<String, List<String>>,
+    internal crossings: Crossings,
+)
+
 // Loads a script into the worker.
 internal fun fullCompile(
     host: ScriptHost,
@@ -696,18 +743,22 @@ internal fun fullCompile(
     source: String,
     hash: String,
 ): Result<Script, ScriptError> {
+    let c = fullCheck(host, cfg, name, source)?
+    return Ok(scriptOf(host, cfg, name, hash, c))
+}
+
+// Has the worker check a script.
+internal fun fullCheck(host: ScriptHost, cfg: HostConfig, name: String, source: String): Result<Checked, ScriptError> {
     let why = untypedApi(cfg)
     if why != null {
         return Err(ScriptError(name, [Diagnostic(name, 0, "the full engine needs the types of the host's API: $why")]))
     }
     let w = host.worker
-    var version = 0
     for (_, a) in cfg.apis {
         let asked = declaredApiVersion(source, a.name)
         if asked != null and asked != a.version {
             return Err(ScriptError(name, [Diagnostic(name, 1, "the script is written for `${a.name}` version $asked; this host serves ${servedText(a)}")]))
         }
-        version = a.version
     }
     let whole = WholeSource(cfg.root, name)
     let text = whole.build(source)
@@ -746,15 +797,22 @@ internal fun fullCompile(
             Diagnostic(file, line, d.message)
         }))
     }
-    var id = intOf(memberOf(reply, "id"), -1)
-    if id < 0 {
+    if intOf(memberOf(reply, "id"), -1) < 0 {
         return Err(ScriptError(name, [Diagnostic(name, 0, "the script worker did not load the script")]))
     }
-    if kept != null {
-        // It is another process's: the worker of this one loads the script
-        // when a call needs it.
-        id = -1
+    return Ok(Checked(request, reply, kept != null, whole, api, packages, parts))
+}
+
+// The script of the worker's answer `c`.
+internal fun scriptOf(host: ScriptHost, cfg: HostConfig, name: String, hash: String, c: Checked): Script {
+    let reply = c.reply
+    var version = 0
+    for (_, a) in cfg.apis {
+        version = a.version
     }
+    // The number a kept answer has is another process's: the worker of
+    // this one loads the script when a call needs it.
+    let id = if c.kept { -1 } else { intOf(memberOf(reply, "id"), -1) }
     var fns: Map<String, FullFunction> = [:]
     for item in arrayOf(memberOf(reply, "functions")) ?? [] {
         let fname = textOf(memberOf(item, "name")) ?? ""
@@ -767,7 +825,8 @@ internal fun fullCompile(
     }
     let empty = parseProgram(name, "", []).ok() ?? fail("an empty script parses")
     let none = compileProgram(empty)
-    return Ok(Script(name, hash, version, none, cfg, whole.files, FullScript(id, request, fns, w, host.end, host.token, host.dovy, host.diskCache, host.diskCacheLimit, whole.parts, name, none, cfg, if host.inProcess then machineCodeOf(memberOf(reply, "machine"), fns, hosted, parts.all) else null)))
+    let machine = if host.inProcess { machineCodeOf(memberOf(reply, "machine"), fns, hostedOf(cfg), c.crossings.all) } else { null }
+    return Script(name, hash, version, none, cfg, c.whole.files, FullScript(id, c.request, fns, host.worker, host.end, host.token, host.dovy, host.diskCache, host.diskCacheLimit, c.whole.parts, name, none, cfg, machine))
 }
 
 // Where the worker's answer to `request` is kept, and what makes it good:
@@ -894,6 +953,11 @@ internal fun fullCall(
     let lim = fs.config.limits
     let limits = "{\"timeMs\":${lim.time.nanos / 1000000},\"depth\":${lim.depth},\"output\":${lim.output},\"memory\":${lim.memory},\"tasks\":${lim.tasks}}"
     _ = fs.token.receive()
+    if fs.request == "" {
+        // Built ahead of time (built.dovy): there is no source to load.
+        fs.token.send(1)
+        return Err(ScriptFailure(FailureKind.Failure, "`${if name == "" { fs.name } else { name }}` needs what only the script worker runs, such as tasks, which a built script does without: load its source instead"))
+    }
     if fs.loaded() < 0 {
         // The code came from the disk cache: this call is the first that
         // needs the worker, which keeps the script for the next run's.

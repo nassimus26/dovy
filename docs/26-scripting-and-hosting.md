@@ -246,6 +246,19 @@ The compiler checks a script in the worker process, and the script then runs in 
 
 Loading a script takes about a quarter of a second, because the compiler checks the prelude with it. `ScriptHost(diskCache = dir)` keeps each checked program in `dir`, keyed by the script, the host's API, its grants and the build of `dovy`, so a later run loads the same script in under a millisecond, with no worker while no call needs one. A script with errors is never kept, and a changed script or API is a new entry. `diskCacheLimit` is what the folder may take (64 MB by default); past it, the scripts kept longest ago are removed. The worker may write in that folder and its own, nowhere else.
 
+### Scripts built ahead
+
+A program can take its scripts already checked, so that no `dovy` is needed where it runs:
+
+```text
+$ dovy build --script rules/big-deals.dovy     # writes rules/big-deals.built
+```
+
+The script is checked against the API file its folder's `script.toml` names, or the one given with `--api`. The program loads the file as it loads source, `host.load("rules/big-deals.built")`, in under a millisecond, with its own grants and limits. `host.build(name, source)` gives the same text from inside a program, and `ScriptHost(sources = false)` refuses everything else.
+
+- When the host's API changes, the script is built again: a file built for another API is refused, and the message says so.
+- A built script holds no source, and it cannot start tasks.
+
 ## Websites: `dovy serve`
 
 How this compares with PHP on the same shared hosting, for security and measured speed: [Dovy instead of PHP](https://dovy.cc/dovy-vs-php.html).

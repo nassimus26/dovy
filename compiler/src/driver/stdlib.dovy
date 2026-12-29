@@ -169,6 +169,7 @@ internal lazy let STD_FILES: List<StdFile> = [
     StdFile("script", "script/host.dovy"),
     StdFile("script", "script/full.dovy"),
     StdFile("script", "script/packages.dovy"),
+    StdFile("script", "script/built.dovy"),
     StdFile("script", "script/crossing.dovy"),
     StdFile("script", "script/machine.dovy"),
     StdFile("script", "script/net.dovy"),

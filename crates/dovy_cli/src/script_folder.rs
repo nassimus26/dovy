@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use dovy_syntax::ast::AstNode;
+use dovy_syntax::ast::{self, AstNode};
 use dovy_syntax::{SyntaxKind, SyntaxNode, TextRange};
 
 use crate::project::{File, Unit};
@@ -244,7 +244,9 @@ pub fn fill(unit: &mut Unit) {
     folder.moved.clear();
     if stubs {
         // The stubs implement the API's traits as they are written.
-        add_file(unit, folder.api.clone().unwrap_or_default(), folder.api_path(), folder.decls.clone());
+        let (text, moved) = whole(&folder.decls);
+        folder.moved.push((unit.files.len(), moved));
+        add_file(unit, folder.api.clone().unwrap_or_default(), folder.api_path(), text);
         unit.script = Some(folder);
         return;
     }
@@ -344,11 +346,74 @@ impl Folder {
     }
 }
 
+/// Whether a type is a list of values of any type, as a query's parameters.
+fn any_list(ty: &str) -> bool {
+    matches!(ty, "List<Any?>" | "List<Any>")
+}
+
+/// `Any`, which only the simple interpreter has, as the full language
+/// writes it, outside the ranges `but`.
+fn any_edits(root: &SyntaxNode, but: &[TextRange]) -> Vec<(usize, usize, String)> {
+    let tokens = root.descendants_with_tokens().filter_map(|e| e.into_token()).filter(|t| t.text() == "Any");
+    let mut edits: Vec<(usize, usize, String)> = tokens
+        .map(|t| t.text_range())
+        .filter(|r| !but.iter().any(|b| b.contains_range(*r)))
+        .map(|r| (r.start().into(), r.end().into(), "json.JsonValue".into()))
+        .collect();
+    if !edits.is_empty() || !but.is_empty() {
+        // On a line of its own that only holds a comment or nothing, so
+        // that every line keeps its number.
+        let text = root.text().to_string();
+        let mut at = 0;
+        let mut line = None;
+        for l in text.split_inclusive('\n') {
+            let t = l.trim();
+            if t.is_empty() || t.starts_with("//") && !t.starts_with("///") {
+                line = Some(at);
+                break;
+            }
+            if !t.starts_with("import ") {
+                break;
+            }
+            at += l.len();
+        }
+        if !text.lines().any(|l| l.trim() == "import json") {
+            let at = line.unwrap_or(0);
+            edits.push((at, at, if line.is_some() { "import json " } else { "import json\n" }.into()));
+        }
+    }
+    edits
+}
+
+/// The API file as `stubs.dovy` implements it.
+fn whole(decls: &str) -> (String, Vec<(usize, usize)>) {
+    edited(decls, any_edits(&dovy_syntax::parse(decls).syntax(), &[]))
+}
+
+/// `text` with each range replaced, and where that moved what follows.
+fn edited(text: &str, mut edits: Vec<(usize, usize, String)>) -> (String, Vec<(usize, usize)>) {
+    edits.sort_by_key(|e| e.0);
+    let mut out = String::new();
+    let mut moved = Vec::new();
+    let (mut at, mut added) = (0, 0);
+    for (s, e, new) in edits {
+        out.push_str(&text[at..s]);
+        out.push_str(&new);
+        added += new.len() as i64 - (e - s) as i64;
+        moved.push((out.len(), added.max(0) as usize));
+        at = e;
+    }
+    out.push_str(&text[at..]);
+    (out, moved)
+}
+
 /// The API file with each trait as a class of static functions, each line
 /// kept: they fail, or call the stubs when the script runs.
 fn served(decls: &str, runs: bool) -> (String, Vec<(usize, usize)>) {
     let parse = dovy_syntax::parse(decls);
     let mut edits: Vec<(usize, usize, String)> = Vec::new();
+    // The parameters that take any value, written below.
+    let mut any: Vec<TextRange> = Vec::new();
     for decl in parse.tree().decls().filter(|d| d.kind() == SyntaxKind::TRAIT_DECL) {
         let Some(name) = name_of(&decl) else { continue };
         for t in decl.children_with_tokens().filter_map(|e| e.into_token()) {
@@ -368,12 +433,39 @@ fn served(decls: &str, runs: bool) -> (String, Vec<(usize, usize)>) {
             let start: usize = first.text_range().start().into();
             edits.push((start, start, "pub static ".into()));
             let method = f.name().map(|n| n.text().to_string()).unwrap_or_default();
-            let args: Vec<String> = f
-                .param_list()
-                .iter()
-                .flat_map(|l| l.params().collect::<Vec<_>>())
-                .filter_map(|p| name_of(p.syntax()))
-                .collect();
+            let mut args: Vec<String> = Vec::new();
+            let mut generics: Vec<String> = Vec::new();
+            for p in f.param_list().iter().flat_map(|l| l.params().collect::<Vec<_>>()) {
+                let Some(arg) = name_of(p.syntax()) else { continue };
+                let ty = p.syntax().children().find(|n| format!("{:?}", n.kind()).ends_with("_TYPE"));
+                let written = ty.as_ref().map(|t| t.text().to_string().trim().to_string()).unwrap_or_default();
+                let new = match written.as_str() {
+                    "Any" | "Any?" => {
+                        generics.push(format!("T{}", generics.len()));
+                        args.push(format!("json.parse(json.encode({arg})).ok() ?? json.JsonValue.Null"));
+                        format!("T{}", generics.len() - 1)
+                    }
+                    t if any_list(t) => {
+                        args.push(format!("__anyValues({arg})"));
+                        "List<dyn>".to_string()
+                    }
+                    _ => {
+                        args.push(arg);
+                        continue;
+                    }
+                };
+                if let Some(t) = ty {
+                    let r = t.text_range();
+                    any.push(r);
+                    edits.push((r.start().into(), r.end().into(), new));
+                }
+            }
+            if let Some(n) = f.name()
+                && !generics.is_empty()
+            {
+                let at = usize::from(n.syntax().text_range().end());
+                edits.push((at, at, format!("<{}>", generics.join(", "))));
+            }
             let end = usize::from(fun.text_range().start()) + fun.text().to_string().trim_end().len();
             let call = if runs {
                 format!("__{name}Stub().{method}({})", args.join(", "))
@@ -384,26 +476,21 @@ fn served(decls: &str, runs: bool) -> (String, Vec<(usize, usize)>) {
             edits.push((end, end, body));
         }
     }
-    edits.sort_by_key(|e| e.0);
-    let mut out = String::new();
-    let mut moved = Vec::new();
-    let (mut at, mut added) = (0, 0);
-    for (s, e, text) in edits {
-        out.push_str(&decls[at..s]);
-        out.push_str(&text);
-        added += text.len() - (e - s);
-        moved.push((out.len(), added));
-        at = e;
-    }
-    out.push_str(&decls[at..]);
-    (out, moved)
+    edits.extend(any_edits(&parse.syntax(), &any));
+    edited(decls, edits)
 }
 
 /// The API's traits under another name, `stubs.dovy` implementing them,
 /// and the object that answers each.
 fn add_stubs(unit: &mut Unit, folder: &Folder) {
+    let (decls, _) = whole(&folder.decls);
     let mut glue = String::new();
-    for decl in dovy_syntax::parse(&folder.decls).tree().decls().filter(|d| d.kind() == SyntaxKind::TRAIT_DECL) {
+    if decls.contains("json.JsonValue") {
+        glue.push_str(
+            "import json\nimport script\n\nfun __anyValues(l: List<dyn>): List<json.JsonValue> = script.anyValues(l)\n",
+        );
+    }
+    for decl in dovy_syntax::parse(&decls).tree().decls().filter(|d| d.kind() == SyntaxKind::TRAIT_DECL) {
         let text = decl.text().to_string();
         let name = name_of(&decl).unwrap_or_default();
         glue.push_str(&text.replacen(&format!("trait {name}"), &format!("trait {name}Api"), 1));
@@ -441,7 +528,7 @@ fn add_stubs(unit: &mut Unit, folder: &Folder) {
             Some((class, false)) => format!("fun __{api}Stub(): {class} = {class}()\n"),
             None => format!(
                 "class __{api}None(): {api}Api {{\n{}}}\nfun __{api}Stub(): __{api}None = __{api}None()\n",
-                unanswered(&folder.decls, api)
+                unanswered(&decls, api)
             ),
         });
     }
@@ -576,4 +663,128 @@ pub fn check(dir: &Path) -> Result<bool, crate::Failure> {
         );
     }
     Ok(clean)
+}
+
+/// `text` as a Dovy string literal.
+fn literal(text: &str) -> String {
+    format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\"").replace('$', "\\$").replace('\n', "\\n"))
+}
+
+/// `text` without its comments, on one line.
+fn plain(text: &str) -> String {
+    let lines: Vec<&str> = text.lines().map(|l| l.split("//").next().unwrap_or("").trim()).collect();
+    lines.join(" ").trim().to_string()
+}
+
+/// The parts of `text` between commas outside brackets.
+fn parts(text: &str) -> Vec<String> {
+    let (mut out, mut depth) = (vec![String::new()], 0i32);
+    for c in text.chars() {
+        match c {
+            '(' | '<' | '[' => depth += 1,
+            ')' | '>' | ']' => depth -= 1,
+            _ => {}
+        }
+        if c == ',' && depth == 0 {
+            out.push(String::new());
+        } else if let Some(last) = out.last_mut() {
+            last.push(c);
+        }
+    }
+    out.iter().map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect()
+}
+
+fn list(items: &[String]) -> String {
+    format!("[{}]", items.iter().map(|i| literal(i)).collect::<Vec<_>>().join(", "))
+}
+
+/// The APIs of an API file as `ScriptApi` values, written in Dovy: what the
+/// host that wrote the file has, with nothing behind its functions.
+fn api_values(decls: &str) -> Vec<String> {
+    let parse = dovy_syntax::parse(decls);
+    let params = |d: &SyntaxNode| -> Vec<String> {
+        let all = d.children().find(|n| matches!(n.kind(), SyntaxKind::PARAM_LIST | SyntaxKind::HEADER));
+        let text = all.map(|l| plain(&l.text().to_string())).unwrap_or_default();
+        let inner = text.strip_prefix('(').and_then(|t| t.strip_suffix(')')).unwrap_or(&text);
+        parts(inner).iter().map(|p| p.trim_start_matches("pub ").to_string()).collect()
+    };
+    let mut types = String::new();
+    for d in parse.tree().decls() {
+        let Some(name) = name_of(&d) else { continue };
+        if d.kind() == SyntaxKind::VALUE_DECL {
+            types.push_str(&format!("\n        .record({}, {})", literal(&name), list(&params(&d))));
+        } else if d.kind() == SyntaxKind::ENUM_DECL {
+            let text = d.text().to_string();
+            let inner = text.split_once('{').and_then(|(_, t)| t.rsplit_once('}')).map_or("", |(t, _)| t);
+            // A case ends at a comma or at the end of its line.
+            let cases: Vec<String> = inner.lines().flat_map(|l| parts(&plain(l))).collect();
+            types.push_str(&format!("\n        .enumType({}, {})", literal(&name), list(&cases)));
+        }
+    }
+    let mut out = Vec::new();
+    for d in parse.tree().decls().filter(|d| d.kind() == SyntaxKind::TRAIT_DECL) {
+        let Some(name) = name_of(&d) else { continue };
+        let head = format!("// script: {name} ");
+        let version = decls.lines().find_map(|l| l.trim().strip_prefix(&head)?.trim().parse::<u32>().ok()).unwrap_or(1);
+        let mut api = format!("script.ScriptApi({}, version = {version}){types}", literal(&name));
+        let body = d.children().find(|n| n.kind() == SyntaxKind::BODY);
+        for f in body.iter().flat_map(|b| b.children()).filter_map(ast::FunDecl::cast) {
+            let Some(name) = f.name() else { continue };
+            let result = f.ret_type().map(|r| plain(&r.syntax().text().to_string())).unwrap_or_default();
+            let result = result.trim_start_matches(':').trim();
+            api.push_str(&format!(
+                "\n        .function({}, {}, {}) {{ c -> Err(\"no host answers\") }}",
+                literal(&name.text()),
+                list(&params(f.syntax())),
+                literal(if result.is_empty() { "Unit" } else { result })
+            ));
+        }
+        out.push(api);
+    }
+    out
+}
+
+/// `dovy build --script FILE`: the script checked, and built into a file a
+/// host with the same API loads with no compiler beside it (31.8).
+pub fn build(file: &Path, out: Option<&Path>) -> Result<PathBuf, crate::Failure> {
+    let text = std::fs::read_to_string(file).map_err(|e| format!("cannot read {}: {e}", file.display()))?;
+    let scratch = tempfile::tempdir().map_err(|e| format!("cannot make a folder: {e}"))?;
+    // The compiler's own report, with its excerpts.
+    crate::frontend(Some(file), scratch.path())?;
+    let folder = of(file)?.unwrap_or_else(|| Folder {
+        dir: file.parent().unwrap_or(Path::new("")).to_path_buf(),
+        allow: ["math", "text", "json", "time"].map(String::from).to_vec(),
+        ..Folder::default()
+    });
+    let full = std::fs::canonicalize(file).unwrap_or_else(|_| file.to_path_buf());
+    let root = std::fs::canonicalize(if folder.dir.as_os_str().is_empty() { Path::new(".") } else { &folder.dir })
+        .map_err(|e| format!("cannot read {}: {e}", folder.dir.display()))?;
+    let name = full.strip_prefix(&root).unwrap_or(&full).to_string_lossy().replace('\\', "/");
+    let target = out.map_or_else(|| file.with_extension("built"), Path::to_path_buf);
+    let source = scratch.path().join("script.txt");
+    let made = scratch.path().join("built.txt");
+    std::fs::write(&source, text).map_err(|e| format!("cannot write {}: {e}", source.display()))?;
+    let program = format!(
+        "import fs\nimport script\n\nfun main(): Int {{\n    let host = script.ScriptHost(apis = [{}], allow = script.Allow(packages = {}), root = {})\n    let text = fs.readText({}).ok() ?? fail(\"no source\")\n    match host.build({}, text) {{\n        Ok(t)  -> {{\n            _ = fs.writeText({}, t)\n        }}\n        Err(e) -> {{\n            printError(e.message)\n            return 1\n        }}\n    }}\n    host.close()\n    return 0\n}}\n",
+        api_values(&folder.decls).join(",\n    "),
+        list(&folder.allow),
+        literal(&root.to_string_lossy()),
+        literal(&source.to_string_lossy()),
+        literal(&name),
+        literal(&made.to_string_lossy()),
+    );
+    let main = scratch.path().join("build_script.dovy");
+    std::fs::write(&main, program).map_err(|e| format!("cannot write {}: {e}", main.display()))?;
+    let dovy = std::env::current_exe().map_err(|e| format!("cannot find dovy itself: {e}"))?;
+    let ran = std::process::Command::new(&dovy)
+        .arg("run")
+        .arg(&main)
+        .env("DOVY_SCRIPT_WORKER", &dovy)
+        .output()
+        .map_err(|e| format!("cannot start {}: {e}", dovy.display()))?;
+    if !ran.status.success() || !made.is_file() {
+        return Err(String::from_utf8_lossy(&ran.stderr).trim_end().to_string().into());
+    }
+    std::fs::copy(&made, &target).map_err(|e| format!("cannot write {}: {e}", target.display()))?;
+    Ok(target)
 }

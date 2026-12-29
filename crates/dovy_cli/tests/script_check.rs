@@ -141,3 +141,47 @@ fn the_script_worker_is_confined() {
         assert!(!outside.exists());
     }
 }
+
+/// An API whose functions take and give values of any type, as the ones of
+/// `dovy serve` do, and a script built from the folder that a program loads
+/// with no compiler beside it (31.8).
+#[test]
+fn a_script_is_built_and_loaded_without_a_compiler() {
+    let dir = tempfile::tempdir().unwrap();
+    let rules = dir.path().join("rules");
+    std::fs::create_dir_all(rules.join("lib")).unwrap();
+    let write = |name: &str, text: &str| std::fs::write(dir.path().join(name), text).unwrap();
+    write(
+        "rules/crm-v2.dovyi",
+        "// The `crm` API.\n// script: crm 2\n\npub enum Stage { Won, Lost(why: String, days: Int) }\npub value Deal(pub id: String, pub amount: Int, pub stage: Stage)\n\n/// What rules may do.\npub trait crm {\n    /// The deal, or null.\n    fun deal(id: String): Deal?\n    fun tag(id: String, label: Any?)\n    fun pick(all: List<Any?>): List<Map<String, Any?>>\n}\n",
+    );
+    write("rules/script.toml", "[script]\napi = \"crm-v2.dovyi\"\nallow = [\"text\"]\n");
+    write("rules/lib/size.dovy", "fun big(n: Int): Bool = n > 50\n");
+    write(
+        "rules/big.dovy",
+        "import crm\nimport text\nimport \"lib/size.dovy\"\n\nfun onDeal(id: String): String {\n    let d = crm.deal(id) ?? return \"none\"\n    if big(d.amount) {\n        crm.tag(d.id, text.slug(\"Very Big\"))\n    }\n    return \"${d.stage} ${crm.pick([1, \"a\", null]).count}\"\n}\n",
+    );
+    let (ok, out, err) = check(&rules);
+    assert!(ok && err.is_empty(), "{out}{err}");
+    let dovy = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_dovy")).args(args).current_dir(dir.path()).output().unwrap();
+        let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+        (out.status.success(), text(&out.stdout), text(&out.stderr))
+    };
+    let (ok, _, err) = dovy(&["build", "--script", "rules/big.dovy"]);
+    assert!(ok, "{err}");
+    assert!(err.contains("Built rules/big.built"), "{err}");
+    write(
+        "host.dovy",
+        "import script.{ScriptHost, ScriptApi, ScriptValue, Allow}\n\nfun main() {\n    let api = ScriptApi(\"crm\", version = 2)\n        .enumType(\"Stage\", [\"Won\", \"Lost(why: String, days: Int)\"])\n        .record(\"Deal\", [\"id: String\", \"amount: Int\", \"stage: Stage\"])\n        .function(\"deal\", [\"id: String\"], \"Deal?\") { c -> Ok(ScriptValue.record(\"Deal\", [\"id\": c.args[0], \"amount\": ScriptValue.int(70), \"stage\": ScriptValue.variant(\"Stage\", \"Won\")])) }\n        .function(\"tag\", [\"id: String\", \"label: Any?\"]) { c ->\n            print(\"tag ${c.args[1].show()}\")\n            Ok(ScriptValue.Null)\n        }\n        .function(\"pick\", [\"all: List<Any?>\"], \"List<Map<String, Any?>>\") { c -> Ok(c.args[0]) }\n    let host = ScriptHost(api = api, allow = Allow(packages = [\"text\"]), sources = false, dovy = \"/no/such/program\")\n    match host.load(\"rules/big.built\") {\n        Ok(s)  -> print(s.call(\"onDeal\", [ScriptValue.text(\"a\")]).ok()?.show() ?? \"failed\")\n        Err(e) -> print(e.message)\n    }\n}\n"
+            .replace("Ok(c.args[0]) }\n    let host", "Ok(ScriptValue.list([ScriptValue.map([\"n\": ScriptValue.int((c.args[0].asList() ?? []).count)])])) }\n    let host")
+            .as_str(),
+    );
+    let (ok, out, err) = dovy(&["run", "host.dovy"]);
+    assert!(ok, "{err}");
+    assert_eq!(out, "tag very-big\nWon 1\n", "{err}");
+    write("rules/big.dovy", "import crm\nfun f(): Int = crm.deals()\n");
+    let (ok, _, err) = dovy(&["build", "--script", "rules/big.dovy", "-o", "x.built"]);
+    assert!(!ok && err.contains("rules/big.dovy:2"), "{err}");
+    assert!(!dir.path().join("x.built").exists());
+}

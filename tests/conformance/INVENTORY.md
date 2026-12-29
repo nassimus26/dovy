@@ -339,7 +339,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 31.5 The sandbox | run/script_host.dovy, run/script_net.dovy |
 | 31.6 Hot reload | run/script_host.dovy |
 | 31.7 Tools for script writers | run/script_complete.dovy |
-| 31.8 Faster scripts built ahead of time | none |
+| 31.8 Faster scripts built ahead of time | run/script_built.dovy |
 | 31.9 Performance and size targets | none |
 | 31.10 How it is built | run/script_cache.dovy, run/script_compact_code.dovy, run/script_crossing.dovy, run/script_fast.dovy, run/script_full.dovy, run/script_machine.dovy |
 | 31.11 Shared hosting: `dovy serve` | none |
