@@ -217,10 +217,13 @@ function loadCountries(?string $from = null): int {
     @set_time_limit(300);
     $file = $from;
     if ($file === null) {
-        $file = statsDir() . '/countries.csv.gz';
+        // In the system's own temporary folder: the site's host has little room left.
+        $file = tempnam(sys_get_temp_dir(), 'dovy');
+        if ($file === false) throw new RuntimeException('Cannot write the country list');
         $got = false;
         foreach ([time(), strtotime('first day of last month')] as $when) {
             $got = httpGet('https://download.db-ip.com/free/dbip-country-lite-' . gmdate('Y-m', $when) . '.csv.gz', $file, 120);
+            clearstatcache();
             if ($got !== false && filesize($file) > 100000) break;
             $got = false;
         }
