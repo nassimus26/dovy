@@ -1,0 +1,605 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Roles, owners and rights (db/docs/user-rights.md): each way to read or
+// change data, tried by a role that was not given the right and by one that
+// was.
+
+import dovydb.*
+import dovydb_documents
+import json
+
+// A session as the server makes it: `root` is the user it was started with.
+fun user(db: Database, role: String): Session = Session(db, role = role, users = ["root"])
+
+// A database with a table `notes` of root's, and the roles `reader`, who may
+// only read it, `writer`, who may read and change it, and `other`.
+fun notes(name: String): (Database, Session) {
+    let db = open(name)
+    let root = user(db, "root")
+    ok(root, "create table notes (id serial primary key, body text not null, rank int default 1)")
+    ok(root, "insert into notes (body) values ('one'), ('two')")
+    for r in ["reader", "writer", "other"] {
+        ok(root, "create role $r login password 'secret'")
+    }
+    ok(root, "grant select on notes to reader")
+    ok(root, "grant select, insert, update, delete on table notes to writer")
+    return (db, root)
+}
+
+test "a role that may only read a table" {
+    let (db, _) = notes("rights-reader")
+    let s = user(db, "reader")
+    assert q(s, "select id, body from notes order by id") == ["1|one", "2|two"]
+    assert q(s, "select n.body from notes n join notes m on m.id = n.id where n.id = 2") == ["two"]
+    assert q(s, "select count(*) from notes") == ["2"]
+    for text in ["insert into notes (body) values ('x')", "update notes set body = 'x' where id = 1", "delete from notes", "truncate notes",
+        "drop table notes", "drop table if exists notes", "alter table notes add column x int", "alter table notes drop column rank", "alter table notes alter column body drop not null",
+        "alter table notes set storage columns", "alter table notes set history = on", "alter table notes set (expire_after = '1 day')",
+        "create index ranks on notes (rank)", "create unique index bodies on notes (body)", "lock table notes", "select * from notes for update",
+        "alter table notes set replicas = 3", "alter table notes set node_group = 'g'", "alter table notes owner to reader",
+        "create table mine (id int)", "create view v as select * from notes", "create sequence s", "grant select on notes to other", "revoke select on notes from writer",
+        "create role x", "drop role other", "alter role other superuser", "alter role reader superuser", "alter role other password 'x'", "grant writer to reader",
+        "select nextval('notes_id_seq')", "select setval('notes_id_seq', 1)", "select currval('notes_id_seq')", "drop sequence notes_id_seq",
+        "create publication p version 1 as select id, body from notes", "create replication r to 'postgresql://x/y' into t", "drop publication p version 1",
+        "select * from dovy_replications"] {
+        assert code(s, text) == "42501", "$text: ${code(s, text)}"
+    }
+    ok(s, "lock table notes in access share mode")
+    // Its own password, as in PostgreSQL.
+    ok(s, "alter role reader password 'new'")
+    assert q(s, "select count(*) from notes") == ["2"]
+    // Nothing is said of a table it may not read.
+    let o = user(db, "other")
+    assert code(o, "select * from notes") == "42501"
+    assert code(o, "select 1 from notes") == "42501"
+    assert code(o, "select r.id from notes r join notes m on m.id = r.id") == "42501"
+    assert code(o, "select * from missing") == "42P01"
+    db.close()
+}
+
+test "a role that may change a table" {
+    let (db, root) = notes("rights-writer")
+    let s = user(db, "writer")
+    // The sequence of the serial column needs no right of its own.
+    assert q(s, "insert into notes (body) values ('three') returning id, body") == ["3|three"]
+    ok(s, "update notes set rank = rank + 1 where body = 'three'")
+    ok(s, "insert into notes (id, body) values (3, 'again') on conflict (id) do update set body = excluded.body")
+    ok(s, "delete from notes where id = 1")
+    assert q(s, "select id, body, rank from notes order by id") == ["2|two|1", "3|again|2"]
+    assert code(s, "truncate notes") == "42501"
+    assert code(s, "drop table notes") == "42501"
+    // Reading back what is written needs the right to read.
+    ok(root, "revoke select on notes from writer")
+    ok(s, "insert into notes (body) values ('four')")
+    ok(s, "update notes set rank = 0")
+    assert code(s, "insert into notes (body) values ('x') returning id") == "42501"
+    assert code(s, "update notes set rank = 5 where body = 'four'") == "42501"
+    assert code(s, "update notes set rank = rank + 1") == "42501"
+    assert code(s, "delete from notes where id = 1") == "42501"
+    assert code(s, "insert into notes (id, body) values (3, 'x') on conflict (id) do update set body = 'y'") == "42501"
+    ok(root, "revoke update on notes from writer")
+    ok(root, "grant select on notes to writer")
+    assert code(s, "insert into notes (id, body) values (3, 'x') on conflict (id) do update set body = 'y'") == "42501"
+    ok(s, "insert into notes (id, body) values (3, 'x') on conflict (id) do nothing")
+    assert code(s, "select * from notes for update") == "42501"
+    ok(root, "grant truncate on notes to writer")
+    ok(s, "truncate notes")
+    db.close()
+}
+
+test "rights hold from their commit, in blocks and in sessions already open" {
+    let (db, root) = notes("rights-when")
+    let s = user(db, "reader")
+    let byKey = parse("select body from notes where id = 1").ok() ?? fail("parse")
+    for _ in 0..<3 {
+        assert s.run(byKey).ok()?.rows?.count == 1
+    }
+    ok(root, "begin")
+    ok(root, "revoke select on notes from reader")
+    // Not committed: seen by its own transaction only.
+    assert q(s, "select count(*) from notes") == ["2"]
+    ok(root, "commit")
+    assert code(s, "select count(*) from notes") == "42501"
+    assert s.run(byKey).err()?.code == "42501"
+    ok(root, "grant select on notes to public")
+    assert s.run(byKey).ok()?.rows?.count == 1
+    // A failed check fails its block.
+    ok(s, "begin")
+    assert code(s, "delete from notes") == "42501"
+    assert code(s, "select 1") == "25P02"
+    ok(s, "rollback")
+    // Every level of isolation.
+    for level in ["read committed", "repeatable read", "serializable"] {
+        ok(s, "begin isolation level $level")
+        assert q(s, "select count(*) from notes") == ["2"]
+        assert code(s, "delete from notes") == "42501"
+        ok(s, "rollback")
+    }
+    // A rolled back grant gives nothing.
+    ok(root, "begin")
+    ok(root, "grant delete on notes to reader")
+    ok(root, "rollback")
+    assert code(s, "delete from notes") == "42501"
+    // A table made again under the name is a new one.
+    ok(root, "drop table notes")
+    ok(root, "create table notes (id int primary key, body text)")
+    assert code(s, "select * from notes") == "42501"
+    assert q(root, "select object, role, rights from dovy_grants where object = 'notes'") == ["notes|root|OWNER"]
+    db.close()
+}
+
+test "a write that waited for a lock is checked again" {
+    let (db, root) = notes("rights-wait")
+    let s = user(db, "writer")
+    ok(root, "begin")
+    ok(root, "lock table notes")
+    ok(root, "revoke insert on notes from writer")
+    let waiting = async { code(user(db, "writer"), "insert into notes (body) values ('late')") }
+    sleep(50ms)
+    ok(root, "commit")
+    let got = await waiting
+    assert got == "42501"
+    assert q(s, "select count(*) from notes") == ["2"]
+    db.close()
+}
+
+test "owners" {
+    let (db, root) = notes("rights-owners")
+    let w = user(db, "writer")
+    assert code(w, "create table mine (id serial primary key, note int references notes)") == "42501"
+    ok(root, "grant create on schema public to writer")
+    // A foreign key tells which rows its table has.
+    assert code(w, "create table mine (id serial primary key, note int references notes)") == "42501"
+    ok(root, "grant references on notes to writer")
+    ok(w, "create table mine (id serial primary key, note int references notes)")
+    ok(w, "insert into mine (note) values (1)")
+    ok(w, "alter table mine add column label text default 'x'")
+    ok(w, "create index labels on mine (label)")
+    ok(w, "grant select on mine to other")
+    let o = user(db, "other")
+    assert q(o, "select id, note, label from mine") == ["1|1|x"]
+    for text in ["insert into mine (note) values (1)", "drop index labels", "drop table mine", "alter table mine owner to other", "grant insert on mine to other", "revoke select on mine from other"] {
+        assert code(o, text) == "42501", text
+    }
+    // Names that would lie inside another object's.
+    assert code(w, "create table \"notes/x\" (id int)") == "42602"
+    for text in ["create table \"role:x\" (id int)", "create sequence \"rights:notes\"", "create view \"constraints:notes\" as select 1 as a"] {
+        assert code(w, text) == "42939", text
+        assert code(root, text) == "42939", text
+    }
+    for text in ["create index \"role:bob\" on mine (note)", "create index \"rights:future\" on mine (note)"] {
+        assert code(w, text) == "42939", text
+        assert code(root, text) == "42939", text
+    }
+    // To another role: only by who can act as it, or a superuser.
+    assert code(w, "alter table mine owner to other") == "42501"
+    ok(root, "alter table mine owner to other")
+    assert code(w, "drop table mine") == "42501"
+    ok(o, "insert into mine (note) values (2)")
+    assert q(o, "select nextval('mine_id_seq')") == ["3"]
+    ok(o, "drop index labels")
+    // A role that owns something, or has rights, stays.
+    assert code(root, "drop role other") == "2BP01"
+    ok(o, "drop table mine")
+    ok(root, "drop role other")
+    assert code(root, "drop role writer") == "2BP01"
+    assert code(o, "select 1") == "28000"
+    // The owner reads and writes without any grant.
+    ok(root, "revoke all on notes from writer")
+    ok(root, "alter table notes owner to writer")
+    ok(w, "insert into notes (body) values ('own')")
+    ok(w, "truncate notes")
+    ok(w, "drop table notes")
+    db.close()
+}
+
+test "groups, public and the predefined roles" {
+    let (db, root) = notes("rights-groups")
+    let o = user(db, "other")
+    ok(root, "create role staff")
+    ok(root, "create role people in role staff")
+    ok(root, "grant people to other")
+    assert code(o, "select * from notes") == "42501"
+    ok(root, "grant select on notes to staff")
+    assert q(o, "select count(*) from notes") == ["2"]
+    assert code(root, "grant other to staff") == "0LP01"
+    assert code(root, "grant other to other") == "0LP01"
+    ok(root, "revoke people from other")
+    assert code(o, "select * from notes") == "42501"
+    ok(root, "grant pg_read_all_data to other")
+    assert q(o, "select count(*) from notes") == ["2"]
+    assert code(o, "delete from notes") == "42501"
+    ok(root, "grant pg_write_all_data to other")
+    ok(o, "insert into notes (body) values ('x')")
+    assert code(o, "drop table notes") == "42501"
+    // `superuser` is not inherited.
+    ok(root, "create role boss superuser")
+    ok(root, "revoke pg_read_all_data, pg_write_all_data from other")
+    ok(root, "grant boss to other")
+    assert code(o, "select * from notes") == "42501"
+    assert code(root, "grant nobody to other") == "42704"
+    assert code(root, "grant select on notes to nobody") == "42704"
+    assert code(root, "create role other") == "42710"
+    assert code(root, "create role root") == "42710"
+    for name in ["public", "none", "pg_x", "\"a,b\"", "\"\""] {
+        assert code(root, "create role $name") != "ok", name
+    }
+    ok(root, "drop role if exists nobody, people")
+    assert code(root, "drop role nobody") == "42704"
+    assert code(root, "drop role root") == "55006"
+    assert q(root, "select name, superuser, login, member_of from dovy_roles order by name") ==
+        ["boss|t|f|", "other|f|t|boss", "reader|f|t|", "root|t|t|", "staff|f|f|", "writer|f|t|"]
+    db.close()
+}
+
+test "set role" {
+    let (db, root) = notes("rights-set-role")
+    ok(root, "set role reader")
+    assert q(root, "select current_user, session_user") == ["reader|root"]
+    assert q(root, "show is_superuser") == ["off"]
+    assert code(root, "delete from notes") == "42501"
+    ok(root, "reset all")
+    assert code(root, "delete from notes") == "42501"
+    ok(root, "reset role")
+    assert q(root, "show is_superuser") == ["on"]
+    ok(root, "begin")
+    ok(root, "set local role reader")
+    assert code(root, "delete from notes") == "42501"
+    ok(root, "rollback")
+    ok(root, "delete from notes where id = 1")
+    let s = user(db, "reader")
+    assert code(s, "set role writer") == "42501"
+    assert code(s, "set role root") == "42501"
+    assert code(s, "set session authorization root") == "0A000"
+    ok(root, "grant writer to reader")
+    ok(s, "set role writer")
+    ok(s, "insert into notes (body) values ('as writer')")
+    ok(s, "set role none")
+    // A program's own session may try a role on, and has every right without.
+    let p = Session(db)
+    ok(p, "set role reader")
+    ok(root, "revoke writer from reader")
+    assert code(p, "delete from notes") == "42501"
+    ok(p, "set role none")
+    ok(p, "delete from notes")
+    db.close()
+}
+
+test "views read with their owner's rights" {
+    let (db, root) = notes("rights-views")
+    let o = user(db, "other")
+    ok(root, "create view good as select id, body from notes where rank < 10")
+    ok(root, "create view outer_good as select body from good")
+    ok(root, "create materialized view kept as select body from notes")
+    assert code(o, "select * from good") == "42501"
+    ok(root, "grant select on good to other")
+    assert q(o, "select count(*) from good") == ["2"]
+    assert code(o, "select * from notes") == "42501"
+    assert code(o, "select g.id from good g join notes n on n.id = g.id") == "42501"
+    assert code(o, "select * from outer_good") == "42501"
+    assert code(o, "update good set body = 'x' where id = 1") == "42501"
+    ok(root, "grant update on good to other")
+    ok(o, "update good set body = 'x' where id = 1")
+    assert code(o, "insert into good (body) values ('y')") == "42501"
+    assert code(o, "delete from good") == "42501"
+    assert code(o, "refresh materialized view kept") == "42501"
+    assert code(o, "drop materialized view kept") == "42501"
+    assert code(o, "drop view good") == "42501"
+    assert code(o, "create or replace view good as select 1 as a") != "ok"
+    // A role's view shows no more than the role may read, and shows it as
+    // long as the role may.
+    ok(root, "grant create on schema public to reader")
+    let r = user(db, "reader")
+    ok(r, "create view theirs as select body from notes")
+    ok(r, "grant select, delete on theirs to other")
+    assert q(o, "select count(*) from theirs") == ["2"]
+    assert code(o, "delete from theirs") == "42501"
+    ok(root, "revoke select on notes from reader")
+    assert code(o, "select * from theirs") == "42501"
+    assert code(r, "select * from theirs") == "42501"
+    assert q(o, "select count(*) from good") == ["2"]
+    ok(root, "alter view theirs owner to writer")
+    assert q(o, "select count(*) from theirs") == ["2"]
+    db.close()
+}
+
+test "history, documents, queues, counters and sequences" {
+    let (db, root) = notes("rights-models")
+    let o = user(db, "other")
+    ok(root, "alter table notes set history = on")
+    for text in ["select * from dovy_history('notes')", "select * from notes for system_time all", "select * from dovy_as_of('notes', 1)"] {
+        assert code(o, text) == "42501", text
+        assert code(user(db, "reader"), text) == "ok", text
+    }
+    let t = db.begin()
+    let docs = dovydb_documents.createCollection(Catalog(modelsOf([])), t, "docs").ok() ?? fail("collection")
+    _ = docs.insert(t, json.parse("{\"_id\": \"a\", \"x\": 1}").ok() ?? fail("json"))
+    _ = t.commit()
+    assert code(o, "select * from docs") == "42501"
+    assert code(o, "insert into docs (doc) values ('{}')") == "42501"
+    ok(root, "grant select on docs to other")
+    assert q(o, "select id from docs") == ["a"]
+    assert code(o, "insert into docs (doc) values ('{}')") == "42501"
+    // Queues.
+    let steps = ["select id from queue_add('mail', 'send', '{}')", "select id from queue_claim('mail', 30, 1)", "select * from queue_stats('mail')",
+        "select id from queue_add('mail', 'send', '{}') where id <> ''", "select due from queue_wait('mail', 0)"]
+    for text in steps {
+        assert code(o, text) == "42501", text
+    }
+    ok(root, "grant insert on queue mail to other")
+    ok(o, steps[0])
+    assert code(o, steps[1]) == "42501"
+    ok(root, "grant select, update on all queues to other")
+    ok(o, steps[1])
+    ok(o, steps[2])
+    ok(root, "grant insert on queue 'a b' to other")
+    ok(o, "select id from queue_add('a b', 'send', '{}')")
+    assert code(o, "select id from queue_add('bills', 'send', '{}')") == "42501"
+    // Counters.
+    for text in ["select counter_add('hits')", "select counter_get('hits')", "select counter_get('hits') + 0"] {
+        assert code(o, text) == "42501", text
+    }
+    ok(root, "select counter_add('hits', 2), counter_add('secret', 3)")
+    ok(root, "grant update on counter hits to other")
+    ok(o, "select counter_add('hits')")
+    assert code(o, "select counter_get('hits')") == "42501"
+    ok(root, "grant select on counter hits to other")
+    assert q(o, "select counter_get('hits')") == ["3"]
+    assert q(o, "select name, value from counters()") == ["hits|3"]
+    // Sequences.
+    ok(root, "create sequence tickets")
+    assert code(o, "select nextval('tickets')") == "42501"
+    ok(root, "grant usage on sequence tickets to other")
+    assert q(o, "select nextval('tickets')") == ["1"]
+    assert q(o, "select currval('tickets')") == ["1"]
+    assert code(o, "select setval('tickets', 9)") == "42501"
+    ok(root, "grant update on all sequences in schema public to other")
+    ok(o, "select setval('tickets', 9)")
+    // Each in a value of a statement too.
+    ok(root, "grant insert on notes to other")
+    assert code(o, "insert into notes (body, rank) values ('x', counter_get('secret'))") == "42501"
+    db.close()
+}
+
+test "the rows that foreign keys change need no right of their own" {
+    let (db, root) = notes("rights-cascade")
+    ok(root, "create table tags (note int references notes on delete cascade, tag text)")
+    ok(root, "insert into tags values (1, 'a')")
+    let w = user(db, "writer")
+    ok(w, "delete from notes where id = 1")
+    assert code(w, "select * from tags") == "42501"
+    assert q(root, "select count(*) from tags") == ["0"]
+    db.close()
+}
+
+test "live queries" {
+    let (db, root) = notes("rights-live")
+    let o = user(db, "other")
+    let text = "select id, body from notes where rank = 1"
+    assert o.live(text).err()?.code == "42501"
+    assert o.liveAggregate("select count(*) from notes").err()?.code == "42501"
+    let r = user(db, "reader")
+    let live = r.live(text).ok() ?? fail("live")
+    assert r.mayStillRead(text) is Ok
+    ok(root, "revoke select on notes from reader")
+    assert r.mayStillRead(text).err()?.code == "42501"
+    live.close()
+    db.close()
+}
+
+test "current_user in defaults, checks and views" {
+    let (db, root) = notes("rights-user")
+    ok(root, "create table log (id serial primary key, who text default current_user, what text, check (who = current_user))")
+    ok(root, "create view my_log as select id, who, what from log where who = current_user")
+    ok(root, "grant select, insert on log to reader, writer")
+    ok(root, "grant select on my_log to public")
+    ok(user(db, "reader"), "insert into log (what) values ('r')")
+    ok(user(db, "writer"), "insert into log (what) values ('w')")
+    assert code(user(db, "reader"), "insert into log (who, what) values ('writer', 'x')") == "23514"
+    assert q(user(db, "reader"), "select who, what from my_log") == ["reader|r"]
+    assert q(user(db, "writer"), "select who, what from my_log") == ["writer|w"]
+    assert q(user(db, "other"), "select count(*) from my_log") == ["0"]
+    assert q(Session(db), "select current_user") == ["dovy"]
+    db.close()
+}
+
+test "drop index drops indexes only" {
+    let db = open("rights-drop-index")
+    let s = Session(db)
+    ok(s, "create table t (id int primary key, a int)")
+    ok(s, "create index by_a on t (a)")
+    assert code(s, "drop index t") == "42809"
+    assert code(s, "drop index if exists t") == "42809"
+    ok(s, "drop index by_a")
+    assert q(s, "select count(*) from t") == ["0"]
+    db.close()
+}
+
+test "a database made before there were roles" {
+    let db = open("rights-before")
+    let p = Session(db)
+    ok(p, "create table old (id serial primary key, a text)")
+    ok(p, "insert into old (a) values ('x')")
+    // The users of its server keep every right, until the database says
+    // otherwise.
+    let ada = Session(db, role = "ada", users = ["ada", "bob"])
+    let bob = Session(db, role = "bob", users = ["ada", "bob"])
+    ok(ada, "insert into old (a) values ('y')")
+    ok(bob, "alter table old add column b int")
+    assert code(ada, "alter role bob password 'x'") == "55006"
+    ok(ada, "alter role bob nosuperuser")
+    assert code(bob, "select * from old") == "42501"
+    ok(ada, "grant select, insert on old to bob")
+    ok(bob, "insert into old (a) values ('z')")
+    assert q(bob, "select id, a from old order by id") == ["1|x", "2|y", "3|z"]
+    assert code(bob, "drop table old") == "42501"
+    // A server that lets anyone in: every right for who the database does
+    // not know.
+    let any = Session(db, role = "eve", trusted = true)
+    ok(any, "select * from old")
+    assert code(Session(db, role = "bob", trusted = true), "drop table old") == "42501"
+    // Not on a server with users.
+    assert code(Session(db, role = "eve", users = ["ada"]), "select 1") == "28000"
+    db.close()
+}
+
+test "what the statements of roles refuse" {
+    let (db, root) = notes("rights-refuse")
+    for (text, want) in [("grant select (id) on notes to reader", "0A000"), ("grant select on notes to reader with grant option", "0A000"),
+        ("revoke grant option for select on notes from reader", "0A000"), ("create role x createrole", "0A000"), ("create role x valid until '2030-01-01'", "0A000"),
+        ("grant usage on notes to reader", "0LP01"), ("grant fly on notes to reader", "42601"), ("grant select on missing to reader", "42P01"), ("grant select on sequence notes to reader", "42809"),
+        ("alter role nobody superuser", "42704"), ("create role x password ''", "22023"), ("revoke usage on schema public from reader", "0A000"), ("grant select on all tables in schema other to reader", "3F000"),
+        ("alter table notes owner to nobody", "42704"), ("alter role root password 'x'", "55006")] {
+        assert code(root, text) == want, "$text: ${code(root, text)}"
+    }
+    for text in ["grant connect on database dovy to reader", "grant usage on schema public to reader", "create user pat with encrypted password 'x' nosuperuser nocreatedb nocreaterole inherit",
+        "create role old_pat password 'SCRAM-SHA-256\$4096:c2FsdA==\$${encodeBase64(Bytes.of((0..<32).toList().map({ u8(it) })))}:${encodeBase64(Bytes.of((0..<32).toList().map({ u8(it) })))}'",
+        "alter role pat password null", "grant all privileges on all tables in schema public to pat", "revoke all on all tables in schema public from pat cascade", "drop user pat"] {
+        assert code(root, text) == "ok", "$text: ${code(root, text)}"
+    }
+    db.close()
+}
+
+test "what a statement shows before it runs" {
+    let (db, _) = notes("rights-describe")
+    let o = user(db, "other")
+    for text in ["select * from notes", "insert into notes (body) values (\$1)", "update notes set body = \$1", "delete from notes"] {
+        let s = parse(text).ok() ?? fail("parse")
+        assert o.describe(s).err()?.code == "42501", text
+        assert user(db, "writer").describe(s) is Ok, text
+    }
+    db.close()
+}
+
+test "a table made again under a name shows nothing of the one before" {
+    let (db, root) = notes("rights-again")
+    ok(root, "grant create on schema public to writer")
+    ok(root, "alter table notes set history = on")
+    ok(root, "update notes set body = 'secret' where id = 1")
+    ok(root, "drop table notes")
+    let w = user(db, "writer")
+    ok(w, "create table notes (id int primary key, body text)")
+    ok(w, "insert into notes values (1, 'new')")
+    ok(w, "alter table notes set history = on")
+    assert q(w, "select body from notes for system_time all") == ["new"]
+    ok(w, "update notes set body = 'newer'")
+    assert q(w, "select body from notes for system_time all order by body") == ["new", "newer"]
+    ok(w, "drop table notes")
+    ok(root, "create table notes (id int primary key, body text)")
+    ok(root, "alter table notes set history = on")
+    assert q(root, "select body from dovy_history('notes')") == []
+    assert code(w, "create table \"notes~1\" (id int)") == "42602"
+    db.close()
+}
+
+test "a role is not dropped under a transaction that writes about it" {
+    let (db, root) = notes("rights-drop-race")
+    ok(root, "grant create on schema public to reader")
+    // The view of an open transaction, whose owner is dropped meanwhile.
+    let s = user(db, "reader")
+    ok(s, "begin")
+    ok(s, "create view v as select * from notes")
+    ok(s, "grant select on v to other")
+    ok(root, "revoke select on notes from reader")
+    ok(root, "revoke create on schema public from reader")
+    ok(root, "set lock_timeout = '100ms'")
+    assert code(root, "drop role reader") == "55P03"
+    ok(s, "commit")
+    assert code(root, "drop role reader") == "2BP01"
+    assert code(user(db, "other"), "select * from v") == "42501"
+    // A right given in an open transaction.
+    ok(root, "create role tmp")
+    let w = user(db, "root")
+    ok(w, "begin")
+    ok(w, "grant select on notes to tmp")
+    assert code(root, "drop role tmp") == "55P03"
+    ok(w, "rollback")
+    ok(root, "drop role tmp")
+    // With a snapshot from before the drop.
+    ok(root, "create role tmp")
+    ok(w, "begin isolation level repeatable read")
+    assert q(w, "select count(*) from notes") == ["2"]
+    ok(root, "drop role tmp")
+    assert code(w, "grant select on notes to tmp") == "40001"
+    ok(w, "rollback")
+    ok(w, "begin isolation level repeatable read")
+    assert code(w, "drop role other") == "25001"
+    ok(w, "rollback")
+    db.close()
+}
+
+test "a materialized view is refreshed with its owner's rights" {
+    let (db, root) = notes("rights-refresh")
+    ok(root, "grant create on schema public to reader")
+    let s = user(db, "reader")
+    ok(s, "create materialized view m as select body from notes")
+    ok(s, "create view v as select body from notes")
+    ok(root, "create view outer_v as select * from v")
+    ok(root, "grant select on outer_v to other")
+    ok(root, "refresh materialized view m")
+    assert q(user(db, "other"), "select count(*) from outer_v") == ["2"]
+    ok(root, "revoke select on notes from reader")
+    ok(root, "insert into notes (body) values ('hidden')")
+    assert code(root, "refresh materialized view m") == "42501"
+    assert code(Session(db), "refresh materialized view m") == "42501"
+    assert q(s, "select count(*) from m") == ["2"]
+    // Nor is it read through a view of a superuser's.
+    assert code(user(db, "other"), "select * from outer_v") == "42501"
+    // Another owner needs the right to create too.
+    ok(root, "create role team")
+    ok(root, "grant team to reader")
+    assert code(s, "alter table m owner to team") == "42501"
+    for n in ["current_user", "session_user", "user"] {
+        assert code(root, "create role \"$n\"") == "42939", n
+    }
+    db.close()
+}
+
+test "an owner the database does not hold" {
+    let (db, root) = notes("rights-lost-owner")
+    // A user the server was started with, and later was not.
+    ok(root, "create view v as select body from notes")
+    ok(root, "grant select on v to other")
+    let later = Session(db, role = "other", users = ["admin"])
+    assert q(later, "select count(*) from v") == ["2"]
+    // Any other name has no right.
+    let t = db.begin(Isolation.ReadCommitted)
+    assert Catalog([RightsDefs()]).redefine(t, "rights:v", "owner\tghost\t0\ngrant\tother\t1".bytes()) is Ok
+    assert t.commit() is Ok
+    assert code(user(db, "other"), "select * from v") == "42501"
+    db.close()
+}
+
+test "a table's rights go with it" {
+    let (db, root) = notes("rights-orphan")
+    let t = db.begin(Isolation.ReadCommitted)
+    assert Catalog([RightsDefs()]).create(t, "rights:later", "rights", "owner\t\t0\ngrant\tother\t1".bytes()) is Ok
+    assert t.commit() is Ok
+    ok(Session(db), "create table later (id int)")
+    assert code(user(db, "other"), "select * from later") == "42501"
+    ok(root, "alter table notes set history = on")
+    let o = user(db, "other")
+    match parse("select * from dovy_history('notes')") {
+        Ok(p) -> {
+            assert o.describe(p).err()?.code == "42501"
+            assert user(db, "reader").describe(p) is Ok
+        }
+        Err(e) -> fail(e.message)
+    }
+    db.close()
+}
+
+test "a backup keeps the roles and their rights" {
+    let dir = ".dovy-build/rights-backup-${__wallNanos()}"
+    let (db, _) = notes("rights-backup")
+    assert db.backup("$dir/full") is Ok
+    db.close()
+    assert restoreBackup("$dir/full", "$dir/restored") is Ok
+    let back = Database.open("$dir/restored").ok() ?? fail("does not open")
+    let s = user(back, "reader")
+    assert q(s, "select count(*) from notes") == ["2"]
+    assert code(s, "delete from notes") == "42501"
+    assert code(user(back, "other"), "select * from notes") == "42501"
+    back.close()
+}

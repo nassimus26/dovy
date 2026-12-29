@@ -59,6 +59,13 @@ set constraints all | c, ... deferred | immediate
 set [session | local] name = | to value
 set transaction isolation level <level>
 set session characteristics as transaction isolation level <level>
+create | alter role | user | group r [with] [no]superuser | [no]login | [no]replication | password 'p' | null | in role r, ...
+drop role | user | group [if exists] r, ...
+grant right, ... on [table | sequence | queue | counter] o, ... | all tables | sequences in schema public
+  | all queues | counters | schema public to r | public, ...        -- revoke ... from
+grant r, ... to r, ...                                               -- revoke ... from
+alter table | view | sequence o owner to r
+set [local] role r | none
 reset name | all
 show name | all | transaction isolation level
 
@@ -72,6 +79,8 @@ Outside `begin ... commit`, each statement (over the wire, each `Sync`) runs in 
 A filter that sets every column of a primary key or unique constraint equal to a value reads that one row through the key, whatever else the filter holds; a filter on a column with an index reads through the index; any other filter scans the table.
 
 `expire_after` and `expire_at` make the rows of a table expire: see [Queues, expiry and counters](queues-expiry-counters.md#rows-that-expire).
+
+A role may do what it was granted, and `42501` answers the rest: the rights, and the views `dovy_roles` and `dovy_grants`, are in [Users and their rights](user-rights.md).
 
 `create replication` keeps a table of another database equal to a query over this one; its options, the `dovy_replications` view and its guarantees are in [Replicating between databases](cross-database-replication.md).
 
@@ -146,7 +155,7 @@ A document collection reads as a relation `(id text, doc text)`. `insert into pe
 
 ## Errors
 
-Errors carry PostgreSQL's SQLSTATE codes: `42601` syntax error, `42P01` undefined object, `42P07` duplicate object, `42703` undefined column, `42883` undefined function, `22023` invalid parameter value, `0A000` feature not supported, `23502` not null, `23503` foreign key, `23505` unique, `23514` check, `42830` invalid foreign key, `2BP01` dependent objects, `428C9` generated always, `42710` duplicate constraint, and the transaction codes listed in [Transactions](transactions.md#errors).
+Errors carry PostgreSQL's SQLSTATE codes: `42601` syntax error, `42P01` undefined object, `42P07` duplicate object, `42703` undefined column, `42883` undefined function, `22023` invalid parameter value, `42501` permission denied, `28P01` wrong password, `28000` may not connect, `0A000` feature not supported, `23502` not null, `23503` foreign key, `23505` unique, `23514` check, `42830` invalid foreign key, `2BP01` dependent objects, `428C9` generated always, `42710` duplicate constraint, and the transaction codes listed in [Transactions](transactions.md#errors).
 
 ---
 

@@ -345,9 +345,67 @@ pub enum Statement {
     // subscription name pause | resume`, `refresh subscription name` and
     // `drop subscription name`: `op` names which.
     Subscription(op: String, name: String, url: String, publication: String, version: Int, table: String, key: List<String>, query: String, options: List<(String, String)>)
+    // Roles and rights (db/docs/user-rights.md): `create role`, `alter role`
+    // and `drop role [if exists] a, b`, also written with `user` and `group`.
+    CreateRole(name: String, options: RoleOptions)
+    AlterRole(name: String, options: RoleOptions)
+    DropRole(names: List<String>, ifExists: Bool)
+    // `grant` (true) or `revoke` the rights `rights` (`select`, ..., `all`)
+    // on `objects` of `kind` (`table`, `sequence`, `queue`, `counter`,
+    // `schema`, `database`; `all tables` and the like name no objects).
+    Grant(give: Bool, rights: List<String>, kind: String, objects: List<String>, roles: List<String>)
+    // `grant group, ... to role, ...` and `revoke ... from`.
+    GrantRole(give: Bool, groups: List<String>, roles: List<String>)
+    // `alter table | view | sequence name owner to role`.
+    AlterOwner(name: String, owner: String)
+}
+
+// How deep an expression may nest, and how tall its tree may be: `a + b + c`
+// is as tall as it is long. What reads one calls itself at each level, and a
+// statement must not take more stack than a connection has.
+internal const MAX_NESTING = 200
+internal const MAX_HEIGHT = 1000
+
+internal fun tooComplex(): SqlError = SqlError("the statement is too complex: an expression is nested or chained too deep", "54001")
+
+// `a and b and c`, or with `or`: a long one is split in the middle, which
+// gives the same answer from a tree that is not tall.
+internal fun joined(op: String, parts: List<Expr>, from: Int = 0, to: Int = parts.count): Expr {
+    if to - from > 100 {
+        let middle = (from + to) / 2
+        return Expr.Op(op, [joined(op, parts, from, middle), joined(op, parts, middle, to)])
+    }
+    var e = parts[from]
+    for i in from + 1..<to {
+        e = Expr.Op(op, [e, parts[i]])
+    }
+    return e
+}
+
+// Whether the tree of `e` is at most `height` tall.
+internal fun fits(e: Expr, height: Int): Bool = match e {
+    Expr.Op(_, args) | Expr.Ext(_, args) -> height > 0 and args.all({ fits(it, height - 1) })
+    Expr.Call(_, args, _)                -> height > 0 and args.all({ fits(it, height - 1) })
+    else                                 -> true
 }
 
 internal class Parser(internal toks: List<Tok>, internal var at: Int = 0, internal starts: List<Int> = [], internal source: String = "") {
+    // How many expressions the one being read is in, and how tall the last
+    // one read is.
+    internal var deep: Int = 0
+    internal var tall: Int = 0
+
+    // One more level around the last operand, and one `other` tall.
+    internal fun grown(other: Int): Result<Unit, SqlError> {
+        tall = (if other > tall { other } else { tall }) + 1
+        return if tall > MAX_HEIGHT { Err(tooComplex()) } else { Ok(Unit) }
+    }
+
+    internal fun entered(): Result<Unit, SqlError> {
+        deep += 1
+        return if deep > MAX_NESTING { Err(tooComplex()) } else { Ok(Unit) }
+    }
+
     // The text of the tokens from `from` up to the current one.
     internal fun textFrom(from: Int): String {
         if starts.isEmpty {
@@ -519,6 +577,10 @@ internal fun statement(p: Parser): Result<Statement, SqlError> {
     }
     if p.eatWord("grant") or p.isWord("revoke") {
         let grant = not p.eatWord("revoke")
+        if not p.isWord("subscribe") or not (match p.peekAt(1) { Tok.Word(w) -> w == "on"
+            else -> false }) {
+            return grantRights(p, grant)
+        }
         p.expectWord("subscribe")?
         p.expectWord("on")?
         p.expectWord("publication")?
@@ -548,6 +610,13 @@ internal fun statement(p: Parser): Result<Statement, SqlError> {
         return Ok(Statement.Refresh(p.name()?))
     }
     if p.eatWord("create") {
+        if p.isWord("role") or p.isWord("user") or p.isWord("group") {
+            let login = p.isWord("user")
+            _ = p.next()
+            let name = p.name()?
+            let given = roleOptions(p, true)?
+            return Ok(Statement.CreateRole(name, if login and given.login == null { given.copy(login = true) } else { given }))
+        }
         if p.eatWord("replication") {
             return createReplication(p)
         }
@@ -734,6 +803,14 @@ internal fun statement(p: Parser): Result<Statement, SqlError> {
         return Ok(Statement.CreateTable(name, columns, storage, encrypted, meta, expiry))
     }
     if p.eatWord("drop") {
+        if p.eatWord("role") or p.eatWord("user") or p.eatWord("group") {
+            var ifExists = false
+            if p.eatWord("if") {
+                p.expectWord("exists")?
+                ifExists = true
+            }
+            return Ok(Statement.DropRole(roleList(p)?, ifExists))
+        }
         if p.eatWord("publication") {
             return publication(p, "drop")
         }
@@ -867,6 +944,7 @@ internal fun statement(p: Parser): Result<Statement, SqlError> {
             p.expectWord("level")?
             return Ok(Statement.SetParameter("transaction_isolation", isolationName(isolationLevel(p)?)))
         }
+        var local = false
         if p.eatWord("session") {
             if p.eatWord("characteristics") {
                 p.expectWord("as")?
@@ -875,14 +953,21 @@ internal fun statement(p: Parser): Result<Statement, SqlError> {
                 p.expectWord("level")?
                 return Ok(Statement.SetParameter("default_transaction_isolation", isolationName(isolationLevel(p)?)))
             }
+            // `set session authorization`, which `set role` stands for.
+            if p.eatWord("authorization") {
+                return Ok(Statement.SetParameter("session_authorization", parameterValue(p)))
+            }
         } else {
-            _ = p.eatWord("local")
+            local = p.eatWord("local")
         }
         if p.eatWord("time") {
             p.expectWord("zone")?
             return Ok(Statement.SetParameter("timezone", parameterValue(p)))
         }
         let name = parameterName(p)?
+        if name == "role" and not p.isSym("=") and not p.isWord("to") {
+            return Ok(Statement.SetParameter(if local { "local role" } else { "role" }, parameterValue(p)))
+        }
         if not p.eatSym("=") {
             p.expectWord("to")?
         }
@@ -891,6 +976,10 @@ internal fun statement(p: Parser): Result<Statement, SqlError> {
     if p.eatWord("reset") {
         if p.eatWord("all") {
             return Ok(Statement.SetParameter("all", "default"))
+        }
+        if p.eatWord("session") {
+            p.expectWord("authorization")?
+            return Ok(Statement.SetParameter("session_authorization", "default"))
         }
         return Ok(Statement.SetParameter(parameterName(p)?, "default"))
     }
@@ -941,8 +1030,22 @@ internal fun statement(p: Parser): Result<Statement, SqlError> {
             }
             return Ok(Statement.Subscription(op, name, "", "", 0, "", [], "", []))
         }
+        if p.eatWord("role") or p.eatWord("user") or p.eatWord("group") {
+            return Ok(Statement.AlterRole(p.name()?, roleOptions(p, false)?))
+        }
+        if p.isWord("view") or p.isWord("materialized") or p.isWord("sequence") {
+            if p.eatWord("materialized") {
+                p.expectWord("view")?
+            } else {
+                _ = p.next()
+            }
+            return ownerTo(p, p.name()?)
+        }
         p.expectWord("table")?
         let name = p.name()?
+        if p.isWord("owner") {
+            return ownerTo(p, name)
+        }
         if p.isWord("add") or p.isWord("drop") or p.isWord("alter") {
             return alterConstraints(p, name)
         }
@@ -1496,27 +1599,57 @@ internal fun tableAlias(p: Parser, table: String): String {
     return table
 }
 
-internal fun expr(p: Parser): Result<Expr, SqlError> = orExpr(p)
+internal fun expr(p: Parser): Result<Expr, SqlError> {
+    p.entered()?
+    let e = orExpr(p)?
+    p.deep -= 1
+    return Ok(e)
+}
+
+// Expressions separated by commas, the first of which follows `first`.
+internal fun exprs(p: Parser, first: List<Expr>): Result<List<Expr>, SqlError> {
+    var out = first
+    var tallest = p.tall
+    while true {
+        out.add(expr(p)?)
+        tallest = max(tallest, p.tall)
+        if not p.eatSym(",") {
+            break
+        }
+    }
+    p.tall = tallest
+    return Ok(out)
+}
 
 internal fun orExpr(p: Parser): Result<Expr, SqlError> {
-    var left = andExpr(p)?
-    while p.eatWord("or") {
-        left = Expr.Op("or", [left, andExpr(p)?])
-    }
-    return Ok(left)
+    let first = andExpr(p)?
+    return if p.isWord("or") { chain(p, "or", first, { andExpr(p) }) } else { Ok(first) }
 }
 
 internal fun andExpr(p: Parser): Result<Expr, SqlError> {
-    var left = notExpr(p)?
-    while p.eatWord("and") {
-        left = Expr.Op("and", [left, notExpr(p)?])
+    let first = notExpr(p)?
+    return if p.isWord("and") { chain(p, "and", first, { notExpr(p) }) } else { Ok(first) }
+}
+
+internal fun chain(p: Parser, op: String, first: Expr, more: () -> Result<Expr, SqlError>): Result<Expr, SqlError> {
+    var parts = [first]
+    var tallest = p.tall
+    while p.eatWord(op) {
+        parts.add(more()?)
+        tallest = max(tallest, p.tall)
     }
-    return Ok(left)
+    // Up to a hundred one after the other, under the halves (`joined`).
+    p.grown(tallest + min(parts.count, 160))?
+    return Ok(joined(op, parts))
 }
 
 internal fun notExpr(p: Parser): Result<Expr, SqlError> {
     if p.eatWord("not") {
-        return Ok(Expr.Op("not", [notExpr(p)?]))
+        p.entered()?
+        let e = Expr.Op("not", [notExpr(p)?])
+        p.deep -= 1
+        p.grown(0)?
+        return Ok(e)
     }
     return comparison(p)
 }
@@ -1536,7 +1669,9 @@ internal fun operand(p: Parser): Result<Expr, SqlError> {
             return Ok(left)
         }
         _ = p.next()
+        let before = p.tall
         left = Expr.Op(op, [left, additive(p)?])
+        p.grown(before)?
     }
     return Ok(left)
 }
@@ -1545,34 +1680,41 @@ internal fun comparison(p: Parser): Result<Expr, SqlError> {
     let left = operand(p)?
     for op in ["=", "<>", "!=", "<=", ">=", "<", ">"] {
         if p.eatSym(op) {
-            return Ok(Expr.Op(if op == "!=" { "<>" } else { op }, [left, operand(p)?]))
+            let before = p.tall
+            let e = Expr.Op(if op == "!=" { "<>" } else { op }, [left, operand(p)?])
+            p.grown(before)?
+            return Ok(e)
         }
     }
     if p.eatWord("is") {
         let negated = p.eatWord("not")
         p.expectWord("null")?
+        p.grown(0)?
         return Ok(Expr.Op(if negated { "notnull" } else { "isnull" }, [left]))
     }
     let negated = p.eatWord("not")
     if p.eatWord("in") {
         p.expectSym("(")?
-        var args: List<Expr> = [left]
-        args.add(expr(p)?)
-        while p.eatSym(",") {
-            args.add(expr(p)?)
-        }
+        let args = exprs(p, [left])?
         p.expectSym(")")?
+        p.grown(0)?
         return Ok(Expr.Op(if negated { "notin" } else { "in" }, args))
     }
     if p.eatWord("between") {
+        var before = p.tall
         let low = operand(p)?
+        before = max(before, p.tall)
         p.expectWord("and")?
         let e = Expr.Op("between", [left, low, operand(p)?])
+        p.grown(before + 1)?
         return Ok(if negated { Expr.Op("not", [e]) } else { e })
     }
     if p.eatWord("like") {
+        var before = p.tall
         let pattern = operand(p)?
+        before = max(before, p.tall)
         let e = if p.eatWord("escape") { Expr.Op("like", [left, pattern, operand(p)?]) } else { Expr.Op("like", [left, pattern]) }
+        p.grown(before + 1)?
         return Ok(if negated { Expr.Op("not", [e]) } else { e })
     }
     if negated {
@@ -1585,11 +1727,17 @@ internal fun additive(p: Parser): Result<Expr, SqlError> {
     var left = multiplicative(p)?
     while true {
         if p.eatSym("+") {
+            let before = p.tall
             left = Expr.Op("+", [left, multiplicative(p)?])
+            p.grown(before)?
         } else if p.eatSym("-") {
+            let before = p.tall
             left = Expr.Op("-", [left, multiplicative(p)?])
+            p.grown(before)?
         } else if p.eatSym("||") {
+            let before = p.tall
             left = Expr.Op("||", [left, multiplicative(p)?])
+            p.grown(before)?
         } else {
             return Ok(left)
         }
@@ -1601,11 +1749,17 @@ internal fun multiplicative(p: Parser): Result<Expr, SqlError> {
     var left = unary(p)?
     while true {
         if p.eatSym("*") {
+            let before = p.tall
             left = Expr.Op("*", [left, unary(p)?])
+            p.grown(before)?
         } else if p.eatSym("/") {
+            let before = p.tall
             left = Expr.Op("/", [left, unary(p)?])
+            p.grown(before)?
         } else if p.eatSym("%") {
+            let before = p.tall
             left = Expr.Op("%", [left, unary(p)?])
+            p.grown(before)?
         } else {
             return Ok(left)
         }
@@ -1615,7 +1769,11 @@ internal fun multiplicative(p: Parser): Result<Expr, SqlError> {
 
 internal fun unary(p: Parser): Result<Expr, SqlError> {
     if p.eatSym("-") {
-        return Ok(Expr.Op("neg", [unary(p)?]))
+        p.entered()?
+        let e = Expr.Op("neg", [unary(p)?])
+        p.deep -= 1
+        p.grown(0)?
+        return Ok(e)
     }
     _ = p.eatSym("+")
     return postfix(p)
@@ -1628,9 +1786,13 @@ internal fun postfix(p: Parser): Result<Expr, SqlError> {
     var e = primary(p)?
     while true {
         if p.eatSym("->>") {
+            let before = p.tall
             e = Expr.Op("->>", [e, primary(p)?])
+            p.grown(before)?
         } else if p.eatSym("->") {
+            let before = p.tall
             e = Expr.Op("->", [e, primary(p)?])
+            p.grown(before)?
         } else if p.eatSym("::") {
             var type = p.name()?
             if type == "double" {
@@ -1642,6 +1804,7 @@ internal fun postfix(p: Parser): Result<Expr, SqlError> {
             }
             // A type of none of ours is an extension's, or an error when
             // the statement runs.
+            p.grown(0)?
             e = Expr.Op("cast", [e, Expr.Lit(Datum.S(castName(type) ?? type + modifiers(p)?))])
         } else {
             return Ok(e)
@@ -1668,6 +1831,7 @@ internal fun castName(type: String): String? {
 
 internal fun primary(p: Parser): Result<Expr, SqlError> {
     let t = p.next()
+    p.tall = 1
     match t {
         Tok.Num(n) -> {
             let i = n.toInt()
@@ -1719,9 +1883,10 @@ internal fun primary(p: Parser): Result<Expr, SqlError> {
                 }
                 let to = castName(type) ?? type + modifiers(p)?
                 p.expectSym(")")?
+                p.grown(0)?
                 return Ok(Expr.Op("cast", [e, Expr.Lit(Datum.S(to))]))
             }
-            if (w == "current_timestamp" or w == "localtimestamp" or w == "current_date" or w == "current_time" or w == "localtime" or w == "current_user" or w == "session_user" or w == "current_catalog" or w == "current_schema") and not p.isSym("(") {
+            if (w == "current_timestamp" or w == "localtimestamp" or w == "current_date" or w == "current_time" or w == "localtime" or w == "current_user" or w == "session_user" or w == "current_role" or w == "current_catalog" or w == "current_schema") and not p.isSym("(") {
                 return Ok(Expr.Call(w, [], false))
             }
             if p.eatSym("(") {
@@ -1731,11 +1896,9 @@ internal fun primary(p: Parser): Result<Expr, SqlError> {
                 }
                 var args = List<Expr>()
                 if not p.eatSym(")") {
-                    args.add(expr(p)?)
-                    while p.eatSym(",") {
-                        args.add(expr(p)?)
-                    }
+                    args = exprs(p, args)?
                     p.expectSym(")")?
+                    p.grown(0)?
                 }
                 return Ok(Expr.Call(w, args, false))
             }
@@ -2209,7 +2372,7 @@ internal fun guardOf(sql: String, toks: List<Tok>, starts: List<Int>): Statement
         let b = sql.bytes()
         let text = (b.slice(0, starts[i]).decodeUtf8() ?? "") + (b.slice(starts[nameAt], b.count).decodeUtf8() ?? "")
         let kind = wordAt(toks, 1)
-        return Statement.Guarded(if kind == "replication" or kind == "subscription" { "$kind:$name" } else { name }, create, text)
+        return Statement.Guarded(if kind == "replication" or kind == "subscription" { "$kind:$name" } else if kind == "role" or kind == "user" or kind == "group" { "$ROLE_ENTRY$name" } else { name }, create, text)
     }
     return null
 }
@@ -2387,18 +2550,23 @@ internal fun alterReplication(p: Parser): Result<Statement, SqlError> {
 // when there is none). A subject is compared with each `when` value.
 internal fun caseExpr(p: Parser): Result<Expr, SqlError> {
     let subject: Expr? = if p.isWord("when") { null } else { expr(p)? }
+    // Its subject is in each comparison, one level further down.
+    var tallest = p.tall + 1
     var args = List<Expr>()
     while p.eatWord("when") {
         let w = expr(p)?
+        tallest = max(tallest, p.tall + 1)
         args.add(if subject != null { Expr.Op("=", [subject, w]) } else { w })
         p.expectWord("then")?
         args.add(expr(p)?)
+        tallest = max(tallest, p.tall)
     }
     if args.isEmpty {
         return Err(SqlError("syntax error: CASE needs at least one WHEN"))
     }
     args.add(if p.eatWord("else") { expr(p)? } else { Expr.Lit(Datum.Null) })
     p.expectWord("end")?
+    p.grown(tallest)?
     return Ok(Expr.Op("case", args))
 }
 

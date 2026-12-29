@@ -84,7 +84,17 @@ pub fun parseQuery(text: String): Result<Query, DbError> {
     return Ok(q)
 }
 
+// How deep a query may nest, and how many operators may follow each other in
+// a tsquery: what reads one calls itself at each level.
+internal const MAX_NESTING = 200
+internal const MAX_CHAIN = 2000
+
+internal fun tooComplex(): DbError = searchError("the search query is too complex: it is nested or chained too deep", "54001")
+
 internal class QueryParser(internal let b: Bytes, internal var at: Int = 0) {
+    // How many queries the one being read is in.
+    internal var deep: Int = 0
+
     internal fun wrong(): DbError {
         let shown = b.slice(at, b.count).decodeUtf8() ?? ""
         return searchError(
@@ -146,6 +156,16 @@ internal class QueryParser(internal let b: Bytes, internal var at: Int = 0) {
     }
 
     internal fun one(): Result<Query, DbError> {
+        deep += 1
+        if deep > MAX_NESTING {
+            return Err(tooComplex())
+        }
+        let q = oneOf()?
+        deep -= 1
+        return Ok(q)
+    }
+
+    internal fun oneOf(): Result<Query, DbError> {
         if eat("not") {
             return Ok(Query.Not(one()?))
         }

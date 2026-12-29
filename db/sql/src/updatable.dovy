@@ -42,6 +42,12 @@ internal value ViewShape(internal name: String, internal below: String, internal
 
     // `e`, over the view, as an expression over the relation below.
     internal fun lower(e: Expr): Result<Expr, SqlError> {
+        let below = lowerIn(e)?
+        // Each view adds the height of its own expressions.
+        return if fits(below, MAX_HEIGHT) { Ok(below) } else { Err(tooComplex()) }
+    }
+
+    internal fun lowerIn(e: Expr): Result<Expr, SqlError> {
         match e {
             Expr.Col(t, n) -> {
                 if t == "excluded" {
@@ -61,7 +67,7 @@ internal value ViewShape(internal name: String, internal below: String, internal
     internal fun lowerAll(args: List<Expr>): Result<List<Expr>, SqlError> {
         var out = List<Expr>()
         for a in args {
-            out.add(lower(a)?)
+            out.add(lowerIn(a)?)
         }
         return Ok(out)
     }
@@ -118,6 +124,9 @@ extend Session {
         var now = s
         var checks = List<ViewCheck>()
         var cascading = false
+        var through = 0
+        // Who writes: the session's role, then the owner of each view.
+        var who = acting
         while true {
             let name = match now {
                 Statement.Insert(n, _, _, _, _) -> n
@@ -125,7 +134,18 @@ extend Session {
                 Statement.Delete(n, _, _)       -> n
                 else                            -> return Ok(Rewritten(now, checks))
             }
+            let writer = who
+            if writer != null {
+                self.mayWrite(t, writer, name, now)?
+            }
             let shape = viewShape(t, name)? ?? return Ok(Rewritten(now, checks))
+            through += 1
+            if through > MAX_VIEWS {
+                return Err(tooManyViews(name))
+            }
+            if writer != null {
+                who = self.ownerOf(t, name)?
+            }
             // The checks so far are over this view: over what is below now.
             var lowered = List<ViewCheck>()
             for c in checks {
@@ -178,7 +198,10 @@ extend Session {
     // How the view `name` shows the rows of the relation below it; null
     // when `name` is no view. Fails with 55000 when the view's rows are
     // not rows of one relation, as in PostgreSQL.
-    internal fun viewShape(t: any StoreTxn, name: String): Result<ViewShape?, SqlError> {
+    internal fun viewShape(t: any StoreTxn, name: String, through: Int = 0): Result<ViewShape?, SqlError> {
+        if through > MAX_VIEWS {
+            return Err(tooManyViews(name))
+        }
         let e = lift(catalog.find(t, name))? ?? return Ok(null)
         if e.model != "view" {
             return Ok(null)
@@ -205,7 +228,7 @@ extend Session {
             let x = item.expr
             if item.star != null or x == null {
                 // Without running the query of a view below.
-                let lower = viewShape(t, below)?
+                let lower = viewShape(t, below, through + 1)?
                 let names = if lower == null { (tableNamed(t, below)?).columns.map({ it.name }) } else { lower.columns.map({ it.name }) }
                 for n in names {
                     columns.add(ViewColumn(n, Expr.Col(below, n)))
@@ -221,7 +244,8 @@ extend Session {
 
     // `insert`, `update` or `delete`, on a table or through a view.
     internal fun write(t: any StoreTxn, s: Statement, params: List<Datum>): Result<ResultSet, SqlError> {
-        let r = throughViews(t, s)?
+        let below = throughViews(t, s)?
+        let r = Rewritten(self.namedWrite(below.statement), below.checks.map({ ViewCheck(it.view, self.named(it.filter)) }))
         return match r.statement {
             Statement.Insert(name, columns, rows, conflict, ret) -> insert(t, name, columns, rows, params, conflict, ret, r.checks)
             Statement.Update(name, sets, filter, ret) -> update(t, name, sets, filter, params, ret, r.checks)

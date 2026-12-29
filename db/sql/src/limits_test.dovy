@@ -1,0 +1,142 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What a client may write must not take the server's stack: statements,
+// views and rows that go deep are refused, or handled, but never fatal.
+
+import dovydb.*
+
+// `head`, `n` times `more`, then `tail`.
+fun long(head: String, more: String, n: Int, tail: String = ""): String {
+    let b = StringBuilder()
+    b.append(head)
+    for _ in 0..<n {
+        b.append(more)
+    }
+    b.append(tail)
+    return b.build()
+}
+
+fun nested(open: String, close: String, n: Int): String = long(long("select ", open, n, "1"), close, n)
+
+test "expressions that go too deep are refused" {
+    let db = open("limits-deep")
+    let s = Session(db)
+    ok(s, "create table t (id int, a text)")
+    ok(s, "insert into t values (1, 'x')")
+    let cases: List<(String, (Int) -> String)> = [
+        ("parentheses", { n: Int -> nested("(", ")", n) }),
+        ("abs", { n: Int -> nested("abs(", ")", n) }),
+        ("minus", { n: Int -> long("select ", "- ", n, "1") }),
+        ("case", { n: Int -> nested("case when true then ", " end", n) }),
+        ("not", { n: Int -> long("select 1 from t where ", "not ", n, "id = 1") }),
+        ("in", { n: Int -> nested("1 in (", ")", n) }),
+    ]
+    for (what, text) in cases {
+        assert code(s, text(150)) == "ok", what
+        for n in [201, 5000, 100000] {
+            assert code(s, text(n)) == "54001", "$what $n"
+        }
+    }
+    let chains: List<(String, (Int) -> String)> = [
+        ("sum", { n: Int -> long("select id", " + 1", n, " from t") }),
+        ("product", { n: Int -> long("select id", " * 1", n, " from t") }),
+        ("concat", { n: Int -> long("select a", " || 'b'", n, " from t") }),
+        ("cast", { n: Int -> long("select id", "::int", n, " from t") }),
+        ("update", { n: Int -> long("update t set id = id", " + 0", n) }),
+    ]
+    for (what, text) in chains {
+        assert code(s, text(900)) == "ok", what
+        for n in [1100, 100000] {
+            assert code(s, text(n)) == "54001", "$what $n"
+        }
+    }
+    // Long, and not deep.
+    for text in [long("select id from t where id = 1", " and id = 1", 20000), long("select id from t where id = 2", " or id = 1", 20000)] {
+        assert q(s, text) == ["1"]
+    }
+    assert code(s, long("select id from t where id in (1", ", 1", 20000, ")")) == "ok"
+    db.close()
+}
+
+test "views read through each other" {
+    let db = open("limits-views")
+    let s = Session(db)
+    ok(s, "create table t (id int)")
+    ok(s, "insert into t values (1)")
+    ok(s, "create view v0 as select * from t")
+    for i in 1..<64 {
+        ok(s, "create view v$i as select * from v${i - 1}")
+    }
+    assert q(s, "select * from v63") == ["1"]
+    assert code(s, "update v63 set id = 2") == "ok"
+    assert code(s, "create view v64 as select * from v63") == "54001"
+    db.close()
+}
+
+test "two views that would read each other" {
+    let db = open("limits-circle")
+    let s = Session(db)
+    ok(s, "create table t (id int)")
+    ok(s, "create view c0 as select * from t")
+    ok(s, "create view c1 as select * from t")
+    ok(s, "begin")
+    ok(s, "drop view c1")
+    let other = async {
+        let o = Session(db)
+        ok(o, "begin")
+        ok(o, "drop view c0")
+        sleep(60ms)
+        let r = code(o, "create view c0 as select * from c1")
+        _ = code(o, "commit")
+        r
+    }
+    sleep(30ms)
+    let first = code(s, "create view c1 as select * from c0")
+    _ = code(s, "commit")
+    let second = await other
+    assert first != "ok" or second != "ok", "both were made"
+    // One that a database of before holds: refused, and can be dropped.
+    let t = db.begin(Isolation.ReadCommitted)
+    let c = Catalog([Views()])
+    for (name, of) in [("x0", "x1"), ("x1", "x0")] {
+        assert c.create(t, name, "view", "v\nselect * from $of".bytes()) is Ok
+    }
+    assert t.commit() is Ok
+    assert code(s, "select * from x0") == "54001"
+    assert code(s, "select a.id from t a join x1 b on b.id = a.id") == "54001"
+    assert code(s, "insert into x0 values (1)") == "54001"
+    match parse("select * from x0") {
+        Ok(p) -> {
+            assert s.describe(p).err()?.code == "54001"
+        }
+        Err(e) -> fail(e.message)
+    }
+    ok(s, "drop view x0")
+    ok(s, "drop view x1")
+    db.close()
+}
+
+test "a long chain of rows deleted by cascade" {
+    let db = open("limits-cascade")
+    let s = Session(db)
+    ok(s, "create table n (id int primary key, up int references n on delete cascade)")
+    ok(s, "insert into n values (0, null)")
+    for i in 1..<2500 {
+        ok(s, "insert into n values ($i, ${i - 1})")
+    }
+    ok(s, "delete from n where id = 1")
+    assert q(s, "select count(*) from n") == ["1"]
+    // Rows that point at each other, and at themselves.
+    ok(s, "insert into n values (1, null), (2, 1), (3, 3)")
+    ok(s, "update n set up = 2 where id = 1")
+    ok(s, "delete from n where id = 1")
+    ok(s, "delete from n where id = 3")
+    assert q(s, "select id from n") == ["0"]
+    // A key that is also what points.
+    ok(s, "create table k (id int primary key references k on update cascade)")
+    ok(s, "insert into k values (1)")
+    ok(s, "update k set id = 2")
+    assert q(s, "select id from k") == ["2"]
+    db.close()
+}
