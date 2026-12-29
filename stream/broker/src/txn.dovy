@@ -92,6 +92,10 @@ internal fun txnKey(id: String): Bytes = "x$id".bytes()
 
 internal shared class Transactions(internal db: Database) {
     var all: Map<String, TxnState> = Map()
+    var refused: DbError? = null
+
+    // Why the database did not take the last command's writes, or null.
+    internal fun refusal(): DbError? = refused
 
     internal fun get(id: String): TxnState? = all[id]
 
@@ -107,9 +111,7 @@ internal shared class Transactions(internal db: Database) {
     internal fun apply(cmd: TxnCommand, nextId: Int, extra: List<Change>, offsets: Offsets): TxnAnswer {
         let (answer, next) = decide(all, cmd, nextId)
         if next == null {
-            if not extra.isEmpty {
-                _ = db.applyWrites(extra)
-            }
+            refused = if extra.isEmpty { null } else { db.applyWrites(extra).err() }
             return answer
         }
         var writes = extra
@@ -127,15 +129,16 @@ internal shared class Transactions(internal db: Database) {
             var first = true
             for (group, commits) in byGroup {
                 let stored = commitOffsets(offsets, group, commits, if first { writes } else { [] })
-                if stored.ok() == null {
+                refused = stored.err()
+                if refused != null {
                     return TxnAnswer(ERR_KAFKA_STORAGE_ERROR)
                 }
                 first = false
             }
         } else {
-            match db.applyWrites(writes) {
-                Ok(_) -> {}
-                Err(_) -> return TxnAnswer(ERR_KAFKA_STORAGE_ERROR)
+            refused = db.applyWrites(writes).err()
+            if refused != null {
+                return TxnAnswer(ERR_KAFKA_STORAGE_ERROR)
             }
         }
         all[next.id] = next
