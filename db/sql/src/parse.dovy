@@ -925,7 +925,7 @@ internal fun statement(p: Parser): Result<Statement, SqlError> {
             p.expectWord("zone")?
             return Ok(Statement.Show("timezone"))
         }
-        return Ok(Statement.Show(p.name()?))
+        return Ok(Statement.Show(parameterName(p)?))
     }
     if p.isWord("set") and (match p.peekAt(1) { Tok.Word(w) -> w == "constraints"
         else -> false }) {

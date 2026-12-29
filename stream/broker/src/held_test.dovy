@@ -4,7 +4,7 @@
 // Records held until their sender says what becomes of them.
 
 import dovydb.{Database}
-import kafka.{Consumer}
+import kafka.{Consumer, Admin}
 
 fun one(offset: Int, text: String): List<PlacedRecord> = [PlacedRecord(offset, null, text.bytes(), [], 1000)]
 
@@ -86,4 +86,79 @@ test "nobody reads what is held, nor anything after it, until it is released" {
     client.close()
     server.close()
     db.close()
+}
+
+fun leaderOf(r: Ring, topic: String, skip: Int = -1): Int {
+    var at = -1
+    assert soon({
+        at = (0..<3).toList().find({ it != skip and r.servers[it].leads(topic, 0) }) ?? -1
+        at >= 0
+    }, tries = 1200)
+    return at
+}
+
+// Asked again while a new leader is found.
+fun patiently<T>(ask: () -> Result<T, StreamFault>): T {
+    for _ in 0..<100 {
+        let got = ask().ok()
+        if got != null {
+            return got
+        }
+        sleep(100ms)
+    }
+    return ask().given()
+}
+
+test "what is held survives its leader, and goes to a new replica with the snapshot" {
+    let r = ring("held", options = StreamOptions(retentionCheck = 1h, cleanerBackoff = 1h, snapshotEvery = 5))
+    let admin = mustOk(Admin.open(base(r)))
+    mustOk(admin.createTopic("moved", 1, replication = 2))
+    mustOk(admin.createTopic("lost", 1, replication = 3))
+    admin.close()
+    let client = StreamClient(StreamNodes(r.servers.map({ it.bootstrap }), patience = 10s))
+    let id = client.newProducer().given()
+    let x = "x".bytes()
+    let y = "y".bytes()
+    let all = HeldState(4, [HeldRecords(1, 1, x), HeldRecords(2, 3, y)])
+    for topic in ["moved", "lost"] {
+        _ = leaderOf(r, topic)
+        assert patiently({ if client.hand(id, [Handing(topic, 0, 0, one(0, "a"))]) == [HandOutcome.Stored] { Ok(Unit) } else { Err(StreamFault("not yet")) } }) == Unit
+        assert client.hold(id, [Holding(topic, 0, 1, [(x, one(1, "b")), (y, [one(2, "c")[0], one(3, "d")[0]])])]) == [HandOutcome.Stored]
+        assert client.held(topic, 0).given() == all
+    }
+    // Entries enough for a snapshot.
+    for _ in 0..<8 {
+        client.release([("moved", 0, [(77, false)])])[0].given()
+    }
+    // Both replicas are replaced, one by the node that had none and which
+    // starts from the snapshot.
+    let leader = leaderOf(r, "moved") + 1
+    let holders = r.servers[leader - 1].replicas("moved", 0)
+    let follower = holders.find({ it != leader }) ?? fail("one replica")
+    let spare = [1, 2, 3].find({ not holders.contains(it) }) ?? fail("no spare")
+    assert r.servers[leader - 1].moveReplica("moved", 0, follower, spare).ok() != null
+    assert soon({ r.servers[spare - 1].logEnd("moved", 0) == 1 }, tries = 1200)
+    assert soon({ not r.servers[spare - 1].replicas("moved", 0).contains(follower) }, tries = 1200)
+    assert r.servers[spare - 1].moveReplica("moved", 0, leader, follower).ok() != null
+    assert soon({ not r.servers[spare - 1].replicas("moved", 0).contains(leader) }, tries = 1200)
+    assert patiently({ client.held("moved", 0) }) == all
+    assert patiently({ client.end("moved", 0) }) == 1
+    _ = patiently({ client.release([("moved", 0, [(1, true), (2, false)])])[0] })
+    assert patiently({ client.held("moved", 0) }) == HeldState(4, [])
+    assert consumeAll(r, "g1", "moved", 2) == 2
+
+    // The leader dies between the hold and the release.
+    let dead = leaderOf(r, "lost")
+    stopNode(r, dead)
+    _ = leaderOf(r, "lost", skip = dead)
+    assert patiently({ client.held("lost", 0) }) == all
+    assert patiently({ client.end("lost", 0) }) == 1
+    _ = patiently({ client.release([("lost", 0, [(1, false), (2, true)])])[0] })
+    assert consumeAll(r, "g2", "lost", 3, skip = dead) == 3
+    client.close()
+    for i in 0..<3 {
+        if i != dead {
+            stopNode(r, i)
+        }
+    }
 }

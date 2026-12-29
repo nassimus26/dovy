@@ -3,12 +3,16 @@
 """Topics handed over to stream nodes, with every side killed under load.
 
     python3 topics_kill.py DOVY_DB DOVY_STREAM [--rounds N] [--seed N] [--db-nodes 1|3]
+                          [--delivery commit|later|mixed]
 
 Three `dovy-stream` nodes and the database run as processes. Clients commit
 transactions that write a row and send a message with the same id, and roll
 some back. Each round kills one side with SIGKILL, or freezes it with
 SIGSTOP: the database, a stream node, or both. While the database is dead,
 the nodes must go on serving: another program writes to them and reads.
+
+Without `--delivery later`, a transaction the nodes did not take must be
+refused as a whole, and one that is acknowledged is on the nodes already.
 
 At the end the topic on the nodes must hold exactly the messages of the
 rows, each once and at the position the database gave it.
@@ -28,6 +32,8 @@ ap.add_argument("--seed", type=int, default=1)
 ap.add_argument("--clients", type=int, default=8)
 ap.add_argument("--freeze", type=float, default=6, help="the longest freeze, in seconds")
 ap.add_argument("--db-nodes", type=int, default=1)
+ap.add_argument("--delivery", choices=["commit", "later", "mixed"], default="commit",
+                help="the nodes have the messages when a transaction commits, or later, or each transaction says")
 a = ap.parse_args()
 rng = random.Random(a.seed)
 root = tempfile.mkdtemp(prefix="topics-kill-")
@@ -103,6 +109,8 @@ def client(n):
             if conn is None or conn.closed:
                 conn = psycopg.connect(host="127.0.0.1", port=r.choice(dp), user="dovy", dbname="dovy", connect_timeout=2)
             with conn.cursor() as c:
+                if a.delivery == "mixed" and r.random() < 0.5:
+                    c.execute("set local dovydb.delivery = 'later'")
                 for x in ids:
                     c.execute("insert into orders values (%s, %s)", (x, f"order {x}"))
                     c.execute("insert into order_events (key, value) values (%s, %s)", (str(x % 97), str(x)))
@@ -167,7 +175,7 @@ try:
     c = connect()
     with c.cursor() as q:
         q.execute("create table orders (id bigint primary key, what text)")
-        q.execute(f"create topic order_events with (partitions = {PARTS})")
+        q.execute(f"create topic order_events with (partitions = {PARTS}, delivery = '{'commit' if a.delivery == 'mixed' else a.delivery}')")
     c.commit()
     c.close()
     threads = [threading.Thread(target=client, args=(n + 1,)) for n in range(a.clients)] + [threading.Thread(target=bystander)]

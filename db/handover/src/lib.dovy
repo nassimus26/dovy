@@ -58,6 +58,11 @@ class Lane(internal let topic: Topic, internal let partition: Int) {
     internal var producer = -1
     // Where the partition ends on the nodes, -1 when not known.
     internal var at = -1
+    // The database has no message from `at` to here: positions given to
+    // transactions that did not commit.
+    internal var empty = -1
+    // How far the nodes have all there is, -1 when not known.
+    internal get place: Int = if at < 0 { -1 } else { max(at, empty) }
     // What the database says of it.
     internal var kept: HandedOver? = null
     internal var failures = 0
@@ -636,6 +641,7 @@ class Relay(store: any Store, client: StreamClient, ended: Atomic<Int>, orders: 
                 }
                 if end < lane.at {
                     // Dropped, and made again.
+                    lane.empty = -1
                     lane.at = -1
                 }
                 if lane.at < 0 and not resume(lane, line.topic)? {
@@ -648,6 +654,7 @@ class Relay(store: any Store, client: StreamClient, ended: Atomic<Int>, orders: 
                 }
                 let records = batch(kv, lane)?
                 if records.isEmpty {
+                    lane.empty = end
                     continue
                 }
                 for one in records {
@@ -696,7 +703,7 @@ class Relay(store: any Store, client: StreamClient, ended: Atomic<Int>, orders: 
     // Keep the places and problems of `lanes` in the database. One whose
     // topic was dropped, or dropped and made again, starts over.
     fun write(lanes: List<Lane>, sync: Bool): Result<Unit, DbError> {
-        let all = lanes.map { (it.topic, it.partition, it.kept?.producer ?? -2, HandedOver(it.producer, if it.at >= 0 { it.at } else { it.kept?.position ?? 0 }, it.problem)) }
+        let all = lanes.map { (it.topic, it.partition, it.kept?.producer ?? -2, HandedOver(it.producer, if it.at >= 0 { it.place } else { it.kept?.position ?? 0 }, it.problem)) }
         let gone = Gone()
         store.runStep({ kv ->
             gone.clear()
@@ -732,7 +739,7 @@ class Relay(store: any Store, client: StreamClient, ended: Atomic<Int>, orders: 
         for (_, line) in lines {
             for lane in line.lanes {
                 let kept = lane.kept ?? continue
-                if lane.problem != kept.problem or (lane.at >= 0 and lane.at != kept.position) {
+                if lane.problem != kept.problem or (lane.at >= 0 and lane.place != kept.position) {
                     some.add(lane)
                 }
             }
