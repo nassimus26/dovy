@@ -30,6 +30,7 @@ mod flight;
 mod freed;
 mod fs;
 mod half;
+mod heap;
 mod io;
 mod leaks;
 mod live;
@@ -41,6 +42,8 @@ mod record;
 mod sampler;
 mod seal;
 mod search;
+#[cfg(windows)]
+mod stacks_windows;
 mod stats;
 mod sys;
 mod unwind;
@@ -2836,6 +2839,20 @@ mod trace {
             }
         }
 
+        /// The frame that the return address `ret` is in, and those inlined
+        /// there; false when it is not in Dovy code. `skip` says to leave it
+        /// out, and then whether to leave out the next.
+        fn returning_to(&mut self, ret: usize, skip: &mut bool) -> bool {
+            let Some((t, f, file, line, inline)) = lookup(ret) else { return false };
+            if !*skip {
+                let innermost = if inline == 0 { f } else { t.inlined(inline).0 };
+                self.push(Frame { table: t, function: innermost, at: Some((file, line)) });
+                self.callers(t, f, inline);
+            }
+            *skip = t.is_cold(f);
+            true
+        }
+
         /// The callers of inlined frame `k` of table `t`, up to the
         /// function `f` its code is part of.
         fn callers(&mut self, t: Table, f: usize, mut k: usize) {
@@ -2881,13 +2898,52 @@ mod trace {
         let blank = Frame { table: first(), function: 0, at: None };
         let mut frames = Frames { list: [blank; MAX_FRAMES], count: 0, more: 0 };
         let mut skip = false;
-        if let Some((t, f, file, line, inline)) = lookup(pc + 1) {
-            let innermost = if inline == 0 { f } else { t.inlined(inline).0 };
-            frames.push(Frame { table: t, function: innermost, at: Some((file, line)) });
-            frames.callers(t, f, inline);
-            skip = t.is_cold(f);
-        }
+        frames.returning_to(pc + 1, &mut skip);
         write(b"", frames, skip, pc, fp, OVERFLOW_FRAMES, out)
+    }
+
+    /// The trace of code that an exception stopped, whose registers are the
+    /// `CONTEXT` at `context`; the frames of C are left out.
+    ///
+    /// # Safety
+    /// `context` is that of an exception on this thread.
+    #[cfg(windows)]
+    pub unsafe fn print_exception(context: *const u8, out: &mut dyn FnMut(&[u8])) {
+        let blank = Frame { table: first(), function: 0, at: None };
+        let mut frames = Frames { list: [blank; MAX_FRAMES], count: 0, more: 0 };
+        let mut skip = false;
+        // SAFETY: guaranteed by the caller.
+        let mut ctx = unsafe { win::Context::copied(context) };
+        frames.returning_to(ctx.pc() + 1, &mut skip);
+        win::each_caller_of(&mut ctx, &mut |ret| {
+            frames.returning_to(ret, &mut skip);
+            frames.more == 0
+        });
+        show(b"", &frames, OVERFLOW_FRAMES, out)
+    }
+
+    /// Whether the system's search for a handler of the exception whose
+    /// registers are at `context` ends in Dovy code: a dev build's functions
+    /// have no unwind information, so the search goes no further than the
+    /// first of them, and what was to be done with a crash is never asked. A
+    /// function of C with a handler of its own comes before that.
+    ///
+    /// # Safety
+    /// As for [`print_exception`].
+    #[cfg(windows)]
+    pub unsafe fn search_ends(context: *const u8) -> bool {
+        // SAFETY: guaranteed by the caller.
+        let mut ctx = unsafe { win::Context::copied(context) };
+        let mut at = ctx.pc() + 1;
+        loop {
+            if !win::has_entry(at - 1) {
+                return is_dovy(at);
+            }
+            match win::up(&mut ctx, win::stack_end(), true) {
+                Some((ret, false)) => at = ret,
+                _ => return false,
+            }
+        }
     }
 
     /// The system's unwinder, which every image's unwind information
@@ -2924,7 +2980,7 @@ mod trace {
 
         /// The end of the stack this thread runs on, a fiber's or its own,
         /// from the thread's information block.
-        fn stack_end() -> usize {
+        pub fn stack_end() -> usize {
             let v: usize;
             // SAFETY: a field of that block, which `fiber::arch::switch`
             // keeps for each fiber.
@@ -2937,58 +2993,97 @@ mod trace {
             v
         }
 
+        impl Context {
+            /// # Safety
+            /// `context` is a `CONTEXT` of this architecture.
+            pub unsafe fn copied(context: *const u8) -> Context {
+                let mut c = Context([0; SIZE]);
+                // SAFETY: guaranteed by the caller.
+                unsafe { core::ptr::copy_nonoverlapping(context, c.0.as_mut_ptr(), SIZE) };
+                c
+            }
+
+            fn get(&self, i: usize) -> usize {
+                let at = PLACES[i];
+                u64::from_le_bytes(self.0[at..at + 8].try_into().unwrap_or([0; 8])) as usize
+            }
+
+            pub fn pc(&self) -> usize {
+                self.get(2)
+            }
+        }
+
+        /// Whether the code at `pc` has unwind information.
+        pub fn has_entry(pc: usize) -> bool {
+            let mut base = 0u64;
+            // SAFETY: a lookup in the loaded images' tables.
+            unsafe { !RtlLookupFunctionEntry(pc as u64, &mut base, core::ptr::null_mut()).is_null() }
+        }
+
+        /// Make `ctx` that of the caller: the return address, and whether
+        /// the function left has a handler for exceptions, when `asked`.
+        /// None where the stack, which ends at `high`, does.
+        pub fn up(ctx: &mut Context, high: usize, asked: bool) -> Option<(usize, bool)> {
+            let (fp, sp, pc) = (ctx.get(0), ctx.get(1), ctx.get(2));
+            let mut base = 0u64;
+            let mut handled = false;
+            // SAFETY: a lookup in the loaded images' tables.
+            let entry = unsafe { RtlLookupFunctionEntry(pc as u64, &mut base, core::ptr::null_mut()) };
+            if entry.is_null() {
+                // A Dovy function without unwind information keeps a
+                // frame record at its frame pointer. Other code without
+                // any starts a fiber: nothing called it.
+                let fits = fp >= sp && fp.is_multiple_of(8) && fp.checked_add(16).is_some_and(|end| end <= high);
+                if !fits || !super::is_dovy(pc) {
+                    return None;
+                }
+                // SAFETY: two words of this stack.
+                let (up, ret) = unsafe { (*(fp as *const usize), *(fp as *const usize).add(1)) };
+                for (at, v) in PLACES.into_iter().zip([up, fp + 16, ret]) {
+                    ctx.0[at..at + 8].copy_from_slice(&(v as u64).to_le_bytes());
+                }
+            } else {
+                let (mut data, mut establisher) = (core::ptr::null_mut(), 0u64);
+                // SAFETY: `entry` is that of the function at `pc`, whose
+                // registers the context holds. 1 is UNW_FLAG_EHANDLER.
+                let handler = unsafe {
+                    RtlVirtualUnwind(
+                        u32::from(asked),
+                        base,
+                        pc as u64,
+                        entry,
+                        ctx.0.as_mut_ptr(),
+                        &mut data,
+                        &mut establisher,
+                        core::ptr::null_mut(),
+                    )
+                };
+                handled = !handler.is_null();
+            }
+            let (now, ret) = (ctx.get(1), ctx.get(2));
+            // On Arm, a function that saves nothing leaves `sp` as it is.
+            let ends = ret == 0 || now < sp || now >= high || (now == sp && ret == pc);
+            (!ends).then_some((ret, handled))
+        }
+
         /// Call `f` with each return address of the running code, innermost
         /// first, until it says to stop or the stack ends.
         pub fn each_caller(f: &mut dyn FnMut(usize) -> bool) {
-            /// No stack that is asked for its place is walked further.
-            const STEPS: usize = 1024;
             let mut ctx = Context([0; SIZE]);
             // SAFETY: the context is writable, and aligned as asked.
             unsafe { RtlCaptureContext(ctx.0.as_mut_ptr()) };
-            let get = |ctx: &Context, i: usize| {
-                let at = PLACES[i];
-                u64::from_le_bytes(ctx.0[at..at + 8].try_into().unwrap_or([0; 8])) as usize
-            };
+            each_caller_of(&mut ctx, f);
+        }
+
+        /// The same of the code whose registers are `ctx`.
+        pub fn each_caller_of(ctx: &mut Context, f: &mut dyn FnMut(usize) -> bool) {
+            /// No stack that is asked for its place is walked further.
+            const STEPS: usize = 1024;
             let high = stack_end();
             for _ in 0..STEPS {
-                let (fp, sp, pc) = (get(&ctx, 0), get(&ctx, 1), get(&ctx, 2));
-                let mut base = 0u64;
-                // SAFETY: a lookup in the loaded images' tables.
-                let entry = unsafe { RtlLookupFunctionEntry(pc as u64, &mut base, core::ptr::null_mut()) };
-                if entry.is_null() {
-                    // A Dovy function without unwind information keeps a
-                    // frame record at its frame pointer. Other code without
-                    // any starts a fiber: nothing called it.
-                    let fits = fp >= sp && fp.is_multiple_of(8) && fp.checked_add(16).is_some_and(|end| end <= high);
-                    if !fits || !super::is_dovy(pc) {
-                        return;
-                    }
-                    // SAFETY: two words of this stack.
-                    let (up, ret) = unsafe { (*(fp as *const usize), *(fp as *const usize).add(1)) };
-                    for (at, v) in PLACES.into_iter().zip([up, fp + 16, ret]) {
-                        ctx.0[at..at + 8].copy_from_slice(&(v as u64).to_le_bytes());
-                    }
-                } else {
-                    let (mut data, mut establisher) = (core::ptr::null_mut(), 0u64);
-                    // SAFETY: `entry` is that of the function at `pc`, whose
-                    // registers the context holds.
-                    unsafe {
-                        RtlVirtualUnwind(
-                            0,
-                            base,
-                            pc as u64,
-                            entry,
-                            ctx.0.as_mut_ptr(),
-                            &mut data,
-                            &mut establisher,
-                            core::ptr::null_mut(),
-                        )
-                    };
-                }
-                let (now, ret) = (get(&ctx, 1), get(&ctx, 2));
-                // On Arm, a function that saves nothing leaves `sp` as it is.
-                if ret == 0 || now < sp || now >= high || (now == sp && ret == pc) || !f(ret) {
-                    return;
+                match up(ctx, high, false) {
+                    Some((ret, _)) if f(ret) => {}
+                    _ => return,
                 }
             }
         }
@@ -2996,7 +3091,7 @@ mod trace {
 
     /// Whether the return address `ret` is in Dovy code.
     #[cfg(windows)]
-    fn is_dovy(ret: usize) -> bool {
+    pub fn is_dovy(ret: usize) -> bool {
         tables().any(|t| t.function_at(ret.wrapping_sub(1)).is_some())
     }
 
@@ -3128,24 +3223,25 @@ mod trace {
         limit: usize,
         out: &mut dyn FnMut(&[u8]),
     ) {
-        let blank = Frame { table: first(), function: 0, at: None };
         let mut fp = fp;
         let mut pc = pc;
         while fp != 0 && fp % core::mem::align_of::<usize>() == 0 {
             let Some((next, ret)) = caller(pc, fp) else { break };
             pc = ret;
-            let Some((t, f, file, line, inline)) = lookup(ret) else { break };
-            if !skip {
-                let innermost = if inline == 0 { f } else { t.inlined(inline).0 };
-                frames.push(Frame { table: t, function: innermost, at: Some((file, line)) });
-                frames.callers(t, f, inline);
+            if !frames.returning_to(ret, &mut skip) {
+                break;
             }
-            skip = t.is_cold(f);
             if next <= fp {
                 break;
             }
             fp = next;
         }
+        show(site, &frames, limit, out);
+    }
+
+    /// Write the first `limit` of `frames`.
+    fn show(site: &[u8], frames: &Frames, limit: usize, out: &mut dyn FnMut(&[u8])) {
+        let blank = Frame { table: first(), function: 0, at: None };
         let (count, more) = (frames.count, frames.more);
         let frames = &frames.list[..count];
         // The prelude's frames are left out: a failure inside it (a list
@@ -3212,6 +3308,11 @@ mod trace {
 /// catches this failure and no cleanup runs. Called on the fault handler's
 /// stack: it allocates nothing and takes no lock.
 fn stack_overflow(pc: usize, fp: usize) -> ! {
+    overflowed(&mut |out| trace::print_interrupted(pc, fp, out))
+}
+
+/// The same with the trace that `print` writes.
+fn overflowed(print: &mut dyn FnMut(&mut dyn FnMut(&[u8]))) -> ! {
     let mut text = [0u8; 4096];
     let mut len = 0;
     let mut out = |b: &[u8]| {
@@ -3225,7 +3326,7 @@ fn stack_overflow(pc: usize, fp: usize) -> ! {
         }
     };
     out(b"failure: stack overflow\n");
-    trace::print_interrupted(pc, fp, &mut out);
+    print(&mut out);
     sys::write_stderr(&text[..len]);
     flight::ended();
     sys::exit_now(FAILURE_STATUS)
@@ -3260,17 +3361,31 @@ pub extern "C" fn dovy_rt_stack_overflow(fp: usize) -> ! {
     stack_overflow(0, fp)
 }
 
-/// A crash nothing handled on Windows, the exception `code` at `pc`: what
-/// it was and the trace, before the system ends the program. Called from
-/// the exception filter: it allocates nothing and takes no lock.
+/// An exception nothing handled on Windows, `code` with the registers at
+/// `context`: a stack overflow is the program's failure (chapter 9.6); any
+/// other crash says what it was and where, before the system ends the
+/// program with its code. Called from the exception filter: it allocates
+/// nothing and takes no lock.
+///
+/// # Safety
+/// `context` is that of an exception on this thread.
 #[cfg(windows)]
-pub(crate) fn crashed(code: u32, pc: usize, fp: usize) {
+pub(crate) unsafe fn crashed(code: u32, context: *const u8) {
+    static SAID: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+    // Once: what the system does next may fault on the way.
+    if SAID.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    // SAFETY: guaranteed by the caller.
+    let mut print = |out: &mut dyn FnMut(&[u8])| unsafe { trace::print_exception(context, out) };
+    if code == 0xC000_00FD {
+        overflowed(&mut print);
+    }
     let what: &[u8] = match code {
         0xC000_0005 => b"an access violation",
         0xC000_001D => b"an illegal instruction",
         0xC000_0094 => b"an integer division by zero",
         0xC000_0409 => b"a stack buffer overrun",
-        0xC000_00FD => b"a stack overflow",
         0x8000_0003 => b"a breakpoint",
         _ => b"an exception",
     };
@@ -3297,8 +3412,9 @@ pub(crate) fn crashed(code: u32, pc: usize, fp: usize) {
     out(b" (exception ");
     out(&hex);
     out(b")\n");
-    trace::print_interrupted(pc, fp, &mut out);
+    print(&mut out);
     sys::write_stderr(&text[..len]);
+    flight::ended();
 }
 
 /// A failure of the runtime itself, with no source position.

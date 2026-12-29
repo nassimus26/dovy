@@ -28,6 +28,27 @@ pub value Recording(
     pub get kept: Int = samples - lost
 }
 
+// A recording as the runtime writes one: equal stacks once.
+pub fun recordingText(r: Recording): String {
+    var counts: Map<String, Int> = [:]
+    for s in r.stacks {
+        let line = StringBuilder()
+        for f in s.frames {
+            line.append(
+                "\t${f.name}${if f.place.isEmpty { "" } else { " ${f.place}${if f.place.contains(":") { "" } else { ":" }}" }}",
+            )
+        }
+        let key = line.build()
+        counts[key] = (counts.get(key) ?? 0) + s.count
+    }
+    let out = StringBuilder()
+    out.append("cpu ${r.nanos} ${r.samples} ${r.lost}\n")
+    for (stack, n) in counts {
+        out.append("$n$stack\n")
+    }
+    return out.build()
+}
+
 const HEAD: String = "dovyrec 1"
 
 // A text that is not a recording.
@@ -92,6 +113,8 @@ pub value Event(pub what: String, pub count: Int, pub amount: Int, pub frames: L
         return if frames.isEmpty { "(outside Dovy code)" } else { frames[0].name }
     }
 }
+
+pub fun isWaits(text: String): Bool = text.startsWith("waits")
 
 // Reads what the runtime answers to `waits read`.
 pub fun parseWaits(text: String): List<Event> {
@@ -170,6 +193,72 @@ pub fun parseMemory(text: String): (List<Event>, List<Event>) {
     return (made, live)
 }
 
+// A look at the whole heap: how long the program stood still for it, what
+// is live, and each way it is held: the type of the blocks as the event's
+// `what`, and as its frames what holds them, up to a function's frame or the
+// global values.
+pub value Heap(pub pause: Int, pub blocks: Int, pub bytes: Int, pub whole: Bool, pub held: List<Event>)
+
+pub fun isHeap(text: String): Bool = text.startsWith("heap ")
+
+// Reads what the runtime answers to `heap`.
+pub fun parseHeap(text: String): Result<Heap, any Error> {
+    let lines = text.split("\n")
+    let head = lines[0].split(" ")
+    if head.count < 5 or head[0] != "heap" {
+        return Err(RecordingError("not a snapshot of the heap"))
+    }
+    var held: List<Event> = []
+    for line in lines.drop(1) {
+        let parts = line.split("\t")
+        let words = parts[0].split(" ")
+        if words.count == 3 and words[0] == "held" and parts.count > 1 {
+            let frames = framesOf(parts)
+            held.add(Event(parts[1], words[1].toInt() ?? 0, words[2].toInt() ?? 0, frames.drop(1)))
+        }
+    }
+    return Ok(
+        Heap(head[1].toInt() ?? 0, head[2].toInt() ?? 0, head[3].toInt() ?? 0, head[4] == "0", held),
+    )
+}
+
+// What holds the blocks of an event, the nearest first: a path of types up
+// to where the program keeps the first of them.
+pub fun heldBy(e: Event): String {
+    var steps: List<String> = [e.what]
+    for f in e.frames {
+        steps.add(if f.place.isEmpty { f.name } else { "${f.name} (${f.place})" })
+    }
+    return steps.join(" < ")
+}
+
+// The step a path starts from.
+pub fun rootOf(e: Event): String {
+    // The nearest function that is the program's own.
+    for own in [true, false] {
+        for f in e.frames {
+            if not f.place.isEmpty and not (own and f.place.startsWith("<")) {
+                return "${f.name} (${f.place})"
+            }
+        }
+    }
+    return if e.frames.isEmpty { e.what } else { e.frames[e.frames.count - 1].name }
+}
+
+// The snapshot as a flame graph's recording: the roots below, what they
+// hold above.
+pub fun heapStacks(h: Heap): Recording {
+    var stacks: List<Stack> = []
+    var total = 0
+    for e in h.held {
+        var frames = [Frame(e.what, "")]
+        frames.addAll(e.frames)
+        stacks.add(Stack(e.amount, frames))
+        total += e.amount
+    }
+    return Recording(0, total, 0, 1, stacks)
+}
+
 // The counts and amounts of `events` added up by `key`, the largest
 // amount first.
 pub fun grouped(events: List<Event>, key: (Event) -> String): List<(String, Int, Int)> {
@@ -204,9 +293,11 @@ pub fun weighed(events: List<Event>): Recording {
 
 // Writes a `.dovyrec` file: a line `dovyrec 1 HZ`, then the runtime's text.
 pub fun save(path: String, text: String, hz: Int): Result<Unit, any Error> {
-    fs.writeText(path, "$HEAD $hz\n$text")?
+    fs.writeText(path, recordingFile(text, hz))?
     return Ok(Unit)
 }
+
+pub fun recordingFile(text: String, hz: Int): String = "$HEAD $hz\n$text"
 
 pub fun load(path: String): Result<Recording, any Error> {
     let text = fs.readText(path)?
@@ -253,6 +344,84 @@ pub fun shares(r: Recording, key: (Frame) -> String): List<Share> {
         out.add(Share(name, own.get(name) ?? 0, n))
     }
     return out.sortedBy { it.name }.sortedBy { -it.total }.sortedBy { -it.own }
+}
+
+// The source of the files a recording names, each line with its share of
+// the samples: those that ran in it or in C it called, and those that were anywhere below it.
+// Only the lines around those with `least` tenths of a percent or more are
+// shown, `...` for the ones left out. `read` gives a file's text, or null;
+// `only`, unless empty, is the end of the one file wanted.
+pub fun annotated(r: Recording, only: String, least: Int, read: (String) -> String?): String {
+    var lines: Map<String, Map<Int, Share>> = [:]
+    var weight: Map<String, Int> = [:]
+    // The time in C and in the runtime is that of the line that called them.
+    var known: List<Stack> = []
+    for s in r.stacks {
+        known.add(Stack(s.count, s.frames.filter { not it.place.isEmpty }))
+    }
+    for s in shares(Recording(r.nanos, r.samples, r.lost, r.hz, known), { f -> f.place }) {
+        let colon = s.name.lastIndexOf(":")?.byte ?? continue
+        let file = s.name.__slice(0, colon)
+        let line = s.name.__slice(colon + 1, s.name.byteCount).toInt() ?? continue
+        if not only.isEmpty and file != only and not file.endsWith("/$only") {
+            continue
+        }
+        var there = lines.get(file) ?? [:]
+        there[line] = s
+        lines[file] = there
+        weight[file] = (weight.get(file) ?? 0) + s.own
+    }
+    let out = StringBuilder()
+    var missing: List<String> = []
+    let files = lines.keys.sorted().sortedBy { -(weight.get(it) ?? 0) }
+    for file in files {
+        let there = lines.get(file) ?? continue
+        var shown: Map<Int, Bool> = [:]
+        for (line, s) in there {
+            if s.total * 1000 >= least * max(r.kept, 1) {
+                for near in (line - 2)..(line + 2) {
+                    shown[near] = true
+                }
+            }
+        }
+        if shown.isEmpty {
+            continue
+        }
+        let text = read(file)
+        if text == null {
+            // The library's own code is in no file here.
+            if not file.startsWith("<") {
+                missing.add(file)
+            }
+            continue
+        }
+        out.append("$file\n${"own".padStart(7)}${"total".padStart(8)}\n")
+        var number = 0
+        var skipped = false
+        for source in text.trimEnd().split("\n") {
+            number += 1
+            if not shown.containsKey(number) {
+                skipped = true
+                continue
+            }
+            if skipped {
+                out.append("${"...".padStart(21)}\n")
+                skipped = false
+            }
+            let s = there.get(number)
+            let own = if s != null and s.own > 0 { percent(s.own, r.kept) } else { "" }
+            let total = if s != null { percent(s.total, r.kept) } else { "" }
+            out.append("${own.padStart(7)}${total.padStart(8)}${"$number".padStart(6)}  $source\n")
+        }
+        if skipped {
+            out.append("${"...".padStart(21)}\n")
+        }
+        out.append("\n")
+    }
+    if not missing.isEmpty {
+        out.append("not found here: ${missing.join(", ")} (--source DIR names the folder of the sources)\n")
+    }
+    return out.build()
 }
 
 pub fun percent(n: Int, of: Int): String {
@@ -436,7 +605,7 @@ class Node(name: String) {
     }
 }
 
-fun quoted(text: String): String {
+pub fun quoted(text: String): String {
     let out = StringBuilder()
     out.append("\"")
     for c in text.chars() {
@@ -455,6 +624,13 @@ fun quoted(text: String): String {
 // A page of its own with the flame graph: a click opens a frame, the
 // field finds functions.
 pub fun flameGraph(r: Recording, title: String): String {
+    let safe = title.replace("&", "&amp;").replace("<", "&lt;")
+    return PAGE.replace("@TITLE@", safe).replace("@STYLE@", FLAME_STYLE).replace("@SCRIPT@", FLAME_SCRIPT).replace("@TREE@", flameTree(r))
+}
+
+// The tree of the flame graph as JSON: `n` a function, `v` its count, `c`
+// what it called.
+pub fun flameTree(r: Recording): String {
     let root = Node("all")
     for s in r.stacks {
         root.count += s.count
@@ -466,9 +642,47 @@ pub fun flameGraph(r: Recording, title: String): String {
     }
     let tree = StringBuilder()
     root.json(tree)
-    let safe = title.replace("&", "&amp;").replace("<", "&lt;")
-    return PAGE.replace("@TITLE@", safe).replace("@TREE@", tree.build())
+    return tree.build()
 }
+
+// The boxes of a flame graph, for a page that has `--bg`, `--ink` and
+// `--dim`.
+pub const FLAME_STYLE: String = r"""
+.info{color:var(--dim);height:1.5em;margin:6px 0;overflow:hidden}
+.flame{position:relative;overflow:hidden}
+.flame div{position:absolute;height:18px;box-sizing:border-box;border:1px solid var(--bg);border-radius:3px;padding:0 4px;font:11px/16px ui-monospace,monospace;color:#1c1c1a;white-space:nowrap;overflow:hidden;cursor:pointer}
+.flame div:hover{outline:2px solid var(--ink);z-index:1}.flame div.off{opacity:.3}
+"""
+
+// `flame(g, info, unit)` draws in `g` and says in `info` what the mouse is
+// on; `show(tree)` gives it a tree, `find(text)` dims the rest, `whole()`
+// goes back to the root. The frame that was opened stays open when a new
+// tree has it.
+pub const FLAME_SCRIPT: String = r"""
+function flame(g,info,unit){
+ let tree={n:'all',v:0,c:[]},open=[],word='';
+ const amount=v=>unit=='bytes'?bytes(v):unit=='ns'?(v/1e6).toLocaleString(undefined,{maximumFractionDigits:1})+' ms':v.toLocaleString()+' samples';
+ function bytes(v){for(const u of ['B','KiB','MiB','GiB']){if(v<1024)return v.toFixed(u=='B'?0:1)+' '+u;v/=1024}return v.toFixed(1)+' TiB'}
+ function shade(s){let h=0;for(const c of s)h=(h*31+c.charCodeAt(0))>>>0;return `hsl(${20+h%30} 85% ${66+h%12}%)`}
+ function say(n){info.textContent=`${n.n}: ${amount(n.v)}, ${(100*n.v/Math.max(tree.v,1)).toFixed(1)}%`}
+ function draw(){
+  g.textContent='';const w=g.clientWidth;let deep=0;
+  const path=[tree];for(const name of open){const next=path[path.length-1].c.find(c=>c.n==name);if(!next)break;path.push(next)}
+  function box(n,x,width,y,way){
+   deep=Math.max(deep,y);
+   const d=document.createElement('div');d.textContent=width>30?n.n:'';d.title=`${n.n} (${amount(n.v)})`;
+   d.style.cssText=`left:${x}px;width:${width}px;top:${y*18}px;background:${shade(n.n)}`;
+   if(word&&!n.n.toLowerCase().includes(word))d.className='off';
+   d.onmouseenter=()=>say(n);d.onclick=()=>{open=way;draw()};g.append(d);
+  }
+  path.slice(0,-1).forEach((n,i)=>box(n,0,w,i,open.slice(0,i)));
+  (function lay(n,x,width,y,way){if(width<1)return;box(n,x,width,y,way);let at=x;for(const c of n.c){const cw=width*c.v/Math.max(n.v,1);lay(c,at,cw,y+1,[...way,c.n]);at+=cw}})(path[path.length-1],0,w,path.length-1,open.slice(0,path.length-1));
+  g.style.height=(deep+1)*18+'px';
+ }
+ addEventListener('resize',draw);
+ return{show(t,u){if(u)unit=u;tree=t;draw();say(t)},find(t){word=t.toLowerCase();draw()},whole(){open=[];draw()}};
+}
+"""
 
 const PAGE: String = r"""
 <!DOCTYPE html>
@@ -477,35 +691,13 @@ const PAGE: String = r"""
 :root{color-scheme:light dark;--bg:#fcfcfb;--ink:#1c1c1a;--dim:#6b6a65}
 @media(prefers-color-scheme:dark){:root{--bg:#1a1a19;--ink:#f1f0ec;--dim:#a3a29b}}
 body{margin:16px;background:var(--bg);color:var(--ink);font:13px system-ui,sans-serif}
-h1{font-size:16px;margin:0 0 8px}#info{color:var(--dim);height:1.5em;margin:6px 0;overflow:hidden}
-#g{position:relative;overflow:hidden}
-#g div{position:absolute;height:18px;box-sizing:border-box;border:1px solid var(--bg);border-radius:3px;padding:0 4px;font:11px/16px ui-monospace,monospace;color:#1c1c1a;white-space:nowrap;overflow:hidden;cursor:pointer}
-#g div:hover{outline:2px solid var(--ink);z-index:1}#g div.off{opacity:.3}
-</style></head><body>
+h1{font-size:16px;margin:0 0 8px}@STYLE@</style></head><body>
 <h1>@TITLE@</h1>
 <label>Find <input id="q" type="search"></label> <button id="r">Whole graph</button>
-<div id="info"></div><div id="g"></div>
-<script>
-const tree=@TREE@,g=document.getElementById('g'),info=document.getElementById('info'),q=document.getElementById('q');
-let top_=tree;
-const parents=new Map();(function link(n){for(const c of n.c){parents.set(c,n);link(c)}})(tree);
-function shade(s){let h=0;for(const c of s)h=(h*31+c.charCodeAt(0))>>>0;return `hsl(${20+h%30} 85% ${66+h%12}%)`}
-function say(n){info.textContent=`${n.n}: ${n.v} samples, ${(100*n.v/Math.max(tree.v,1)).toFixed(1)}%`}
-function draw(){
- g.textContent='';const w=g.clientWidth,find=q.value.toLowerCase();let deep=0;
- function box(n,x,width,y){
-  if(width<1)return;deep=Math.max(deep,y);
-  const d=document.createElement('div');d.textContent=width>30?n.n:'';d.title=`${n.n} (${n.v})`;
-  d.style.cssText=`left:${x}px;width:${width}px;top:${y*18}px;background:${shade(n.n)}`;
-  if(find&&!n.n.toLowerCase().includes(find))d.className='off';
-  d.onmouseenter=()=>say(n);d.onclick=()=>{top_=n;draw()};g.append(d);
- }
- const up=[];for(let p=parents.get(top_);p;p=parents.get(p))up.unshift(p);
- up.forEach((n,i)=>box(n,0,w,i));
- (function lay(n,x,width,y){box(n,x,width,y);if(width<1)return;let at=x;for(const c of n.c){const cw=width*c.v/Math.max(n.v,1);lay(c,at,cw,y+1);at+=cw}})(top_,0,w,up.length);
- g.style.height=(deep+1)*18+'px';
-}
-q.oninput=draw;onresize=draw;document.getElementById('r').onclick=()=>{top_=tree;draw()};say(tree);draw();
+<div id="info" class="info"></div><div id="g" class="flame"></div>
+<script>@SCRIPT@
+const f=flame(document.getElementById('g'),document.getElementById('info'),'samples'),q=document.getElementById('q');
+q.oninput=()=>f.find(q.value);document.getElementById('r').onclick=()=>f.whole();f.show(@TREE@);
 </script></body></html>
 """
 

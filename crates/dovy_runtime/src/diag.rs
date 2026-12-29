@@ -35,6 +35,7 @@ impl Text {
         Text { ptr: core::ptr::null_mut(), len: 0, cap: 0, fd: -1 }
     }
 
+    #[inline(never)]
     pub(crate) fn push(&mut self, bytes: &[u8]) {
         if self.fd >= 0 {
             for part in bytes.chunks(self.cap) {
@@ -67,7 +68,7 @@ impl Text {
     /// # Safety
     /// `ptr` is writable for `cap` bytes as long as the text lives, and
     /// `fd` is open.
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     unsafe fn to_file(ptr: *mut u8, cap: usize, fd: i32) -> Text {
         Text { ptr, len: 0, cap, fd }
     }
@@ -82,9 +83,19 @@ impl Text {
             // SAFETY: `len` bytes at `ptr` were written.
             unsafe { write(self.fd, self.ptr.cast(), self.len) };
         }
+        #[cfg(windows)]
+        {
+            unsafe extern "system" {
+                fn WriteFile(h: isize, buf: *const u8, n: u32, wrote: *mut u32, overlapped: *mut u8) -> i32;
+            }
+            let mut n = 0;
+            // SAFETY: `len` bytes at `ptr` were written; `fd` is a handle.
+            unsafe { WriteFile(self.fd as isize, self.ptr, self.len as u32, &mut n, core::ptr::null_mut()) };
+        }
         self.len = 0;
     }
 
+    #[inline(never)]
     pub(crate) fn int(&mut self, v: u64) {
         let mut digits = [0u8; 20];
         let mut i = digits.len();
@@ -134,6 +145,7 @@ pub(crate) unsafe fn walk(sp: usize, fp: usize, high: usize, out: &mut [usize; D
 #[cfg(not(any(
     all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")),
     all(target_os = "macos", any(target_arch = "x86_64", target_arch = "aarch64")),
+    all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
 )))]
 mod os {
     pub fn init() {}
@@ -146,6 +158,7 @@ mod os {
     pub fn ask(_: &[u8], _: &mut super::Text) -> bool {
         false
     }
+    pub fn open_to_self(_: &mut super::Text) {}
     pub fn symbol(_: usize) -> &'static [u8] {
         b""
     }
@@ -155,12 +168,16 @@ mod os {
     pub fn file(_: &[u8], _: fn(&mut super::Text)) {}
 }
 
+#[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
+#[path = "diag_windows.rs"]
+mod os;
+
 #[cfg(any(
     all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")),
     all(target_os = "macos", any(target_arch = "x86_64", target_arch = "aarch64")),
 ))]
 mod os {
-    use super::Text;
+    use super::{Line, Next, Text};
     use crate::{fiber, sys};
     use core::ffi::{c_char, c_int, c_void};
     use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
@@ -218,6 +235,8 @@ mod os {
     /// `SIGQUIT` came, `SIGURG` came, and nothing has answered it yet.
     static QUIT: AtomicBool = AtomicBool::new(false);
     static ATTACH: AtomicBool = AtomicBool::new(false);
+    /// The program itself wants the socket ([`open_to_self`]).
+    static LISTEN: AtomicBool = AtomicBool::new(false);
     /// 0 with no thread, 1 as it starts, 2 while it runs.
     static STATE: AtomicU32 = AtomicU32::new(0);
     /// One of the signals is the runtime's.
@@ -371,10 +390,28 @@ mod os {
         // SAFETY: `ask` waits until it is told that this is done, and
         // nothing else uses what it points at meanwhile.
         unsafe {
+            super::line::recorded_by(&*(*ask).line, super::line::PROGRAM);
             crate::sampler::request(&*(*ask).line, &mut *(*ask).out);
             ASK.store(core::ptr::null_mut(), Ordering::Release);
             (*ask).done.store(true, Ordering::Release);
         }
+    }
+
+    /// Have the thread listen, with no tool's word for it: the program
+    /// asked. `out` gets the path of the socket, nothing when there is no
+    /// thread to answer.
+    pub fn open_to_self(out: &mut Text) {
+        start();
+        if STATE.load(Ordering::SeqCst) == 0 {
+            return;
+        }
+        LISTEN.store(true, Ordering::SeqCst);
+        ATTACH.store(true, Ordering::SeqCst);
+        if STATE.load(Ordering::SeqCst) == 2 {
+            wake();
+        }
+        let named = path(b".sock");
+        out.push(&named.bytes()[..named.bytes().len() - 1]);
     }
 
     #[cold]
@@ -534,7 +571,7 @@ mod os {
     extern "C" fn serve(_: *mut c_void) -> *mut c_void {
         const CLIENTS: usize = 8;
         let mut fds = [PollFd { fd: -1, events: POLLIN, revents: 0 }; CLIENTS + 2];
-        let mut lines = [const { Line { bytes: [0; 256], len: 0 } }; CLIENTS];
+        let mut lines = [const { Line::new() }; CLIENTS];
         fds[0].fd = WAKE[0].load(Ordering::SeqCst);
         loop {
             // SAFETY: `fds` holds the descriptors counted; one of -1 is
@@ -547,8 +584,11 @@ mod os {
                 while unsafe { read(fds[0].fd, bytes.as_mut_ptr().cast(), bytes.len()) } > 0 {}
             }
             answer_ask();
-            if ATTACH.swap(false, Ordering::SeqCst) && attach_asked() && fds[1].fd < 0 {
-                fds[1].fd = open_socket();
+            if ATTACH.swap(false, Ordering::SeqCst) {
+                let asked = attach_asked() | LISTEN.swap(false, Ordering::SeqCst);
+                if asked && fds[1].fd < 0 {
+                    fds[1].fd = open_socket();
+                }
             }
             if QUIT.swap(false, Ordering::SeqCst) {
                 let mut out = Text::new();
@@ -569,7 +609,7 @@ mod os {
                         unsafe { fcntl(c, 2, 1 as c_int) };
                         no_sigpipe(c);
                         fds[i + 2] = PollFd { fd: c, events: POLLIN, revents: 0 };
-                        lines[i].len = 0;
+                        lines[i] = Line::opened();
                     }
                     _ => {
                         if c >= 0 {
@@ -580,12 +620,18 @@ mod os {
                 }
             }
             for i in 0..CLIENTS {
-                if fds[i + 2].fd >= 0 && fds[i + 2].revents != 0 && !lines[i].answer(fds[i + 2].fd) {
+                if fds[i + 2].fd < 0 || fds[i + 2].revents == 0 {
+                    continue;
+                }
+                let next = lines[i].answer(fds[i + 2].fd);
+                if next != Next::Stays {
                     // SAFETY: a client's descriptor, used no more.
                     unsafe { close(fds[i + 2].fd) };
                     fds[i + 2].fd = -1;
                     fds[i + 2].revents = 0;
-                    crate::sampler::left();
+                }
+                if next == Next::Left {
+                    lines[i].left();
                 }
             }
         }
@@ -604,8 +650,20 @@ mod os {
     #[cfg(target_os = "linux")]
     fn no_sigpipe(_: c_int) {}
 
+    /// A tool's connection.
+    pub type Client = c_int;
+
+    /// Read what a tool sent: how much, 0 when it left; none to try again.
+    pub fn receive(fd: Client, to: &mut [u8]) -> Option<usize> {
+        // SAFETY: `to` is writable; errno is thread-local and always readable.
+        unsafe {
+            let n = read(fd, to.as_mut_ptr().cast(), to.len());
+            if n < 0 && *sys::errno_location() == 4 { None } else { Some(n.max(0) as usize) }
+        }
+    }
+
     /// Write all of `bytes` to a tool; false when it left.
-    fn send(fd: c_int, bytes: &[u8]) -> bool {
+    pub fn send(fd: c_int, bytes: &[u8]) -> bool {
         let mut at = 0;
         while at < bytes.len() {
             #[cfg(target_os = "linux")]
@@ -631,37 +689,18 @@ mod os {
         true
     }
 
-    /// What a tool sent of its next request.
-    struct Line {
-        bytes: [u8; 256],
-        len: usize,
-    }
-
-    impl Line {
-        /// Read what came and answer each whole line; false when the tool
-        /// left or sent a line too long.
-        fn answer(&mut self, fd: c_int) -> bool {
-            // SAFETY: the rest of `bytes` is writable.
-            let n = unsafe { read(fd, self.bytes.as_mut_ptr().add(self.len).cast(), self.bytes.len() - self.len) };
-            if n <= 0 {
-                // SAFETY: errno is thread-local and always readable.
-                return n < 0 && unsafe { *sys::errno_location() } == 4;
-            }
-            self.len += n as usize;
-            while let Some(end) = self.bytes[..self.len].iter().position(|b| *b == b'\n') {
-                let mut out = Text::new();
-                crate::sampler::request(&self.bytes[..end], &mut out);
-                let mut head = Text::new();
-                head.int(out.bytes().len() as u64);
-                head.push(b"\n");
-                if !send(fd, head.bytes()) || !send(fd, out.bytes()) {
-                    return false;
-                }
-                self.bytes.copy_within(end + 1..self.len, 0);
-                self.len -= end + 1;
-            }
-            self.len < self.bytes.len()
+    /// This process is a copy made to look at the heap, with no file of the
+    /// program's: [`word_at`] gets a pipe of its own.
+    pub fn alone() {
+        let mut fds: [c_int; 2] = [-1, -1];
+        // SAFETY: `fds` holds two descriptors; F_SETFL.
+        unsafe {
+            pipe(fds.as_mut_ptr());
+            fcntl(fds[0], 4, NONBLOCK);
+            fcntl(fds[1], 4, NONBLOCK);
         }
+        WAKE[0].store(fds[0], Ordering::SeqCst);
+        WAKE[1].store(fds[1], Ordering::SeqCst);
     }
 
     /// The word at `a`, or none when the system cannot read that address:
@@ -714,4 +753,118 @@ mod os {
     }
 }
 
+/// The requests of the tools attached.
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos", windows),
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+mod line {
+    use super::Text;
+    use super::os::{Client, receive, send};
+    use core::sync::atomic::{AtomicU64, Ordering};
+
+    /// The number of the last connection, and of the one that started the
+    /// recording that runs; 0 when that one is another process's now.
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    static RECORDS: AtomicU64 = AtomicU64::new(0);
+    /// In `RECORDS`, the program itself (`perf.profile`), which no tool's
+    /// leaving stops.
+    #[cfg(unix)]
+    pub const PROGRAM: u64 = u64::MAX;
+
+    /// `who` sends `request`: a recording that it starts is its own.
+    pub fn recorded_by(request: &[u8], who: u64) {
+        if request.windows(6).any(|w| w == b" start") {
+            RECORDS.store(who, Ordering::Relaxed);
+        }
+    }
+
+    /// What becomes of a tool's connection.
+    #[derive(PartialEq)]
+    pub enum Next {
+        Stays,
+        /// It left, or sent a line too long.
+        Left,
+        /// Another process answers it.
+        #[cfg(unix)]
+        HandedOn,
+    }
+
+    /// What a tool sent of its next request.
+    pub struct Line {
+        bytes: [u8; 256],
+        len: usize,
+        /// The connection's number.
+        number: u64,
+    }
+
+    impl Line {
+        /// Of no connection.
+        pub const fn new() -> Line {
+            Line { bytes: [0; 256], len: 0, number: 0 }
+        }
+
+        /// Of a new connection.
+        pub fn opened() -> Line {
+            Line { number: LAST.fetch_add(1, Ordering::Relaxed) + 1, ..Line::new() }
+        }
+
+        /// The tool left: the recording that it started, if any, ends, and
+        /// not one of another tool.
+        pub fn left(&self) {
+            let by = RECORDS.load(Ordering::Relaxed);
+            if by == 0 || by == self.number {
+                crate::sampler::left();
+            }
+        }
+
+        /// Read what came and answer each whole line.
+        pub fn answer(&mut self, tool: Client) -> Next {
+            match receive(tool, &mut self.bytes[self.len..]) {
+                None => return Next::Stays,
+                Some(0) => return Next::Left,
+                Some(n) => self.len += n,
+            }
+            while let Some(end) = self.bytes[..self.len].iter().position(|b| *b == b'\n') {
+                let mut out = Text::new();
+                if &self.bytes[..end] == b"heap" {
+                    #[cfg(unix)]
+                    if crate::heap::answer(tool, &mut out) {
+                        // The copy of the process answers, and has the
+                        // connection.
+                        let _ = RECORDS.compare_exchange(self.number, 0, Ordering::Relaxed, Ordering::Relaxed);
+                        return Next::HandedOn;
+                    }
+                    #[cfg(windows)]
+                    crate::heap::answer(&mut out);
+                } else {
+                    recorded_by(&self.bytes[..end], self.number);
+                    crate::sampler::request(&self.bytes[..end], &mut out);
+                }
+                if !send_answer(tool, &out) {
+                    return Next::Left;
+                }
+                self.bytes.copy_within(end + 1..self.len, 0);
+                self.len -= end + 1;
+            }
+            if self.len < self.bytes.len() { Next::Stays } else { Next::Left }
+        }
+    }
+
+    /// Send a tool its answer, the length first; false when it left.
+    pub fn send_answer(tool: Client, out: &Text) -> bool {
+        let mut head = Text::new();
+        head.int(out.bytes().len() as u64);
+        head.push(b"\n");
+        send(tool, head.bytes()) && send(tool, out.bytes())
+    }
+}
+
+#[cfg(all(any(target_os = "linux", target_os = "macos"), any(target_arch = "x86_64", target_arch = "aarch64")))]
+pub(crate) use line::send_answer;
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos", windows),
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+use line::{Line, Next};
 pub(crate) use os::*;

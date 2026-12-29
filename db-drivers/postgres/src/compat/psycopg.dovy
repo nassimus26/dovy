@@ -90,7 +90,9 @@ fun paired(text: String): Result<postgres.Config, DbError> {
             continue
         }
         let cut =
-            w.indexOf("=") ?? return Err(DbError(DbErrorKind.Driver, "`$w` is not `name=value`"))
+            w.indexOf("=") ?? return Err(
+                DbError(DbErrorKind.Driver, "a part of the connection string is not `name=value`"),
+            )
         let value = w.slice(StrIndex(cut.byte + 1))
         match w.slice(StrIndex(0), cut) {
             "host" | "hostaddr" -> { config = config.copy(host = value) }
@@ -107,7 +109,10 @@ fun paired(text: String): Result<postgres.Config, DbError> {
             "sslmode"           -> { config = config.copy(tls = tlsOf(value)?) }
             "application_name"  -> { config = config.copy(applicationName = value) }
             else                -> return Err(
-                DbError(DbErrorKind.Driver, "`$w`: this driver has no such setting"),
+                DbError(
+                    DbErrorKind.Driver,
+                    "`${w.slice(StrIndex(0), cut)}`: this driver has no such setting",
+                ),
             )
         }
     }

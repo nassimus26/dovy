@@ -9,7 +9,7 @@
 import crypto.{SignatureAlgorithm, SigningKey}
 import http.{Client, HttpError, Response, Server}
 import http
-import net.tls.{TlsConfig, TlsIdentity, TlsServerConfig, TrustStore}
+import net.tls.{TlsConfig, TlsIdentity, TlsServerConfig, TlsStream, TrustStore}
 import security.{Principal, Routes, Rule, Security, mutualTls, serviceOf}
 
 const OURS = "3082018330820128a00302010202147d634c1f256f2c72e86771d1165d66523b41330e300a06082a8648ce3d040302301e311c301a06035504030c13446f7679207465737420617574686f726974793020170d3236313232353131353335335a180f32313236313230313131353335335a301e311c301a06035504030c13446f7679207465737420617574686f726974793059301306072a8648ce3d020106082a8648ce3d03010703420004c6d0372326ee21d01ef69b6b71b897890eae18608b73ea97e4d24fd6b7b1bfd4920778c00970e3980a0fb2fb552000597ff2dfe83ba553bc0765a181d4914fefa3423040301d0603551d0e04160414ca5442cdfd8de3789aaa282d817e5b42a5304f7d300f0603551d130101ff040530030101ff300e0603551d0f0101ff040403020204300a06082a8648ce3d04030203490030460221008a74701471e8bf30e7c17c8e29f916e3989286603b1411e2413193d5f655b758022100a5646da14391d60aa2805c01cfddb0c561ca2490b82870fa1b58a35dac287754"
@@ -64,6 +64,9 @@ fun main(): Result<Unit, HttpError> {
         ask("without its key", identity(BILLING, STRANGER_KEY), two, "GET", "/me")
         ask("one that names no service", identity(NAMELESS, NAMELESS_KEY), two, "GET", "/me")
     }
+    // The server says why it hangs up.
+    let bare = TlsStream.connect("localhost", listening.port, TlsConfig(roots = roots()))
+    print(bare.map { it.read().err()?.message ?? "an answer" }.ok() ?? "no connection")
     listening.close()
     (await serving)?
 

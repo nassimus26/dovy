@@ -233,13 +233,25 @@
 <tr><td>Dump</td><td>The stack of every fiber, written to a file</td></tr>
 </table></div>
 <p><code>SIGQUIT</code> (or the platform equivalent) prints every fiber's stack.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import runtime.remote
+
+// A port of its own, for whoever has a certificate that `clients` signed.
+async { remote.serve(9465, host = "0.0.0.0", tls = tls.copy(clients = authority)) }
+
+// Or a route of the application's server, for whoever has the token.
+let app = remote.mounted(router, token)</code></pre></div>
+<p><code>dovy monitor --remote https://HOST:9465</code> and <code>dovy profile cpu --remote ...</code> then take the address in place of the process id, and do all that they do on this machine: the live console, heap snapshots and every profiler.</p>
+<p>They show the certificate of <code>--cert</code> and <code>--key</code>, or send the token of <code>--token-file</code> or <code>DOVY_MONITOR_TOKEN</code>; <code>--ca</code> names who signed the program's own certificate.</p>
+<p><code>serve</code> refuses to start with neither a token nor <code>clients</code>, and without TLS on an address that other machines reach; a token has 32 bytes or more and is compared in constant time.</p>
+<p>The tool refuses to send one in the clear except to its own machine, such as through a tunnel. The requests are messages of a WebSocket at <code>/dovy/diagnostics</code>, and a profiler stops when the tool leaves.</p>
 </details>
 <details class="deep status"><summary>Implementation status</summary>
 <p><strong>Status:</strong> done on macOS and Linux (x86-64 and Arm64), for both compilers, without a flag: the endpoint does not exist until a tool attaches.</p>
-<p><code>dovy monitor PID</code> leaves the file <code>/tmp/dovy-UID/PID.attach</code> and sends <code>SIGURG</code>, which a program that does not expect it ignores; the runtime then listens on <code>/tmp/dovy-UID/PID.sock</code>, in a directory only the user can open, and answers the counters, the stack of every fiber (running ones included) and the profilers of 20.9.</p>
+<p><code>dovy monitor PID</code> leaves the file <code>/tmp/dovy-UID/PID.attach</code> and sends <code>SIGURG</code>, which a program that does not expect it ignores; the runtime then listens on <code>/tmp/dovy-UID/PID.sock</code>, in a directory only the user can open, and answers the counters, the stack of every fiber (running ones included), the tree of tasks (<code>dovy monitor PID --tasks</code>: each fiber under the one that started it, its state and how long it has waited), every live block with what holds it, and the profilers of 20.9.</p>
 <p><code>SIGQUIT</code> prints the stacks on standard error, unless the program or a library handles that signal; <code>DOVY_DIAGNOSTICS=off</code> leaves both signals alone.</p>
 <p><code>[profile] monitor = false</code> in <code>dovy.toml</code> builds the program without the endpoint, the profilers and the flight recorder of 20.9, which makes it 55 to 75 KB smaller: it runs as with <code>DOVY_DIAGNOSTICS=off</code>, <code>dovy monitor</code> and <code>dovy profile</code> say that it does not answer, and the counters of 20.10 stay.</p>
-<p>Left: Windows, the remote endpoint with mutual TLS or a token, the task tree.</p>
+<p>Left: Windows.</p>
+<p>A program on another machine is reached when it serves its diagnostics itself, with <code>runtime.remote</code>; nothing is served unless it does:</p>
 </details>
 <h2 id="207-post-mortem">20.7 Post-mortem</h2>
 <p>After a crash, open the core file with <code>dovy debug core FILE</code>, and look at the fibers and the variables as in a live program.</p>
@@ -255,6 +267,8 @@
 <tr><td><code>dovy profile cpu</code></td><td>The functions that take the most time</td></tr>
 <tr><td><code>dovy profile memory</code></td><td>Who allocates, and what stays in memory</td></tr>
 <tr><td><code>dovy profile locks</code></td><td>Which locks make fibers wait</td></tr>
+<tr><td><code>dovy profile heap</code></td><td>Every live object, and what keeps it in memory</td></tr>
+<tr><td><code>dovy profile tasks</code></td><td>What each task does, under the task that started it</td></tr>
 </table></div>
 <details class="deep status"><summary>Implementation status</summary>
 <p><strong>Status:</strong> in progress, roadmap step 7.3. Done on macOS and Linux, for both compilers, attached to a running dev or release program by its process id (<code>dovy_cli</code>'s <code>monitor</code> test):</p>
@@ -268,6 +282,13 @@
 <li><code>dovy profile memory PID [--all]</code>: allocations by site, one for each 512 KiB or every one, and what of them is still live, by type and by site.<details class="more"><summary>Read more</summary>
 <p>Its recording is kept beside the page; <code>dovy profile diff</code> compares two, by type and by site: what one recording saw allocated and not freed, not the whole heap.</p>
 </details></li>
+<li><code>dovy profile heap PID</code>: every live block of the program by type, by what holds it and by path (<code>Item &lt; List&lt;Item&gt; &lt; main (shop.dovy:12)</code>), and a graph of the paths.<details class="more"><summary>Read more</summary>
+<p>The process copies itself, as <code>fork</code> does, and the copy looks at the heap; the program stands still while the copy is made, 3 to 20 ms with 2 million blocks.</p>
+<p>A block counts once, for a shortest path to a global value or to the stack of a fiber; one that only a cycle holds is listed so.</p>
+<p>A stack is read conservatively: a word that is the address of a block counts as a reference, so a value no longer used can show as held by a function that still runs. <code>dovy profile diff</code> compares two snapshots.</p>
+</details></li>
+<li><code>dovy profile tasks PID</code>: what each task does, waiting included, in a flame graph where a task is under the one that started it.</li>
+<li><code>dovy profile annotate FILE [SOURCE]</code>: the source of a recording, each line with its own share of the samples and with what it calls.</li>
 <li>The flight recorder, on in every program that waits or has other fibers…<details class="more"><summary>Read more</summary>
 <p>…stacks at 20 Hz while the program runs, and less and less often, down to once a second, while it only waits; waits of 1 ms or more (at most 1,000 a second), the stack of one allocation for each 512 KiB or more allocated between two looks (it finds the places that allocate; their shares also follow the time spent there, so <code>dovy profile memory</code> is what measures them), runs of the cycle collector, live memory and fibers each second, in a ring of 2 MiB.</p>
 <p><code>dovy profile dump PID</code> reads it, and a program that ran for 10 seconds or more writes it to <code>/tmp/dovy-UID/PID.dovyrec</code> when it ends with an uncaught failure, a stack overflow or a memory fault. <code>DOVY_FLIGHT_RECORDER=off</code> turns it off.</p>
@@ -277,10 +298,10 @@
 <p>Left:</p>
 <ul>
 <li>Windows;</li>
-<li>off-CPU time in the CPU profile (<code>--wall</code>), hardware counters, the kind of code and the logical stack of the parent task;</li>
+<li>off-CPU time in the CPU profile (<code>--wall</code>), hardware counters, the kind of code;</li>
 <li>the holder's stack of a lock and the delay between ready and running;</li>
-<li>heap snapshots and their comparison, retaining paths, retain cycles;</li>
-<li><code>runtime.profile</code>, remote profiling, <code>--pgo</code> from a recording, the editors, <code>--profile</code> for tests and benchmarks.</li>
+<li>the cycles the collector frees, by type;</li>
+<li><code>runtime.profile</code>, <code>--pgo</code> from a recording, the editors, <code>--profile</code> for tests and benchmarks.</li>
 </ul>
 <p>Profiling is part of the runtime, not an add-on. Every build, release builds included, carries what the profilers need: frame pointers, the function and line table of 20.4, and the runtime's event hooks.</p>
 <p>Nothing has to be rebuilt or restarted to profile a program. This section is <strong>Locked</strong>.</p>
@@ -455,8 +476,9 @@ size = "8 MB"      # a power of two from 1 MB to 64 MB, 2 MB when not given</cod
 <p>There is no counter of arenas, which the runtime does not have.</p>
 <p><code>metrics.runtime()</code> publishes these counters under Prometheus' standard <code>process_*</code> names (<code>process_cpu_seconds_total</code>, <code>process_resident_memory_bytes</code>, <code>process_virtual_memory_bytes</code>, <code>process_start_time_seconds</code>, <code>process_open_fds</code>) and <code>dovy_*</code> names for the rest (<code>dovy_memory_allocated_blocks_total</code>, <code>dovy_memory_class_allocated_blocks_total{size}</code>, <code>dovy_memory_budget_used_bytes{budget}</code>, <code>dovy_cycle_collector_longest_pause_seconds</code>, <code>dovy_scheduler_run_queue{carrier}</code>, <code>dovy_lock_wait_seconds_total</code>, <code>dovy_io_read_bytes_total</code>, <code>dovy_wait_seconds_total{kind}</code>, <code>dovy_foreign_call_seconds_total</code>, <code>dovy_build_info{version,target,profile,backend}</code> and the others), and <code>Server(metrics = true)</code> registers it and serves <code>/metrics</code>; <code>tools/monitoring/</code> holds a Grafana dashboard and Prometheus alert rules over those names.</p>
 <p>OpenMetrics with exemplars taken from the current span, summaries with quantiles, native histograms, info metrics, the protobuf format, the Pushgateway (<code>metrics.push</code>) and all of them through <code>otel</code> are done (<code>run/metrics_formats</code>); <code>/metrics</code> picks the format from the request's <code>Accept</code>.</p>
-<p><code>dovy monitor</code> lists the running programs and shows one live, in the terminal or with <code>--web</code> as a page of this machine (<a href="#206-runtime-inspection">20.6</a>), and the profilers are those of <a href="#209-profiling">20.9</a>.</p>
-<p>State-set metrics, a scrape endpoint on a port of its own, heap snapshots in <code>dovy monitor</code> and the rest of the performance tests of 19.14 are left: roadmap Phase 7, step 7.3.</p>
+<p><code>dovy monitor</code> lists the running programs and shows one live, in the terminal (a letter and Enter choose the view) or with <code>--web</code> as a page of this machine: the overview, the heap by type and by what holds it with two snapshots compared, the tree of tasks with each one's stack, and the profilers of <a href="#209-profiling">20.9</a>, whose flame graph fills while they record and which are saved as <code>.dovyrec</code>.</p>
+<p>The page listens on 127.0.0.1 only, answers no other site, and takes a snapshot or starts a profile only for a page of its own.</p>
+<p>State-set metrics, a scrape endpoint on a port of its own and the rest of the performance tests of 19.14 are left: roadmap Phase 7, step 7.3.</p>
 </details>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page is the author's creative work, licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">Creative Commons Attribution-NonCommercial-NoDerivatives 4.0</a> (CC BY-NC-ND 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Language models may learn from it, but no book, article or other publication may be based on it, written by a person or generated by a model, without written permission. Commercial use needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Its code examples may be used in your programs under MIT or Apache 2.0. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>

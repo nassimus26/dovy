@@ -217,6 +217,9 @@ mod imp {
     }
 
     pub fn alloc(size: usize) -> *mut u8 {
+        if let Some(p) = crate::heap::own_memory(size) {
+            return p;
+        }
         // SAFETY: `malloc` accepts any size. Its result is aligned for any
         // fundamental type, which covers every Dovy layout.
         unsafe { malloc(size.max(1)).cast() }
@@ -247,6 +250,9 @@ mod imp {
     /// # Safety
     /// `p` must come from `alloc` and not be freed yet.
     pub unsafe fn dealloc(p: *mut u8) {
+        if crate::heap::is_copy() {
+            return;
+        }
         // SAFETY: guaranteed by the caller.
         unsafe { free(p.cast()) }
     }
@@ -263,6 +269,10 @@ mod imp {
     /// # Safety
     /// `p` must come from `alloc` and not be freed yet.
     pub unsafe fn realloc(p: *mut u8, size: usize) -> *mut u8 {
+        // SAFETY: guaranteed by the caller.
+        if let Some(new) = unsafe { crate::heap::own_memory_grown(p, size) } {
+            return new;
+        }
         // SAFETY: guaranteed by the caller.
         unsafe { c_realloc(p.cast(), size.max(1)).cast() }
     }
@@ -865,6 +875,21 @@ mod imp {
                     return (at(184 + 32 * 8), at(184 + 31 * 8), at(184 + 29 * 8));
                 }
             }
+
+            /// Where the general registers are among those, and how many.
+            #[cfg(target_arch = "x86_64")]
+            pub const GENERAL: (usize, usize) = (40, 16);
+            #[cfg(target_arch = "aarch64")]
+            pub const GENERAL: (usize, usize) = (184, 31);
+
+            /// The general registers of the interrupted code.
+            ///
+            /// # Safety
+            /// `ctx` is the third argument of a signal handler.
+            pub unsafe fn general(ctx: *const u8) -> *const usize {
+                // SAFETY: as in `registers`.
+                unsafe { ctx.add(GENERAL.0).cast() }
+            }
         }
 
         #[cfg(any(target_os = "macos", target_os = "ios"))]
@@ -909,6 +934,21 @@ mod imp {
                     #[cfg(target_arch = "aarch64")]
                     return (at(16 + 32 * 8), at(16 + 31 * 8), at(16 + 29 * 8));
                 }
+            }
+
+            /// Where the general registers are among those, and how many.
+            #[cfg(target_arch = "x86_64")]
+            pub const GENERAL: (usize, usize) = (16, 16);
+            #[cfg(target_arch = "aarch64")]
+            pub const GENERAL: (usize, usize) = (16, 31);
+
+            /// The general registers of the interrupted code.
+            ///
+            /// # Safety
+            /// `ctx` is the third argument of a signal handler.
+            pub unsafe fn general(ctx: *const u8) -> *const usize {
+                // SAFETY: as in `registers`.
+                unsafe { ctx.add(48).cast::<*const u8>().read_unaligned().add(GENERAL.0).cast() }
             }
         }
 
@@ -1007,6 +1047,16 @@ mod imp {
 
         pub use os::registers;
 
+        /// The general registers of the code a signal interrupted.
+        ///
+        /// # Safety
+        /// `ctx` is the third argument of a signal handler, which has not
+        /// returned.
+        pub unsafe fn general_registers<'a>(ctx: *const u8) -> &'a [usize] {
+            // SAFETY: guaranteed by the caller.
+            unsafe { core::slice::from_raw_parts(os::general(ctx), os::GENERAL.1) }
+        }
+
         /// Give `sig` its default action back and send it to the program
         /// again: it arrives when the handler that called returns.
         pub fn again(sig: c_int) {
@@ -1080,6 +1130,12 @@ mod imp {
         /// None: there is nothing to read here.
         pub unsafe fn registers(_: *const u8) -> (usize, usize, usize) {
             (0, 0, 0)
+        }
+
+        /// # Safety
+        /// None: there is nothing to read here.
+        pub unsafe fn general_registers<'a>(_: *const u8) -> &'a [usize] {
+            &[]
         }
 
         /// Run `handler` when `sig` arrives.
@@ -1247,7 +1303,7 @@ mod imp {
         ASKED.load(Ordering::SeqCst) as i64
     }
 
-    pub use fault::{handle_free, registers};
+    pub use fault::{general_registers, handle_free, registers};
 
     /// The signal a carrier is interrupted with, for a look at its stack.
     const SIGPROF: c_int = 27;
@@ -1379,25 +1435,33 @@ mod imp {
         if ok == 0 { 0 } else { n as usize }
     }
 
+    /// The diagnostics thread looks at the others itself here
+    /// (`crate::stacks_windows`): there is no signal to handle.
     pub fn handle_profile(_: unsafe extern "C" fn(i32, *const u8, *const u8)) -> bool {
-        false
+        true
     }
 
-    /// # Safety
-    /// None: there is nothing to read here.
-    pub unsafe fn registers(_: *const u8) -> (usize, usize, usize) {
-        (0, 0, 0)
-    }
-
+    /// The number of this thread.
     pub fn thread_id() -> usize {
-        0
+        unsafe extern "system" {
+            fn GetCurrentThreadId() -> u32;
+        }
+        // SAFETY: always safe to call.
+        unsafe { GetCurrentThreadId() as usize }
     }
 
-    pub fn interrupt(_: usize) -> bool {
-        false
+    /// Wait about `nanos`, for the diagnostics thread: the system counts
+    /// milliseconds, and what is left of them is spent giving way.
+    pub fn pause(nanos: u64) {
+        let until = now() + nanos;
+        if nanos >= 2_000_000 {
+            // SAFETY: always safe to call.
+            unsafe { Sleep((nanos / 1_000_000) as u32 - 1) };
+        }
+        while now() < until {
+            yield_thread();
+        }
     }
-
-    pub fn pause(_: u64) {}
 
     pub fn write_stderr(bytes: &[u8]) {
         write_handle(STD_ERROR_HANDLE, bytes)
@@ -1411,6 +1475,7 @@ mod imp {
     pub fn exit(code: i32) -> ! {
         crate::record::ended(code, false);
         crate::stats::report();
+        crate::diag::closed();
         // SAFETY: always safe to call; the runtime buffers no output.
         unsafe { ExitProcess(code as u32) }
     }
@@ -1446,52 +1511,26 @@ mod imp {
     /// The stack a thread keeps back for the handler of its overflow.
     const GUARANTEE: u32 = 64 * 1024;
 
-    static REPORT: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
-
-    /// The program counter and the frame the trace starts from, as the
-    /// trace walks them: the stack pointer on x64, whose unwinder finds
-    /// the frames, the frame pointer on ARM64.
-    ///
-    /// # Safety
-    /// `ctx` must be the `CONTEXT` of an exception on this architecture.
-    unsafe fn interrupted(ctx: *const u8) -> (usize, usize) {
-        // SAFETY: the offsets of `CONTEXT`'s fields in the system headers.
-        unsafe {
-            let at = |off: usize| ctx.add(off).cast::<usize>().read_unaligned();
-            #[cfg(target_arch = "x86_64")]
-            return (at(0xF8), at(0x98));
-            // ContextFlags, Cpsr, X0..X28, Fp, Lr, Sp, Pc.
-            #[cfg(target_arch = "aarch64")]
-            return (at(264), at(240));
-        }
-    }
-
-    /// A fault nothing handled: a stack overflow is the program's failure
-    /// (chapter 9.6); any other crash says what it was and where before
-    /// the system ends the program with the exception's code.
+    /// A fault nothing handled ([`crate::crashed`]).
     unsafe extern "system" fn unhandled(e: *const Exception) -> i32 {
         // SAFETY: the system passes a valid record and context.
-        let (code, (pc, fp)) = unsafe { (*(*e).record, interrupted((*e).context)) };
-        if code == STACK_OVERFLOW {
-            let report = REPORT.load(core::sync::atomic::Ordering::Relaxed);
-            if report != 0 {
-                // SAFETY: `REPORT` holds the `fn` `fault_init` was given.
-                let report: fn(usize, usize) -> ! = unsafe { core::mem::transmute(report) };
-                report(pc, fp);
-            }
-        }
-        crate::crashed(code, pc, fp);
+        unsafe { crate::crashed(*(*e).record, (*e).context) };
         0 // EXCEPTION_CONTINUE_SEARCH: the system ends the program.
     }
 
-    /// The overflow of a fiber's stack. The system calls `unhandled` from
-    /// the first frame of a thread, which a fiber's stack does not have, so
-    /// this handler, called before any frame is looked at, passes it on.
-    /// Overflows of a thread's own stack are left to the frames.
-    unsafe extern "system" fn fiber_overflow(e: *const Exception) -> i32 {
+    /// The system calls `unhandled` from the first frame of a thread, which
+    /// it does not reach from a fiber's stack, nor through the functions of a
+    /// dev build, which have no unwind information. This handler, called
+    /// before any frame is looked at, passes such a fault on; one that the
+    /// system can carry further is left to the frames.
+    unsafe extern "system" fn before_frames(e: *const Exception) -> i32 {
         // SAFETY: the system passes a valid record and context.
         unsafe {
-            if *(*e).record == STACK_OVERFLOW && crate::fiber::memory_of_current().1 != 0 {
+            let code = *(*e).record;
+            let overflow = code == STACK_OVERFLOW && crate::fiber::memory_of_current().1 != 0;
+            // An error, as the two highest bits say, and not a message such
+            // as the name of a thread.
+            if overflow || (code >> 30 == 3 && crate::trace::search_ends((*e).context)) {
                 return unhandled(e);
             }
         }
@@ -1513,14 +1552,13 @@ mod imp {
     /// At the start of the program, timers are made to fire to the
     /// millisecond, not Windows' default 15.6 ms tick, so that `sleep`,
     /// deadlines and timeouts keep the time they ask for, as elsewhere.
-    pub fn fault_init(report: fn(usize, usize) -> !) {
-        REPORT.store(report as usize, core::sync::atomic::Ordering::Relaxed);
+    pub fn fault_init(_: fn(usize, usize) -> !) {
         fault_thread();
         // SAFETY: `unhandled` lives as long as the program; no
         // preconditions otherwise. The period lasts as long as the process.
         unsafe {
             SetUnhandledExceptionFilter(Some(unhandled));
-            AddVectoredExceptionHandler(0, fiber_overflow);
+            AddVectoredExceptionHandler(0, before_frames);
             timeBeginPeriod(1);
         }
     }

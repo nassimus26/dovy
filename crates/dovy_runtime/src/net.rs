@@ -71,6 +71,9 @@ pub fn run(job: &mut Job) {
     imp::run(job);
 }
 
+#[cfg(windows)]
+pub(crate) use imp::startup;
+
 #[cfg(any(unix, windows))]
 mod imp {
     use super::*;
@@ -523,6 +526,9 @@ mod imp {
     }
 
     use os::*;
+
+    #[cfg(windows)]
+    pub(crate) use os::startup;
 
     const AF_UNIX: c_int = 1;
     const AF_INET: c_int = 2;

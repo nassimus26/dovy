@@ -3254,8 +3254,8 @@ fn fs_op(op: i64, a: &str, b: &[u8]) -> (i64, Vec<u8>) {
         // `perf.measure`'s costs: the interpreter keeps no allocator
         // counters, so every count is 0.
         81 => (0, vec!["0".repeat(20); 11].join(" ").into_bytes()),
-        // The interpreter has no profilers.
-        83 => (0, Vec::new()),
+        // The interpreter has no profilers and no diagnostics.
+        83 | 84 => (0, Vec::new()),
         // Entropy for an unseeded generator: the standard library's
         // randomly keyed hasher, over the time.
         56 => {

@@ -237,10 +237,24 @@ The VS Code and IntelliJ extensions start both for you.
 | Command | What it does |
 |---|---|
 | `dovy monitor` | The Dovy programs that run on this machine (macOS and Linux) |
-| `dovy monitor PID` | What one of them does, live: processor, memory, fibers, scheduler, waits; `--once`, `--stacks` for the stack of every fiber, `--web` for a page |
+| `dovy monitor PID` | The live console: processor, memory, fibers and waits, every live object by type, the tree of tasks and the profilers. A letter and Enter choose the view; `--web` opens the same as a page, with flame graphs |
+| `dovy monitor PID --once` | One look and out: `--memory` for every live object, `--stacks` for the stack of every fiber, `--tasks` for who started whom and who waits |
 | `dovy profile cpu PID` | Where its time goes, with a flame graph; `wall` for where every fiber is, waiting ones too, `locks` for what fibers wait for and who held the locks, `memory` for what allocates and stays live (two such recordings compare with `dovy profile diff`) |
+| `dovy profile heap PID` | Every live object by type, and what keeps it in memory: `Order < List<Order> < Cache < (global values)` |
+| `dovy profile tasks PID` | What each task does, under the task that started it |
 | `dovy profile dump PID` | What the flight recorder kept of its last moments: where it ran, waited and allocated, its memory and its fibers (`dovy profile memory` measures exactly how much each place allocates) |
 | `dovy profile show`, `diff`, `export` | Read a recording, compare two, write pprof or folded stacks |
+| `dovy profile annotate FILE` | Your source, each line with its share of the time |
+
+For a program on another machine, `--remote https://HOST:PORT` takes the place of `PID`. The program must serve its diagnostics itself ([how](11-application-services.md#watching-a-program-on-another-machine)).
+
+Is memory growing? Take two snapshots a minute apart and compare them:
+
+```sh
+dovy profile heap 4242 -o before.dovyrec
+dovy profile heap 4242 -o after.dovyrec
+dovy profile diff before.dovyrec after.dovyrec
+```
 
 ## The manifest: dovy.toml
 

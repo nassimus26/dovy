@@ -63,7 +63,7 @@ pub value Config(
             for pair in rest.slice(StrIndex(q.byte + 1)).split("&") {
                 if pair == "sslmode=disable" {
                     mode = TlsMode.Disable
-                } else if pair == "sslmode=require" or pair == "sslmode=verify-full" {
+                } else if ["sslmode=require", "sslmode=verify-ca", "sslmode=verify-full"].contains(pair) {
                     mode = TlsMode.Require
                 }
             }

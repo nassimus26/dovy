@@ -1,0 +1,213 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The live console in the terminal.
+
+import fs
+import perf.recording.{flameGraph, parseHeap, percent}
+import runtime
+import runtime.{RuntimeStats}
+import term
+import time.{Instant}
+
+fun put(text: String) {
+    let _ = fs.stdout().write(text)
+}
+
+const KEYS: String =
+    "o overview  m memory  t tasks  c processor  w every fiber  l locks  a allocations  k task profile  s save  q quit"
+
+// What was typed last and not acted on yet.
+shared class Typed() {
+    var words: List<String> = []
+    var ended = false
+
+    pub fun add(word: String) {
+        words.add(word)
+    }
+
+    // Whether the console waits only for this read to end.
+    pub fun over(): Bool = ended
+
+    pub fun end() {
+        ended = true
+    }
+
+    pub fun next(): String? {
+        if words.isEmpty {
+            return if ended { "q" } else { null }
+        }
+        let word = words[0]
+        words = words.drop(1)
+        return word
+    }
+}
+
+fun readKeys(typed: Typed) {
+    while true {
+        let line = readLine() ?? break
+        let word = line.trim().lower()
+        typed.add(word)
+        // Nothing else ends a read of the terminal.
+        if word == "q" or typed.over() {
+            break
+        }
+    }
+    typed.end()
+}
+
+// Shows one view at a time, once a second. A letter and Enter choose
+// another; `m` takes a snapshot of the heap each time, and shows what
+// changed since the one before.
+pub fun live(console: Console): Result<Unit, any Error> {
+    let typed = Typed()
+    async { readKeys(typed) }
+    let looks = async { keepLooking(console) }
+    var view = "o"
+    var said = ""
+    var before = runtime.parseStats(console.ask("stats")?)
+    var at = Instant.now()
+    // The screen is given back as it was.
+    put("\u{1b}[?1049h")
+    var failed = ""
+    while true {
+        sleep(if view == "o" { 1s } else { 500ms })
+        let key = typed.next() ?? ""
+        if key == "q" {
+            break
+        }
+        let done = turn(console, view, key)
+        match done {
+            Ok(Turn(next, text)) -> {
+                view = next
+                if not text.isEmpty or not key.isEmpty {
+                    said = text
+                }
+            }
+            Err(e)               -> {
+                said = e.message
+            }
+        }
+        let (stats, now) = match console.ask("stats") {
+            Ok(t)  -> (runtime.parseStats(t), Instant.now())
+            Err(e) -> {
+                failed = e.message
+                (before, at)
+            }
+        }
+        if not failed.isEmpty {
+            break
+        }
+        let body = match shown(console, view, before, stats, now - at) {
+            Ok(t)  -> t
+            Err(e) -> e.message
+        }
+        let screen = term.size()
+        let (rows, columns) = if screen == null { (40, 120) } else { (screen.rows, screen.columns) }
+        // Home, the text with each line's end cleared, and what is below.
+        put("\u{1b}[H${fitted(body.trimEnd(), rows - 4, columns).replace("\n", "\u{1b}[K\n")}\u{1b}[K\n\u{1b}[J\u{1b}[${max(rows - 2, 1)};1H$said\u{1b}[K\n${fitted(KEYS, 1, columns - 14)}, then Enter: ")
+        (before, at) = (stats, now)
+    }
+    put("\u{1b}[?1049l")
+    let _ = console.stop()
+    typed.end()
+    if not failed.isEmpty {
+        print("$failed (Enter leaves the console)")
+    }
+    looks.cancel()
+    return if failed.isEmpty { Ok(Unit) } else { Err(ToolError(failed)) }
+}
+
+// The first `rows` lines of `text`, each cut at the width of the screen.
+fun fitted(text: String, rows: Int, columns: Int): String =
+    text.split("\n").take(max(rows, 1)).map { it.take(max(columns, 1)) }.join("\n")
+
+// The view after a key, and what to say below it.
+value Turn(pub view: String, pub said: String)
+
+fun turn(console: Console, view: String, key: String): Result<Turn, any Error> {
+    let profiles = ["c": "cpu", "w": "wall", "k": "tasks", "l": "locks", "a": "memory"]
+    if key.isEmpty {
+        return Ok(Turn(view, ""))
+    }
+    if key == "s" {
+        return saved(console, view).map { Turn(view, it) }
+    }
+    let kind = profiles.get(key)
+    if kind != null {
+        console.start(kind)?
+        return Ok(Turn(key, "recording; the same letter starts again, s saves it"))
+    }
+    if key == "m" {
+        console.snapshot()?
+        return Ok(Turn("m", "m takes another and shows what changed, s saves it"))
+    }
+    if key == "o" or key == "t" {
+        return Ok(Turn(key, ""))
+    }
+    return Ok(Turn(view, "no view `$key`"))
+}
+
+// Writes what the view shows to a file.
+fun saved(console: Console, view: String): Result<String, any Error> {
+    let kept = console.snapshots()
+    if view == "m" and not kept.isEmpty {
+        let s = kept[kept.count - 1]
+        let path = "heap-${console.target.label}-${s.id}.dovyrec"
+        fs.writeText(path, s.text)?
+        return Ok("saved $path")
+    }
+    if view == "o" or view == "t" {
+        return Ok("this view is not a recording")
+    }
+    let p = console.profile(1)? ?? return Ok("nothing was recorded")
+    let path = "${if p.what == "cpu" { "profile" } else { p.what }}-${console.target.label}.dovyrec"
+    fs.writeText(path, p.file)?
+    fs.writeText(pageOf(path), flameGraph(p.stacks, "${titled(console.target)}: ${p.what}, ${brief(p.nanos)}"))?
+    return Ok("saved $path and ${pageOf(path)}")
+}
+
+fun shown(console: Console, view: String, a: RuntimeStats, b: RuntimeStats, passed: Duration): Result<String, any Error> {
+    if view == "o" {
+        return Ok(overview(console.target, a, b, passed))
+    }
+    if view == "t" {
+        let tasks = console.tasksNow()?
+        return Ok("${tasks.count} fibers: ${states(tasks)}\n\n${treeText(tasks)}")
+    }
+    if view == "m" {
+        let kept = console.snapshots()
+        let last = kept[kept.count - 1]
+        let h = parseHeap(last.text)?
+        let head = "${h.blocks} live blocks, ${size(h.bytes)}, ${brief((Instant.now() - last.at).nanos)} ago; the program stood still for ${brief(h.pause)}\n\n"
+        let grids = heapGrids(h, 12)
+        if kept.count < 2 {
+            return Ok("$head${grids[0].text}\n${grids[2].text}")
+        }
+        let changed = heapChanges(parseHeap(kept[kept.count - 2].text)?, h, 12)
+        return Ok("$head${grids[0].text}\n${changed.map { it.text }.join("\n")}")
+    }
+    let p = console.profile(12)? ?? return Ok("")
+    return Ok("${p.what}, ${brief(p.nanos)}\n\n${p.grids.map { it.text }.join("\n")}")
+}
+
+// The text of one look at a program, with the rates since the one before.
+pub fun overview(target: Target, a: RuntimeStats, b: RuntimeStats, passed: Duration): String {
+    let seconds = max(passed.toSeconds(), 0.001)
+    let rate = { x: Int, y: Int -> "${Int((f64(y - x) / seconds).round())}/s" }
+    // A part of one processor's time, as `top` shows it.
+    let share = { x: Duration, y: Duration -> percent(y.nanos - x.nanos, max(passed.nanos, 1)) }
+    let (pa, pb) = (a.process, b.process)
+    var rows: List<List<String>> = []
+    rows.add(["Processor", "${share(pa.userTime, pb.userTime)} user, ${share(pa.systemTime, pb.systemTime)} system"])
+    rows.add(["Memory", "${size(pb.residentBytes)} resident, ${size(b.memory.allocatedBytes - b.memory.freedBytes)} live, ${size(b.memory.chunkBytes)} in the allocator's chunks"])
+    rows.add(["Allocations", "${rate(a.memory.allocatedBlocks, b.memory.allocatedBlocks)}, ${size(Int((f64(b.memory.allocatedBytes - a.memory.allocatedBytes) / seconds).round()))}/s"])
+    rows.add(["Cycle collector", "${b.cycles.runs} runs, ${b.cycles.freed} objects freed, longest pause ${brief(b.cycles.longestPause.nanos)}"])
+    rows.add(["Fibers", "${b.fibers.started - b.fibers.finished} live (${b.fibers.ready} ready, ${b.fibers.sleeping} sleeping), ${rate(a.fibers.started, b.fibers.started)} started"])
+    rows.add(["Scheduler", "${b.scheduler.carriers} carriers, run queues ${b.scheduler.runQueues}, ${rate(a.scheduler.switches, b.scheduler.switches)} switches, ${rate(a.scheduler.steals, b.scheduler.steals)} steals"])
+    rows.add(["Foreign calls", "${rate(a.scheduler.foreignCalls, b.scheduler.foreignCalls)}, ${share(a.scheduler.foreignTime, b.scheduler.foreignTime)} of a processor"])
+    rows.add(["Waits for locks", "${rate(a.locks.waits, b.locks.waits)}, ${share(a.locks.waitTime, b.locks.waitTime)} of the time"])
+    rows.add(["I/O", "${size(Int((f64(b.io.bytesRead - a.io.bytesRead) / seconds).round()))}/s read, ${size(Int((f64(b.io.bytesWritten - a.io.bytesWritten) / seconds).round()))}/s written, ${b.io.openFiles} open files"])
+    let build = "Dovy ${b.build.version}, ${b.build.profile} ${b.build.backend}, ${b.build.target}"
+    return "${titled(target)} ($build)\n${term.table(rows, border = term.Border.None)}\n"
+}
