@@ -253,3 +253,4 @@ a.poc-tile:hover { text-decoration: none; transform: translateY(-3px); border-co
 .mini-video .yt-player span { right: 10px; bottom: 8px; gap: 4px; padding: 5px 12px 5px 9px; font-size: .85rem; }
 .mini-video .yt-player span svg { width: 16px; height: 16px; }
 @media (max-width: 600px) { .mini-video .yt-player span { right: 5px; bottom: 4px; padding: 3px 9px 3px 6px; font-size: .75rem; } .mini-video .yt-player span svg { width: 13px; height: 13px; } }
+.product-video .video-more, .video-more { margin: 8px 0 0; font-size: .85rem; }

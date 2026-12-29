@@ -1,11 +1,10 @@
-// Dovy website: a video hosted on YouTube, shown as a picture with a play button. Nothing is asked of YouTube
-// until the reader presses it; then the player takes the picture's place. Without scripts it is a plain link.
+// Dovy website: a video shown as a picture with a play button. Nothing is loaded until the reader presses it;
+// then the player takes the picture's place: the file named by data-src, and YouTube's player if that file does
+// not play. Without scripts the picture is a plain link to YouTube.
 "use strict";
 
 document.querySelectorAll("a.yt-player").forEach((link) => {
-  link.addEventListener("click", (e) => {
-    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return; // open the link itself, in a tab
-    e.preventDefault();
+  const youtube = () => {
     const player = document.createElement("iframe");
     player.className = "yt-player";
     player.src = `https://www.youtube-nocookie.com/embed/${link.dataset.video}?autoplay=1&rel=0&playsinline=1`;
@@ -13,8 +12,30 @@ document.querySelectorAll("a.yt-player").forEach((link) => {
     player.allow = "autoplay; encrypted-media; fullscreen; picture-in-picture";
     player.allowFullscreen = true;
     player.referrerPolicy = "strict-origin-when-cross-origin";
+    return player;
+  };
+  const file = () => {
+    const player = document.createElement("video");
+    player.className = "yt-player";
+    player.controls = player.playsInline = true;
+    player.poster = link.querySelector("img").src;
+    player.setAttribute("aria-label", link.dataset.title);
+    const subtitles = document.createElement("track");
+    Object.assign(subtitles, { kind: "subtitles", srclang: "en", label: "English", src: link.dataset.subtitles });
+    player.append(subtitles);
+    player.addEventListener("error", () => {
+      if (player.isConnected) player.replaceWith(youtube());
+    }, { once: true });
+    player.src = link.dataset.src;
+    return player;
+  };
+  link.addEventListener("click", (e) => {
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return; // open the link itself, in a tab
+    e.preventDefault();
+    const player = file();
     link.replaceWith(player);
     player.focus();
+    player.play().catch(() => {}); // refused: the player's own button starts it
   });
 });
 
