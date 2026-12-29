@@ -61,6 +61,56 @@ fn a_script_folder_is_checked_against_its_api_file() {
     assert!(!err.contains("does not allow ``"), "{err}");
 }
 
+const RULE: &str = "import crm\nimport text\nimport \"lib/words.dovy\"\n\nfun onDeal(id: String): String {\n    let d = crm.deal(id) ?? return \"none\"\n    if d.amount > 100 {\n        crm.tag(d.id, \"big\")\n    }\n    return \"${label(d.amount)} ${text.slug(\"A b\")}\"\n}\n\ntest \"a big deal is tagged\" {\n    assert onDeal(\"d1\") == \"900 euros a-b\"\n    assert onDeal(\"none\") == \"none\"\n}\n\nprint(onDeal(\"d1\"))\n";
+
+const STUBS: &str = "shared class Stubs(): crm {\n    var tags: List<String> = []\n\n    fun deal(id: String): Deal? = if id == \"none\" { null } else { Deal(id, 900) }\n\n    @ParksLocked\n    fun tag(id: String, label: String) {\n        tags.add(\"$id $label\")\n        print(\"tagged $id $label\")\n    }\n}\n";
+
+/// `dovy ARGS` in `dir`: whether it succeeded, and what it printed.
+fn dovy(dir: &std::path::Path, args: &[&str]) -> (bool, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_dovy")).args(args).current_dir(dir).output().expect("runs dovy");
+    (out.status.success(), format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
+}
+
+#[test]
+fn a_script_runs_and_is_tested_with_stubs_of_the_host() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let write = |name: &str, text: &str| std::fs::write(dir.join(name), text).unwrap();
+    std::fs::create_dir(dir.join("lib")).unwrap();
+    write("crm-v2.dovyi", API);
+    write("lib/words.dovy", "import text\n\nfun label(n: Int): String = text.format(\"%d euros\", n)\n");
+    write("rule.dovy", RULE);
+
+    // Without `script.toml`, the API file is named on the command line.
+    // Without stubs, a script that calls the host says so.
+    let (ok, out) = dovy(dir, &["run", "--api", "crm-v2.dovyi", "rule.dovy"]);
+    assert!(!ok && out.contains("stubs.dovy"), "{out}");
+
+    write("stubs.dovy", STUBS);
+    let (ok, out) = dovy(dir, &["run", "--api", "crm-v2.dovyi", "rule.dovy"]);
+    assert!(ok, "{out}");
+    assert_eq!(out, "tagged d1 big\n900 euros a-b\n");
+
+    write("script.toml", "[script]\napi = \"crm-v2.dovyi\"\nallow = [\"text\"]\n");
+    let (ok, out) = dovy(dir, &["run", "rule.dovy"]);
+    assert!(ok, "{out}");
+    assert_eq!(out, "tagged d1 big\n900 euros a-b\n");
+    let (ok, out) = dovy(dir, &["test"]);
+    assert!(ok && out.contains("1 passed, 0 failed"), "{out}");
+
+    write("rule.dovy", &RULE.replace("== \"none\"", "== \"nothing\""));
+    let (ok, out) = dovy(dir, &["test"]);
+    assert!(!ok && out.contains("0 passed, 1 failed"), "{out}");
+    assert!(out.contains("rule.dovy:15"), "{out}");
+
+    // What the sandbox refuses, these commands refuse too.
+    write("rule.dovy", "import os\ntest \"home\" {\n    assert os.env(\"HOME\") == null\n}\n");
+    for command in [&["run", "rule.dovy"][..], &["test"]] {
+        let (ok, out) = dovy(dir, command);
+        assert!(!ok && out.contains("a script cannot import `os`"), "{out}");
+    }
+}
+
 /// The worker gives up what scripts never need (31.5): on Linux, starting
 /// programs and opening sockets are refused by seccomp, and where the
 /// kernel has Landlock, writing outside the worker's folder too.

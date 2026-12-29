@@ -1944,6 +1944,23 @@ impl<'p> Machine<'p> {
                 self.list_reserve(arg(0)?, arg(1)?, arg(2)?, arg(3)?, arg(4)?)?;
                 None
             }
+            // A list's elements come 32 bytes into its block.
+            R::BufferHold => {
+                let list = arg(0)?;
+                if list == 0 {
+                    Some(0)
+                } else {
+                    self.retain(list)?;
+                    Some(list + 32)
+                }
+            }
+            R::BufferRelease => {
+                let data = arg(0)?;
+                if data != 0 {
+                    self.release(data - 32)?;
+                }
+                None
+            }
             R::HashMix => Some(hash_mix(arg(0)?, arg(1)?)),
             // A hint, with nothing to fetch ahead here.
             R::Prefetch => None,

@@ -112,7 +112,19 @@ let host = ScriptHost(api = crmScriptApi(CrmForScripts()))
 
 An `Err` of a method reaches the script as an `Err` holding its text. Enums whose cases carry fields cross too (`enumType("Shape", ["Dot", "Circle(r: f64)"])` when written by hand); a method with type parameters or a receiver is not offered to scripts.
 
-The checker refuses a call to a function the API does not have (with the nearest name as a hint), a wrong number of arguments, and a script written for another version of the API (`// script: crm 1`). Arguments and results are checked against the declared types when they cross. `api.declarations()` gives the API as Dovy declarations, to publish for script writers, and `api.writeDovyi("rules", Allow(packages = ["text"]))` writes them to `rules/crm-v2.dovyi` with a `script.toml` that names the file and the allowed packages. Script writers then check their folder without the application: `dovy check rules` checks every script in it against the API, with the compiler's own messages.
+The checker refuses a call to a function the API does not have (with the nearest name as a hint), a wrong number of arguments, and a script written for another version of the API (`// script: crm 1`). Arguments and results are checked against the declared types when they cross. `api.declarations()` gives the API as Dovy declarations, to publish for script writers, and `api.writeDovyi("rules", Allow(packages = ["text"]))` writes them to `rules/crm-v2.dovyi` with a `script.toml` that names the file and the allowed packages. Script writers then check their folder without the application: `dovy check rules` checks every script in it against the API, with the compiler's own messages, and an editor with the Dovy extension shows them as they type, completes the API's functions and shows their `///` documentation.
+
+To run or test a script without the application, put a `stubs.dovy` in the folder with a class that answers for the host:
+
+```kotlin dovy
+// rules/stubs.dovy
+shared class Stubs(): crm {
+    fun deal(id: String): Deal? = if id == "none" { null } else { Deal(id, "ana", 90_000, Stage.Negotiation) }
+    fun tag(id: String, label: String) { print("tagged $id $label") }
+}
+```
+
+Then `dovy run big-deals.dovy` runs a script, and `dovy test` runs the `test` blocks of every script in the folder.
 
 ### Keeping scripts written for an earlier version
 

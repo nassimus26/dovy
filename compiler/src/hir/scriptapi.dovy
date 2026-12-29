@@ -21,6 +21,42 @@ internal fun apiNameOf(tree: Tree, node: Int): String {
     return if at >= 0 then tree.textOf(at).trim() else ""
 }
 
+// The `///` lines of a declaration, as the text of a string literal; ""
+// without any.
+internal fun apiDocsOf(tree: Tree, node: Int): String {
+    // Inside the declaration, or before its first token.
+    var found: List<Int> = []
+    var at = node + 1
+    while at < tree.afters[node] {
+        if tree.isToken(at) {
+            if tree.kinds[at] == Kind.DOC_COMMENT {
+                found.add(at)
+            }
+            at += 1
+        } else {
+            at = tree.afters[at]
+        }
+    }
+    if found.isEmpty {
+        at = node - 1
+        while at >= 0 and (not tree.isToken(at) or tree.kinds[at] == Kind.DOC_COMMENT or tree.kinds[at] == Kind.WHITESPACE or tree.kinds[at] == Kind.NEWLINE) {
+            if tree.isToken(at) and tree.kinds[at] == Kind.DOC_COMMENT {
+                found.insert(0, at)
+            }
+            at -= 1
+        }
+    }
+    var lines: List<String> = []
+    for f in found {
+        var text = tree.textOf(f).trim()
+        while text.startsWith("/") {
+            text = text.drop(1)
+        }
+        lines.add(text.trim())
+    }
+    return lines.join("\n").replace("\\", "\\\\").replace("\"", "\\\"").replace("\$", "\\\$").replace("\n", "\\n")
+}
+
 // The type written in a parameter, field or result, or "".
 internal fun apiTypeOf(tree: Tree, node: Int): String {
     for n in tree.nodes(node) {
@@ -127,6 +163,7 @@ internal fun scriptApiFunctions(tree: Tree): String {
         let vis = if visAt >= 0 then "${tree.textOf(visAt).trim()} " else ""
 
         var methods: List<ApiMethod> = []
+        var docs: List<(String, String)> = [("", apiDocsOf(tree, decl))]
         let body = tree.child(decl, Kind.BODY)
         let members = if body >= 0 then tree.nodes(body) else []
         for member in members {
@@ -150,6 +187,7 @@ internal fun scriptApiFunctions(tree: Tree): String {
             }
             let retAt = tree.child(member, Kind.RET_TYPE)
             let ret = if retAt >= 0 then apiTypeOf(tree, retAt) else "Unit"
+            docs.add((apiNameOf(tree, member), apiDocsOf(tree, member)))
             methods.add(ApiMethod(apiNameOf(tree, member), params, types, if ret == "" then "Unit" else ret))
         }
 
@@ -198,6 +236,7 @@ internal fun scriptApiFunctions(tree: Tree): String {
             if not needed.contains(n) {
                 continue
             }
+            docs.add((n, apiDocsOf(tree, d)))
             if tree.kinds[d] == Kind.VALUE_DECL {
                 var fields: List<String> = []
                 let header = tree.child(d, Kind.HEADER)
@@ -270,6 +309,11 @@ internal fun scriptApiFunctions(tree: Tree): String {
                 lines.add("        Ok(types.encode($call, \"${m.ret}\"))")
             }
             lines.add("    }")
+        }
+        for (name, text) in docs {
+            if text != "" {
+                lines.add("    api = api.documented(\"$name\", \"$text\")")
+            }
         }
         lines.add("    return api")
         out.append("\n// Generated from `@ScriptApi` on `$traitName` (chapter 31.3).\n${vis}fun ${apiName}ScriptApi<T: $traitName>(impl: T): script.ScriptApi {\n${lines.join("\n")}\n}\n")

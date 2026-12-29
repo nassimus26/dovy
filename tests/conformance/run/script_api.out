@@ -13,3 +13,9 @@ Ok(Circle(r=2))
 Ok([deal, 4])
 Ok([one, 1])
 true
+/// A sale under way.
+pub value Deal(pub id: String, pub amount: Int, pub stage: Stage, pub owner: Owner)
+    /// The deal, or null when there is none.
+    ///
+    /// Its owner comes with it.
+    fun deal(id: String): Deal?

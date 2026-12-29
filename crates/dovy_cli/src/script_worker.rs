@@ -69,6 +69,91 @@ const NEVER: &[&str] = &[
     "log",
 ];
 
+/// Something of a script its sandbox refuses.
+pub struct Refusal {
+    pub range: dovy_syntax::TextRange,
+    pub message: String,
+    pub help: Option<&'static str>,
+}
+
+impl Refusal {
+    pub fn render(&self, source: &crate::diag::Source) -> String {
+        crate::diag::render(&crate::diag::Diagnostic {
+            source,
+            range: self.range,
+            message: &self.message,
+            help: self.help,
+        })
+    }
+}
+
+/// What the imports of a script ask for.
+#[derive(Default)]
+pub struct Imports {
+    pub refused: Vec<Refusal>,
+    /// The imports of the host's API: the compiler finds no such package.
+    pub blank: Vec<dovy_syntax::TextRange>,
+    pub json: bool,
+}
+
+/// `text` as blanks, its lines kept.
+pub fn blanked(text: &str) -> String {
+    text.chars().map(|c| if c == '\n' { "\n".into() } else { " ".repeat(c.len_utf8()) }).collect()
+}
+
+/// Checks a script's imports against what the host serves and allows, and
+/// that it holds no `unsafe` (31.5).
+pub fn imports(file: &ast::SourceFile, apis: &[&str], allow: &[&str]) -> Imports {
+    const LISTS: &str = "the host lists what scripts may import in `Allow(packages = [...])`";
+    let mut out = Imports::default();
+    for decl in file.decls().filter(|d| d.kind() == SyntaxKind::IMPORT) {
+        let range = decl.text_range();
+        let mut refuse = |message: String, help: Option<&'static str>| {
+            out.refused.push(Refusal { range, message, help });
+        };
+        if ast::ForeignImport::of(&decl).is_some() {
+            refuse("a script cannot import code of another language".into(), None);
+            continue;
+        }
+        let path = decl.children().find(|n| n.kind() == SyntaxKind::PATH).map(|p| p.text().to_string());
+        // A file of the site is read before the check (31.11): one left
+        // here has a path computed when the page runs.
+        if path.as_deref().is_none_or(|p| p.trim().is_empty()) {
+            refuse(
+                "an import names a package, or a file of the site written out in quotes".into(),
+                Some(
+                    "write the file's path whole, `import \"lib/menu.dovy\"`: it cannot be computed when the page runs",
+                ),
+            );
+            continue;
+        }
+        let first = path.as_deref().unwrap_or("").split('.').next().unwrap_or("").trim().to_string();
+        if apis.contains(&first.as_str()) {
+            out.blank.push(range);
+        } else if first == "json" && path.as_deref() == Some("json") {
+            if allow.contains(&"json") {
+                // `import json.{JsonValue}` or `import json as j` does not
+                // name the package itself.
+                let written = decl.text().to_string();
+                out.json |= written.trim_start_matches("import").trim() == "json";
+            } else {
+                refuse("the host does not allow `json`".into(), Some(LISTS));
+            }
+        } else if NEVER.contains(&first.as_str()) {
+            refuse(format!("a script cannot import `{first}`"), None);
+        } else if !allow.contains(&first.as_str()) {
+            refuse(format!("the host does not allow `{first}`"), Some(LISTS));
+        }
+    }
+    for t in file.syntax().descendants_with_tokens().filter_map(|e| e.into_token()) {
+        if t.kind() == SyntaxKind::UNSAFE_KW {
+            let range = t.parent().map_or(t.text_range(), |p| p.text_range());
+            out.refused.push(Refusal { range, message: "a script cannot use `unsafe`".into(), help: None });
+        }
+    }
+    out
+}
+
 struct Compiled {
     program: dovy_mir::Program,
     marker: Vec<u8>,
@@ -86,6 +171,9 @@ pub fn run(cache: Option<&Path>) -> Result<(), String> {
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     capture_into(&dir);
     let cache = cache.and_then(|c| std::fs::create_dir_all(c).ok().and_then(|()| c.canonicalize().ok()));
+    // From inside the folder, a script's path is its name alone: what its
+    // diagnostics and traces show.
+    std::env::set_current_dir(&dir).map_err(|e| format!("cannot enter {}: {e}", dir.display()))?;
     let build = build_identity();
     // Nothing the worker does from here needs more than its folder and
     // the cache's.
@@ -142,6 +230,7 @@ pub fn run(cache: Option<&Path>) -> Result<(), String> {
         };
         reply(&answer);
     }
+    let _ = std::env::set_current_dir(std::env::temp_dir());
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
@@ -285,70 +374,31 @@ fn compile(req: &Value, dir: &Path, id: u64) -> Result<(Compiled, Value), String
     let allow: Vec<&str> =
         req["allow"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
 
+    // The lines of the script itself: after them come the files it imports.
+    let alone = req["alone"].as_u64().unwrap_or(0) as usize;
     let parse = dovy_syntax::parse_snippet(&source);
     let file = parse.tree();
     let mut problems = String::new();
     let mut text = source.clone();
-    let mut imported_json = false;
-    let mut used_apis: Vec<&str> = Vec::new();
     let mut has_main = false;
     let mut has_statements = false;
     let mut sigs: Vec<Signature> = Vec::new();
     let src = crate::diag::Source { path: &name, text: &source };
-    let mut refuse = |node: &SyntaxNode, message: String, help: Option<&str>| {
-        problems.push_str(&crate::diag::render(&crate::diag::Diagnostic {
-            source: &src,
-            range: node.text_range(),
-            message: &message,
-            help,
-        }));
+    let imports = imports(&file, &apis, &allow);
+    // Blank the lines, keeping their length and the lines after.
+    for r in &imports.blank {
+        text.replace_range(usize::from(r.start())..usize::from(r.end()), &blanked(&source[*r]));
+    }
+    let imported_json = imports.json;
+    for r in &imports.refused {
+        problems.push_str(&r.render(&src));
+    }
+    let mut refuse = |node: &SyntaxNode, message: String, help: Option<&'static str>| {
+        problems.push_str(&Refusal { range: node.text_range(), message, help }.render(&src));
     };
     for decl in file.decls() {
         let kind = decl.kind();
         if kind == SyntaxKind::IMPORT {
-            if ast::ForeignImport::of(&decl).is_some() {
-                refuse(&decl, "a script cannot import code of another language".into(), None);
-                continue;
-            }
-            let path = decl.children().find(|n| n.kind() == SyntaxKind::PATH).map(|p| p.text().to_string());
-            // A file of the site is read before the check (31.11): one left
-            // here has a path computed when the page runs.
-            if path.as_deref().is_none_or(|p| p.trim().is_empty()) {
-                refuse(
-                    &decl,
-                    "an import names a package, or a file of the site written out in quotes".into(),
-                    Some(
-                        "write the file's path whole, `import \"lib/menu.dovy\"`: it cannot be computed when the page runs",
-                    ),
-                );
-                continue;
-            }
-            let first = path.as_deref().unwrap_or("").split('.').next().unwrap_or("").trim().to_string();
-            if apis.contains(&first.as_str()) {
-                used_apis.extend(apis.iter().filter(|a| **a == first));
-                // Blank the line, keeping its length and the lines after.
-                let r = decl.text_range();
-                let (s, e) = (usize::from(r.start()), usize::from(r.end()));
-                let blank: String = source[s..e].chars().map(|c| if c == '\n' { '\n' } else { ' ' }).collect();
-                text.replace_range(s..e, &blank);
-            } else if first == "json" && path.as_deref() == Some("json") {
-                imported_json = allow.contains(&"json");
-                if !imported_json {
-                    refuse(
-                        &decl,
-                        "the host does not allow `json`".into(),
-                        Some("the host lists what scripts may import in `Allow(packages = [...])`"),
-                    );
-                }
-            } else if NEVER.contains(&first.as_str()) {
-                refuse(&decl, format!("a script cannot import `{first}`"), None);
-            } else if !allow.contains(&first.as_str()) {
-                refuse(
-                    &decl,
-                    format!("the host does not allow `{first}`"),
-                    Some("the host lists what scripts may import in `Allow(packages = [...])`"),
-                );
-            }
             continue;
         }
         if kind == SyntaxKind::FUN_DECL {
@@ -387,13 +437,16 @@ fn compile(req: &Value, dir: &Path, id: u64) -> Result<(Compiled, Value), String
         let item = format!("{kind:?}").ends_with("_DECL") && kind != SyntaxKind::LET_DECL;
         let lazy = kind == SyntaxKind::LET_DECL && decl.text().to_string().trim_start().starts_with("lazy");
         if !item && !lazy {
+            let at = usize::from(decl.text_range().start()).min(source.len());
+            if alone > 0 && source[..at].matches('\n').count() >= alone {
+                refuse(
+                    &decl,
+                    "an imported file holds only declarations (functions, constants, types): put this statement in a function".into(),
+                    None,
+                );
+                continue;
+            }
             has_statements = true;
-        }
-    }
-    for t in parse.syntax().descendants_with_tokens().filter_map(|e| e.into_token()) {
-        if t.kind() == SyntaxKind::UNSAFE_KW {
-            let node = t.parent().unwrap_or_else(|| parse.syntax());
-            refuse(&node, "a script cannot use `unsafe`".into(), None);
         }
     }
     if !problems.is_empty() {
@@ -433,8 +486,6 @@ fn compile(req: &Value, dir: &Path, id: u64) -> Result<(Compiled, Value), String
         if !api_text.ends_with('\n') {
             g.push('\n');
         }
-        // A part of the API the script did not import is not reachable.
-        let _ = &used_apis;
         g.push_str(&format!(
             "fun __dovyHost(api: String, name: String, args: List<String>): String {{\n    var all: List<String> = [api, name]\n    for x in args {{\n        all.add(x)\n    }}\n    print(\"\\u{{1}}{nonce}H\" + json.encode(all))\n    let r = readLine() ?? fail(\"the host did not answer\")\n    if r.startsWith(\"!\") {{\n        fail(r.drop(1))\n    }}\n    return r.drop(1)\n}}\n"
         ));
@@ -496,7 +547,7 @@ fn compile(req: &Value, dir: &Path, id: u64) -> Result<(Compiled, Value), String
                 let c = Compiled {
                     program,
                     marker: marker.into_bytes(),
-                    path: path.display().to_string(),
+                    path: safe_name(&name),
                     name,
                     lines: original_lines,
                 };
@@ -756,115 +807,4 @@ fn call(c: &Compiled, req: &Value, top: bool) -> Value {
         }
         Err(e) => json!({"failure": e.to_string(), "kind": "unsupported", "out": ""}),
     }
-}
-
-/// `dovy check DIR` for a folder of scripts (31.7): its `script.toml`
-/// names the API file (`[script] api = "crm-v2.dovyi"`) and the packages
-/// it allows (`allow = [...]`); every `.dovy` file of the folder but
-/// `stubs.dovy` is checked against them as the full engine checks a
-/// script. Prints the problems; false when there are any.
-pub fn check_folder(dir: &Path) -> Result<bool, String> {
-    let manifest = dir.join("script.toml");
-    let text = std::fs::read_to_string(&manifest).map_err(|e| format!("cannot read {}: {e}", manifest.display()))?;
-    let table: toml::Table = text.parse().map_err(|e| format!("{}: {e}", manifest.display()))?;
-    let script = table.get("script").and_then(|v| v.as_table()).cloned().unwrap_or_default();
-    let allow: Vec<String> = script
-        .get("allow")
-        .and_then(|v| v.as_array())
-        .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
-        .unwrap_or_default();
-    let (api, apis) = match script.get("api").and_then(|v| v.as_str()) {
-        Some(file) => {
-            let path = dir.join(file);
-            let decls = std::fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-            api_from_declarations(&decls)
-        }
-        None => (String::new(), Vec::new()),
-    };
-    let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(dir)
-        .map_err(|e| format!("cannot read {}: {e}", dir.display()))?
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.extension().is_some_and(|x| x == "dovy") && p.file_name().is_some_and(|n| n != "stubs.dovy"))
-        .collect();
-    files.sort();
-    // The worker checks each one, so that only its answer is printed.
-    let exe = std::env::current_exe().map_err(|e| format!("the `dovy` command: {e}"))?;
-    let mut child = std::process::Command::new(exe)
-        .arg("script-worker")
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .map_err(|e| format!("cannot start the script worker: {e}"))?;
-    let mut to = child.stdin.take().ok_or("the script worker's input")?;
-    let mut from = std::io::BufReader::new(child.stdout.take().ok_or("the script worker's output")?);
-    let mut clean = true;
-    for file in &files {
-        let source = std::fs::read_to_string(file).map_err(|e| format!("cannot read {}: {e}", file.display()))?;
-        let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let req = json!({"op": "compile", "name": name, "source": source, "api": api, "apis": apis, "allow": allow});
-        writeln!(to, "{req}").map_err(|e| format!("the script worker: {e}"))?;
-        let mut line = String::new();
-        std::io::BufRead::read_line(&mut from, &mut line).map_err(|e| format!("the script worker: {e}"))?;
-        let answer: Value =
-            serde_json::from_str(line.trim()).map_err(|_| format!("the script worker answered `{line}`"))?;
-        if let Some(problems) = answer["error"].as_str() {
-            clean = false;
-            eprint!("{problems}");
-            if !problems.ends_with('\n') {
-                eprintln!();
-            }
-        } else if let Some(id) = answer["id"].as_u64() {
-            let _ = writeln!(to, "{}", json!({"op": "drop", "id": id}));
-            let mut ack = String::new();
-            let _ = std::io::BufRead::read_line(&mut from, &mut ack);
-        }
-    }
-    drop(to);
-    let _ = child.wait();
-    if clean {
-        println!("{} script{} checked against {}", files.len(), if files.len() == 1 { "" } else { "s" }, {
-            script.get("api").and_then(|v| v.as_str()).unwrap_or("no API")
-        });
-    }
-    Ok(clean)
-}
-
-/// The API of a `.dovyi` file as the host sends it to the worker: its
-/// values and enums as written, and each trait (an API, by the name scripts
-/// import) as a class of static functions that only check, since nothing
-/// answers them.
-fn api_from_declarations(decls: &str) -> (String, Vec<String>) {
-    let parse = dovy_syntax::parse(decls);
-    let mut out = String::new();
-    let mut apis = Vec::new();
-    for decl in parse.tree().decls() {
-        if decl.kind() != dovy_syntax::SyntaxKind::TRAIT_DECL {
-            out.push_str(&decl.text().to_string());
-            out.push('\n');
-            continue;
-        }
-        let Some(name) = decl.children().find(|n| n.kind() == dovy_syntax::SyntaxKind::NAME) else { continue };
-        let name = name.text().to_string().trim().to_string();
-        out.push_str(&format!("class {name} {{\n"));
-        let body = decl.children().find(|n| n.kind() == dovy_syntax::SyntaxKind::BODY);
-        for fun in body.iter().flat_map(|b| b.children()).filter(|n| n.kind() == dovy_syntax::SyntaxKind::FUN_DECL) {
-            // The signature without its documentation.
-            let sig: String = fun
-                .children_with_tokens()
-                .filter(|e| {
-                    e.kind() != dovy_syntax::SyntaxKind::COMMENT && e.kind() != dovy_syntax::SyntaxKind::DOC_COMMENT
-                })
-                .map(|e| e.to_string())
-                .collect::<String>()
-                .trim()
-                .to_string();
-            out.push_str(&format!(
-                "    pub static {sig} {{\n        fail(\"`{name}` is answered by the host\")\n    }}\n"
-            ));
-        }
-        out.push_str("}\n");
-        apis.push(name);
-    }
-    (out, apis)
 }
