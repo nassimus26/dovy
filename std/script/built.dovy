@@ -37,7 +37,7 @@ internal fun buildScript(
     let served = host.configFor(source)
     let whole = WholeSource(served.root, name).build(source)
     let cfg = only(served, importedNames(whole).filter { served.apis.containsKey(it) })
-    let c = fullCheck(host.copy(inProcess = true), cfg, name, source)?
+    let c = fullCheck(host.copy(inProcess = true), cfg, name, source, built = true)?
     if scriptOf(host.copy(inProcess = true), cfg, name, "", c).full?.machine == null {
         return Err(
             ScriptError(

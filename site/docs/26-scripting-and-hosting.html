@@ -380,6 +380,7 @@ typo.dovy:1: error: expected `Int`, found `String`</div></div>
 <ul>
 <li>When the host's API changes, the script is built again: a file built for another API is refused, and the message says so.</li>
 <li>A built script holds no source, and it cannot start tasks.</li>
+<li>The same script gives the same file each time, so a changed file means a changed script.</li>
 </ul>
 <h2 id="websites-dovy-serve">Websites: <code>dovy serve</code></h2>
 <p>How this compares with PHP on the same shared hosting, for security and measured speed: <a href="https://dovy.cc/dovy-vs-php.html">Dovy instead of PHP</a>.</p>
