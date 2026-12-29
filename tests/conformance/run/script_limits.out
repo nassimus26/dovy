@@ -1,0 +1,38 @@
+return "abc".repeat(MAX) -> the script used more than its memory limit (4000000 bytes)
+return (-MAX - 1) / -1 -> integer overflow: -9223372036854775808 / -1
+return 1 ** MAX -> gives 1
+return 2 ** 62 -> gives 4611686018427387904
+return (1..MAX).count -> integer overflow: the range 1..9223372036854775807
+return (-MAX..<MAX).count -> integer overflow: the count of the range -9223372036854775807..<9223372036854775807
+return (MAX - 3 ..< MAX).toList() -> a range without an end cannot be turned into a list
+return (0..<100).step(MAX).toList() -> gives [0]
+return -MAX in (-MAX..<MAX).step(2) -> gives true
+return MAX - 1 in (-MAX..<MAX).step(2) -> integer overflow: 9223372036854775806 - -9223372036854775807
+return math.randomInt(-MAX, MAX) != 0 -> gives true
+sleep(1h * 2562047); return 1 -> the script would sleep past its time limit (20s)
+return 5.coerceIn() -> `coerceIn` takes 2 arguments, not 0
+return [1, 2].take() -> `take` takes 1 argument, not 0
+return [1, 2].get() -> `get` takes 1 argument, not 0
+return text.format("%99999999999999999999d", 5) -> `text.format`: a width over 1000 or a precision over 30
+return text.format("%d", 1.0e300) -> `text.format`: 100000000000000000000000000000000000000000000000000000000000000000000000000
+return time.format(MAX, "yyyy") -> `time.format`: 9223372036854775807 milliseconds are past the years it can write
+return "a".repeat(100000).replace("a", "b".repeat(100000)) -> the script used more than its memory limit (4000000 bytes)
+return text.replacePattern("a".repeat(100000), "a", "b".repeat(100000) -> the script used more than its memory limit (4000000 bytes)
+return (0..<100000).toList().join("b".repeat(100000)) -> the script used more than its memory limit (4000000 bytes)
+var x: Any? = 1; for i in 0..<60 {;  x = [x, x]; }; return "$x" -> the script used more than its memory limit (4000000 bytes)
+var x: Any? = 1; for i in 0..<60 {;  x = [x, x]; }; return x -> the script used more than its memory limit (4000000 bytes)
+var x: Any? = 1; for i in 0..<60 {;  x = [x, x]; }; return json.encode -> the script used more than its memory limit (4000000 bytes)
+var x: Any? = 1; var y: Any? = 1; for i in 0..<60 {;  x = [x, x];  y = -> the script used more than its memory limit (4000000 bytes)
+var x: Any? = 1; for i in 0..<60 {;  x = [x, x]; }; return app.take(x) -> the script used more than its memory limit (4000000 bytes)
+var x: Any? = 1; for i in 0..<20000 {;  x = [x]; }; return "$x" -> the value is nested too deep to be written, compared or given to the host
+var keep: List<Any> = []; let xs = (0..<100000).toList(); while true { -> the script used more than its memory limit (4000000 bytes)
+return f() -> the script's calls nested deeper than its limit (25)
+return "${f()}" -> the script's calls nested deeper than its limit (25)
+return [1].map({ x -> [f()] }) -> the script's calls nested deeper than its limit (25)
+return app.take([1, [2, 3]]) -> gives 1
+the host fails: the host's own failure
+gives 1
+the host's timeout: null
+gives false
+the script ran past its time limit (50ms)
+the script ran past its time limit (50ms)
