@@ -1,0 +1,2 @@
+tokens: the variable DOVY_NO_SUCH_VARIABLE is not set (from <dir>/app.toml)
+hosts.main: the variable DOVY_NO_SUCH_VARIABLE is not set (from <dir>/app.toml)

@@ -396,14 +396,22 @@ pub value List<T>() : Growable<T>, Buildable<T> {
     }
 
     /// Removes the elements `predicate` holds for, keeping the order of the
-    /// others.
+    /// others. When `predicate` fails or is cancelled, no element is
+    /// removed, but some may have changed places.
     pub mut fun removeWhere(predicate: (T) -> Bool) {
         var kept = 0
         var i = 0
         while i < count {
             let e = get(i)
             if not predicate(e) {
-                set(kept, e)
+                // Exchanged, so that each element is in the list once
+                // wherever `predicate` stops.
+                if __countsNothing<T>() {
+                    set(i, get(kept))
+                    set(kept, e)
+                } else if kept < i {
+                    swap(kept, i)
+                }
                 kept += 1
             }
             i += 1
@@ -640,7 +648,8 @@ pub value List<T>() : Growable<T>, Buildable<T> {
 
     /// Sorts in place by `compare`, which is negative, zero or positive as
     /// its first argument comes before, with or after its second. Stable:
-    /// equal elements keep their order (chapter 17.3).
+    /// equal elements keep their order (chapter 17.3). Fails when `compare`
+    /// changes the list.
     pub mut fun sortWith(compare: (T, T) -> Int) {
         let before = self
         let sorted = __mergeSort(self, compare)
@@ -701,7 +710,7 @@ pub value List<T>() : Growable<T>, Buildable<T> {
         __sortedInto(before, sorted)
     }
 
-    /// Sorts in place by a key, stable.
+    /// Sorts in place by a key, stable. Fails when `key` changes the list.
     pub mut fun sortBy<K: Ord>(key: (T) -> K) {
         let before = self
         let sorted = sortedBy(key)
@@ -2791,7 +2800,14 @@ pub value Map<K: Hash, V>(
             if slotValue >> 32 == liveTag {
                 let at = slotValue & 4294967295
                 if pairs[at].0 == key {
-                    pairs.__setSecond(at, change(pairs[at].1))
+                    let value = change(pairs[at].1)
+                    // A `change` that changed this map may have moved the
+                    // entry or removed it: it is looked for again.
+                    if slots.count > 0 and slots.__masked(i) == slotValue {
+                        pairs.__setSecond(at, value)
+                    } else {
+                        set(key, value)
+                    }
                     return
                 }
             } else if slotValue == 0 {
@@ -2799,7 +2815,14 @@ pub value Map<K: Hash, V>(
             }
             i = (i + 1) & 4611686018427387903
         }
+        let before = pairs.count
+        let size = slots.count
         let value = change(null)
+        // As above: the key may be there now.
+        if pairs.count != before or slots.count != size or slots.__masked(i) != 0 {
+            set(key, value)
+            return
+        }
         if key != key {
             fail("NaN cannot be a key of a Map or Set")
         }
@@ -2825,6 +2848,30 @@ pub value Map<K: Hash, V>(
 
     /// Removes the entry for `key` and returns its value, or null.
     pub mut fun remove(key: K): V? {
+        let removed = __take(key)
+        if live * 2 < pairs.count and pairs.count > 8 {
+            _ = rebuild()
+        }
+        return removed
+    }
+
+    // Three steps for a collection that keeps several maps and lists, whose
+    // elements may use it in their `close()`: it changes all of them, then
+    // lets go of `dropped`. After `__room`, adding an entry lets go of
+    // nothing; `__take` is `remove` before its `__tidy`.
+    pub mut fun __room(dropped: inout List<(K, V)>) {
+        if (pairs.count + 1) * 4 > slots.count * 3 {
+            rebuildInto(&dropped)
+        }
+    }
+
+    pub mut fun __tidy(dropped: inout List<(K, V)>) {
+        if live * 2 < pairs.count and pairs.count > 8 {
+            rebuildInto(&dropped)
+        }
+    }
+
+    pub mut fun __take(key: K): V? {
         if slots.count == 0 {
             return null
         }
@@ -2853,9 +2900,6 @@ pub value Map<K: Hash, V>(
         // Out of its entry, which stays until the next `rebuild`: the value
         // is the caller's alone, and goes when the caller lets it go.
         let removed = if __countsNothing<V>() { pairs[at].1 } else { __secondOf<K, V>(&pairs, at) }
-        if live * 2 < pairs.count and pairs.count > 8 {
-            _ = rebuild()
-        }
         return removed
     }
 
@@ -2948,10 +2992,24 @@ pub value Map<K: Hash, V>(
     // are let go when the map is whole again.
     mut fun rebuildHolding() {
         var dropped: List<(K, V)> = []
-        dropped.reserve(pairs.count - live)
-        gather()
-        while pairs.count > live {
-            dropped.add(pairs.removeLast() ?? return)
+        rebuildInto(&dropped)
+    }
+
+    // `rebuild` that gives the removed entries to `dropped`, unless letting
+    // go of their keys runs no code of the program.
+    mut fun rebuildInto(dropped: inout List<(K, V)>) {
+        if live == pairs.count {
+            makeIndex(false)
+            return
+        }
+        if __mayClose<K>() {
+            dropped.reserve(pairs.count - live)
+            gather()
+            while pairs.count > live {
+                dropped.add(pairs.removeLast() ?? return)
+            }
+        } else {
+            compact()
         }
         makeIndex(true)
     }

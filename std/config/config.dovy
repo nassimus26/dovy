@@ -400,6 +400,14 @@ internal class Gathered(internal var tree: JsonValue, internal let keys: List<Ke
         return found
     }
 
+    // `path` as a message names it: a hidden table is named without the key
+    // of an entry in it.
+    internal fun shownPath(path: String): String {
+        let parts = partsOf(path)
+        let key = keys.find { it.hidden and under(it.path, parts, 0, 0) }
+        return if key == null then path else key.path.join(".")
+    }
+
     // A problem at the path `path` of the decoder or the validator, with
     // the source of the value there.
     internal fun located(path: String, reason: String): String {
@@ -1045,7 +1053,7 @@ fun resolveTree(g: Gathered, sources: Sources, v: JsonValue, path: String): Json
             match resolveText(g, sources, s, [path], g.hidden(path)) {
                 Ok(t) -> return JsonValue.Str(t)
                 Err(reason) -> {
-                    g.problems.add("$path: $reason (from ${g.originOf(path)})")
+                    g.problems.add(g.located(g.shownPath(path), reason))
                     // Reported once: the value is not checked further.
                     return JsonValue.Null
                 }

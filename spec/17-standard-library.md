@@ -123,7 +123,7 @@ Methods that return an element return `T?` when the collection may be empty: `li
 
 Properties are O(1) and have no effects; anything else is a method ([4.4](04-type-members.md#44-properties)). So `count` is a property of every `Collection` (28.2), and a `Seq` has none, because counting it runs it to the end and consumes it: `seq.countAll()` says so. `countWhere { ... }` counts matching elements on any `Iterable`.
 
-In-place operations on a `var` collection: `add`, `addAll`, `insert`, `remove`, `removeAt`, `removeWhere`, `clear`, `sort`, `sortBy`, `reverse`.
+In-place operations on a `var` collection: `add`, `addAll`, `insert`, `remove`, `removeAt`, `removeWhere`, `clear`, `sort`, `sortBy`, `reverse`. A sort whose comparison or key changes the list being sorted fails, and the list stays as it was changed (`run/sort_changed.dovy`).
 
 **Comparing two values.** `min(a, b)` and `max(a, b)` take any `Ord` and return `a` when the two are equal; `clamp(x, low, high)` brings `x` into `low...high` and fails when `low > high`. On numbers each is a compare and a conditional move, with no branch, so they cost nothing in a hot loop. More than two values: `min(a, min(b, c))`; a collection: `list.min()`. Taken from Zig's `@min`, Rust's `Ord::min` and Kotlin's `minOf` and `coerceIn` (survey in `docs/research/language-survey.md`).
 
