@@ -145,6 +145,7 @@ mod os {
         false
     }
     pub fn start() {}
+    pub fn open_to_self(_: &mut super::Text) {}
     pub fn symbol(_: usize) -> &'static [u8] {
         b""
     }
@@ -217,6 +218,8 @@ mod os {
     /// `SIGQUIT` came, `SIGURG` came, and nothing has answered it yet.
     static QUIT: AtomicBool = AtomicBool::new(false);
     static ATTACH: AtomicBool = AtomicBool::new(false);
+    /// The program itself wants the socket ([`open_to_self`]).
+    static LISTEN: AtomicBool = AtomicBool::new(false);
     /// 0 with no thread, 1 as it starts, 2 while it runs.
     static STATE: AtomicU32 = AtomicU32::new(0);
     /// One of the signals is the runtime's.
@@ -326,6 +329,23 @@ mod os {
                 thread();
             }
         }
+    }
+
+    /// Have the thread listen, with no tool's word for it: the program
+    /// asked. `out` gets the path of the socket, nothing when there is no
+    /// thread to answer.
+    pub fn open_to_self(out: &mut Text) {
+        start();
+        if STATE.load(Ordering::SeqCst) == 0 {
+            return;
+        }
+        LISTEN.store(true, Ordering::SeqCst);
+        ATTACH.store(true, Ordering::SeqCst);
+        if STATE.load(Ordering::SeqCst) == 2 {
+            wake();
+        }
+        let named = path(b".sock");
+        out.push(&named.bytes()[..named.bytes().len() - 1]);
     }
 
     #[cold]
@@ -497,8 +517,11 @@ mod os {
                 // SAFETY: `bytes` is writable; the pipe does not wait.
                 while unsafe { read(fds[0].fd, bytes.as_mut_ptr().cast(), bytes.len()) } > 0 {}
             }
-            if ATTACH.swap(false, Ordering::SeqCst) && attach_asked() && fds[1].fd < 0 {
-                fds[1].fd = open_socket();
+            if ATTACH.swap(false, Ordering::SeqCst) {
+                let asked = attach_asked() | LISTEN.swap(false, Ordering::SeqCst);
+                if asked && fds[1].fd < 0 {
+                    fds[1].fd = open_socket();
+                }
             }
             if QUIT.swap(false, Ordering::SeqCst) {
                 let mut out = Text::new();

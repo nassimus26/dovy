@@ -69,7 +69,7 @@ pub fun live(console: Console): Result<Unit, any Error> {
     // The screen is given back as it was.
     put("\u{1b}[?1049h")
     var failed = ""
-    while failed.isEmpty {
+    while true {
         sleep(if view == "o" { 1s } else { 500ms })
         let key = typed.next() ?? ""
         if key == "q" {
@@ -152,7 +152,7 @@ fun saved(console: Console, view: String): Result<String, any Error> {
     let kept = console.snapshots()
     if view == "m" and not kept.isEmpty {
         let s = kept[kept.count - 1]
-        let path = "heap-${console.pid}-${s.id}.dovyrec"
+        let path = "heap-${console.target.label}-${s.id}.dovyrec"
         fs.writeText(path, s.text)?
         return Ok("saved $path")
     }
@@ -160,15 +160,15 @@ fun saved(console: Console, view: String): Result<String, any Error> {
         return Ok("this view is not a recording")
     }
     let p = console.profile(1)? ?? return Ok("nothing was recorded")
-    let path = "${if p.what == "cpu" { "profile" } else { p.what }}-${console.pid}.dovyrec"
+    let path = "${if p.what == "cpu" { "profile" } else { p.what }}-${console.target.label}.dovyrec"
     fs.writeText(path, p.file)?
-    fs.writeText(pageOf(path), flameGraph(p.stacks, "Process ${console.pid}: ${p.what}, ${brief(p.nanos)}"))?
+    fs.writeText(pageOf(path), flameGraph(p.stacks, "${titled(console.target)}: ${p.what}, ${brief(p.nanos)}"))?
     return Ok("saved $path and ${pageOf(path)}")
 }
 
 fun shown(console: Console, view: String, a: RuntimeStats, b: RuntimeStats, passed: Duration): Result<String, any Error> {
     if view == "o" {
-        return Ok(overview(console.pid, a, b, passed))
+        return Ok(overview(console.target, a, b, passed))
     }
     if view == "t" {
         let tasks = console.tasksNow()?
@@ -191,7 +191,7 @@ fun shown(console: Console, view: String, a: RuntimeStats, b: RuntimeStats, pass
 }
 
 // The text of one look at a program, with the rates since the one before.
-pub fun overview(pid: Int, a: RuntimeStats, b: RuntimeStats, passed: Duration): String {
+pub fun overview(target: Target, a: RuntimeStats, b: RuntimeStats, passed: Duration): String {
     let seconds = max(passed.toSeconds(), 0.001)
     let rate = { x: Int, y: Int -> "${Int((f64(y - x) / seconds).round())}/s" }
     // A part of one processor's time, as `top` shows it.
@@ -208,5 +208,5 @@ pub fun overview(pid: Int, a: RuntimeStats, b: RuntimeStats, passed: Duration): 
     rows.add(["Waits for locks", "${rate(a.locks.waits, b.locks.waits)}, ${share(a.locks.waitTime, b.locks.waitTime)} of the time"])
     rows.add(["I/O", "${size(Int((f64(b.io.bytesRead - a.io.bytesRead) / seconds).round()))}/s read, ${size(Int((f64(b.io.bytesWritten - a.io.bytesWritten) / seconds).round()))}/s written, ${b.io.openFiles} open files"])
     let build = "Dovy ${b.build.version}, ${b.build.profile} ${b.build.backend}, ${b.build.target}"
-    return "Process $pid ($build)\n${term.table(rows, border = term.Border.None)}\n"
+    return "${titled(target)} ($build)\n${term.table(rows, border = term.Border.None)}\n"
 }

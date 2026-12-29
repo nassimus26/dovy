@@ -1596,6 +1596,38 @@ true true
 true
 ```
 
+### Watching a program on another machine
+
+Nothing listens unless the program serves it, and then only for whoever has a token, or a certificate you signed. As a route of your server:
+
+```kotlin
+import runtime.remote
+
+let app = remote.mounted(router, token = os.env("MONITOR_TOKEN") ?? fail("no token"))
+```
+
+Then, from your own machine, with the token in `DOVY_MONITOR_TOKEN`:
+
+```sh
+dovy monitor --remote https://orders.example.com
+dovy profile cpu --remote https://orders.example.com --for 30s
+```
+
+A token has at least 32 characters: `openssl rand -hex 32` makes one.
+
+On a port of its own, for tools with a certificate that your authority signed (mutual TLS):
+
+```kotlin
+let tls = TlsServerConfig.fromPem(certificate, key)?
+async { remote.serve(9465, host = "0.0.0.0", tls = tls.copy(clients = TrustStore.fromPem(authority))) }
+```
+
+```sh
+dovy monitor --remote https://HOST:9465 --cert me.pem --key me.key
+```
+
+`--ca` names who signed the program's own certificate, when that is not a public authority. Without `tls`, `remote.serve` listens on this machine only, which is enough behind an SSH tunnel.
+
 ## Resilience
 
 The `resilience` package wraps calls that may fail: `retry` with back-off for transient errors, `withTimeout`, a circuit `Breaker` that opens after repeated failures and half-opens after a delay, a `RateLimiter` that refuses or waits, and a `Bulkhead` that limits concurrent calls.

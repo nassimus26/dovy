@@ -43,7 +43,13 @@ fun work(box: Box) {
 
 fun main(args: List<String>) {
     let box = Box()
-    let _ = otel.install(args[1], serviceName = "trees", interval = 1s, exportMetrics = false, profiles = true)
+    let _ = otel.install(
+        args[1],
+        serviceName = "trees",
+        interval = 1s,
+        exportMetrics = false,
+        profiles = true,
+    )
     async { work(box) }
     async { work(box) }
     async { work(box) }

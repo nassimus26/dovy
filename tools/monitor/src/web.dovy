@@ -13,7 +13,7 @@ pub fun web(console: Console, port: Int): Result<Unit, any Error> {
         .get("/") { _ -> Response.html(
             WEB.replace(
                 "@NAME@",
-                "Process ${console.pid}",
+                titled(console.target),
             ).replace("@STYLE@", FLAME_STYLE).replace("@FLAME@", FLAME_SCRIPT),
         ) }
         .get("/stats") { r -> reply(r) { console.ask("stats") } }
@@ -23,7 +23,7 @@ pub fun web(console: Console, port: Int): Result<Unit, any Error> {
         .post("/heap") { r -> change(r) { console.snapshot().map { _ -> "" } } }
         .get("/heap.dovyrec") { r -> file(
             r,
-            "heap-${console.pid}.dovyrec",
+            "heap-${console.target.label}.dovyrec",
         ) { snapshotOf(console, r, "of").map { it.text } } }
         .get("/profile") { r -> reply(r) { profileJson(console) } }
         .post("/profile/start") { r -> change(r) { console.start(
@@ -32,7 +32,7 @@ pub fun web(console: Console, port: Int): Result<Unit, any Error> {
         .post("/profile/stop") { r -> change(r) { console.stop().map { _ -> "" } } }
         .get("/profile.dovyrec") { r -> file(
             r,
-            "${r.queryParam("what") ?? "profile"}-${console.pid}.dovyrec",
+            "${r.queryParam("what") ?? "profile"}-${console.target.label}.dovyrec",
         ) { recorded(console) } }
     let server = Server(host = "127.0.0.1", port = port).bind()?
     print("http://127.0.0.1:${server.port}")

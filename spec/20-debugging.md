@@ -75,7 +75,21 @@ A running program can expose a local diagnostics endpoint (off by default):
 
 `SIGQUIT` (or the platform equivalent) prints every fiber's stack.
 
-**Status:** done on macOS and Linux (x86-64 and Arm64), for both compilers, without a flag: the endpoint does not exist until a tool attaches. `dovy monitor PID` leaves the file `/tmp/dovy-UID/PID.attach` and sends `SIGURG`, which a program that does not expect it ignores; the runtime then listens on `/tmp/dovy-UID/PID.sock`, in a directory only the user can open, and answers the counters, the stack of every fiber (running ones included), the tree of tasks (`dovy monitor PID --tasks`: each fiber under the one that started it, its state and how long it has waited), every live block with what holds it, and the profilers of 20.9. `SIGQUIT` prints the stacks on standard error, unless the program or a library handles that signal; `DOVY_DIAGNOSTICS=off` leaves both signals alone. `[profile] monitor = false` in `dovy.toml` builds the program without the endpoint, the profilers and the flight recorder of 20.9, which makes it 55 to 75 KB smaller: it runs as with `DOVY_DIAGNOSTICS=off`, `dovy monitor` and `dovy profile` say that it does not answer, and the counters of 20.10 stay. Left: Windows, the remote endpoint with mutual TLS or a token.
+**Status:** done on macOS and Linux (x86-64 and Arm64), for both compilers, without a flag: the endpoint does not exist until a tool attaches. `dovy monitor PID` leaves the file `/tmp/dovy-UID/PID.attach` and sends `SIGURG`, which a program that does not expect it ignores; the runtime then listens on `/tmp/dovy-UID/PID.sock`, in a directory only the user can open, and answers the counters, the stack of every fiber (running ones included), the tree of tasks (`dovy monitor PID --tasks`: each fiber under the one that started it, its state and how long it has waited), every live block with what holds it, and the profilers of 20.9. `SIGQUIT` prints the stacks on standard error, unless the program or a library handles that signal; `DOVY_DIAGNOSTICS=off` leaves both signals alone. `[profile] monitor = false` in `dovy.toml` builds the program without the endpoint, the profilers and the flight recorder of 20.9, which makes it 55 to 75 KB smaller: it runs as with `DOVY_DIAGNOSTICS=off`, `dovy monitor` and `dovy profile` say that it does not answer, and the counters of 20.10 stay. Left: Windows.
+
+A program on another machine is reached when it serves its diagnostics itself, with `runtime.remote`; nothing is served unless it does:
+
+```dovy
+import runtime.remote
+
+// A port of its own, for whoever has a certificate that `clients` signed.
+async { remote.serve(9465, host = "0.0.0.0", tls = tls.copy(clients = authority)) }
+
+// Or a route of the application's server, for whoever has the token.
+let app = remote.mounted(router, token)
+```
+
+`dovy monitor --remote https://HOST:9465` and `dovy profile cpu --remote ...` then take the address in place of the process id, and do all that they do on this machine: the live console, heap snapshots and every profiler. They show the certificate of `--cert` and `--key`, or send the token of `--token-file` or `DOVY_MONITOR_TOKEN`; `--ca` names who signed the program's own certificate. `serve` refuses to start with neither a token nor `clients`, and without TLS on an address that other machines reach; a token has 32 bytes or more and is compared in constant time. The tool refuses to send one in the clear except to its own machine, such as through a tunnel. The requests are messages of a WebSocket at `/dovy/diagnostics`, and a profiler stops when the tool leaves.
 
 ## 20.7 Post-mortem
 
@@ -98,7 +112,7 @@ Dev builds accept `--sanitize address`, `--sanitize thread` and `--sanitize leak
 - `dovy profile annotate FILE [SOURCE]`: the source of a recording, each line with its own share of the samples and with what it calls.
 - The flight recorder, on in every program that waits or has other fibers: stacks at 20 Hz while the program runs, and less and less often, down to once a second, while it only waits; waits of 1 ms or more (at most 1,000 a second), the stack of one allocation for each 512 KiB or more allocated between two looks (it finds the places that allocate; their shares also follow the time spent there, so `dovy profile memory` is what measures them), runs of the cycle collector, live memory and fibers each second, in a ring of 2 MiB. `dovy profile dump PID` reads it, and a program that ran for 10 seconds or more writes it to `/tmp/dovy-UID/PID.dovyrec` when it ends with an uncaught failure, a stack overflow or a memory fault. `DOVY_FLIGHT_RECORDER=off` turns it off. On `channels` with 20 million items, one carrier, its cost was within the noise of the measuring machine (about 1% of processor time).
 
-Left: Windows; off-CPU time in the CPU profile (`--wall`), hardware counters, the kind of code; the holder's stack of a lock and the delay between ready and running; the cycles the collector frees, by type; `runtime.profile`, remote profiling, `--pgo` from a recording, the editors, `--profile` for tests and benchmarks.
+Left: Windows; off-CPU time in the CPU profile (`--wall`), hardware counters, the kind of code; the holder's stack of a lock and the delay between ready and running; the cycles the collector frees, by type; `runtime.profile`, `--pgo` from a recording, the editors, `--profile` for tests and benchmarks.
 
 Profiling is part of the runtime, not an add-on. Every build, release builds included, carries what the profilers need: frame pointers, the function and line table of 20.4, and the runtime's event hooks. Nothing has to be rebuilt or restarted to profile a program. This section is **Locked**.
 

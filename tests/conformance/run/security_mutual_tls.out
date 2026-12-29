@@ -22,6 +22,7 @@ a server's: no answer
 without its key: no answer
   [CredentialRefused] mtls: the certificate `CN=nameless` is nobody's
 one that names no service: 401 -
+TLS alert from the peer: bad_certificate
 -- a server that does not ask
   [Denied] signed in
 401

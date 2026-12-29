@@ -219,7 +219,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 20.3 Fibers in the debugger | none |
 | 20.4 Stack traces | none |
 | 20.5 REPL and hot reload | none |
-| 20.6 Runtime inspection | none |
+| 20.6 Runtime inspection | run/runtime_remote.dovy |
 | 20.7 Post-mortem | none |
 | 20.8 Sanitizers | none |
 | 20.9 Profiling | run/otel_profiles.dovy |
@@ -384,6 +384,6 @@ with no program is a gap of the suite (chapter 25.10).
 | 5.5 User interfaces: Dovy-UI: 96% | run/delegation.dovy, errors/delegation.dovy |
 | 5.6 Jobs, expiry and counters: 100% | run/dynamic_show.dovy, run/inheritance.dovy, run/inherited_fields.dovy, errors/declaration_mistakes.dovy, errors/inherited_fields.dovy |
 | 7.2 Database schema versioning (24.6): 100% | none |
-| 7.3 Monitoring and profiling (20.6, 20.9, 20.10): 85% | run/compound_fields.dovy, run/float_math.dovy, run/generic_pow.dovy |
+| 7.3 Monitoring and profiling (20.6, 20.9, 20.10): 92% | run/compound_fields.dovy, run/float_math.dovy, run/generic_pow.dovy |
 
-198 of 379 sections named; 209 programs name no section.
+199 of 379 sections named; 209 programs name no section.

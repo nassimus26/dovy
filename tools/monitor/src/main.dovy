@@ -5,9 +5,11 @@
 
 import fs
 import runtime
-import runtime.{RuntimeStats}
 import term
 import time.{Instant}
+
+// The options that say how to reach a program elsewhere.
+const REMOTE: List<String> = ["--remote", "--token-file", "--ca", "--cert", "--key"]
 
 const USAGE: String = """
 usage:
@@ -39,6 +41,13 @@ usage:
                                     the source, each line with its share
   dovy profile diff BEFORE AFTER    what changed between two of one kind
   dovy profile export FILE --format html|folded|pprof [-o FILE]
+
+A program on another machine that serves its diagnostics (`runtime.remote`)
+is named by an address in place of PID:
+  --remote https://HOST:PORT        its address
+  --token-file FILE                 the token it asks for, or DOVY_MONITOR_TOKEN
+  --cert FILE --key FILE            the certificate it asks for, in PEM
+  --ca FILE                         who signed its own certificate
 """
 
 // The words of a command line: those that are no option, and the options.
@@ -58,7 +67,7 @@ fun parseArgs(
         let a = args[i]
         if flags.contains(a) {
             options[a] = ""
-        } else if valued.contains(a) {
+        } else if valued.contains(a) or REMOTE.contains(a) {
             if i + 1 >= args.count {
                 return Err(ToolError("$a needs a value"))
             }
@@ -80,6 +89,19 @@ fun pidOf(text: String): Result<Int, any Error> {
         ToolError("`$text` is not a process id; `dovy monitor` lists the Dovy programs"),
     ) }
 }
+
+// The program that `--remote` or the word `pid` names, null with neither.
+fun targetOf(a: Args, pid: String?): Result<Target?, any Error> {
+    let remote = remoteOf(a.options)?
+    if remote != null {
+        return if pid == null { Ok(Target(0, remote)) } else { Err(
+            ToolError("--remote takes the place of a process id"),
+        ) }
+    }
+    return Ok(if pid == null { null } else { Target(pidOf(pid)?) })
+}
+
+pub fun titled(target: Target): String = "${target.name.take(1).upper()}${target.name.drop(1)}"
 
 fun numberOf(a: Args, name: String, otherwise: Int, most: Int): Result<Int, any Error> {
     let text = a.options.get(name) ?? return Ok(otherwise)
@@ -106,14 +128,14 @@ fun main(args: List<String>): Int {
 
 fun monitor(args: List<String>): Result<Unit, any Error> {
     let a = parseArgs(args, ["--once", "--stacks", "--tasks", "--memory", "--web"], ["--port"])?
-    if a.words.isEmpty {
+    let named = targetOf(a, a.words.first)?
+    let target = named ?? {
         for p in running() {
             print("${"${p.pid}".padStart(7)}  ${p.program}")
         }
         return Ok(Unit)
     }
-    let pid = pidOf(a.words[0])?
-    let program = attach(pid)?
+    let program = target.attach()?
     if a.has("--stacks") {
         let text = program.ask("stacks")?
         print(text.trimEnd())
@@ -126,10 +148,10 @@ fun monitor(args: List<String>): Result<Unit, any Error> {
     }
     if a.has("--web") {
         program.close()
-        return web(Console(pid), numberOf(a, "--port", 0, 65535)?)
+        return web(Console(target), numberOf(a, "--port", 0, 65535)?)
     }
     program.close()
-    let console = Console(pid)
+    let console = Console(target)
     if a.has("--memory") {
         let taken = console.snapshot()?
         heap(parseHeap(taken.text)?, 15)
@@ -142,7 +164,7 @@ fun monitor(args: List<String>): Result<Unit, any Error> {
     while true {
         sleep(if a.has("--once") { 200ms } else { 1s })
         let (now, moment) = (runtime.parseStats(console.ask("stats")?), Instant.now())
-        print(overview(pid, before, now, moment - at))
+        print(overview(target, before, now, moment - at))
         if a.has("--once") {
             return Ok(Unit)
         }
@@ -171,139 +193,20 @@ fun timeOf(text: String): Result<Duration, any Error> {
 fun profile(args: List<String>): Result<Unit, any Error> {
     let a = parseArgs(args, ["--all"], ["--for", "--hz", "-o", "--top", "--format", "--source"])?
     let what = if a.words.isEmpty { "" } else { a.words[0] }
-    if what == "cpu" and a.words.count == 2 {
-        let pid = pidOf(a.words[1])?
-        let hz = numberOf(a, "--hz", 99, 10000)?
-        let time = timeOf(a.options.get("--for") ?? "30s")?
-        let program = attach(pid)?
-        program.ask("cpu start $hz")?
-        print("recording process $pid for ${brief(time.nanos)}")
-        sleep(time)
-        program.ask("cpu stop")?
-        let text = program.ask("cpu read")?
-        program.close()
-        let path = a.options.get("-o") ?? "profile-$pid.dovyrec"
-        save(path, text, hz)?
-        let r = parseRecording(text, hz)?
-        let page = pageOf(path)
-        fs.writeText(
-            page,
-            flameGraph(r, "Process $pid, ${r.samples} samples in ${brief(time.nanos)}"),
-        )?
-        report(r, 15)
-        print("\nrecording: $path\nflame graph: $page")
-        return Ok(Unit)
-    }
-    if what == "wall" and a.words.count == 2 {
-        let pid = pidOf(a.words[1])?
-        let hz = numberOf(a, "--hz", 10, 100)?
-        let time = timeOf(a.options.get("--for") ?? "30s")?
-        let program = attach(pid)?
-        print("recording process $pid for ${brief(time.nanos)}")
-        let start = Instant.now()
-        var looks: List<String> = []
-        while Instant.now() - start < time {
-            looks.add(program.ask("stacks")?)
-            // From one look to the next, however long a look takes.
-            let next = Duration(looks.count * 1000000000 / hz) - (Instant.now() - start)
-            if next.nanos > 0 {
-                sleep(next)
-            }
-        }
-        program.close()
-        let text = wallText(looks, (Instant.now() - start).nanos)
-        let path = a.options.get("-o") ?? "wall-$pid.dovyrec"
-        save(path, text, hz)?
-        let r = parseRecording(text, hz)?
-        let page = pageOf(path)
-        fs.writeText(
-            page,
-            flameGraph(
-                r,
-                "Every fiber of process $pid, ${looks.count} looks in ${brief(time.nanos)}",
-            ),
-        )?
-        report(r, 15)
-        print("\nrecording: $path\nflame graph: $page")
-        return Ok(Unit)
-    }
-    if what == "tasks" and a.words.count == 2 {
-        let pid = pidOf(a.words[1])?
-        let hz = numberOf(a, "--hz", 10, 100)?
-        let time = timeOf(a.options.get("--for") ?? "30s")?
-        let program = attach(pid)?
-        print("recording process $pid for ${brief(time.nanos)}")
-        let start = Instant.now()
-        var looks: List<List<Task>> = []
-        while Instant.now() - start < time {
-            looks.add(lookAtTasks(program)?)
-            let next = Duration(looks.count * 1000000000 / hz) - (Instant.now() - start)
-            if next.nanos > 0 {
-                sleep(next)
-            }
-        }
-        program.close()
-        let r = taskStacks(looks, (Instant.now() - start).nanos, hz)
-        let path = a.options.get("-o") ?? "tasks-$pid.dovyrec"
-        save(path, recordingText(r), hz)?
-        let page = pageOf(path)
-        fs.writeText(
-            page,
-            flameGraph(r, "Tasks of process $pid, ${looks.count} looks in ${brief(time.nanos)}"),
-        )?
-        print(taskGrid(looks, numberOf(a, "--top", 15, 100000)?).text)
-        print("\nthe tree at the end:\n${treeText(looks[looks.count - 1]).trimEnd()}")
-        print("\nrecording: $path\nflame graph: $page")
-        return Ok(Unit)
-    }
-    if (what == "locks" or what == "memory") and a.words.count == 2 {
-        let pid = pidOf(a.words[1])?
-        let time = timeOf(a.options.get("--for") ?? "30s")?
-        let program = attach(pid)?
-        let topic = if what == "locks" { "waits" } else { "memory" }
-        program.ask("$topic start${if a.has("--all") { " 1" } else { "" }}")?
-        print("recording process $pid for ${brief(time.nanos)}")
-        sleep(time)
-        // Read before it stops: afterwards blocks are freed unseen.
-        let text = program.ask("$topic read")?
-        program.ask("$topic stop")?
-        program.close()
-        let top = numberOf(a, "--top", 15, 100000)?
-        let page = a.options.get("-o") ?? "$what-$pid.html"
-        let kept = "${if page.endsWith(".html") { page.dropLast(5) } else { page }}.dovyrec"
-        fs.writeText(kept, text)?
-        show(gridsOf(text, top)?)
-        let title =
-            if what == "locks" { "Waits of process $pid in ${brief(time.nanos)}, in nanoseconds" } else { "Bytes allocated by process $pid in ${brief(time.nanos)}" }
-        fs.writeText(page, flameGraph(stacksIn(text)?, title))?
-        print("recording: $kept")
-        print("flame graph: $page")
-        return Ok(Unit)
-    }
-    if what == "heap" and a.words.count == 2 {
-        let pid = pidOf(a.words[1])?
-        let program = attach(pid)?
-        let text = program.ask("heap")?
-        program.close()
-        let h = parseHeap(text)?
-        let path = a.options.get("-o") ?? "heap-$pid.dovyrec"
-        fs.writeText(path, text)?
-        let page = pageOf(path)
-        fs.writeText(page, flameGraph(heapStacks(h), "The heap of process $pid by what holds it, in bytes"))?
-        heap(h, numberOf(a, "--top", 15, 100000)?)
-        print("\nsnapshot: $path\ngraph: $page")
-        return Ok(Unit)
-    }
-    if what == "dump" and a.words.count == 2 {
-        let pid = pidOf(a.words[1])?
-        let program = attach(pid)?
-        let text = program.ask("flight")?
-        program.close()
-        let path = a.options.get("-o") ?? "flight-$pid.dovyrec"
-        fs.writeText(path, text)?
-        flight(parseFlight(text)?, numberOf(a, "--top", 15, 100000)?)
-        print("\nrecording: $path")
-        return Ok(Unit)
+    if [
+        "cpu",
+        "wall",
+        "tasks",
+        "locks",
+        "memory",
+        "heap",
+        "dump",
+    ].contains(what) and a.words.count <= 2 {
+        let target = targetOf(
+            a,
+            if a.words.count == 2 { a.words[1] } else { null },
+        )? ?? return Err(ToolError(USAGE))
+        return record(a, what, target)
     }
     if what == "show" and a.words.count == 2 {
         let text = fs.readText(a.words[1])?
@@ -368,6 +271,136 @@ fun profile(args: List<String>): Result<Unit, any Error> {
         return Ok(Unit)
     }
     return Err(ToolError(USAGE))
+}
+
+// Records what a program does, or what it holds.
+fun record(a: Args, what: String, target: Target): Result<Unit, any Error> {
+    if what == "cpu" {
+        let hz = numberOf(a, "--hz", 99, 10000)?
+        let time = timeOf(a.options.get("--for") ?? "30s")?
+        let program = target.attach()?
+        program.ask("cpu start $hz")?
+        print("recording ${target.name} for ${brief(time.nanos)}")
+        sleep(time)
+        program.ask("cpu stop")?
+        let text = program.ask("cpu read")?
+        program.close()
+        let path = a.options.get("-o") ?? "profile-${target.label}.dovyrec"
+        save(path, text, hz)?
+        let r = parseRecording(text, hz)?
+        let page = pageOf(path)
+        fs.writeText(
+            page,
+            flameGraph(r, "${titled(target)}, ${r.samples} samples in ${brief(time.nanos)}"),
+        )?
+        report(r, 15)
+        print("\nrecording: $path\nflame graph: $page")
+        return Ok(Unit)
+    }
+    if what == "wall" {
+        let hz = numberOf(a, "--hz", 10, 100)?
+        let time = timeOf(a.options.get("--for") ?? "30s")?
+        let program = target.attach()?
+        print("recording ${target.name} for ${brief(time.nanos)}")
+        let start = Instant.now()
+        var looks: List<String> = []
+        while Instant.now() - start < time {
+            looks.add(program.ask("stacks")?)
+            // From one look to the next, however long a look takes.
+            let next = Duration(looks.count * 1000000000 / hz) - (Instant.now() - start)
+            if next.nanos > 0 {
+                sleep(next)
+            }
+        }
+        program.close()
+        let text = wallText(looks, (Instant.now() - start).nanos)
+        let path = a.options.get("-o") ?? "wall-${target.label}.dovyrec"
+        save(path, text, hz)?
+        let r = parseRecording(text, hz)?
+        let page = pageOf(path)
+        fs.writeText(
+            page,
+            flameGraph(
+                r,
+                "Every fiber of ${target.name}, ${looks.count} looks in ${brief(time.nanos)}",
+            ),
+        )?
+        report(r, 15)
+        print("\nrecording: $path\nflame graph: $page")
+        return Ok(Unit)
+    }
+    if what == "tasks" {
+        let hz = numberOf(a, "--hz", 10, 100)?
+        let time = timeOf(a.options.get("--for") ?? "30s")?
+        let program = target.attach()?
+        print("recording ${target.name} for ${brief(time.nanos)}")
+        let start = Instant.now()
+        var looks: List<List<Task>> = []
+        while Instant.now() - start < time {
+            looks.add(lookAtTasks(program)?)
+            let next = Duration(looks.count * 1000000000 / hz) - (Instant.now() - start)
+            if next.nanos > 0 {
+                sleep(next)
+            }
+        }
+        program.close()
+        let r = taskStacks(looks, (Instant.now() - start).nanos, hz)
+        let path = a.options.get("-o") ?? "tasks-${target.label}.dovyrec"
+        save(path, recordingText(r), hz)?
+        let page = pageOf(path)
+        fs.writeText(
+            page,
+            flameGraph(r, "Tasks of ${target.name}, ${looks.count} looks in ${brief(time.nanos)}"),
+        )?
+        print(taskGrid(looks, numberOf(a, "--top", 15, 100000)?).text)
+        print("\nthe tree at the end:\n${treeText(looks[looks.count - 1]).trimEnd()}")
+        print("\nrecording: $path\nflame graph: $page")
+        return Ok(Unit)
+    }
+    if what == "locks" or what == "memory" {
+        let time = timeOf(a.options.get("--for") ?? "30s")?
+        let program = target.attach()?
+        let topic = if what == "locks" { "waits" } else { "memory" }
+        program.ask("$topic start${if a.has("--all") { " 1" } else { "" }}")?
+        print("recording ${target.name} for ${brief(time.nanos)}")
+        sleep(time)
+        // Read before it stops: afterwards blocks are freed unseen.
+        let text = program.ask("$topic read")?
+        program.ask("$topic stop")?
+        program.close()
+        let top = numberOf(a, "--top", 15, 100000)?
+        let page = a.options.get("-o") ?? "$what-${target.label}.html"
+        let kept = "${if page.endsWith(".html") { page.dropLast(5) } else { page }}.dovyrec"
+        fs.writeText(kept, text)?
+        show(gridsOf(text, top)?)
+        let title =
+            if what == "locks" { "Waits of ${target.name} in ${brief(time.nanos)}, in nanoseconds" } else { "Bytes allocated by ${target.name} in ${brief(time.nanos)}" }
+        fs.writeText(page, flameGraph(stacksIn(text)?, title))?
+        print("recording: $kept")
+        print("flame graph: $page")
+        return Ok(Unit)
+    }
+    if what == "heap" {
+        let program = target.attach()?
+        let text = program.ask("heap")?
+        program.close()
+        let h = parseHeap(text)?
+        let path = a.options.get("-o") ?? "heap-${target.label}.dovyrec"
+        fs.writeText(path, text)?
+        let page = pageOf(path)
+        fs.writeText(page, flameGraph(heapStacks(h), "The heap of ${target.name} by what holds it, in bytes"))?
+        heap(h, numberOf(a, "--top", 15, 100000)?)
+        print("\nsnapshot: $path\ngraph: $page")
+        return Ok(Unit)
+    }
+    let program = target.attach()?
+    let text = program.ask("flight")?
+    program.close()
+    let path = a.options.get("-o") ?? "flight-${target.label}.dovyrec"
+    fs.writeText(path, text)?
+    flight(parseFlight(text)?, numberOf(a, "--top", 15, 100000)?)
+    print("\nrecording: $path")
+    return Ok(Unit)
 }
 
 // The text of the file a recording names, looked for as it is named, then

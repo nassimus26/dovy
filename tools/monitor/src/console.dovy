@@ -31,7 +31,7 @@ pub value Profile(
     pub file: String,
 )
 
-pub shared class Console(pub pid: Int) {
+pub shared class Console(pub let target: Target) {
     var program: Attached? = null
     var kept: List<Snapshot> = []
     var made = 0
@@ -59,7 +59,7 @@ pub shared class Console(pub pid: Int) {
         if open != null {
             return Ok(open)
         }
-        let fresh = attach(pid)?
+        let fresh = target.attach()?
         program = fresh
         return Ok(fresh)
     }

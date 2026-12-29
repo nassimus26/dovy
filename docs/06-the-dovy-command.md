@@ -246,6 +246,8 @@ The VS Code and IntelliJ extensions start both for you.
 | `dovy profile show`, `diff`, `export` | Read a recording, compare two, write pprof or folded stacks |
 | `dovy profile annotate FILE` | Your source, each line with its share of the time |
 
+For a program on another machine, `--remote https://HOST:PORT` takes the place of `PID`. The program must serve its diagnostics itself ([how](11-application-services.md#watching-a-program-on-another-machine)).
+
 Is memory growing? Take two snapshots a minute apart and compare them:
 
 ```sh

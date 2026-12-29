@@ -113,6 +113,7 @@ internal lazy let STD_FILES: List<StdFile> = [
     StdFile("memory", "memory/budget.dovy"),
     StdFile("memory", "memory/size.dovy"),
     StdFile("runtime", "runtime/runtime.dovy"),
+    StdFile("runtime.remote", "runtime/remote/remote.dovy"),
     StdFile("perf", "perf/assertions.dovy"),
     StdFile("perf", "perf/perf.dovy"),
     StdFile("net.dns", "net/dns.dovy"),

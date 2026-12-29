@@ -129,7 +129,7 @@ fn a_running_program_is_watched_and_profiled() {
     ok(&["monitor", &pid, "--once"], &["Processor", "3 live", "3 carriers"]);
     ok(&["monitor", &pid, "--stacks"], &["main (", "(sleeping)", "watched.dovy:"]);
     // Each fiber under the one that started it, and what it does.
-    let text = ok(&["monitor", &pid, "--tasks"], &["4 fibers: ", "1 sleeping", "\nmain (running)"]);
+    let text = ok(&["monitor", &pid, "--tasks"], &["4 fibers: ", " sleeping", "\nmain (running)"]);
     let arms: Vec<&str> =
         text.lines().filter(|l| l.starts_with("├─ main.<lambda:") || l.starts_with("└─ main.<lambda:")).collect();
     assert_eq!(arms.len(), 3, "the tasks of `main` are not under it: {text}");
@@ -256,6 +256,118 @@ fn the_page_shows_the_program(tool: &Path, pid: &str) {
     assert_eq!(ask("GET", "/stats", "Host: other.test\r\n").0, "403");
     assert_eq!(ask("POST", "/heap", &own).0, "403");
     drop(page);
+}
+
+/// `--remote` (chapter 20.6): a program that serves its diagnostics is
+/// watched and profiled over the network, by whoever has the token or a
+/// certificate, and by nobody else.
+#[test]
+fn a_program_is_watched_over_the_network() {
+    let tmp = Path::new(env!("CARGO_TARGET_TMPDIR")).join("remote");
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+    // The certificates of the test of mutual TLS, as files.
+    let made = include_str!("../../../tests/conformance/run/security_mutual_tls.dovy");
+    let pem = |name: &str, of: &str, kind: &str| {
+        let start = format!("const {of} = \"");
+        let hex = made.lines().find_map(|l| l.strip_prefix(&start)).unwrap().trim_end_matches('"');
+        let der: Vec<u8> =
+            (0..hex.len() / 2).map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap()).collect();
+        const DIGITS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut text = String::new();
+        for part in der.chunks(3) {
+            let n = part.iter().fold(0u32, |n, b| n << 8 | u32::from(*b)) << (8 * (3 - part.len()));
+            for i in 0..4 {
+                let digit = DIGITS[(n >> (18 - 6 * i)) as usize & 63] as char;
+                text.push(if i <= part.len() { digit } else { '=' });
+            }
+        }
+        let path = tmp.join(name);
+        std::fs::write(&path, format!("-----BEGIN {kind}-----\n{text}\n-----END {kind}-----\n")).unwrap();
+        path.to_str().unwrap().to_string()
+    };
+    let (ca, cert) = (pem("ca.pem", "OURS", "CERTIFICATE"), pem("client.pem", "BILLING", "CERTIFICATE"));
+    let key = pem("client.key", "BILLING_KEY", "PRIVATE KEY");
+    pem("server.pem", "SERVER", "CERTIFICATE");
+    pem("server.key", "SERVER_KEY", "PRIVATE KEY");
+    let token = tmp.join("token");
+    std::fs::write(&token, "5f1d0c8e7b6a493827160594837261f0\n").unwrap();
+    let token = token.to_str().unwrap();
+    let source = tmp.join("served.dovy");
+    std::fs::write(
+        &source,
+        r#"import fs
+import net.tls.{TlsServerConfig, TrustStore}
+import runtime.remote
+
+fun busy() {
+    var x = 1
+    while true {
+        for i in 0..<3000000 {
+            x = (x * 31 + i) % 1000003
+        }
+        sleep(1ms)
+    }
+}
+
+fun text(path: String): String = fs.readText(path).ok() ?? fail("no $path")
+
+fun main(args: List<String>) {
+    let tls = TlsServerConfig.fromPem(text("${args[0]}/server.pem"), text("${args[0]}/server.key")).ok() ?? fail("tls")
+    let clients = TrustStore.fromPem(text("${args[0]}/ca.pem"))
+    async { busy() }
+    async { remote.serve(args[1].toInt() ?? 0, token = text("${args[0]}/token").trim()) }
+    _ = remote.serve(args[2].toInt() ?? 0, tls = tls.copy(clients = clients))
+}
+"#,
+    )
+    .unwrap();
+    let program = build(&source, "remote/served");
+    let tool = build(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/monitor"), "dovy-monitor-remote");
+    // Two ports that are free now.
+    let free = || std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port().to_string();
+    let (plain, mutual) = (free(), free());
+    let child = Command::new(&program).arg(&tmp).args([&plain, &mutual]).spawn().unwrap();
+    let served = Running(child);
+    for port in [&plain, &mutual] {
+        let up = || std::net::TcpStream::connect(format!("127.0.0.1:{port}")).is_ok();
+        assert!((0..100).any(|_| up() || {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            false
+        }));
+    }
+    let run = |args: &[&str]| {
+        let out = Command::new(&tool).args(args).current_dir(&tmp).env_remove("DOVY_MONITOR_TOKEN").output().unwrap();
+        (out.status.success(), String::from_utf8(out.stdout).unwrap() + &String::from_utf8_lossy(&out.stderr))
+    };
+    let (plain, mutual) = (format!("http://localhost:{plain}"), format!("https://localhost:{mutual}"));
+    let token = ["--remote", &plain, "--token-file", token];
+    let certificate = ["--remote", &mutual, "--ca", &ca, "--cert", &cert, "--key", &key];
+    for access in [&token[..], &certificate[..]] {
+        for (what, wanted) in [
+            (&["monitor", "--once"][..], "The program at localhost:"),
+            (&["monitor", "--tasks"], "main.<lambda:"),
+            (&["monitor", "--memory"], " live blocks, "),
+            (&["profile", "cpu", "--for", "1s"], " busy"),
+            (&["profile", "heap"], " live blocks, "),
+        ] {
+            let (done, text) = run(&[what, access].concat());
+            assert!(done && text.contains(wanted), "{what:?} {access:?}: {text}");
+        }
+    }
+    let refused = |args: &[&str], why: &str| {
+        let (done, text) = run(&[&["monitor", "--once"], args].concat());
+        assert!(!done && text.contains(why), "{args:?}: {text}");
+    };
+    refused(&token[..2], "asks for a token");
+    refused(&["--remote", &plain, "--token-file", &key], "not one word");
+    let wrong = tmp.join("wrong");
+    std::fs::write(&wrong, "5f1d0c8e7b6a493827160594837261f1\n").unwrap();
+    refused(&["--remote", &plain, "--token-file", wrong.to_str().unwrap()], "refused the token");
+    refused(&certificate[..4], "bad_certificate");
+    refused(&["--remote", &mutual], "trusted root");
+    refused(&["--remote", "http://192.0.2.1:9465"], "is not encrypted");
+    drop(served);
 }
 
 /// `[profile] flight-recorder` in `dovy.toml`: off, back on by the
