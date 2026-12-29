@@ -1,0 +1,38 @@
+as topics say
+  begin
+  insert into t values (?)
+  commit
+Ok(())
+default
+  begin
+  insert into t values (?)
+  commit
+Ok(())
+later
+  begin
+  set local dovydb.delivery = 'later'
+  insert into t values (?)
+  commit
+Ok(())
+commit
+  begin
+  set local dovydb.delivery = 'commit'
+  insert into t values (?)
+  commit
+Ok(())
+commit joins later
+  begin
+  set local dovydb.delivery = 'later'
+  set local dovydb.delivery = 'commit'
+  insert into t values (?)
+  commit
+Ok(())
+later joins
+  begin
+  insert into t values (?)
+  commit
+Ok(())
+another database
+  begin
+  rollback
+Err(`delivery` is for the messages of Dovy-DB's topics, and this database is `postgres`)

@@ -197,7 +197,7 @@ class Relay(store: any Store, client: StreamClient, ended: Atomic<Int>, orders: 
                         store.awaitMessages(mark, 200ms)
                     }
                 }
-                Err(_) -> {
+                Err(_)    -> {
                     // The database is closing, or lost its majority.
                     for (_, line) in lines {
                         for lane in line.lanes {
@@ -1011,7 +1011,7 @@ class Relay(store: any Store, client: StreamClient, ended: Atomic<Int>, orders: 
         lane.kept = kept
         lane.producer = kept.producer
         match place(lane, topic) {
-            Ok(done) -> {
+            Ok(done)   -> {
                 done?
                 return Ok(lane.at >= 0)
             }

@@ -21,6 +21,7 @@ The documentation of the database written in Dovy, the first product of the Dovy
 | Sharing a table between services | Who decides what: the owner lists the databases it shares with and names them in `@Published(to = [...])`, each consumer names the source and its own table in `@Replicated`; enforced on the wire, revocable, drawn by `dovy doc --data` | [Runs](sharing-tables-between-services.md)
 | Replicating between databases | Keeping a table of another database (another service's, PostgreSQL) equal to a query over this one: whole tables, some columns, computed columns, joins and groups, exactly once and in order, with backfill, schema changes and lag | [Specified](cross-database-replication.md), being built |
 | Reactive API | Watches of keys and rows, live queries and live SQL: changes pushed to readers as they commit | [Written](reactive.md); aggregates, the other models and the wire protocol planned |
+| Topics | Messages sent and read in the same transactions as rows and documents, served by stream nodes, and what a commit waits for | [Guide](topics.md) |
 | Background jobs | Work done later, once: added in a transaction, held by a lease, retried, scheduled | [Guide](jobs.md) |
 | Queues, expiry and counters | What the engine does for job queues, caches, sessions and counters, and what each costs | [Guide](queues-expiry-counters.md) |
 | Clusters | Nodes, ranges, replication, rebalancing, failures, rolling upgrades | [Written](clusters.md) |

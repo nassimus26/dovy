@@ -6,8 +6,8 @@
 // positions are the same everywhere.
 
 import cluster
-import cluster.{Cluster, ClusterConfig}
 import cluster.consensus.{RaftPeer, RaftConfig}
+import cluster.{Cluster, ClusterConfig}
 import dovydb.*
 import dovydb_cluster.{ClusterDatabase, Layout}
 import dovystream.{StreamClient, Holding, HandOutcome, PlacedRecord}
@@ -32,7 +32,16 @@ fun three(name: String): Three {
     let layout = Layout.spread(["M".bytes()], [1, 2, 3], 3)
     var dbs = List<ClusterDatabase>()
     for i in 0..<3 {
-        dbs.add(ClusterDatabase.start(folder("$name-$i"), nodes[i], i + 1, peers, layout, config = RaftConfig(seed = i + 1)).must())
+        dbs.add(
+            ClusterDatabase.start(
+                folder("$name-$i"),
+                nodes[i],
+                i + 1,
+                peers,
+                layout,
+                config = RaftConfig(seed = i + 1),
+            ).must(),
+        )
     }
     for r in layout.ranges {
         until { dbs.any({ it.leads(r.id) }) }
@@ -60,7 +69,12 @@ fun makeOn(db: ClusterDatabase, name: String, options: TopicOptions = TopicOptio
 }
 
 // Commit a row and a message with the same text, once.
-fun rowOn(db: ClusterDatabase, topic: Topic, text: String, later: Bool? = null): Result<Unit, DbError> {
+fun rowOn(
+    db: ClusterDatabase,
+    topic: Topic,
+    text: String,
+    later: Bool? = null,
+): Result<Unit, DbError> {
     let t = db.begin()
     t.put("R$text".bytes(), text.bytes())
     t.txnSendLater(later)
@@ -123,7 +137,12 @@ test "every server of a cluster commits with the stream nodes, beside messages s
         work.add(async {
             var made = 0
             for i in 0..<20 {
-                match rowOn(dbs[w % 3], topic, "$w-$i", if (w + i) % 3 == 0 { true } else { null }) {
+                match rowOn(
+                    dbs[w % 3],
+                    topic,
+                    "$w-$i",
+                    if (w + i) % 3 == 0 { true } else { null },
+                ) {
                     Ok(_)  -> {
                         made += 1
                     }
@@ -180,14 +199,24 @@ test "a partition left by a server that stopped goes on, and what it had held is
         Ok(Unit)
     }.must()
     let client = StreamClient(nodesAt(server.bootstrap))
-    let held = Holding("orders", 0, 1, [("x".bytes(), [PlacedRecord(1, null, "1".bytes())]), ("y".bytes(), [PlacedRecord(2, null, "2".bytes())])])
+    let held = Holding(
+        "orders",
+        0,
+        1,
+        [
+            ("x".bytes(), [PlacedRecord(1, null, "1".bytes())]),
+            ("y".bytes(), [PlacedRecord(2, null, "2".bytes())]),
+        ],
+    )
     assert client.hold(id, [held]) == [HandOutcome.Stored]
     let t = r.dbs[1].begin()
     t.put("R1".bytes(), "1".bytes())
     t.txnSendLater(true)
     _ = topic.send(t, "1".bytes(), "k".bytes()).must()
     // Written as such a server does, at the position given.
-    t.commitPlaced(Placing([(topic.nextKey(0), 1)], me, Channel(capacity = 1), Channel(capacity = 1))).must()
+    t.commitPlaced(
+        Placing([(topic.nextKey(0), 1)], me, Channel(capacity = 1), Channel(capacity = 1)),
+    ).must()
     // Nobody reads it before the partition is left, nor what is sent
     // meanwhile.
     rowOn(r.dbs[2], topic, "later", true).must()
@@ -200,7 +229,11 @@ test "a partition left by a server that stopped goes on, and what it had held is
     let late = r.dbs[1].begin()
     late.put("Rx".bytes(), "x".bytes())
     _ = topic.send(late, "x".bytes(), "k".bytes()).must()
-    assert (late.commitPlaced(Placing([(topic.nextKey(0), 2)], me, Channel(capacity = 1), Channel(capacity = 1))).err())?.sqlState == "40001"
+    assert (
+        late.commitPlaced(
+            Placing([(topic.nextKey(0), 2)], me, Channel(capacity = 1), Channel(capacity = 1)),
+        ).err()
+    )?.sqlState == "40001"
     second.close()
     client.close()
     r.stop()

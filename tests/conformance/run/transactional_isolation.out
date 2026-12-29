@@ -50,7 +50,7 @@ Ok(6), open: false
   begin 
   commit
 usual: Ok(())
-Err(`isolation` and `timeout` are for a transaction, and `Supports` starts none)
+Err(`isolation`, `timeout` and `delivery` are for a transaction, and `Supports` starts none)
 plain: Err(the driver of this database (`sql`) cannot start a transaction at `Serializable`: it has no `begin` that sets the level)
 plain usual: Ok(())
 Ok(1), open: false

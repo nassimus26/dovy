@@ -237,7 +237,7 @@ fn wrap(cx: &mut Cx, id: AdtId, name: &str, f: FuncId) -> Result<(), String> {
     let arg = |p: &str| ann.params.iter().position(|x| x.name == p).and_then(|k| arg_text(cx, u.args.get(k).copied()));
     let propagation = arg("propagation").unwrap_or_else(|| "Propagation.Required".into());
     let read_only = arg("readOnly").unwrap_or_else(|| "false".into());
-    // `isolation` and `timeout` go to the runner only when they are given,
+    // `isolation`, `timeout` and `delivery` go to the runner only when given,
     // so that the text made names nothing the file may have hidden.
     let mut asked = String::new();
     if let Some(level) = arg("isolation").filter(|t| t.rsplit('.').next() != Some("Default")) {
@@ -246,11 +246,14 @@ fn wrap(cx: &mut Cx, id: AdtId, name: &str, f: FuncId) -> Result<(), String> {
     if let Some(limit) = arg("timeout").filter(|t| t != "null") {
         asked.push_str(&format!(", timeout = {limit}"));
     }
+    if let Some(when) = arg("delivery").filter(|t| t.rsplit('.').next() != Some("Default")) {
+        asked.push_str(&format!(", delivery = {when}"));
+    }
     if !asked.is_empty()
         && let Some(p) = ["Supports", "NotSupported", "Never"].iter().find(|p| propagation.ends_with(*p))
     {
         return Err(format!(
-            "`isolation` and `timeout` are for a transaction, and `{p}` starts none; use `Required`, `Nested` or `Mandatory`"
+            "`isolation`, `timeout` and `delivery` are for a transaction, and `{p}` starts none; use `Required`, `Nested` or `Mandatory`"
         ));
     }
     // `@Retry` with it retries the whole transaction, a new one each time,

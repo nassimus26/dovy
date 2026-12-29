@@ -78,7 +78,9 @@ fun writtenSignature(tree: Tree, node: Int, inferred: String): WrittenSignature 
     if clause >= 0 {
         for p in tree.nodes(clause) {
             let nameAt = tree.child(p, Kind.NAME)
-            if tree.kinds[p] == Kind.WHERE_PRED and nameAt >= 0 and names.contains(tree.textOf(nameAt)) {
+            if tree.kinds[p] == Kind.WHERE_PRED and nameAt >= 0 and names.contains(
+                tree.textOf(nameAt),
+            ) {
                 bounds.add(tree.textOf(p).trim())
             }
         }
@@ -302,7 +304,7 @@ extend Collector {
                 readOnly = at.tree.textOf(at.node).trim()
             }
         }
-        // `isolation` and `timeout` go to the runner only when they are
+        // `isolation`, `timeout` and `delivery` go to the runner only when
         // given, so that the text made names nothing the file may have
         // hidden.
         var asked = ""
@@ -314,10 +316,14 @@ extend Collector {
         if limit != "" and limit != "null" {
             asked = "$asked, timeout = $limit"
         }
+        let delivery = transactionArg(u, "delivery")
+        if delivery != "" and delivery != "Default" and not delivery.endsWith(".Default") {
+            asked = "$asked, delivery = $delivery"
+        }
         if asked != "" {
             for none in ["Supports", "NotSupported", "Never"] {
                 if propagation.endsWith(none) {
-                    return "`isolation` and `timeout` are for a transaction, and `$none` starts none; use `Required`, `Nested` or `Mandatory`"
+                    return "`isolation`, `timeout` and `delivery` are for a transaction, and `$none` starts none; use `Required`, `Nested` or `Mandatory`"
                 }
             }
         }

@@ -1,0 +1,78 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The `delivery` of @Transactional (chapter 24.6): when the stream nodes
+// have the messages of a transaction of Dovy-DB. A method that joined a
+// transaction makes it wait for them, and never keeps it from waiting;
+// any other database refuses it, and the method does not run.
+
+import sql
+import sql.{DbError, Driver, Exec, MemoryDriver, Rows, SqlValue}
+
+// The database in memory behind a driver of the given kind, which says
+// what it is asked.
+class Asked(memory: MemoryDriver, kind: String) : Driver {
+    pub fun execute(text: String, params: List<SqlValue>): Result<Exec, DbError> {
+        if not text.startsWith("create") {
+            print("  $text")
+        }
+        if text.startsWith("set ") {
+            return Ok(Exec(0, 0))
+        }
+        return memory.execute(text, params)
+    }
+
+    pub fun query(text: String, params: List<SqlValue>): Result<Rows, DbError> =
+        memory.query(text, params)
+
+    pub fun returnsKeys(): Bool = false
+
+    override fun dialect(): String = kind
+}
+
+class Shop(db: sql.Database) {
+    fun add(n: Int): Result<Unit> {
+        db.execute("insert into t values (?)", [sql.toValue(n)])?
+        return Ok(())
+    }
+
+    @Transactional
+    pub fun asTopicsSay(n: Int): Result<Unit> = add(n)
+
+    @Transactional(delivery = Delivery.Default)
+    pub fun default(n: Int): Result<Unit> = add(n)
+
+    @Transactional(delivery = Delivery.Later)
+    pub fun later(n: Int): Result<Unit> = add(n)
+
+    @Transactional(delivery = Delivery.Commit)
+    pub fun first(n: Int): Result<Unit> = add(n)
+
+    @Transactional(delivery = Delivery.Later)
+    pub fun firstInLater(n: Int): Result<Unit> = first(n)
+
+    @Transactional
+    pub fun laterInside(n: Int): Result<Unit> = later(n)
+}
+
+fun main() {
+    let db = sql.Database(Asked(MemoryDriver(), "dovydb"))
+    _ = db.execute("create table t (id int)", [])
+    let shop = Shop(db)
+    print("as topics say")
+    print(shop.asTopicsSay(1))
+    print("default")
+    print(shop.default(2))
+    print("later")
+    print(shop.later(3))
+    print("commit")
+    print(shop.first(4))
+    print("commit joins later")
+    print(shop.firstInLater(5))
+    print("later joins")
+    print(shop.laterInside(6))
+    let other = sql.Database(Asked(MemoryDriver(), "postgres"))
+    _ = other.execute("create table t (id int)", [])
+    print("another database")
+    print(Shop(other).later(1))
+}

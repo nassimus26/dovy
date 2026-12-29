@@ -7627,11 +7627,22 @@ pub enum Isolation {
     Serializable
 }
 
+/// When the stream nodes have the messages a transaction sends to topics
+/// of Dovy-DB.
+pub enum Delivery {
+    // As each topic says: with the commit, unless it was made otherwise.
+    Default
+    // When the transaction commits. Without them, it does not commit.
+    Commit
+    // Soon after it: the commit does not wait for them.
+    Later
+}
+
 /// A method run in a transaction (24.6): committed when it returns `Ok`,
 /// rolled back when it returns `Err`. With `timeout`, it is cancelled and
 /// rolled back once that has passed, and gives an error of the kind
 /// `TimedOut`.
-pub annotation Transactional(propagation: Propagation = Propagation.Required, isolation: Isolation = Isolation.Default, readOnly: Bool = false, timeout: Duration? = null) on Function
+pub annotation Transactional(propagation: Propagation = Propagation.Required, isolation: Isolation = Isolation.Default, readOnly: Bool = false, timeout: Duration? = null, delivery: Delivery = Delivery.Default) on Function
 
 /// The relations a function reads from this parameter, which its callers
 /// load first.

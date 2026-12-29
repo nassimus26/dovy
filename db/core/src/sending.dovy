@@ -81,7 +81,8 @@ pub shared class SendGate() {
 pub value Committing(txn: Transaction, reply: Channel<Answer>) {
     // Its end: the commit is durable, or was refused.
     pub fun wait(): Result<Int, DbError> {
-        let a = reply.receive() ?? Answer(error = DbError(DbErrorKind.Closed, "the database is closed"))
+        let a =
+            reply.receive() ?? Answer(error = DbError(DbErrorKind.Closed, "the database is closed"))
         txn.ended()
         let e = a.error ?? return Ok(a.number)
         return Err(e)
@@ -94,7 +95,9 @@ pub shared class Holds() {
     var ask: (shared (List<Outgoing>) -> Result<Placing, DbError>)? = null
 
     // Gives back the one before, let go of outside the lock.
-    pub fun set(c: (shared (List<Outgoing>) -> Result<Placing, DbError>)?): (shared (List<Outgoing>) -> Result<Placing, DbError>)? {
+    pub fun set(
+        c: (shared (List<Outgoing>) -> Result<Placing, DbError>)?,
+    ): (shared (List<Outgoing>) -> Result<Placing, DbError>)? {
         let before = ask
         ask = c
         return before

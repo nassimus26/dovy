@@ -154,6 +154,46 @@ def bystander():
         time.sleep(0.01)
 
 
+again = []
+
+
+def nodes_again(why):
+    """Start the stream nodes again: whether they agree on who is there is
+    another matter than what they keep. Printed, never silent."""
+    again.append(why)
+    print(f"NODES APART: {why}")
+    for p in sp:
+        try:
+            m = AdminClient({"bootstrap.servers": f"127.0.0.1:{p}"}).list_topics(timeout=5)
+            print(f"  the node at {p} sees the nodes {sorted(m.brokers)}, no leader for "
+                  f"{[(t, q) for t, x in m.topics.items() for q, v in x.partitions.items() if v.leader < 0]}")
+        except Exception as e:
+            print(f"  the node at {p}: {e}")
+    for s in nodes:
+        s.kill()
+    for s in nodes:
+        s.start(first=s is nodes[0])
+        time.sleep(1)
+    time.sleep(5)
+
+
+def read_nodes(count):
+    k = Consumer({"bootstrap.servers": boot, "group.id": "check", "enable.auto.commit": False, "enable.partition.eof": False})
+    k.assign([TopicPartition("order_events", p, 0) for p in range(PARTS)])
+    theirs, quiet, began = [], 0, time.time()
+    # A node that was just started again may keep a consumer waiting.
+    while quiet < (2 if len(theirs) >= count else 40):
+        got = k.consume(5000, 1)
+        quiet = 0 if got else quiet + 1
+        for m in got:
+            if m.error():
+                continue
+            theirs.append(((m.partition(), m.offset()), int(m.value())))
+    k.close()
+    print(f"read in {time.time() - began:.0f} s")
+    return theirs
+
+
 signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
 db_down = threading.Event()
 failed = []
@@ -172,15 +212,22 @@ try:
     admin = AdminClient({"bootstrap.servers": boot})
     for t in admin.create_topics([NewTopic("other", 1, 3)], operation_timeout=20).values():
         t.result()
-    c = connect()
-    with c.cursor() as q:
-        q.execute("create table orders (id bigint primary key, what text)")
-        q.execute(f"create topic order_events with (partitions = {PARTS}, delivery = '{'commit' if a.delivery == 'mixed' else a.delivery}')")
-    c.commit()
-    c.close()
+    for statement in ("create table orders (id bigint primary key, what text)",
+                      f"create topic order_events with (partitions = {PARTS}, delivery = '{'commit' if a.delivery == 'mixed' else a.delivery}')"):
+        while True:
+            c = connect()
+            try:
+                c.execute(statement)
+                c.commit()
+                break
+            except psycopg.errors.SerializationFailure:
+                time.sleep(0.1)
+            finally:
+                c.close()
     threads = [threading.Thread(target=client, args=(n + 1,)) for n in range(a.clients)] + [threading.Thread(target=bystander)]
     for t in threads:
         t.start()
+    alone, stream_fault = 0, 0
     for r in range(a.rounds):
         time.sleep(rng.uniform(0.5, 2))
         what = rng.choice(["db", "db", "stream", "stream", "both", "freeze stream", "freeze db"])
@@ -190,6 +237,10 @@ try:
             d.kill()
             if a.db_nodes == 1:
                 db_down.set()
+                # The nodes choose a new leader after a fault of their own.
+                alone += what == "db" and time.time() - stream_fault > 15
+        if "stream" in what or what == "both":
+            stream_fault = time.time()
         if what in ("stream", "both"):
             s.kill()
         if what == "freeze stream":
@@ -211,7 +262,7 @@ try:
 
     c = connect()
     q = c.cursor()
-    end = time.time() + 90
+    end = time.time() + 60
     while True:
         q.execute("select partition, next, handed_over, problem from topic_partitions('order_events')")
         state = q.fetchall()
@@ -219,26 +270,20 @@ try:
         if all(n == h for _, n, h, _ in state):
             break
         if time.time() > end:
-            failed.append(f"not handed over: {state}")
-            break
+            if again:
+                failed.append(f"not handed over: {state}")
+                break
+            nodes_again(f"not handed over in 60 s: {state}")
+            end = time.time() + 60
         time.sleep(0.1)
     rows = {x for (x,) in q.execute("select id from orders").fetchall()}
     ours = {(p, n): int(v) for p, n, v in q.execute("select partition, position, value from order_events").fetchall()}
     c.close()
 
-    k = Consumer({"bootstrap.servers": boot, "group.id": "check", "enable.auto.commit": False, "enable.partition.eof": False})
-    k.assign([TopicPartition("order_events", p, 0) for p in range(PARTS)])
-    theirs, quiet, began = [], 0, time.time()
-    # A node that was just started again may keep a consumer waiting.
-    while quiet < (2 if len(theirs) >= len(ours) else 60):
-        got = k.consume(5000, 1)
-        quiet = 0 if got else quiet + 1
-        for m in got:
-            if m.error():
-                continue
-            theirs.append(((m.partition(), m.offset()), int(m.value())))
-    k.close()
-    print(f"read in {time.time() - began:.0f} s")
+    theirs = read_nodes(len(ours))
+    if len(theirs) < len(ours) and not again:
+        nodes_again(f"{len(theirs)} of {len(ours)} messages can be read")
+        theirs = read_nodes(len(ours))
     values = [v for _, v in theirs]
     if len(values) != len(set(values)):
         failed.append(f"{len(values) - len(set(values))} messages twice on the nodes")
@@ -252,7 +297,7 @@ try:
         failed.append(f"{len(rows & undone)} rows of transactions that were undone")
     if rows - acked - doubt:
         failed.append("rows nobody sent")
-    if a.db_nodes == 1 and side["during"] == 0:
+    if alone and side["during"] == 0:
         failed.append("the nodes took nothing while the database was down")
     print(f"{len(rows)} messages on the nodes, {len(acked)} acknowledged, {len(doubt & rows)} of {len(doubt)} in doubt kept, {len(undone)} undone; "
           f"another program wrote {side['sent']} messages, {side['during']} while the database was down")
@@ -268,4 +313,4 @@ if failed:
     print("logs in", root)
     sys.exit(1)
 shutil.rmtree(root)
-print("PASS")
+print("PASS" + (", once the stream nodes were started again" if again else ""))

@@ -6,8 +6,8 @@
 
 import dovydb.*
 import dovystream.{StreamServer, StreamOptions, StreamNodes, StreamClient, Handing, Holding, HandOutcome, PlacedRecord}
-import kafka.{Consumer}
 import fs
+import kafka.{Consumer}
 
 internal fun Result<T, DbError>.must<T>(): T = match self {
     Ok(v)  -> v

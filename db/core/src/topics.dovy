@@ -106,7 +106,8 @@ pub value OnItsWay(pub count: Int, pub next: Bytes, pub partition: Bytes) {
 pub fun takenKey(next: Bytes): Bytes = next.slice(0, next.count - 1) + beKey(TAKEN_MARK, 1)
 
 // Whether `value`, under `takenKey`, is `owner`'s.
-pub fun takenBy(value: Bytes, owner: Bytes): Bool = value.count > 17 and Int(value[0]) == 0 and value.drop(17) == owner
+pub fun takenBy(value: Bytes, owner: Bytes): Bool =
+    value.count > 17 and Int(value[0]) == 0 and value.drop(17) == owner
 
 // The write that leaves a partition, for whoever applies a commit: `next`
 // is the key of its next position, which becomes `end` at least, and the
