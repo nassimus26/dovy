@@ -29,6 +29,8 @@ test "a copy that arrives after a newer one, or after newer entries, changes not
     t.rollback()
     write(leader, "b", "2")
     assert soon { kept(other, "b") == "2" }
+    // The counter follows the rows a moment later.
+    assert soon { other.applied(1) > late.index }
     let at = other.applied(1)
     assert late.index < at
     assert other.installCopy(1, late) == ""
