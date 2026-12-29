@@ -291,9 +291,11 @@ internal fun cLibrariesLocked(
     libs.cflags = prepended(built.cflags, libs.cflags)
     libs.link = prepended(built.link, libs.link)
     var pinned = built.lock
-    if leftOut.count > 0 {
+    // Kept too: those of the libraries for other targets.
+    let elsewhere = declared.filter { not it.forTarget(target) }.map { it.key }
+    if leftOut.count > 0 or elsewhere.count > 0 {
         for f in parseForeign(old)? {
-            if f.kind == "c" and leftOut.contains(f.name) and not pinned.any(
+            if f.kind == "c" and (leftOut.contains(f.name) or elsewhere.contains(f.name)) and not pinned.any(
                 { b -> b.name == f.name },
             ) {
                 pinned.add(f)

@@ -130,7 +130,56 @@ source   = "path+ui/vulkan"
 
 [[foreign]]
 kind     = "c"
+name     = "wasmtime-linux-arm64"
+source   = "archive+https://github.com/bytecodealliance/wasmtime/releases/download/v51.0.0/wasmtime-v51.0.0-aarch64-linux-c-api.tar.xz"
+member   = "packages/wasm"
+sha256   = "sha256:d18377afebb814a356119bb1b4de6b9aac7fec3151bf3d7ba112532c58b1506c"
+
+[[foreign]]
+kind     = "c"
+name     = "wasmtime-linux-arm64-musl"
+source   = "archive+https://github.com/bytecodealliance/wasmtime/releases/download/v51.0.0/wasmtime-v51.0.0-aarch64-musl-c-api.tar.xz"
+member   = "packages/wasm"
+sha256   = "sha256:93738de97b46226a5a3eec4c3f6a6c22371335494fffff517544278eb94622b8"
+
+[[foreign]]
+kind     = "c"
 name     = "wasmtime-linux-x64"
 source   = "archive+https://github.com/bytecodealliance/wasmtime/releases/download/v51.0.0/wasmtime-v51.0.0-x86_64-linux-c-api.tar.xz"
 member   = "packages/wasm"
 sha256   = "sha256:515694e57d8b376f536280a7343a69b976e83d1ce6fb57bdb87c658b18b356d3"
+
+[[foreign]]
+kind     = "c"
+name     = "wasmtime-linux-x64-musl"
+source   = "archive+https://github.com/bytecodealliance/wasmtime/releases/download/v51.0.0/wasmtime-v51.0.0-x86_64-musl-c-api.tar.xz"
+member   = "packages/wasm"
+sha256   = "sha256:fcadb408593d3eaa4cd750613a461b57f52ca37ed55e223d77cde367bdce25ba"
+
+[[foreign]]
+kind     = "c"
+name     = "wasmtime-macos-arm64"
+source   = "archive+https://github.com/bytecodealliance/wasmtime/releases/download/v51.0.0/wasmtime-v51.0.0-aarch64-macos-c-api.tar.xz"
+member   = "packages/wasm"
+sha256   = "sha256:2965f060948d38c635580a4a36b58947069d07109c82fcc871a3dc9abf542438"
+
+[[foreign]]
+kind     = "c"
+name     = "wasmtime-macos-x64"
+source   = "archive+https://github.com/bytecodealliance/wasmtime/releases/download/v51.0.0/wasmtime-v51.0.0-x86_64-macos-c-api.tar.xz"
+member   = "packages/wasm"
+sha256   = "sha256:76bee3c784e37a69b6bc5502846bab05ffdae2a2931f5741c98caa2a2961eb48"
+
+[[foreign]]
+kind     = "c"
+name     = "wasmtime-windows-arm64"
+source   = "archive+https://github.com/bytecodealliance/wasmtime/releases/download/v51.0.0/wasmtime-v51.0.0-aarch64-windows-c-api.zip"
+member   = "packages/wasm"
+sha256   = "sha256:ba7a010baf6777d67fead51e221b3817bb54a0e31edbd02dd9d8072776c0d1e0"
+
+[[foreign]]
+kind     = "c"
+name     = "wasmtime-windows-x64"
+source   = "archive+https://github.com/bytecodealliance/wasmtime/releases/download/v51.0.0/wasmtime-v51.0.0-x86_64-windows-c-api.zip"
+member   = "packages/wasm"
+sha256   = "sha256:223aa083396c4501783e0013237620bc62afb37e0c695f7deea727123d649e2c"
