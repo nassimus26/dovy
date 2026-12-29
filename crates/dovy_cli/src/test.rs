@@ -544,18 +544,7 @@ fn run_in(args: &TestArgs, offline: bool, dir: Option<&Path>) -> Result<ExitCode
     view_unit.files.push(project::File {
         display: "<test runner>".into(),
         path: root.join("<test runner>"),
-        text: runner(
-            &tests,
-            &to_run,
-            jobs,
-            args.fail_fast,
-            &schedules(args),
-            args.bench,
-            &places,
-            &unit.compared,
-            timeout,
-            &profiles,
-        ),
+        text: runner(&tests, &to_run, jobs, args, &places, &unit.compared, timeout, &profiles),
         package: unit.files.first().map(|f| f.package.clone()).unwrap_or_default(),
         generated: true,
         script: false,
@@ -1138,14 +1127,13 @@ fn runner(
     tests: &[TestDecl],
     to_run: &[usize],
     jobs: usize,
-    fail_fast: bool,
-    seeds: &[i64],
-    bench: bool,
+    args: &TestArgs,
     places: &[(String, String)],
     compared: &str,
     timeout: i64,
     profiles: &[(usize, String)],
 ) -> String {
+    let (fail_fast, bench, seeds) = (args.fail_fast, args.bench, &schedules(args));
     // A benchmark's `measure` reports to the runner (`perf.reportTo`).
     let mut s = String::from(match (bench, profiles.is_empty()) {
         (true, _) => BENCH_HEAD,

@@ -349,9 +349,7 @@ fn recorded(op: i64, flags: i64) -> Recorded {
     match op {
         READ | ENV if flags & SECRET != 0 => Recorded::Input(crate::record::SECRET, true),
         ENV | ENTROPY | CPU_COUNT | RUNTIME_STATS | COSTS | MEMORY | EXE_PATH | CURRENT_DIR | TERMINAL | RECORDED
-        | PROFILE => {
-            Recorded::Input(SYSTEM, true)
-        }
+        | PROFILE => Recorded::Input(SYSTEM, true),
         HUGE_PAGES => Recorded::Input(SYSTEM, false),
         TARGET => Recorded::Computed,
         _ if crate::crypto::owns(op) => {

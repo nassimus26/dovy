@@ -84,8 +84,8 @@ fn tokens(source: &str) -> Vec<Token<'_>> {
             i += len;
             continue;
         }
-        let kind = if rest.starts_with("\"\"\"") {
-            end = rest[3..].find("\"\"\"").map_or(b.len(), |n| i + n + 6);
+        let kind = if let Some(block) = rest.strip_prefix("\"\"\"") {
+            end = block.find("\"\"\"").map_or(b.len(), |n| i + n + 6);
             Kind::Block
         } else if c == b'"' || c == b'\'' {
             while end < b.len() && b[end] != c {

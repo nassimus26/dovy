@@ -491,5 +491,5 @@ fn the_checks_of_java_tests_are_translated() {
     let (_, said) = dovy(&java, &["migrate", "checks", "LeftTest.java", "OddTest.java"]);
     let summary = "17 of 24 checks translated; 22 other statements left in comments\n";
     assert_eq!(said, format!("{}{summary}", read(&java.join("left.expected"))));
-    assert_eq!(dovy(&java, &["migrate", "checks", "None.java"]).0, false);
+    assert!(!dovy(&java, &["migrate", "checks", "None.java"]).0);
 }
