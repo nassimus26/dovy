@@ -313,6 +313,13 @@ struct Sides {
     runtime: PathBuf,
 }
 
+/// Both sides, each with its projects in a directory of its own under `dir`.
+fn sides_in(dir: &Path) -> Sides {
+    // Without symbolic links in it: both name files from the project's root.
+    let base = paths::real(dir);
+    Sides { rust: base.join("rust"), dovy: base.join("dovy"), dovyc: dovyc(&base), runtime: runtime_dir(&base) }
+}
+
 impl Sides {
     fn run(&self, project: &str, args: &[&str]) -> (Output, Output) {
         self.command("test", project, args)
@@ -426,22 +433,24 @@ fn bench_shape(text: &str) -> String {
             // The header's spacing follows the widths of the times.
             out.push_str(&words.join(" "));
         } else {
-            // label, runs, then four times of two words, then two counts.
-            let label = words[..words.len() - 11].join(" ");
+            // label, runs, then four times of two words, then three counts.
+            let label = words[..words.len() - 12].join(" ");
             let n = words.len();
-            out.push_str(&format!("{label} {} {}", words[n - 11], words[n - 2]));
+            out.push_str(&format!("{label} {} {}", words[n - 12], words[n - 3]));
         }
         out.push('\n');
     }
     out
 }
 
-/// The bytes per run of each row of `dovy bench`'s tables, in order.
+/// The bytes per run, and the most held at once, of each row of `dovy
+/// bench`'s tables, in order.
 fn bench_bytes(text: &str) -> Vec<u64> {
     text.lines()
         .map(|l| l.split_whitespace().collect::<Vec<_>>())
-        .filter(|w| w.len() >= 12 && w.first() != Some(&"runs"))
-        .filter_map(|w| w[w.len() - 1].parse().ok())
+        .filter(|w| w.len() >= 13 && w.first() != Some(&"runs"))
+        .flat_map(|w| [w[w.len() - 2].parse().ok(), w[w.len() - 1].parse().ok()])
+        .flatten()
         .collect()
 }
 
@@ -642,13 +651,202 @@ bench "a failing benchmark" {
     ),
 ];
 
+/// A project with benchmarks that have parameters and processes of their
+/// own, and tests that are recorded (19.14).
+const PERF: &[(&str, &str)] = &[
+    (
+        "dovy.toml",
+        "[package]\nname = \"perf_shop\"\nversion = \"0.1.0\"\n\n[bench]\nforks = 2\nregress = \"100000%\"\n",
+    ),
+    (
+        "src/main.dovy",
+        r#"pub fun labels(n: Int): List<String> {
+    var out: List<String> = []
+    for i in 0..<n {
+        out.add("this is the item number $i of all")
+    }
+    return out
+}
+
+fun main() {
+    print(labels(2).count)
+}
+"#,
+    ),
+    (
+        "src/main_test.dovy",
+        r#"import perf.{measure, measureWith, consume, profile, canProfile, assertMaxAllocations, assertRunsWithin}
+
+@Param("size", [2, 1_0])
+@Param("name", ["a\$b", "é"])
+bench "with parameters" { size: Int, name: String ->
+    measureWith({ labels(size) }, runs = 20) { xs -> consume(xs.count) }
+    measure("again $name", runs = 20) { consume(labels(size)) }
+    if size == 10 and name == "é" {
+        assert size == 3
+    }
+}
+
+@Forks(3)
+bench "in three processes" {
+    measure("one", runs = 10) { consume(labels(1)) }
+}
+
+bench "as the manifest says" {
+    measure(runs = 10) { consume(labels(1)) }
+}
+
+@Profile(memory = true)
+test "a day's work" {
+    assert labels(3000).count == 3000
+}
+
+test "where it allocates" {
+    assertMaxAllocations(1) { labels(2) }
+}
+
+@Profile
+test "fails while it is recorded" {
+    let n = labels(1000).count
+    assert n == 2
+}
+
+test "takes its time" {
+    assertRunsWithin(1ns, runs = 5, warmup = 1) { labels(1000) }
+}
+
+// `profile` records whatever runs.
+@Serial
+test "what a block costs" {
+    let p = profile(memory = true) {
+        var n = 0
+        while n < 40_000 {
+            n += labels(100).count
+        }
+        n
+    }
+    if canProfile() {
+        assert p.share("labels") > 50.0
+        assert p.allocations[0].place.contains("main.dovy")
+    }
+}
+"#,
+    ),
+];
+
+/// Parameters, processes and recordings (19.14).
+#[test]
+fn benchmarks_and_recorded_tests_are_those_of_the_rust_compiler() {
+    let dir = tempfile::tempdir().unwrap();
+    let sides = &sides_in(dir.path());
+    let write = |name: &str, text: &str| {
+        for side in [&sides.rust, &sides.dovy] {
+            let at = side.join("perf_shop").join(name);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, text).unwrap();
+        }
+    };
+    for (name, text) in PERF {
+        write(name, text);
+    }
+    let tables = sides.bench("perf_shop", &["--dev", "with"]);
+    let shape = bench_shape(&tables);
+    // The last value fails, which ends it: no second process.
+    for expected in ["size = 2, name = \"a\\$b\" 20 0", "size = 1_0, name = \"a\\$b\", again a$b 20 "] {
+        assert!(shape.contains(expected), "`{expected}` is not in\n{shape}");
+    }
+    // `[bench] forks` of the manifest: two processes of 10 runs each.
+    let tables = sides.bench("perf_shop", &["--dev", "manifest"]);
+    assert!(bench_shape(&tables).contains("#1 20 "), "{tables}");
+    let tables = sides.bench("perf_shop", &["--dev", "three", "--save", "baseline"]);
+    assert!(bench_shape(&tables).contains("one 30 "), "{tables}");
+    let tables = sides.bench("perf_shop", &["--dev", "three", "--forks", "1"]);
+    assert!(bench_shape(&tables).contains("one 10 "), "{tables}");
+    // `[bench] regress` of the manifest.
+    let (want, got) = sides.command("bench", "perf_shop", &["--dev", "three", "--check"]);
+    assert!(want.status.success() && got.status.success(), "{want:?}\n{got:?}");
+    // Since a commit, whose benchmarks run first.
+    for side in [&sides.rust, &sides.dovy] {
+        let at = side.join("perf_shop");
+        std::fs::write(at.join(".gitignore"), "target/\n").unwrap();
+        for args in [&["init", "-q"][..], &["add", "-A"], &["commit", "-q", "-m", "first"]] {
+            let git = Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"])
+                .args(args)
+                .current_dir(&at)
+                .status();
+            assert!(git.unwrap().success(), "git {args:?}");
+        }
+    }
+    let (want, got) = sides.command("bench", "perf_shop", &["--dev", "three", "--compare", "HEAD"]);
+    for out in [want, got] {
+        let (said, noted) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success() && said.contains("against `HEAD`"), "{said}{noted}");
+        assert!(noted.contains("Benchmarking HEAD (") && !said.contains("new"), "{said}{noted}");
+    }
+    for side in [&sides.rust, &sides.dovy] {
+        std::fs::remove_dir_all(side.join("perf_shop/.git")).unwrap();
+    }
+
+    let report = sides.same("perf_shop", &[]);
+    for expected in ["3 passed, 2 failed", "blocks, ", " bytes: labels (src/main.dovy:4)"] {
+        assert!(report.contains(expected), "`{expected}` is not in\n{report}");
+    }
+    // Times are checked in release builds.
+    let (want, got) = sides.command("test", "perf_shop", &["--release", "takes"]);
+    for out in [want, got] {
+        let said = String::from_utf8_lossy(&out.stdout) + String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && said.contains("expected a median of at most 1 ns: median "), "{said}");
+        if cfg!(any(target_os = "linux", target_os = "macos")) {
+            assert!(said.contains("the time goes to\n") && said.contains("% labels"), "{said}");
+        }
+    }
+    if cfg!(any(target_os = "linux", target_os = "macos")) {
+        let near = "target/test/profiles/main_test.a_day_s_work";
+        for side in [&sides.rust, &sides.dovy] {
+            for end in [".html", ".dovyrec", ".memory.html", ".memory.dovyrec"] {
+                assert!(side.join(format!("perf_shop/{near}{end}")).is_file(), "no {near}{end}");
+            }
+        }
+        for expected in [&format!("\"a day's work\": {near}.html"), "main_test.fails_while_it_is_recorded.html"] {
+            assert!(report.contains(expected), "`{expected}` is not in\n{report}");
+        }
+        let all = sides.same("perf_shop", &["--profiles", "allocates"]);
+        assert!(all.contains("main_test.where_it_allocates.html"), "{all}");
+    }
+
+    write("src/main_test.dovy", PERF_WRONG);
+    let errors = sides.same("perf_shop", &[]);
+    assert!(errors.contains("could not compile `perf_shop`: 8 errors"), "{errors}");
+}
+
+/// Annotations of `PERF` that are wrong.
+const PERF_WRONG: &str = r#"
+@Param("size", [])
+bench "no values" { size: Int -> }
+
+@Param("size", [1])
+bench "no such parameter" { }
+
+bench "without values" { size: Int -> }
+
+@Forks(0)
+bench "no process" { }
+
+@Profile
+bench "recorded" { }
+
+@Profile(gpu = true)
+test "no such recording" { }
+
+@Param("size", [1])
+test "for benchmarks" { }
+"#;
+
 #[test]
 fn the_dovy_test_runner_reports_what_the_rust_one_reports() {
     let dir = tempfile::tempdir().unwrap();
-    // Without symbolic links in it: both name files from the project's root.
-    let base = paths::real(dir.path());
-    let sides =
-        Sides { rust: base.join("rust"), dovy: base.join("dovy"), dovyc: dovyc(&base), runtime: runtime_dir(&base) };
+    let sides = sides_in(dir.path());
     for side in [&sides.rust, &sides.dovy] {
         for (name, text) in PROJECT {
             let at = side.join("proj").join(name);
@@ -824,8 +1022,13 @@ fn the_dovy_test_runner_reports_what_the_rust_one_reports() {
     sides.same("ws/app", &[]);
     // In a member, `-p` picks another one.
     sides.same("ws/app", &["-p", "alpha"]);
+}
 
-    // Benchmarks (19.11): `test` leaves them out, `bench` runs them alone.
+/// Benchmarks (19.11): `test` leaves them out, `bench` runs them alone.
+#[test]
+fn benchmarks_are_run_and_compared_as_by_the_rust_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let sides = sides_in(dir.path());
     for side in [&sides.rust, &sides.dovy] {
         for (name, text) in BENCH {
             let at = side.join("bench").join(name);
@@ -871,7 +1074,7 @@ fn the_dovy_test_runner_reports_what_the_rust_one_reports() {
             .lines()
             .map(|l| {
                 let mut f: Vec<&str> = l.split('\t').collect();
-                assert_eq!(f.len(), 11, "{l}");
+                assert_eq!(f.len(), 12, "{l}");
                 if f[2] == "100 squares" {
                     f[8] = "2";
                 }
@@ -882,8 +1085,14 @@ fn the_dovy_test_runner_reports_what_the_rust_one_reports() {
     }
     checked(&["making", "--dev", "--check", "--regress", "100000"], false, "allocates 10 per run, not 2");
     checked(&["making", "--dev", "--compare", "baseline"], true, "making lists: 100 squares");
+}
 
-    // `assertCompiles`, `assertCompileError`, `assertCompileWarning` (13.9).
+/// `assertCompiles`, `assertCompileError`, `assertCompileWarning` (13.9),
+/// `disabling`, and what `expand`, `explain` and `audit` print.
+#[test]
+fn tests_of_annotations_report_what_the_rust_one_reports() {
+    let dir = tempfile::tempdir().unwrap();
+    let sides = sides_in(dir.path());
     for side in [&sides.rust, &sides.dovy] {
         for (name, text) in COMPILES {
             let at = side.join("compiles").join(name);

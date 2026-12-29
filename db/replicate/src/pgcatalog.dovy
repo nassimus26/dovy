@@ -211,7 +211,7 @@ internal fun likeAt(p: Bytes, i: Int, s: Bytes, j: Int): Bool {
 
 // The rows of the publication `d`, read at `snapshot` (0: now).
 internal fun publicationRows(one: Database, d: ReplicationDef, snapshot: Int): Result<(List<Column>, List<List<Datum>>), SqlError> {
-    let select = parseSelect(d.select)?
+    let select = parseSelect(d.select, kept = true)?
     let txn = if snapshot > 0 {
         match one.beginAt(snapshot) {
             Ok(v) -> v

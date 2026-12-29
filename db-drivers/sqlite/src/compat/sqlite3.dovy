@@ -1,0 +1,40 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The names of Python's `sqlite3` over this driver (spec 15.10): what
+// `import py "sqlite3"` binds in a project that says so,
+// `sqlite3 = { native = "sqlite" }` among its `[python-dependencies]`.
+// Statements take `?` and `:name`. A transaction begins before the first
+// statement that writes rows, as in Python.
+
+import sql.DbError
+import sql.compat.dbapi
+import sql.compat.dbapi.{Implicit, ParamStyle}
+import sqlite
+import sqlite.SqliteDriver
+
+pub type Connection = dbapi.Connection
+pub type Cursor = dbapi.Cursor
+pub type Error = DbError
+pub type DatabaseError = DbError
+pub type OperationalError = DbError
+pub type IntegrityError = DbError
+pub type ProgrammingError = DbError
+
+pub const paramstyle: String = "qmark"
+
+// The version of the SQLite library.
+pub fun sqlite_version(): String = sqlite.version()
+
+// Opens the file `database`, or a database in memory for `":memory:"`.
+// `timeout` is how many seconds a statement waits for another connection's
+// lock; with `autocommit` each statement is kept by itself.
+pub fun connect(
+    database: String,
+    timeout: f64 = 5.0,
+    autocommit: Bool = false,
+): Result<dbapi.Connection, DbError> {
+    let c = sqlite.Connection.open(database, busyTimeoutMillis = Int(timeout * 1000.0))?
+    let implicit = if autocommit { Implicit.Never } else { Implicit.Writes }
+    return Ok(dbapi.Connection(SqliteDriver(c), ParamStyle.QuestionMark, implicit, { c.close() }))
+}

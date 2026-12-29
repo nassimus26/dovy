@@ -8,4 +8,9 @@ error: no `secret` in a described type
    |
 29 |     pub value Shelf(pub width: Int, pub secret: String)
    |                                         ^^^^^^
-error: could not compile `annotation_generic`: 2 errors
+error: `next` of a node may be missing
+  --> annotation_generic.dovy:36:40
+   |
+36 |     pub class Node<U>(pub item: U, pub next: U?)
+   |                                        ^^^^
+error: could not compile `annotation_generic`: 3 errors

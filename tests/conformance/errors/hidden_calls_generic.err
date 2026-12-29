@@ -12,7 +12,7 @@ error: `Best.sort` holds the lock of `Best` and `List<T>.sorted<Key>` may park (
    |                                 ^
    |
 help: do the slow work outside the lock and call a short locked method to store the result; or mark the method `@ParksLocked` if waiting under the lock is intended
-error: `Best.name` holds the lock of `Best` and `Map.get<Key, Int>` may park (Map.get<Key, Int> → Map.find<Key, Int> → Key.hash → `sleep`)
+error: `Best.name` holds the lock of `Best` and `Map.get<Key, Int>` may park (Map.get<Key, Int> → Map.find<Key, Int> → Map.search<Key, Int> → mapTag<Key> → Key.hash → `sleep`)
   --> hidden_calls_generic.dovy:25:33
    |
 25 |     pub fun name(k: Key): Int = names[k] ?? 0

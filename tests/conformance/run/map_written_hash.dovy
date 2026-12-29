@@ -1,0 +1,48 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Keys whose `hash()` is written by hand and spreads badly: small numbers,
+// and numbers that differ only in their upper bits. A map of many such keys
+// stays a hash table; looked up one after another, the 200,000 keys here
+// would take minutes.
+
+value Number(let n: Int) : Hash {
+    pub fun equals(other: Number): Bool = n == other.n
+
+    override fun hash(): Int = n
+}
+
+value Far(let n: Int) : Hash {
+    pub fun equals(other: Far): Bool = n == other.n
+
+    override fun hash(): Int = n << 40
+}
+
+const COUNT: Int = 200000
+
+fun main() {
+    var near: Map<Number, Int> = [:]
+    var far: Map<Far, Int> = [:]
+    var seen: Set<Number> = Set()
+    for i in 0..<COUNT {
+        near[Number(i)] = i
+        far[Far(i)] = i
+        seen.add(Number(i / 2))
+    }
+    var found = 0
+    var sum = 0
+    for i in 0..<COUNT * 2 {
+        sum += (near[Number(i)] ?? 0) + (far[Far(i)] ?? 0)
+        if seen.contains(Number(i)) {
+            found += 1
+        }
+    }
+    for i in 0..<COUNT {
+        if i % 3 != 0 {
+            near.remove(Number(i))
+            far.remove(Far(i))
+        }
+    }
+    print("${near.count} ${far.count} ${seen.count} $found $sum")
+    print("${near[Number(3)] ?? -1} ${near[Number(4)] ?? -1} ${far[Far(30)] ?? -1} ${far[Far(31)] ?? -1}")
+}

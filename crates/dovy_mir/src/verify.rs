@@ -834,6 +834,21 @@ struct Canon {
     facts: Vec<(u32, Fact)>,
 }
 
+impl Canon {
+    /// 128 bits that stand for the state among those explored, which
+    /// would take gigabytes themselves.
+    fn digest(&self) -> u128 {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let half = |salt: u8| {
+            let mut h = DefaultHasher::new();
+            salt.hash(&mut h);
+            self.hash(&mut h);
+            h.finish() as u128
+        };
+        half(0) << 64 | half(1)
+    }
+}
+
 /// How many states one function may explore before the proof gives up.
 const STATE_LIMIT: usize = 200_000;
 /// How much state one function may keep, summed over the states it
@@ -913,7 +928,7 @@ impl<'a> Prover<'a> {
 
     /// Explore every path. `Ok(false)` when the state limit stopped it.
     fn run(&mut self) -> Res<bool> {
-        let mut seen: HashSet<(u32, Canon)> = HashSet::new();
+        let mut seen: HashSet<(u32, u128)> = HashSet::new();
         let mut start = State::default();
         for l in &self.func.given {
             self.make_owned(&mut start, Region::Local(l.0), 0, &self.given_refs(self.func, *l), (0, 0));
@@ -941,12 +956,14 @@ impl<'a> Prover<'a> {
             let pos = Pos { block: b, stmt: Some(0), path: path.clone() };
             self.holders(&st, &pos)?;
             self.gc(&mut st);
-            let key = (b, self.canon(&st));
+            let key = (b, self.canon(&st).digest());
             if !seen.insert(key) {
                 continue;
             }
             self.explored += 1;
-            if std::env::var_os("DOVY_VERIFY_TRACE").is_some() && self.explored.is_multiple_of(2000) {
+            // Every so many states, one is shown.
+            let every = std::env::var("DOVY_VERIFY_TRACE").ok().map(|n| n.parse().unwrap_or(2000).max(2));
+            if every.is_some_and(|n: usize| self.explored.is_multiple_of(n)) {
                 let c = self.canon(&st);
                 let mem: Vec<String> = c.mem.iter().map(|(r, o, t, v)| format!("{r:?}+{o}:{t:?}={v:?}")).collect();
                 let syms: Vec<String> = c
@@ -2251,6 +2268,23 @@ impl<'a> Prover<'a> {
                 i.weak = 0;
             }
         }
+        // A pointer a test found null is the null a program writes, or each
+        // local that may hold either doubles the states. A trait value whose
+        // table is not null keeps its own: see `RetainDyn`.
+        let nulls: Vec<(Region, u32, MTy)> = st
+            .mem
+            .iter()
+            .filter(|((r, off, t), v)| {
+                let beside = st.mem.get(&(*r, *off + self.program.ptr_bytes, MTy::Ptr));
+                *t == MTy::Ptr
+                    && matches!(v, Av::Sym(s) if st.facts.get(s).is_some_and(|f| f.eq == Some(0)))
+                    && !matches!(beside, Some(Av::Sym(_) | Av::Ptr(..)))
+            })
+            .map(|(k, _)| *k)
+            .collect();
+        for k in nulls {
+            st.mem.insert(k, Av::Int(0));
+        }
         let mut roots: HashSet<Sym> = HashSet::new();
         let note = |v: &Av, set: &mut HashSet<Sym>| match v {
             Av::Sym(s) | Av::Cmp { a: s, .. } | Av::Ptr(Region::Obj(s), _) => {
@@ -2520,9 +2554,6 @@ fn dead_after(func: &Function, live_in: &[HashSet<u32>]) -> Vec<Vec<Vec<u32>>> {
         .collect()
 }
 
-/// Per block, the locals live at its start. A local is used by any read
-/// of it or through it, and killed only by a write of all of it. Handlers
-/// count as successors of every block whose statements unwind to them.
 /// The blocks from which every path ends in an `unreachable` that no call
 /// leads to: code lowering knows never runs, such as what follows the
 /// binding of a `Never` value.
@@ -2554,10 +2585,152 @@ fn doomed(func: &Function) -> Vec<bool> {
     out
 }
 
+/// Whether the parts written, from and to a byte, make up `size` bytes.
+fn covers(parts: &mut [(u32, u32)], size: u32) -> bool {
+    parts.sort_unstable();
+    let mut end = 0;
+    for &(from, to) in parts.iter() {
+        if from > end {
+            return false;
+        }
+        end = end.max(to);
+    }
+    end >= size
+}
+
+/// The locals that some path writes in part before it writes their tag, or
+/// after the value was passed on: there a tag may complete a value rather
+/// than start one.
+fn tagged_late(func: &Function, whole: &dyn Fn(&Place) -> Option<u32>, tag: &dyn Fn(&Place) -> bool) -> HashSet<u32> {
+    enum Step {
+        Tag(u32),
+        Part(u32),
+        Read(u32),
+    }
+    let mut steps: Vec<Vec<Step>> = Vec::with_capacity(func.blocks.len());
+    let mut all: HashSet<u32> = HashSet::new();
+    for b in &func.blocks {
+        let mut at = Vec::new();
+        for s in &b.stmts {
+            let read = |o: &Operand, at: &mut Vec<Step>| {
+                if let Operand::Copy(p) | Operand::Addr(p) = o
+                    && let Some(l) = whole(p)
+                {
+                    at.push(Step::Read(l));
+                }
+            };
+            match &s.kind {
+                Stmt::Assign(_, Rvalue::Use(o)) => read(o, &mut at),
+                Stmt::Assign(..) => {}
+                Stmt::Copy { src, .. } => read(&Operand::Copy(*src), &mut at),
+                Stmt::Call { args, .. } => args.iter().for_each(|a| read(a, &mut at)),
+            }
+            let (Stmt::Assign(d, _) | Stmt::Copy { dst: d, .. } | Stmt::Call { dest: Some(d), .. }) = &s.kind else {
+                continue;
+            };
+            if matches!(d.base, Base::Deref(_)) {
+                continue;
+            }
+            let l = place_local(d);
+            if tag(d) {
+                all.insert(l);
+            }
+            at.push(if whole(d).is_some() || tag(d) { Step::Tag(l) } else { Step::Part(l) });
+        }
+        steps.push(at);
+    }
+    let mut late = HashSet::new();
+    if all.is_empty() {
+        return late;
+    }
+    // Per block, the locals whose tag every path to it has written.
+    let mut tagged: Vec<Option<HashSet<u32>>> = vec![None; func.blocks.len()];
+    tagged[0] = Some(HashSet::new());
+    let mut todo = vec![0usize];
+    while let Some(b) = todo.pop() {
+        let Some(mut set) = tagged[b].clone() else { continue };
+        // What a handler knows: what held all through the block.
+        let mut least = set.clone();
+        for s in &steps[b] {
+            match s {
+                Step::Tag(l) if all.contains(l) => {
+                    set.insert(*l);
+                }
+                Step::Read(l) => {
+                    set.remove(l);
+                    least.remove(l);
+                }
+                Step::Part(l) if !set.contains(l) => {
+                    late.insert(*l);
+                }
+                _ => {}
+            }
+        }
+        let blk = &func.blocks[b];
+        let mut go = |t: BlockId, with: &HashSet<u32>| {
+            let t = t.0 as usize;
+            let next = match &tagged[t] {
+                Some(known) => known.intersection(with).copied().collect(),
+                None => with.clone(),
+            };
+            if tagged[t].as_ref() != Some(&next) {
+                tagged[t] = Some(next);
+                todo.push(t);
+            }
+        };
+        match &blk.term {
+            Terminator::Goto(t) => go(*t, &set),
+            Terminator::Branch { then, els, .. } => {
+                go(*then, &set);
+                go(*els, &set);
+            }
+            _ => {}
+        }
+        for h in blk.stmts.iter().filter_map(|s| s.unwind).chain(blk.unwind) {
+            go(h, &least);
+        }
+    }
+    late
+}
+
+/// Where a runtime function that makes a string writes it, without a look
+/// at what was there: its first argument.
+fn text_out<'a>(callee: &Callee, args: &'a [Operand]) -> Option<&'a Place> {
+    use RuntimeFn as R;
+    let Callee::Runtime(
+        R::Concat
+        | R::Concat3
+        | R::Concat4
+        | R::FmtI64
+        | R::FmtU64
+        | R::FmtHex
+        | R::FmtF64
+        | R::FmtF32
+        | R::FmtF16
+        | R::FmtBf16
+        | R::FmtBool
+        | R::FmtChar
+        | R::FmtI64In
+        | R::FmtU64In,
+    ) = callee
+    else {
+        return None;
+    };
+    match args.first() {
+        Some(Operand::Addr(p)) => Some(p),
+        _ => None,
+    }
+}
+
+/// Per block, the locals live at its start. A local is used by any read
+/// of it or through it, and killed only by a write of all of it,
+/// in one statement or in parts. Handlers
+/// count as successors of every block whose statements unwind to them.
 fn liveness(program: &Program, func: &Function) -> Vec<HashSet<u32>> {
     let n = func.blocks.len();
-    // Per block: (upward-exposed uses, kills), in order.
-    let mut gen_kill: Vec<(HashSet<u32>, HashSet<u32>)> = Vec::with_capacity(n);
+    // Per block: the locals read before being written, and the statement
+    // that first wrote all of each of the others.
+    let mut gen_kill: Vec<(HashSet<u32>, HashMap<u32, usize>)> = Vec::with_capacity(n);
     let whole = |p: &Place| -> Option<u32> {
         match p.base {
             Base::Local(l) if p.offset == 0 && program.size_of(p.ty) == program.size_of(func.locals[l.0 as usize]) => {
@@ -2566,18 +2739,33 @@ fn liveness(program: &Program, func: &Function) -> Vec<HashSet<u32>> {
             _ => None,
         }
     };
+    // A write of the tag of an enum, or of the flag of a `T?`, starts a new
+    // value: every reference the local holds is there only for some tags.
+    let tag = |p: &Place| match (p.base, func.locals[place_local(p) as usize]) {
+        (Base::Local(_), MTy::Agg(l)) => {
+            let refs = &program.layout(l).refs;
+            let guarded = |r: &crate::RefSlot| r.guards.iter().any(|g| g.offset == 0 && g.ty == p.ty);
+            p.offset == 0 && !refs.is_empty() && refs.iter().all(guarded)
+        }
+        _ => false,
+    };
+    let late = tagged_late(func, &whole, &tag);
     for b in &func.blocks {
         let mut uses = HashSet::new();
-        let mut kills = HashSet::new();
-        let use_op = |o: &Operand, uses: &mut HashSet<u32>, kills: &HashSet<u32>| {
+        let mut kills: HashMap<u32, usize> = HashMap::new();
+        // Per local not read yet: the bytes the block has written, in
+        // order. A string is written as an address and a length: once all
+        // of it is written, what it held before the block is gone.
+        let mut parts: HashMap<u32, Vec<(u32, u32)>> = HashMap::new();
+        let use_op = |o: &Operand, uses: &mut HashSet<u32>, kills: &HashMap<u32, usize>| {
             if let Operand::Copy(p) | Operand::Addr(p) = o {
                 let l = place_local(p);
-                if !kills.contains(&l) {
+                if !kills.contains_key(&l) {
                     uses.insert(l);
                 }
             }
         };
-        for s in &b.stmts {
+        for (at, s) in b.stmts.iter().enumerate() {
             let written: Option<&Place> = match &s.kind {
                 Stmt::Assign(dst, rv) => {
                     match rv {
@@ -2601,26 +2789,38 @@ fn liveness(program: &Program, func: &Function) -> Vec<HashSet<u32>> {
                     Some(dst)
                 }
                 Stmt::Call { dest, callee, args } => {
-                    for a in args {
+                    let text = text_out(callee, args).filter(|p| whole(p).is_some());
+                    for a in &args[text.is_some() as usize..] {
                         use_op(a, &mut uses, &kills);
                     }
                     if let Some(p) = callee.place() {
                         use_op(&Operand::Copy(*p), &mut uses, &kills);
                     }
-                    dest.as_ref()
+                    dest.as_ref().or(text)
                 }
             };
             if let Some(d) = written {
                 match whole(d) {
                     Some(l) => {
-                        kills.insert(l);
+                        kills.entry(l).or_insert(at);
+                        parts.remove(&l);
                     }
                     None => {
                         // A partial write, or one through a pointer, reads
                         // the rest (and the pointer).
                         let l = place_local(d);
-                        if !kills.contains(&l) {
-                            uses.insert(l);
+                        if !kills.contains_key(&l) && !uses.contains(&l) {
+                            if let Base::Local(_) = d.base {
+                                let wrote = parts.entry(l).or_default();
+                                wrote.push((d.offset, d.offset + program.size_of(d.ty)));
+                                let anew = wrote.len() == 1 && tag(d) && !late.contains(&l);
+                                if anew || covers(wrote, program.size_of(func.locals[l as usize])) {
+                                    kills.entry(l).or_insert(at);
+                                    parts.remove(&l);
+                                }
+                            } else {
+                                uses.insert(l);
+                            }
                         }
                     }
                 }
@@ -2631,6 +2831,7 @@ fn liveness(program: &Program, func: &Function) -> Vec<HashSet<u32>> {
             Terminator::Fail { message, .. } => use_op(message, &mut uses, &kills),
             _ => {}
         }
+        uses.extend(parts.into_keys());
         gen_kill.push((uses, kills));
     }
     let succs: Vec<Vec<usize>> = func
@@ -2657,12 +2858,15 @@ fn liveness(program: &Program, func: &Function) -> Vec<HashSet<u32>> {
                 out.extend(live[t].iter().copied());
             }
             let (uses, kills) = &gen_kill[b];
-            let mut inn: HashSet<u32> = out.difference(kills).copied().collect();
+            let mut inn: HashSet<u32> = out.into_iter().filter(|l| !kills.contains_key(l)).collect();
             inn.extend(uses.iter().copied());
-            // A handler's uses are live before the statement that unwinds
-            // to it, even one after a kill.
-            for h in func.blocks[b].stmts.iter().filter_map(|s| s.unwind) {
-                inn.extend(live[h.0 as usize].iter().copied());
+            // A handler's uses are live before the statement that unwinds to
+            // it, unless one before that wrote the local anew.
+            for (at, s) in func.blocks[b].stmts.iter().enumerate() {
+                if let Some(h) = s.unwind {
+                    let seen = |l: &&u32| kills.get(*l).is_none_or(|k| *k >= at);
+                    inn.extend(live[h.0 as usize].iter().filter(seen).copied());
+                }
             }
             if inn != live[b] {
                 live[b] = inn;

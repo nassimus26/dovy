@@ -38,7 +38,7 @@ Everything in this chapter is **Locked**. It lists what ships with the language 
 | `os` | Environment, the directory for temporary files (`os.tempDir()`: `TMPDIR`, or `TEMP` on Windows), the working directory (`os.currentDir()`), arguments, the target the program was built for (`os.target()`), the number of processors (`os.cpuCount()`), running programs ([17.12](#1712-running-programs)), signals |
 | `memory` | `Budget`, aligned and huge-page buffers, allocator statistics (17.10) |
 | `runtime` | `runtime.stats()`: the runtime's counters as one value (memory, cycle collector, fibers, scheduler, locks, I/O, process, build); [20.10](20-debugging.md#2010-runtime-metrics-and-monitoring) |
-| `perf` | What a block costs, for tests and benchmarks: `measure`, `consume`, `costOf`, `assertNoAllocation`, `assertMaxAllocations`, `memoryDelta`, and the checks `allocatesNothing` and `allocatesAtMost` of `assertThat { }`; [19.14](19-testing.md#1914-performance-and-profiling-tests) |
+| `perf` | What a block costs, for tests and benchmarks: `measure`, `measureWith`, `consume`, `costOf`, `assertNoAllocation`, `assertMaxAllocations`, `memoryDelta`, `profile`, and the checks `allocatesNothing` and `allocatesAtMost` of `assertThat { }`; `perf.recording` reads and writes the recordings of `dovy profile`; [19.14](19-testing.md#1914-performance-and-profiling-tests) |
 | `test` | Assertions, fixtures, mocks, property testing, benchmarks |
 | `cli` | Argument parsing with `@Derive(Args)` |
 | `term` | Colours, tables, progress bars, prompts, terminal size |
@@ -415,7 +415,7 @@ fun rebuilt(out: String): Result<Unit, fs.IoError> {
 import fs
 
 fun rewrite(state: String): Result<Unit, fs.IoError> {
-    use lock = fs.File.append("state.lock")?
+    use lock = fs.File.update("state.lock")?
     lock.lock()?                         // parks until no other program holds it
     fs.writeText("state.json", state)?
     return Ok(Unit)                      // closing the file gives the lock back

@@ -76,7 +76,7 @@ Where         = "where" Ident ":" Bound { "," Ident ":" Bound } ;
 ConstDecl     = [ "static" ] "const" Ident [ ":" Type ] "=" Expr ;
 LetDecl       = ( "comptime" | "lazy" ) "let" Pattern [ ":" Type ] "=" Expr ;   (* top level: no plain `let` *)
 TestDecl      = "test" StringLit [ "for" Pattern "in" Expr ] Block ;
-BenchDecl     = "bench" StringLit Block ;
+BenchDecl     = "bench" StringLit ( Block | "{" LambdaParam { "," LambdaParam } "->" { Statement } "}" ) ;
 ```
 
 Type parameters always follow the function's name, in an extension function too: `fun max<T: Ord>(...)`, `fun List<T>.second<T>()`.

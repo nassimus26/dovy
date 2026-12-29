@@ -1,0 +1,250 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The in-process interpreter of the full engine (chapter 31.10, stage 2)
+// over the whole language: strings, lists, maps, records, enums, classes,
+// traits and lambdas, failures and their frames, what a script prints, its
+// limits, and its calls into the host, with plain values and with others.
+// Each call runs in the host's process and, with `inProcess = false`, in
+// the worker: both must answer alike. A call that needs what only the
+// worker has goes on there, and the host is not asked anything twice.
+
+import script.{ScriptHost, ScriptValue, ScriptApi, Engine, Limits, RunState}
+
+shared class Seen {
+    pub(read) var asked: List<String> = []
+
+    pub fun add(s: String) {
+        asked.add(s)
+    }
+}
+
+fun api(seen: Seen): ScriptApi {
+    return ScriptApi("shop")
+        .record("Item", ["name: String", "price: f64", "tags: List<String>"])
+        .function("price", ["name: String", "count: Int"], "f64") { c ->
+            seen.add("price")
+            let name = c.string(0)?
+            if name == "nothing" {
+                return Err("no such thing")
+            }
+            return Ok(ScriptValue.float(f64(c.int(1)?) * 1.5))
+        }
+        .function("shout", ["text: String", "loud: Bool"], "String") { c ->
+            seen.add("shout")
+            let s = c.string(0)?
+            return Ok(ScriptValue.text(if c.args[1].asBool() ?? false { s.upper() } else { s }))
+        }
+        .function("wrong", [], "Int") { c -> Ok(ScriptValue.text("x")) }
+        .function("item", ["name: String"], "Item") { c ->
+            seen.add("item")
+            return Ok(ScriptValue.record("Item", [
+                "name": ScriptValue.text(c.string(0)?),
+                "price": ScriptValue.float(9.5),
+                "tags": ScriptValue.list([ScriptValue.text("new"), ScriptValue.text("été")]),
+            ]))
+        }
+        .function("total", ["items: List<Item>"], "Int") { c ->
+            seen.add("total")
+            return Ok(ScriptValue.int(c.args[0].asList()?.count ?? 0))
+        }
+}
+
+const SOURCE: String = """
+    import shop
+
+    value Point(x: Int, y: Int) {
+        pub fun plus(o: Point): Point = Point(x + o.x, y + o.y)
+    }
+
+    enum Shape {
+        Circle(r: f64)
+        Square(side: f64)
+        Empty
+    }
+
+    trait Named {
+        fun name(): String
+    }
+
+    class Cat(var lives: Int) : Named {
+        fun name(): String = "cat"
+        pub fun fall(): Int {
+            lives -= 1
+            return lives
+        }
+    }
+
+    class Robot : Named {
+        fun name(): String = "robot"
+    }
+
+    fun words(text: String): Map<String, Int> {
+        var counts: Map<String, Int> = [:]
+        for w in text.lower().split(" ") {
+            counts[w] = (counts[w] ?? 0) + 1
+        }
+        return counts
+    }
+
+    fun report(names: List<String>): String {
+        let long = names.filter { it.charCount() > 3 }.map { "<\${it.trim()}>" }
+        return "\${long.count} of \${names.count}: \${long.join(", ")}"
+    }
+
+    fun area(s: Shape): f64 = match s {
+        Circle(r)    -> 3.0 * r * r
+        Square(side) -> side * side
+        Empty        -> 0.0
+    }
+
+    fun areas(): List<f64> = [Shape.Circle(2.0), Shape.Square(1.5), Shape.Empty].map { area(it) }
+
+    fun move(p: Point, by: Int): Point = p.plus(Point(by, -by))
+
+    fun animals(): String {
+        let c = Cat(9)
+        _ = c.fall()
+        let all: List<any Named> = [c, Robot()]
+        return all.map { it.name() }.join("+") + " \${c.fall()}"
+    }
+
+// A map that lost entries: their keys are found no more, and come back last.
+fun left(n: Int): String {
+    var m: Map<Int, Int> = [:]
+    for i in 0..<n {
+        m[i] = i
+    }
+    for i in 0..<n {
+        if i % 4 != 1 {
+            _ = m.remove(i)
+        }
+    }
+    let gone = m[2]
+    m[2] = 7
+    return "\${m.count} \${m.containsKey(3)} \${m[5]} \$gone \$m"
+}
+
+    fun sorted(xs: List<Int>): List<Int> = xs.sorted().reversed()
+
+    fun parse(s: String): Result<Int, String> {
+        let n = s.toInt() ?? return Err("`\$s` is not a number")
+        return Ok(n * 2)
+    }
+
+    fun third(xs: List<String>): String = xs[2]
+
+    fun find(xs: List<String>, w: String): Int? {
+        for (i, x) in xs.indexed() {
+            if x == w {
+                return i
+            }
+        }
+        return null
+    }
+
+    fun says(n: Int): Int {
+        for i in 0..<n {
+            print("line \$i")
+        }
+        return n
+    }
+
+    fun echo(s: String): String = s
+
+    fun flip(b: Bool): Bool = not b
+
+    fun buy(name: String, count: Int): String {
+        let p = shop.price(name, count)
+        return "\${shop.shout(name, count > 1)}: \$p"
+    }
+
+    fun basket(names: List<String>): Int = shop.total(names.map { shop.item(it) })
+
+    fun wrong(): Int = shop.wrong()
+
+    fun fill(n: Int): Int {
+        var all: List<String> = []
+        for i in 0..<n {
+            all.add("number \$i of many")
+        }
+        return all.count
+    }
+
+    fun both(name: String): Int {
+        let p = shop.price(name, 2)
+        let tags = shop.item(name).tags
+        let a = async { tags.count }
+        let b = async { 40 }
+        let n = (await a) + (await b)
+        _ = shop.shout(name, false)
+        return n + Int(p)
+    }
+    """
+
+fun texts(xs: List<String>): ScriptValue = ScriptValue.list(xs.map { ScriptValue.text(it) })
+
+fun main() {
+    let limits = Limits(time = 20s, memory = 4 * 1024 * 1024, output = 1000)
+    let (near, far) = (Seen(), Seen())
+    let fast = ScriptHost(engine = Engine.Full, api = api(near), limits = limits)
+    let slow = ScriptHost(engine = Engine.Full, api = api(far), limits = limits, inProcess = false)
+    let a = match fast.compile("shop.dovy", SOURCE) {
+        Ok(s)  -> s
+        Err(e) -> fail(e.message)
+    }
+    let b = slow.compile("shop.dovy", SOURCE).ok() ?? fail("loads")
+    let point = ScriptValue.record("Point", ["x": ScriptValue.int(3), "y": ScriptValue.int(4)])
+    let calls: List<(String, List<ScriptValue>)> = [
+        ("words", [ScriptValue.text("the cat and The dog and the bird")]),
+        ("report", [texts(["ann", "robert", " été ", "日本語です"])]),
+        ("areas", []),
+        ("move", [point, ScriptValue.int(10)]),
+        ("animals", []),
+        ("sorted", [ScriptValue.list([5, 3, 9, 1].map { ScriptValue.int(it) })]),
+        ("parse", [ScriptValue.text("21")]),
+        ("parse", [ScriptValue.text("x")]),
+        ("third", [texts(["a", "b", "c"])]),
+        ("third", [texts(["a"])]),
+        ("find", [texts(["a", "b"]), ScriptValue.text("b")]),
+        ("find", [texts(["a", "b"]), ScriptValue.text("z")]),
+        ("says", [ScriptValue.int(2)]),
+        ("says", [ScriptValue.int(500)]),
+        ("echo", [ScriptValue.text("")]),
+        ("echo", [ScriptValue.text("a \"b\" \n é 日本")]),
+        ("flip", [ScriptValue.bool(true)]),
+        ("buy", [ScriptValue.text("tea"), ScriptValue.int(3)]),
+        ("buy", [ScriptValue.text("nothing"), ScriptValue.int(3)]),
+        ("basket", [texts(["cup", "pot"])]),
+        ("wrong", []),
+        ("fill", [ScriptValue.int(100)]),
+        ("fill", [ScriptValue.int(1000000)]),
+        ("left", [ScriptValue.int(40)]),
+        ("both", [ScriptValue.text("cup")]),
+        ("both", [ScriptValue.text("cup")]),
+        ("missing", []),
+        ("echo", []),
+        ("echo", [ScriptValue.int(3)]),
+    ]
+    for (name, args) in calls {
+        let own = a.runsInProcess(name)
+        let (r, q) = (RunState(), RunState())
+        r.echo = false
+        q.echo = false
+        let x = match a.call(name, args, r) {
+            Ok(v)  -> v.show()
+            Err(e) -> e.message
+        }
+        let y = match b.call(name, args, q) {
+            Ok(v)  -> v.show()
+            Err(e) -> e.message
+        }
+        let said =
+            if r.output == "" { "" } else { " after ${r.output.split("\n").count - 1} lines" }
+        print("$name${if own { "" } else { " (worker)" }}: $x$said")
+        if x != y or r.output != q.output {
+            print("   the worker: $y ${q.output}")
+        }
+    }
+    print("asked the host alike: ${near.asked == far.asked}, ${near.asked.count} times")
+}

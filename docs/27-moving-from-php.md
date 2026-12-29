@@ -116,19 +116,24 @@ Every `{{ }}` escapes, so `htmlspecialchars` disappears, and so does every place
 | `$pdo->prepare($sql)` then `$stmt->execute([...])`, `fetchAll`, `fetch` | `db.query(sql, [...])` (or `db.execute` for a change), its rows, `.first` |
 | `mysqli_query($c, $sql)`, `while ($row = mysqli_fetch_assoc($r))`, `mysqli_insert_id` | `db.query(sql, [])`, `for row in rows`, `db.lastInsertId()` |
 | SQL built from values: `"... WHERE id = $id"`, `"... name = '" . $n . "'"`, `"... LIKE '%$q%'"` | `"... WHERE id = ?"`, `"... name = ?"`, `"... LIKE ?"` with the values as parameters |
+| `class`, `abstract`, `extends`, `implements`, `new`, `parent::`, `self::`, constants, constructor promotion | `class` (`open` where another extends it), `trait` for an interface, the constructor's parameters in the class's header, `super.` |
+| A PHP `trait` and `use` | its members, written in each class that uses it |
+| `enum Status: string`, `cases()`, `from`, `tryFrom`, `->value` | `enum Status: String`, `Status.all`, `Status.fromRaw(...)`, `.raw` |
+| `fn($x) => ...`, `function ($x) use ($y) { ... }`, `array_map`, `array_filter`, `usort`, `match`, `instanceof`, `?->` | lambdas, `map`, `filter`, `sortedBy`, `match`, `is`, `?.` |
 | `beginTransaction`, `commit`, `rollBack` | `db.begin()`, `db.commit()`, `db.rollback()` |
 
-PHP is looser than Dovy in a few places, and the converter writes small helpers into a page that needs them: `truthy(v)` where a condition is not a comparison (PHP counts `null`, `0`, `""`, `"0"` and an empty array as false), `valuesOf` and `entriesOf` for a `foreach` over an array the converter cannot tell is a list or a map. A whole number that computed amounts are added to (`$total = 0; $total += $price;`) starts as `0.0`, and whole numbers in an array next to fractions become fractions, because Dovy adds an `Int` to an `f64` only when told to; a whole `f64` still prints as `3`.
+PHP is looser than Dovy in a few places, and the converter writes small helpers into a page that needs them: `truthy(v)` where a condition is not a comparison (PHP counts `null`, `0`, `""`, `"0"` and an empty array as false), `valuesOf` and `entriesOf` for a `foreach` over an array the converter cannot tell is a list or a map. A whole number that computed amounts are added to (`$total = 0; $total += $price;`) starts as `0.0`, and whole numbers in an array next to fractions become fractions, because Dovy adds an `Int` to an `f64` only when told to; a whole `f64` still prints as `3`. The files of a site share these helpers in `php-helpers.dovy`.
 
 </details>
 
 ## What needs you
 
 - **Variables shared with an included file of functions.** A template part sees the page's variables as PHP's include did. An included file that declares functions becomes a function instead, which takes the variables it reads as named parameters (`include_inc_lib(title = title)`); a variable it changes stays changed only inside it: return what the page needs instead.
-- **Objects and classes**, `new`, `->` on your own objects, `static::`, closures and `array_map` with a callback: write them as Dovy `value` types, maps and lambdas.
+- **Types PHP does not write.** Dovy's classes have typed properties. The converter takes each type from PHP's own, from `@var`, `@param` and `@return` comments, from the default value or from what the class puts in the property; where nothing tells, it writes `String` and lists the place.
+- **Magic methods** (`__get`, `__call`...), static properties that hold objects, and interfaces of PHP itself (`ArrayAccess`, `IteratorAggregate`): give the method a name and call it, make the object in the page and pass it on.
 - **References** (`&$x`), `global`, `$$name`, `eval`, `extract`, `compact`, a computed `include`: rewrite them; Dovy has none of these.
 - **SQL whose structure comes from values**, such as a table or column name in a variable: the converter leaves it and says so. Choose the name from a fixed list in the page.
-- **Exceptions.** `try`/`catch` has no Dovy equivalent: a query that may fail for a reason the page handles (a duplicate email) uses `db.tryExecute`, which gives a `Result`; other failures stop the page with a `500` and a line in the error log.
+- **Exceptions.** `throw` becomes `fail`, which stops the page. `try`/`catch` has no Dovy equivalent: a function whose failure the page handles gives a `Result`, and so does `db.tryExecute` for a query that may fail (a duplicate email); other failures stop the page with a `500` and a line in the error log.
 - **Numbers.** PHP's `/` of two integers can give a fraction, Dovy's gives an integer; write `f64(a) / b` where a fraction is meant.
 
 ## Settings

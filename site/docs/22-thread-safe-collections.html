@@ -95,6 +95,7 @@
 <li><a href="28-services.html"></a></li>
 <li><a href="11-application-services.html">Application services</a></li>
 <li><a href="12-data-and-repositories.html">Data: repositories, SQL and Dovy-DB</a></li>
+<li><a href="30-database-schema-versioning.html">Database schema versioning</a></li>
 <li><a href="13-ai-and-numbers.html">AI and numerical computing</a></li>
 <li><a href="14-testing.html">Testing</a></li>
 <li><a href="15-interoperability.html">Interoperability: Python, Rust, Go and C</a></li>
@@ -159,7 +160,7 @@
 <ul>
 <li><strong>Memory is reclaimed safely.</strong> Removed nodes are freed through epoch-based reclamation in the runtime, so a reader never touches freed memory.</li>
 <li><strong>Elements must be shareable</strong>: values, strings, numbers, immutable data, or <code>shared class</code> instances. The compiler rejects a plain <code>class</code> instance.</li>
-<li><strong>The functions given to <code>getOrPut</code>, <code>compute</code> and <code>merge</code> run at most once per call</strong>, while that key's bin is held. Keep them short: other writers of the same bin wait for them.</li>
+<li><strong>The functions given to <code>getOrPut</code>, <code>compute</code> and <code>merge</code> run at most once per call</strong>, while that key's table is held. Keep them short: other writers of the same table wait for them.</li>
 </ul>
 <p>The progress terms used below:</p>
 <div class="table"><table>
@@ -167,11 +168,11 @@
 <tr><td>Wait-free</td><td>Every call finishes in a bounded number of its own steps, whatever the other fibers do</td></tr>
 <tr><td>Lock-free</td><td>Some call always finishes; a call retries only because another one succeeded. No lock is taken, so a fiber descheduled in the middle holds nobody up</td></tr>
 <tr><td>Optimistic</td><td>A read takes no lock and retries if a write overlapped it</td></tr>
-<tr><td>Fine-grained locking</td><td>A short internal lock on one small part (one bin of a map), never taken by readers</td></tr>
+<tr><td>Fine-grained locking</td><td>A short internal lock on one small part (one of the 16 tables of a map), never taken by readers</td></tr>
 </table></div>
 </details>
 <h2 id="concurrent-maps-and-sets">Concurrent maps and sets</h2>
-<p><code>ConcurrentMap&lt;K, V&gt;</code> is a hash table of bins. Reads take no lock and write nothing to shared memory. An empty bin is filled with one compare-and-swap; a non-empty bin is changed under that bin's own lock, so writers of different keys rarely meet. <code>ConcurrentSet&lt;T&gt;</code> is the same table without values.</p>
+<p><code>ConcurrentMap&lt;K, V&gt;</code> is 16 hash tables; a key's hash says which one holds it. Reads take no lock and write nothing to shared memory, and cost about what a plain <code>Map</code>'s do. A write locks the one table its key is in, so writers of different keys rarely meet. <code>ConcurrentSet&lt;T&gt;</code> is the same table without values.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import sync.{ConcurrentMap, ConcurrentSet, Counter}
 
 fun main() {
@@ -234,7 +235,7 @@ false 2</div></div>
 <tr><td><code>snapshot()</code>, <code>keys</code>, <code>values</code>, <code>entries</code>, <code>for (k, v) in map</code></td><td>A plain copy, or weakly consistent iteration</td></tr>
 </table></div>
 <p><code>ConcurrentSet&lt;T&gt;</code> has <code>add</code> (gives <code>true</code> when the element was new), <code>remove</code>, <code>contains</code>, <code>count</code>, <code>snapshot()</code> and iteration.</p>
-<p><strong>Costs.</strong> O(1) on average for every operation. Throughput grows with the number of cores as long as fibers touch different keys; a single hot key serializes its writers on its bin. <code>count</code> reads a striped counter, O(number of cores).</p>
+<p><strong>Costs.</strong> O(1) on average for every operation. Throughput grows with the number of cores as long as fibers touch different keys; a single hot key makes its writers take turns. <code>count</code> reads a striped counter, O(number of cores).</p>
 </details>
 <h2 id="sorted-maps-and-sets-and-the-priority-queue">Sorted maps and sets, and the priority queue</h2>
 <p><code>ConcurrentSortedMap&lt;K, V&gt;</code> and <code>ConcurrentSortedSet&lt;T&gt;</code> are lock-free skip lists, in key order, with the navigation of <code>SortedMap</code>: <code>first</code>, <code>last</code>, <code>floor</code>, <code>ceiling</code>, <code>lower</code>, <code>higher</code>, <code>pollFirst</code>, <code>pollLast</code> and <code>range(start, end)</code> (start included, end excluded), which costs O(log n + k) for the k entries it returns.</p>
@@ -388,7 +389,7 @@ stolen [1, 2], owner pops 6 5, left 2</div></div>
 <h2 id="pitfalls">Pitfalls</h2>
 <ul>
 <li><strong>Check-then-act.</strong> Two calls are two atomic steps, not one. Use <code>putIfAbsent</code>, <code>getOrPut</code>, <code>merge</code>, <code>compute</code> or <code>compareAndSet</code>, which decide and change in one step.</li>
-<li><strong>Slow functions inside <code>getOrPut</code> and <code>compute</code>.</strong> They run while the key's bin is held, so writers of that bin wait. Compute expensive values before, then <code>putIfAbsent</code>.</li>
+<li><strong>Slow functions inside <code>getOrPut</code> and <code>compute</code>.</strong> They run while the key's table is held, so writers of that table wait. Compute expensive values before, then <code>putIfAbsent</code>.</li>
 <li><strong>Changing the map from inside its own <code>compute</code>, <code>merge</code> or <code>getOrPut</code>.</strong> Reading it there is fine, but a change made to the same key from inside the function is overwritten by the function's result when it returns. Compute what you need first, then make one change.</li>
 <li><strong>Copy-on-write for write-heavy data.</strong> Every write copies the whole list. A list of a thousand elements written on every request is a thousand copies per request.</li>
 </ul>

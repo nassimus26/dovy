@@ -36,7 +36,7 @@ impl Lower<'_> {
         // library, hold what the program gives them under locks of their
         // own: a channel, a `ConcurrentMap`.
         let own = |a: &hir::AdtId| {
-            let file = self.hir.func(self.hir.adt(*a).ctor).span.file;
+            let file = self.hir.funcs[self.hir.adt(*a).ctor.0 as usize].span.file;
             let std = self.hir.file_packages.get(file).is_some_and(|p| p.starts_with("std."));
             file != self.hir.prelude_file && !(std && !self.hir.adt(*a).generics.is_empty())
         };

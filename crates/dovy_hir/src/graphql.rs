@@ -63,7 +63,7 @@ fn schema(cx: &mut Cx, id: AdtId, file: usize, at: TextRange) -> Result<(), Stri
     let mut subscribe = Vec::new();
     for (name, f) in methods {
         if cx.hir.has_builtin(Annotated::Func(f), "Field") {
-            let (text, test, ext) = computed_field(cx, &gql, &json, &name, f)?;
+            let (text, test, ext) = computed_field(cx, (id, file, at), &gql, &json, &name, f)?;
             computed.push(text);
             matches.push(test);
             extensions.push(ext);
@@ -101,6 +101,9 @@ fn schema(cx: &mut Cx, id: AdtId, file: usize, at: TextRange) -> Result<(), Stri
             let shown_default = default.map(|d| format!(" = {}", d.replace('"', "\\\""))).unwrap_or_default();
             sdl_args.push(format!("{}: ${{{gql}.inputRef<{ty}>(b)}}{shown_default}", p.name));
             args.push(local);
+        }
+        if let Some(asks) = crate::web_clauses::of_field(cx, id, file, at, &name, f, &gql) {
+            lines.push(tested(&asks, &args));
         }
         let call = format!("{name}({})", args.join(", "));
         let (value, ret) = match cx.hir.result_of(def.ret) {
@@ -179,6 +182,12 @@ fn schema(cx: &mut Cx, id: AdtId, file: usize, at: TextRange) -> Result<(), Stri
     Ok(())
 }
 
+/// The test of what the arguments of a field break, by its method `asks`.
+fn tested(asks: &str, args: &[String]) -> String {
+    let given: String = args.iter().map(|a| format!("{a}, ")).collect();
+    format!("    let __asked = {asks}({given}path)\n    if __asked != null {{\n        return Err(__asked)\n    }}")
+}
+
 /// A subscription field `name` (`@Subscription`): the member that starts
 /// it, giving its responses, and its line of the schema and branch of
 /// `__gql_subscription`.
@@ -223,6 +232,9 @@ fn subscription(
         sdl_args.push(format!("{}: ${{{gql}.inputRef<{ty}>(b)}}{shown_default}", p.name));
         args.push(local);
     }
+    if let Some(asks) = crate::web_clauses::of_field(cx, id, file, at, name, f, gql) {
+        lines.push(tested(&asks, &args));
+    }
     lines.push(format!("    let events = {name}({})", args.join(", ")));
     let each = format!("{{ v -> __gql_event(s, {{ pending -> {gql}.select(v, s.fields, path, pending) }}) }}");
     if error == Ty::Never {
@@ -246,6 +258,7 @@ fn subscription(
 /// of the schema.
 fn computed_field(
     cx: &mut Cx,
+    (id, file, at): (AdtId, usize, TextRange),
     gql: &str,
     json: &str,
     name: &str,
@@ -332,8 +345,12 @@ fn computed_field(
             call
         }
     };
+    let asks = crate::web_clauses::of_field(cx, id, file, at, name, f, gql);
     let body = match &key {
         Some(k) => {
+            let test = asks.map_or(String::new(), |asks| format!(
+                "        let __asked = {asks}(parents{extra}, \"\")\n        if __asked != null {{\n            for p in at {{\n                pending.errors.add({gql}.GraphQLFailure(__asked.text, p.path))\n            }}\n            return data\n        }}\n"
+            ));
             let got = unwrap(
                 format!("{name}(parents{extra})"),
                 &format!(
@@ -341,11 +358,14 @@ fn computed_field(
                 ),
             );
             format!(
-                "        let found = {got}\n        for i in 0..<at.count {{\n            let v = found.get(parents[i].{k})\n            {}\n        }}\n",
+                "{test}        let found = {got}\n        for i in 0..<at.count {{\n            let v = found.get(parents[i].{k})\n            {}\n        }}\n",
                 place("v", "at[i]")
             )
         }
         None => {
+            let test = asks.map_or(String::new(), |asks| format!(
+                "            let __asked = {asks}(parents[i]{extra}, at[i].path)\n            if __asked != null {{\n                pending.errors.add(__asked)\n                continue\n            }}\n"
+            ));
             let got = if fallible {
                 format!(
                     "match {name}(parents[i]{extra}) {{\n                Ok(v) -> v\n                Err(e) -> {{\n                    pending.errors.add({gql}.failureOf(e, at[i].path))\n                    continue\n                }}\n            }}"
@@ -354,7 +374,7 @@ fn computed_field(
                 format!("{name}(parents[i]{extra})")
             };
             format!(
-                "        for i in 0..<at.count {{\n            let v = {got}\n            {}\n        }}\n",
+                "        for i in 0..<at.count {{\n{test}            let v = {got}\n            {}\n        }}\n",
                 place("v", "at[i]")
             )
         }

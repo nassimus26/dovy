@@ -22,6 +22,8 @@ pub class GeoWithin() : TableFunction {
     pub fun functionName(): String = "geo_within"
     pub fun functionColumns(): List<Column> = placeColumns()
 
+    pub override fun functionReads(args: List<Datum>): List<String>? = argObject(args, 0)
+
     pub fun functionRows(catalog: Catalog, kv: any Kv, args: List<Datum>): Result<List<List<Datum>>, DbError> {
         let name = functionName()
         argCount(name, args, 4, 4)?
@@ -35,6 +37,8 @@ pub class GeoWithin() : TableFunction {
 pub class GeoNearest() : TableFunction {
     pub fun functionName(): String = "geo_nearest"
     pub fun functionColumns(): List<Column> = placeColumns()
+
+    pub override fun functionReads(args: List<Datum>): List<String>? = argObject(args, 0)
 
     pub fun functionRows(catalog: Catalog, kv: any Kv, args: List<Datum>): Result<List<List<Datum>>, DbError> {
         let name = functionName()
@@ -50,6 +54,8 @@ pub class ShapesContaining() : TableFunction {
     pub fun functionName(): String = "shapes_containing"
     pub fun functionColumns(): List<Column> = [Column("id", ColumnType.Text)]
 
+    pub override fun functionReads(args: List<Datum>): List<String>? = argObject(args, 0)
+
     pub fun functionRows(catalog: Catalog, kv: any Kv, args: List<Datum>): Result<List<List<Datum>>, DbError> {
         let name = functionName()
         argCount(name, args, 3, 3)?
@@ -63,6 +69,8 @@ pub class ShapesContaining() : TableFunction {
 pub class ShapesInBox() : TableFunction {
     pub fun functionName(): String = "shapes_in_box"
     pub fun functionColumns(): List<Column> = [Column("id", ColumnType.Text)]
+
+    pub override fun functionReads(args: List<Datum>): List<String>? = argObject(args, 0)
 
     pub fun functionRows(catalog: Catalog, kv: any Kv, args: List<Datum>): Result<List<List<Datum>>, DbError> {
         let name = functionName()

@@ -40,8 +40,8 @@
   // Dark by default; the reader's choice is remembered.
   document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
 </script>
-<link rel="stylesheet" href="style.css?v=20261228grad">
-<link rel="stylesheet" href="ecosystem.css?v=20261218d6">
+<link rel="stylesheet" href="style.css?v=20261229w">
+<link rel="stylesheet" href="ecosystem.css?v=20261229za">
 <script async src="https://www.googletagmanager.com/gtm.js?id=GTM-T9MTMV98"></script>
 <script>
   window.dataLayer = window.dataLayer || [];
@@ -81,12 +81,22 @@
           <h1 class="as-h2"><span class="p-grad">Dovy-DB</span></h1>
           <p class="tagline">Every data model, one transaction, any number of nodes.</p>
           <p class="pitch">A transactional database that is relational, document, key-value, vector, geospatial, graph and time series at once, on one node, embedded in your program, or across a self-balancing cluster. Existing PostgreSQL drivers and tools connect to it as they are.</p>
+          <p class="pitch"><a href="dovy-stream.html">Dovy-Stream</a> is the messaging part of Dovy-DB: Kafka clients connect unchanged. It is built on the same storage engine and runs as a server of its own.</p>
         </div>
         <dl class="facts">
           <div><dt>Status</dt><dd><div class="poc-meter"><span class="track"><i style="width:100%"></i></span>Done</div></dd></div>
           <div><dt>Competes with</dt><dd>PostgreSQL, CockroachDB, MongoDB, SQLite</dd></div>
           <div><dt>Speaks</dt><dd>PostgreSQL wire protocol, SQL, JSON documents</dd></div>
         </dl>
+      </div>
+      <div class="product-video" id="video">
+        <h2>Dovy-DB in five minutes</h2>
+        <p>One engine for tables, documents, vectors, places, graphs and more, from a library inside your program to a cluster of machines. 5 min 42 s.</p>
+        <video data-video="dovy-db" controls playsinline preload="none" width="1920" height="1080" poster="img/dovy-db-video.webp?v=20261229f" aria-label="Dovy-DB in five minutes">
+          <source src="https://itappslab.com/videos/Dovy-DB.mp4?v=20261229f" type="video/mp4">
+          <track kind="subtitles" srclang="en" label="English" src="data/dovy-db-video.vtt?v=20261229f">
+        </video>
+        <p class="video-note">Messages inside Dovy-DB and transactions with other products come with a later version; they are not in 0.5.5.</p>
       </div>
       <ul class="caps">
         <li class="done"><strong>Seven data models, mixed</strong><span>Row and column tables, documents, key-value, vectors (HNSW), geo, graphs and time series, joined in one SQL statement and one transaction.</span></li>
@@ -138,6 +148,7 @@
         <a class="card" href="dovy-db/history.html"><strong>History</strong><span>Dovy-DB can keep every version of a table's rows: what each row held, from which commit to which, and when.</span></a>
         <a class="card" href="dovy-db/backup-and-restore.html"><strong>Backup and restore</strong><span>Backups are taken while the database runs, without stopping writers.</span></a>
         <a class="card" href="dovy-db/security.html"><strong>Security: encryption at rest</strong><span>Data can be encrypted on the disk: a whole database, a table, or one field.</span></a>
+        <a class="card" href="dovy-db/user-rights.html"><strong>Users and their rights</strong><span>Who may connect to a Dovy-DB server, and what each user may read or change, in PostgreSQL's statements.</span></a>
         <a class="card" href="dovy-db/replication.html"><strong>Replication and distribution</strong><span>Each change is copied to several machines.</span></a>
         <a class="card" href="dovy-db/sharing-tables-between-services.html"><strong>Sharing a table between services</strong><span>One service owns a table.</span></a>
         <a class="card" href="dovy-db/cross-database-replication.html"><strong>Replicating between databases</strong><span>One service often needs data that another service owns.</span></a>
@@ -175,5 +186,6 @@
 </footer>
 <script src="common.js?v=20261227code" defer></script>
 <script src="suite.js?v=20261224a" defer></script>
+<script src="video-count.js?v=20261229a" defer></script>
 </body>
 </html>

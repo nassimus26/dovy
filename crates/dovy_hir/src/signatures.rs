@@ -37,6 +37,11 @@ impl Signature {
     }
 }
 
+/// The function whose signature the type `adt` holds, if it holds one.
+pub(crate) fn function(cx: &Cx, adt: AdtId) -> Option<FuncId> {
+    cx.signatures.iter().find(|(_, s)| s.adt == adt).map(|(f, _)| *f)
+}
+
 /// The type that holds the constraints of the signature of `f`, made when
 /// its first constraint is read.
 pub(crate) fn of(cx: &mut Cx, file: usize, f: FuncId) -> AdtId {

@@ -101,8 +101,15 @@ pub class Gpu(pub rt: Objc) {
             // no reason to stop.
             let added = unsafe { rt.boo(archive, rt.sel("addRenderPipelineFunctionsWithDescriptor:error:"), desc, err.id) }
             if added != 0 {
-                let url = rt.send1(rt.cls("NSURL"), "fileURLWithPath:", rt.string(path))
-                let _ = unsafe { rt.boo(archive, rt.sel("serializeToURL:error:"), url, err.id) }
+                // Written beside its place and moved there whole: another
+                // program that starts now may be reading it.
+                let process = rt.send(rt.cls("NSProcessInfo"), "processInfo")
+                let mine = "$path.${rt.text(rt.send(process, "globallyUniqueString"))}"
+                let url = rt.send1(rt.cls("NSURL"), "fileURLWithPath:", rt.string(mine))
+                let written = unsafe { rt.boo(archive, rt.sel("serializeToURL:error:"), url, err.id) }
+                if written == 0 or fs.rename(mine, path) is Err {
+                    let _ = fs.remove(mine)
+                }
             }
         }
         rt.release(archive)

@@ -244,12 +244,13 @@ impl Marks {
 
     /// Whether what is at `p` is marked.
     fn free(&self, p: &Place, effect: Effect) -> bool {
-        self.at(p).any(|k| match effect {
-            Effect::Alloc => k.marks.no_alloc,
-            Effect::Fail => k.marks.no_fail,
-            Effect::Park => k.marks.no_suspend,
-            Effect::Count | Effect::Lock => false,
-        })
+        let mark: fn(&dovy_hir::FnMarks) -> bool = match effect {
+            Effect::Alloc => |marks| marks.no_alloc,
+            Effect::Fail => |marks| marks.no_fail,
+            Effect::Park => |marks| marks.no_suspend,
+            Effect::Count | Effect::Lock => return false,
+        };
+        self.at(p).any(|k| mark(&k.marks))
     }
 }
 
@@ -583,6 +584,8 @@ type Returned = HashMap<(FuncId, u32), Froms>;
 fn returned(program: &Program, effect: Effect) -> Returned {
     let mut out = Returned::default();
     let mut more = effect == Effect::Lock;
+    // One is read again only when more is known of a function it calls.
+    let mut news = crate::lockorder::News::new(program.functions.len());
     while more {
         more = false;
         for (i, f) in program.functions.iter().enumerate() {
@@ -595,6 +598,11 @@ fn returned(program: &Program, effect: Effect) -> Returned {
             if places.is_empty() {
                 continue;
             }
+            let last = news.look(i);
+            let called = |s: &crate::Statement| matches!(&s.kind, Stmt::Call { callee: Callee::Func(g), .. } if news.since(*g, last));
+            if last > 0 && !f.blocks.iter().flat_map(|b| &b.stmts).any(called) {
+                continue;
+            }
             let held = held(program, me, effect, &out);
             for o in places {
                 let Some(l) = held.slot(r, o) else { continue };
@@ -603,6 +611,7 @@ fn returned(program: &Program, effect: Effect) -> Returned {
                     |x: &From| matches!(x, From::Func(_) | From::Free) || matches!(x, From::Param(o, _) if *o == me);
                 if all.iter().all(seen) && all.iter().any(|x| *x != From::Free) {
                     out.insert((me, o), all.clone());
+                    news.of(i);
                     more = true;
                 }
             }
@@ -901,19 +910,32 @@ fn held(program: &Program, me: FuncId, effect: Effect, returned: &Returned) -> H
         }
     }
     let filled: HashSet<LocalId> = copies.iter().map(|(to, _)| *to).collect();
+    // A copy is made again only when what it copies has grown since.
+    let mut grown: Vec<usize> = vec![1; if copies.is_empty() { 0 } else { out.len() }];
+    let mut made: Vec<usize> = vec![0; copies.len()];
+    let mut now = 1;
     loop {
         let mut changed = false;
-        for (to, from) in &copies {
+        for ((to, from), made) in copies.iter().zip(&mut made) {
+            if grown[from.0 as usize] <= *made {
+                continue;
+            }
+            *made = now;
             // What this one, a list or a tuple holds is not known yet:
             // later, in another turn.
             if (from.0 as usize >= f.locals.len() || filled.contains(from)) && out[from.0 as usize].iter().len() == 0 {
                 continue;
             }
             let all = known(&out, *from);
-            let to = &mut out[to.0 as usize];
+            let slot = to.0 as usize;
+            let to = &mut out[slot];
             let before = to.iter().len();
             to.extend(all.iter().copied());
-            changed |= to.iter().len() != before;
+            if to.iter().len() != before {
+                changed = true;
+                now += 1;
+                grown[slot] = now;
+            }
         }
         if !changed {
             return Holds { froms: out, inside };

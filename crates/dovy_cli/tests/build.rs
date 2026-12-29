@@ -184,6 +184,38 @@ fn packages_are_directories_and_imports_name_their_declarations() {
     assert!(!stderr(&run).contains("warning"), "{}", stderr(&run));
 }
 
+/// Two packages may each extend a type of one name, or the same type with a
+/// function of one name: a file sees its own package's (chapter 3.8).
+#[test]
+fn extensions_of_one_name_in_two_packages() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let package = |by: i32, letter: &str| {
+        format!(
+            "pub class Box(pub n: Int) {{\n    pub fun go(): Int = self.times()\n}}\nextend Box {{\n    internal fun times(): Int = n * {by}\n}}\nfun String.mark(): String = \"{letter}:\" + self\npub fun marked(s: String): String = s.mark()\n"
+        )
+    };
+    write_tree(
+        root,
+        &[
+            ("dovy.toml", "[package]\nname = \"boxes\"\n"),
+            (
+                "src/main.dovy",
+                "import a\nimport b\n\nfun main() {\n    print(\"${a.Box(1).go()} ${b.Box(1).go()} ${a.marked(\"x\")} ${b.marked(\"x\")}\")\n}\n",
+            ),
+            ("src/a/box.dovy", &package(2, "a")),
+            ("src/b/box.dovy", &package(20, "b")),
+        ],
+    );
+    let run = dovy(root, &["run"]);
+    assert!(run.status.success(), "{}", stderr(&run));
+    assert_eq!(stdout(&run), "2 20 a:x b:x\n");
+    // Twice in one package is still an error.
+    write_tree(root, &[("src/b/more.dovy", "fun String.mark(): String = self\n")]);
+    let run = dovy(root, &["check"]);
+    assert!(stderr(&run).contains("`String.mark` is declared twice in this package"), "{}", stderr(&run));
+}
+
 /// A directory under `src/` named unlike a package is data when it holds
 /// no Dovy source (chapter 12.1), and an error when it does.
 #[test]
@@ -1404,7 +1436,7 @@ fn the_kafka_package_passes_its_tests() {
     let out = dovy(&root, &["test", "--group", "kafka"]);
     assert!(out.status.success(), "{}{}", stdout(&out), stderr(&out));
     let both = stdout(&out) + &stderr(&out);
-    assert!(both.contains("10 passed, 0 failed"), "{both}");
+    assert!(both.contains("12 passed, 0 failed"), "{both}");
 }
 
 /// Whether the shared library `name` (`libxgboost`) is installed where

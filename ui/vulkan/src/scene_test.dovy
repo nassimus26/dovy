@@ -6,7 +6,7 @@
 
 import fs
 import os
-import ui.{Color, Op, Rect, Image, Scene3D, SceneMesh, SceneLight, SceneShading}
+import ui.{Color, Op, Rect, Image, Scene3D, SceneEnvironment, SceneMesh, SceneLight, SceneShading}
 
 // A perspective projection, OpenGL's, by columns.
 fun perspective(fovY: f64, aspect: f64, near: f64, far: f64): List<f32> {
@@ -181,6 +181,97 @@ test "a textured mesh is painted on Vulkan as the reference rasterizer paints it
     }
     assert differ * 200 <= a.count, "$differ channels differ by more than 3 (largest $worst)"
     t.close()
+    r.close()
+    gpu.close()
+}
+
+// The GPU's drawing of `ops`, `w` by `h` pixels.
+fun sceneDrawing(gpu: Gpu, r: Renderer, ops: List<Op>, w: Int, h: Int): Image {
+    let t = Target.open(gpu, w, h).ok() ?? fail("no target")
+    match r.draw(t, ops, 1) {
+        Ok(_)  -> {}
+        Err(e) -> fail("draw failed: ${e.show()}")
+    }
+    let img = t.read().ok() ?? fail("read failed")
+    t.close()
+    return img
+}
+
+// Fails unless at most one channel in a thousand differs by more than 3
+// levels from the reference rasterizer's drawing.
+fun assertAsReference(gpu: Gpu, r: Renderer, what: String, ops: List<Op>, w: Int, h: Int) {
+    let a = sceneDrawing(gpu, r, ops, w, h).rgba()
+    let b = Image.drawing(w, h, ops).rgba()
+    assert(a.count == b.count)
+    var differ = 0
+    var worst = 0
+    for i in 0..<a.count {
+        let d = Int(a[i]) - Int(b[i])
+        let ad = if d < 0 then -d else d
+        worst = max(worst, ad)
+        if ad > 3 {
+            differ += 1
+        }
+    }
+    print("$what: $differ channels differ by more than 3 levels (of ${a.count}), worst $worst")
+    assert differ * 1000 <= a.count, "$what: $differ channels differ by more than 3 (largest $worst)"
+}
+
+// Surroundings of two levels, blue above and sand below, with their light.
+fun surroundings(): SceneEnvironment {
+    var px: List<u8> = []
+    for y in 0..<16 {
+        for x in 0..<16 {
+            let above = y % 8 < 4
+            px.add(u8(if above then 60 + x * 4 else 200))
+            px.add(u8(if above then 120 else 170))
+            px.add(u8(if above then 230 else 90 + x * 3))
+            px.add(255)
+        }
+    }
+    var light = List<f32>.generate(27) { _ -> f32(0) }
+    light[0] = 1.6
+    light[1] = 1.8
+    light[2] = 2
+    light[3] = 0.3
+    light[4] = 0.4
+    light[5] = 0.7
+    return SceneEnvironment(light, Image.fromRgba(16, 16, px), 2, intensity = 0.9)
+}
+
+test "surroundings, point lights, hidden back faces, clips and what is drawn over a scene are the reference rasterizer's" {
+    let gpu = gpuOrSkip() ?? return Ok(())
+    let r = Renderer.open(gpu).ok() ?? fail("no renderer")
+    let view = viewOf(0.6, 0.35, 4)
+    let lamp = SceneLight([0, 0, 1], [4, 3, 2], position = [0.5, 0.8, -2.6], range = 6)
+    let base = Scene3D(
+        crossing(view), perspective(0.8, 140.0 / 100, 0.1, 50),
+        lights = [SceneLight([-0.4, 0.6, 0.7], [0.9, 0.9, 0.9]), lamp],
+        background = Color(240, 242, 245, 255),
+    )
+    let env = surroundings()
+    let at = Rect(10, 10, 140, 100)
+    assertAsReference(gpu, r, "a point light", [Op.Scene(at, base)], 160, 120)
+    assertAsReference(gpu, r, "light from the surroundings", [Op.Scene(at, base.copy(environment = env))], 160, 120)
+    assertAsReference(gpu, r, "the surroundings behind", [Op.Scene(at, base.copy(environment = env, showEnvironment = true))], 160, 120)
+    assertAsReference(gpu, r, "the surroundings on matt surfaces", [Op.Scene(at, base.copy(environment = env, shading = SceneShading.Lambert))], 160, 120)
+    assertAsReference(gpu, r, "back faces hidden", [Op.Scene(at, base.copy(cullBackFaces = true))], 160, 120)
+    assertAsReference(gpu, r, "one sample a pixel", [Op.Scene(at, base.copy(samples = 1))], 160, 120)
+    // Two scenes of two sizes, clipped, with operations before, between
+    // and over them.
+    let ops = [
+        Op.Fill(Rect(0, 0, 220, 160), Color(230, 240, 250, 255)),
+        Op.Clip(Rect(20, 16, 90, 70)),
+        Op.Scene(at, base),
+        Op.Unclip,
+        Op.Fill(Rect(30, 30, 40, 20), Color(200, 30, 30, 160)),
+        Op.Scene(Rect(120, 70, 90, 80), base.copy(shading = SceneShading.Lambert)),
+        Op.Fill(Rect(140, 90, 60, 12), Color(20, 90, 40, 255)),
+        Op.Glyphs(30, 120, "over and under", 14, Color(0, 0, 0, 255)),
+    ]
+    assertAsReference(gpu, r, "two scenes among other drawing", ops, 220, 160)
+    // The same renderer without a scene draws as before.
+    assertAsReference(gpu, r, "no scene", [Op.Fill(Rect(5, 5, 40, 20), Color(30, 90, 200, 255))], 60, 40)
     r.close()
     gpu.close()
 }

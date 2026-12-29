@@ -458,6 +458,18 @@ pub(crate) fn is_op_part(decl: &SyntaxNode) -> bool {
     annotated(decl, "Op") || annotated(decl, "OpImpl") || annotated(decl, "OpGrad")
 }
 
+/// Whether `decl` is an `@Op`.
+pub(crate) fn is_op(decl: &SyntaxNode) -> bool {
+    annotated(decl, "Op")
+}
+
+/// The kernel that `decl` is a variant of, or the operation it implements
+/// or derives.
+pub(crate) fn stands_for(decl: &SyntaxNode) -> Option<String> {
+    let of = |ann, key| annotation_args(decl, ann).into_iter().find(|a| a.0 == key).map(|a| a.1);
+    of("Kernel", "variantOf").or_else(|| of("OpImpl", "of")).or_else(|| of("OpGrad", "of")).filter(|n| !n.is_empty())
+}
+
 /// Whether the file of `decl` needs `gpu` as `__gpu`: a kernel or an
 /// operation's.
 pub(crate) fn uses_gpu(decl: &SyntaxNode) -> bool {

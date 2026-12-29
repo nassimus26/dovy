@@ -41,7 +41,7 @@
   // Dark by default; the reader's choice is remembered.
   document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
 </script>
-<link rel="stylesheet" href="style.css?v=20261228grad">
+<link rel="stylesheet" href="style.css?v=20261229w">
 <script async src="https://www.googletagmanager.com/gtm.js?id=GTM-T9MTMV98"></script>
 <script>
   window.dataLayer = window.dataLayer || [];
@@ -83,7 +83,7 @@
       <h1 class="as-h2">Dovy instead of PHP on shared hosting</h1>
       <p class="section-lead">Dovy runs your website's pages like PHP does, on the same cheap hosting, but the most common ways sites get hacked simply do not work.</p>
       <figure class="vs-video" id="full_video" aria-label="Dovy presentation video">
-        <video controls playsinline preload="none" width="1920" height="1080" poster="videos/presentation.webp" aria-label="Dovy presentation">
+        <video data-video="dovy" controls playsinline preload="none" width="1920" height="1080" poster="videos/presentation.webp" aria-label="Dovy presentation">
           <source src="videos/presentation.mp4?v=20261228c" type="video/mp4">
         </video>
         <figcaption>
@@ -275,5 +275,6 @@ SetHandler cgi-script</code></pre>
 <script src="common.js?v=20261227code" defer></script>
 <script src="app.js?v=20261229charts" defer></script>
 <script src="code-hints.js?v=20261216a" defer></script>
+<script src="video-count.js?v=20261229a" defer></script>
 </body>
 </html>

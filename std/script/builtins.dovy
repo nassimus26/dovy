@@ -9,8 +9,6 @@
 import fs
 import json
 import json.{JsonValue}
-import crypto
-import crypto.legacy
 import time.{Instant, ZonedDateTime, DateTime, Date, Time, TimeZone}
 
 // The prelude functions a script may call, with how many arguments each
@@ -89,11 +87,11 @@ internal fun callBuiltin(
 ): Result<ScriptValue, Halt> {
     match name {
         "print"       -> {
-            it.output("${showValue(args[0], false)}\n")?
+            it.output("${it.text(args[0])?}\n")?
             return Ok(NULL)
         }
         "printError"  -> {
-            let text = showValue(args[0], false)
+            let text = it.text(args[0])?
             it.run.outBytes += text.byteCount
             if it.run.outBytes > it.cfg.limits.output {
                 return Err(
@@ -141,21 +139,21 @@ internal fun callBuiltin(
         "sleep"       -> {
             let n = durationNanos(args[0]) ?? return Err(it.bug("`sleep` takes a Duration, such as `50ms`"))
             if n > 0 {
-                if __monotonicNanos() + n > it.deadline {
+                if n > it.deadline - __monotonicNanos() {
                     return Err(it.limit(LimitKind.Time, "the script would sleep past its time limit (${showDuration(it.cfg.limits.time)})"))
                 }
                 sleep(Duration(n))
             }
             return Ok(NULL)
         }
-        "fail"        -> return Err(it.bug(showValue(args[0], false)))
+        "fail"        -> return Err(it.bug(it.text(args[0])?))
         "require"     -> {
             if args.isEmpty {
                 return Err(it.bug("`require` needs a condition"))
             }
             let ok = args[0].asBool() ?? return Err(it.bug("`require` needs a Bool"))
             if not ok {
-                let msg = if args.count > 1 { showValue(args[1], false) } else { "requirement failed" }
+                let msg = if args.count > 1 { it.text(args[1])? } else { "requirement failed" }
                 return Err(it.bug(msg))
             }
             return Ok(NULL)
@@ -208,8 +206,8 @@ internal fun property(it: Interp, v: ScriptValue, name: String, line: Int): Resu
             else    -> {}
         }
         Span(s, e, st)       -> match name {
-            "count"   -> return Ok(ScriptValue.Integer(spanCount(s, e, st)))
-            "isEmpty" -> return Ok(ScriptValue.Bool(spanCount(s, e, st) == 0))
+            "count"   -> return Ok(ScriptValue.Integer(spanCount(it, s, e, st)?))
+            "isEmpty" -> return Ok(ScriptValue.Bool(e <= s))
             else      -> {}
         }
         Variant(t, n, _, vs) -> {
@@ -231,17 +229,23 @@ internal fun property(it: Interp, v: ScriptValue, name: String, line: Int): Resu
     return Err(it.bug("${describeValue(v)} has no property `$name`"))
 }
 
-fun spanCount(s: Int, e: Int, st: Int): Int = if e <= s { 0 } else { (e - s + st - 1) / st }
+fun spanCount(it: Interp, s: Int, e: Int, st: Int): Result<Int, Halt> {
+    if e <= s {
+        return Ok(0)
+    }
+    let n = e.checkedSub(s) ?? return Err(it.bug("integer overflow: the count of the range $s..<$e"))
+    return Ok((n - 1) / st + 1)
+}
 
 fun spanList(it: Interp, s: Int, e: Int, st: Int): Result<List<ScriptValue>, Halt> {
-    let n = spanCount(s, e, st)
-    it.charge(16 * n)?
+    let n = spanCount(it, s, e, st)?
+    it.charge(n.saturatingMul(16))?
     var out: List<ScriptValue> = List()
     out.reserve(n)
     var i = s
     while i < e {
         out.add(ScriptValue.Integer(i))
-        i += st
+        i = i.checkedAdd(st) ?? break
     }
     return Ok(out)
 }
@@ -276,7 +280,7 @@ internal fun strList(it: Interp, items: List<String>): Result<ScriptValue, Halt>
 
 internal fun callMethod(it: Interp, v: ScriptValue, name: String, args: List<ScriptValue>, line: Int): Result<ScriptValue, Halt> {
     if name == "show" and args.isEmpty {
-        return Ok(ScriptValue.Str(showValue(v, false)))
+        return charged(it, it.text(v)?)
     }
     match v {
         Str(s)               -> return stringMethod(it, s, name, args)
@@ -285,7 +289,10 @@ internal fun callMethod(it: Interp, v: ScriptValue, name: String, args: List<Scr
                 let r = (0).checkedSub(n) ?? return Err(it.bug("integer overflow: abs of $n"))
                 return Ok(ScriptValue.Integer(if n < 0 { r } else { n }))
             }
-            "coerceIn" -> return callBuiltin(it, "clamp", [v, args[0], args[1]], [], line)
+            "coerceIn" -> {
+                want(it, args, 2, name)?
+                return callBuiltin(it, "clamp", [v, args[0], args[1]], [], line)
+            }
             else       -> {}
         }
         Number(x)            -> match name {
@@ -306,9 +313,10 @@ internal fun callMethod(it: Interp, v: ScriptValue, name: String, args: List<Scr
                 if k <= 0 {
                     return Err(it.bug("a range's step must be positive"))
                 }
-                return Ok(ScriptValue.Span(s, e, st * k))
+                return Ok(ScriptValue.Span(s, e, st.saturatingMul(k)))
             }
             if name == "contains" {
+                want(it, args, 1, name)?
                 return Ok(ScriptValue.Bool(it.contains(v, args[0], line)?))
             }
             if e == MAX_INT {
@@ -340,6 +348,7 @@ internal fun callMethod(it: Interp, v: ScriptValue, name: String, args: List<Scr
                 return Ok(ScriptValue.list(out))
             }
             "forEach"     -> {
+                want(it, args, 1, name)?
                 for (k, x) in m.entries {
                     _ = it.callValue(args[0], [keyValue(k), shareValue(x)])?
                 }
@@ -366,12 +375,13 @@ internal fun callMethod(it: Interp, v: ScriptValue, name: String, args: List<Scr
 }
 
 internal fun stringMethod(it: Interp, s: String, name: String, args: List<ScriptValue>): Result<ScriptValue, Halt> {
+    it.work(s.byteCount >> 6)?
     match name {
         "upper"     -> return charged(it, s.upper())
         "lower"     -> return charged(it, s.lower())
-        "trim"      -> return Ok(ScriptValue.Str(s.trim()))
-        "trimStart" -> return Ok(ScriptValue.Str(s.trimStart()))
-        "trimEnd"   -> return Ok(ScriptValue.Str(s.trimEnd()))
+        "trim"      -> return charged(it, s.trim())
+        "trimStart" -> return charged(it, s.trimStart())
+        "trimEnd"   -> return charged(it, s.trimEnd())
         "reversed"  -> return charged(it, s.reversed())
         "charCount" -> return Ok(ScriptValue.Integer(s.charCount()))
         "toInt"     -> {
@@ -382,8 +392,12 @@ internal fun stringMethod(it: Interp, s: String, name: String, args: List<Script
             let x = s.trim().toFloat()
             return Ok(if x == null { NULL } else { ScriptValue.Number(x) })
         }
-        "lines"     -> return strList(it, s.lines())
+        "lines"     -> {
+            it.room((occurrences(s, "\n") + 1).saturatingMul(32))?
+            return strList(it, s.lines())
+        }
         "chars"     -> {
+            it.room(s.charCount().saturatingMul(32))?
             var parts: List<String> = []
             for c in s.chars() {
                 parts.add("$c")
@@ -395,21 +409,25 @@ internal fun stringMethod(it: Interp, s: String, name: String, args: List<Script
     if args.count == 1 {
         let a = args[0]
         match name {
-            "split"              -> return strList(it, s.split(strArg(it, a, "the separator")?))
+            "split"              -> {
+                let sep = strArg(it, a, "the separator")?
+                it.room((if sep.isEmpty { s.byteCount } else { occurrences(s, sep) }).saturatingMul(32))?
+                return strList(it, s.split(sep))
+            }
             "contains"           -> return Ok(ScriptValue.Bool(s.contains(strArg(it, a, "the text")?)))
             "startsWith"         -> return Ok(ScriptValue.Bool(s.startsWith(strArg(it, a, "the prefix")?)))
             "endsWith"           -> return Ok(ScriptValue.Bool(s.endsWith(strArg(it, a, "the suffix")?)))
             "equalsIgnoringCase" -> return Ok(ScriptValue.Bool(s.equalsIgnoringCase(strArg(it, a, "the text")?)))
-            "take"               -> return Ok(ScriptValue.Str(s.take(intArg(it, a, "the count")?)))
-            "drop"               -> return Ok(ScriptValue.Str(s.drop(intArg(it, a, "the count")?)))
-            "takeLast"           -> return Ok(ScriptValue.Str(s.takeLast(intArg(it, a, "the count")?)))
-            "dropLast"           -> return Ok(ScriptValue.Str(s.dropLast(intArg(it, a, "the count")?)))
+            "take"               -> return charged(it, s.take(max(intArg(it, a, "the count")?, 0)))
+            "drop"               -> return charged(it, s.drop(max(intArg(it, a, "the count")?, 0)))
+            "takeLast"           -> return charged(it, s.takeLast(max(intArg(it, a, "the count")?, 0)))
+            "dropLast"           -> return charged(it, s.dropLast(max(intArg(it, a, "the count")?, 0)))
             "repeat"             -> {
                 let n = intArg(it, a, "the count")?
                 if n < 0 {
                     return Err(it.bug("`repeat` needs a count of 0 or more"))
                 }
-                it.charge(s.byteCount * n)?
+                it.charge(s.byteCount.saturatingMul(n))?
                 return Ok(ScriptValue.Str(s.repeat(n)))
             }
             "indexOf"            -> {
@@ -435,12 +453,25 @@ internal fun stringMethod(it: Interp, s: String, name: String, args: List<Script
         if old.isEmpty {
             return Err(it.bug("`replace` needs text to look for"))
         }
+        it.room(s.byteCount + occurrences(s, old).saturatingMul(new.byteCount))?
         return charged(it, s.replace(old, new))
     }
     if name == "substring" or name == "slice" {
         return Err(it.bug("strings have no index in Dovy: use `take`, `drop`, `split` or `indexOf`"))
     }
     return Err(it.bug("a String has no method `$name` taking ${args.count} arguments"))
+}
+
+// How many times `part`, which is not empty, is in `s`.
+fun occurrences(s: String, part: String): Int {
+    var n = 0
+    var at = s.indexOf(part)
+    while true {
+        let i = at ?? return n
+        n += 1
+        at = s.indexOf(part, StrIndex(i.byte + part.byteCount))
+    }
+    return n
 }
 
 fun charged(it: Interp, s: String): Result<ScriptValue, Halt> {
@@ -450,6 +481,7 @@ fun charged(it: Interp, s: String): Result<ScriptValue, Halt> {
 
 // The order of `keys`, which must all be Ints, all f64 or all Strings.
 internal fun sortOrder(it: Interp, keys: List<ScriptValue>): Result<List<Int>, Halt> {
+    it.room(keys.count.saturatingMul(16))?
     var idx: List<Int> = List()
     for i in 0..<keys.count {
         idx.add(i)
@@ -481,11 +513,13 @@ internal fun sortOrder(it: Interp, keys: List<ScriptValue>): Result<List<Int>, H
 }
 
 internal fun listMethod(it: Interp, items: List<ScriptValue>, name: String, args: List<ScriptValue>, line: Int): Result<ScriptValue, Halt> {
+    it.work(items.count)?
     match name {
         "contains"                    -> {
             want(it, args, 1, name)?
+            let weight = it.weightOf(args[0])?
             for x in items {
-                if sameValue(x, args[0]) {
+                if it.sameAs(x, args[0], weight)? {
                     return Ok(ScriptValue.Bool(true))
                 }
             }
@@ -493,8 +527,9 @@ internal fun listMethod(it: Interp, items: List<ScriptValue>, name: String, args
         }
         "indexOf"                     -> {
             want(it, args, 1, name)?
+            let weight = it.weightOf(args[0])?
             for i in 0..<items.count {
-                if sameValue(items[i], args[0]) {
+                if it.sameAs(items[i], args[0], weight)? {
                     return Ok(ScriptValue.Integer(i))
                 }
             }
@@ -616,11 +651,13 @@ internal fun listMethod(it: Interp, items: List<ScriptValue>, name: String, args
             return Ok(best)
         }
         "sorted" | "sortedDescending" -> {
+            it.charge(16 * items.count)?
             let order = sortOrder(it, items)?
             return Ok(ScriptValue.list(arrange(items, order, name == "sortedDescending")))
         }
         "sortedBy"                    -> {
             want(it, args, 1, name)?
+            it.charge(16 * items.count)?
             var keys: List<ScriptValue> = List()
             for x in items {
                 keys.add(it.callValue(args[0], [x])?)
@@ -628,13 +665,20 @@ internal fun listMethod(it: Interp, items: List<ScriptValue>, name: String, args
             let order = sortOrder(it, keys)?
             return Ok(ScriptValue.list(arrange(items, order, false)))
         }
-        "reversed"                    -> return Ok(ScriptValue.list(items.reversed()))
+        "reversed"                    -> {
+            it.charge(16 * items.count)?
+            return Ok(ScriptValue.list(items.reversed()))
+        }
         "take"                        -> {
+            want(it, args, 1, name)?
             let n = intArg(it, args[0], "the count")?
+            it.charge(16 * clamp(n, 0, items.count))?
             return Ok(ScriptValue.list(items.take(max(n, 0))))
         }
         "drop"                        -> {
+            want(it, args, 1, name)?
             let n = intArg(it, args[0], "the count")?
+            it.charge(16 * (items.count - clamp(n, 0, items.count)))?
             return Ok(ScriptValue.list(items.drop(max(n, 0))))
         }
         "join"                        -> {
@@ -646,7 +690,9 @@ internal fun listMethod(it: Interp, items: List<ScriptValue>, name: String, args
                     sb.append(sep)
                 }
                 first = false
-                sb.append(showValue(x, false))
+                let t = it.text(x)?
+                it.room(sb.byteCount + t.byteCount + sep.byteCount)?
+                sb.append(t)
             }
             return charged(it, sb.build())
         }
@@ -654,8 +700,10 @@ internal fun listMethod(it: Interp, items: List<ScriptValue>, name: String, args
             var out: List<ScriptValue> = []
             for x in items {
                 var seen = false
+                it.work(out.count)?
+                let weight = it.weightOf(x)?
                 for y in out {
-                    if sameValue(x, y) {
+                    if it.sameAs(y, x, weight)? {
                         seen = true
                         break
                     }
@@ -664,6 +712,7 @@ internal fun listMethod(it: Interp, items: List<ScriptValue>, name: String, args
                     out.add(x)
                 }
             }
+            it.charge(16 * out.count)?
             return Ok(ScriptValue.list(out))
         }
         "groupBy"                     -> {
@@ -685,6 +734,7 @@ internal fun listMethod(it: Interp, items: List<ScriptValue>, name: String, args
         }
         "toList"                      -> return Ok(ScriptValue.list(items))
         "get"                         -> {
+            want(it, args, 1, name)?
             let i = intArg(it, args[0], "the index")?
             return Ok(if i >= 0 and i < items.count { items[i] } else { NULL })
         }
@@ -715,6 +765,10 @@ fun truth(it: Interp, v: ScriptValue, what: String): Result<Bool, Halt> {
 
 // The methods that change a list, on its own box.
 internal fun mutateList(it: Interp, l: ScriptList, name: String, args: List<ScriptValue>, line: Int): Result<ScriptValue, Halt> {
+    if name != "add" and name != "set" and name != "removeLast" {
+        // What moves or reads the elements.
+        it.work(l.items.count >> 3)?
+    }
     match name {
         "add"        -> {
             want(it, args, 1, name)?
@@ -755,8 +809,9 @@ internal fun mutateList(it: Interp, l: ScriptList, name: String, args: List<Scri
         }
         "remove"     -> {
             want(it, args, 1, name)?
+            let weight = it.weightOf(args[0])?
             for i in 0..<l.items.count {
-                if sameValue(l.items[i], args[0]) {
+                if it.sameAs(l.items[i], args[0], weight)? {
                     _ = l.items.removeAt(i)
                     return Ok(ScriptValue.Bool(true))
                 }
@@ -847,6 +902,24 @@ internal fun callPackage(it: Interp, pkg: String, name: String, args: List<Scrip
     }
 }
 
+// Calls the function `name` of a handle, whose object the host has.
+internal fun callHandle(it: Interp, v: ScriptValue, name: String, args: List<ScriptValue>, line: Int): Result<ScriptValue, Halt> {
+    let t = v.typeName
+    for (_, api) in it.cfg.apis {
+        let hf = api.functions["$t.$name"] ?? continue
+        if args.count != hf.types.count - 1 {
+            return Err(it.bug("`$t.$name` takes ${plural(hf.types.count - 1, "argument")}, not ${args.count}"))
+        }
+        var all: List<ScriptValue> = [v]
+        all.addAll(args)
+        return callHost(it, api, hf, all, line)
+    }
+    if name == "show" and args.isEmpty {
+        return Ok(ScriptValue.Str(t))
+    }
+    return Err(it.bug("`$t` has no function `$name`"))
+}
+
 // Calls the host: the arguments are checked against the function's
 // declared types, and a failure of the host becomes the script's failure.
 internal fun callHost(it: Interp, api: ScriptApi, hf: HostFunction, args: List<ScriptValue>, line: Int): Result<ScriptValue, Halt> {
@@ -858,10 +931,14 @@ internal fun callHost(it: Interp, api: ScriptApi, hf: HostFunction, args: List<S
         let c = it.coerce(args[i], hf.types[i], deep = true) ?? {
             return Err(it.bug("`${api.name}.${hf.name}` takes `${hf.params[i]}`, not ${describeValue(args[i])}"))
         }
+        it.walkable(c)?
         checked.add(c)
     }
     let call = HostCall(checked, it.run, it.prog.name, line)
-    match hf.call(call) {
+    it.inHost = true
+    let answer = hf.call(call)
+    it.inHost = false
+    match answer {
         Ok(v)  -> return Ok(v)
         Err(e) -> return Err(it.bug("`${api.name}.${hf.name}` failed: $e"))
     }
@@ -880,8 +957,10 @@ internal fun mathCall(it: Interp, name: String, args: List<ScriptValue>): Result
             if hi < lo {
                 return Err(it.bug("`randomInt` needs low <= high"))
             }
-            let span = hi - lo + 1
-            return Ok(ScriptValue.Integer(lo + it.nextRandom() % span))
+            // The span may take all 64 bits: 0 then.
+            let span = u64.wrapping(hi.wrappingSub(lo)).wrappingAdd(1)
+            let r = it.nextRandom()
+            return Ok(ScriptValue.Integer(if span == 0 { r } else { lo.wrappingAdd(Int.wrapping(u64(r) % span)) }))
         }
         "abs"       -> {
             match args[0] {
@@ -917,7 +996,7 @@ internal fun textCall(it: Interp, name: String, args: List<ScriptValue>): Result
             if n < 1 or n > 1024 {
                 return Err(it.bug("`randomToken` takes 1 to 1024 bytes, not $n"))
             }
-            return charged(it, crypto.random(n).hex().lower())
+            return charged(it, randomBytes(n).hex().lower())
         }
         else           -> {}
     }
@@ -925,38 +1004,52 @@ internal fun textCall(it: Interp, name: String, args: List<ScriptValue>): Result
         return Err(it.bug("`text.$name` needs at least one argument"))
     }
     let s = strArg(it, args[0], "the text")?
+    it.work(s.byteCount >> 4)?
     match name {
-        "escapeHtml"     -> return charged(it, escapeHtml(s))
-        "urlEncode"      -> return charged(it, urlEncode(s))
-        "urlDecode"      -> return charged(it, urlDecode(s))
-        "isBlank"        -> return Ok(ScriptValue.Bool(s.isBlank))
-        "format"         -> return charged(it, formatText(it, s, args.drop(1))?)
-        "stripTags"      -> return charged(it, stripTags(s))
-        "newlinesToBr"   -> return charged(it, newlinesToBr(s))
-        "slug"           -> return charged(it, slug(s))
-        "base64Encode"   -> return charged(it, s.bytes().base64())
-        "base64Decode"   -> {
+        "escapeHtml"                                                           -> return charged(it, escapeHtml(s))
+        "urlEncode"                                                            -> return charged(it, urlEncode(s))
+        "urlDecode"                                                            -> return charged(it, urlDecode(s))
+        "isBlank"                                                              -> return Ok(ScriptValue.Bool(s.isBlank))
+        "format"                                                               -> return charged(it, formatText(it, s, args.drop(1))?)
+        "stripTags"                                                            -> return charged(it, stripTags(s))
+        "newlinesToBr"                                                         -> return charged(it, newlinesToBr(s))
+        "slug"                                                                 -> return charged(it, slug(s))
+        "base64Encode"                                                         -> return charged(it, s.bytes().base64())
+        "base64Decode"                                                         -> {
             let b = Bytes.fromBase64(s.trim()) ?? return Ok(NULL)
             let t = b.decodeUtf8() ?? return Ok(NULL)
             return charged(it, t)
         }
-        "sha256"         -> return charged(it, crypto.sha256(s.bytes()).hex().lower())
-        "sha1"           -> return charged(it, legacy.sha1(s.bytes()).hex().lower())
-        "md5"            -> return charged(it, legacy.md5(s.bytes()).hex().lower())
-        "hmacSha256"     -> {
+        "sha256"                                                               -> return charged(it, sha256(s.bytes()).hex().lower())
+        "sha1"                                                                 -> return charged(it, sha1(s.bytes()).hex().lower())
+        "md5"                                                                  -> return charged(it, md5(s.bytes()).hex().lower())
+        "hmacSha256"                                                           -> {
             let key = strArg(it, args[1], "the key")?
-            return charged(it, crypto.hmac(key.bytes(), s.bytes()).hex().lower())
+            return charged(it, hmacSha256(key.bytes(), s.bytes()).hex().lower())
         }
         "search" | "searchAll" | "isMatch" | "replacePattern" | "splitPattern" -> {
             return patternCall(it, name, s, args)
         }
-        else             -> return Err(it.bug("`text` has no function `$name`"))
+        else                                                                   -> return Err(it.bug("`text` has no function `$name`"))
     }
 }
 
 // ---- Patterns (regular expressions) ----
 
+// The longest pattern, in bytes, and the most groups in one. Reading a
+// pattern calls itself for each `|` and, with more of the stack, for each
+// group inside another: a longer one could fill the stack.
+const MOST_PATTERN: Int = 20000
+const MOST_GROUPS: Int = 500
+
 fun compilePattern(it: Interp, pattern: String): Result<Regex, Halt> {
+    if pattern.byteCount > MOST_PATTERN {
+        return Err(it.bug("a pattern has at most $MOST_PATTERN bytes, not ${pattern.byteCount}"))
+    }
+    let groups = occurrences(pattern, "(")
+    if groups > MOST_GROUPS {
+        return Err(it.bug("a pattern has at most $MOST_GROUPS groups, not $groups"))
+    }
     match Regex.parse(pattern) {
         Ok(r)  -> return Ok(r)
         Err(e) -> return Err(it.bug(e.message))
@@ -975,6 +1068,33 @@ fun matchGroups(it: Interp, m: RegexMatch): Result<ScriptValue, Halt> {
     return Ok(ScriptValue.list(out))
 }
 
+// Every match of `re` in `s`, as `findAll`, stopped by the call's limits
+// when the text is long.
+fun matchesOf(it: Interp, re: Regex, s: String): Result<List<RegexMatch>, Halt> {
+    if s.byteCount <= SHORT_TEXT {
+        return Ok(re.findAll(s))
+    }
+    var out: List<RegexMatch> = []
+    var at = 0
+    while at <= s.byteCount {
+        let m = re.find(s, StrIndex(at)) ?? break
+        out.add(m)
+        it.work(64 + ((m.end.byte - at) >> 4))?
+        it.room(out.count * 64)?
+        // An empty match moves on by one character.
+        at = m.end.byte
+        if m.start == m.end {
+            at += 1
+            while at < s.byteCount and s.__byte(at) >= 0x80 and s.__byte(at) < 0xC0 {
+                at += 1
+            }
+        }
+    }
+    return Ok(out)
+}
+
+const SHORT_TEXT: Int = 262144
+
 fun patternCall(it: Interp, name: String, s: String, args: List<ScriptValue>): Result<ScriptValue, Halt> {
     let re = compilePattern(it, strArg(it, args[1], "the pattern")?)?
     // Matching costs time in proportion to the text: charge it up front.
@@ -987,13 +1107,37 @@ fun patternCall(it: Interp, name: String, s: String, args: List<ScriptValue>): R
         }
         "searchAll"      -> {
             var out: List<ScriptValue> = List()
-            for m in re.findAll(s) {
+            for m in matchesOf(it, re, s)? {
                 out.add(matchGroups(it, m)?)
             }
             return Ok(ScriptValue.list(out))
         }
-        "replacePattern" -> return charged(it, re.replace(s, strArg(it, args[2], "the replacement")?))
-        "splitPattern"   -> return strList(it, re.split(s))
+        "replacePattern" -> {
+            let with = strArg(it, args[2], "the replacement")?
+            // What it may grow to: the replacement at each match, with the
+            // whole of its longest group for each `$` in it.
+            let refs = occurrences(with, "\$")
+            var grown = s.byteCount
+            if with.byteCount > 16 or refs > 0 or s.byteCount > SHORT_TEXT {
+                for m in matchesOf(it, re, s)? {
+                    var longest = 0
+                    if refs > 0 {
+                        for i in 0..m.groupCount {
+                            longest = max(longest, (m.group(i) ?? "").byteCount)
+                        }
+                    }
+                    grown = grown.saturatingAdd(with.byteCount + refs.saturatingMul(longest))
+                    it.room(grown)?
+                }
+            }
+            return charged(it, re.replace(s, with))
+        }
+        "splitPattern"   -> {
+            if s.byteCount > SHORT_TEXT {
+                _ = matchesOf(it, re, s)?
+            }
+            return strList(it, re.split(s))
+        }
         else             -> return Err(it.bug("`text` has no function `$name`"))
     }
 }
@@ -1044,7 +1188,7 @@ internal fun formatText(it: Interp, fmt: String, values: List<ScriptValue>): Res
         }
         var width = 0
         while i < cs.count and cs[i] >= '0' and cs[i] <= '9' {
-            width = width * 10 + (Int(cs[i]) - 48)
+            width = min(width * 10 + (Int(cs[i]) - 48), 10000)
             i += 1
         }
         var precision = -1
@@ -1052,7 +1196,7 @@ internal fun formatText(it: Interp, fmt: String, values: List<ScriptValue>): Res
             i += 1
             precision = 0
             while i < cs.count and cs[i] >= '0' and cs[i] <= '9' {
-                precision = precision * 10 + (Int(cs[i]) - 48)
+                precision = min(precision * 10 + (Int(cs[i]) - 48), 10000)
                 i += 1
             }
         }
@@ -1072,26 +1216,26 @@ internal fun formatText(it: Interp, fmt: String, values: List<ScriptValue>): Res
         var body = ""
         var numeric = true
         match kind {
-            's'                       -> {
+            's'                   -> {
                 numeric = false
-                body = showValue(v, false)
+                body = it.text(v)?
                 if precision >= 0 {
                     body = takeChars(body, precision)
                 }
             }
-            'd'                       -> {
-                let n = v.asInt() ?? Int((num(it, v)?).trunc())
+            'd'                   -> {
+                let n = v.asInt() ?? wholeOf(it, num(it, v)?)?
                 body = signed("$n", n >= 0 and plus)
             }
-            'f' | 'F'                 -> {
+            'f' | 'F'             -> {
                 let x = num(it, v)?
                 body = signed(fixedText(x, if precision < 0 { 6 } else { precision }), x >= 0.0 and plus)
             }
-            'e' | 'E'                 -> {
+            'e' | 'E'             -> {
                 let x = num(it, v)?
                 body = signed(scientificText(x, if precision < 0 { 6 } else { precision }, kind == 'E'), x >= 0.0 and plus)
             }
-            'x' | 'X' | 'o' | 'b'     -> {
+            'x' | 'X' | 'o' | 'b' -> {
                 let n = intArg(it, v, "a `%$kind` value")?
                 let base = match kind {
                     'o'  -> 8
@@ -1103,12 +1247,12 @@ internal fun formatText(it: Interp, fmt: String, values: List<ScriptValue>): Res
                     body = body.upper()
                 }
             }
-            'c'                       -> {
+            'c'                   -> {
                 numeric = false
                 let n = intArg(it, v, "a `%c` value")?
                 body = if (n >= 0 and n < 0xD800) or (n > 0xDFFF and n <= 0x10FFFF) { "${Char(n)}" } else { "?" }
             }
-            else                      -> return Err(it.bug("`text.format`: `%$kind` is not a field (use %s %d %f %e %x %X %o %b %c or %%)"))
+            else                  -> return Err(it.bug("`text.format`: `%$kind` is not a field (use %s %d %f %e %x %X %o %b %c or %%)"))
         }
         let len = body.charCount()
         if len < width {
@@ -1133,8 +1277,17 @@ internal fun formatText(it: Interp, fmt: String, values: List<ScriptValue>): Res
             sb.append(body)
         }
         it.charge(body.byteCount + width)?
+        it.room(sb.byteCount)?
     }
     return Ok(sb.build())
+}
+
+fun wholeOf(it: Interp, x: f64): Result<Int, Halt> {
+    let n = x.trunc()
+    if not (n >= -9223372036854775808.0 and n < 9223372036854775808.0) {
+        return Err(it.bug("`text.format`: $x is not in the range of an Int for `%d`"))
+    }
+    return Ok(Int(n))
 }
 
 fun takeChars(s: String, n: Int): String {
@@ -1265,37 +1418,36 @@ pub fun stripTags(html: String): String {
     }
     let sb = StringBuilder()
     let lower = html.lower()
+    // A few characters (`İ`) change size in lower case: then the tags are
+    // looked for in the text as it is.
+    let tags = if lower.byteCount == html.byteCount { lower } else { html }
     var i = 0
     let n = html.byteCount
     while i < n {
-        let lt = html.__slice(i, n).indexOf("<")
-        if lt == null {
-            sb.append(html.__slice(i, n))
+        let at = (html.indexOf("<", StrIndex(i)) ?? StrIndex(n)).byte
+        sb.append(html.__slice(i, at))
+        if at == n {
             break
         }
-        let at = i + lt.byte
-        sb.append(html.__slice(i, at))
-        var end = at + 1
-        let rest = lower.__slice(at, n)
-        if rest.startsWith("<!--") {
-            let close = rest.indexOf("-->")
-            end = if close == null { n } else { at + close.byte + 3 }
-        } else if rest.startsWith("<script") or rest.startsWith("<style") {
-            let tag = if rest.startsWith("<script") { "</script" } else { "</style" }
-            let close = rest.indexOf(tag)
-            if close == null {
-                end = n
-            } else {
-                let gt = lower.__slice(at + close.byte, n).indexOf(">")
-                end = if gt == null { n } else { at + close.byte + gt.byte + 1 }
-            }
+        let start = tags.__slice(at, min(at + 7, n))
+        i = if start.startsWith("<!--") {
+            pastText(tags, "-->", at)
+        } else if start == "<script" {
+            pastText(tags, ">", pastText(tags, "</script", at) - 1)
+        } else if start.startsWith("<style") {
+            pastText(tags, ">", pastText(tags, "</style", at) - 1)
         } else {
-            let gt = rest.indexOf(">")
-            end = if gt == null { n } else { at + gt.byte + 1 }
+            pastText(tags, ">", at)
         }
-        i = end
     }
     return sb.build()
+}
+
+// The byte just past the first `what` at or after `from`, or the text's
+// end when there is none.
+fun pastText(s: String, what: String, from: Int): Int {
+    let at = s.indexOf(what, StrIndex(from)) ?? return s.byteCount
+    return at.byte + what.byteCount
 }
 
 // `<br>` before each line break, as PHP's `nl2br`.
@@ -1407,6 +1559,7 @@ internal fun jsonCall(it: Interp, name: String, args: List<ScriptValue>): Result
             }
         }
         "encode" -> {
+            it.room(it.weigh(args[0], 0, 0)?)?
             let sb = StringBuilder()
             encodeJson(it, args[0], sb)?
             return charged(it, sb.build())
@@ -1528,7 +1681,7 @@ internal fun timeCall(it: Interp, name: String, args: List<ScriptValue>): Result
             let ms = intArg(it, args[0], "the time in milliseconds")?
             let pattern = strArg(it, args[1], "the pattern")?
             let zone = zoneArg(it, args, 2)?
-            let instant = Instant(ms * 1000000)
+            let instant = Instant(ms.checkedMul(1000000) ?? return Err(it.bug("`time.format`: $ms milliseconds are past the years it can write")))
             let out = catchFailure<String> { ZonedDateTime.of(instant, zone).format(pattern) }
             return match out {
                 Ok(t)  -> charged(it, t)

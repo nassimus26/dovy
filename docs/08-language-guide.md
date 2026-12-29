@@ -624,7 +624,7 @@ fun main() {
 open 8080
 ```
 
-A type of another package is named by its path: `n is ports.Port`, and the arm `ports.Port ->`. On a route of a controller, a request that breaks a `requires` is answered with a 400 that says what it broke, and the route is not called.
+A type of another package is named by its path: `n is ports.Port`, and the arm `ports.Port ->`. On a route of a controller, a request that breaks a `requires` is answered with a 400 that says what it broke, and the route is not called. A field of a `@GraphQL` class answers with an error in the same way. A function that an annotation has called for you, such as an `@Init` or a `@Provides`, has clauses too: they are checked where it is called.
 
 After `requires name != null`, the body uses `name` as a `String`. `greet(null)` does not compile.
 
@@ -1119,6 +1119,45 @@ annotation Entity(table: String) on Type {
     }
 }
 ```
+
+An annotation on a function reads what the function does. `target.body.calls` lists its calls, each with the function it calls, and `target.body.nodes` everything it holds, in the order written:
+
+```kotlin
+annotation Slow on Function
+
+annotation Quick on Function {
+    comptime fun apply(target: FunctionDecl) {
+        for c in target.body.calls {
+            if c.hasFunction {
+                if c.function.annotation<Slow>() != null { c.error("`${c.function.name}` is not quick") }
+            }
+        }
+        for n in target.body.nodes {
+            if n.kind == Loop and n.inLoop { n.warning("a loop inside a loop") }
+        }
+    }
+}
+```
+
+`target.package.types` and `target.package.functions` list what the package declares, for a rule about a whole package ([spec 13.9](../spec/13-annotations-and-comptime.md#reading-bodies-and-packages)).
+
+On a trait, `target.implement` writes the class that implements it: the block gives the code of each method that has no body, from its name, its parameters, its result and its annotations. This is how a package turns an interface into HTTP calls, queries or messages:
+
+```kotlin
+annotation Rpc(service: String) on Trait {
+    comptime fun apply(target: TraitDecl) = target.implement(fields = quote { line: Line }, component = true) { method ->
+        if not method.returnType.isResult { method.error("a remote method must return a `Result`") }
+        quote { return line.call($service, "${method.name}", [$(method.params.map { p -> quote { ${p.name}.show() } })]) }
+    }
+}
+
+@Rpc("billing")
+trait Billing {
+    fun invoice(id: Int, currency: String): Result<String>
+}
+```
+
+A component that asks for an `any Billing` receives the class ([spec 13.6](../spec/13-annotations-and-comptime.md#136-annotations-that-act)).
 
 `finish` sees every use of the annotation at once, after the whole program was read. It is the place for a rule between declarations, or for a file that lists them:
 

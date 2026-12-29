@@ -1,0 +1,200 @@
+// A script of 200 lines, as rules are written: what the load is measured on.
+
+value Deal(id: String, amount: Int, stage: String)
+
+enum Verdict { Keep, Tag(label: String), Drop }
+
+fun rule0(d: Deal, limit: Int = 10): Verdict {
+    var total = 0
+    let names = ["new", "open", d.stage]
+    for name in names {
+        if name == d.stage {
+            total += d.amount
+        }
+    }
+    if total > limit * 3 and d.id != "" {
+        return Verdict.Tag("rule 0: ${d.id}")
+    }
+    return if total > limit { Verdict.Keep } else { Verdict.Drop }
+}
+
+fun rule1(d: Deal, limit: Int = 20): Verdict {
+    var total = 0
+    let names = ["new", "open", d.stage]
+    for name in names {
+        if name == d.stage {
+            total += d.amount
+        }
+    }
+    if total > limit * 3 and d.id != "" {
+        return Verdict.Tag("rule 1: ${d.id}")
+    }
+    return if total > limit { Verdict.Keep } else { Verdict.Drop }
+}
+
+fun rule2(d: Deal, limit: Int = 30): Verdict {
+    var total = 0
+    let names = ["new", "open", d.stage]
+    for name in names {
+        if name == d.stage {
+            total += d.amount
+        }
+    }
+    if total > limit * 3 and d.id != "" {
+        return Verdict.Tag("rule 2: ${d.id}")
+    }
+    return if total > limit { Verdict.Keep } else { Verdict.Drop }
+}
+
+fun rule3(d: Deal, limit: Int = 40): Verdict {
+    var total = 0
+    let names = ["new", "open", d.stage]
+    for name in names {
+        if name == d.stage {
+            total += d.amount
+        }
+    }
+    if total > limit * 3 and d.id != "" {
+        return Verdict.Tag("rule 3: ${d.id}")
+    }
+    return if total > limit { Verdict.Keep } else { Verdict.Drop }
+}
+
+fun rule4(d: Deal, limit: Int = 50): Verdict {
+    var total = 0
+    let names = ["new", "open", d.stage]
+    for name in names {
+        if name == d.stage {
+            total += d.amount
+        }
+    }
+    if total > limit * 3 and d.id != "" {
+        return Verdict.Tag("rule 4: ${d.id}")
+    }
+    return if total > limit { Verdict.Keep } else { Verdict.Drop }
+}
+
+fun rule5(d: Deal, limit: Int = 60): Verdict {
+    var total = 0
+    let names = ["new", "open", d.stage]
+    for name in names {
+        if name == d.stage {
+            total += d.amount
+        }
+    }
+    if total > limit * 3 and d.id != "" {
+        return Verdict.Tag("rule 5: ${d.id}")
+    }
+    return if total > limit { Verdict.Keep } else { Verdict.Drop }
+}
+
+fun rule6(d: Deal, limit: Int = 70): Verdict {
+    var total = 0
+    let names = ["new", "open", d.stage]
+    for name in names {
+        if name == d.stage {
+            total += d.amount
+        }
+    }
+    if total > limit * 3 and d.id != "" {
+        return Verdict.Tag("rule 6: ${d.id}")
+    }
+    return if total > limit { Verdict.Keep } else { Verdict.Drop }
+}
+
+fun rule7(d: Deal, limit: Int = 80): Verdict {
+    var total = 0
+    let names = ["new", "open", d.stage]
+    for name in names {
+        if name == d.stage {
+            total += d.amount
+        }
+    }
+    if total > limit * 3 and d.id != "" {
+        return Verdict.Tag("rule 7: ${d.id}")
+    }
+    return if total > limit { Verdict.Keep } else { Verdict.Drop }
+}
+
+fun rule8(d: Deal, limit: Int = 90): Verdict {
+    var total = 0
+    let names = ["new", "open", d.stage]
+    for name in names {
+        if name == d.stage {
+            total += d.amount
+        }
+    }
+    if total > limit * 3 and d.id != "" {
+        return Verdict.Tag("rule 8: ${d.id}")
+    }
+    return if total > limit { Verdict.Keep } else { Verdict.Drop }
+}
+
+fun rule9(d: Deal, limit: Int = 100): Verdict {
+    var total = 0
+    let names = ["new", "open", d.stage]
+    for name in names {
+        if name == d.stage {
+            total += d.amount
+        }
+    }
+    if total > limit * 3 and d.id != "" {
+        return Verdict.Tag("rule 9: ${d.id}")
+    }
+    return if total > limit { Verdict.Keep } else { Verdict.Drop }
+}
+
+fun rule10(d: Deal, limit: Int = 110): Verdict {
+    var total = 0
+    let names = ["new", "open", d.stage]
+    for name in names {
+        if name == d.stage {
+            total += d.amount
+        }
+    }
+    if total > limit * 3 and d.id != "" {
+        return Verdict.Tag("rule 10: ${d.id}")
+    }
+    return if total > limit { Verdict.Keep } else { Verdict.Drop }
+}
+
+fun rule11(d: Deal, limit: Int = 120): Verdict {
+    var total = 0
+    let names = ["new", "open", d.stage]
+    for name in names {
+        if name == d.stage {
+            total += d.amount
+        }
+    }
+    if total > limit * 3 and d.id != "" {
+        return Verdict.Tag("rule 11: ${d.id}")
+    }
+    return if total > limit { Verdict.Keep } else { Verdict.Drop }
+}
+
+fun rule12(d: Deal, limit: Int = 130): Verdict {
+    var total = 0
+    let names = ["new", "open", d.stage]
+    for name in names {
+        if name == d.stage {
+            total += d.amount
+        }
+    }
+    if total > limit * 3 and d.id != "" {
+        return Verdict.Tag("rule 12: ${d.id}")
+    }
+    return if total > limit { Verdict.Keep } else { Verdict.Drop }
+}
+
+fun label(v: Verdict): String = match v {
+    Keep   -> "keep"
+    Tag(l) -> l
+    Drop   -> "drop"
+}
+
+// Every rule reads the same record and gives a verdict.
+// Every rule reads the same record and gives a verdict.
+fun decide(id: String, amount: Int): String {
+    let d = Deal(id, amount, "won")
+    return label(rule12(d))
+}

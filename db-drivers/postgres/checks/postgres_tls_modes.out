@@ -1,0 +1,21 @@
+a server without TLS
+  '': failed; the server was told who connects: true
+  '?sslmode=prefer': failed; the server was told who connects: true
+  '?sslmode=require': refused, no TLS; the server was told who connects: false
+  '?sslmode=verify-ca': refused, no TLS; the server was told who connects: false
+  '?sslmode=verify-full': refused, no TLS; the server was told who connects: false
+  '?application_name=x&sslmode=verify-ca': refused, no TLS; the server was told who connects: false
+a server nobody vouches for
+  '': failed; the server was told who connects: false
+  '?sslmode=prefer': failed; the server was told who connects: false
+  '?sslmode=require': failed; the server was told who connects: false
+  '?sslmode=verify-ca': failed; the server was told who connects: false
+  '?sslmode=verify-full': failed; the server was told who connects: false
+  '?application_name=x&sslmode=verify-ca': failed; the server was told who connects: false
+not a mode, so an error
+  sslmode=verify_full: `verify_full` is no `sslmode`
+  sslmode=required: `required` is no `sslmode`
+  sslmode=: `` is no `sslmode`
+  sslMode=require: `sslMode` is no setting of this driver: write `sslmode=verify-full` for TLS
+  ssl=true: `ssl` is no setting of this driver: write `sslmode=verify-full` for TLS
+the address has no valid port

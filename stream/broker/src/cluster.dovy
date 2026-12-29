@@ -33,14 +33,20 @@
 // first (the metadata records it, the new node opens the group empty and
 // replays the partition's whole log, then the leader makes it a voter),
 // then takes the old one out (the leader removes the voter, the metadata
-// records it, the old node drops the group and deletes its copy).
+// records it, the old node drops the group and deletes its copy). The old
+// one goes only once every live replica that stays says it holds all the
+// leader holds (`notYetCopied`): Raft counts a voter as up to date from the
+// moment it stored a snapshot, before it has the batches the snapshot
+// lists. Until then the partition has one replica more, and the
+// coordinating node takes it out later (`trimSurplus`).
 //
 // A partition's Raft log is replaced by a snapshot now and then
 // (`maybeSnapshot`): its bounds, producers, aborted transactions, tiered
 // segments and the local batches not tiered. A replica behind the
 // snapshot, such as a new one, installs it (`installSnapshot`) and reads
 // the tiered part from the tier store, so a move copies only the recent
-// batches. Not yet: reads from followers.
+// batches. It asks for the listed batches until it has them all, while the
+// node's other partitions go on (`Installs`). Not yet: reads from followers.
 
 import cluster
 import cluster.{Cluster, Node, Request, MemberChange}
@@ -161,10 +167,56 @@ internal shared class ClusterState() {
 
     internal fun reached(group: Int, index: Int) {
         applied[group] = index
+        if not left.isEmpty {
+            left.remove(group)
+        }
     }
 
     internal fun forget(group: Int) {
         applied.remove(group)
+    }
+
+    // The groups an entry is being applied to.
+    var busy = Set<Int>()
+    // The groups whose copy starts anew, and what it had applied before.
+    var left: Map<Int, Int> = Map()
+
+    // Whether the entry `index` is the next one of the group's copy; then
+    // no `leave` passes until `done`. Entries of an earlier stay may still
+    // be on their way when the node gives a group up, or gets it back. They
+    // all come after what that stay had applied, while the new stay starts
+    // with a snapshot, or with an entry the earlier one had applied.
+    internal fun begin(group: Int, index: Int): Bool {
+        if index <= (applied[group] ?? 0) {
+            return false
+        }
+        if not left.isEmpty and index > (left[group] ?? index) {
+            return false
+        }
+        busy.add(group)
+        return true
+    }
+
+    internal fun done(group: Int) {
+        busy.remove(group)
+    }
+
+    // The snapshot up to `index` is about to replace the group's copy.
+    internal fun replacing(group: Int, index: Int) {
+        left[group] = index
+    }
+
+    // The node's stay in the group ends; false while an entry is being
+    // applied to it.
+    internal fun leave(group: Int): Bool {
+        if busy.contains(group) {
+            return false
+        }
+        let had = applied.remove(group) ?? 0
+        if had > 0 and not left.containsKey(group) {
+            left[group] = had
+        }
+        return true
     }
 
     internal fun setBroker(b: BrokerAddress) {
@@ -250,6 +302,14 @@ internal shared class PeerBook(first: List<RaftPeer>) {
     // Nodes missing from the members right now, lost or not yet: no new
     // replicas go there either, as Kafka places only on live brokers.
     var absent = Set<Int>()
+    // Nodes that said they stop (`Node.id`, which a restart changes).
+    var stopping = Set<String>()
+
+    internal fun stops(node: String) {
+        stopping.add(node)
+    }
+
+    internal fun isStopping(node: Int): Bool = peers.any { it.id == node and stopping.contains(it.node.id) }
 
     internal fun all(): List<RaftPeer> = peers
 
@@ -294,6 +354,12 @@ internal shared class Replication(
     // Where the node keeps its Raft logs, a directory per group.
     internal raftDir: String,
     internal board: LeaderBoard = LeaderBoard(),
+    // The snapshots being installed, and the pages of batches being pulled
+    // for them.
+    internal installs: Installs = Installs(),
+    internal pulls: Channel<Unit> = Channel<Unit>(capacity = PULLS_AT_ONCE),
+    // The partitions this node is moving.
+    internal moves: Moves = Moves(),
 ) {
     let book = PeerBook(first)
 
@@ -312,6 +378,30 @@ internal shared class Replication(
     // The brokers Metadata and DescribeCluster list: the live ones, as
     // Kafka leaves a fenced broker out.
     internal fun isGone(node: Int): Bool = book.gone(node)
+
+    // Whether `node` may be handed a leadership: it is up, and does not
+    // stop itself.
+    internal fun takesLeads(node: Int): Bool = node != id and not book.gone(node) and not book.isStopping(node)
+
+    internal fun heardStop(node: Node) {
+        book.stops(node.id)
+    }
+
+    // Tell the other nodes that this one stops, so that those that stop
+    // too do not hand their leaderships to it.
+    internal fun tellStop() {
+        for p in book.all() {
+            if takesLeads(p.id) {
+                on.background {
+                    var tries = 0
+                    while tries < 5 and on.call(p.node, "stream.stopping", Bytes.empty(), 1s).ok() == null {
+                        sleep(200ms)
+                        tries += 1
+                    }
+                }
+            }
+        }
+    }
 
     // The metadata group's term: a new one each time its leader changes.
     internal fun metaTerm(): Int = service.term(META_GROUP)
@@ -487,7 +577,9 @@ internal fun startReplication(b: Broker, scope: TaskScope, on: Cluster, id: Int,
         }
     }
     let feed = Channel<Committed>(capacity = 4096)
-    let service = match RaftService.start(on, id, peers, groups, feed, config, logs = "$dir/raft", join = join, layout = layout, entry = "stream.raft", syncEntries = b.options.syncWrites) {
+    // A snapshot whose installation the last stop cut short comes again; one
+    // installed is behind what was applied, and passed over.
+    let service = match RaftService.start(on, id, peers, groups, feed, config.copy(replaySnapshot = true), logs = "$dir/raft", join = join, layout = layout, entry = "stream.raft", syncEntries = b.options.syncWrites) {
         Ok(s) -> s
         Err(e) -> return Err(StreamError("the node's Raft logs: ${e.message}"))
     }
@@ -496,6 +588,11 @@ internal fun startReplication(b: Broker, scope: TaskScope, on: Cluster, id: Int,
     on.handle("stream.leaders") { r -> link.serveLeaders(r) }
     on.handle("stream.members") { r -> serveMembers(link, r) }
     on.handle("stream.batches") { r -> Ok(serveBatches(b, r.payload)) }
+    on.handle("stream.holds") { r -> serveHolds(link, r) }
+    on.handle("stream.stopping") { r ->
+        link.heardStop(r.from)
+        Ok(Bytes.empty())
+    }
     // Two appliers: the metadata's entries (offsets, transactions, synced
     // one by one) do not wait behind the partitions' records, nor the
     // records behind them. Each keeps its groups' order. The Raft service
@@ -518,38 +615,82 @@ internal fun startReplication(b: Broker, scope: TaskScope, on: Cluster, id: Int,
         metaLane.close()
         partLane.close()
     }
-    scope.spawn { applyLane(b, link, state, metaLane) }
-    scope.spawn { applyLane(b, link, state, partLane) }
+    scope.spawn { applyLane(b, link, state, metaLane, scope) }
+    scope.spawn { applyLane(b, link, state, partLane, scope) }
     return Ok(link)
 }
 
-// Apply what one lane of committed entries brings, in order.
 // How many committed entries an applier may have waiting before the Raft
 // service waits for it.
 const LANE_CAPACITY: Int = 1000000
 
-internal fun applyLane(b: Broker, link: Replication, state: ClusterState, lane: Channel<Committed>) {
+// Apply what one lane of committed entries brings, each group's in order.
+// Snapshots are installed in tasks of `scope`.
+internal fun applyLane(b: Broker, link: Replication, state: ClusterState, lane: Channel<Committed>, scope: TaskScope) {
     while true {
         let c = lane.receive() ?? break
-        if c.index <= state.appliedOf(c.group) {
-            continue
-        }
-        if c.snapshot {
-            // The metadata's log is never compacted, so only a
-            // partition's snapshot comes here.
-            if c.group != META_GROUP {
-                installSnapshot(b, c)
-                state.reached(c.group, c.index)
-            }
-            continue
-        }
-        let result = if c.group == META_GROUP { applyMeta(b, link, c) } else { applyPart(b, link, c) }
-        state.reached(c.group, c.index)
-        link.outcomes.put(c.group, c.index, result)
         if c.group != META_GROUP {
-            maybeSnapshot(b, link, c)
+            if link.installs.park(c) {
+                continue
+            }
+            // The metadata's log is never compacted, so only a partition's
+            // snapshot comes here.
+            if c.snapshot {
+                if c.index > state.appliedOf(c.group) {
+                    startInstall(b, link, state, c, scope)
+                }
+                continue
+            }
         }
+        applyEntry(b, link, state, c)
     }
+}
+
+internal fun startInstall(b: Broker, link: Replication, state: ClusterState, c: Committed, scope: TaskScope) {
+    state.replacing(c.group, c.index)
+    let job = link.installs.begin(c.group)
+    scope.spawn { runInstall(b, link, state, c, job) }
+}
+
+// Install a group's snapshot, then apply what came for it meanwhile.
+internal fun runInstall(b: Broker, link: Replication, state: ClusterState, first: Committed, job: Install) {
+    var todo = [first]
+    while not todo.isEmpty {
+        for c in todo {
+            if job.stopped {
+                return
+            }
+            if c.index <= state.appliedOf(c.group) {
+                continue
+            }
+            if not c.snapshot {
+                applyEntry(b, link, state, c)
+            } else if not installSnapshot(b, link, c, job) {
+                if job.stopped {
+                    return
+                }
+                // The database refused a write: nothing may follow on a
+                // copy that is not whole. The snapshot comes again when the
+                // node starts again.
+                printError("node ${link.id}: the snapshot of group ${c.group} could not be stored")
+                return
+            }
+        }
+        todo = link.installs.next(job)
+    }
+}
+
+internal fun applyEntry(b: Broker, link: Replication, state: ClusterState, c: Committed) {
+    if c.snapshot or not state.begin(c.group, c.index) {
+        return
+    }
+    let result = if c.group == META_GROUP { applyMeta(b, link, c) } else { applyPart(b, link, c) }
+    state.reached(c.group, c.index)
+    link.outcomes.put(c.group, c.index, result)
+    if c.group != META_GROUP {
+        maybeSnapshot(b, link, c)
+    }
+    state.done(c.group)
 }
 
 internal fun code(error: Int): Bytes {
@@ -603,6 +744,7 @@ internal fun applyMeta(b: Broker, link: Replication, c: Committed): Bytes {
             releaseLogBytes(b, t)
             for p in t.partitions {
                 p.closeAll()
+                cancelInstall(link, p.group)
                 if p.replicaList().contains(link.id) {
                     link.service.drop(p.group)
                 }
@@ -723,16 +865,19 @@ internal fun applyMeta(b: Broker, link: Replication, c: Committed): Bytes {
             let gained = replicas.contains(me) and not before.contains(me)
             let lost = before.contains(me) and not replicas.contains(me)
             if gained or lost {
+                cancelInstall(link, p.group)
                 // The node's Raft service drops the group and erases its
                 // log (in the node's shared log file too), in order with
                 // the open below.
                 link.service.drop(p.group, erase = true)
+                while not link.state.leave(p.group) {
+                    sleep(1ms)
+                }
                 // What an earlier stay left behind goes: a new replica
                 // starts empty and replays the group's whole log.
                 writes.addAll(keysOf(b.db, topic, partition))
                 writes.add(Change(appliedKey(p.group), null))
                 p.forgetAll()
-                link.state.forget(p.group)
             }
             _ = b.db.applyWrites(writes)
             if gained {
@@ -875,6 +1020,12 @@ internal fun changeHere(link: Replication, req: MembersRequest): String {
     if not changed {
         return "ok"
     }
+    if req.remove != 0 {
+        let why = notYetCopied(link, req.group, voters)
+        if why != null {
+            return why
+        }
+    }
     let p = link.service.changeMembers(req.group, voters)
     if p.error != null {
         return p.error ?? "failed"
@@ -892,6 +1043,51 @@ internal fun changeHere(link: Replication, req: MembersRequest): String {
         n += 1
     }
     return "the new voters of group ${req.group} did not commit"
+}
+
+// Whether a node holds a group's partition up to an entry: a voter counts
+// for Raft from the moment it stored a snapshot, long before it has pulled
+// the batches the snapshot lists.
+internal value HoldsRequest(group: Int, index: Int)
+
+internal fun holdsUpTo(link: Replication, group: Int, index: Int): Bool = link.state.appliedOf(group) >= index
+
+internal fun serveHolds(link: Replication, r: Request): Result<Bytes, String> {
+    let req = binary.decode<HoldsRequest>(r.payload).ok() ?? return Err("not a holds request")
+    return Ok((if holdsUpTo(link, req.group, req.index) { "yes" } else { "no" }).bytes())
+}
+
+// What an error says of a move that only waits for a copy.
+internal const STILL_COPYING: String = "still copying"
+
+// Why the voters `stay` cannot keep `group` alone, null when they can: each
+// that is not lost holds all this node, its leader, holds, and one does at
+// least. Only then may another give up its copy.
+internal fun notYetCopied(link: Replication, group: Int, stay: List<Int>): String? {
+    if not link.serves(group) {
+        return "$STILL_COPYING: the leader of group $group has not applied its log"
+    }
+    let upTo = link.state.appliedOf(group)
+    var holders = 0
+    for v in stay {
+        if v == link.id {
+            holders += 1
+            continue
+        }
+        if link.isGone(v) {
+            continue
+        }
+        let node = link.nodeOf(v) ?? return "$STILL_COPYING: node $v is not known"
+        let answer = match link.on.call(node, "stream.holds", binary.encode(HoldsRequest(group, upTo)), 5s) {
+            Ok(bytes) -> bytes.decodeUtf8() ?? ""
+            Err(e) -> e.message
+        }
+        if answer != "yes" {
+            return "$STILL_COPYING: node $v does not hold all of group $group yet ($answer)"
+        }
+        holders += 1
+    }
+    return if holders == 0 { "$STILL_COPYING: no live node holds group $group" } else { null }
 }
 
 // Add the voter `add` to `group` and take out `remove`, through its
@@ -938,8 +1134,45 @@ internal fun settle(p: Partition, replicas: List<Int>) {
     }
 }
 
+// The groups whose replicas this node is changing. A change reads the
+// partition's replicas, then writes them: two at once, such as a move asked
+// for and the balancing after a node joined, would undo each other in the
+// metadata, and a node would drop a copy its group counts on.
+internal shared class Moves() {
+    var busy = Set<Int>()
+
+    internal fun begin(group: Int): Bool {
+        if busy.contains(group) {
+            return false
+        }
+        busy.add(group)
+        return true
+    }
+
+    internal fun end(group: Int) {
+        busy.remove(group)
+    }
+}
+
+// Run `change` of `group`'s replicas once no other is under way.
+internal fun oneAtATime(link: Replication, group: Int, limit: Duration, change: () -> Result<Bool, String>): Result<Bool, String> {
+    let until = __monotonicNanos() + limit.nanos
+    while not link.moves.begin(group) {
+        if __monotonicNanos() > until {
+            return Err("$STILL_COPYING: group $group is being moved already")
+        }
+        sleep(50ms)
+    }
+    let done = change()
+    link.moves.end(group)
+    return done
+}
+
 // Give a partition one more replica, on node `to`.
-internal fun addReplica(link: Replication, topic: String, p: Partition, to: Int): Result<Bool, String> {
+internal fun addReplica(link: Replication, topic: String, p: Partition, to: Int, limit: Duration = COPY_WAIT): Result<Bool, String> =
+    oneAtATime(link, p.group, limit) { addNow(link, topic, p, to) }
+
+internal fun addNow(link: Replication, topic: String, p: Partition, to: Int): Result<Bool, String> {
     let before = p.replicaList()
     if before.contains(to) {
         return Ok(false)
@@ -956,24 +1189,28 @@ internal fun addReplica(link: Replication, topic: String, p: Partition, to: Int)
         return Err("the metadata refused the new replica (error ${codeOf(answer)})")
     }
     settle(p, next)
-    match changeVoters(link, p.group, to, 0) {
-        Ok(_) -> return Ok(true)
-        Err(e) -> {
-            // The metadata goes back to the replicas the group has.
-            _ = link.meta(MetaCommand.Reassign(topic, p.index, before))
-            settle(p, before)
-            return Err(e)
-        }
-    }
+    // An error does not say that the group stayed as it was: the change may
+    // commit after the wait, and a node dropped from the metadata then would
+    // be a voter without a copy. The new replica stays, and `syncVoters`
+    // brings the group in line with it.
+    changeVoters(link, p.group, to, 0)?
+    return Ok(true)
 }
 
-// Take node `from` out of a partition's replicas.
-internal fun removeReplica(link: Replication, topic: String, p: Partition, from: Int): Result<Bool, String> {
+// How long moving a replica waits for the new copy to be whole before it
+// goes on with other work: `trimSurplus` takes the old one out later.
+internal const COPY_WAIT: Duration = 5s
+
+// Take node `from` out of a partition's replicas, once the others hold all
+// of it.
+internal fun removeReplica(link: Replication, topic: String, p: Partition, from: Int, limit: Duration = COPY_WAIT): Result<Bool, String> =
+    oneAtATime(link, p.group, limit) { removeNow(link, topic, p, from, limit) }
+
+internal fun removeNow(link: Replication, topic: String, p: Partition, from: Int, limit: Duration): Result<Bool, String> {
     let before = p.replicaList()
     if not before.contains(from) or before.count < 2 {
         return Ok(false)
     }
-    let next = before.filter { it != from }
     // A live replica does not go while another is on a lost node: the
     // group would be left with fewer live voters than a majority needs.
     let live = link.nodeIds()
@@ -983,7 +1220,13 @@ internal fun removeReplica(link: Replication, topic: String, p: Partition, from:
     if link.leaderOf(p.group) == 0 {
         return Err("partition ${p.index} of $topic has no leader")
     }
-    changeVoters(link, p.group, 0, from)?
+    changeVoters(link, p.group, 0, from, limit)?
+    // Read again: another node may have changed them during the wait.
+    let now = p.replicaList()
+    if not now.contains(from) {
+        return Ok(true)
+    }
+    let next = now.filter { it != from }
     let answer = link.meta(MetaCommand.Reassign(topic, p.index, next))?
     if codeOf(answer) != ERR_NONE {
         return Err("the metadata refused the change (error ${codeOf(answer)})")
@@ -992,23 +1235,26 @@ internal fun removeReplica(link: Replication, topic: String, p: Partition, from:
     return Ok(true)
 }
 
-// Move a partition's replica from node `from` to node `to`.
-internal fun relocate(link: Replication, topic: String, p: Partition, from: Int, to: Int): Result<Bool, String> {
+// Move a partition's replica from node `from` to node `to`. The old one
+// goes once the new one is whole, `limit` at most from now; past it the
+// error says `STILL_COPYING`.
+internal fun relocate(link: Replication, topic: String, p: Partition, from: Int, to: Int, limit: Duration = COPY_WAIT): Result<Bool, String> {
     let before = p.replicaList()
     if not before.contains(from) or before.contains(to) {
         return Ok(false)
     }
-    addReplica(link, topic, p, to)?
+    addReplica(link, topic, p, to, limit)?
     // The partition has one replica too many until the old one goes: try
     // again a few times, and `trimSurplus` finishes the move later if
     // these fail too.
     var tries = 0
     while true {
-        match removeReplica(link, topic, p, from) {
-            Ok(done) -> return Ok(done)
+        match removeReplica(link, topic, p, from, limit) {
+            // Taken out meanwhile by the coordinating node: moved too.
+            Ok(_) -> return Ok(true)
             Err(e) -> {
                 tries += 1
-                if tries >= 5 {
+                if tries >= 5 or e.contains(STILL_COPYING) {
                     return Err(e)
                 }
                 sleep(200ms * tries)
@@ -1018,8 +1264,9 @@ internal fun relocate(link: Replication, topic: String, p: Partition, from: Int,
 }
 
 // Take out the replicas a partition has beyond its topic's replication
-// factor, left by a move that did not finish: a lost node's first, then
-// the busiest node's. The number taken out.
+// factor, left by a move that did not finish or whose copy took longer than
+// `COPY_WAIT`: a lost node's first, then the busiest node's, but not the
+// newest, which the move is for. The number taken out.
 internal fun trimSurplus(b: Broker, link: Replication): Int {
     var trimmed = 0
     let live = link.nodeIds()
@@ -1031,10 +1278,14 @@ internal fun trimSurplus(b: Broker, link: Replication): Int {
             }
             let held = replicaCounts(b, live)
             var out = 0
+            let newest = rs[rs.count - 1]
             for r in rs {
                 if not live.contains(r) {
                     out = r
                     break
+                }
+                if r == newest {
+                    continue
                 }
                 if out == 0 or (held[r] ?? 0) > (held[out] ?? 0) {
                     out = r
@@ -1077,6 +1328,13 @@ internal fun drainNode(b: Broker, link: Replication, node: Int): Result<Int, Str
             if not rs.contains(node) {
                 continue
             }
+            if rs.count > t.replication {
+                // Its new replica is being copied.
+                if removeReplica(link, t.name, p, node, 1s).ok() ?? false {
+                    moves += 1
+                }
+                continue
+            }
             let held = replicaCounts(b, link.nodeIds())
             var best = 0
             for n in link.nodeIds() {
@@ -1088,21 +1346,27 @@ internal fun drainNode(b: Broker, link: Replication, node: Int): Result<Int, Str
                 }
             }
             if best == 0 {
-                // Every live node keeps it already: the lost replica goes
-                // if the others are enough (a move that did not finish),
-                // else it stays until a node joins.
-                if rs.count - 1 >= t.replication and (removeReplica(link, t.name, p, node).ok() ?? false) {
-                    moves += 1
-                }
+                // Every live node keeps it already: the lost replica stays
+                // until a node joins.
                 continue
             }
             // A partition that cannot move now does not hold up the others.
-            if relocate(link, t.name, p, node, best).ok() ?? false {
+            if relocate(link, t.name, p, node, best, 1s).ok() ?? false {
                 moves += 1
             }
         }
     }
     return Ok(moves)
+}
+
+// Whether a partition on live nodes only has a replica more than its topic
+// asks for.
+internal fun copying(b: Broker, link: Replication): Bool {
+    let live = link.nodeIds()
+    return b.topics.list().any { t -> t.partitions.any { p ->
+        let rs = p.replicaList()
+        rs.count > t.replication and rs.all { live.contains(it) }
+    } }
 }
 
 // Drain the nodes lost, then move replicas from the busiest node to the
@@ -1111,6 +1375,10 @@ internal fun rebalanceReplicas(b: Broker, link: Replication): Result<Int, String
     var moves = trimSurplus(b, link)
     for lost in link.leavingNodes() {
         moves += drainNode(b, link, lost)?
+    }
+    // One copy at a time: a move whose copy is under way ends first.
+    if copying(b, link) {
+        return Ok(moves)
     }
     while moves < 256 {
         let nodes = link.nodeIds()
@@ -1136,7 +1404,14 @@ internal fun rebalanceReplicas(b: Broker, link: Replication): Result<Int, String
             for p in t.partitions {
                 let rs = p.replicaList()
                 if rs.contains(heavy) and not rs.contains(light) {
-                    moved = relocate(link, t.name, p, heavy, light).ok() ?? false
+                    match relocate(link, t.name, p, heavy, light) {
+                        Ok(m) -> { moved = m }
+                        Err(e) -> {
+                            if e.contains(STILL_COPYING) {
+                                return Ok(moves)
+                            }
+                        }
+                    }
                     if moved {
                         break
                     }
@@ -1200,8 +1475,15 @@ internal shared class MemberWatch() {
             }
         }
         var gone = List<String>()
+        // A node that starts again is a new member under the same stream
+        // node id: its earlier self is neither missing nor lost.
+        let running = live.map { streamNodeId(it) ?? 0 }
         for (id, n) in known.entries {
             if here.contains(id) {
+                continue
+            }
+            if running.contains(streamNodeId(n) ?? -1) {
+                gone.add(id)
                 continue
             }
             let since = missing[id]

@@ -1,0 +1,89 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A script whose source nests thousands of levels deep, or chains thousands
+// of operators, is refused when it is loaded; the program that loads it goes
+// on. So is a pattern made of thousands of groups, when it is used.
+import script.{ScriptHost, Engine, Allow}
+
+const DEEP: Int = 20000
+
+fun tried(host: ScriptHost, what: String, source: String) {
+    let s = match host.compile("s", source) {
+        Ok(x)  -> x
+        Err(e) -> {
+            print("$what: ${e.problems[0].message}")
+            return
+        }
+    }
+    match s.call("go") {
+        Ok(v)  -> print("$what: ${v.show()}")
+        Err(e) -> print("$what: ${e.message}")
+    }
+}
+
+fun returns(e: String): String = "fun go(): Any = $e\n"
+
+fun nested(open: String, middle: String, close: String, n: Int): String =
+    open.repeat(n) + middle + close.repeat(n)
+
+fun main() {
+    let h = ScriptHost(allow = Allow(packages = ["text"]), engine = Engine.Compact)
+    // One inside another.
+    tried(h, "parentheses", returns(nested("(", "1", ")", DEEP)))
+    tried(h, "lists", returns(nested("[", "", "]", DEEP)))
+    tried(h, "not", returns("not ".repeat(DEEP) + "true"))
+    tried(h, "minus", returns("- ".repeat(DEEP) + "1"))
+    tried(h, "powers", returns("1" + " ** 1".repeat(DEEP)))
+    tried(h, "await", returns("await ".repeat(DEEP) + "1"))
+    tried(h, "a type", "fun go(x: ${nested("List<", "Int", ">", DEEP)}): Int = 1\n")
+    tried(h, "a function type", "fun go(x: ${nested("(", "Int", ")", DEEP)}): Int = 1\n")
+    tried(
+        h,
+        "patterns",
+        returns("match 1 {\n    ${nested("Some(", "x", ")", DEEP)} -> 1\n    else -> 2\n}"),
+    )
+    tried(
+        h,
+        "else if",
+        "fun go(): Any {\n    if false { }${" else if false { }".repeat(DEEP)}\n    return 1\n}\n",
+    )
+    tried(h, "for", "fun go() {\n${nested("for i in [1] {", "", "}", DEEP)}\n}\n")
+    tried(h, "while", "fun go() {\n${nested("while true {", "", "}", DEEP)}\n}\n")
+    // One after another.
+    tried(h, "sum", returns("1" + " + 1".repeat(DEEP)))
+    tried(h, "product", returns("1" + " * 1".repeat(DEEP)))
+    tried(h, "or", returns("false" + " or false".repeat(DEEP)))
+    tried(h, "??", returns("null" + " ?? null".repeat(DEEP)))
+    tried(h, "calls", returns("\"a\"" + ".trim()".repeat(DEEP)))
+    tried(h, "elements", returns("[1]" + "[0]".repeat(DEEP)))
+    tried(h, "an assignment", "fun go() {\n    var x = [1]\n    x${"[0]".repeat(DEEP)} = 1\n}\n")
+    tried(h, "chains inside", returns(nested("(", "1", " + 1".repeat(20) + ")", 100)))
+    tried(h, "a duration", returns("9223372036854775807min"))
+    // What a script may well hold still runs.
+    tried(h, "150 parentheses", returns(nested("(", "1", ")", 150)))
+    tried(
+        h,
+        "300 else if",
+        "fun go(): Any {\n    if false { }${" else if false { }".repeat(300)}\n    return 1\n}\n",
+    )
+    tried(h, "a sum of 300", returns("1" + " + 1".repeat(299)))
+    tried(h, "3000 elements", returns("[" + "1 + 1, ".repeat(3000) + "].count"))
+    // Patterns.
+    let search = "import text\nfun go(): Any = text.isMatch(\"b\", "
+    tried(h, "groups", "$search\"(\".repeat($DEEP) + \")\".repeat($DEEP))\n")
+    tried(h, "alternatives", "$search\"a|\".repeat(1000000))\n")
+    tried(h, "500 groups", "$search\"(\".repeat(500) + \")\".repeat(500))\n")
+    tried(h, "5000 alternatives", "$search\"a|\".repeat(5000) + \"b\")\n")
+    // Tags, one after another and without an end.
+    tried(
+        h,
+        "tags",
+        "import text\nfun go(): Any = text.stripTags(\"<b>x</b>\".repeat(2000)).byteCount\n",
+    )
+    tried(
+        h,
+        "scripts",
+        "import text\nfun go(): Any = text.stripTags(\"a<SCRIPT>1 < 2</Script >b<!-- > -->c<style>x</style>d<i\")\n",
+    )
+}

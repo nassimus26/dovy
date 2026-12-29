@@ -5,6 +5,7 @@
 
 import fs
 import os
+import script
 
 fun bodyOf(r: PageResponse): String = r.body.decodeUtf8() ?? ""
 
@@ -593,6 +594,55 @@ test "a page that declares a class runs in the full engine, with the page API ty
     _ = fs.writeText(fs.join(dir, "box.dhtml"), "{%\nclass Box(pub var n: Int) {\n    pub fun inc() { n += 1 }\n}\nlet b = Box(1)\nb.inc()\npage.setSession(\"box\", b.n)\nlet back: json.JsonValue? = page.session(\"box\")\n%}\n<p>{{ b.n }} {{ back }}</p>\n")
     let site = Site.open(dir, SiteConfig()).ok() ?? fail("open")
     assert bodyOf(get(site, "/box")) == "<p>2 2</p>\n"
+    _ = fs.removeAll(dir)
+}
+
+test "a page that computes for long moves to the full interpreter, and a short one stays" {
+    let dir = tempSite("speed")
+    _ = fs.writeText(fs.join(dir, "site.toml"), "[limits]\ntime = \"20s\"\n")
+    _ = fs.writeText(fs.join(dir, "long.dovy"), "import page\nvar t = 0\nfor i in 0..<300000 {\n    t = (t * 31 + i) % 1000003\n}\nprint(\"\$t \${page.query(\"n\") ?? \"none\"}\")")
+    let site = Site.open(dir, SiteConfig(time = 20s)).ok() ?? fail("open")
+    let first = bodyOf(get(site, "/long", "n=a"))
+    assert first.endsWith(" a\n")
+    for _ in 0..<4 {
+        assert bodyOf(get(site, "/long", "n=a")) == first
+        assert get(site, "/hello").status == 200
+    }
+    assert keptSpeed(dir, "long.dovy").choice == Choice.Full
+    assert keptSpeed(dir, "hello.dovy").choice == Choice.Open
+    // Another process finds the choice and the checked page.
+    let next = Site.open(dir, SiteConfig(time = 20s)).ok() ?? fail("open")
+    assert next.page("long.dovy").ok()?.engine == script.Engine.Full
+    assert bodyOf(get(next, "/long", "n=a")) == first
+    // A changed page starts again.
+    _ = fs.writeText(fs.join(dir, "long.dovy"), "print(\"new text\")")
+    assert bodyOf(get(next, "/long")) == "new text\n"
+    assert keptSpeed(dir, "long.dovy").choice == Choice.Open
+    _ = fs.removeAll(dir)
+}
+
+test "how a page's choice follows its runs" {
+    let ms = 1_000_000
+    assert PageSpeed().after(5 * ms, true) == PageSpeed()
+    let tried = PageSpeed().after(50 * ms, true)
+    assert tried.choice == Choice.Trying
+    assert tried.after(10 * ms, true).choice == Choice.Full
+    // Not faster in three runs, or failed: back for good.
+    var slow = tried
+    for _ in 0..<3 {
+        assert slow.choice == Choice.Trying
+        slow = slow.after(49 * ms, true)
+    }
+    assert slow.choice == Choice.Simple
+    assert slow.after(90 * ms, true) == slow
+    assert tried.after(10 * ms, false).choice == Choice.Simple
+}
+
+test "a query takes values of any type in the full engine too" {
+    let dir = tempSite("params")
+    _ = fs.writeText(fs.join(dir, "q.dhtml"), "{%\nimport db\nclass Box(pub var n: Int) {}\nlet b = Box(1)\nlet rows = db.query(\"select ?\", [b.n, \"a\", null, page.query(\"q\"), [1, 2]])\n%}\n")
+    let site = Site.open(dir, SiteConfig()).ok() ?? fail("open")
+    assert site.page("q.dhtml").ok()?.engine == script.Engine.Full
     _ = fs.removeAll(dir)
 }
 

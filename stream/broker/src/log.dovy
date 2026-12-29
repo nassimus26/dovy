@@ -237,7 +237,7 @@ internal shared class Partition(internal db: Database, internal topic: String, i
             tieredBytes += t.size
         }
         let (s, n) = bounds ?? (0, 0)
-        start = if not segs.isEmpty { segs[0].base } else if es.isEmpty { s } else { es[0].base }
+        start = if not segs.isEmpty { segs[0].base } else if es.isEmpty or bounds != null { s } else { es[0].base }
         if not segs.isEmpty and segs[segs.count - 1].last + 1 > next {
             next = segs[segs.count - 1].last + 1
         }

@@ -46,6 +46,26 @@ pub class LiveSql(pub columns: List<String>, internal query: (any LiveRows)?, in
     }
 }
 
+// Whether the session's role may still read what the live query `sql` reads:
+// a server asks before it sends each change.
+pub fun Session.mayStillRead(sql: String): Result<Unit, SqlError> {
+    if self.standingNow()? == null {
+        return Ok(Unit)
+    }
+    let now = db.catalogNow()?.at ?? -1
+    if now >= 0 and liveRead == (sql, now) {
+        return Ok(Unit)
+    }
+    let s = parseSelect(sql)?
+    let t = db.beginTxn(Isolation.ReadCommitted)
+    let r = self.identify(t).andThen({ _ -> self.mayRead(t, s) })
+    t.txnRollback()
+    if r is Ok {
+        liveRead = (sql, now)
+    }
+    return r
+}
+
 internal fun notLive(why: String): SqlError = SqlError("a live query $why", "0A000")
 
 // `select <columns or *> from <table> [where <conjunction of column = v,
@@ -83,7 +103,7 @@ internal fun Session.liveOnce(sql: String, params: List<Datum>, capacity: Int): 
         return Err(notLive("takes order by with limit (a live top-n), or neither"))
     }
     let t = db.beginTxn(Isolation.ReadCommitted)
-    let found = tableNamed(t, from)
+    let found = self.identify(t).andThen({ _ -> self.mayRead(t, s) }).andThen({ _ -> tableNamed(t, from) })
     t.txnRollback()
     let tbl = found?
     let alias = if s.alias == "" { from } else { s.alias }
@@ -202,7 +222,7 @@ internal fun Session.liveAggregateOnce(sql: String, params: List<Datum>, capacit
         return Err(notLive("aggregate has no distinct, having, order by, limit, offset or locking clause"))
     }
     let t = db.beginTxn(Isolation.ReadCommitted)
-    let found = tableNamed(t, from)
+    let found = self.identify(t).andThen({ _ -> self.mayRead(t, s) }).andThen({ _ -> tableNamed(t, from) })
     t.txnRollback()
     let tbl = found?
     let alias = if s.alias == "" { from } else { s.alias }

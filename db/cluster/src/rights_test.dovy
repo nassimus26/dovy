@@ -1,0 +1,72 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Roles on a cluster: the same rights on every node, and a right taken away
+// on one node gone from the others within the second a session keeps what
+// its role is.
+
+import dovydb.*
+import dovydb_sql.*
+
+fun user(db: ClusterDatabase, role: String): Session = Session(db, role = role, users = ["root"])
+
+fun refused(s: Session, sql: String): Bool = s.execute(sql).err()?.code == "42501"
+
+test "rights hold on every node" {
+    let r = ring("rights", factor = 3)
+    let root = user(r.dbs[0], "root")
+    ok(root, "create table notes (id serial primary key, body text)")
+    ok(root, "insert into notes (body) values ('one')")
+    ok(root, "create role reader login password 'x'")
+    ok(root, "create role staff")
+    ok(root, "grant select on notes to reader")
+    for db in r.dbs {
+        let s = user(db, "reader")
+        assert q(s, "select body from notes") == ["one"]
+        for text in ["insert into notes (body) values ('x')", "update notes set body = 'x'", "delete from notes", "drop table notes", "create table t (id int)", "alter table notes set replicas = 1", "alter table notes set node_group = 'g'"] {
+            assert refused(s, text), text
+        }
+        assert s.live("select id from notes").isOk()
+    }
+    // Rights on an object are asked each time.
+    let far = user(r.dbs[2], "reader")
+    assert q(far, "select body from notes") == ["one"]
+    ok(root, "revoke select on notes from reader")
+    assert refused(far, "select body from notes")
+    // What a role is, once a second.
+    ok(root, "grant select, insert on notes to staff")
+    ok(root, "grant staff to reader")
+    assert soon { not refused(far, "select body from notes") }
+    ok(far, "insert into notes (body) values ('two')")
+    ok(root, "revoke staff from reader")
+    assert soon { refused(far, "select body from notes") }
+    ok(root, "drop role reader")
+    assert soon { far.execute("select 1").err()?.code == "28000" }
+    stop(r)
+}
+
+// Nothing waits for a lock here: what a statement reads of roles and grants
+// is checked by its commit, like any row.
+test "a right taken away on another node before a transaction commits" {
+    let r = ring("rights-race", factor = 3)
+    let root = user(r.dbs[0], "root")
+    for text in ["create table t (id int)", "create role x", "create role owner", "create role chief superuser", "alter table t owner to owner"] {
+        ok(root, text)
+    }
+    let owner = user(r.dbs[1], "owner")
+    ok(owner, "begin")
+    ok(owner, "grant select on t to x")
+    ok(root, "alter table t owner to root")
+    assert owner.execute("commit").err()?.code == "40001"
+    let chief = user(r.dbs[2], "chief")
+    ok(chief, "begin")
+    ok(chief, "create role y superuser")
+    ok(root, "alter role chief nosuperuser")
+    assert chief.execute("commit").err()?.code == "40001"
+    // At once, not only when the session looks at its role again.
+    assert refused(chief, "alter role chief superuser")
+    assert refused(chief, "grant select on t to x")
+    assert refused(owner, "grant select on t to x")
+    assert q(root, "select count(*) from dovy_grants where role = 'x'") == ["0"]
+    stop(r)
+}

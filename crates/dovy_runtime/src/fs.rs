@@ -67,6 +67,13 @@ const COSTS: i64 = 81;
 /// nanoseconds after its start, as `dovy profile dump` reads it
 /// (`otel`'s profiles, 20.9); empty when it is off.
 const RECORDED: i64 = 82;
+/// A request to the profilers, as `dovy profile` sends them (`perf.profile`,
+/// 19.14): `cpu start 999`, `memory read`. Empty where nothing can profile.
+const PROFILE: i64 = 83;
+/// Have the diagnostics listen for a tool of the program's own
+/// (`runtime.remote`, 20.6): the path of their socket, which is there a
+/// moment later, or nothing when they are off.
+const DIAGNOSTICS: i64 = 84;
 /// Ask for huge pages under a list's elements (`Bytes.allocate(size,
 /// hugePages = true)`): `a` is the list block's address and the byte
 /// count, in decimal; the result is "1" when the system took the advice.
@@ -345,9 +352,8 @@ fn recorded(op: i64, flags: i64) -> Recorded {
     use crate::record::{FILE, NETWORK, PROCESS, SIGNAL, SYSTEM};
     match op {
         READ | ENV if flags & SECRET != 0 => Recorded::Input(crate::record::SECRET, true),
-        ENV | ENTROPY | CPU_COUNT | RUNTIME_STATS | COSTS | MEMORY | EXE_PATH | CURRENT_DIR | TERMINAL | RECORDED => {
-            Recorded::Input(SYSTEM, true)
-        }
+        ENV | ENTROPY | CPU_COUNT | RUNTIME_STATS | COSTS | MEMORY | EXE_PATH | CURRENT_DIR | TERMINAL | RECORDED
+        | PROFILE | DIAGNOSTICS => Recorded::Input(SYSTEM, true),
         HUGE_PAGES => Recorded::Input(SYSTEM, false),
         TARGET => Recorded::Computed,
         _ if crate::crypto::owns(op) => {
@@ -522,6 +528,17 @@ pub unsafe extern "C" fn dovy_rt_fs(out: *mut Str, op: i64, a: *const Str, b: *c
         if crate::flight::since(after, &mut text) {
             job.push(text.bytes());
         }
+    } else if op == PROFILE {
+        let mut text = crate::diag::Text::new();
+        if crate::diag::ask(a, &mut text) {
+            job.push(text.bytes());
+        }
+        // Whether this carrier's allocations are recorded, from now on.
+        fiber::apply_mode_here();
+    } else if op == DIAGNOSTICS {
+        let mut path = crate::diag::Text::new();
+        crate::diag::open_to_self(&mut path);
+        job.push(path.bytes());
     } else if op == MEMORY {
         let (taken, stack) = fiber::memory_of_current();
         job.push(b"fiber ");
@@ -568,6 +585,10 @@ pub unsafe extern "C" fn dovy_rt_fs(out: *mut Str, op: i64, a: *const Str, b: *c
         let mut bytes = [0u8; 8];
         let word = if sys::random_bytes(&mut bytes) {
             u64::from_le_bytes(bytes)
+        } else if a == b"secure" {
+            // What asks for this uses no other.
+            job.status = INVALID_DATA * 10000;
+            0
         } else {
             // No secure source: the clock and where this call's frame sits.
             let here = 0u8;

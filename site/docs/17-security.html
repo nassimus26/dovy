@@ -95,6 +95,7 @@
 <li><a href="28-services.html"></a></li>
 <li><a href="11-application-services.html">Application services</a></li>
 <li><a href="12-data-and-repositories.html">Data: repositories, SQL and Dovy-DB</a></li>
+<li><a href="30-database-schema-versioning.html">Database schema versioning</a></li>
 <li><a href="13-ai-and-numbers.html">AI and numerical computing</a></li>
 <li><a href="14-testing.html">Testing</a></li>
 <li><a href="15-interoperability.html">Interoperability: Python, Rust, Go and C</a></li>
@@ -962,7 +963,7 @@ value AppConfig(
 
 fun main() {
     let dir = fs.join("/tmp", "dovy-config-${__wallNanos()}")
-    let _ = fs.createDir(dir)
+    let _ = fs.createDir(dir, parents = true)
     let _ = fs.writeText("$dir/app.toml", "port = 9000\ndatabase_url = \"postgres://base\"\n\n[pool]\nmaxSize = 30\n")
     let _ = fs.writeText("$dir/app.dev.toml", "[pool]\nidle = \"1min\"\n")
     let _ = fs.writeText("$dir/.env", "# local\nSHOP_API_KEY=\"s3cret\"\nexport SHOP_DEBUG=yes\n")

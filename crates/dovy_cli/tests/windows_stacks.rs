@@ -4,7 +4,8 @@
 //! A fiber's stack on Windows is 8 MB of addresses that the system gives
 //! memory as the fiber goes deeper (chapter 11.1): fibers go deep, on new
 //! stacks and on ones that others used, with small frames and large ones,
-//! and one that recurses without end is a stack overflow.
+//! and one that recurses without end is a stack overflow, as `main` is. Any
+//! other fault says what it was and where, in C called from Dovy too.
 
 #![cfg(windows)]
 
@@ -58,6 +59,33 @@ fun main() {
 }
 ";
 
+const ENDLESS_MAIN: &str = "fun depth(n: Int): Int {
+    if n == 0 { return 0 }
+    return 1 + depth(n - 1)
+}
+
+fun main() {
+    print(\"before\")
+    // The first thread's stack is looked at after a wait too.
+    sleep(1ms)
+    print(depth(1000000000))
+}
+";
+
+const IN_C: &str = "@Foreign
+unsafe fun memset(p: Ptr<u8>?, byte: c.Int, count: c.Size): Ptr<u8>?
+
+fun clear() {
+    unsafe { memset(null, 0, 8) }
+}
+
+fun main() {
+    print(\"before\")
+    clear()
+    print(\"after\")
+}
+";
+
 fn run(name: &str, source: &str, release: bool) -> std::process::Output {
     let dir = std::env::temp_dir().join(format!("dovy-stacks-{}-{name}-{release}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -103,5 +131,30 @@ fn endless_recursion_in_a_fiber_is_a_failure() {
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim_end(), "before", "release {release}: {stderr}");
         assert_eq!(out.status.code(), Some(70), "release {release}: {stderr}");
         assert!(stderr.starts_with("failure: stack overflow"), "release {release}: {stderr}");
+    }
+}
+
+#[test]
+fn endless_recursion_in_main_is_a_failure() {
+    for release in modes() {
+        let out = run("endless-main", ENDLESS_MAIN, release);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim_end(), "before", "release {release}: {stderr}");
+        assert_eq!(out.status.code(), Some(70), "release {release}: {stderr}");
+        assert!(stderr.starts_with("failure: stack overflow"), "release {release}: {stderr}");
+        assert!(stderr.contains("at depth  t.dovy:3"), "release {release}: {stderr}");
+    }
+}
+
+#[test]
+fn a_fault_in_c_says_what_it_was_and_where() {
+    for release in modes() {
+        let out = run("in-c", IN_C, release);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim_end(), "before", "release {release}: {stderr}");
+        assert_eq!(out.status.code(), Some(0xC000_0005u32 as i32), "release {release}: {stderr}");
+        let said = "failure: the program crashed: an access violation (exception 0xC0000005)";
+        assert!(stderr.starts_with(said), "release {release}: {stderr}");
+        assert!(stderr.contains("t.dovy:10"), "release {release}: {stderr}");
     }
 }

@@ -95,6 +95,7 @@
 <li><a href="28-services.html"></a></li>
 <li><a href="11-application-services.html">Application services</a></li>
 <li><a href="12-data-and-repositories.html">Data: repositories, SQL and Dovy-DB</a></li>
+<li><a href="30-database-schema-versioning.html">Database schema versioning</a></li>
 <li><a href="13-ai-and-numbers.html">AI and numerical computing</a></li>
 <li><a href="14-testing.html">Testing</a></li>
 <li><a href="15-interoperability.html">Interoperability: Python, Rust, Go and C</a></li>
@@ -597,6 +598,7 @@ fun main() {
 }</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
 open 8080</div></div>
 <p>A type of another package is named by its path: <code>n is ports.Port</code>, and the arm <code>ports.Port -&gt;</code>. On a route of a controller, a request that breaks a <code>requires</code> is answered with a 400 that says what it broke, and the route is not called.</p>
+<p>A field of a <code>@GraphQL</code> class answers with an error in the same way. A function that an annotation has called for you, such as an <code>@Init</code> or a <code>@Provides</code>, has clauses too: they are checked where it is called.</p>
 <p>After <code>requires name != null</code>, the body uses <code>name</code> as a <code>String</code>. <code>greet(null)</code> does not compile.</p>
 <p>Or which case of an enum a value is, and of which type an object is:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">enum Order {
@@ -979,6 +981,36 @@ Customer: id name
         target.addStaticMethod(quote { pub fun tableName(): String = $table })
     }
 }</code></pre></div>
+<p>An annotation on a function reads what the function does. <code>target.body.calls</code> lists its calls, each with the function it calls, and <code>target.body.nodes</code> everything it holds, in the order written:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">annotation Slow on Function
+
+annotation Quick on Function {
+    comptime fun apply(target: FunctionDecl) {
+        for c in target.body.calls {
+            if c.hasFunction {
+                if c.function.annotation&lt;Slow&gt;() != null { c.error("`${c.function.name}` is not quick") }
+            }
+        }
+        for n in target.body.nodes {
+            if n.kind == Loop and n.inLoop { n.warning("a loop inside a loop") }
+        }
+    }
+}</code></pre></div>
+<p><code>target.package.types</code> and <code>target.package.functions</code> list what the package declares, for a rule about a whole package (<a href="../spec/13-annotations-and-comptime.html#reading-bodies-and-packages">spec 13.9</a>).</p>
+<p>On a trait, <code>target.implement</code> writes the class that implements it: the block gives the code of each method that has no body, from its name, its parameters, its result and its annotations.</p>
+<p>This is how a package turns an interface into HTTP calls, queries or messages:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">annotation Rpc(service: String) on Trait {
+    comptime fun apply(target: TraitDecl) = target.implement(fields = quote { line: Line }, component = true) { method -&gt;
+        if not method.returnType.isResult { method.error("a remote method must return a `Result`") }
+        quote { return line.call($service, "${method.name}", [$(method.params.map { p -&gt; quote { ${p.name}.show() } })]) }
+    }
+}
+
+@Rpc("billing")
+trait Billing {
+    fun invoice(id: Int, currency: String): Result&lt;String&gt;
+}</code></pre></div>
+<p>A component that asks for an <code>any Billing</code> receives the class (<a href="../spec/13-annotations-and-comptime.html#136-annotations-that-act">spec 13.6</a>).</p>
 <p><code>finish</code> sees every use of the annotation at once, after the whole program was read. It is the place for a rule between declarations, or for a file that lists them:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">annotation Page(path: String) on Function {
     comptime fun finish(uses: List&lt;Use&lt;Page, FunctionDecl&gt;&gt;) {

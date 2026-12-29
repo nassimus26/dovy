@@ -166,8 +166,9 @@ pub(crate) struct Wire {
 pub(crate) fn wire(cx: &mut Cx, files: &[Parse]) {
     let mut calls: Vec<(usize, SyntaxNode, TextRange, Vec<SyntaxNode>, bool)> = Vec::new();
     for (file, parse) in files.iter().enumerate() {
-        // Most files call neither: their trees are not walked.
-        if !parse.text().contains("wire") {
+        // Most files call neither, nor does the prelude, whose comments
+        // speak of both: their trees are not walked.
+        if file == cx.hir.prelude_file || !parse.text().contains("wire") {
             continue;
         }
         for call in parse.syntax().descendants().filter(|n| n.kind() == CALL_EXPR) {

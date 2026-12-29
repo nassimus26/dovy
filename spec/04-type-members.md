@@ -355,11 +355,12 @@ if slow then b = b.timeout(2min)
 let request = b.build()?            // Err(MissingField("url")) if url was never set
 ```
 
-- The builder is a value type, `HttpRequest.Builder`, with one method per header field. Each returns an updated builder, so a partly filled builder can be kept and reused as a template.
+- The builder is a value type, `HttpRequestBuilder`, with one method per header field. Each returns an updated builder, so a partly filled builder can be kept and reused as a template.
 - `build()` returns `Result<T, BuildError>`. It reports header fields that have no default and were never set, then calls the constructor, so `init` blocks and field guards still run.
 - `@Builder` works on values and classes, and respects the constructor's visibility.
 - A `T?` field without a default must still be set, even to `null`: leaving it out is a `MissingField`, not a silent `null`.
-- Status: the current compiler names the builder `HttpRequestBuilder` until nested types can be named from outside; `@Builder` on a `pub(read)` type and on function-typed fields is not yet supported.
+- The builder of a `pub(read)` type is private to it, as its constructor is: a static function of the type starts it and calls `build()`.
+- `@Builder` is written in the standard library as your own annotations are ([13.9](13-annotations-and-comptime.md#139-writing-your-own-annotations)); `dovy expand` shows the builder.
 
 ### Columns: `@Soa`
 

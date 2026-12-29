@@ -1,0 +1,139 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// PyTorch's names over `ml` (15.10); the results are those of PyTorch.
+
+import ml.compat.torch
+import ml.compat.torch as F
+import ml.compat.torch as nn
+import ml.compat.torch as optim
+import ml.compat.torch.Tensor
+import tensor.compat.numpy
+
+fun show(name: String, x: Tensor?) {
+    let t = x ?? return print("$name none")
+    // Rounded, and no `-0`.
+    let values = (numpy.round(t.data.toF64(), 4) + 0.0).toList()
+    print("$name ${t.shape} ${values.join(" ")}")
+}
+
+// The gradients `f` gives two matrices.
+fun gradients(name: String, f: (Tensor, Tensor) -> Tensor) {
+    let a = torch.tensor([[0.5, -1.5, 2.0], [1.25, 0.75, -0.5]], requiresGrad = true)
+    let b = torch.tensor([[2.0, 0.5, 1.5], [-1.0, 3.0, 0.25]], requiresGrad = true)
+    let y = f(a, b)
+    // Each element of the result counts by its place.
+    let weights = torch.arange(1.0, f64(y.numel()) + 1.0)
+    (y.view(-1) * weights).sum().backward()
+    show(name, y)
+    show("$name a", a.grad)
+    show("$name b", b.grad)
+}
+
+class Net() : nn.Module {
+    let fc1 = nn.Linear(2, 3)
+    let fc2 = nn.Linear(3, 1, bias = false)
+
+    pub override fun children(): List<(String, any nn.Module)> = [("fc1", fc1), ("fc2", fc2)]
+
+    pub fun forward(input: Tensor): Tensor = fc2.forward(fc1.forward(input).tanh())
+}
+
+fun main() {
+    gradients("add", { a, b -> a + b * 2.0 - 1.0 })
+    gradients("sub", { a, b -> -(a - b) / 4.0 })
+    gradients("div", { a, b -> a / b })
+    gradients("broadcast", { a, b -> a * b[1] + b[0] })
+    gradients("matmul", { a, b -> a @ b.T })
+    gradients("pow", { a, b -> a.pow(3.0) + b.pow(2.0) })
+    gradients("exp", { a, b -> torch.exp(a) * (b.abs() + 1.0).log() })
+    gradients("sqrt", { a, b -> (a * a + 1.0).sqrt() + b.sin() * a.cos() })
+    gradients("clamp", { a, b -> a.clamp(-1.0, 1.0) * b })
+    gradients("activations", { a, b -> F.relu(a) + F.sigmoid(b) * F.tanh(a) + F.gelu(b) })
+    gradients("softmax", { a, b -> a.softmax(dim = 1) + F.logSoftmax(b, dim = 0) })
+    gradients("sum", { a, b -> a.sum(dim = 0) * b.mean(dim = 0) + a.mean() })
+    gradients("keep", { a, b -> a / a.sum(dim = 1, keepdim = true) + b.sum() })
+    gradients("max", { a, b -> a.amax(dim = 1) + b.min() * b.amin(dim = 1) })
+    gradients("view", { a, b -> a.view(3, -1) @ b.reshape(2, 3) })
+    gradients("cat", { a, b -> torch.cat([a, b, a], dim = 1) * 2.0 })
+    gradients("stack", { a, b -> torch.stack([a, b], dim = 0).transpose(0, 2) })
+    gradients("shared", { a, b ->
+        let c = a * b
+        c * c + c
+    })
+    gradients("mse", { a, b -> F.mseLoss(a, b) })
+    gradients("l1", { a, b -> F.l1Loss(a, b.detach()) })
+    gradients("huber", { a, b -> F.huberLoss(a, b.detach(), delta = 1.0) })
+    let classes = torch.tensor([2, 0])
+    gradients(
+        "cross",
+        { a, b -> F.crossEntropy(a, classes) + F.crossEntropy(b, classes, labelSmoothing = 0.1) },
+    )
+    gradients("nll", { a, b -> F.nllLoss(F.logSoftmax(a, dim = 1), classes) * b.sum() })
+    gradients("bce", { a, b -> F.binaryCrossEntropyWithLogits(a, torch.eq(b, b)) })
+
+    // A gradient grows until it is cleared.
+    let w = torch.tensor([1.0, 2.0], requiresGrad = true)
+    (w * 3.0).sum().backward()
+    (w * w).sum().backward()
+    show("grown", w.grad)
+    w.zeroGrad()
+    show("cleared", w.grad)
+    show("detached", w.detach().grad)
+    show("argmax", torch.tensor([[1, 5, 2], [7, 0, 3]]).argmax(dim = 1))
+
+    // Training, from the same start as PyTorch's.
+    let start = [
+        "fc1.weight": torch.tensor([[0.5, -0.25], [0.1, 0.3], [-0.4, 0.2]]),
+        "fc1.bias": torch.tensor([0.1, -0.1, 0.0]),
+        "fc2.weight": torch.tensor([[0.3, -0.6, 0.9]]),
+    ]
+    let x = torch.tensor([[0, 0], [0, 1], [1, 0], [1, 1]])
+    let y = torch.tensor([[0], [1], [1], [0]])
+    for name in ["sgd", "momentum", "adam", "adamw"] {
+        let net = Net()
+        net.loadStateDict(start)
+        let optimizer: optim.Optimizer = match name {
+            "sgd"      -> optim.SGD(net.parameters(), lr = 0.1)
+            "momentum" -> optim.SGD(net.parameters(), lr = 0.05, momentum = 0.9)
+            "adam"     -> optim.Adam(net.parameters(), lr = 0.02)
+            _          -> optim.AdamW(net.parameters(), lr = 0.02, weightDecay = 0.1)
+        }
+        let criterion = nn.MSELoss()
+        for _ in 0..<50 {
+            let loss = criterion.forward(net.forward(x), y)
+            optimizer.zeroGrad()
+            loss.backward()
+            optimizer.step()
+        }
+        show(name, net.forward(x))
+        show("$name weights", net.stateDict()["fc1.weight"])
+    }
+
+    // Layers, and what they are made of.
+    torch.manualSeed(1)
+    let model = nn.Sequential(
+        nn.Conv2d(1, 2, 3, padding = 1),
+        nn.BatchNorm2d(2),
+        nn.ReLU(),
+        nn.MaxPool2d(2),
+        nn.Flatten(),
+        nn.Dropout(0.5),
+        nn.Linear(8, 3),
+    )
+    print(model.namedParameters().map { "${it.0} ${it.1.shape}" }.join(", "))
+    print(model.stateDict().keys)
+    let images = torch.randn(5, 1, 4, 4)
+    let loss = F.crossEntropy(model.forward(images), torch.tensor([0, 1, 2, 0, 1]))
+    loss.backward()
+    print(model.parameters().map { p ->
+        let g = p.grad ?? fail("no gradient")
+        g.abs().sum().item() > 0.0
+    })
+    model.eval()
+    print(torch.allclose(model.forward(images), model.forward(images)))
+    torch.manualSeed(7)
+    let one = torch.rand(3)
+    torch.manualSeed(7)
+    print("${torch.allclose(one, torch.rand(3))} ${torch.allclose(one, torch.rand(3))}")
+}

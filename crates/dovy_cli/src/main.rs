@@ -36,6 +36,7 @@ mod fused;
 mod gobridge;
 mod hot;
 mod java;
+mod javachecks;
 mod javaimport;
 mod jsimport;
 mod jupyter;
@@ -60,7 +61,9 @@ mod python;
 mod replay;
 mod rustbridge;
 mod sbom;
-mod script_fast;
+mod script_folder;
+mod script_inline;
+mod script_machine;
 mod script_worker;
 mod scripts;
 mod serve;
@@ -122,7 +125,19 @@ enum Command {
     /// Create a project in a new directory.
     New { name: PathBuf },
     /// Build an executable from a project or a single `.dovy` file.
-    Build(BuildArgs),
+    Build {
+        #[command(flatten)]
+        build: BuildArgs,
+        /// Build the script FILE of an application (chapter 31.8) into a
+        /// file its host loads with no compiler beside it: `FILE` with
+        /// `.built` for its ending, or the one `-o` names.
+        #[arg(long, value_name = "FILE")]
+        script: Option<PathBuf>,
+        /// The host's API file, for a script in no folder with a
+        /// `script.toml`.
+        #[arg(long, value_name = "FILE", requires = "script")]
+        api: Option<PathBuf>,
+    },
     /// Build and run. Arguments after `--` go to the program.
     Run {
         #[command(flatten)]
@@ -131,6 +146,11 @@ enum Command {
         /// changes (chapter 18.7).
         #[arg(long)]
         watch: bool,
+        /// Run a script of an application (chapter 31.7) with the host's
+        /// API of FILE, which `stubs.dovy` beside the script answers. A
+        /// script in a folder with a `script.toml` needs no option.
+        #[arg(long, value_name = "FILE")]
+        api: Option<PathBuf>,
         /// Record the run (chapter 33.4): what the program takes from
         /// outside goes to FILE, `<name>.dovytrace` when none is given,
         /// and `dovy replay FILE` runs the same build again on it.
@@ -700,6 +720,10 @@ pub(crate) struct Extra {
     cpu: Option<String>,
 }
 
+/// Faster than the system's for the many small blocks of a check.
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 /// The stack of the thread that compiles. The parser bounds how deeply a
 /// program nests (`dovy_syntax::MAX_NESTING` levels, chains of
 /// `dovy_syntax::MAX_CHAIN` links), and the passes after it recurse along
@@ -796,7 +820,16 @@ fn command(cli: Cli) -> ExitCode {
             eprintln!("Created {}. Run it with: cd {} && dovy run", name.display(), name.display());
             ExitCode::SUCCESS
         }),
-        Command::Build(args) => build_selected(&args).map(|outputs| {
+        Command::Build { build: args, script: Some(file), api } => {
+            if let Some(api) = api {
+                script_folder::set_api(api);
+            }
+            script_folder::build(&file, args.output.as_deref()).map(|out| {
+                eprintln!("Built {}", out.display());
+                ExitCode::SUCCESS
+            })
+        }
+        Command::Build { build: args, .. } => build_selected(&args).map(|outputs| {
             for out in outputs {
                 eprintln!("Built {}", out.display());
             }
@@ -812,7 +845,11 @@ fn command(cli: Cli) -> ExitCode {
             let _ = std::fs::remove_dir_all(run_dir());
             code
         }
-        Command::Run { build: args, args: program_args, .. } => {
+        Command::Run { build: args, args: program_args, api, .. } => {
+            script_folder::RUNS.store(true, std::sync::atomic::Ordering::Relaxed);
+            if let Some(file) = api {
+                script_folder::set_api(file);
+            }
             KEEPS_SCRIPTS.store(true, std::sync::atomic::Ordering::Relaxed);
             let code = build(&args, true).and_then(|outputs| run(&outputs[0], &program_args));
             let _ = std::fs::remove_dir_all(run_dir());
@@ -1578,6 +1615,21 @@ fn check_and_lower(
 
     let packages: Vec<&str> = unit.files.iter().map(|f| f.package.as_str()).collect();
 
+    // What the sandbox of a folder of scripts refuses (31.7).
+    let refused = unit.script.as_ref().map_or(&[][..], |s| &s.refused[..]);
+    for r in refused {
+        eprint!(
+            "{}",
+            diag::render(&diag::Diagnostic {
+                source: &sources[r.file],
+                range: r.range,
+                message: &r.message,
+                help: r.help,
+            })
+        );
+    }
+    dovy_hir::OPEN_FILES.store(unit.script.is_some(), std::sync::atomic::Ordering::Relaxed);
+
     // Syntax errors come back with the type errors, in source order.
     dovy_hir::schema::set_migrations(unit.migrations.clone());
     dovy_hir::embed::set_embeds(project::embeds(unit));
@@ -1617,6 +1669,9 @@ fn check_and_lower(
     if let Some(c) = &mut cell
         && (c.refuses(&diags) || (diags.is_empty() && !c.accepts(&hir)))
     {
+        return Err(Failure::Reported);
+    }
+    if diags.is_empty() && !refused.is_empty() {
         return Err(Failure::Reported);
     }
     if diags.is_empty() && !hir.switch_problems.is_empty() {
@@ -2068,11 +2123,7 @@ fn check(
         }
         // A folder of scripts (31.7).
         if let Some(dir) = path.filter(|p| p.join("script.toml").is_file()) {
-            return match script_worker::check_folder(dir) {
-                Ok(true) => Ok(ExitCode::SUCCESS),
-                Ok(false) => Ok(ExitCode::from(1)),
-                Err(e) => Err(Failure::from(e)),
-            };
+            return Ok(if script_folder::check(dir)? { ExitCode::SUCCESS } else { ExitCode::from(1) });
         }
         // What `--effects` and `--costs` say of the program depends on them.
         if effects.is_none() && costs.is_none() {

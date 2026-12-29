@@ -14,7 +14,7 @@
 // "begin frame, upload, draw batches" half of the renderer interface; the
 // Metal half is `renderer.dovy`.
 
-import ui.{Op, Rect, Color, Image, GlyphAtlas, Weight, textQuads, sceneImage}
+import ui.{Op, Rect, Color, Image, GlyphAtlas, Weight, Scene3D, GpuClip, GpuScene, textQuads, sceneImage}
 
 /// The side of the pictures' texture.
 pub const PICTURES_SIDE: Int = 2048
@@ -33,7 +33,11 @@ pub value PixelClip(x0: Int, y0: Int, x1: Int, y1: Int) {
 }
 
 /// A run of instances drawn with one scissor box.
-pub class Batch(pub first: Int, pub var count: Int, pub clip: PixelClip) {}
+pub class Batch(pub first: Int, pub var count: Int, pub clip: PixelClip) {
+    /// The scene this batch draws (an index of `Frame.scenes`), or -1 for
+    /// instances.
+    pub var scene: Int = -1
+}
 
 /// One frame of a display list, ready to upload.
 pub class Frame(pub atlas: GlyphAtlas) {
@@ -46,6 +50,12 @@ pub class Frame(pub atlas: GlyphAtlas) {
     /// (y * 4096 + x).
     pub var pictures: List<Image> = []
     pub var pictureAt: List<Int> = []
+    /// Whether the renderer draws 3D scenes itself (`scenes`, batches with
+    /// a `scene`). Otherwise a scene is drawn by the reference rasterizer
+    /// and goes in as a picture.
+    pub var canDrawScenes: Bool = false
+    /// The frame's 3D scenes, when the renderer draws them.
+    pub var scenes: List<GpuScene> = []
     /// The frame's size in pixels.
     pub var width: Int = 0
     pub var height: Int = 0
@@ -66,6 +76,7 @@ pub class Frame(pub atlas: GlyphAtlas) {
         lines = []
         pictures = []
         pictureAt = []
+        scenes = []
         shelfX = 0
         shelfY = 0
         shelfH = 0
@@ -88,9 +99,7 @@ pub class Frame(pub atlas: GlyphAtlas) {
                 Glyphs(x, y, t, size, c)     -> self.text(x, y, t, size, Weight.Regular, c)
                 Text(x, y, t, size, w, c)    -> self.text(x, y, t, size, w, c)
                 Picture(r, img)              -> self.picture(r, img)
-                // A 3D scene: the reference rasterizer's image of it, with
-                // its depth buffer (a Metal scene pipeline is the Mac lane's).
-                Scene(r, sc)                 -> self.picture(r, sceneImage(sc, self.edge(r.x + r.w) - self.edge(r.x), self.edge(r.y + r.h) - self.edge(r.y)))
+                Scene(r, sc)                 -> self.scene(r, sc)
                 Clip(r)                      -> self.clip(r)
                 Unclip                       -> {
                     if not clips.isEmpty {
@@ -113,7 +122,7 @@ pub class Frame(pub atlas: GlyphAtlas) {
     internal fun newBatch() {
         let last = batches[batches.count - 1]
         // An empty batch is replaced rather than kept.
-        if last.count == 0 {
+        if last.count == 0 and last.scene < 0 {
             batches[batches.count - 1] = Batch(self.count, 0, self.window())
             return
         }
@@ -212,11 +221,11 @@ pub class Frame(pub atlas: GlyphAtlas) {
         }
     }
 
-    // A picture scaled into `r`: packed into the frame's texture on
-    // shelves; one that does not fit is left out.
-    internal fun picture(r: Rect, img: Image) {
+    // A place for `img` in the pictures' texture, on shelves
+    // (y * 4096 + x), or null when it does not fit.
+    internal fun place(img: Image): Int? {
         if img.width == 0 or img.height == 0 or img.width > PICTURES_SIDE {
-            return
+            return null
         }
         if shelfX + img.width > PICTURES_SIDE {
             shelfY += shelfH
@@ -224,13 +233,49 @@ pub class Frame(pub atlas: GlyphAtlas) {
             shelfH = 0
         }
         if shelfY + img.height > PICTURES_SIDE {
-            return
+            return null
         }
         let at = shelfY * 4096 + shelfX
         pictures.add(img)
         pictureAt.add(at)
         shelfX += img.width
         shelfH = max(shelfH, img.height)
+        return at
+    }
+
+    // A 3D scene in `r`: a batch of its own for a renderer that draws
+    // scenes, else the reference rasterizer's image of it as a picture.
+    internal fun scene(r: Rect, s: Scene3D) {
+        let box = GpuClip(self.edge(r.x), self.edge(r.y), self.edge(r.x + r.w), self.edge(r.y + r.h))
+        if box.isEmpty {
+            return
+        }
+        if not canDrawScenes {
+            self.picture(r, sceneImage(s, box.x1 - box.x0, box.y1 - box.y0))
+            return
+        }
+        let c = self.window().meet(PixelClip(box.x0, box.y0, box.x1, box.y1))
+        if c.empty {
+            return
+        }
+        var at: List<Int> = []
+        for m in s.meshes {
+            let t = m.texture
+            at.add(if t != null then self.place(t) ?? -1 else -1)
+        }
+        let env = s.environment
+        let envAt = if env != null then self.place(env.levels) ?? -1 else -1
+        scenes.add(GpuScene(s, box, at, envAt))
+        let b = Batch(self.count, 0, c)
+        b.scene = scenes.count - 1
+        batches.add(b)
+        self.newBatch()
+    }
+
+    // A picture scaled into `r`; one with no place in the frame's texture
+    // is left out.
+    internal fun picture(r: Rect, img: Image) {
+        let at = self.place(img) ?? return
         let x0 = self.edge(r.x)
         let y0 = self.edge(r.y)
         let x1 = self.edge(r.x + r.w)

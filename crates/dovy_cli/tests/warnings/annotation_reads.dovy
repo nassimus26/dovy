@@ -1,0 +1,136 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `apply(target: FunctionDecl)` that reads the function it is written on
+// (13.9), as warnings: its parameters and result, the statements and expressions of its
+// body with their types and what they call, the types inside a type and
+// the declarations of its package. What it reports is where it is written.
+
+annotation Slow on Function
+
+annotation Quick(max: Int = 2) on Function {
+    comptime fun apply(target: FunctionDecl) {
+        if target.returnType.isResult {
+            target.error("`${target.name}` answers at once, so it gives no `Result`")
+        }
+        for c in target.body.calls {
+            if c.hasFunction {
+                if c.function.annotation<Slow>() != null {
+                    c.error("`${target.name}` is quick, and `${c.function.qualifiedName}` is not")
+                }
+            }
+            if c.args.count > max {
+                c.warning("`${c.name}` is given more than $max arguments")
+            }
+            for a in c.args {
+                if a.type.name == "Bool" {
+                    a.warning("`${a.text}` says little here")
+                }
+            }
+        }
+        for n in target.body.nodes {
+            if n.kind == Loop and n.inLoop {
+                n.warning("a loop inside a loop")
+            }
+        }
+        for p in target.params {
+            if p.type.name == "Bool" {
+                p.warning("`${p.name}`: write two functions")
+            }
+        }
+    }
+}
+
+annotation ReadOnly on Function {
+    comptime fun apply(target: FunctionDecl) {
+        for c in target.body.calls {
+            if c.name == "query" and c.hasReceiver {
+                for a in c.args {
+                    if a.kind == Literal and not a.literal.startsWith("select ") {
+                        a.error("`${target.name}` of `${target.declaringType.name}` only reads, and this writes to `${c.receiver.text}`: ${c.receiver.type.name}")
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Wraps, and reads what it wraps.
+annotation Timed on Function {
+    comptime fun apply(target: FunctionDecl) {
+        if target.body.calls.count == 0 {
+            target.warning("`${target.name}` calls nothing: there is little to time")
+        }
+        target.wrap { call -> call.proceed() }
+    }
+}
+
+annotation Layered on Type {
+    comptime fun apply(target: TypeDecl) {
+        for t in target.package.types {
+            if t.name.endsWith("Helper") {
+                t.warning("name what it does")
+            }
+        }
+        for t in target.nestedTypes {
+            if t.fields.count == 0 {
+                t.warning("an empty type in `${target.name}`")
+            }
+        }
+        for f in target.package.functions {
+            if f.params.count > 3 {
+                f.warning("`${f.qualifiedName}` takes ${f.params.count}")
+            }
+        }
+    }
+}
+
+@Slow
+fun fetch(id: Int): String = "row $id"
+
+fun show(text: String, wide: Bool, high: Bool): String = if wide or high { text } else { "" }
+
+@Quick
+fun total(xs: List<Int>, twice: Bool): Int {
+    var n = 0
+    for x in xs {
+        for y in xs {
+            n += x * y
+        }
+    }
+    let shown = show("$n", true, n > 3)
+    return if twice { n * shown.byteCount } else { n }
+}
+
+class Rows {
+    pub fun query(sql: String): Int = sql.byteCount
+}
+
+@Timed
+class Store(rows: Rows) {
+    @ReadOnly
+    pub fun names(): Int = rows.query("select name from users")
+
+    @ReadOnly
+    pub fun forget(): Int {
+        let n = rows.query("select id from users")
+        return n
+    }
+
+    pub fun size(): Int = 1
+}
+
+class PriceHelper
+
+@Layered
+class App(id: Int) {
+    value Empty()
+
+    value Full(n: Int)
+}
+
+fun wide(a: Int, b: Int, c: Int, d: Int): Int = a + b + c + d
+
+fun main() {
+    print(total([1, 2], true))
+}

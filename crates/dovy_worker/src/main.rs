@@ -30,8 +30,10 @@ mod confine;
 #[path = "../../dovy_cli/src/diag.rs"]
 mod diag;
 mod packed;
-#[path = "../../dovy_cli/src/script_fast.rs"]
-mod script_fast;
+#[path = "../../dovy_cli/src/script_inline.rs"]
+mod script_inline;
+#[path = "../../dovy_cli/src/script_machine.rs"]
+mod script_machine;
 #[path = "../../dovy_cli/src/script_worker.rs"]
 mod script_worker;
 /// `dovy`'s `stdlib.rs` with each file packed (`build.rs`).
@@ -65,6 +67,8 @@ mod project {
         /// For each file, the index of its project in `scopes`.
         pub file_scope: Vec<usize>,
         pub scopes: Vec<dovy_hir::ProjectScope>,
+        /// Its tests are recorded: never those of a script.
+        pub recorded: bool,
     }
 
     impl Unit {
@@ -87,6 +91,10 @@ mod project {
         }
     }
 }
+
+/// Faster than the system's for the many small blocks of a check.
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 const PRELUDE_NAME: &str = "<prelude>";
 
@@ -133,6 +141,7 @@ fn frontend(path: Option<&Path>, _out: &Path) -> Result<((), dovy_mir::Program),
         }],
         file_scope: Vec::new(),
         scopes: Vec::new(),
+        recorded: false,
     };
     stdlib::add(&mut unit);
 

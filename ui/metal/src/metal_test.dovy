@@ -10,11 +10,15 @@ import ui.*
 import fs
 import os
 
-// The device, or null with a note when there is none.
+// The device, or null with a note when there is none, which is a failure
+// where `DOVY_UI_NEED_GPU=1` says that there is one.
 fun gpuOrSkip(): Gpu? {
     return match Gpu.open() {
         Ok(g)  -> g
         Err(e) -> {
+            if os.env("DOVY_UI_NEED_GPU") == "1" {
+                fail("no Metal device: ${e.show()}")
+            }
             print("no Metal device (${e.show()}): GPU test skipped")
             null
         }

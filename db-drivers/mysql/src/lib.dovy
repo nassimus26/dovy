@@ -32,6 +32,35 @@ pub enum TlsMode {
     Require
 }
 
+// What a setting of an address says of TLS, or null when it speaks of
+// something else: `ssl-mode=verify_identity`, or `sslMode=VERIFY_IDENTITY`
+// as Java's driver has it. A mode that is misspelled, or said in another
+// way, is an error: read as "when the server offers it", the password could
+// go out in the clear.
+fun tlsAsked(pair: String): Result<TlsMode?, DbError> {
+    let name = pair.split("=")[0]
+    let plain = name.replace("-", "").replace("_", "")
+    if plain == "sslmode" {
+        let value = pair.drop(name.charCount() + 1)
+        return match value.replace("-", "_") {
+            "disabled"                                   -> Ok(TlsMode.Disable)
+            "preferred"                                  -> Ok(TlsMode.Prefer)
+            "required" | "verify_ca" | "verify_identity" -> Ok(TlsMode.Require)
+            else                                         -> Err(
+                driverError("`$value` is no `ssl-mode`"),
+            )
+        }
+    }
+    if ["ssl", "tls", "usessl", "requiressl", "verifyservercertificate"].contains(plain) {
+        return Err(
+            driverError(
+                "`$name` is no setting of this driver: write `ssl-mode=verify_identity` for TLS",
+            ),
+        )
+    }
+    return Ok(null)
+}
+
 pub value Config(
     pub host: String = "127.0.0.1",
     pub port: Int = 3306,
@@ -66,11 +95,8 @@ pub value Config(
                 let p = pair.lower()
                 if p == "allowpublickeyretrieval=true" or p == "get-server-public-key=true" {
                     fetch = true
-                } else if p == "ssl-mode=disabled" {
-                    mode = TlsMode.Disable
-                } else if p == "ssl-mode=required" or p == "ssl-mode=verify_identity" {
-                    mode = TlsMode.Require
                 }
+                mode = tlsAsked(p)? ?? mode
             }
             rest = rest.slice(StrIndex(0), q)
         }
@@ -100,7 +126,7 @@ pub value Config(
         if colon != null {
             host = rest.slice(StrIndex(0), colon)
             port = rest.slice(StrIndex(colon.byte + 1)).toInt() ?? return Err(
-                driverError("`$text` has no valid port"),
+                driverError("the address has no valid port"),
             )
         }
         if host == "" {
@@ -125,7 +151,11 @@ const PLUGIN_AUTH_LENENC = 0x200000
 // The password of `caching_sha2_password`'s full exchange without TLS:
 // the password and a zero byte, xored with the nonce repeated, encrypted
 // with RSA-OAEP (SHA-1) under the server's key in PEM.
-internal fun encryptedPassword(password: String, nonce: Bytes, pem: String): Result<Bytes, DbError> {
+internal fun encryptedPassword(
+    password: String,
+    nonce: Bytes,
+    pem: String,
+): Result<Bytes, DbError> {
     let blocks = x509.pemBlocks(pem, "PUBLIC KEY")
     if blocks.isEmpty or nonce.count == 0 {
         return Err(driverError("the server's public key is not a PEM `PUBLIC KEY`"))
@@ -138,7 +168,7 @@ internal fun encryptedPassword(password: String, nonce: Bytes, pem: String): Res
         i += 1
     }
     return match crypto.rsaEncrypt(blocks[0], Bytes.of(mixed), crypto.RsaOaep.Sha1) {
-        Ok(b) -> Ok(b)
+        Ok(b)  -> Ok(b)
         Err(e) -> Err(driverError("the server's public key: ${e.message}"))
     }
 }
@@ -763,9 +793,35 @@ internal fun expanded(text: String, params: List<SqlValue>): (String, List<SqlVa
 
 // The first words of statements that cannot begin a transaction unseen.
 const PLAIN: List<String> = [
-    "select", "insert", "update", "delete", "replace", "with", "values", "table", "(", "set", "show", "do",
-    "savepoint", "release", "rollback", "commit", "start", "create", "alter", "drop", "truncate", "rename",
-    "describe", "desc", "explain", "use", "kill", "lock", "unlock",
+    "select",
+    "insert",
+    "update",
+    "delete",
+    "replace",
+    "with",
+    "values",
+    "table",
+    "(",
+    "set",
+    "show",
+    "do",
+    "savepoint",
+    "release",
+    "rollback",
+    "commit",
+    "start",
+    "create",
+    "alter",
+    "drop",
+    "truncate",
+    "rename",
+    "describe",
+    "desc",
+    "explain",
+    "use",
+    "kill",
+    "lock",
+    "unlock",
 ]
 
 // Whether `text` may commit the transaction open and begin another, which

@@ -178,7 +178,7 @@ impl Lower<'_> {
         let plain: String = shown.chars().map(|c| if c.is_alphanumeric() { c } else { '_' }).collect();
         let loc = match self.tys.adt_of(ty) {
             Some((id, _)) if self.hir.adt(id).kind != AdtKind::Enum => {
-                self.loc(self.hir.func(self.hir.adt(id).ctor).span)
+                self.loc(self.hir.funcs[self.hir.adt(id).ctor.0 as usize].span)
             }
             _ => Loc { file: 0, line: 1, col: 1 },
         };

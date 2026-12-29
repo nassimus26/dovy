@@ -39,22 +39,28 @@ internal fun checkProgram(prog: Program, cfg: HostConfig): List<Diagnostic> {
             continue
         }
         let why = match imp.name {
-            "os" | "os.process" | "process"     -> ": processes and the environment are never available to scripts"
-            "http"                              -> ": the host grants no network (`Allow(connect = [...])` with a `fetcher`)"
-            "net" | "net.tls" | "grpc"          -> ": scripts reach the network only through `http`, when the host grants it"
-            else                                -> ""
+            "os" | "os.process" | "process" -> ": processes and the environment are never available to scripts"
+            "http"                          -> ": the host grants no network (`Allow(connect = [...])` with a `fetcher`)"
+            "net" | "net.tls" | "grpc"      -> ": scripts reach the network only through `http`, when the host grants it"
+            else                            -> ""
         }
         out.add(Diagnostic(name, imp.line, "the package `${imp.name}` is not available to this script$why${if why == "" { allowedHint(cfg) } else { "" }}"))
     }
     for u in prog.uses {
         let at = if u.file == "" { name } else { u.file }
+        if u.args == CHANGES {
+            if not cfg.apis.values.any({ a -> a.functions.keys.any { it.endsWith(".${u.member}") } }) {
+                out.add(Diagnostic(at, u.line, "`${u.member}` changes `${u.name}`, which is not a `var`"))
+            }
+            continue
+        }
         if u.member != "" {
             let full = imported[u.name] ?? u.name
             let api = cfg.apis[full]
             if api != null {
                 let f = api.functions[u.member]
                 if f == null {
-                    out.add(Diagnostic(at, u.line, "`${u.name}` has no function `${u.member}`${closest(api.functions.keys, u.member)}"))
+                    out.add(Diagnostic(at, u.line, "`${u.name}` has no function `${u.member}`${closest(api.functions.keys.filter { not it.contains(".") }, u.member)}"))
                 } else if u.args == -1 {
                     out.add(Diagnostic(at, u.line, "`${u.name}.${u.member}` is a function: call it with parentheses"))
                 } else if u.args != f.types.count {
@@ -102,7 +108,9 @@ internal fun checkProgram(prog: Program, cfg: HostConfig): List<Diagnostic> {
         }
         let t = prog.types[u.name] ?? cfg.types[u.name]
         if t != null {
-            if u.args >= 0 and t.isEnum {
+            if u.args >= 0 and t.handle {
+                out.add(Diagnostic(at, u.line, "a `${u.name}` is given by the host: a script cannot make one"))
+            } else if u.args >= 0 and t.isEnum {
                 out.add(Diagnostic(at, u.line, "`${u.name}` is an enum: build a case with `${u.name}.Case`"))
             } else if u.args >= 0 and u.args != t.fields.count {
                 out.add(Diagnostic(at, u.line, "`${u.name}` has ${t.fields.count} fields, not ${u.args}"))

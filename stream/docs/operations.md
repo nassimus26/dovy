@@ -19,6 +19,7 @@ A node takes its settings from the command line of `dovy-stream`:
 | `--join` | | Join a running cluster as a new node, taking replicas from the busiest nodes |
 | `--reassign-after SECS` | 30 | How long a node may be lost before its replicas move |
 | `--tls-cert FILE`, `--tls-key FILE` | | Serve clients over TLS 1.3 with this PEM certificate chain (leaf first) and PKCS#8 PEM key (EC P-256 or P-384, RSA, Ed25519): Kafka's `SSL` listener, or `SASL_SSL` with `--sasl` |
+| `--user NAME:FILE` | | An administrator: `NAME` signs in with the password in `FILE` and has every right ([Users and rights](#users-and-rights-works-today)). Turns on `--sasl`; repeatable. The password is set if `NAME` has none yet |
 | `--sasl` | | Clients authenticate with SASL before any other request: Kafka's `SASL_PLAINTEXT`, or `SASL_SSL` with TLS |
 | `--sasl-mechanisms LIST` | `SCRAM-SHA-256,SCRAM-SHA-512,PLAIN` | The mechanisms offered |
 | `--super-users LIST` | | Principals allowed everything whatever the ACLs, as Kafka's `super.users`: `User:admin,User:ops` |
@@ -42,39 +43,102 @@ Topic settings are Kafka's and are changed with Kafka's tools (`kafka-configs.sh
 
 Both `SaslHandshake` versions are answered: version 1 with the messages in `SaslAuthenticate` requests, as current clients do, and version 0 with bare frames, as older ones do. A refused authentication is answered with `SASL_AUTHENTICATION_FAILED` and the connection closed; refusals are counted in the metrics.
 
-The first administrator comes from the command line, since nothing can authenticate before a credential exists: `--scram-user admin:/etc/dovy-stream/admin.password --super-users User:admin` gives `admin` credentials if it has none (in a cluster, through the metadata group, so every node knows them) and makes it a super user. More users are then added with Kafka's own tool, authenticated as the administrator:
+### Users and rights (works today)
+
+Start the node with an administrator. From then on every client signs in, and a user may do only what the administrator allows:
 
 ```sh
-kafka-configs.sh --bootstrap-server node1:9092 --command-config admin.properties \
-  --alter --entity-type users --entity-name alice \
-  --add-config 'SCRAM-SHA-512=[iterations=8192,password=alice-secret]'
+printf 'choose-a-password' > /etc/dovy-stream/admin.password
+dovy-stream --data /var/lib/dovy-stream --user admin:/etc/dovy-stream/admin.password
 ```
 
-**ACLs.** `CreateAcls`, `DescribeAcls` and `DeleteAcls` keep ACLs on topics, groups, the cluster and transactional ids, literal or prefixed, as Kafka's `kafka-acls.sh` manages them, stored in Dovy-DB and replicated through the metadata group. They are enforced as Kafka's StandardAuthorizer does: super users may do everything; a resource no ACL names is open with `--acl-default allow` (the default without SASL, where every client is `User:ANONYMOUS`) and closed with `deny` (the default with SASL); once ACLs name it, a request needs an ALLOW that matches its principal and host and no DENY that matches; READ, WRITE, DELETE and ALTER imply DESCRIBE. Every API checks what Kafka checks:
+Kafka's own tools do the rest. They sign in with a file, `admin.properties`:
+
+```
+security.protocol=SASL_PLAINTEXT
+sasl.mechanism=SCRAM-SHA-256
+sasl.jaas.config=org.apache.kafka.common.security.scram.ScramLoginModule required username="admin" password="choose-a-password";
+```
+
+Make a user, then give it rights:
+
+```sh
+kafka-configs.sh --bootstrap-server localhost:9092 --command-config admin.properties \
+  --alter --entity-type users --entity-name alice \
+  --add-config 'SCRAM-SHA-256=[iterations=8192,password=alice-secret]'
+
+# alice reads the topic orders in the group shop
+kafka-acls.sh --bootstrap-server localhost:9092 --command-config admin.properties \
+  --add --allow-principal User:alice --consumer --topic orders --group shop
+
+# bob writes to every topic whose name starts with orders-
+kafka-acls.sh --bootstrap-server localhost:9092 --command-config admin.properties \
+  --add --allow-principal User:bob --producer --topic orders- --resource-pattern-type prefixed
+```
+
+The console tools take the same kind of file: `--producer.config bob.properties`, `--consumer.config alice.properties`. `kafka-topics.sh --describe` also shows a topic's settings, so it needs `DescribeConfigs` on the topic as well.
+
+`kafka-acls.sh --list` shows the rights, and `--remove` takes them away. A change holds from the next request, also on connections already open; in a cluster, the other nodes follow within moments.
+
+| Right | On a topic | On a group | On the cluster |
+|---|---|---|---|
+| `Read` | Read records | Join, and commit offsets | |
+| `Write` | Write records | | |
+| `Create` | Make this topic | | Make any topic |
+| `Delete` | Delete the topic or its records | Delete the group or its offsets | |
+| `Alter` | Add partitions | | Change rights and passwords: an administrator's right |
+| `Describe` | See the topic | See the group | See all groups, rights and users |
+| `DescribeConfigs`, `AlterConfigs` | See or change its settings | | See or change broker and group settings |
+| `All` | All of these | All of these | All of these |
+
+- **What no rule names is closed.** A user with no rights sees no topic, group or transaction, and each request that names one is refused, whether it exists or not.
+- **Transactions** need `Write` on the transactional id too (`kafka-acls.sh --add --allow-principal User:bob --operation Write --transactional-id my-id`).
+- **A `--deny-principal` rule wins** over any rule that allows.
+- **`Read`, `Write`, `Delete` and `Alter` include `Describe`.** `AlterConfigs` includes `DescribeConfigs`.
+- **Refusals** carry Kafka's codes: `TOPIC_AUTHORIZATION_FAILED`, `GROUP_AUTHORIZATION_FAILED`, `CLUSTER_AUTHORIZATION_FAILED`, `TRANSACTIONAL_ID_AUTHORIZATION_FAILED`.
+
+**An installation that exists already.** Nothing changes on upgrade: without `--user` or `--sasl` clients connect as before, and may do everything. The node prints a warning when it then listens beyond its own machine. With `--sasl`, users, rights and `--super-users` stay as they were; one thing to know is that the metrics that name groups and topics now ask for a user ([Monitoring](#monitoring-works-today)). To turn sign-in on, make sure clients can be changed at the same time: once a node asks for it, clients that do not sign in are refused.
+
+**In a cluster**, give every node the same `--user`, `--super-users` and `--acl-default`. Users and rights themselves are kept once for the whole cluster.
+
+**Removing a user.** Delete its password with `kafka-configs.sh --delete-config 'SCRAM-SHA-256'` and its rights with `kafka-acls.sh --remove`. It cannot sign in again. A connection it still has open stays open and signed in, so take away its rights too: they are checked on every request, and without them the connection can do nothing.
+
+**Changing a password.** The new password holds from the next sign-in. Connections already open stay open, as with Kafka: when a password is known to someone who should not have it, take away the user's rights until its old connections are closed, or restart the nodes one by one.
+
+**Finer control.** `--user admin:FILE` is short for `--sasl --scram-user admin:FILE --super-users User:admin`. A program that embeds the broker sets `StreamOptions(sasl = true, superUsers = ["User:admin"], allowIfNoAcl = false)` and gives the first password with `addScramUser`. Note `allowIfNoAcl = false`: its default, `true`, leaves open whatever no rule names.
+
+### What each request needs
+
+The rights are Kafka's ACLs, on topics, groups, the cluster and transactional ids, literal or prefixed, kept in Dovy-DB. A resource no ACL names is closed with `--acl-default deny` (the default once clients sign in) and open with `allow` (the default otherwise, where every client is `User:ANONYMOUS`).
 
 | Requests | Needs |
 |---|---|
 | `Produce` | WRITE on the topic, and WRITE on the transactional id for a transactional batch |
 | `Fetch`, `OffsetCommit` (each topic), `TxnOffsetCommit` (each topic), `DescribeProducers` | READ on the topic |
-| `Metadata`, `ListOffsets`, `OffsetFetch` (each topic) | DESCRIBE on the topic (topics the caller may not describe are left out) |
+| `Metadata`, `ListOffsets`, `OffsetFetch` (each topic) | DESCRIBE on the topic. A list of all topics leaves out those the caller may not describe |
 | `CreateTopics`, topics made on first use | CREATE on the cluster or on the topic |
 | `DeleteTopics`, `DeleteRecords` | DELETE on the topic |
 | `CreatePartitions` | ALTER on the topic |
-| `DescribeConfigs`, `AlterConfigs`, `IncrementalAlterConfigs` | DESCRIBE_CONFIGS or ALTER_CONFIGS on the topic, or on the cluster for broker settings |
+| `DescribeConfigs`, `AlterConfigs`, `IncrementalAlterConfigs` | DESCRIBE_CONFIGS or ALTER_CONFIGS on the topic, or on the cluster for broker and group settings |
 | `JoinGroup`, `SyncGroup`, `Heartbeat`, `LeaveGroup`, `OffsetCommit` | READ on the group |
 | `FindCoordinator`, `DescribeGroups`, `OffsetFetch`, `ListGroups` | DESCRIBE on the group (`ListGroups` lists every group with DESCRIBE on the cluster, else those the caller may describe) |
 | `DeleteGroups`, `OffsetDelete` | DELETE on the group |
 | `InitProducerId` | WRITE on the transactional id; for an idempotent producer, IDEMPOTENT_WRITE on the cluster or WRITE on any topic (KIP-679) |
 | `AddPartitionsToTxn`, `AddOffsetsToTxn`, `EndTxn`, `TxnOffsetCommit` | WRITE on the transactional id (and WRITE on the topics, READ on the group) |
-| `DescribeTransactions`, `ListTransactions` | DESCRIBE on the transactional id |
-| `DescribeCluster`, `DescribeAcls`, `DescribeUserScramCredentials` | DESCRIBE on the cluster |
+| `DescribeTransactions`, `ListTransactions` | DESCRIBE on the transactional id (topics the caller may not describe are left out) |
+| `DescribeAcls`, `DescribeUserScramCredentials` | DESCRIBE on the cluster |
 | `CreateAcls`, `DeleteAcls`, `AlterUserScramCredentials`, `ElectLeaders` | ALTER on the cluster |
+| `DescribeCluster`, `ApiVersions` | Nothing: the nodes' addresses, which every client needs |
 
-**Between the nodes.** The cluster port (`--cluster`) carries Raft and membership traffic without encryption or authentication: keep it on a private network or a VPN between the nodes, never on an interface clients or the internet reach. *Planned:* TLS and a shared cluster secret on the cluster port, in Dovy's cluster runtime, for Dovy-DB, Dovy-Cache and Dovy-Stream at once; OAUTHBEARER; client certificates as principals.
+### Between the nodes
+
+The cluster port (`--cluster`) carries Raft and membership traffic without encryption or authentication: keep it on a private network or a VPN between the nodes, never on an interface clients or the internet reach. Users and rights do not protect it, and the node warns at start when it listens beyond its own machine. *Planned:* TLS and a shared cluster secret on the cluster port, in Dovy's cluster runtime, for Dovy-DB, Dovy-Cache and Dovy-Stream at once; OAUTHBEARER; client certificates as principals.
 
 ## Monitoring (works today)
 
-`--metrics HOST:PORT` serves the node's metrics at `/metrics` in the Prometheus text format, which Prometheus, Grafana Agent, the OpenTelemetry Collector and VictoriaMetrics scrape as they are. `StreamServer.metricsText()` gives the same text to a program that embeds the broker.
+`--metrics HOST:PORT` serves the node's metrics at `/metrics` in the Prometheus text format, which Prometheus, Grafana Agent, the OpenTelemetry Collector and VictoriaMetrics scrape as they are. Without sign-in, the page is open to whoever reaches it. Once clients sign in, `dovystream_consumer_group_lag`, which names groups and topics, is left out unless the scraper signs in too, as a user with `Describe` on the cluster (`basic_auth` in Prometheus); the other metrics name nothing and stay open. The page is plain HTTP: keep it on a private address.
+
+`StreamServer.metricsText()` gives the same text to a program that embeds the broker.
 
 | Metric | Type | What |
 |---|---|---|
@@ -93,13 +157,23 @@ Alerts worth having: `dovystream_partitions_offline > 0` for a minute; the sum o
 
 ## Rolling upgrades (works today)
 
-Upgrade, restart or move a node one at a time:
+**From 0.5.4, don't upgrade node by node.** Stop all nodes, then start them all on the new release, node 1 first ([why](../../release/v0.5.5-upgrading.md#check-first-a-dovy-stream-server)). From 0.5.5 on, upgrade, restart or move a node one at a time:
 
-1. Send the node `SIGTERM` (`systemctl stop`, `kubectl delete pod`, Ctrl-C). It hands the leadership of every Raft group it leads, the metadata's and each partition's, to another live replica (Raft's leadership transfer), waits until it leads nothing or `--drain-timeout` passes, closes its connections and syncs its database. Clients see `NOT_LEADER_OR_FOLLOWER`, refresh their metadata and carry on with the new leaders, with no failed request: a producer writing 5,000 records a second while one of three nodes was stopped this way saw no error, a worst latency of 0.6 s, and every record was read back. A second `SIGTERM` stops it at once.
+1. Send the node `SIGTERM` (`systemctl stop`, `kubectl delete pod`, Ctrl-C). It hands the leadership of every Raft group it leads, the metadata's and each partition's, to another live replica (Raft's leadership transfer), waits until it leads nothing or `--drain-timeout` passes, closes its connections and syncs its database. Clients see `NOT_LEADER_OR_FOLLOWER`, refresh their metadata and carry on with the new leaders, with no failed request: a producer writing 5,000 records a second while one of three nodes was stopped this way saw no error, a worst latency of 0.6 s, and every record was read back. A second `SIGTERM` stops it at once. Stopping every node at the same moment is fine too: nodes that stop do not wait for each other.
 2. Replace the binary and start the node again with the same `--data`, `--node-id` and `--cluster`. It rejoins, catches up from the Raft logs of its groups (or a snapshot) and leads again when elections give it groups. Its replicas stay where they are as long as it is back within `--reassign-after` (30 s by default): raise it for upgrades that take longer, or the cluster starts copying its replicas elsewhere.
 3. Wait until `dovystream_partitions_offline` is 0 on every node before the next one.
 
 Nodes of two releases run side by side while the upgrade goes through the cluster. What they exchange is Raft's messages and the commands of the metadata and partition groups, encoded with `encoding.binary`; a release adds a new command only at the end of its enum and never changes one that exists, so an older node reads every command it knows. A newer node may propose a command an older one does not know yet, so features that need one (a new kind of metadata) are used once every node runs the new release; a release that changes a stored format says so in its notes. Downgrading is upgrading to the older release the same way, as long as no feature of the newer one was used.
+
+The nodes of a cluster may start in any order, and all at once: each keeps asking its `--seeds` until it has met them. Give every node the same list, itself included.
+
+### Adding a node
+
+Start it with `--join` once every node of the cluster runs the same release, one node after the other. It takes replicas from the busiest nodes, one at a time. A replica leaves its old node only when the new copy holds every record, so for that time the partition has one replica more than its topic asks for (`kafka-topics.sh --describe` shows it), and the disk holds both copies. If the new node stops during the copy, the old replica stays and the copy goes on when the node is back.
+
+With replication 1, a partition that is being copied needs both nodes: while the new one is down, producers and consumers of that partition wait. Replication 3 has no such wait.
+
+**Upgrading from 0.5.4 or older:** upgrade every node before you add one or move a replica. Those releases remove the old replica before the new copy is complete, and can lose acknowledged records.
 
 ## Capacity
 

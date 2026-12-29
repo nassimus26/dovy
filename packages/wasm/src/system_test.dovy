@@ -49,7 +49,7 @@ test "a folder that was moved does not lead out through a link" {
     if fs.symlink("../../out", fs.join(at, "in/b/sub")).ok() == null {
         return Ok(())
     }
-    let s = System(Wasi(folders = [Folder(fs.join(at, "in"), "/", writable = true)]))
+    let s = System(Wasi(folders = [Folder(fs.join(at, "in"), "/", writable = true)]), null)
     assert s.begin() == null
     let root = firstFolder(s)
     let sub = openedAt(s, root, "a/sub")
@@ -102,7 +102,7 @@ test "a place past the end of every file, and too many random bytes, end nothing
     let at = "target/wasm-far-${__wallNanos()}"
     fs.createDir(at, parents = true)?
     fs.writeText(fs.join(at, "a"), "hello")?
-    let s = System(Wasi(folders = [Folder(at, "/", writable = true)]))
+    let s = System(Wasi(folders = [Folder(at, "/", writable = true)]), null)
     assert s.begin() == null
     let file = openedAt(s, firstFolder(s), "a", flags = ["read", "write"])
     for from in [LARGEST, LARGEST - 1, 5] {
@@ -145,8 +145,8 @@ fun ground(name: String): Result<String> {
     return Ok(at)
 }
 
-fun lent(at: String, wasi: Wasi = Wasi()): System {
-    let s = System(Wasi(folders = [Folder(fs.join(at, "in"), "/", writable = true)], output = wasi.output))
+fun lent(at: String, output: Int? = null): System {
+    let s = System(Wasi(folders = [Folder(fs.join(at, "in"), "/", writable = true)]), output)
     assert s.begin() == null
     return s
 }
@@ -192,7 +192,7 @@ test "a folder that is replaced by a link at any moment leads nowhere" {
 
 test "handles, open files and what is written have limits" {
     let at = ground("limits")?
-    let s = lent(at, Wasi(output = 100_000))
+    let s = lent(at, 100_000)
     let root = firstFolder(s)
     let writes = { from: Int, n: Int ->
         let file = openedAt(s, root, "a", ["create"], ["write"])
@@ -200,9 +200,14 @@ test "handles, open files and what is written have limits" {
     }
     // A new file counts as 4096 bytes, and so does what is left out.
     assert writes(0, 50_000) == "ok"
+    assert not s.flooded
     assert writes(60_000, 40_000) == "quota"
+    // The call ends there.
+    assert s.flooded
     assert writes(80_000, 10) == "ok"
     assert writes(0, 40_000) == "quota"
+    s.beginCall()
+    s.beginCall()
     s.beginCall()
     assert writes(0, 40_000) == "ok"
     var made = 0
@@ -210,14 +215,13 @@ test "handles, open files and what is written have limits" {
         made += 1
     }
     assert made == 60_000 / 4096
-    // Its output is part of it, and says what is wrong.
+    // Its output is part of it.
     let out = asked(s, "wasi:cli/stdout", "get-stdout", []) ?? fail("no stream")
-    match asked(s, "wasi:io/streams", "[method]output-stream.write", [out, Value.Bytes(Bytes.zeros(60_000))]) ?? fail("nothing") {
-        Value.Err(Value.Variant(_, e)) -> {
-            let text = asked(s, "wasi:io/error", "[method]error.to-debug-string", [e ?? fail("no error")])
-            assert text == Value.String("more than 100000 bytes written in one call")
-        }
-        other -> fail("$other")
+    let zeros = { n: Int -> asked(s, "wasi:io/streams", "[method]output-stream.write", [out, Value.Bytes(Bytes.zeros(n))]) ?? fail("nothing") }
+    assert zeros(100) == Value.Ok(null)
+    match zeros(60_000) {
+        Value.Err(_) -> {}
+        other        -> fail("$other")
     }
     let some = lent(at)
     let folder = firstFolder(some)
@@ -238,7 +242,7 @@ test "handles, open files and what is written have limits" {
 }
 
 test "a handle of another kind stops the component" {
-    let s = System(Wasi())
+    let s = System(Wasi(), null)
     let ready = asked(s, "wasi:clocks/monotonic-clock", "subscribe-duration", [Value.Int(0)]) ?? fail("nothing")
     let read = Function("wasi:io/streams@0.2.0", "[method]input-stream.read", [], null)
     let run = s.find(read, [input, 0]) ?? fail("no function")

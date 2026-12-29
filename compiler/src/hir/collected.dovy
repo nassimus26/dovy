@@ -262,6 +262,11 @@ pub class Collected(c: Collector) {
         // The members the first pass wrote, in the order it wrote them.
         var next = 0
         for g in c.program.generated {
+            // A builder or columns: a whole type, whose syntax holds its
+            // tree. A method of it may be named like a member written here.
+            if g.nodes(0).any({ n -> g.kinds[n] == Kind.VALUE_DECL }) {
+                continue
+            }
             var decl = -1
             var at = 0
             while at < g.count {
@@ -1563,6 +1568,9 @@ pub class Collected(c: Collector) {
     }
 
     // Whether `adt` is declared `pub(read)`.
+    // Whether `builder` is the builder `@Builder` wrote for `adt`.
+    pub fun buildsAdt(builder: Int, adt: Int): Bool = builder >= 0 and c.builders.any { b -> b.builder == builder and b.target == adt }
+
     pub fun isReadOnly(adt: Int): Bool = c.readOnly.contains(adt)
 
     // The fields `==` and `hash()` read: the `@Key` fields if any;
@@ -1636,6 +1644,17 @@ pub class Collected(c: Collector) {
 
     // The package `adt` is declared in.
     pub fun adtPkg(adt: Int): Int = c.pkgs.pkgOf(fileOfAdt(adt))
+
+    // The types the package `pkg` declares, in the order declared.
+    pub fun adtsIn(pkg: Int): List<Int> {
+        var found: Set<Int> = []
+        for s in c.syntax {
+            if c.pkgs.pkgOf(s.file) == pkg and not c.program.adts[s.id].name.startsWith("__") {
+                found.add(s.id)
+            }
+        }
+        return found.toList().sorted()
+    }
 
     // The name of the package numbered `pkg`, empty for a file alone.
     pub fun pkgName(pkg: Int): String = c.pkgs.names[pkg]
@@ -1738,8 +1757,9 @@ pub class Collected(c: Collector) {
     // such a check on `adt`, or -1.
     pub fun isCheckTemplate(f: Int): Bool = c.checkTemplates.contains(f)
     pub fun isCheckCaller(f: Int): Bool = c.checkCallers.contains(f)
-    pub fun checkArg(template: Int, adt: Int, name: String): Int {
-        let found = c.checkArgs["$template:$adt"] ?? return -1
+    // `on` is the number of the type, or `f` and that of a function.
+    pub fun checkArg(template: Int, on: String, name: String): Int {
+        let found = c.checkArgs["$template:$on"] ?? return -1
         var i = 0
         while i < found.names.count {
             if found.names[i] == name {
@@ -2110,7 +2130,9 @@ pub class Collected(c: Collector) {
         var k = 0
         while k < c.pkgs.imports.count {
             let i = c.pkgs.imports[k]
-            if i.file == file and i.pkg == theirs and ((i.kind == IMPORT_NAME and i.name == name) or i.kind == IMPORT_STAR) {
+            // `import py "numpy"` bound to Dovy's own library (15.10) has the
+            // names Python gives the library's values.
+            if i.file == file and i.pkg == theirs and ((i.kind == IMPORT_NAME and i.name == name) or i.kind == IMPORT_STAR or (i.kind == IMPORT_PACKAGE and c.pkgs.facades["$file:${i.bind}"]?.pkg == theirs)) {
                 c.pkgs.markUsed(k)
                 return true
             }
@@ -2379,7 +2401,8 @@ pub fun collected(files: List<Tree>): Collected {
     c.written = writtenLengths(files)
     c.prelude = c.pkgs.declared[c.pkgs.prelude]
     c.inheritedKeys = g.inheritedKeys
-    c.program.declared = g.declared
+    g.tell(c.program)
+    c.beside = g.beside
     c.inheritedTrees = g.inheritedTrees
     addWhenProblems(c, kept)
     c.run()
@@ -2394,7 +2417,7 @@ pub fun collectedProject(files: List<Tree>, layout: Layout): Collected = collect
 // checks keeps every type's id (incremental checking, chapter 21.3).
 pub fun collectedWith(files: List<Tree>, layout: Layout, types: TypeTable?): Collected {
     let kept = withoutExcluded(files, buildOf(layout))
-    let g = withGeneratedFor(kept.files, schemaOf(layout.migrations))
+    let g = withGeneratedFor(kept.files, schemaOf(layout.migrations), layout.packages)
     let c = Collector(g.files, layout)
     c.written = writtenLengths(files)
     if types != null {
@@ -2402,13 +2425,14 @@ pub fun collectedWith(files: List<Tree>, layout: Layout, types: TypeTable?): Col
     }
     c.prelude = c.pkgs.declared[c.pkgs.prelude]
     c.inheritedKeys = g.inheritedKeys
-    c.program.declared = g.declared
+    g.tell(c.program)
+    c.beside = g.beside
     c.inheritedTrees = g.inheritedTrees
     addWhenProblems(c, kept)
     var i = 0
     while i < g.errors.count {
         let e = g.errors[i]
-        c.program.problems.add(Problem(g.errorFiles[i], e.start, e.end, e.message))
+        c.problemAt(g.errorFiles[i], e.start, e.end, e.message, "")
         i += 1
     }
     c.run()

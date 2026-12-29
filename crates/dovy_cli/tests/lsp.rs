@@ -1752,3 +1752,48 @@ fn byte_of(text: &str, at: &Value) -> usize {
     let line = at["line"].as_u64().unwrap() as usize;
     text.split_inclusive('\n').take(line).map(str::len).sum::<usize>() + at["character"].as_u64().unwrap() as usize
 }
+
+/// A folder of scripts (31.7): the host's API comes from the file
+/// `script.toml` names.
+#[test]
+fn scripts_are_edited_against_the_hosts_api() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let api = "// script: crm 2\n\npub value Deal(pub id: String, pub amount: Int)\n\npub trait crm {\n    /// The deal, or null.\n    fun deal(id: String): Deal?\n    fun tag(id: String, label: String)\n}\n";
+    std::fs::write(root.join("crm-v2.dovyi"), api).unwrap();
+    std::fs::write(root.join("script.toml"), "[script]\napi = \"crm-v2.dovyi\"\nallow = [\"text\"]\n").unwrap();
+    let good = "import crm\n\nfun onDeal(id: String): Int {\n    let d = crm.deal(id) ?? return 0\n    crm.tag(d.id, \"big\")\n    return d.amount\n}\n";
+    let file = root.join("rule.dovy");
+    std::fs::write(&file, good).unwrap();
+    let doc = uri(&file);
+    let mut c = Client::start(&root);
+    initialize(&mut c, &root);
+    c.notify(
+        "textDocument/didOpen",
+        json!({ "textDocument": { "uri": doc, "languageId": "dovy", "version": 1, "text": good } }),
+    );
+    assert_eq!(c.diagnostics(&doc), Vec::<Value>::new());
+    let td = json!({ "uri": doc });
+
+    // The function's declaration and documentation, from the API file.
+    let h = c.request("textDocument/hover", json!({ "textDocument": td, "position": at(good, "deal(id)", 0, 1) }));
+    let shown = h["contents"]["value"].as_str().unwrap();
+    assert!(shown.contains("deal(id: String): Deal?") && shown.contains("The deal, or null."), "{shown}");
+    let d = c.request("textDocument/definition", json!({ "textDocument": td, "position": at(good, "deal(id)", 0, 1) }));
+    assert_eq!(d["uri"], uri(&root.join("crm-v2.dovyi")), "{d}");
+    assert_eq!(d["range"]["start"], at(api, "deal(id", 0, 0), "{d}");
+
+    // What the sandbox refuses, and a call the API does not have.
+    let bad = good.replace("import crm\n", "import crm\nimport os\n").replace("crm.tag(d.id, \"big\")", "crm.");
+    c.notify(
+        "textDocument/didChange",
+        json!({ "textDocument": { "uri": doc, "version": 2 }, "contentChanges": [{ "text": bad }] }),
+    );
+    let diags = c.diagnostics(&doc);
+    let refused = diags.iter().find(|d| d["message"].as_str().unwrap().contains("a script cannot import `os`"));
+    assert_eq!(refused.expect("the import is refused")["range"]["start"], pos(1, 0));
+    let items =
+        c.request("textDocument/completion", json!({ "textDocument": td, "position": at(&bad, "crm.\n", 0, 4) }));
+    let labels: Vec<&str> = items["items"].as_array().unwrap().iter().map(|x| x["label"].as_str().unwrap()).collect();
+    assert!(labels.contains(&"deal") && labels.contains(&"tag"), "{labels:?}");
+}

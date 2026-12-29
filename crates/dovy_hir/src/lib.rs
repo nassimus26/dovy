@@ -16,6 +16,7 @@
 
 mod annotations;
 mod bodies;
+mod brought;
 mod check;
 pub use check::secret::hidden_options;
 pub use check::{PythonUsed, request_python_used, take_python_used};
@@ -88,11 +89,33 @@ mod wrap;
 
 use dovy_syntax::Parse;
 
+/// The files of a script of an application are one text to its host: a
+/// declaration private to its file is seen by the others (31.7).
+pub static OPEN_FILES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Set by a build that writes [`Hir::generated_file`] next to its output:
 /// the code the compiler writes for `@Data`, `@Builder` and `@Derive`
 /// then has its positions in that file, where a debugger shows it and
 /// steps through it, and no longer the one position of its type.
 pub static GENERATED_FILE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Set for the check of a script: the bodies of the standard library that
+/// the script cannot reach are not checked (`check/reached.rs`).
+pub static REACHED_ONLY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the program asked for a function whose body [`REACHED_ONLY`]
+/// left out: it must be checked again whole.
+static LEFT_OUT_ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The same of a check, which reads one body for another.
+static LEFT_OUT_READ: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the last program checked with [`REACHED_ONLY`] asked for a
+/// function it left out.
+pub fn left_out_asked() -> bool {
+    use std::sync::atomic::Ordering::Relaxed;
+    LEFT_OUT_ASKED.load(Relaxed) || LEFT_OUT_READ.load(Relaxed)
+}
 pub use annotations::EXPERIMENTAL;
 pub use constraints::is_constraint;
 pub use dovy_syntax::{TextRange, TextSize};
@@ -212,7 +235,10 @@ pub struct AnnParam {
 /// The kinds of declaration an annotation may be written on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Target {
+    /// A class, a value, an enum or a trait.
     Type,
+    /// A trait only.
+    Trait,
     Function,
     Field,
     Parameter,
@@ -227,8 +253,9 @@ pub enum Target {
 }
 
 impl Target {
-    pub const ALL: [Target; 10] = [
+    pub const ALL: [Target; 11] = [
         Target::Type,
+        Target::Trait,
         Target::Function,
         Target::Field,
         Target::Parameter,
@@ -243,6 +270,7 @@ impl Target {
     pub fn name(self) -> &'static str {
         match self {
             Target::Type => "Type",
+            Target::Trait => "Trait",
             Target::Function => "Function",
             Target::Field => "Field",
             Target::Parameter => "Parameter",
@@ -260,6 +288,7 @@ impl Target {
     pub fn describe(self) -> &'static str {
         match self {
             Target::Type => "a type",
+            Target::Trait => "a trait",
             Target::Extend => "an `extend` block",
             Target::Function => "a function",
             Target::Field => "a field",
@@ -383,6 +412,9 @@ pub struct Hir {
     pub field_conds: bool,
     /// The `requires` and `ensures` of functions (32.6), in the order written.
     pub(crate) contracts: std::collections::HashMap<FuncId, Vec<contracts::Clause>>,
+    /// Those with clauses that code the compiler writes calls: see
+    /// `named::called`.
+    pub(crate) called: std::collections::HashSet<FuncId>,
     /// The functions a clause calls (32.7).
     pub(crate) predicates: std::collections::HashSet<FuncId>,
     /// The facts that packages declare (13.6), those the parameters and
@@ -643,6 +675,9 @@ pub struct Hir {
     /// checks of Dovy-UI infer them (30.11): the type's name and the
     /// smallest name of a function that reads it, for editors to show.
     pub ambient_requires: std::collections::HashMap<FuncId, Vec<(String, String)>>,
+    /// By function, whether its body was not checked; empty when all are
+    /// ([`REACHED_ONLY`]).
+    pub left_out: Vec<bool>,
 }
 
 impl Hir {
@@ -1001,7 +1036,7 @@ impl Hir {
     /// `shareable`, where the answer needs no type the table lacks: a
     /// copy of the table for each capture of each closure was a tenth of
     /// the time taken to check a small program.
-    fn shareable_at_sight(&self, ty: Ty) -> Option<bool> {
+    pub(crate) fn shareable_at_sight(&self, ty: Ty) -> Option<bool> {
         match ty {
             Ty::Nullable(_) => self.shareable_at_sight(self.tys.inner(ty)?),
             Ty::Dyn(_) => Some(false),
@@ -1169,7 +1204,19 @@ impl Hir {
     }
 
     pub fn func(&self, id: FuncId) -> &FuncDef {
+        if self.left_out.get(id.0 as usize) == Some(&true) {
+            LEFT_OUT_ASKED.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         &self.funcs[id.0 as usize]
+    }
+
+    /// The body of `id`, which another function or the program's checks
+    /// depend on.
+    pub(crate) fn body_of(&self, id: FuncId) -> Option<&Body> {
+        if self.left_out.get(id.0 as usize) == Some(&true) {
+            LEFT_OUT_READ.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        self.funcs[id.0 as usize].body.as_ref()
     }
 
     pub fn nullable(&mut self, inner: Ty) -> Ty {
@@ -2200,12 +2247,14 @@ pub fn schema_diff(
     dialect: &str,
 ) -> Result<(Vec<String>, Vec<String>), String> {
     let schema = schema::build(migrations)?;
-    Ok(repo::diff(files, &schema, dialect))
+    let brought = brought::with_brought(files, &[]);
+    Ok(repo::diff(brought.as_deref().unwrap_or(files), &schema, dialect))
 }
 
 /// Every `@Repository` of `files`, with each method and the SQL it runs.
 pub fn repository_queries(files: &[Parse]) -> Vec<(String, Vec<(String, Vec<String>)>)> {
-    repo::queries(files)
+    let brought = brought::with_brought(files, &[]);
+    repo::queries(brought.as_deref().unwrap_or(files))
 }
 
 /// Check a package. Its files are followed by the prelude, which has the
@@ -2279,6 +2328,9 @@ pub fn check_with_dependencies(
 
 /// The prelude, parsed once for the process: a tree never changes.
 fn prelude() -> Parse {
+    if PRELUDE_TREE.get().is_none() {
+        parse_files(&[]);
+    }
     PRELUDE_TREE.get_or_init(|| dovy_syntax::parse(PRELUDE)).clone()
 }
 
@@ -2290,13 +2342,14 @@ pub fn parse_files(files: &[(&str, bool)]) -> Vec<Parse> {
     if PRELUDE_TREE.get().is_some() {
         return dovy_syntax::parse_all(files);
     }
+    // By far the longest file: in pieces, no thread waits for it.
+    let pieces = dovy_syntax::pieces(PRELUDE, 8);
     let mut all = files.to_vec();
-    all.push((PRELUDE, false));
+    all.extend(pieces.iter().map(|p| (*p, false)));
     let mut out = dovy_syntax::parse_all(&all);
-    if let Some(p) = out.pop() {
-        // Another thread may have been first; its tree is the same.
-        let _ = PRELUDE_TREE.set(p);
-    }
+    let parts = out.split_off(files.len());
+    // Another thread may have been first; its tree is the same.
+    let _ = PRELUDE_TREE.set(dovy_syntax::joined(PRELUDE, &parts));
     out
 }
 
@@ -2507,7 +2560,11 @@ pub fn expansion(text: &str, hir: &Hir, at: usize, quoted: &[(AdtId, String, boo
             .lines()
             .enumerate()
             .map(|(i, l)| {
-                let l = if i == 0 && *is_static { format!("static {l}") } else { l.to_string() };
+                let l = match l.strip_prefix("pub ") {
+                    _ if i > 0 || !*is_static => l.to_string(),
+                    Some(l) => format!("pub static {l}"),
+                    None => format!("static {l}"),
+                };
                 if l.is_empty() { l } else { format!("    {l}") }
             })
             .collect();
@@ -2534,8 +2591,8 @@ pub fn expansion(text: &str, hir: &Hir, at: usize, quoted: &[(AdtId, String, boo
 pub fn expanded(files: &[Parse]) -> String {
     let mut all = files.to_vec();
     all.push(prelude());
-    let (declared, _, _) = crate::declared::with_declared(&all);
-    let all: Vec<Parse> = declared.unwrap_or(all);
+    let all: Vec<Parse> = crate::declared::with_declared(&all).files.unwrap_or(all);
+    let all: Vec<Parse> = crate::brought::with_brought(&all, &[]).unwrap_or(all);
     let (augmented, _, _) = crate::web::with_generated(&all);
     let all: Vec<Parse> = augmented.unwrap_or(all);
     let all = match crate::diff::with_derivatives(&all) {
@@ -2966,6 +3023,7 @@ pub(crate) fn check_parses(
     tys: TyTable,
     incr: incremental::Incr,
 ) -> (Hir, Vec<Diagnostic>, incremental::Incr) {
+    LEFT_OUT_READ.store(false, std::sync::atomic::Ordering::Relaxed);
     let mut cx = collect::collect_with(all, layout, tys);
     cx.unproved_lint = layout.scopes.first().and_then(|s| s.unproved);
     // What a body kept from the last check does not prove is not kept.
@@ -2979,6 +3037,7 @@ pub(crate) fn check_parses(
     check::remote_dispatch(&mut cx);
     let mut diags = std::mem::take(&mut cx.diags);
     after_bodies(&mut cx, all, &mut diags, !layout.library);
+    declared::placed(&cx.declared_at, &mut diags);
     diags.sort_by_key(|d| (d.file, d.range.start()));
     let unused = packages::unused_imports(&cx);
     cx.hir.warnings.extend(unused);
@@ -2992,6 +3051,8 @@ pub(crate) fn check_parses(
         if cx.unproved_lint == Some(true) { diags = found } else { cx.hir.warnings.extend(found) }
     }
     let incr = std::mem::take(&mut cx.incr);
+    // The checks above read the signatures of functions left out, too.
+    LEFT_OUT_ASKED.store(false, std::sync::atomic::Ordering::Relaxed);
     (cx.hir, diags, incr)
 }
 

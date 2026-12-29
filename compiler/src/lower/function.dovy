@@ -2007,6 +2007,12 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
     }
 
     internal fun callWith(func0: Int, targs0: List<Type>, receiver: Int, args: List<Int>, params: List<Int>, defaults: List<Int>, retTy0: Type, direct: Bool): Val {
+        // `__wordPeek(w)`: the object without a count of its own, as a
+        // field's value is read.
+        if args.count == 1 and l.hir.funcs[func0].name == "__wordPeek" {
+            let word = op(expr(args[0]), MTy.I64)
+            return Val.Op(compute(MTy.Ptr, Rvalue.Offset(intOp(0, MTy.Ptr), word, 1)))
+        }
         // Whether this is the call a statement is made of.
         let isDropped = receiver >= 0 and dropped == receiver
         if isDropped {

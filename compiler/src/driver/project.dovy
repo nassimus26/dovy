@@ -59,6 +59,9 @@ pub class Scope(pub prefix: String, pub name: String) {
 }
 
 pub class BuildUnit(pub name: String) {
+    // Whether the test runner records tests, with the `perf` package
+    // (19.14), which no file has to import for that.
+    pub var recorded: Bool = false
     pub var files: List<SourceFile> = []
     // The project of each file, in `scopes`: the root, then each
     // dependency, then the standard library.
@@ -87,6 +90,9 @@ pub class BuildUnit(pub name: String) {
     pub var compared: String = ""
     // `[test] timeout` and `grace` of the manifest, in nanoseconds (19.12).
     pub var testTimeout: Int = TEST_TIMEOUT
+    // `[bench]` of the manifest (19.14).
+    pub var benchForks: Int = 0
+    pub var benchRegress: String? = null
     pub var testGrace: Int = TEST_GRACE
     pub var graph: Graph? = null
     // The `.sql` files of `migrations/`, sorted by name, as
@@ -370,6 +376,8 @@ pub class Fetching {
     // The profile when neither `DOVY_PROFILE` nor the manifest names one:
     // `dev` to run or test a program (24.3).
     pub var profile: String = ""
+    // `dovy test --profiles`: every test is recorded (19.14).
+    pub var recorded: Bool = false
     // An optimized build.
     pub var release: Bool = false
 
@@ -436,6 +444,8 @@ pub fun loadUnit(path: String, std: String, dev: Bool, how: Fetching = Fetching(
     unit.runners = top.runners
     unit.compared = top.compared
     unit.testTimeout = top.testTimeout
+    unit.benchForks = top.benchForks
+    unit.benchRegress = top.benchRegress
     unit.testGrace = top.testGrace
     unit.embedSbom = top.embedSbom
     unit.sizeBudget = top.sizeBudget
@@ -536,6 +546,7 @@ pub fun loadUnit(path: String, std: String, dev: Bool, how: Fetching = Fetching(
         unit.javaAbout = mavenAbout(top)
     }
     foreignBindings(unit, how.release)?
+    unit.recorded = dev and (how.recorded or unit.files.any({ it.text.contains("@Profile") }))
     addStd(unit, std)?
     addPythonEnvironment(unit, python)
     unit.pythonEnv = python

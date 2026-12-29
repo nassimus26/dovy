@@ -189,8 +189,8 @@ h1.as-h2 { font-size: clamp(1.6rem, 3vw, 2.2rem); letter-spacing: normal; }
 .reading span { color: var(--ink-2); font-size: .9rem; }
 
 /* Phases */
-.phases { list-style: none; margin: 0; padding: 0; display: grid; gap: 14px; }
-.ph { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 16px 20px; }
+.phases { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
+.ph { overflow-wrap: break-word; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 16px 20px; }
 .ph-head { display: flex; justify-content: space-between; gap: 12px; }
 .ph-head span { color: var(--ink-2); font-size: .9rem; }
 .ph-head .ph-tag { font-style: normal; font-weight: 600; color: #b8560f; margin-left: .6em; }
@@ -201,13 +201,14 @@ h1.as-h2 { font-size: clamp(1.6rem, 3vw, 2.2rem); letter-spacing: normal; }
 .ph-libs { margin: 8px 0 0; color: var(--ink-2); font-size: .93rem; }
 .ph-libs summary { cursor: pointer; }
 .ph-steps { list-style: none; margin: 8px 0 0; padding: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 48px; font-size: .9rem; color: var(--ink-2); }
-@media (max-width: 760px) { .ph-steps { grid-template-columns: 1fr; } }
+@media (max-width: 760px) { .ph-steps { grid-template-columns: minmax(0, 1fr); } }
 .ph-steps li { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
 .ph-steps li .st { flex: none; font-weight: 600; font-size: .8rem; }
 .ph-steps li.done .st { color: var(--done); }
 .ph-steps li.wip .st { color: var(--wip); }
 .ph-steps code { font-size: .8rem; }
-.ph-steps.ph-poc { grid-template-columns: 1fr; }
+.ph-steps.ph-poc { grid-template-columns: minmax(0, 1fr); }
+.ph-steps li > :first-child { min-width: 0; }
 .bar { height: 8px; background: var(--band); border-radius: 999px; margin-top: 10px; overflow: hidden; }
 .bar i { display: block; height: 100%; border-radius: 999px; background: linear-gradient(90deg, #ac5319, #05bd75); }
 
@@ -709,5 +710,20 @@ details.vs-more[open]>summary::before{content:"▼ ";font-size:.85em;color:var(-
    to the room at the right of the two shorter lines and keeps it 10px clear
    of every line of text; it stays hidden where that room is too small. */
 .hero-title { position: relative; }
-.hero-dove { position: absolute; left: 0; top: 0; height: auto; visibility: hidden; pointer-events: none; -webkit-mask-image: linear-gradient(to bottom, transparent 4%, #000 24%), linear-gradient(to right, transparent 14%, #000 34%); -webkit-mask-composite: source-in; mask-image: linear-gradient(to bottom, transparent 4%, #000 24%), linear-gradient(to right, transparent 14%, #000 34%); mask-composite: intersect; }
+/* No width until it is placed, and its soft light is cut at the window's edge:
+   the page must never scroll sideways. */
+.hero { overflow-x: clip; }
+.hero-dove { position: absolute; left: 0; top: 0; width: 0; height: auto; visibility: hidden; pointer-events: none; -webkit-mask-image: linear-gradient(to bottom, transparent 4%, #000 24%), linear-gradient(to right, transparent 14%, #000 34%); -webkit-mask-composite: source-in; mask-image: linear-gradient(to bottom, transparent 4%, #000 24%), linear-gradient(to right, transparent 14%, #000 34%); mask-composite: intersect; }
 .hero-dove.no-arc { -webkit-mask-image: linear-gradient(to bottom, transparent 18%, #000 30%), linear-gradient(to right, transparent 14%, #000 34%); mask-image: linear-gradient(to bottom, transparent 18%, #000 30%), linear-gradient(to right, transparent 14%, #000 34%); }
+
+/* No page scrolls sideways on a phone or a tablet: what is too wide scrolls
+   inside its own box, and a long name in a sentence breaks. */
+:not(pre) > code { overflow-wrap: anywhere; }
+.narrow-doc pre { overflow-x: auto; }
+@media (max-width: 600px) { .narrow-doc .vs-table { display: block; overflow-x: auto; } }
+@media (min-width: 761px) and (max-width: 960px) {
+  .nav:not(.home-nav) { flex-wrap: wrap; height: auto; padding-top: 10px; }
+  .nav:not(.home-nav) .links { width: 100%; gap: 16px; overflow-x: auto; white-space: nowrap; padding: 10px 0 12px; scrollbar-width: none; }
+  .nav:not(.home-nav) .links::-webkit-scrollbar { display: none; }
+  .nav:not(.home-nav) .links > * { flex: 0 0 auto; }
+}

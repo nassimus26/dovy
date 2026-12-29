@@ -1,0 +1,78 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `requires` on the fields of a `@GraphQL` class (24.5, 32.6): a request that
+// breaks one gets an error at the field, which is not called.
+
+import graphql
+import http
+import json
+value User(pub id: Int, pub name: String)
+fun isEven(n: Int): Bool = n % 2 == 0
+
+@GraphQL
+shared class Users {
+    @Query
+    pub fun user(id: Int, first: Int = 0): User
+        requires id > 0
+        requires first < 5
+        ensures result.id == id
+    {
+        return User(id, "u")
+    }
+    @Field
+    pub fun shout(u: User, times: Int = 1): String
+        requires times >= 0 and times < 5
+    {
+        return u.name.repeat(times)
+    }
+    @Mutation
+    pub fun rename(id: Int): Int
+        requires id > 0
+    {
+        return id
+    }
+    @Query
+    pub fun half(n: Int): Result<Int>
+        requires isEven(n)
+        requires n > 0
+    {
+        return Ok(n / 2)
+    }
+    @Subscription
+    pub fun ticks(count: Int): Seq<Int>
+        requires count < 3
+    {
+        return Seq.of([1, 2, 3].take(count))
+    }
+    @Field @Batch
+    pub fun ages(us: List<User>): Map<Int, Int>
+        requires us.count > 1
+    {
+        var m: Map<Int, Int> = [:]
+        for u in us {
+            m.set(u.id, 3)
+        }
+        return m
+    }
+}
+fun main() {
+    let g = Users()
+    for q in [
+        "{ user(id: 3) { name shout(times: 2) } }",
+        "{ user(id: 0) { name } }",
+        "{ user(id: 3) { shout(times: 9) } }",
+        "mutation { rename(id: 0) }",
+        "{ user(id: 3) { ages } }",
+        "{ half(n: 3) }",
+        "{ half(n: 4) }",
+        "{ half(n: 0) }",
+    ] {
+        print(json.encode<json.JsonValue>(g.execute(q)))
+    }
+    for q in ["subscription { ticks(count: 2) }", "subscription { ticks(count: 5) }"] {
+        for v in g.subscribe(q) {
+            print(json.encode<json.JsonValue>(v))
+        }
+    }
+}

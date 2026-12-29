@@ -875,13 +875,13 @@ fun area(): Result&lt;f64&gt; = unsafe {
 <tr><td>PyTorch (<code>torch</code>, <code>torch.nn</code>, <code>torch.optim</code>, safetensors)</td><td><code>tensor</code>, <code>ml</code>, <code>gpu</code> (chapter 14, <a href="16-migration.html#166-libraries-and-frameworks">16.6</a>)</td></tr>
 <tr><td>NumPy (<code>numpy</code>, for arrays and linear algebra)</td><td><code>tensor</code></td></tr>
 <tr><td>scikit-learn (<code>sklearn</code>)</td><td><code>learn</code></td></tr>
-<tr><td>psycopg, asyncpg, PyMySQL, mysqlclient</td><td>The <code>postgres</code> and <code>mysql</code> drivers</td></tr>
+<tr><td>psycopg, psycopg2, PyMySQL, mysqlclient, <code>sqlite3</code></td><td>The <code>postgres</code>, <code>mysql</code> and <code>sqlite</code> drivers</td></tr>
 <tr><td><code>requests</code>, <code>httpx</code></td><td><code>http</code></td></tr>
 <tr><td><code>re</code>, <code>regex</code></td><td><code>Regex</code></td></tr>
 <tr><td><code>tomllib</code>, <code>tomli</code></td><td><code>toml</code></td></tr>
 <tr><td><code>hashlib</code>, <code>hmac</code>, <code>secrets</code></td><td><code>crypto</code></td></tr>
 <tr><td><code>base64</code></td><td><code>Bytes</code></td></tr>
-<tr><td>H2, and SQLite when used through <code>sql</code></td><td>Dovy-DB in its embedded mode</td></tr>
+<tr><td>H2, and SQLite when used through <code>sql</code></td><td>Dovy-DB in its embedded mode, whose <code>EmbeddedDriver</code> is a <code>sql.Driver</code></td></tr>
 </table></div>
 <p>The table is kept by the packages themselves: a Dovy package says which foreign library it replaces in its manifest, and the registry lists it.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="conf">[provides]
@@ -891,6 +891,9 @@ python = { package = "python-slugify", versions = "&gt;=8", module = "slugify", 
 <ul>
 <li><strong>When it applies.</strong> A package replaces a foreign library by itself only when it is first-party or its registry entry is <em>verified</em>: the foreign library's own tests for the names it covers pass against it, run by the registry's checks.<details class="more"><summary>Read more</summary>
 <p>Any other package that declares <code>[provides]</code> is offered by <code>dovy add</code>, not chosen: the program chooses it by naming it, <code>python-slugify = { version = "&gt;=8", native = "slugs" }</code>, with <code>slugs</code> among its <code>[dependencies]</code>.</p>
+</details></li>
+<li><strong>NumPy and PyTorch are asked for.</strong> <code>numpy = { native = "tensor" }</code> and <code>torch = { native = "ml" }</code> take Dovy's own library; without that word the Python package stays, whatever <code>prefer-native</code> says, and <code>dovy add --python numpy</code> mentions it.<details class="more"><summary>Read more</summary>
+<p>Programs use far more of these two packages than a facade has, and a name that goes to Python would copy arrays back and forth in the middle of a computation.</p>
 </details></li>
 <li><strong>Python packages, not Rust crates.</strong> A crate is compiled into the executable and typed already, with no interpreter to leave out, and a mature one is often faster than a rewrite: over a 5 MB log, the crate <code>regex</code> finds the matches of six patterns 3 to 75 times as fast as <code>Regex</code>.<details class="more"><summary>Read more</summary>
 <p>So <code>import rust "regex"</code> always binds the crate, and a program that wants Dovy's own library imports it by its name.</p>
@@ -909,7 +912,8 @@ python = { package = "python-slugify", versions = "&gt;=8", module = "slugify", 
 <li><strong>How the choice is made.</strong> <code>import py "sklearn"</code>, or one of its modules such as <code>sklearn.linear_model</code>, binds the facade under the name it would have had.<details class="more"><summary>Read more</summary>
 <p>A name written as Python writes it (<code>accuracy_score</code>) finds the facade's (<code>accuracyScore</code>).</p>
 <p><code>dovy</code> reads which names of the module each file takes: with none missing from the facade, the <code>python</code> package is not in the build, and nothing of <code>[python-dependencies]</code> is resolved or installed when every entry has a replacement.</p>
-<p>A module passed around as a value counts as a gap. A project's own package or dependency named <code>learn</code> keeps Python for that project.</p>
+<p>A file that imports the module also sees the members the facade gives to Dovy's own types, <code>a.T</code> and <code>a.reshape(2, -1)</code> on a <code>Tensor&lt;f64&gt;</code>. A module passed around as a value counts as a gap.</p>
+<p>A project's own package or dependency named <code>learn</code> keeps Python for that project.</p>
 </details></li>
 <li><code>requests</code> is served by <code>http.compat.requests</code>: <code>get</code>, <code>post</code>, <code>put</code>, <code>patch</code>, <code>delete</code>, <code>head</code> and <code>Session</code>, with <code>params</code>, <code>data</code>, <code>json</code> (a <code>JsonValue</code>), <code>headers</code>, <code>auth</code>, <code>timeout</code> in seconds and <code>allowRedirects</code>.<details class="more"><summary>Read more</summary>
 <p>What <code>requests</code> raises is the <code>Err</code> of a <code>Result</code>, a <code>RequestException</code>; <code>r.json()</code> is a <code>Result&lt;JsonValue, DecodeError&gt;</code>; the members of a response are <code>statusCode</code>, <code>ok</code>, <code>text</code>, <code>content</code>, <code>headers</code>, <code>url</code>, <code>history</code>, <code>reason</code> and <code>raiseForStatus()</code>.</p>
@@ -927,12 +931,26 @@ python = { package = "python-slugify", versions = "&gt;=8", module = "slugify", 
 <p>A pattern means what it means to Python: <code>\d</code>, <code>\w</code>, <code>\s</code> and <code>\b</code> know every script unless <code>re.ASCII</code> is given, <code>$</code> also matches before a last line break, and positions count characters.</p>
 <p><code>findall</code> of a pattern with several groups is <code>finditer</code>, since the tuples Python gives have no fixed length. There are no back-references: a match takes time linear in the text, and a pattern that has one fails when it is made, saying how to use Python's <code>re</code>.</p>
 </details></li>
+<li><code>numpy</code> is served by <code>tensor.compat.numpy</code>, and an array is a <code>Tensor&lt;f64&gt;</code>, so it goes to <code>sklearn</code>'s facade as it is.<details class="more"><summary>Read more</summary>
+<p>It has the functions that make arrays (<code>array</code>, <code>zeros</code>, <code>ones</code>, <code>full</code>, <code>eye</code>, <code>arange</code>, <code>linspace</code>, <code>diag</code>), the elementwise ones, the reductions with <code>axis</code> and <code>keepdims</code> (<code>sum</code>, <code>mean</code>, <code>std</code>, <code>var_</code>, <code>prod</code>, <code>median</code>, <code>max</code>, <code>min</code>, <code>argmax</code>, <code>argmin</code>), <code>cumsum</code>, <code>sort</code>, <code>argsort</code>, <code>unique</code>, joining and reshaping, <code>dot</code>, <code>matmul</code>, <code>outer</code>, <code>where_</code>, <code>allclose</code>, <code>linalg</code> (<code>inv</code>, <code>det</code>, <code>solve</code>, <code>lstsq</code>, <code>norm</code>, <code>cholesky</code>, <code>qr</code>, <code>eigh</code>) and <code>random.default_rng</code>.</p>
+<p>A reduction of everything is an array of no dimension, whose number <code>item()</code> gives.</p>
+</details></li>
+<li><code>torch</code>, <code>torch.nn</code>, <code>torch.nn.functional</code> and <code>torch.optim</code> are served by <code>ml.compat.torch</code>, one facade for the four.<details class="more"><summary>Read more</summary>
+<p>A <code>Tensor</code> of <code>f32</code> keeps the operations that made it, and <code>backward()</code> runs them back; it has the arithmetic, <code>matmul</code>, the reductions, the shapes and the activations.</p>
+<p><code>nn</code> has <code>Linear</code>, <code>Conv2d</code>, <code>Embedding</code>, <code>LayerNorm</code>, <code>BatchNorm2d</code>, <code>MaxPool2d</code>, <code>Dropout</code>, <code>Flatten</code>, the activations, <code>Sequential</code>, the losses, and the trait <code>Module</code> for one's own, which says its <code>children()</code>; <code>optim</code> has <code>SGD</code> with momentum, <code>Adam</code> and <code>AdamW</code>.</p>
+<p>State dicts have PyTorch's names, and <code>save</code> and <code>load</code> use safetensors. Parameters are drawn from PyTorch's distributions, with other numbers.</p>
+</details></li>
+<li>The drivers have facades of their own, which say so in <code>[provides]</code>: <code>psycopg</code> and <code>psycopg2</code> in <code>postgres</code>, <code>pymysql</code> and <code>MySQLdb</code> in <code>mysql</code>, <code>sqlite3</code> in <code>sqlite</code>.<details class="more"><summary>Read more</summary>
+<p>All are the package <code>sql.compat.dbapi</code> of the standard library, Python's DB-API over a <code>sql.Driver</code>: <code>connect</code>, <code>cursor</code>, <code>execute(query, params)</code>, <code>executemany</code>, <code>fetchone</code>, <code>fetchmany</code>, <code>fetchall</code>, <code>rowcount</code>, <code>lastrowid</code>, <code>description</code>, <code>commit</code>, <code>rollback</code>, and transactions that begin by themselves as in each module.</p>
+<p>What Python raises is the <code>Err</code> of a <code>Result</code>. A row is read by position (<code>row[0]</code>), by type (<code>row.value&lt;Int&gt;(0)</code>, <code>row.named&lt;String&gt;("name")</code>) or as a value (<code>row.to&lt;User&gt;()</code>).</p>
+</details></li>
 </ul>
 </details>
 <details class="deep status"><summary>Implementation status</summary>
 <p>Status: <code>sklearn</code> is served by <code>learn.compat.sklearn</code> in both compilers: linear, ridge and logistic regression, decision trees and random forests, <code>KMeans</code>, <code>StandardScaler</code>, <code>MinMaxScaler</code>, <code>make_pipeline</code> (the steps in a list, then the model), <code>train_test_split</code> and the metrics <code>learn</code> has.</p>
 <p><code>requests</code>, <code>httpx</code>, <code>re</code>, <code>regex</code>, <code>tomllib</code>, <code>tomli</code>, <code>hashlib</code>, <code>hmac</code>, <code>secrets</code> and <code>base64</code> are served too. So are the warning for a gap, <code>native</code> on an entry of <code>[python-dependencies]</code>, <code>prefer-native</code>, <code>[provides]</code>, and <code>dovy tree --native</code>.</p>
-<p>A value that crosses between the facade and Python crosses as any other (15.3). <code>dovy add --python</code> chooses them. Verified entries in the registry and the facades of the other libraries of the table are the rest of the roadmap's row.</p>
+<p>A value that crosses between the facade and Python crosses as any other (15.3). <code>dovy add --python</code> chooses them. <code>numpy</code>, <code>torch</code> and the database modules are served when the project names the library.</p>
+<p>Verified entries in the registry are the rest of the roadmap's row.</p>
 </details>
 <h2 id="1511-go">15.11 Go</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import go "strings"

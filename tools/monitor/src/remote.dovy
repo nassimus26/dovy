@@ -1,0 +1,149 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The connection to a program that serves its diagnostics over the network
+// (`runtime.remote`, chapter 20.6).
+
+import fs
+import http.{Headers, WebSocket, WsMessage}
+import net.tls.{TlsConfig, TlsIdentity, TrustStore}
+import os
+
+// The most bytes of an answer: a snapshot of a large heap.
+const LARGEST: Int = 2147483648
+
+// How long to wait for a connection.
+const PATIENCE: Duration = 15s
+
+// Where a program serves its diagnostics, and what lets this tool in.
+pub value Remote(pub url: String, pub place: String, token: String, tls: TlsConfig) {
+    internal fun open(): Result<WebSocket, any Error> {
+        let headers = if token.isEmpty { Headers() } else { Headers().with("X-Dovy-Token", token) }
+        let opened = timeout(PATIENCE) {
+            WebSocket.connect(url, tls, LARGEST, ["dovy-diagnostics"], headers = headers)
+        }
+        return match opened {
+            null   -> Err(ToolError("no answer from $place within $PATIENCE"))
+            Ok(w)  -> Ok(w)
+            Err(e) -> Err(ToolError(
+                if e.message.contains(" 401 ") and token.isEmpty { "$place asks for a token: --token-file FILE, or DOVY_MONITOR_TOKEN" } else if e.message.contains(" 401 ") { "$place refused the token" } else { if e.message.startsWith("$place: ") { e.message } else { "$place: ${e.message}" } },
+            ))
+        }
+    }
+}
+
+// What the options of a command line say: `--remote URL`, `--token-file`,
+// `--ca`, `--cert` and `--key`, all of files. The token may also be in
+// `DOVY_MONITOR_TOKEN`; a command line shows it to the whole machine, so no
+// option takes it.
+pub fun remoteOf(options: Map<String, String>): Result<Remote?, any Error> {
+    let given = options.get("--remote") ?? {
+        for name in ["--token-file", "--ca", "--cert", "--key"] {
+            if options.containsKey(name) {
+                return Err(ToolError("$name goes with --remote URL"))
+            }
+        }
+        return Ok(null)
+    }
+    var url = given.trim()
+    for (web, socket) in [("https://", "wss://"), ("http://", "ws://")] {
+        if url.startsWith(web) {
+            url = "$socket${url.drop(web.byteCount)}"
+        }
+    }
+    if not url.contains("://") {
+        url = "wss://$url"
+    }
+    let rest = url.split("://")[1]
+    let place = rest.split("/")[0]
+    if not rest.trimEnd().contains("/") or rest == "$place/" {
+        url = "${url.split("://")[0]}://$place/dovy/diagnostics"
+    }
+    let file = options.get("--token-file")
+    let token = if file != null { {
+        let text = fs.readText(file)?
+        text.trim()
+    } } else { (os.env("DOVY_MONITOR_TOKEN") ?? "").trim() }
+    if token.bytes().toList().any({ it <= u8(32) or it >= u8(127) }) {
+        return Err(ToolError("the token is not one word"))
+    }
+    // In the clear only to this machine, such as through an SSH tunnel.
+    let host = if place.startsWith("[") { place.split("]")[0].drop(1) } else { place.split(":")[0] }
+    if url.startsWith("ws://") and not ["127.0.0.1", "::1", "localhost"].contains(host) {
+        return Err(ToolError("$given is not encrypted: use https://, or a tunnel to this machine"))
+    }
+    let ca = options.get("--ca")
+    let roots = if ca == null { null } else { TrustStore.fromPem(fs.readText(ca)?) }
+    if roots != null and roots.roots.isEmpty {
+        return Err(ToolError("no certificate in ${ca ?? ""}"))
+    }
+    let cert = options.get("--cert")
+    let key = options.get("--key")
+    if (cert == null) != (key == null) {
+        return Err(ToolError("--cert and --key go together"))
+    }
+    let identity = if cert == null or key == null { null } else {
+        match TlsIdentity.fromPem(fs.readText(cert)?, fs.readText(key)?) {
+            Ok(i)  -> i
+            Err(e) -> return Err(ToolError("$cert: $e"))
+        }
+    }
+    return Ok(Remote(url, place, token, TlsConfig(roots = roots, certificate = identity)))
+}
+
+// The connection, on a task of its own: a socket belongs to one.
+pub shared class Wire(let asks: Channel<String>, internal let answers: Channel<Result<Bytes, String>>) {
+    let scope = TaskScope()
+
+    internal fun begin(remote: Remote) {
+        let (asks, answers) = (asks, answers)
+        scope.spawn { carry(remote, asks, answers) }
+    }
+
+    internal fun exchange(name: String, request: String): Result<Bytes, any Error> {
+        asks.send(request)
+        return match answers.receive() {
+            Ok(b) -> Ok(b)
+            _     -> Err(ToolError("$name has ended"))
+        }
+    }
+
+    internal fun close() {
+        asks.close()
+        scope.close()
+    }
+}
+
+fun carry(remote: Remote, asks: Channel<String>, answers: Channel<Result<Bytes, String>>) {
+    let opened = remote.open()
+    let socket = match opened {
+        Ok(w)  -> w
+        Err(e) -> {
+            answers.send(Err(e.message))
+            return
+        }
+    }
+    use line = socket
+    answers.send(Ok(Bytes.empty()))
+    for request in asks {
+        let sent = line.send(request).ok() != null
+        let answer = if sent { line.receive().ok() } else { null }
+        answers.send(match answer {
+            WsMessage.Binary(b) -> Ok(b)
+            _                   -> Err("")
+        })
+    }
+}
+
+// Connects to the program that `remote` names.
+pub fun reach(target: Target, remote: Remote): Result<Attached, any Error> {
+    let line = Wire(Channel(1), Channel(1))
+    line.begin(remote)
+    match line.answers.receive() ?? Err("no connection") {
+        Ok(_)  -> return Ok(Attached(target, Line.Far(line)))
+        Err(e) -> {
+            line.close()
+            return Err(ToolError(e))
+        }
+    }
+}

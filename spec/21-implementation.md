@@ -89,7 +89,7 @@ Incremental compilation is correct only if every query lists everything it reads
   - A random-edit test compares every incremental result with a check from scratch.
   - `build(program)`: a fingerprint of everything an executable is made from (sources, options, the compiler, C headers and libraries, embedded files). When nothing changed, `dovy build` and `dovy run` skip straight to running: 0.07 s instead of 1.2 s. `DOVY_FINGERPRINT=0` turns it off.
   - `dovy build --timings` prints how long each phase took.
-  - Not yet: `mir(instance)`. Lowering takes about 2% of a build today, so it waits (Phase 7). The next gain for dev builds is linking in process ([23.4](23-targets-and-execution.md#234-cross-compilation)).
+  - `mir(instance)` is computed again in each build, on purpose: when one line of a project of 160,000 lines changes, making the MIR of every function is under 1% of the build, so there is nothing to gain by keeping it. The passes that read the MIR of the whole program (locks, effects, what a lambda lets go of, last uses) take about a quarter. Those that repeat until nothing changes look at a function again only when something it calls has changed.
 - **Determinism.** Every query is a pure function of its inputs: no clock, environment or iteration order of a hash map leaks into a result. This is what makes builds reproducible ([23.4](23-targets-and-execution.md#234-cross-compilation)) and cache entries shareable between machines.
 
 ### Inferred summaries

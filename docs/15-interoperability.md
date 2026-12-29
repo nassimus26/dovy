@@ -932,17 +932,19 @@ More: [Exposing Dovy to Java](../spec/15-interop.md#exposing-dovy-to-java).
 
 ## Native Dovy libraries first
 
-Dovy rewrites in Dovy the libraries its users rely on most, and a program gets the rewrite without asking for it:
+Dovy rewrites in Dovy the libraries its users rely on most. A program gets most of them without asking, and the largest ones with a word in `dovy.toml`:
 
-| You add | You get |
-|---|---|
-| `torch` | `tensor`, `ml` and `gpu` |
-| `numpy` | `tensor` |
-| `scikit-learn` | `learn` |
-| psycopg, PyMySQL, the `postgres` crate | The `postgres` and `mysql` drivers |
-| `requests`, `httpx`, `reqwest` | `http` |
-| `re`, Rust's `regex` | `regex` |
-| H2, SQLite through `sql` | Dovy-DB, embedded |
+| You import | You get | How |
+|---|---|---|
+| `sklearn` | `learn` | By itself |
+| `requests`, `httpx` | `http` | By itself |
+| `re`, `regex` | `Regex` | By itself |
+| `tomllib`, `hashlib`, `hmac`, `secrets`, `base64` | `toml`, `crypto`, `Bytes` | By itself |
+| `numpy` | `tensor` | `numpy = { native = "tensor" }` |
+| `torch` | `ml` | `torch = { native = "ml" }` |
+| `psycopg`, `psycopg2` | The `postgres` driver | `psycopg = { native = "postgres" }` |
+| `pymysql`, `MySQLdb` | The `mysql` driver | `pymysql = { native = "mysql" }` |
+| `sqlite3` | The `sqlite` driver | `sqlite3 = { native = "sqlite" }` |
 
 scikit-learn is served this way. Import it as you would from Python:
 
@@ -1052,6 +1054,76 @@ fun main() {
 ```
 
 `match` is a keyword of Dovy, so `re.match` is `re.match_`, and `re.sub` given a function is `re.subWith`. A pattern with a back-reference (`\1` in the pattern itself) needs Python's `re`: in return, no pattern can take more than time linear in the text.
+
+### NumPy and PyTorch
+
+A program that uses all of NumPy or PyTorch keeps the Python package. One that uses the core of them can run without Python, when you say so:
+
+```toml
+[python-dependencies]
+numpy = { native = "tensor" }
+torch = { native = "ml" }
+```
+
+```kotlin
+import py "numpy" as np
+
+fun main() {
+    let a = np.array([[4, 1], [1, 3]])
+    print(np.linalg.solve(a, np.array([1, 2])))     // Tensor[2]([0.09090909090909091, 0.6363636363636364])
+    print(a.T @ a[0])                               // Tensor[2]([17, 7])
+}
+```
+
+An array is a `Tensor<f64>`, with NumPy's members on it. PyTorch's tensors remember how they were made, so a training loop reads as it does in Python:
+
+```kotlin
+import py "torch"
+import py "torch.nn" as nn
+import py "torch.nn.functional" as F
+import py "torch.optim" as optim
+
+fun main() {
+    let x = torch.tensor([[0, 0], [0, 1], [1, 0], [1, 1]])
+    let y = torch.tensor([[0], [1], [1], [0]])
+    let model = nn.Sequential(nn.Linear(2, 16), nn.Tanh(), nn.Linear(16, 1))
+    let optimizer = optim.Adam(model.parameters(), lr = 0.02)
+    for _ in 0..<500 {
+        let loss = F.mse_loss(model.forward(x), y)
+        optimizer.zeroGrad()
+        loss.backward()
+        optimizer.step()
+    }
+    print(model.forward(x))
+}
+```
+
+`model(x)` is written `model.forward(x)`, and members have Dovy's shape, `zeroGrad` for `zero_grad`. A seed gives the same run each time, with numbers other than Python's.
+
+### Databases
+
+The drivers have the names of Python's modules. Add the driver with `dovy add postgres`, then name it on the module's line:
+
+```toml
+[python-dependencies]
+psycopg = { native = "postgres" }
+```
+
+```kotlin
+import py "psycopg"
+
+fun total(url: String): Result<Int> {
+    use conn = psycopg.connect(url)?
+    let cur = conn.cursor()
+    cur.execute("insert into orders (item, price) values (%s, %s)", ("pen", 3))?
+    conn.commit()?
+    let sum = conn.execute("select sum(price) from orders", ())?
+    let row = sum.fetchone() ?? return Ok(0)
+    return Ok(row.value<Int>(0)?)
+}
+```
+
+Each statement gives a `Result`, and takes its parameters every time, `()` when it has none.
 
 The details are in [15.10](../spec/15-interop.md#1510-native-dovy-libraries-first).
 

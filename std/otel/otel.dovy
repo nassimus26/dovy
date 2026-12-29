@@ -82,12 +82,18 @@ pub class Exporter(
 
     // The metrics of `registry` now, counted since `since`, the time the
     // exporter was made unless given.
-    pub fun exportMetrics(registry: Registry = metrics.global(), since: Int? = null): Result<Unit, OtlpError> {
+    pub fun exportMetrics(
+        registry: Registry = metrics.global(),
+        since: Int? = null,
+    ): Result<Unit, OtlpError> {
         let points = registry.snapshot()
         if points.isEmpty {
             return Ok(Unit)
         }
-        return post("metrics", metricsJson(points, resource(), since ?? started, __clockWallNanos()))
+        return post(
+            "metrics",
+            metricsJson(points, resource(), since ?? started, __clockWallNanos()),
+        )
     }
 
     pub fun exportLogs(records: List<Record>): Result<Unit, OtlpError> {
@@ -113,7 +119,7 @@ pub class Exporter(
         // Profiles are not stable in OpenTelemetry yet, and its path says so.
         let version = if signal == "profiles" { "v1development" } else { "v1" }
         let response = match client.send("POST", "$base/$version/$signal", body.bytes(), h) {
-            Ok(r) -> r
+            Ok(r)  -> r
             Err(e) -> return Err(OtlpError(signal, e.message))
         }
         if not response.isSuccess {
@@ -192,7 +198,8 @@ pub shared class Pipeline(
         let points = if exportMetrics { exporter.exportMetrics(since = started) } else { Ok(Unit) }
         // A profile the collector did not take is sent with the next one, as
         // long as the recorder keeps it.
-        let profile = if exportProfiles { exporter.exportProfiles(waiting.profiledTo) } else { Ok(0) }
+        let profile =
+            if exportProfiles { exporter.exportProfiles(waiting.profiledTo) } else { Ok(0) }
         match profile {
             Ok(to) -> if exportProfiles { waiting.profileSent(to) }
             Err(_) -> {}
@@ -217,8 +224,7 @@ pub shared class Pipeline(
 }
 
 // Why there is nothing to export.
-const NO_RECORDER: String =
-    if Target.os() == "windows" then "a program on Windows has no flight recorder yet" else "the flight recorder is off"
+const NO_RECORDER: String = "the flight recorder is off"
 
 // Exports to the collector at `endpoint` from now on: every finished
 // span, the program's metrics and, with `logs = true`, every log record
@@ -250,7 +256,7 @@ pub fun install(
     }
     scope.every(interval) {
         match p.flush() {
-            Ok(_) -> {}
+            Ok(_)  -> {}
             Err(e) -> log.logger("otel").warn(e.message)
         }
     }
@@ -276,7 +282,9 @@ pub fun tracesJson(spans: List<SpanRecord>, resource: List<(String, String)>): S
             out.append(",\"parentSpanId\":${quote(s.parentId)}")
         }
         out.append(",\"name\":${quote(s.name)},\"kind\":1")
-        out.append(",\"startTimeUnixNano\":\"${s.start}\",\"endTimeUnixNano\":\"${s.start + s.duration.nanos}\"")
+        out.append(
+            ",\"startTimeUnixNano\":\"${s.start}\",\"endTimeUnixNano\":\"${s.start + s.duration.nanos}\"",
+        )
         out.append(",\"attributes\":")
         attributesJson(s.fields, out)
         if s.ok {
@@ -322,11 +330,11 @@ pub fun metricsJson(points: List<MetricSnapshot>, resource: List<(String, String
             out.append(",\"description\":${quote(help)}")
         }
         match head.kind {
-            MetricKind.Counter -> out.append(",\"sum\":{\"aggregationTemporality\":2,\"isMonotonic\":true,\"dataPoints\":[")
+            MetricKind.Counter   -> out.append(",\"sum\":{\"aggregationTemporality\":2,\"isMonotonic\":true,\"dataPoints\":[")
             MetricKind.Histogram -> out.append(",\"histogram\":{\"aggregationTemporality\":2,\"dataPoints\":[")
-            MetricKind.Summary -> out.append(",\"summary\":{\"dataPoints\":[")
-            MetricKind.Native -> out.append(",\"exponentialHistogram\":{\"aggregationTemporality\":2,\"dataPoints\":[")
-            _ -> out.append(",\"gauge\":{\"dataPoints\":[")
+            MetricKind.Summary   -> out.append(",\"summary\":{\"dataPoints\":[")
+            MetricKind.Native    -> out.append(",\"exponentialHistogram\":{\"aggregationTemporality\":2,\"dataPoints\":[")
+            _                    -> out.append(",\"gauge\":{\"dataPoints\":[")
         }
         var firstPoint = true
         for p in group {
@@ -339,17 +347,17 @@ pub fun metricsJson(points: List<MetricSnapshot>, resource: List<(String, String
             out.append(",\"startTimeUnixNano\":\"$start\",\"timeUnixNano\":\"$now\"")
             match p.kind {
                 // A total of seconds has a fraction, others are whole.
-                MetricKind.Counter -> {
+                MetricKind.Counter   -> {
                     out.append(if p.value != 0.0 { ",\"asDouble\":${number(p.value)}" } else { ",\"asInt\":\"${p.count}\"" })
                     exemplarsJson(p.exemplars, out)
                     out.append("}")
                 }
-                MetricKind.Summary -> {
+                MetricKind.Summary   -> {
                     out.append(",\"count\":\"${p.count}\",\"sum\":${number(p.value)},\"quantileValues\":[")
                     out.append(p.quantiles.filter { it.1 == it.1 }.map { "{\"quantile\":${number(it.0)},\"value\":${number(it.1)}}" }.join(","))
                     out.append("]}")
                 }
-                MetricKind.Native -> {
+                MetricKind.Native    -> {
                     let b = p.native ?? continue
                     out.append(",\"count\":\"${p.count}\",\"sum\":${number(p.value)},\"scale\":${b.schema},\"zeroCount\":\"${b.zeros}\"")
                     out.append(",\"positive\":${exponentialJson(b.positive)},\"negative\":${exponentialJson(b.negative)}")
@@ -371,7 +379,7 @@ pub fun metricsJson(points: List<MetricSnapshot>, resource: List<(String, String
                     exemplarsJson(p.exemplars, out)
                     out.append("}")
                 }
-                _ -> out.append(",\"asDouble\":${number(p.value)}}")
+                _                    -> out.append(",\"asDouble\":${number(p.value)}}")
             }
         }
         out.append("]}}")
@@ -442,10 +450,10 @@ pub fun logsJson(records: List<Record>, resource: List<(String, String)>): Strin
 fun severity(level: Level): Int = match level {
     Level.Trace -> 1
     Level.Debug -> 5
-    Level.Info -> 9
-    Level.Warn -> 13
+    Level.Info  -> 9
+    Level.Warn  -> 13
     Level.Error -> 17
-    Level.Off -> 0
+    Level.Off   -> 0
 }
 
 internal fun resourceJson(attrs: List<(String, String)>, out: StringBuilder) {

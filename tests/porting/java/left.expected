@@ -1,0 +1,117 @@
+// The checks of LeftTest.java, by `dovy migrate checks`: what is left to translate is in
+// comments, with its line there.
+
+// 5: private final Cart cart = new Cart();
+
+// 8: `setUp` is not a test
+
+// @ParameterizedTest() is left
+// @ValueSource(ints = {1, 2}) is left
+test "counts" {
+    cart.add(Line("A-1", n))
+    assertThat(cart.lines).hasSize(1)
+    // 15, no form for `usingElementComparator`: assertThat(cart.getLines()).usingElementComparator(bySku).contains(line);
+    // 16, no form for a cast: assertThat(cart.getTotal()).isEqualTo((long) n);
+    if n > 1 {
+        assertThat(n).isEven()
+    } else if n == 1 {
+        assert n == 1
+    } else {
+        fail("never")
+    }
+    var tries = 0
+    // 25: while (tries < 3) {
+    // 26: tries++;
+    // 27: }
+    let other = Cart()
+    // 29: try (var file = open()) {
+    assert cart !== other
+    // 31: }
+}
+
+@Ignore("not yet")
+test "later" {
+    let price = "\$5"
+    // 38, no form for `hasSizeBetween`: assertThat(price).isEqualTo("\\$5").hasSizeBetween(1, 2);
+}
+
+// The checks of OddTest.java, by `dovy migrate checks`: what is left to translate is in
+// comments, with its line there.
+
+// 6: private int[] xs = {1, 2, 3}, ys = new int[4];
+
+// @Test(expected = NotFound.class) is left
+test "old" {
+    assert x.size == 1, "msg"
+    assertNear(y(), 1.5, 0.1e+2)
+    assertThat(xs[0]).describedAs("reason").isNotEqualTo(0x1F)
+    assertThat(list).anySatisfy { assertThat(it).isGreaterThan(1) }
+    // 14, no form for `assertThat`: assertThat(list, either(is(1)).or(is(2)));
+    assertThat(m).isEqualTo('c').extracting { (it.a, it.b.c, it.name, Foo(it), this.go(it)) }.contains((1, "é\$x\u{00e9}\u{0}'"))
+    var all = [:]
+    all.put("x", [1, 2])
+    // 18: all = null;
+    // 19: x++;
+    // 20, no form for `hasNoCause`: assertThatThrownBy(() -> { a(); return b(); }).hasMessage(""" a "text" $block """).hasNoCause();
+    assertThat {
+        a()
+        b()
+    }.fails().isEqualTo("no")
+    assertThat(l).allSatisfy { assert it.a.v > 1 and "v".equals(it) }.anySatisfy { assert it.charCount() == 5s }
+    // 25: do {
+    foo()
+    // 25: }
+    // 25: while (true);
+    // 26: for (int i = 0; i < 3; i++) {
+    assert if i < 3 then true else false
+    // 26: }
+    // 27: for (final var e : m.entrySet()) if (e == null) return;
+    // 28: switch (x) {
+    // 28: case 1: assertTrue(true);
+    // 28: break;
+    // 28: default:;
+    // 28: }
+    assertThat(o is String).isTrue()
+    // 30, no form for a cast: assertThat((String) o).isEmpty();
+    assertThat((o)).isEmpty()
+    // 32, no form for an anonymous class: assertThat(new Foo() { int x; }).isNull();
+    let r = { go() }
+    if a {
+        b()
+    }
+    // 35: else c();
+    if a {
+        b()
+    } else {
+        c()
+    }
+    if a {
+        b()
+    }
+    // 37: else while (x) {
+    c()
+    // 37: }
+    // 38: String[] s = new String[] {"a", "b"};
+    assertThat(s).hasSize(2)
+}
+
+// 41: int v() default 1;
+
+// 42: A, B;
+
+// 42: `m` is not a test
+
+// @Tags({@Tag("a"), @Tag("b")}) is left
+@Tag("a")
+@Tag("b")
+test "In t" {
+    softly {
+        assert "x", a
+        assert b == null
+        assert c == null
+    }
+}
+
+// @RepeatedTest(3) is left
+test "In Deep d" {
+}

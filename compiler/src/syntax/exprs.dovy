@@ -847,20 +847,7 @@ fun lambda(p: Parser): Done {
     let hasParams = lambdaHasParams(p)
     p.bump(Kind.L_BRACE)
     if hasParams {
-        let params = p.start()
-        while not p.at(Kind.ARROW) and not p.atEnd() {
-            let param = p.start()
-            pattern(p)
-            if p.eat(Kind.COLON) {
-                typeExpr(p)
-            }
-            p.complete(param, Kind.LAMBDA_PARAM)
-            if not p.eat(Kind.COMMA) {
-                break
-            }
-        }
-        p.expect(Kind.ARROW)
-        p.complete(params, Kind.LAMBDA_PARAMS)
+        lambdaParams(p)
     }
     let outer = p.noTrailingLambda
     p.noTrailingLambda = false
@@ -868,6 +855,39 @@ fun lambda(p: Parser): Done {
     p.noTrailingLambda = outer
     p.expect(Kind.R_BRACE)
     return p.complete(m, Kind.LAMBDA)
+}
+
+// The block of a benchmark, whose parameters are written as a lambda's:
+// `{ size: Int -> ... }` (chapter 19.14).
+internal fun benchBlock(p: Parser) {
+    if not lambdaHasParams(p) {
+        block(p)
+        return
+    }
+    let m = p.start()
+    p.bump(Kind.L_BRACE)
+    lambdaParams(p)
+    stmts(p)
+    p.expect(Kind.R_BRACE)
+    p.complete(m, Kind.BLOCK)
+}
+
+// `a, (b, c): Pair ->`.
+fun lambdaParams(p: Parser) {
+    let params = p.start()
+    while not p.at(Kind.ARROW) and not p.atEnd() {
+        let param = p.start()
+        pattern(p)
+        if p.eat(Kind.COLON) {
+            typeExpr(p)
+        }
+        p.complete(param, Kind.LAMBDA_PARAM)
+        if not p.eat(Kind.COMMA) {
+            break
+        }
+    }
+    p.expect(Kind.ARROW)
+    p.complete(params, Kind.LAMBDA_PARAMS)
 }
 
 // `if c { } else if d { } else { }` and `if c then a else b`.

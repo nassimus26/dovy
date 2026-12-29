@@ -13,7 +13,7 @@ Dovy-Stream is being built. Its broker runs today as one node or as a cluster: K
 | [Delivery guarantees](delivery-guarantees.md) | At least once, idempotent producers, transactions, exactly once | Written |
 | [Clusters](clusters.md) | Running a cluster, Raft per partition, reassignment when nodes come and go | Written |
 | [Retention and tiered storage](retention-and-tiered-storage.md) | Retention by time and size, compaction, object storage | Written |
-| [Operations](operations.md) | Configuration, security, monitoring, upgrades | Written (monitoring and upgrades planned) |
+| [Operations](operations.md) | Configuration, users and rights, monitoring, upgrades | Written |
 | [Compatibility](compatibility.md) | The Kafka protocol APIs it answers, and the clients checked | Written |
 | [API reference](api-reference.md) | The `kafka` package | Written |
 | [Status](status.md) | What is done and what is left | Written |

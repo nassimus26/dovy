@@ -1,0 +1,189 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What crosses between a script of the full engine and its host (chapter
+// 31.10): lists, maps, records, enums, `Result` and what may be null, given
+// to host functions and taken from them, the same whether the script runs in
+// the host's process or in the worker.
+
+import script.{ScriptHost, ScriptApi, ScriptValue, Engine, Allow, Limits}
+
+const SOURCE: String = """
+    import shop
+    import text
+    import math
+    import json
+
+    fun lists(): String {
+        var out: List<String> = []
+        for r in shop.rows(3) {
+            for (k, v) in r {
+                out.add("\$k=\$v")
+            }
+        }
+        return out.join("&")
+    }
+
+    fun nothing(): String = "\${shop.find("")} \${shop.find("tea")} \${shop.maybe([1, null, 3])}"
+
+    fun numbers(): String = "\${shop.sums([[1.5, 2.0], [], [-0.25]])} \${shop.sums([])}"
+
+    fun records(): String {
+        let d = shop.deal("a", null) ?? fail("no deal")
+        let e = shop.moved(d.copy(note = "né", tags = ["x", ""]), Stage.Lost("late", 3))
+        return "\$d / \$e / \${e.stage == Stage.Lost("late", 3)} / \${shop.deal("", "n")}"
+    }
+
+    fun results(): String {
+        var out: List<String> = []
+        for (a, b) in [(6, 3), (1, 0)] {
+            out.add(match shop.divide(a, b) {
+                Ok(v)  -> "ok \${v}"
+                Err(e) -> "err \$e"
+            })
+        }
+        out.add("\${shop.save(["k": 1])} \${shop.save([:])}")
+        return out.join(", ")
+    }
+
+    fun any(): String {
+        let all = shop.things(["n": 3, "l": 4])
+        let back = shop.same([1.5, 2.0]) ?? fail("null")
+        return "\${json.encode(all)} \${json.encode(back)} \${shop.same("")} \${shop.count("a", [1, "a", 2.5, true, null, shop.find(""), shop.find("x"), all[0]["half"], [1, 2]])} \${shop.count("b", [])}"
+    }
+
+    fun later(): String {
+        let kept = shop.rows(2)
+        _ = shop.rows(5)
+        shop.note(["one", "two"])
+        return "\${kept.count} \${kept[1]["id"]}"
+    }
+
+    fun packages(): String =
+        "\${text.escapeHtml("<a>")} \${text.search("x12", "[0-9]+")} \${text.base64Decode("%")} \${text.splitPattern("a1b", "[0-9]")} \${math.randomInt(4, 4)}"
+
+    fun stopped(): String = shop.broken(1)["x"] ?? "none"
+
+    fun caught(): String = match catchFailure({ shop.broken(1) }) {
+        Ok(_)  -> "no failure"
+        Err(e) -> "caught \${e.message}"
+    }
+
+    fun wrong(): String = "\${shop.wrong()}"
+
+    fun infinite(): String = "\${shop.sums([[1.0 / 0.0]])}"
+    """
+
+fun row(i: Int): ScriptValue = ScriptValue.map(["id": ScriptValue.text("$i"), "name": ScriptValue.text("row $i é")])
+
+fun api(): ScriptApi =
+    ScriptApi("shop", version = 1)
+        .enumType("Stage", ["Won", "Lost(why: String, days: Int)"])
+        .record("Deal", ["id: String", "amount: f64", "stage: Stage", "note: String?", "tags: List<String>"])
+        .function("rows", ["n: Int"], "List<Map<String, String>>") { c ->
+            var out: List<ScriptValue> = []
+            for i in 0..<c.int(0)? {
+                out.add(row(i))
+            }
+            Ok(ScriptValue.list(out))
+        }
+        .function("find", ["name: String"], "String?") { c ->
+            Ok(if c.string(0)? == "" { ScriptValue.Null } else { c.args[0] })
+        }
+        .function("maybe", ["ids: List<Int?>"], "List<Int?>") { c -> Ok(c.args[0]) }
+        .function("sums", ["all: List<List<f64>>"], "Map<String, f64>") { c ->
+            var out: Map<String, ScriptValue> = [:]
+            for (i, l) in (c.args[0].asList() ?? []).indexed() {
+                var t = 0.0
+                for x in l.asList() ?? [] {
+                    t += x.asFloat() ?? 1000.0
+                }
+                out["n$i"] = ScriptValue.float(t)
+            }
+            Ok(ScriptValue.map(out))
+        }
+        .function("deal", ["id: String", "note: String?"], "Deal?") { c ->
+            Ok(if c.string(0)? == "" { ScriptValue.Null } else { ScriptValue.record("Deal", [
+                "id": c.args[0],
+                "amount": ScriptValue.int(12),
+                "stage": ScriptValue.variant("Stage", "Won"),
+                "note": c.args[1],
+                "tags": ScriptValue.list([]),
+            ]) })
+        }
+        .function("moved", ["d: Deal", "to: Stage"], "Deal") { c ->
+            print("  host: ${c.args[0].show()} to ${c.args[1].show()}")
+            Ok(ScriptValue.record("Deal", [
+                "id": c.args[0].field("id") ?? ScriptValue.Null,
+                "amount": ScriptValue.float(0.5),
+                "stage": c.args[1],
+                "note": c.args[0].field("note") ?? ScriptValue.Null,
+                "tags": c.args[0].field("tags") ?? ScriptValue.Null,
+            ]))
+        }
+        .function("divide", ["a: Int", "b: Int"], "Result<List<Int>, String>") { c ->
+            let b = c.int(1)?
+            Ok(if b == 0 { ScriptValue.err(ScriptValue.text("by zero")) } else { ScriptValue.ok(ScriptValue.list([ScriptValue.int(c.int(0)? / b)])) })
+        }
+        .function("save", ["m: Map<String, Int>"], "Result<Unit, String>") { c ->
+            Ok(if (c.args[0].asMap() ?? [:]).isEmpty { ScriptValue.err(ScriptValue.text("empty")) } else { ScriptValue.ok(ScriptValue.Null) })
+        }
+        .function("things", ["of: Map<String, Int>"], "List<Map<String, Any?>>") { c ->
+            Ok(ScriptValue.list([
+                ScriptValue.map([
+                    "none": ScriptValue.Null,
+                    "yes": ScriptValue.bool(true),
+                    "half": ScriptValue.float(0.5),
+                    "whole": ScriptValue.float(2.0),
+                    "of": c.args[0],
+                    "deal": ScriptValue.variant("Stage", "Lost", [ScriptValue.text("é\"\n"), ScriptValue.int(1)], ["why", "days"]),
+                    "all": ScriptValue.list([ScriptValue.text(""), ScriptValue.list([])]),
+                ]),
+                ScriptValue.map([:]),
+            ]))
+        }
+        .function("same", ["v: Any?"], "Any?") { c -> Ok(if c.args[0].asString() == "" { ScriptValue.Null } else { c.args[0] }) }
+        .function("count", ["name: String", "l: List<Any?>"], "Int") { c ->
+            print("  host: ${c.args[1].show()}")
+            Ok(ScriptValue.int((c.args[1].asList() ?? []).count))
+        }
+        .function("note", ["lines: List<String>"], "Unit") { c ->
+            print("  host: ${c.args[0].show()}")
+            Ok(ScriptValue.Null)
+        }
+        .function("broken", ["n: Int"], "Map<String, String>") { c -> Err("no shop ${c.args[0].show()}") }
+        .function("wrong", [], "List<Int>") { c -> Ok(ScriptValue.list([ScriptValue.int(1), ScriptValue.text("two")])) }
+
+fun main() {
+    var seen: List<List<String>> = []
+    for inProcess in [true, false] {
+        let host = ScriptHost(api = api(), engine = Engine.Full, inProcess = inProcess, allow = Allow(packages = ["text", "math", "json"]))
+        let s = match host.compile("crossing.dovy", SOURCE) {
+            Ok(s)  -> s
+            Err(e) -> fail(e.message)
+        }
+        print(if inProcess { "-- in the host's process" } else { "-- in the worker" })
+        var all: List<String> = []
+        for f in ["lists", "nothing", "numbers", "records", "results", "any", "later", "packages", "stopped", "caught", "wrong", "infinite"] {
+            let line = match s.call(f) {
+                Ok(v)  -> v.show()
+                Err(e) -> "failed: ${e.message}"
+            }
+            all.add(line)
+            if inProcess {
+                print("$f: $line")
+                if not s.runsInProcess(f) {
+                    print("  it went to the worker")
+                }
+            }
+        }
+        seen.add(all)
+        host.close()
+    }
+    print("the same: ${seen[0] == seen[1]}")
+    for (i, l) in seen[0].indexed() {
+        if seen[1][i] != l {
+            print("not: ${seen[1][i]}")
+        }
+    }
+}

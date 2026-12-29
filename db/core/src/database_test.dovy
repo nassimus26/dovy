@@ -611,3 +611,36 @@ test "a read committed transaction of a store is started in the engine when it w
     }
     db.close()
 }
+
+test "an engine that fails refuses every call instead of leaving it waiting" {
+    let db = open("engine-fails")
+    seed(db, [("a", "1")])
+    let open = db.begin()
+    open.put(k("a"), k("2")).must()
+    // Writers whose commits are on their way as it fails.
+    let scope = TaskScope()
+    for w in 0..<4 {
+        scope.spawn {
+            var n = 0
+            while true {
+                n += 1
+                let t = db.begin()
+                if t.put(k("w$w"), k("$n")).ok() == null or t.commit().ok() == null {
+                    break
+                }
+            }
+        }
+    }
+    sleep(3ms)
+    // A call no program can make: a step without its body.
+    assert db.ask(Call(Op.Step, 0, reply = Channel<Answer>(capacity = 1))).error?.kind == DbErrorKind.Closed
+    // The directory is free at once, with what was committed.
+    let again = Database.open(db.directory).must()
+    assert value(again, "a") == "1"
+    assert open.commit().failed(DbErrorKind.Closed)
+    assert db.begin().get(k("a")).failed(DbErrorKind.Closed)
+    scope.join()
+    scope.close()
+    db.close()
+    again.close()
+}

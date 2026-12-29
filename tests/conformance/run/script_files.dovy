@@ -1,0 +1,93 @@
+// A script of the full engine that imports files of its folder, and what
+// scripts know of `text`, `math`, `time` and `fs` there.
+import fs
+import script.{Allow, Engine, FileGrant, ScriptHost, ScriptValue}
+
+fun main() {
+    let dir = "script_files_tmp"
+    _ = fs.removeAll(dir)
+    _ = fs.createDir("$dir/lib", parents = true)
+    _ = fs.writeText("$dir/lib/shape.dovy", """
+        import text
+        import "round.dovy"
+
+        pub trait Shape {
+            fun area(): f64
+        }
+
+        pub class Circle(r: f64): Shape {
+            pub fun area(): f64 = twoDigits(3.14159 * r * r)
+            pub fun label(): String = text.format("%s of %05.1f", "circle", area())
+        }
+
+        pub fun broken(at: Int): Int {
+            let xs = [1, 2]
+            return xs[at]
+        }
+        """)
+    _ = fs.writeText("$dir/lib/round.dovy", """
+        import math
+        import "shape.dovy"
+
+        pub fun twoDigits(x: f64): f64 = math.floor(x * 100.0) / 100.0
+        """)
+    let host = ScriptHost(
+        engine = Engine.Auto,
+        root = dir,
+        allow = Allow(packages = ["text", "math", "time", "fs"], files = [FileGrant("data", write = true)]),
+    )
+    let page = """
+        import text
+        import fs
+        import time
+        import "lib/shape.dovy"
+
+        pub fun area(r: f64): f64 = Circle(r).area()
+
+        pub fun label(): String = "\${Circle(2.0).label()}, \${text.formatNumber(1234.5, 2)}, \${text.formatNumber(7)}"
+
+        pub fun find(): String {
+            let m = text.search("order 66", "([a-z]+) ([0-9]+)") ?? return "none"
+            return "\${m[1]} \${m[2]} \${text.isMatch("a", "b")} \${text.slug("Hello, World")} \${text.base64Decode("***") ?? "not base64"}"
+        }
+
+        pub fun save(s: String): String {
+            let wrote = fs.writeText("data/a.txt", s).ok() != null
+            return "\$wrote \${fs.readText("data/a.txt").ok()} \${fs.exists("data/b.txt")}"
+        }
+
+        pub fun outside(): Bool = fs.exists("lib/shape.dovy")
+
+        pub fun day(): String = time.format(0, "dd/MM/yyyy")
+
+        pub fun fails(): Int = broken(5)
+        """
+    _ = fs.createDir("$dir/data")
+    let s = match host.compile("page.dovy", page) {
+        Ok(s)  -> s
+        Err(e) -> {
+            print(e.message)
+            return
+        }
+    }
+    print(s.files)
+    print(s.call("area", [ScriptValue.float(2.0)]).ok()?.show())
+    for f in ["label", "find", "day"] {
+        print(s.call(f, []).ok()?.show())
+    }
+    print(s.call("save", [ScriptValue.text("kept")]).ok()?.show())
+    for f in ["outside", "fails"] {
+        match s.call(f, []) {
+            Ok(v)  -> print(v.show())
+            Err(e) -> print(e.message)
+        }
+    }
+    // Errors name the file they are in.
+    _ = fs.writeText("$dir/lib/round.dovy", "pub fun twoDigits(x: f64): f64 = x\n\npub fun wrong(): Int = \"a\"\nprint(1)\n")
+    print(host.compile("page.dovy", page).err()?.message)
+    _ = fs.writeText("$dir/lib/round.dovy", "pub fun twoDigits(x: f64): f64 = x\n\npub fun wrong(): Int = \"a\"\n")
+    print(host.compile("page.dovy", page).err()?.message)
+    print(host.compile("other.dovy", "import \"lib/none.dovy\"\nimport \"../x.dovy\"\ntrait T {}\n").err()?.message)
+    host.close()
+    _ = fs.removeAll(dir)
+}

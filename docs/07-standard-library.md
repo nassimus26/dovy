@@ -55,6 +55,7 @@ import collections.{Deque, SortedMap}
 | `log` | Structured logging |
 | `metrics` | Counters, gauges, histograms, `@Timed` |
 | `trace`, `otel` | Traces, and export to OpenTelemetry |
+| `runtime.remote` | Lets `dovy monitor` and `dovy profile` in from another machine |
 
 ## AI and numbers
 

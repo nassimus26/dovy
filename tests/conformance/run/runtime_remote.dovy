@@ -1,0 +1,58 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The diagnostics over the network (chapter 20.6, `runtime.remote`): only
+// whoever has the token is let in, and nothing is served that would let in
+// just anyone.
+
+import http.{Headers, HttpError, Response, Router, Server, WebSocket, WsMessage}
+import runtime.remote
+
+const TOKEN: String = "5f1d0c8e7b6a493827160594837261f0"
+
+fun ask(socket: WebSocket, request: String): String {
+    if socket.send(request).ok() == null {
+        return "nothing"
+    }
+    return match socket.receive().ok() {
+        WsMessage.Binary(b) -> b.decodeUtf8() ?? "?"
+        _                   -> "nothing"
+    }
+}
+
+fun main(): Result<Unit, HttpError> {
+    print(remote.serve(0).err()?.message ?? "served")
+    print(remote.serve(0, host = "0.0.0.0", token = TOKEN).err()?.message ?? "served")
+    print(catchFailure { remote.mounted(Router(), "short") }.err()?.message ?? "mounted")
+
+    let app = remote.mounted(Router().get("/") { _ -> Response.text("home") }, TOKEN)
+    let listening = Server(host = "127.0.0.1", port = 0, workers = 4).bind()?
+    let serving = async { listening.serve(app) }
+    let url = "ws://127.0.0.1:${listening.port}${remote.PATH}"
+    let protocols = ["dovy-diagnostics"]
+    print(WebSocket.connect(url, protocols = protocols).err()?.message ?? "let in")
+    let wrong = Headers().with("X-Dovy-Token", "${TOKEN}0")
+    print(WebSocket.connect(url, protocols = protocols, headers = wrong).err()?.message ?? "let in")
+
+    use socket = WebSocket.connect(
+        url,
+        protocols = protocols,
+        headers = Headers().with("X-Dovy-Token", TOKEN),
+    )?
+    print(ask(socket, "stats").contains("scheduler.switches "))
+    print(ask(socket, "stacks").contains("main.dovy".drop(4)))
+    print(ask(socket, "nothing like it"))
+    print(ask(socket, "stats\nstats"))
+    // A second connection, and the first goes on.
+    use other = WebSocket.connect(
+        url,
+        protocols = protocols,
+        headers = Headers().with("X-Dovy-Token", TOKEN),
+    )?
+    print(ask(other, "tasks").startsWith("tasks "))
+    print(ask(socket, "stats").contains("scheduler.switches "))
+    other.close()
+    socket.close()
+    listening.close()
+    return await serving
+}

@@ -95,6 +95,7 @@
 <li><a href="28-services.html"></a></li>
 <li><a href="11-application-services.html" aria-current="page">Application services</a></li>
 <li><a href="12-data-and-repositories.html">Data: repositories, SQL and Dovy-DB</a></li>
+<li><a href="30-database-schema-versioning.html">Database schema versioning</a></li>
 <li><a href="13-ai-and-numbers.html">AI and numerical computing</a></li>
 <li><a href="14-testing.html">Testing</a></li>
 <li><a href="15-interoperability.html">Interoperability: Python, Rust, Go and C</a></li>
@@ -1354,7 +1355,7 @@ mail to bob from shop@example.org</div></div>
 @Service
 class OrderService(repo: OrderRepository) { ... }</code></pre></div>
 <p>A composed annotation also carries what a route needs, and its arguments go to its parts: after <code>annotation CsvGet(path: String) = [Get(path), Produces(Format.Csv), Timed]</code>, the method marked <code>@CsvGet("/export")</code> is a <code>GET</code> route answered in CSV and timed.</p>
-<p>The methods of an <code>@HttpClient</code> trait take <code>@Get</code> and the other verbs directly.</p>
+<p>The annotations that write code go in one as well: <code>annotation Entity(table: String) = [Table(table), Derive(Json), Builder]</code> makes a type a table, gives it JSON and a builder with <code>@Entity("todos")</code>, and <code>annotation Admins = [Auth(role = "admin")]</code> names a rule once for many routes.</p>
 <p>There are no pointcut expressions: an aspect only reaches code that names it, directly or through a composed annotation, and the editor lists every wrapper of a function.</p>
 </details>
 <h2 id="logs-metrics-and-traces">Logs, metrics and traces</h2>
@@ -1376,11 +1377,15 @@ let router = Router().get("/hello") { _ -&gt; Response.text("hello") }
 let server = Server(port = 8080, metrics = true).bind()?
 server.serve(router)</code></pre></div>
 <ul>
-<li><strong>Watching a running program</strong>: <code>dovy monitor</code> lists the Dovy programs of this machine and <code>dovy monitor &lt;pid&gt;</code> shows one live: processor time, memory, allocations, fibers, the scheduler, waits.<details class="more"><summary>Read more</summary>
-<p><code>--stacks</code> prints the stack of every fiber, as <code>kill -QUIT &lt;pid&gt;</code> makes the program do itself, and <code>--web</code> opens the same as a page.</p>
-<p><code>dovy profile cpu</code>, <code>locks</code> and <code>memory &lt;pid&gt;</code> record where the time goes, what fibers wait for, and what allocates and stays live, with a flame graph; <code>dovy profile diff</code> compares two recordings and <code>dovy profile export</code> writes pprof or folded stacks.</p>
+<li><strong>Watching a running program</strong>: <code>dovy monitor</code> lists the Dovy programs of this machine and <code>dovy monitor &lt;pid&gt;</code> shows one live: processor time, memory, allocations, fibers, the scheduler, waits, every live object by type, the tree of tasks and the profilers.<details class="more"><summary>Read more</summary>
+<p><code>--stacks</code> prints the stack of every fiber, as <code>kill -QUIT &lt;pid&gt;</code> makes the program do itself, <code>--tasks</code> shows which task started which, and <code>--web</code> opens the live console as a page, where two snapshots of the heap compare and a flame graph fills while the program runs.</p>
+<ul>
+<li><code>dovy profile cpu</code>, <code>locks</code> and <code>memory &lt;pid&gt;</code> record where the time goes, what fibers wait for, and what allocates and stays live, with a flame graph;</li>
+<li><code>dovy profile heap &lt;pid&gt;</code> lists every live object and what keeps it in memory;</li>
+<li><code>dovy profile diff</code> compares two recordings and <code>dovy profile export</code> writes pprof or folded stacks.</li>
+</ul>
 <p>A flight recorder keeps the last stretch of every program: <code>dovy profile dump &lt;pid&gt;</code> reads it, and a program that ran ten seconds or more and then fails leaves it in a file, named after the failure.</p>
-<p>No flag, restart or agent is needed, in dev and release builds, on macOS and Linux; <code>DOVY_DIAGNOSTICS=off</code> closes all of it, <code>DOVY_FLIGHT_RECORDER=off</code> the recorder (<a href="../spec/20-debugging.html#209-profiling">spec 20.9</a>).</p>
+<p>No flag, restart or agent is needed, in dev and release builds; <code>DOVY_DIAGNOSTICS=off</code> closes all of it, <code>DOVY_FLIGHT_RECORDER=off</code> the recorder (<a href="../spec/20-debugging.html#209-profiling">spec 20.9</a>).</p>
 </details></li>
 <li><strong>Traces</strong>: <code>trace.span("checkout") { s -&gt; s.span("charge") { … } }</code> nests spans into one trace, continues a trace from its <code>traceparent</code> header, and the <code>otel</code> package exports to OpenTelemetry.</li>
 <li><strong>Continuous profiling</strong>: <code>otel.install("http://collector:4318", serviceName = "orders", profiles = true)</code> also sends what the flight recorder saw since the last send: where the program ran, what it waited for and where it allocated, as OpenTelemetry profiles.<details class="more"><summary>Read more</summary>
@@ -1556,6 +1561,20 @@ true
 true true
 true</div></div>
 </details>
+<h3 id="watching-a-program-on-another-machine">Watching a program on another machine</h3>
+<p>Nothing listens unless the program serves it, and then only for whoever has a token, or a certificate you signed. As a route of your server:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">import runtime.remote
+
+let app = remote.mounted(router, token = os.env("MONITOR_TOKEN") ?? fail("no token"))</code></pre></div>
+<p>Then, from your own machine, with the token in <code>DOVY_MONITOR_TOKEN</code>:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy monitor --remote https://orders.example.com
+dovy profile cpu --remote https://orders.example.com --for 30s</code></pre></div>
+<p>A token has at least 32 characters: <code>openssl rand -hex 32</code> makes one.</p>
+<p>On a port of its own, for tools with a certificate that your authority signed (mutual TLS):</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">let tls = TlsServerConfig.fromPem(certificate, key)?
+async { remote.serve(9465, host = "0.0.0.0", tls = tls.copy(clients = TrustStore.fromPem(authority))) }</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy monitor --remote https://HOST:9465 --cert me.pem --key me.key</code></pre></div>
+<p><code>--ca</code> names who signed the program's own certificate, when that is not a public authority. Without <code>tls</code>, <code>remote.serve</code> listens on this machine only, which is enough behind an SSH tunnel.</p>
 <h2 id="resilience">Resilience</h2>
 <p>The <code>resilience</code> package wraps calls that may fail: <code>retry</code> with back-off for transient errors, <code>withTimeout</code>, a circuit <code>Breaker</code> that opens after repeated failures and half-opens after a delay, a <code>RateLimiter</code> that refuses or waits, and a <code>Bulkhead</code> that limits concurrent calls.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import resilience

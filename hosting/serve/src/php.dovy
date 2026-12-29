@@ -14,25 +14,25 @@
 
 import fs
 
-const K_HTML: Int = 0
-const K_VAR: Int = 1
-const K_ID: Int = 2
-const K_S1: Int = 3
-const K_S2: Int = 4
-const K_NUM: Int = 5
-const K_OP: Int = 6
-const K_ECHO: Int = 7
-const K_CLOSE: Int = 8
-const K_COMMENT: Int = 9
-const K_END: Int = 10
+internal const K_HTML: Int = 0
+internal const K_VAR: Int = 1
+internal const K_ID: Int = 2
+internal const K_S1: Int = 3
+internal const K_S2: Int = 4
+internal const K_NUM: Int = 5
+internal const K_OP: Int = 6
+internal const K_ECHO: Int = 7
+internal const K_CLOSE: Int = 8
+internal const K_COMMENT: Int = 9
+internal const K_END: Int = 10
 
-value Tok(kind: Int, text: String, line: Int)
+internal value Tok(internal kind: Int, internal text: String, internal line: Int)
 
 // Something the converter could not translate, or that needs a look.
 pub value PhpNote(pub file: String, pub line: Int, pub text: String)
 
 // A converted file: its Dovy source and what needs a person.
-pub value PhpResult(pub dovy: String, pub notes: List<PhpNote>, pub free: List<String> = [])
+pub value PhpResult(pub dovy: String, pub notes: List<PhpNote>, pub free: List<String> = [], pub helpers: Set<String> = Set())
 
 const OPS3: List<String> = ["<=>", "===", "!==", "**=", "...", "<<=", ">>=", "??=", "?->"]
 const OPS2: List<String> = [
@@ -292,7 +292,33 @@ pub fun lexPhp(src: String): List<Tok> {
         i = j
     }
     toks.add(Tok(K_END, "", line))
-    return toks
+    return hereResolved(toks)
+}
+
+// `__DIR__ . "/menu.php"` and `dirname(__DIR__) . "/menu.php"` as the paths
+// relative to the file that they are: "menu.php" and "../menu.php".
+fun hereResolved(toks: List<Tok>): List<Tok> {
+    var out: List<Tok> = []
+    var i = 0
+    while i < toks.count {
+        let t = toks[i]
+        var up = ""
+        var j = i
+        if t.kind == K_ID and t.text.lower() == "dirname" and i + 3 < toks.count and toks[i + 1].text == "(" and toks[i + 3].text == ")" and toks[i + 2].kind == K_ID {
+            up = if toks[i + 2].text.upper() == "__DIR__" { "../" } else { "" }
+            j = if up != "" or toks[i + 2].text.upper() == "__FILE__" { i + 3 } else { -1 }
+        } else if t.kind != K_ID or t.text.upper() != "__DIR__" {
+            j = -1
+        }
+        if j >= 0 and j + 2 < toks.count and toks[j + 1].text == "." and (toks[j + 2].kind == K_S1 or toks[j + 2].kind == K_S2) and toks[j + 2].text.startsWith("/") and toks[j + 2].text.endsWith(".php") {
+            out.add(Tok(toks[j + 2].kind, up + toks[j + 2].text.drop(1), t.line))
+            i = j + 3
+            continue
+        }
+        out.add(t)
+        i += 1
+    }
+    return out
 }
 
 // ---- Expressions ----
@@ -315,6 +341,10 @@ const LV_VAR: Int = 1
 const LV_INDEX: Int = 2
 const LV_SESSION: Int = 3
 const LV_PUSH: Int = 4
+// A property of an object.
+const LV_MEMBER: Int = 5
+// A static property of a class: `Post.statics.count`.
+const LV_STATIC: Int = 6
 
 // A translated expression: its Dovy text, how tightly it binds, the
 // content of a string literal (`lit`), whether it is surely a Bool, the
@@ -331,6 +361,8 @@ value Ex(
     // A string built from pieces (`"a" . $b`, `"a $b"`): each piece, the
     // text ones with `lit` set.
     parts: List<Ex> = [],
+    // Its Dovy type, when the converter knows it.
+    type: String = "",
 )
 
 // `s` inside a Dovy string literal.
@@ -351,6 +383,91 @@ fun dovyText(s: String): String {
 }
 
 fun quoted(s: String): String = "\"${dovyText(s)}\""
+
+// The file a converted site keeps in what its files share.
+pub const HELPERS_FILE: String = "php-helpers.dovy"
+
+// The functions that stand for what PHP does by itself.
+fun helpersText(helpers: Set<String>, typed: Bool): String {
+    let out = StringBuilder()
+    if helpers.contains("valuesOf") {
+        out.append("// The values of a PHP array: a map's values, or the list itself.\n")
+        out.append("fun valuesOf(v: Any?): Any? = if v is Map then v.values else v\n\n")
+    }
+    if helpers.contains("entriesOf") {
+        out.append("// The keys and values of a PHP array: a map's, or a list's indices and items.\n")
+        out.append("fun entriesOf(v: Any?): Any? = if v is Map then v else v.indices.map { [it, v[it]] }\n\n")
+    }
+    if helpers.contains("truthy") {
+        out.append("// What PHP counts as true: not null, false, 0, \"\", \"0\" or an empty array.\n")
+        out.append(if typed { "fun truthy<T: Show>(v: T): Bool = not [\"\", \"0\", \"false\", \"null\", \"[]\", \"[:]\"].contains(\"\$v\")\n\n" } else { "fun truthy(v: Any?): Bool = v != null and v != false and v != 0 and v != 0.0 and v != \"\" and v != \"0\" and v != [] and v != [:]\n\n" })
+    }
+    if typed and (helpers.contains("textOf") or helpers.contains("rowOf")) {
+        out.append("// A value of a row or of the session, as text: \"\" for null.\n")
+        out.append("fun textOf(v: json.JsonValue?): String = match v {\n    null -> \"\"\n    Str(s) -> s\n    Null -> \"\"\n    else -> \"\$v\"\n}\n\n")
+    }
+    if helpers.contains("rowOf") {
+        out.append("// An array of texts as a row of a database is: each value of any kind.\n")
+        out.append("fun rowOf(m: Map<String, String>): Map<String, json.JsonValue> {\n    var out: Map<String, json.JsonValue> = [:]\n    for (k, v) in m {\n        out[k] = json.JsonValue.Str(v)\n    }\n    return out\n}\n\n")
+    }
+    return out.build()
+}
+
+// The line that declares a variable first set inside a block.
+fun hoistedLine(h: String): String = if h.contains(" = ") { "var $h" } else { "var $h = null" }
+
+// What PHP's functions give, for the places that need a type.
+const CALL_TYPES: Map<String, String> = [
+    "strlen": "Int",
+    "mb_strlen": "Int",
+    "count": "Int",
+    "sizeof": "Int",
+    "time": "Int",
+    "intval": "Int",
+    "random_int": "Int",
+    "rand": "Int",
+    "strtoupper": "String",
+    "strtolower": "String",
+    "mb_strtoupper": "String",
+    "mb_strtolower": "String",
+    "ucfirst": "String",
+    "lcfirst": "String",
+    "trim": "String",
+    "ltrim": "String",
+    "rtrim": "String",
+    "str_replace": "String",
+    "str_repeat": "String",
+    "str_pad": "String",
+    "substr": "String",
+    "mb_substr": "String",
+    "implode": "String",
+    "join": "String",
+    "sprintf": "String",
+    "number_format": "String",
+    "date": "String",
+    "md5": "String",
+    "sha1": "String",
+    "json_encode": "String",
+    "htmlspecialchars": "String",
+    "nl2br": "String",
+    "strval": "String",
+    "explode": "List<String>",
+    "floor": "f64",
+    "ceil": "f64",
+    "round": "f64",
+    "sqrt": "f64",
+    "floatval": "f64",
+]
+
+// The case of `json.JsonValue` that holds a value of `type`.
+fun jsonCase(type: String): String = match type {
+    "String"         -> "Str"
+    "Int"            -> "Integer"
+    "f64"            -> "Number"
+    "Bool"           -> "Bool"
+    "json.JsonValue" -> "Null"
+    else             -> ""
+}
 
 fun wrap(e: Ex, least: Int): String = if e.prec < least { "(${e.text})" } else { e.text }
 
@@ -489,7 +606,7 @@ pub fun pcrePattern(php: String): String? {
 }
 
 // What the converter does with a page's file.
-class Conv(toks: List<Tok>, file: String, includes: Set<String>, includeParams: Map<String, List<String>>) {
+class Conv(var toks: List<Tok>, file: String, includes: Set<String>, includeParams: Map<String, List<String>>) {
     var pos = 0
     var body = StringBuilder()
     var indent = 0
@@ -500,7 +617,7 @@ class Conv(toks: List<Tok>, file: String, includes: Set<String>, includeParams: 
     var functions = StringBuilder()
     var imports: Set<String> = Set()
     var fileImports: List<String> = []
-    var helpers: Set<String> = Set()
+    pub var helpers: Set<String> = Set()
     // PDO statements: the variable, the SQL it was prepared with.
     var prepared: Map<String, Ex> = [:]
     // Variables holding the rows of a query (`mysqli_query`, `->query`).
@@ -521,6 +638,25 @@ class Conv(toks: List<Tok>, file: String, includes: Set<String>, includeParams: 
     // Included files that become template parts (`_name.dhtml`): included
     // in place, they see this page's variables as PHP's did.
     pub var partials: Set<String> = Set()
+    // The classes of the site, by name, and whether this file works with
+    // them: it then runs in the full engine, where every parameter and
+    // empty list has a type.
+    pub var classes: Map<String, PhpClass> = [:]
+    pub var typed = false
+    // Whether the site's files share one file of helpers.
+    pub var sharedHelpers = false
+    // Included files that only declare: nothing in them is to be called.
+    pub var declarations: Set<String> = Set()
+    // The class being written, and whether its constructor is.
+    var own: PhpClass? = null
+    var building = false
+    // The types of the variables in reach, those of the properties worked
+    // out so far, and those of what the function being written returns.
+    var varTypes: Map<String, String> = [:]
+    // The constructor's parameters that have another name in Dovy.
+    var renames: Map<String, String> = [:]
+    var propTypes: Map<String, String> = [:]
+    var returnTypes: List<String> = []
 
     pub fun isDeclared(name: String): Bool = declared.contains(name)
 
@@ -623,6 +759,9 @@ class Conv(toks: List<Tok>, file: String, includes: Set<String>, includeParams: 
             statement()
         }
         let out = StringBuilder()
+        if sharedHelpers and not helpers.isEmpty {
+            fileImports.add(if file.contains("/") { "/$HELPERS_FILE" } else { HELPERS_FILE })
+        }
         var pkgs: List<String> = []
         for p in imports {
             pkgs.add(p)
@@ -637,34 +776,27 @@ class Conv(toks: List<Tok>, file: String, includes: Set<String>, includeParams: 
         if not sorted.isEmpty or not fileImports.isEmpty {
             out.append("\n")
         }
-        if helpers.contains("valuesOf") {
-            out.append("// The values of a PHP array: a map's values, or the list itself.\n")
-            out.append("fun valuesOf(v: Any?): Any? = if v is Map then v.values else v\n\n")
-        }
-        if helpers.contains("entriesOf") {
-            out.append("// The keys and values of a PHP array: a map's, or a list's indices and items.\n")
-            out.append("fun entriesOf(v: Any?): Any? = if v is Map then v else v.indices.map { [it, v[it]] }\n\n")
-        }
-        if helpers.contains("truthy") {
-            out.append("// What PHP counts as true: not null, false, 0, \"\", \"0\" or an empty array.\n")
-            out.append("fun truthy(v: Any?): Bool = v != null and v != false and v != 0 and v != 0.0 and v != \"\" and v != \"0\" and v != [] and v != [:]\n\n")
+        if not sharedHelpers {
+            out.append(helpersText(helpers, typed))
         }
         out.append(functions.build())
-        if asInclude {
+        if asInclude and declarations.contains(file) {
+            // It only declares: the import is all a page needs.
+        } else if asInclude {
             out.append("// What `include \"${file}\"` wrote and did, as a function.\n")
             let free = reads.filter({ not declared.contains(it) })
             if not free.isEmpty {
                 out.append("// The variables PHP shared with the including page come as parameters;\n// a change to them stays inside.\n")
             }
-            out.append("pub fun ${includeName(file)}(${free.map({ "$it: Any? = null" }).join(", ")}) {\n")
+            out.append("pub fun ${includeName(file)}(${free.map({ if typed { "$it: String = \"\"" } else { "$it: Any? = null" } }).join(", ")}) {\n")
             for h in hoisted {
-                out.append("    var $h = null\n")
+                out.append("    ${hoistedLine(h)}\n")
             }
             out.append(body.build())
             out.append("}\n")
         } else {
             for h in hoisted {
-                out.append("var $h = null\n")
+                out.append("${hoistedLine(h)}\n")
             }
             out.append(body.build())
         }
@@ -684,7 +816,9 @@ class Conv(toks: List<Tok>, file: String, includes: Set<String>, includeParams: 
             }
             K_HTML    -> {
                 pos += 1
-                if t.text.trim() != "" {
+                // A space between two values is part of the page; the line
+                // ends and the margin between two pieces of code are not.
+                if t.text.trim() != "" or not t.text.contains("\n") {
                     use("page")
                     // One `page.write` a line: the HTML as it was, readable.
                     let lines = t.text.split("\n")
@@ -807,6 +941,7 @@ class Conv(toks: List<Tok>, file: String, includes: Set<String>, includeParams: 
                 let rows = fetchLoop()
                 if rows != null {
                     emit("for ${rows.0} in ${rows.1} {")
+                    varTypes[rows.0] = "Map<String, json.JsonValue>"
                     declared.add(rows.0)
                     indent += 1
                     let end = part(["endwhile"])
@@ -876,6 +1011,7 @@ class Conv(toks: List<Tok>, file: String, includes: Set<String>, includeParams: 
                     emit("return")
                 } else {
                     let e = expr()
+                    returnTypes.add(guess(e))
                     _ = eat(";")
                     if inFunction {
                         returnsValue = true
@@ -902,6 +1038,10 @@ class Conv(toks: List<Tok>, file: String, includes: Set<String>, includeParams: 
                 let e = expr()
                 _ = eat(";")
                 let path = e.lit
+                if path != null and path.endsWith("vendor/autoload.php") {
+                    note(t.line, "the packages of Composer: what the site uses of them has its own Dovy form (`page`, `db`, `json`, `http`...)")
+                    return true
+                }
                 if path == null or not path.endsWith(".php") {
                     note(t.line, "`$word` of a path computed at run time: import the file it names with `import \"file.dovy\"`")
                     return true
@@ -913,6 +1053,9 @@ class Conv(toks: List<Tok>, file: String, includes: Set<String>, includeParams: 
                 let target = path.dropLast(4) + ".dovy"
                 if not fileImports.contains(target) {
                     fileImports.add(target)
+                }
+                if declarations.contains(path) {
+                    return true
                 }
                 if includes.contains(path) or includes.isEmpty {
                     // The variables the included file reads, passed when
@@ -985,19 +1128,57 @@ class Conv(toks: List<Tok>, file: String, includes: Set<String>, includeParams: 
                 }
                 return true
             }
+            "spl_autoload_register" -> {
+                if not typed {
+                    return false
+                }
+                // Each file imports the classes it uses.
+                pos += 1
+                if isOp("(") {
+                    pos = closingWord(toks, pos) + 1
+                }
+                _ = eat(";")
+                return true
+            }
             "namespace" | "use" | "declare" -> {
-                while not isOp(";") and not isOp("{") and peek().kind != K_END {
+                while not isOp(";") and (word == "use" or not isOp("{")) and peek().kind != K_END {
                     pos += 1
                 }
                 _ = eat(";")
-                if word != "declare" {
+                // The classes of the site have one namespace: their names.
+                if word != "declare" and not typed {
                     note(t.line, "`$word`: Dovy pages are files without namespaces")
                 }
                 return true
             }
             "class" | "interface" | "trait" | "abstract" | "final" | "enum" -> {
-                note(t.line, "a `$word` declaration: write it as a Dovy `value` or `class` by hand")
-                skipDeclaration()
+                if word == "enum" and peekAt(1).kind != K_ID {
+                    return false
+                }
+                while not CLASS_WORDS.contains(peek().text.lower()) and peek().kind != K_END {
+                    pos += 1
+                }
+                let c = classesIn(toks.drop(pos), file).first
+                if c == null {
+                    skipDeclaration()
+                    return true
+                }
+                // The numbers of its members count from the class's word.
+                let after = pos + c.end
+                classDeclaration(c)
+                pos = min(after, toks.count - 1)
+                return true
+            }
+            "throw" -> {
+                pos += 1
+                if isKw("new") {
+                    pos += 1
+                }
+                let name = next().text
+                let args = if isOp("(") { callArgs() } else { [] }
+                _ = eat(";")
+                note(t.line, "`throw`: `fail` stops the page with a 500; where the caller handles it, give a `Result` with `Err(...)` instead")
+                emit("fail(${if args.isEmpty { quoted(lastName(name)) } else { asText(args[0]) }})")
                 return true
             }
             "try" -> {
@@ -1128,6 +1309,40 @@ class Conv(toks: List<Tok>, file: String, includes: Set<String>, includeParams: 
     fun condition(e: Ex): String {
         if e.bool {
             return e.text
+        }
+        if typed {
+            let t = guess(e)
+            let x = wrap(e, P_CMP + 1)
+            if t == "Bool" {
+                return e.text
+            }
+            if t == "Int" or t == "f64" {
+                return "$x != 0"
+            }
+            if t == "String" {
+                return "$x != \"\""
+            }
+            if t.startsWith("List<") or t.startsWith("Map<") {
+                return "not ${wrap(e, P_ATOM)}.isEmpty"
+            }
+            if t.startsWith("json.JsonValue") {
+                helpers.add("textOf")
+                use("json")
+                return "not [\"\", \"0\", \"false\"].contains(textOf(${e.text}))"
+            }
+            if classes.containsKey(t) {
+                return "true"
+            }
+            match t {
+                "Bool?"   -> return "$x == true"
+                "Int?"    -> return "(${wrap(e, P_COAL + 1)} ?? 0) != 0"
+                "f64?"    -> return "(${wrap(e, P_COAL + 1)} ?? 0.0) != 0.0"
+                "String?" -> return "(${wrap(e, P_COAL + 1)} ?? \"\") != \"\""
+                else      -> {}
+            }
+            if t.endsWith("?") {
+                return "$x != null"
+            }
         }
         helpers.add("truthy")
         return "truthy(${e.text})"
@@ -1290,8 +1505,16 @@ class Conv(toks: List<Tok>, file: String, includes: Set<String>, includeParams: 
         // converter knows which it is.
         let isMap = mapVars.contains(subject.text) or subject.call == "map"
         let isList = rowsVars.contains(subject.text) or subject.call == "rows"
-        var head = if isList { "for ${first.text} in ${subject.text}" } else if isMap { "for ${first.text} in ${wrap(subject, P_ATOM)}.values" } else { "for ${first.text} in valuesOf(${subject.text})" }
-        if not isList and not isMap {
+        let over = guess(subject)
+        let known = typed and (over.startsWith("List<") or over.startsWith("Map<"))
+        if known {
+            varTypes[first.text] = elementType(over)
+        }
+        var head = if known { "for ${first.text} in ${wrap(subject, P_ATOM)}${if over.startsWith("Map<") { ".values" } else { "" }}" } else if typed and not isMap { "for ${first.text} in ${subject.text}" } else if isList { "for ${first.text} in ${subject.text}" } else if isMap { "for ${first.text} in ${wrap(subject, P_ATOM)}.values" } else { "for ${first.text} in valuesOf(${subject.text})" }
+        if typed and not known and not isMap and not isList {
+            note(line, "a `foreach` over `${subject.text}`, whose type is not known: for a map, loop over its `.values`")
+        }
+        if not isList and not isMap and not typed {
             helpers.add("valuesOf")
         }
         if eat("=>") {
@@ -1300,7 +1523,13 @@ class Conv(toks: List<Tok>, file: String, includes: Set<String>, includeParams: 
             }
             let second = postfix()
             declared.add(second.text)
-            if isMap {
+            if known {
+                varTypes[first.text] = keyType(over)
+                varTypes[second.text] = elementType(over)
+            }
+            if known and over.startsWith("List<") or (typed and not known and not isMap) {
+                head = "for (${first.text}, ${second.text}) in ${wrap(subject, P_ATOM)}.indexed()"
+            } else if isMap or known {
                 head = "for (${first.text}, ${second.text}) in ${subject.text}"
             } else {
                 helpers.add("entriesOf")
@@ -1408,6 +1637,21 @@ class Conv(toks: List<Tok>, file: String, includes: Set<String>, includeParams: 
     }
 
     fun functionDecl() {
+        if typed {
+            // As a method is, with every type written.
+            var at = pos - 1
+            while toks[at].kind != K_ID or toks[at].text.lower() != "function" {
+                at -= 1
+            }
+            let (m, after) = memberAt(toks, at, toks.count - 1, commentBefore(at))
+            let outer = own
+            own = null
+            functions.append(methodText(m, "", ""))
+            functions.append("\n")
+            own = outer
+            pos = min(after, toks.count - 1)
+            return
+        }
         let name = next().text
         let line = peek().line
         expect("(")
@@ -1476,7 +1720,7 @@ class Conv(toks: List<Tok>, file: String, includes: Set<String>, includeParams: 
         let r = if returns and ret != null { ": $ret" } else { "" }
         functions.append("fun ${varName(name)}(${params.join(", ")})$r {\n")
         for h in innerHoisted {
-            functions.append("    var $h = null\n")
+            functions.append("    ${hoistedLine(h)}\n")
         }
         functions.append(inner)
         functions.append("}\n\n")
@@ -1519,6 +1763,14 @@ class Conv(toks: List<Tok>, file: String, includes: Set<String>, includeParams: 
             return
         }
         let left = assignExpr()
+        if left.lv == LV_MEMBER and (isOp("++") or isOp("--")) {
+            emit("${left.text} ${if next().text == "++" { "+=" } else { "-=" }} 1")
+            return
+        }
+        if left.lv == LV_STATIC and (isOp("++") or isOp("--")) {
+            emit(setStatic(left.text, "${left.text} ${if next().text == "++" { "+" } else { "-" }} 1"))
+            return
+        }
         if left.text != "" and not left.text.startsWith("=") {
             if left.call == "=" {
                 emit(left.text.drop(0))
@@ -1599,10 +1851,26 @@ class Conv(toks: List<Tok>, file: String, includes: Set<String>, includeParams: 
                 if right.call == "map" {
                     mapVars.add(name)
                 }
+                if typed and declared.contains(name) and op == "=" and varTypes[name] != null {
+                    return "$name = ${coerce(right, varTypes[name] ?? "")}"
+                }
                 if declared.contains(name) {
                     return if op == ".=" { "$name += ${asText(right)}" } else { "$name = $value" }
                 }
                 declared.add(name)
+                let type = if right.text == "[]" { filledType(name) } else { guess(right) }
+                if typed and type != "" {
+                    varTypes[name] = type
+                    let written = if right.text == "[]" { "$name: $type = ${emptyValue(type) ?? "[]"}" } else { "" }
+                    if indent > (if inFunction { 1 } else { 0 }) {
+                        let empty = emptyValue(type)
+                        hoisted.add(if empty == null { "$name: $type? = null" } else { "$name: $type = $empty" })
+                        return "$name = ${if written == "" { value } else { emptyValue(type) ?? "[]" }}"
+                    }
+                    if written != "" {
+                        return "var $written"
+                    }
+                }
                 let start = if sums.contains(name) and op == "=" and wholeNumber(value) { "$value.0" } else { value }
                 if indent > (if inFunction { 1 } else { 0 }) {
                     hoisted.add(name)
@@ -1615,8 +1883,49 @@ class Conv(toks: List<Tok>, file: String, includes: Set<String>, includeParams: 
                 let v = if op == "=" { right.text } else { value }
                 return "page.setSession(${left.index}, $v)"
             }
+            LV_STATIC  -> {
+                return setStatic(left.text, if op == "=" { coerce(right, left.type) } else { value })
+            }
+            LV_MEMBER  -> {
+                if op == ".=" {
+                    return "${left.text} += ${asText(right)}"
+                }
+                if op != "=" and op != "??=" {
+                    return "${left.text} $op ${coerce(right, left.type)}"
+                }
+                return "${left.text} = ${if op == "=" { coerce(right, left.type) } else { value }}"
+            }
             LV_PUSH    -> {
                 let base = left.name
+                if typed and left.parts.count == 1 and (left.parts[0].lv == LV_INDEX or left.call == "static") {
+                    // A list inside a map, or of a class: taken out, added
+                    // to and put back.
+                    let held = left.parts[0]
+                    var list = "items"
+                    var n = 2
+                    while declared.contains(list) {
+                        list = "items$n"
+                        n += 1
+                    }
+                    declared.add(list)
+                    let type = if held.type.endsWith("?") { held.type.dropLast(1) } else { held.type }
+                    let pad = "    ".repeat(indent)
+                    let back = if left.call == "static" { setStatic(held.text, list) } else { "${held.text} = $list" }
+                    return "var $list = ${held.text}${if held.type.endsWith("?") { " ?? []" } else { "" }}\n$pad${list}.add(${coerce(right, elementType(type))})\n$pad$back"
+                }
+                if left.call == "member" {
+                    return "${base}.add(${coerce(right, elementType(left.type))})"
+                }
+                if typed and not declared.contains(base) {
+                    declared.add(base)
+                    let of = guess(right)
+                    varTypes[base] = "List<${if of == "" { "String" } else { of }}>"
+                    if indent > (if inFunction { 1 } else { 0 }) {
+                        hoisted.add("$base: ${varTypes[base] ?? ""} = []")
+                        return "${base}.add(${right.text})"
+                    }
+                    return "var $base = [${right.text}]"
+                }
                 if not declared.contains(base) {
                     declared.add(base)
                     if indent > (if inFunction { 1 } else { 0 }) {
@@ -1629,9 +1938,18 @@ class Conv(toks: List<Tok>, file: String, includes: Set<String>, includeParams: 
             }
             LV_INDEX   -> {
                 let base = left.name
-                if base != "" and not declared.contains(base) and not base.contains(".") and not base.contains("[") {
+                if left.call == "static" {
+                    let copy = if declared.contains("changed") { "changed2" } else { "changed" }
+                    let pad = "    ".repeat(indent)
+                    return "var $copy = $base\n$pad$copy[${left.index}] = $value\n$pad${setStatic(base, copy)}"
+                }
+                if typed and op == "=" and left.type != "" {
+                    return "${left.text} = ${coerce(right, if left.type.endsWith("?") { left.type.dropLast(1) } else { left.type })}"
+                }
+                if base != "" and not declared.contains(base) and left.call != "member" and not base.contains(".") and not base.contains("[") {
                     declared.add(base)
-                    let init = "var $base = [:]"
+                    let of = guess(right)
+                    let init = if typed { "var $base: Map<String, ${if of == "" { "String" } else { of }}> = [:]" } else { "var $base = [:]" }
                     if indent > (if inFunction { 1 } else { 0 }) {
                         hoisted.add("$base: Any? = [:]")
                     } else {
@@ -1669,7 +1987,7 @@ class Conv(toks: List<Tok>, file: String, includes: Set<String>, includeParams: 
             let a = assignExpr()
             expect(":")
             let b = ternary()
-            return Ex("if ${condition(c)} then ${a.text} else ${b.text}", prec = P_IF, bool = a.bool and b.bool)
+            return Ex("if ${condition(c)} then ${a.text} else ${b.text}", prec = P_IF, bool = a.bool and b.bool, type = if guess(a) == guess(b) { guess(a) } else { "" })
         }
         return c
     }
@@ -1679,7 +1997,18 @@ class Conv(toks: List<Tok>, file: String, includes: Set<String>, includeParams: 
         if isOp("??") {
             pos += 1
             let b = coalesce()
-            return Ex("${wrap(a, P_COAL + 1)} ?? ${wrap(b, P_COAL)}", prec = P_COAL)
+            let type = guess(a)
+            if typed and type != "" and (b.text == "null" or not type.endsWith("?")) {
+                // Dovy only takes another value for one that may be missing.
+                return a
+            }
+            if typed and type.startsWith("json.JsonValue") and guess(b) != "" and guess(b) != type {
+                helpers.add("textOf")
+                use("json")
+                let v = coerce(a, guess(b))
+                return if guess(b) == "String" { Ex("(if ${wrap(a, P_CMP + 1)} != null then $v else ${b.text})", type = "String") } else { Ex(v, type = guess(b)) }
+            }
+            return Ex("${wrap(a, P_COAL + 1)} ?? ${wrap(b, P_COAL)}", prec = P_COAL, type = if type.endsWith("?") { type.dropLast(1) } else { type })
         }
         return a
     }
@@ -1726,8 +2055,7 @@ class Conv(toks: List<Tok>, file: String, includes: Set<String>, includeParams: 
             let op = next().text
             let b = comparison()
             if op == "<=>" {
-                a = Ex("compare(${a.text}, ${b.text})")
-                note(peek().line, "`<=>`: compare the two values with `<` and `>`")
+                a = Ex("compare(${a.text}, ${b.text})", call = "<=>", parts = [a, b])
                 continue
             }
             let dop = if op.startsWith("=") { "==" } else { "!=" }
@@ -1815,20 +2143,44 @@ class Conv(toks: List<Tok>, file: String, includes: Set<String>, includeParams: 
         while isOp("+") or isOp("-") {
             let op = next().text
             let b = multiplicative()
-            a = Ex("${wrap(a, P_ADD)} $op ${wrap(b, P_ADD + 1)}", prec = P_ADD)
+            a = arithmetic(a, op, b, P_ADD)
         }
         return a
     }
+
+    // PHP mixes integers and floats, Dovy only does it when told to.
+    fun arithmetic(a: Ex, op: String, b: Ex, prec: Int): Ex {
+        let l = if typed { guess(a) } else { "" }
+        let r = if typed { guess(b) } else { "" }
+        if l == "Int?" or l == "f64?" {
+            return arithmetic(sure(a, l), op, b, prec)
+        }
+        if r == "Int?" or r == "f64?" {
+            return arithmetic(a, op, sure(b, r), prec)
+        }
+        if l == "Int" and r == "f64" {
+            return Ex("${wrap(asFloat(a), prec)} $op ${wrap(b, prec + 1)}", prec = prec, type = "f64")
+        }
+        if l == "f64" and r == "Int" {
+            return Ex("${wrap(a, prec)} $op ${wrap(asFloat(b), prec + 1)}", prec = prec, type = "f64")
+        }
+        return Ex("${wrap(a, prec)} $op ${wrap(b, prec + 1)}", prec = prec, type = if l == r { l } else { "" })
+    }
+
+    // A number that may be missing: PHP counts nothing as 0.
+    fun sure(e: Ex, type: String): Ex = Ex("(${wrap(e, P_COAL + 1)} ?? ${if type == "Int?" { "0" } else { "0.0" }})", type = type.dropLast(1))
+
+    fun asFloat(e: Ex): Ex = if wholeNumber(e.text) { Ex("${e.text}.0", type = "f64") } else { Ex("f64(${e.text})", type = "f64") }
 
     fun multiplicative(): Ex {
         var a = unary()
         while isOp("*") or isOp("/") or isOp("%") {
             let op = next().text
             let b = unary()
-            if op == "/" {
+            if op == "/" and not (typed and (guess(a) == "f64" or guess(b) == "f64")) {
                 note(peek().line, "PHP's `/` of two integers can give a float; Dovy's gives an Int: write `f64(a) / b` where a fraction is meant")
             }
-            a = Ex("${wrap(a, P_MUL)} $op ${wrap(b, P_MUL + 1)}", prec = P_MUL)
+            a = arithmetic(a, op, b, P_MUL)
         }
         return a
     }
@@ -1885,10 +2237,34 @@ class Conv(toks: List<Tok>, file: String, includes: Set<String>, includeParams: 
         return power()
     }
 
-    fun cast(kind: String, e: Ex, line: Int): Ex = match kind {
-        "int" | "integer"   -> Ex("(\"\${${e.text}}\".trim().toInt() ?? 0)")
-        "float" | "double"  -> Ex("(\"\${${e.text}}\".trim().toFloat() ?? 0.0)")
-        "string"            -> Ex(asText(e))
+    fun cast(kind: String, e: Ex, line: Int): Ex {
+        let have = if typed { guess(e) } else { "" }
+        let want = match kind {
+            "int" | "integer"  -> "Int"
+            "float" | "double" -> "f64"
+            "string"           -> "String"
+            else               -> ""
+        }
+        if (kind == "bool" or kind == "boolean") and have != "" {
+            return Ex(condition(e), prec = P_OR, bool = true)
+        }
+        if want == "" or have == "" {
+            return castText(kind, e, line)
+        }
+        if have == want {
+            return e
+        }
+        if want == "Int" and have == "f64" {
+            return Ex("Int(${wrap(e, P_ATOM)}.trunc())", type = "Int")
+        }
+        let given = coerce(e, want)
+        return if given == e.text { castText(kind, e, line) } else { Ex(given, type = want, prec = if given.contains(" ?? ") and not given.startsWith("(") { P_COAL } else { P_ATOM }) }
+    }
+
+    fun castText(kind: String, e: Ex, line: Int): Ex = match kind {
+        "int" | "integer"   -> Ex(type = "Int", text = "(\"\${${e.text}}\".trim().toInt() ?? 0)")
+        "float" | "double"  -> Ex(type = "f64", text = "(\"\${${e.text}}\".trim().toFloat() ?? 0.0)")
+        "string"            -> Ex(asText(e), type = "String")
         "bool" | "boolean"  -> {
             helpers.add("truthy")
             Ex("truthy(${e.text})", bool = true)
@@ -1901,6 +2277,12 @@ class Conv(toks: List<Tok>, file: String, includes: Set<String>, includeParams: 
 
     fun power(): Ex {
         let a = postfix()
+        if isKw("instanceof") {
+            pos += 1
+            let name = lastName(next().text)
+            needClass(name)
+            return Ex("${wrap(a, P_CMP + 1)} is ${if (name == "self" or name == "static") { own?.name ?? name } else { name }}", prec = P_CMP, bool = true)
+        }
         if isOp("**") {
             pos += 1
             let b = unary()
@@ -1931,12 +2313,15 @@ class Conv(toks: List<Tok>, file: String, includes: Set<String>, includeParams: 
             if t.text == "[" {
                 pos += 1
                 if eat("]") {
-                    e = Ex(e.text, lv = LV_PUSH, name = e.text)
+                    e = Ex(e.text, lv = LV_PUSH, name = e.text, type = e.type, call = if e.lv == LV_MEMBER { "member" } else if e.lv == LV_STATIC { "static" } else { "" }, parts = [e])
                     continue
                 }
-                let k = expr()
+                var k = expr()
                 expect("]")
-                e = Ex("${e.text}[${k.text}]", lv = LV_INDEX, name = if e.lv == LV_VAR { e.text } else { e.name }, index = k.text)
+                if typed {
+                    k = Ex(coerce(k, keyType(guess(e))))
+                }
+                e = Ex("${e.text}[${k.text}]", lv = LV_INDEX, name = if e.lv == LV_VAR or e.lv == LV_MEMBER { e.text } else { e.name }, call = if e.lv == LV_MEMBER { "member" } else if e.lv == LV_STATIC { "static" } else { e.call }, index = k.text, type = indexedType(guess(e)))
                 continue
             }
             if t.text == "{" and e.lv == LV_VAR and false {
@@ -1947,7 +2332,9 @@ class Conv(toks: List<Tok>, file: String, includes: Set<String>, includeParams: 
                 let m = next()
                 if isOp("(") {
                     let args = callArgs()
-                    e = method(e, m.text, args, t.line)
+                    e = objectCall(e, m.text, args, t.line, t.text == "?->") ?? method(e, m.text, args, t.line)
+                } else if objectMember(e, m.text, t.text == "?->") != null {
+                    e = objectMember(e, m.text, t.text == "?->") ?? e
                 } else {
                     note(t.line, "the property `->${m.text}` of an object: Dovy pages read maps (`${e.text}[\"${m.text}\"]`) or values")
                     e = Ex("${e.text}${if t.text == "?->" { "?." } else { "." }}${m.text}")
@@ -1962,6 +2349,11 @@ class Conv(toks: List<Tok>, file: String, includes: Set<String>, includeParams: 
                     e = Ex("null")
                     continue
                 }
+                let known = staticMember(lastName(e.text), m, t.line)
+                if known != null {
+                    e = known
+                    continue
+                }
                 note(t.line, "the static member `${e.text}::${m.text}`")
                 if isOp("(") {
                     let args = callArgs()
@@ -1972,7 +2364,9 @@ class Conv(toks: List<Tok>, file: String, includes: Set<String>, includeParams: 
                 continue
             }
             if t.text == "(" and e.lv == LV_VAR {
-                note(t.line, "a call through the variable `${e.text}`")
+                if e.type != "fun" {
+                    note(t.line, "a call through the variable `${e.text}`")
+                }
                 let args = callArgs()
                 e = Ex("${e.text}(${args.map { it.text }.join(", ")})")
                 continue
@@ -1991,7 +2385,7 @@ class Conv(toks: List<Tok>, file: String, includes: Set<String>, includeParams: 
                 let n = next().text
                 pos += 1
                 let v = expr()
-                args.add(Ex("$n = ${v.text}", lit = v.lit, call = v.call, bool = v.bool))
+                args.add(Ex("$n = ${v.text}", lit = v.lit, call = v.call, bool = v.bool, name = n, parts = [v]))
             } else {
                 _ = eat("...")
                 args.add(expr())
@@ -2023,7 +2417,7 @@ class Conv(toks: List<Tok>, file: String, includes: Set<String>, includeParams: 
                     "(" -> {
                         let e = assignExpr()
                         expect(")")
-                        return Ex(e.text, prec = e.prec, lit = e.lit, bool = e.bool, call = e.call)
+                        return Ex(e.text, prec = e.prec, lit = e.lit, bool = e.bool, call = e.call, type = e.type)
                     }
                     "[" -> return arrayLiteral("]", t.line)
                     "&" -> {
@@ -2043,6 +2437,7 @@ class Conv(toks: List<Tok>, file: String, includes: Set<String>, includeParams: 
         var keys: List<String?> = []
         var values: List<String> = []
         var keyed = false
+        var kinds: List<String> = []
         while not isOp(close) and peek().kind != K_END {
             _ = eat("...")
             let a = expr()
@@ -2051,8 +2446,10 @@ class Conv(toks: List<Tok>, file: String, includes: Set<String>, includeParams: 
                 let v = expr()
                 keys.add(a.text)
                 values.add(v.text)
+                kinds.add(guess(v))
             } else {
                 keys.add(null)
+                kinds.add(guess(a))
                 values.add(a.text)
             }
             if not eat(",") {
@@ -2076,7 +2473,18 @@ class Conv(toks: List<Tok>, file: String, includes: Set<String>, includeParams: 
         if keyed and items.any({ not it.contains(": ") }) {
             note(line, "an array mixing keys and plain items: give every item a key")
         }
-        return Ex("[${items.join(", ")}]", call = if keyed { "map" } else { "" })
+        if typed and keyed and kinds.any({ it != kinds[0] }) and kinds.all({ jsonCase(it) != "" }) {
+            // Values of several kinds, as in a row of a database.
+            use("json")
+            var row: List<String> = []
+            for k in 0..<values.count {
+                row.add("${keys[k] ?? "$k"}: ${if kinds[k] == "json.JsonValue" { values[k] } else { "json.JsonValue.${jsonCase(kinds[k])}(${values[k]})" }}")
+            }
+            return Ex("[${row.join(", ")}]", call = "map", type = "Map<String, json.JsonValue>")
+        }
+        let of = if values.isEmpty or kinds.any({ it != kinds[0] }) { "" } else if values[0].contains(".") and floatLiteral(values[0]) { "f64" } else { kinds[0] }
+        let type = if of == "" { "" } else if keyed { "Map<String, $of>" } else { "List<$of>" }
+        return Ex("[${items.join(", ")}]", call = if keyed { "map" } else { "" }, type = type)
     }
 
     // `"Hello $name, {$user['name']}"`
@@ -2208,6 +2616,13 @@ class Conv(toks: List<Tok>, file: String, includes: Set<String>, includeParams: 
     fun subExpr(code: String, line: Int): String {
         let inner = Conv(lexPhp("<?php $code;"), file, includes, includeParams)
         inner.inDecl = inDecl
+        inner.classes = classes
+        inner.typed = typed
+        inner.own = own
+        inner.building = building
+        inner.varTypes = varTypes
+        inner.renames = renames
+        inner.propTypes = propTypes
         inner.declared = declared
         let e = inner.expr()
         for nt in inner.notes {
@@ -2232,6 +2647,18 @@ class Conv(toks: List<Tok>, file: String, includes: Set<String>, includeParams: 
     fun asText(e: Ex): String {
         if e.lit != null or e.text.startsWith("\"") {
             return e.text
+        }
+        if typed and guess(e).startsWith("json.JsonValue") {
+            helpers.add("textOf")
+            use("json")
+            return "textOf(${e.text})"
+        }
+        if typed and guess(e) == "String" and e.prec == P_ATOM {
+            return e.text
+        }
+        let c = if typed { classes[e.type] } else { null }
+        if c != null and c.kind != "enum" {
+            return "${wrap(e, P_ATOM)}.show()"
         }
         if isSimpleName(e.text) {
             return "\"\$" + e.text + "\""
@@ -2268,11 +2695,11 @@ class Conv(toks: List<Tok>, file: String, includes: Set<String>, includeParams: 
                 }
                 let key = k.text
                 return match name {
-                    "_GET"     -> Ex("page.query($key)")
-                    "_POST"    -> Ex("page.form($key)")
-                    "_REQUEST" -> Ex("page.param($key)")
-                    "_COOKIE"  -> Ex("page.cookie($key)")
-                    "_SESSION" -> Ex("page.session($key)", lv = LV_SESSION, index = key)
+                    "_GET"     -> Ex("page.query($key)", type = "String?")
+                    "_POST"    -> Ex("page.form($key)", type = "String?")
+                    "_REQUEST" -> Ex("page.param($key)", type = "String?")
+                    "_COOKIE"  -> Ex("page.cookie($key)", type = "String?")
+                    "_SESSION" -> Ex("page.session($key)", lv = LV_SESSION, index = key, type = if typed { "json.JsonValue?" } else { "" })
                     "_FILES"   -> {
                         note(t.line, "`\$_FILES[$key]`: `page.upload($key)` gives the file's name, type, size; `page.saveUpload($key, path)` keeps it")
                         Ex("page.upload($key)")
@@ -2285,19 +2712,23 @@ class Conv(toks: List<Tok>, file: String, includes: Set<String>, includeParams: 
                 }
             }
             "this" -> {
-                note(t.line, "`\$this`: classes are converted by hand")
-                return Ex("self")
+                if own == null {
+                    note(t.line, "`\$this` outside a class")
+                } else if building and not (isOp("->") and peekAt(1).kind == K_ID) {
+                    note(t.line, "`\$this` given away while the object is built: do it after, where it is created")
+                }
+                return Ex("self", type = own?.name ?? "")
             }
             "GLOBALS" -> {
                 note(t.line, "`\$GLOBALS`")
                 return Ex("null")
             }
             else -> {
-                let v = varName(name)
+                let v = renames[varName(name)] ?? varName(name)
                 if not inDecl and not reads.contains(v) and not declared.contains(v) {
                     reads.add(v)
                 }
-                return Ex(v, lv = LV_VAR)
+                return Ex(v, lv = LV_VAR, type = varTypes[v] ?? "")
             }
         }
     }
@@ -2346,27 +2777,30 @@ class Conv(toks: List<Tok>, file: String, includes: Set<String>, includeParams: 
                 return Ex("not truthy(${args.map { it.text }.join(", ")})", prec = P_NOT, bool = true)
             }
             "function" | "fn" -> {
-                note(t.line, "an anonymous function: write it as a Dovy lambda `{ a, b -> ... }`")
-                _ = parenRaw()
-                if isKw("use") {
-                    pos += 1
-                    _ = parenRaw()
+                return closure(word == "fn", t.line)
+            }
+            "match" -> {
+                if isOp("(") {
+                    return matchExpr()
                 }
-                if eat(":") {
-                    pos += 1
-                }
-                if eat("=>") {
-                    _ = expr()
-                } else {
-                    skipBraces()
-                }
-                return Ex("null")
             }
             "new" -> {
                 let cls = next()
+                if cls.text.lower() == "class" {
+                    note(t.line, "a class without a name: declare it with one")
+                    pos -= 1
+                    skipDeclaration()
+                    return Ex("null")
+                }
                 var args: List<Ex> = []
                 if isOp("(") {
                     args = callArgs()
+                }
+                let name = if cls.text.lower() == "self" or cls.text.lower() == "static" { own?.name ?? cls.text } else { lastName(cls.text) }
+                let made = classes[name]
+                if made != null {
+                    needClass(name)
+                    return Ex("$name(${givenArgs(args, constructorOf(made), name)})", type = name)
                 }
                 if cls.text == "PDO" or cls.text == "mysqli" {
                     return Ex("", call = "connect")
@@ -2389,7 +2823,8 @@ class Conv(toks: List<Tok>, file: String, includes: Set<String>, includeParams: 
         }
         if isOp("(") {
             let args = callArgs()
-            return call(t.text, args, t.line)
+            let r = call(t.text, args, t.line)
+            return if r.type == "" { r.copy(type = CALL_TYPES[word] ?? "") } else { r }
         }
         // A constant.
         return Ex(t.text)
@@ -2545,7 +2980,7 @@ class Conv(toks: List<Tok>, file: String, includes: Set<String>, includeParams: 
             }
             "json_encode"      -> return pkg("json", "json.encode($a0)")
             "json_decode"      -> return pkg("json", "json.parse($a0)")
-            "count" | "sizeof" -> return Ex("$w0.count")
+            "count" | "sizeof" -> return Ex(if args.count > 0 and classes.containsKey(args[0].type) { "$w0.count()" } else { "$w0.count" })
             "in_array"         -> return Ex("$w1.contains($a0)", bool = true)
             "array_key_exists" -> return Ex("$w1.containsKey($a0)", bool = true)
             "array_keys"       -> return Ex("$w0.keys")
@@ -2571,12 +3006,24 @@ class Conv(toks: List<Tok>, file: String, includes: Set<String>, includeParams: 
                 return Ex(args.map { wrap(it, P_ADD + 1) }.join(" + "), prec = P_ADD)
             }
             "array_map"        -> {
-                note(line, "`array_map`: write `list.map { it -> ... }`")
+                if args.count == 0 or args[0].type != "fun" {
+                    note(line, "`array_map`: write `list.map { it -> ... }`")
+                }
                 return Ex("$w1.map($a0)")
             }
             "array_filter"     -> {
-                note(line, "`array_filter`: write `list.filter { it -> ... }`")
-                return Ex("$w0.filter($a1)")
+                if args.count < 2 or args[1].type != "fun" {
+                    note(line, "`array_filter`: write `list.filter { it -> ... }`")
+                }
+                let of = guess(args[0])
+                return if of.startsWith("Map<") { Ex("$w0.values.filter($a1)", type = "List<${elementType(of)}>") } else { Ex("$w0.filter($a1)", type = of) }
+            }
+            "usort"            -> {
+                let order = if args.count > 1 { args[1].parts } else { [] }
+                if order.count == 1 {
+                    let by = order[0]
+                    return Ex("\u{0}$a0 = $w0.sortedBy(${by.text})${if by.bool { ".reversed()" } else { "" }}")
+                }
             }
             "range"            -> return Ex("($w0..$w1).toList()")
             "sort"             -> return Ex("\u{0}$a0 = $w0.sorted()")
@@ -2995,6 +3442,1113 @@ class Conv(toks: List<Tok>, file: String, includes: Set<String>, includeParams: 
         note(line, "the method `->$name()` of an object")
         return Ex("${target.text}.$name(${args.map { it.text }.join(", ")})")
     }
+
+    // ---- Classes ----
+
+    // The Dovy type of an expression, or "".
+    fun guess(e: Ex): String {
+        if e.type != "" {
+            return e.type
+        }
+        if e.lit != null or e.text.startsWith("\"") {
+            return "String"
+        }
+        if e.bool {
+            return "Bool"
+        }
+        if wholeNumber(e.text) {
+            return "Int"
+        }
+        return if floatLiteral(e.text) { "f64" } else { "" }
+    }
+
+    fun indexedType(of: String): String {
+        let t = elementType(of)
+        return if of.startsWith("Map<") and t != "" and not t.endsWith("?") { "$t?" } else { t }
+    }
+
+    // `e` as a `want`: PHP turns text, numbers and what a database gives
+    // into one another by itself.
+    fun coerce(e: Ex, want: String): String {
+        let have = guess(e)
+        if not typed or want == "" or have == "" or have == want or "$have?" == want {
+            return e.text
+        }
+        let plain = if want.endsWith("?") { want.dropLast(1) } else { want }
+        if have.startsWith("json.JsonValue") {
+            helpers.add("textOf")
+            use("json")
+            return match plain {
+                "String" -> "textOf(${e.text})"
+                "Int"    -> "(textOf(${e.text}).toInt() ?? 0)"
+                "f64"    -> "(textOf(${e.text}).toFloat() ?? 0.0)"
+                "Bool"   -> "[\"1\", \"true\"].contains(textOf(${e.text}))"
+                else     -> e.text
+            }
+        }
+        if have == "$want?" {
+            let empty = emptyValue(want)
+            return if empty == null { e.text } else { "${wrap(e, P_COAL + 1)} ?? $empty" }
+        }
+        if have == "Map<String, String>" and plain == "Map<String, json.JsonValue>" {
+            helpers.add("rowOf")
+            use("json")
+            return "rowOf(${e.text})"
+        }
+        if e.text == "[]" {
+            return emptyValue(plain) ?? e.text
+        }
+        let whole = if have.endsWith("?") { "(${wrap(e, P_COAL + 1)} ?? ${emptyValue(have.dropLast(1)) ?? "null"})" } else { wrap(e, P_ATOM) }
+        if have.startsWith("String") and plain == "Int" {
+            return "($whole.toInt() ?? 0)"
+        }
+        if have.startsWith("String") and plain == "f64" {
+            return "($whole.toFloat() ?? 0.0)"
+        }
+        if have == "Int" and plain == "f64" {
+            return asFloat(e).text
+        }
+        if (have == "Int" or have == "f64") and plain == "String" {
+            return asText(e)
+        }
+        return e.text
+    }
+
+    // The arguments of a call of a function of the site's classes.
+    fun givenArgs(args: List<Ex>, m: PhpMember?, owner: String): String {
+        var out: List<String> = []
+        for i in 0..<args.count {
+            if m == null {
+                out.add(args[i].text)
+                continue
+            }
+            if args[i].name != "" and args[i].parts.count == 1 and args[i].text.startsWith("${args[i].name} = ") {
+                let p = m.params.find { it.name == args[i].name } ?? {
+                    out.add(args[i].text)
+                    continue
+                }
+                out.add("${headName(owner, m, p)} = ${coerce(args[i].parts[0], paramType(m, p, owner))}")
+                continue
+            }
+            out.add(if i >= m.params.count { args[i].text } else { coerce(args[i], paramType(m, m.params[i], owner)) })
+        }
+        return out.join(", ")
+    }
+
+    // The class and its superclasses, nearest first.
+    fun lineOf(name: String): List<PhpClass> {
+        var out: List<PhpClass> = []
+        var at = name
+        while out.count < 32 {
+            let c = classes[at] ?? break
+            out.add(c)
+            at = c.parent
+        }
+        return out
+    }
+
+    // The members of a class with those of the traits it uses.
+    fun membersOf(c: PhpClass): List<PhpMember> {
+        var out = c.members
+        for u in c.uses {
+            let t = classes[u] ?? continue
+            for m in membersOf(t) {
+                if not out.any({ it.kind == m.kind and it.name == m.name }) {
+                    out.add(m)
+                }
+            }
+        }
+        return out
+    }
+
+    fun findMember(owner: String, kind: String, name: String): (PhpClass, PhpMember)? {
+        for c in lineOf(owner) {
+            for m in membersOf(c) {
+                if m.kind == kind and (m.name == name or (kind == "fun" and m.name.lower() == name.lower())) {
+                    return (c, m)
+                }
+            }
+            for t in c.traits {
+                let r = if t == owner { null } else { findMember(t, kind, name) }
+                if r != null {
+                    return r
+                }
+            }
+        }
+        return null
+    }
+
+    // The property `name` of the class `c` or its superclasses, as a
+    // parameter of its constructor or on its own; null when it has none.
+    fun propOf(c: PhpClass?, name: String): (PhpClass, PhpMember)? {
+        if c == null {
+            return null
+        }
+        for k in lineOf(c.name) {
+            for m in membersOf(k) {
+                if m.kind == "prop" and varName(m.name) == varName(name) {
+                    return (k, m)
+                }
+                if m.kind == "fun" and m.name == "__construct" {
+                    for p in m.params {
+                        if p.vis != "" and varName(p.name) == varName(name) {
+                            return (k, PhpMember("prop", p.name, vis = p.vis, isReadonly = p.isReadonly, type = p.type, doc = m.doc, line = m.line, toks = m.toks))
+                        }
+                    }
+                }
+            }
+        }
+        return null
+    }
+
+    // A property's Dovy name: another than a method's of the same name,
+    // which PHP allows and Dovy does not.
+    fun propName(c: PhpClass, name: String): String {
+        let v = varName(name)
+        let clash = findMember(c.name, "fun", name) ?? return v
+        return if clash.1.name == name { "${v}_" } else { v }
+    }
+
+    fun constructorOf(c: PhpClass): PhpMember? = findMember(c.name, "fun", "__construct")?.1
+
+    // The type of the property `m` of `c`; "" when nothing says it.
+    fun propType(c: PhpClass, m: PhpMember): String {
+        let key = "${c.name}.${m.name}"
+        let done = propTypes[key]
+        if done != null {
+            return done
+        }
+        propTypes[key] = ""
+        var t = dovyType(m.type, classes, c.name)
+        if t == "" {
+            t = dovyType(docType(m.doc, "@var"), classes, c.name)
+        }
+        if t == "" {
+            t = dovyType(docType(m.doc, "@param", m.name), classes, c.name)
+        }
+        if t == "" and m.at >= 0 {
+            t = guess(probe(m.toks, m.at, [:]))
+        }
+        if t == "" {
+            // What the constructor sets it to.
+            for k in membersOf(c) {
+                if k.kind == "fun" and k.name == "__construct" {
+                    for p in k.params {
+                        if p.name == m.name {
+                            t = paramType(k, p, "")
+                        }
+                    }
+                }
+            }
+        }
+        if t == "" {
+            t = filledProp(c, m.name)
+        }
+        if t.startsWith("List<") and t != "List<json.JsonValue>" {
+            // `X[]` in PHP is also a map from numbers to `X`.
+            let filled = filledProp(c, m.name)
+            if filled.startsWith("Map<Int,") {
+                t = "Map<Int, ${elementType(t)}>"
+            }
+        }
+        propTypes[key] = t
+        return t
+    }
+
+    // The type of a parameter; "" when nothing says it.
+    fun paramType(m: PhpMember, p: PhpParam, owner: String): String {
+        var t = dovyType(p.type, classes, owner)
+        if t == "" {
+            t = dovyType(docType(m.doc, "@param", p.name), classes, owner)
+        }
+        if t == "" and p.at >= 0 {
+            t = guess(probe(m.toks, p.at, [:]))
+        }
+        if t == "" and owner != "" {
+            let prop = propOf(classes[owner], p.name)
+            if prop != null {
+                t = propType(prop.0, prop.1)
+            }
+        }
+        if p.at >= 0 and m.toks[p.at].text.lower() == "null" and t != "" and not t.endsWith("?") {
+            t = "$t?"
+        }
+        if t == "" and p.type.lower().contains("array") {
+            t = arrayUse(m, p.name)
+        }
+        return if p.variadic and t != "" { "List<$t>" } else { t }
+    }
+
+    // What a method gives: "Unit" for nothing, "" when nothing says it.
+    fun resultType(m: PhpMember, owner: String): String {
+        let written = dovyType(m.type, classes, owner)
+        if written != "" {
+            return written
+        }
+        let said = dovyType(docType(m.doc, "@return"), classes, owner)
+        if said != "" {
+            return said
+        }
+        // `return $this->x;` alone.
+        if m.body >= 0 and m.body + 5 < m.toks.count and m.toks[m.body + 1].text.lower() == "return" and m.toks[m.body + 2].text == "this" and m.toks[m.body + 5].text == ";" {
+            let prop = propOf(classes[owner], m.toks[m.body + 4].text)
+            if prop != null {
+                return propType(prop.0, prop.1)
+            }
+        }
+        return ""
+    }
+
+    // The type of a parameter PHP calls `array`, from how the body reads it:
+    // by a name, `$row["title"]`, it is a row; "" when nothing tells.
+    fun arrayUse(m: PhpMember, name: String): String {
+        if m.body < 0 {
+            return ""
+        }
+        for i in m.body..<closingWord(m.toks, m.body) {
+            if m.toks[i].kind == K_VAR and m.toks[i].text == name and i + 2 < m.toks.count and m.toks[i + 1].text == "[" and (m.toks[i + 2].kind == K_S1 or m.toks[i + 2].kind == K_S2) {
+                return "Map<String, json.JsonValue>"
+            }
+        }
+        return "List<String>"
+    }
+
+    // An expression read only for its type: nothing of it is kept.
+    fun probe(words: List<Tok>, at: Int, types: Map<String, String>): Ex {
+        let inner = Conv(words, file, includes, includeParams)
+        inner.classes = classes
+        inner.typed = typed
+        inner.propTypes = propTypes
+        inner.varTypes = types
+        inner.own = own
+        inner.pos = at
+        return inner.expr()
+    }
+
+    // The type of an array that starts empty, from what is put in it later:
+    // `$xs[] = $x`, `$xs[$key] = $x`.
+    fun filledType(name: String): String {
+        var i = pos
+        while i + 3 < toks.count {
+            if toks[i].kind == K_VAR and varName(toks[i].text) == name and toks[i + 1].text == "[" and toks[i + 1].kind == K_OP {
+                let t = filledAt(toks, i + 1, varTypes)
+                if t != "" {
+                    return t
+                }
+            }
+            i += 1
+        }
+        return if typed { "List<String>" } else { "" }
+    }
+
+    fun filledProp(c: PhpClass, name: String): String {
+        for m in membersOf(c) {
+            if m.kind != "fun" or m.body < 0 {
+                continue
+            }
+            var types: Map<String, String> = [:]
+            for p in m.params {
+                types[varName(p.name)] = paramType(m, p, "")
+            }
+            let end = closingWord(m.toks, m.body)
+            var i = m.body
+            while i + 4 < end {
+                if m.toks[i].kind == K_VAR and m.toks[i].text == "this" and m.toks[i + 2].text == name and m.toks[i + 3].text == "[" {
+                    let t = filledAt(m.toks, i + 3, types)
+                    if t != "" {
+                        return t
+                    }
+                }
+                i += 1
+            }
+        }
+        return ""
+    }
+
+    // The type `[...] = value` gives the array before it.
+    fun filledAt(words: List<Tok>, open: Int, types: Map<String, String>): String {
+        let shut = closingWord(words, open)
+        if shut + 1 < words.count and words[shut + 1].text == "[" and shut > open + 1 {
+            // `$x[$key][] = $value`
+            let inner = filledAt(words, shut + 1, types)
+            let key = guess(probe(words, open + 1, types))
+            return if inner == "" { "" } else { "Map<${if key.startsWith("Int") { "Int" } else { "String" }}, $inner>" }
+        }
+        if shut + 1 >= words.count or words[shut + 1].text != "=" {
+            return ""
+        }
+        let of = guess(probe(words, shut + 2, types))
+        if of == "" {
+            return ""
+        }
+        if shut == open + 1 {
+            return "List<$of>"
+        }
+        let key = guess(probe(words, open + 1, types))
+        return "Map<${if key == "Int" { "Int" } else { "String" }}, $of>"
+    }
+
+    // Imports the file of the class `name`, when it is another.
+    fun needClass(name: String) {
+        let c = classes[name] ?? return
+        if c.file == file or c.file == "" {
+            return
+        }
+        let target = c.file.dropLast(4) + ".dovy"
+        let slash = file.lastIndexOf("/")
+        let dir = if slash == null { "" } else { file.__slice(0, slash.byte + 1) }
+        if fileImports.any({ normal(if it.startsWith("/") { it } else { dir + it }) == target }) {
+            return
+        }
+        fileImports.add(if dir != "" and target.startsWith(dir) { target.drop(dir.charCount()) } else if dir == "" { target } else { "/$target" })
+    }
+
+    // `$e->name` for a property of the site's classes; null for another.
+    fun objectMember(e: Ex, name: String, safe: Bool): Ex? {
+        let type = if e.type.endsWith("?") { e.type.dropLast(1) } else { e.type }
+        let c = classes[type]
+        let dot = if safe or e.type.endsWith("?") { "?." } else { "." }
+        if c != null {
+            if c.kind == "enum" and (name == "value" or name == "name") {
+                return Ex("${e.text}$dot${if name == "value" { "raw" } else { "name" }}", type = if name == "name" { "String" } else { dovyType(c.parent, classes) })
+            }
+            let prop = propOf(c, name) ?? return null
+            let of = propType(prop.0, prop.1)
+            let field = propName(c, name)
+            if e.text == "self" and building {
+                return Ex(field, lv = LV_MEMBER, type = of, bool = of == "Bool")
+            }
+            return Ex("${wrap(e, P_ATOM)}$dot$field", lv = LV_MEMBER, type = if dot == "?." and of != "" and not of.endsWith("?") { "$of?" } else { of }, bool = of == "Bool" and dot == ".")
+        }
+        if e.type != "" {
+            return null
+        }
+        // An object whose class is not known: a property one of them has.
+        for (n, k) in classes {
+            let prop = propOf(k, name)
+            if prop != null and k.kind != "trait" {
+                return Ex("${wrap(e, P_ATOM)}$dot${propName(k, name)}", lv = LV_MEMBER, type = propType(prop.0, prop.1))
+            }
+        }
+        return null
+    }
+
+    // `$e->name(...)` for a method of the site's classes; null for another.
+    fun objectCall(e: Ex, name: String, args: List<Ex>, line: Int, safe: Bool): Ex? {
+        let type = if e.type.endsWith("?") { e.type.dropLast(1) } else { e.type }
+        let dot = if safe or e.type.endsWith("?") { "?." } else { "." }
+        var found = findMember(type, "fun", name)
+        var owner = type
+        if e.type == "" {
+            for (n, k) in classes {
+                if found == null and k.kind != "trait" {
+                    found = findMember(n, "fun", name)
+                    owner = n
+                }
+            }
+        }
+        let (_, m) = found ?? return null
+        let given = givenArgs(args, m, owner)
+        let result = resultType(m, owner)
+        let to = if e.text == "self" and building { "" } else { "${wrap(e, P_ATOM)}$dot" }
+        let shown = if m.name == "__toString" { "show" } else { m.name }
+        return Ex("$to$shown($given)", type = if result == "Unit" { "" } else if dot == "?." and result != "" and not result.endsWith("?") { "$result?" } else { result }, bool = result == "Bool" and dot == ".")
+    }
+
+    // `Name::X`, `self::x()`, `parent::x()` of the site's classes.
+    fun staticMember(name: String, m: Tok, line: Int): Ex? {
+        let lower = name.lower()
+        let mine = own
+        if lower == "parent" and mine != null {
+            let args = if isOp("(") { callArgs() } else { [] }
+            let up = findMember(mine.parent, "fun", m.text)?.1
+            return Ex("super.${m.text}(${givenArgs(args, up, mine.parent)})", type = if up == null { "" } else { resultType(up, mine.parent) })
+        }
+        let c = (if lower == "self" or lower == "static" { mine } else { classes[name] }) ?? return null
+        needClass(c.name)
+        if m.kind == K_VAR {
+            let held = propOf(c, m.text)
+            if held != null {
+                let of = propType(held.0, held.1)
+                if shareable(of) {
+                    return Ex("${held.0.name}.statics.${varName(m.text)}", lv = LV_STATIC, type = of, bool = of == "Bool")
+                }
+            }
+            note(line, "the static property `${c.name}::\$${m.text}` holds objects: make one in the page and pass it to what needs it")
+            return Ex("fail(\"`${c.name}::\\\$${m.text}`\")", lv = LV_STATIC, call = "lost")
+        }
+        if m.text.lower() == "class" {
+            return Ex(quoted(c.name), lit = c.name)
+        }
+        if isOp("(") {
+            let args = callArgs()
+            if c.kind == "enum" {
+                match m.text.lower() {
+                    "cases"   -> return Ex("${c.name}.all", type = "List<${c.name}>")
+                    "tryfrom" -> return Ex("${c.name}.fromRaw(${args.map { coerce(it, dovyType(c.parent, classes)) }.join(", ")})", type = "${c.name}?")
+                    "from"    -> return Ex("(${c.name}.fromRaw(${args.map { coerce(it, dovyType(c.parent, classes)) }.join(", ")}) ?? fail(\"no such ${c.name}\"))", type = c.name)
+                    else      -> {}
+                }
+            }
+            let f = findMember(c.name, "fun", m.text)?.1
+            let result = if f == null { "" } else { resultType(f, c.name) }
+            return Ex("${c.name}.${m.text}(${givenArgs(args, f, c.name)})", type = if result == "Unit" { "" } else { result }, bool = result == "Bool")
+        }
+        let value = findMember(c.name, "const", m.text)
+        if value != null {
+            return Ex("${value.0.name}.${m.text}", type = constType(value.0, value.1))
+        }
+        return Ex("${c.name}.${m.text}", type = if c.kind == "enum" { c.name } else { "" })
+    }
+
+    // What a whole class may hold: numbers, texts and lists of them.
+    fun shareable(type: String): Bool = type != "" and not classes.keys.any { type.contains(it) }
+
+    // Gives a static property its value.
+    fun setStatic(held: String, value: String): String {
+        let dot = held.lastIndexOf(".") ?? return "_ = $value"
+        if held.startsWith("fail(") {
+            return "_ = $value"
+        }
+        let name = held.__slice(dot.byte + 1, held.byteCount)
+        return "${held.__slice(0, dot.byte)}.set${name.take(1).upper()}${name.drop(1)}($value)"
+    }
+
+    fun constType(c: PhpClass, m: PhpMember): String {
+        let written = dovyType(m.type, classes, c.name)
+        return if written != "" or m.at < 0 { written } else { guess(probe(m.toks, m.at, [:])) }
+    }
+
+    // The value at `at` of the words `words`, as Dovy.
+    fun valueAt(words: List<Tok>, at: Int): Ex {
+        let saved = toks
+        let savedPos = pos
+        toks = words
+        pos = at
+        let e = expr()
+        toks = saved
+        pos = savedPos
+        return e
+    }
+
+    // The comment right before the word `at`.
+    fun commentBefore(at: Int): String = if at > 0 and toks[at - 1].kind == K_COMMENT { toks[at - 1].text } else { "" }
+
+    // The notes waiting for a line of code, as comments before it.
+    fun waiting(pad: String): String {
+        let sb = StringBuilder()
+        for p in pending {
+            sb.append("$pad// TODO(php): $p\n")
+        }
+        pending = []
+        return sb.build()
+    }
+
+    // The comment PHP wrote before a class or a method, without its tags.
+    fun docText(doc: String, pad: String): String {
+        var words: List<String> = []
+        for w in doc.split(" ") {
+            if w.startsWith("@") {
+                break
+            }
+            words.add(w)
+        }
+        let t = words.join(" ").trim()
+        return if t == "" { "" } else { "$pad// $t\n" }
+    }
+
+    // The parameters as Dovy writes them, their types kept for the body.
+    fun paramList(m: PhpMember, owner: String): List<(String, String)> {
+        var out: List<(String, String)> = []
+        for p in m.params {
+            let name = varName(p.name)
+            var type = paramType(m, p, owner)
+            if type.contains("json.") {
+                use("json")
+            }
+            if type == "" {
+                note(m.line, "the type of `\$${p.name}` in `${m.name}` is not written in PHP: `String` is a guess")
+                type = if p.variadic { "List<String>" } else if p.at >= 0 and m.toks[p.at].text.lower() == "null" { "String?" } else { "String" }
+            }
+            if p.byRef {
+                note(m.line, "the parameter passed by reference in `${m.name}`: return the new value instead")
+            }
+            varTypes[name] = type
+            let value = if p.at >= 0 { " = ${coerce(valueAt(m.toks, p.at), type)}" } else { "" }
+            out.add((name, "$name: $type$value"))
+        }
+        return out
+    }
+
+    // A function or a method, with `head` (`pub`, `open`, `static`) before
+    // `fun`, each line after `pad`.
+    fun methodText(m: PhpMember, pad: String, head: String): String {
+        let savedToks = toks
+        let savedPos = pos
+        let savedDeclared = declared
+        let savedHoisted = hoisted
+        let savedBody = body
+        let savedIndent = indent
+        let savedIn = inFunction
+        let savedReturns = returnsValue
+        let savedDecl = inDecl
+        let savedTypes = varTypes
+        let savedResults = returnTypes
+        let savedMaps = mapVars
+        inDecl = true
+        inFunction = true
+        returnsValue = false
+        varTypes = [:]
+        returnTypes = []
+        hoisted = []
+        mapVars = Set()
+        let owner = own?.name ?? ""
+        let params = paramList(m, owner)
+        declared = Set()
+        for (n, _) in params {
+            declared.add(n)
+        }
+        let before = waiting(pad)
+        body = StringBuilder()
+        indent = 1
+        toks = m.toks
+        var inner = ""
+        if m.body >= 0 {
+            pos = m.body + 1
+            let end = closingWord(m.toks, m.body)
+            while pos < end and peek().kind != K_END and pos < end {
+                statement()
+            }
+            inner = body.build()
+        }
+        var result = resultType(m, owner)
+        if result == "" and returnsValue {
+            let known = returnTypes.filter { it != "" }
+            if not known.isEmpty and known.all({ it == known[0] }) {
+                result = known[0]
+            } else {
+                note(m.line, "what `${m.name}` returns is not written in PHP: `String` is a guess")
+                result = "String"
+            }
+        }
+        let late = waiting(pad)
+        let shown = if m.name == "__toString" { "show" } else { m.name }
+        let sb = StringBuilder()
+        sb.append(docText(m.doc, pad))
+        sb.append(before)
+        sb.append(late)
+        sb.append("$pad${head}fun ${if own == null { varName(shown) } else { shown }}(${params.map { it.1 }.join(", ")})${if result == "" or result == "Unit" { "" } else { ": $result" }}")
+        if m.body < 0 {
+            // Without a body in PHP: a class that extends this one gives it.
+            sb.append(if own?.kind == "interface" { "\n" } else { " {\n$pad    fail(\"`${m.name}` is abstract\")\n$pad}\n" })
+        } else {
+            sb.append(" {\n")
+            for h in hoisted {
+                sb.append("$pad    ${hoistedLine(h)}\n")
+            }
+            for l in inner.lines() {
+                sb.append(if l == "" { "\n" } else { "$pad$l\n" })
+            }
+            sb.append("$pad}\n")
+        }
+        toks = savedToks
+        pos = savedPos
+        declared = savedDeclared
+        hoisted = savedHoisted
+        body = savedBody
+        indent = savedIndent
+        inFunction = savedIn
+        returnsValue = savedReturns
+        inDecl = savedDecl
+        varTypes = savedTypes
+        returnTypes = savedResults
+        mapVars = savedMaps
+        return sb.build()
+    }
+
+    fun visWord(vis: String): String = match vis {
+        "public"    -> "pub "
+        "protected" -> "protected "
+        else        -> ""
+    }
+
+    // A class, an interface or an enum, written before the page's code.
+    fun classDeclaration(c: PhpClass) {
+        let outer = own
+        let waitingBefore = pending
+        pending = []
+        own = c
+        let sb = StringBuilder()
+        match c.kind {
+            "trait"     -> sb.append("// The PHP trait `${c.name}`: its members are written in each class that uses it.\n")
+            "interface" -> interfaceText(c, sb)
+            "enum"      -> enumText(c, sb)
+            else        -> classText(c, sb)
+        }
+        sb.append("\n")
+        functions.append(sb.build())
+        own = outer
+        pending = waitingBefore
+    }
+
+    fun constText(c: PhpClass, m: PhpMember): String {
+        let type = constType(c, m)
+        let value = valueAt(m.toks, m.at)
+        if type == "" {
+            note(m.line, "the type of the constant `${m.name}`: `String` is a guess")
+        }
+        return "${waiting("    ")}    ${visWord(m.vis)}static const ${m.name}: ${if type == "" { "String" } else { type }} = ${coerce(value, type)}\n"
+    }
+
+    fun interfaceText(c: PhpClass, sb: StringBuilder) {
+        let up = c.traits.filter { classes.containsKey(it) }
+        for t in up {
+            needClass(t)
+        }
+        sb.append(docText(c.doc, ""))
+        sb.append("trait ${c.name}${if up.isEmpty { "" } else { ": ${up.join(", ")}" }} {\n")
+        for m in c.members {
+            if m.kind == "const" and m.at >= 0 {
+                sb.append(constText(c, m))
+            } else if m.kind == "fun" {
+                sb.append(methodText(m, "    ", if m.isStatic { "static " } else { "" }))
+            }
+        }
+        sb.append("}\n")
+    }
+
+    fun enumText(c: PhpClass, sb: StringBuilder) {
+        let raw = dovyType(c.parent, classes)
+        sb.append(docText(c.doc, ""))
+        sb.append("enum ${c.name}${if raw == "" { "" } else { ": $raw" }} {\n")
+        for m in c.members {
+            if m.kind == "case" {
+                sb.append("    ${m.name}${if m.at >= 0 { " = ${valueAt(m.toks, m.at).text}" } else { "" }}\n")
+            }
+        }
+        for m in membersOf(c) {
+            if m.kind == "const" and m.at >= 0 {
+                sb.append("\n")
+                sb.append(constText(c, m))
+            } else if m.kind == "fun" {
+                sb.append("\n")
+                sb.append(methodText(m, "    ", "${visWord(m.vis)}${if m.isStatic { "static " } else { "" }}"))
+            }
+        }
+        sb.append("}\n")
+    }
+
+    fun classText(c: PhpClass, sb: StringBuilder) {
+        let members = membersOf(c)
+        let extended = classes.values.any { it.parent == c.name }
+        let up = classes[c.parent]
+        if c.parent != "" and up == null {
+            note(c.line, "`${c.name}` extends `${c.parent}`, which is not a class of the site${if c.parent.endsWith("Exception") or c.parent == "Error" { ": Dovy has no exceptions, a function that can fail gives a `Result` whose `Err` holds a value like this one" } else { "" }}")
+        }
+        if up != null {
+            needClass(up.name)
+        }
+
+        // The header holds the constructor's parameters: those that set a
+        // property of their name are that property.
+        var make: PhpMember? = null
+        for m in members {
+            if m.kind == "fun" and m.name == "__construct" {
+                make = m
+            }
+        }
+        var header: List<String> = []
+        var held: Set<String> = Set()
+        var superArgs = ""
+        var given: Map<String, String> = [:]
+        var setUp = ""
+        varTypes = [:]
+        let savedDeclared = declared
+        declared = Set()
+        let made = make
+        if made != null {
+            let list = paramList(made, c.name)
+            for i in 0..<list.count {
+                let p = made.params[i]
+                let name = if p.vis != "" or members.any({ it.kind == "prop" and it.name == p.name }) { propName(c, p.name) } else { ownParam(c, p.name) }
+                if name != list[i].0 {
+                    renames[list[i].0] = name
+                    varTypes[name] = varTypes[list[i].0] ?? ""
+                }
+                let own = members.find { it.kind == "prop" and it.name == p.name }
+                declared.add(name)
+                if p.vis != "" {
+                    header.add("${visWord(p.vis)}${if p.isReadonly { "" } else { "var " }}${renamed(c, list[i])}")
+                } else if own != null {
+                    held.add(p.name)
+                    header.add("${visWord(own.vis)}${if own.isReadonly { "" } else { "var " }}${renamed(c, list[i])}")
+                } else {
+                    header.add(name + list[i].1.drop(list[i].0.charCount()))
+                }
+            }
+            let (args, sets, rest) = constructorBody(c, made, members)
+            superArgs = args
+            given = sets
+            setUp = rest
+            renames = [:]
+        } else if up != null {
+            // Built as its superclass is.
+            let above = constructorOf(up)
+            if above != null {
+                let list = paramList(above, up.name)
+                header = list.map { ownParam(c, it.0) + it.1.drop(it.0.charCount()) }
+                superArgs = list.map { ownParam(c, it.0) }.join(", ")
+            }
+        }
+        declared = savedDeclared
+        var above: List<String> = []
+        if up != null {
+            above.add("${up.name}($superArgs)")
+        }
+        for t in c.traits {
+            if classes.containsKey(t) {
+                needClass(t)
+                above.add(t)
+            } else if t != "Stringable" and t != "Countable" {
+                note(c.line, "`${c.name}` implements `$t`, which is not of the site")
+            }
+        }
+        if members.any({ it.kind == "fun" and it.name == "__toString" }) and not lineOf(c.parent).any({ membersOf(it).any { m -> m.name == "__toString" } }) {
+            above.add("Show")
+        }
+
+        var fields: List<String> = []
+        var statics: List<(String, String, String)> = []
+        for m in members {
+            if m.kind == "const" and m.at >= 0 {
+                fields.add(constText(c, m))
+                continue
+            }
+            if m.kind != "prop" or held.contains(m.name) {
+                continue
+            }
+            if m.isStatic {
+                let of = propType(c, m)
+                if shareable(of) {
+                    statics.add((varName(m.name), of, if m.at >= 0 { coerce(valueAt(m.toks, m.at), of) } else { emptyValue(of) ?? "null" }))
+                } else {
+                    note(m.line, "the static property `\$${m.name}` holds objects, or PHP does not write its type: make it in the page and pass it to what needs it")
+                    fields.add(waiting("    "))
+                }
+                continue
+            }
+            var type = propType(c, m)
+            if type == "" {
+                note(m.line, "the type of the property `\$${m.name}` is not written in PHP: `${if m.at >= 0 and m.toks[m.at].text == "[" { "List<String>" } else { "String" }}` is a guess")
+                type = if m.at >= 0 and m.toks[m.at].text == "[" { "List<String>" } else { "String" }
+            }
+            var value = given[m.name] ?? ""
+            if value == "" and m.at >= 0 {
+                let e = valueAt(m.toks, m.at)
+                value = if e.text == "[]" { emptyValue(type) ?? "[]" } else { coerce(e, type) }
+            }
+            if value == "null" and not type.endsWith("?") {
+                type = "$type?"
+            }
+            if value == "[]" and type.startsWith("Map<") {
+                value = "[:]"
+            }
+            if value == "" {
+                let empty = emptyValue(type)
+                if empty == null {
+                    type = "$type?"
+                }
+                value = empty ?? "null"
+                if not type.endsWith("?") {
+                    note(m.line, "`\$${m.name}` has no value until a method sets it: `$value` until then")
+                }
+            }
+            propTypes["${c.name}.${m.name}"] = type
+            fields.add("${waiting("    ")}    ${visWord(m.vis)}${if m.isReadonly { "let " } else { "var " }}${propName(c, m.name)}: $type = $value\n")
+        }
+
+        if not statics.isEmpty {
+            sb.append("// The static properties of `${c.name}`, one for the whole page.\nshared class ${c.name}Statics() {\n")
+            for (n, of, v) in statics {
+                sb.append("    var ${n}Now: $of = $v\n")
+            }
+            for (n, of, _) in statics {
+                sb.append("\n    pub get $n: $of = ${n}Now\n\n    pub fun set${n.take(1).upper()}${n.drop(1)}(v: $of) {\n        ${n}Now = v\n    }\n")
+            }
+            sb.append("}\n\n")
+            var all = ["    pub static lazy let statics: ${c.name}Statics = ${c.name}Statics()\n"]
+            all.addAll(fields)
+            fields = all
+        }
+        sb.append(docText(c.doc, ""))
+        sb.append(waiting(""))
+        sb.append("${if extended { "open " } else { "" }}class ${c.name}(${header.join(", ")})${if above.isEmpty { "" } else { ": ${above.join(", ")}" }} {\n")
+        let start = sb.byteCount
+        for f in fields {
+            sb.append(f)
+        }
+        if setUp != "" {
+            sb.append("${if sb.byteCount == start { "" } else { "\n" }}    init {\n$setUp    }\n")
+        }
+        for m in members {
+            if m.kind != "fun" or m.name == "__construct" {
+                continue
+            }
+            if m.name.startsWith("__") and m.name != "__toString" {
+                note(m.line, "`${m.name}`: Dovy calls no method by itself; write a method with a name of its own, and call it")
+                if sb.byteCount != start {
+                    sb.append("\n")
+                }
+                sb.append(waiting("    "))
+                continue
+            }
+            let replaced = if up == null or m.isStatic { null } else { findMember(up.name, "fun", m.name) }
+            let above = replaced != null and replaced.0.kind == "class" and replaced.1.vis != "private"
+            let below = extended and not m.isStatic and m.vis != "private" and (m.body < 0 or replacedBelow(c.name, m.name))
+            let word = if above or m.name == "__toString" { "override " } else if below { "open " } else { "" }
+            if sb.byteCount != start {
+                sb.append("\n")
+            }
+            sb.append(methodText(m, "    ", "${visWord(m.vis)}$word${if m.isStatic { "static " } else { "" }}"))
+        }
+        sb.append("}\n")
+    }
+
+    // The name a parameter has in Dovy.
+    fun headName(owner: String, m: PhpMember, p: PhpParam): String {
+        let c = classes[owner]
+        if c == null or m.name != "__construct" {
+            return varName(p.name)
+        }
+        return if propOf(c, p.name) != null { propName(c, p.name) } else { ownParam(c, p.name) }
+    }
+
+    // A parameter of the constructor that is no property: a method of its
+    // name would hide it.
+    fun ownParam(c: PhpClass, name: String): String {
+        let v = varName(name)
+        let clash = findMember(c.name, "fun", name) ?? return v
+        return if clash.1.name == name { "new${v.take(1).upper()}${v.drop(1)}" } else { v }
+    }
+
+    // A parameter of the header under the name of the property it sets.
+    fun renamed(c: PhpClass, p: (String, String)): String {
+        let name = propName(c, p.0)
+        return if name == p.0 { p.1 } else { name + p.1.drop(p.0.charCount()) }
+    }
+
+    fun replacedBelow(name: String, method: String): Bool {
+        for (n, k) in classes {
+            if n != name and lineOf(n).any({ it.name == name }) and membersOf(k).any({ it.kind == "fun" and it.name == method }) {
+                return true
+            }
+        }
+        return false
+    }
+
+    // The body of a constructor: what it gives its superclass, the values
+    // it starts properties with, and the statements left for `init`.
+    fun constructorBody(c: PhpClass, m: PhpMember, members: List<PhpMember>): (String, Map<String, String>, String) {
+        var superArgs = ""
+        var sets: Map<String, String> = [:]
+        if m.body < 0 {
+            return (superArgs, sets, "")
+        }
+        let savedToks = toks
+        let savedPos = pos
+        let savedBody = body
+        let savedIndent = indent
+        let savedHoisted = hoisted
+        let savedIn = inFunction
+        let savedDecl = inDecl
+        toks = m.toks
+        pos = m.body + 1
+        body = StringBuilder()
+        hoisted = []
+        indent = 1
+        inFunction = true
+        inDecl = true
+        building = true
+        let end = closingWord(m.toks, m.body)
+        while pos < end and peek().kind != K_END and pos < end {
+            if peek().text.lower() == "parent" and peekAt(1).text == "::" and peekAt(2).text == "__construct" {
+                for _ in 0..<3 {
+                    _ = next()
+                }
+                let above = classes[c.parent]
+                superArgs = givenArgs(callArgs(), if above == null { null } else { constructorOf(above) }, c.parent)
+                _ = eat(";")
+                continue
+            }
+            if peek().kind == K_VAR and peek().text == "this" and peekAt(1).text == "->" and peekAt(3).kind == K_OP and peekAt(3).text == "=" {
+                let name = peekAt(2).text
+                let prop = members.find { it.kind == "prop" and it.name == name }
+                let taken = m.params.any { it.name == name }
+                if taken and peekAt(4).kind == K_VAR and peekAt(4).text == name and peekAt(5).text == ";" {
+                    for _ in 0..<6 {
+                        _ = next()
+                    }
+                    continue
+                }
+                if prop != null and not taken and body.byteCount == 0 and not sets.containsKey(name) {
+                    for _ in 0..<4 {
+                        _ = next()
+                    }
+                    let e = expr()
+                    if propType(c, prop) == "" and guess(e) != "" {
+                        propTypes["${c.name}.$name"] = guess(e)
+                    }
+                    sets[name] = if e.text == "[]" { emptyValue(propType(c, prop)) ?? "[]" } else { coerce(e, propType(c, prop)) }
+                    _ = eat(";")
+                    continue
+                }
+            }
+            statement()
+        }
+        let sb = StringBuilder()
+        for h in hoisted {
+            sb.append("        ${hoistedLine(h)}\n")
+        }
+        for l in body.build().lines() {
+            sb.append(if l == "" { "\n" } else { "    $l\n" })
+        }
+        building = false
+        toks = savedToks
+        pos = savedPos
+        body = savedBody
+        indent = savedIndent
+        hoisted = savedHoisted
+        inFunction = savedIn
+        inDecl = savedDecl
+        return (superArgs, sets, sb.build())
+    }
+
+    // `fn($x) => ...` and `function ($x) use ($y) { ... }`, as a lambda.
+    fun closure(short: Bool, line: Int): Ex {
+        let open = pos
+        let params = paramsAt(toks, open)
+        pos = closingWord(toks, open) + 1
+        if isKw("use") {
+            pos += 1
+            let captured = paramsAt(toks, pos)
+            if captured.any({ it.byRef }) {
+                note(line, "a variable captured by reference: a Dovy lambda shares the `var` it uses")
+            }
+            pos = closingWord(toks, pos) + 1
+        }
+        if eat(":") {
+            while not isOp("=>") and not isOp("{") and peek().kind != K_END {
+                pos += 1
+            }
+        }
+        let savedDeclared = declared
+        let savedTypes = varTypes
+        var names: List<String> = []
+        for p in params {
+            let n = varName(p.name)
+            names.add(n)
+            declared.add(n)
+            varTypes[n] = dovyType(p.type, classes, own?.name ?? "")
+        }
+        let head = if names.isEmpty { "{ -> " } else { "{ ${names.join(", ")} -> " }
+        var out = Ex("null")
+        let single = short or (isOp("{") and peekAt(1).text.lower() == "return")
+        let start = pos
+        if single {
+            pos += if short { 1 } else { 2 }
+            let e = expr()
+            if short or (isOp(";") and peekAt(1).text == "}") {
+                if not short {
+                    pos += 2
+                }
+                out = Ex("$head${e.text} }", type = "fun", parts = if names.count == 2 { sortKey(e, names) } else { [] })
+                declared = savedDeclared
+                varTypes = savedTypes
+                return out
+            }
+            pos = start
+        }
+        let savedBody = body
+        let savedIn = inFunction
+        let savedReturns = returnsValue
+        let savedDecl = inDecl
+        body = StringBuilder()
+        inFunction = true
+        inDecl = true
+        indent += 1
+        _ = eat("{")
+        blockUntilBrace()
+        indent -= 1
+        let inner = body.build()
+        body = savedBody
+        inFunction = savedIn
+        returnsValue = savedReturns
+        inDecl = savedDecl
+        declared = savedDeclared
+        varTypes = savedTypes
+        return Ex("${head.trimEnd()}\n$inner${"    ".repeat(indent)}}", type = "fun")
+    }
+
+    // `$a->x <=> $b->x` in the function `usort` takes: the key it sorts
+    // by, with `bool` set when it is the other way round.
+    fun sortKey(e: Ex, names: List<String>): List<Ex> {
+        if e.call != "<=>" or e.parts.count != 2 {
+            return []
+        }
+        let l = e.parts[0].text
+        let r = e.parts[1].text
+        let (a, b) = (names[0], names[1])
+        if (l == a or l.startsWith("$a.") or l.startsWith("$a[")) and r == b + l.drop(a.charCount()) {
+            return [Ex("{ $a -> $l }")]
+        }
+        if (l == b or l.startsWith("$b.") or l.startsWith("$b[")) and r == a + l.drop(b.charCount()) {
+            return [Ex("{ $b -> $l }", bool = true)]
+        }
+        return []
+    }
+
+    // `match ($x) { A, B => ..., default => ... }`
+    fun matchExpr(): Ex {
+        let subject = parenExpr()
+        expect("{")
+        let pad = "    ".repeat(indent)
+        let alone = subject.text == "true"
+        let sb = StringBuilder()
+        sb.append(if alone { "match {\n" } else { "match ${subject.text} {\n" })
+        var type = ""
+        var same = true
+        while not isOp("}") and peek().kind != K_END {
+            var labels: List<String> = []
+            if isKw("default") {
+                pos += 1
+                labels = ["else"]
+            } else {
+                while not isOp("=>") and peek().kind != K_END {
+                    let e = expr()
+                    // A case of the enum the value is of is written alone.
+                    let whole = "${subject.type}."
+                    labels.add(if alone { condition(e) } else if subject.type != "" and e.text.startsWith(whole) { e.text.drop(whole.charCount()) } else { e.text })
+                    if not eat(",") {
+                        break
+                    }
+                }
+            }
+            expect("=>")
+            let v = expr()
+            if type == "" {
+                type = guess(v)
+            } else if guess(v) != type {
+                same = false
+            }
+            sb.append("$pad    ${labels.join(if alone { " or " } else { " | " })} -> ${v.text}\n")
+            if not eat(",") {
+                break
+            }
+        }
+        expect("}")
+        sb.append("$pad}")
+        return Ex(sb.build(), prec = P_IF, type = if same { type } else { "" })
+    }
 }
 
 // Converts one PHP file. `asInclude`: the file is included by others, so
@@ -3008,14 +4562,28 @@ pub fun convertPhp(
     includeParams: Map<String, List<String>> = [:],
     partials: Set<String> = Set(),
     template: Bool = false,
+    classes: Map<String, PhpClass> = [:],
+    declarations: Set<String> = Set(),
+    sharedHelpers: Bool = false,
 ): PhpResult {
-    let c = Conv(lexPhp(src), file, includes, includeParams)
+    let toks = lexPhp(src)
+    let c = Conv(toks, file, includes, includeParams)
     c.partials = partials
+    c.declarations = declarations
+    // Converted alone, a file still knows its own classes.
+    var known = classes
+    for own in classesIn(toks, file) {
+        known[own.name] = own
+    }
+    c.classes = known
+    // A file that names a class, or that such a file may import.
+    c.sharedHelpers = sharedHelpers
+    c.typed = not known.isEmpty and (asInclude or not phpIncludes(src).isEmpty or toks.any { it.kind == K_ID and known.containsKey(lastName(it.text)) })
     let out = c.convertFile(asInclude)
     let free = c.reads.filter({ not c.isDeclared(it) })
     let header = "// Converted from $file by `dovy-serve --from-php`: read it, test it, then\n// remove the TODO(php) lines once each is handled.\n\n"
     let code = header + tidy(out)
-    return PhpResult(if template { dovyToTemplate(code) } else { code }, c.notes, if asInclude { free } else { [] })
+    return PhpResult(if template { dovyToTemplate(code) } else { code }, c.notes, if asInclude { free } else { [] }, if sharedHelpers { c.helpers } else { Set() })
 }
 
 // The template part an included PHP file becomes: `inc/head.php` is
@@ -3110,6 +4678,7 @@ pub fun convertPhpTree(path: String, force: Bool = false): Result<PhpReport, Str
             included.add(inc)
         }
     }
+    var shared: Set<String> = Set()
     var written: List<String> = []
     var skipped: List<String> = []
     var notes: List<PhpNote> = []
@@ -3119,6 +4688,24 @@ pub fun convertPhpTree(path: String, force: Bool = false): Result<PhpReport, Str
     for f in files {
         if not included.contains(f) {
             ordered.add(f)
+        }
+    }
+    // The classes of every file, and the files that hold nothing else.
+    var classes: Map<String, PhpClass> = [:]
+    var declarations: Set<String> = Set()
+    for f in files {
+        let src = fs.readText(fs.join(root, f)).ok() ?? continue
+        let found = phpClasses(src, f)
+        for c in found {
+            classes[c.name] = c
+        }
+        if not found.isEmpty and declaresOnly(src) {
+            declarations.add(f)
+            for inc in included {
+                if normal(inc) == f or f.endsWith("/${normal(inc)}") {
+                    declarations.add(inc)
+                }
+            }
         }
     }
     // Included files that write HTML become template parts, the others
@@ -3145,10 +4732,13 @@ pub fun convertPhpTree(path: String, force: Bool = false): Result<PhpReport, Str
             Err(e) -> return Err("cannot read ${fs.join(root, f)}: ${e.message}")
         }
         let isPart = partials.contains(f)
-        let asFunction = included.contains(f) and not isPart
+        let asFunction = (included.contains(f) or declarations.contains(f)) and not isPart
         let target = if isPart { partialName(f) } else if asFunction { f.dropLast(4) + ".dovy" } else { f.dropLast(4) + ".dhtml" }
         let full = fs.join(root, target)
-        let r = convertPhp(src, f, asInclude = asFunction, includes = included, includeParams = params, partials = partials, template = not asFunction)
+        let r = convertPhp(src, f, asInclude = asFunction, includes = included, includeParams = params, partials = partials, template = not asFunction, classes = classes, declarations = declarations, sharedHelpers = asFunction or not phpIncludes(src).isEmpty or not classes.isEmpty)
+        for h in r.helpers {
+            shared.add(h)
+        }
         if not r.free.isEmpty {
             params[f] = r.free
             // As the including files name it, relative to themselves.
@@ -3166,6 +4756,19 @@ pub fun convertPhpTree(path: String, force: Bool = false): Result<PhpReport, Str
         written.add(target)
         for n in r.notes {
             notes.add(n)
+        }
+    }
+    if not shared.isEmpty {
+        let full = fs.join(root, HELPERS_FILE)
+        if fs.exists(full) and not force {
+            skipped.add(HELPERS_FILE)
+        } else {
+            let typed = not classes.isEmpty
+            let text = helpersText(shared, typed)
+            match fs.writeText(full, "// What PHP does by itself, for the files converted by `dovy-serve --from-php`.\n\n${if text.contains("json.") { "import json\n\n" } else { "" }}$text") {
+                Ok(_)  -> written.add(HELPERS_FILE)
+                Err(e) -> return Err("cannot write $full: ${e.message}")
+            }
         }
     }
     return Ok(PhpReport(written, skipped, notes))

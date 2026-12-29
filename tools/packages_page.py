@@ -1,0 +1,157 @@
+#!/usr/bin/env python3
+"""The packages on dovy.cc: the section "Packages" of site/ecosystem.html and
+the row under the product cards of site/index.html, both written from the
+public registry (github.com/nassimus26/dovy-index), so they never differ.
+
+    python3 tools/packages_page.py            # write both pages
+    python3 tools/packages_page.py --check    # exit 1 if a page is out of date
+    python3 tools/packages_page.py --index F  # a packages.json, not the live one
+
+Run it after publishing a package. A package that GROUPS does not name yet is
+listed under "More packages" with the registry's own words: give it a group,
+a title and a guide here. Test: python3 tools/test_packages_page.py"""
+import argparse, html, json, os, re, sys, urllib.request
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+INDEX = "https://nassimus26.github.io/dovy-index/packages.json"
+START, END = "<!-- packages: written by tools/packages_page.py -->", "<!-- /packages -->"
+DATA, SERVICES = "docs/12-data-and-repositories.html", "docs/11-application-services.html"
+OWN_DATABASE = SERVICES + "#vectors-places-graphs-and-time-series-in-your-database"
+NATIVE_ML = "docs/23-data-science-libraries.html#serving-models-with-no-python"
+
+# Group: [(package, title, one plain line, guide or None for its source)].
+GROUPS = [
+    ("Databases", [
+        ("migrate", "Database schema versioning", "Changes your tables with numbered migrations, on every database in the same order. Like Flyway or Liquibase.", "docs/30-database-schema-versioning.html"),
+        ("postgres", "PostgreSQL", "Connects to PostgreSQL, and to Dovy-DB.", DATA + "#connecting"),
+        ("mysql", "MySQL and MariaDB", "Connects to MySQL and MariaDB.", DATA + "#connecting"),
+        ("sqlite", "SQLite", "Keeps a whole SQL database in one file.", DATA + "#connecting"),
+        ("mongo", "MongoDB", "Reads and writes MongoDB documents as Dovy values, with transactions.", None),
+    ]),
+    ("More kinds of data in your SQL database", [
+        ("kv", "Keys and values", "Keeps sessions, carts and saved answers, with an expiry date.", SERVICES + "#keys-and-values-in-your-database"),
+        ("vector", "Vector search", "Finds the texts or images closest in meaning.", OWN_DATABASE),
+        ("geo", "Places on a map", "Finds what is near a point, or inside an area.", OWN_DATABASE),
+        ("graph", "Graphs", "Follows links between things, and finds the shortest path.", OWN_DATABASE),
+        ("timeseries", "Time series", "Keeps measures over time, with averages by hour or day.", OWN_DATABASE),
+    ]),
+    ("Services and AI agents", [
+        ("mcp", "Tools for AI agents (MCP)", "Lets AI agents call the methods of your service.", "docs/10-web-services.html#tools-for-ai-agents"),
+        ("validators", "Validators", "Checks phone numbers, IBANs, postal codes, VAT numbers and more.", SERVICES + "#phone-numbers-bank-accounts-and-national-identifiers"),
+        ("keystore_java", "Java key stores", "Opens the certificates and keys of a Java application.", None),
+    ]),
+    ("Messages and background jobs", [
+        ("jobs", "Background jobs", "Runs work later, with retries and schedules, even after a crash.", "dovy-db/jobs.html"),
+        ("kafka", "Kafka", "Sends and receives Kafka messages.", None),
+    ]),
+    ("Machine learning", [
+        ("onnxruntime", "ONNX Runtime", "Runs a trained model from any framework.", NATIVE_ML),
+        ("xgboost", "XGBoost", "Trains and runs XGBoost models, without Python.", NATIVE_ML),
+        ("lightgbm", "LightGBM", "Trains and runs LightGBM models, without Python.", NATIVE_ML),
+    ]),
+    ("Interfaces and 3D", [
+        ("ui", "Dovy-UI", "Builds windows, buttons, lists and forms for your application.", "dovy-ui/getting-started.html"),
+        ("dovy3d", "Dovy-3D", "Reads, changes and draws 3D models.", "dovy-3d/getting-started.html"),
+    ]),
+]
+# The parts of Dovy-UI for one system each, folded under "Read more".
+UI_PARTS = "Dovy-UI for each system"
+WINDOWS, RENDERING = "dovy-ui/getting-started.html#a-window", "dovy-ui/rendering.html"
+PARTS = [
+    ("uishellmac", "macOS window", "Opens Dovy-UI's window on macOS.", WINDOWS),
+    ("uishellwindows", "Windows window", "Opens Dovy-UI's window on Windows.", WINDOWS),
+    ("uishelllinux", "Linux window", "Opens Dovy-UI's window on Linux.", WINDOWS),
+    ("uimetal", "Metal", "Draws Dovy-UI on the graphics card of a Mac.", RENDERING),
+    ("uid3d12", "Direct3D 12", "Draws Dovy-UI on the graphics card on Windows.", RENDERING),
+    ("uivulkan", "Vulkan", "Draws Dovy-UI on the graphics card on Linux.", RENDERING),
+]
+MORE = "More packages"
+
+
+def published(index):
+    """name -> entry, for the packages with a version that is not yanked."""
+    return {p["name"]: p for p in index["packages"]
+            if any(not v.get("yanked") for v in p["versions"])}
+
+
+def grouped(index):
+    """The groups to show, and the parts of Dovy-UI: only what is published."""
+    pub = published(index)
+    keep = lambda rows: [(pub[r[0]], *r[1:]) for r in rows if r[0] in pub]
+    groups = [(title, keep(rows)) for title, rows in GROUPS]
+    known = {r[0] for _, rows in GROUPS for r in rows} | {r[0] for r in PARTS}
+    new = [(p, p["name"], p["description"].rstrip(".") + ".", None) for n, p in sorted(pub.items()) if n not in known]
+    return [g for g in groups + [(MORE, new)] if g[1]], keep(PARTS)
+
+
+def card(p, title, line, guide):
+    e, name = html.escape, p["name"]
+    source = f'https://{p["repository"]}/tree/main/{p.get("dir", "")}'.rstrip("/")
+    link = f'<a href="{e(guide)}">Guide</a>' if guide else f'<a href="{e(source)}">Source</a>'
+    return (f'          <li id="pkg-{e(name)}"><strong>{e(title)}</strong><span class="pkg-v">{e(p["version"])}</span>'
+            f'<p>{e(line)}</p><code>dovy add {e(name)}</code>{link}</li>\n')
+
+
+def slug(title):
+    return "pkgs-" + re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")
+
+
+def ecosystem(index):
+    groups, parts = grouped(index)
+    out = '\n'
+    for title, rows in groups:
+        out += f'      <h3 class="sub" id="{slug(title)}">{html.escape(title)}</h3>\n      <ul class="pkgs">\n'
+        out += "".join(card(*r) for r in rows) + '      </ul>\n'
+        if parts and any(r[0]["name"] == "ui" for r in rows):
+            out += (f'      <details class="more" id="{slug(UI_PARTS)}"><summary>Read more: {UI_PARTS}</summary>\n'
+                    '      <ul class="pkgs">\n' + "".join(card(*r) for r in parts) + '      </ul>\n      </details>\n')
+    return out + '      '
+
+
+def home(index):
+    groups, parts = grouped(index)
+    out = '\n'
+    for title, rows in groups:
+        links = [f'<a href="ecosystem.html#pkg-{html.escape(r[0]["name"])}">{html.escape(r[1])}</a>' for r in rows]
+        if parts and any(r[0]["name"] == "ui" for r in rows):
+            links.append(f'<a href="ecosystem.html#{slug(UI_PARTS)}">{UI_PARTS}</a>')
+        out += f'        <div><dt>{html.escape(title)}</dt><dd>{"".join(links)}</dd></div>\n'
+    return out + '        '
+
+
+def put(page, block):
+    a, b = page.index(START) + len(START), page.index(END)
+    return page[:a] + block + page[b:]
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--check", action="store_true")
+    ap.add_argument("--index")
+    a = ap.parse_args(argv)
+    if a.index:
+        index = json.load(open(a.index))
+    else:
+        with urllib.request.urlopen(INDEX, timeout=30) as r:
+            index = json.load(r)
+    stale = []
+    for name, make in (("site/ecosystem.html", ecosystem), ("site/index.html", home)):
+        path = os.path.join(ROOT, name)
+        old = open(path, encoding="utf-8").read()
+        new = put(old, make(index))
+        if new != old:
+            stale.append(name)
+            if not a.check:
+                open(path, "w", encoding="utf-8").write(new)
+    new = [r[0]["name"] for title, rows in grouped(index)[0] if title == MORE for r in rows]
+    if new:
+        print("no group yet, listed under \"%s\": %s (add to GROUPS)" % (MORE, ", ".join(new)))
+    if a.check and stale:
+        print("out of date with the registry: " + ", ".join(stale) + "; run python3 tools/packages_page.py")
+        return 1
+    print("written: " + ", ".join(stale) if stale else "up to date")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

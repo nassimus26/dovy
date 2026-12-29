@@ -1,0 +1,96 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A node erases its copy of a range only once it is no member of it.
+
+import cluster.{Cluster}
+import dovydb.*
+import encoding.binary
+
+// Asks node `at` + 1, from another one, to erase its copy of `range`, as
+// the end of a move does.
+fun askDrop(r: Ring, at: Int, range: Int): String {
+    let from: Cluster = r.nodes[(at + 1) % 3]
+    let answer = from.call(r.nodes[at].node, "dovydb.drop", binary.encode(SnapshotRequest(range)), 30s)
+    return answer.ok()?.decodeUtf8() ?? "no answer"
+}
+
+test "a member of a range keeps its copy, whoever asks to erase it" {
+    let r = ring("late-drop", factor = 3)
+    write(r.dbs[0], "a", "1")
+    assert soon { r.dbs.all({ kept(it, "a") == "1" }) }
+    // The late end of a move, sent to the leader and to the followers.
+    for i in 0..2 {
+        assert askDrop(r, i, 1) == "kept"
+    }
+    for db in r.dbs {
+        assert db.service.status(1) != null
+        assert kept(db, "a") == "1"
+    }
+    // Asked again by the node itself, it is still a member.
+    sleep(3s)
+    write(r.dbs[1], "b", "2")
+    assert soon { r.dbs.all({ kept(it, "a") == "1" and kept(it, "b") == "2" }) }
+    stop(r)
+}
+
+test "a node that cannot reach the range's leader keeps its copy" {
+    let r = ring("no-word", factor = 3)
+    write(r.dbs[0], "a", "1")
+    assert soon { r.dbs.all({ kept(it, "a") == "1" }) }
+    r.dbs[0].close()
+    r.dbs[1].close()
+    assert askDrop(r, 2, 1) == "kept"
+    assert kept(r.dbs[2], "a") == "1"
+    assert r.dbs[2].service.status(1) != null
+    r.dbs[2].close()
+    for n in r.nodes {
+        n.close()
+    }
+}
+
+test "a node taken out of a range erases its copy, and no key of its other ranges" {
+    let r = ring("drop-split", factor = 3)
+    write(r.dbs[0], "a", "1")
+    write(r.dbs[0], "d", "2")
+    var at = 0
+    for i in 0..2 {
+        if not r.dbs[i].leads(1) {
+            at = i
+        }
+    }
+    let out = r.dbs[at]
+    let before = out.layout().range(1) ?? fail("no range 1")
+    let half = r.dbs[(at + 1) % 3].split(1, ck("c")).must() ?? fail("range 1 did not split")
+    assert soon { r.dbs.all({ it.layout().range(half) != null and it.service.status(half) != null }) }
+    assert soon { kept(out, "a") == "1" and kept(out, "d") == "2" }
+    // Bounds this node kept from before the split.
+    let t = out.local.begin(Isolation.ReadCommitted)
+    t.put(boundsKey(1), binary.encode(before)).must()
+    t.commit().must()
+    assert r.dbs[(at + 1) % 3].removeReplica(1, out.id).must()
+    assert soon { kept(out, "a") == "-" and out.service.status(1) == null }
+    assert kept(out, "d") == "2"
+    for db in r.dbs {
+        assert soon { cv(db, "a") == "1" and cv(db, "d") == "2" }
+    }
+    stop(r)
+}
+
+test "a copy asked for too late does not stay" {
+    let r = ring("late-copy-goes")
+    write(r.dbs[0], "a", "1")
+    // Range 1 is on nodes 1 and 2; the third is told to copy it.
+    let third = r.dbs[2]
+    assert third.layout().rangesOf(3).all({ it.id != 1 })
+    let answer = r.nodes[0].call(r.nodes[2].node, "dovydb.receive", binary.encode(SnapshotRequest(1)), 30s)
+    assert answer.ok()?.decodeUtf8() == "ok"
+    assert kept(third, "a") == "1"
+    assert third.drops.waiting() == [1]
+    // As if it had come two minutes ago.
+    assert third.drops.give(1, __monotonicNanos() - 120000000000)
+    third.drops.ask(1)
+    assert soon { kept(third, "a") == "-" and third.service.status(1) == null and third.drops.waiting().isEmpty }
+    assert cv(third, "a") == "1"
+    stop(r)
+}

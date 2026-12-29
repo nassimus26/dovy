@@ -21,6 +21,8 @@ pub class GraphNeighbours() : TableFunction {
     pub fun functionName(): String = "graph_neighbours"
     pub fun functionColumns(): List<Column> = [Column("id", ColumnType.Text)]
 
+    pub override fun functionReads(args: List<Datum>): List<String>? = argObject(args, 0)
+
     pub fun functionRows(catalog: Catalog, kv: any Kv, args: List<Datum>): Result<List<List<Datum>>, DbError> {
         let name = functionName()
         argCount(name, args, 2, 4)?
@@ -40,6 +42,8 @@ pub class GraphMatch() : TableFunction {
 
     pub fun functionColumns(): List<Column> =
         [Column("start", ColumnType.Text), Column("end", ColumnType.Text), Column("path", ColumnType.Text), Column("length", ColumnType.Integer)]
+
+    pub override fun functionReads(args: List<Datum>): List<String>? = argObject(args, 0)
 
     pub fun functionRows(catalog: Catalog, kv: any Kv, args: List<Datum>): Result<List<List<Datum>>, DbError> {
         let name = functionName()

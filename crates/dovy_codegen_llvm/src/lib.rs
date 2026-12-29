@@ -358,7 +358,88 @@ struct Module<'p> {
 /// call that parked it, and would push and pop on that thread's lists.
 const POOL_SLOT: &str = "call ptr asm sideeffect \"movq dovy_rt_pool_slot@GOTTPOFF(%rip), $0\\0Amovq %fs:($0), $0\", \"=r,~{dirflag},~{fpsr},~{flags}\"()";
 
+/// The thread's slot of the epochs, read as [`POOL_SLOT`] is.
+const EPOCH_SLOT: &str = "call ptr asm sideeffect \"movq dovy_rt_epoch_slot@GOTTPOFF(%rip), $0\\0Amovq %fs:($0), $0\", \"=r,~{dirflag},~{fpsr},~{flags}\"()";
+
 impl<'p> Module<'p> {
+    /// Entering and leaving an operation on a lock-free collection
+    /// (chapter 28.4) without a call, on x86-64 Linux: what
+    /// `dovy_rt_epoch_enter` and `dovy_rt_epoch_leave` do on a thread that
+    /// has a slot, inside no other operation, where the system has the
+    /// barrier that spares it one. The slot is the runtime's `epoch::Slot`.
+    /// In a replay no thread has a slot, and the runtime is called.
+    fn epoch(&mut self, rt: RuntimeFn) -> Option<&'static str> {
+        if !self.pool_slot || dovy_codegen::recorded_build() {
+            return None;
+        }
+        let likely = self.likely;
+        let (name, body) = match rt {
+            RuntimeFn::EpochEnter => {
+                self.declare("dovy_rt_epoch", "@\"dovy_rt_epoch\" = external hidden global i64".to_string());
+                self.declare(
+                    "dovy_rt_epoch_barrier",
+                    "@\"dovy_rt_epoch_barrier\" = external hidden global i8".to_string(),
+                );
+                (
+                    "@\"dovy.epoch.enter\"",
+                    format!(
+                        "\x20 %b = load atomic i8, ptr @\"dovy_rt_epoch_barrier\" monotonic, align 1\n\
+                         \x20 %light = icmp eq i8 %b, 2\n\
+                         \x20 %sp = getelementptr inbounds i8, ptr %s, i64 8\n\
+                         \x20 %st = load atomic i64, ptr %sp monotonic, align 8\n\
+                         \x20 %out = icmp eq i64 %st, 0\n\
+                         \x20 %ok = and i1 %light, %out\n\
+                         \x20 br i1 %ok, label %first, label %slow, !prof !{likely}\n\
+                         first:\n\
+                         \x20 %e0 = load atomic i64, ptr @\"dovy_rt_epoch\" seq_cst, align 8\n\
+                         \x20 br label %try\n\
+                         try:\n\
+                         \x20 %e = phi i64 [ %e0, %first ], [ %now, %try ]\n\
+                         \x20 %e2 = shl i64 %e, 1\n\
+                         \x20 %busy = or i64 %e2, 1\n\
+                         \x20 store atomic i64 %busy, ptr %sp monotonic, align 8\n\
+                         \x20 fence syncscope(\"singlethread\") seq_cst\n\
+                         \x20 %now = load atomic i64, ptr @\"dovy_rt_epoch\" seq_cst, align 8\n\
+                         \x20 %same = icmp eq i64 %now, %e\n\
+                         \x20 br i1 %same, label %done, label %try, !prof !{likely}\n"
+                    ),
+                )
+            }
+            RuntimeFn::EpochLeave => (
+                "@\"dovy.epoch.leave\"",
+                format!(
+                    "\x20 %d = load i64, ptr %s, align 8\n\
+                     \x20 %ok = icmp eq i64 %d, 0\n\
+                     \x20 br i1 %ok, label %last, label %slow, !prof !{likely}\n\
+                     last:\n\
+                     \x20 %sp = getelementptr inbounds i8, ptr %s, i64 8\n\
+                     \x20 store atomic i64 0, ptr %sp release, align 8\n\
+                     \x20 br label %done\n"
+                ),
+            ),
+            _ => return None,
+        };
+        self.declare(
+            name,
+            format!(
+                "define internal void {name}() #3 {{\n\
+                 entry:\n\
+                 \x20 %s = {EPOCH_SLOT}\n\
+                 \x20 %none = icmp eq ptr %s, null\n\
+                 \x20 br i1 %none, label %slow, label %slot\n\
+                 slot:\n\
+                 {body}\
+                 done:\n\
+                 \x20 ret void\n\
+                 slow:\n\
+                 \x20 call void @\"{}\"()\n\
+                 \x20 ret void\n}}",
+                rt.symbol()
+            ),
+        );
+        Some(name)
+    }
+
     /// The function that allocates a block of a size class: the runtime's,
     /// or where the thread's pool is at hand a pop from its free list, then
     /// the next block of the class's current page, which calls the runtime
@@ -1197,15 +1278,19 @@ struct FnGen<'m, 'p> {
     non_negative: Vec<bool>,
 }
 
+/// The numbers of `Int`.
+const INT: Num = Num::Int { bits: 64, signed: true };
+
 /// Which `Int` locals of `func` are never negative: every value they are
 /// given is a constant that is not negative, a list's count, another such
-/// local, or the checked sum, product, quotient or remainder of two such
-/// values (a checked operation fails instead of wrapping). A loop's
-/// counter is the usual case. The backend states it after each such
-/// operation, which lets LLVM drop overflow checks on what is computed
-/// from them.
+/// local, a narrower unsigned number, the checked sum, product or quotient
+/// of two such values (a checked operation fails instead of wrapping), or
+/// the remainder or right shift of one. A loop's counter is the usual case.
+/// The backend states it after each such operation, which lets LLVM drop
+/// overflow checks on what is computed from them, and divide without
+/// looking at the sign.
 fn non_negative(func: &Function) -> Vec<bool> {
-    let int = Num::Int { bits: 64, signed: true };
+    let int = INT;
     let n = func.locals.len();
     let whole = |p: &Place| match p.base {
         Base::Local(l) if p.offset == 0 && p.ty == MTy::I64 => Some(l.0 as usize),
@@ -1284,9 +1369,13 @@ fn non_negative(func: &Function) -> Vec<bool> {
                 }
                 let keeps = match rv {
                     Rvalue::Use(a) => value(a, &ok),
-                    Rvalue::Bin(BinOp::Add | BinOp::Mul | BinOp::Div | BinOp::Rem, num, a, b, _) if *num == int => {
+                    Rvalue::Bin(BinOp::Add | BinOp::Mul | BinOp::Div, num, a, b, _) if *num == int => {
                         value(a, &ok) && value(b, &ok)
                     }
+                    // Of the dividend's sign, whatever the divisor's.
+                    Rvalue::Bin(BinOp::Rem | BinOp::Shr, num, a, _, _) if *num == int => value(a, &ok),
+                    Rvalue::Bin(BinOp::And, num, a, b, _) if *num == int => value(a, &ok) || value(b, &ok),
+                    Rvalue::Cast { from: Num::Int { bits, signed: false }, .. } => *bits < 64,
                     _ => false,
                 };
                 if !keeps {
@@ -2257,7 +2346,7 @@ impl<'m, 'p> FnGen<'m, 'p> {
             }
             return;
         }
-        if let Some(helper) = self.m.counting(rt).or_else(|| self.m.reserving(rt)) {
+        if let Some(helper) = self.m.counting(rt).or_else(|| self.m.reserving(rt)).or_else(|| self.m.epoch(rt)) {
             self.emit(format!("call void {helper}({})", text.join(", ")));
             return;
         }
@@ -2400,8 +2489,12 @@ impl<'m, 'p> FnGen<'m, 'p> {
             Rvalue::Splat(_) => unreachable!("a splat makes a vector"),
             Rvalue::Bin(op, num, a, b, site) => {
                 let t = ty(num.mty());
+                let (dividend, divisor) = (self.never_negative(a), self.never_negative(b));
                 let (a, b) = (self.operand(a), self.operand(b));
                 let (a, b) = (self.coerce(a, t), self.coerce(b, t));
+                if *op == BinOp::Rem && *num == INT && dividend {
+                    return self.remainder(&a.text, &b.text, divisor, *site);
+                }
                 self.binary(*op, *num, &a.text, &b.text, *site)
             }
             Rvalue::Offset(a, b, k) => {
@@ -2527,6 +2620,30 @@ impl<'m, 'p> FnGen<'m, 'p> {
 
     fn bool8(&mut self, cond: String) -> V {
         V::new(self.ins(format!("zext i1 {cond} to i8")), "i8")
+    }
+
+    /// Whether the `Int` operand `o` is known not to be negative.
+    fn never_negative(&self, o: &Operand) -> bool {
+        match o {
+            Operand::Const(Const::Int(v, _)) => *v >= 0,
+            Operand::Copy(Place { base: Base::Local(l), offset: 0, .. }) => self.non_negative[l.0 as usize],
+            _ => false,
+        }
+    }
+
+    /// `a % b` when `a` is not negative: the remainder of `b`'s magnitude,
+    /// with no look at the sign of `a`. `known` when `b` is not negative
+    /// either.
+    fn remainder(&mut self, a: &str, b: &str, known: bool, site: Site) -> V {
+        let zero = self.ins(format!("icmp eq i64 {b}, 0"));
+        self.check(&zero, TrapKind::DivideByZero, site);
+        if known {
+            return V::new(self.ins(format!("urem i64 {a}, {b}")), "i64");
+        }
+        let below = self.ins(format!("icmp slt i64 {b}, 0"));
+        let turned = self.ins(format!("sub i64 0, {b}"));
+        let d = self.ins(format!("select i1 {below}, i64 {turned}, i64 {b}"));
+        V::new(self.ins(format!("urem i64 {a}, {d}")), "i64")
     }
 
     fn binary(&mut self, op: BinOp, num: Num, a: &str, b: &str, site: Site) -> V {

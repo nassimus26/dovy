@@ -1,0 +1,12 @@
+users/users/find(id=3)
+userscache:/users/all()
+users/rename(id=4, to=Ada)
+users/users/find(id=1)
+Err(users is down)
+users/users/find(id=7)
+null
+0
+Store.put is not there
+12
+area: f64
+sides: Int

@@ -600,6 +600,164 @@ fun gather<T>(sources: Sources): Gathered {
     return gatherKeys(sources, ks.items, prefixOf<T>(sources.prefix), rootOf<T>())
 }
 
+// What a file of the folder of secrets gives a setting, and the path of
+// names that found it.
+value Secret(text: String, file: String, path: List<String>)
+
+// The first file of the folder `secrets` named after one of `paths` that
+// can be read.
+fun secretOf(g: Gathered, key: Key, paths: List<List<String>>, secrets: String, prefix: String): Secret? {
+    for path in paths {
+        let dotted = path.map { json.rename(it, NamingStyle.Kebab) }.join(".")
+        for file in [fs.join(secrets, dotted), fs.join(secrets, variable(prefix, path))] {
+            if fs.exists(file) {
+                match secretText(file) {
+                    Ok(t) -> {
+                        g.read.add("file:$file")
+                        g.secret.add(key.path.join("."))
+                        return Secret(t.trimEnd(), file, path)
+                    }
+                    Err(e) -> g.problems.add("$file: ${e.message}")
+                }
+            }
+        }
+    }
+    return null
+}
+
+// The setting `key` from the `.env` file, the folder of secrets, then the
+// environment.
+fun gatherKey(
+    g: Gathered,
+    key: Key,
+    sources: Sources,
+    prefix: String,
+    dotEnv: List<(String, String)>,
+    secrets: String,
+) {
+    // Its name, then those of its old keys: in each source the first
+    // that is there gives the value.
+    var paths = [key.path]
+    paths.addAll(key.renamed.map { it.split(".") })
+    var text: String? = null
+    var origin = ""
+    var used = key.path
+    for path in paths {
+        let name = variable(prefix, path)
+        for (k, v) in dotEnv {
+            if k == name and (origin == "" or used == path) {
+                text = v
+                origin = "${sources.dotEnv} $name"
+                used = path
+            }
+        }
+    }
+    if secrets != "" {
+        let secret = secretOf(g, key, paths, secrets, prefix)
+        if secret != null {
+            text = secret.text
+            origin = "secret ${secret.file}"
+            used = secret.path
+        }
+    }
+    var found = false
+    var items: List<JsonValue> = []
+    for path in paths {
+        if found {
+            break
+        }
+        let name = variable(prefix, path)
+        let fromEnv = envVar(sources, name, key.holdsHidden)
+        if key.holdsHidden {
+            g.read.add("env:$name")
+        }
+        if fromEnv != null {
+            text = fromEnv
+            origin = "env $name"
+            used = path
+            found = true
+        } else if key.kind == "List" and envVar(sources, "${name}_0", key.holdsHidden) != null {
+            // A list element by element: `APP_HOSTS_0`, `APP_HOSTS_1`.
+            var all: List<JsonValue> = []
+            while envVar(sources, "${name}_${all.count}", key.holdsHidden) != null {
+                all.add(convert("Other", envVar(sources, "${name}_${all.count}", key.holdsHidden) ?? "").ok() ?? JsonValue.Null)
+            }
+            origin = "env ${name}_0..${all.count - 1}"
+            items = all
+            used = path
+            found = true
+        }
+    }
+    if used != key.path {
+        g.wasRenamed(origin, used, key)
+    }
+    if items.count > 0 {
+        g.given.add(key.path.join("."))
+        g.put(key.path, JsonValue.Array(items), origin)
+        return
+    }
+    if text != null {
+        store(g, key, text ?? "", origin)
+    }
+}
+
+// The settings the command line gives.
+fun gatherOptions(g: Gathered, args: List<String>, root: List<String>?) {
+    var i = 0
+    while i < args.count {
+        let a = args[i]
+        i += 1
+        if not a.startsWith("--") {
+            continue
+        }
+        if a == "--config" or a == "--profile" {
+            i += 1
+            continue
+        }
+        if a.startsWith("--config=") or a.startsWith("--profile=") {
+            continue
+        }
+        var option = a.drop(2)
+        var text: String? = null
+        if option.contains("=") {
+            let name = option.split("=")[0]
+            text = option.drop(name.chars().toList().count + 1)
+            option = name
+        }
+        let found = g.keyAt(g.canonical(option.split("."), "--$option"))
+        if found == null {
+            let parts = option.split(".")
+            var own = root != null
+            if root != null {
+                var k = 0
+                while k < root.count {
+                    own = own and k < parts.count and norm(parts[k]) == norm(root[k])
+                    k += 1
+                }
+            }
+            if own {
+                g.problems.add("--$option: no setting has this name")
+            } else if text == null and i < args.count and not args[i].startsWith("--") {
+                // Its value, which is not an option of this type either.
+                i += 1
+            }
+            continue
+        }
+        if text == null {
+            if i < args.count and not args[i].startsWith("--") {
+                text = args[i]
+                i += 1
+            } else if found.kind == "Bool" {
+                text = "true"
+            } else {
+                g.problems.add("--$option: needs a value")
+                continue
+            }
+        }
+        store(g, found, text ?? "", "--$option")
+    }
+}
+
 // Every source read for the settings `keys`, whose environment variables
 // start with `prefix`. An option that names no setting is a problem when
 // it is under `root` (every option, for no root): another configuration
@@ -656,137 +814,9 @@ fun gatherKeys(sources: Sources, keys: List<Key>, prefix: String, root: List<Str
         secrets = envVar(sources, "DOVY_CONFIG_SECRETS") ?? ""
     }
     for key in g.keys {
-        // Its name, then those of its old keys: in each source the first
-        // that is there gives the value.
-        var paths = [key.path]
-        paths.addAll(key.renamed.map { it.split(".") })
-        var text: String? = null
-        var origin = ""
-        var used = key.path
-        for path in paths {
-            let name = variable(prefix, path)
-            for (k, v) in dotEnv {
-                if k == name and (origin == "" or used == path) {
-                    text = v
-                    origin = "${sources.dotEnv} $name"
-                    used = path
-                }
-            }
-        }
-        var found = false
-        if secrets != "" {
-            for path in paths {
-                for file in [fs.join(secrets, path.map { json.rename(it, NamingStyle.Kebab) }.join(".")), fs.join(secrets, variable(prefix, path))] {
-                    if not found and fs.exists(file) {
-                        match secretText(file) {
-                            Ok(t) -> {
-                                text = t.trimEnd()
-                                g.read.add("file:$file")
-                                origin = "secret $file"
-                                used = path
-                                found = true
-                                g.secret.add(key.path.join("."))
-                            }
-                            Err(e) -> g.problems.add("$file: ${e.message}")
-                        }
-                    }
-                }
-            }
-        }
-        found = false
-        var items: List<JsonValue> = []
-        for path in paths {
-            if found {
-                break
-            }
-            let name = variable(prefix, path)
-            let fromEnv = envVar(sources, name, key.holdsHidden)
-            if key.holdsHidden {
-                g.read.add("env:$name")
-            }
-            if fromEnv != null {
-                text = fromEnv
-                origin = "env $name"
-                used = path
-                found = true
-            } else if key.kind == "List" and envVar(sources, "${name}_0", key.holdsHidden) != null {
-                // A list element by element: `APP_HOSTS_0`, `APP_HOSTS_1`.
-                var all: List<JsonValue> = []
-                while envVar(sources, "${name}_${all.count}", key.holdsHidden) != null {
-                    all.add(convert("Other", envVar(sources, "${name}_${all.count}", key.holdsHidden) ?? "").ok() ?? JsonValue.Null)
-                }
-                origin = "env ${name}_0..${all.count - 1}"
-                items = all
-                used = path
-                found = true
-            }
-        }
-        if used != key.path {
-            g.wasRenamed(origin, used, key)
-        }
-        if items.count > 0 {
-            g.given.add(key.path.join("."))
-            g.put(key.path, JsonValue.Array(items), origin)
-            continue
-        }
-        if text != null {
-            store(g, key, text ?? "", origin)
-        }
+        gatherKey(g, key, sources, prefix, dotEnv, secrets)
     }
-    // The command line.
-    i = 0
-    while i < args.count {
-        let a = args[i]
-        i += 1
-        if not a.startsWith("--") {
-            continue
-        }
-        if a == "--config" or a == "--profile" {
-            i += 1
-            continue
-        }
-        if a.startsWith("--config=") or a.startsWith("--profile=") {
-            continue
-        }
-        var option = a.drop(2)
-        var text: String? = null
-        if option.contains("=") {
-            let name = option.split("=")[0]
-            text = option.drop(name.chars().toList().count + 1)
-            option = name
-        }
-        let found = g.keyAt(g.canonical(option.split("."), "--$option"))
-        if found == null {
-            let parts = option.split(".")
-            var own = root != null
-            if root != null {
-                var k = 0
-                while k < root.count {
-                    own = own and k < parts.count and norm(parts[k]) == norm(root[k])
-                    k += 1
-                }
-            }
-            if own {
-                g.problems.add("--$option: no setting has this name")
-            } else if text == null and i < args.count and not args[i].startsWith("--") {
-                // Its value, which is not an option of this type either.
-                i += 1
-            }
-            continue
-        }
-        if text == null {
-            if i < args.count and not args[i].startsWith("--") {
-                text = args[i]
-                i += 1
-            } else if found.kind == "Bool" {
-                text = "true"
-            } else {
-                g.problems.add("--$option: needs a value")
-                continue
-            }
-        }
-        store(g, found, text ?? "", "--$option")
-    }
+    gatherOptions(g, args, root)
     // The overrides of the program, for tests.
     for (name, text) in sources.overrides {
         let found = g.keyAt(g.canonical(name.split("."), "override $name"))

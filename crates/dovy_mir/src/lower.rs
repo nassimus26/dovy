@@ -578,7 +578,7 @@ impl<'a> Lower<'a> {
         let list = method && matches!(def.name.as_str(), "List.set" | "List.__setSecond");
         let keeps = matches!(def.kind, FuncKind::Ctor { .. })
             || list
-            || (method && matches!(def.name.as_str(), "Map.set" | "Map.put" | "Set.add"));
+            || (method && matches!(def.name.as_str(), "Map.set" | "Map.put" | "Map.insert" | "Set.add"));
         let written = |b: &hir::Body| b.root.is_some_and(|r| !is_intrinsic(b, r));
         let Some(body) = def.body.as_ref().filter(|b| keeps && (list || written(b))) else {
             return Vec::new();
@@ -3297,6 +3297,16 @@ impl<'l, 'a> FnLower<'l, 'a> {
             && matches!(self.l.hir.func(func).name.as_str(), "StringBuilder.append" | "ByteBuffer.addText")
         {
             self.framed = Some(*text);
+        }
+        // `__wordPeek(w)`: the object without a count of its own, as a
+        // field's value is read.
+        if let [(_, word)] = args
+            && self.l.hir.func(func).name == "__wordPeek"
+        {
+            let w = self.expr(*word);
+            let w = self.op(w, MTy::I64);
+            let null = self.int(0, MTy::Ptr);
+            return Val::Op(self.compute(MTy::Ptr, Rvalue::Offset(null, w, 1)));
         }
         // Whether this is the call a statement is made of.
         let dropped = receiver.is_some() && self.dropped == receiver;

@@ -16,10 +16,14 @@ pub enum Shape {
 
 pub value Owner(pub name: String, pub email: String?)
 
+/// A sale under way.
 pub value Deal(pub id: String, pub amount: Int, pub stage: Stage, pub owner: Owner)
 
 @ScriptApi(name = "crm", version = 2)
 pub trait Crm {
+    /// The deal, or null when there is none.
+    ///
+    /// Its owner comes with it.
     fun deal(id: String): Deal?
     fun tag(id: String, label: String)
     fun close(id: String): Result<Int, String>
@@ -100,4 +104,10 @@ fun main() {
     let wrong =
         ScriptHost(api = api).compile("wrong.dovy", "import crm\nfun go(): Int = crm.tags(1)")
     print(wrong.ok() == null)
+    // The file for editors keeps the documentation.
+    for line in api.declarations().lines() {
+        if line.trim().startsWith("///") or line.contains("Deal") {
+            print(line)
+        }
+    }
 }

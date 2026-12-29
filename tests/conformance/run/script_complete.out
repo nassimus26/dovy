@@ -23,8 +23,33 @@ points: points: Int
 label (field), points (field)
 label (field)
 amount (field), id (field), owner (field), stage (field)
-a call that gives no record: 0
+a call that gives no record: abs (function)
 untyped: 0
+-- by the type of any expression
+xs.first?.am| -> amount
+xs[0].am| -> amount
+xs.filter { it.am| -> amount
+xs.filter { d -> d.amount > 3 and d.am| -> amount
+big.first?.am| -> amount
+some.last?.of?.am| -> amount
+if d.am| -> amount
+group[0].am| -> amount
+print("${d.am| -> amount
+d?.am| -> amount
+d?.am| -> amount
+.first?.am| -> amount
+xs.fold(xs[0]) { best, d -> if d.amount > best.am| -> amount
+top(xs).am| -> amount
+n.ab| -> abs(): Int
+(1.5 * 2.0).ro| -> round(): f64
+t.first?.up| -> upper(): String
+t.ad| -> add(x: Int): Unit; addAll(xs: List<Int>): Unit
+t.ad| -> 
+m["a"]?.am| -> amount
+r.ok()?.am| -> amount
+-- a variable of a block that ended, or of another function, is not in reach
+0
+0
 -- names in reach
 scaled (variable), score (function), sleep (function)
 later (function), lazy (keyword), let (keyword), limit (constant)

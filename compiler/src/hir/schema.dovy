@@ -545,7 +545,8 @@ pub value SchemaDiff(pub up: List<String>, pub down: List<String>)
 // longer mapped, the last as a comment, since dropping data is a decision
 // to write by hand, and an index on each relation's key columns that has
 // none. Then the statements that undo them, newest first.
-pub fun schemaDiff(files: List<Tree>, migrations: List<Migration>, dialect: String): Result<SchemaDiff, String> {
+pub fun schemaDiff(written: List<Tree>, migrations: List<Migration>, dialect: String): Result<SchemaDiff, String> {
+    let files = withBrought(written, [])
     let built = sqlBuildSchema(migrations)
     if built.error != "" {
         return Err(built.error)

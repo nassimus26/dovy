@@ -95,6 +95,7 @@
 <li><a href="28-services.html"></a></li>
 <li><a href="11-application-services.html">Application services</a></li>
 <li><a href="12-data-and-repositories.html">Data: repositories, SQL and Dovy-DB</a></li>
+<li><a href="30-database-schema-versioning.html">Database schema versioning</a></li>
 <li><a href="13-ai-and-numbers.html">AI and numerical computing</a></li>
 <li><a href="14-testing.html">Testing</a></li>
 <li><a href="15-interoperability.html">Interoperability: Python, Rust, Go and C</a></li>
@@ -1080,8 +1081,8 @@ Server(port = 8080).serve(app)?</code></pre></div>
 <p>A result is written as a route writes it: <code>@Hidden</code> fields are in it, and <code>@Skip</code> leaves a field out.</p>
 <p><strong>A route that is a tool too.</strong> <code>@Body</code>, <code>@Validated</code> and <code>@RequestHeader</code> do not go on a method marked <code>@Tool</code>, since the route's own checks would not run for an agent. Give the tool a method of its own.</p>
 <p>For an agent that starts your program itself, call <code>agents.serveStdio()</code> instead of serving, and print nothing else.</p>
-<p><strong>Test which tools are offered.</strong> With Dovy 0.5.4, a method that has both <code>@Tool</code> and an annotation such as <code>@Auth</code> or <code>@Transactional</code> is not offered, and nothing stops the program.</p>
-<p>Put <code>@Tool</code> on a method that calls the other one, and keep a test with the list you expect:</p>
+<p><strong>Test which tools are offered.</strong> With Dovy 0.5.4, a method that has both <code>@Tool</code> and an annotation such as <code>@Auth</code> or <code>@Transactional</code> is not offered, and nothing stops the program; from 0.5.5 it is, with what the annotation does.</p>
+<p>For 0.5.4, put <code>@Tool</code> on a method that calls the other one, and keep a test with the list you expect:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">test "the tools offered to agents" {
     assert McpServer("shop").offer(Stock()).toolNames == ["unitsOf", "reserve"]
 }</code></pre></div>

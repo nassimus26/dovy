@@ -396,3 +396,30 @@ test "rows that expire leave the answers of full-text and search indexes with th
     assert s.rows("select id from lines where search_match('lines_search', 'hot') order by _score desc limit 1") == "4"
     db.close()
 }
+
+test "a search text that goes too deep is refused" {
+    let db = open("tsdeep")
+    let s = session(db)
+    fun much(what: String, n: Int): String {
+        var b = StringBuilder()
+        for _ in 0..<n {
+            b.append(what)
+        }
+        return b.build()
+    }
+    assert s.state("select to_tsquery('${much("(", 150)}a${much(")", 150)}')") == "ok"
+    for n in [201, 100000] {
+        assert s.state("select to_tsquery('${much("(", n)}a${much(")", n)}')") == "54001"
+        assert s.state("select '${much("!", n)}a'::tsquery") == "54001"
+        assert parseQuery(much("(", n) + "a" + much(")", n)).err()?.sqlState == "54001"
+        assert parseQuery(much("-", n) + "a").err()?.sqlState == "54001"
+    }
+    for f in ["to_tsquery('b${much("&a", 1900)}')", "to_tsquery('b${much("<->a", 1900)}')", "plainto_tsquery('${much("word ", 1900)}')", "phraseto_tsquery('${much("word ", 1900)}')", "websearch_to_tsquery('${much("word ", 1900)}')"] {
+        assert s.rows("select $f is null") == "false", s.rows("select $f is null").take(80)
+        assert s.rows("select to_tsvector('a word b') @@ $f is null") == "false", f.take(20)
+    }
+    for f in ["to_tsquery('b${much("|a", 50000)}')", "plainto_tsquery('${much("word ", 50000)}')", "phraseto_tsquery('${much("word ", 50000)}')", "websearch_to_tsquery('${much("word ", 50000)}')", "websearch_to_tsquery('${much("! ", 50000)}')"] {
+        assert s.state("select $f") == "54001", f.take(20)
+    }
+    db.close()
+}

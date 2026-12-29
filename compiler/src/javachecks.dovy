@@ -1,0 +1,1235 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `dovyc migrate checks`, as `dovy migrate checks` (chapters 16.5 and 19.13;
+// crates/dovy_cli/src/javachecks.rs): the checks of a Java test class, in
+// JUnit, AssertJ, Hamcrest or Truth, written in Dovy call for call. Each test
+// method becomes a `test` block. Its variables, calls, `if` and `for` over a
+// collection are written in Dovy too; its other statements stay as comments,
+// with their lines, for the model or the person who translates them. What a
+// check becomes is said by a table, `java_checks.txt`; what has no form in
+// Dovy is left as a comment too, and counted.
+
+const JAVA_CHECKS: String = embed("java_checks.txt")
+
+// The unchecked exceptions of Java's own library, which in Dovy are failures
+// rather than errors of a type.
+const JAVA_EXCEPTIONS: List<String> = [
+    "Throwable",
+    "Exception",
+    "RuntimeException",
+    "Error",
+    "AssertionError",
+    "IllegalArgumentException",
+    "IllegalStateException",
+    "IndexOutOfBoundsException",
+    "ArrayIndexOutOfBoundsException",
+    "StringIndexOutOfBoundsException",
+    "NullPointerException",
+    "ArithmeticException",
+    "ClassCastException",
+    "NumberFormatException",
+    "UnsupportedOperationException",
+    "NoSuchElementException",
+]
+
+// What a check is called on.
+const JAVA_CHECK_CLASSES: List<String> = [
+    "Assertions",
+    "Assert",
+    "MatcherAssert",
+    "Truth",
+    "SoftAssertions",
+    "BDDAssertions",
+    "AssertionsForClassTypes",
+    "AssertionsForInterfaceTypes",
+]
+
+// The marks of more than one character that a check can hold.
+const JAVA_MARKS: List<String> = [
+    "->",
+    "::",
+    "&&",
+    "||",
+    "==",
+    "!=",
+    "<=",
+    ">=",
+    "++",
+    "--",
+    "+=",
+    "-=",
+    "*=",
+    "/=",
+    "...",
+    "%=",
+]
+
+enum JavaKind { Word, Number, Text, Block, Char, Mark }
+
+// A word, a literal or a mark: its text, where it is in the source, in bytes,
+// its line, and whether a space or a line break stands before it.
+value JavaToken(kind: JavaKind, text: String, at: Int, line: Int, apart: Bool)
+
+// A call: its name, and its arguments.
+value JavaCall(name: String, args: List<List<JavaToken>>)
+
+// A line of the table.
+value JavaRule(
+    state: String,
+    name: String,
+    count: String,
+    kinds: String,
+    template: String,
+    next: String,
+)
+
+// What a rule gives: the text, how many calls it took, and the state after.
+value JavaStep(text: String, used: Int, next: String)
+
+fun javaRules(): List<JavaRule> {
+    var out: List<JavaRule> = []
+    for l in JAVA_CHECKS.split("\n") {
+        let arrow = l.__find(" => ", 0)
+        if l.startsWith("#") or arrow < 0 {
+            continue
+        }
+        let head = l.__slice(0, arrow)
+        let space = head.__find(" ", 0)
+        let slash = head.__find("/", 0)
+        let count = head.__slice(slash + 1, head.byteCount).split(":")
+        let template = l.__slice(arrow + 4, l.byteCount).split(" -> ")
+        out.add(JavaRule(
+            state = head.__slice(0, space),
+            name = head.__slice(space + 1, slash),
+            count = count[0],
+            kinds = if count.count > 1 then count[1] else "",
+            template = template[0],
+            next = if template.count > 1 then template[1] else "",
+        ))
+    }
+    return out
+}
+
+fun javaDigit(b: Int): Bool = b >= 0x30 and b <= 0x39
+
+fun javaUpper(b: Int): Bool = b >= 0x41 and b <= 0x5A
+
+fun javaWordByte(b: Int): Bool = mgWordByte(b) or b == 0x24 or b >= 128
+
+// The byte at `i`, or 0 after the end.
+fun javaByte(text: String, i: Int): Int = if i < text.byteCount then text.__byte(i) else 0
+
+fun javaTokens(source: String): List<JavaToken> {
+    var out: List<JavaToken> = []
+    let n = source.byteCount
+    var i = 0
+    var line = 1
+    var apart = false
+    while i < n {
+        let c = source.__byte(i)
+        let next = javaByte(source, i + 1)
+        if mgBlank(c) {
+            if c == 0x0A {
+                line += 1
+            }
+            apart = true
+            i += 1
+            continue
+        }
+        if c == 0x2F and (next == 0x2F or next == 0x2A) {
+            var stop = 0
+            if next == 0x2F {
+                stop = source.__find("\n", i + 2)
+            } else {
+                stop = source.__find("*/", i + 2)
+                stop = if stop < 0 then stop else stop + 2
+            }
+            stop = if stop < 0 then n else stop
+            line += mgCount(source.__slice(i, stop), "\n")
+            apart = true
+            i = stop
+            continue
+        }
+        var end = i + 1
+        var kind = JavaKind.Mark
+        if c == 0x22 and next == 0x22 and javaByte(source, i + 2) == 0x22 {
+            let close = source.__find("\"\"\"", i + 3)
+            end = if close < 0 then n else close + 3
+            kind = JavaKind.Block
+        } else if c == 0x22 or c == 0x27 {
+            while end < n and source.__byte(end) != c {
+                end += if source.__byte(end) == 0x5C then 2 else 1
+            }
+            end = if end + 1 < n then end + 1 else n
+            kind = if c == 0x22 then JavaKind.Text else JavaKind.Char
+        } else if javaDigit(c) or (c == 0x2E and javaDigit(next)) {
+            // `1.5`, and the sign of `1e-3`.
+            let hex = c == 0x30 and next == 0x78
+            while end < n {
+                let b = source.__byte(end)
+                let before = source.__byte(end - 1)
+                let more = if b == 0x2E {
+                    javaDigit(javaByte(source, end + 1))
+                } else if b == 0x2D or b == 0x2B {
+                    (before == 0x65 or before == 0x45) and not hex
+                } else {
+                    javaWordByte(b)
+                }
+                if not more {
+                    break
+                }
+                end += 1
+            }
+            kind = JavaKind.Number
+        } else if javaWordByte(c) {
+            while end < n and javaWordByte(source.__byte(end)) {
+                end += 1
+            }
+            kind = JavaKind.Word
+        } else {
+            for m in JAVA_MARKS {
+                if i + m.byteCount <= n and source.__slice(i, i + m.byteCount) == m {
+                    end = i + m.byteCount
+                    break
+                }
+            }
+        }
+        let text = source.__slice(i, end)
+        out.add(JavaToken(kind, text, i, line, apart))
+        line += mgCount(text, "\n")
+        apart = false
+        i = end
+    }
+    return out
+}
+
+fun javaOpens(x: JavaToken): Bool =
+    x.kind == JavaKind.Mark and (x.text == "(" or x.text == "[" or x.text == "{")
+
+// The tokens from `start` to before `end`.
+fun javaPart(t: List<JavaToken>, start: Int, end: Int): List<JavaToken> {
+    var out: List<JavaToken> = []
+    var i = start
+    while i < end {
+        out.add(t[i])
+        i += 1
+    }
+    return out
+}
+
+// What is between the bracket at `open` and the one before `end`.
+fun javaInside(t: List<JavaToken>, open: Int, end: Int): List<JavaToken> =
+    javaPart(t, open + 1, end - 1)
+
+// The place after the bracket that closes the one at `at`.
+fun javaClosed(t: List<JavaToken>, at: Int): Int {
+    var depth = 0
+    var i = at
+    while i < t.count {
+        if javaOpens(t[i]) {
+            depth += 1
+        } else if t[i].kind == JavaKind.Mark and [")", "]", "}"].contains(t[i].text) {
+            depth -= 1
+        }
+        if depth == 0 {
+            return i + 1
+        }
+        i += 1
+    }
+    return t.count
+}
+
+// The place after the `>` that closes the `<` at `at`, or `at` when it is not
+// a list of types.
+fun javaTypesEnd(t: List<JavaToken>, at: Int): Int {
+    if not javaIs(t, at, "<") {
+        return at
+    }
+    var depth = 0
+    var i = at
+    while i < t.count {
+        let x = t[i]
+        if x.text == "<" {
+            depth += 1
+        } else if x.text == ">" {
+            depth -= 1
+        } else if x.kind != JavaKind.Word and not [",", ".", "?", "[", "]", "&"].contains(x.text) {
+            return at
+        }
+        if depth == 0 {
+            return i + 1
+        }
+        i += 1
+    }
+    return at
+}
+
+// The parts of `t` between the marks `by` outside any bracket.
+fun javaSplit(t: List<JavaToken>, by: String): List<List<JavaToken>> {
+    var out: List<List<JavaToken>> = []
+    var i = 0
+    var start = 0
+    while i < t.count {
+        if javaOpens(t[i]) {
+            i = javaClosed(t, i)
+            continue
+        }
+        // `new Box<A, B>()`: the comma is not between two arguments.
+        if t[i].text == "<" and i > 0 and t[i - 1].kind == JavaKind.Word {
+            let end = javaTypesEnd(t, i)
+            if end > i {
+                i = end
+                continue
+            }
+        }
+        if t[i].kind == JavaKind.Mark and t[i].text == by {
+            out.add(javaPart(t, start, i))
+            start = i + 1
+        }
+        i += 1
+    }
+    if start < t.count or not out.isEmpty {
+        out.add(javaPart(t, start, t.count))
+    }
+    return out
+}
+
+// Where `mark` is in `t` outside any bracket, or -1.
+fun javaFind(t: List<JavaToken>, mark: String): Int {
+    var i = 0
+    while i < t.count {
+        if t[i].kind == JavaKind.Mark and t[i].text == mark {
+            return i
+        }
+        i = if javaOpens(t[i]) then javaClosed(t, i) else i + 1
+    }
+    return -1
+}
+
+fun javaIs(t: List<JavaToken>, at: Int, text: String): Bool = at < t.count and t[at].text == text
+
+// The text of a string literal of Java as Dovy writes it.
+fun javaString(text: String): Result<String, String> {
+    var out = StringBuilder()
+    var i = 0
+    while i < text.byteCount {
+        let b = text.__byte(i)
+        if b == 0x24 {
+            out.append("\\\$")
+        } else if b == 0x5C {
+            let e = javaByte(text, i + 1)
+            i += 1
+            if e == 0x27 {
+                out.append("'")
+            } else if e == 0x75 {
+                let end = if i + 5 < text.byteCount then i + 5 else text.byteCount
+                out.append("\\u{${text.__slice(i + 1, end)}}")
+                i = end - 1
+            } else if [0x6E, 0x74, 0x72, 0x5C, 0x22].contains(e) {
+                out.append(text.__slice(i - 1, i + 1))
+            } else if e == 0x30 {
+                out.append("\\u{0}")
+            } else if e != 0 {
+                return Err("the escape `\\${text.__slice(i, i + 1)}`")
+            }
+        } else {
+            // The bytes to the next one that is written in another way.
+            var end = i + 1
+            while end < text.byteCount and text.__byte(end) != 0x24 and text.__byte(end) != 0x5C {
+                end += 1
+            }
+            out.append(text.__slice(i, end))
+            i = end - 1
+        }
+        i += 1
+    }
+    return Ok(out.build())
+}
+
+// `getTotal` as the property it reads, `total`.
+fun javaProperty(name: String): String? {
+    if not name.startsWith("get") or not javaUpper(javaByte(name, 3)) {
+        return null
+    }
+    return asciiLower(name.__slice(3, 4)) + name.__slice(4, name.byteCount)
+}
+
+// Each line with four spaces before it.
+fun javaIndented(lines: String): String {
+    var out = StringBuilder()
+    for l in mgLines(lines) {
+        out.append("    $l\n")
+    }
+    return out.build()
+}
+
+// A number of Java without the letter of its type.
+fun javaNumber(text: String): String {
+    let hex = text.startsWith("0x") or text.startsWith("0b")
+    var end = text.byteCount
+    while end > 0 and (if hex then "Ll" else "LlfFdD").contains(text.__slice(end - 1, end)) {
+        end -= 1
+    }
+    let n = text.__slice(0, end)
+    let real =
+        not hex and end < text.byteCount and not text.endsWith("L") and not text.endsWith("l")
+    return if real and not n.contains(".") and not n.contains("e") then "$n.0" else n
+}
+
+// The name and the value of `Type name = value`.
+fun javaDeclared(t: List<JavaToken>): (String, List<JavaToken>)? {
+    let at = javaFind(t, "=")
+    if at < 2 or t[at - 1].kind != JavaKind.Word or (
+        t[at - 2].kind != JavaKind.Word and t[at - 2].text != ">"
+    ) {
+        return null
+    }
+    return (t[at - 1].text, t.drop(at + 1))
+}
+
+// `a(x).b(y)` as its calls; `null` when `t` is anything else.
+fun javaCalls(t: List<JavaToken>): List<JavaCall>? {
+    var out: List<JavaCall> = []
+    // `Matchers.is(x)`, and nothing else before the first call.
+    var i = if javaIs(t, 0, "Matchers") or javaIs(t, 0, "CoreMatchers") then 2 else 0
+    while true {
+        // `Assertions.<Order>assertThat(x)`.
+        i = javaTypesEnd(t, i)
+        if i >= t.count or t[i].kind != JavaKind.Word or not javaIs(t, i + 1, "(") {
+            return null
+        }
+        let end = javaClosed(t, i + 1)
+        out.add(JavaCall(t[i].text, javaSplit(javaInside(t, i + 1, end), ",")))
+        if end == t.count {
+            return out
+        }
+        if not javaIs(t, end, ".") {
+            return null
+        }
+        i = end + 1
+    }
+    return null
+}
+
+class JavaChecks {
+    let rules: List<JavaRule> = javaRules()
+    internal var truth = false
+    internal var junit4 = false
+    // The name under which the test gathers checks: `softly.assertThat`.
+    internal var soft: String? = null
+    internal var translated = 0
+    internal var left = 0
+    internal var others = 0
+
+    // An expression of Java in Dovy, or what in it has no plain form.
+    fun expr(t: List<JavaToken>): Result<String, String> {
+        let arrow = javaFind(t, "->")
+        if arrow >= 0 {
+            let (params, body) = function(t, arrow)?
+            let head = if params == "" then "" else " $params ->"
+            if body.contains("\n") {
+                return Ok("{$head\n${javaIndented(body)}}")
+            }
+            return Ok("{$head${if body == "" then "" else " "}$body }")
+        }
+        let asks = javaFind(t, "?")
+        if asks >= 0 {
+            let colon = asks + javaFind(t.drop(asks), ":")
+            if colon < asks {
+                return Err("a `?`")
+            }
+            return Ok(
+                "if ${expr(t.take(asks))?} then ${expr(javaPart(t, asks + 1, colon))?} else ${expr(t.drop(colon + 1))?}",
+            )
+        }
+        let named = javaFind(t, "::")
+        if named >= 0 {
+            return Ok("{ ${reference(t.take(named), t.drop(named + 1))?} }")
+        }
+        var out = StringBuilder()
+        var last = ""
+        var i = 0
+        while i < t.count {
+            let x = t[i]
+            if x.apart and last != "" and not last.endsWith("(") and not last.endsWith("[") and not last.endsWith(" ") {
+                out.append(" ")
+            }
+            let afterDot = i > 0 and t[i - 1].text == "."
+            let calls = x.kind == JavaKind.Word and javaIs(t, i + 1, "(")
+            var end = i + 1
+            var text = x.text
+            if x.kind == JavaKind.Number {
+                text = javaNumber(x.text)
+            } else if x.kind == JavaKind.Text or x.kind == JavaKind.Block {
+                let q = if x.kind == JavaKind.Text then 1 else 3
+                let quote = x.text.__slice(0, q)
+                text = "$quote${javaString(x.text.__slice(q, x.text.byteCount - q))?}$quote"
+            } else if x.kind == JavaKind.Word and x.text == "new" {
+                let done = made(t, i)?
+                text = done.0
+                end = done.1
+            } else if x.kind == JavaKind.Word and x.text == "instanceof" {
+                text = "is"
+            } else if x.kind == JavaKind.Word and x.text == "this" and javaIs(t, i + 1, ".") {
+                i += 2
+                continue
+            } else if calls {
+                end = javaClosed(t, i + 1)
+                let args = javaSplit(javaInside(t, i + 1, end), ",")
+                let property = if afterDot and args.isEmpty then javaProperty(x.text) else null
+                if property != null {
+                    text = property
+                } else if afterDot and args.isEmpty and x.text == "size" {
+                    text = "count"
+                } else if afterDot and args.isEmpty and x.text == "length" {
+                    text = "charCount()"
+                } else if not afterDot and x.text == "tuple" {
+                    text = "(${list(args)?})"
+                } else if not afterDot and x.text == "asList" {
+                    text = "[${list(args)?}]"
+                } else {
+                    text = "${x.text}(${list(args)?})"
+                }
+            } else if x.kind == JavaKind.Word and not afterDot and javaIs(t, i + 1, ".") and javaIs(t, i + 3, "(") {
+                let close = javaClosed(t, i + 3)
+                let given = known(x.text, t[i + 2].text, javaSplit(javaInside(t, i + 3, close), ","))?
+                if given != null {
+                    text = given
+                    end = close
+                }
+            } else if x.text == "." and javaIs(t, i + 1, "class") {
+                // `X.class` is `X`.
+                text = ""
+                end = i + 2
+            } else if x.kind == JavaKind.Mark {
+                text = match x.text {
+                    "&&" -> "and"
+                    "||" -> "or"
+                    "!"  -> "not "
+                    "("  -> {
+                        end = javaClosed(t, i)
+                        let inner = javaInside(t, i, end)
+                        // `(int) x`: a type in parentheses before a value.
+                        let isType = inner.all { it.kind == JavaKind.Word or [".", "<", ">"].contains(it.text) }
+                        if isType and end < t.count and (t[end].kind != JavaKind.Mark or t[end].text == "(") and not javaIs(t, end, "instanceof") {
+                            return Err("a cast")
+                        }
+                        "(${expr(inner)?})"
+                    }
+                    "["  -> {
+                        end = javaClosed(t, i)
+                        "[${expr(javaInside(t, i, end))?}]"
+                    }
+                    else -> {
+                        if not [".", "+", "-", "*", "/", "%", "<", ">", "<=", ">=", "==", "!=", ","].contains(x.text) {
+                            return Err("`${x.text}`")
+                        }
+                        x.text
+                    }
+                }
+            }
+            out.append(text)
+            last = if text == "" then last else text
+            i = end
+        }
+        return Ok(out.build())
+    }
+
+    fun list(args: List<List<JavaToken>>): Result<String, String> {
+        var out: List<String> = []
+        for a in args {
+            out.add(expr(a)?)
+        }
+        return Ok(out.join(", "))
+    }
+
+    // `new X(...)` at `i`: its text, and the place after it.
+    fun made(t: List<JavaToken>, i: Int): Result<(String, Int), String> {
+        var at = i + 1
+        var name = ""
+        while at < t.count and (t[at].kind == JavaKind.Word or t[at].text == ".") {
+            name += t[at].text
+            at += 1
+        }
+        at = javaTypesEnd(t, at)
+        if javaIs(t, at, "[") {
+            var open = at
+            while javaIs(t, open, "[") {
+                open = javaClosed(t, open)
+            }
+            if not javaIs(t, open, "{") {
+                return Err("an array made by its length")
+            }
+            let end = javaClosed(t, open)
+            return Ok(("[${list(javaSplit(javaInside(t, open, end), ","))?}]", end))
+        }
+        let end = javaClosed(t, at)
+        if javaIs(t, end, "{") {
+            return Err("an anonymous class")
+        }
+        let args = list(javaSplit(javaInside(t, at, end), ","))?
+        if args == "" {
+            if ["ArrayList", "LinkedList"].contains(name) {
+                return Ok(("[]", end))
+            }
+            if ["HashMap", "LinkedHashMap", "TreeMap"].contains(name) {
+                return Ok(("[:]", end))
+            }
+            if ["HashSet", "LinkedHashSet", "TreeSet"].contains(name) {
+                return Ok(("Set()", end))
+            }
+        }
+        return Ok(("$name($args)", end))
+    }
+
+    // The static methods of Java's library that a check's values are made with.
+    fun known(owner: String, name: String, args: List<List<JavaToken>>): Result<String?, String> {
+        let method = "$owner.$name"
+        if ["List.of", "Arrays.asList", "Collections.emptyList", "Collections.singletonList"].contains(method) {
+            return Ok("[${list(args)?}]")
+        }
+        if method == "Set.of" or method == "Collections.emptySet" {
+            return Ok(if args.isEmpty { "Set()" } else { "Set([${list(args)?}])" })
+        }
+        if method == "Map.of" or method == "Collections.emptyMap" {
+            var pairs: List<String> = []
+            var k = 0
+            while k < args.count {
+                if k + 1 == args.count {
+                    return Err("a `Map.of` with a key alone")
+                }
+                pairs.add("${expr(args[k])?}: ${expr(args[k + 1])?}")
+                k += 2
+            }
+            return Ok(if pairs.isEmpty then "[:]" else "[${pairs.join(", ")}]")
+        }
+        if method == "Optional.of" or method == "Optional.ofNullable" {
+            return Ok(list(args)?)
+        }
+        if method == "Optional.empty" {
+            return Ok("null")
+        }
+        if method == "Pattern.compile" and args.count == 1 {
+            return Ok("Regex(${list(args)?})")
+        }
+        if method == "Tuple.tuple" {
+            return Ok("(${list(args)?})")
+        }
+        let unit = match name {
+            "ofNanos"   -> "ns"
+            "ofMillis"  -> "ms"
+            "ofSeconds" -> "s"
+            "ofMinutes" -> "min"
+            "ofHours"   -> "h"
+            else        -> ""
+        }
+        if owner == "Duration" and unit != "" {
+            if args.count == 1 and args[0].count == 1 and args[0][0].kind == JavaKind.Number {
+                return Ok("${javaNumber(args[0][0].text)}$unit")
+            }
+            return Err("`Duration.$name` of a value")
+        }
+        return Ok(null)
+    }
+
+    // The parameters and the body of the function whose arrow is at `arrow`.
+    fun function(t: List<JavaToken>, arrow: Int): Result<(String, String), String> {
+        let params = if javaIs(t, 0, "(") then javaInside(t, 0, arrow) else t.take(arrow)
+        var names: List<String> = []
+        for p in javaSplit(params, ",") {
+            if p.count > 0 {
+                names.add(p[p.count - 1].text)
+            }
+        }
+        return Ok((names.join(", "), lines(t.drop(arrow + 1), ofValue = true)?))
+    }
+
+    // What a function does: its block's statements, or its value.
+    fun lines(body: List<JavaToken>, ofValue: Bool): Result<String, String> {
+        if not javaIs(body, 0, "{") {
+            return value(body)
+        }
+        return Ok((block(javaInside(body, 0, body.count))?).join("\n"))
+    }
+
+    // `X::name`, as what it does to `it`.
+    fun reference(of: List<JavaToken>, name: List<JavaToken>): Result<String, String> {
+        if name.count != 1 {
+            return Err("`::`")
+        }
+        let n = name[0].text
+        if of.count > 0 and javaUpper(of[of.count - 1].text.__byte(0)) {
+            return Ok(if n == "new" then "${of[of.count - 1].text}(it)" else "it.${javaProperty(n) ?? n}")
+        }
+        return Ok("${expr(of)?}.$n(it)")
+    }
+
+    // What a function of one value gives of `it`.
+    fun body(t: List<JavaToken>): Result<String, String> {
+        if t.count == 1 and t[0].kind == JavaKind.Text {
+            return Ok("it.${t[0].text.__slice(1, t[0].text.byteCount - 1)}")
+        }
+        let named = javaFind(t, "::")
+        if named >= 0 {
+            return reference(t.take(named), t.drop(named + 1))
+        }
+        let arrow = javaFind(t, "->")
+        if arrow < 0 {
+            return Err("a function kept in a variable")
+        }
+        let (param, body) = function(t, arrow)?
+        // The parameter is `it` there.
+        var out = StringBuilder()
+        var quoted = false
+        var i = 0
+        while i < body.byteCount {
+            var end = i
+            while end < body.byteCount and (mgWordByte(body.__byte(end)) or body.__byte(end) >= 128) {
+                end += 1
+            }
+            if end == i {
+                quoted = quoted != (body.__byte(i) == 0x22)
+                end = i + 1
+            }
+            let word = body.__slice(i, end)
+            let of = i > 0 and body.__byte(i - 1) == 0x2E
+            out.append(if word == param and not quoted and not of then "it" else word)
+            i = end
+        }
+        return Ok(out.build())
+    }
+
+    // An expression, or a check, as the body of a function.
+    fun value(t: List<JavaToken>): Result<String, String> = check(t) ?? expr(t)
+
+    // The statements of a block, which must all have a form in Dovy.
+    fun block(t: List<JavaToken>): Result<List<String>, String> {
+        var out: List<String> = []
+        for s in javaSplit(t, ";") {
+            if s.isEmpty {
+                continue
+            }
+            if ["if", "for", "while", "try", "switch", "do", "throw", "synchronized"].contains(s[0].text) {
+                return Err("`${s[0].text}` inside a function")
+            }
+            let given = if s[0].text == "return" then s.drop(1) else s
+            if javaDeclared(given) != null {
+                return Err("a variable inside a function")
+            }
+            out.add(value(given)?)
+        }
+        return Ok(out)
+    }
+
+    // The head of a block: `for (T x : xs)` as `for x in xs`, `if (a)` as
+    // `if a`, and what follows one, `else`.
+    internal fun head(t: List<JavaToken>, afterIf: Bool): String? {
+        if afterIf and javaIs(t, 0, "else") {
+            if t.count == 1 {
+                return "else"
+            }
+            let next = head(t.drop(1), false) ?? return null
+            return "else $next"
+        }
+        if t.count < 4 or not javaIs(t, 1, "(") or javaClosed(t, 1) != t.count {
+            return null
+        }
+        let inside = javaInside(t, 1, t.count)
+        if t[0].text == "if" {
+            let test = expr(inside).ok() ?? return null
+            return "if $test"
+        }
+        let colon = javaFind(inside, ":")
+        if t[0].text != "for" or colon < 2 {
+            return null
+        }
+        let over = expr(inside.drop(colon + 1)).ok() ?? return null
+        return "for ${inside[colon - 1].text} in $over"
+    }
+
+    // Another statement that is the same in Dovy: a variable, or a call.
+    // `rest` is what follows it, where the variable may be given a value.
+    internal fun plain(t: List<JavaToken>, rest: List<JavaToken>): String? {
+        let declared = javaDeclared(t)
+        if declared != null {
+            var changes = false
+            var i = 0
+            while i + 1 < rest.count {
+                if rest[i].text == declared.0 and ["=", "+=", "-=", "*=", "/=", "++", "--"].contains(rest[i + 1].text) {
+                    changes = true
+                }
+                i += 1
+            }
+            let given = expr(declared.1).ok() ?? return null
+            return "${if changes then "var" else "let"} ${declared.0} = $given"
+        }
+        if t.count < 3 or t[0].kind != JavaKind.Word or ["if", "for", "while", "switch", "synchronized", "return", "throw"].contains(t[0].text) or t[1].kind == JavaKind.Word or t[t.count - 1].text != ")" or javaFind(t, "=") >= 0 {
+            return null
+        }
+        return expr(t).ok()
+    }
+
+    // The statement `t` when it is a check: its form in Dovy, or why it has
+    // none; `null` for any other statement.
+    internal fun check(t: List<JavaToken>): Result<String, String>? {
+        let declared = javaDeclared(t)
+        if declared != null {
+            let calls = javaCalls(unqualified(declared.1)) ?? return null
+            if calls.count != 1 or not rules.any({ it.state == "let" and it.name == calls[0].name }) {
+                return null
+            }
+            return match rule("let", calls) {
+                Ok(done) -> Ok("let ${declared.0} = ${done.text}")
+                Err(e)   -> Err(e)
+            }
+        }
+        let calls = javaCalls(unqualified(t)) ?? return null
+        if not rules.any({ it.state == "start" and it.name.split("+")[0] == calls[0].name }) {
+            return null
+        }
+        return chain(calls)
+    }
+
+    // Without the class or the variable a check is called on.
+    fun unqualified(t: List<JavaToken>): List<JavaToken> {
+        if t.count > 1 and t[1].text == "." and (JAVA_CHECK_CLASSES.contains(t[0].text) or t[0].text == soft) {
+            return t.drop(2)
+        }
+        return t
+    }
+
+    fun chain(calls: List<JavaCall>): Result<String, String> {
+        var out = StringBuilder()
+        var state = "start"
+        var i = 0
+        while i < calls.count {
+            let step = rule(state, calls.drop(i))?
+            out.append(step.text)
+            i += step.used
+            if step.next != "" {
+                state = step.next
+            } else if state == "start" and i < calls.count {
+                return Err("`${calls[i].name}`")
+            }
+        }
+        return Ok(out.build())
+    }
+
+    // The first call of `calls`, or its first two, in the form its rule gives.
+    fun rule(state: String, calls: List<JavaCall>): Result<JavaStep, String> {
+        for r in rules {
+            let here = r.state == state or (r.state == "junit4" and state == "start" and junit4) or (r.state == "truth" and state == "value" and truth)
+            if not here or not r.name.startsWith(calls[0].name) {
+                continue
+            }
+            let names = r.name.split("+")
+            if calls.count < names.count {
+                continue
+            }
+            var args: List<List<JavaToken>> = []
+            var same = true
+            for (k, n) in names.indexed() {
+                same = same and n == calls[k].name
+                args.addAll(calls[k].args)
+            }
+            if not same or (r.count != "*" and r.count != "${args.count}") {
+                continue
+            }
+            var fits = true
+            for (k, a) in args.indexed() {
+                fits = fits and (k >= r.kinds.byteCount or ofKind(r.kinds.__slice(k, k + 1), a))
+            }
+            if not fits {
+                continue
+            }
+            if r.template == "!" {
+                break
+            }
+            let text = if r.template == "=" { ".${calls[0].name}(${list(args)?})" } else { filled(r.template, args)? }
+            return Ok(JavaStep(text, names.count, r.next))
+        }
+        return Err("`${calls[0].name}`")
+    }
+
+    // Whether an argument is what a letter of a rule's KINDS says.
+    fun ofKind(kind: String, a: List<JavaToken>): Bool = match kind {
+        "s"  -> a.count == 1 and (a[0].kind == JavaKind.Text or a[0].kind == JavaKind.Block)
+        "n"  -> a.count == 1 and a[0].kind == JavaKind.Number
+        "l"  -> javaFind(a, "->") >= 0 or javaFind(a, "::") >= 0
+        "m"  -> isMatcher(javaCalls(a))
+        "j"  -> a.count >= 3 and JAVA_EXCEPTIONS.contains(a[a.count - 3].text) and a[a.count - 1].text == "class"
+        else -> true
+    }
+
+    fun isMatcher(calls: List<JavaCall>?): Bool = calls != null and rules.any({ it.state == "match" and it.name == calls[0].name })
+
+    // `template` with its arguments.
+    fun filled(template: String, args: List<List<JavaToken>>): Result<String, String> {
+        var out = ""
+        var at = 0
+        while true {
+            let mark = template.__find("\$", at)
+            if mark < 0 {
+                break
+            }
+            out += template.__slice(at, mark)
+            at = mark + 1
+            if javaByte(template, at) == 0x7B {
+                out += "\$"
+                continue
+            }
+            let paren = javaByte(template, at) == 0x28
+            at += if paren then 1 else 0
+            var what = " "
+            if javaUpper(javaByte(template, at)) {
+                what = template.__slice(at, at + 1)
+                at += 1
+            }
+            var first = 0
+            if javaDigit(javaByte(template, at)) {
+                first = template.__byte(at) - 0x31
+                at += 1
+            }
+            let several = javaByte(template, at) == 0x2A
+            at += (if several then 1 else 0) + (if paren then 1 else 0)
+            if first > args.count or (not several and first == args.count) {
+                return Err("a call with other arguments")
+            }
+            var parts: List<String> = []
+            for a in if several then args.drop(first) else [args[first]] {
+                parts.add(part(what, paren, a)?)
+            }
+            let joined = parts.join(if what == "S" then "\n" else if what == "M" then "" else ", ")
+            if what == "B" and parts.count > 1 {
+                out += "($joined)"
+            } else if what == "S" {
+                // The checks of `softly`, one a line.
+                out = "${mgTrimEnd(out)}\n${javaIndented(joined)}"
+                while mgBlank(javaByte(template, at)) {
+                    at += 1
+                }
+            } else {
+                out += joined
+            }
+        }
+        return Ok(out + template.__slice(at, template.byteCount))
+    }
+
+    // One argument, in the form a letter of the template asks for.
+    fun part(what: String, paren: Bool, a: List<JavaToken>): Result<String, String> {
+        if what == "T" or what == "N" {
+            var i = a.count - 1
+            while i >= 0 and (a[i].kind != JavaKind.Word or a[i].text == "class") {
+                i -= 1
+            }
+            if i < 0 {
+                return Err("a class kept in a variable")
+            }
+            return Ok(if what == "N" then "\"${a[i].text}\"" else a[i].text)
+        }
+        if what == "W" {
+            let c = javaCalls(a)
+            if c != null and c.count == 1 and (c[0].name == "within" or c[0].name == "offset") and c[0].args.count == 1 {
+                return expr(c[0].args[0])
+            }
+            return Err("a tolerance other than `within`")
+        }
+        if what == "M" or what == "O" {
+            return matcher(a, if what == "O" then "not" else "match")
+        }
+        if what == "R" {
+            return Ok("Regex(${expr(a)?})")
+        }
+        if what == "B" {
+            return body(a)
+        }
+        if what == "S" {
+            let arrow = javaFind(a, "->")
+            if arrow < 0 {
+                return Err("a function kept in a variable")
+            }
+            let outer = soft
+            soft = null
+            for x in a.take(arrow) {
+                if x.kind == JavaKind.Word and soft == null {
+                    soft = x.text
+                }
+            }
+            let done = lines(a.drop(arrow + 1), ofValue = false)
+            soft = outer
+            return done
+        }
+        let text = expr(a)?
+        let joined = ["==", "!=", "<", ">", "<=", ">=", "&&", "||", "?", "!"].any { javaFind(a, it) >= 0 } or a.any { it.text == "instanceof" }
+        return Ok(if paren and joined then "($text)" else text)
+    }
+
+    // The checks of the matcher `t`, or of a value to be equal to.
+    fun matcher(t: List<JavaToken>, state: String): Result<String, String> {
+        let c = javaCalls(t)
+        if c != null and isMatcher(c) {
+            return if c.count == 1 then Ok((rule(state, c)?).text) else Err("`${c[c.count - 1].name}`")
+        }
+        return if state == "match" then Ok(".isEqualTo(${expr(t)?})") else Err("a matcher kept in a variable")
+    }
+}
+
+// The annotations of a declaration: each name, and its arguments.
+fun javaAnnotations(head: List<JavaToken>): List<JavaCall> {
+    var out: List<JavaCall> = []
+    for (i, x) in head.indexed() {
+        if x.text == "@" and i + 1 < head.count {
+            let args = if javaIs(head, i + 2, "(") then javaSplit(javaInside(head, i + 2, javaClosed(head, i + 2)), ",") else []
+            out.add(JavaCall(head[i + 1].text, args))
+        }
+    }
+    return out
+}
+
+// The text of `@DisplayName("...")`.
+fun javaNamed(all: List<JavaCall>): String? {
+    for a in all {
+        if a.name == "DisplayName" and a.args.count > 0 {
+            let x = a.args[0]
+            return if x.count == 1 and x[0].kind == JavaKind.Text then javaString(x[0].text.__slice(1, x[0].text.byteCount - 1)).ok() else null
+        }
+    }
+    return null
+}
+
+// The files' tests, as they are written.
+class JavaTests(source: String, sums: JavaChecks) {
+    internal var out = StringBuilder()
+
+    // The source of `t`, as one line.
+    fun shown(t: List<JavaToken>): String {
+        if t.isEmpty {
+            return ""
+        }
+        let last = t[t.count - 1]
+        var words: List<String> = []
+        var start = t[0].at
+        let end = last.at + last.text.byteCount
+        var i = start
+        while i <= end {
+            if i == end or mgBlank(source.__byte(i)) {
+                if i > start {
+                    words.add(source.__slice(start, i))
+                }
+                start = i + 1
+            }
+            i += 1
+        }
+        return words.join(" ")
+    }
+
+    // The tests among the members of a class, and of the classes in it.
+    internal fun members(t: List<JavaToken>, within: String) {
+        var i = 0
+        var start = 0
+        while i < t.count {
+            let x = t[i].text
+            if x == ";" {
+                if i > start and t[start].text != "import" and t[start].text != "package" {
+                    out.append("\n// ${t[start].line}: ${shown(javaPart(t, start, i))};\n")
+                    sums.others += 1
+                }
+                start = i + 1
+            } else if x == "(" {
+                // An annotation's arguments, or a method's parameters.
+                i = javaClosed(t, i)
+                continue
+            } else if x == "{" {
+                let end = javaClosed(t, i)
+                let head = javaPart(t, start, i)
+                let inside = javaInside(t, i, end)
+                // The values of an array.
+                if i > start and ["=", ",", "]"].contains(t[i - 1].text) {
+                    i = end
+                    continue
+                }
+                var kind = 0
+                while kind < head.count and (not ["class", "interface", "enum", "record"].contains(head[kind].text) or (kind > 0 and head[kind - 1].text == ".")) {
+                    kind += 1
+                }
+                if kind < head.count {
+                    let name = if kind + 1 < head.count then head[kind + 1].text else ""
+                    let title = javaNamed(javaAnnotations(head)) ?? name
+                    let nested = head.any { it.text == "Nested" }
+                    members(inside, if not nested then "" else if within == "" then title else "$within $title")
+                } else {
+                    var open = 0
+                    while open < head.count and head[open].text != "(" {
+                        open += 1
+                    }
+                    if open < head.count {
+                        method(head, open, inside, within)
+                    }
+                }
+                i = end
+                start = end
+                continue
+            }
+            i += 1
+        }
+    }
+
+    fun method(head: List<JavaToken>, first: Int, inside: List<JavaToken>, within: String) {
+        let all = javaAnnotations(head)
+        // The parameters' parenthesis follows the last word before it that no
+        // annotation takes.
+        var open = first
+        while open >= 2 and head[open - 2].text == "@" {
+            open = javaClosed(head, open)
+            while open < head.count and head[open].text != "(" {
+                open += 1
+            }
+            if open == head.count {
+                return
+            }
+        }
+        if open == 0 {
+            return
+        }
+        let name = head[open - 1].text
+        if not all.any({ ["Test", "ParameterizedTest", "RepeatedTest"].contains(it.name) }) {
+            out.append("\n// ${head[open - 1].line}: `$name` is not a test\n")
+            sums.others += 1
+            return
+        }
+        let title = javaNamed(all) ?? name
+        out.append("\n")
+        for a in all {
+            var text: String? = null
+            for x in a.args {
+                for w in x {
+                    if w.kind == JavaKind.Text {
+                        text = w.text
+                    }
+                }
+            }
+            if a.name == "Disabled" or a.name == "Ignore" {
+                out.append(if text != null then "@Ignore($text)\n" else "@Ignore\n")
+            } else if a.name == "Tag" and text != null {
+                out.append("@Tag($text)\n")
+            } else if a.name != "DisplayName" and not (a.name == "Test" and a.args.isEmpty) {
+                out.append("// @${a.name}(${a.args.map { shown(it) }.join(", ")}) is left\n")
+            }
+        }
+        for (i, x) in inside.indexed() {
+            if x.text == "SoftAssertions" and i >= 3 and inside[i - 1].text == "new" and inside[i - 2].text == "=" and sums.soft == null {
+                sums.soft = inside[i - 3].text
+                out.append("@Softly\n")
+            }
+        }
+        out.append("test \"${if within == "" then title else "$within $title"}\" {\n")
+        statements(inside, "    ")
+        out.append("}\n")
+        sums.soft = null
+    }
+
+    fun statements(t: List<JavaToken>, indent: String) {
+        var i = 0
+        var afterIf = false
+        while i < t.count {
+            // To the `;`, or the `{` of a statement that holds others.
+            var end = i
+            while end < t.count and not [";", "{", "}"].contains(t[end].text) {
+                let open = t[end].text
+                end = if open == "(" or open == "[" then javaClosed(t, end) else end + 1
+                // The values of an array.
+                if (open == "[" or open == "=") and javaIs(t, end, "{") {
+                    end = javaClosed(t, end)
+                }
+                // A function's block belongs to its statement.
+                if javaIs(t, end, "->") and javaIs(t, end + 1, "{") {
+                    end = javaClosed(t, end + 1)
+                }
+            }
+            let s = javaPart(t, i, end)
+            let line = t[i].line
+            if javaIs(t, end, "{") {
+                let close = javaClosed(t, end)
+                let inside = javaInside(t, end, close)
+                i = close
+                let head = sums.head(s, afterIf)
+                if head != null {
+                    out.append("${if head.startsWith("else") then " " else indent}$head {\n")
+                    statements(inside, "$indent    ")
+                    // An `else` follows on the same line.
+                    afterIf = head.contains("if ")
+                    let goes = afterIf and i < t.count and t[i].text == "else" and elseHolds(t, i)
+                    out.append(if goes then "$indent}" else "$indent}\n")
+                    continue
+                }
+                afterIf = false
+                let text = shown(s)
+                out.append("$indent// $line: ${if text == "" then "" else "$text "}{\n")
+                sums.others += 1
+                statements(inside, indent)
+                out.append("$indent// ${t[close - 1].line}: }\n")
+                continue
+            }
+            i = end + 1
+            afterIf = false
+            // What `@Softly` does.
+            let soft = sums.soft
+            let declared = javaDeclared(s)
+            let gathers = soft != null and ((javaIs(s, 0, soft) and javaIs(s, 2, "assertAll")) or (declared != null and declared.0 == soft))
+            if s.isEmpty or gathers {
+                continue
+            }
+            match sums.check(s) {
+                Ok(text) -> {
+                    sums.translated += 1
+                    for l in mgLines(text) {
+                        out.append("$indent$l\n")
+                    }
+                }
+                Err(why) -> {
+                    sums.left += 1
+                    out.append("$indent// $line, no form for $why: ${shown(s)};\n")
+                }
+                null     -> {
+                    let text = sums.plain(s, t.drop(i))
+                    if text != null {
+                        out.append("$indent${text.replace("\n", "\n$indent")}\n")
+                    } else {
+                        sums.others += 1
+                        out.append("$indent// $line: ${shown(s)};\n")
+                    }
+                }
+            }
+        }
+    }
+
+    // Whether the `else` at `i` has a head that is written in Dovy.
+    fun elseHolds(t: List<JavaToken>, i: Int): Bool {
+        var end = i
+        while end < t.count and t[end].text != "{" and t[end].text != ";" {
+            end = if javaOpens(t[end]) then javaClosed(t, end) else end + 1
+        }
+        return javaIs(t, end, "{") and sums.head(javaPart(t, i, end), true) != null
+    }
+}
+
+// The files, each its path and its text, as Dovy tests, and what was done.
+internal fun javaTranslated(files: List<(String, String)>): (String, String) {
+    let sums = JavaChecks()
+    var texts: List<String> = []
+    for f in files {
+        let (path, source) = f
+        sums.truth = source.contains("com.google.common.truth")
+        sums.junit4 = source.contains("org.junit.Assert") or source.contains("junit.framework")
+        let file = JavaTests(source, sums)
+        file.out.append("// The checks of $path, by `dovy migrate checks`: what is left to translate is in\n// comments, with its line there.\n")
+        file.members(javaTokens(source), "")
+        texts.add(file.out.build())
+    }
+    let all = sums.translated + sums.left
+    return (
+        texts.join("\n"),
+        "${sums.translated} of $all check${if all == 1 then "" else "s"} translated; ${sums.others} other statement${if sums.others == 1 then "" else "s"} left in comments",
+    )
+}

@@ -6,7 +6,7 @@
 # fibers. A `sql.Driver`.
 [package]
 name = "mysql"
-version = "0.2.0"
+version = "0.2.1"
 dovy = ">=0.5.4"
 description = "MySQL and MariaDB driver for std/sql"
 keywords = ["database", "mysql", "mariadb", "sql", "driver"]
@@ -15,3 +15,11 @@ license = "MIT OR Apache-2.0"
 # `datasource.migrate` applies the pending migrations.
 [dependencies]
 migrate = { path = "../migrate" }
+
+# `import py "pymysql"` and `import py "MySQLdb"` over this driver
+# (chapter 15.10).
+[provides]
+python = [
+    { package = "pymysql", facade = "compat" },
+    { package = "mysqlclient", module = "MySQLdb", facade = "compat" },
+]

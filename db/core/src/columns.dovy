@@ -53,6 +53,20 @@ pub trait TableFunction {
     fun functionName(): String
     fun functionColumns(): List<Column>
     fun functionRows(catalog: Catalog, kv: any Kv, args: List<Datum>): Result<List<List<Datum>>, DbError>
+
+    // The objects of the catalog it reads when it is given `args`: a user
+    // needs the right to read each (db/docs/user-rights.md). Null when it
+    // does not say, and then only a superuser may call it.
+    fun functionReads(args: List<Datum>): List<String>? = null
+}
+
+// The object the argument `i` names, for `functionReads`.
+pub fun argObject(args: List<Datum>, i: Int): List<String> = if i >= args.count { [] } else {
+    match args[i] {
+        Datum.S(v) -> [v]
+        Datum.I(v) -> ["$v"]
+        else -> []
+    }
 }
 
 internal fun argError(function: String, detail: String): DbError =
@@ -1443,6 +1457,20 @@ pub shared class Table(pub name: String, pub columns: List<Column>, pub storage:
         if pushed != null {
             return pushed
         }
+        // It may run where a failure would end more than this query: in the
+        // engine of the database, or for another node.
+        return match catchFailure({ self.fold(kv, query, ranges) }) {
+            Ok(r) -> r
+            Err(e) -> {
+                if e.message == "cancelled" {
+                    __raise(e)
+                }
+                Err(if e.message == "integer overflow" { DbError(DbErrorKind.Schema, "bigint out of range", "22003") } else { DbError(DbErrorKind.Schema, "internal error: ${e.message}", "XX000") })
+            }
+        }
+    }
+
+    internal fun fold(kv: any Kv, query: AggQuery, ranges: List<Range>): Result<List<AggGroup>, DbError> {
         var needed = List<Int>()
         for c in 0..<columns.count {
             if query.groupBy.contains(c) or query.specs.any({ it.kind != AggKind.CountAll and it.column == c }) {

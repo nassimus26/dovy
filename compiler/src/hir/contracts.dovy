@@ -1132,6 +1132,9 @@ extend Collector {
             scope = outer
             if not clauses.isEmpty {
                 program.contracts[u.func] = clauses
+                if program.funcs[u.func].kind != FuncKind.Member and self.calledByCode(u.file, u.tree, u.decl) {
+                    program.called.add(u.func)
+                }
             }
         }
     }
@@ -1304,16 +1307,19 @@ extend Collector {
         let file = u.file
         let tree = u.tree
         var out: List<Clause> = []
-        let a = if isForeignDecl(tree, u.decl) then -1 else self.changesCalls(file, tree, u.decl)
         for node in tree.nodes(u.decl) {
             if tree.kinds[node] != Kind.CONTRACT {
                 continue
             }
             let ensures = tree.token(node, Kind.ENSURES_KW) >= 0
-            if not u.checked or a >= 0 {
+            if not u.checked {
                 let word = if ensures then "ensures" else "requires"
-                let what = if a >= 0 then "`$word` is not checked yet on a function with `@${annotationName(tree, a)}`" else "`$word` is checked for now only on a function with a body that the program calls"
-                problem(file, tree, node, what, "write `require(...)` in the body (32.16)")
+                problem(file, tree, node, "`$word` is checked for now only on a function with a body that the program calls", "write `require(...)` in the body (32.16)")
+                return []
+            }
+            let a = if ensures then -1 else unasked(tree, u.decl)
+            if a >= 0 {
+                problem(file, tree, node, "`@${annotationName(tree, a)}` leaves nothing that can meet a `requires`", "the program does not call this function: test what it needs in its body")
                 return []
             }
             if not ensures and showsItself(u) {

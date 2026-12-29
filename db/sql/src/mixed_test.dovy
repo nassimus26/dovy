@@ -98,3 +98,27 @@ test "time series joined with tables, and table functions refuse bad arguments" 
     assert code(s, "select * from graph_neighbours('social', 'ada', 'knows', 'up')") == "22023"
     assert code(s, "select * from geo_within('stores', 48.0, 2.0, 1000) for update") == "0A000"
 }
+
+test "the functions of the other models read what the role may read" {
+    let s = mixedSession("mixed-rights")
+    let calls = [("products_v", "select id from vector_search('products_v', '[1, 0, 0]', 2)"), ("stores", "select id from geo_within('stores', 48.8606, 2.3376, 5000)"),
+        ("stores", "select id from geo_nearest('stores', 45.0, 5.0, 1)"), ("zones", "select id from shapes_containing('zones', 48.86, 2.34)"),
+        ("zones", "select count(*) from shapes_in_box('zones', 48.0, 2.0, 49.0, 3.0)"), ("social", "select m.path from graph_match('social', 'ada', 'knows>') m"),
+        ("social", "select id from graph_neighbours('social', 'ada', 'knows')"), ("metrics", "select count(*) from series_range('metrics', 'sales.p1', 0, 50)"),
+        ("metrics", "select value from series_buckets('metrics', 'sales.p3', 0, 99, 50, 'sum')")]
+    ok(s, "create role reader")
+    ok(s, "set role reader")
+    for (_, text) in calls {
+        assert code(s, text) == "42501", text
+    }
+    assert code(s, "select p.name from vector_search('products_v', \$1, 4) v join products p on p.id = v.id") == "42501"
+    ok(s, "reset role")
+    for (name, _) in calls {
+        ok(s, "grant select on $name to reader")
+    }
+    ok(s, "set role reader")
+    for (_, text) in calls {
+        ok(s, text)
+    }
+    assert code(s, "select p.name from vector_search('products_v', '[1, 0, 0]', 4) v join products p on p.id = v.id") == "42501"
+}

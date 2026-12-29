@@ -15,11 +15,6 @@ use crate::{AdtId, Annotated, FieldDef, FuncId, Param, Ty};
 const VERBS: [(&str, &str); 5] =
     [("Get", "GET"), ("Post", "POST"), ("Put", "PUT"), ("Patch", "PATCH"), ("Delete", "DELETE")];
 
-/// Whether `name` is an annotation that makes a route.
-pub(crate) fn is_verb(name: &str) -> bool {
-    VERBS.iter().any(|(v, _)| *v == name)
-}
-
 /// The text of a string argument of an annotation, read from its source.
 pub(crate) fn string_arg(cx: &Cx, owner: Annotated, name: &str) -> Option<String> {
     let u = cx.hir.builtin_on(owner, name)?;
@@ -667,7 +662,13 @@ fn route_text(web: &str, name: &str, lines: &[String]) -> String {
 
 // ------------------------------------------------------------- clients
 
+/// The annotation `name` on `node`, written there or brought by a composed
+/// one.
 pub(crate) fn annotation_named(node: &dovy_syntax::SyntaxNode, name: &str) -> Option<dovy_syntax::SyntaxNode> {
+    written_annotation(node, name).or_else(|| crate::brought::annotation(node, name).map(|(a, _)| a))
+}
+
+pub(crate) fn written_annotation(node: &dovy_syntax::SyntaxNode, name: &str) -> Option<dovy_syntax::SyntaxNode> {
     use dovy_syntax::SyntaxKind::*;
     node.children()
         .filter(|n| n.kind() == ANNOTATION)

@@ -232,6 +232,9 @@ pub(crate) fn collect(cx: &mut Cx) {
     check_c_structs(cx);
     for i in 0..cx.hir.funcs.len() {
         let Source::Fun { file, node } = &cx.sources[i] else { continue };
+        if !node.children().any(|n| n.kind() == ANNOTATION) {
+            continue;
+        }
         // In a Python extension module, `@Export` exports to Python, and
         // the generated glue's `__py` wrappers to C (15.3).
         let short = cx.hir.funcs[i].name.rsplit('.').next().unwrap_or("");

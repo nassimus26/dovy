@@ -27,25 +27,29 @@
 //! there, and one retired inside an operation leaves the round to its end.
 
 use crate::{fiber, pool, record, sys};
-use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering, compiler_fence};
 
 const SLOTS: usize = 1024;
 /// Retired blocks a slot keeps before it tries to advance the epoch.
 const BATCH: usize = 64;
 
+/// What a thread keeps here, on a cache line of its own. All but `state`
+/// and `claimed` is touched by the thread alone: its nesting and its
+/// retired blocks, as `(block, epoch, number)` in a growable array; the
+/// number is the block's in a recorded run (chapter 33.4), else 0.
+///
+/// The release backend enters and leaves an operation inline on x86-64
+/// Linux (`dovy.epoch.enter` and `dovy.epoch.leave`): it reads `depth` and
+/// `due` as one word, and `state` after them.
+#[repr(C, align(64))]
 struct Slot {
+    /// How many operations are nested in the first one.
+    depth: u32,
+    /// 1 when a round of releases waits for the end of the operation.
+    due: u32,
     /// `epoch << 1 | 1` while the thread is inside an operation, else 0.
     state: AtomicU64,
     claimed: AtomicBool,
-}
-
-/// What only the slot's thread touches: its nesting and its retired
-/// blocks, as `(block, epoch, number)` in a growable array; the number is
-/// the block's in a recorded run (chapter 33.4), else 0.
-struct Local {
-    depth: u32,
-    /// A round of releases waits for the end of the operation.
-    due: bool,
     /// How many blocks were left by the last round: the next comes `BATCH`
     /// blocks later.
     left: usize,
@@ -54,50 +58,71 @@ struct Local {
     cap: usize,
 }
 
+/// The global epoch, read by compiled code too.
+#[unsafe(export_name = "dovy_rt_epoch")]
 static EPOCH: AtomicU64 = AtomicU64::new(1);
-static STATES: [Slot; SLOTS] = [const { Slot { state: AtomicU64::new(0), claimed: AtomicBool::new(false) } }; SLOTS];
-static mut LOCALS: [Local; SLOTS] =
-    [const { Local { depth: 0, due: false, left: 0, retired: core::ptr::null_mut(), len: 0, cap: 0 } }; SLOTS];
-/// The thread-local key holding this thread's slot number plus one, made
-/// by the first thread that needs it: 0 not yet, 1 being made, 2 made.
-static KEY_STATE: AtomicUsize = AtomicUsize::new(0);
-static mut KEY: usize = 0;
+static mut ALL: [Slot; SLOTS] = [const {
+    Slot {
+        depth: 0,
+        due: 0,
+        claimed: AtomicBool::new(false),
+        state: AtomicU64::new(0),
+        left: 0,
+        retired: core::ptr::null_mut(),
+        len: 0,
+        cap: 0,
+    }
+}; SLOTS];
 /// How many slots have been claimed.
 static USED: AtomicUsize = AtomicUsize::new(0);
+/// Whether [`advance`] can have every running thread pass a full barrier,
+/// so that entering an operation needs none: 0 not asked yet, 1 no, 2 yes.
+/// Read by compiled code too, once the thread has a slot.
+#[unsafe(export_name = "dovy_rt_epoch_barrier")]
+static BARRIER: AtomicU8 = AtomicU8::new(0);
+
+/// Slot `i`, whose first fields only its thread may touch.
+fn numbered(i: usize) -> *mut Slot {
+    // SAFETY: `i` is below `SLOTS`.
+    unsafe { (&raw mut ALL).cast::<Slot>().add(i) }
+}
 
 /// This thread's slot.
-fn slot() -> usize {
-    if KEY_STATE.load(Ordering::Acquire) != 2 {
-        if KEY_STATE.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire).is_ok() {
-            // SAFETY: only this thread writes `KEY`, before publishing it.
-            unsafe { KEY = sys::tls_new() };
-            KEY_STATE.store(2, Ordering::Release);
-        } else {
-            while KEY_STATE.load(Ordering::Acquire) != 2 {
-                core::hint::spin_loop();
-            }
-        }
+#[inline(always)]
+fn own() -> *mut Slot {
+    let l = sys::epoch_get().cast::<Slot>();
+    if l.is_null() { claim() } else { l }
+}
+
+/// Before the program has a second thread: asked for later, the system
+/// stops the thread that asks for some milliseconds.
+pub fn prepare() {
+    if BARRIER.load(Ordering::Acquire) == 0 {
+        BARRIER.store(if sys::barrier_ready() { 2 } else { 1 }, Ordering::Release);
     }
-    // SAFETY: `KEY` is set once the state is 2.
-    let key = unsafe { KEY };
-    let v = sys::tls_get(key) as usize;
-    if v != 0 {
-        return v - 1;
-    }
-    for (i, s) in STATES.iter().enumerate() {
-        if s.claimed.compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed).is_ok() {
+}
+
+#[cold]
+#[inline(never)]
+fn claim() -> *mut Slot {
+    prepare();
+    for i in 0..SLOTS {
+        let l = numbered(i);
+        // SAFETY: an atomic field of a static.
+        let claimed = unsafe { &(*l).claimed };
+        if claimed.compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed).is_ok() {
             USED.fetch_max(i + 1, Ordering::AcqRel);
-            sys::tls_set(key, (i + 1) as *mut u8);
-            return i;
+            sys::epoch_set(l.cast());
+            return l;
         }
     }
     sys::write_stderr(b"failure: more than 1024 threads used the concurrent collections\n");
     sys::exit(crate::FAILURE_STATUS)
 }
 
-fn local(i: usize) -> *mut Local {
-    // SAFETY: slot `i` belongs to this thread.
-    unsafe { (&raw mut LOCALS).cast::<Local>().add(i) }
+/// The number of this thread's slot.
+fn slot() -> usize {
+    (own() as usize - (&raw const ALL) as usize) / core::mem::size_of::<Slot>()
 }
 
 /// The address of element `index` of the `List<Int>` whose block is
@@ -220,27 +245,37 @@ pub extern "C" fn dovy_rt_epoch_enter() {
         fiber::depth(fiber::EPOCHS, 1);
         return;
     }
-    let i = slot();
-    let l = local(i);
+    let l = own();
     // SAFETY: this thread's own slot.
     unsafe {
-        (*l).depth += 1;
-        if (*l).depth > 1 {
+        let state = &(*l).state;
+        if state.load(Ordering::Relaxed) != 0 {
+            (*l).depth += 1;
             return;
         }
-    }
-    // With one thread nothing else can advance the epoch or release a
-    // block meanwhile, so the slot needs no fence; the first thread
-    // started clears `SOLO` from this thread, before it runs.
-    if crate::SOLO.load(Ordering::Relaxed) {
-        STATES[i].state.store(EPOCH.load(Ordering::Relaxed) << 1 | 1, Ordering::Relaxed);
-        return;
-    }
-    loop {
-        let e = EPOCH.load(Ordering::SeqCst);
-        STATES[i].state.store(e << 1 | 1, Ordering::SeqCst);
-        if EPOCH.load(Ordering::SeqCst) == e {
+        // With one thread nothing else can advance the epoch or release a
+        // block meanwhile, so the slot needs no fence; the first thread
+        // started clears `SOLO` from this thread, before it runs.
+        if crate::SOLO.load(Ordering::Relaxed) {
+            state.store(EPOCH.load(Ordering::Relaxed) << 1 | 1, Ordering::Relaxed);
             return;
+        }
+        // What the operation reads must come after the slot is seen busy.
+        // Where `advance` has every thread pass a barrier before it looks,
+        // the compiler's order is enough: a slot it does not see busy then
+        // belongs to an operation that reads what was unlinked before.
+        let light = BARRIER.load(Ordering::Relaxed) == 2;
+        loop {
+            let e = EPOCH.load(Ordering::SeqCst);
+            if light {
+                state.store(e << 1 | 1, Ordering::Relaxed);
+                compiler_fence(Ordering::SeqCst);
+            } else {
+                state.store(e << 1 | 1, Ordering::SeqCst);
+            }
+            if EPOCH.load(Ordering::SeqCst) == e {
+                return;
+            }
         }
     }
 }
@@ -253,19 +288,19 @@ pub extern "C" fn dovy_rt_epoch_leave() {
         }
         return;
     }
-    let i = slot();
-    let l = local(i);
+    let l = own();
     // SAFETY: this thread's own slot.
     unsafe {
-        (*l).depth -= 1;
-        if (*l).depth == 0 {
-            // Release is enough: what the operation read happens before
-            // `advance` sees the slot free, and so before any release.
-            STATES[i].state.store(0, Ordering::Release);
-            if (*l).due {
-                (*l).due = false;
-                ease();
-            }
+        if (*l).depth != 0 {
+            (*l).depth -= 1;
+            return;
+        }
+        // Release is enough: what the operation read happens before
+        // `advance` sees the slot free, and so before any release.
+        (*l).state.store(0, Ordering::Release);
+        if (*l).due != 0 {
+            (*l).due = 0;
+            ease();
         }
     }
 }
@@ -279,7 +314,7 @@ fn ease() {
         settle();
     } else if !record::replaying() {
         // SAFETY: this thread's own slot.
-        unsafe { (*local(slot())).due = true };
+        unsafe { (*own()).due = 1 };
     }
 }
 
@@ -304,7 +339,7 @@ fn settle() {
         }
         return;
     }
-    let l = local(slot());
+    let l = own();
     // SAFETY: this thread's own slot; a release may retire more, or park
     // the fiber, which goes on on another thread, so the slot is looked up
     // again after it.
@@ -312,7 +347,7 @@ fn settle() {
         (*l).left = (*l).len;
         advance();
         reclaim(EPOCH.load(Ordering::SeqCst));
-        let l = local(slot());
+        let l = own();
         (*l).left = (*l).len;
     }
 }
@@ -324,13 +359,9 @@ pub(crate) fn inside() -> bool {
     if record::replaying() {
         return fiber::depth(fiber::EPOCHS, 0) != 0;
     }
-    if KEY_STATE.load(Ordering::Acquire) != 2 {
-        return false;
-    }
-    // SAFETY: `KEY` is set once the state is 2.
-    let v = sys::tls_get(unsafe { KEY }) as usize;
+    let l = sys::epoch_get().cast::<Slot>();
     // SAFETY: this thread's own slot.
-    v != 0 && unsafe { (*local(v - 1)).depth != 0 }
+    !l.is_null() && unsafe { (*l).state.load(Ordering::Relaxed) != 0 }
 }
 
 /// Release the word's block once no operation that might hold it is left.
@@ -366,7 +397,7 @@ pub(crate) unsafe fn retire(w: i64) {
         ease();
         return;
     }
-    let l = local(slot());
+    let l = own();
     // SAFETY: this thread's own slot and array.
     unsafe {
         if (*l).len == (*l).cap {
@@ -391,9 +422,13 @@ pub(crate) unsafe fn retire(w: i64) {
 /// Move the epoch on if every busy thread has seen the current one.
 fn advance() {
     let e = EPOCH.load(Ordering::SeqCst);
+    if BARRIER.load(Ordering::Relaxed) == 2 && !crate::SOLO.load(Ordering::Relaxed) {
+        sys::barrier();
+    }
     let used = USED.load(Ordering::Acquire);
-    for s in &STATES[..used] {
-        let st = s.state.load(Ordering::SeqCst);
+    for i in 0..used {
+        // SAFETY: an atomic field of a static.
+        let st = unsafe { (*numbered(i)).state.load(Ordering::SeqCst) };
         if st & 1 != 0 && st >> 1 != e {
             return;
         }
@@ -419,7 +454,7 @@ unsafe fn reclaim(now: u64) {
         let mut n = 0;
         // A `close()` that waited may have gone on on another thread: what
         // is left on the first one's array is for that thread.
-        let l = local(slot());
+        let l = own();
         // SAFETY: guaranteed by the caller.
         unsafe {
             let mut keep = 0;
@@ -523,7 +558,7 @@ pub(crate) fn flush() -> bool {
     // SAFETY: no other thread runs operations now; the arrays came from
     // `pool::alloc`, and so does the one they are copied to.
     unsafe {
-        let count: usize = (0..used).map(|i| (*local(i)).len).sum();
+        let count: usize = (0..used).map(|i| (*numbered(i)).len).sum();
         let all: *mut [u64; 3] = if count == 0 { core::ptr::null_mut() } else { pool::alloc(count * 24).cast() };
         if all.is_null() && count > 0 {
             sys::write_stderr(b"failure: out of memory\n");
@@ -531,7 +566,7 @@ pub(crate) fn flush() -> bool {
         }
         let mut n = 0;
         for i in 0..used {
-            let l = local(i);
+            let l = numbered(i);
             if !(*l).retired.is_null() {
                 core::ptr::copy_nonoverlapping((*l).retired, all.add(n), (*l).len);
                 n += (*l).len;
@@ -570,7 +605,7 @@ pub(crate) fn left() -> bool {
         return unsafe { (0..KEPT_LEN).any(|at| *KEPT.add(at) != 0) };
     }
     // SAFETY: no other thread runs operations now.
-    (0..USED.load(Ordering::Acquire)).any(|i| unsafe { (*local(i)).len != 0 })
+    (0..USED.load(Ordering::Acquire)).any(|i| unsafe { (*numbered(i)).len != 0 })
 }
 
 /// Replaying: what [`flush`] released in the recording, or else what the

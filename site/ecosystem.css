@@ -65,9 +65,9 @@ a.poc-tile:hover { text-decoration: none; transform: translateY(-3px); border-co
 .poc-hero .lead { margin: 0 auto; max-width: 760px; }
 .poc-hero .poc-chips { justify-content: center; margin-top: 26px; font-size: 1rem; }
 .poc-hero .poc-chip { padding: 7px 15px; }
-.poc-overall { display: inline-flex; align-items: center; gap: 14px; margin-top: 26px; padding: 10px 18px; border-radius: 999px;
+.poc-overall { box-sizing: border-box; max-width: 100%; display: inline-flex; align-items: center; gap: 14px; margin-top: 26px; padding: 10px 18px; border-radius: 999px;
   background: var(--surface); border: 1px solid var(--line); font-size: .9rem; color: var(--ink-2); }
-.poc-overall .track { width: 160px; height: 8px; border-radius: 99px; background: var(--line); overflow: hidden; }
+.poc-overall .track { flex: 0 1 160px; min-width: 40px; width: 160px; height: 8px; border-radius: 99px; background: var(--line); overflow: hidden; }
 .poc-overall .track i { display: block; height: 100%; background: var(--cyan-deep); }
 .poc-overall b { color: var(--ink); }
 
@@ -206,3 +206,41 @@ a.poc-tile:hover { text-decoration: none; transform: translateY(-3px); border-co
 /* genta.html, laid out like the home page */
 .genta-name { display: flex; align-items: center; gap: 14px; margin: 0 0 12px; font-size: 1.5rem; font-weight: 800; }
 .genta h3.sub { margin: 32px 0 14px; }
+
+/* The packages of the registry (tools/packages_page.py): cards on
+   ecosystem.html, a compact list under the product cards of index.html. */
+.packages { padding: 64px 0; border-top: 1px solid var(--line); }
+.packages h3.sub { margin: 30px 0 0; font-size: 1.1rem; scroll-margin-top: 90px; }
+.pkgs { list-style: none; margin: 12px 0 0; padding: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+@media (max-width: 1000px) { .pkgs { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 640px) { .pkgs { grid-template-columns: 1fr; } }
+.packages .pkgs li { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: auto 1fr auto; align-items: center; gap: 6px 12px; margin: 0;
+  background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; scroll-margin-top: 90px; }
+.pkgs li:target { border-color: var(--cyan-deep); box-shadow: 0 0 0 1px var(--cyan-deep); }
+.pkgs .pkg-v { justify-self: end; font-size: .78rem; color: var(--ink-2); }
+.pkgs p { grid-column: 1 / -1; align-self: start; margin: 0; font-size: .92rem; color: var(--ink-2); }
+.pkgs code { justify-self: start; font-size: .8rem; user-select: all; overflow-wrap: anywhere; }
+.pkgs li > a { font-size: .9rem; font-weight: 600; }
+.packages details.more { margin-top: 14px; }
+.packages details.more .pkgs { padding: 0; }
+.home-pkgs { margin-top: 26px; }
+.home-pkgs h3 { margin: 0 0 10px; font-size: 1.15rem; }
+.home-pkgs h3 small { font-size: .85rem; font-weight: 400; color: var(--ink-2); }
+.home-pkgs dl { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px 28px; margin: 0; }
+@media (max-width: 1000px) { .home-pkgs dl { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 640px) { .home-pkgs dl { grid-template-columns: 1fr; gap: 12px; } }
+.home-pkgs dt { font-size: .8rem; font-weight: 700; color: var(--ink-2); margin-bottom: 2px; }
+.home-pkgs dd { margin: 0; display: flex; flex-wrap: wrap; gap: 2px 14px; font-size: .92rem; }
+
+/* A product's video, on the product's own page only. */
+.product-video { display: none; }
+.section-page .product-video { display: block; max-width: 860px; margin: 40px auto 0; scroll-margin-top: 90px; }
+.product-video h2 { margin: 0 0 6px; font-size: 1.4rem; }
+.product-video p { margin: 0 0 16px; color: var(--ink-2); }
+.product-video video { width: 100%; height: auto; display: block; aspect-ratio: 16 / 9; border-radius: 12px; background: #061324; border: 1px solid var(--line); }
+
+/* The home page's two videos: the switch above them. */
+.video-switch { margin-bottom: 10px; }
+.video-switch[hidden] { display: none; }
+.video-switch button { padding: 6px 16px; }
+.video-note, .product-video p.video-note { margin: 8px 0 0; color: var(--ink-2); font-size: .85rem; }

@@ -33,6 +33,18 @@ pub enum Engine {
     Auto
 }
 
+// Whether a host was closed: apart from its worker, whose lock a call there
+// may hold for long.
+pub shared class HostEnd() {
+    var ended: Bool = false
+
+    internal fun close() {
+        ended = true
+    }
+
+    internal fun closed(): Bool = ended
+}
+
 // The program that runs the full engine: `DOVY_SCRIPT_WORKER`, then next
 // to the running program `dovy-script-worker` (the engine alone, for a
 // host with little room) or `dovy`, then a `dovy` on the `PATH`; "" when
@@ -115,7 +127,7 @@ pub shared class ScriptWorker() {
         // one the worker may write to besides its own.
         let args = if cache == "" then ["script-worker"] else ["script-worker", "--cache", cache]
         match os.start(program, args, stderr = os.Stdio.Null) {
-            Ok(p) -> {
+            Ok(p)  -> {
                 proc = p
                 return Ok(())
             }
@@ -132,7 +144,7 @@ pub shared class ScriptWorker() {
     internal fun send(line: String): Result<Unit, String> {
         let p = proc ?? return Err("the script worker is not running")
         match p.stdin.write("$line\n") {
-            Ok(_) -> return Ok(())
+            Ok(_)  -> return Ok(())
             Err(e) -> {
                 p.close()
                 proc = null
@@ -177,17 +189,131 @@ internal fun workerToken(): Channel<Int> {
 // A function of a script loaded by the full engine, as the host may call it.
 pub value FullFunction(pub name: String, pub params: List<String>, pub result: String, pub line: Int = 0)
 
-// What a script loaded by the full engine keeps.
-internal value FullScript(
-    internal id: Int,
+// What a script loaded by the full engine keeps; shared by its copies.
+internal shared class FullScript(
+    first: Int,
+    // What the worker was asked to load.
+    internal request: String,
     internal functions: Map<String, FullFunction>,
     internal worker: ScriptWorker,
+    internal end: HostEnd,
     internal token: Channel<Int>,
     internal program: String,
-    internal cache: String = "",
-    // The in-process code of its scalar functions (`fast.dovy`).
-    internal fast: FastProgram? = null,
-)
+    internal cache: String,
+    internal cacheLimit: Int,
+    // The files its text is made of, when it imports some.
+    internal parts: List<SourcePart>,
+    // The script's name, its (empty) program for stage 1, and what the
+    // host gives it.
+    internal name: String,
+    internal empty: Program,
+    internal config: HostConfig,
+    // The whole program as this process runs it (`machine.dovy`).
+    internal machine: MachineCode? = null,
+) {
+    // Its number in the worker, or -1 while the worker has not loaded it:
+    // its code came from the disk cache.
+    var id: Int = first
+
+    // The number, by whoever holds the host's token.
+    internal fun loaded(): Int = id
+
+    internal fun load(n: Int) {
+        id = n
+    }
+}
+
+// Where the text of a file starts in what the worker checks: at the line
+// after `after`.
+internal value SourcePart(internal file: String, internal after: Int)
+
+// The file and the line of it that a line of the whole text is.
+internal fun placeOf(parts: List<SourcePart>, name: String, line: Int): (String, Int) {
+    var i = parts.count - 1
+    while i >= 0 {
+        if line > parts[i].after {
+            return (parts[i].file, line - parts[i].after)
+        }
+        i -= 1
+    }
+    return (name, line)
+}
+
+// A script with the files it imports by path (`import "lib/shop.dovy"`),
+// as one text: each file's declarations after the script's own, their
+// `import` lines blanked, so that every line keeps its place in its file.
+internal class WholeSource(root: String, name: String) {
+    internal var files: List<String> = []
+    internal var diags: List<Diagnostic> = []
+    internal var parts: List<SourcePart> = []
+    let text = StringBuilder()
+    var lines = 0
+    var packages: Set<String> = Set()
+
+    internal fun build(source: String): String {
+        add(name, source)
+        return text.build()
+    }
+
+    fun add(file: String, source: String) {
+        var out = source.split("\n")
+        // A file that ends with a line end has no line after it.
+        if out.count > 1 and out[out.count - 1] == "" {
+            _ = out.removeLast()
+        }
+        var asked: List<(String, Int)> = []
+        let toks = if source.contains("import") { Lexer(source, file, 1).run() } else { [] }
+        for i in 0..<(toks.count - 1) {
+            let starts = i == 0 or toks[i - 1].kind == T_NL
+            if not starts or toks[i].kind != T_IDENT or toks[i].text != "import" {
+                continue
+            }
+            let line = toks[i].line
+            if line < 1 or line > out.count {
+                continue
+            }
+            let what = toks[i + 1]
+            if what.kind == T_STR and not what.exprs.any({ it }) {
+                asked.add((what.pieces.join(""), line))
+                out[line - 1] = ""
+            } else if what.kind == T_IDENT {
+                // Each file imports the packages it uses: once is enough.
+                let said = out[line - 1].trim()
+                if packages.contains(said) {
+                    out[line - 1] = ""
+                }
+                packages.add(said)
+            }
+        }
+        if file != name {
+            parts.add(SourcePart(file, lines))
+        }
+        for l in out {
+            text.append(l)
+            text.append("\n")
+        }
+        lines += out.count
+        for (path, line) in asked {
+            let rel = resolveImport(file, path) ?? {
+                diags.add(Diagnostic(file, line, "`$path` is not a `.dovy` file inside the site"))
+                continue
+            }
+            if files.contains(rel) or rel == name {
+                continue
+            }
+            files.add(rel)
+            let full = if root == "" { rel } else { fs.join(root, rel) }
+            if fs.isLink(full) {
+                diags.add(Diagnostic(file, line, "`$rel` is a link, which an import does not follow"))
+                continue
+            }
+            match fs.readText(full) {
+                Ok(t)  -> add(rel, t)
+                Err(_) -> diags.add(Diagnostic(file, line, "cannot read `$rel`"))
+            }
+        }
+    }
+}
 
 // Why the full engine cannot serve this host's API, or null when it can.
 internal fun untypedApi(cfg: HostConfig): String? {
@@ -244,9 +370,52 @@ internal fun wholeType(text: String): String {
 
 internal fun identChar(c: String): Bool = c == "_" or c == "." or (c >= "a" and c <= "z") or (c >= "A" and c <= "Z") or (c >= "0" and c <= "9")
 
+// A list of values of any type, as the parameters of a query.
+internal fun anyList(type: String): Bool = type == "List<Any?>" or type == "List<Any>"
+
+// The argument `p` of a host function as JSON.
+internal fun argumentJson(p: String): String =
+    if anyList(typeOf(p)) { "__dovyList(${nameOf(p)})" } else { "json.encode(${nameOf(p)})" }
+
+const LIST_JSON: String = """
+    fun __dovyList(l: List<dyn>): String = "[" + l.map { __dovyAny(it) }.join(",") + "]"
+
+    fun __dovyAny(v: dyn): String {
+        if v is String {
+            return json.encode(v)
+        }
+        if v is Int {
+            return json.encode(v)
+        }
+        if v is Bool {
+            return json.encode(v)
+        }
+        let x = v as? f64
+        if x != null {
+            return json.encode(x)
+        }
+        if v is json.JsonValue {
+            return json.encode(v)
+        }
+        if v is List<Int> {
+            return json.encode(v)
+        }
+        if v is List<String> {
+            return json.encode(v)
+        }
+        if v is List<json.JsonValue> {
+            return json.encode(v)
+        }
+        let shown = "\$v"
+        return if shown == "null" { shown } else { fail("the host takes numbers, strings, `Bool`, JSON values and lists of them, not `\$shown`") }
+    }
+
+    """
+
 // A host function's parameters in the whole language, with the type
 // parameters they need: one taking `Any` or `Any?` takes any value, as a
-// type parameter `T0`, `T1`... the call sends as JSON.
+// type parameter `T0`, `T1`... the call sends as JSON; one taking a list of
+// them a list of any values, as `[id, name]` for a query.
 internal fun wholeParams(params: List<String>): (String, String) {
     var out: List<String> = []
     var generics: List<String> = []
@@ -256,6 +425,8 @@ internal fun wholeParams(params: List<String>): (String, String) {
             let g = "T${generics.count}"
             generics.add(g)
             out.add("${nameOf(p)}: $g")
+        } else if anyList(t) {
+            out.add("${nameOf(p)}: List<dyn>")
         } else {
             out.add("${nameOf(p)}: ${wholeType(t)}")
         }
@@ -264,8 +435,27 @@ internal fun wholeParams(params: List<String>): (String, String) {
     return (typeParams, out.join(", "))
 }
 
+// The type of a handle of the host: a value with the handle's number,
+// whose functions call the API's own.
+fun handleSource(cfg: HostConfig, type: String): String {
+    let sb = StringBuilder()
+    sb.append("pub value $type(pub $HANDLE_FIELD: Int) {\n    pub fun show(): String = \"$type\"\n")
+    for (_, a) in cfg.apis {
+        for (_, f) in a.methodsOf(type) {
+            let (generics, paramText) = wholeParams(f.params.drop(1))
+            var given = ["self"]
+            given.addAll(f.params.drop(1).map { nameOf(it) })
+            let r = if f.result == "Unit" or f.result == "" { "" } else { ": ${wholeType(f.result)}" }
+            sb.append("    pub fun ${shortName(f.name)}$generics($paramText)$r {\n")
+            sb.append("        ${if r == "" { "" } else { "return " }}${a.name}.${f.name.replace(".", "__")}(${given.join(", ")})\n    }\n")
+        }
+    }
+    sb.append("}\n")
+    return sb.build()
+}
+
 // The host's API as Dovy source, for the worker to check scripts against.
-internal fun apiSource(cfg: HostConfig): String {
+internal fun apiSource(cfg: HostConfig, parts: Crossings): String {
     let sb = StringBuilder()
     for (_, t) in cfg.types {
         if t.isEnum {
@@ -274,6 +464,8 @@ internal fun apiSource(cfg: HostConfig): String {
                 sb.append("    ${c.show()}\n")
             }
             sb.append("}\n")
+        } else if t.handle {
+            sb.append(handleSource(cfg, t.name))
         } else {
             sb.append("pub value ${t.name}(${t.fields.map { "pub $it" }.join(", ")})\n")
         }
@@ -281,28 +473,36 @@ internal fun apiSource(cfg: HostConfig): String {
     for (_, a) in cfg.apis {
         sb.append("class ${a.name} {\n")
         for (_, f0) in a.functions {
+            // `Folder.files`, a handle's function, is `Folder__files`.
+            let own = f0.name.replace(".", "__")
             let (generics, paramText) = wholeParams(f0.params)
             let f = f0.copy(result = wholeType(f0.result))
-            let args = f.params.map { "json.encode(${nameOf(it)})" }.join(", ")
+            let args = f.params.map { argumentJson(it) }.join(", ")
+            let whole = parseTypeText(f.result)
+            // The numbers and texts alone cross as they are (`Hosted`).
+            let quick = if hostedAs("", f0) != null { "" } else { parts.call(a.name, f.name, f0.params.map { nameOf(it) }, f0.params.map { argumentJson(it) }, f0.params.map { parseTypeText(typeOf(it)) }, parseTypeText(f0.result)) }
             let send = "__dovyHost(\"${a.name}\", \"${f.name}\", [$args])"
             if f.result == "Unit" or f.result == "" {
-                sb.append("    pub static fun ${f.name}$generics($paramText) {\n        $send\n    }\n")
-            } else if parseTypeText(f.result).name == "Result" and not parseTypeText(f.result).nullable {
-                let r = parseTypeText(f.result)
+                sb.append("    pub static fun $own$generics($paramText) {\n$quick        $send\n    }\n")
+            } else if whole.name == "Result" and not whole.nullable {
+                let r = whole
                 let ok = r.args.first?.show() ?? "Unit"
                 let err = if r.args.count > 1 { r.args[1].show() } else { "String" }
                 let wrong = "fail(\"`${a.name}.${f.name}` did not give a `${f.result}`\")"
                 let okValue = if ok == "Unit" { "()" } else { "json.decode<$ok>(t.drop(6).dropLast(1)).ok() ?? $wrong" }
-                sb.append("    pub static fun ${f.name}$generics($paramText): ${f.result} {\n")
+                sb.append("    pub static fun $own$generics($paramText): ${f.result} {\n$quick")
                 sb.append("        let t = $send\n")
                 sb.append("        if t.startsWith(\"[\\\"Ok\\\",\") {\n            return Ok($okValue)\n        }\n")
                 sb.append("        return Err(json.decode<$err>(t.drop(7).dropLast(1)).ok() ?? $wrong)\n    }\n")
             } else {
-                sb.append("    pub static fun ${f.name}$generics($paramText): ${f.result} =\n")
-                sb.append("        json.decode<${f.result}>($send).ok() ?? fail(\"`${a.name}.${f.name}` did not give a `${f.result}`\")\n")
+                sb.append("    pub static fun $own$generics($paramText): ${f.result} {\n$quick")
+                sb.append("        return json.decode<${f.result}>($send).ok() ?? fail(\"`${a.name}.${f.name}` did not give a `${f.result}`\")\n    }\n")
             }
         }
         sb.append("}\n")
+    }
+    if cfg.apis.values.any({ a -> a.functions.values.any { f -> f.params.any { anyList(typeOf(it)) } } }) {
+        sb.append(LIST_JSON)
     }
     return sb.build()
 }
@@ -321,20 +521,20 @@ internal fun variantJson(name: String, fields: List<String>, values: List<Script
 
 // A script value as JSON, as Dovy's `json` package reads it.
 internal fun toJsonText(v: ScriptValue): String = match v {
-    Null -> "null"
-    Bool(b) -> if b then "true" else "false"
-    Integer(n) -> "$n"
-    Number(x) -> json.encode(x)
-    Str(s) -> quoted(s)
-    ListOf(l) -> "[${l.items.map { toJsonText(it) }.join(",")}]"
-    MapOf(m) -> {
+    Null                                -> "null"
+    Bool(b)                             -> if b then "true" else "false"
+    Integer(n)                          -> "$n"
+    Number(x)                           -> json.encode(x)
+    Str(s)                              -> quoted(s)
+    ListOf(l)                           -> "[${l.items.map { toJsonText(it) }.join(",")}]"
+    MapOf(m)                            -> {
         var parts: List<String> = []
         for (k, x) in m.entries {
             parts.add("${quoted(keyText(k))}:${toJsonText(x)}")
         }
         "{${parts.join(",")}}"
     }
-    Record(_, fields, values) -> {
+    Record(_, fields, values)           -> {
         var parts: List<String> = []
         for i in 0..<fields.count {
             parts.add("${quoted(fields[i])}:${toJsonText(values[i])}")
@@ -342,8 +542,8 @@ internal fun toJsonText(v: ScriptValue): String = match v {
         "{${parts.join(",")}}"
     }
     Variant(type, name, fields, values) -> if type == "Result" and values.count == 1 then "[${quoted(name)},${toJsonText(values[0])}]" else if values.isEmpty then quoted(name) else variantJson(name, fields, values)
-    Span(a, b, s) -> "[$a,$b,$s]"
-    Function(_) -> "null"
+    Span(a, b, s)                       -> "[$a,$b,$s]"
+    Function(_)                         -> "null"
 }
 
 internal fun memberOf(v: JsonValue, key: String): JsonValue? = match v {
@@ -355,17 +555,17 @@ internal fun memberOf(v: JsonValue, key: String): JsonValue? = match v {
         }
         null
     }
-    else -> null
+    else       -> null
 }
 
 internal fun arrayOf(v: JsonValue?): List<JsonValue>? = match v {
     Array(xs) -> xs
-    else -> null
+    else      -> null
 }
 
 internal fun textOf(v: JsonValue?): String? = match v {
     Str(s) -> s
-    else -> null
+    else   -> null
 }
 
 // A JSON value from the script as a script value of `type`, written as in
@@ -391,7 +591,7 @@ internal fun valueOfJsonRef(v: JsonValue, t: TypeRef, cfg: HostConfig): ScriptVa
     if decl != null {
         if decl.isEnum {
             match v {
-                Str(s) -> return ScriptValue.variant(decl.name, s)
+                Str(s)     -> return ScriptValue.variant(decl.name, s)
                 Object(ms) -> {
                     if ms.count == 1 {
                         for c in decl.cases {
@@ -406,7 +606,7 @@ internal fun valueOfJsonRef(v: JsonValue, t: TypeRef, cfg: HostConfig): ScriptVa
                         }
                     }
                 }
-                else -> {}
+                else       -> {}
             }
             return generic(v)
         }
@@ -448,14 +648,14 @@ internal fun valueOfJsonRef(v: JsonValue, t: TypeRef, cfg: HostConfig): ScriptVa
                 }
                 return ScriptValue.map(out)
             }
-            else -> {}
+            else       -> {}
         }
     }
     if t.name == "f64" or t.name == "f32" {
         return match v {
             Integer(n) -> ScriptValue.float(f64(n))
-            Number(x) -> ScriptValue.float(x)
-            else -> generic(v)
+            Number(x)  -> ScriptValue.float(x)
+            else       -> generic(v)
         }
     }
     return generic(v)
@@ -463,13 +663,13 @@ internal fun valueOfJsonRef(v: JsonValue, t: TypeRef, cfg: HostConfig): ScriptVa
 
 // A JSON value whose type the host does not know.
 internal fun generic(v: JsonValue): ScriptValue = match v {
-    Null -> ScriptValue.Null
-    Bool(b) -> ScriptValue.bool(b)
-    Integer(n) -> ScriptValue.int(n)
-    Number(x) -> ScriptValue.float(x)
-    Str(s) -> ScriptValue.text(s)
+    Null         -> ScriptValue.Null
+    Bool(b)      -> ScriptValue.bool(b)
+    Integer(n)   -> ScriptValue.int(n)
+    Number(x)    -> ScriptValue.float(x)
+    Str(s)       -> ScriptValue.text(s)
     Array(items) -> ScriptValue.list(items.map { generic(it) })
-    Object(ms) -> {
+    Object(ms)   -> {
         var out: Map<String, ScriptValue> = [:]
         for m in ms {
             out[m.key] = generic(m.value)
@@ -511,6 +711,20 @@ internal fun fullDiagnostics(name: String, text: String): List<Diagnostic> {
     return out
 }
 
+// A script the worker checked: its answer, and what it was asked.
+internal value Checked(
+    internal request: String,
+    internal reply: JsonValue,
+    // Whether the answer is one an earlier run kept.
+    internal kept: Bool,
+    internal whole: WholeSource,
+    // The Dovy the script was checked with: the host's API, and the
+    // packages scripts know, each with the members it names.
+    internal api: String,
+    internal packages: Map<String, List<String>>,
+    internal crossings: Crossings,
+)
+
 // Loads a script into the worker.
 internal fun fullCompile(
     host: ScriptHost,
@@ -519,127 +733,298 @@ internal fun fullCompile(
     source: String,
     hash: String,
 ): Result<Script, ScriptError> {
+    let c = fullCheck(host, cfg, name, source)?
+    return Ok(scriptOf(host, cfg, name, hash, c))
+}
+
+// Has the worker check a script.
+// With `built`, for a file: the answer is the same for the same script,
+// and holds nothing of this process.
+internal fun fullCheck(host: ScriptHost, cfg: HostConfig, name: String, source: String, built: Bool = false): Result<Checked, ScriptError> {
     let why = untypedApi(cfg)
     if why != null {
         return Err(ScriptError(name, [Diagnostic(name, 0, "the full engine needs the types of the host's API: $why")]))
     }
     let w = host.worker
-    var version = 0
     for (_, a) in cfg.apis {
         let asked = declaredApiVersion(source, a.name)
         if asked != null and asked != a.version {
             return Err(ScriptError(name, [Diagnostic(name, 1, "the script is written for `${a.name}` version $asked; this host serves ${servedText(a)}")]))
         }
-        version = a.version
     }
-    let request = "{\"op\":\"compile\",\"name\":${quoted(name)},\"source\":${quoted(source)},\"api\":${quoted(apiSource(cfg))},\"apis\":[${cfg.apis.keys.map { quoted(it) }.join(",")}],\"allow\":[${cfg.allow.packages.map { quoted(it) }.join(",")}]}"
-    _ = host.token.receive()
-    let answer = exchange(w, host.dovy, request, host.diskCache)
-    host.token.send(1)
+    let whole = WholeSource(cfg.root, name)
+    let text = whole.build(source)
+    if not whole.diags.isEmpty {
+        return Err(ScriptError(name, whole.diags))
+    }
+    // `text`, `time`, `math` and `fs` as stage 1 has them.
+    let packages = scriptPackages(text, cfg)
+    var served = cfg.apis.keys
+    served.addAll(packages.keys)
+    // The line the imported files start after: they hold declarations only.
+    let alone = whole.parts.first?.after ?? 0
+    let parts = Crossings(cfg.types, host.inProcess)
+    let api = apiSource(cfg, parts) + packagesSource(packages, parts) + parts.source()
+    let hosted = if host.inProcess { hostedOf(cfg) } else { [:] }
+    var direct = hosted.keys
+    if not parts.all.isEmpty {
+        direct.addAll(CARRIERS)
+    }
+    let request = "{\"op\":\"compile\",\"plain\":[${direct.map { quoted(it) }.join(",")}],\"machine\":${if host.inProcess { MACHINE_VERSION } else { 0 }},${if built { "\"built\":true," } else { "" }}\"name\":${quoted(name)},\"alone\":$alone,\"source\":${quoted(if whole.parts.isEmpty then source else text)},\"api\":${quoted(api)},\"apis\":[${served.map { quoted(it) }.join(",")}],\"allow\":[${cfg.allow.packages.map { quoted(it) }.join(",")}]}"
+    let kept = if host.inProcess and host.diskCache != "" { keptAnswer(host.diskCache, host.dovy, request) } else { null }
+    let answer: Result<JsonValue, String> = if kept != null { Ok(kept) } else {
+        _ = host.token.receive()
+        let fresh = exchange(w, host.dovy, request, host.diskCache, host.diskCacheLimit)
+        host.token.send(1)
+        fresh
+    }
     let reply = match answer {
-        Ok(r) -> r
+        Ok(r)  -> r
         Err(e) -> return Err(ScriptError(name, [Diagnostic(name, 0, e)]))
     }
     let err = textOf(memberOf(reply, "error"))
     if err != null {
-        return Err(ScriptError(name, fullDiagnostics(name, err)))
+        return Err(ScriptError(name, fullDiagnostics(name, err).map { d ->
+            let (file, line) = placeOf(whole.parts, d.script, d.line)
+            Diagnostic(file, line, d.message)
+        }))
     }
-    let id = match memberOf(reply, "id") {
-        Integer(n) -> n
-        else -> return Err(ScriptError(name, [Diagnostic(name, 0, "the script worker did not load the script")]))
+    if intOf(memberOf(reply, "id"), -1) < 0 {
+        return Err(ScriptError(name, [Diagnostic(name, 0, "the script worker did not load the script")]))
     }
+    return Ok(Checked(request, reply, kept != null, whole, api, packages, parts))
+}
+
+// The script of the worker's answer `c`.
+internal fun scriptOf(host: ScriptHost, cfg: HostConfig, name: String, hash: String, c: Checked): Script {
+    let reply = c.reply
+    var version = 0
+    for (_, a) in cfg.apis {
+        version = a.version
+    }
+    // The number a kept answer has is another process's: the worker of
+    // this one loads the script when a call needs it.
+    let id = if c.kept { -1 } else { intOf(memberOf(reply, "id"), -1) }
     var fns: Map<String, FullFunction> = [:]
     for item in arrayOf(memberOf(reply, "functions")) ?? [] {
         let fname = textOf(memberOf(item, "name")) ?? ""
         let params = (arrayOf(memberOf(item, "params")) ?? []).map { textOf(it) ?? "" }
         let line = match memberOf(item, "line") {
             Integer(n) -> n
-            else -> 0
+            else       -> 0
         }
         fns[fname] = FullFunction(fname, params, textOf(memberOf(item, "result")) ?? "?", line)
     }
     let empty = parseProgram(name, "", []).ok() ?? fail("an empty script parses")
-    return Ok(Script(name, hash, version, compileProgram(empty), cfg, [], FullScript(id, fns, w, host.token, host.dovy, host.diskCache, if host.inProcess then fastProgramOf(memberOf(reply, "fast")) else null)))
+    let none = compileProgram(empty)
+    let machine = if host.inProcess { machineCodeOf(memberOf(reply, "machine"), fns, hostedOf(cfg), c.crossings.all) } else { null }
+    return Script(name, hash, version, none, cfg, c.whole.files, FullScript(id, c.request, fns, host.worker, host.end, host.token, host.dovy, host.diskCache, host.diskCacheLimit, c.whole.parts, name, none, cfg, machine))
+}
+
+// Where the worker's answer to `request` is kept, and what makes it good:
+// the build of the worker and the request itself.
+fun answerFile(dir: String, dovy: String, request: String): (String, String) {
+    let program = workerProgram(dovy)
+    let mark = "$program ${fs.size(program).ok() ?? 0} ${fs.modified(program).ok() ?? 0}\n$request\n"
+    return (fs.join(dir, "${sourceHash(mark)}.code"), mark)
+}
+
+// The answer an earlier run kept, with which a script whose calls need no
+// worker starts none.
+fun keptAnswer(dir: String, dovy: String, request: String): JsonValue? {
+    let (file, mark) = answerFile(dir, dovy, request)
+    let text = fs.readText(file).ok() ?? return null
+    return if text.startsWith(mark) { json.parse(text.__slice(mark.byteCount, text.byteCount)).ok() } else { null }
+}
+
+// Keeps the answer to a script that loaded, whole or not at all: another
+// run may read or write it meanwhile.
+fun keepAnswer(dir: String, dovy: String, request: String, answer: String) {
+    let (file, mark) = answerFile(dir, dovy, request)
+    let part = "$file.${__monotonicNanos()}"
+    match fs.writeText(part, mark + answer) {
+        Ok(_)  -> {
+            _ = fs.rename(part, file)
+        }
+        Err(_) -> {
+            _ = fs.remove(part)
+        }
+    }
+}
+
+// Removes the scripts kept longest ago while all of them take more than
+// `limit` bytes; the newest one stays.
+fun dropOldest(dir: String, limit: Int) {
+    var kept: List<(Int, Int, String)> = []
+    var total = 0
+    for name in fs.list(dir).ok() ?? [] {
+        if name.endsWith(".code") or name.endsWith(".mir") {
+            let file = fs.join(dir, name)
+            let size = fs.size(file).ok() ?? 0
+            kept.add((fs.modified(file).ok() ?? 0, size, file))
+            total += size
+        }
+    }
+    if total <= limit {
+        return
+    }
+    kept.sortBy { it.0 }
+    for i in 0..<(kept.count - 1) {
+        if total > limit and fs.remove(kept[i].2) is Ok {
+            total -= kept[i].1
+        }
+    }
 }
 
 // Sends a request and reads its answer: one round trip, with no host call.
-internal fun exchange(w: ScriptWorker, program: String, request: String, cache: String = ""): Result<JsonValue, String> {
+internal fun exchange(w: ScriptWorker, program: String, request: String, cache: String = "", limit: Int = 0): Result<JsonValue, String> {
     w.started(program, cache)?
     w.send(request)?
     let line = w.receive()?
-    return match json.parse(line) {
-        Ok(v) -> Ok(v)
-        Err(_) -> Err("the script worker answered `$line`")
+    let v = match json.parse(line) {
+        Ok(v)  -> v
+        Err(_) -> return Err("the script worker answered `$line`")
     }
+    if cache != "" and memberOf(v, "machine") != null {
+        keepAnswer(cache, program, request, line)
+    }
+    if cache != "" {
+        dropOldest(cache, limit)
+    }
+    return Ok(v)
 }
 
 // Calls the function `name` of a script in the worker, or runs its top
 // level (`name` empty), answering the script's calls into the host.
 internal fun fullCall(
-    script: Script,
     fs: FullScript,
     name: String,
     args: List<ScriptValue>,
     run: RunState,
 ): Result<ScriptValue, ScriptFailure> {
-    let cfg = script.config
+    // What the host answered a call this process began and the worker
+    // takes over: given again, so that nothing is asked twice.
+    var given: List<String> = []
+    let m = fs.machine
+    var fits = m != null and not m.needsWorker(name) and not fs.end.closed()
+    if fits and name != "" {
+        // Told below what is wrong.
+        fits = fs.functions[name]?.params?.count == args.count
+    }
+    if m != null and fits {
+        let a = machineRun(m, name, args, run, fs)
+        let v = a.value
+        if v != null and a.out == "" and a.stop == MachineStop.Going {
+            return Ok(v)
+        }
+        if a.stop != MachineStop.Remote and a.stop != MachineStop.Broken {
+            let kind = match a.stop {
+                Going  -> null
+                Time   -> FailureKind.Limit(LimitKind.Time)
+                Memory -> FailureKind.Limit(LimitKind.Memory)
+                Depth  -> FailureKind.Limit(LimitKind.Depth)
+                Output -> FailureKind.Limit(LimitKind.Output)
+                else   -> FailureKind.Failure
+            }
+            // What a call prints before it reaches a limit is lost with it.
+            let out = if kind == null or kind == FailureKind.Failure { a.out } else { "" }
+            return outcome(fs, fs.functions[name]?.result ?? "Unit", out, kind, a.why, v, if a.json == "" { null } else { a.json }, run)
+        }
+        m.sendToWorker(name)
+        given = a.given.map { replyJson(it) }
+    }
     var resultType = "Unit"
-    let lim = cfg.limits
-    let limits = "{\"timeMs\":${lim.time.nanos / 1000000},\"depth\":${lim.depth},\"output\":${lim.output},\"memory\":${lim.memory},\"tasks\":${lim.tasks}}"
-    var request = ""
-    if name == "" {
-        request = "{\"op\":\"run\",\"id\":${fs.id},\"limits\":$limits}"
-    } else {
+    if name != "" {
         let f = fs.functions[name] ?? return Err(ScriptFailure(FailureKind.Failure, "the script has no function `$name` the host can call"))
         if f.params.count != args.count {
             let word = if f.params.count == 1 then "argument" else "arguments"
             return Err(ScriptFailure(FailureKind.Failure, "`$name` takes ${f.params.count} $word, not ${args.count}"))
         }
         resultType = f.result
-        let quick = fastCall(script, fs, name, args)
-        if quick != null {
-            return quick
-        }
-        request = "{\"op\":\"call\",\"id\":${fs.id},\"fn\":${quoted(name)},\"args\":[${args.map { quoted(toJsonText(it)) }.join(",")}],\"limits\":$limits}"
     }
+    let lim = fs.config.limits
+    let limits = "{\"timeMs\":${lim.time.nanos / 1000000},\"depth\":${lim.depth},\"output\":${lim.output},\"memory\":${lim.memory},\"tasks\":${lim.tasks}}"
     _ = fs.token.receive()
-    let answer = talk(script, fs, request, run)
+    if fs.request == "" {
+        // Built ahead of time (built.dovy): there is no source to load.
+        fs.token.send(1)
+        return Err(ScriptFailure(FailureKind.Failure, "`${if name == "" { fs.name } else { name }}` needs what only the script worker runs, such as tasks, which a built script does without: load its source instead"))
+    }
+    if fs.loaded() < 0 {
+        // The code came from the disk cache: this call is the first that
+        // needs the worker, which keeps the script for the next run's.
+        let keep = "{\"keep\":true,${fs.request.__slice(1, fs.request.byteCount)}"
+        match exchange(fs.worker, fs.program, keep, fs.cache, fs.cacheLimit) {
+            Ok(r)  -> fs.load(intOf(memberOf(r, "id"), -1))
+            Err(e) -> {
+                fs.token.send(1)
+                return Err(ScriptFailure(FailureKind.Failure, e))
+            }
+        }
+    }
+    let request = if name == "" {
+        "{\"op\":\"run\",\"id\":${fs.loaded()},\"limits\":$limits}"
+    } else {
+        "{\"op\":\"call\",\"id\":${fs.loaded()},\"fn\":${quoted(name)},\"args\":[${args.map { quoted(toJsonText(it)) }.join(",")}],\"limits\":$limits}"
+    }
+    let answer = talk(fs, request, run, given)
     fs.token.send(1)
     let reply = match answer {
-        Ok(r) -> r
+        Ok(r)  -> r
         Err(e) -> return Err(ScriptFailure(FailureKind.Failure, e))
     }
-    let out = textOf(memberOf(reply, "out")) ?? ""
+    let failure = textOf(memberOf(reply, "failure"))
+    let kind = if failure == null { null } else {
+        match textOf(memberOf(reply, "kind")) ?? "" {
+            "time"   -> FailureKind.Limit(LimitKind.Time)
+            "depth"  -> FailureKind.Limit(LimitKind.Depth)
+            "output" -> FailureKind.Limit(LimitKind.Output)
+            "memory" -> FailureKind.Limit(LimitKind.Memory)
+            "tasks"  -> FailureKind.Limit(LimitKind.Tasks)
+            else     -> FailureKind.Failure
+        }
+    }
+    return outcome(fs, resultType, textOf(memberOf(reply, "out")) ?? "", kind, failure ?? "", null, textOf(memberOf(reply, "result")), run)
+}
+
+// What a call gives the host: what it printed goes to the host's writer,
+// then its failure (`kind`, `failure`) or its result: a value, or JSON.
+fun outcome(
+    fs: FullScript,
+    resultType: String,
+    out: String,
+    kind: FailureKind?,
+    failure: String,
+    value: ScriptValue?,
+    result: String?,
+    run: RunState,
+): Result<ScriptValue, ScriptFailure> {
+    let cfg = fs.config
+    let lim = cfg.limits
     if out != "" {
         match run.write(out) {
-            Ok(_) -> {}
+            Ok(_)  -> {}
             Err(e) -> return Err(ScriptFailure(FailureKind.Limit(LimitKind.Output), e))
         }
     }
-    let failure = textOf(memberOf(reply, "failure"))
-    if failure != null {
-        let kind = match textOf(memberOf(reply, "kind")) ?? "" {
-            "time" -> FailureKind.Limit(LimitKind.Time)
-            "depth" -> FailureKind.Limit(LimitKind.Depth)
-            "output" -> FailureKind.Limit(LimitKind.Output)
-            "memory" -> FailureKind.Limit(LimitKind.Memory)
-            "tasks" -> FailureKind.Limit(LimitKind.Tasks)
-            else -> FailureKind.Failure
-        }
+    if kind != null {
         // A limit reads as in the compact engine.
         let said = match kind {
             Limit(k) -> match k {
-                Time -> "the script ran past its time limit (${showDuration(lim.time)})"
+                Time   -> "the script ran past its time limit (${showDuration(lim.time)})"
                 Memory -> "the script used more than its memory limit (${lim.memory} bytes)"
-                Tasks -> "the script started more tasks at once than its limit (${lim.tasks})"
-                Depth -> "the script's calls nested deeper than its limit (${lim.depth})"
+                Tasks  -> "the script started more tasks at once than its limit (${lim.tasks})"
+                Depth  -> "the script's calls nested deeper than its limit (${lim.depth})"
                 Output -> "the script printed more than its output limit (${lim.output} bytes)"
             }
-            else -> failure
+            else     -> failure
         }
-        return Err(failureOf(kind, said))
+        return Err(failureOf(kind, said, fs.parts, fs.name))
     }
-    let r = textOf(memberOf(reply, "result")) ?? return Ok(ScriptValue.Null)
+    if value != null {
+        return Ok(value)
+    }
+    let r = result ?? return Ok(ScriptValue.Null)
     let v = json.parse(r).ok() ?? return Ok(ScriptValue.text(r))
     if resultType == "?" or resultType == "Unit" {
         return Ok(generic(v))
@@ -649,7 +1034,7 @@ internal fun fullCall(
 
 // A failure as the interpreter printed it (`failure: TEXT`, then a line
 // `  at FUNCTION  SCRIPT:LINE` per frame) as a `ScriptFailure`.
-internal fun failureOf(kind: FailureKind, printed: String): ScriptFailure {
+internal fun failureOf(kind: FailureKind, printed: String, parts: List<SourcePart> = [], name: String = ""): ScriptFailure {
     var text: List<String> = []
     var trace: List<TraceLine> = []
     for l in printed.split("\n") {
@@ -661,7 +1046,11 @@ internal fun failureOf(kind: FailureKind, printed: String): ScriptFailure {
                 let colon = place.lastIndexOf(":")
                 if colon != null {
                     let line = place.__slice(colon.byte + 1, place.byteCount).toInt() ?? 0
-                    trace.add(TraceLine(words[0], place.__slice(0, colon.byte), line))
+                    // The worker keeps the script in a folder of its own.
+                    let kept = place.__slice(0, colon.byte)
+                    let own = if name != "" and kept.endsWith("/$name") { name } else { kept }
+                    let (file, at) = if kept.startsWith("<std>") { (kept, line) } else { placeOf(parts, own, line) }
+                    trace.add(TraceLine(words[0], file, at))
                     continue
                 }
             }
@@ -672,33 +1061,48 @@ internal fun failureOf(kind: FailureKind, printed: String): ScriptFailure {
 }
 
 // One request, and the host calls the script makes before its answer.
-internal fun talk(script: Script, fs: FullScript, request: String, run: RunState): Result<JsonValue, String> {
+internal fun talk(fs: FullScript, request: String, run: RunState, given: List<String>): Result<JsonValue, String> {
     let w = fs.worker
     w.started(fs.program, fs.cache)?
     w.send(request)?
+    var asked = 0
     while true {
         let line = w.receive()?
         let msg = match json.parse(line) {
-            Ok(v) -> v
+            Ok(v)  -> v
             Err(_) -> return Err("the script worker answered `$line`")
         }
         let call = memberOf(msg, "host") ?? return Ok(msg)
-        w.send(hostAnswer(script, call, run))?
+        w.send(if asked < given.count { given[asked] } else { replyJson(Given.Reply(answerText(hostReply(fs, call, run)))) })?
+        asked += 1
     }
     return Err("unreachable")
 }
 
-// Runs a host function the script called, and gives the answer to send.
-internal fun hostAnswer(script: Script, call: JsonValue, run: RunState): String {
+// Runs a host function the script called: its result as JSON, or why it
+// failed.
+internal fun hostReply(fs: FullScript, call: JsonValue, run: RunState): Result<String, String> {
     let items = match call {
         Array(xs) -> xs
-        else -> return "{\"err\":\"the call into the host was not understood\"}"
+        else      -> return Err("the call into the host was not understood")
+    }
+    if items.count < 2 {
+        return Err("the call into the host was not understood")
     }
     let apiName = textOf(items[0]) ?? ""
     let fname = textOf(items[1]) ?? ""
-    let cfg = script.config
-    let api = cfg.apis[apiName] ?? return "{\"err\":${quoted("there is no API `$apiName`")}}"
-    let f = api.functions[fname] ?? return "{\"err\":${quoted("`$apiName` has no function `$fname`")}}"
+    let cfg = fs.config
+    let api = cfg.apis[apiName] ?? {
+        if not PACKAGE_MEMBERS.containsKey(apiName) {
+            return Err("there is no API `$apiName`")
+        }
+        var given: List<ScriptValue> = []
+        for i in 2..<items.count {
+            given.add(generic(json.parse(textOf(items[i]) ?? "null").ok() ?? JsonValue.Null))
+        }
+        return hostAnswer(fs, apiName, fname, given, run).map { toJsonText(it) }
+    }
+    let f = api.functions[fname] ?? return Err("`$apiName` has no function `$fname`")
     var args: List<ScriptValue> = []
     for i in 2..<items.count {
         let text = textOf(items[i]) ?? "null"
@@ -706,19 +1110,38 @@ internal fun hostAnswer(script: Script, call: JsonValue, run: RunState): String 
         let p = if i - 2 < f.params.count then typeOf(f.params[i - 2]) else ""
         args.add(valueOfJson(v, p, cfg))
     }
-    return match f.call(HostCall(args, run, script.name, 0)) {
-        Ok(v) -> "{\"ok\":${quoted(toJsonText(v))}}"
-        Err(e) -> "{\"err\":${quoted("`$apiName.$fname` failed: $e")}}"
-    }
+    return hostAnswer(fs, apiName, fname, args, run).map { toJsonText(it) }
+}
+
+// What the host's function gives for values of its parameters' types.
+internal fun hostAnswer(fs: FullScript, api: String, name: String, args: List<ScriptValue>, run: RunState): Result<ScriptValue, String> {
+    let its = fs.config.apis[api] ?? return packageAnswer(fs.empty, fs.config, api, name, args, run)
+    let f = its.functions[name] ?? return Err("`$api` has no function `$name`")
+    return f.call(HostCall(args, run, fs.name, 0)).mapErr { "`$api.$name` failed: $it" }
+}
+
+// The answer as the worker reads it.
+internal fun replyJson(g: Given): String = match g {
+    Value(v)    -> "{\"ok\":${quoted(toJsonText(v))}}"
+    Reply(text) -> "{${if text.startsWith("=") { "\"ok\"" } else { "\"err\"" }}:${quoted(text.drop(1))}}"
+}
+
+// The reply to what crossed as JSON.
+internal fun replyTo(fs: FullScript, call: String, run: RunState): String =
+    answerText(hostReply(fs, json.parse(call).ok() ?? JsonValue.Null, run))
+
+fun answerText(r: Result<String, String>): String = match r {
+    Ok(t)  -> "=$t"
+    Err(e) -> "!$e"
 }
 
 // The scalar type a value of a formula's input has, for the full engine.
 internal fun scalarType(v: ScriptValue): String? = match v {
-    Bool(_) -> "Bool"
+    Bool(_)    -> "Bool"
     Integer(_) -> "Int"
-    Number(_) -> "f64"
-    Str(_) -> "String"
-    else -> null
+    Number(_)  -> "f64"
+    Str(_)     -> "String"
+    else       -> null
 }
 
 // The argument at `i` of a host call as a `T`: what the functions that
@@ -728,7 +1151,7 @@ pub fun argument<T>(call: HostCall, i: Int): Result<T, String> {
         return Err("argument ${i + 1} is missing")
     }
     return match json.decode<T>(toJsonText(call.args[i])) {
-        Ok(v) -> Ok(v)
+        Ok(v)  -> Ok(v)
         Err(_) -> Err("argument ${i + 1} is not a `${T.name}`: ${call.args[i].show()}")
     }
 }

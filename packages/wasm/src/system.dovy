@@ -21,10 +21,6 @@ pub value Wasi(
     pub stdout: (Bytes) -> Unit = { _ -> },
     pub stderr: (Bytes) -> Unit = { _ -> },
     pub folders: List<Folder> = [],
-    /// How many bytes one call may write, to its outputs and into its folders
-    /// together; what is written past them is an error to the component.
-    /// Each file and folder it makes counts as 4096.
-    pub output: Int = 64 * 1024 * 1024,
 )
 
 /// A folder of the computer, `path`, that a component sees as `name`. It
@@ -81,15 +77,17 @@ class Names(internal let folder: Held, internal let names: List<String>, interna
 class Node(internal let held: Held, internal let isFolder: Bool, internal let writable: Bool)
 
 /// The end of a component that calls `exit`.
-internal class System(let wasi: Wasi) {
+internal class System(let wasi: Wasi, let limit: Int?) {
     var things: Map<Int, Thing> = [:]
     var last: Int = 0
     let open: Count = Count()
     let lists: Count = Count()
     // The folders that are lent, by their names.
     var roots: List<(String, Node)> = []
-    // What the call has written.
-    internal var written: Int = 0
+    // What the call has written, and whether that was more than it may.
+    var written: Int = 0
+    internal var flooded: Bool = false
+    var calls: Int = 0
     // The status it ended itself with.
     internal var exited: Int? = null
     // Why it is stopped, when it asks for what it can't be given.
@@ -106,8 +104,15 @@ internal class System(let wasi: Wasi) {
         return null
     }
 
+    // Whether it is over, with nothing to answer.
+    internal get isOver: Bool = exited != null or stopped != null or flooded
+
+    // The start and the first call count as one.
     internal fun beginCall() {
-        written = 0
+        calls += 1
+        if calls != 2 {
+            written = 0
+        }
     }
 
     // What answers `f`, whose arguments are of these `kinds`, or null.
@@ -266,14 +271,16 @@ internal class System(let wasi: Wasi) {
 
     // Counts what is about to be written.
     fun spend(n: Int): Result<Unit, Refused> {
-        if n > wasi.output - written {
+        let most = limit
+        if most != null and n > most - written {
+            flooded = true
             return Err(Refused("quota"))
         }
-        written += n
+        written = written.saturatingAdd(n)
         return Ok(())
     }
 
-    fun streamError(e: Refused): Value = Value.Err(Value.Variant("last-operation-failed", give(failure, Thing.Failure(if e.code == "quota" { "more than ${wasi.output} bytes written in one call" } else { e.code }))))
+    fun streamError(e: Refused): Value = Value.Err(Value.Variant("last-operation-failed", give(failure, Thing.Failure(e.code))))
 
     // The next bytes, at most `max`; none at the end.
     fun next(v: Value, max: Int): Result<Bytes, Refused> {

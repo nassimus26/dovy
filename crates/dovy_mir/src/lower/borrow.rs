@@ -94,7 +94,7 @@ impl Lower<'_> {
             Ty::Dyn(_) | Ty::Fn(_) => {
                 for (i, def) in hir.adts.iter().enumerate() {
                     let id = hir::AdtId(i as u32);
-                    if !self.closes(id) || def.shared || hir.func(def.ctor).span.file == hir.prelude_file {
+                    if !self.closes(id) || def.shared || hir.funcs[def.ctor.0 as usize].span.file == hir.prelude_file {
                         continue;
                     }
                     if def.generics.is_empty() {
