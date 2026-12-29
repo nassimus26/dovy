@@ -30,7 +30,7 @@ internal class CDep(pub key: String, pub kind: String) {
     pub var selectValue: String = ""
     // For `url`: the checksum required, 64 lowercase hexadecimal digits.
     pub var sha256: String? = null
-    // `cmake`, `meson`, `make` or `configure`, when given.
+    // `cmake`, `meson`, `make`, `configure` or `none`, when given.
     pub var build: String? = null
     // Build options by name, booleans as `ON` and `OFF`.
     pub var options: List<(String, String)> = []
@@ -156,8 +156,11 @@ internal fun parseCDep(key: String, value: JsonValue): Result<CDep, String> {
         return Err("$ctx: `sha256` is for an archive given by `url`")
     }
     let build = strField(t, "build", ctx)?
-    if build != null and not ["cmake", "meson", "make", "configure"].contains(build) {
-        return Err("$ctx: `build` is `cmake`, `meson`, `make` or `configure`, not `$build`")
+    if build != null and not ["cmake", "meson", "make", "configure", "none"].contains(build) {
+        return Err("$ctx: `build` is `cmake`, `meson`, `make`, `configure` or `none`, not `$build`")
+    }
+    if build == "none" and d.sha256 == null {
+        return Err("$ctx: `build = \"none\"` is for an archive of a built library, given by `url` and its `sha256`")
     }
     d.build = build
     let options = memberOf(t, "options")
