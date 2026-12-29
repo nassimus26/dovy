@@ -2937,9 +2937,6 @@ pub value Map<K: Hash, V>(
                 return true
             }
             compact()
-            while pairs.count > live {
-                _ = pairs.removeLast()
-            }
             makeIndex(true)
             return false
         }
@@ -2952,7 +2949,7 @@ pub value Map<K: Hash, V>(
     mut fun rebuildHolding() {
         var dropped: List<(K, V)> = []
         dropped.reserve(pairs.count - live)
-        compact()
+        gather()
         while pairs.count > live {
             dropped.add(pairs.removeLast() ?? return)
         }
@@ -2985,9 +2982,17 @@ pub value Map<K: Hash, V>(
         slots = table
     }
 
+    // Drops the removed entries.
+    mut fun compact() {
+        gather()
+        while pairs.count > live {
+            _ = pairs.removeLast()
+        }
+    }
+
     // Moves the removed entries behind the others. They are exchanged, so
     // that none is copied.
-    mut fun compact() {
+    mut fun gather() {
         var kept = 0
         for i in 0..<pairs.count {
             if isLive(i) {

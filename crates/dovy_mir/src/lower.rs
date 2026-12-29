@@ -4947,6 +4947,14 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 let b = self.l.tys.subst(b, &self.subst);
                 Some(a == b)
             }
+            ExprKind::Call { func, receiver: None, args, targs, .. } if args.is_empty() && targs.len() == 1 => {
+                let def = self.l.hir.func(*func);
+                if !matches!(def.kind, FuncKind::Free) || def.name != "__mayClose" {
+                    return None;
+                }
+                let of = self.l.tys.subst(targs[0], &self.subst);
+                Some(self.l.hir.may_close(&mut self.l.tys, of))
+            }
             // A constant, which the compiler worked out: its body is its
             // value.
             ExprKind::Call { func, receiver: None, args, targs, .. } if args.is_empty() && targs.is_empty() => {

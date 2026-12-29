@@ -2602,6 +2602,12 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
                 let b = l.tys.subst(x.tys[1], subst)
                 return if a == b then 1 else 0
             }
+            if x.tys.count == 1 {
+                if def.kind != FuncKind.Free or def.name != "__mayClose" {
+                    return -1
+                }
+                return if l.mayClose(l.tys.subst(x.tys[0], subst)) then 1 else 0
+            }
             if x.tys.count == 0 {
                 // A constant, which the compiler worked out: its body is
                 // its value.

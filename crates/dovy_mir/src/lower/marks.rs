@@ -117,7 +117,8 @@ impl Lower<'_> {
             )
             | (
                 Some("List"),
-                "insert" | "removeAt" | "__sortedInto" | "sort" | "sortWith" | "sortDescending" | "sortBy",
+                "insert" | "removeAt" | "__sortedInto" | "__sortNumbers" | "sort" | "sortWith" | "sortDescending"
+                | "sortBy",
             ) => {
                 return Some(Vec::new());
             }
