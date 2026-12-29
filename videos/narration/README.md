@@ -382,7 +382,7 @@ The slogan changed (the owner: Dovy "is not just about readability"), and the op
   result. `opening a plate_clean.png outDir 195 30 0 fonts`, `opening m plate_mob.png outDir 180 30 0 fonts`; clips
   of 6.5 s and 6.0 s with the voices at 0.35 and 3.2.
 - The answer scene (`scenes/answer.swift`, `scenes/make_answer.py`): "Meet Dovy. Power, clarity, or speed? It refuses
-  to choose. Simple to write and easy to read, with the full power of a systems language, and the speed of C." The
+  to choose. Simple to write and easy to read, with the full power of a systems language, and the speed of C." ("low-level language" since 28 December 2026, see the end.) The
   owner: say simple to write as well as easy to read, and powerful, because "when people hear easy they think less
   powerful". Mobile: "Power, clarity, or speed? Dovy refuses to choose. Simple to write, easy to read, and fully
   powerful. First in our benchmark, ahead of C, Rust, and Python." Clips of 17.6 s (528 frames) and 11.5 s (345).
@@ -568,3 +568,17 @@ outside the site.
 
 Each stretch to skip starts and ends on a change of picture. `shorten.py` cuts sound, picture and subtitles together. Change
 the long video (11 min 5 s) first, then run it again; with `-` for both outputs it only prints the figures.
+
+### "Low-level language", and 1% slower (28 December 2026)
+
+The owner found "the full power of a systems language" unclear: "Meet Dovy" now says "the full power of a low-level
+language" (the phone's video never said it). The scene is 672 frames, 5 more than before, so everything after it comes
+0.167 s later in the long video (11 min 5.2 s), and the stretches to skip move with it. The owner also found the video
+played too fast, so both versions play 1% slower:
+
+```bash
+shorten.py LONG.mp4 LONG.srt FULL.mp4 FULL.srt 621.8333 0.6 61.1-67.3667                    # 10 min 21.8 s, 1.2% faster than LONG
+shorten.py LONG.mp4 LONG.srt SHORT.mp4 SHORT.srt 599.8 0.5 61.1-67.3667 637-648.8667        # 9 min 59.8 s, 1.8% faster
+```
+
+The one under ten minutes stays under them because its pauses are 0.5 s, not 0.57 s.

@@ -63,7 +63,7 @@ def take(texts):
 scenes = {
  "meet": (0.5, 0.9, [
   ("meet", "Meet Dovy.", 0.6, 1.0),
-  ("what", "Simple to write and easy to read, with the full power of a systems language, and the speed of C.", 0.6, 1.0),
+  ("what", "Simple to write and easy to read, with the full power of a low-level language, and the speed of C.", 0.6, 1.0),
   ("smart", "And its compiler does more than check types: it proves what your code already says.", 0.45, 1.0),
   ("then", "Then it removes the useless checks, so your program runs faster.", 0.7, 1.0),
   # One take, with no cut: the dots give the pause before the last words (the owner: "it says AI devlo ... pers",

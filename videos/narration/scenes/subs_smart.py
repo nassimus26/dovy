@@ -13,7 +13,7 @@ L=sum(T[k]["frames"] for k in ("proof","needs","gone"))/30
 # the savings slide, 83.033-88.767 of the published file, leaves with its two lines
 subprocess.run(['python3',f'{D}/replacecue.py','preview.srt',str(b),str(b+172/30),str(L),cue('proof','ask','ask',p,'What if one simple test was proof enough?')],check=True)
 subprocess.run(['python3',f'{D}/addcues.py','preview.srt','99999','0',
- cue('meet','what','what',m,'Simple to write and easy to read, with the full\\npower of a systems language, and the speed of C.'),
+ cue('meet','what','what',m,'Simple to write and easy to read, with the full\\npower of a low-level language, and the speed of C.'),
  cue('meet','smart','smart',m,'And its compiler does more than check types:\\nit proves what your code already says.'),
  cue('meet','then','then',m,'Then it removes the useless checks,\\nso your program runs faster.'),
  cue('meet','who','who',m,'Built for mathematicians, data scientists,\\nAI developers, and many others.'),
