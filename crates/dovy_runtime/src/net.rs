@@ -856,9 +856,13 @@ mod imp {
                 let one: c_int = 1;
                 // SAFETY: options of int size; `addr` holds its length.
                 unsafe {
-                    // On Windows the option lets another socket take the
-                    // port; ports there are free again without it.
-                    if addr.family() != AF_UNIX && cfg!(unix) {
+                    // A listener takes back its port while the last one's
+                    // connections still end. Not for datagrams: there the
+                    // option lets several sockets have one port, even one
+                    // the system picked, and only one receives. On Windows
+                    // it lets another socket take the port; ports there are
+                    // free again without it.
+                    if kind == SOCK_STREAM && addr.family() != AF_UNIX && cfg!(unix) {
                         setsockopt(fd, c::SOL_SOCKET, c::SO_REUSEADDR, (&raw const one).cast(), 4);
                     }
                     if addr.family() == c::AF_INET6 {

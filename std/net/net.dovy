@@ -486,6 +486,7 @@ pub shared class TcpListener(internal handle: Int, pub address: String) : Closea
 // `use` closes it.
 pub shared class UdpSocket(internal handle: Int, pub address: String) : Closeable {
     // A socket on `port` of `host`; port 0 for one the system picks.
+    // A port that another UDP socket has is refused (`AddressInUse`).
     pub static fun bind(host: String, port: Int = 0): Result<UdpSocket, NetError> {
         let name = shown(host, port)
         let all = targets(host, port)?
