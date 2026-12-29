@@ -1384,7 +1384,7 @@ server.serve(router)</code></pre></div>
 <li><code>dovy profile diff</code> compares two recordings and <code>dovy profile export</code> writes pprof or folded stacks.</li>
 </ul>
 <p>A flight recorder keeps the last stretch of every program: <code>dovy profile dump &lt;pid&gt;</code> reads it, and a program that ran ten seconds or more and then fails leaves it in a file, named after the failure.</p>
-<p>No flag, restart or agent is needed, in dev and release builds, on macOS and Linux; <code>DOVY_DIAGNOSTICS=off</code> closes all of it, <code>DOVY_FLIGHT_RECORDER=off</code> the recorder (<a href="../spec/20-debugging.html#209-profiling">spec 20.9</a>).</p>
+<p>No flag, restart or agent is needed, in dev and release builds; <code>DOVY_DIAGNOSTICS=off</code> closes all of it, <code>DOVY_FLIGHT_RECORDER=off</code> the recorder (<a href="../spec/20-debugging.html#209-profiling">spec 20.9</a>).</p>
 </details></li>
 <li><strong>Traces</strong>: <code>trace.span("checkout") { s -&gt; s.span("charge") { … } }</code> nests spans into one trace, continues a trace from its <code>traceparent</code> header, and the <code>otel</code> package exports to OpenTelemetry.</li>
 <li><strong>Continuous profiling</strong>: <code>otel.install("http://collector:4318", serviceName = "orders", profiles = true)</code> also sends what the flight recorder saw since the last send: where the program ran, what it waited for and where it allocated, as OpenTelemetry profiles.<details class="more"><summary>Read more</summary>

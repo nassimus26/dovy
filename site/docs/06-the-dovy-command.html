@@ -330,7 +330,7 @@ fun main() {
 <h2 id="a-running-program">A running program</h2>
 <div class="table"><table>
 <tr><th>Command</th><th>What it does</th></tr>
-<tr><td><code>dovy monitor</code></td><td>The Dovy programs that run on this machine (macOS and Linux)</td></tr>
+<tr><td><code>dovy monitor</code></td><td>The Dovy programs that run on this machine</td></tr>
 <tr><td><code>dovy monitor PID</code></td><td>The live console: processor, memory, fibers and waits, every live object by type, the tree of tasks and the profilers. A letter and Enter choose the view; <code>--web</code> opens the same as a page, with flame graphs</td></tr>
 <tr><td><code>dovy monitor PID --once</code></td><td>One look and out: <code>--memory</code> for every live object, <code>--stacks</code> for the stack of every fiber, <code>--tasks</code> for who started whom and who waits</td></tr>
 <tr><td><code>dovy profile cpu PID</code></td><td>Where its time goes, with a flame graph; <code>wall</code> for where every fiber is, waiting ones too, <code>locks</code> for what fibers wait for and who held the locks, <code>memory</code> for what allocates and stays live (two such recordings compare with <code>dovy profile diff</code>)</td></tr>

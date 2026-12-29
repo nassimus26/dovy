@@ -246,11 +246,11 @@ let app = remote.mounted(router, token)</code></pre></div>
 <p>The tool refuses to send one in the clear except to its own machine, such as through a tunnel. The requests are messages of a WebSocket at <code>/dovy/diagnostics</code>, and a profiler stops when the tool leaves.</p>
 </details>
 <details class="deep status"><summary>Implementation status</summary>
-<p><strong>Status:</strong> done on macOS and Linux (x86-64 and Arm64), for both compilers, without a flag: the endpoint does not exist until a tool attaches.</p>
-<p><code>dovy monitor PID</code> leaves the file <code>/tmp/dovy-UID/PID.attach</code> and sends <code>SIGURG</code>, which a program that does not expect it ignores; the runtime then listens on <code>/tmp/dovy-UID/PID.sock</code>, in a directory only the user can open, and answers the counters, the stack of every fiber (running ones included), the tree of tasks (<code>dovy monitor PID --tasks</code>: each fiber under the one that started it, its state and how long it has waited), every live block with what holds it, and the profilers of 20.9.</p>
-<p><code>SIGQUIT</code> prints the stacks on standard error, unless the program or a library handles that signal; <code>DOVY_DIAGNOSTICS=off</code> leaves both signals alone.</p>
+<p><strong>Status:</strong> done on macOS, Linux and Windows (x86-64 and Arm64), for both compilers, without a flag.</p>
+<p>On macOS and Linux the endpoint does not exist until a tool attaches: <code>dovy monitor PID</code> leaves the file <code>/tmp/dovy-UID/PID.attach</code> and sends <code>SIGURG</code>, which a program that does not expect it ignores; the runtime then listens on <code>/tmp/dovy-UID/PID.sock</code>, in a directory only the user can open, and answers the counters, the stack of every fiber (running ones included), the tree of tasks (<code>dovy monitor PID --tasks</code>: each fiber under the one that started it, its state and how long it has waited), every live block with what holds it, and the profilers of 20.9.</p>
+<p>Windows has no such signal: a program that has run for half a second (a second, when it never waits) listens by itself on <code>%LOCALAPPDATA%\dovy\PID.sock</code>, a Unix socket in a directory of the user's, and removes it when it ends; the answers are the same.</p>
+<p>On macOS and Linux <code>SIGQUIT</code> prints the stacks on standard error, unless the program or a library handles that signal; <code>DOVY_DIAGNOSTICS=off</code> leaves both signals alone.</p>
 <p><code>[profile] monitor = false</code> in <code>dovy.toml</code> builds the program without the endpoint, the profilers and the flight recorder of 20.9, which makes it 55 to 75 KB smaller: it runs as with <code>DOVY_DIAGNOSTICS=off</code>, <code>dovy monitor</code> and <code>dovy profile</code> say that it does not answer, and the counters of 20.10 stay.</p>
-<p>Left: Windows.</p>
 <p>A program on another machine is reached when it serves its diagnostics itself, with <code>runtime.remote</code>; nothing is served unless it does:</p>
 </details>
 <h2 id="207-post-mortem">20.7 Post-mortem</h2>
@@ -271,7 +271,7 @@ let app = remote.mounted(router, token)</code></pre></div>
 <tr><td><code>dovy profile tasks</code></td><td>What each task does, under the task that started it</td></tr>
 </table></div>
 <details class="deep status"><summary>Implementation status</summary>
-<p><strong>Status:</strong> in progress, roadmap step 7.3. Done on macOS and Linux, for both compilers, attached to a running dev or release program by its process id (<code>dovy_cli</code>'s <code>monitor</code> test):</p>
+<p><strong>Status:</strong> in progress, roadmap step 7.3. Done on macOS, Linux and Windows, for both compilers, attached to a running dev or release program by its process id (<code>dovy_cli</code>'s <code>monitor</code> test):</p>
 <ul>
 <li><code>dovy profile cpu PID [--for 30s] [--hz 99]</code>: samples of the running fibers, the inlined functions expanded and the runtime's and C's functions named, as tables of functions and lines, a flame graph and a <code>.dovyrec</code> file; <code>show</code>, <code>diff</code>, and <code>export</code> to HTML, folded stacks and pprof.</li>
 <li><code>dovy profile locks PID</code>: waits for locks, channels, conditions, tasks and calls to C, with their count, time and stack.<details class="more"><summary>Read more</summary>
@@ -284,20 +284,19 @@ let app = remote.mounted(router, token)</code></pre></div>
 </details></li>
 <li><code>dovy profile heap PID</code>: every live block of the program by type, by what holds it and by path (<code>Item &lt; List&lt;Item&gt; &lt; main (shop.dovy:12)</code>), and a graph of the paths.<details class="more"><summary>Read more</summary>
 <p>The process copies itself, as <code>fork</code> does, and the copy looks at the heap; the program stands still while the copy is made, 3 to 20 ms with 2 million blocks.</p>
-<p>A block counts once, for a shortest path to a global value or to the stack of a fiber; one that only a cycle holds is listed so.</p>
+<p>Windows makes no such copy: there the program stands still for the whole look, which grows with the number of blocks. A block counts once, for a shortest path to a global value or to the stack of a fiber; one that only a cycle holds is listed so.</p>
 <p>A stack is read conservatively: a word that is the address of a block counts as a reference, so a value no longer used can show as held by a function that still runs. <code>dovy profile diff</code> compares two snapshots.</p>
 </details></li>
 <li><code>dovy profile tasks PID</code>: what each task does, waiting included, in a flame graph where a task is under the one that started it.</li>
 <li><code>dovy profile annotate FILE [SOURCE]</code>: the source of a recording, each line with its own share of the samples and with what it calls.</li>
 <li>The flight recorder, on in every program that waits or has other fibers…<details class="more"><summary>Read more</summary>
 <p>…stacks at 20 Hz while the program runs, and less and less often, down to once a second, while it only waits; waits of 1 ms or more (at most 1,000 a second), the stack of one allocation for each 512 KiB or more allocated between two looks (it finds the places that allocate; their shares also follow the time spent there, so <code>dovy profile memory</code> is what measures them), runs of the cycle collector, live memory and fibers each second, in a ring of 2 MiB.</p>
-<p><code>dovy profile dump PID</code> reads it, and a program that ran for 10 seconds or more writes it to <code>/tmp/dovy-UID/PID.dovyrec</code> when it ends with an uncaught failure, a stack overflow or a memory fault. <code>DOVY_FLIGHT_RECORDER=off</code> turns it off.</p>
-<p>On <code>channels</code> with 20 million items, one carrier, its cost was within the noise of the measuring machine (about 1% of processor time).</p>
+<p><code>dovy profile dump PID</code> reads it, and a program that ran for 10 seconds or more writes it to <code>/tmp/dovy-UID/PID.dovyrec</code> (<code>%LOCALAPPDATA%\dovy\PID.dovyrec</code> on Windows) when it ends with an uncaught failure, a stack overflow or a memory fault.</p>
+<p><code>DOVY_FLIGHT_RECORDER=off</code> turns it off. On <code>channels</code> with 20 million items, one carrier, its cost was within the noise of the measuring machine (about 1% of processor time).</p>
 </details></li>
 </ul>
 <p>Left:</p>
 <ul>
-<li>Windows;</li>
 <li>off-CPU time in the CPU profile (<code>--wall</code>), hardware counters, the kind of code;</li>
 <li>the holder's stack of a lock and the delay between ready and running;</li>
 <li>the cycles the collector frees, by type;</li>
@@ -360,12 +359,12 @@ size = "8 MB"      # a power of two from 1 MB to 64 MB, 2 MB when not given</cod
 <p>Look at a program that is already running, without restarting it: <code>dovy profile cpu PID --for 30s</code>. A program can also record itself, for example during one slow request.</p>
 <details class="deep"><summary>Read more</summary>
 <ul>
-<li><code>dovy profile &lt;cpu|memory|locks|tasks&gt; &lt;pid&gt; --for 30s</code> attaches to a running program by process id, records and detaches. The program needs no flag, no restart and no agent: the runtime listens on a local, owner-only control socket (a named pipe on Windows) that is created on first use.</li>
+<li><code>dovy profile &lt;cpu|memory|locks|tasks&gt; &lt;pid&gt; --for 30s</code> attaches to a running program by process id, records and detaches. The program needs no flag, no restart and no agent: the runtime listens on a local, owner-only control socket (20.6).</li>
 <li>The same requests work remotely through the diagnostics endpoint of 20.6 when it is enabled, authenticated with mutual TLS or a token, and through <code>dovy profile --remote &lt;url&gt;</code>.</li>
 <li>A program can drive its own profiler through <code>runtime.profile</code> (start, stop, dump, annotate the recording with spans), for example to record a single slow request.</li>
 <li>Continuous profiling: <code>otel.install(endpoint, serviceName, profiles = true)</code> sends the flight recorder's samples, waits and sampled allocations to a collector every interval, each once, so a fleet is profiled all the time at flight-recorder cost.<details class="more"><summary>Read more</summary>
 <p>The document is OTLP's <code>v1development</code> profiles in the JSON encoding, with the profiles <code>cpu</code>, <code>off_cpu</code> (the attribute <code>dovy.wait</code> says what was waited for) and <code>allocated_space</code>.</p>
-<p>On Windows, which has no flight recorder yet, <code>exportProfiles</code> returns an error that says so, and <code>install</code> says it once in the log and exports the rest.</p>
+<p>Where the flight recorder is off, <code>exportProfiles</code> returns an error that says so, and <code>install</code> says it once in the log and exports the rest.</p>
 </details></li>
 </ul>
 </details>
