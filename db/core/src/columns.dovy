@@ -2057,6 +2057,16 @@ internal value ChunkMeta(internal rows: Int, internal minRow: Int, internal maxR
         if low.isNull {
             return false
         }
+        // Up to 0.5.5 a chunk whose first number was not-a-number kept that
+        // as its lowest and its highest, whatever its others were.
+        match low {
+            Datum.F(f) -> {
+                if f != f {
+                    return true
+                }
+            }
+            else -> {}
+        }
         if not r.low.isNull and compareDatums(high, r.low) < 0 {
             return false
         }
