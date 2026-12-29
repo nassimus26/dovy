@@ -1,0 +1,64 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What chapter 31.9 sets targets for beside the programs' speed: how long
+// a script takes to load, and a call each way. Each line is a name and a
+// number of nanoseconds, the best of several runs.
+
+import fs
+import script.{ScriptHost, ScriptValue, ScriptApi, HostCall, Limits, Engine}
+import sync.Atomic
+import time.{Instant}
+
+fun best(times: Int, f: () -> Unit): Int {
+    var least = 0x7FFF_FFFF_FFFF_FFFF
+    for _ in 0..<times {
+        let t = Instant.now()
+        f()
+        least = min(least, (Instant.now() - t).nanos)
+    }
+    return least
+}
+
+internal fun targets(cache: String): Result<Unit> {
+    let rules = fs.readText("programs/rules.dovy")?
+    for (name, engine) in [("compact", Engine.Compact), ("full", Engine.Full)] {
+        let host = ScriptHost(engine = engine, cache = false)
+        _ = host.compile("rules.dovy", rules)?
+        print(
+            "load-$name ${best(if engine == Engine.Full { 5 } else { 50 }, { _ = host.compile("rules.dovy", rules) })}",
+        )
+        host.close()
+    }
+    let kept = ScriptHost(engine = Engine.Full, cache = false, diskCache = cache)
+    let s = kept.compile("rules.dovy", rules)?
+    _ = s.call("decide", [ScriptValue.text("d1"), ScriptValue.int(5000)])?
+    print("load-cache ${best(50, { _ = kept.compile("rules.dovy", rules) })}")
+    kept.close()
+
+    let next: shared (HostCall) -> Result<ScriptValue, String> = { c -> Ok(ScriptValue.int((c.args[0].asInt() ?? 0) + 1)) }
+    let api = ScriptApi("host").function("next", ["n: Int"], "Int", next)
+    let host = ScriptHost(engine = Engine.Full, api = api, limits = Limits(time = 100s))
+    let calls = host.compile("empty.dovy", fs.readText("programs/empty.dovy")?)?
+    let n = 100_000
+    let args = [ScriptValue.int(7)]
+    print("host-to-script ${best(10, { for _ in 0..<n { _ = calls.call("same", args) } }) / n}")
+    let many = [ScriptValue.int(n)]
+    let loop = best(10, { _ = calls.call("loop", many) }) / n
+    let asks = best(10, { _ = calls.call("asks", many) }) / n
+    // The same function called by a compiled program: by itself, when a
+    // script first calls it.
+    let direct = Atomic<Int>(0)
+    let once = ScriptApi("host").function("next", ["n: Int"], "Int") { c ->
+        var s = 0
+        direct.store(best(10, { for _ in 0..<n { s += next(c).ok()?.asInt() ?? 0 } }) / n)
+        Ok(ScriptValue.int(s))
+    }
+    let other = ScriptHost(engine = Engine.Full, api = once)
+    let caller = other.compile("empty.dovy", fs.readText("programs/empty.dovy")?)?
+    _ = caller.call("asks", [ScriptValue.int(1)])?
+    other.close()
+    print("script-to-host ${asks - loop - direct.load()}")
+    host.close()
+    return Ok(())
+}

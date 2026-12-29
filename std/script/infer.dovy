@@ -1,0 +1,979 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The type of what stands before a `.` in a script that is being written
+// (chapter 31.7): the script is read word by word up to the place, each
+// name keeps the type its value gives it, and the expression before the
+// `.` takes its type from them, from the script's own declarations and
+// from the host's API. Nothing here refuses a script: what it cannot tell
+// has no type, and gives no completion.
+
+// The members of the built-in types as a script calls them: `T` is the
+// type of the elements (or of an `Ok`), `K` and `V` those of a map, `R`
+// what the lambda gives, `S` the type itself.
+const STRING_MEMBERS: List<String> = [
+    "byteCount: Int",
+    "isEmpty: Bool",
+    "isBlank: Bool",
+    "upper(): String",
+    "lower(): String",
+    "trim(): String",
+    "trimStart(): String",
+    "trimEnd(): String",
+    "reversed(): String",
+    "charCount(): Int",
+    "toInt(): Int?",
+    "toFloat(): f64?",
+    "lines(): List<String>",
+    "split(separator: String): List<String>",
+    "contains(text: String): Bool",
+    "startsWith(prefix: String): Bool",
+    "endsWith(suffix: String): Bool",
+    "equalsIgnoringCase(other: String): Bool",
+    "take(n: Int): String",
+    "drop(n: Int): String",
+    "takeLast(n: Int): String",
+    "dropLast(n: Int): String",
+    "repeat(n: Int): String",
+    "indexOf(text: String): Int?",
+    "padStart(width: Int): String",
+    "padEnd(width: Int): String",
+    "replace(old: String, new: String): String",
+]
+
+const LIST_MEMBERS: List<String> = [
+    "count: Int",
+    "isEmpty: Bool",
+    "first: T?",
+    "last: T?",
+    "indices: Range",
+    "contains(x: T): Bool",
+    "indexOf(x: T): Int?",
+    "map(f: (T) -> R): List<R>",
+    "parMap(f: (T) -> R): List<R>",
+    "flatMap(f: (T) -> List<R>): List<R>",
+    "filter(f: (T) -> Bool): List<T>",
+    "forEach(f: (T) -> Unit): Unit",
+    "fold(start: A, f: (A, T) -> A): A",
+    "any(f: (T) -> Bool): Bool",
+    "all(f: (T) -> Bool): Bool",
+    "none(f: (T) -> Bool): Bool",
+    "find(f: (T) -> Bool): T?",
+    "countIf(f: (T) -> Bool): Int",
+    "sum(): T",
+    "min(): T?",
+    "max(): T?",
+    "sorted(): List<T>",
+    "sortedDescending(): List<T>",
+    "sortedBy(f: (T) -> R): List<T>",
+    "reversed(): List<T>",
+    "take(n: Int): List<T>",
+    "drop(n: Int): List<T>",
+    "join(separator: String): String",
+    "distinct(): List<T>",
+    "groupBy(f: (T) -> R): Map<R, List<T>>",
+    "get(i: Int): T?",
+]
+
+// Those that change a list, for one kept in a `var`.
+const LIST_CHANGES: List<String> = [
+    "add(x: T): Unit",
+    "addAll(xs: List<T>): Unit",
+    "insert(i: Int, x: T): Unit",
+    "removeAt(i: Int): T",
+    "removeLast(): T",
+    "clear(): Unit",
+    "sort(): Unit",
+    "sortBy(f: (T) -> R): Unit",
+]
+
+const MAP_MEMBERS: List<String> = [
+    "count: Int",
+    "isEmpty: Bool",
+    "keys: List<K>",
+    "values: List<V>",
+    "containsKey(key: K): Bool",
+    "get(key: K): V?",
+    "forEach(f: (K, V) -> Unit): Unit",
+]
+
+const MAP_CHANGES: List<String> = ["remove(key: K): V?", "clear(): Unit"]
+
+const RANGE_MEMBERS: List<String> =
+    ["count: Int", "isEmpty: Bool", "step(n: Int): Range", "toList(): List<Int>"]
+
+const INT_MEMBERS: List<String> = ["abs(): Int"]
+
+const F64_MEMBERS: List<String> = [
+    "isNaN: Bool",
+    "abs(): f64",
+    "sqrt(): f64",
+    "floor(): f64",
+    "ceil(): f64",
+    "round(): f64",
+    "log(): f64",
+    "exp(): f64",
+]
+
+const RESULT_MEMBERS: List<String> = ["isOk: Bool", "isErr: Bool", "ok(): T?"]
+
+fun joined(a: List<String>, b: List<String>): List<String> {
+    var out = a
+    out.addAll(b)
+    return out
+}
+
+// The members of a value of type `t`, as the lists above write them.
+internal fun builtinMembers(t: TypeRef, changes: Bool): List<String> = match t.name {
+    "String" -> STRING_MEMBERS
+    "List"   -> if changes { joined(LIST_MEMBERS, LIST_CHANGES) } else { LIST_MEMBERS }
+    "Map"    -> if changes { joined(MAP_MEMBERS, MAP_CHANGES) } else { MAP_MEMBERS }
+    "Range"  -> joined(RANGE_MEMBERS, LIST_MEMBERS.drop(5))
+    "Int"    -> INT_MEMBERS
+    "f64"    -> F64_MEMBERS
+    "Result" -> RESULT_MEMBERS
+    else     -> []
+}
+
+// `filter` of `filter(f: (T) -> Bool): List<T>`, `count` of `count: Int`.
+internal fun memberName(written: String): String = typeName(written)
+
+fun argOf(t: TypeRef, i: Int): TypeRef = if i < t.args.count { t.args[i] } else { NO_TYPE }
+
+// What the functions of the script packages give; the others of `math` give
+// an `f64`, those of `text` and `time` a `String`.
+const PACKAGE_RESULTS: Map<String, String> = [
+    "math.randomInt": "Int",
+    "text.isBlank": "Bool",
+    "text.isMatch": "Bool",
+    "text.search": "List<String>?",
+    "text.searchAll": "List<List<String>>",
+    "text.splitPattern": "List<String>",
+    "text.base64Decode": "String?",
+    "time.nowMillis": "Int",
+    "time.parse": "Int?",
+    "json.encode": "String",
+    "fs.exists": "Bool",
+    "fs.readText": "Result<String, String>",
+]
+
+fun packageResult(pkg: String, name: String): TypeRef {
+    let known = PACKAGE_RESULTS["$pkg.$name"]
+    if known != null {
+        return parseTypeText(known)
+    }
+    return match pkg {
+        "math"          -> TypeRef("f64")
+        "text" | "time" -> TypeRef("String")
+        else            -> NO_TYPE
+    }
+}
+
+// A member as the lists write it, with the types of `of` in the place of
+// `T`, `K` and `V`: `first: T?` of a `List<Deal>` is `first: Deal?`.
+internal fun shownMember(written: String, of: TypeRef): String {
+    let sb = StringBuilder()
+    var i = 0
+    while i < written.byteCount {
+        let from = i
+        while i < written.byteCount and nameByte(Int(written.__byte(i))) {
+            i += 1
+        }
+        let word = written.__slice(from, i)
+        let type = if word == "T" or word == "K" or word == "V" { placed(
+            TypeRef(word),
+            of,
+            NO_TYPE,
+        ) } else { NO_TYPE }
+        sb.append(if type.name == "" { word } else { type.show() })
+        if i < written.byteCount {
+            sb.append(written.__slice(i, i + 1))
+            i += 1
+        }
+    }
+    return sb.build()
+}
+
+// `t` with its letters replaced by the types of the value `of`.
+fun placed(t: TypeRef, of: TypeRef, given: TypeRef): TypeRef {
+    let own = match t.name {
+        "T"       -> if of.name == "Range" { TypeRef("Int") } else { argOf(of, 0) }
+        "K"       -> argOf(of, 0)
+        "V"       -> argOf(of, 1)
+        "R" | "A" -> given
+        else      -> TypeRef(t.name, t.args.map { placed(it, of, given) })
+    }
+    return if t.nullable and own.name != "" { own.copy(nullable = true) } else { own }
+}
+
+// The words of `source` before `end`. A string the place is inside of is
+// not closed yet: then the words before it, and those of the `${` the place
+// is in.
+fun wordsOf(source: String, end: Int): List<Token> {
+    let before = source.__slice(0, end)
+    let lx = Lexer(before, "", 1)
+    var out = lx.run()
+    if lx.error != null {
+        // What `run` closes a source with goes, and what the string opens
+        // with follows.
+        _ = out.removeLast()
+        _ = out.removeLast()
+        let spot = before.lastIndexOf("\${")
+        if spot != null {
+            for t in Lexer(before.__slice(spot.byte + 2, before.byteCount), "", 1).run() {
+                out.add(t)
+            }
+        }
+    }
+    // The end of line and the end that `run` adds are not of the script.
+    while not out.isEmpty and (
+        out[out.count - 1].kind == T_EOF or out[out.count - 1].kind == T_NL
+    ) {
+        _ = out.removeLast()
+    }
+    return out
+}
+
+// A function of the script: its parameters, its result as written, and
+// the word its body starts at when that is an expression whose result is
+// not written.
+value KnownFun(params: List<(String, TypeRef)>, result: TypeRef, body: Int = -1)
+
+internal fun nonNull(t: TypeRef): TypeRef = if t.nullable { t.copy(nullable = false) } else { t }
+
+fun lambdaParams(signature: String): List<TypeRef> {
+    let spot = signature.indexOf("f: ") ?? return []
+    let all = parseTypeText(signature.__slice(spot.byte + 3, signature.byteCount)).args
+    return all.take(all.count - 1)
+}
+
+// What `signature` (`take(n: Int): List<T>`, `count: Int`) gives.
+fun resultOf(signature: String): TypeRef {
+    let spot = signature.lastIndexOf("): ")
+    if spot != null {
+        return parseTypeText(signature.__slice(spot.byte + 3, signature.byteCount))
+    }
+    let colon = signature.indexOf(": ") ?? return NO_TYPE
+    return parseTypeText(signature.__slice(colon.byte + 2, signature.byteCount))
+}
+
+// Reads the words of a script and works out types. `toks` are its words,
+// `p` the word an expression is being read at.
+class Reader(toks: List<Token>, cfg: HostConfig, imports: Map<String, String>) {
+    internal var funs: Map<String, KnownFun> = [:]
+    internal var records: Map<String, List<(String, TypeRef)>> = [:]
+    internal var enums: Set<String> = Set()
+    // The names in reach, the innermost scope last; `floor` is the first
+    // scope a function sees.
+    internal var scopes: List<Map<String, TypeRef>> = [[:]]
+    internal var floors: List<Int> = [0]
+    internal var changing: Set<String> = Set()
+    internal var p = 0
+    // How many results of functions are being worked out, one inside the
+    // other.
+    internal var busy = 0
+
+    internal fun at(i: Int): Token =
+        if i >= 0 and i < toks.count { toks[i] } else { Token(T_EOF, "", 0, 0.0, 0, [], [], []) }
+
+    internal fun op(i: Int, text: String): Bool {
+        let t = at(i)
+        return t.kind == T_OP and t.text == text
+    }
+
+    internal fun word(i: Int, text: String): Bool {
+        let t = at(i)
+        return t.kind == T_IDENT and t.text == text
+    }
+
+    // The word that closes the bracket at `i`, or one past the end.
+    internal fun closing(i: Int): Int {
+        var depth = 0
+        var k = i
+        while k < toks.count {
+            if op(k, "(") or op(k, "[") or op(k, "{") {
+                depth += 1
+            } else if op(k, ")") or op(k, "]") or op(k, "}") {
+                depth -= 1
+                if depth == 0 {
+                    return k
+                }
+            }
+            k += 1
+        }
+        return k
+    }
+
+    // The word that opens the bracket closed at `i`, or -1.
+    internal fun opening(i: Int): Int {
+        var depth = 0
+        var k = i
+        while k >= 0 {
+            if op(k, ")") or op(k, "]") or op(k, "}") {
+                depth += 1
+            } else if op(k, "(") or op(k, "[") or op(k, "{") {
+                depth -= 1
+                if depth == 0 {
+                    return k
+                }
+            }
+            k -= 1
+        }
+        return -1
+    }
+
+    // The type written at `i`, and the word after it.
+    internal fun typeAt(i: Int): (TypeRef, Int) {
+        let ps = Parser("", toks, [])
+        ps.p = i
+        let t = ps.parseType()
+        return if ps.diags.isEmpty { (t, ps.p) } else { (NO_TYPE, i + 1) }
+    }
+
+    // The names and types between the parentheses that open at `i`.
+    internal fun fieldsAt(i: Int): List<(String, TypeRef)> {
+        let end = closing(i)
+        var out: List<(String, TypeRef)> = []
+        var k = i + 1
+        var depth = 0
+        while k < end {
+            if op(k, "(") or op(k, "[") or op(k, "{") {
+                depth += 1
+            } else if op(k, ")") or op(k, "]") or op(k, "}") {
+                depth -= 1
+            } else if depth == 0 and at(k).kind == T_IDENT and op(k + 1, ":") {
+                let (t, next) = typeAt(k + 2)
+                out.add((at(k).text, t))
+                k = next
+                continue
+            }
+            k += 1
+        }
+        return out
+    }
+
+    // The functions, records and enums the script declares, wherever they are.
+    internal fun declarations() {
+        for i in 0..<toks.count {
+            if op(i - 1, ".") or at(i + 1).kind != T_IDENT {
+                continue
+            }
+            let name = at(i + 1).text
+            if word(i, "fun") and op(i + 2, "(") {
+                let end = closing(i + 2)
+                let params = fieldsAt(i + 2)
+                funs[name] = if op(end + 1, ":") {
+                    KnownFun(params, typeAt(end + 2).0)
+                } else if op(end + 1, "=") {
+                    KnownFun(params, NO_TYPE, end + 2)
+                } else {
+                    KnownFun(params, NO_TYPE)
+                }
+            } else if word(i, "value") and op(i + 2, "(") {
+                records[name] = fieldsAt(i + 2)
+            } else if word(i, "enum") and op(i + 2, "{") {
+                enums.add(name)
+            }
+        }
+    }
+
+    internal fun lookup(name: String): TypeRef? {
+        var k = scopes.count - 1
+        while k >= 0 {
+            if k >= floors[floors.count - 1] or k == 0 {
+                let t = scopes[k][name]
+                if t != null {
+                    return t
+                }
+            }
+            k -= 1
+        }
+        return null
+    }
+
+    internal fun bind(name: String, t: TypeRef) {
+        var inner = scopes.removeLast() ?? [:]
+        inner[name] = t
+        scopes.add(inner)
+    }
+
+    internal fun open(names: Map<String, TypeRef>, floor: Int) {
+        scopes.add(names)
+        floors.add(floor)
+    }
+
+    internal fun close() {
+        if scopes.count > 1 {
+            _ = scopes.removeLast()
+            _ = floors.removeLast()
+        }
+    }
+
+    // Reads the words before `end`, keeping the names in reach there.
+    internal fun walk(end: Int) {
+        // The names the next `{` brings, and the scope its body starts at.
+        var pending: Map<String, TypeRef>? = null
+        var pendingFloor = -1
+        var pendingDepth = 0
+        // Where functions written `= expression` end: at the end of line at
+        // this depth of brackets.
+        var lines: List<Int> = []
+        var depth = 0
+        var i = 0
+        while i < end {
+            let t = at(i)
+            if t.kind == T_NL {
+                if not lines.isEmpty and lines[lines.count - 1] == depth and not op(i + 1, ".") and not op(i + 1, "?.") {
+                    _ = lines.removeLast()
+                    close()
+                }
+            } else if op(i, "{") {
+                depth += 1
+                let given = pending
+                if given != null and depth == pendingDepth + 1 {
+                    open(given, if pendingFloor >= 0 { pendingFloor } else { floors[floors.count - 1] })
+                    pending = null
+                    pendingFloor = -1
+                } else {
+                    open(lambdaNames(i), floors[floors.count - 1])
+                }
+            } else if op(i, "}") {
+                depth -= 1
+                close()
+            } else if op(i, "(") or op(i, "[") {
+                depth += 1
+            } else if op(i, ")") or op(i, "]") {
+                depth -= 1
+            } else if t.kind == T_IDENT and not op(i - 1, ".") {
+                let name = at(i + 1).text
+                if t.text == "fun" and at(i + 1).kind == T_IDENT and op(i + 2, "(") {
+                    let shut = closing(i + 2)
+                    if shut < end {
+                        var names: Map<String, TypeRef> = [:]
+                        for (n, type) in fieldsAt(i + 2) {
+                            names[n] = type
+                        }
+                        // A function at the top sees no variable of the script.
+                        let floor = if scopes.count == 1 { 1 } else { floors[floors.count - 1] }
+                        var after = shut + 1
+                        if op(after, ":") {
+                            after = typeAt(after + 1).1
+                        }
+                        if op(after, "=") {
+                            open(names, floor)
+                            lines.add(depth)
+                        } else {
+                            pending = names
+                            pendingFloor = floor
+                            pendingDepth = depth
+                        }
+                        i = after
+                        continue
+                    }
+                } else if (t.text == "let" or t.text == "var" or t.text == "const") and at(i + 1).kind == T_IDENT {
+                    if op(i + 2, ":") {
+                        bind(name, typeAt(i + 3).0)
+                    } else if op(i + 2, "=") {
+                        p = i + 3
+                        bind(name, expression(false))
+                    }
+                    if t.text == "var" {
+                        changing.add(name)
+                    } else {
+                        _ = changing.remove(name)
+                    }
+                } else if t.text == "for" {
+                    pending = loopNames(i + 1)
+                    pendingDepth = depth
+                }
+            }
+            i += 1
+        }
+    }
+
+    // The names of a `for` whose head starts at `i`.
+    internal fun loopNames(i: Int): Map<String, TypeRef> {
+        var names: List<String> = []
+        var k = i
+        while k < toks.count and not word(k, "in") and at(k).kind != T_NL {
+            if at(k).kind == T_IDENT {
+                names.add(at(k).text)
+            }
+            k += 1
+        }
+        p = k + 1
+        let over = nonNull(expression(true))
+        if names.count == 1 {
+            return [names[0]: if over.name == "Range" { TypeRef("Int") } else if over.name == "List" { argOf(over, 0) } else { NO_TYPE }]
+        }
+        if names.count == 2 and over.name == "Map" {
+            return [names[0]: argOf(over, 0), names[1]: argOf(over, 1)]
+        }
+        return [:]
+    }
+
+    // The word the chain of members and calls that ends at `e` starts at.
+    internal fun chainStart(e: Int): Int {
+        var k = e
+        while k >= 0 {
+            if op(k, "?") {
+                k -= 1
+                continue
+            }
+            if op(k, ")") or op(k, "]") or op(k, "}") {
+                let o = opening(k)
+                if o < 0 {
+                    return k
+                }
+                // `f(...)`, `xs[...]`, `xs.map {...}` go on before the
+                // bracket; `(...)` and `[...]` alone start there.
+                let before = at(o - 1)
+                let goesOn = (before.kind == T_IDENT and not KEYWORDS.contains(before.text)) or op(o - 1, ")") or op(o - 1, "]")
+                if not goesOn {
+                    return o
+                }
+                k = o - 1
+                continue
+            }
+            // A name: what is before its `.`, over an end of line too.
+            var b = k - 1
+            if not op(b, ".") and not op(b, "?.") {
+                return k
+            }
+            b -= 1
+            while at(b).kind == T_NL {
+                b -= 1
+            }
+            k = b
+        }
+        return 0
+    }
+
+    // The names a lambda that opens at `i` brings: those written before
+    // its `->`, or `it`, with the types the method it is given to says.
+    internal fun lambdaNames(i: Int): Map<String, TypeRef> {
+        var m = i - 1
+        if op(m, ")") {
+            m = opening(m) - 1
+        } else if op(m, "(") {
+            m -= 1
+        } else if op(m, ",") {
+            // `fold(0, { ... })`: the call the comma is in.
+            var depth = 0
+            while m >= 0 and not (depth == 0 and op(m, "(")) {
+                if op(m, ")") or op(m, "]") or op(m, "}") {
+                    depth += 1
+                } else if op(m, "(") or op(m, "[") or op(m, "{") {
+                    depth -= 1
+                }
+                m -= 1
+            }
+            m -= 1
+        }
+        if at(m).kind != T_IDENT or not (op(m - 1, ".") or op(m - 1, "?.")) {
+            return [:]
+        }
+        var e = m - 2
+        while at(e).kind == T_NL {
+            e -= 1
+        }
+        let of = nonNull(typeOfChain(e))
+        for written in builtinMembers(of, true) {
+            if memberName(written) == at(m).text {
+                var start = NO_TYPE
+                if written.contains("start: A") and op(m + 1, "(") {
+                    p = m + 2
+                    start = expression(false)
+                }
+                return givenNames(i, lambdaParams(written).map { placed(it, of, start) })
+            }
+        }
+        return [:]
+    }
+
+    internal fun givenNames(i: Int, types: List<TypeRef>): Map<String, TypeRef> {
+        var names: List<String> = []
+        var k = i + 1
+        while at(k).kind == T_IDENT or op(k, ",") {
+            if at(k).kind == T_IDENT {
+                names.add(at(k).text)
+            }
+            k += 1
+        }
+        if not op(k, "->") {
+            names = ["it"]
+        }
+        var out: Map<String, TypeRef> = [:]
+        for j in 0..<min(names.count, types.count) {
+            out[names[j]] = types[j]
+        }
+        return out
+    }
+
+    internal fun typeOfChain(e: Int): TypeRef {
+        let saved = p
+        p = chainStart(e)
+        let t = postfixUntil(e)
+        p = saved
+        return t
+    }
+
+    // ---- Expressions ----
+
+    // The type of the expression at `p`. `head`: in the head of an `if` or
+    // a `for`, where `{` opens the body.
+    internal fun expression(head: Bool): TypeRef {
+        var left = unary(head)
+        var bool = false
+        while true {
+            let t = at(p)
+            if t.kind == T_OP and ["+", "-", "*", "/", "%", "**"].contains(t.text) {
+                p += 1
+                let right = unary(head)
+                if left.name == "" {
+                    left = right
+                }
+            } else if op(p, "??") {
+                p += 1
+                let right = unary(head)
+                left = if left.name == "" { right } else { left.copy(nullable = right.nullable) }
+            } else if op(p, "..") or op(p, "..<") {
+                p += 1
+                _ = unary(head)
+                left = TypeRef("Range")
+            } else if (t.kind == T_OP and ["==", "!=", "<", "<=", ">", ">="].contains(t.text)) or (t.kind == T_IDENT and ["and", "or", "is", "in"].contains(t.text)) {
+                p += 1
+                _ = unary(head)
+                bool = true
+            } else {
+                break
+            }
+        }
+        return if bool { TypeRef("Bool") } else { left }
+    }
+
+    internal fun unary(head: Bool): TypeRef {
+        while at(p).kind == T_NL {
+            p += 1
+        }
+        if op(p, "-") {
+            p += 1
+            return unary(head)
+        }
+        if word(p, "not") {
+            p += 1
+            _ = unary(head)
+            return TypeRef("Bool")
+        }
+        return postfix(primary(), head, toks.count)
+    }
+
+    internal fun postfixUntil(e: Int): TypeRef = postfix(primary(), false, e + 1)
+
+    internal fun primary(): TypeRef {
+        let t = at(p)
+        match t.kind {
+            T_INT   -> {
+                p += 1
+                return TypeRef("Int")
+            }
+            T_FLOAT -> {
+                p += 1
+                return TypeRef("f64")
+            }
+            T_DUR   -> {
+                p += 1
+                return TypeRef("Duration")
+            }
+            T_STR   -> {
+                p += 1
+                return TypeRef("String")
+            }
+            T_OP    -> return bracket()
+            T_IDENT -> return name(t.text)
+            else    -> return NO_TYPE
+        }
+    }
+
+    internal fun bracket(): TypeRef {
+        if op(p, ")") or op(p, "]") or op(p, "}") or op(p, ",") {
+            return NO_TYPE
+        }
+        let start = p
+        let end = closing(p)
+        if op(start, "(") {
+            p = start + 1
+            let t = expression(false)
+            p = end + 1
+            return t
+        }
+        if op(start, "[") {
+            if op(start + 1, ":") {
+                p = end + 1
+                return TypeRef("Map", [NO_TYPE, NO_TYPE])
+            }
+            p = start + 1
+            let first = if start + 1 == end { NO_TYPE } else { expression(false) }
+            var t = TypeRef("List", [first])
+            if op(p, ":") {
+                p += 1
+                t = TypeRef("Map", [first, expression(false)])
+            }
+            p = end + 1
+            return t
+        }
+        p = if op(start, "{") { end + 1 } else { start + 1 }
+        return NO_TYPE
+    }
+
+    // The type of the last expression of the block that opens at `i`.
+    internal fun blockType(i: Int): TypeRef {
+        let end = closing(i)
+        var last = i + 1
+        var depth = 0
+        var k = i + 1
+        while k < end {
+            if op(k, "(") or op(k, "[") or op(k, "{") {
+                depth += 1
+            } else if op(k, ")") or op(k, "]") or op(k, "}") {
+                depth -= 1
+            } else if depth == 0 and op(k, "->") {
+                last = k + 1
+            } else if depth == 0 and at(k).kind == T_NL and k + 1 < end and at(k + 1).kind != T_NL and not op(k + 1, ".") and not op(k + 1, "?.") {
+                last = k + 1
+            }
+            k += 1
+        }
+        p = last
+        let t = expression(false)
+        p = end + 1
+        return t
+    }
+
+    internal fun name(text: String): TypeRef {
+        p += 1
+        match text {
+            "true" | "false" -> return TypeRef("Bool")
+            "null"           -> return NO_TYPE
+            "if"             -> {
+                _ = expression(true)
+                var t = NO_TYPE
+                if word(p, "then") {
+                    p += 1
+                    t = expression(false)
+                } else if op(p, "{") {
+                    t = blockType(p)
+                }
+                if word(p, "else") {
+                    p += 1
+                    let other = if op(p, "{") { blockType(p) } else { expression(false) }
+                    if t.name == "" {
+                        t = other
+                    }
+                }
+                return t
+            }
+            "match"          -> {
+                while p < toks.count and not op(p, "{") {
+                    p += 1
+                }
+                let from = p
+                let end = closing(from)
+                var k = from
+                while k < end and not op(k, "->") {
+                    k += 1
+                }
+                p = k + 1
+                let t = if op(p, "{") { blockType(p) } else { expression(false) }
+                p = end + 1
+                return t
+            }
+            else             -> {}
+        }
+        if KEYWORDS.contains(text) {
+            return NO_TYPE
+        }
+        let held = lookup(text)
+        if held != null {
+            return held
+        }
+        if op(p, ".") {
+            let full = imports[text] ?? text
+            let member = at(p + 1).text
+            let api = cfg.apis[full]
+            if api != null {
+                p += 2
+                skipCall()
+                let f = api.functions[member] ?? return NO_TYPE
+                return parseTypeText(f.result)
+            }
+            if imports.containsKey(text) and PACKAGE_MEMBERS.containsKey(full) {
+                p += 2
+                skipCall()
+                return packageResult(full, member)
+            }
+            let decl = cfg.types[text]
+            if enums.contains(text) or (decl != null and decl.isEnum) {
+                p += 2
+                skipCall()
+                return TypeRef(text)
+            }
+        }
+        if not op(p, "(") {
+            return NO_TYPE
+        }
+        let from = p
+        p = from + 1
+        let first = if op(p, ")") { NO_TYPE } else { expression(false) }
+        p = closing(from) + 1
+        match text {
+            "Ok"                    -> return TypeRef("Result", [first])
+            "Some"                  -> return first
+            "min" | "max" | "clamp" -> return first
+            "Int" | "f64"           -> return TypeRef(text)
+            else                    -> {}
+        }
+        if records.containsKey(text) or cfg.types.containsKey(text) {
+            return TypeRef(text)
+        }
+        let f = funs[text] ?? return NO_TYPE
+        if f.body < 0 or busy >= 4 {
+            return f.result
+        }
+        // The result of `fun f(...) = expression`.
+        var names: Map<String, TypeRef> = [:]
+        for (n, t) in f.params {
+            names[n] = t
+        }
+        let after = p
+        busy += 1
+        open(names, scopes.count)
+        p = f.body
+        let t = expression(false)
+        close()
+        busy -= 1
+        p = after
+        return t
+    }
+
+    // Goes past the arguments and the lambda of a call.
+    internal fun skipCall() {
+        if op(p, "(") {
+            p = closing(p) + 1
+        }
+    }
+
+    // The type after the members, calls, indexes and `?` that follow, up to
+    // the word `limit`.
+    internal fun postfix(start: TypeRef, head: Bool, limit: Int): TypeRef {
+        var t = start
+        while p < limit {
+            if op(p, "?") {
+                p += 1
+                t = if t.name == "Result" { argOf(t, 0) } else { nonNull(t) }
+            } else if op(p, "[") {
+                p = closing(p) + 1
+                t = if t.name == "Map" and argOf(t, 1).name != "" { argOf(t, 1).copy(nullable = true) } else if t.name == "List" { argOf(t, 0) } else { NO_TYPE }
+            } else {
+                var k = p
+                while at(k).kind == T_NL {
+                    k += 1
+                }
+                if (not op(k, ".") and not op(k, "?.")) or k + 1 >= limit or at(k + 1).kind != T_IDENT {
+                    return t
+                }
+                let safe = op(k, "?.")
+                p = k + 2
+                t = member(nonNull(t), at(k + 1).text, head)
+                if safe and t.name != "" {
+                    t = t.copy(nullable = true)
+                }
+            }
+        }
+        return t
+    }
+
+    // The type of the member `name` of a `t`, its call read too.
+    internal fun member(t: TypeRef, name: String, head: Bool): TypeRef {
+        var given = NO_TYPE
+        let written = builtinMembers(t, true).find { memberName(it) == name } ?? ""
+        let takes = written.contains("f: ")
+        if op(p, "(") {
+            let from = p
+            p = from + 1
+            if op(p, "{") and takes {
+                given = lambdaResult(p, lambdaParams(written).map { placed(it, t, NO_TYPE) })
+            } else if not op(p, ")") {
+                given = expression(false)
+            }
+            p = closing(from) + 1
+        }
+        if op(p, "{") and not head {
+            let from = p
+            if takes and not written.contains("start: A") {
+                given = lambdaResult(from, lambdaParams(written).map { placed(it, t, NO_TYPE) })
+            }
+            p = closing(from) + 1
+        }
+        if written != "" {
+            if name == "flatMap" {
+                return given
+            }
+            return placed(resultOf(written), t, given)
+        }
+        for (field, type) in fieldsOf(t.name) {
+            if field == name {
+                return type
+            }
+        }
+        return NO_TYPE
+    }
+
+    internal fun lambdaResult(i: Int, types: List<TypeRef>): TypeRef {
+        open(givenNames(i, types), floors[floors.count - 1])
+        let t = blockType(i)
+        close()
+        return t
+    }
+
+    // The fields of the record `name`, the host's or the script's.
+    internal fun fieldsOf(name: String): List<(String, TypeRef)> {
+        let decl = cfg.types[name]
+        if decl == null {
+            return records[name] ?? []
+        }
+        return decl.fields.map { (fieldName(it), parseTypeText(typeOf(it))) }
+    }
+}
+
+// What stands before the `.` at `dot`: its type, and whether it is a
+// variable the script may change.
+internal fun typeBefore(source: String, dot: Int, cfg: HostConfig, imports: Map<String, String>): (TypeRef, Bool) {
+    let before = wordsOf(source, dot)
+    // What follows the line declares functions and types too.
+    let rest = source.__slice(dot, source.byteCount)
+    let nl = rest.indexOf("\n")
+    var toks = before
+    if nl != null {
+        toks.add(Token(T_NL, "", 0, 0.0, 0, [], [], []))
+        toks.addAll(Lexer(rest.__slice(nl.byte, rest.byteCount), "", 1).run())
+    }
+    let all = Reader(toks, cfg, imports)
+    all.declarations()
+    let r = Reader(before, cfg, imports)
+    r.records = all.records
+    r.enums = all.enums
+    // A result that is not written is read where the function is, before
+    // the place; one after it has none.
+    for (name, f) in all.funs {
+        r.funs[name] = if f.body >= before.count { f.copy(body = -1) } else { f }
+    }
+    let end = before.count
+    if end == 0 {
+        return (NO_TYPE, false)
+    }
+    let start = r.chainStart(end - 1)
+    r.walk(start)
+    let t = nonNull(r.typeOfChain(end - 1))
+    return (t, start == end - 1 and r.changing.contains(before[start].text))
+}

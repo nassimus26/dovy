@@ -183,9 +183,14 @@ const FILES: &[(&str, &str, &str)] = &[
     ("script", "script/builtins.dovy", include_str!("../../../std/script/builtins.dovy")),
     ("script", "script/check.dovy", include_str!("../../../std/script/check.dovy")),
     ("script", "script/complete.dovy", include_str!("../../../std/script/complete.dovy")),
+    ("script", "script/infer.dovy", include_str!("../../../std/script/infer.dovy")),
     ("script", "script/host.dovy", include_str!("../../../std/script/host.dovy")),
     ("script", "script/full.dovy", include_str!("../../../std/script/full.dovy")),
-    ("script", "script/fast.dovy", include_str!("../../../std/script/fast.dovy")),
+    ("script", "script/packages.dovy", include_str!("../../../std/script/packages.dovy")),
+    ("script", "script/built.dovy", include_str!("../../../std/script/built.dovy")),
+    ("script", "script/crossing.dovy", include_str!("../../../std/script/crossing.dovy")),
+    ("script", "script/digests.dovy", include_str!("../../../std/script/digests.dovy")),
+    ("script", "script/machine.dovy", include_str!("../../../std/script/machine.dovy")),
     ("script", "script/net.dovy", include_str!("../../../std/script/net.dovy")),
     ("script", "script/typed.dovy", include_str!("../../../std/script/typed.dovy")),
     ("events", "events/events.dovy", include_str!("../../../std/events/events.dovy")),
@@ -499,6 +504,11 @@ fn package_of(path: &str) -> Option<&'static str> {
         .map(|(p, _, _)| *p)
         .filter(|p| path == *p || path.strip_prefix(p).is_some_and(|r| r.starts_with('.')))
         .max_by_key(|p| p.len())
+}
+
+/// The text of a file of the standard library.
+pub fn text(path: &str) -> Option<&'static str> {
+    FILES.iter().find(|(_, p, _)| *p == path).map(|(_, _, t)| &t[..])
 }
 
 /// Add to `unit` the standard library's packages its files import. Only

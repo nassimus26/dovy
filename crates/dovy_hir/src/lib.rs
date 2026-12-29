@@ -89,6 +89,10 @@ mod wrap;
 
 use dovy_syntax::Parse;
 
+/// The files of a script of an application are one text to its host: a
+/// declaration private to its file is seen by the others (31.7).
+pub static OPEN_FILES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Set by a build that writes [`Hir::generated_file`] next to its output:
 /// the code the compiler writes for `@Data`, `@Builder` and `@Derive`
 /// then has its positions in that file, where a debugger shows it and

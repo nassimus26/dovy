@@ -566,14 +566,52 @@ impl Server {
             .files
             .iter()
             .zip(&p.paths)
-            .map(|(f, path)| match path.as_ref().and_then(|k| self.docs.get(k)) {
-                Some(doc) => doc.text.clone(),
+            .enumerate()
+            .map(|(k, (f, path))| match path.as_ref().and_then(|k| self.docs.get(k)) {
+                // A script of a folder of scripts, as the compiler reads
+                // it (31.7); its API file is not the program's own.
+                Some(doc) => match &p.unit.script {
+                    Some(s) if s.moved.iter().any(|(at, _)| *at == k) => f.text.clone(),
+                    Some(s) => s.read(&doc.text).text,
+                    None => doc.text.clone(),
+                },
                 None => f.text.clone(),
             })
             .collect()
     }
 
+    /// A script of a folder of scripts whose imports changed: the files
+    /// they bring are read again (31.7).
+    fn refill(&mut self, i: usize) {
+        let docs = &self.docs;
+        let p = &mut self.projects[i];
+        if p.unit.script.is_none() {
+            return;
+        }
+        let main = p.paths[0].clone();
+        let text = match main.as_ref().and_then(|k| docs.get(k)) {
+            Some(doc) => doc.text.clone(),
+            None => match std::fs::read_to_string(&p.unit.files[0].path) {
+                Ok(text) => text,
+                Err(_) => return,
+            },
+        };
+        let std: Vec<_> = p.unit.files.iter().skip_while(|f| !f.display.starts_with("<std>/")).cloned().collect();
+        // Empty when the unit has one scope.
+        let scoped = !p.unit.file_scope.is_empty();
+        let scopes = if scoped { p.unit.file_scope.split_off(p.unit.files.len() - std.len()) } else { Vec::new() };
+        p.unit.files[0].text = text;
+        crate::script_folder::fill(&mut p.unit);
+        if scoped {
+            p.unit.file_scope.resize(p.unit.files.len(), 0);
+        }
+        p.unit.files.extend(std);
+        p.unit.file_scope.extend(scopes);
+        p.paths = p.unit.files.iter().map(|f| (!f.display.starts_with('<')).then(|| canonical(&f.path))).collect();
+    }
+
     fn check(&mut self, i: usize) {
+        self.refill(i);
         let mut texts = self.texts(i);
         // A new import may bring standard-library packages in.
         let imports = imported(&self.projects[i].unit, &texts);
@@ -608,7 +646,16 @@ impl Server {
         p.session.library = p.unit.library || p.unit.package_only;
         dovy_hir::embed::set_embeds(crate::project::embeds_in(&p.unit, texts.iter().map(String::as_str)));
         let start = std::time::Instant::now();
-        let (hir, diags) = p.run(&texts);
+        dovy_hir::OPEN_FILES.store(p.unit.script.is_some(), std::sync::atomic::Ordering::Relaxed);
+        let (hir, mut diags) = p.run(&texts);
+        if let Some(s) = &p.unit.script {
+            diags.extend(s.refused.iter().map(|r| dovy_hir::Diagnostic {
+                file: r.file,
+                range: r.range,
+                message: r.message.clone(),
+                help: r.help.map(String::from),
+            }));
+        }
         p.took = p.took.max(start.elapsed());
         let parses = p.session.parses();
         let mut files = Vec::new();
@@ -950,7 +997,24 @@ impl Server {
 
     fn location(&self, a: &Analysis, file: usize, range: TextRange) -> Option<Value> {
         let uri = self.file_uri(a, file)?;
+        if let Some(range) = self.api_range(a, file, range) {
+            return Some(json!({ "uri": uri, "range": range }));
+        }
         Some(json!({ "uri": uri, "range": self.range_json(a, file, range) }))
+    }
+
+    /// A range of a host's API file, which the unit holds with a body for
+    /// each function, as it is in the file on disk (31.7).
+    fn api_range(&self, a: &Analysis, file: usize, range: TextRange) -> Option<Value> {
+        let path = a.files[file].path.as_ref()?;
+        let s = self.projects.iter().filter_map(|p| p.unit.script.as_ref().map(|s| (p, s))).find_map(|(p, s)| {
+            (p.paths.get(file)?.as_ref() == Some(path) && s.moved.iter().any(|(f, _)| *f == file)).then_some(s)
+        })?;
+        let text = std::fs::read_to_string(path).ok()?;
+        let lines = LineIndex::new(&text);
+        let (sl, sc) = lines.position(&text, s.original(file, range.start().into()), self.enc);
+        let (el, ec) = lines.position(&text, s.original(file, range.end().into()), self.enc);
+        Some(json!({ "start": { "line": sl, "character": sc }, "end": { "line": el, "character": ec } }))
     }
 
     /// The URI of a file of the analysis. The standard library and the
@@ -961,7 +1025,11 @@ impl Server {
             return Some(self.uris.get(path).cloned().unwrap_or_else(|| path_to_uri(path)));
         }
         let dir = std::env::temp_dir().join("dovy-lsp-sources").join(env!("CARGO_PKG_VERSION"));
-        let rel = f.display.strip_prefix("<std>/").map(|r| format!("std/{r}")).unwrap_or_else(|| "prelude.dovy".into());
+        let written = [("<std>/", "std"), ("<script>/", "script")];
+        let rel = written
+            .iter()
+            .find_map(|(p, dir)| f.display.strip_prefix(p).map(|r| format!("{dir}/{r}")))
+            .unwrap_or_else(|| "prelude.dovy".into());
         let path = dir.join(rel);
         if std::fs::read_to_string(&path).ok().as_deref() != Some(f.text.as_str()) {
             std::fs::create_dir_all(path.parent()?).ok()?;

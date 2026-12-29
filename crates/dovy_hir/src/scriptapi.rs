@@ -21,6 +21,29 @@ fn name_of(node: &SyntaxNode) -> String {
     child(node, NAME).map(|n| n.text().to_string().trim().to_string()).unwrap_or_default()
 }
 
+/// The `///` lines of a declaration, as the text of a string literal;
+/// "" without any.
+fn docs_of(node: &SyntaxNode) -> String {
+    let line = |t: &dovy_syntax::SyntaxToken| t.text().trim_start_matches('/').trim().to_string();
+    // Inside the declaration, or before its first token.
+    let mut lines: Vec<String> = node
+        .children_with_tokens()
+        .filter_map(|e| e.into_token())
+        .filter(|t| t.kind() == DOC_COMMENT)
+        .map(|t| line(&t))
+        .collect();
+    if lines.is_empty() {
+        let mut before = node.first_token().and_then(|t| t.prev_token());
+        while let Some(t) = before.filter(|t| [DOC_COMMENT, WHITESPACE, NEWLINE].contains(&t.kind())) {
+            if t.kind() == DOC_COMMENT {
+                lines.insert(0, line(&t));
+            }
+            before = t.prev_token();
+        }
+    }
+    lines.join("\n").replace('\\', "\\\\").replace('"', "\\\"").replace('$', "\\$").replace('\n', "\\n")
+}
+
 /// The type written in a parameter, field or result: its first child
 /// whose kind is a type.
 fn type_of(node: &SyntaxNode) -> Option<String> {
@@ -77,6 +100,7 @@ pub(crate) fn script_api_functions(parse: &dovy_syntax::Parse) -> String {
 
         // The methods: name, parameters as `name: Type`, result.
         let mut methods: Vec<(String, Vec<(String, String)>, String)> = Vec::new();
+        let mut docs: Vec<(String, String)> = vec![(String::new(), docs_of(decl))];
         for fun in child(decl, BODY).iter().flat_map(|b| b.children()).filter(|n| n.kind() == FUN_DECL) {
             let statik = child(&fun, MODIFIERS).is_some_and(|m| m.text().to_string().contains("static"));
             if statik || child(&fun, RECEIVER).is_some() || child(&fun, TYPE_PARAMS).is_some() {
@@ -89,6 +113,7 @@ pub(crate) fn script_api_functions(parse: &dovy_syntax::Parse) -> String {
                 .map(|p| (name_of(&p), type_of(&p).unwrap_or_default()))
                 .collect();
             let ret = child(&fun, RET_TYPE).and_then(|r| type_of(&r)).unwrap_or_else(|| "Unit".to_string());
+            docs.push((name_of(&fun), docs_of(&fun)));
             methods.push((name_of(&fun), params, ret));
         }
 
@@ -129,6 +154,7 @@ pub(crate) fn script_api_functions(parse: &dovy_syntax::Parse) -> String {
             if !needed.contains(&n) {
                 continue;
             }
+            docs.push((n.clone(), docs_of(d)));
             if d.kind() == VALUE_DECL {
                 let fields: Vec<String> = child(d, HEADER)
                     .iter()
@@ -190,6 +216,9 @@ pub(crate) fn script_api_functions(parse: &dovy_syntax::Parse) -> String {
                 lines.push(format!("        Ok(types.encode({call}, \"{ret}\"))"));
             }
             lines.push("    }".to_string());
+        }
+        for (name, text) in docs.iter().filter(|(_, text)| !text.is_empty()) {
+            lines.push(format!("    api = api.documented(\"{name}\", \"{text}\")"));
         }
         lines.push("    return api".to_string());
         out.push_str(&format!(

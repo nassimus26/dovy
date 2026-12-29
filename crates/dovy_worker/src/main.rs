@@ -30,8 +30,10 @@ mod confine;
 #[path = "../../dovy_cli/src/diag.rs"]
 mod diag;
 mod packed;
-#[path = "../../dovy_cli/src/script_fast.rs"]
-mod script_fast;
+#[path = "../../dovy_cli/src/script_inline.rs"]
+mod script_inline;
+#[path = "../../dovy_cli/src/script_machine.rs"]
+mod script_machine;
 #[path = "../../dovy_cli/src/script_worker.rs"]
 mod script_worker;
 /// `dovy`'s `stdlib.rs` with each file packed (`build.rs`).

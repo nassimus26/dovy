@@ -165,7 +165,9 @@ pub(crate) fn detect(cx: &mut Cx) {
         }
     }
     // A generic function calling a reflective one is expanded too, so the
-    // type it passes on is known.
+    // type it passes on is known. Its text has the other's name, or a type
+    // `dyn`: only one that does is searched for the call.
+    let words: Vec<HashSet<String>> = candidates.iter().map(|(_, node, ..)| words(node)).collect();
     loop {
         // Each name with its package: a call matches a function of its own
         // package, of the prelude, or of a package it names.
@@ -194,7 +196,17 @@ pub(crate) fn detect(cx: &mut Cx) {
         };
         let (names, on_values) = (named(&plain), named(&extensions));
         let before = found.len();
-        for (f, node, own, file) in &candidates {
+        let called: HashSet<&str> = names
+            .iter()
+            .chain(&on_values)
+            .map(|(_, n)| n.as_str())
+            .chain(methods.iter().map(|(_, _, m)| m.as_str()))
+            .chain(["dyn"])
+            .collect();
+        for ((f, node, own, file), words) in candidates.iter().zip(&words) {
+            if !words.iter().any(|w| called.contains(w.as_str())) {
+                continue;
+            }
             // One the program finds as it runs is expanded for every type
             // that has it, not for its calls: without a written result type
             // it stays one function, as when it calls nothing reflective.
@@ -284,6 +296,15 @@ fn owner_of(cx: &Cx, f: FuncId) -> Option<crate::AdtId> {
         FuncKind::Method { adt, .. } | FuncKind::Static { adt } => Some(adt),
         _ => None,
     }
+}
+
+/// The names and the keywords in the text of `decl`.
+fn words(decl: &SyntaxNode) -> HashSet<String> {
+    decl.descendants_with_tokens()
+        .filter_map(|e| e.into_token())
+        .filter(|t| t.text().starts_with(|c: char| c == '_' || c.is_alphabetic()))
+        .map(|t| t.text().to_string())
+        .collect()
 }
 
 /// Whether `f`, declared by `decl`, calls one of `methods` (its type, the

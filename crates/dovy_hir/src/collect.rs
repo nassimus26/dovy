@@ -812,6 +812,7 @@ impl Cx {
             && self.pkgs.items[own].contains_key(&owner)
             && f != file
             && !self.test_access(file)
+            && !crate::OPEN_FILES.load(std::sync::atomic::Ordering::Relaxed)
         {
             self.error(
                 file,

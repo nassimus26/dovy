@@ -17,15 +17,15 @@ internal value Token(
     pieceLines: List<Int>,
 )
 
-const T_EOF: Int = 0
-const T_NL: Int = 1
-const T_IDENT: Int = 2
-const T_INT: Int = 3
-const T_FLOAT: Int = 4
+internal const T_EOF: Int = 0
+internal const T_NL: Int = 1
+internal const T_IDENT: Int = 2
+internal const T_INT: Int = 3
+internal const T_FLOAT: Int = 4
 // `50ms`, `2s`, `1h`: `ival` nanoseconds.
-const T_DUR: Int = 90
-const T_STR: Int = 5
-const T_OP: Int = 6
+internal const T_DUR: Int = 90
+internal const T_STR: Int = 5
+internal const T_OP: Int = 6
 
 // A type as written. Function types are named `fun`, tuples `tuple`.
 pub value TypeRef(pub name: String, pub args: List<TypeRef> = [], pub nullable: Bool = false) {
@@ -126,7 +126,8 @@ internal const OP_GE: Int = 12
 // A problem found while reading or checking a script.
 pub value Diagnostic(pub script: String, pub line: Int, pub message: String) {
     // Without a line, for what the script lacks.
-    pub fun show(): String = if line > 0 then "$script:$line: error: $message" else "$script: error: $message"
+    pub fun show(): String =
+        if line > 0 then "$script:$line: error: $message" else "$script: error: $message"
 }
 
 // A record or enum a script or its host declares.
@@ -138,7 +139,11 @@ internal value TypeDecl(
 )
 
 // A case of an enum: its fields' names and, for the host's, their types.
-internal value CaseDecl(internal name: String, internal fields: List<String>, internal types: List<String> = []) {
+internal value CaseDecl(
+    internal name: String,
+    internal fields: List<String>,
+    internal types: List<String> = [],
+) {
     // As declared: `Circle(r: f64)`.
     internal fun show(): String {
         if fields.isEmpty {

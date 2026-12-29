@@ -52,12 +52,57 @@ fun main() {
         print("${c.label}: ${c.detail}")
     }
     print("-- and by what a variable is given, when it is written without a type")
-    print(shown(at(host, "value Score(points: Int, label: String)\n\nlet s = Score(1, \"a\")\nlet x = s.|")))
-    print(shown(at(host, "value Score(points: Int, label: String)\n\nfun best(n: Int): Score = Score(n, \"b\")\n\nvar top = best(3)\nlet x = top.l|")))
+    print(
+        shown(
+            at(
+                host,
+                "value Score(points: Int, label: String)\n\nlet s = Score(1, \"a\")\nlet x = s.|",
+            ),
+        ),
+    )
+    print(
+        shown(
+            at(
+                host,
+                "value Score(points: Int, label: String)\n\nfun best(n: Int): Score = Score(n, \"b\")\n\nvar top = best(3)\nlet x = top.l|",
+            ),
+        ),
+    )
     print(shown(at(host, "import crm\n\nlet d = crm.first(\"won\")\nlet x = d.|")))
-    print("a call that gives no record: ${at(host, "import crm\n\nlet n = crm.total(Stage.Won)\nlet x = n.|").count}")
+    print("a call that gives no record: ${shown(at(host, "import crm\n\nlet n = crm.total(Stage.Won)\nlet x = n.|"))}")
     print("untyped: ${at(host, "let d = find()\nlet x = d.|").count}")
 
+    print("-- by the type of any expression")
+    let deals = "import crm\n\nenum Colour {\n    Red\n}\n\nvalue Score(points: Int, label: String, of: Deal?)\n\nfun scores(xs: List<Deal>) {\n"
+    for body in [
+        "    xs.first?.am|",
+        "    xs[0].am|",
+        "    xs.filter { it.am|",
+        "    xs.filter { d -> d.amount > 3 and d.am|",
+        "    let big = xs.filter { it.amount > 10 }.sortedBy { it.id }\n    big.first?.am|",
+        "    let some = xs.map { Score(it.amount, it.id, it) }\n    some.last?.of?.am|",
+        "    for d in xs {\n        if d.am|",
+        "    for (stage, group) in xs.groupBy({ it.stage }) {\n        group[0].am|",
+        "    let d = crm.first(\"won\") ?? return\n    print(\"\${d.am|",
+        "    let d = if xs.isEmpty then null else xs[0]\n    d?.am|",
+        "    let d = match xs.count {\n        0 -> crm.first(\"won\")\n        else -> null\n    }\n    d?.am|",
+        "    xs\n        .filter { it.amount > 1 }\n        .first?.am|",
+        "    xs.fold(xs[0]) { best, d -> if d.amount > best.am|",
+        "    top(xs).am|",
+        "    let n = xs.count + 1\n    n.ab|",
+        "    let s = xs[0].amount\n    (1.5 * 2.0).ro|",
+        "    let t = \"a,b\".split(\",\")\n    t.first?.up|",
+        "    var t = [1, 2]\n    t.ad|",
+        "    let t = [1, 2]\n    t.ad|",
+        "    let m = [\"a\": xs[0]]\n    m[\"a\"]?.am|",
+        "    let r = Ok(xs[0])\n    r.ok()?.am|",
+    ] {
+        let found = at(host, "$deals$body\n}\n\nfun top(xs: List<Deal>): Deal = xs[0]\n")
+        print("${body.split("\n").last?.trim() ?? ""} -> ${found.map { it.detail }.join("; ")}")
+    }
+    print("-- a variable of a block that ended, or of another function, is not in reach")
+    print(at(host, "fun a(x: String) {\n    if true {\n        let y = \"a\"\n    }\n    y.|\n}\n").count)
+    print(at(host, "fun a(x: String): Int = x.byteCount\n\nfun b(z: Int) {\n    x.|\n}\n").count)
     print("-- names in reach")
     let rule = "import crm\nimport math\n\nconst limit = 50000\n\nvalue Score(points: Int)\n\nfun score(deal: Deal, bonus: Int): Int {\n    let scaled = deal.amount / 1000\n    return s|\n}\n\nfun later(): Int = 1\n"
     print(shown(at(host, rule)))

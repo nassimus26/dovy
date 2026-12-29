@@ -585,6 +585,10 @@ pub unsafe extern "C" fn dovy_rt_fs(out: *mut Str, op: i64, a: *const Str, b: *c
         let mut bytes = [0u8; 8];
         let word = if sys::random_bytes(&mut bytes) {
             u64::from_le_bytes(bytes)
+        } else if a == b"secure" {
+            // What asks for this uses no other.
+            job.status = INVALID_DATA * 10000;
+            0
         } else {
             // No secure source: the clock and where this call's frame sits.
             let here = 0u8;

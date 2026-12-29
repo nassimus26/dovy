@@ -1,0 +1,246 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `text`, `math`, `time` and `fs` as scripts know them (31.5), for the full
+// engine. The interpreter written in Dovy has them inside; the compiler's
+// front end finds the standard library's modules of those names, which hold
+// other things. A script that uses only what scripts know gets them here,
+// as a class of static functions: arithmetic in Dovy, the rest sent to the
+// host, which answers with the same code as stage 1, the same grants and
+// the same limits.
+
+import json
+
+// The functions of each package, in the whole language. `$send` is the call
+// back into the host with the arguments that follow it.
+const FULL_MEMBERS: Map<String, String> = [
+    "math.PI": "const PI: f64 = 3.141592653589793",
+    "math.E": "const E: f64 = 2.718281828459045",
+    "math.TAU": "const TAU: f64 = 6.283185307179586",
+    "math.sqrt": "fun sqrt(x: f64): f64 = x.sqrt()",
+    "math.abs": "fun abs(x: f64): f64 = x.abs()",
+    "math.floor": "fun floor(x: f64): f64 = x.floor()",
+    "math.ceil": "fun ceil(x: f64): f64 = x.ceil()",
+    "math.round": "fun round(x: f64): f64 = x.round()",
+    "math.log": "fun log(x: f64): f64 = x.log()",
+    "math.exp": "fun exp(x: f64): f64 = x.exp()",
+    "math.sin": "fun sin(x: f64): f64 = x.sin()",
+    "math.cos": "fun cos(x: f64): f64 = x.cos()",
+    "math.tan": "fun tan(x: f64): f64 = x.tan()",
+    "math.pow": "fun pow(x: f64, y: f64): f64 = x ** y",
+    "math.random": "fun random(): f64 = @f64()",
+    "math.randomInt": "fun randomInt(low: Int, high: Int): Int = @Int(low, high)",
+    "text.escapeHtml": "fun escapeHtml(s: String): String = @String(s)",
+    "text.urlEncode": "fun urlEncode(s: String): String = @String(s)",
+    "text.urlDecode": "fun urlDecode(s: String): String = @String(s)",
+    "text.isBlank": "fun isBlank(s: String): Bool = s.isBlank",
+    "text.format": "fun format(pattern: String, a: any Show = __dovyNone, b: any Show = __dovyNone, c: any Show = __dovyNone, d: any Show = __dovyNone, e: any Show = __dovyNone, f: any Show = __dovyNone, g: any Show = __dovyNone, h: any Show = __dovyNone): String = @String(pattern, \"\$a\", \"\$b\", \"\$c\", \"\$d\", \"\$e\", \"\$f\", \"\$g\", \"\$h\")",
+    "text.formatNumber": "fun formatNumber(x: any Show, decimals: Int = 0, point: String = \".\", thousands: String = \",\"): String = @String(\"\$x\", decimals, point, thousands)",
+    "text.stripTags": "fun stripTags(s: String): String = @String(s)",
+    "text.newlinesToBr": "fun newlinesToBr(s: String): String = @String(s)",
+    "text.slug": "fun slug(s: String): String = @String(s)",
+    "text.search": "fun search(s: String, pattern: String): List<String?>? = @List<String?>?(s, pattern)",
+    "text.searchAll": "fun searchAll(s: String, pattern: String): List<List<String?>> = @List<List<String?>>(s, pattern)",
+    "text.isMatch": "fun isMatch(s: String, pattern: String): Bool = @Bool(s, pattern)",
+    "text.replacePattern": "fun replacePattern(s: String, pattern: String, by: String): String = @String(s, pattern, by)",
+    "text.splitPattern": "fun splitPattern(s: String, pattern: String): List<String> = @List<String>(s, pattern)",
+    "text.base64Encode": "fun base64Encode(s: String): String = @String(s)",
+    "text.base64Decode": "fun base64Decode(s: String): String? = @String?(s)",
+    "text.sha256": "fun sha256(s: String): String = @String(s)",
+    "text.sha1": "fun sha1(s: String): String = @String(s)",
+    "text.md5": "fun md5(s: String): String = @String(s)",
+    "text.hmacSha256": "fun hmacSha256(s: String, key: String): String = @String(s, key)",
+    "text.randomToken": "fun randomToken(bytes: Int): String = @String(bytes)",
+    "time.nowMillis": "fun nowMillis(): Int = @Int()",
+    "time.nowIso": "fun nowIso(): String = @String()",
+    "time.today": "fun today(): String = @String()",
+    "time.format": "fun format(millis: Int, pattern: String, zone: String = \"UTC\"): String = @String(millis, pattern, zone)",
+    "time.parse": "fun parse(s: String, pattern: String, zone: String = \"UTC\"): Int? = @Int?(s, pattern, zone)",
+    "fs.readText": "fun readText(path: String): Result<String, String> = @!String(path)",
+    "fs.writeText": "fun writeText(path: String, s: String): Result<Unit, String> = @!Unit(path, s)",
+    "fs.appendText": "fun appendText(path: String, s: String): Result<Unit, String> = @!Unit(path, s)",
+    "fs.remove": "fun remove(path: String): Result<Unit, String> = @!Unit(path)",
+    "fs.exists": "fun exists(path: String): Bool = @Bool(path)",
+    "fs.list": "fun list(path: String): Result<List<String>, String> = @!List<String>(path)",
+]
+
+// What a call of `text.format` leaves out.
+const NOT_GIVEN: String = "\u{0}-"
+
+// The script packages `source` uses, each with the members it names, that
+// the full engine takes from here: those imported whole and allowed, of
+// which the script names nothing that stage 1 lacks.
+internal fun scriptPackages(source: String, cfg: HostConfig): Map<String, List<String>> {
+    var out: Map<String, List<String>> = [:]
+    if source.indexOf("import ") == null {
+        return out
+    }
+    let toks = Lexer(source, "", 1).run()
+    var other: Set<String> = Set()
+    var code: List<List<Token>> = [toks]
+    for i in 0..<(toks.count - 1) {
+        let t = toks[i]
+        if t.kind == T_IDENT and t.text == "import" and toks[i + 1].kind == T_IDENT and (i == 0 or toks[i - 1].kind == T_NL) {
+            let pkg = toks[i + 1].text
+            if cfg.apis.containsKey(pkg) or not PACKAGE_MEMBERS.containsKey(pkg) or pkg == "json" or not allowedPackage(cfg, pkg) {
+                continue
+            }
+            if i + 2 < toks.count and toks[i + 2].kind == T_OP {
+                other.add(pkg)
+            } else {
+                out[pkg] = []
+            }
+        }
+    }
+    if out.isEmpty {
+        return out
+    }
+    // The code inside strings too: `"${text.slug(s)}"`.
+    var at = 0
+    while at < code.count {
+        let words = code[at]
+        at += 1
+        for i in 0..<words.count {
+            let t = words[i]
+            if t.kind == T_STR {
+                for k in 0..<t.pieces.count {
+                    if t.exprs[k] {
+                        code.add(Lexer(t.pieces[k], "", 1).run())
+                    }
+                }
+            }
+            if t.kind != T_IDENT or i + 2 >= words.count or words[i + 1].text != "." or words[i + 1].kind != T_OP {
+                continue
+            }
+            if i > 0 and words[i - 1].kind == T_OP and (words[i - 1].text == "." or words[i - 1].text == "?.") {
+                continue
+            }
+            let used = out[t.text] ?? continue
+            let name = words[i + 2].text
+            if not FULL_MEMBERS.containsKey("${t.text}.$name") {
+                other.add(t.text)
+            } else if not used.contains(name) {
+                var more = used
+                more.add(name)
+                out[t.text] = more
+            }
+        }
+    }
+    for pkg in other {
+        _ = out.remove(pkg)
+    }
+    // What the standard library's `math` has too stays the library's.
+    let sums = out["math"]
+    if sums != null and sums.all({ ["PI", "E", "TAU", "sqrt", "abs", "log", "exp", "sin", "cos"].contains(it) }) {
+        _ = out.remove("math")
+    }
+    return out
+}
+
+internal fun allowedPackage(cfg: HostConfig, pkg: String): Bool = cfg.allow.packages.contains(pkg)
+
+// Those packages as Dovy source.
+internal fun packagesSource(packages: Map<String, List<String>>, parts: Crossings): String {
+    let sb = StringBuilder()
+    for (pkg, names) in packages {
+        if pkg == "text" and names.contains("format") {
+            sb.append("const __dovyNone: String = \"\\u{0}-\"\n")
+        }
+        sb.append("class $pkg {\n")
+        for n in names {
+            let line = FULL_MEMBERS["$pkg.$n"] ?? continue
+            sb.append("    pub static ${withCall(line, pkg, n, parts)}\n")
+        }
+        sb.append("}\n")
+    }
+    return sb.build()
+}
+
+// `@String(s)` as the call into the host that gives a `String`, and
+// `@!String(s)` as the one that gives a `Result<String, String>`.
+fun withCall(line: String, pkg: String, name: String, parts: Crossings): String {
+    let mark = line.indexOf("= @") ?? return line
+    let head = line.__slice(0, mark.byte)
+    let call = line.__slice(mark.byte + 3, line.byteCount)
+    let open = call.indexOf("(") ?? return line
+    let type = call.__slice(0, open.byte)
+    let args = call.__slice(open.byte + 1, call.byteCount - 1)
+    let all: List<String> = if args == "" { [] } else { args.split(", ") }
+    let given = all.map { "json.encode($it)" }.join(", ")
+    let gives = parseTypeText(if type.startsWith("!") { "Result<${type.drop(1)}, String>" } else { type })
+    let quick = parts.call(pkg, name, all, all.map { "json.encode($it)" }, all.map { parseTypeText(typeIn(head, it)) }, gives)
+    let send = "__dovyHost(\"$pkg\", \"$name\", [$given])"
+    let wrong = "fail(\"`$pkg.$name` gave another value\")"
+    if type.startsWith("!") {
+        let ok = type.drop(1)
+        let value = if ok == "Unit" { "()" } else { "json.decode<$ok>(t.drop(6).dropLast(1)).ok() ?? $wrong" }
+        return "$head{\n$quick        let t = $send\n        if t.startsWith(\"[\\\"Ok\\\",\") {\n            return Ok($value)\n        }\n        return Err(json.decode<String>(t.drop(7).dropLast(1)).ok() ?? $wrong)\n    }"
+    }
+    if type.endsWith("?") {
+        return "$head{\n$quick        let t = $send\n        return if t == \"null\" { null } else { json.decode<${type.dropLast(1)}>(t).ok() }\n    }"
+    }
+    return "$head{\n$quick        return json.decode<$type>($send).ok() ?? $wrong\n    }"
+}
+
+// The type of `arg`, a parameter of the function `head` begins or a text.
+fun typeIn(head: String, arg: String): String {
+    for sign in ["($arg: ", " $arg: "] {
+        let at = head.indexOf(sign) ?? continue
+        let rest = head.__slice(at.byte + sign.byteCount, head.byteCount)
+        for i in 0..<rest.byteCount {
+            if [0x20, 0x29, 0x2C].contains(Int(rest.__byte(i))) {
+                return rest.__slice(0, i)
+            }
+        }
+    }
+    return "String"
+}
+
+// A function of `text`, `time` or `math` for a script `dovy run` and `dovy
+// test` run without its application: its arguments and its result as JSON.
+// No file is granted there.
+pub fun packageCall(pkg: String, name: String, args: List<String>): String {
+    let cfg = HostConfig([:], [:], Allow(), Limits(), "")
+    let empty = parseProgram("script", "", []).ok() ?? fail("an empty script parses")
+    let given = args.map { generic(json.parse(it).ok() ?? json.JsonValue.Null) }
+    return match packageAnswer(compileProgram(empty), cfg, pkg, name, given, RunState()) {
+        Ok(v)  -> toJsonText(v)
+        Err(e) -> fail(e)
+    }
+}
+
+// Answers a call of one of those functions.
+internal fun packageAnswer(program: Program, cfg: HostConfig, pkg: String, name: String, given: List<ScriptValue>, run: RunState): Result<ScriptValue, String> {
+    var args = given
+    if pkg == "text" and (name == "format" or name == "formatNumber") {
+        args = args.filter { not isNone(it) }
+        for i in 0..<args.count {
+            if i > 0 or name == "formatNumber" {
+                args[i] = numberInText(args[i])
+            }
+        }
+    }
+    return match callPackage(Interp(program, cfg, run), pkg, name, args, [], 0) {
+        Ok(v)  -> Ok(v)
+        Err(h) -> Err(h.failure?.text ?? "it did not finish")
+    }
+}
+
+fun isNone(v: ScriptValue): Bool = match v {
+    Str(s) -> s == NOT_GIVEN
+    else   -> false
+}
+
+// A number that crossed as the text it shows.
+fun numberInText(v: ScriptValue): ScriptValue {
+    let s = match v {
+        Str(s) -> s
+        else   -> return v
+    }
+    let n = s.toInt()
+    if n != null and "$n" == s {
+        return ScriptValue.Integer(n)
+    }
+    let x = s.toFloat()
+    return if x != null and "$x" == s { ScriptValue.Number(x) } else { v }
+}

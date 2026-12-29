@@ -126,7 +126,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 12.4 Dependencies, versions and resolution | none |
 | 12.5 Kinds of output | none |
 | 12.6 Workspaces | none |
-| 12.7 Features and conditional compilation | run/comptime_if_build.dovy, run/conditional_compilation.dovy, errors/build_facts.dovy, errors/conditional_compilation.dovy |
+| 12.7 Features and conditional compilation | run/comptime_if_build.dovy, run/conditional_compilation.dovy, run/when_in_statements.dovy, errors/build_facts.dovy, errors/conditional_compilation.dovy |
 | 12.8 Editions | none |
 | 12.9 Build profiles | none |
 | 12.10 Cross-compilation | none |
@@ -339,9 +339,9 @@ with no program is a gap of the suite (chapter 25.10).
 | 31.5 The sandbox | run/script_host.dovy, run/script_net.dovy |
 | 31.6 Hot reload | run/script_host.dovy |
 | 31.7 Tools for script writers | run/script_complete.dovy |
-| 31.8 Faster scripts built ahead of time | none |
+| 31.8 Faster scripts built ahead of time | run/script_built.dovy |
 | 31.9 Performance and size targets | none |
-| 31.10 How it is built | run/script_cache.dovy, run/script_compact_code.dovy, run/script_fast.dovy, run/script_full.dovy |
+| 31.10 How it is built | run/script_cache.dovy, run/script_compact_code.dovy, run/script_crossing.dovy, run/script_fast.dovy, run/script_full.dovy, run/script_machine.dovy |
 | 31.11 Shared hosting: `dovy serve` | none |
 | 32.1 Conditions | run/contract_divided_sum.dovy, run/contract_exact.dovy, run/contract_variants.dovy, run/field_facts.dovy, run/opaque_measured.dovy, run/type_condition_field_floats.dovy, run/type_condition_floats.dovy, run/type_condition_remainders.dovy, run/type_condition_strings.dovy, errors/contract_clause.dovy, errors/contract_floats.dovy, errors/type_condition_floats.dovy, errors/type_condition_remainders.dovy |
 | 32.2 Types with a condition | run/contract_condition_fields.dovy, run/contract_condition_parameters.dovy, run/contract_counts.dovy, run/opaque_fields.dovy, run/opaque_variables.dovy, run/setter_parts.dovy, run/type_condition_annotations.dovy, run/type_condition_arm_ends.dovy, run/type_condition_arms_whole.dovy, run/type_condition_attempted.dovy, run/type_condition_by_name.dovy, run/type_condition_changed_parts.dovy, run/type_condition_client_results.dovy, run/type_condition_collections.dovy, run/type_condition_constants.dovy, run/type_condition_counts.dovy, run/type_condition_decoded_classes.dovy, run/type_condition_decoded_parts.dovy, run/type_condition_decoded_places.dovy, run/type_condition_decoders.dovy, run/type_condition_defaults.dovy, run/type_condition_element_changes.dovy, run/type_condition_elements.dovy, run/type_condition_exits.dovy, run/type_condition_expanded.dovy, run/type_condition_field_floats.dovy, run/type_condition_fields.dovy, run/type_condition_float_vars.dovy, run/type_condition_form_lists.dovy, run/type_condition_function_values.dovy, run/type_condition_generic_test.dovy, run/type_condition_groups.dovy, run/type_condition_guards.dovy, run/type_condition_lambdas.dovy, run/type_condition_limits.dovy, run/type_condition_methods.dovy, run/type_condition_nullable.dovy, run/type_condition_overrides.dovy, run/type_condition_parts.dovy, run/type_condition_paths.dovy, run/type_condition_remainders.dovy, run/type_condition_routes.dovy, run/type_condition_sent.dovy, run/type_condition_targs.dovy, run/type_condition_tests.dovy, run/type_condition_trait_args.dovy, run/type_condition_trait_parents.dovy, run/type_condition_traits.dovy, run/type_condition_unwritten.dovy, run/type_condition_values.dovy, run/type_condition_var.dovy, run/type_condition_variadic.dovy, run/type_condition_variants.dovy, run/type_condition_wrapped.dovy, run/type_conditions.dovy, errors/contract_condition_parameters.dovy, errors/opaque_fields.dovy, errors/opaque_variables.dovy, errors/type_condition_callers.dovy, errors/type_condition_classes.dovy, errors/type_condition_computed_constant.dovy, errors/type_condition_constants.dovy, errors/type_condition_counts.dovy, errors/type_condition_decoded_parts.dovy, errors/type_condition_element_changes.dovy, errors/type_condition_elements.dovy, errors/type_condition_exits.dovy, errors/type_condition_expanded.dovy, errors/type_condition_fields.dovy, errors/type_condition_lambdas.dovy, errors/type_condition_members.dovy, errors/type_condition_methods.dovy, errors/type_condition_parts.dovy, errors/type_condition_parts_generic.dovy, errors/type_condition_places.dovy, errors/type_condition_reflection.dovy, errors/type_condition_refused.dovy, errors/type_condition_rules.dovy, errors/type_condition_sent.dovy, errors/type_condition_targs.dovy, errors/type_condition_tests.dovy, errors/type_condition_trait_args.dovy, errors/type_condition_trait_parents.dovy, errors/type_condition_unwritten.dovy, errors/type_condition_values.dovy, errors/type_condition_var.dovy, errors/type_conditions.dovy |
@@ -386,4 +386,4 @@ with no program is a gap of the suite (chapter 25.10).
 | 7.2 Database schema versioning (24.6): 100% | none |
 | 7.3 Monitoring and profiling (20.6, 20.9, 20.10): 97% | run/compound_fields.dovy, run/float_math.dovy, run/generic_pow.dovy |
 
-200 of 379 sections named; 209 programs name no section.
+201 of 379 sections named; 211 programs name no section.

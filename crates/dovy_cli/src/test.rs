@@ -411,8 +411,31 @@ pub(crate) fn is_test_file(unit: &project::Unit, f: &project::File) -> bool {
             .is_some_and(|root| f.path.starts_with(root.join("tests")) || f.path.starts_with(root.join("benches")))
 }
 
+/// `dovy test` in a folder of scripts (31.7): the tests of each script,
+/// with the host's API answered by `stubs.dovy`.
+fn scripts(args: &TestArgs, offline: bool, dir: &Path) -> Result<ExitCode, Failure> {
+    crate::script_folder::RUNS.store(true, std::sync::atomic::Ordering::Relaxed);
+    let mut code = ExitCode::SUCCESS;
+    for file in crate::script_folder::scripts(dir)? {
+        let text = std::fs::read_to_string(&file).map_err(|e| format!("cannot read {}: {e}", file.display()))?;
+        if !text.lines().any(|l| l.trim_start().starts_with("test ") || l.trim_start().starts_with("@")) {
+            continue;
+        }
+        eprintln!("Testing {}", file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+        let one = member(args, offline, &file);
+        if one != ExitCode::SUCCESS {
+            code = one;
+        }
+    }
+    Ok(code)
+}
+
 /// `dovy test` in the project at `dir`, or the current directory.
 fn run_in(args: &TestArgs, offline: bool, dir: Option<&Path>) -> Result<ExitCode, Failure> {
+    let here = dir.unwrap_or(Path::new("."));
+    if here.join("script.toml").is_file() {
+        return scripts(args, offline, here);
+    }
     // `--release` tests the optimized build (19.12), where
     // `@When(profile = "release")` holds (12.7).
     dovy_hir::facts::set_release(args.release);
@@ -421,7 +444,12 @@ fn run_in(args: &TestArgs, offline: bool, dir: Option<&Path>) -> Result<ExitCode
     let tmp = std::env::temp_dir().join("dovy-test");
     let target = crate::targets::current();
     let mut unit = project::load(dir, target, &tmp, &deps)?;
-    let Some(root) = unit.root.clone() else { return Err("`dovy test` runs in a project".to_string().into()) };
+    // A script's tests need no `main`, and are kept in its folder.
+    let folder = unit.script.as_ref().map(|s| s.dir.clone());
+    unit.library |= folder.is_some();
+    let Some(root) = unit.root.clone().or(folder) else {
+        return Err("`dovy test` runs in a project".to_string().into());
+    };
     let mut against = args.against.clone();
     against.regress = against.regress.or(unit.bench_regress.clone());
     let before = if args.bench { against.ready(&root, bench_args(args, offline).as_deref())? } else { None };

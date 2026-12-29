@@ -3155,32 +3155,52 @@ that compares their dumps.
    on Linux, `sandbox_init` profile on macOS, untested there; libc dep);
    diagnostics read from a stderr file instead of spawning `dovy check`;
    `DOVY_SCRIPT_UNCONFINED` for debugging; op `confinement` for the test.
-   Disk cache: dovy_mir types derive serde, `Program::to_bytes/from_bytes`
-   (postcard); `ScriptHost(diskCache = dir)` -> `dovy script-worker --cache
-   DIR` (Landlock write grant); key = FNV-1a of build identity (version +
-   exe size + mtime), name, source, api, apis, allow; 150 ms -> 5 ms.
-   In-process interpreter (first piece of the real stage 2):
-   crates/dovy_cli/src/script_fast.rs turns host-callable functions whose
-   MIR is only Int/Bool locals, Bin/Neg on 64-bit signed ints (And/Or/Xor/
-   comparisons on I8 too), Goto/Branch/Return/Trap and Func calls into a
-   register code sent as `"fast"` in the compile reply; std/script/fast.dovy
-   runs it in the host (flat code/meta lists, one `inout` register list for
-   all frames; a struct copy or a local `let code = p.code` per call cost
-   20-40% on calls, measured). `ScriptHost(inProcess = true)` default,
+   Disk cache (`ScriptHost(diskCache = dir)`): the host keeps the worker's
+   answer in `HASH.code` (full.dovy, `keptAnswer`), 0.3 ms to load and no
+   worker; the worker keeps `HASH.mir` (`dovy script-worker --cache DIR`,
+   Landlock write grant) only when a call needed it (`"keep":true`).
+   Values cross in parts, not as JSON (crossing.dovy): Dovy code written per
+   type into the API's source, whose `__dovySend*`/`__dovyTake*` functions
+   the machine has as its own (`CARRIERS`); `__dovyInside()` is false in the
+   worker, which takes the JSON path beside it. script_inline.rs `used`
+   leaves out what a script cannot reach.
+   Pages: hosting/serve/src/speed.dovy moves a page whose run takes 20 ms
+   to the full engine, and back when it is not faster.
+   In-process interpreter: crates/dovy_cli/src/script_inline.rs (prelude
+   functions written out, small values in registers) and script_machine.rs
+   turn the whole MIR into a register code sent as `"machine"` in the
+   compile reply; std/script/machine.dovy runs it in the host on a memory of
+   its own with checked offsets. The operations' numbers, the runtime
+   functions' and the headers are the two files' agreement: a change takes a
+   new VERSION; numbers under 64 are the hot ones (LLVM splits the jump
+   table there). What it lacks stops the call (`MachineStop.Remote`), which
+   starts again in the worker with the host's answers given again.
+   `ScriptHost(inProcess = true)` default,
    `script.runsInProcess(name)`. Bench (bench/script, `fast` column):
-   loop 1.0x, while 0.7x, calls 1.5x CPython 3.13. Tests run/script_typed,
-   script_plugin, script_cache, script_fast (each call both ways). Traits as
+   loop and while 0.1x, calls 0.5x, lists 0.6x, maps 1.0x CPython 3.13.
+   `bench/script/targets.py` checks every target of 31.9 (known misses in
+   its MISSED). VERSION is 2 (NEXT, NEXTI: a counting loop's step, test and
+   jump in one; REMI, DIVI: by a positive constant). A removed map entry
+   keeps its key in place: the short ways to a map's entry must look at
+   `holes` first. std/script/digests.dovy: md5, sha1, sha256 and the
+   secure bytes, so that no program with scripts links aws-lc. Tests run/script_typed,
+   script_plugin, script_cache, script_fast, script_machine, script_crossing (each call both ways). Traits as
    handles: blocked on the language (`any Trait` is not shareable; `shared
    trait` is "not compiled yet"), noted in spec 31.3. Roadmap: Scripts 60%
    -> 70% (Phase 7 figure not recomputed, stays 21%); site/index.html not
    touched.
-   Left, in order: the in-process interpreter for the rest of the MIR
-   (f64 first, then strings/lists/maps/records as runtime values, then host
-   calls), so lists/maps stop going to the worker; then the Dovy-written
-   front end in the host (load under 20 ms with no worker; the compiler in
-   `compiler/` would have to be linkable as a package); traits as handles
+   The Dovy-written front end in the host was measured and left out:
+   about 16 MB of code, 190 ms for a 200-line script (the prelude's
+   declarations take most of it; checking again in a kept `Session` still
+   takes 250 ms, and leaving out what a script does not name keeps half the
+   prelude). It would take a prelude checked ahead of time.
+   Left, in order: traits as handles
    once `shared trait` exists, `@Adapts`, editor support for script
-   folders, `dovy build --script`. Old list: stage 2 (compiler front end + MIR interpreter, `@ScriptApi`,
+   folders, the WebAssembly component of `dovy build --script` (waits for
+   the `wasm` module of 23.5). Built scripts: std/script/built.dovy holds the
+   worker's answer with hashes of the API; `dovy build --script`
+   (script_folder.rs `build`) runs a small generated program that calls
+   `host.build`. Old list: stage 2 (compiler front end + MIR interpreter, `@ScriptApi`,
    tasks, network grants, `Isolation.Process`, disk cache, editor support)
    and the speed target (12-18 Dec: vm.dovy fuses local/Int ops, compare+jump,
    `x op= y`, methods on locals, compiles lambdas, fast calls; vs CPython
@@ -3208,7 +3228,7 @@ that compares their dumps.
    there after a full-engine run on the live site and removes it when that
    run fails, so `./deploy.sh` is safe at any time. The worker is
    `dovy-script-worker` (crates/dovy_worker: `dovy`'s script_worker.rs,
-   script_fast.rs, confine.rs, diag.rs and stdlib.rs by `#[path]`, with a
+   script_machine.rs, script_inline.rs, confine.rs, diag.rs and stdlib.rs by `#[path]`, with a
    front end for one script; change `frontend` there when main.rs's
    check_and_lower changes what a script's check does), uploaded as
    `cgi-bin/dovy-script-worker` (denied to the web) only when it is

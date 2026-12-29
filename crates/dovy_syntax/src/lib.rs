@@ -47,6 +47,12 @@ impl Parse {
         &self.text
     }
 
+    /// `text`, this file changed, parsed as this one was: as a file, or as
+    /// a snippet.
+    pub fn again(&self, text: &str) -> Parse {
+        if self.snippet { parse_snippet(text) } else { parse(text) }
+    }
+
     pub fn syntax(&self) -> SyntaxNode {
         SyntaxNode::new_root(self.green.clone())
     }

@@ -87,6 +87,8 @@ pub struct Unit {
     /// A package without `src/main.dovy`, which a build checks and does
     /// not link: a library of Dovy code for other projects (12.5).
     pub package_only: bool,
+    /// The folder of scripts the file is of (31.7).
+    pub script: Option<crate::script_folder::Folder>,
 }
 
 impl File {
@@ -498,7 +500,7 @@ pub fn exe_name(name: &str, triple: &str) -> String {
 /// system, so that `dovy`'s output (diagnostics, test and coverage
 /// reports) reads the same on Windows as the documentation shows it; an
 /// absolute path keeps the system's form.
-fn display(path: &Path) -> String {
+pub(crate) fn display(path: &Path) -> String {
     let plain = |p: &Path| PathBuf::from(p.to_string_lossy().trim_start_matches(r"\\?\"));
     let cwd = std::env::current_dir().ok();
     // The working directory may be written with Windows' short names
@@ -597,7 +599,9 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
             python_home: None,
             packages: Vec::new(),
             package_only: false,
+            script: None,
         };
+        crate::script_folder::add(&mut unit, &path)?;
         add_script_dependencies(&mut unit, &path, triple, deps)?;
         crate::cimport::add_bindings(&mut unit)?;
         crate::cppbridge::add_bindings(&mut unit)?;
@@ -752,6 +756,7 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
             })
             .collect(),
         package_only,
+        script: None,
     };
     if python_module {
         unit.python_module = Some(crate::python::add_extension(&mut unit)?);

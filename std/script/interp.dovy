@@ -1997,16 +1997,16 @@ internal class Interp(
             return if t.nullable or t.name == "Unit" or t.name == "Any" or t.name == "Null" { v } else { null }
         }
         match t.name {
-            "" | "Any" | "any"         -> return v
-            "Int" | "i64"              -> return if v.asInt() != null { v } else { null }
-            "f64" | "Float" | "Double" -> return match v {
+            "" | "Any" | "any"                                  -> return v
+            "Int" | "i64"                                       -> return if v.asInt() != null { v } else { null }
+            "f64" | "Float" | "Double"                          -> return match v {
                 Number(_)  -> v
                 Integer(n) -> ScriptValue.Number(f64(n))
                 else       -> null
             }
             // The narrower numbers: a literal takes the declared type, as
             // in compiled code, when it fits it.
-            "f32"                      -> return match v {
+            "f32"                                               -> return match v {
                 Number(x)  -> ScriptValue.Number(f64(f32(x)))
                 Integer(n) -> ScriptValue.Number(f64(f32(f64(n))))
                 else       -> null
@@ -2024,9 +2024,9 @@ internal class Interp(
                 }
                 return if n >= low and n <= high { v } else { null }
             }
-            "String"                   -> return if v.asString() != null { v } else { null }
-            "Bool"                     -> return if v.asBool() != null { v } else { null }
-            "List"                     -> {
+            "String"                                            -> return if v.asString() != null { v } else { null }
+            "Bool"                                              -> return if v.asBool() != null { v } else { null }
+            "List"                                              -> {
                 let items = v.asList() ?? return null
                 if deep and t.args.count == 1 and t.args[0].name != "Any" {
                     for x in items {
@@ -2037,23 +2037,23 @@ internal class Interp(
                 }
                 return v
             }
-            "Map"                      -> return match v {
+            "Map"                                               -> return match v {
                 MapOf(_) -> v
                 else     -> null
             }
-            "Result"                   -> return match v {
+            "Result"                                            -> return match v {
                 Variant(ty, _, _, _) -> if ty == "Result" { v } else { null }
                 else                 -> null
             }
-            "Range"                    -> return match v {
+            "Range"                                             -> return match v {
                 Span(_, _, _) -> v
                 else          -> null
             }
-            "fun"                      -> return match v {
+            "fun"                                               -> return match v {
                 Function(_) -> v
                 else        -> null
             }
-            else                       -> return match v {
+            else                                                -> return match v {
                 Record(ty, _, _)     -> if ty == t.name { v } else { null }
                 Variant(ty, _, _, _) -> if ty == t.name { v } else { null }
                 else                 -> null

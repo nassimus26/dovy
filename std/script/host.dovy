@@ -32,6 +32,8 @@ pub value ScriptApi(
     internal functions: Map<String, HostFunction> = [:],
     internal types: Map<String, TypeDecl> = [:],
     internal older: Map<Int, ScriptApi> = [:],
+    // What its functions and types are for, by name; "" for the API.
+    internal docs: Map<String, String> = [:],
 ) {
     // Also serves `old`, an earlier version of this API: a script whose
     // first lines name that version (`// script: crm 1`) is checked against
@@ -81,6 +83,23 @@ pub value ScriptApi(
         return self.copy(functions = fns)
     }
 
+    // Says what a function or a type is for, or the API itself (`""`): the
+    // API file and an editor show it. `@ScriptApi` gives the `///` lines of
+    // the trait.
+    pub fun documented(name: String, text: String): ScriptApi {
+        var all = docs
+        all[name] = text
+        return self.copy(docs = all)
+    }
+
+    // Its `///` lines in the API file, each after `pad`.
+    fun docLines(name: String, pad: String): String {
+        let text = docs[name] ?? return ""
+        return text.split(
+            "\n",
+        ).map { if it == "" { "$pad///\n" } else { "$pad/// $it\n" } }.join("")
+    }
+
     // Declares a value type scripts may read, build and match: `Deal(...)`.
     pub fun record(name: String, fields: List<String>): ScriptApi {
         var ts = types
@@ -110,6 +129,7 @@ pub value ScriptApi(
         sb.append("// The `$name` API, version $version, for scripts (chapter 31.7).\n")
         sb.append("// script: $name $version\n\n")
         for (_, t) in types {
+            sb.append(docLines(t.name, ""))
             if t.isEnum {
                 sb.append("pub enum ${t.name} { ${t.cases.map { it.show() }.join(", ")} }\n")
             } else {
@@ -119,9 +139,11 @@ pub value ScriptApi(
         if not types.isEmpty {
             sb.append("\n")
         }
+        sb.append(docLines("", ""))
         sb.append("pub trait $name {\n")
         for (_, f) in functions {
             let r = if f.result == "Unit" or f.result == "" { "" } else { ": ${f.result}" }
+            sb.append(docLines(f.name, "    "))
             sb.append("    fun ${f.name}(${f.params.join(", ")})$r\n")
         }
         sb.append("}\n")
@@ -135,14 +157,14 @@ pub value ScriptApi(
         let file = "$name-v$version.dovyi"
         let path = fs.join(dir, file)
         match fs.writeText(path, declarations()) {
-            Ok(_) -> {}
+            Ok(_)  -> {}
             Err(e) -> return Err(e.message)
         }
         let manifest = fs.join(dir, "script.toml")
         if not fs.exists(manifest) {
             let packages = allow.packages.map { "\"$it\"" }.join(", ")
             match fs.writeText(manifest, "[script]\napi = \"$file\"\nallow = [$packages]\n") {
-                Ok(_) -> {}
+                Ok(_)  -> {}
                 Err(e) -> return Err(e.message)
             }
         }
@@ -220,7 +242,8 @@ pub value Script(
     // The function `name`, its signature checked against `F`, a function
     // type such as `(Deal) -> Unit`: `Err` when the script has no such
     // function or its parameters or result differ (31.4).
-    pub fun function<F>(name: String): Result<TypedFunction, ScriptError> = typedFunction(self, name, F.name)
+    pub fun function<F>(name: String): Result<TypedFunction, ScriptError> =
+        typedFunction(self, name, F.name)
 
     // Calls the script's function `name`.
     pub fun call(
@@ -230,7 +253,7 @@ pub value Script(
     ): Result<ScriptValue, ScriptFailure> {
         let f = full
         if f != null {
-            return fullCall(self, f, name, args, run)
+            return fullCall(f, name, args, run)
         }
         let it = Interp(program, config, run)
         return it.callNamed(name, args)
@@ -245,9 +268,14 @@ pub value Script(
         let f = full
         if f != null {
             if not inputs.isEmpty {
-                return Err(ScriptFailure(FailureKind.Failure, "a script of the full engine takes no inputs"))
+                return Err(
+                    ScriptFailure(
+                        FailureKind.Failure,
+                        "a script of the full engine takes no inputs",
+                    ),
+                )
             }
-            return fullCall(self, f, "", [], run)
+            return fullCall(f, "", [], run)
         }
         let it = Interp(program, config, run)
         if inputs.count != program.main.slot {
@@ -261,9 +289,14 @@ pub value Script(
         return it.runMain(inputs)
     }
 
-    // Whether a call of `name` runs in the host's process (31.10): the
-    // full engine's in-process interpreter covers it.
-    pub fun runsInProcess(name: String): Bool = full?.fast?.entries?.containsKey(name) ?? false
+    // Whether a call of `name` runs in the host's process (31.10). In the
+    // full engine it does until one needs what only the worker has, such as
+    // tasks: that call and the next ones of `name` run there.
+    pub fun runsInProcess(name: String): Bool {
+        let f = full ?? return true
+        let m = f.machine ?? return false
+        return not m.needsWorker(name)
+    }
 
     // Whether the script declares the function `name`.
     pub fun has(name: String): Bool {
@@ -314,14 +347,20 @@ pub value ScriptHost(
     // A folder the full engine keeps checked scripts in between runs, so
     // a script loaded again by a later run skips the check; "" for none.
     pub diskCache: String = "",
-    // Whether the full engine runs in the host's process the functions
-    // its in-process interpreter covers (`Int` and `Bool` arithmetic,
-    // branches and calls), instead of in the worker.
+    // The bytes the scripts kept there may take: past them the oldest go.
+    pub diskCacheLimit: Int = 64_000_000,
+    // Whether the full engine runs calls in the host's process, and in the
+    // worker only those that need it (`runsInProcess`), instead of all of
+    // them in the worker.
     pub inProcess: Bool = true,
+    // Whether scripts load from source too, or only those built ahead of
+    // time (`build`, `dovy build --script`).
+    pub sources: Bool = true,
     // What makes the requests of scripts granted the network.
     pub fetcher: Fetcher? = null,
     internal store: ScriptStore = ScriptStore(),
     internal worker: ScriptWorker = ScriptWorker(),
+    internal end: HostEnd = HostEnd(),
     internal token: Channel<Int> = workerToken(),
 ) {
     internal fun config(): HostConfig {
@@ -349,14 +388,17 @@ pub value ScriptHost(
     // `config()` with each API at the version `source` is written for, when
     // the host serves it (31.3). A version it does not serve is left for the
     // check, which says so.
-    internal fun configFor(source: String): HostConfig {
+    internal fun configFor(source: String): HostConfig = configAt { declaredApiVersion(source, it) }
+
+    // The same with the versions `versionOf` gives by the APIs' names.
+    internal fun configAt(versionOf: (String) -> Int?): HostConfig {
         let cfg = config()
         var all: Map<String, ScriptApi> = [:]
         var types: Map<String, TypeDecl> = [:]
         var changed = false
         for (n, a) in cfg.apis {
             var use = a
-            let asked = declaredApiVersion(source, a.name)
+            let asked = versionOf(a.name)
             if asked != null and asked != a.version {
                 let old = a.older[asked]
                 if old != null {
@@ -382,13 +424,15 @@ pub value ScriptHost(
     pub fun loadAs<I>(path: String): Result<I, ScriptError> = scriptAs<I>(load(path))
 
     // `loadAs` for a script given as text.
-    pub fun compileAs<I>(name: String, source: String): Result<I, ScriptError> = scriptAs<I>(compile(name, source))
+    pub fun compileAs<I>(name: String, source: String): Result<I, ScriptError> =
+        scriptAs<I>(compile(name, source))
 
     // Ends the worker process of the full engine, once the call it runs has
     // ended: for a host that is given up while the program goes on. The
     // scripts of the full engine then fail when they are called, and no
     // other can be loaded; those of the compact engine still run.
     pub fun close() {
+        end.close()
         _ = token.receive()
         worker.close()
         token.send(1)
@@ -411,6 +455,23 @@ pub value ScriptHost(
         source: String,
         inputs: List<String> = [],
     ): Result<Script, ScriptError> {
+        if source.startsWith(BUILT_MARK) {
+            return loadBuilt(self, name, source)
+        }
+        if not sources {
+            return Err(
+                ScriptError(
+                    name,
+                    [
+                        Diagnostic(
+                            name,
+                            0,
+                            "this host loads built scripts only: `dovy build --script` makes one",
+                        ),
+                    ],
+                ),
+            )
+        }
         let cfg = configFor(source)
         let key = sourceKey(source, inputs, cfg) + "\u{0}" + "${engine}"
         let hash = sourceHash(source)
@@ -422,7 +483,7 @@ pub value ScriptHost(
         }
         if engine is Full {
             let s = fullCompile(self, cfg, name, source, hash)?
-            if cache {
+            if cache and s.files.isEmpty {
                 store.put(key, s)
             }
             return Ok(s)
@@ -434,19 +495,23 @@ pub value ScriptHost(
                 for d in e.problems {
                     // What stage 1 does not read, in its own words for it:
                     // the full engine has the whole language.
-                    if d.message.contains("not available in scripts") or d.message.contains("expected")
-                        or d.message.contains("not available yet") or d.message.contains("import a package whole") {
-                        refused = true
-                    }
+                    if d.message.contains(
+                        "not available in scripts",
+                    ) or d.message.contains("expected")
+                        or d.message.contains("not available yet") or d.message.contains(
+                            "import a package whole",
+                        ) {
+                            refused = true
+                        }
                 }
             }
-            Ok(_) -> {}
+            Ok(_)  -> {}
         }
         if refused and engine is Auto and inputs.isEmpty and untypedApi(cfg) == null {
             // What stage 1 refuses, the full engine may take.
             if true {
                 let s = fullCompile(self, cfg, name, source, hash)?
-                if cache {
+                if cache and s.files.isEmpty {
                     store.put(key, s)
                 }
                 return Ok(s)
@@ -467,7 +532,7 @@ pub value ScriptHost(
         if unknown and engine is Auto and inputs.isEmpty and untypedApi(cfg) == null {
             match fullCompile(self, cfg, name, source, hash) {
                 Ok(s)  -> {
-                    if cache {
+                    if cache and s.files.isEmpty {
                         store.put(key, s)
                     }
                     return Ok(s)
@@ -481,6 +546,12 @@ pub value ScriptHost(
         }
         return Ok(script)
     }
+
+    // The script `source` built ahead of time (31.8): text for a file that
+    // `load` reads as it reads source, on this host or another with the
+    // same API, with no compiler beside it. It holds no source: a call
+    // that needs the script worker, such as one that starts tasks, fails.
+    pub fun build(name: String, source: String): Result<String, ScriptError> = buildScript(self, name, source)
 
     internal fun compactCompile(
         cfg: HostConfig,
