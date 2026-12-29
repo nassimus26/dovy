@@ -101,7 +101,9 @@ The console tools take the same kind of file: `--producer.config bob.properties`
 
 **In a cluster**, give every node the same `--user`, `--super-users` and `--acl-default`. Users and rights themselves are kept once for the whole cluster.
 
-**Removing a user.** Delete its password with `kafka-configs.sh --delete-config 'SCRAM-SHA-256'` and its rights with `kafka-acls.sh --remove`. A connection it still has open stays open, and without rights can do nothing.
+**Removing a user.** Delete its password with `kafka-configs.sh --delete-config 'SCRAM-SHA-256'` and its rights with `kafka-acls.sh --remove`. It cannot sign in again. A connection it still has open stays open and signed in, so take away its rights too: they are checked on every request, and without them the connection can do nothing.
+
+**Changing a password.** The new password holds from the next sign-in. Connections already open stay open, as with Kafka: when a password is known to someone who should not have it, take away the user's rights until its old connections are closed, or restart the nodes one by one.
 
 **Finer control.** `--user admin:FILE` is short for `--sasl --scram-user admin:FILE --super-users User:admin`. A program that embeds the broker sets `StreamOptions(sasl = true, superUsers = ["User:admin"], allowIfNoAcl = false)` and gives the first password with `addScramUser`. Note `allowIfNoAcl = false`: its default, `true`, leaves open whatever no rule names.
 
