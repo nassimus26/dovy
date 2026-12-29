@@ -474,11 +474,11 @@ test "a changed contract names the call that shows it" {
     assert count > 40
 }
 
-test "a body gone from a trait's member breaks" {
+test "a body gone from a trait's member breaks, and one it gains" {
     let with = "pub trait T {\n    fun a(): Int = 4\n    fun b(): Int\n}\n"
     let without = "pub trait T {\n    fun a(): Int\n    fun b(): Int = 4\n}\n"
-    assert(told(with, without) == ["breaking json/T.a: no longer has a body"])
-    assert(told(without, with) == ["breaking json/T.b: no longer has a body"])
+    assert(told(with, without) == ["breaking json/T.a: no longer has a body", "breaking json/T.b: now has a body"])
+    assert(told(without, with) == ["breaking json/T.a: now has a body", "breaking json/T.b: no longer has a body"])
 }
 
 test "an implementation that is gone breaks" {
