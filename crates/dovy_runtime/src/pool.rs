@@ -247,7 +247,10 @@ pub(crate) fn each_free(registers: &[usize], f: &mut dyn FnMut(usize, usize) -> 
             }
         }
     };
-    crate::fiber::each_pool(|p| pool(p.cast_mut(), f));
+    // Without the locks of the lists: a thread that stands still may hold
+    // them.
+    // SAFETY: no thread of the program runs.
+    unsafe { crate::fiber::each_still_pool(|p| pool(p.cast_mut(), f)) };
     pool(&raw mut SHARED, f);
     for (class, all) in BATCHES.iter().enumerate() {
         let mut batch = all.first.load(Ordering::Relaxed);
@@ -261,7 +264,7 @@ pub(crate) fn each_free(registers: &[usize], f: &mut dyn FnMut(usize, usize) -> 
         }
     }
     if crate::counts_live() {
-        crate::freed::each_kept(|b| {
+        crate::freed::each_still_kept(|b| {
             if let Some(class) = class_of(b) {
                 f(b as usize, class);
             }
