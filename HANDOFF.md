@@ -5538,6 +5538,11 @@ review, and two of its findings were withdrawn). State:
       `lower.dovy`), so an object that closes or a `hash()` that fails in the
       middle leaves the map whole: `given_away`, `moved_together` and
       `map_hash_fails` hold that.
+    - A remainder whose left operand is known not to be negative is `urem`
+      (`remainder` in `crates/dovy_codegen_llvm` and `codegen/function.dovy`):
+      it brought `List` level with C. `Set` stays at 1.28x
+      of GCC's program and about 1.45x of Clang's, which the gate uses: each removal marks
+      two tables and checks that the buffers are its own.
     - The scheduler (`fiber.rs`): a fiber that parks with nothing else to run
       first leaves its stack for the worker's idle fiber. When a worker slept
       on the parked fiber's own stack, whoever woke it could not take it
@@ -5546,7 +5551,9 @@ review, and two of its findings were withdrawn). State:
       starts (`epoch::prepare`): asked for later, it stops the thread for
       milliseconds.
     - `bench/gate.sh BEFORE AFTER` times two compilers on one machine, which
-      need not be quiet or the same each time; `.github/workflows/gates.yml`
+      need not be quiet or the same each time. What looks slower is timed
+      again, then once more built in one part (`DOVY_UNITS=1`): the place of
+      the code in the program alone changes a time by up to 13%; `.github/workflows/gates.yml`
       runs it for each push to `main` that touches the compiler, the runtime
       or `std`. Machines kept only for the gates need the owner's hardware.
     - A build does not keep the MIR of each function: 21 says what was

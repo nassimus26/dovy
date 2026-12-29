@@ -1,0 +1,52 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `a % b` where the compiler knows that `a` is not negative (chapter 2.2):
+// the result is the same for every `b`, a negative one and the smallest
+// `Int` too, and a `b` of 0 still fails.
+
+fun rest(a: Int, b: Int): Int = a % b
+
+fun main() {
+    let smallest = -9223372036854775807 - 1
+    let by = [
+        1,
+        -1,
+        2,
+        -2,
+        7,
+        -7,
+        8,
+        -8,
+        1000003,
+        -1000003,
+        9223372036854775807,
+        -9223372036854775807,
+        smallest,
+    ]
+    var same = 0
+    var all = 0
+    for b in by {
+        var j = 0
+        for i in 0..<200 {
+            j = (j + 7919) % 5000
+            let big = 9223372036854775807 - i
+            // Counted here, so never negative; `rest` knows nothing of `a`.
+            if i % b == rest(i, b) and j % b == rest(j, b) and big % b == rest(big, b) {
+                same += 1
+            }
+            all += 1
+        }
+    }
+    print("$same of $all")
+    for i in 0..<3 {
+        print("${i % -2} ${i % smallest} ${(i + 5) % 3} ${-i % 3} ${(i - 1) % 2}")
+    }
+    let zero = by.count - 13
+    for i in 3..<5 {
+        match catchFailure({ i % zero }) {
+            Ok(x)  -> print(x)
+            Err(e) -> print(e.message)
+        }
+    }
+}

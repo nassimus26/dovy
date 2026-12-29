@@ -1278,6 +1278,9 @@ struct FnGen<'m, 'p> {
     non_negative: Vec<bool>,
 }
 
+/// The numbers of `Int`.
+const INT: Num = Num::Int { bits: 64, signed: true };
+
 /// Which `Int` locals of `func` are never negative: every value they are
 /// given is a constant that is not negative, a list's count, another such
 /// local, a narrower unsigned number, the checked sum, product or quotient
@@ -1287,7 +1290,7 @@ struct FnGen<'m, 'p> {
 /// overflow checks on what is computed from them, and divide without
 /// looking at the sign.
 fn non_negative(func: &Function) -> Vec<bool> {
-    let int = Num::Int { bits: 64, signed: true };
+    let int = INT;
     let n = func.locals.len();
     let whole = |p: &Place| match p.base {
         Base::Local(l) if p.offset == 0 && p.ty == MTy::I64 => Some(l.0 as usize),
@@ -2486,8 +2489,12 @@ impl<'m, 'p> FnGen<'m, 'p> {
             Rvalue::Splat(_) => unreachable!("a splat makes a vector"),
             Rvalue::Bin(op, num, a, b, site) => {
                 let t = ty(num.mty());
+                let (dividend, divisor) = (self.never_negative(a), self.never_negative(b));
                 let (a, b) = (self.operand(a), self.operand(b));
                 let (a, b) = (self.coerce(a, t), self.coerce(b, t));
+                if *op == BinOp::Rem && *num == INT && dividend {
+                    return self.remainder(&a.text, &b.text, divisor, *site);
+                }
                 self.binary(*op, *num, &a.text, &b.text, *site)
             }
             Rvalue::Offset(a, b, k) => {
@@ -2613,6 +2620,30 @@ impl<'m, 'p> FnGen<'m, 'p> {
 
     fn bool8(&mut self, cond: String) -> V {
         V::new(self.ins(format!("zext i1 {cond} to i8")), "i8")
+    }
+
+    /// Whether the `Int` operand `o` is known not to be negative.
+    fn never_negative(&self, o: &Operand) -> bool {
+        match o {
+            Operand::Const(Const::Int(v, _)) => *v >= 0,
+            Operand::Copy(Place { base: Base::Local(l), offset: 0, .. }) => self.non_negative[l.0 as usize],
+            _ => false,
+        }
+    }
+
+    /// `a % b` when `a` is not negative: the remainder of `b`'s magnitude,
+    /// with no look at the sign of `a`. `known` when `b` is not negative
+    /// either.
+    fn remainder(&mut self, a: &str, b: &str, known: bool, site: Site) -> V {
+        let zero = self.ins(format!("icmp eq i64 {b}, 0"));
+        self.check(&zero, TrapKind::DivideByZero, site);
+        if known {
+            return V::new(self.ins(format!("urem i64 {a}, {b}")), "i64");
+        }
+        let below = self.ins(format!("icmp slt i64 {b}, 0"));
+        let turned = self.ins(format!("sub i64 0, {b}"));
+        let d = self.ins(format!("select i1 {below}, i64 {turned}, i64 {b}"));
+        V::new(self.ins(format!("urem i64 {a}, {d}")), "i64")
     }
 
     fn binary(&mut self, op: BinOp, num: Num, a: &str, b: &str, site: Site) -> V {

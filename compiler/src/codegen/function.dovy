@@ -1375,6 +1375,9 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
                 let vb = operand(b)
                 let ca = coerce(va, t)
                 let cb = coerce(vb, t)
+                if op == BinOp.Rem and isInt64(num) and self.neverNegative(a) {
+                    return self.remainder(ca.text, cb.text, self.neverNegative(b), site)
+                }
                 return binary(op, num, ca.text, cb.text, site)
             }
             Rvalue.Offset(a, b, k)             -> {
@@ -1517,6 +1520,28 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
     }
 
     fun bool8(cond: String): V = V(ins("zext i1 $cond to i8"), "i8")
+
+    // Whether the `Int` operand `o` is known not to be negative.
+    fun neverNegative(o: Operand): Bool = match o {
+        Operand.Const(Const.Int(v, _)) -> v >= 0
+        Operand.Copy(p)                -> not p.deref and p.offset == 0 and nonNeg[p.local]
+        else                           -> false
+    }
+
+    // `a % b` when `a` is not negative: the remainder of `b`'s magnitude,
+    // with no look at the sign of `a`. `known` when `b` is not negative
+    // either.
+    fun remainder(a: String, b: String, known: Bool, site: Int): V {
+        let zero = ins("icmp eq i64 $b, 0")
+        check(zero, TrapKind.DivideByZero, site)
+        if known {
+            return V(ins("urem i64 $a, $b"), "i64")
+        }
+        let below = ins("icmp slt i64 $b, 0")
+        let turned = ins("sub i64 0, $b")
+        let d = ins("select i1 $below, i64 $turned, i64 $b")
+        return V(ins("urem i64 $a, $d"), "i64")
+    }
 
     fun binary(op: BinOp, num: Num, a: String, b: String, site: Int): V {
         let t = ty(numTy(num))

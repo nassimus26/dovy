@@ -14,7 +14,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 1.6 Operators and punctuation | none |
 | 1.7 Statement termination | run/interp_member.dovy, run/unused_value.dovy |
 | 2.1 Overview | errors/call_mistakes.dovy |
-| 2.2 Primitive types | run/bigint.dovy, run/char_conversions.dovy, run/decimal.dovy, run/explicit_overflow.dovy, run/integer_wrapping.dovy, errors/integer_literals_too_large.dovy |
+| 2.2 Primitive types | run/bigint.dovy, run/char_conversions.dovy, run/decimal.dovy, run/explicit_overflow.dovy, run/integer_wrapping.dovy, run/remainder_not_negative.dovy, errors/integer_literals_too_large.dovy |
 | 2.3 Strings | run/min_max_edit_distance.dovy, run/string_api.dovy, run/string_builder.dovy, run/string_slice_boundary.dovy, run/unicode_text.dovy |
 | 2.4 Value types *(Locked)* | none |
 | 2.5 Classes *(Locked)* | run/map_key_by_identity.dovy |
