@@ -1,0 +1,190 @@
+// A `mut fun` changes a value where it is. When the value is in a field of
+// an object, a function the method calls, or a `close()` it runs, may
+// change that field meanwhile. What was known before is not so any more:
+// each index, condition and clause is checked again, and none of these
+// reads a list that is gone.
+
+type Digit = Int where it >= 0 and it < 4
+
+value Box(xs: List<Int> = [1, 2, 3, 4], n: Int = 2) {
+    pub mut fun read(i: Int, f: () -> Unit): Int {
+        if i < 0 or i >= xs.count { return -1 }
+        f()
+        return xs[i]
+    }
+
+    pub mut fun write(i: Int, f: () -> Unit): Int {
+        if i < 0 or i >= xs.count { return -1 }
+        f()
+        xs[i] = 9
+        return xs[i]
+    }
+
+    pub mut fun given(i: Int, f: () -> Unit): Int {
+        return byRef(&xs, i, f)
+    }
+
+    pub mut fun required(i: Int, f: () -> Unit): Int {
+        if i < 0 or i >= xs.count { return -1 }
+        f()
+        return at(xs, i)
+    }
+
+    pub mut fun private(i: Int, f: () -> Unit): Int {
+        if i < 0 or i >= xs.count { return -1 }
+        f()
+        return quiet(xs, i)
+    }
+
+    pub mut fun loop(f: () -> Unit): Int {
+        var s = 0
+        for i in 0..<xs.count {
+            if i == 1 { f() }
+            s += xs[i]
+        }
+        return s
+    }
+
+    pub mut fun change(f: () -> Unit): Int {
+        for i in 0..<xs.count {
+            f()
+            xs[i] += 1
+        }
+        return 1
+    }
+
+    pub mut fun counted(f: () -> Unit): Int {
+        let n = xs.count
+        f()
+        var s = 0
+        for i in 0..<n { s += xs[i] }
+        return s
+    }
+
+    pub mut fun size(f: () -> Unit): Int
+        ensures result >= 4
+    {
+        if xs.count < 4 { return 4 }
+        f()
+        return xs.count
+    }
+
+    pub mut fun digit(f: () -> Unit): Digit {
+        if n < 0 or n > 3 { return 0 }
+        f()
+        return n
+    }
+
+    @Suppress("known-condition")
+    pub mut fun side(f: () -> Unit): String {
+        if n != 2 { return "not 2" }
+        f()
+        return if n == 2 then "still 2" else "now $n"
+    }
+
+    pub mut fun clear() { xs = [] }
+
+    pub mut fun big() { n = 1 << 40 }
+}
+
+fun byRef(xs: inout List<Int>, i: Int, f: () -> Unit): Int {
+    if i < 0 or i >= xs.count { return -1 }
+    f()
+    return xs[i]
+}
+
+fun at(xs: List<Int>, i: Int): Int
+    requires i >= 0 and i < xs.count
+= xs[i]
+
+fun quiet(xs: List<Int>, i: Int): Int = xs[i]
+
+fun pick(xs: List<Int>, d: Digit): Int
+    requires xs.count >= 4
+= xs[d]
+
+class Holder() {
+    pub var b: Box = Box()
+    pub var s: Shelf = Shelf()
+}
+
+// What it holds closes, and changes the shelf again.
+class Item(pub n: Int, onClose: () -> Unit) : Closeable {
+    pub fun close() { onClose() }
+}
+
+value Shelf(items: List<Item> = [], sizes: List<Int> = []) {
+    pub mut fun put(item: Item) {
+        items.add(item)
+        sizes.add(item.n)
+    }
+
+    pub mut fun replace(i: Int, item: Item): Int {
+        if i < 0 or i >= items.count or i >= sizes.count { return -1 }
+        items[i] = item
+        return sizes[i]
+    }
+
+    pub mut fun drop(): Int {
+        if sizes.count < 2 { return -1 }
+        _ = items.removeLast()
+        return sizes[1]
+    }
+
+    pub mut fun clear() {
+        items = []
+        sizes = []
+    }
+}
+
+fun say(name: String, f: () -> Int) {
+    match catchFailure(f) {
+        Ok(v)  -> print("$name: $v")
+        Err(e) -> print("$name: ${e.message}")
+    }
+}
+
+fun main() {
+    let h = Holder()
+    let clear: () -> Unit = { h.b.clear() }
+    h.b = Box()
+    say("read", { h.b.read(2, clear) })
+    h.b = Box()
+    say("write", { h.b.write(2, clear) })
+    h.b = Box()
+    say("given", { h.b.given(2, clear) })
+    h.b = Box()
+    say("required", { h.b.required(2, clear) })
+    h.b = Box()
+    say("private", { h.b.private(2, clear) })
+    h.b = Box()
+    say("loop", { h.b.loop(clear) })
+    h.b = Box()
+    say("change", { h.b.change(clear) })
+    h.b = Box()
+    say("counted", { h.b.counted(clear) })
+    h.b = Box()
+    say("size", { h.b.size(clear) })
+    h.b = Box()
+    say("digit", { h.b.digit({ h.b.big() }) })
+    h.b = Box()
+    say("pick", { pick([1, 2, 3, 4], h.b.digit({ h.b.big() })) })
+    h.b = Box()
+    print(h.b.side({ h.b.big() }))
+    var b = Box()
+    say("local", { b.read(2, { b.clear() }) })
+    // Nothing changes it: the same methods give what they read.
+    h.b = Box()
+    say("quiet", { h.b.read(2, {}) })
+    say("quiet", { h.b.required(2, {}) })
+    say("quiet", { h.b.loop({}) })
+    say("quiet", { h.b.size({}) })
+    let quiet: () -> Unit = {}
+    h.s.put(Item(1, { h.s.clear() }))
+    h.s.put(Item(2, quiet))
+    say("replace", { h.s.replace(0, Item(3, quiet)) })
+    h.s.clear()
+    h.s.put(Item(1, quiet))
+    h.s.put(Item(2, { h.s.clear() }))
+    say("drop", { h.s.drop() })
+}

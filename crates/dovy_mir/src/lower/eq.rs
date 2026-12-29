@@ -150,6 +150,7 @@ impl<'a> Lower<'a> {
             cells: Vec::new(),
             borrowed: Vec::new(),
             written: None,
+            doubted: false,
             literals: Default::default(),
             origins: Vec::new(),
             lent: Vec::new(),

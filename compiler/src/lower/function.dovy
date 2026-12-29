@@ -327,6 +327,8 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
     // The `var` fields this function, or one it calls, may assign, once
     // asked for (`keepsField`).
     internal var written: Written? = null
+    // What the checker proved of this body is not taken (`othersChange`).
+    internal var doubted: Bool = false
     // Temporaries that hold a string literal, which is never counted.
     internal var literals: Set<Int> = Set()
     // The expression each place was the value of, with `namesKept`.
@@ -505,9 +507,12 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         return l.loc(p.0, p.1)
     }
 
+    // Whether the operation `e` is proved not to fail (32.10).
+    internal fun isProved(e: Int): Bool = not doubted and body.proved.contains(e)
+
     // Where the operation `e` fails, written at `at`; nowhere when it is
     // proved not to (32.10).
-    internal fun siteOf(e: Int, at: Int): Int = if body.proved.contains(e) then PROVED else site(at)
+    internal fun siteOf(e: Int, at: Int): Int = if isProved(e) then PROVED else site(at)
 
     internal fun site(e: Int): Int {
         let p = writtenAt(body.exprs[e].start, body.exprs[e].end)
@@ -1037,6 +1042,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
     // to each `var` parameter, which the body may replace.
     internal fun startOwnership() {
         self.findBorrowers()
+        doubted = self.othersChange()
         var i = 0
         while i < body.locals.count {
             let local = locals[i]
@@ -1350,7 +1356,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         while i < exprs.count {
             let e = exprs[i]
             let kept = if call == 1 then self.keptElement(e, exprs) else -1
-            var v = if kept >= 0 then self.lendElement(kept, body.exprs[e].items[0], body.proved.contains(e)) else expr(e)
+            var v = if kept >= 0 then self.lendElement(kept, body.exprs[e].items[0], isProved(e)) else expr(e)
             // A `let` or a parameter nothing can reassign keeps its value
             // whatever the later expressions do.
             var laterWrites = false
@@ -1982,7 +1988,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         }
         let fixed = self.fixedElement(e)
         if fixed >= 0 {
-            return self.lendElement(fixed, x.items[0], body.proved.contains(e))
+            return self.lendElement(fixed, x.items[0], isProved(e))
         }
         if self.rowElement(e) {
             return self.getInRow(e)
@@ -1998,7 +2004,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
             return fusedValue
         }
         let direct = body.direct.contains(e)
-        let callee = if body.proved.contains(e) then l.withoutCheck(x.a) else x.a
+        let callee = if isProved(e) then l.withoutCheck(x.a) else x.a
         return callWith(callee, substAll(x.tys), x.b, x.items, x.places, x.more, retTy, direct)
     }
 

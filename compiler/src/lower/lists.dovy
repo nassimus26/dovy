@@ -576,7 +576,7 @@ extend FnLower {
         // `replace` takes the value: taking it here as well counted a
         // local's reference twice.
         let v = expr(valueE)
-        if not body.proved.contains(e) {
+        if not isProved(e) {
             checkIndexAgainst(n, index)
         }
         let p = elemPlace(block, index, elem)
@@ -729,7 +729,7 @@ extend FnLower {
         }
         let iv = expr(idx)
         let index = op(iv, MTy.I64)
-        if not body.proved.contains(e) {
+        if not isProved(e) {
             checkIndexAgainst(n, index)
         }
         let elem = l.listElem(ty(r)) ?? return Val.None
@@ -869,7 +869,7 @@ extend FnLower {
         let block = list ?? return null
         let iv = expr(body.exprs[e].items[0])
         let index = op(iv, MTy.I64)
-        if not body.proved.contains(e) {
+        if not isProved(e) {
             checkIndex(block, index)
         }
         let place = elemPlace(block, index, elem) ?? return null
@@ -892,7 +892,7 @@ extend FnLower {
         let rowOp = lendRow(r) ?? return Val.None
         let iv = expr(body.exprs[e].items[0])
         let index = op(iv, MTy.I64)
-        if not body.proved.contains(e) {
+        if not isProved(e) {
             checkIndex(rowOp, index)
         }
         let place = elemPlace(rowOp, index, elem) ?? return Val.None
@@ -1082,7 +1082,7 @@ extend FnLower {
         let iv = expr(x.items[0])
         let index = op(iv, MTy.I64)
         let known = if body.exprs[r].kind == E_LOCAL then listCounts[body.exprs[r].a] else null
-        if body.proved.contains(e) {
+        if isProved(e) {
             // Nothing to check.
         } else if known != null {
             checkIndexAgainst(known, index)
@@ -1125,7 +1125,7 @@ extend FnLower {
         let iv = expr(index)
         let p = op(list, MTy.Ptr)
         let i = op(iv, MTy.I64)
-        if not body.proved.contains(e) {
+        if not isProved(e) {
             checkIndex(p, i)
         }
         return elemPlace(p, i, elem)

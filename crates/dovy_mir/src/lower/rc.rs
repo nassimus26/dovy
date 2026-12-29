@@ -1213,6 +1213,7 @@ impl FnLower<'_, '_> {
     /// to each `var` parameter, which the body may replace.
     pub(super) fn start_ownership(&mut self) {
         self.find_borrowers();
+        self.doubted = self.others_change();
         for (i, def) in self.body.locals.iter().enumerate() {
             let Some(l) = self.locals[i] else { continue };
             if self.cells[i] {
