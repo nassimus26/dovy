@@ -68,7 +68,7 @@ pub value Config(
                     fetch = true
                 } else if p == "ssl-mode=disabled" {
                     mode = TlsMode.Disable
-                } else if p == "ssl-mode=required" or p == "ssl-mode=verify_identity" {
+                } else if ["ssl-mode=required", "ssl-mode=verify_ca", "ssl-mode=verify_identity"].contains(p) {
                     mode = TlsMode.Require
                 }
             }
