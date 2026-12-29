@@ -366,7 +366,10 @@ pub extern "C" fn dovy_rt_preempt_poll() {
         if !host::can_park() || host::now() < SINCE + TURN {
             return;
         }
-        if READY == 0 && fresh().is_empty() && sleepers().is_empty() && timers().is_empty() {
+        // While a task runs the page waits as well: its events may call the
+        // program, or end it, and no fiber stands for them here.
+        let page = cfg!(target_arch = "wasm32") && (*CURRENT).entry.is_some();
+        if !page && READY == 0 && fresh().is_empty() && sleepers().is_empty() && timers().is_empty() {
             dovy_rt_preempt = 0;
             return;
         }

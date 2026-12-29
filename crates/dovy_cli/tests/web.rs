@@ -75,7 +75,7 @@ fn parks() -> bool {
 }
 
 /// Programs of `tests/conformance/run`, one for each part of the runtime.
-const WAIT: [&str; 21] = [
+const WAIT: [&str; 23] = [
     "lazy_let",
     "test_clock",
     "fibers",
@@ -97,6 +97,9 @@ const WAIT: [&str; 21] = [
     "root_scope_ends_events",
     "root_scope_ends_again",
     "root_scope_held",
+    "lazy_scope_ends",
+    // A task that computes without a pause lets the page end the program.
+    "lazy_scope_ends_first",
 ];
 const PLAIN: [&str; 24] = [
     "float_text",
