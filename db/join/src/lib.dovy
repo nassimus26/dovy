@@ -1,0 +1,324 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The database's side of the join protocol (db/docs/join-protocol.md).
+//
+// Before the commit, every participant that waits is asked to prepare, all
+// at once. The commit writes the transaction's record with its rows
+// (core/src/joining.dovy), and is the decision. Then they are told.
+//
+// Whatever stops, two things put it right: a committed transaction stays
+// in the list of those to tell until each participant confirmed, and each
+// participant is asked now and then what it still has prepared, which is
+// then decided from the record.
+
+import dovydb.{Store, Kv, DbError, DbErrorKind, Isolation, Outcome, Participant, JoinRecord, JoinPart, JoinHook, participants, waitingJoined, decideJoined, keepAnswers, cleanJoined, joinName, joinRecord}
+import http
+import http.{Response, Router}
+import join
+import join.{Caller, Refused}
+import json
+import json.{JsonValue}
+import sync.{Atomic}
+
+// How long a participant has to answer.
+const ANSWER_IN: Duration = 5s
+
+// A commit waits this long for the participants to show their parts.
+const SHOWN_IN: Duration = 1s
+
+// A part prepared for so long whose transaction is not known is decided.
+const LEFT_AFTER: Duration = 30s
+
+const CLEANED_EVERY: Duration = 1h
+
+// The calls made at once to one participant.
+const LINES: Int = 8
+
+// A call to make, and where its answer goes: what is wrong, null for
+// nothing.
+value Errand(name: String, id: String, work: List<JsonValue>, reply: Channel<String?>)
+
+// The connections to the participants, by name.
+shared class Lines() {
+    var open = Map<String, (Participant, Channel<Errand>)>()
+
+    // Where to send for `p`, and the channel to serve when it is new; the
+    // old one ends when the participant changed.
+    internal fun to(p: Participant): (Channel<Errand>, Bool) {
+        let there = open[p.name]
+        if there != null and there.0 == p {
+            return (there.1, false)
+        }
+        there?.1?.close()
+        let c = Channel<Errand>(capacity = 256)
+        open[p.name] = (p, c)
+        return (c, true)
+    }
+
+    internal fun close() {
+        for (_, v) in open {
+            v.1.close()
+        }
+        open = Map()
+    }
+}
+
+// Asks the participants for the transactions of one store, until closed.
+pub class Joining(let store: shared () -> any Store, let desk: Desk) : Closeable {
+    pub static fun start<S: Store>(db: S, leftAfter: Duration = LEFT_AFTER): Joining {
+        let store: shared () -> any Store = { db }
+        let desk = Desk(store, leftAfter)
+        let mine = desk
+        desk.scope.spawn { mine.tend() }
+        db.joinThrough(JoinHook({ r -> mine.ready(r) }, { r, made -> mine.told(r, made) }))
+        return Joining(store, desk)
+    }
+
+    // Answers `outcome`, for participants that ask.
+    pub fun router(): Router {
+        let desk = desk
+        return Router().post("${join.PATH}outcome", { r -> desk.outcome(r) })
+    }
+
+    pub fun close() {
+        store().joinThrough(null)
+        desk.stop()
+    }
+}
+
+fun looked<T>(store: any Store, look: (any Kv) -> Result<T, DbError>): Result<T, DbError> {
+    let t = store.beginTxn(Isolation.ReadCommitted)
+    let r = look(t)
+    t.txnRollback()
+    return r
+}
+
+shared class Desk(store: shared () -> any Store, leftAfter: Duration) {
+    internal let scope = TaskScope()
+    let ended = Atomic(0)
+    let lines = Lines()
+    // Rung when there is work to deliver later.
+    let bell = Channel<Unit>(capacity = 1)
+
+    internal fun stop() {
+        ended.store(1)
+        _ = bell.trySend(Unit)
+        lines.close()
+        scope.join()
+    }
+
+    // Send an errand; its answer comes on the channel.
+    fun send(p: Participant, name: String, id: String, work: List<JsonValue> = []): Channel<String?> {
+        let reply = Channel<String?>(capacity = 1)
+        let (line, new) = lines.to(p)
+        if new {
+            for _ in 0..<LINES {
+                scope.spawn { run(p, line) }
+            }
+        }
+        if catchFailure({ line.send(Errand(name, id, work, reply)) }).ok() == null {
+            reply.send("the server is stopping")
+        }
+        return reply
+    }
+
+    fun run(p: Participant, line: Channel<Errand>) {
+        use caller = Caller(p.url, p.secret)
+        while true {
+            let e = line.receive() ?? break
+            let answer: Result<join.Answer, Refused>? = timeout(ANSWER_IN) {
+                if e.name == "prepare" {
+                    caller.call<join.Prepare, join.Answer>("prepare", join.Prepare(e.id, e.work))
+                } else {
+                    caller.call<join.Finish, join.Answer>("finish", join.Finish(e.id, e.name))
+                }
+            }
+            e.reply.send(match answer {
+                null    -> "no answer in ${ANSWER_IN}"
+                Ok(a)   -> if a.state == "ready" or a.state == "done" { null } else { "it ${a.state}: ${a.reason}" }
+                Err(no) -> no.reason
+            })
+        }
+    }
+
+    fun workOf(p: JoinPart): List<JsonValue> = p.work.map({ json.parse(it).ok() ?? JsonValue.Null })
+
+    fun named(names: List<String>): Result<Map<String, Participant>, DbError> {
+        var out = Map<String, Participant>()
+        for p in looked(store(), { kv -> participants(kv) })? {
+            if names.contains(p.name) {
+                out[p.name] = p
+            }
+        }
+        return Ok(out)
+    }
+
+    // Ask everybody `record` waits for to prepare.
+    internal fun ready(record: JoinRecord): Result<Unit, DbError> {
+        let parts = record.parts.filter({ not it.later })
+        let known = named(parts.map({ it.participant }))?
+        var asked = List<(String, Channel<String?>)>()
+        for part in parts {
+            let p = known[part.participant] ?? return Err(refused("participant \"${part.participant}\" was dropped"))
+            asked.add((p.name, send(p, "prepare", record.id, workOf(part))))
+        }
+        var problem: String? = null
+        for (name, reply) in asked {
+            let no = reply.receive() ?? "the server is stopping"
+            if no != null {
+                problem = problem ?? "$name: $no"
+            }
+        }
+        let why = problem ?? return Ok(Unit)
+        return Err(refused(why))
+    }
+
+    // Tell everybody what became of `record`; not when nobody knows yet:
+    // `tend` finds out.
+    internal fun told(record: JoinRecord, made: Bool?) {
+        let commit = made ?? return
+        if commit and record.parts.any({ it.later }) {
+            _ = bell.trySend(Unit)
+        }
+        let parts = record.parts.filter({ not it.later })
+        if parts.isEmpty {
+            return
+        }
+        let done = Channel<Bool>(capacity = 1)
+        scope.spawn {
+            _ = finish(record.id, parts, commit)
+            done.send(true)
+        }
+        if commit {
+            _ = timeout(SHOWN_IN) { done.receive() }
+        }
+    }
+
+    // Tell `parts` of the transaction `id`, and keep what they answer.
+    fun finish(id: String, parts: List<JoinPart>, commit: Bool): Result<Unit, DbError> {
+        let known = named(parts.map({ it.participant }))?
+        var asked = List<(String, Channel<String?>)>()
+        for part in parts {
+            let p = known[part.participant] ?? continue
+            asked.add((p.name, send(p, if commit { "commit" } else { "abort" }, id)))
+        }
+        var answers = List<(String, String?)>()
+        for (name, reply) in asked {
+            answers.add((name, reply.receive() ?? "the server is stopping"))
+        }
+        return if commit { keepAnswers(store(), id, answers) } else { Ok(Unit) }
+    }
+
+    // What nobody waits for: work to deliver later, commits that were not
+    // confirmed, and parts left prepared.
+    internal fun tend() {
+        var listed = 0
+        var cleaned = __monotonicNanos()
+        var tries = Map<String, (Int, Int)>()
+        while ended.load() == 0 {
+            _ = timeout(if tries.isEmpty { 2s } else { 200ms }) { bell.receive() }
+            let now = __monotonicNanos()
+            match looked(store(), { kv -> waitingJoined(kv) }) {
+                Ok(all) -> {
+                    var left = Map<String, (Int, Int)>()
+                    for r in all {
+                        let (n, at) = tries[r.id] ?? (0, now + (if r.parts.any({ it.later and not it.done }) { 0 } else { 2000000000 }))
+                        if at > now {
+                            left[r.id] = (n, at)
+                            continue
+                        }
+                        deliver(r)
+                        left[r.id] = (n + 1, __monotonicNanos() + min(30000000000, 500000000 * (1 << min(n, 6))))
+                    }
+                    tries = left
+                }
+                Err(_)  -> {}
+            }
+            if now - listed > leftAfter.nanos / 6 {
+                _ = sweep()
+                listed = __monotonicNanos()
+            }
+            if now - cleaned > CLEANED_EVERY.nanos {
+                _ = cleanJoined(store())
+                cleaned = now
+            }
+        }
+    }
+
+    fun deliver(record: JoinRecord) {
+        let left = record.parts.filter({ not it.done })
+        let known = named(left.map({ it.participant })).ok() ?? return
+        var ready = List<JoinPart>()
+        var no = List<(String, String?)>()
+        for part in left {
+            let p = known[part.participant] ?? continue
+            if part.later {
+                let why = send(p, "prepare", record.id, workOf(part)).receive() ?? "the server is stopping"
+                if why != null {
+                    no.add((part.participant, why))
+                    continue
+                }
+            }
+            ready.add(part)
+        }
+        if not no.isEmpty {
+            _ = keepAnswers(store(), record.id, no)
+        }
+        if not ready.isEmpty {
+            _ = finish(record.id, ready, true)
+        }
+    }
+
+    // Ask every participant what it has prepared, and decide what was left.
+    fun sweep(): Result<Unit, DbError> {
+        let (mine, all) = looked(store(), { kv ->
+            let all = participants(kv)?
+            Ok((if all.isEmpty { "" } else { joinName(kv)? }, all))
+        })?
+        for p in all {
+            if ended.load() != 0 {
+                break
+            }
+            let got = timeout(ANSWER_IN) {
+                use caller = Caller(p.url, p.secret)
+                caller.call<join.Listing, join.ListReply>("list", join.Listing(mine))
+            }
+            let reply = got ?? continue
+            let list = reply.ok() ?? continue
+            for w in list.transactions {
+                if w.seconds * 1000000000 < leftAfter.nanos or not w.transaction.startsWith("dovy-$mine-") {
+                    continue
+                }
+                let commit = match decideJoined(store(), w.transaction)? {
+                    Outcome.Committed -> true
+                    Outcome.Aborted   -> false
+                    Outcome.Undecided -> continue
+                }
+                _ = finish(w.transaction, [JoinPart(p.name)], commit)?
+            }
+        }
+        return Ok(Unit)
+    }
+
+    internal fun outcome(request: http.Request): Response {
+        // Signed with the secret of one of the participants, which may ask
+        // about the transactions it is in.
+        let all = looked(store(), { kv -> participants(kv) }).ok() ?? return Response.text("the database does not answer", 503)
+        for p in all {
+            let ask = join.read<join.Ask>(request, p.secret).ok() ?? continue
+            let found = looked(store(), { kv -> joinRecord(kv, ask.transaction) }).ok() ?? return Response.text("the database does not answer", 503)
+            let what = if found == null {
+                "undecided"
+            } else if found.aborted or not found.parts.any({ it.participant == p.name }) {
+                "abort"
+            } else {
+                "commit"
+            }
+            return join.reply(request, p.secret, join.OutcomeReply(what))
+        }
+        return Response.text("the signature is missing, wrong or too old", 401)
+    }
+}
+
+fun refused(why: String): DbError = DbError(DbErrorKind.Schema, "the transaction was not committed: $why", "57P03")

@@ -40,10 +40,16 @@
 //   --stream-tls           connect with TLS, checked with the system's roots
 //   --stream-ca FILE       the same, checked with this PEM certificate
 //
+// Other products can take part in its transactions (join-protocol.md). They
+// are asked by this server; one that wants to ask back does it there:
+//
+//   --participants HOST:PORT  with the certificate of --tls-cert
+//
 // SIGTERM or Ctrl-C stops the server in order: no new connections, the
 // database's log synced.
 
 import fs
+import http
 import os
 import net.tls.{TlsServerConfig, TlsConfig, TrustStore}
 import cluster
@@ -53,6 +59,7 @@ import dovydb.{Database, Store, cleanTopics}
 import dovydb_cluster.{ClusterDatabase, Layout, databaseLabels}
 import dovydb_geo.{Gis}
 import dovydb_handover.{Handover}
+import dovydb_join.{Joining}
 import dovydb_hybrid.{Hybrid}
 import dovydb_search.{TextSearch, serveSearch}
 import dovydb_server.{PgServer, PgUser}
@@ -63,7 +70,7 @@ value UsageError(text: String) : Error {
     get message = text
 }
 
-fun usage(): String = "usage: dovy-db --data DIR [--listen HOST:PORT] [--user NAME:PASSWORD_FILE]... [--trust] [--tls-cert FILE --tls-key FILE [--require-tls]] [--stream HOST:PORT,... [--stream-user NAME:PASSWORD_FILE] [--stream-tls | --stream-ca FILE]] [--node-id N --cluster HOST:PORT [--seeds HOST:PORT,...] [--nodes K] [--replicas R] [--join] [--lost-after SECS]]"
+fun usage(): String = "usage: dovy-db --data DIR [--listen HOST:PORT] [--user NAME:PASSWORD_FILE]... [--trust] [--tls-cert FILE --tls-key FILE [--require-tls]] [--stream HOST:PORT,... [--stream-user NAME:PASSWORD_FILE] [--stream-tls | --stream-ca FILE]] [--participants HOST:PORT] [--node-id N --cluster HOST:PORT [--seeds HOST:PORT,...] [--nodes K] [--replicas R] [--join] [--lost-after SECS]]"
 
 fun hostPort(option: String, text: String): Result<(String, Int)> {
     let parts = text.split(":")
@@ -83,13 +90,19 @@ fun readSecret(file: String): Result<String> {
 }
 
 // What the server does beside answering its clients: it hands the topics
-// over to stream nodes, and removes the messages past their limits.
-class Beside(let handover: Handover?) {
+// over to stream nodes, removes the messages past their limits, and speaks
+// with the products that take part in its transactions.
+class Beside(let handover: Handover?, let joining: Joining, let answers: http.Listening?) {
     let ended = Atomic(0)
     let scope = TaskScope()
 
-    internal static fun start<S: Store>(db: S, nodes: StreamNodes?): Beside {
-        let b = Beside(if nodes == null { null } else { Handover.start(db, nodes) })
+    internal static fun start<S: Store>(db: S, nodes: StreamNodes?, asked: http.Listening?): Beside {
+        let joining = Joining.start(db)
+        let b = Beside(if nodes == null { null } else { Handover.start(db, nodes) }, joining, asked)
+        if asked != null {
+            let app = joining.router()
+            b.scope.spawn { _ = asked.serve(app) }
+        }
         let ended = b.ended
         b.scope.spawn {
             var rest = 0
@@ -110,7 +123,9 @@ class Beside(let handover: Handover?) {
 
     internal fun close() {
         ended.store(1)
+        answers?.close()
         scope.join()
+        joining.close()
         handover?.close()
     }
 }
@@ -136,6 +151,7 @@ fun main(args: List<String>): Result<Unit> {
     var join = false
     var lostAfter = 10
     var stream = List<String>()
+    var joinAt: (String, Int)? = null
     var streamUser: (String, String)? = null
     var streamTls: TlsConfig? = null
     var i = 0
@@ -178,6 +194,10 @@ fun main(args: List<String>): Result<Unit> {
                 for one in stream {
                     _ = hostPort(a, one)?
                 }
+                i += 1
+            }
+            "--participants" -> {
+                joinAt = hostPort(a, next)?
                 i += 1
             }
             "--stream-user" -> {
@@ -270,6 +290,13 @@ fun main(args: List<String>): Result<Unit> {
         return Err(UsageError("--stream-user, --stream-tls and --stream-ca need --stream HOST:PORT"))
     }
     let nodes = if stream.isEmpty { null } else { StreamNodes(stream, streamUser?.0, streamUser?.1 ?? "", streamTls) }
+    let asked: http.Listening? = match joinAt {
+        null   -> null
+        (h, p) -> match http.Server(host = h, port = p, tls = tls).bind() {
+            Ok(l)  -> l
+            Err(e) -> return Err(UsageError("cannot listen on $h:$p for --participants: ${e.message}"))
+        }
+    }
     _ = fs.createDir(dir, parents = true)
     // From here the first SIGTERM or Ctrl-C asks for an orderly stop.
     _ = os.shutdownAsked()
@@ -283,7 +310,7 @@ fun main(args: List<String>): Result<Unit> {
                 return Err(UsageError(e.message))
             }
         }
-        let beside = Beside.start(db, nodes)
+        let beside = Beside.start(db, nodes, asked)
         print("dovy-db listening on $host:${server.port}$secured, data in $dir")
         _ = os.awaitShutdown()
         print("stopping")
@@ -343,7 +370,7 @@ fun main(args: List<String>): Result<Unit> {
             return Err(UsageError(e.message))
         }
     }
-    let beside = Beside.start(db, nodes)
+    let beside = Beside.start(db, nodes, asked)
     print("dovy-db node $nodeId listening on $host:${server.port}$secured, data in $dir")
     _ = os.awaitShutdown()
     print("stopping")

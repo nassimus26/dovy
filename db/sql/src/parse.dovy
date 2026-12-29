@@ -262,6 +262,9 @@ pub enum Statement {
     CreateTopic(name: String, options: List<(String, String)>)
     AlterTopic(name: String, options: List<(String, String)>)
     DropTopic(name: String)
+    // `create participant p with (url = '...', secret = '...')`
+    CreateParticipant(name: String, options: List<(String, String)>)
+    DropParticipant(name: String)
     // `option` is `cascaded` or `local` for a view created `with check
     // option`, "" for one without.
     CreateView(name: String, query: Select, text: String, materialized: Bool, option: String)
@@ -654,6 +657,12 @@ internal fun statement(p: Parser): Result<Statement, SqlError> {
             }
             return Ok(Statement.CreateTopic(name, options))
         }
+        if p.eatWord("participant") {
+            let name = p.name()?
+            p.expectWord("with")?
+            p.expectSym("(")?
+            return Ok(Statement.CreateParticipant(name, replicationOptions(p)?))
+        }
         if p.eatWord("sequence") {
             let name = p.name()?
             var start = 1
@@ -774,6 +783,9 @@ internal fun statement(p: Parser): Result<Statement, SqlError> {
         }
         if p.eatWord("topic") {
             return Ok(Statement.DropTopic(p.name()?))
+        }
+        if p.eatWord("participant") {
+            return Ok(Statement.DropParticipant(p.name()?))
         }
         let materialized = p.eatWord("materialized")
         if materialized or p.isWord("view") {

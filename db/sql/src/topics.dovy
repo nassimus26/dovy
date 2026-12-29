@@ -69,7 +69,7 @@ fun messageRow(m: Message): List<Datum> {
 
 // A time as PostgreSQL writes it, in UTC, always to the microsecond so that
 // the texts sort as the times do.
-fun timeText(nanos: Int): String {
+internal fun timeText(nanos: Int): String {
     let whole = nanos / 1000000000
     let day = Instant(whole * 1000000000).toDateTime().iso().split("T")
     let clock = day[1].split(".")[0]

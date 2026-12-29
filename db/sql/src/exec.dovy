@@ -1433,6 +1433,10 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
         if step != null {
             return Ok(step)
         }
+        let joining = joinFunction(name)
+        if joining != null {
+            return Ok(joining)
+        }
         if name == "counters" {
             return Ok(CountersFunction())
         }
@@ -1631,6 +1635,8 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
             Statement.CreateTopic(name, options) -> return self.createTopicIn(t, name, options)
             Statement.AlterTopic(name, options) -> return self.alterTopicIn(t, name, options)
             Statement.DropTopic(name) -> return self.dropTopicIn(t, name)
+            Statement.CreateParticipant(name, options) -> return self.createParticipantIn(t, name, options)
+            Statement.DropParticipant(name) -> return self.dropParticipantIn(t, name)
             Statement.CreateView(name, query, text, materialized, option) -> return createView(t, name, query, text, materialized, option)
             Statement.CreateReplication(name, target, local, table, key, query, options) -> return self.createReplicationIn(t, name, target, local, table, key, query, options)
             Statement.AlterReplication(name, query, options, pause) -> return self.alterReplicationIn(t, name, query, options, pause)

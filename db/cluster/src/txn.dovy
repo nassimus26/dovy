@@ -223,6 +223,16 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) : 
         late.add(partition)
     }
 
+    // Its id with the other products that take part in it.
+    internal var joined: String? = null
+
+    override fun kvJoin(id: String): Bool {
+        joined = id
+        return true
+    }
+
+    override fun kvJoined(): String? = joined
+
     override fun txnSendLater(later: Bool?) {
         self.later = later
     }
@@ -596,6 +606,20 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) : 
     pub fun commit(): Result<Unit, DbError> {
         if done {
             return Err(DbError(DbErrorKind.Closed, "the transaction already ended"))
+        }
+        let id = joined
+        if id != null {
+            joined = null
+            return match joinedNow(self, id, later) {
+                Ok(r)  -> {
+                    let record = r ?? return commit()
+                    commitJoined(node.joins.get(), record, { rollback() }, { commit() })
+                }
+                Err(e) -> {
+                    rollback()
+                    Err(e)
+                }
+            }
         }
         let through = node.holding.get() ?? return commitHere()
         if later ?? false {

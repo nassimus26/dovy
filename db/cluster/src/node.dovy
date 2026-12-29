@@ -518,6 +518,7 @@ pub shared class ClusterDatabase(
     internal let archiving = ArchiveDir()
     let counting = CountersHome()
     internal let holding = Holds()
+    internal let joins = JoinHooks()
     // How far this node's wall clock is from the true time: what it
     // stamps on intents and compares their age with (`setClockSkew`,
     // for tests of clocks that disagree).
@@ -785,6 +786,10 @@ pub shared class ClusterDatabase(
     ): Result<any LiveRows, DbError> {
         let q = self.openLive(table, select, ranges, capacity)?
         return Ok(q)
+    }
+
+    override fun joinThrough(h: JoinHook?) {
+        let _ = joins.set(h)
     }
 
     // The holding of messages by stream nodes (`Store.holdThrough`).

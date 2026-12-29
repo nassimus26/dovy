@@ -110,6 +110,13 @@ pub trait Kv {
     fun kvSendsLater(partition: Bytes) {
     }
 
+    // Other products take part in the transaction under `id`
+    // (joining.dovy); false when they cannot.
+    fun kvJoin(id: String): Bool = false
+
+    // The id it has with them, once there are some.
+    fun kvJoined(): String? = null
+
     // Each key in `low..<high` with its value, in order, given to `visit`
     // until it gives false; a store that can streams them.
     fun kvScanEach(low: Bytes, high: Bytes?, visit: (Bytes, Bytes) -> Bool): Result<Unit, DbError> {

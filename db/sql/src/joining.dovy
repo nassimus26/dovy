@@ -1,0 +1,106 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Other products in a transaction, from SQL (db/docs/join-protocol.md):
+//
+//     create participant warehouse with (url = 'https://...', secret = '...');
+//     begin;
+//     update orders set state = 'paid' where id = 42;
+//     select * from join_transaction('warehouse', '{"sku": 7, "count": 1}');
+//     commit;
+
+import dovydb
+import dovydb.*
+
+internal enum JoinStep { Join, Outcome, Waiting, Participants }
+
+internal fun joinFunction(name: String): JoinFunction? {
+    let step = match name {
+        "join_transaction"  -> JoinStep.Join
+        "join_outcome"      -> JoinStep.Outcome
+        "join_waiting"      -> JoinStep.Waiting
+        "join_participants" -> JoinStep.Participants
+        else                -> return null
+    }
+    return JoinFunction(name, step)
+}
+
+internal class JoinFunction(internal name: String, internal step: JoinStep) : TableFunction {
+    fun functionName(): String = name
+
+    fun functionColumns(): List<Column> {
+        let text = ColumnType.Text
+        return match step {
+            JoinStep.Join         -> [Column("join_transaction", text)]
+            JoinStep.Outcome      -> [Column("join_outcome", text)]
+            JoinStep.Waiting      -> [Column("transaction", text), Column("participant", text), Column("since", text), Column("problem", text)]
+            JoinStep.Participants -> [Column("name", text), Column("url", text), Column("delivery", text)]
+        }
+    }
+
+    fun functionRows(catalog: Catalog, kv: any Kv, args: List<Datum>): Result<List<List<Datum>>, DbError> {
+        match step {
+            JoinStep.Join         -> {
+                argCount(name, args, 1, 2)?
+                let work = if args.count > 1 { argText(name, args, 1)? } else { null }
+                return Ok([[Datum.S(joinTransaction(kv, argText(name, args, 0)?, work)?)]])
+            }
+            JoinStep.Outcome      -> {
+                argCount(name, args, 1, 1)?
+                return Ok([[Datum.S(match outcomeOf(kv, argText(name, args, 0)?)? {
+                    dovydb.Outcome.Committed -> "committed"
+                    dovydb.Outcome.Aborted   -> "aborted"
+                    dovydb.Outcome.Undecided -> "undecided"
+                })]])
+            }
+            JoinStep.Waiting      -> {
+                argCount(name, args, 0, 0)?
+                var rows = List<List<Datum>>()
+                for r in waitingJoined(kv)? {
+                    for p in r.parts {
+                        if not p.done {
+                            rows.add([Datum.S(r.id), Datum.S(p.participant), Datum.S(timeText(r.at)), if p.problem == "" { Datum.Null } else { Datum.S(p.problem) }])
+                        }
+                    }
+                }
+                return Ok(rows)
+            }
+            JoinStep.Participants -> {
+                argCount(name, args, 0, 0)?
+                return Ok((participants(kv)?).map({ [Datum.S(it.name), Datum.S(it.url), Datum.S(if it.later { "later" } else { "commit" })] }))
+            }
+        }
+    }
+}
+
+extend Session {
+    internal fun createParticipantIn(t: any StoreTxn, name: String, given: List<(String, String)>): Result<ResultSet, SqlError> {
+        var url = ""
+        var secret = ""
+        var later = false
+        for (k, v) in given {
+            match k.lower() {
+                "url"      -> {
+                    url = v
+                }
+                "secret"   -> {
+                    secret = v
+                }
+                "delivery" -> {
+                    if v.lower() != "commit" and v.lower() != "later" {
+                        return Err(SqlError("the delivery of a participant is commit or later, not \"$v\"", "22023"))
+                    }
+                    later = v.lower() == "later"
+                }
+                else       -> return Err(SqlError("unrecognized option of a participant \"$k\"", "22023"))
+            }
+        }
+        lift(createParticipant(t, Participant(name, url, secret, later)))?
+        return Ok(ResultSet([], [], [], "CREATE PARTICIPANT"))
+    }
+
+    internal fun dropParticipantIn(t: any StoreTxn, name: String): Result<ResultSet, SqlError> {
+        lift(dropParticipant(t, name))?
+        return Ok(ResultSet([], [], [], "DROP PARTICIPANT"))
+    }
+}

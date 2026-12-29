@@ -363,6 +363,12 @@ pub shared class Database(internal calls: Channel<Call>, pub locks: Locks, inter
 
     internal fun sender(): (shared (Transaction) -> Result<Int, DbError>)? = hooks.getSender()
 
+    internal let joins = JoinHooks()
+
+    override fun joinThrough(h: JoinHook?) {
+        let _ = joins.set(h)
+    }
+
     // End the waits for messages (`awaitMessages`).
     pub fun wakeSenders() {
         wakes.ring([TOPIC_SPACE])
@@ -1004,6 +1010,10 @@ pub trait Store {
     fun holdThrough(c: (shared (List<Outgoing>) -> Result<Placing, DbError>)?) {
     }
 
+    // Have every transaction that other products take part in ask `h`.
+    fun joinThrough(h: JoinHook?) {
+    }
+
     // Wait until a message of `topic` waits for `group`, for `most` at the
     // longest; whether one does.
     fun awaitTopic(topic: Topic, group: String, most: Duration): Result<Bool, DbError> {
@@ -1192,6 +1202,13 @@ pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: 
     override fun txnSendLater(later: Bool?) {
         sent.choose(later)
     }
+
+    override fun kvJoin(id: String): Bool {
+        sent.join(id)
+        return true
+    }
+
+    override fun kvJoined(): String? = sent.joinedAs()
 
     override fun kvSendsLater(partition: Bytes) {
         sent.addLater(partition + beKey(NEXT_MARK, 1))
@@ -1403,6 +1420,22 @@ pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: 
     pub fun commitWithoutSync(): Result<Int, DbError> = commitAs(true)
 
     internal fun commitAs(lazy: Bool): Result<Int, DbError> {
+        let joinId = sent.joinedAs()
+        if joinId != null {
+            sent.join(null)
+            return match joinedNow(self, joinId, sent.chosen()) {
+                Ok(r)  -> {
+                    let record = r ?? return commitAs(lazy)
+                    let hook = db.joins.get()
+                    let mine = self
+                    commitJoined(hook, record, { mine.rollback() }, { mine.commitAs(lazy) })
+                }
+                Err(e) -> {
+                    rollback()
+                    Err(e)
+                }
+            }
+        }
         let hooked = commitThroughHook()
         if hooked != null {
             return hooked

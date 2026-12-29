@@ -28,6 +28,17 @@ internal shared class SentTo() {
         choice = later
     }
 
+    internal fun chosen(): Bool? = choice
+
+    // Its id with the other products that take part in it.
+    var joined: String? = null
+
+    internal fun join(id: String?) {
+        joined = id
+    }
+
+    internal fun joinedAs(): String? = joined
+
     internal fun all(): List<Bytes> = parts.toList()
 
     // Whether the commit waits for the nodes.
