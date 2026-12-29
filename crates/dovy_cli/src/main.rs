@@ -36,6 +36,9 @@ mod fused;
 mod gobridge;
 mod hot;
 mod java;
+mod javachecks;
+mod javaimport;
+mod jsimport;
 mod jupyter;
 mod jupyter_live;
 mod kernels;
@@ -58,7 +61,9 @@ mod python;
 mod replay;
 mod rustbridge;
 mod sbom;
-mod script_fast;
+mod script_folder;
+mod script_inline;
+mod script_machine;
 mod script_worker;
 mod scripts;
 mod serve;
@@ -73,8 +78,10 @@ mod testrun;
 mod timings;
 mod toolchain;
 mod toolchains;
+mod turns;
 mod watchrun;
 mod web;
+mod witimport;
 
 use clap::{Parser, Subcommand};
 use std::path::{Path, PathBuf};
@@ -118,7 +125,19 @@ enum Command {
     /// Create a project in a new directory.
     New { name: PathBuf },
     /// Build an executable from a project or a single `.dovy` file.
-    Build(BuildArgs),
+    Build {
+        #[command(flatten)]
+        build: BuildArgs,
+        /// Build the script FILE of an application (chapter 31.8) into a
+        /// file its host loads with no compiler beside it: `FILE` with
+        /// `.built` for its ending, or the one `-o` names.
+        #[arg(long, value_name = "FILE")]
+        script: Option<PathBuf>,
+        /// The host's API file, for a script in no folder with a
+        /// `script.toml`.
+        #[arg(long, value_name = "FILE", requires = "script")]
+        api: Option<PathBuf>,
+    },
     /// Build and run. Arguments after `--` go to the program.
     Run {
         #[command(flatten)]
@@ -127,6 +146,11 @@ enum Command {
         /// changes (chapter 18.7).
         #[arg(long)]
         watch: bool,
+        /// Run a script of an application (chapter 31.7) with the host's
+        /// API of FILE, which `stubs.dovy` beside the script answers. A
+        /// script in a folder with a `script.toml` needs no option.
+        #[arg(long, value_name = "FILE")]
+        api: Option<PathBuf>,
         /// Record the run (chapter 33.4): what the program takes from
         /// outside goes to FILE, `<name>.dovytrace` when none is given,
         /// and `dovy replay FILE` runs the same build again on it.
@@ -292,6 +316,12 @@ enum Command {
         /// A library of `[c-dependencies]`.
         #[arg(long, conflicts_with_all = ["go", "rust", "python"])]
         c: bool,
+        /// A package of `[js-dependencies]`.
+        #[arg(long, conflicts_with_all = ["go", "rust", "python", "c"])]
+        js: bool,
+        /// A library of `[java-dependencies]`.
+        #[arg(long, conflicts_with_all = ["go", "rust", "python", "c", "js"])]
+        java: bool,
     },
     /// Run the project's Python in its own environment: a prompt, a script
     /// or a module, as `dovy python -m pip list` (chapter 15.3).
@@ -690,6 +720,10 @@ pub(crate) struct Extra {
     cpu: Option<String>,
 }
 
+/// Faster than the system's for the many small blocks of a check.
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 /// The stack of the thread that compiles. The parser bounds how deeply a
 /// program nests (`dovy_syntax::MAX_NESTING` levels, chains of
 /// `dovy_syntax::MAX_CHAIN` links), and the passes after it recurse along
@@ -786,7 +820,16 @@ fn command(cli: Cli) -> ExitCode {
             eprintln!("Created {}. Run it with: cd {} && dovy run", name.display(), name.display());
             ExitCode::SUCCESS
         }),
-        Command::Build(args) => build_selected(&args).map(|outputs| {
+        Command::Build { build: args, script: Some(file), api } => {
+            if let Some(api) = api {
+                script_folder::set_api(api);
+            }
+            script_folder::build(&file, args.output.as_deref()).map(|out| {
+                eprintln!("Built {}", out.display());
+                ExitCode::SUCCESS
+            })
+        }
+        Command::Build { build: args, .. } => build_selected(&args).map(|outputs| {
             for out in outputs {
                 eprintln!("Built {}", out.display());
             }
@@ -802,7 +845,11 @@ fn command(cli: Cli) -> ExitCode {
             let _ = std::fs::remove_dir_all(run_dir());
             code
         }
-        Command::Run { build: args, args: program_args, .. } => {
+        Command::Run { build: args, args: program_args, api, .. } => {
+            script_folder::RUNS.store(true, std::sync::atomic::Ordering::Relaxed);
+            if let Some(file) = api {
+                script_folder::set_api(file);
+            }
             KEEPS_SCRIPTS.store(true, std::sync::atomic::Ordering::Relaxed);
             let code = build(&args, true).and_then(|outputs| run(&outputs[0], &program_args));
             let _ = std::fs::remove_dir_all(run_dir());
@@ -862,7 +909,11 @@ fn command(cli: Cli) -> ExitCode {
             Ok(status) => Ok(ExitCode::from(status.clamp(0, 255) as u8)),
             Err(e) => done(Err(e)),
         },
-        Command::Remove { name, go, rust, python, c } => done(if c {
+        Command::Remove { name, go, rust, python, c, js, java } => done(if java {
+            deps::remove_java(&name)
+        } else if js {
+            deps::remove_js(&name)
+        } else if c {
             deps::remove_c(&name)
         } else if python {
             deps::remove_python(&name, cli.offline)
@@ -1187,7 +1238,8 @@ pub(crate) fn select_target(triple: &str) -> Result<(), Failure> {
     targets::select(triple);
     targets::runtime(triple)?;
     toolchain::current()?;
-    dovy_hir::foreign::set_long_is_32(triple.contains("windows"));
+    dovy_hir::foreign::set_long_is_32(triple.contains("windows") || targets::small(triple));
+    dovy_hir::foreign::set_word_is_32(targets::small(triple));
     dovy_hir::facts::set_target(Some(targets::name_of(triple).to_string()));
     Ok(())
 }
@@ -1563,6 +1615,21 @@ fn check_and_lower(
 
     let packages: Vec<&str> = unit.files.iter().map(|f| f.package.as_str()).collect();
 
+    // What the sandbox of a folder of scripts refuses (31.7).
+    let refused = unit.script.as_ref().map_or(&[][..], |s| &s.refused[..]);
+    for r in refused {
+        eprint!(
+            "{}",
+            diag::render(&diag::Diagnostic {
+                source: &sources[r.file],
+                range: r.range,
+                message: &r.message,
+                help: r.help,
+            })
+        );
+    }
+    dovy_hir::OPEN_FILES.store(unit.script.is_some(), std::sync::atomic::Ordering::Relaxed);
+
     // Syntax errors come back with the type errors, in source order.
     dovy_hir::schema::set_migrations(unit.migrations.clone());
     dovy_hir::embed::set_embeds(project::embeds(unit));
@@ -1602,6 +1669,9 @@ fn check_and_lower(
     if let Some(c) = &mut cell
         && (c.refuses(&diags) || (diags.is_empty() && !c.accepts(&hir)))
     {
+        return Err(Failure::Reported);
+    }
+    if diags.is_empty() && !refused.is_empty() {
         return Err(Failure::Reported);
     }
     if diags.is_empty() && !hir.switch_problems.is_empty() {
@@ -2053,11 +2123,7 @@ fn check(
         }
         // A folder of scripts (31.7).
         if let Some(dir) = path.filter(|p| p.join("script.toml").is_file()) {
-            return match script_worker::check_folder(dir) {
-                Ok(true) => Ok(ExitCode::SUCCESS),
-                Ok(false) => Ok(ExitCode::from(1)),
-                Err(e) => Err(Failure::from(e)),
-            };
+            return Ok(if script_folder::check(dir)? { ExitCode::SUCCESS } else { ExitCode::from(1) });
         }
         // What `--effects` and `--costs` say of the program depends on them.
         if effects.is_none() && costs.is_none() {
@@ -2597,18 +2663,21 @@ fn emit(
     if let Some(dir) = exe.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     }
+    timings::time("link", || javaimport::build(unit, exe, release))?;
+    let recording = matches!(extra.profile, dovy_codegen::Profile::Record(_));
+    let mut libs = link_libs(unit)?;
     if targets::wasi(targets::current()) {
-        return Ok(timings::time("link", || web::link_wasi(&obj_path, &runtime, exe, program, release))?);
+        return Ok(timings::time("link", || {
+            web::link_wasi(&obj_path, &runtime, exe, program, release, &libs, &unit.wit)
+        })?);
     }
     if targets::board(targets::current()) {
         return timings::time("link", || board::link(&obj_path, &runtime, exe, release))
             .map_err(|e| not_on_a_chip(unit, program, e));
     }
     if targets::web(targets::current()) {
-        return Ok(timings::time("link", || web::link(&obj_path, &runtime, exe, &unit.name, program, release))?);
+        return Ok(timings::time("link", || web::link(&obj_path, &runtime, exe, unit, program, release, &libs))?);
     }
-    let recording = matches!(extra.profile, dovy_codegen::Profile::Record(_));
-    let mut libs = link_libs(unit)?;
     // A hot program (30.8) gives the patches it loads its symbols.
     if !release && hot::applies(unit) {
         libs.push(if hot::windows() { "-Wl,--export-all-symbols" } else { "-rdynamic" }.into());
@@ -2758,8 +2827,9 @@ fn emit_object(
     }
     // Programs using `crypto` or `net.tls` get the runtime with AWS-LC, in a
     // file of its own: programs built in the same directory may differ.
-    // A page's runtime answers that they are not supported.
-    let crypto = !web
+    // Without it, the runtime of WebAssembly and of a microcontroller
+    // answers that they are not supported.
+    let crypto = (!web || targets::carries_crypto(target))
         && unit.files.iter().any(|f| {
             ["std.crypto", "std.net.tls"].iter().any(|p| f.package == *p || f.package.starts_with(&format!("{p}.")))
         });

@@ -15,7 +15,7 @@
 //
 // `crates/dovy_hir/src/when.rs` is the same in the Rust compiler.
 
-import syntax.{Tree, Kind, parse}
+import syntax.{Tree, Kind, parse, parseSnippet}
 
 // The operating systems a target may have (`Target.os()`).
 const WHEN_OSES: List<String> = ["linux", "macos", "ios", "android", "windows", "wasi", "web", "none"]
@@ -142,7 +142,8 @@ internal fun withoutExcluded(files: List<Tree>, build: WhenBuild): WhenExcluded 
                         out.errorFiles.add(file)
                     }
                 }
-                out.files[file] = parse(whenBlanked(tree.text, w.cutStarts, w.cutEnds))
+                let kept = whenBlanked(tree.text, w.cutStarts, w.cutEnds)
+                out.files[file] = if tree.mixed then parseSnippet(kept) else parse(kept)
             }
         }
         file += 1

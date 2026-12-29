@@ -95,7 +95,7 @@ class VkCells(size: Int) {
 fun vkZeroed(size: Int): Ptr<u8> {
     let n = if size > 8 then size else 8
     unsafe {
-        let p = malloc(u64(n)) ?? fail("out of memory")
+        let p = malloc(c.Size(n)) ?? fail("out of memory")
         for i in 0..<n {
             p.offset(i).write(u8(0))
         }
@@ -139,7 +139,7 @@ internal class Vulkan(table: Ptr<u8>, pub var name: String) {
             if lib == null {
                 return Err(GpuError("no Vulkan: the Vulkan loader (libvulkan.so.1) is not installed"))
             }
-            let table = malloc(u64(8 * vkNames.count)) ?? fail("out of memory")
+            let table = malloc(c.Size(8 * vkNames.count)) ?? fail("out of memory")
             for i in 0..<vkNames.count {
                 let f = dlsym(lib, cString(vkNames[i]))
                 if f == null {

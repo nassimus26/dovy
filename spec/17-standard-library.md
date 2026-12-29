@@ -30,7 +30,7 @@ Everything in this chapter is **Locked**. It lists what ships with the language 
 | `cluster` | Nodes, membership, `Remote<T>`, remote tasks and channels, placement, sharded objects, `Replicated`, leases and leaders (`cluster.consensus`), distributed datasets, the simulated cluster for tests; [chapter 29](29-distributed-execution.md) |
 | `crypto` | Hashes, HMAC, key derivation, AEAD ciphers, signatures, key exchange, post-quantum ML-KEM and ML-DSA, secure random, password hashing, X.509 parsing and validation as separate steps, the algorithm registry `crypto.algorithms`, key stores (17.11); `crypto.records.RecordCipher` seals records before they are sent to a broker or a store (a key per record by HKDF, AES-256-GCM or ChaCha20-Poly1305, named keys that rotate) |
 | `encoding` | Base64, hex, URL, Dovy's binary format (`encoding.binary`, 29.3), ASN.1 DER (`encoding.der`) |
-| `compress` | gzip, zstd, brotli: DEFLATE, gzip, zlib and Zstandard read and written in memory (Zstandard frames with their XXH64 content checksum, written and checked; `xxh64`), Brotli read and written (`compress.brotli`, `decode` and `encode`), zip archives read and written (`compress.zip`, [17.13](#1713-archives)) |
+| `compress` | gzip, zstd, brotli: DEFLATE, gzip, zlib and Zstandard read and written in memory (Zstandard frames with their XXH64 content checksum, written and checked; `xxh64`), Brotli read and written (`compress.brotli`, `decode` and `encode`), `.xz` files read (`unxz`: LZMA2, with their CRC64 or CRC32 checked), zip archives read and written (`compress.zip`, [17.13](#1713-archives)) |
 | `archive` | tar archives read, written and unpacked in memory and onto disk, with no external program ([17.13](#1713-archives)) |
 | `image`, `audio`, `video` | PNG and baseline JPEG read, PNG written, resizing; WAV and FLAC read and written, resampling, the short-time Fourier transform and mel spectrograms; video frames and sound through ffmpeg ([17.14](#1714-images-sound-and-video)) |
 | `log` | Structured logging with levels and context |
@@ -38,7 +38,7 @@ Everything in this chapter is **Locked**. It lists what ships with the language 
 | `os` | Environment, the directory for temporary files (`os.tempDir()`: `TMPDIR`, or `TEMP` on Windows), the working directory (`os.currentDir()`), arguments, the target the program was built for (`os.target()`), the number of processors (`os.cpuCount()`), running programs ([17.12](#1712-running-programs)), signals |
 | `memory` | `Budget`, aligned and huge-page buffers, allocator statistics (17.10) |
 | `runtime` | `runtime.stats()`: the runtime's counters as one value (memory, cycle collector, fibers, scheduler, locks, I/O, process, build); [20.10](20-debugging.md#2010-runtime-metrics-and-monitoring) |
-| `perf` | What a block costs, for tests and benchmarks: `measure`, `consume`, `costOf`, `assertNoAllocation`, `assertMaxAllocations`, `memoryDelta`, and the checks `allocatesNothing` and `allocatesAtMost` of `assertThat { }`; [19.14](19-testing.md#1914-performance-and-profiling-tests) |
+| `perf` | What a block costs, for tests and benchmarks: `measure`, `measureWith`, `consume`, `costOf`, `assertNoAllocation`, `assertMaxAllocations`, `memoryDelta`, `profile`, and the checks `allocatesNothing` and `allocatesAtMost` of `assertThat { }`; `perf.recording` reads and writes the recordings of `dovy profile`; [19.14](19-testing.md#1914-performance-and-profiling-tests) |
 | `test` | Assertions, fixtures, mocks, property testing, benchmarks |
 | `cli` | Argument parsing with `@Derive(Args)` |
 | `term` | Colours, tables, progress bars, prompts, terminal size |
@@ -55,6 +55,8 @@ Everything in this chapter is **Locked**. It lists what ships with the language 
 | `parquet` | Apache Parquet files read and written in memory: columns, groups (structs), lists and maps nested to any depth (through their definition and repetition levels), the dictionary, delta and byte-stream-split encodings, data pages of versions 1 and 2, Snappy, gzip and zstd; rows as values by field name (`parquet.decode<T>`, `parquet.encode`) |
 | `avro` | Apache Avro: the schema of any type by reflection (`avro.schemaOf<T>`), its values written and read directly (`avro.encode`, `avro.decode<T>`), schemas read from JSON, data of any shape as `AvroValue`, a reader's schema resolved against the writer's (`avro.decodeAs<T>`: fields by name or alias, defaults, promoted numbers), canonical form and fingerprint, the single-object encoding; messages framed with a schema id for Kafka (`avro.serialize`, `avro.deserialize<T>`) through `avro.registry.SchemaRegistry`, a client of the Confluent Schema Registry API. Not yet: logical types (read as the types under them), object container files |
 | `browser` | The page of a `wasm32-web` program: its JavaScript values and functions, promises, events, modules and `fetch`; [chapter 23](23-targets-and-execution.md#235-webassembly) |
+| `dom` | The page, typed: its document and elements, events, canvas, storage, files and observers; [chapter 23](23-targets-and-execution.md#the-page-typed) |
+| `workers` | Blocks run on threads of their own in a page, on copies of their values; [chapter 23](23-targets-and-execution.md#workers) |
 | `uuid` | UUID versions 4 and 7, parsing and formatting |
 | `i18n` | Message catalogues, plural rules, locale-aware formatting of numbers, dates and money |
 | `template` | Compiled, type-checked text and HTML templates |
@@ -63,6 +65,7 @@ Everything in this chapter is **Locked**. It lists what ships with the language 
 | `ml` | Layers, losses, optimizers, data loading, mixed precision, distributed training, safetensors and ONNX; [27.8](27-performance.md#278-automatic-differentiation) |
 | `learn` | Classical machine learning for scikit-learn users, written in Dovy over `tensor`: `Estimator` and `Transformer`, `Pipeline`, linear, ridge and logistic regression, decision trees, random forests, k-means, scalers and encoders, metrics, train/test splits and cross-validation; [15.10](15-interop.md#1510-native-dovy-libraries-first) |
 | `ffi`, `python` | `Ptr`, C types; `python`, CPython embedded (15.3) |
+| `javabridge` | What the bindings of `import java` share: `JavaObject`, `JavaError`; [15.5](15-interop.md#using-java-libraries) |
 | `compat.java`, `compat.py`, `compat.php` | Types for migrated code |
 
 **Database drivers live outside the standard library.** The standard library holds what every program may need and what Dovy defines itself; a driver for one vendor's database is neither, and it follows that vendor's releases rather than Dovy's. The drivers are packages of the repository's `db-drivers` group, each a dependency like any other (12.4), and each implementing the neutral API of the standard library, so a program written against `sql.Database` or `data.Crud` changes database by changing a dependency:
@@ -339,13 +342,13 @@ The rule: **Dovy writes its own code wherever behaviour must be identical everyw
 
 Not yet: a TLS 1.2 server, session resumption, 0-RTT, client certificates, OCSP and revocation, and name constraints.
 
-X.509 parsing is available in `crypto.x509`. Not yet in `crypto`: SHAKE and BLAKE2b, Argon2id, scrypt, `crypto.legacy`, wiping freed secrets, FIPS mode, WebAssembly, and targets other than the machine `dovy` runs on.*
+X.509 parsing is available in `crypto.x509`. Not yet in `crypto`: SHAKE and BLAKE2b, Argon2id, scrypt, `crypto.legacy`, wiping freed secrets, FIPS mode, and native targets other than the machine `dovy` runs on. On WebAssembly it works from a page and under WASI ([23.5](23-targets-and-execution.md#235-webassembly)).*
 
 ## 17.9 Stability
 
 Every public API carries a stability level: stable, `@Experimental`, or `@Deprecated`. Stable APIs change only with a new edition. An API with no mark is stable, except in the packages listed here, whose public API may still change in a minor release:
 
-**May still change:** `tensor`, `gpu`, `ml`, `learn`, `jupyter`, `cluster`, `fencing`, `data`, `video`, `audio`, `python`, `golang`, `javalib`, `rustbridge`, `cppbridge`, `board`, `browser`.
+**May still change:** `tensor`, `gpu`, `ml`, `learn`, `jupyter`, `cluster`, `fencing`, `data`, `video`, `audio`, `python`, `golang`, `javalib`, `javabridge`, `rustbridge`, `cppbridge`, `board`, `browser`, `dom`, `jsbridge`, `witbridge`, `workers`.
 
 The API of every other package, the prelude included, is recorded declaration by declaration in `crates/dovy_cli/tests/stable-api.txt`, and a test compares the library with it: removing a declaration or changing its signature fails until the change is recorded on purpose. New APIs may be added at any time; one that is not settled is marked `@Experimental("feature")`, and using it is an error until the package that does lists the feature ([26.5](26-evolution.md#265-changing-the-language)).
 
@@ -767,7 +770,7 @@ Not yet: `os.run` giving bytes instead of text, resource limits, pipes on the po
 
 `archive` reads and writes tar archives itself: no `tar` program is needed, so the same code works on every target. With `compress.gunzip` it covers `.tar.gz`.
 
-A few bytes may unpack to thousands of times as many. `compress.gunzip`, `inflate`, `unzlib`, `unzstd`, `brotli.decode`, `zip.unzip` and `zip.unpackZip` take a `limit`, the most bytes they may give: `compress.gunzip(body, limit = 10_000_000)?` is an error past it, before the memory is taken. Give it for data that comes from outside. `zip`, `parquet` and the PNG reader pass the size the file states.
+A few bytes may unpack to thousands of times as many. `compress.gunzip`, `inflate`, `unzlib`, `unzstd`, `unxz`, `brotli.decode`, `zip.unzip` and `zip.unpackZip` take a `limit`, the most bytes they may give: `compress.gunzip(body, limit = 10_000_000)?` is an error past it, before the memory is taken. Give it for data that comes from outside. `zip`, `parquet` and the PNG reader pass the size the file states.
 
 ```kotlin dovy
 import archive

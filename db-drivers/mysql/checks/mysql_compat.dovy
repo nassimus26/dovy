@@ -1,0 +1,16 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The names of Python's `pymysql` over the driver (spec 15.10): what needs
+// no server. Statements and rows are the same code as `sqlite3`'s.
+
+import mysql.compat as pymysql
+
+fun main() {
+    print(pymysql.paramstyle)
+    // Nothing listens there.
+    match pymysql.connect(host = "127.0.0.1", port = 1, user = "root", passwd = "x", db = "shop") {
+        Ok(_)  -> print("connected")
+        Err(e) -> print("no server: ${e.kind}")
+    }
+}

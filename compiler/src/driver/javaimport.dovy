@@ -1,0 +1,634 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `import java "org.apache.pdfbox.pdmodel"` (chapter 15.5), as
+// crates/dovy_cli/src/javaimport.rs does it: one program in Java
+// (`JavaBind.java`, the same file the Rust compiler runs) finds
+// `[java-dependencies]` in Maven's repositories, reads the classes and
+// writes their bindings, packages over `javabridge`; and it makes what the
+// program runs with, beside its executable. A JDK runs it, which `dovyc`
+// fetches once.
+
+import fs
+import os
+import toml
+import json.{JsonMember, JsonValue}
+
+const JAVA_PROGRAM: String = embed("JavaBind.java")
+
+// The JDKs that are fetched, whose archives have these checksums: GraalVM's
+// community edition, which has Native Image, and Temurin for a program that
+// keeps a JVM.
+const GRAAL: String = "https://github.com/graalvm/graalvm-ce-builds/releases/download"
+const TEMURIN: String = "https://github.com/adoptium/temurin25-binaries/releases/download/jdk-25.0.5.1%2B2"
+
+fun graalArchive(host: String): (String, String)? = match host {
+    "linux-x64"   -> ("jdk-25.0.2/graalvm-community-jdk-25.0.2_linux-x64_bin.tar.gz", "e0be791c8fda4d03b6b0a0cb824fef3149736170057b3a515252b44419606af0")
+    "linux-arm64" -> ("jdk-25.0.2/graalvm-community-jdk-25.0.2_linux-aarch64_bin.tar.gz", "b4580d9f223d0a4b3a1757e58b18ff4c1db950e67e105fc5cb741457d2384a71")
+    "macos-arm64" -> ("jdk-25.0.2/graalvm-community-jdk-25.0.2_macos-aarch64_bin.tar.gz", "50201fb8e8e653e7a253d955877a6b6ad634b42e60c84f45df7e1bb51361635f")
+    "macos-x64"   -> ("jdk-25.0.1/graalvm-community-jdk-25.0.1_macos-x64_bin.tar.gz", "a3d895b4cd1c783badbd277ec70409806bd4102fca0d2a60dbaeb0bab41aec30")
+    "windows-x64" -> ("jdk-25.0.2/graalvm-community-jdk-25.0.2_windows-x64_bin.zip", "72edc27ce2dd3c156332144a339c97995745cae291205ed2f9b5cc26aa9cb422")
+    else          -> null
+}
+
+fun temurinArchive(host: String): (String, String)? = match host {
+    "linux-x64"   -> ("OpenJDK25U-jdk_x64_linux_hotspot_25.0.5.1_2.tar.gz", "760f91b22c3efc9bd1b64ff950598231be82928cc807e30691a0e7a2995a62c0")
+    "linux-arm64" -> ("OpenJDK25U-jdk_aarch64_linux_hotspot_25.0.5.1_2.tar.gz", "c37879e0d08eeb1baa69fcbb7758cd455b7b1c0ceab1e2a136ccb1713c530984")
+    "macos-arm64" -> ("OpenJDK25U-jdk_aarch64_mac_hotspot_25.0.5.1_2.tar.gz", "248353ea41be39d5d2c1c67c7ce0ae4d1668966aacd0c5308464bc1be42f677b")
+    "macos-x64"   -> ("OpenJDK25U-jdk_x64_mac_hotspot_25.0.5.1_2.tar.gz", "b4b96fb7b9babd1b4faab1238e1835d0d7dd77b0690d220643c749a9ac00db36")
+    "windows-x64" -> ("OpenJDK25U-jdk_x64_windows_hotspot_25.0.5.1_2.zip", "849d380ab0a64d9098e7d3a2de28beb73841c3b255c8284f019ccd8748c5eb5b")
+    else          -> null
+}
+
+// The oldest Java that can run the program: the class file API is final
+// since 24.
+const OLDEST_JAVA: Int = 24
+
+// The kind of Maven's packages in `dovy.lock`.
+const JAVA_KIND: String = "maven"
+
+// `[java]` of a manifest.
+pub value JavaConfig(
+    pub jdk: String = "25",
+    pub jvm: Bool = false,
+    pub options: List<String> = [],
+    pub native: List<String> = [],
+    pub repositories: List<String> = [],
+)
+
+// A package of Maven that a program is built with.
+pub value JavaPackage(pub name: String, pub version: String, pub sha256: String, pub license: String)
+
+// What a build of a program with Java libraries keeps for its link: where
+// the bindings are, empty without `import java`, and `java-config` beside
+// the manifest.
+pub value JavaBuild(
+    pub dir: String = "",
+    pub config: JavaConfig = JavaConfig(),
+    pub reflected: String = "",
+    pub packages: List<JavaPackage> = [],
+    pub offline: Bool = false,
+)
+
+fun javaTable(dir: String): Result<List<JsonMember>, String> {
+    let path = joinPath(dir, "dovy.toml")
+    let text = fs.readText(path).ok() ?? return Ok([])
+    return match toml.parse(text) {
+        Ok(t)  -> Ok(tableOf(t) ?? [])
+        Err(e) -> Err("$path: ${e.message}")
+    }
+}
+
+fun javaConfig(dir: String): Result<JavaConfig, String> {
+    let path = joinPath(dir, "dovy.toml")
+    let own = memberOf(javaTable(dir)?, "java") ?? return Ok(JavaConfig())
+    let table = tableOf(own) ?? return Err("$path: [java] must be a table, like `jdk = \"25\"`")
+    var out = JavaConfig()
+    for m in table {
+        let text = stringOf(m.value)
+        var list: List<String> = []
+        if m.key == "options" or m.key == "native-options" or m.key == "repositories" {
+            let bad = "$path: [java] ${m.key} must be a list of strings"
+            let items = match m.value {
+                JsonValue.Array(all) -> all
+                else                 -> return Err(bad)
+            }
+            for x in items {
+                list.add(stringOf(x) ?? return Err(bad))
+            }
+        }
+        if m.key == "jdk" and text != null {
+            out = JavaConfig(text, out.jvm, out.options, out.native, out.repositories)
+        } else if m.key == "mode" {
+            if text != "native" and text != "jvm" {
+                return Err("$path: [java] mode is \"native\", the default, or \"jvm\"")
+            }
+            out = JavaConfig(out.jdk, text == "jvm", out.options, out.native, out.repositories)
+        } else if m.key == "options" {
+            out = JavaConfig(out.jdk, out.jvm, list, out.native, out.repositories)
+        } else if m.key == "native-options" {
+            out = JavaConfig(out.jdk, out.jvm, out.options, list, out.repositories)
+        } else if m.key == "repositories" {
+            out = JavaConfig(out.jdk, out.jvm, out.options, out.native, list)
+        } else {
+            return Err("$path: [java] takes `jdk`, `mode`, `options`, `native-options` and `repositories`, not `${m.key}`")
+        }
+    }
+    return Ok(out)
+}
+
+// The lines of a request for `[java-dependencies]` of the project at `dir`
+// (`dependencies`).
+fun javaDependencies(dir: String): Result<List<String>, String> {
+    let path = joinPath(dir, "dovy.toml")
+    let deps = memberOf(javaTable(dir)?, "java-dependencies") ?? return Ok([])
+    let members = tableOf(deps) ?? return Err("$path: [java-dependencies] must be a table, like `pdfbox = \"org.apache.pdfbox:pdfbox:3.0.3\"`")
+    var out: List<String> = []
+    for m in members {
+        let text = stringOf(m.value)
+        if text != null {
+            out.add("dep\t${m.key}\t$text")
+            continue
+        }
+        let own = stringOf(memberOf(tableOf(m.value) ?? [], "path")) ?? return Err("$path: Java dependency `${m.key}` must be \"group:artifact:version\", or a table with the `path` of a jar")
+        let jar = absolute(joinPath(dir, own))
+        out.add("jar\t$jar\t${javaState(jar)}")
+    }
+    out.sortWith { a, b -> compareBytes(a, b) }
+    return Ok(out)
+}
+
+// What changes when a jar, or a folder of classes, does (`state`).
+fun javaState(path: String): String {
+    if fs.isDirectory(path) {
+        var names = fs.list(path).ok() ?? []
+        names.sortWith { a, b -> compareBytes(a, b) }
+        var all = StringBuilder()
+        for n in names {
+            all.append(javaState(joinPath(path, n)))
+            all.append(" ")
+        }
+        return javaHash(all.build())
+    }
+    let size = fs.size(path).ok() ?? return "none"
+    return "$size ${fs.modified(path).ok() ?? 0}"
+}
+
+fun javaHash(text: String): String = goHash(text)
+
+// The JDK that `[java] jdk` names: `DOVY_JAVA_HOME`, the machine's own for
+// `"system"`, a folder, or the one that is fetched (`home`).
+fun javaHome(config: JavaConfig, offline: Bool): Result<String, String> {
+    let exe = if WINDOWS then "java.exe" else "java"
+    var home = os.env("DOVY_JAVA_HOME") ?? ""
+    if home == "" {
+        if config.jdk == "system" {
+            home = os.env("JAVA_HOME") ?? ""
+            if home == "" {
+                let java = javaOnPath(exe) ?? return Err("no JDK was found: set JAVA_HOME, or let dovy fetch one with `jdk = \"25\"` in [java] of dovy.toml")
+                home = parentOf(parentOf(javaFollowed(java)) ?? "") ?? ""
+            }
+        } else if config.jdk == "25" {
+            home = cacheLocked { javaFetched(config.jvm, offline) }?
+        } else if config.jdk.contains("/") or config.jdk.contains("\\") {
+            home = config.jdk
+        } else {
+            return Err("[java] jdk = \"${config.jdk}\": dovy fetches \"25\"; \"system\" is the machine's own, and a path names another")
+        }
+    }
+    let inside = joinPath(home, "Contents/Home")
+    if fs.isDirectory(inside) {
+        home = inside
+    }
+    if not isFile(joinPath(joinPath(home, "bin"), exe)) {
+        return Err("there is no JDK at $home")
+    }
+    for line in (fs.readText(joinPath(home, "release")).ok() ?? "").lines() {
+        if line.startsWith("JAVA_VERSION=") {
+            let version = line.replace("JAVA_VERSION=", "").replace("\"", "")
+            let major = version.split(".")[0].split("-")[0].split("+")[0].toInt() ?? OLDEST_JAVA
+            if major < OLDEST_JAVA {
+                return Err("`import java` needs Java $OLDEST_JAVA or newer, and $home is Java $version; `jdk = \"25\"` in [java] has dovy fetch one")
+            }
+        }
+    }
+    return Ok(home)
+}
+
+fun javaOnPath(exe: String): String? {
+    let path = os.env("PATH") ?? return null
+    for dir in path.split(if WINDOWS then ";" else ":") {
+        if isFile(joinPath(dir, exe)) {
+            return joinPath(dir, exe)
+        }
+    }
+    return null
+}
+
+// The file that the symbolic links at `path` lead to.
+fun javaFollowed(path: String): String {
+    var at = path
+    for _ in 0..<20 {
+        let to = fs.readLink(at).ok() ?? return at
+        at = normalize(if isAbsolute(to) then to else joinPath(parentOf(at) ?? "", to))
+    }
+    return at
+}
+
+// The folder in which the archive's JDK is, if it is there.
+fun javaInside(dir: String): String? {
+    if fs.isDirectory(joinPath(dir, "bin")) or fs.isDirectory(joinPath(dir, "Contents")) {
+        return dir
+    }
+    var names = fs.list(dir).ok() ?? return null
+    names.sortWith { a, b -> compareBytes(a, b) }
+    for n in names {
+        if fs.isDirectory(joinPath(dir, n)) {
+            return joinPath(dir, n)
+        }
+    }
+    return null
+}
+
+fun javaFetched(jvm: Bool, offline: Bool): Result<String, String> {
+    let host = hostTargetName()
+    let (name, sha) = (if jvm then temurinArchive(host) else graalArchive(host)) ?? return Err("dovy has no JDK to fetch for $host: install one, and write `jdk = \"system\"` in [java] of dovy.toml")
+    let cache = joinPath(dovyHome(), "cache")
+    let file = name.split("/").last ?? name
+    let dir = joinPath(joinPath(cache, "tools"), file.replace(".tar.gz", "").replace(".zip", ""))
+    let there = javaInside(dir)
+    if there != null {
+        return Ok(there)
+    }
+    if offline {
+        return Err("the JDK is not in the cache, and --offline keeps the network out")
+    }
+    printError("Fetching a JDK for the program's Java libraries, once: $file")
+    let url = "${if jvm then TEMURIN else GRAAL}/$name"
+    let (archive, sum) = fetchArchive(url, cache, false)?
+    if sum != "sha256:$sha" {
+        let _ = fs.remove(archive)
+        return Err("$url has the checksum $sum, but dovy expects sha256:$sha")
+    }
+    if WINDOWS {
+        unzip(url, archive, dir)?
+    } else {
+        unpackArchive(url, archive, dir)?
+    }
+    let _ = fs.remove(archive)
+    return Ok(javaInside(dir) ?? return Err("$url holds no JDK"))
+}
+
+fun javaRun(home: String, tool: String, args: List<String>, what: String): Result<String, String> {
+    let exe = joinPath(joinPath(home, "bin"), if WINDOWS then "$tool.exe" else tool)
+    let out = match os.run(exe, args) {
+        Ok(o)  -> o
+        Err(e) -> return Err("$home: ${e.message}")
+    }
+    if out.success {
+        return Ok(out.stdout)
+    }
+    // A JVM says there which options the environment gave it.
+    var said: List<String> = []
+    for l in out.stderr.lines() {
+        if not l.startsWith("Picked up ") {
+            said.add(l)
+        }
+    }
+    return Err("$what${said.join("\n")}")
+}
+
+fun javaPut(path: String, text: String): Result<Unit, String> = match fs.writeText(path, text) {
+    Ok(_)  -> Ok(Unit)
+    Err(e) -> Err("cannot write $path: ${e.message}")
+}
+
+fun javaFolder(dir: String): Result<Unit, String> = match fs.createDir(dir, parents = true) {
+    Ok(_)  -> Ok(Unit)
+    Err(e) -> Err("cannot create $dir: ${e.message}")
+}
+
+fun javaLines(lines: List<String>): String {
+    var out = StringBuilder()
+    for l in lines {
+        out.append(l)
+        out.append("\n")
+    }
+    return out.build()
+}
+
+// Run the program with a request, and give its answer (`ask`).
+fun javaAsk(home: String, dir: String, lines: List<String>): Result<String, String> {
+    let tools = joinPath(dovyHome(), "tools")
+    let classes = joinPath(tools, "javabind-${javaHash("$JAVA_PROGRAM$home")}")
+    if not fs.isDirectory(classes) {
+        let work = joinPath(tools, "javabind-${__wallNanos()}.tmp")
+        javaFolder(work)?
+        let source = joinPath(work, "JavaBind.java")
+        javaPut(source, JAVA_PROGRAM)?
+        javaRun(home, "javac", ["-proc:none", "-nowarn", "-encoding", "UTF-8", "-d", work, source], "cannot compile what reads Java's classes:\n")?
+        if not fs.rename(work, classes).isOk() {
+            removeTree(work)
+        }
+    }
+    javaFolder(dir)?
+    let request = joinPath(dir, "request")
+    javaPut(request, javaLines(lines))?
+    return javaRun(home, "java", ["-XX:+UseSerialGC", "-XX:TieredStopAtLevel=1", "-Xshare:auto", "-cp", classes, "JavaBind", request], "")
+}
+
+// The lines of a request that say where packages come from and are kept.
+fun javaSources(config: JavaConfig, offline: Bool): List<String> {
+    var out = ["cache\t${joinPath(joinPath(dovyHome(), "cache"), "maven")}"]
+    for r in config.repositories {
+        out.add("repo\t$r")
+    }
+    if offline {
+        out.add("offline\tyes")
+    }
+    return out
+}
+
+// The lines of `answer` that start with `word`, without it.
+fun javaSaid(answer: String, word: String): List<List<String>> {
+    var out: List<List<String>> = []
+    for l in answer.lines() {
+        var words = l.split("\t")
+        if words[0] == word {
+            words.removeAt(0)
+            out.add(words)
+        }
+    }
+    return out
+}
+
+fun javaLocked(root: String, update: List<String>?): Result<List<String>, String> {
+    var out: List<String> = []
+    for f in parseForeign(readLockOf(root) ?? "")? {
+        if f.kind == JAVA_KIND and (update == null or not update.isEmpty and not javaNamed(update, f.name)) {
+            out.add("lock\t${f.name}\t${f.version ?? ""}\t${f.sha256 ?? ""}")
+        }
+    }
+    return Ok(out)
+}
+
+// Whether `dovyc update` names the package, by `group:artifact` or by the
+// artifact alone.
+fun javaNamed(names: List<String>, package: String): Bool = names.contains(package) or names.contains(package.split(":").last ?? package)
+
+// Keep in `dovy.lock` what the answer says of each package.
+fun javaLock(root: String, answer: String): Result<Unit, String> {
+    let old = readLockOf(root) ?? writeLock([], "")
+    var foreign: List<Foreign> = []
+    for f in parseForeign(old)? {
+        if f.kind != JAVA_KIND {
+            foreign.add(f)
+        }
+    }
+    var said = javaSaid(answer, "lock")
+    said.sortWith { a, b -> compareBytes(a[0], b[0]) }
+    for w in said {
+        let f = Foreign(JAVA_KIND, w[0], "maven")
+        f.version = w[1]
+        f.sha256 = w[2]
+        foreign.add(f)
+    }
+    let new = writeLock(parseLock(old)?, writeForeign(foreign))
+    if new != old {
+        writeLockOf(root, new)?
+    }
+    return Ok(Unit)
+}
+
+// The folder of the manifest nearest above `file`, or its own.
+fun javaProject(file: String): String {
+    let own = parentOf(absolute(file)) ?? "."
+    var dir = own
+    while true {
+        if isFile(joinPath(dir, "dovy.toml")) {
+            return dir
+        }
+        let up = parentOf(dir) ?? return own
+        if up == dir or up == "" {
+            return own
+        }
+        dir = up
+    }
+}
+
+// Bind every Java package that the unit's files import (`add_bindings`).
+internal fun addJavaBindings(unit: BuildUnit, release: Bool): Result<Unit, String> {
+    let wanted = wantedOf(unit, "java", "java")
+    if wanted.isEmpty {
+        return Ok(Unit)
+    }
+    let shown = shownOf(unit.files[wanted[0].first])
+    return bindJava(unit, wanted, release).mapErr { e -> "$shown: `import java`: $e" }
+}
+
+fun bindJava(unit: BuildUnit, wanted: List<Wanted>, release: Bool): Result<Unit, String> {
+    if unit.library or unit.pythonModule {
+        return Err("a library for other languages does not carry Java libraries; import them in a program")
+    }
+    let triple = unit.target
+    if triple.startsWith("wasm") or triple.contains("none") {
+        return Err("Java libraries do not run on `$triple`")
+    }
+    if triple != "" and targetName(triple) != hostTargetName() {
+        return Err("a program with Java libraries is built on the machine it is for: this one is not `$triple`")
+    }
+    let root = if unit.root != "" then unit.root else javaProject(unit.files[wanted[0].first].path)
+    let config = javaConfig(root)?
+    var lines = ["do\tbind"]
+    lines.addAll(javaSources(config, unit.offline))
+    var from = [root]
+    for w in wanted {
+        let p = javaProject(unit.files[w.first].path)
+        if not from.contains(p) and p != absolute(root) {
+            from.add(p)
+        }
+    }
+    for dir in from {
+        lines.addAll(javaDependencies(dir)?)
+    }
+    if unit.root != "" {
+        lines.addAll(javaLocked(root, null)?)
+    }
+    var imports: List<String> = []
+    for w in wanted {
+        imports.add("import\t${w.target}\t${javaBinding(unit, w)}")
+    }
+    lines.addAll(imports)
+    var dir = absolute(joinPath(unit.outDir, "java"))
+    var texts = StringBuilder()
+    if release {
+        // Only the members whose names are in the program.
+        dir = joinPath(dir, "release")
+        for f in unit.files {
+            if not f.generated and not f.path.startsWith("<") {
+                lines.add("uses\t${absolute(f.path)}")
+                texts.append(f.text)
+            }
+        }
+    }
+    lines.add("out\t$dir")
+    // Nothing runs again while what was asked is the same.
+    let stamp = "${javaLines(lines)}${javaHash(JAVA_PROGRAM)}\n${javaHash(texts.build())}\n"
+    let asked = joinPath(dir, "asked")
+    let kept = joinPath(dir, "answer")
+    var there = true
+    for jar in (fs.readText(joinPath(dir, "classpath")).ok() ?? "").lines() {
+        there = there and fs.exists(jar)
+    }
+    var answer = if there and fs.readText(asked).ok() == stamp then fs.readText(kept).ok() ?? "" else ""
+    if answer == "" {
+        let _ = fs.remove(asked)
+        answer = javaAsk(javaHome(config, unit.offline)?, dir, lines)?
+        javaPut(kept, answer)?
+        javaPut(asked, stamp)?
+    }
+    if unit.root != "" {
+        javaLock(root, answer)?
+    }
+    var packages: List<JavaPackage> = []
+    for w in javaSaid(answer, "lock") {
+        packages.add(JavaPackage(w[0], w[1], w[2], w[3]))
+    }
+    for w in wanted {
+        let package = javaBinding(unit, w)
+        let path = joinPath(dir, "$package.dovy")
+        let text = match fs.readText(path) {
+            Ok(t)  -> t
+            Err(e) -> return Err("cannot read $path: ${e.message}")
+        }
+        let file = SourceFile(path, text, package)
+        file.generated = true
+        file.display = "<java \"${w.target}\">"
+        unit.files.add(file)
+        if w.scope >= 0 {
+            unit.fileScope.add(w.scope)
+        }
+    }
+    unit.java = JavaBuild(dir, config, absolute(joinPath(root, "java-config")), packages, unit.offline)
+    return Ok(Unit)
+}
+
+// The package of a binding, in the project that imports it.
+fun javaBinding(unit: BuildUnit, w: Wanted): String {
+    let package = bindingPackage("java", w.target)
+    if w.scope >= 0 and w.scope < unit.scopes.count and unit.scopes[w.scope].prefix != "" {
+        return "${unit.scopes[w.scope].prefix}.$package"
+    }
+    return package
+}
+
+// Make what the program at `output` runs its Java libraries with, beside
+// it (`build`).
+pub fun buildJava(java: JavaBuild, output: String, release: Bool): Result<Unit, String> {
+    if java.dir == "" {
+        return Ok(Unit)
+    }
+    let exe = absolute(output)
+    let name = exe.replace("\\", "/").split("/").last ?? "program"
+    let to = joinPath(joinPath(joinPath(parentOf(exe) ?? ".", "lib"), "java"), name.replace(".exe", ""))
+    let kind = if not release then "dev" else if java.config.jvm then "jvm" else "native"
+    var lines = ["do\tbuild", "kind\t$kind", "out\t${java.dir}", "to\t$to"]
+    if fs.isDirectory(java.reflected) {
+        lines.add("config\t${java.reflected}")
+    }
+    for o in java.config.options {
+        lines.add("option\t$o")
+    }
+    if kind == "native" {
+        for o in java.config.native {
+            lines.add("native\t$o")
+        }
+    }
+    let _ = javaAsk(javaHome(java.config, java.offline)?, joinPath(java.dir, "build"), lines)?
+    return Ok(Unit)
+}
+
+// `[java-dependencies]` resolved and locked outside a build; `update`
+// names packages to resolve again, all when it is empty (`install`).
+pub fun javaInstall(root: String, update: List<String>?, offline: Bool): Result<String, String> {
+    let deps = javaDependencies(root)?
+    if deps.isEmpty and (javaLocked(root, null)?).isEmpty {
+        return Ok("")
+    }
+    var answer = ""
+    if not deps.isEmpty {
+        let config = javaConfig(root)?
+        var lines = ["do\tresolve"]
+        lines.addAll(javaSources(config, offline))
+        lines.addAll(deps)
+        lines.addAll(javaLocked(root, update)?)
+        answer = javaAsk(javaHome(config, offline)?, joinPath(joinPath(root, "target"), "java"), lines)?
+    }
+    javaLock(root, answer)?
+    return Ok(answer)
+}
+
+// `dovyc add --java org.apache.pdfbox:pdfbox[:3.0.3]`, or `--java --path
+// libs/geo.jar`. What to say.
+internal fun addJavaDependency(start: String, a: AddRequest, offline: Bool): Result<String, String> {
+    let root = findRoot(start)?
+    let tomlPath = joinPath(root, "dovy.toml")
+    let text = match fs.readText(tomlPath) {
+        Ok(t)  -> t
+        Err(e) -> return Err("cannot read dovy.toml: ${e.message}")
+    }
+    let repo = a.repo ?? ""
+    let spec = if repo.startsWith("java:") then repo.__slice(5, repo.byteCount) else repo
+    let path = a.path
+    var key = ""
+    var entry = ""
+    var shown = ""
+    if path != null {
+        if not fs.exists(joinPath(root, path)) {
+            return Err("there is no $path")
+        }
+        let file = path.replace("\\", "/").split("/").last ?? path
+        key = if spec != "" then spec else if file.endsWith(".jar") then file.__slice(0, file.byteCount - 4) else file
+        entry = inlineTable([("path", tomlString(path))])
+        shown = path
+    } else {
+        let parts = spec.split(":")
+        if parts.count < 2 or parts.count > 4 or parts.contains("") {
+            return Err("name a package of Maven's, such as `dovy add --java org.apache.pdfbox:pdfbox`")
+        }
+        shown = spec
+        if parts.count == 2 {
+            let config = javaConfig(root)?
+            var lines = ["do\tfind", "name\t$spec"]
+            lines.addAll(javaSources(config, offline))
+            let answer = javaAsk(javaHome(config, offline)?, joinPath(joinPath(root, "target"), "java"), lines)?
+            let found = javaSaid(answer, "version")
+            if found.isEmpty {
+                return Err("no version was found")
+            }
+            shown = "$spec:${found[0][0]}"
+        }
+        key = parts[1]
+        entry = tomlString(shown)
+    }
+    key = a.name ?? key
+    if manifestHas(text, "java-dependencies", key)? {
+        return Err("`$key` is already a Java dependency; remove it first with `dovy remove --java $key`")
+    }
+    cWrite(tomlPath, manifestWith(text, "java-dependencies", rsTomlKey(key), entry)?)?
+    let answer = match javaInstall(root, null, offline) {
+        Ok(t)  -> t
+        Err(e) -> {
+            let _ = fs.writeText(tomlPath, text)
+            return Err(e)
+        }
+    }
+    var said = ["Added java $key $shown"]
+    var named = shown
+    if path == null {
+        var parts = shown.split(":")
+        let _ = parts.removeLast()
+        named = parts.join(":")
+    }
+    for w in javaSaid(answer, "package") {
+        if w[0].contains(named) {
+            said.add("  use  import java \"${w[1]}\"")
+        }
+    }
+    return Ok(said.join("\n"))
+}
+
+// `dovyc remove --java NAME`: the entry, and what it brought to the lock
+// file.
+pub fun removeJavaDependency(start: String, name: String, offline: Bool): Result<String, String> {
+    let root = findRoot(start)?
+    let tomlPath = joinPath(root, "dovy.toml")
+    let text = match fs.readText(tomlPath) {
+        Ok(t)  -> t
+        Err(e) -> return Err("cannot read dovy.toml: ${e.message}")
+    }
+    let edited = manifestWithout(text, ["java-dependencies"], name)? ?? return Err("`$name` is not a Java dependency")
+    cWrite(tomlPath, edited)?
+    let _ = javaInstall(root, null, offline)?
+    return Ok("Removed java $name")
+}

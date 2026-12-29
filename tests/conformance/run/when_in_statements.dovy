@@ -1,0 +1,17 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A file with statements at its top uses `@When` (12.7) as any other
+// file does: what is left out leaves the statements where they are.
+
+@When(arch = "wasm32")
+fun kind(): String = "web"
+
+@When(arch != "wasm32")
+fun kind(): String = "native"
+
+let shown = kind()
+print("$shown program")
+for i in 1..2 {
+    print("line $i of $shown")
+}

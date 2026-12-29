@@ -68,6 +68,7 @@ internal lazy let STD_FILES: List<StdFile> = [
     StdFile("archive", "archive/tar.dovy"),
     StdFile("compress", "compress/deflate.dovy"),
     StdFile("compress", "compress/zstd.dovy"),
+    StdFile("compress", "compress/xz.dovy"),
     StdFile("compress", "compress/xxhash.dovy"),
     StdFile("compress.brotli", "compress/brotli/brotli.dovy"),
     StdFile("compress.brotli", "compress/brotli/encode.dovy"),
@@ -103,6 +104,8 @@ internal lazy let STD_FILES: List<StdFile> = [
     StdFile("http", "http/websocket.dovy"),
     StdFile("http.compat.httpx", "http/compat/httpx.dovy"),
     StdFile("http.compat.requests", "http/compat/requests.dovy"),
+    StdFile("dom", "dom/dom.dovy"),
+    StdFile("jsbridge", "jsbridge/jsbridge.dovy"),
     StdFile("json", "json/json.dovy"),
     StdFile("json", "json/broken.dovy"),
     StdFile("json", "json/patch.dovy"),
@@ -113,8 +116,11 @@ internal lazy let STD_FILES: List<StdFile> = [
     StdFile("memory", "memory/budget.dovy"),
     StdFile("memory", "memory/size.dovy"),
     StdFile("runtime", "runtime/runtime.dovy"),
+    StdFile("runtime.remote", "runtime/remote/remote.dovy"),
     StdFile("perf", "perf/assertions.dovy"),
+    StdFile("perf", "perf/profile.dovy"),
     StdFile("perf", "perf/perf.dovy"),
+    StdFile("perf.recording", "perf/recording.dovy"),
     StdFile("net.dns", "net/dns.dovy"),
     StdFile("net", "net/net.dovy"),
     StdFile("objectstore", "objectstore/objectstore.dovy"),
@@ -165,9 +171,14 @@ internal lazy let STD_FILES: List<StdFile> = [
     StdFile("script", "script/builtins.dovy"),
     StdFile("script", "script/check.dovy"),
     StdFile("script", "script/complete.dovy"),
+    StdFile("script", "script/infer.dovy"),
     StdFile("script", "script/host.dovy"),
     StdFile("script", "script/full.dovy"),
-    StdFile("script", "script/fast.dovy"),
+    StdFile("script", "script/packages.dovy"),
+    StdFile("script", "script/built.dovy"),
+    StdFile("script", "script/crossing.dovy"),
+    StdFile("script", "script/digests.dovy"),
+    StdFile("script", "script/machine.dovy"),
     StdFile("script", "script/net.dovy"),
     StdFile("script", "script/typed.dovy"),
     StdFile("events", "events/events.dovy"),
@@ -224,6 +235,8 @@ internal lazy let STD_FILES: List<StdFile> = [
     StdFile("golang", "golang/golang.dovy"),
     StdFile("javalib", "javalib/javalib.dovy"),
     StdFile("cppbridge", "cppbridge/cppbridge.dovy"),
+    StdFile("witbridge", "witbridge/witbridge.dovy"),
+    StdFile("javabridge", "javabridge/javabridge.dovy"),
     StdFile("rustbridge", "rustbridge/rustbridge.dovy"),
     StdFile("rustbridge", "rustbridge/serde.dovy"),
     StdFile("python", "python/python.dovy"),
@@ -301,6 +314,10 @@ internal lazy let STD_FILES: List<StdFile> = [
     StdFile("security", "security/testing.dovy"),
     StdFile("security", "security/totp.dovy"),
     StdFile("security.settings", "security/settings/settings.dovy"),
+    StdFile("sql.compat.dbapi", "sql/compat/dbapi.dovy"),
+    StdFile("ml.compat.torch", "ml/compat/torch.dovy"),
+    StdFile("tensor.compat.numpy", "tensor/compat/numpy.dovy"),
+    StdFile("tensor.compat.numpy", "tensor/compat/numpy_linalg.dovy"),
     StdFile("sql", "sql/sql.dovy"),
     StdFile("sql", "sql/memory.dovy"),
     StdFile("sql", "sql/datasource.dovy"),
@@ -310,6 +327,7 @@ internal lazy let STD_FILES: List<StdFile> = [
     StdFile("validation", "validation/translations.dovy"),
     StdFile("validation", "validation/validation.dovy"),
     StdFile("browser", "browser/browser.dovy"),
+    StdFile("workers", "workers/workers.dovy"),
     StdFile("web", "web/web.dovy"),
     StdFile("web", "web/openapi.dovy"),
     StdFile("xml", "xml/xml.dovy"),
@@ -580,6 +598,9 @@ internal fun addStd(unit: BuildUnit, std: String): Result<Unit, String> {
             }
         }
         f += 1
+    }
+    if unit.recorded {
+        queue.add("perf")
     }
     var texts: Map<String, String> = [:]
     var wanted: Map<String, Bool> = [:]

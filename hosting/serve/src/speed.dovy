@@ -1,0 +1,97 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Which interpreter runs a page. The simple one reads a page in under a
+// millisecond; the full one has it checked by the compiler first, about a
+// quarter of a second once, and then computes several times faster. A page
+// starts in the simple one. When a run takes long, the next runs try the
+// full one, and the page stays where it was faster. The choice is kept on
+// disk, in the site's `.cache/scripts/`, for a server run as CGI, which
+// starts for each request.
+
+import fs
+
+// A run this long makes a page worth trying in the full interpreter.
+const LONG_RUN: Int = 20_000_000
+// How many runs the full interpreter gets to be faster in.
+const TRIES: Int = 3
+// What the checked scripts of a site may take on its disk.
+internal const SCRIPTS_LIMIT: Int = 4 * 1024 * 1024
+
+internal const SCRIPTS_DIR: String = ".cache/scripts"
+const SPEED_HEAD: String = "dovy-page 1"
+
+pub enum Choice {
+    // Not known yet: the simple interpreter runs it.
+    Open
+    // The full interpreter is being tried.
+    Trying
+    Simple
+    Full
+}
+
+// The choice for one page, and what it rests on: the shortest run of
+// each interpreter, in nanoseconds, 0 before the first.
+pub value PageSpeed(
+    pub choice: Choice = Choice.Open,
+    pub simple: Int = 0,
+    pub full: Int = 0,
+    pub tries: Int = 0,
+) {
+    pub get usesFull: Bool = choice == Choice.Trying or choice == Choice.Full
+
+    // After a run of `nanos`; `ended` is false for one that failed.
+    pub fun after(nanos: Int, ended: Bool): PageSpeed {
+        match choice {
+            Open   -> return if nanos < LONG_RUN { self } else { PageSpeed(Choice.Trying, simple = nanos) }
+            Trying -> {
+                let best = if full == 0 { nanos } else { min(full, nanos) }
+                if not ended {
+                    return self.copy(choice = Choice.Simple, full = best)
+                }
+                // A tenth less, or it is not worth the memory it takes.
+                if best * 10 < simple * 9 {
+                    return self.copy(choice = Choice.Full, full = best)
+                }
+                return self.copy(choice = if tries + 1 >= TRIES { Choice.Simple } else { Choice.Trying }, full = best, tries = tries + 1)
+            }
+            else   -> return self
+        }
+    }
+}
+
+fun speedFile(dir: String, path: String): String =
+    fs.join(fs.join(dir, SCRIPTS_DIR), path.replace("%", "%25").replace("/", "%2F") + ".speed")
+
+// What an earlier process found for the page, if it did not change since.
+pub fun keptSpeed(dir: String, path: String): PageSpeed {
+    let rows = (fs.readText(speedFile(dir, path)).ok() ?? return PageSpeed()).split("\n")
+    if rows.count < 6 or rows[0] != SPEED_HEAD or rows[1] != stampOf(dir, path) {
+        return PageSpeed()
+    }
+    let choice = match rows[2] {
+        "trying" -> Choice.Trying
+        "simple" -> Choice.Simple
+        "full"   -> Choice.Full
+        else     -> return PageSpeed()
+    }
+    return PageSpeed(choice, rows[3].toInt() ?? 0, rows[4].toInt() ?? 0, rows[5].toInt() ?? 0)
+}
+
+// Keeps it; nothing happens when the site's folder cannot be written.
+pub fun keepSpeed(dir: String, path: String, s: PageSpeed) {
+    let choice = match s.choice {
+        Open   -> return
+        Trying -> "trying"
+        Simple -> "simple"
+        Full   -> "full"
+    }
+    if fs.createDir(fs.join(dir, SCRIPTS_DIR), parents = true).ok() == null {
+        return
+    }
+    let target = speedFile(dir, path)
+    let part = "$target.${__monotonicNanos()}"
+    if fs.writeText(part, "$SPEED_HEAD\n${stampOf(dir, path)}\n$choice\n${s.simple}\n${s.full}\n${s.tries}\n").ok() == null or fs.rename(part, target).ok() == null {
+        _ = fs.remove(part)
+    }
+}

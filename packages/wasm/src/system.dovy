@@ -1,0 +1,537 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// WASI 0.2 for the components that are granted it: arguments, environment,
+// clocks, random numbers, the standard streams and folders. A guest's wait
+// is a wait of the fiber that called it, so the time limit and a
+// cancellation end it. What is not here, such as sockets, is an import that
+// stops the guest when it calls it.
+
+import crypto
+import fs
+import fs.{IoError, IoErrorKind}
+import time
+
+/// What a component gets of the system through WASI, which is nothing until
+/// it is written here. Clocks and random numbers come with it.
+pub value Wasi(
+    pub args: List<String> = [],
+    pub env: Map<String, String> = [:],
+    /// What it reads from its standard input.
+    pub stdin: Bytes = Bytes.of([]),
+    /// Called with what it writes to its standard output.
+    pub stdout: (Bytes) -> Unit = { _ -> },
+    pub stderr: (Bytes) -> Unit = { _ -> },
+    pub folders: List<Folder> = [],
+)
+
+/// A folder of the computer, `path`, that a component sees as `name`. It
+/// reaches nothing outside: a link inside the folder is not followed.
+pub value Folder(pub path: String, pub name: String, pub writable: Bool = false)
+
+// The numbers of the resource types.
+const pollable = 1
+const failure = 2
+const input = 3
+const output = 4
+const descriptor = 5
+const entries = 6
+
+// The resources a component may import, by interface and name.
+internal const RESOURCES: List<(String, String, Int)> = [
+    ("wasi:io/poll", "pollable", pollable),
+    ("wasi:io/error", "error", failure),
+    ("wasi:io/streams", "input-stream", input),
+    ("wasi:io/streams", "output-stream", output),
+    ("wasi:filesystem/types", "descriptor", descriptor),
+    ("wasi:filesystem/types", "directory-entry-stream", entries),
+]
+
+const CHUNK = 65536
+// What a component gets of random bytes at once.
+const MOST_RANDOM = 1 << 20
+
+// What a handle of the guest stands for.
+enum Thing {
+    // Ready at this time of the monotonic clock.
+    Pollable(at: Int)
+    Failure(text: String)
+    Input(stream: Input)
+    Output(stream: Output)
+    Opened(node: Node)
+    Entries(names: Names)
+}
+
+class Input(internal let data: Bytes, internal let file: fs.File?, internal var at: Int)
+class Output(internal let write: (Bytes) -> Result<Unit, IoError>)
+class Names(internal let folder: Node, internal let names: List<String>, internal var at: Int = 0)
+
+// A file or a folder that is open. `file` is null for a folder. It is
+// `parts` below the folder `root` that was granted, and is looked for from
+// there each time: since it was opened, the component may have moved the
+// folders on the way, and a link to where they were.
+class Node(
+    internal let root: String,
+    internal let parts: List<String>,
+    internal let file: fs.File?,
+    internal let writable: Bool,
+) {
+    internal get path: String = if parts.isEmpty { root } else { fs.join(root, parts.join("/")) }
+
+    // The path, once no link is on the way.
+    internal fun whole(): Result<String, IoError> {
+        var at = root
+        for p in parts {
+            at = fs.join(at, p)
+            if fs.isLink(at) {
+                return Err(IoError(IoErrorKind.LinkLoop, at))
+            }
+        }
+        return Ok(at)
+    }
+}
+
+/// The end of a component that calls `exit`.
+internal class System(let wasi: Wasi) {
+    var things: Map<Int, Thing> = [:]
+    var last: Int = 0
+    // The status it ended itself with.
+    internal var exited: Int? = null
+    // Why it is stopped, when it asks for what it can't be given.
+    internal var stopped: String? = null
+
+    fun give(kind: Int, t: Thing): Value {
+        last += 1
+        things[last] = t
+        return Value.Handle(kind, last)
+    }
+
+    internal fun drop(id: Int) {
+        things.remove(id)
+    }
+
+    // What answers `f`, or null.
+    internal fun find(f: Function): ((List<Value>) -> Value?)? {
+        let name = f.name
+        return match unversioned(f.interface) {
+            "wasi:cli/environment" -> match name {
+                "get-environment" -> { _ -> Value.List(wasi.env.entries.map { e -> Value.Tuple([Value.String(e.0), Value.String(e.1)]) }) }
+                "get-arguments" -> { _ -> Value.List(wasi.args.map { a -> Value.String(a) }) }
+                "initial-cwd" -> { _ -> Value.Option(null) }
+                _ -> null
+            }
+            "wasi:cli/exit" -> match name {
+                "exit" -> { a -> end(match a[0] {
+                    Value.Ok(_) -> 0
+                    _ -> 1
+                }) }
+                "exit-with-code" -> { a -> end(a[0].asInt() ?? 1) }
+                _ -> null
+            }
+            "wasi:cli/stdin" -> { _ -> give(input, Thing.Input(Input(wasi.stdin, null, 0))) }
+            "wasi:cli/stdout" -> { _ -> writes(wasi.stdout) }
+            "wasi:cli/stderr" -> { _ -> writes(wasi.stderr) }
+            "wasi:cli/terminal-stdin" -> { _ -> Value.Option(null) }
+            "wasi:cli/terminal-stdout" -> { _ -> Value.Option(null) }
+            "wasi:cli/terminal-stderr" -> { _ -> Value.Option(null) }
+            "wasi:clocks/monotonic-clock" -> match name {
+                "now" -> { _ -> Value.Int(now()) }
+                "resolution" -> { _ -> Value.Int(1) }
+                "subscribe-instant" -> { a -> readyAt(small(a[0])) }
+                "subscribe-duration" -> { a -> readyAt(now().saturatingAdd(small(a[0]))) }
+                _ -> null
+            }
+            "wasi:clocks/wall-clock" -> match name {
+                "now" -> { _ -> moment(time.Instant.now().nanos) }
+                "resolution" -> { _ -> moment(1) }
+                _ -> null
+            }
+            "wasi:random/random" -> random(name)
+            "wasi:random/insecure" -> random(name.replace("insecure-", ""))
+            "wasi:random/insecure-seed" -> { _ -> Value.Tuple([number(), number()]) }
+            "wasi:io/error" -> { a -> Value.String(failureOf(a[0])) }
+            "wasi:io/poll" -> match name {
+                "[method]pollable.ready" -> { a -> Value.Bool(whenReady(a[0]) <= now()) }
+                "[method]pollable.block" -> { a ->
+                    pause(whenReady(a[0]))
+                    null
+                }
+                "poll" -> { a -> polled(a[0].asList() ?? []) }
+                _ -> null
+            }
+            "wasi:io/streams" -> stream(name)
+            "wasi:filesystem/preopens" -> { _ ->
+                Value.List(wasi.folders.map { f -> Value.Tuple([give(descriptor, Thing.Opened(Node(f.path, [], null, f.writable))), Value.String(f.name)]) })
+            }
+            "wasi:filesystem/types" -> files(name)
+            _ -> null
+        }
+    }
+
+    fun end(status: Int): Value? {
+        exited = status
+        return null
+    }
+
+    // ------------------------------------------------- clocks and chance
+
+    fun readyAt(at: Int): Value = give(pollable, Thing.Pollable(at))
+
+    fun whenReady(v: Value): Int = match thing(v) {
+        Thing.Pollable(at) -> at
+        _ -> 0
+    }
+
+    fun polled(list: List<Value>): Value {
+        let times = list.map { v -> whenReady(v) }
+        pause(times.min() ?? 0)
+        let t = now()
+        var ready: List<Value> = []
+        for i in 0..<times.count {
+            if times[i] <= t {
+                ready.add(Value.Int(i))
+            }
+        }
+        return Value.List(ready)
+    }
+
+    fun random(name: String): ((List<Value>) -> Value?)? = match name {
+        "get-random-bytes" -> { a ->
+            let n = small(a[0])
+            if n > MOST_RANDOM {
+                stopped = "it asked for $n random bytes at once"
+            }
+            Value.Bytes(crypto.random(if n > MOST_RANDOM then 0 else n))
+        }
+        "get-random-u64" -> { _ -> number() }
+        _ -> null
+    }
+
+    // ---------------------------------------------------------- streams
+
+    fun thing(v: Value): Thing = match v {
+        Value.Handle(_, id) -> things[id] ?? fail("the component uses a handle that it gave back")
+        _ -> fail("no handle")
+    }
+
+    fun failureOf(v: Value): String = match thing(v) {
+        Thing.Failure(text) -> text
+        _ -> ""
+    }
+
+    fun writes(to: (Bytes) -> Unit): Value = give(output, Thing.Output(Output({ b ->
+        to(b)
+        Ok(())
+    })))
+
+    fun streamError(e: IoError): Value = Value.Err(Value.Variant("last-operation-failed", give(failure, Thing.Failure(e.message))))
+
+    // The next bytes, at most `max`; none at the end.
+    fun next(v: Value, max: Int): Result<Bytes, IoError> {
+        match thing(v) {
+            Thing.Input(s) -> {
+                let n = min(max, CHUNK)
+                let f = s.file
+                let b = if f != null { bytesOf(f, s.at, n)? } else { s.data.slice(s.at, s.at + min(n, s.data.count - s.at)) }
+                s.at += b.count
+                return Ok(b)
+            }
+            _ -> return Ok(Bytes.of([]))
+        }
+    }
+
+    fun put(v: Value, b: Bytes): Value {
+        match thing(v) {
+            Thing.Output(s) -> {
+                let write = s.write
+                match write(b) {
+                    Ok(_) -> return Value.Ok(null)
+                    Err(e) -> return streamError(e)
+                }
+            }
+            _ -> return Value.Err(Value.Variant("closed", null))
+        }
+    }
+
+    // Reads up to `max`; `made` is the answer when there is something.
+    fun taken(v: Value, max: Int, made: (Bytes) -> Value): Value = match next(v, max) {
+        Ok(b) -> if b.count == 0 and max > 0 { Value.Err(Value.Variant("closed", null)) } else { made(b) }
+        Err(e) -> streamError(e)
+    }
+
+    fun stream(name: String): ((List<Value>) -> Value?)? = match name {
+        "[method]input-stream.read" -> { a -> taken(a[0], small(a[1])) { b -> Value.Ok(Value.Bytes(b)) } }
+        "[method]input-stream.blocking-read" -> { a -> taken(a[0], small(a[1])) { b -> Value.Ok(Value.Bytes(b)) } }
+        "[method]input-stream.skip" -> { a -> taken(a[0], small(a[1])) { b -> Value.Ok(Value.Int(b.count)) } }
+        "[method]input-stream.blocking-skip" -> { a -> taken(a[0], small(a[1])) { b -> Value.Ok(Value.Int(b.count)) } }
+        "[method]input-stream.subscribe" -> { _ -> readyAt(0) }
+        "[method]output-stream.subscribe" -> { _ -> readyAt(0) }
+        "[method]output-stream.check-write" -> { _ -> Value.Ok(Value.Int(CHUNK)) }
+        "[method]output-stream.write" -> { a -> put(a[0], a[1].asBytes() ?? fail("no bytes")) }
+        "[method]output-stream.blocking-write-and-flush" -> { a -> put(a[0], a[1].asBytes() ?? fail("no bytes")) }
+        "[method]output-stream.flush" -> { _ -> Value.Ok(null) }
+        "[method]output-stream.blocking-flush" -> { _ -> Value.Ok(null) }
+        "[method]output-stream.write-zeroes" -> { a -> put(a[0], Bytes.zeros(min(small(a[1]), CHUNK))) }
+        "[method]output-stream.blocking-write-zeroes-and-flush" -> { a -> put(a[0], Bytes.zeros(min(small(a[1]), CHUNK))) }
+        "[method]output-stream.splice" -> { a -> spliced(a) }
+        "[method]output-stream.blocking-splice" -> { a -> spliced(a) }
+        _ -> null
+    }
+
+    fun spliced(a: List<Value>): Value = taken(a[1], small(a[2])) { b ->
+        match put(a[0], b) {
+            Value.Ok(_) -> Value.Ok(Value.Int(b.count))
+            e -> e
+        }
+    }
+
+    // ------------------------------------------------------------ files
+
+    fun node(v: Value): Node = match thing(v) {
+        Thing.Opened(n) -> n
+        _ -> fail("no descriptor")
+    }
+
+    fun files(name: String): ((List<Value>) -> Value?)? = match name {
+        "[method]descriptor.read-via-stream" -> { a -> answered { Ok(give(input, Thing.Input(Input(Bytes.of([]), opened(node(a[0]))?, small(a[1]))))) } }
+        "[method]descriptor.write-via-stream" -> { a -> answered { Ok(writer(changed(node(a[0]))?, small(a[1]))) } }
+        "[method]descriptor.append-via-stream" -> { a -> answered {
+            let f = changed(node(a[0]))?
+            Ok(writer(f, f.size()?))
+        } }
+        "[method]descriptor.advise" -> { _ -> Value.Ok(null) }
+        "[method]descriptor.sync" -> { a -> done { synced(node(a[0])) } }
+        "[method]descriptor.sync-data" -> { a -> done { synced(node(a[0])) } }
+        "[method]descriptor.get-flags" -> { a ->
+            let n = node(a[0])
+            Value.Ok(Value.Flags(match {
+                not n.writable -> ["read"]
+                n.file == null -> ["read", "mutate-directory"]
+                else -> ["read", "write"]
+            }))
+        }
+        "[method]descriptor.get-type" -> { a -> Value.Ok(kindOfNode(node(a[0]).file == null)) }
+        "[method]descriptor.read" -> { a -> answered {
+            let f = opened(node(a[0]))?
+            let b = bytesOf(f, small(a[2]), min(small(a[1]), CHUNK))?
+            Ok(Value.Tuple([Value.Bytes(b), Value.Bool(b.count == 0)]))
+        } }
+        "[method]descriptor.write" -> { a -> answered {
+            let b = a[1].asBytes() ?? fail("no bytes")
+            let f = changed(node(a[0]))?
+            placed(f, small(a[2]), b)?
+            Ok(Value.Int(b.count))
+        } }
+        "[method]descriptor.read-directory" -> { a -> answered {
+            let n = node(a[0])
+            Ok(give(entries, Thing.Entries(Names(n, fs.list(n.whole()?)?))))
+        } }
+        "[method]directory-entry-stream.read-directory-entry" -> { a -> Value.Ok(Value.Option(nextEntry(a[0]))) }
+        "[method]descriptor.stat" -> { a -> answered { statOf(node(a[0]).whole()?) } }
+        "[method]descriptor.stat-at" -> { a -> answered { statOf(pathOf(node(a[0]), a[2])?) } }
+        "[method]descriptor.open-at" -> { a -> answered { Ok(give(descriptor, Thing.Opened(openAt(node(a[0]), a[2], a[3], a[4])?))) } }
+        "[method]descriptor.create-directory-at" -> { a -> done { fs.createDir(entry(node(a[0]), a[1])?) } }
+        "[method]descriptor.remove-directory-at" -> { a -> done { fs.removeDir(entry(node(a[0]), a[1])?) } }
+        "[method]descriptor.unlink-file-at" -> { a -> done { fs.remove(entry(node(a[0]), a[1])?) } }
+        "[method]descriptor.rename-at" -> { a -> done { fs.rename(entry(node(a[0]), a[1])?, entry(node(a[2]), a[3])?) } }
+        "[method]descriptor.is-same-object" -> { a -> Value.Bool(node(a[0]).path == node(a[1]).path) }
+        "[method]descriptor.metadata-hash" -> { a -> Value.Ok(hashOf(node(a[0]).path)) }
+        "[method]descriptor.metadata-hash-at" -> { a -> answered { Ok(hashOf(pathOf(node(a[0]), a[2])?)) } }
+        "[method]descriptor.readlink-at" -> { _ -> codeOf("invalid") }
+        "[method]descriptor.set-size" -> { _ -> codeOf("unsupported") }
+        "[method]descriptor.set-times" -> { _ -> codeOf("unsupported") }
+        "[method]descriptor.set-times-at" -> { _ -> codeOf("unsupported") }
+        "[method]descriptor.link-at" -> { _ -> codeOf("unsupported") }
+        "[method]descriptor.symlink-at" -> { _ -> codeOf("not-permitted") }
+        "filesystem-error-code" -> { _ -> Value.Option(null) }
+        _ -> null
+    }
+
+    fun writer(f: fs.File, from: Int): Value {
+        var at = from
+        return give(output, Thing.Output(Output({ b ->
+            placed(f, at, b)?
+            at += b.count
+            Ok(())
+        })))
+    }
+
+    fun nextEntry(v: Value): Value? {
+        match thing(v) {
+            Thing.Entries(s) -> {
+                if s.at >= s.names.count {
+                    return null
+                }
+                s.at += 1
+                let name = s.names[s.at - 1]
+                return Value.Record([("type", kindOfNode(fs.isDirectory(fs.join(s.folder.path, name)))), ("name", Value.String(name))])
+            }
+            _ -> return null
+        }
+    }
+}
+
+internal fun unversioned(name: String): String = name.split("@")[0]
+
+fun now(): Int = __monotonicNanos()
+
+fun pause(until: Int) {
+    let n = until - now()
+    if n > 0 {
+        sleep(Duration(n))
+    }
+}
+
+// A `u64` that means a length or a time, as large as an `Int` may be.
+fun small(v: Value): Int = v.asInt() ?? LARGEST
+
+fun number(): Value = Value.Int(crypto.random(8).readI64(0) & LARGEST)
+
+fun moment(nanos: Int): Value = Value.Record([("seconds", Value.Int(nanos / 1_000_000_000)), ("nanoseconds", Value.Int(nanos % 1_000_000_000))])
+
+fun kindOfNode(folder: Bool): Value = Value.Enum(if folder then "directory" else "regular-file")
+
+fun codeOf(name: String): Value = Value.Err(Value.Enum(name))
+
+// The code of WASI's for an error of the system's.
+fun answered(f: () -> Result<Value, IoError>): Value = match f() {
+    Ok(v) -> Value.Ok(v)
+    Err(e) -> codeOf(match e.kind {
+        IoErrorKind.NotFound -> "no-entry"
+        IoErrorKind.PermissionDenied -> "access"
+        IoErrorKind.AlreadyExists -> "exist"
+        IoErrorKind.NotADirectory -> "not-directory"
+        IoErrorKind.IsADirectory -> "is-directory"
+        IoErrorKind.DirectoryNotEmpty -> "not-empty"
+        IoErrorKind.LinkLoop -> "not-permitted"
+        IoErrorKind.Unsupported -> "unsupported"
+        _ -> if e.code == 28 { "insufficient-space" } else { "io" }
+    })
+}
+
+fun done(f: () -> Result<Unit, IoError>): Value = match answered({
+    f()?
+    Ok(Value.Bool(true))
+}) {
+    Value.Ok(_) -> Value.Ok(null)
+    e -> e
+}
+
+fun opened(n: Node): Result<fs.File, IoError> = Ok(n.file ?? return Err(IoError(IoErrorKind.IsADirectory, n.path)))
+
+fun changed(n: Node): Result<fs.File, IoError> {
+    if not n.writable {
+        return Err(IoError(IoErrorKind.PermissionDenied, n.path))
+    }
+    return opened(n)
+}
+
+fun synced(n: Node): Result<Unit, IoError> {
+    let f = n.file ?? return Ok(())
+    return if n.writable { f.sync() } else { Ok(()) }
+}
+
+fun statOf(path: String): Result<Value, IoError> {
+    let i = fs.info(path)?
+    let at = Value.Option(moment(fs.modified(path)?))
+    return Ok(Value.Record([
+        ("type", kindOfNode(i.isDirectory)),
+        ("link-count", Value.Int(1)),
+        ("size", Value.Int(i.size)),
+        ("data-access-timestamp", at),
+        ("data-modification-timestamp", at),
+        ("status-change-timestamp", at),
+    ]))
+}
+
+fun hashOf(path: String): Value {
+    let h = crypto.sha256(path.bytes())
+    return Value.Record([("lower", Value.Int(h.readI64(0) & LARGEST)), ("upper", Value.Int(h.readI64(8) & LARGEST))])
+}
+
+// A place in a file that no file reaches reads as its end.
+fun bytesOf(f: fs.File, at: Int, n: Int): Result<Bytes, IoError> = if at > LARGEST - n { Ok(Bytes.of([])) } else { f.readBytesAt(at, n) }
+
+fun placed(f: fs.File, at: Int, b: Bytes): Result<Unit, IoError> {
+    if at > LARGEST - b.count {
+        return Err(IoError(IoErrorKind.Other, "a place that no file reaches"))
+    }
+    return f.writeBytesAt(at, b)
+}
+
+// Where `path` is, for the open folder `n`; the answer has no file. It never
+// leaves the folder: `..` may not go above it, and a link is refused,
+// wherever it leads.
+fun within(n: Node, path: Value, change: Bool): Result<Node, IoError> {
+    let text = path.asString() ?? ""
+    let refused: Result<Node, IoError> = Err(IoError(IoErrorKind.PermissionDenied, text))
+    if n.file != null {
+        return Err(IoError(IoErrorKind.NotADirectory, text))
+    }
+    if change and not n.writable or text.startsWith("/") {
+        return refused
+    }
+    let base = n.whole()?
+    var parts: List<String> = []
+    for p in text.split("/") {
+        if p == ".." {
+            if parts.isEmpty {
+                return refused
+            }
+            parts.removeLast()
+        } else if p != "" and p != "." {
+            // On Windows these name other drives, streams and folders.
+            if p.contains("\\") or p.contains(":") or p.contains("\0") {
+                return refused
+            }
+            parts.add(p)
+            if fs.isLink(fs.join(base, parts.join("/"))) {
+                return Err(IoError(IoErrorKind.LinkLoop, text))
+            }
+        }
+    }
+    var all = n.parts
+    all.addAll(parts)
+    return Ok(Node(n.root, all, null, n.writable))
+}
+
+fun pathOf(n: Node, path: Value): Result<String, IoError> {
+    let at = within(n, path, false)?
+    return Ok(at.path)
+}
+
+// The path of what is made, removed or moved, which is never the open
+// folder itself: its name belongs to the folder that holds it.
+fun entry(n: Node, path: Value): Result<String, IoError> {
+    let at = within(n, path, true)?
+    return if at.parts.count == n.parts.count { Err(IoError(IoErrorKind.LinkLoop, at.path)) } else { Ok(at.path) }
+}
+
+fun openAt(n: Node, path: Value, how: Value, flags: Value): Result<Node, IoError> {
+    let wants = { v: Value, name: String -> match v {
+        Value.Flags(names) -> name in names
+        _ -> false
+    } }
+    let writes = wants(flags, "write")
+    let creates = wants(how, "create")
+    let cuts = wants(how, "truncate")
+    let to = within(n, path, writes or creates or cuts)?
+    let at = to.path
+    let there = fs.exists(at)
+    if fs.isDirectory(at) {
+        return if creates and wants(how, "exclusive") { Err(IoError(IoErrorKind.AlreadyExists, at)) } else { Ok(to) }
+    }
+    if wants(how, "directory") {
+        return Err(IoError(if there { IoErrorKind.NotADirectory } else { IoErrorKind.NotFound }, at))
+    }
+    if there and creates and wants(how, "exclusive") {
+        return Err(IoError(IoErrorKind.AlreadyExists, at))
+    }
+    if not there and not creates {
+        return Err(IoError(IoErrorKind.NotFound, at))
+    }
+    if cuts and there {
+        fs.writeBytes(at, Bytes.of([]))?
+    }
+    return Ok(Node(to.root, to.parts, if writes or creates { fs.File.update(at)? } else { fs.File.open(at)? }, writes))
+}

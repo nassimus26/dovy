@@ -263,6 +263,25 @@ pub fun collectBill(unit: BuildUnit, used: List<Bool>, exe: String, opts: BillOp
         e.properties = [("dovy:kind", "go")]
         bill.entries.add(e)
     }
+    // Packages of npm with a module the page loads.
+    for (name, version, license) in unit.js.packages {
+        let e = BillEntry("library", name)
+        e.version = version
+        e.license = if license == "" then null else license
+        e.purl = "pkg:npm/${name.replace("@", "%40")}@$version"
+        e.properties = [("dovy:kind", "npm")]
+        bill.entries.add(e)
+    }
+    // Packages of Maven's behind `import java`.
+    for p in unit.java.packages {
+        let e = BillEntry("library", p.name)
+        e.version = p.version
+        e.sha256 = p.sha256
+        e.license = if p.license == "" then null else p.license
+        e.purl = "pkg:maven/${p.name.replace(":", "/")}@${p.version}"
+        e.properties = [("dovy:kind", "maven")]
+        bill.entries.add(e)
+    }
     // C libraries found on the system, which the lock file does not pin.
     for flag in unit.cLibs.link {
         if not flag.startsWith("-l") {

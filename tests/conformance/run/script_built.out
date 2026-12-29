@@ -1,0 +1,20 @@
+source inside: false
+rules.dovy Full 2 true
+total: 70.00 for 2
+total: 60.00 for 2
+half: `half` needs what only the script worker runs, such as tasks, which a built script does without: load its source instead
+long: the script ran past its time limit (100ms)
+first: index out of range
+  at first (rules.dovy:35)
+-- another API beside it changes nothing
+loaded rules.dovy
+-- what is refused
+rules.dovy: error: this host loads built scripts only: `dovy build --script` makes one
+rules.built: error: the script is built for `crm` version 2; this host serves version 3
+rules.built: error: the script was built for another API than this host's: build it again with the host's API file
+rules.built: error: the script uses the API `crm`, which this host does not have
+rules.built: error: package `text` is not available to this script
+rules.built: error: the built script is damaged: build it again
+bad.dovy:1: error: expected `Int`, found `String`
+-- a host that serves the earlier version too
+loaded rules.dovy

@@ -9,8 +9,6 @@
 import fs
 import json
 import json.{JsonValue}
-import crypto
-import crypto.legacy
 import time.{Instant, ZonedDateTime, DateTime, Date, Time, TimeZone}
 
 // The prelude functions a script may call, with how many arguments each
@@ -519,8 +517,9 @@ internal fun listMethod(it: Interp, items: List<ScriptValue>, name: String, args
     match name {
         "contains"                    -> {
             want(it, args, 1, name)?
+            let weight = it.weightOf(args[0])?
             for x in items {
-                if it.same(x, args[0])? {
+                if it.sameAs(x, args[0], weight)? {
                     return Ok(ScriptValue.Bool(true))
                 }
             }
@@ -528,8 +527,9 @@ internal fun listMethod(it: Interp, items: List<ScriptValue>, name: String, args
         }
         "indexOf"                     -> {
             want(it, args, 1, name)?
+            let weight = it.weightOf(args[0])?
             for i in 0..<items.count {
-                if it.same(items[i], args[0])? {
+                if it.sameAs(items[i], args[0], weight)? {
                     return Ok(ScriptValue.Integer(i))
                 }
             }
@@ -701,8 +701,9 @@ internal fun listMethod(it: Interp, items: List<ScriptValue>, name: String, args
             for x in items {
                 var seen = false
                 it.work(out.count)?
+                let weight = it.weightOf(x)?
                 for y in out {
-                    if it.same(x, y)? {
+                    if it.sameAs(y, x, weight)? {
                         seen = true
                         break
                     }
@@ -808,8 +809,9 @@ internal fun mutateList(it: Interp, l: ScriptList, name: String, args: List<Scri
         }
         "remove"     -> {
             want(it, args, 1, name)?
+            let weight = it.weightOf(args[0])?
             for i in 0..<l.items.count {
-                if it.same(l.items[i], args[0])? {
+                if it.sameAs(l.items[i], args[0], weight)? {
                     _ = l.items.removeAt(i)
                     return Ok(ScriptValue.Bool(true))
                 }
@@ -900,6 +902,24 @@ internal fun callPackage(it: Interp, pkg: String, name: String, args: List<Scrip
     }
 }
 
+// Calls the function `name` of a handle, whose object the host has.
+internal fun callHandle(it: Interp, v: ScriptValue, name: String, args: List<ScriptValue>, line: Int): Result<ScriptValue, Halt> {
+    let t = v.typeName
+    for (_, api) in it.cfg.apis {
+        let hf = api.functions["$t.$name"] ?? continue
+        if args.count != hf.types.count - 1 {
+            return Err(it.bug("`$t.$name` takes ${plural(hf.types.count - 1, "argument")}, not ${args.count}"))
+        }
+        var all: List<ScriptValue> = [v]
+        all.addAll(args)
+        return callHost(it, api, hf, all, line)
+    }
+    if name == "show" and args.isEmpty {
+        return Ok(ScriptValue.Str(t))
+    }
+    return Err(it.bug("`$t` has no function `$name`"))
+}
+
 // Calls the host: the arguments are checked against the function's
 // declared types, and a failure of the host becomes the script's failure.
 internal fun callHost(it: Interp, api: ScriptApi, hf: HostFunction, args: List<ScriptValue>, line: Int): Result<ScriptValue, Halt> {
@@ -976,7 +996,7 @@ internal fun textCall(it: Interp, name: String, args: List<ScriptValue>): Result
             if n < 1 or n > 1024 {
                 return Err(it.bug("`randomToken` takes 1 to 1024 bytes, not $n"))
             }
-            return charged(it, crypto.random(n).hex().lower())
+            return charged(it, randomBytes(n).hex().lower())
         }
         else           -> {}
     }
@@ -1000,12 +1020,12 @@ internal fun textCall(it: Interp, name: String, args: List<ScriptValue>): Result
             let t = b.decodeUtf8() ?? return Ok(NULL)
             return charged(it, t)
         }
-        "sha256"                                                               -> return charged(it, crypto.sha256(s.bytes()).hex().lower())
-        "sha1"                                                                 -> return charged(it, legacy.sha1(s.bytes()).hex().lower())
-        "md5"                                                                  -> return charged(it, legacy.md5(s.bytes()).hex().lower())
+        "sha256"                                                               -> return charged(it, sha256(s.bytes()).hex().lower())
+        "sha1"                                                                 -> return charged(it, sha1(s.bytes()).hex().lower())
+        "md5"                                                                  -> return charged(it, md5(s.bytes()).hex().lower())
         "hmacSha256"                                                           -> {
             let key = strArg(it, args[1], "the key")?
-            return charged(it, crypto.hmac(key.bytes(), s.bytes()).hex().lower())
+            return charged(it, hmacSha256(key.bytes(), s.bytes()).hex().lower())
         }
         "search" | "searchAll" | "isMatch" | "replacePattern" | "splitPattern" -> {
             return patternCall(it, name, s, args)

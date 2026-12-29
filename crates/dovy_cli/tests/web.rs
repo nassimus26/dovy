@@ -18,6 +18,9 @@ use std::io::BufRead;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+#[allow(dead_code)]
+mod component;
+
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap()
 }
@@ -75,7 +78,8 @@ fn parks() -> bool {
 }
 
 /// Programs of `tests/conformance/run`, one for each part of the runtime.
-const WAIT: [&str; 26] = [
+const WAIT: [&str; 27] = [
+    "workers",
     "lazy_let",
     "test_clock",
     "fibers",
@@ -104,7 +108,7 @@ const WAIT: [&str; 26] = [
     // A task that computes without a pause lets the page end the program.
     "lazy_scope_ends_first",
 ];
-const PLAIN: [&str; 24] = [
+const PLAIN: [&str; 26] = [
     "float_text",
     "append_parts",
     "string_append",
@@ -123,6 +127,8 @@ const PLAIN: [&str; 24] = [
     "collections_weak_cache",
     "close_failure",
     "cast_failure",
+    "stack_trace",
+    "optimize",
     "json",
     "regex",
     "tensor_half",
@@ -131,19 +137,66 @@ const PLAIN: [&str; 24] = [
     "inject_fiber_main",
 ];
 
+/// Cryptography (chapter 17.8), by AWS-LC compiled for WebAssembly.
+const CRYPTO: [&str; 4] = ["crypto", "crypto_algorithms", "security_jwt", "security_passwords"];
+
+/// C code: its functions and what it calls back, structs by value and in
+/// memory, inline functions and C's library, which wasi-libc gives.
+const C: [&str; 8] =
+    ["c_inline", "c_narrow", "c_enums", "c_structs", "c_pointers", "c_variadic", "c_callbacks", "c_callback_lock"];
+
 #[test]
 fn conformance_programs_run_in_node() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("web-node");
     if !ready(&dir) {
         return;
     }
-    let run = root().join("tests/conformance/run");
     let parks = parks();
     if !parks {
         skipped("programs that wait, as this Node has no JavaScript Promise Integration");
     }
     let mut wrong = Vec::new();
-    let mut check = |name: &str, parks: bool| {
+    for name in PLAIN {
+        check(&dir, name, false, &mut wrong);
+    }
+    // Where `dovy` has no cryptography for a page, the program says so.
+    let out = dir.join("crypto_algorithms.wasm");
+    let source = root().join("tests/conformance/run/crypto_algorithms.dovy");
+    let o = dovy(&["build", "--target", "wasm32-web", "-o", out.to_str().unwrap(), source.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    if component::carries_crypto(&out, "wasm32-web") {
+        CRYPTO.iter().for_each(|name| check(&dir, name, false, &mut wrong));
+    }
+    if parks {
+        WAIT.iter().for_each(|name| check(&dir, name, true, &mut wrong));
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n---\n"));
+}
+
+#[test]
+fn c_code_runs_in_node() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("web-c");
+    if !ready(&dir) || !parks() {
+        return;
+    }
+    let source = root().join("tests/conformance/run/c_inline.dovy");
+    let out = dir.join("c_inline.wasm");
+    let o = dovy(&["build", "--target", "wasm32-web", "-o", out.to_str().unwrap(), source.to_str().unwrap()]);
+    let e = text(&o.stderr);
+    if !o.status.success() && e.contains("needs wasi-libc") {
+        skipped(&e);
+        return;
+    }
+    let mut wrong = Vec::new();
+    C.iter().for_each(|name| check(&dir, name, true, &mut wrong));
+    assert!(wrong.is_empty(), "{}", wrong.join("\n---\n"));
+}
+
+/// Build the program `name` of the conformance suite into `dir`, run it, and
+/// add to `wrong` what is not as it is recorded.
+fn check(dir: &Path, name: &str, parks: bool, wrong: &mut Vec<String>) {
+    let run = root().join("tests/conformance/run");
+    {
         let out = dir.join(format!("{name}.wasm"));
         let source = run.join(format!("{name}.dovy"));
         let o = dovy(&["build", "--target", "wasm32-web", "-o", out.to_str().unwrap(), source.to_str().unwrap()]);
@@ -157,19 +210,21 @@ fn conformance_programs_run_in_node() {
         let o = node("run.mjs", &[out.with_extension("js").to_str().unwrap()], parks);
         let (got, err) = (text(&o.stdout), text(&o.stderr));
         let failed = run.join(format!("{name}.fail")).exists();
+        // A page can always wake a program, so none is in a deadlock.
+        if failed && o.status.code() == Some(70) {
+            // The message and the trace.
+            let want = std::fs::read_to_string(run.join(format!("{name}.fail"))).unwrap();
+            let err = err.replace(&format!("{}/", run.display()), "");
+            if !err.starts_with(&want) {
+                wrong.push(format!("{name} (parks: {parks}): not the trace\n{want}but\n{err}"));
+            }
+        }
         if got != want || (!failed && o.status.code() != Some(status)) {
             wrong.push(format!("{name} (parks: {parks}): {:?}\n{got}{err}", o.status.code()));
         } else if o.status.success() && !err.ends_with("leaked 0\n") {
             wrong.push(format!("{name} (parks: {parks}) leaks: {err}"));
         }
-    };
-    for name in PLAIN {
-        check(name, false);
     }
-    if parks {
-        WAIT.iter().for_each(|name| check(name, true));
-    }
-    assert!(wrong.is_empty(), "{}", wrong.join("\n---\n"));
 }
 
 /// The package `browser`: the page's values, promises, callbacks, events
@@ -187,6 +242,126 @@ fn a_program_uses_the_page() {
     let o = node("browser.mjs", &[out.with_extension("js").to_str().unwrap()], true);
     let want = std::fs::read_to_string(root().join("tests/web/browser.out")).unwrap();
     assert_eq!(text(&o.stdout), want, "{}", text(&o.stderr));
+}
+
+/// `import js` of files, with TypeScript declarations and without.
+#[test]
+fn a_program_imports_modules() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("web-import-js");
+    if !ready(&dir) || !parks() {
+        return;
+    }
+    let out = dir.join("import_js.wasm");
+    let source = root().join("tests/web/import_js.dovy");
+    let o = dovy(&["build", "--target", "wasm32-web", "-o", out.to_str().unwrap(), source.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    let o = node("run.mjs", &[out.with_extension("js").to_str().unwrap()], true);
+    let want = std::fs::read_to_string(root().join("tests/web/import_js.out")).unwrap();
+    assert_eq!(text(&o.stdout), want, "{}", text(&o.stderr));
+}
+
+/// The package `workers`: a page's tasks go on beside it, and a
+/// cancellation stops a computation. In Node, then in Chrome.
+#[test]
+fn a_program_works_on_other_threads() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("web-workers");
+    if !ready(&dir) || !parks() {
+        return;
+    }
+    let out = dir.join("workers.wasm");
+    let source = root().join("tests/web/workers.dovy");
+    let o = dovy(&["build", "--target", "wasm32-web", "-o", out.to_str().unwrap(), source.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    let program = out.with_extension("js");
+    let want = std::fs::read_to_string(root().join("tests/web/workers.out")).unwrap();
+    let o = node("run.mjs", &[program.to_str().unwrap()], true);
+    assert_eq!(text(&o.stdout), want, "{}", text(&o.stderr));
+    let Some(chrome) = chrome() else {
+        skipped("Chrome is not installed (DOVY_CHROME names it)");
+        return;
+    };
+    let o = node("chrome.mjs", &[chrome.to_str().unwrap(), program.to_str().unwrap()], true);
+    assert_eq!(text(&o.stdout), want, "{}", text(&o.stderr));
+}
+
+/// The package `dom` in Chrome: elements, events, a canvas, storage.
+#[test]
+fn a_program_uses_the_typed_page() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("web-dom");
+    if !ready(&dir) {
+        return;
+    }
+    let out = dir.join("dom.wasm");
+    let source = root().join("tests/web/dom.dovy");
+    let o = dovy(&["build", "--target", "wasm32-web", "-o", out.to_str().unwrap(), source.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    let Some(chrome) = chrome() else {
+        skipped("Chrome is not installed (DOVY_CHROME names it)");
+        return;
+    };
+    let o = node("chrome.mjs", &[chrome.to_str().unwrap(), out.with_extension("js").to_str().unwrap()], true);
+    let want = std::fs::read_to_string(root().join("tests/web/dom.out")).unwrap();
+    assert_eq!(text(&o.stdout), want, "{}", text(&o.stderr));
+}
+
+/// A package of npm's, here a folder of the project's, so that nothing is
+/// fetched: added, locked, bound, loaded and removed.
+#[test]
+fn a_project_uses_a_package_of_npm() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("web-npm");
+    if !ready(&dir) || !parks() {
+        return;
+    }
+    if !Command::new(if cfg!(windows) { "npm.cmd" } else { "npm" })
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+    {
+        skipped("npm does not run");
+        return;
+    }
+    let project = dir.join("project");
+    let _ = std::fs::remove_dir_all(&project);
+    for (path, of) in [
+        ("dovy.toml", "[package]\nname = \"boxes\"\nversion = \"0.1.0\"\nedition = \"2026\"\n"),
+        (
+            "src/main.dovy",
+            "import js \"@acme/box\" as box\n\nfun main() {\n    let b = box.Box.new(2.0, box.Style(\"red\"))\n    print(\"${b.area} ${b.style.color} ${box.mode}\")\n}\n",
+        ),
+        (
+            "npm/box/package.json",
+            r#"{ "name": "@acme/box", "version": "1.2.3", "license": "MIT", "type": "module", "exports": { ".": { "types": "./types/index.d.ts", "import": "./index.js" } } }"#,
+        ),
+        (
+            "npm/box/index.js",
+            "import { square } from \"./square.js\";\nexport const mode = process.env.NODE_ENV;\nexport class Box {\n  constructor(side, style) { this.side = side; this.style = style; }\n  get area() { return square(this.side); }\n}\n",
+        ),
+        ("npm/box/square.js", "export const square = (n) => n * n;\n"),
+        (
+            "npm/box/types/index.d.ts",
+            "export declare const mode: string;\nexport interface Style { color: string; width?: number }\nexport declare class Box {\n  constructor(side: number, style: Style);\n  side: number;\n  readonly style: Style;\n  get area(): number;\n}\n",
+        ),
+    ] {
+        let at = project.join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, of).unwrap();
+    }
+    let here = |args: &[&str]| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_dovy"));
+        let o = c.args(args).current_dir(&project).env("NO_COLOR", "1").output().expect("dovy runs");
+        assert!(o.status.success(), "{args:?}: {}", text(&o.stderr));
+        text(&o.stderr)
+    };
+    let said = here(&["add", "--js", "--path", "npm/box"]);
+    assert_eq!(said, "Added js @acme/box npm/box\n  use  import js \"@acme/box\"\n");
+    let lock = std::fs::read_to_string(project.join("dovy.lock")).unwrap();
+    assert!(lock.contains("kind     = \"npm\"\nname     = \"@acme/box\""), "{lock}");
+    here(&["build", "--target", "wasm32-web", "--release", "-o", "out/boxes.wasm"]);
+    let o = node("run.mjs", &[project.join("out/boxes.js").to_str().unwrap()], true);
+    assert_eq!(text(&o.stdout), "4 red production\n", "{}", text(&o.stderr));
+    assert_eq!(here(&["remove", "--js", "@acme/box"]), "Removed js @acme/box\n");
+    let lock = std::fs::read_to_string(project.join("dovy.lock")).unwrap();
+    assert!(!lock.contains("npm"), "{lock}");
 }
 
 #[test]

@@ -325,7 +325,7 @@ print(nodes[c])               // c; nodes[a] would fail</code></pre></div>
 <p>When many fibers must change <strong>the same</strong> collection, use a thread-safe collection from <code>sync</code>. They are <code>shared class</code> objects, changed in place by any fiber or thread, with no lock around them:</p>
 <div class="table"><table>
 <tr><th>Need</th><th>Thread-safe collection</th><th>Progress guarantee</th></tr>
-<tr><td>A map</td><td><code>ConcurrentMap&lt;K, V&gt;</code></td><td>Reads lock-free; writes lock-free into an empty bin, otherwise a short per-bin lock</td></tr>
+<tr><td>A map</td><td><code>ConcurrentMap&lt;K, V&gt;</code></td><td>Reads lock-free; a write locks one of its 16 tables for a moment</td></tr>
 <tr><td>A sorted map or set</td><td><code>ConcurrentSortedMap</code>, <code>ConcurrentSortedSet</code></td><td>Lock-free skip list</td></tr>
 <tr><td>A set</td><td><code>ConcurrentSet&lt;T&gt;</code></td><td>As <code>ConcurrentMap</code></td></tr>
 <tr><td>A list that is read far more than written</td><td><code>CopyOnWriteList&lt;T&gt;</code>, <code>CopyOnWriteSet&lt;T&gt;</code></td><td>Reads wait-free over a snapshot; writes copy</td></tr>

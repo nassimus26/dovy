@@ -573,6 +573,25 @@ fun main() {
 <details class="deep"><summary>Read more</summary>
 <p>CPU-bound work scales with cores: measure it in a release build (<code>dovy build --release</code>), and compare with <code>DOVY_THREADS=1</code>.</p>
 <p>I/O-bound work scales with the number of fibers, which is why <code>parMap(limit = n)</code> is the usual way to call a remote service with at most <code>n</code> requests in flight.</p>
+<p>In a web page all fibers share one thread. The <code>workers</code> package runs a block on another one, so a long computation does not freeze the page:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import workers
+
+fun sumTo(n: Int): Int {
+    var total = 0
+    for k in 1..n {
+        total += k
+    }
+    return total
+}
+
+fun main() {
+    use pool = workers.Workers(4)
+    print(pool.run { sumTo(1_000_000) })
+    print(pool.parMap([10, 100, 1000]) { sumTo(it) })
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+Ok(500000500000)
+Ok([55, 5050, 500500])</div></div>
+<p>The block works on copies of what it captures, so nothing is shared. A <code>timeout</code> around the call stops the computation. The same program runs on a computer too.</p>
 </details>
 <h2 id="shared-state-shared-classes">Shared state: shared classes</h2>
 <p>A <code>shared class</code> is the one kind of mutable object that several fibers may use at once. It is a monitor: each method that reads or writes a <code>var</code> field holds the object's lock for the call, so its fields are never seen half-changed. Its fields must be shareable themselves.</p>

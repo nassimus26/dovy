@@ -66,6 +66,11 @@ pub struct Manifest {
     /// `grace`, what one past its limit has to stop in, in nanoseconds
     /// (19.12).
     pub test_timeout: i64,
+    /// `[bench] forks`: how many processes of its own each benchmark runs
+    /// in, 0 for one process for all.
+    pub bench_forks: u32,
+    /// `[bench] regress`: by how much a median may rise, such as `5%`.
+    pub bench_regress: Option<String>,
     pub test_grace: i64,
     /// `[package] prefer-native = false` (15.10): Python packages are used
     /// even where a library of Dovy's own replaces them.
@@ -143,6 +148,19 @@ pub struct JavaConfig {
     /// `targets`: the targets whose native libraries the jar carries, by
     /// Dovy's names (`linux-arm64`); the machine's own when empty.
     pub targets: Vec<String>,
+    /// `developers`: who made the library, `Name` or `Name <address>`, for
+    /// its pom; Maven Central asks for one.
+    pub developers: Vec<String>,
+}
+
+/// The name and the address of `Name <address>`, or of a name alone.
+pub fn developer(s: &str) -> Option<(&str, Option<&str>)> {
+    let s = s.trim();
+    let (name, address) = match s.split_once('<') {
+        Some((n, rest)) => (n.trim(), Some(rest.strip_suffix('>')?.trim())),
+        None => (s, None),
+    };
+    (!name.is_empty() && address != Some("")).then_some((name, address))
 }
 
 /// A Python package: `numpy = ">=2.0"`, or
@@ -360,6 +378,33 @@ fn test_time(table: &toml::Table, key: &str, otherwise: i64) -> Result<i64, Stri
         x[..x.len() - unit.len()].parse::<i64>().ok()?.checked_mul(scale)
     });
     nanos.filter(|n| *n > 0).ok_or_else(|| format!("[test] {key} is a duration, like \"30s\""))
+}
+
+/// `[bench]`: its `forks` and its `regress`.
+fn bench(table: &toml::Table) -> Result<(u32, Option<String>), String> {
+    let Some(t) = table.get("bench") else { return Ok((0, None)) };
+    let t = t.as_table().ok_or("[bench] must be a table, like `forks = 3`")?;
+    if let Some(k) = t.keys().find(|k| !["forks", "regress"].contains(&k.as_str())) {
+        return Err(format!("[bench]: unknown key `{k}`; [bench] takes `forks` and `regress`"));
+    }
+    let forks = match t.get("forks") {
+        Some(v) => {
+            let n = v.as_integer().filter(|n| (1..=100).contains(n));
+            n.ok_or("[bench] forks is a number of processes from 1 to 100")? as u32
+        }
+        None => 0,
+    };
+    let regress = match t.get("regress") {
+        Some(v) => {
+            let text = v.as_str().filter(|x| {
+                let n = x.strip_suffix('%').and_then(|n| n.parse::<f64>().ok());
+                n.is_some_and(|n| n >= 0.0 && n.is_finite())
+            });
+            Some(text.ok_or("[bench] regress is a percentage, like \"5%\"")?.to_string())
+        }
+        None => None,
+    };
+    Ok((forks, regress))
 }
 
 /// `[test.recursive-comparison]` as the arguments of `__comparedAs`.
@@ -1155,6 +1200,7 @@ pub fn parse(text: &str, dir: &Path) -> Result<Manifest, String> {
                         release: 22,
                         repository: None,
                         targets: Vec::new(),
+                        developers: Vec::new(),
                     })
                 }
                 None => {}
@@ -1165,12 +1211,11 @@ pub fn parse(text: &str, dir: &Path) -> Result<Manifest, String> {
                     let j = v
                         .as_table()
                         .ok_or("[lib.java] must be a table, like `[lib.java]` then `group = \"com.acme\"`")?;
-                    if let Some(k) = j
-                        .keys()
-                        .find(|k| !["group", "artifact", "release", "repository", "targets"].contains(&k.as_str()))
-                    {
+                    if let Some(k) = j.keys().find(|k| {
+                        !["group", "artifact", "release", "repository", "targets", "developers"].contains(&k.as_str())
+                    }) {
                         return Err(format!(
-                            "[lib.java]: unknown key `{k}`; [lib.java] takes `group`, `artifact`, `release`, `repository` and `targets`"
+                            "[lib.java]: unknown key `{k}`; [lib.java] takes `group`, `artifact`, `release`, `repository`, `targets` and `developers`"
                         ));
                     }
                     let text = |key: &str, what: &str| -> Result<Option<String>, String> {
@@ -1206,7 +1251,16 @@ pub fn parse(text: &str, dir: &Path) -> Result<Manifest, String> {
                             );
                         }
                     };
-                    lib_java = Some(JavaConfig { group, artifact, release, repository, targets });
+                    let developers = match j.get("developers") {
+                        None => Some(Vec::new()),
+                        Some(toml::Value::Array(a)) => a
+                            .iter()
+                            .map(|v| v.as_str().filter(|s| developer(s).is_some()).map(str::to_string))
+                            .collect::<Option<Vec<_>>>(),
+                        Some(_) => None,
+                    }
+                    .ok_or("[lib.java] developers lists people, like [\"Ada Lovelace <ada@example.com>\"]")?;
+                    lib_java = Some(JavaConfig { group, artifact, release, repository, targets, developers });
                 }
             }
             Some(kind)
@@ -1368,6 +1422,8 @@ pub fn parse(text: &str, dir: &Path) -> Result<Manifest, String> {
             None => String::new(),
         },
         test_timeout: test_time(&table, "timeout", TEST_TIMEOUT)?,
+        bench_forks: bench(&table)?.0,
+        bench_regress: bench(&table)?.1,
         test_grace: test_time(&table, "grace", TEST_GRACE)?,
         embed_sbom,
         description,
@@ -1619,9 +1675,14 @@ pub fn parse_c_dep(key: &str, value: &toml::Value) -> Result<CDep, String> {
     }
     let build = str_field(t, "build", &ctx)?.map(str::to_string);
     if let Some(b) = &build
-        && !["cmake", "meson", "make", "configure"].contains(&b.as_str())
+        && !["cmake", "meson", "make", "configure", "none"].contains(&b.as_str())
     {
-        return Err(format!("{ctx}: `build` is `cmake`, `meson`, `make` or `configure`, not `{b}`"));
+        return Err(format!("{ctx}: `build` is `cmake`, `meson`, `make`, `configure` or `none`, not `{b}`"));
+    }
+    if build.as_deref() == Some("none") && !matches!(&source, CSource::Archive { sha256: Some(_), .. }) {
+        return Err(format!(
+            "{ctx}: `build = \"none\"` is for an archive of a built library, given by `url` and its `sha256`"
+        ));
     }
     let options = match t.get("options") {
         None => Vec::new(),
@@ -1837,6 +1898,18 @@ mod tests {
     }
 
     #[test]
+    fn the_settings_of_benchmarks_parse() {
+        let m = |extra: &str| parse(&format!("[package]\nname = \"a\"\n{extra}"), Path::new("/p"));
+        let given = m("[bench]\nforks = 5\nregress = \"7.5%\"").unwrap();
+        assert_eq!((given.bench_forks, given.bench_regress.as_deref()), (5, Some("7.5%")));
+        let none = m("").unwrap();
+        assert_eq!((none.bench_forks, none.bench_regress), (0, None));
+        for bad in ["forks = 0", "forks = 101", "forks = \"5\"", "regress = 5", "regress = \"much\"", "time = 1"] {
+            assert!(m(&format!("[bench]\n{bad}")).unwrap_err().contains("[bench]"), "{bad}");
+        }
+    }
+
+    #[test]
     fn the_time_limits_of_tests_parse() {
         let m = |extra: &str| parse(&format!("[package]\nname = \"a\"\n{extra}"), Path::new("/p"));
         let given = m("[test]\ntimeout = \"2min\"\ngrace = \"500ms\"").unwrap();
@@ -1969,7 +2042,8 @@ mod tests {
                 artifact: Some("textkit".into()),
                 release: 22,
                 repository: None,
-                targets: Vec::new()
+                targets: Vec::new(),
+                developers: Vec::new()
             })
         );
         assert_eq!(

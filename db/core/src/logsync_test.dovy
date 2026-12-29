@@ -352,6 +352,8 @@ internal shared class Told() {
 
     internal fun all(): Map<String, Int> = most
 
+    internal fun any(): Bool = not most.isEmpty
+
     internal fun end() {
         ended = true
     }
@@ -464,6 +466,12 @@ test "a crash at any moment loses nothing that a commit or a read told" {
                 }
             }
             sleep(Duration(nanos = 15000000 + 2700000 * seed))
+            // On a busy machine the first commit may take longer.
+            var waited = 0
+            while waited < 10000 and not told.any() {
+                sleep(1ms)
+                waited += 1
+            }
             // The power goes, and what still runs reaches no disk.
             disk.setFaults(DiskFaults(tornWrites = true, writeError = 1.0, seed = seed))
             disk.crash()

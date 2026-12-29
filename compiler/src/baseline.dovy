@@ -6,43 +6,60 @@
 // its fields between tabs. `crates/dovy_cli/src/baseline.rs` does the same.
 
 import fs
+import os
 
 // The options of `dovyc bench` about saved runs.
 internal class Against {
     // `--save NAME`: where the results go.
     internal var save: String? = null
-    // `--compare NAME`: the results to show the changes since.
+    // `--compare NAME`: the results to show the changes since, or a branch,
+    // tag or commit of Git, whose benchmarks run first.
     internal var compare: String? = null
     // `--check`: fail when one got worse.
     internal var check = false
-    // `--regress PERCENT`: by how much a median may rise.
-    internal var regress = "5"
+    // `--regress PERCENT`, or `[bench] regress` of `dovy.toml`: by how much a
+    // median may rise.
+    internal var regress: String? = null
 
     // The name of the results to compare with, if any.
     fun name(): String? = compare ?? (if check { "baseline" } else { null })
 
     fun percent(): Result<f64, String> {
-        let text = if regress.endsWith("%") then regress.dropLast(1) else regress
+        let given = regress ?? "5"
+        let text = if given.endsWith("%") then given.dropLast(1) else given
         let p = text.toFloat() ?? -1.0
         if p >= 0.0 and p < 1.0e300 {
             return Ok(p)
         }
-        return Err("--regress takes a percentage such as 5, not `$regress`")
+        return Err("--regress takes a percentage such as 5, not `$given`")
     }
 
     // Reads the saved results before anything is built, so that a wrong
-    // name is said at once.
-    internal fun ready(root: String): Result<String?, String> {
+    // name is said at once. A name nothing is saved under may be one of Git:
+    // the benchmarks run there, with `args`, unless `args` is null.
+    internal fun ready(root: String, args: List<String>?): Result<String?, String> {
         percent()?
         let kept = save
         if kept != null {
             resultsFile(root, kept)?
         }
         let n = name() ?? return Ok(null)
-        return match fs.readText(resultsFile(root, n)?) {
-            Ok(text) -> Ok(text)
-            Err(_)   -> Err("no results are saved as `$n`: `dovy bench --save $n` saves them")
+        let at = resultsFile(root, n)
+        match at {
+            Ok(path) -> match fs.readText(path) {
+                Ok(text) -> return Ok(text)
+                Err(_)   -> {}
+            }
+            Err(_) -> {}
         }
+        let commit = if compare == null { null } else { commitOf(root, n) }
+        if commit != null {
+            let a = args ?? return Ok(null)
+            return Ok(benchesOf(root, n, commit, a)?)
+        }
+        at?
+        let nor = if compare == null then "" else ", and Git has no such branch, tag or commit"
+        return Err("no results are saved as `$n`$nor: `dovy bench --save $n` saves them")
     }
 
     // Compares `results` with `before`, then saves them; what is printed,
@@ -88,6 +105,49 @@ fun resultsFile(root: String, name: String): Result<String, String> {
         return Err("`$name` is no name for saved results: letters, digits, `-` and `_`")
     }
     return Ok(fs.join(fs.join(fs.join(root, "target"), "bench"), "$name.tsv"))
+}
+
+fun gitSays(root: String, args: List<String>): String? {
+    var all = ["-C", root]
+    all.addAll(args)
+    let out = os.run("git", all).ok() ?? return null
+    return if out.success then out.stdout.trim() else null
+}
+
+// The commit `name` is in the repository of `root`.
+fun commitOf(root: String, name: String): String? =
+    if name.startsWith("-") then null else gitSays(root, ["rev-parse", "--verify", "--quiet", "$name^{commit}"])
+
+// What the benchmarks of `commit` give now, on this machine: its files are
+// checked out beside the repository, without touching the working tree, and
+// `dovyc bench` runs there.
+fun benchesOf(root: String, name: String, commit: String, args: List<String>): Result<String, String> {
+    let at = fs.join(os.tempDir(), "dovy-bench-${__monotonicNanos()}")
+    let _ = fs.removeAll(at)
+    if gitSays(root, ["worktree", "add", "--detach", "--force", at, commit]) == null {
+        return Err("cannot check out `$name` in $at")
+    }
+    let result = benchesIn(root, name, commit, args, at)
+    let _ = gitSays(root, ["worktree", "remove", "--force", at])
+    return result
+}
+
+fun benchesIn(root: String, name: String, commit: String, args: List<String>, at: String): Result<String, String> {
+    let member = fs.join(at, gitSays(root, ["rev-parse", "--show-prefix"]) ?? "")
+    printError("Benchmarking $name (${commit.take(8)})")
+    var all = ["bench"]
+    all.addAll(args)
+    all.addAll(["--save", "compared"])
+    let exe = os.executablePath() ?? return Err("cannot find dovyc itself")
+    let out = match os.run(exe, all, dir = member, env = ["PWD": member]) {
+        Ok(o)  -> o
+        Err(e) -> return Err("cannot run the benchmarks of `$name`: ${e.message}")
+    }
+    if not out.success {
+        return Err("the benchmarks of `$name` failed:\n${(out.stdout + out.stderr).trimEnd()}")
+    }
+    // None at all: every benchmark of today is new.
+    return Ok(fs.readText(resultsFile(member, "compared")?).ok() ?? "")
 }
 
 // The line kept of a `measure`: the benchmark's file and name, the label,

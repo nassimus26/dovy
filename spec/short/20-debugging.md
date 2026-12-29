@@ -45,6 +45,8 @@ After a crash, open the core file with `dovy debug core FILE`, and look at the f
 | `dovy profile cpu` | The functions that take the most time |
 | `dovy profile memory` | Who allocates, and what stays in memory |
 | `dovy profile locks` | Which locks make fibers wait |
+| `dovy profile heap` | Every live object, and what keeps it in memory |
+| `dovy profile tasks` | What each task does, under the task that started it |
 
 ## Flight recorder
 

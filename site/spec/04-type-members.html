@@ -564,14 +564,13 @@ var b = HttpRequest.builder().url("https://example.com/api")
 if slow then b = b.timeout(2min)
 let request = b.build()?            // Err(MissingField("url")) if url was never set</code></pre></div>
 <ul>
-<li>The builder is a value type, <code>HttpRequest.Builder</code>, with one method per header field. Each returns an updated builder, so a partly filled builder can be kept and reused as a template.</li>
+<li>The builder is a value type, <code>HttpRequestBuilder</code>, with one method per header field. Each returns an updated builder, so a partly filled builder can be kept and reused as a template.</li>
 <li><code>build()</code> returns <code>Result&lt;T, BuildError&gt;</code>. It reports header fields that have no default and were never set, then calls the constructor, so <code>init</code> blocks and field guards still run.</li>
 <li><code>@Builder</code> works on values and classes, and respects the constructor's visibility.</li>
 <li>A <code>T?</code> field without a default must still be set, even to <code>null</code>: leaving it out is a <code>MissingField</code>, not a silent <code>null</code>.</li>
+<li>The builder of a <code>pub(read)</code> type is private to it, as its constructor is: a static function of the type starts it and calls <code>build()</code>.</li>
+<li><code>@Builder</code> is written in the standard library as your own annotations are (<a href="13-annotations-and-comptime.html#139-writing-your-own-annotations">13.9</a>); <code>dovy expand</code> shows the builder.</li>
 </ul>
-</details>
-<details class="deep status"><summary>Implementation status</summary>
-<p>Status: the current compiler names the builder <code>HttpRequestBuilder</code> until nested types can be named from outside; <code>@Builder</code> on a <code>pub(read)</code> type and on function-typed fields is not yet supported.</p>
 </details>
 <h3 id="columns-soa">Columns: <code>@Soa</code></h3>
 <p><code>@Soa</code> stores a list of values as one list per field. A loop that reads one field then runs faster, because it does not load the others.</p>

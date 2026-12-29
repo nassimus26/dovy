@@ -30,8 +30,8 @@ internal shared class NodeHome {
 }
 
 // A member of the cluster: a running process of the program. `id` is
-// unique for the life of the process, so a node that was declared lost
-// and comes back is a new node (29.2).
+// unique for the life of the process: a node that starts again is a new
+// member (29.2).
 pub value Node(pub id: String, pub host: String, pub port: Int, pub labels: List<String> = []) {
     pub fun hasLabel(label: String): Bool = labels.contains(label)
 
@@ -106,7 +106,29 @@ internal value LeaseOut(node: Node, renewed: Int, cancelled: Bool)
 // alive, then suspect, then lost (SWIM).
 pub enum MemberState { Alive, Suspect, Lost }
 
-internal value Member(node: Node, state: MemberState, incarnation: Int, since: Int)
+//
+// A lost member that is only slow, frozen or cut off comes back with a new
+// incarnation, as from a suspicion (`cameBack` notes it). One that is `out`
+// never does: it left, or another node took its place (`settlePlaces`).
+internal value Member(node: Node, state: MemberState, incarnation: Int, since: Int, out: Bool = false, cameBack: Bool = false)
+
+// What a node believes of a member it held as `have` once it hears `news`
+// of it: a later incarnation wins, and in one incarnation the later state.
+// `out` is final.
+fun believed(have: Member?, news: Member): Member {
+    let h = have ?? return news
+    if h.out {
+        return h
+    }
+    if news.out {
+        return Member(h.node, MemberState.Lost, max(h.incarnation, news.incarnation), news.since, true)
+    }
+    if news.incarnation > h.incarnation or (news.incarnation == h.incarnation and rank(news.state) > rank(h.state)) {
+        let back = h.cameBack or (h.state == MemberState.Lost and news.state != MemberState.Lost)
+        return Member(news.node, news.state, news.incarnation, news.since, false, back)
+    }
+    return h
+}
 
 fun rank(s: MemberState): Int = match s {
     MemberState.Alive -> 0
@@ -126,9 +148,11 @@ fun stateOf(s: String): MemberState = match s {
     else -> MemberState.Alive
 }
 
-// A member as one line of text: id, host, port, incarnation, state, labels.
+// A member as one line of text: id, host, port, incarnation, state, labels,
+// and "out" for one that never comes back. (Builds before 0.6 do not read
+// the last word: to them the member is lost, which is final there.)
 fun encodeMember(m: Member): String =
-    "${m.node.id} ${m.node.host} ${m.node.port} ${m.incarnation} ${stateName(m.state)} ${m.node.labels.join(",")}"
+    "${m.node.id} ${m.node.host} ${m.node.port} ${m.incarnation} ${stateName(m.state)} ${m.node.labels.join(",")}${if m.out { " out" } else { "" }}"
 
 fun decodeMember(line: String, now: Int): Member? {
     let parts = line.split(" ")
@@ -137,7 +161,8 @@ fun decodeMember(line: String, now: Int): Member? {
     }
     let labels = if parts.count > 5 and parts[5] != "" { parts[5].split(",") } else { [] }
     let node = Node(parts[0], parts[1], parts[2].toInt() ?? return null, labels)
-    return Member(node, stateOf(parts[4]), parts[3].toInt() ?? return null, now)
+    let out = parts.count > 6 and parts[6] == "out"
+    return Member(node, stateOf(parts[4]), parts[3].toInt() ?? return null, now, out)
 }
 
 // Frame kinds: a request, a reply, a failed call; LOST stands for a
@@ -222,7 +247,9 @@ internal shared class Port(tcp: TcpListener?, sim: SimNet?, internal address: St
         if net != null {
             return net.connect(address, "${target.host}:${target.port}")
         }
-        let s = TcpStream.connect(target.host, target.port).ok() ?? return null
+        // A host cut off from the network answers nothing, not even a
+        // refusal, and the system would go on trying for minutes.
+        let s = timeout(Duration(3000000000)) { TcpStream.connect(target.host, target.port).ok() } ?? return null
         return Wire(s, null)
     }
 
@@ -344,6 +371,8 @@ internal shared class PeerState() {
 // What changes on a node: its incarnation, and whether it was closed.
 internal shared class NodeState() {
     var incarnation = 0
+    var losses = 0
+    var out = false
     var closed = false
     var tasks = 0
 
@@ -363,12 +392,26 @@ internal shared class NodeState() {
 
     internal fun current(): Int = incarnation
 
-    // Refutes a rumour about this node made at incarnation `seen`.
-    internal fun refute(seen: Int) {
-        if seen >= incarnation {
-            incarnation = seen + 1
+    // Answers a rumour `m` about this node. A node that is up refutes a
+    // suspicion or a loss with a new incarnation; one that is leaving, or
+    // whose place another node took, does not.
+    internal fun hear(m: Member) {
+        if m.out {
+            out = true
         }
+        if out or closed or m.state == MemberState.Alive or m.incarnation < incarnation {
+            return
+        }
+        if m.state == MemberState.Lost {
+            losses += 1
+        }
+        incarnation = m.incarnation + 1
     }
+
+    // How many times the others lost this node and took it back.
+    internal fun lossCount(): Int = losses
+
+    internal fun isOut(): Bool = out
 
     internal fun isClosed(): Bool = closed
 
@@ -439,6 +482,8 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, port: Port) : Cl
     // the two agree, else why not.
     let verdicts: ConcurrentMap<String, String> = ConcurrentMap()
     let peers: ConcurrentMap<String, Peer> = ConcurrentMap()
+    // When each lost member was last asked whether it is up again.
+    let sought: ConcurrentMap<String, Int> = ConcurrentMap()
     let scope: TaskScope = TaskScope()
     let state: NodeState = NodeState()
 
@@ -465,6 +510,29 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, port: Port) : Cl
         }
         let m = members[other.id] ?? return null
         return m.state
+    }
+
+    // Whether another node took this one's place while it was away
+    // (`settlePlaces`): the members refuse its calls from then on.
+    pub get isReplaced: Bool = state.isOut()
+
+    // How many times the others declared this node lost and took it back:
+    // what lives only as long as its node (`sharded`) starts anew after.
+    internal fun losses(): Int = state.lossCount()
+
+    // The members with `label` this node ever heard of and does not hold
+    // for out, lost ones included.
+    internal fun candidates(label: String): List<Member> =
+        members.values.filter { not it.out and it.node.hasLabel(label) }
+
+    // Keeps `other` out for good, and tells the members with the next
+    // rounds of failure detection.
+    internal fun putOut(other: Node) {
+        let t = __monotonicNanos()
+        _ = members.compute(other.id) { h ->
+            if h == null { null } else { believed(h, Member(h.node, MemberState.Lost, h.incarnation, t, true)) }
+        }
+        forget(other)
     }
 
     // Makes `name` callable from every node.
@@ -790,6 +858,11 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, port: Port) : Cl
         if known != null and known.state == MemberState.Lost {
             return Err(RemoteError(RemoteErrorKind.NodeLost, target))
         }
+        return ask(target, name, payload, limit)
+    }
+
+    // `call` of another node, lost or not.
+    fun ask(target: Node, name: String, payload: Bytes, limit: Duration?): Result<Bytes, RemoteError> {
         let peer = peerFor(target) ?? return Err(RemoteError(RemoteErrorKind.Unreachable, target))
         let id = peer.nextId()
         let ch = Channel<Frame>(1)
@@ -916,6 +989,14 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, port: Port) : Cl
                 continue
             }
             let caller = from
+            // A node that is out learns it from the member table, and
+            // reaches nothing else here.
+            if members[caller.id]?.out ?? false and f.name != "cluster.ping" and f.name != "cluster.join" {
+                if f.kind != POST {
+                    _ = writer.send(Frame(FAILED, f.id, "", "the node left, or another took its place".bytes()))
+                }
+                continue
+            }
             if f.kind == POST {
                 later {
                     _ = local(caller, f.name, f.payload)
@@ -942,44 +1023,78 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, port: Port) : Cl
         return lines.join("\n").bytes()
     }
 
-    // Merges what another node knows: a later incarnation wins, and in one
-    // incarnation the later state. A rumour that this node is suspect is
-    // refuted by a new incarnation. A lost node stays lost.
+    // Merges what another node knows (`believed`). A rumour that this node
+    // is suspect or lost is refuted by a new incarnation.
     fun merge(text: Bytes) {
         let t = __monotonicNanos()
         for line in (text.decodeUtf8() ?? "").split("\n") {
             let m = decodeMember(line, t) ?? continue
             if m.node.id == node.id {
-                if m.state != MemberState.Alive {
-                    state.refute(m.incarnation)
-                }
+                state.hear(m)
                 continue
             }
-            let h = members[m.node.id]
-            if h == null {
-                members[m.node.id] = m
-                continue
-            }
-            if h.state == MemberState.Lost {
-                continue
-            }
-            if m.incarnation > h.incarnation or (m.incarnation == h.incarnation and rank(m.state) > rank(h.state)) {
-                members[m.node.id] = m
-                if m.state == MemberState.Lost {
-                    forget(m.node)
-                }
-            }
+            learn(m)
         }
     }
 
-    fun mark(m: Member, to: MemberState) {
-        let have = members[m.node.id] ?? return
-        if have.incarnation != m.incarnation or rank(have.state) >= rank(to) {
-            return
-        }
-        members[m.node.id] = Member(m.node, to, m.incarnation, __monotonicNanos())
-        if to == MemberState.Lost {
+    fun learn(m: Member) {
+        let now = members.compute(m.node.id) { h -> believed(h, m) } ?? return
+        if now.state == MemberState.Lost {
             forget(m.node)
+        }
+    }
+
+    // Marks `m` suspect or lost, unless something newer is known of it.
+    fun mark(m: Member, to: MemberState) {
+        let t = __monotonicNanos()
+        let now = members.compute(m.node.id) { h ->
+            if h == null or h.incarnation != m.incarnation or rank(h.state) >= rank(to) {
+                h
+            } else {
+                Member(m.node, to, m.incarnation, t, false, h.cameBack)
+            }
+        }
+        if now != null and now.state == MemberState.Lost {
+            forget(m.node)
+        }
+    }
+
+    // Asks the lost members whether they are up again: one that was frozen
+    // or slow, or was cut off, learns from the question that it was held
+    // for lost, and its answer carries the incarnation that refutes it.
+    // Soon after the loss each is asked every five rounds, then more and
+    // more rarely, down to twice a minute. A node that left, or whose
+    // address another member has now, is not asked.
+    fun seekLost() {
+        let t = __monotonicNanos()
+        var taken = Set<String>()
+        var lost: List<Member> = []
+        for m in members.values {
+            if m.state != MemberState.Lost {
+                taken.add(address(m.node))
+            } else if not m.out {
+                lost.add(m)
+            }
+        }
+        for m in lost {
+            if taken.contains(address(m.node)) {
+                continue
+            }
+            let least = config.probeInterval.nanos * 5
+            let gap = max(least, min((t - m.since) / 10, 30000000000))
+            if t - (sought[m.node.id] ?? m.since) < gap {
+                continue
+            }
+            sought[m.node.id] = t
+            later {
+                let body = ask(m.node, "cluster.ping", table(), config.probeTimeout).ok()
+                if body != null {
+                    merge(body)
+                }
+                if stateOf(m.node) == MemberState.Lost {
+                    forget(m.node)
+                }
+            }
         }
     }
 
@@ -999,6 +1114,7 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, port: Port) : Cl
                 mark(m, MemberState.Lost)
             }
         }
+        seekLost()
         if live.isEmpty {
             return
         }
@@ -1068,7 +1184,11 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, port: Port) : Cl
         handle("cluster.has") { r -> Ok((if serves(r.payload.decodeUtf8() ?? "") { "yes" } else { "no" }).bytes()) }
         handle("cluster.pingReq") { r -> Ok(pingFor(r.payload.decodeUtf8() ?? "")) }
         handle("cluster.leave") { r ->
-            merge(r.payload)
+            // Whoever says it leaves does not come back.
+            let m = decodeMember(r.payload.decodeUtf8() ?? "", __monotonicNanos())
+            if m != null and m.node.id == r.from.id {
+                learn(Member(m.node, MemberState.Lost, m.incarnation, m.since, true))
+            }
             Ok(Bytes.empty())
         }
         scope.spawn {
@@ -1095,43 +1215,81 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, port: Port) : Cl
         }
     }
 
-    // Asks the seeds for the members; the first that answers is enough.
-    // A network that loses messages may lose a request or its answer, so
-    // the seeds are asked in three rounds.
+    // Asks the seeds, in order, for the members, until another node answers.
+    // False when none answered at all; a node that is one of its own seeds
+    // answers itself, and may be the first of its cluster.
     internal fun contactSeeds(): Bool {
         if config.seeds.isEmpty {
             return true
         }
         for _ in 0..<3 {
+            var answered = false
             for seed in config.seeds {
-                let parts = seed.split(":")
-                if parts.count < 2 {
-                    continue
+                if askSeed(seed) {
+                    answered = true
+                    if nodes().count > 1 {
+                        break
+                    }
                 }
-                let port = parts[parts.count - 1].toInt() ?? continue
-                let host = parts.take(parts.count - 1).join(":")
-                let target = Node("seed:$seed", host, port)
-                let r = call(target, "cluster.join", table(), Duration(config.probeTimeout.nanos * 10))
-                forget(target)
-                let body = r.ok() ?? continue
-                merge(body)
+            }
+            if answered {
                 return true
             }
         }
         return false
     }
 
-    // Asks the seeds again until one answers, or until another member has
-    // found this node by itself.
+    // Asks one seed for the members it knows; false when it does not answer.
+    internal fun askSeed(seed: String): Bool {
+        let parts = seed.split(":")
+        if parts.count < 2 {
+            return false
+        }
+        let port = parts[parts.count - 1].toInt() ?? return false
+        let host = parts.take(parts.count - 1).join(":")
+        let target = Node("seed:$seed", host, port)
+        let r = call(target, "cluster.join", table(), Duration(config.probeTimeout.nanos * 10))
+        forget(target)
+        merge(r.ok() ?? return false)
+        return true
+    }
+
+    // Asks the seeds that are not members yet again, until each is. Nodes
+    // started at the same moment find no seed up, or only themselves; and
+    // two groups of nodes that each met through a seed of their own would
+    // never hear of each other. A seed that is gone, or that goes by another
+    // name than its node does, is asked less and less often.
     internal fun keepAskingSeeds() {
+        if unmetSeeds().isEmpty {
+            return
+        }
         scope.spawn {
-            while not state.isClosed() and nodes().count <= 1 {
-                sleep(config.probeInterval)
-                if state.isClosed() or contactSeeds() {
+            var pause = config.probeInterval.nanos
+            while not state.isClosed() {
+                sleep(Duration(pause))
+                let left = unmetSeeds()
+                if left.isEmpty {
                     break
+                }
+                for seed in left {
+                    if state.isClosed() {
+                        break
+                    }
+                    _ = askSeed(seed)
+                }
+                if nodes().count > 1 {
+                    pause = min(pause * 2, max(config.probeInterval.nanos, 30s.nanos))
                 }
             }
         }
+    }
+
+    internal fun unmetSeeds(): List<String> {
+        var met = Set<String>()
+        for n in nodes() {
+            met.add("${n.host}:${n.port}")
+        }
+        return config.seeds.filter({ not met.contains(it) })
     }
 
     // Runs `body` on a fiber of this node's own, stopped with the node
@@ -1159,7 +1317,7 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, port: Port) : Cl
         }
         let _ = joinedNode.forget(node.id)
         if announce {
-            let leaving = encodeMember(Member(node, MemberState.Lost, state.current() + 1, 0)).bytes()
+            let leaving = encodeMember(Member(node, MemberState.Lost, state.current() + 1, 0, true)).bytes()
             for m in members.values {
                 if m.state != MemberState.Lost {
                     _ = call(m.node, "cluster.leave", leaving, config.probeTimeout)
@@ -1179,6 +1337,7 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, port: Port) : Cl
         leasesOut.clear()
         verdicts.clear()
         peers.clear()
+        sought.clear()
         members.clear()
     }
 }
@@ -1197,16 +1356,40 @@ pub fun join(config: ClusterConfig = ClusterConfig()): Result<Cluster, ClusterEr
     let c = Cluster(Node(id, config.host, address.port, config.labels), config, Port(listener, null, "${config.host}:${address.port}"))
     c.start()
     if not c.contactSeeds() {
-        if config.startAlone {
-            c.keepAskingSeeds()
-            joinedNode.offer(c)
-            return Ok(c)
+        if not config.startAlone {
+            c.close()
+            return Err(ClusterError("no seed answered: ${config.seeds.join(", ")}"))
         }
-        c.close()
-        return Err(ClusterError("no seed answered: ${config.seeds.join(", ")}"))
     }
+    c.keepAskingSeeds()
     joinedNode.offer(c)
     return Ok(c)
+}
+
+// Keeps one node in each place: `place` gives the place a node with
+// `label` holds among the members, such as the number that names its
+// replicas, or null. A node may freeze or be cut off long enough for
+// another to be started in its place; were the first let back, two nodes
+// would answer to one name. So a node lost while another member holds its
+// place stays out for good, and so does one that was lost and came back
+// after the other had started. Services that name nodes by such a number
+// call this each time they look at the members.
+pub fun settlePlaces(on: Cluster, label: String, place: shared (Node) -> Int?): Unit {
+    let known = on.candidates(label)
+    let mine = if on.node.hasLabel(label) { place(on.node) } else { null }
+    for m in known {
+        let here = place(m.node) ?? continue
+        if m.state != MemberState.Lost and not m.cameBack {
+            continue
+        }
+        let mineFirst = here == mine and (m.state == MemberState.Lost or on.losses() == 0)
+        let taken = mineFirst or known.any { o ->
+            o.node.id != m.node.id and place(o.node) == here and o.state != MemberState.Lost and (m.state == MemberState.Lost or not o.cameBack)
+        }
+        if taken {
+            on.putOut(m.node)
+        }
+    }
 }
 
 // An entry point with a typed argument and result, sent in the binary

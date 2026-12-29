@@ -12,3 +12,10 @@ a server nobody vouches for
   '?ssl-mode=verify_ca': failed; the server was told who connects: false
   '?ssl-mode=VERIFY_CA': failed; the server was told who connects: false
   '?ssl-mode=verify_identity': failed; the server was told who connects: false
+not a mode, so an error
+  ssl-mode=verify-full: `verify-full` is no `ssl-mode`
+  ssl-mode=require: `require` is no `ssl-mode`
+  useSSL=true: `usessl` is no setting of this driver: write `ssl-mode=verify_identity` for TLS
+  tls=true: `tls` is no setting of this driver: write `ssl-mode=verify_identity` for TLS
+Java's spelling: Require
+the address has no valid port

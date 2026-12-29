@@ -1,0 +1,70 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What a `requires` cannot be beside (32.6): an annotation of a function
+// that nothing in the program calls, or of one that runs where another is
+// called.
+
+import gpu.{GpuSlice, Thread}
+import math.diff.{grad}
+
+fun isSmall(n: Int): Bool = n < 5
+
+@Interrupt(line = 1)
+@NoAlloc
+@NoSuspend
+fun onTick()
+    requires 1 < 2
+{}
+
+@Kernel
+fun scale(thread: Thread, a: Int, x: GpuSlice<Int>)
+    requires a > 0
+{
+    x[thread.global.x] = a
+}
+
+@Kernel(variantOf = "scale", on = "Cuda")
+fun scaleCuda(thread: Thread, a: Int, x: GpuSlice<Int>)
+    requires a > 1
+{
+    x[thread.global.x] = a
+}
+
+@Kernel
+fun first(thread: Thread, x: GpuSlice<Int>)
+    requires thread.global.x == 0
+{
+    x[0] = 1
+}
+
+@Op
+fun times(x: f64, n: Int): f64
+    requires n > 0
+{
+    return x * f64(n)
+}
+
+@OpImpl(of = "times", on = "Cpu")
+fun timesCpu(x: f64, n: Int): f64
+    requires n > 1
+{
+    return x * f64(n)
+}
+
+@Differentiable
+fun power(x: f64, n: Int): f64
+    requires n > 0
+    requires isSmall(n)
+{
+    var y = x
+    for i in 1..<n {
+        y = y * x
+    }
+    return y
+}
+
+fun main() {
+    print(grad(power, wrt = (0))(3.0, 0))
+    print(grad(power, wrt = (0))(3.0, "2".toInt() ?? 1))
+}

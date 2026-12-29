@@ -72,6 +72,8 @@ pub struct State {
     /// Garbage cycles that hold an object to close were found, and wait for
     /// a place where a `close()` may run (`collect`).
     waiting: bool,
+    /// The object whose `close()` runs because its cycle is garbage.
+    closing: *mut u8,
     /// How many candidates start a collection: more than `THRESHOLD` when
     /// that many wait.
     limit: usize,
@@ -79,7 +81,14 @@ pub struct State {
 
 impl State {
     pub const fn new() -> Self {
-        State { roots: Blocks::new(), found: Blocks::new(), collecting: false, waiting: false, limit: THRESHOLD }
+        State {
+            roots: Blocks::new(),
+            found: Blocks::new(),
+            collecting: false,
+            waiting: false,
+            closing: core::ptr::null_mut(),
+            limit: THRESHOLD,
+        }
     }
 }
 
@@ -88,6 +97,11 @@ fn state() -> &'static mut State {
     // SAFETY: each fiber's state is used only by that fiber, and no
     // reference to it is held across a call that takes another.
     unsafe { &mut *crate::fiber::cycles() }
+}
+
+/// Whether the `close()` of `b` runs because its cycle is garbage.
+pub(crate) fn closing(b: *mut u8) -> bool {
+    state().closing == b
 }
 
 /// Take over the candidates of `from`, a finished fiber's collector whose
@@ -301,6 +315,14 @@ pub(crate) fn close_waiting() {
     }
 }
 
+/// How many fibers collect now. Meanwhile the counts of what they look at
+/// say nothing, which a heap snapshot waits to be over.
+static AT_WORK: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+pub(crate) fn at_work() -> bool {
+    AT_WORK.load(core::sync::atomic::Ordering::SeqCst) > 0
+}
+
 /// What `COLLECT` holds.
 fn work(what: Run) {
     match what {
@@ -325,6 +347,7 @@ fn collect(closes: bool) {
             return;
         }
         state().collecting = true;
+        AT_WORK.fetch_add(1, core::sync::atomic::Ordering::SeqCst);
         let since = crate::sys::now();
         let mut roots = core::mem::replace(&mut state().roots, Blocks::new());
         let mut candidates = Blocks::new();
@@ -384,6 +407,7 @@ fn collect(closes: bool) {
         let st = state();
         st.limit = if st.waiting { THRESHOLD.max(2 * st.roots.len) } else { THRESHOLD };
         st.collecting = false;
+        AT_WORK.fetch_sub(1, core::sync::atomic::Ordering::SeqCst);
         crate::counters::cycle_run(candidates.len as u64, freed, crate::sys::now().saturating_sub(since));
     }
     // Releases while freeing may have found new candidates.
@@ -506,7 +530,9 @@ fn free_white(white: &Blocks, kids: &mut Blocks) {
                 && let Some(close) = (*info).close
             {
                 crate::fiber::shield(1);
+                state().closing = b;
                 close(header(b));
+                state().closing = core::ptr::null_mut();
                 crate::fiber::shield(-1);
                 crate::effect_gone();
             }

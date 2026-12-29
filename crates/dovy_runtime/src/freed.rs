@@ -93,18 +93,24 @@ pub(crate) fn check_all() {
 }
 
 /// Every block kept back now.
-pub(crate) fn each_kept(mut f: impl FnMut(*mut u8)) {
+pub(crate) fn each_kept(f: impl FnMut(*mut u8)) {
     while BUSY.swap(true, Ordering::Acquire) {
         core::hint::spin_loop();
     }
+    each_still_kept(f);
+    BUSY.store(false, Ordering::Release);
+}
+
+/// As [`each_kept`], for one who holds `BUSY`, or while no other thread runs:
+/// one that stands still may hold it.
+pub(crate) fn each_still_kept(mut f: impl FnMut(*mut u8)) {
     for i in 0..KEPT {
-        // SAFETY: `BUSY` is held; the ring holds blocks of the pool.
+        // SAFETY: nothing changes the ring; it holds blocks of the pool.
         let block = unsafe { (&raw const RING).cast::<*mut u8>().add(i).read() };
         if !block.is_null() {
             f(block);
         }
     }
-    BUSY.store(false, Ordering::Release);
 }
 
 /// Whether `h` is the header of a block kept back.

@@ -1,0 +1,107 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Scripts built ahead of time (chapter 31.8): `host.build` makes a text
+// with no source in it, which a host with the same API loads as it loads
+// source, with no compiler beside it and with its own grants and limits.
+
+import script.{ScriptHost, ScriptApi, ScriptValue, Script, ScriptError, Engine, Allow, Limits}
+
+fun crm(version: Int, extra: List<String> = []): ScriptApi {
+    var a = ScriptApi("crm", version = version)
+        .record("Deal", ["id: String", "amount: Int"])
+        .function("deals", [], "List<Deal>") { c ->
+            Ok(ScriptValue.list([("a", 10), ("b", 60)].map { d ->
+                ScriptValue.record("Deal", ["id": ScriptValue.text(d.0), "amount": ScriptValue.int(d.1)])
+            }))
+        }
+    for e in extra {
+        a = a.function(e, [], "Int") { c -> Ok(ScriptValue.int(1)) }
+    }
+    return a
+}
+
+const RULES: String = """
+    import crm
+    import text
+
+    class Total(var sum: Int) {
+        pub fun add(d: Deal) {
+            sum += d.amount
+        }
+
+        pub fun shown(): String = "\${text.formatNumber(sum, 2)} for \${crm.deals().count}"
+    }
+
+    fun total(floor: Int): String {
+        let t = Total(0)
+        for d in crm.deals() {
+            if d.amount > floor {
+                t.add(d)
+            }
+        }
+        return t.shown()
+    }
+
+    fun half(n: Int): Int {
+        let a = async { n / 2 }
+        return await a
+    }
+
+    fun long(): Int {
+        var n = 0
+        while true {
+            n = (n + 1) % 7
+        }
+        return n
+    }
+
+    fun first(): Int = [1][crm.deals().count]
+    """
+
+fun shown(r: Result<Script, ScriptError>): String = match r {
+    Ok(s)  -> "loaded ${s.name}"
+    Err(e) -> e.message
+}
+
+fun main() {
+    let allow = Allow(packages = ["text"])
+    let maker = ScriptHost(api = crm(2), allow = allow)
+    let built = match maker.build("rules.dovy", RULES) {
+        Ok(t)  -> t
+        Err(e) -> fail(e.message)
+    }
+    print("source inside: ${built.contains("formatNumber(sum")}")
+
+    // No compiler there: the program named for it does not exist.
+    let host = ScriptHost(api = crm(2), allow = allow, limits = Limits(time = 100ms), sources = false, dovy = "/no/such/program")
+    let s = match host.compile("rules.built", built) {
+        Ok(s)  -> s
+        Err(e) -> fail(e.message)
+    }
+    print("${s.name} ${s.engine} ${s.version} ${s.runsInProcess("total")}")
+    for (f, args) in [("total", [ScriptValue.int(5)]), ("total", [ScriptValue.int(20)]), ("half", [ScriptValue.int(8)]), ("long", []), ("first", [])] {
+        match s.call(f, args) {
+            Ok(v)  -> print("$f: ${v.show()}")
+            Err(e) -> print("$f: ${e.message}")
+        }
+    }
+
+    print("-- another API beside it changes nothing")
+    let more = ScriptHost(api = crm(2), apis = [ScriptApi("shop").function("open", [], "Bool") { c -> Ok(ScriptValue.bool(true)) }], allow = allow)
+    print(shown(more.compile("rules.built", built)))
+
+    print("-- what is refused")
+    print(shown(host.compile("rules.dovy", RULES)))
+    print(shown(ScriptHost(api = crm(3), allow = allow).compile("rules.built", built)))
+    print(shown(ScriptHost(api = crm(2, ["close"]), allow = allow).compile("rules.built", built)))
+    print(shown(ScriptHost(allow = allow).compile("rules.built", built)))
+    print(shown(ScriptHost(api = crm(2)).compile("rules.built", built)))
+    print(shown(host.compile("rules.built", built.take(500))))
+    match maker.build("bad.dovy", "fun f(): Int = \"no\"\n") {
+        Ok(_)  -> print("built")
+        Err(e) -> print(e.message)
+    }
+    print("-- a host that serves the earlier version too")
+    print(shown(ScriptHost(api = crm(3, ["close"]).serving(crm(2)), allow = allow).compile("rules.built", built)))
+}

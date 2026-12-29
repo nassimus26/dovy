@@ -228,8 +228,41 @@ let host = ScriptHost(api = crmScriptApi(CrmForScripts()))</code></pre></div>
 <p>The checker refuses a call to a function the API does not have (with the nearest name as a hint), a wrong number of arguments, and a script written for another version of the API (<code>// script: crm 1</code>).</p>
 <p>Arguments and results are checked against the declared types when they cross.</p>
 <p><code>api.declarations()</code> gives the API as Dovy declarations, to publish for script writers, and <code>api.writeDovyi("rules", Allow(packages = ["text"]))</code> writes them to <code>rules/crm-v2.dovyi</code> with a <code>script.toml</code> that names the file and the allowed packages.</p>
-<p>Script writers then check their folder without the application: <code>dovy check rules</code> checks every script in it against the API, with the compiler's own messages.</p>
+<p>Script writers then check their folder without the application: <code>dovy check rules</code> checks every script in it against the API, with the compiler's own messages, and an editor with the Dovy extension shows them as they type, completes the API's functions and shows their <code>///</code> documentation.</p>
+<p>To run or test a script without the application, put a <code>stubs.dovy</code> in the folder with a class that answers for the host:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">// rules/stubs.dovy
+shared class Stubs(): crm {
+    fun deal(id: String): Deal? = if id == "none" { null } else { Deal(id, "ana", 90_000, Stage.Negotiation) }
+    fun tag(id: String, label: String) { print("tagged $id $label") }
+}</code></pre></div>
+<p>Then <code>dovy run big-deals.dovy</code> runs a script, and <code>dovy test</code> runs the <code>test</code> blocks of every script in the folder.</p>
 </details>
+<h3 id="objects-of-the-host-that-scripts-hold">Objects of the host that scripts hold</h3>
+<p>A method may give or take another <code>@ScriptApi</code> trait. The script then holds the object itself, not a copy: it calls its functions, and the object stays in the host.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">@ScriptApi
+pub trait Folder {
+    fun name(): String
+    fun files(): List&lt;String&gt;
+    fun child(name: String): any Folder?
+}
+
+@ScriptApi(name = "drive")
+pub trait Drive {
+    fun root(): any Folder
+}</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">// a script
+import drive
+
+fun report(): String {
+    let docs = drive.root().child("docs") ?? return "no such folder"
+    return "${docs.name()}: ${docs.files().count} files"
+}</code></pre></div>
+<ul>
+<li>In a script the type is written <code>Folder</code>, so its functions can take one: <code>fun sizes(f: Folder): Int</code>.</li>
+<li>A script cannot make a <code>Folder</code>, and one kept after the call that gave it no longer works.</li>
+<li>To give one to a script's function, use the <code>folderHandle</code> the compiler writes, with the run the script is called with: <code>script.call("sizes", [folderHandle(run, folder)], run)</code>.</li>
+<li>In <code>stubs.dovy</code>, a class implements <code>Folder</code> and is given as <code>Folder(MyFolder())</code>.</li>
+</ul>
 <h3 id="keeping-scripts-written-for-an-earlier-version">Keeping scripts written for an earlier version</h3>
 <p>When the API changes in a way old scripts would not survive, give it a new version and keep the old one beside it. The old version is an API of its own, whose functions you write over what the application has today:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let v1 = ScriptApi("crm", version = 1)
@@ -325,12 +358,31 @@ typo.dovy:1: error: expected `Int`, found `String`</div></div>
 <p>It has every limit of the compact interpreter: <code>time</code>, <code>memory</code>, <code>tasks</code>, <code>depth</code> and <code>output</code>. Values cross as JSON: numbers, strings, <code>Bool</code>, lists, maps with <code>String</code> keys, <code>T?</code>, records, enum cases with or without fields, tuples and <code>Result</code> (a script's <code>Err</code> as its text).</p>
 <p>A function whose parameters or result cannot cross is not callable by the host (<code>script.has(name)</code> is false).</p>
 <p>The worker also confines itself through the operating system once it starts: on Linux a seccomp filter and a Landlock ruleset stop it starting programs, opening sockets and writing outside its own folder, and on macOS a sandbox profile does the same.</p>
-<p>Loading takes about 140 ms (the compiler checks the prelude with the script), a call about 1 ms, and a script runs 4 to 25 times slower than CPython 3.13 on loops and calls (the compact interpreter: 2 to 12 times); the worker alone.</p>
-<p>Functions whose code is <code>Int</code> and <code>Bool</code> arithmetic, comparisons, branches and calls of such functions run faster: the worker hands their code to the host, which runs them in its own process, as fast as CPython 3.13 on loops and 1.5 times slower on recursive calls; the other functions, and the ones that use strings, lists or the host's API, still run in the worker.</p>
-<p><code>script.runsInProcess("fib")</code> tells which way a call goes, and <code>ScriptHost(inProcess = false)</code> sends every call to the worker.</p>
-<p><code>ScriptHost(diskCache = dir)</code> keeps each checked program in <code>dir</code>, keyed by the script, the host's API, its grants and the build of <code>dovy</code>, so a later run loads the same script in about 5 ms, worker start included; a script with errors is never kept, and a changed script or API is a new entry.</p>
-<p>The worker may write in that folder and its own, nowhere else.</p>
+<p>The compiler checks a script in the worker process, and the script then runs in your program's own process. Against CPython 3.13, loops take a fifth of its time or less, recursive calls and lists about half, and maps the same time.</p>
+<p>A call into a script that returns at once takes under a microsecond.</p>
 </details>
+<h3 id="what-runs-where">What runs where</h3>
+<ul>
+<li>A call that starts tasks, or uses a package that needs the machine, moves to the worker by itself, where it is 4 to 25 times slower than CPython on loops. The host is not asked anything twice.</li>
+<li><code>script.runsInProcess("discount")</code> tells which way a call goes.</li>
+<li><code>ScriptHost(inProcess = false)</code> sends every call to the worker, so that a script never runs in the program's process.</li>
+<li><code>Int</code>, <code>Bool</code>, <code>f64</code> and <code>String</code> cross as they are. Lists, maps, records, enums, <code>Result</code> and <code>T?</code> cross in their parts when a script calls the host: 1,000 rows of five columns take about 6 ms. What the host gives a script's function, other than the four simple types, crosses as JSON.</li>
+<li>A host function that takes a list of <code>Any</code>, as <code>db.query</code> does, takes <code>[id, name, null]</code>.</li>
+</ul>
+<details class="deep"><summary>Read more</summary>
+<p>The first load of a script that needs the whole language takes 50 to 150 ms, because the compiler checks it.</p>
+<p><code>ScriptHost(diskCache = dir)</code> keeps each checked program in <code>dir</code>, keyed by the script, the host's API, its grants and the build of <code>dovy</code>, so a later run loads the same script in under a millisecond, with no worker while no call needs one.</p>
+<p>A script with errors is never kept, and a changed script or API is a new entry. <code>diskCacheLimit</code> is what the folder may take (64 MB by default); past it, the scripts kept longest ago are removed. The worker may write in that folder and its own, nowhere else.</p>
+</details>
+<h3 id="scripts-built-ahead">Scripts built ahead</h3>
+<p>A program can take its scripts already checked, so that no <code>dovy</code> is needed where it runs:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="console">$ dovy build --script rules/big-deals.dovy     # writes rules/big-deals.built</code></pre></div>
+<p>The script is checked against the API file its folder's <code>script.toml</code> names, or the one given with <code>--api</code>. The program loads the file as it loads source, <code>host.load("rules/big-deals.built")</code>, in under a millisecond, with its own grants and limits. <code>host.build(name, source)</code> gives the same text from inside a program, and <code>ScriptHost(sources = false)</code> refuses everything else.</p>
+<ul>
+<li>When the host's API changes, the script is built again: a file built for another API is refused, and the message says so.</li>
+<li>A built script holds no source, and it cannot start tasks.</li>
+<li>The same script gives the same file each time, so a changed file means a changed script.</li>
+</ul>
 <h2 id="websites-dovy-serve">Websites: <code>dovy serve</code></h2>
 <p>How this compares with PHP on the same shared hosting, for security and measured speed: <a href="https://dovy.cc/dovy-vs-php.html">Dovy instead of PHP</a>.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="console">$ dovy serve site                 # http://127.0.0.1:8080

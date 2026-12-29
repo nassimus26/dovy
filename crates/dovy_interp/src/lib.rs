@@ -1724,8 +1724,8 @@ impl<'p> Machine<'p> {
                         if (s as i64) >= 0 || size == 0 {
                             continue;
                         }
-                        let bits = (s >> 32) & 0x7fff_ffff;
-                        let mut i = (bits >> 11 | bits << 20) & 0x7fff_ffff & (size - 1);
+                        let bits = (s >> 33) & 0x3fff_ffff;
+                        let mut i = (bits * size) >> 30;
                         for _ in 0..size {
                             if self.load(table + 32 + 8 * i, MTy::I64)? == 0 {
                                 self.store(table + 32 + 8 * i, MTy::I64, s)?;
@@ -1942,6 +1942,23 @@ impl<'p> Machine<'p> {
             }
             R::ListReserve => {
                 self.list_reserve(arg(0)?, arg(1)?, arg(2)?, arg(3)?, arg(4)?)?;
+                None
+            }
+            // A list's elements come 32 bytes into its block.
+            R::BufferHold => {
+                let list = arg(0)?;
+                if list == 0 {
+                    Some(0)
+                } else {
+                    self.retain(list)?;
+                    Some(list + 32)
+                }
+            }
+            R::BufferRelease => {
+                let data = arg(0)?;
+                if data != 0 {
+                    self.release(data - 32)?;
+                }
                 None
             }
             R::HashMix => Some(hash_mix(arg(0)?, arg(1)?)),
@@ -3254,6 +3271,8 @@ fn fs_op(op: i64, a: &str, b: &[u8]) -> (i64, Vec<u8>) {
         // `perf.measure`'s costs: the interpreter keeps no allocator
         // counters, so every count is 0.
         81 => (0, vec!["0".repeat(20); 11].join(" ").into_bytes()),
+        // The interpreter has no profilers and no diagnostics.
+        83 | 84 => (0, Vec::new()),
         // Entropy for an unseeded generator: the standard library's
         // randomly keyed hasher, over the time.
         56 => {

@@ -305,6 +305,20 @@ pub(crate) fn named_at(cx: &mut Cx, file: usize, node: &SyntaxNode, ann: AnnId) 
     }
 }
 
+/// Names the compiler reads after `@` before any annotation is known, only
+/// where they are written.
+const ALONE: &[&str] =
+    &["When", "Layout", "Align", "Unwrapped", "Differentiable", "Derivative", "Checkpoint", "MemoryBudget", "Fused"];
+
+fn refuse_part(cx: &mut Cx, file: usize, part: &SyntaxNode, name: &str) {
+    cx.error(
+        file,
+        part.text_range(),
+        format!("a composed annotation cannot list `@{name}`"),
+        Some("write it on the declaration it is for".into()),
+    );
+}
+
 /// The parts of each composed annotation are those it can bring, or others
 /// composed of them.
 fn check_composed(cx: &mut Cx) {
@@ -313,7 +327,13 @@ fn check_composed(cx: &mut Cx) {
     for (id, c) in all {
         let name = cx.hir.annotation_defs[id.0 as usize].name.clone();
         for part in &c.parts {
-            let Some(found) = part_of(cx, c.file, part) else { continue };
+            let Some(found) = part_of(cx, c.file, part) else {
+                let name = part.children().find(|n| n.kind() == PATH).map(|p| p.text().to_string().trim().to_string());
+                if let Some(name) = name.filter(|n| ALONE.contains(&n.as_str())) {
+                    refuse_part(cx, c.file, part, &name);
+                }
+                continue;
+            };
             if let Some(path) = part.children().find(|n| n.kind() == PATH) {
                 named_at(cx, c.file, &path, found);
             }
@@ -325,7 +345,7 @@ fn check_composed(cx: &mut Cx) {
                 && !is_serial(cx, found)
                 && !is_brought(cx, found)
             {
-                cx.not_yet(c.file, part.text_range(), &format!("a composed annotation that lists `@{part_name}`"));
+                refuse_part(cx, c.file, part, &part_name);
             }
         }
     }
@@ -344,6 +364,10 @@ fn is_serial(cx: &Cx, ann: AnnId) -> bool {
 /// serialization, that a composed one can list: the compiler finds them by
 /// the declaration they are on, never by the text written there.
 const BROUGHT: &[&str] = &[
+    "Data",
+    "Builder",
+    "Key",
+    "RequestHeader",
     "Component",
     "Controller",
     "Named",
@@ -380,15 +404,15 @@ const BROUGHT: &[&str] = &[
 ];
 
 /// Whether a composed annotation can bring `ann` as if it were written
-/// there: one that acts (13.6), one the program declares, or a built-in one
-/// found that way.
+/// there: one that a package declares, or a built-in one found by its
+/// declaration or by `brought`.
 fn is_brought(cx: &Cx, ann: AnnId) -> bool {
     let def = &cx.hir.annotation_defs[ann.0 as usize];
     if def.builtin {
-        return BROUGHT.contains(&def.name.as_str());
+        let name = def.name.as_str();
+        return BROUGHT.contains(&name) || crate::brought::READ.contains(&name);
     }
-    let pkg = &cx.pkgs.names[cx.pkgs.pkg_of(def.span.file)];
-    cx.applies.iter().any(|a| a.ann == ann) || !(pkg.starts_with("std.") || pkg.contains(".std."))
+    true
 }
 
 /// The built-in annotations that leave the calls of their function as they
@@ -508,10 +532,11 @@ fn compose(cx: &mut Cx, id: AnnId, owner: Annotated, target: Target, via: &Via<'
     let mut seen: Vec<AnnId> = Vec::new();
     for part in &c.parts {
         let Some(found) = part_of(cx, c.file, part) else {
-            // `@Codec` and `@EncodedAs` are read by the compiler, and are for
-            // the field itself; any other name is reported.
+            // `@Codec`, `@EncodedAs` and `@Derive` are read by the compiler,
+            // and are for the field or the type itself; any other name is
+            // reported.
             let path = part.children().find(|n| n.kind() == PATH).map(|p| p.text().to_string()).unwrap_or_default();
-            let own = matches!(path.trim(), "Codec" | "EncodedAs");
+            let own = matches!(path.trim(), "Codec" | "EncodedAs" | "Derive");
             read_use(cx, c.file, part, if own { owner } else { layer }, target, Some(via));
             continue;
         };
@@ -532,26 +557,19 @@ fn compose(cx: &mut Cx, id: AnnId, owner: Annotated, target: Target, via: &Via<'
         } else if cx.hir.is_constraint(found) {
             read_use(cx, c.file, part, layer, target, Some(via));
         } else if is_serial(cx, found) || is_brought(cx, found) {
-            let parameters =
-                matches!(owner, Annotated::Field(adt, _) if cx.hir.adts[adt.0 as usize].name.starts_with("__"));
-            if parameters && !is_serial(cx, found) {
+            // On a parameter or a result only a constraint is of the
+            // signature: the others are of the parameter itself.
+            let (mut owner, mut target) = (owner, target);
+            if let Annotated::Field(adt, index) = owner
+                && let Some(f) = crate::signatures::function(cx, adt)
+            {
                 let name = cx.hir.annotation_defs[found.0 as usize].name.clone();
-                cx.not_yet(
-                    via.file,
-                    via.range,
-                    &format!("a composed annotation that lists `@{name}`, on a parameter,"),
-                );
-                continue;
-            }
-            // The class of an `@HttpClient` trait is written from what its
-            // members say, before any annotation is read.
-            let member = matches!(owner, Annotated::Func(f)
-                if matches!(cx.hir.funcs[f.0 as usize].kind, crate::FuncKind::Trait { .. }));
-            let verb = cx.hir.annotation_defs[found.0 as usize].name.clone();
-            if member && cx.hir.annotation_defs[found.0 as usize].builtin && crate::web::is_verb(&verb) {
-                let message = format!("`@{}` brings `@{verb}`, which a member of a trait says itself", via.name);
-                cx.error(via.file, via.range, message, None);
-                continue;
+                if index >= cx.hir.funcs[f.0 as usize].params.len() {
+                    let message = format!("`@{}` lists `@{name}`, which says nothing of a result", via.name);
+                    cx.error(via.file, via.range, message, None);
+                    continue;
+                }
+                (owner, target) = (Annotated::Param(f, index), Target::Parameter);
             }
             read_use(cx, c.file, part, owner, target, Some(via));
             if twice(cx, owner, found) {
@@ -734,7 +752,7 @@ fn read_use(
         }
     };
     if names.len() == 1 && name == "Derive" && !matches!(found, Some(Item::Annotation(_))) {
-        derive(cx, file, node, owner);
+        derive(cx, file, node, owner, via);
         return None;
     }
     if names.len() == 1 && name == "EncodedAs" && !matches!(found, Some(Item::Annotation(_))) {
@@ -822,6 +840,7 @@ fn read_use(
     }
     if let Some(targets) = &def.targets
         && !targets.contains(&target)
+        && !(target == Target::Trait && targets.contains(&Target::Type))
         && !type_wrap
     {
         if let Some(v) = via {
@@ -1185,9 +1204,14 @@ fn reflect_reach(options: &SyntaxNode) -> Option<Reach> {
 }
 
 /// `@Derive(Trait, ...)` on a type (chapter 13.7).
-fn derive(cx: &mut Cx, file: usize, node: &SyntaxNode, owner: Annotated) {
+///
+/// The traits are named where it is written, which for one that a composed
+/// annotation lists is there; what is wrong for this type is said at `via`.
+fn derive(cx: &mut Cx, file: usize, node: &SyntaxNode, owner: Annotated, via: Option<&Via<'_>>) {
     let range = node.text_range();
+    let used = |at: dovy_syntax::TextRange| via.map_or((file, at), |v| (v.file, v.range));
     let Annotated::Adt(adt) = owner else {
+        let (file, range) = used(range);
         cx.error(file, range, "`@Derive` is used on a type: a value, a class or an enum".to_string(), None);
         return;
     };
@@ -1198,6 +1222,7 @@ fn derive(cx: &mut Cx, file: usize, node: &SyntaxNode, owner: Annotated) {
     for a in list.args() {
         let Some(expr) = a.expr() else { continue };
         let arange = expr.text_range();
+        let (at_file, at) = used(arange);
         // Run-time reflection (13.5): the name needs no import, and says
         // which members it reaches.
         if a.name().is_none()
@@ -1215,7 +1240,7 @@ fn derive(cx: &mut Cx, file: usize, node: &SyntaxNode, owner: Annotated) {
                     Some("write `@Derive(Reflect)` for the `pub` members, or `@Derive(Reflect(include = All))` for every member".into()),
                 ),
                 Some(_) if cx.hir.reflected.iter().any(|(a, _)| *a == adt) => {
-                    cx.error(file, arange, "`Reflect` is listed twice".to_string(), None)
+                    cx.error(at_file, at, "`Reflect` is listed twice".to_string(), None)
                 }
                 Some(reach) => cx.hir.reflected.push((adt, reach)),
             }
@@ -1231,9 +1256,9 @@ fn derive(cx: &mut Cx, file: usize, node: &SyntaxNode, owner: Annotated) {
         // yet: the type gets `static fun default()` (chapter 4.8).
         if tname == "Default" && found.is_none() {
             if cx.hir.derive_default.iter().any(|(a, _)| *a == adt) {
-                cx.error(file, arange, "`Default` is listed twice".to_string(), None);
+                cx.error(at_file, at, "`Default` is listed twice".to_string(), None);
             } else {
-                cx.hir.derive_default.push((adt, Span { file, range: arange }));
+                cx.hir.derive_default.push((adt, Span { file: at_file, range: at }));
             }
             continue;
         }
@@ -1246,10 +1271,10 @@ fn derive(cx: &mut Cx, file: usize, node: &SyntaxNode, owner: Annotated) {
             )
         {
             if cx.hir.derive_formats.iter().any(|(a, n)| *a == adt && *n == tname) {
-                cx.error(file, arange, format!("`{tname}` is listed twice"), None);
+                cx.error(at_file, at, format!("`{tname}` is listed twice"), None);
             } else {
                 if let Some(format) = crate::formats::Format::named(&tname) {
-                    let span = Span { file, range: arange };
+                    let span = Span { file: at_file, range: at };
                     cx.derived_formats.push(crate::formats::Derived { adt, format, span });
                 }
                 cx.hir.derive_formats.push((adt, tname));
@@ -1267,7 +1292,7 @@ fn derive(cx: &mut Cx, file: usize, node: &SyntaxNode, owner: Annotated) {
             continue;
         };
         if cx.hir.derives.iter().any(|d| d.adt == adt && d.trait_ == t) {
-            cx.error(file, arange, format!("`{tname}` is listed twice"), None);
+            cx.error(at_file, at, format!("`{tname}` is listed twice"), None);
             continue;
         }
         let known = [cx.hir.show_trait, cx.hir.eq_trait, cx.hir.hash_trait, cx.hir.ord_trait];
@@ -1275,7 +1300,7 @@ fn derive(cx: &mut Cx, file: usize, node: &SyntaxNode, owner: Annotated) {
             cx.not_yet(file, arange, &format!("`@Derive({tname})`"));
             continue;
         }
-        cx.hir.derives.push(crate::Derived { adt, trait_: t, span: Span { file, range: arange } });
+        cx.hir.derives.push(crate::Derived { adt, trait_: t, span: Span { file: at_file, range: at } });
     }
 }
 
@@ -1340,7 +1365,7 @@ impl Hir {
     /// computed.
     pub fn annotation_str(&self, u: &AnnotationUse, index: usize) -> Option<String> {
         let f = *u.args.get(index)?;
-        let body = self.funcs[f.0 as usize].body.as_ref()?;
+        let body = self.body_of(f)?;
         match &body.expr(body.root?).kind {
             ExprKind::Lit(Lit::Str(s)) => Some(s.clone()),
             _ => None,

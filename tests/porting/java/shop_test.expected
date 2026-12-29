@@ -1,0 +1,84 @@
+// The checks of CartTest.java, by `dovy migrate checks`: what is left to translate is in
+// comments, with its line there.
+
+test "adds up" {
+    assert cart().total == 150
+    assertNear(cart().rate(), 0.5, 1e-3)
+    assert name("a\$b") == "a\$b", "the \"name\""
+    assert cart().total > 100 and not cart().isEmpty()
+    assert not (cart().isEmpty() or false), "empty"
+    assert find("x") == null
+    assert find("A-1") != null
+    assert numbers() == [1, 2]
+    softly {
+        assert cart().lines.count == 2
+        assert cart().lines.count != 3
+    }
+    assertThat { numbers().get(9) }.fails()
+    let e = assertThat { repo(9) }.failsAs<NotFound>().actual
+    assert e.message == "no 9"
+    assertThat { repo(1) }.succeeds()
+    assert cart() is Cart
+}
+
+@Tag("lines")
+test "lines" {
+    assertThat(cart().lines).hasSize(2).extracting { it.sku }.containsExactly("A-1", "B-2")
+    assertThat(cart().lines).extracting { (it.sku, it.qty) }.contains(("A-1", 2))
+    assertThat(cart().lines).allSatisfy { assert it.qty > 0 }.filteredOn { l -> l.qty == 2 }.hasSize(1)
+    assertThat(cart().lines).allSatisfy { line ->
+        assertThat(line.sku).isNotBlank()
+        assertThat(line.qty).describedAs("quantity").isPositive()
+    }
+    assertThat(name("Dovy")).startsWith("Do").matchesPattern(Regex("[A-Z].*")).containsMatch(Regex("ov")).isEqualToIgnoringCase("DOVY")
+    assertThat(ratio()).isCloseTo(0.33, within = 0.01)
+    assertThat(find("A-1")).isNotNull().isEqualTo("A-1")
+    assertThat(["a": 1, "b": 2]).containsKey("a").containsEntry("b", 2).hasSize(2)
+    assertThat(cart()).usingRecursiveComparison().ignoringFields("id").ignoringCollectionOrder().isEqualTo(cart())
+    assertThat { repo(9) }.failsAs<NotFound>().satisfies { assertThat(it.message).isEqualTo("no 9") }.satisfies { assertThat(it.message).contains("9") }
+    assertThat { numbers().get(9) }.fails().contains("index")
+    assertThat { repo(9) }.failsAs<NotFound>().satisfies { assertThat(it.message).isEqualTo("no 9") }
+    assertThat { repo(1) }.succeeds()
+    assertThat(5s).isGreaterThan(10ms)
+    for n in numbers() {
+        assertThat(n).isBetween(1, 2)
+    }
+}
+
+test "hamcrest" {
+    assertThat(cart().total).isEqualTo(150)
+    assertThat(cart().total).describedAs("total").isGreaterThan(100).isLessThanOrEqualTo(200)
+    assertThat(numbers()).anySatisfy { assertThat(it).isGreaterThan(1) }
+    assertThat(numbers()).allSatisfy { assertThat(it).isNotEqualTo(7) }
+    assertThat(numbers()).containsExactlyInAnyOrder(2, 1)
+    assertThat(name("abc")).doesNotContain("z")
+    assertThat(find("x")).isNull()
+    assertThat(ratio()).isCloseTo(0.33, within = 0.01)
+}
+
+@Softly
+test "gathered" {
+    assertThat(cart().total).isEqualTo(150)
+    assertThat(name("a")).isEqualTo("a")
+    softly {
+        assertThat(1).isOdd()
+        assertThat(if cart().total > 1 then "yes" else "no").isEqualTo("yes")
+    }
+}
+
+test "WhenEmpty hasNoLines" {
+    assertThat(Cart([]).lines).isEmpty()
+}
+
+// The checks of TruthTest.java, by `dovy migrate checks`: what is left to translate is in
+// comments, with its line there.
+
+test "lists" {
+    assertThat(numbers()).containsExactly(1, 2)
+    assertThat(numbers()).containsExactlyInAnyOrder(2, 1)
+    assertThat(numbers()).doesNotContain(4, 5)
+    assertThat(ratio()).isCloseTo(0.33, within = 0.01)
+    assertThat(cart().total).describedAs("the total").isGreaterThanOrEqualTo(100)
+    assert cart().total == 150, "message first"
+    assert cart().total > 1, "message first"
+}

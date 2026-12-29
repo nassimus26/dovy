@@ -6,7 +6,7 @@
 // (LLVM promotes the scalars to registers), every check MIR asks for, and
 // each failure passed to the handler MIR names or out of the function.
 
-import mir.{isComparison, Abi, Lane, BinOp, Callee, Const, CType, Foreign, Function, Inline, Loc, MTy, Num, Operand, Place, Rvalue, Stmt, Terminator, TrapKind, UnOp, LIST_ELEMS, LIST_LEN, VTABLE_HEADER_WORDS, PROVED, localPlace, numTy, runtimeRaises, runtimeSignature, sizeClass, laneSize}
+import mir.{isComparison, Abi, Lane, BinOp, Callee, Const, CType, Foreign, Function, Inline, Loc, MTy, Num, Operand, Place, Rvalue, Stmt, Terminator, TrapKind, UnOp, LIST_ELEMS, LIST_LEN, VTABLE_HEADER_WORDS, PROVED, localPlace, textOf, numTy, runtimeRaises, runtimeSignature, sizeClass, laneSize}
 
 // A value: its text and its LLVM type.
 internal value V(pub text: String, pub ty: String)
@@ -19,9 +19,11 @@ const INT_MIN = -9223372036854775807 - 1
 
 // Which `Int` locals of `func` are never negative: every value they are
 // given is a constant that is not negative, a list's count, another such
-// local, or the checked sum, product, quotient or remainder of two such
-// values. The backend states it after each such operation, which lets
-// LLVM drop overflow checks on what is computed from them.
+// local, a narrower unsigned number, the checked sum, product or quotient
+// of two such values, or the remainder or right shift of one. The backend
+// states it after each such operation, which lets LLVM drop overflow
+// checks on what is computed from them, and divide without looking at the
+// sign.
 fun nonNegative(func: Function): List<Bool> {
     var ok: List<Bool> = []
     for t in func.locals {
@@ -102,7 +104,17 @@ fun nonNegative(func: Function): List<Bool> {
                         if l >= 0 and ok[l] {
                             let keeps = match rv {
                                 Rvalue.Use(a)                -> keepsValue(a, ok, lists)
-                                Rvalue.Bin(op, num, a, c, _) -> isInt64(num) and (op == BinOp.Add or op == BinOp.Mul or op == BinOp.Div or op == BinOp.Rem) and keepsValue(a, ok, lists) and keepsValue(c, ok, lists)
+                                Rvalue.Bin(op, num, a, c, _) -> isInt64(num) and match op {
+                                    BinOp.Add | BinOp.Mul | BinOp.Div -> keepsValue(a, ok, lists) and keepsValue(c, ok, lists)
+                                    // Of the dividend's sign, whatever the divisor's.
+                                    BinOp.Rem | BinOp.Shr             -> keepsValue(a, ok, lists)
+                                    BinOp.And                         -> keepsValue(a, ok, lists) or keepsValue(c, ok, lists)
+                                    else                              -> false
+                                }
+                                Rvalue.Cast(from, _, _, _)   -> match from {
+                                    Num.Int(bits, signed) -> not signed and bits < 64
+                                    else                  -> false
+                                }
                                 else                         -> false
                             }
                             if not keeps {
@@ -212,6 +224,8 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
     var next: Int = 0
     // The handler of failures the statement being generated raises.
     var unwind: Int? = null
+    // The place in the source of the statement being generated.
+    var at: Loc = func.loc
     // The hidden parameter an aggregate result is written through.
     var sret: String? = null
     // The label of the block being generated.
@@ -297,6 +311,7 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
         if loc.line != 0 {
             let scope = if loc.file == func.loc.file then sp else m.fileScope(sp, loc.file)
             dbg = m.loc(scope, loc.line, loc.col)
+            at = loc
         }
     }
 
@@ -784,14 +799,36 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
         let ok = label()
         termLine("br i1 $failed, label %$bad, label %$ok, !prof !${m.unlikely}")
         start(bad)
+        passed(failure)
         raise(failure)
         start(ok)
+    }
+
+    // WebAssembly has no stack to walk: a failure collects its trace (20.4)
+    // on its way out, each function it passes through adding where it
+    // called. The prelude's code and glue add nothing.
+    fun passed(failure: String) {
+        if m.arch != Arch.Wasm32 or func.abi != Abi.Dovy or at.file >= m.program.files.count {
+            return
+        }
+        let display = m.program.files[at.file].display
+        if textOf(display) == "<prelude>" {
+            return
+        }
+        let path = m.text(".file${at.file}", display)
+        let name = m.text(".name$index", func.name)
+        m.runtime("dovy_rt_passed", ["ptr", "ptr", "ptr", "i32"], null, true)
+        emit("call void @dovy_rt_passed(ptr $failure, ptr $name, ptr $path, i32 ${at.line}) #2")
     }
 
     // What the runtime needs to make a failure: the site, then this
     // frame's frame pointer and this function's index, for the trace.
     fun siteArgs(site: Int): String {
         let len = (m.program.data[site].byteCount - 1) / 2
+        if m.arch == Arch.Wasm32 {
+            // No frame to start from, but the name of the function.
+            return "ptr ${m.dataName(site)}, i64 $len, ptr ${m.text(".name$index", func.name)}, i32 0"
+        }
         let fp = ins("call ptr @llvm.frameaddress.p0(i32 0)")
         // A quick part the build cache keeps reads the index from the
         // table object, where the function is today.
@@ -1152,7 +1189,7 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
             }
             return
         }
-        let helper = m.counting(symbol) ?? m.reserving(symbol)
+        let helper = m.counting(symbol) ?? m.reserving(symbol) ?? m.epoch(symbol)
         if helper != null {
             emit("call void $helper($text)")
             return
@@ -1286,7 +1323,10 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
                 target = symHex(c.symbol)
             }
         }
-        let call = "call $fnTy $target(${joined(values, ", ")})"
+        // `wasm.dovy` gives a C function addresses, and this call names
+        // none.
+        let cCall = if m.arch == Arch.Wasm32 and target.startsWith("%") then C_CALL else ""
+        let call = "call $fnTy $target(${joined(values, ", ")})$cCall"
         if retTy == "void" {
             emit(call)
             return Ok(())
@@ -1335,6 +1375,9 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
                 let vb = operand(b)
                 let ca = coerce(va, t)
                 let cb = coerce(vb, t)
+                if op == BinOp.Rem and isInt64(num) and self.neverNegative(a) {
+                    return self.remainder(ca.text, cb.text, self.neverNegative(b), site)
+                }
                 return binary(op, num, ca.text, cb.text, site)
             }
             Rvalue.Offset(a, b, k)             -> {
@@ -1477,6 +1520,28 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
     }
 
     fun bool8(cond: String): V = V(ins("zext i1 $cond to i8"), "i8")
+
+    // Whether the `Int` operand `o` is known not to be negative.
+    fun neverNegative(o: Operand): Bool = match o {
+        Operand.Const(Const.Int(v, _)) -> v >= 0
+        Operand.Copy(p)                -> not p.deref and p.offset == 0 and nonNeg[p.local]
+        else                           -> false
+    }
+
+    // `a % b` when `a` is not negative: the remainder of `b`'s magnitude,
+    // with no look at the sign of `a`. `known` when `b` is not negative
+    // either.
+    fun remainder(a: String, b: String, known: Bool, site: Int): V {
+        let zero = ins("icmp eq i64 $b, 0")
+        check(zero, TrapKind.DivideByZero, site)
+        if known {
+            return V(ins("urem i64 $a, $b"), "i64")
+        }
+        let below = ins("icmp slt i64 $b, 0")
+        let turned = ins("sub i64 0, $b")
+        let d = ins("select i1 $below, i64 $turned, i64 $b")
+        return V(ins("urem i64 $a, $d"), "i64")
+    }
 
     fun binary(op: BinOp, num: Num, a: String, b: String, site: Int): V {
         let t = ty(numTy(num))

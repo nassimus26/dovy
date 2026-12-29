@@ -212,7 +212,13 @@ extend FnLower {
     // A float literal, whose text the checker keeps: the constant of its
     // type, a half as the bits it rounds to.
     internal fun floatLit(text: String, t: Type, m: MTy): Val {
-        let v = text.replace("_", "").toFloat() ?? return unported("the float literal `$text`")
+        // A constant's value may be none of the numbers a literal writes.
+        let v = match text {
+            "inf" -> 1.0 / 0.0
+            "-inf" -> -1.0 / 0.0
+            "NaN" -> 0.0 / 0.0
+            _ -> text.replace("_", "").toFloat() ?? return unported("the float literal `$text`")
+        }
         if m == MTy.F32 {
             // As a conversion rounds, with an infinity past the range.
             let big = 340282356779733661637539395458142568447.0

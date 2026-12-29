@@ -46,6 +46,16 @@ pub enum MigrateAction {
         #[arg(last = true)]
         args: Vec<String>,
     },
+    /// Write the checks of Java tests (JUnit, AssertJ, Hamcrest, Truth) in
+    /// Dovy, call for call; what has no plain form stays as comments (19.13).
+    Checks {
+        /// The Java files.
+        #[arg(required = true)]
+        paths: Vec<PathBuf>,
+        /// The Dovy file to write, instead of standard output.
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
 }
 
 /// The Python kit: its path in the kit, and its text.
@@ -172,6 +182,20 @@ Rules for a translation:
 
 pub fn run(action: &MigrateAction) -> Result<(), String> {
     match action {
+        MigrateAction::Checks { paths, out } => {
+            let mut files = Vec::new();
+            for p in paths {
+                let text = std::fs::read_to_string(p).map_err(|e| format!("cannot read {}: {e}", p.display()))?;
+                files.push((p.display().to_string(), text));
+            }
+            let (text, summary) = crate::javachecks::translated(&files);
+            match out {
+                Some(p) => std::fs::write(p, text).map_err(|e| format!("cannot write {}: {e}", p.display()))?,
+                None => print!("{text}"),
+            }
+            eprintln!("{summary}");
+            Ok(())
+        }
         MigrateAction::Kit { from, out } => {
             let files = kit(from)?;
             let out = out.clone().unwrap_or_else(|| PathBuf::from(format!("dovy-kit-{}", from.to_lowercase())));

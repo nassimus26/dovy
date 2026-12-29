@@ -139,9 +139,9 @@ Viewport3D(mesh, camera, label = "Engine block", modifier = Modifier.fill())</co
 <ul>
 <li><strong>On a window a GPU draws</strong> (Vulkan on Linux, Direct3D 12 on Windows, Metal on macOS and iOS, which set <code>Window.gpuDrawn</code>), the mesh goes into the display list as a 3D scene, <code>Op.Scene</code>…<details class="more"><summary>Read more</summary>
 <p>…its vertices, one mesh per material, its edges when they are drawn, its textures, the camera's matrices, the lights and the environment.</p>
-<p>Vulkan draws it with its scene pipeline: a depth buffer of its own, per-pixel shading, two samples per pixel side averaged down, so faces that cut through each other show as they should.</p>
-<p>Back ends without a scene pipeline yet (Metal, Direct3D 12, the web) draw Dovy-UI's reference rasterizer's image of the same scene, which follows the same rules.</p>
-<p>The vertices go to the GPU once and stay there while the mesh is unchanged; turning the camera sends only the matrices. Meshes larger than <code>maxTriangles</code> (20,000) are simplified first. Points (<code>DrawMode.Points</code>) still go in as small squares sorted from far to near.</p>
+<p>The GPU draws it with a depth buffer of its own, per-pixel shading, two samples per pixel side averaged down, so faces that cut through each other show as they should.</p>
+<p>The web draws Dovy-UI's reference rasterizer's image of the same scene, which follows the same rules. The vertices go to the GPU once and stay there while the mesh is unchanged; turning the camera sends only the matrices.</p>
+<p>Meshes larger than <code>maxTriangles</code> (20,000) are simplified first. Points (<code>DrawMode.Points</code>) still go in as small squares sorted from far to near.</p>
 </details></li>
 <li><strong>Elsewhere</strong> (the CPU rasterizer of Dovy-UI, headless tests, a machine with no GPU), Dovy-3D's own rasterizer draws the mesh with a depth buffer and per-pixel shading into a picture, kept until the mesh, the camera, the options or the size change.</li>
 </ul>

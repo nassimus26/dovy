@@ -218,6 +218,10 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
     // The element at `index`, one number per dimension.
     pub fun at(index: List<Int>): T = data[offset(index)]
 
+    // `t[i]`: row `i` of the first axis, with one dimension less; `t[-1]` is
+    // the last. A view.
+    pub fun get(i: Int): Tensor<T> = row(if i < 0 and rank > 0 { dims[0] + i } else { i })
+
     // The only element of a tensor of one element.
     pub fun item(): T {
         if count != 1 {
@@ -292,7 +296,7 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
             unsafe {
                 let xh = __bufferHold(x) ?? fail("an empty view")
                 let oh = __bufferHold(shared) ?? fail("an empty view")
-                let plan = malloc(u64((3 + 2 * GATHER_AXES) * 8)) ?? fail("out of memory")
+                let plan = malloc(cSize((3 + 2 * GATHER_AXES) * 8)) ?? fail("out of memory")
                 setPtr(plan, 0, oh)
                 setPtr(plan, 1, xh.offset(start * 4))
                 setSlot(plan, 2, r)
@@ -1912,7 +1916,7 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
                     for o in 0..<outer {
                         let block = xh.offset((start + o * n * inner) * 4)
                         let row = oh.offset(o * inner * 4)
-                        _ = memcpy(row, block, u64(inner * 4))
+                        _ = memcpy(row, block, cSize(inner * 4))
                         addRowsAt(row.cast<f32>(), block.offset(inner * 4).cast<f32>(), inner, n - 1, inner)
                     }
                     __bufferRelease(oh)
@@ -2996,7 +3000,7 @@ unsafe fun shareElements(op: Int, out: Ptr<u8>, x: Ptr<u8>, y: Ptr<u8>, count: I
     }
     let parts = (count + per - 1) / per
     unsafe {
-        let plan = malloc(u64(ELEMENT_SLOTS * 8)) ?? fail("out of memory")
+        let plan = malloc(cSize(ELEMENT_SLOTS * 8)) ?? fail("out of memory")
         setSlot(plan, 0, op)
         setPtr(plan, 1, out)
         setPtr(plan, 2, x)
@@ -3046,7 +3050,7 @@ unsafe fun gatherAt(plan: Ptr<u8>, r: Int, axis: Int, out: Ptr<f32>, x: Ptr<f32>
         let step = slot(plan, 3 + r + axis)
         if axis == r - 1 {
             if step == 1 {
-                _ = memcpy(out.cast<u8>(), x.cast<u8>(), u64(size * 4))
+                _ = memcpy(out.cast<u8>(), x.cast<u8>(), cSize(size * 4))
             } else {
                 for j in 0..<size {
                     out.offset(j).write(x.offset(j * step).read())
@@ -3081,7 +3085,7 @@ unsafe fun runsInto(what: Int, c: Ptr<u8>, b: Ptr<u8>, v: Ptr<u8>, count: Int, p
     }
     let parts = (count + per - 1) / per
     unsafe {
-        let plan = malloc(u64(RUN_SLOTS * 8)) ?? fail("out of memory")
+        let plan = malloc(cSize(RUN_SLOTS * 8)) ?? fail("out of memory")
         setSlot(plan, 0, what)
         setPtr(plan, 1, c)
         setPtr(plan, 2, b)
@@ -3141,7 +3145,7 @@ fun runPart(arg: Ptr<Unit>?, i: Int) {
             let w = if inner - at < width { inner - at } else { width }
             let out = c.offset(o * inner + at)
             let x = b.offset(o * rows * inner + at)
-            _ = memcpy(out.cast<u8>(), x.cast<u8>(), u64(w * 4))
+            _ = memcpy(out.cast<u8>(), x.cast<u8>(), cSize(w * 4))
             addRowsAt(out, x.offset(inner), inner, rows - 1, w)
         }
     }
@@ -3315,7 +3319,7 @@ fun spreadInto(
             __bufferRelease(xh)
             return
         }
-        let plan = malloc(u64(SPREAD_SLOTS * 8)) ?? fail("out of memory")
+        let plan = malloc(cSize(SPREAD_SLOTS * 8)) ?? fail("out of memory")
         setSlot(plan, 0, op)
         setPtr(plan, 1, oh)
         setPtr(plan, 2, xh.offset(xf * 4))
@@ -3369,7 +3373,7 @@ fun tableInto(op: Int, out: inout List<f32>, x: List<f32>, xs: List<Int>, y: Lis
         let oh = __bufferHold(out) ?? fail("an empty run")
         let xt = __bufferHold(xs) ?? fail("an empty run")
         let yt = __bufferHold(ys) ?? fail("an empty run")
-        let plan = malloc(u64(SPREAD_SLOTS * 8)) ?? fail("out of memory")
+        let plan = malloc(cSize(SPREAD_SLOTS * 8)) ?? fail("out of memory")
         setSlot(plan, 0, op)
         setPtr(plan, 1, oh)
         setPtr(plan, 2, xh)
@@ -3534,10 +3538,10 @@ fun elementPart(arg: Ptr<Unit>?, i: Int) {
             let o = slotPtr(p, 1).offset(from * rowBytes)
             if slot(p, 8) != 0 {
                 for r in 0..<len {
-                    _ = memcpy(o.offset(r * rowBytes), slotPtr(p, 2), u64(rowBytes))
+                    _ = memcpy(o.offset(r * rowBytes), slotPtr(p, 2), cSize(rowBytes))
                 }
             } else {
-                _ = memset(o, 0, u64(len * rowBytes))
+                _ = memset(o, 0, cSize(len * rowBytes))
             }
         } else if op >= ELEMENT_COMBINE {
             combineAt(op - ELEMENT_COMBINE, out.offset(from), x.offset(from), y.offset(from), len)
@@ -4216,7 +4220,7 @@ fun addView(c: inout List<f32>, co: Int, d: List<Int>, b: List<f32>, bo: Int, sb
         let ch = __bufferHold(c) ?? fail("an empty run")
         let bh = __bufferHold(b) ?? fail("an empty view")
         let sh = __bufferHold(starts) ?? fail("an empty view")
-        let plan = malloc(u64(VIEW_SLOTS * 8)) ?? fail("out of memory")
+        let plan = malloc(cSize(VIEW_SLOTS * 8)) ?? fail("out of memory")
         setPtr(plan, 0, ch.offset(co * 4))
         setPtr(plan, 1, bh)
         setPtr(plan, 2, sh)
@@ -4586,7 +4590,7 @@ fun dots32(a: List<f32>, ao: Int, aRow: Int, b: List<f32>, bo: Int, bColumn: Int
             }
             dotsPart(pa, aRow, pb, bColumn, pc, n, m, k, n)
         } else {
-            let plan = malloc(u64(10 * 8)) ?? fail("out of memory")
+            let plan = malloc(cSize(10 * 8)) ?? fail("out of memory")
             setSlot(plan, 9, if clear { 1 } else { 0 })
             setPtr(plan, 0, pa.cast<u8>())
             setPtr(plan, 1, pb.cast<u8>())
@@ -4669,7 +4673,7 @@ unsafe fun dotsPart(a: Ptr<f32>, aRow: Int, b: Ptr<f32>, bColumn: Int, c: Ptr<f3
             }
             return
         }
-        let part = (malloc(u64(m * 12 * 4)) ?? fail("out of memory")).cast<f32>()
+        let part = (malloc(cSize(m * 12 * 4)) ?? fail("out of memory")).cast<f32>()
         var j = 0
         while j < n {
             let width = if n - j < 12 { n - j } else { 12 }
@@ -6194,7 +6198,7 @@ unsafe fun gemmBlocks<T: Add + Sub + Mul + Div, N: Int, R: Int>(
         let bh = __bufferHold(b) ?? fail("an empty operand")
         let held = __bufferHold(buffer) ?? fail("an empty panel")
         let base = held.offset((64 - held.address % 64) % 64)
-        let plan = malloc(u64(PLAN_SLOTS * 8)) ?? fail("out of memory")
+        let plan = malloc(cSize(PLAN_SLOTS * 8)) ?? fail("out of memory")
         setSlot(plan, 0, kind)
         setPtr(plan, 2, ah)
         setSlot(plan, 3, ao)
@@ -6549,7 +6553,7 @@ unsafe fun stackBlocks<T: Add + Sub + Mul + Div, N: Int, R: Int>(
         let bh = __bufferHold(b) ?? fail("an empty operand")
         let held = __bufferHold(buffer) ?? fail("an empty panel")
         let base = held.offset((64 - held.address % 64) % 64)
-        let plan = malloc(u64(PLAN_SLOTS * 8 + stacks * 40)) ?? fail("out of memory")
+        let plan = malloc(cSize(PLAN_SLOTS * 8 + stacks * 40)) ?? fail("out of memory")
         let table = plan.offset(PLAN_SLOTS * 8)
         for st in 0..<stacks {
             table.offset(st * 40).cast<i64>().write(aStarts[st])
@@ -6647,7 +6651,7 @@ unsafe fun splitProduct<T: Add + Sub + Mul + Div>(
             let to = c.offset(r * ldc * size)
             var first = 0
             if not load {
-                _ = memcpy(to, row ?? sums.offset(r * n * size), u64(n * size))
+                _ = memcpy(to, row ?? sums.offset(r * n * size), cSize(n * size))
                 first = if row != null { 0 } else { 1 }
             }
             for p in first..<SPLIT_PARTS {
@@ -6738,6 +6742,9 @@ unsafe fun dovy_rt_parallel(body: @Convention(C) (Ptr<Unit>?, Int) -> Unit, arg:
 
 @Foreign
 internal unsafe fun malloc(n: c.Size): Ptr<u8>?
+
+// `n` as C counts bytes: 32 bits where an address has 32.
+internal fun cSize(n: Int): c.Size = c.Size(n)
 
 @Foreign
 internal unsafe fun free(p: Ptr<u8>?)
@@ -7666,7 +7673,7 @@ fun smallStack(a: List<f32>, aStart: Int, aSteps: List<Int>, b: List<f32>, bStar
         let bh = __bufferHold(b) ?? fail("an empty operand")
         let ch = __bufferHold(c) ?? fail("an empty product")
         let sh = __bufferHold(starts) ?? fail("an empty batch")
-        let plan = malloc(u64(STACK_SLOTS * 8)) ?? fail("out of memory")
+        let plan = malloc(cSize(STACK_SLOTS * 8)) ?? fail("out of memory")
         setPtr(plan, 0, ah)
         setPtr(plan, 1, bh)
         setPtr(plan, 2, ch)
@@ -8782,7 +8789,7 @@ pub fun f32Bytes(t: Tensor<f32>): Bytes {
     unsafe {
         let src = __bufferHold(from) ?? fail("an empty tensor")
         let dst = __bufferHold(out) ?? fail("an empty tensor")
-        _ = memcpy(dst, src.offset(at * 4), u64(n * 4))
+        _ = memcpy(dst, src.offset(at * 4), cSize(n * 4))
         __bufferRelease(dst)
         __bufferRelease(src)
     }
@@ -8807,7 +8814,7 @@ pub fun f32FromBytes(bytes: Bytes, at: Int, shape: List<Int>): Tensor<f32> {
         unsafe {
             let src = __bufferHold(from) ?? fail("no bytes")
             let dst = __bufferHold(values) ?? fail("no numbers")
-            _ = memcpy(dst, src.offset(at), u64(n * 4))
+            _ = memcpy(dst, src.offset(at), cSize(n * 4))
             __bufferRelease(dst)
             __bufferRelease(src)
         }
@@ -8885,7 +8892,7 @@ unsafe fun writeRun<T>(base: Ptr<u8>, at: Int, part: List<T>, from: Int, n: Int,
     }
     unsafe {
         let src = __bufferHold(part) ?? fail("an empty part")
-        _ = memcpy(base.offset(at * size), src.offset(from * size), u64(n * size))
+        _ = memcpy(base.offset(at * size), src.offset(from * size), cSize(n * size))
         __bufferRelease(src)
     }
 }

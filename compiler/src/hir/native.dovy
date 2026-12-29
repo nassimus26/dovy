@@ -8,7 +8,8 @@
 // is a list of `<package>=only` and `<package>=false`, `*` standing for
 // every package. `native = "slugs"`, a dependency whose `[provides]` names
 // the package, is `<package>=slugs:<module>:<facade>`, the facade as the
-// project imports it.
+// project imports it. `native = "tensor"` on `numpy`, a package of
+// `NATIVE_ASKED`, is `numpy=tensor`.
 
 // A Python package Dovy replaces: its name on PyPI, the module it is
 // imported as, the library that replaces it, and the facade.
@@ -27,6 +28,15 @@ lazy let NATIVE: List<Native> = [
     Native("hmac", "hmac", "crypto", "crypto.compat.hmac"),
     Native("secrets", "secrets", "crypto", "crypto.compat.secrets"),
     Native("base64", "base64", "Bytes", "encoding.compat.base64"),
+]
+
+// The packages of Python that a library of Dovy's own replaces only when
+// the project says so, `numpy = { native = "tensor" }`: a program that
+// uses more of them than the facade has would change where its values
+// live.
+lazy let NATIVE_ASKED: List<Native> = [
+    Native("numpy", "numpy", "tensor", "tensor.compat.numpy"),
+    Native("torch", "torch", "ml", "ml.compat.torch"),
 ]
 
 // Dovy's typed bindings of Python packages (15.3): the package, the module
@@ -93,7 +103,8 @@ pub fun nativePackage(name: String, choices: List<String>): Native? {
     return null
 }
 
-// What the project's dependencies provide, by its choice, then Dovy's own.
+// What the project's dependencies provide, by its choice, what it asks for
+// of `NATIVE_ASKED`, then what replaces a package by itself.
 fun nativeAll(choices: List<String>): List<Native> {
     var out: List<Native> = []
     for c in choices {
@@ -103,6 +114,7 @@ fun nativeAll(choices: List<String>): List<Native> {
             out.add(Native(at[0], parts[1], at[1], parts[2], true))
         }
     }
+    out.addAll(NATIVE_ASKED.filter { n -> nativeAsked(choices, n) })
     if out.isEmpty {
         return NATIVE
     }
@@ -110,11 +122,18 @@ fun nativeAll(choices: List<String>): List<Native> {
     return out
 }
 
+// The library that replaces the package `name` of PyPI, given normalized,
+// when it is asked for.
+pub fun nativeOffered(name: String): String? = NATIVE_ASKED.find({ n -> n.package == name })?.library
+
+// Whether the project names the library of `n` for its package.
+fun nativeAsked(choices: List<String>, n: Native): Bool = choices.contains("${n.package}=${n.library}")
+
 // Whether a project refuses `n`'s Python package.
 pub fun nativeOnly(choices: List<String>, n: Native): Bool = choices.contains("${n.package}=only") or choices.contains("*=only")
 
 // Whether a project keeps `n`'s Python package everywhere.
-pub fun nativeKept(choices: List<String>, n: Native): Bool = not n.provided and not nativeOnly(choices, n) and (choices.contains("${n.package}=false") or choices.contains("*=false"))
+pub fun nativeKept(choices: List<String>, n: Native): Bool = not n.provided and not nativeAsked(choices, n) and not nativeOnly(choices, n) and (choices.contains("${n.package}=false") or choices.contains("*=false"))
 
 // `max_iter` as `maxIter`: a name of Python in Dovy's shape. A `_` that
 // starts or ends it stays.
@@ -155,7 +174,7 @@ pub fun nativeDeclared(text: String): List<String> {
         if words.count > 1 and words[1] == "shared" {
             k = 2
         }
-        if words.count > k + 1 and ["fun", "class", "value", "enum", "trait", "const"].contains(words[k]) {
+        if words.count > k + 1 and ["fun", "class", "value", "enum", "trait", "const", "type"].contains(words[k]) {
             out.add(nativeWord(words[k + 1], 0))
         }
     }

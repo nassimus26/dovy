@@ -41,7 +41,11 @@ const PASSIVE: List<String> = [
 // The built-in annotations, besides constraints and those of
 // serialization, that a composed one can list: the compiler finds them by
 // the declaration they are on, never by the text written there.
-const BROUGHT: List<String> = ["Component", "Controller", "Named", "Order", "Primary", "Init", "Destroy", "Provides", "Get", "Post", "Put", "Patch", "Delete", "Produces", "GraphQL", "Mutation", "Subscription", "Field", "Batch", "Transactional", "Deprecated", "Experimental", "MustUse", "MustConsume", "NoAlloc", "NoCopy", "NoCount", "NoFail", "NoSuspend", "Inline", "NoInline", "Cold", "Hot"]
+const BROUGHT: List<String> = ["Data", "Builder", "Key", "RequestHeader", "Component", "Controller", "Named", "Order", "Primary", "Init", "Destroy", "Provides", "Get", "Post", "Put", "Patch", "Delete", "Produces", "GraphQL", "Mutation", "Subscription", "Field", "Batch", "Transactional", "Deprecated", "Experimental", "MustUse", "MustConsume", "NoAlloc", "NoCopy", "NoCount", "NoFail", "NoSuspend", "Inline", "NoInline", "Cold", "Hot"]
+
+// Names the compiler reads after `@` before any annotation is known, only
+// where they are written.
+const ALONE: List<String> = ["When", "Layout", "Align", "Unwrapped", "Differentiable", "Derivative", "Checkpoint", "MemoryBudget", "Fused"]
 
 pub fun placeIndex(field: Int, place: Int): Int = field + place * 65536
 pub fun placeField(index: Int): Int = index % 65536
@@ -157,7 +161,7 @@ fun describeTarget(target: String): String = match target {
 }
 
 // The kinds of declaration `annotation Name on Kind` may list.
-internal const TARGETS: List<String> = ["Type", "Function", "Field", "Parameter", "Variant", "Property", "Constant", "Import", "TypeArgument", "Fact"]
+internal const TARGETS: List<String> = ["Type", "Trait", "Function", "Field", "Parameter", "Variant", "Property", "Constant", "Import", "TypeArgument", "Fact"]
 
 // A declaration with annotations, kept until every name is known.
 // `uses` are the annotations themselves for a type argument, whose `node`
@@ -343,12 +347,17 @@ extend Collector {
             for part in c.parts {
                 let found = partOf(c.file, c.tree, part)
                 if found < 0 {
+                    let path = c.tree.child(part, Kind.PATH)
+                    let name = if path >= 0 then c.tree.textOf(path).trim() else ""
+                    if ALONE.contains(name) {
+                        problem(c.file, c.tree, part, "a composed annotation cannot list `@$name`", "write it on the declaration it is for")
+                    }
                     continue
                 }
                 if found == id or lists(found, id, 0) {
                     problem(c.file, c.tree, part, "`@${program.annotationDefs[id].name}` lists itself")
                 } else if not self.isConstraint(found) and not composed.containsKey(found) and not isSerial(found) and not isBrought(found) {
-                    problem(c.file, c.tree, part, "a composed annotation that lists `@${program.annotationDefs[found].name}` is not compiled yet")
+                    problem(c.file, c.tree, part, "a composed annotation cannot list `@${program.annotationDefs[found].name}`", "write it on the declaration it is for")
                 }
             }
         }
@@ -362,14 +371,14 @@ extend Collector {
     }
 
     // Whether a composed annotation can bring `ann` as if it were written
-    // there: one that acts (13.6), one the program declares, or a built-in
-    // one found that way.
+    // there: one that a package declares, or a built-in one found by its
+    // declaration or by `withBrought`.
     internal fun isBrought(ann: Int): Bool {
         let def = program.annotationDefs[ann]
         if def.builtin {
-            return BROUGHT.contains(def.name)
+            return BROUGHT.contains(def.name) or READ.contains(def.name)
         }
-        return applies.any { a -> a.ann == ann } or not def.std
+        return true
     }
 
     // Whether every annotation written on the function `decl` leaves its
@@ -448,11 +457,12 @@ extend Collector {
         for part in c.parts {
             let found = partOf(c.file, c.tree, part)
             if found < 0 {
-                // `@Codec` and `@EncodedAs` are read by the compiler, and are
-                // for the field itself; any other name is reported.
+                // `@Codec`, `@EncodedAs` and `@Derive` are read by the
+                // compiler, and are for the field or the type itself; any
+                // other name is reported.
                 let path = c.tree.child(part, Kind.PATH)
                 let named = if path >= 0 then c.tree.textOf(path).trim() else ""
-                let own = named == "Codec" or named == "EncodedAs"
+                let own = named == "Codec" or named == "EncodedAs" or named == "Derive"
                 let _ = readUse(c.file, c.tree, part, if own then on else inner, id, if own then index else into, target, via)
                 continue
             }
@@ -470,15 +480,19 @@ extend Collector {
             } else if self.isConstraint(found) {
                 let _ = readUse(c.file, c.tree, part, inner, id, into, target, via)
             } else if isSerial(found) or isBrought(found) {
-                if on == ON_FIELD and not isSerial(found) and program.adts[id].name.startsWith("__") {
-                    problem(via.at.file, via.at.tree, via.at.node, "a composed annotation that lists `@${program.annotationDefs[found].name}`, on a parameter, is not compiled yet")
-                    continue
-                }
-                // The class of an `@HttpClient` trait is written from what
-                // its members say, before any annotation is read.
-                let listed = program.annotationDefs[found]
-                if on == ON_FUNC and program.funcs[id].kind == FuncKind.Member and listed.builtin and ROUTE_VERBS.contains(listed.name) {
-                    problem(via.at.file, via.at.tree, via.at.node, "`@${via.name}` brings `@${listed.name}`, which a member of a trait says itself")
+                // On a parameter or a result only a constraint is of the
+                // signature: the others are of the parameter itself.
+                let f = if on == ON_FIELD then self.functionOf(id) else -1
+                if f >= 0 {
+                    let name = program.annotationDefs[found].name
+                    if index >= program.funcs[f].params.count {
+                        problem(via.at.file, via.at.tree, via.at.node, "`@${via.name}` lists `@$name`, which says nothing of a result")
+                        continue
+                    }
+                    let _ = readUse(c.file, c.tree, part, ON_PARAM, f, index, "Parameter", via)
+                    if twice(found, ON_PARAM, f, index) {
+                        problem(via.at.file, via.at.tree, via.at.node, "`@$name` is written twice here")
+                    }
                     continue
                 }
                 let _ = readUse(c.file, c.tree, part, on, id, index, target, via)
@@ -640,7 +654,7 @@ extend Collector {
         let got = found
         let isAnnotation = got != null and got.kind == ANNOTATION
         if names.count == 1 and name == "Derive" and not isAnnotation {
-            derive(file, tree, node, on, id)
+            derive(file, tree, node, on, id, via)
             return -1
         }
         if names.count == 1 and name == "EncodedAs" and not isAnnotation {
@@ -711,7 +725,7 @@ extend Collector {
             problem(file, tree, node, "`@ReportAs` is written on the declaration of a composed annotation", "`@ReportAs(\"...\") annotation Name = [...]`")
             return -1
         }
-        if def.limited and not def.targets.contains(target) and not typeWrap {
+        if def.limited and not def.targets.contains(target) and not (target == "Trait" and def.targets.contains("Type")) and not typeWrap {
             let what = describeTarget(target)
             if via != null {
                 problem(via.at.file, via.at.tree, via.at.node, "`@${via.name}` is not used on $what: it lists `@$name`")
@@ -1043,11 +1057,14 @@ extend Collector {
         return name >= 0 and tree.kinds[name] == Kind.PATH_EXPR and tree.textOf(name) == "Reflect" and lookup(file, "Reflect") == null
     }
 
-    // `@Derive(Trait, ...)` on a type.
-    fun derive(file: Int, tree: Tree, node: Int, on: Int, adt: Int) {
+    // `@Derive(Trait, ...)` on a type. The traits are named where it is
+    // written, which for one that a composed annotation lists is there;
+    // what is wrong for this type is said at `via`.
+    fun derive(file: Int, tree: Tree, node: Int, on: Int, adt: Int, via: Via?) {
         let list = tree.child(node, Kind.ARG_LIST)
         if on != ON_ADT {
-            problem(file, tree, node, "`@Derive` is used on a type: a value, a class or an enum")
+            let used = via?.at ?? Spot(file, tree, node)
+            problem(used.file, used.tree, used.node, "`@Derive` is used on a type: a value, a class or an enum")
             return
         }
         if list < 0 {
@@ -1068,6 +1085,7 @@ extend Collector {
             if expr < 0 {
                 continue
             }
+            let used = via?.at ?? Spot(file, tree, expr)
             // Run-time reflection (13.5): the name needs no import, and says
             // which members it reaches.
             if tree.child(a, Kind.NAME) < 0 and self.isReflect(file, tree, expr) {
@@ -1075,7 +1093,7 @@ extend Collector {
                 if reach < 0 {
                     problem(file, tree, expr, "`Reflect` takes `include`, the members it reaches: `Pub`, `Internal` or `All`", "write `@Derive(Reflect)` for the `pub` members, or `@Derive(Reflect(include = All))` for every member")
                 } else if reflected.containsKey(adt) {
-                    problem(file, tree, expr, "`Reflect` is listed twice")
+                    problem(used.file, used.tree, used.node, "`Reflect` is listed twice")
                 } else {
                     reflected[adt] = reach
                 }
@@ -1091,10 +1109,10 @@ extend Collector {
             // declare yet: the type gets `static fun default()`.
             if tname == "Default" and found == null {
                 if deriveDefault.contains(adt) {
-                    problem(file, tree, expr, "`Default` is listed twice")
+                    problem(used.file, used.tree, used.node, "`Default` is listed twice")
                 } else {
                     deriveDefault.add(adt)
-                    deriveDefaultAt[adt] = Spot(file, tree, expr)
+                    deriveDefaultAt[adt] = used
                 }
                 continue
             }
@@ -1108,10 +1126,10 @@ extend Collector {
                     }
                 }
                 if seen {
-                    problem(file, tree, expr, "`$tname` is listed twice")
+                    problem(used.file, used.tree, used.node, "`$tname` is listed twice")
                 } else {
                     if tname == "Binary" or tname == "Avro" or tname == "Proto" {
-                        compacts.add(Compact(adt, tname, Spot(file, tree, expr)))
+                        compacts.add(Compact(adt, tname, used))
                     }
                     deriveFormats.add(DerivedFormat(adt, tname))
                 }
@@ -1137,14 +1155,14 @@ extend Collector {
                 }
             }
             if twice {
-                problem(file, tree, expr, "`$tname` is listed twice")
+                problem(used.file, used.tree, used.node, "`$tname` is listed twice")
                 continue
             }
             if t != showTrait and t != eqTrait and t != hashTrait and t != ordTrait {
                 problem(file, tree, expr, "`@Derive($tname)` is not compiled yet")
                 continue
             }
-            derives.add(Derived(adt, t, Spot(file, tree, expr)))
+            derives.add(Derived(adt, t, used))
         }
     }
 }

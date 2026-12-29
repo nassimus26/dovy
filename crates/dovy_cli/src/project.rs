@@ -27,6 +27,9 @@ pub struct File {
 
 #[derive(Clone)]
 pub struct Unit {
+    /// Whether the test runner records tests, with the `perf` package
+    /// (19.14), which no file has to import for that.
+    pub recorded: bool,
     /// The package name, used for symbols and the executable's name.
     pub name: String,
     /// The files of the root package, `src/*.dovy`.
@@ -52,6 +55,12 @@ pub struct Unit {
     /// A Java library, `[lib] type = "java"` (chapter 15.5): its Java
     /// sources and Maven coordinates.
     pub java_lib: Option<crate::java::JavaLib>,
+    /// The modules `import js` names (chapter 23.5).
+    pub js: crate::jsimport::Modules,
+    /// The Java libraries it runs with (15.5).
+    pub java: crate::javaimport::Java,
+    /// What makes the program a component (chapter 23.5).
+    pub wit: crate::witimport::Component,
     /// The interpreter `[python] version` pins for the target (12.11).
     pub python_home: Option<crate::python::Pinned>,
     /// `[profile.dev] deps = "release"`: dev builds compile dependencies
@@ -63,6 +72,9 @@ pub struct Unit {
     pub compared: String,
     /// `[test] timeout` and `grace` of the manifest, in nanoseconds (19.12).
     pub test_timeout: i64,
+    /// `[bench]`.
+    pub bench_forks: u32,
+    pub bench_regress: Option<String>,
     pub test_grace: i64,
     /// `[target.NAME]` of the microcontroller built for (23.8).
     pub board: dovy_pkg::manifest::Board,
@@ -81,6 +93,8 @@ pub struct Unit {
     /// A package without `src/main.dovy`, which a build checks and does
     /// not link: a library of Dovy code for other projects (12.5).
     pub package_only: bool,
+    /// The folder of scripts the file is of (31.7).
+    pub script: Option<crate::script_folder::Folder>,
 }
 
 impl File {
@@ -127,6 +141,8 @@ pub struct DepOptions {
     pub update: Option<Vec<String>>,
     /// Include `[dev-dependencies]`, for `dovy test`.
     pub dev: bool,
+    /// `dovy test --profiles`: every test is recorded (19.14).
+    pub profile: bool,
 }
 
 /// The project root above `path`: the nearest directory with `dovy.toml`
@@ -394,7 +410,7 @@ fn workspace_graph(
                 .and_then(|m| {
                     let mut preferred = first.to_vec();
                     preferred.extend(pinned.iter().cloned());
-                    let how = DepOptions { update: None, dev: true, offline: opts.offline };
+                    let how = DepOptions { update: None, dev: true, offline: opts.offline, profile: false };
                     pinned_graph(project, &m, &preferred, &how, false)
                 });
             match theirs {
@@ -490,7 +506,7 @@ pub fn exe_name(name: &str, triple: &str) -> String {
 /// system, so that `dovy`'s output (diagnostics, test and coverage
 /// reports) reads the same on Windows as the documentation shows it; an
 /// absolute path keeps the system's form.
-fn display(path: &Path) -> String {
+pub(crate) fn display(path: &Path) -> String {
     let plain = |p: &Path| PathBuf::from(p.to_string_lossy().trim_start_matches(r"\\?\"));
     let cwd = std::env::current_dir().ok();
     // The working directory may be written with Windows' short names
@@ -519,7 +535,7 @@ fn display(path: &Path) -> String {
 /// The absolute path, with `.` and `..` removed but symbolic links kept,
 /// so it matches the path editors and debuggers were given (on macOS,
 /// `/var/...` rather than `/private/var/...`).
-fn absolute(path: &Path) -> PathBuf {
+pub fn absolute(path: &Path) -> PathBuf {
     let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
     let mut out = PathBuf::new();
     for c in path.components() {
@@ -575,6 +591,9 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
             runners: Vec::new(),
             compared: String::new(),
             test_timeout: dovy_pkg::manifest::TEST_TIMEOUT,
+            recorded: false,
+            bench_forks: 0,
+            bench_regress: None,
             test_grace: dovy_pkg::manifest::TEST_GRACE,
             board: Default::default(),
             size_budget: None,
@@ -583,14 +602,22 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
             python_env: None,
             python_module: None,
             java_lib: None,
+            js: Default::default(),
+            java: Default::default(),
+            wit: Default::default(),
             python_home: None,
             packages: Vec::new(),
             package_only: false,
+            script: None,
         };
+        crate::script_folder::add(&mut unit, &path)?;
         add_script_dependencies(&mut unit, &path, triple, deps)?;
         crate::cimport::add_bindings(&mut unit)?;
         crate::cppbridge::add_bindings(&mut unit)?;
         crate::gobridge::add_bindings(&mut unit)?;
+        crate::jsimport::add_bindings(&mut unit)?;
+        crate::javaimport::add_bindings(&mut unit)?;
+        crate::witimport::add_bindings(&mut unit)?;
         crate::rustbridge::add_bindings(&mut unit)?;
         crate::openapi::add_bindings(&mut unit)?;
         crate::proto::add_bindings(&mut unit)?;
@@ -696,6 +723,7 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
             crate::python::pinned(&root, &whole, deps, crate::targets::name_of(triple))?,
         )
     };
+    let recorded = deps.dev && (deps.profile || files.iter().any(|f| f.text.contains("@Profile")));
     let mut unit = Unit {
         executable: out_dir.join(exe_name(&name, triple)),
         name,
@@ -710,6 +738,9 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
         runners: graph.packages[0].manifest.runners.clone(),
         compared: graph.packages[0].manifest.compared.clone(),
         test_timeout: graph.packages[0].manifest.test_timeout,
+        recorded,
+        bench_forks: graph.packages[0].manifest.bench_forks,
+        bench_regress: graph.packages[0].manifest.bench_regress.clone(),
         test_grace: graph.packages[0].manifest.test_grace,
         board,
         size_budget: graph.packages[0].manifest.size_budget,
@@ -718,6 +749,9 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
         python_env: None,
         python_module: None,
         java_lib: None,
+        js: Default::default(),
+        java: Default::default(),
+        wit: Default::default(),
         python_home,
         packages: graph
             .packages
@@ -737,18 +771,22 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
             })
             .collect(),
         package_only,
+        script: None,
     };
     if python_module {
         unit.python_module = Some(crate::python::add_extension(&mut unit)?);
     }
-    if let Some(config) = &graph.packages[0].manifest.lib_java {
-        let version =
-            graph.packages[0].manifest.version.as_ref().map_or_else(|| "0.1.0".to_string(), |v| v.to_string());
-        unit.java_lib = Some(crate::java::add_glue(&mut unit, config, &version)?);
+    let top = &graph.packages[0].manifest;
+    if let Some(config) = &top.lib_java {
+        let version = top.version.as_ref().map_or_else(|| "0.1.0".to_string(), |v| v.to_string());
+        unit.java_lib = Some(crate::java::add_glue(&mut unit, top, config, &version)?);
     }
     crate::cimport::add_bindings(&mut unit)?;
     crate::cppbridge::add_bindings(&mut unit)?;
     crate::gobridge::add_bindings(&mut unit)?;
+    crate::jsimport::add_bindings(&mut unit)?;
+    crate::javaimport::add_bindings(&mut unit)?;
+    crate::witimport::add_bindings(&mut unit)?;
     crate::rustbridge::add_bindings(&mut unit)?;
     crate::openapi::add_bindings(&mut unit)?;
     crate::proto::add_bindings(&mut unit)?;
@@ -997,11 +1035,18 @@ fn c_libraries_locked(
     c_libs.cflags.splice(0..0, built.libs.cflags);
     c_libs.link.splice(0..0, built.libs.link);
     // Entries of other kinds (Python packages) stay as they are, and so
-    // do the pins of the libraries this build leaves out.
+    // do the pins of the libraries this build leaves out, for other targets
+    // among them.
+    let elsewhere: Vec<&str> = graph
+        .packages
+        .iter()
+        .flat_map(|p| p.manifest.c_dependencies.iter().filter(|d| !d.for_target(target)).map(|d| d.key.as_str()))
+        .collect();
+    let left_out = |name: &str| left_out.iter().any(|l| l == name) || elsewhere.contains(&name);
     let mut foreign = built.lock;
     let kept: Vec<_> = dovy_pkg::lock::parse_foreign(&old)?
         .into_iter()
-        .filter(|f| f.kind != "c" || (left_out.contains(&f.name) && !foreign.iter().any(|b| b.name == f.name)))
+        .filter(|f| f.kind != "c" || (left_out(&f.name) && !foreign.iter().any(|b| b.name == f.name)))
         .collect();
     foreign.extend(kept);
     let new = dovy_pkg::lock::write_all(&dovy_pkg::lock::parse(&old)?, &foreign);

@@ -8,7 +8,7 @@
 import fs
 import os
 import toml
-import hir.{nativeKept, nativePackage, Native}
+import hir.{nativeKept, nativeOffered, nativePackage, Native}
 import json.{JsonValue}
 
 const PY_VERSION: String = "import sys; print('%d.%d' % sys.version_info[:2])"
@@ -130,6 +130,10 @@ pub fun addPythonDependency(start: String, a: AddRequest, offline: Bool): Result
             if offered == "" and graph.packages[k.1].manifest.provides.any({ g -> g.package == pyNormalize(name) }) {
                 offered = "\n  native   `native = \"${k.0}\"` on its line takes ${k.0}, which replaces it"
             }
+        }
+        let library = nativeOffered(pyNormalize(name))
+        if offered == "" and library != null {
+            offered = "\n  native   `native = \"$library\"` on its line takes `$library`, Dovy's own library, under its names"
         }
     }
     let lockBefore = readLockOf(root)

@@ -16,6 +16,9 @@ import ui.{Op, Window, Image, GlyphAtlas, GpuFrame, GpuShift, GpuBackend, GpuErr
 internal const PICTURES_SIDE: Int = GPU_PICTURES_SIDE
 internal const ATLAS_SIDE: Int = GPU_ATLAS_SIDE
 internal const INSTANCE_FLOATS: Int = GPU_INSTANCE_FLOATS
+// The views of the display list's own textures in the heap; the scenes'
+// (`scene.dovy`) follow them.
+internal const UI_VIEWS: Int = 3
 // The shapes' lines, 4096 to a row of a float texture.
 internal const LINES_ROW: Int = 4096
 // Where Direct3D places a texture's rows in a buffer.
@@ -48,6 +51,8 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
     /// The frame being drawn, kept between frames with its glyph atlas.
     pub let frame: GpuFrame = GpuFrame()
     internal var current: Target? = null
+    // What draws 3D scenes (`scene.dovy`), made with the first one.
+    internal var scenes: ScenePipeline? = null
     // Where scrolled pixels go through on their way to their new place in
     // the target: a copy inside one texture must not overlap itself.
     internal var scratch: GpuImage? = null
@@ -62,6 +67,9 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
         // Scrolling moves the pixels of the frame the target keeps
         // (DOVY_UI_GPU_LAYERS=0: drawn again instead).
         r.frame.canShift = (os.env("DOVY_UI_GPU_LAYERS") ?? "1") != "0"
+        // 3D scenes drawn by the GPU with a depth buffer
+        // (DOVY_UI_GPU_SCENES=0: by the reference rasterizer, as pictures).
+        r.frame.canDrawScenes = (os.env("DOVY_UI_GPU_SCENES") ?? "1") != "0"
         return Ok(r)
     }
 
@@ -75,20 +83,7 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
             .u32At(0, 1).u32At(8, 0).u32At(12, 0).u32At(16, 2).u32At(24, 1)
             .u32At(32, 0).u32At(40, 1).ptrAt(48, range.at).u32At(56, 5)
         let desc = Raw(40).u32At(0, 2).ptrAt(8, params.at).u32At(32, 1)
-        let blob = Raw(8)
-        let errors = Raw(8)
-        let ser = gpu.serializeRoot ?? return Err(D3dError("no D3D12SerializeRootSignature", -1))
-        check("D3D12SerializeRootSignature", unsafe { ser(desc.at, 1, blob.at, errors.at) })?
-        let b = blob.readPtr(0) ?? return Err(D3dError("no root signature", -1))
-        let ri = iidRootSignature()
-        check("CreateRootSignature", unsafe {
-            unsafe {
-        let m = method(d, DEVICE_CREATE_ROOT_SIGNATURE).cast<FnHrUPU64PP>().read()
-        m(d, 0, blobAt(b), blobSize(b), ri.at, out.at)
-    }
-        })?
-        release(b)
-        let rs = out.readPtr(0) ?? return Err(D3dError("no root signature", -1))
+        let rs = self.rootSignature(desc)?
         root = rs
         let source = embedBytes("../shaders/ui.hlsl")
         let vs = gpu.shader(source, "vs", "vs_5_0")?
@@ -130,16 +125,11 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
             .u32At(532, 1).u32At(536, 1).u32At(540, 1).u32At(544, 8)
             .ptrAt(552, elements.at).u32At(560, 4)
             .u32At(572, 3).u32At(576, 1).u32At(580, FORMAT_R8G8B8A8_UNORM).u32At(616, 1)
-        let pi = iidPipelineState()
-        check("CreateGraphicsPipelineState", unsafe { unsafe {
-        let m = method(d, DEVICE_CREATE_GRAPHICS_PIPELINE_STATE).cast<FnHrPPP>().read()
-        m(d, pso.at, pi.at, out.at)
-    } })?
-        pipeline = out.readPtr(0)
+        pipeline = self.pipelineState(pso)?
         release(vs)
         release(ps)
         // The views' heap.
-        let hd = Raw(16).u32At(0, HEAP_TYPE_CBV_SRV_UAV).u32At(4, 3).u32At(8, HEAP_FLAG_SHADER_VISIBLE)
+        let hd = Raw(16).u32At(0, HEAP_TYPE_CBV_SRV_UAV).u32At(4, u32(UI_VIEWS + SCENE_VIEWS)).u32At(8, HEAP_FLAG_SHADER_VISIBLE)
         let hi = iidDescriptorHeap()
         check("CreateDescriptorHeap", unsafe { unsafe {
         let m = method(d, DEVICE_CREATE_DESCRIPTOR_HEAP).cast<FnHrPPP>().read()
@@ -159,19 +149,60 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
         picturesImage = p
         self.view(a, 1)
         self.view(p, 2)
+        self.view(p, UI_VIEWS + 1)
         self.linesFor(1)?
         // The textures start where the pixel shader reads them.
         gpu.begin()?
         gpu.transition(a, STATE_PIXEL_SHADER_RESOURCE)
         gpu.transition(p, STATE_PIXEL_SHADER_RESOURCE)
         gpu.finish()?
-        for raw in [range, params, desc, blob, errors, ri, elements, pso, pi, hd, hi, out] {
+        for raw in [range, params, desc, elements, pso, hd, hi, out] {
             raw.release()
         }
         for n in names {
             n.release()
         }
         return Ok(())
+    }
+
+    // The root signature `desc` describes.
+    internal fun rootSignature(desc: Raw): Result<Com, D3dError> {
+        let ser = gpu.serializeRoot ?? return Err(D3dError("no D3D12SerializeRootSignature", -1))
+        let blob = Raw(8)
+        let errors = Raw(8)
+        let out = Raw(8)
+        let iid = iidRootSignature()
+        let d = gpu.dev
+        let written = check("D3D12SerializeRootSignature", unsafe { ser(desc.at, 1, blob.at, errors.at) })
+        let b = blob.readPtr(0)
+        let made = if b == null then written else check("CreateRootSignature", unsafe {
+            let m = method(d, DEVICE_CREATE_ROOT_SIGNATURE).cast<FnHrUPU64PP>().read()
+            m(d, 0, blobAt(b), blobSize(b), iid.at, out.at)
+        })
+        let rs = out.readPtr(0)
+        release(b)
+        release(errors.readPtr(0))
+        for raw in [blob, errors, out, iid] {
+            raw.release()
+        }
+        made?
+        return if rs == null then Err(D3dError("no root signature", -1)) else Ok(rs)
+    }
+
+    // The pipeline `pso` describes.
+    internal fun pipelineState(pso: Raw): Result<Com, D3dError> {
+        let iid = iidPipelineState()
+        let out = Raw(8)
+        let d = gpu.dev
+        let done = check("CreateGraphicsPipelineState", unsafe {
+            let m = method(d, DEVICE_CREATE_GRAPHICS_PIPELINE_STATE).cast<FnHrPPP>().read()
+            m(d, pso.at, iid.at, out.at)
+        })
+        let made = out.readPtr(0)
+        iid.release()
+        out.release()
+        done?
+        return if made == null then Err(D3dError("no pipeline state", -1)) else Ok(made)
     }
 
     // Writes the view of `img` at `slot` of the heap.
@@ -188,12 +219,14 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
     }
 
     // A lines texture with room for `rows` rows, made again (and its view
-    // written) when the one there is smaller. Called when the GPU is idle.
+    // written) when the one there is smaller.
     internal fun linesFor(rows: Int): Result<GpuImage, D3dError> {
         let had = linesImage
         if had != null and had.height >= rows {
             return Ok(had)
         }
+        // The frame before may still read the one there, and its view.
+        gpu.idle()
         release(had?.resource)
         let made = gpu.image(LINES_ROW, max(rows * 2, 16), FORMAT_R32G32B32A32_FLOAT)?
         linesImage = made
@@ -275,6 +308,7 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
 
     fun upload(frame: GpuFrame): Result<Unit, GpuError> {
         gpuStep(self.uploadBuffers(frame))?
+        gpuStep(self.prepareScenes(frame))?
         return gpuStep(self.uploadTextures(frame))
     }
 
@@ -285,74 +319,93 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
         gpu.transition(img, STATE_RENDER_TARGET)
         let heaps = Raw(8).ptrAt(0, heap)
         let size = Raw(8).f32At(0, f32(t.width)).f32At(4, f32(t.height))
-        let viewport = Raw(24).f32At(8, f32(t.width)).f32At(12, f32(t.height)).f32At(20, 1)
-        let rtv = Raw(8).u64At(0, t.rtv)
         let scissor = Raw(16)
         unsafe {
+            let m = method(l, LIST_SET_DESCRIPTOR_HEAPS).cast<FnVUP>().read()
+            m(l, 1, heaps.at)
+            let shape = method(l, LIST_IA_SET_PRIMITIVE_TOPOLOGY).cast<FnVU>().read()
+            shape(l, 4)
+        }
+        self.bindFrame(t, size)
+        for b in frame.batches {
+            let c = b.clip
+            if c.isEmpty or b.count == 0 and b.scene < 0 {
+                continue
+            }
+            scissor.i32At(0, c.x0).i32At(4, c.y0).i32At(8, c.x1).i32At(12, c.y1)
+            let sp = scenes
+            if b.scene >= 0 {
+                if sp != null {
+                    // A 3D scene: drawn offscreen, then into the frame.
+                    gpuStep(self.drawScene(sp, frame, b.scene))?
+                    self.bindFrame(t, size)
+                    self.scissorTo(scissor)
+                    self.resolveScene(sp, frame.scenes[b.scene])
+                    self.bindFrame(t, size)
+                }
+                continue
+            }
+            self.scissorTo(scissor)
             unsafe {
-        let m = method(l, LIST_SET_GRAPHICS_ROOT_SIGNATURE).cast<FnVP>().read()
-        m(l, root)
+                let m = method(l, LIST_DRAW_INSTANCED).cast<FnVUUUU>().read()
+                m(l, 6, u32(b.count), 0, u32(b.first))
+            }
+        }
+        for raw in [heaps, size, scissor] {
+            raw.release()
+        }
+        return Ok(())
     }
-            unsafe {
-        let m = method(l, LIST_SET_PIPELINE_STATE).cast<FnVP>().read()
-        m(l, pipeline)
-    }
-            unsafe {
-        let m = method(l, LIST_SET_DESCRIPTOR_HEAPS).cast<FnVUP>().read()
-        m(l, 1, heaps.at)
-    }
-            unsafe {
-        let m = method(l, LIST_SET_GRAPHICS_ROOT_32BIT_CONSTANTS).cast<FnVUUPU>().read()
-        m(l, 0, 2, size.at, 0)
-    }
-            unsafe {
-        let m = method(l, LIST_SET_GRAPHICS_ROOT_DESCRIPTOR_TABLE).cast<FnVUU64>().read()
-        m(l, 1, heapGpu)
-    }
-            unsafe {
-        let m = method(l, LIST_RS_SET_VIEWPORTS).cast<FnVUP>().read()
-        m(l, 1, viewport.at)
-    }
-            unsafe {
-        let m = method(l, LIST_IA_SET_PRIMITIVE_TOPOLOGY).cast<FnVU>().read()
-        m(l, 4)
-    }
-            unsafe {
-        let m = method(l, LIST_OM_SET_RENDER_TARGETS).cast<FnVUPIP>().read()
-        m(l, 1, rtv.at, 0, null)
-    }
+
+    // The frame's target and viewport, and the display list's pipeline with
+    // its textures and instances. `size`: the frame's, two floats.
+    internal fun bindFrame(t: Target, size: Raw) {
+        let l = gpu.cmd
+        let rtv = Raw(8).u64At(0, t.rtv)
+        self.window(t.width, t.height)
+        self.usePipeline(pipeline)
+        unsafe {
+            let targets = method(l, LIST_OM_SET_RENDER_TARGETS).cast<FnVUPIP>().read()
+            targets(l, 1, rtv.at, 0, null)
+            let sign = method(l, LIST_SET_GRAPHICS_ROOT_SIGNATURE).cast<FnVP>().read()
+            sign(l, root)
+            let constants = method(l, LIST_SET_GRAPHICS_ROOT_32BIT_CONSTANTS).cast<FnVUUPU>().read()
+            constants(l, 0, 2, size.at, 0)
+            let table = method(l, LIST_SET_GRAPHICS_ROOT_DESCRIPTOR_TABLE).cast<FnVUU64>().read()
+            table(l, 1, heapGpu)
         }
         let vb = up.vertices
         if vb != null {
             let v = Raw(16).u64At(0, vb.address).u32At(8, u32(vb.size)).u32At(12, u32(INSTANCE_FLOATS * 4))
             unsafe {
-                unsafe {
-        let m = method(l, LIST_IA_SET_VERTEX_BUFFERS).cast<FnVUUP>().read()
-        m(l, 0, 1, v.at)
-    }
+                let m = method(l, LIST_IA_SET_VERTEX_BUFFERS).cast<FnVUUP>().read()
+                m(l, 0, 1, v.at)
             }
             v.release()
         }
-        for b in frame.batches {
-            let c = b.clip
-            if b.count > 0 and not c.isEmpty {
-                scissor.i32At(0, c.x0).i32At(4, c.y0).i32At(8, c.x1).i32At(12, c.y1)
-                unsafe {
-                    unsafe {
-        let m = method(l, LIST_RS_SET_SCISSOR_RECTS).cast<FnVUP>().read()
-        m(l, 1, scissor.at)
+        rtv.release()
     }
-                    unsafe {
-        let m = method(l, LIST_DRAW_INSTANCED).cast<FnVUUUU>().read()
-        m(l, 6, u32(b.count), 0, u32(b.first))
+
+    // The viewport and the scissor over `w` by `h` pixels.
+    internal fun window(w: Int, h: Int) {
+        let l = gpu.cmd
+        let viewport = Raw(24).f32At(8, f32(w)).f32At(12, f32(h)).f32At(20, 1)
+        let whole = Raw(16).i32At(8, w).i32At(12, h)
+        unsafe {
+            let m = method(l, LIST_RS_SET_VIEWPORTS).cast<FnVUP>().read()
+            m(l, 1, viewport.at)
+        }
+        self.scissorTo(whole)
+        viewport.release()
+        whole.release()
     }
-                }
-            }
+
+    internal fun scissorTo(box: Raw) {
+        let l = gpu.cmd
+        unsafe {
+            let m = method(l, LIST_RS_SET_SCISSOR_RECTS).cast<FnVUP>().read()
+            m(l, 1, box.at)
         }
-        for raw in [heaps, size, viewport, rtv, scissor] {
-            raw.release()
-        }
-        return Ok(())
     }
 
     fun present(): Result<Unit, GpuError> {
@@ -492,17 +545,19 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
     /// Lets go of the pipeline, its textures and buffers.
     pub fun close() {
         gpu.idle()
+        self.closeScenes()
         for o in [scratch?.resource, atlasImage?.resource, picturesImage?.resource, linesImage?.resource] {
             release(o)
         }
         for u in uploads {
-            for b in [u.vertices, u.linesStaging, u.atlasStaging, u.picturesStaging] {
+            for b in [u.vertices, u.linesStaging, u.atlasStaging, u.picturesStaging, u.records] {
                 release(b?.resource)
             }
             u.vertices = null
             u.linesStaging = null
             u.atlasStaging = null
             u.picturesStaging = null
+            u.records = null
         }
         release(heap)
         release(pipeline)
@@ -547,4 +602,6 @@ internal class Uploads() {
     internal var linesStaging: GpuBuffer? = null
     internal var atlasStaging: GpuBuffer? = null
     internal var picturesStaging: GpuBuffer? = null
+    // The records of the frame's 3D scenes (`scene.dovy`).
+    internal var records: GpuBuffer? = null
 }

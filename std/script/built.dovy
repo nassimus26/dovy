@@ -1,0 +1,132 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Scripts built ahead of time (chapter 31.8): the code the host's process
+// runs, in a file, so that a program loads a script with no compiler
+// beside it. `host.build` and `dovy build --script` write the file;
+// `host.load` and `host.compile` read it as they read source.
+
+import json
+import json.{JsonValue}
+
+// How a built script begins; `load` tells it from source by this.
+internal const BUILT_MARK: String = "dovy-script-built 1\n"
+
+// The host's configuration with only the APIs `names`, which are what a
+// built script depends on.
+fun only(cfg: HostConfig, names: List<String>): HostConfig {
+    var apis: Map<String, ScriptApi> = [:]
+    var types: Map<String, TypeDecl> = [:]
+    for n in names {
+        let a = cfg.apis[n] ?? continue
+        apis[n] = a
+        for (k, t) in a.types {
+            types[k] = t
+        }
+    }
+    return cfg.copy(apis = apis, types = types)
+}
+
+// The file for the script `source`: what the worker answered, and what the
+// script was checked against, for the host that loads it to compare.
+internal fun buildScript(
+    host: ScriptHost,
+    name: String,
+    source: String,
+): Result<String, ScriptError> {
+    let served = host.configFor(source)
+    let whole = WholeSource(served.root, name).build(source)
+    let cfg = only(served, importedNames(whole).filter { served.apis.containsKey(it) })
+    let c = fullCheck(host.copy(inProcess = true), cfg, name, source, built = true)?
+    if scriptOf(host.copy(inProcess = true), cfg, name, "", c).full?.machine == null {
+        return Err(
+            ScriptError(
+                name,
+                [
+                    Diagnostic(
+                        name,
+                        0,
+                        "the script worker is of another version of Dovy than this program",
+                    ),
+                ],
+            ),
+        )
+    }
+    let imports = importedNames(whole).filter { not cfg.apis.containsKey(it) }
+    let apis = cfg.apis.values.map { a -> "[${quoted(a.name)},${a.version}]" }.join(",")
+    let parts = c.whole.parts.map { p -> "[${quoted(p.file)},${p.after}]" }.join(",")
+    return Ok(
+        "$BUILT_MARK{\"machine\":$MACHINE_VERSION,\"name\":${quoted(name)},\"hash\":${quoted(sourceHash(source))},\"api\":${quoted(sourceHash(c.api))},\"apis\":[$apis],\"uses\":${json.encode(c.packages)},\"imports\":${json.encode(imports)},\"parts\":[$parts],\"answer\":${json.encode(c.reply)}}\n",
+    )
+}
+
+// The packages and APIs `source` imports by name.
+fun importedNames(source: String): List<String> {
+    var out: List<String> = []
+    let toks = Lexer(source, "", 1).run()
+    for i in 0..<(toks.count - 1) {
+        let starts = i == 0 or toks[i - 1].kind == T_NL
+        if starts and toks[i].kind == T_IDENT and toks[i].text == "import" and toks[i + 1].kind == T_IDENT {
+            let pkg = toks[i + 1].text
+            if not out.contains(pkg) {
+                out.add(pkg)
+            }
+        }
+    }
+    return out
+}
+
+fun namesOf(v: JsonValue?): List<String> = (arrayOf(v) ?? []).map { textOf(it) ?? "" }
+
+// Loads a built script: `Err` when it is another version's, or was checked
+// against another API than this host's.
+internal fun loadBuilt(host: ScriptHost, name: String, text: String): Result<Script, ScriptError> {
+    let refused = { why: String -> ScriptError(name, [Diagnostic(name, 0, why)]) }
+    let v = json.parse(text.__slice(BUILT_MARK.byteCount, text.byteCount)).ok() ?? return Err(refused("the built script is damaged: build it again"))
+    if intOf(memberOf(v, "machine"), 0) != MACHINE_VERSION {
+        return Err(refused("the script was built by another version of Dovy: build it again"))
+    }
+    // Each API at the version the script was built for (31.3).
+    var versions: Map<String, Int> = [:]
+    for (n, version) in pairsOf(memberOf(v, "apis")) {
+        versions[n] = version
+    }
+    let served = host.configAt { versions[it] }
+    for (n, version) in versions {
+        let a = served.apis[n] ?? return Err(refused("the script uses the API `$n`, which this host does not have"))
+        if a.version != version {
+            return Err(refused("the script is built for `$n` version $version; this host serves ${servedText(a)}"))
+        }
+    }
+    let cfg = only(served, versions.keys)
+    for pkg in namesOf(memberOf(v, "imports")) {
+        if not allowedPackage(cfg, pkg) {
+            return Err(refused("package `$pkg` is not available to this script"))
+        }
+    }
+    let uses = json.decode<Map<String, List<String>>>(json.encode(memberOf(v, "uses") ?? JsonValue.Null)).ok() ?? [:]
+    let parts = Crossings(cfg.types, true)
+    let api = apiSource(cfg, parts) + packagesSource(uses, parts) + parts.source()
+    if sourceHash(api) != textOf(memberOf(v, "api")) {
+        return Err(refused("the script was built for another API than this host's: build it again with the host's API file"))
+    }
+    let whole = WholeSource("", name)
+    for (file, after) in pairsOf(memberOf(v, "parts")) {
+        whole.parts.add(SourcePart(file, after))
+    }
+    let c = Checked("", memberOf(v, "answer") ?? JsonValue.Null, true, whole, api, uses, parts)
+    let s = scriptOf(host.copy(inProcess = true), cfg, textOf(memberOf(v, "name")) ?? name, textOf(memberOf(v, "hash")) ?? "", c)
+    return if s.full?.machine == null { Err(refused("the built script is damaged: build it again")) } else { Ok(s) }
+}
+
+// `[["crm",2],...]`.
+fun pairsOf(v: JsonValue?): List<(String, Int)> {
+    var out: List<(String, Int)> = []
+    for p in arrayOf(v) ?? [] {
+        let at = arrayOf(p) ?? continue
+        if at.count == 2 {
+            out.add((textOf(at[0]) ?? "", intOf(at[1], 0)))
+        }
+    }
+    return out
+}

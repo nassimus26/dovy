@@ -173,10 +173,56 @@ internal shared class ClusterState() {
 
     internal fun reached(group: Int, index: Int) {
         applied[group] = index
+        if not left.isEmpty {
+            left.remove(group)
+        }
     }
 
     internal fun forget(group: Int) {
         applied.remove(group)
+    }
+
+    // The groups an entry is being applied to.
+    var busy = Set<Int>()
+    // The groups whose copy starts anew, and what it had applied before.
+    var left: Map<Int, Int> = Map()
+
+    // Whether the entry `index` is the next one of the group's copy; then
+    // no `leave` passes until `done`. Entries of an earlier stay may still
+    // be on their way when the node gives a group up, or gets it back. They
+    // all come after what that stay had applied, while the new stay starts
+    // with a snapshot, or with an entry the earlier one had applied.
+    internal fun begin(group: Int, index: Int): Bool {
+        if index <= (applied[group] ?? 0) {
+            return false
+        }
+        if not left.isEmpty and index > (left[group] ?? index) {
+            return false
+        }
+        busy.add(group)
+        return true
+    }
+
+    internal fun done(group: Int) {
+        busy.remove(group)
+    }
+
+    // The snapshot up to `index` is about to replace the group's copy.
+    internal fun replacing(group: Int, index: Int) {
+        left[group] = index
+    }
+
+    // The node's stay in the group ends; false while an entry is being
+    // applied to it.
+    internal fun leave(group: Int): Bool {
+        if busy.contains(group) {
+            return false
+        }
+        let had = applied.remove(group) ?? 0
+        if had > 0 and not left.containsKey(group) {
+            left[group] = had
+        }
+        return true
     }
 
     internal fun setBroker(b: BrokerAddress) {
@@ -262,6 +308,14 @@ internal shared class PeerBook(first: List<RaftPeer>) {
     // Nodes missing from the members right now, lost or not yet: no new
     // replicas go there either, as Kafka places only on live brokers.
     var absent = Set<Int>()
+    // Nodes that said they stop (`Node.id`, which a restart changes).
+    var stopping = Set<String>()
+
+    internal fun stops(node: String) {
+        stopping.add(node)
+    }
+
+    internal fun isStopping(node: Int): Bool = peers.any { it.id == node and stopping.contains(it.node.id) }
 
     internal fun all(): List<RaftPeer> = peers
 
@@ -330,6 +384,30 @@ internal shared class Replication(
     // The brokers Metadata and DescribeCluster list: the live ones, as
     // Kafka leaves a fenced broker out.
     internal fun isGone(node: Int): Bool = book.gone(node)
+
+    // Whether `node` may be handed a leadership: it is up, and does not
+    // stop itself.
+    internal fun takesLeads(node: Int): Bool = node != id and not book.gone(node) and not book.isStopping(node)
+
+    internal fun heardStop(node: Node) {
+        book.stops(node.id)
+    }
+
+    // Tell the other nodes that this one stops, so that those that stop
+    // too do not hand their leaderships to it.
+    internal fun tellStop() {
+        for p in book.all() {
+            if takesLeads(p.id) {
+                on.background {
+                    var tries = 0
+                    while tries < 5 and on.call(p.node, "stream.stopping", Bytes.empty(), 1s).ok() == null {
+                        sleep(200ms)
+                        tries += 1
+                    }
+                }
+            }
+        }
+    }
 
     // The metadata group's term: a new one each time its leader changes.
     internal fun metaTerm(): Int = service.term(META_GROUP)
@@ -524,6 +602,10 @@ internal fun startReplication(b: Broker, scope: TaskScope, on: Cluster, id: Int,
     on.handle("stream.members") { r -> serveMembers(link, r) }
     on.handle("stream.batches") { r -> Ok(serveBatches(b, r.payload)) }
     on.handle("stream.holds") { r -> serveHolds(link, r) }
+    on.handle("stream.stopping") { r ->
+        link.heardStop(r.from)
+        Ok(Bytes.empty())
+    }
     // Two appliers: the metadata's entries (offsets, transactions, synced
     // one by one) do not wait behind the partitions' records, nor the
     // records behind them. Each keeps its groups' order. The Raft service
@@ -578,6 +660,7 @@ internal fun applyLane(b: Broker, link: Replication, state: ClusterState, lane: 
 }
 
 internal fun startInstall(b: Broker, link: Replication, state: ClusterState, c: Committed, scope: TaskScope) {
+    state.replacing(c.group, c.index)
     let job = link.installs.begin(c.group)
     scope.spawn { runInstall(b, link, state, c, job) }
 }
@@ -611,7 +694,7 @@ internal fun runInstall(b: Broker, link: Replication, state: ClusterState, first
 }
 
 internal fun applyEntry(b: Broker, link: Replication, state: ClusterState, c: Committed) {
-    if c.index <= state.appliedOf(c.group) or c.snapshot {
+    if c.snapshot or not state.begin(c.group, c.index) {
         return
     }
     let result = if c.group == META_GROUP { applyMeta(b, link, c) } else { applyPart(b, link, c) }
@@ -620,6 +703,7 @@ internal fun applyEntry(b: Broker, link: Replication, state: ClusterState, c: Co
     if c.group != META_GROUP {
         maybeSnapshot(b, link, c)
     }
+    state.done(c.group)
 }
 
 internal fun code(error: Int): Bytes {
@@ -799,12 +883,14 @@ internal fun applyMeta(b: Broker, link: Replication, c: Committed): Bytes {
                 // log (in the node's shared log file too), in order with
                 // the open below.
                 link.service.drop(p.group, erase = true)
+                while not link.state.leave(p.group) {
+                    sleep(1ms)
+                }
                 // What an earlier stay left behind goes: a new replica
                 // starts empty and replays the group's whole log.
                 writes.addAll(keysOf(b.db, topic, partition))
                 writes.add(Change(appliedKey(p.group), null))
                 p.forgetAll()
-                link.state.forget(p.group)
             }
             _ = b.db.applyWrites(writes)
             if gained {
@@ -1384,6 +1470,11 @@ internal fun onMemberChange(b: Broker, link: Replication, change: MemberChange, 
         }
         MemberChange.Lost(n) -> {
             let lost = streamNodeId(n) ?? return
+            // A node that restarted is a new member under the same id: the
+            // loss of its earlier self is no loss.
+            if link.on.nodes(STREAM_LABEL).any({ streamNodeId(it) == lost }) {
+                return
+            }
             link.leave(lost)
             if coordinating {
                 _ = drainNode(b, link, lost)
@@ -1500,11 +1591,14 @@ internal fun watchMembers(b: Broker, link: Replication, grace: Duration) {
     var apart: Map<Int, List<Int>> = Map()
     while true {
         sleep(500ms)
+        cluster.settlePlaces(on, STREAM_LABEL, { streamNodeId(it) })
         let coordinating = cluster.coordinates(on, STREAM_LABEL)
         for change in view.changes(on.nodes(STREAM_LABEL), __monotonicNanos(), grace.nanos) {
             onMemberChange(b, link, change, coordinating)
         }
-        link.setAbsent(view.missingNodes())
+        // (An earlier self of a node that restarted is not missed.)
+        let here = on.nodes(STREAM_LABEL).map { streamNodeId(it) ?? 0 }
+        link.setAbsent(view.missingNodes().filter { not here.contains(it) })
         // Every 5 s the coordinating node finishes what a change left
         // undone (a move that failed halfway, a lost node not drained), and
         // each leader brings its groups' voters in line with the metadata.

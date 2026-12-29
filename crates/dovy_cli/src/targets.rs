@@ -79,17 +79,28 @@ pub fn current_parsed() -> Triple {
 /// linked in, for programs that use `crypto` or `tls`.
 static CRYPTO_RUNTIME: &[u8] = include_bytes!(env!("DOVY_RUNTIME_CRYPTO_LIB"));
 
+/// WebAssembly's, when a clang was there to compile AWS-LC for it.
+static CRYPTO_RUNTIMES: &[(&str, &[u8])] = include!(concat!(env!("OUT_DIR"), "/crypto_runtimes.rs"));
+
 /// The runtime for `triple` with cryptography (chapter 17.8), if this `dovy`
 /// carries one.
 pub fn crypto_runtime(triple: &str) -> Result<&'static [u8], String> {
+    if let Some((_, bytes)) = CRYPTO_RUNTIMES.iter().find(|(t, _)| *t == triple) {
+        return Ok(bytes);
+    }
     if triple != host_triple() || CRYPTO_RUNTIME.is_empty() {
         return Err(format!(
-            "the `crypto` and `tls` packages are available when building for the machine dovy runs on, \
-             not yet for {}",
+            "the `crypto` and `tls` packages are available when building for the machine dovy runs on \
+             and for WebAssembly, not yet for {}",
             name_of(triple)
         ));
     }
     Ok(CRYPTO_RUNTIME)
+}
+
+/// Whether this `dovy` carries `triple`'s runtime with cryptography.
+pub fn carries_crypto(triple: &str) -> bool {
+    CRYPTO_RUNTIMES.iter().any(|(t, _)| *t == triple)
 }
 
 /// Whether `triple` is a page's (`wasm32-web`, chapter 23.5).

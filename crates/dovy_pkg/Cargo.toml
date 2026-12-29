@@ -15,6 +15,7 @@ toml = "1.2.3"
 sha2 = "0.10"
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls"] }
 flate2 = "1"
+lzma-rust2 = { version = "0.27", default-features = false, features = ["std", "xz"] }
 tar = "0.4"
 gix = { version = "0.91", default-features = false, features = ["sha1", "revision", "blocking-network-client", "blocking-http-transport-reqwest-rust-tls", "credentials"] }
 

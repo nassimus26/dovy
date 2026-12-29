@@ -1,0 +1,26 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+import wit "example:calc/shapes"
+import wit "example:calc/base"
+
+@Export("#add")
+pub fun add(a: i32, b: i32): i32 = a + b
+
+@Export("#greet")
+pub fun greet(name: String, times: u8?): String = "hello $name ${times ?? 1}"
+
+@Export("example:calc/shapes#area")
+pub fun area(s: shapes.Shape, side: shapes.Side, m: shapes.Marks): Result<List<String>, String> = match s {
+    Circle(p) -> Ok(["circle", "${p.x} ${p.y}", p.name ?? "none", "$side", "${m.bold} ${m.wide}"])
+    Line(l)   -> Ok(["line ${l.0.x} ${l.1.y}"])
+    None      -> Err("nothing")
+}
+
+@Export("example:calc/shapes#big")
+pub fun big(a: String, b: String, c: String, d: String, e: String, f: String, g: String, h: String, i: Char): String = "$a$b$c$d$e$f$g$h$i"
+
+fun main() {}
+
+@Export("example:calc/shapes#sum")
+pub fun sum(s: List<u32>, p: base.Color): u8 = u8(s.count) + (if p == base.Color.Green then 1 else 0)

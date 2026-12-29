@@ -2,16 +2,19 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 // The disk cache of the full engine (chapter 31.10): with
-// `ScriptHost(diskCache = dir)` the worker keeps each checked script in
-// `dir`, so a later run, with its own worker, loads the same script, API
-// and grants without checking it again. A script with errors is not kept,
-// and a change to the script or the API is a new entry.
+// `ScriptHost(diskCache = dir)` each checked script is kept in `dir`, so a
+// later run loads the same script, API and grants without checking it
+// again, and without a worker while no call needs one. A script with
+// errors is not kept, and a change to the script or the API is a new entry.
 
 import fs
 import os
 import script.{ScriptHost, ScriptApi, ScriptValue, Engine}
 
-fun entries(dir: String): Int = (fs.list(dir).ok() ?? []).filter { it.endsWith(".mir") }.count
+fun entries(dir: String): Int = (fs.list(dir).ok() ?? []).filter { it.endsWith(".code") }.count
+
+// What is kept for the calls that only the worker runs.
+fun forWorker(dir: String): Int = (fs.list(dir).ok() ?? []).filter { it.endsWith(".mir") }.count
 
 fun main() {
     let dir = fs.join(os.tempDir(), "dovy-script-cache-${__wallNanos()}")
@@ -42,7 +45,7 @@ fun main() {
     print(a.call("total", [ScriptValue.list([ScriptValue.text("tea"), ScriptValue.text("bread")])]).ok()?.show() ?? "failed")
     print("entries: ${entries(dir)}")
 
-    print("-- a later run, with its own worker, reads it back")
+    print("-- a later run reads it back")
     let second = ScriptHost(api = api, engine = Engine.Full, diskCache = dir)
     let b = second.compile("basket.dovy", source).ok() ?? fail("the script loads from the cache")
     print(b.call("total", [ScriptValue.list([ScriptValue.text("milk")])]).ok()?.show() ?? "failed")
@@ -59,5 +62,27 @@ fun main() {
     let c = second.compile("basket.dovy", source + "\nfun count(items: List<String>): Int = items.count\n").ok() ?? fail("loads")
     print(c.call("count", [ScriptValue.list([ScriptValue.text("a"), ScriptValue.text("b")])]).ok()?.show() ?? "failed")
     print("entries: ${entries(dir)}")
+
+    print("-- a call that needs the worker loads the script there")
+    let tasks = """
+        fun half(n: Int): Int = n / 2
+
+        fun both(n: Int): Int {
+            let a = async { half(n) }
+            return (await a) + half(n)
+        }
+        """
+    _ = first.compile("tasks.dovy", tasks).ok() ?? fail("loads")
+    print("for the worker: ${forWorker(dir)}")
+    let d = second.compile("tasks.dovy", tasks).ok() ?? fail("loads from the cache")
+    print(d.call("half", [ScriptValue.int(8)]).ok()?.show() ?? "failed")
+    print("for the worker: ${forWorker(dir)}")
+    print(d.call("both", [ScriptValue.int(8)]).ok()?.show() ?? "failed")
+    print("for the worker: ${forWorker(dir)}")
+
+    print("-- past its limit, the folder keeps the newest")
+    let small = ScriptHost(api = api, engine = Engine.Full, diskCache = dir, diskCacheLimit = 1000)
+    _ = small.compile("last.dovy", "fun last(): Int = 1\n").ok() ?? fail("loads")
+    print("entries: ${entries(dir)}, for the worker: ${forWorker(dir)}")
     _ = fs.removeAll(dir)
 }

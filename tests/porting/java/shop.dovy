@@ -1,0 +1,33 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The program that the Java tests beside this file are of, in Dovy: what their
+// translated checks run against.
+
+value Line(pub sku: String, pub qty: Int)
+
+value Cart(pub lines: List<Line>, pub id: Int = 1) {
+    pub get total: Int = lines.count * 75
+
+    pub fun isEmpty(): Bool = lines.isEmpty
+
+    pub fun rate(): f64 = 0.5
+}
+
+value NotFound(pub id: Int) : Error {
+    pub get message: String = "no $id"
+}
+
+fun cart(): Cart = Cart([Line("A-1", 2), Line("B-2", 1)])
+
+fun name(s: String): String = s
+
+fun find(sku: String): String? = if sku == "A-1" { sku } else { null }
+
+fun numbers(): List<Int> = [1, 2]
+
+fun ratio(): f64 = 1.0 / 3.0
+
+fun repo(id: Int): Result<Int, NotFound> = if id == 1 { Ok(1) } else { Err(NotFound(id)) }
+
+fun main() {}

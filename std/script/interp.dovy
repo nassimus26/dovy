@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 import fs.{stdout}
+import sync.Atomic
 
 // Running a checked script (chapter 31): walks the tree, one call of the
 // host at a time. Every call has its own `Interp`, which counts the steps,
@@ -78,12 +79,29 @@ pub trait RunResource {
     fun close()
 }
 
+// An object of the host that a script holds by a handle (31.3): a class of
+// the host with the object in it, which the functions of the handle's type
+// find again with `RunState.held`. `@ScriptApi` writes one for each trait.
+pub trait ScriptHandle {}
+
+// How many handles one run may have.
+const MAX_HANDLES: Int = 100_000
+
+// The number of a handle past that limit.
+const NOT_HELD: Int = 0
+
+// The number of the next handle: each is used once, so a handle kept after
+// its run is over names nothing.
+lazy let nextHandle: Atomic<Int> = Atomic(1)
+
 // What one run of a script has: the host's context value, values the
 // host's functions keep for the run, what it opened for the run, and what
 // the script printed.
 pub class RunState(pub context: ScriptValue = ScriptValue.Null) {
     pub var values: Map<String, ScriptValue> = [:]
     pub var resources: Map<String, any RunResource> = [:]
+    // The objects scripts hold by a handle, by its number.
+    var handles: Map<Int, any ScriptHandle> = [:]
     internal var out: StringBuilder = StringBuilder()
     internal var outBytes = 0
     // Print what the script prints on the program's standard output, as
@@ -93,6 +111,32 @@ pub class RunState(pub context: ScriptValue = ScriptValue.Null) {
     internal var outLimit = 8 * 1024 * 1024
 
     pub get output: String = out.build()
+
+    // A handle of the type `type` (`ScriptApi.handle`) on `object`, for a
+    // script to hold and to call. It lasts as long as this run.
+    pub fun hold(type: String, object: any ScriptHandle): ScriptValue {
+        if handles.count >= MAX_HANDLES {
+            // A script asked too often: what it gets names nothing, and the
+            // first use of it says why.
+            return ScriptValue.Record(type, [HANDLE_FIELD], [ScriptValue.Integer(NOT_HELD)])
+        }
+        let n = nextHandle.update { it + 1 }
+        handles[n] = object
+        return ScriptValue.Record(type, [HANDLE_FIELD], [ScriptValue.Integer(n)])
+    }
+
+    // The object behind a handle that `hold` gave in this run.
+    pub fun held(handle: ScriptValue): Result<any ScriptHandle, String> {
+        let n = handle.field(HANDLE_FIELD)?.asInt() ?? return Err(
+            "${describeValue(handle)} is not a handle",
+        )
+        if n == NOT_HELD {
+            return Err("a run holds at most $MAX_HANDLES objects of the host")
+        }
+        return Ok(
+            handles[n] ?? return Err("the `${handle.typeName}` was held by a run that is over"),
+        )
+    }
 
     // Adds `text` to what the run printed, as `print` does without its line
     // break; an `Err` once the call's output limit is passed.
@@ -229,6 +273,9 @@ internal class Interp(
     }
 
     internal fun onTime(): Result<Unit, Halt> {
+        // A `timeout` or a cancelled task of the host's around the call ends
+        // it here, though the script never waits.
+        checkCancelled()
         if __monotonicNanos() > deadline {
             return Err(
                 limit(
@@ -344,12 +391,20 @@ internal class Interp(
     }
 
     // Whether two values are the same, as `sameValue`.
-    internal fun same(a: ScriptValue, b: ScriptValue): Result<Bool, Halt> {
-        if not isScalar(a) and not isScalar(b) {
-            walkable(a)?
-            walkable(b)?
-        }
-        return Ok(sameValue(a, b))
+    internal fun same(a: ScriptValue, b: ScriptValue): Result<Bool, Halt> =
+        sameAs(a, b, if isScalar(a) { 0 } else { weightOf(b)? })
+
+    // What comparing with `v` may take: 0 for a simple value.
+    internal fun weightOf(v: ScriptValue): Result<Int, Halt> =
+        if isScalar(v) { Ok(0) } else { weigh(v, 0, 0) }
+
+    // As `same`, with the weight of `v`, which a search takes once for all
+    // it compares `v` with. A comparison walks the two side by side and
+    // ends at the first difference: it goes no deeper and no further than
+    // `v` does.
+    internal fun sameAs(x: ScriptValue, v: ScriptValue, weight: Int): Result<Bool, Halt> {
+        work(weight >> 6)?
+        return Ok(sameValue(x, v))
     }
 
     internal fun output(text: String): Result<Unit, Halt> {
@@ -1783,6 +1838,9 @@ internal class Interp(
                 }
             }
             Record(t, fs, vs) -> {
+                if fs == [HANDLE_FIELD] {
+                    return callHandle(self, recv, name, args, line)
+                }
                 if name == "copy" {
                     var nv = vs
                     for i in 0..<args.count {
@@ -2106,8 +2164,9 @@ internal class Interp(
         match c {
             ListOf(l)      -> {
                 work(l.items.count)?
+                let weight = weightOf(v)?
                 for x in l.items {
-                    if same(x, v)? {
+                    if sameAs(x, v, weight)? {
                         return Ok(true)
                     }
                 }

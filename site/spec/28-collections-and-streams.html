@@ -245,7 +245,7 @@
 <tr><td><code>Array&lt;T, N&gt;</code></td><td>Fixed-size inline array</td><td>O(1)</td><td>Not resizable</td><td>Index</td></tr>
 <tr><td><code>SmallList&lt;T, N&gt;</code></td><td>Up to <code>N</code> elements inline, then a heap array</td><td>O(1)</td><td>As <code>List</code></td><td>Index</td></tr>
 <tr><td><code>Deque&lt;T&gt;</code></td><td>Ring buffer</td><td>O(1)</td><td>Both ends O(1) am.; elsewhere O(n)</td><td>Index</td></tr>
-<tr><td><code>Map&lt;K, V&gt;</code></td><td>Dense entry array plus an open-addressing index probed with SIMD</td><td>O(1) avg.</td><td>O(1) avg.; removal leaves a hole that compaction reclaims, O(1) am.</td><td>Insertion</td></tr>
+<tr><td><code>Map&lt;K, V&gt;</code></td><td>Dense entry array plus an open-addressing index</td><td>O(1) avg.</td><td>O(1) avg.; removal leaves a hole that compaction reclaims, O(1) am.</td><td>Insertion</td></tr>
 <tr><td><code>Set&lt;T&gt;</code></td><td>As <code>Map</code> without values</td><td>O(1) avg.</td><td>O(1) avg.</td><td>Insertion</td></tr>
 <tr><td><code>SortedMap&lt;K, V&gt;</code>, <code>SortedSet&lt;T&gt;</code></td><td>B-tree</td><td>O(log n)</td><td>O(log n)</td><td>Key order; range queries in O(log n + k)</td></tr>
 <tr><td><code>PriorityQueue&lt;T&gt;</code></td><td>Binary heap, ordered by <code>Ord</code> or by a key</td><td>Top O(1)</td><td>Push and pop O(log n)</td><td>Unspecified</td></tr>
@@ -299,6 +299,11 @@
 <li><strong>Caches bounded by memory.</strong> <code>Cache&lt;K, V&gt;(maxBytes = 64_000_000)</code> evicts the least recently used entries when its entries' sizes pass the bound, and gives memory back to a <code>memory.Budget</code> (17.10) under pressure; it is the use Java makes of <code>SoftReference</code>, with a size that can be planned.</li>
 <li><strong>Hashing.</strong> <code>Hash</code> is derived by <code>@Derive</code> or <code>@Data</code>. The default hasher is fast and keyed with a random seed per process, so maps resist hash-flooding attacks from untrusted keys.<details class="more"><summary>Read more</summary>
 <p>A program built for a microcontroller has no source of random numbers, so its seed is the same at each start and its maps do not have this protection (<a href="23-targets-and-execution.html#238-embedded-and-freestanding-programs">23.8</a>). <code>Map(hasher = h)</code> accepts another <code>Hasher</code>.</p>
+</details></li>
+<li><strong>What the index holds.</strong> A slot of the index of a <code>Map</code> or <code>Set</code> is 8 bytes: the entry's position and 30 bits of its key's hash.<details class="more"><summary>Read more</summary>
+<p>For a whole number (<code>Int</code>, <code>i32</code>, <code>u32</code>, <code>u8</code>) from -67,108,864 to 1,006,632,959 those bits name the key: the hash is a multiply by an odd number, whose lower 30 bits differ for any two numbers less than 2^30 apart, so <code>contains</code> reads the index alone and <code>map[k]</code> reads one entry.</p>
+<p>The random multiplier of a process is picked among those that lay <code>0, 1, 2...</code> evenly over a table, whatever its size. Other keys are compared with the entry when the 30 bits agree.</p>
+<p>A <code>hash()</code> written by the program is multiplied once more, so that one whose upper bits never change still spreads.</p>
 </details></li>
 <li><strong>Capacity.</strong> <code>List(capacity = n)</code>, <code>Map(capacity = n)</code>, <code>reserve(n)</code> and <code>shrinkToFit()</code> control allocation where the size is known.</li>
 <li><strong>Building and converting.</strong> A type has one constructor (4.2), so the other ways to build one are named…<details class="more"><summary>Read more</summary>
@@ -374,7 +379,7 @@ shared class Sessions {
 <tr><td>Wait-free</td><td>Every call finishes in a bounded number of its own steps, whatever other fibers do</td></tr>
 <tr><td>Lock-free</td><td>Some call always finishes; a call can retry only because another one succeeded. No lock is taken, so a fiber that is suspended or descheduled never holds others up</td></tr>
 <tr><td>Optimistic</td><td>No lock is taken and nothing is written; a read that overlaps a write retries.<details class="more"><summary>Read more</summary><ul><li>It finishes once no writer is active, so it depends on writers making progress: a writer suspended in the middle of a write holds readers up until it resumes (writers are short, never park and are preempted only at their end, which keeps this rare)</li></ul></details></td></tr>
-<tr><td>Fine-grained locking</td><td>A short internal lock on a small part of the structure (one bin, one end).<details class="more"><summary>Read more</summary><ul><li>Its own algorithm holds it for a constant number of steps, never by readers, and never across a call to user code except the function given to <code>getOrPut</code>, <code>compute</code> or <code>merge</code>, and then only for that one bin (below)</li></ul></details></td></tr>
+<tr><td>Fine-grained locking</td><td>A short internal lock on a small part of the structure (one table of a map, one end).<details class="more"><summary>Read more</summary><ul><li>Its own algorithm holds it for a constant number of steps, never by readers, and never across a call to user code except the function given to <code>getOrPut</code>, <code>compute</code> or <code>merge</code>, and then only for that one table (below)</li></ul></details></td></tr>
 </table></div>
 <p><strong>What the guarantees count.</strong> The steps above are the algorithm's own steps. Three kinds of work are outside them and are bounded only by what they do:</p>
 <ul>
@@ -382,7 +387,7 @@ shared class Sessions {
 <li>allocation, which may take a page from the system;</li>
 <li>and destruction, since removing the last reference to an element runs its drop and <code>close()</code> (<a href="10-memory.html#1012-owners-the-cycle-collector-and-destruction">10.12</a>).</li>
 </ul>
-<p>The collections never call these while holding a lock other than the one bin's, and run destruction after the operation, outside any lock, on the calling fiber.</p>
+<p>The collections never call these while holding a lock other than the one table's, and run destruction after the operation, outside any lock, on the calling fiber.</p>
 <p>A key type whose <code>hash</code> or <code>==</code> can park is a compile error for every concurrent collection (the parking proof of <a href="11-concurrency.html#what-the-compiler-proves-about-object-locks">11.6</a> applied to them), so in practice only the <code>getOrPut</code> family's lambdas park.</p>
 <p>Rules that hold for the whole family:</p>
 <ul>
@@ -391,7 +396,7 @@ shared class Sessions {
 </details></li>
 <li><strong>Readers never wait.</strong> Reading operations take no lock and are lock-free or wait-free, as the table says.</li>
 <li><strong><code>count</code> is a reading, not a total.</strong> On a thread-safe collection <code>count</code> and <code>isEmpty</code> are exact when no write overlaps the call; otherwise they give a number the collection had, or passed through, while it was read, and a later call can give less.<details class="more"><summary>Read more</summary>
-<p><code>Collection</code>'s O(1) holds for the collections that keep one counter or one state (<code>ConcurrentQueue</code>, <code>ConcurrentDeque</code>, the copy-on-write and skip-list collections); <code>ConcurrentMap</code> and <code>ConcurrentSet</code> add up the counts of their bins, a fixed number of steps that does not grow with the elements, so that writers to different bins share no counter.</p>
+<p><code>Collection</code>'s O(1) holds for the collections that keep one counter or one state (<code>ConcurrentQueue</code>, <code>ConcurrentDeque</code>, the copy-on-write and skip-list collections); <code>ConcurrentMap</code> and <code>ConcurrentSet</code> add up the counts of their 16 parts, a fixed number of steps that does not grow with the elements, so that writers to different parts share no counter.</p>
 <p>Code that decides on a count (<code>if queue.count &lt; limit { queue.push(x) }</code>) is a check followed by an act, which another fiber can come between: use the bounded form of the collection or the atomic operation instead.</p>
 </details></li>
 <li><strong>Weakly consistent iteration.</strong> Iterating never fails and never blocks writers.<details class="more"><summary>Read more</summary>
@@ -403,14 +408,14 @@ shared class Sessions {
 <p>A reader preempted inside an operation holds back reclamation only until its next slice.</p>
 </details></li>
 <li><strong>Sharing.</strong> Elements must be shareable between fibers (<a href="11-concurrency.html">chapter 11</a>): values, immutable data or <code>shared class</code> instances. The compiler rejects anything else.</li>
-<li><strong>Lambdas run once.</strong> The function given to <code>getOrPut</code>, <code>compute</code> or <code>merge</code> runs at most once per call, while that key's bin is held.<details class="more"><summary>Read more</summary>
-<p>The bin lock is a fiber lock, not a spin lock: if the function parks, for I/O or a channel, only writers to that one bin park behind it; readers and every other bin go on.</p>
-<p>Using the same collection from inside the function fails, like a deadlock, rather than hanging. If the function fails or its fiber is cancelled, nothing is stored and the bin is released.</p>
-<p>Keep the function short: a slow one only delays writers of its bin, but <code>getOrPut</code> on a hot key serializes them.</p>
+<li><strong>Lambdas run once.</strong> The function given to <code>getOrPut</code>, <code>compute</code> or <code>merge</code> runs at most once per call, while that key's part of the table (one of 16) is held.<details class="more"><summary>Read more</summary>
+<p>Its lock is a fiber lock, not a spin lock: if the function parks, for I/O or a channel, only writers to that one part park behind it; readers and every other part go on.</p>
+<p>Using the same collection from inside the function fails, like a deadlock, rather than hanging. If the function fails or its fiber is cancelled, nothing is stored and the lock is released.</p>
+<p>Keep the function short: a slow one only delays writers of its part, but <code>getOrPut</code> on a hot key serializes them.</p>
 </details></li>
-<li><strong><code>count</code></strong> is the reading described above: exact when no change is in progress, and otherwise a value the collection had at some instant during the call. <code>ConcurrentMap</code> and <code>ConcurrentSet</code> add up one counter per stripe of bins, a fixed number of them.</li>
+<li><strong><code>count</code></strong> is the reading described above: exact when no change is in progress, and otherwise a value the collection had at some instant during the call. <code>ConcurrentMap</code> and <code>ConcurrentSet</code> add up one counter per part of the table, a fixed number of them.</li>
 <li><strong>Every target.</strong> On single-threaded WebAssembly the same types compile to their plain counterparts plus the same API; with WebAssembly threads they use its atomic instructions.<details class="more"><summary>Read more</summary>
-<p>Single-threaded does not mean uninterrupted: fibers still interleave where one parks, so the plain counterpart keeps every operation free of parks between its start and its effect (the lambdas of the <code>getOrPut</code> family run before the bin is changed, and the bin is marked busy while they run), which makes each operation as atomic as on a multi-threaded target.</p>
+<p>Single-threaded does not mean uninterrupted: fibers still interleave where one parks, so the plain counterpart keeps every operation free of parks between its start and its effect (the lambdas of the <code>getOrPut</code> family run before the table is changed, and its part is marked busy while they run), which makes each operation as atomic as on a multi-threaded target.</p>
 </details></li>
 </ul>
 </details>
@@ -424,7 +429,7 @@ shared class Sessions {
 <details class="deep"><summary>Read more</summary>
 <div class="table"><table>
 <tr><th>Type</th><th>Built as</th><th>Read</th><th>Write</th><th>Iteration order</th></tr>
-<tr><td><code>ConcurrentMap&lt;K, V&gt;</code></td><td>Open hash table of bins; an empty bin is filled with one compare-and-swap; a non-empty bin is changed under that bin's own lock; resizing is incremental, and fibers that meet a moved bin help move the rest</td><td><code>get</code>, <code>contains</code>: O(1) avg., lock-free, no writes to shared memory</td><td><code>put</code>, <code>remove</code>, <code>getOrPut</code>, <code>compute</code>: O(1) avg.; lock-free into an empty bin, otherwise fine-grained locking on one bin</td><td>Unspecified</td></tr>
+<tr><td><code>ConcurrentMap&lt;K, V&gt;</code></td><td>16 open-addressing hash tables, a key in the one its hash names; numbers and <code>Bool</code>s stand in the table itself, other keys and values in immutable entries it points to; each table is changed under its own lock, grows on its own, and is replaced whole when it grows, while readers go on in the old one</td><td><code>get</code>, <code>contains</code>: O(1) avg., lock-free, no writes to shared memory</td><td><code>put</code>, <code>remove</code>, <code>getOrPut</code>, <code>compute</code>: O(1) avg.; locks one of the 16 tables</td><td>Unspecified</td></tr>
 <tr><td><code>ConcurrentSet&lt;T&gt;</code></td><td><code>ConcurrentMap</code> without values</td><td>As <code>ConcurrentMap</code></td><td>As <code>ConcurrentMap</code></td><td>Unspecified</td></tr>
 <tr><td><code>ConcurrentSortedMap&lt;K, V&gt;</code>, <code>ConcurrentSortedSet&lt;T&gt;</code></td><td>Lock-free skip list with marked links for deletion</td><td><code>get</code>, <code>floor</code>, <code>ceiling</code>, <code>first</code>, <code>last</code>: O(log n) expected, lock-free</td><td><code>put</code>, <code>remove</code>, <code>pollFirst</code>, <code>pollLast</code>: O(log n) expected, lock-free</td><td>Key order; range iteration in O(log n + k)</td></tr>
 <tr><td><code>CopyOnWriteList&lt;T&gt;</code></td><td>An atomic reference to an immutable <code>List</code>; a write copies it and publishes the copy</td><td><code>[i]</code>, iteration, <code>count</code>: O(1) per element, wait-free, over a snapshot</td><td><code>add</code>, <code>set</code>, <code>remove</code>: O(n); writers take turns on one writer lock, readers never wait</td><td>Index</td></tr>
@@ -456,7 +461,7 @@ shared class Sessions {
 <details class="deep status"><summary>Implementation status</summary>
 <p><strong>Status (<code>sync</code>).</strong> The <code>sync</code> package is written in Dovy under <code>std/sync/</code>.</p>
 <ul>
-<li><code>ConcurrentMap</code> and <code>ConcurrentSet</code>: reads take no lock, and a write locks one of 16 bins.</li>
+<li><code>ConcurrentMap</code> and <code>ConcurrentSet</code>: reads take no lock, and a write locks one of 16 tables.</li>
 <li><code>ConcurrentQueue</code> (Michael-Scott unbounded, Vyukov bounded) and <code>SpscQueue</code>: lock-free.</li>
 <li><code>ConcurrentSortedMap</code>, <code>ConcurrentSortedSet</code> and <code>ConcurrentPriorityQueue</code>: a lock-free skip list.</li>
 <li><code>WorkStealingDeque</code> (Chase-Lev) and <code>ConcurrentDeque</code>: lock-free.</li>

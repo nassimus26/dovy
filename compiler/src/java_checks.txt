@@ -1,0 +1,296 @@
+# How the checks of Java's test libraries are written in Dovy (16.5, 19.13):
+# JUnit 4 and 5, AssertJ, Hamcrest and Truth. Read by `dovy migrate checks`.
+#
+#   STATE NAME/COUNT[:KINDS] => TEMPLATE [-> STATE]
+#
+# STATE is `start` for a call that begins a check (`junit4` first, where a file
+# imports JUnit 4), `let` for one whose result is kept, `value` for a call
+# chained on a subject (`truth` first, with Truth), `thrown`, `message` and
+# `error` for one chained on a block that must fail, on the text of its failure
+# and on its error, `recursive` for a recursive comparison, `match` for a
+# Hamcrest matcher and `not` for one inside `not(...)`.
+#
+# NAME may join two calls of a chain: `isWithin+of`, with the arguments of both.
+# COUNT is their number, or `*`. KINDS says what each must be: `s` a string, `n`
+# a number, `l` a function, `m` a matcher, `j` an exception of Java's own, `.`
+# anything.
+#
+# In a template, `$1` is an argument, `$(1)` the same in parentheses where it
+# needs them, `$*` all of them and `$2*` those from the second. `$T1` is the type
+# of `X.class`, `$N*` the names of such types as strings, `$W2` what `within(x)`
+# holds, `$M1` the checks of a matcher, `$O1` their opposite, `$R*` strings as
+# patterns, `$B*` what functions give of `it`, and `$S*` functions as statements.
+# `=` is the same call, and `!` says that Dovy has no such check.
+
+junit4 assertEquals/3:s.. => assert $(3) == $(2), $1
+junit4 assertEquals/4:s... => assertNear($3, $2, $4)
+junit4 assertNotEquals/3:s.. => assert $(3) != $(2), $1
+junit4 assertArrayEquals/3:s.. => assert $(3) == $(2), $1
+junit4 assertSame/3:s.. => assert $(3) === $(2), $1
+junit4 assertNotSame/3:s.. => assert $(3) !== $(2), $1
+junit4 assertTrue/2 => assert $2, $1
+junit4 assertFalse/2 => assert not $(2), $1
+junit4 assertNull/2 => assert $(2) == null, $1
+junit4 assertNotNull/2 => assert $(2) != null, $1
+
+start assertEquals/2 => assert $(2) == $(1)
+start assertEquals/3:..n => assertNear($2, $1, $3)
+start assertEquals/3 => assert $(2) == $(1), $3
+start assertEquals/4 => assertNear($2, $1, $3)
+start assertNotEquals/2 => assert $(2) != $(1)
+start assertNotEquals/3 => assert $(2) != $(1), $3
+start assertArrayEquals/2 => assert $(2) == $(1)
+start assertArrayEquals/3:..s => assert $(2) == $(1), $3
+start assertIterableEquals/2 => assert $(2) == $(1)
+start assertIterableEquals/3 => assert $(2) == $(1), $3
+start assertSame/2 => assert $(2) === $(1)
+start assertSame/3 => assert $(2) === $(1), $3
+start assertNotSame/2 => assert $(2) !== $(1)
+start assertNotSame/3 => assert $(2) !== $(1), $3
+start assertTrue/1 => assert $1
+start assertTrue/2 => assert $1, $2
+start assertFalse/1 => assert not $(1)
+start assertFalse/2 => assert not $(1), $2
+start assertNull/1 => assert $(1) == null
+start assertNull/2 => assert $(1) == null, $2
+start assertNotNull/1 => assert $(1) != null
+start assertNotNull/2 => assert $(1) != null, $2
+start assertInstanceOf/2 => assert $(2) is $T1
+start assertThrows/2:jl => assertThat $2.fails() -> message
+start assertThrows/2:.l => assertThat $2.failsAs<$T1>() -> error
+start assertThrows/3:jl. => assertThat $2.fails() -> message
+start assertThrows/3:.l. => assertThat $2.failsAs<$T1>() -> error
+start assertThrowsExactly/2:jl => assertThat $2.fails() -> message
+start assertThrowsExactly/2:.l => assertThat $2.failsAs<$T1>() -> error
+start assertDoesNotThrow/1:l => assertThat $1.succeeds() -> value
+start assertDoesNotThrow/2:l. => assertThat $1.succeeds() -> value
+start assertTimeout/2:.l => assertThat $2.completesWithin($1) -> value
+start assertTimeoutPreemptively/2:.l => assertThat $2.completesWithin($1) -> value
+start assertAll/*:s => softly { $S2* }
+start assertAll/* => softly { $S* }
+start fail/0 => fail("failed")
+start fail/1 => fail($1)
+
+let assertThrows/2:jl => assertFails $2
+let assertThrows/2:.l => assertThat $2.failsAs<$T1>().actual
+let assertThrowsExactly/2:jl => assertFails $2
+let assertThrowsExactly/2:.l => assertThat $2.failsAs<$T1>().actual
+let assertDoesNotThrow/1:l => assertThat $1.succeeds().actual
+let catchThrowable/1:l => assertFails $1
+
+# Hamcrest: `assertThat(actual, matcher)`.
+start assertThat/2:.m => assertThat($1)$M2
+start assertThat/3:s.m => assertThat($2).describedAs($1)$M3
+start assertThat/2:s. => assert $2, $1
+
+# AssertJ, and Truth where it is the same.
+start assertThat+hasMessageThat/1 => assertThat($(1).message) -> value
+start assertThat/1 => assertThat($1) -> value
+start then/1 => assertThat($1) -> value
+start assertThatThrownBy/1:l => assertThat $1 -> thrown
+start thenThrownBy/1:l => assertThat $1 -> thrown
+start assertThatCode/1:l => assertThat $1 -> thrown
+start assertThatNoException+isThrownBy/1:l => assertThat $1.succeeds() -> value
+start assertThatExceptionOfType+isThrownBy/2:jl => assertThat $2.fails() -> message
+start assertThatExceptionOfType+isThrownBy/2:.l => assertThat $2.failsAs<$T1>() -> error
+start assertThatRuntimeException+isThrownBy/1:l => assertThat $1.fails() -> message
+start assertThatIllegalArgumentException+isThrownBy/1:l => assertThat $1.fails() -> message
+start assertThatIllegalStateException+isThrownBy/1:l => assertThat $1.fails() -> message
+start assertThatNullPointerException+isThrownBy/1:l => assertThat $1.fails() -> message
+start assertSoftly/1 => softly { $S* }
+start assertWithMessage+that/2 => assertThat($2).describedAs($1) -> value
+
+thrown isInstanceOf/1:j => .fails() -> message
+thrown isInstanceOf/1 => .failsAs<$T1>() -> error
+thrown isExactlyInstanceOf/1:j => .fails() -> message
+thrown isExactlyInstanceOf/1 => .failsAs<$T1>() -> error
+thrown hasMessage/1 => .fails().isEqualTo($1) -> message
+thrown hasMessageContaining/1 => .fails().contains($1) -> message
+thrown hasMessageStartingWith/1 => .fails().startsWith($1) -> message
+thrown hasMessageEndingWith/1 => .fails().endsWith($1) -> message
+thrown doesNotThrowAnyException/0 => .succeeds() -> value
+thrown as/1 => .describedAs($1)
+thrown describedAs/1 => =
+
+message hasMessage/1 => .isEqualTo($1)
+message withMessage/1 => .isEqualTo($1)
+message hasMessageContaining/1 => .contains($1)
+message withMessageContaining/1 => .contains($1)
+message hasMessageNotContaining/1 => .doesNotContain($1)
+message hasMessageStartingWith/1 => .startsWith($1)
+message withMessageStartingWith/1 => .startsWith($1)
+message hasMessageEndingWith/1 => .endsWith($1)
+message hasMessageMatching/1 => .matchesPattern(Regex($1))
+message as/1 => .describedAs($1)
+
+error hasMessage/1 => .satisfies { assertThat(it.message).isEqualTo($1) }
+error withMessage/1 => .satisfies { assertThat(it.message).isEqualTo($1) }
+error hasMessageContaining/1 => .satisfies { assertThat(it.message).contains($1) }
+error withMessageContaining/1 => .satisfies { assertThat(it.message).contains($1) }
+error hasMessageStartingWith/1 => .satisfies { assertThat(it.message).startsWith($1) }
+error withMessageStartingWith/1 => .satisfies { assertThat(it.message).startsWith($1) }
+error hasMessageEndingWith/1 => .satisfies { assertThat(it.message).endsWith($1) }
+error satisfies/1:l => .satisfies $1
+error as/1 => .describedAs($1)
+
+# Truth, where a name means something else than in AssertJ.
+truth containsExactly+inOrder/* => .containsExactly($*)
+truth containsExactly/* => .containsExactlyInAnyOrder($*)
+truth containsAtLeast+inOrder/* => !
+truth containsAtLeast/* => .contains($*)
+truth containsNoneOf/* => .doesNotContain($*)
+truth containsNoDuplicates/0 => .hasNoDuplicates()
+truth isAtLeast/1 => .isGreaterThanOrEqualTo($1)
+truth isAtMost/1 => .isLessThanOrEqualTo($1)
+truth isWithin+of/2 => .isCloseTo($2, within = $1)
+truth isAnyOf/* => .isIn($*)
+truth isIn/1 => !
+truth isInOrder/0 => .isSorted()
+truth isSameInstanceAs/1 => .satisfies { assert it === $1 }
+truth containsMatch/1 => .containsMatch(Regex($1))
+
+value as/1 => .describedAs($1)
+value describedAs/1 => =
+value withFailMessage/1 => .describedAs($1)
+value isEqualTo/1 => =
+value isNotEqualTo/1 => =
+value isIn/* => =
+value isNotIn/* => .satisfies { assert not [$*].contains(it) }
+value isGreaterThan/1 => =
+value isGreaterThanOrEqualTo/1 => =
+value isLessThan/1 => =
+value isLessThanOrEqualTo/1 => =
+value isBetween/2 => =
+value isZero/0 => =
+value isPositive/0 => =
+value isNegative/0 => =
+value isEven/0 => =
+value isOdd/0 => =
+value isNaN/0 => =
+value isCloseTo/2 => .isCloseTo($1, within = $W2)
+value isEqualTo/2 => .isCloseTo($1, within = $W2)
+value isTrue/0 => =
+value isFalse/0 => =
+value startsWith/1 => =
+value endsWith/1 => =
+value contains/* => =
+value doesNotContain/* => =
+value isEqualToIgnoringCase/1 => =
+value hasLength/1 => =
+value isBlank/0 => =
+value isNotBlank/0 => =
+value matches/1:s => .matchesPattern(Regex($1))
+value matches/1:l => .matches $1
+value containsPattern/1 => .containsMatch(Regex($1))
+value isEmpty/0 => =
+value isNotEmpty/0 => =
+value hasSize/1 => =
+value hasSameSizeAs/1 => .hasSize($(1).count)
+value containsExactly/* => =
+value containsExactlyInAnyOrder/* => =
+value containsOnly/* => =
+value doesNotHaveDuplicates/0 => .hasNoDuplicates()
+value isSorted/0 => =
+value allSatisfy/1:l => .allSatisfy $1
+value anySatisfy/1:l => .anySatisfy $1
+value noneSatisfy/1:l => .noneSatisfy $1
+value allMatch/1:l => .allSatisfy { assert $B1 }
+value anyMatch/1:l => .anySatisfy { assert $B1 }
+value noneMatch/1:l => .noneSatisfy { assert $B1 }
+value extracting/* => .extracting { $B* }
+value filteredOn/1:l => .filteredOn $1
+value first/0 => =
+value last/0 => =
+value element/1 => =
+value containsKey/1 => =
+value doesNotContainKey/1 => =
+value containsEntry/2 => =
+value extractingByKey/1 => .extractingValue($1)
+value isNull/0 => =
+value isNotNull/0 => =
+value isPresent/0 => .isNotNull()
+value isNotPresent/0 => .isNull()
+value hasValue/1 => .isEqualTo($1)
+value get/0 => .isNotNull()
+value isInstanceOf/1 => .satisfies { assert it is $T1 }
+value isExactlyInstanceOf/1 => .satisfies { assert it is $T1 }
+value isSameAs/1 => .satisfies { assert it === $1 }
+value isNotSameAs/1 => .satisfies { assert it !== $1 }
+value hasToString/1 => .satisfies { assert "${it}" == $1 }
+value satisfies/1:l => .satisfies $1
+value isBefore/1 => =
+value isAfter/1 => =
+value isInThePast/0 => =
+value isInTheFuture/0 => =
+value hasMessage/1 => .satisfies { assertThat(it.message).isEqualTo($1) }
+value hasMessageContaining/1 => .satisfies { assertThat(it.message).contains($1) }
+value isEqualToIgnoringGivenFields/* => .isEqualToIgnoring($*)
+value isEqualToComparingFieldByField/1 => .usingRecursiveComparison().isEqualTo($1)
+value usingRecursiveComparison/0 => .usingRecursiveComparison() -> recursive
+
+recursive ignoringFields/* => =
+recursive ignoringFieldsMatchingRegexes/* => .ignoringFieldsMatching($R*)
+recursive ignoringFieldsOfTypes/* => .ignoringFieldsOfTypes($N*)
+recursive ignoringCollectionOrder/0 => =
+recursive comparingOnlyFields/* => =
+recursive withStrictTypeChecking/0 => .strictTypeChecking()
+recursive isEqualTo/1 => =
+recursive isNotEqualTo/1 => =
+
+match is/1:m => $M1
+match is/1 => .isEqualTo($1)
+match equalTo/1 => .isEqualTo($1)
+match not/1:m => $O1
+match not/1 => .isNotEqualTo($1)
+match sameInstance/1 => .satisfies { assert it === $1 }
+match theInstance/1 => .satisfies { assert it === $1 }
+match nullValue/0 => .isNull()
+match notNullValue/0 => .isNotNull()
+match instanceOf/1 => .satisfies { assert it is $T1 }
+match isA/1 => .satisfies { assert it is $T1 }
+match greaterThan/1 => .isGreaterThan($1)
+match greaterThanOrEqualTo/1 => .isGreaterThanOrEqualTo($1)
+match lessThan/1 => .isLessThan($1)
+match lessThanOrEqualTo/1 => .isLessThanOrEqualTo($1)
+match closeTo/2 => .isCloseTo($1, within = $2)
+match startsWith/1 => .startsWith($1)
+match endsWith/1 => .endsWith($1)
+match containsString/1 => .contains($1)
+match equalToIgnoringCase/1 => .isEqualToIgnoringCase($1)
+match matchesPattern/1 => .matchesPattern(Regex($1))
+match blankString/0 => .isBlank()
+match emptyString/0 => .isEmpty()
+match hasLength/1 => .hasLength($1)
+match empty/0 => .isEmpty()
+match hasSize/1:m => .satisfies { assertThat(it.count)$M1 }
+match hasSize/1 => .hasSize($1)
+match hasItem/1:m => .anySatisfy { assertThat(it)$M1 }
+match hasItem/1 => .contains($1)
+match hasItems/* => .contains($*)
+match contains/1:m => !
+match contains/* => .containsExactly($*)
+match containsInAnyOrder/1:m => !
+match containsInAnyOrder/* => .containsExactlyInAnyOrder($*)
+match everyItem/1:m => .allSatisfy { assertThat(it)$M1 }
+match hasKey/1 => .containsKey($1)
+match hasEntry/2 => .containsEntry($1, $2)
+match hasToString/1 => .satisfies { assert "${it}" == $1 }
+match in/1 => .satisfies { assert $(1).contains(it) }
+match oneOf/* => .isIn($*)
+match allOf/* => $M*
+match anyOf/* => !
+match any/1 => !
+
+not is/1:m => $O1
+not is/1 => .isNotEqualTo($1)
+not equalTo/1 => .isNotEqualTo($1)
+not nullValue/0 => .isNotNull()
+not empty/0 => .isNotEmpty()
+not emptyString/0 => .isNotEmpty()
+not blankString/0 => .isNotBlank()
+not containsString/1 => .doesNotContain($1)
+not hasItem/1:m => .noneSatisfy { assertThat(it)$M1 }
+not hasItem/1 => .doesNotContain($1)
+not hasKey/1 => .doesNotContainKey($1)
+not sameInstance/1 => .satisfies { assert it !== $1 }
+not instanceOf/1 => .satisfies { assert not (it is $T1) }

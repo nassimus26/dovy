@@ -187,6 +187,8 @@ Dependencies are packages of the registry, Git repositories with semver tags, or
 | Command | What it does |
 |---|---|
 | `dovy add postgres` | Adds the newest version of a registry package (`dovy search <words>` finds them) |
+| `dovy add --js chart.js` | Adds a package of npm for a page, for `import js` ([15](15-interoperability.md#calling-javascript)) |
+| `dovy add --java org.apache.pdfbox:pdfbox` | Adds a Java library, for `import java` ([15](15-interoperability.md#calling-java)) |
 | `dovy add github.com/acme/orm@0.9` | Adds a dependency (`--path ../lib` for a local one, `--dev` for tests only, `--optional` for one a feature enables) |
 | `dovy remove orm` | Removes a dependency |
 | `dovy update [names]` | Moves to the newest versions the requirements allow |
@@ -221,7 +223,7 @@ To publish a package: `dovy release 1.0.0 --push` tags and pushes the version, t
 | `dovy sign` / `dovy verify` | Signs a build with ML-DSA-65 and Ed25519, and checks the signature |
 | `dovy db` | Database migrations, and the SQL of repositories |
 | `dovy cluster` | What a build lets other nodes call; compares two builds before a rolling upgrade |
-| `dovy migrate` | Moves code from another language (Python today) |
+| `dovy migrate` | Moves code from another language (Python today), and the checks of Java tests: `dovy migrate checks CartTest.java --out src/cart_test.dovy` |
 
 ## Editors
 
@@ -236,11 +238,25 @@ The VS Code and IntelliJ extensions start both for you.
 
 | Command | What it does |
 |---|---|
-| `dovy monitor` | The Dovy programs that run on this machine (macOS and Linux) |
-| `dovy monitor PID` | What one of them does, live: processor, memory, fibers, scheduler, waits; `--once`, `--stacks` for the stack of every fiber, `--web` for a page |
+| `dovy monitor` | The Dovy programs that run on this machine |
+| `dovy monitor PID` | The live console: processor, memory, fibers and waits, every live object by type, the tree of tasks and the profilers. A letter and Enter choose the view; `--web` opens the same as a page, with flame graphs |
+| `dovy monitor PID --once` | One look and out: `--memory` for every live object, `--stacks` for the stack of every fiber, `--tasks` for who started whom and who waits |
 | `dovy profile cpu PID` | Where its time goes, with a flame graph; `wall` for where every fiber is, waiting ones too, `locks` for what fibers wait for and who held the locks, `memory` for what allocates and stays live (two such recordings compare with `dovy profile diff`) |
+| `dovy profile heap PID` | Every live object by type, and what keeps it in memory: `Order < List<Order> < Cache < (global values)` |
+| `dovy profile tasks PID` | What each task does, under the task that started it |
 | `dovy profile dump PID` | What the flight recorder kept of its last moments: where it ran, waited and allocated, its memory and its fibers (`dovy profile memory` measures exactly how much each place allocates) |
 | `dovy profile show`, `diff`, `export` | Read a recording, compare two, write pprof or folded stacks |
+| `dovy profile annotate FILE` | Your source, each line with its share of the time |
+
+For a program on another machine, `--remote https://HOST:PORT` takes the place of `PID`. The program must serve its diagnostics itself ([how](11-application-services.md#watching-a-program-on-another-machine)).
+
+Is memory growing? Take two snapshots a minute apart and compare them:
+
+```sh
+dovy profile heap 4242 -o before.dovyrec
+dovy profile heap 4242 -o after.dovyrec
+dovy profile diff before.dovyrec after.dovyrec
+```
 
 ## The manifest: dovy.toml
 
@@ -285,7 +301,7 @@ dev = "run --watch"
 | `[workspace]` | Several projects built together, with one `dovy.lock` at the workspace's root (a package that several members use is locked at one version for all of them) and one build cache; `[workspace.groups]` names sets of members |
 | `[c-dependencies]` | C and C++ libraries from vcpkg, Conan, Git or the system |
 | `[python-dependencies]`, `[python]` | PyPI packages, and the pinned Python they run on |
-| `[java-dependencies]` | Maven packages |
+| `[java-dependencies]`, `[java]` | Java libraries from Maven, and how a release runs them: `mode = "native"`, the default, or `"jvm"` |
 
 Code reads the features of the build at compile time, with `Feature.enabled(name)`, and the target with `Target.os()` and `Target.arch()`: in a constant, in `@Component(when = ...)`, or in the condition of a `comptime if`, which compiles only the branch the build takes. `dovy build --features search` turns a feature on; `--no-default-features` leaves out the `default` list.
 

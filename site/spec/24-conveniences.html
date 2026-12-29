@@ -598,6 +598,8 @@ let again = encoding.decode&lt;Order&gt;(data, Format.Avro)?</code></pre></div>
 </details>
 <details class="deep status"><summary>Implementation status</summary>
 <p>Status: <code>binary.encode</code>, <code>binary.decode&lt;T&gt;</code>, <code>binary.encodeWire</code> and <code>binary.decodeWire</code> (with <code>@Id</code> and <code>UnknownFields</code>), and <code>avro.encode</code>, <code>avro.decode&lt;T&gt;</code>, <code>avro.decodeAs&lt;T&gt;</code>, <code>avro.schemaOf&lt;T&gt;()</code> with the registry framing, are implemented for values, enums, nullable types and collections, with <code>@Derive(Binary)</code> and <code>@Derive(Avro)</code> checked at the type.</p>
+<p>The record of a variant is named <code>Shape_Circle</code> in an Avro schema, and a generic type after its arguments, <code>PairIntString</code>: data written under the names used before 0.6 (<code>Shape.Circle</code>) are still read.</p>
+<p>Avro is held against Apache's own library for Python: 400 random records the same bytes both ways, cut ones refused by both, records of an older schema read alike, and the same canonical forms and fingerprints (<code>serialization_reference.rs</code>).</p>
 <p>Integers are held to their type, values nest at most 512 deep, and an <code>Array</code> is written with its items.</p>
 <p><code>encoding.encode</code> and <code>encoding.decode</code> with a <code>Format</code>, and controllers by <code>Accept</code>, <code>Content-Type</code> and <code>@Produces</code>, are implemented for all of these formats.</p>
 <p>Protocol Buffers is implemented both ways: from a schema file (<code>import proto</code>), and from a Dovy type, with <code>proto.encode</code>, <code>proto.decode&lt;T&gt;</code>, <code>proto.schemaOf&lt;T&gt;()</code> and <code>@Derive(Proto)</code> checked at the type.</p>
@@ -1300,7 +1302,9 @@ fun main(): Result&lt;Unit&gt; = Server(port = 8080, graphql = "/graphql").serve
 <p>On a method of a <code>@GraphQL</code> class <code>@Query</code> declares a query field; on a parameter of a controller it binds a query parameter, as above.</p>
 <p>A subscription returns a <code>Seq&lt;T&gt;</code> and is served over WebSocket (the <code>graphql-transport-ws</code> protocol) or server-sent events; the stream ends when the client unsubscribes or the request scope closes.</p>
 </details></li>
-<li><strong>Arguments are validated</strong> by the constraints of 24.1 before the method runs; violations are GraphQL errors with their paths and an <code>extensions.code</code>.</li>
+<li><strong>Arguments are validated</strong> by the constraints of 24.1 before the method runs; violations are GraphQL errors with their paths and an <code>extensions.code</code>.<details class="more"><summary>Read more</summary>
+<p>A <code>requires</code> of the method (<a href="32-facts.html">32.6</a>) is tested after them: a request that breaks one gets an error that says it, at the field's path, and the method is not called.</p>
+</details></li>
 <li><strong>No N+1 queries.</strong> <code>@Field(of = T)</code> adds a computed field to <code>T</code>. With <code>@Batch</code>, the method receives every parent of one request at that level in one call and returns a map by key, so a list of 50 todos costs one query for their authors.</li>
 <li><strong>Queries are bounded.</strong> <code>Server(graphql = ...)</code> rejects queries deeper or costlier than its limits (<code>maxDepth</code>, <code>maxCost</code>, each field costing 1 unless <code>@Cost(n)</code> says otherwise), supports persisted queries by hash, and turns off introspection in production profiles unless asked.</li>
 <li><strong>Errors.</strong> An <code>Err</code> becomes an entry of <code>errors</code> with the field's path, its value <code>null</code>; an <code>Err</code> of an error implementing <code>GraphQLError</code> sets its message and extensions. Other errors are logged and reported as an internal error, without their text.</li>

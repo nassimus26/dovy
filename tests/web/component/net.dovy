@@ -1,0 +1,54 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+import net
+
+fun echo(l: net.TcpListener, times: Int) {
+    for _ in 0..<times {
+        let s = l.accept().ok() ?? return
+        let data = s.readAll().ok() ?? return
+        _ = s.write(data)
+        s.close()
+    }
+}
+
+fun main() {
+    let l = net.TcpListener.bind("127.0.0.1", 0).orFail("net")
+    let port = l.localAddress().orFail("net").port
+    let server = async { echo(l, 5) }
+    // Several clients at once, each with more than fits in a buffer.
+    let clients = (0..<5).toList().map { i ->
+        async {
+            let s = net.TcpStream.connect("localhost", port).orFail("net")
+            let text = "client $i ".repeat(100000)
+            s.writeText(text).orFail("net")
+            s.shutdownWrite().orFail("net")
+            let back = s.readText().orFail("net")
+            s.close()
+            back == text
+        }
+    }
+    for c in clients {
+        print("same ${await c}")
+    }
+    await server
+    // A wait that a timeout ends, and one that closing ends.
+    print("timeout ${timeout(30ms, { l.accept() }) == null}")
+    let waiting = async { l.accept().err()?.kind }
+    sleep(10ms)
+    l.close()
+    print("closed ${await waiting}")
+    print("refused ${net.TcpStream.connect("127.0.0.1", port).err()?.kind}")
+    print("unix ${net.TcpStream.connectUnix("/tmp/x").err()?.kind}")
+    print("name ${net.resolve("no-such-host.invalid").err()?.kind}")
+    let a = net.UdpSocket.bind("127.0.0.1").orFail("net")
+    let b = net.UdpSocket.bind("127.0.0.1").orFail("net")
+    let to = a.localAddress().orFail("net").port
+    let got = async { a.receive().orFail("net") }
+    b.sendTo("datagram".bytes(), "127.0.0.1", to).orFail("net")
+    let d = await got
+    print("udp ${d.data.decodeUtf8() ?? "?"} ${d.sender.port == b.localAddress().orFail("net").port}")
+    print("udp ${a.receive(within = 10ms).err()?.kind}")
+    a.close()
+    b.close()
+}

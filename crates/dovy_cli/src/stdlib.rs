@@ -83,6 +83,7 @@ const FILES: &[(&str, &str, &str)] = &[
     ("archive", "archive/tar.dovy", include_str!("../../../std/archive/tar.dovy")),
     ("compress", "compress/deflate.dovy", include_str!("../../../std/compress/deflate.dovy")),
     ("compress", "compress/zstd.dovy", include_str!("../../../std/compress/zstd.dovy")),
+    ("compress", "compress/xz.dovy", include_str!("../../../std/compress/xz.dovy")),
     ("compress", "compress/xxhash.dovy", include_str!("../../../std/compress/xxhash.dovy")),
     ("compress.brotli", "compress/brotli/brotli.dovy", include_str!("../../../std/compress/brotli/brotli.dovy")),
     ("compress.brotli", "compress/brotli/encode.dovy", include_str!("../../../std/compress/brotli/encode.dovy")),
@@ -118,6 +119,8 @@ const FILES: &[(&str, &str, &str)] = &[
     ("http", "http/websocket.dovy", include_str!("../../../std/http/websocket.dovy")),
     ("http.compat.httpx", "http/compat/httpx.dovy", include_str!("../../../std/http/compat/httpx.dovy")),
     ("http.compat.requests", "http/compat/requests.dovy", include_str!("../../../std/http/compat/requests.dovy")),
+    ("dom", "dom/dom.dovy", include_str!("../../../std/dom/dom.dovy")),
+    ("jsbridge", "jsbridge/jsbridge.dovy", include_str!("../../../std/jsbridge/jsbridge.dovy")),
     ("json", "json/json.dovy", include_str!("../../../std/json/json.dovy")),
     ("json", "json/broken.dovy", include_str!("../../../std/json/broken.dovy")),
     ("json", "json/patch.dovy", include_str!("../../../std/json/patch.dovy")),
@@ -128,8 +131,11 @@ const FILES: &[(&str, &str, &str)] = &[
     ("memory", "memory/budget.dovy", include_str!("../../../std/memory/budget.dovy")),
     ("memory", "memory/size.dovy", include_str!("../../../std/memory/size.dovy")),
     ("runtime", "runtime/runtime.dovy", include_str!("../../../std/runtime/runtime.dovy")),
+    ("runtime.remote", "runtime/remote/remote.dovy", include_str!("../../../std/runtime/remote/remote.dovy")),
     ("perf", "perf/assertions.dovy", include_str!("../../../std/perf/assertions.dovy")),
+    ("perf", "perf/profile.dovy", include_str!("../../../std/perf/profile.dovy")),
     ("perf", "perf/perf.dovy", include_str!("../../../std/perf/perf.dovy")),
+    ("perf.recording", "perf/recording.dovy", include_str!("../../../std/perf/recording.dovy")),
     ("net.dns", "net/dns.dovy", include_str!("../../../std/net/dns.dovy")),
     ("net", "net/net.dovy", include_str!("../../../std/net/net.dovy")),
     ("objectstore", "objectstore/objectstore.dovy", include_str!("../../../std/objectstore/objectstore.dovy")),
@@ -180,9 +186,14 @@ const FILES: &[(&str, &str, &str)] = &[
     ("script", "script/builtins.dovy", include_str!("../../../std/script/builtins.dovy")),
     ("script", "script/check.dovy", include_str!("../../../std/script/check.dovy")),
     ("script", "script/complete.dovy", include_str!("../../../std/script/complete.dovy")),
+    ("script", "script/infer.dovy", include_str!("../../../std/script/infer.dovy")),
     ("script", "script/host.dovy", include_str!("../../../std/script/host.dovy")),
     ("script", "script/full.dovy", include_str!("../../../std/script/full.dovy")),
-    ("script", "script/fast.dovy", include_str!("../../../std/script/fast.dovy")),
+    ("script", "script/packages.dovy", include_str!("../../../std/script/packages.dovy")),
+    ("script", "script/built.dovy", include_str!("../../../std/script/built.dovy")),
+    ("script", "script/crossing.dovy", include_str!("../../../std/script/crossing.dovy")),
+    ("script", "script/digests.dovy", include_str!("../../../std/script/digests.dovy")),
+    ("script", "script/machine.dovy", include_str!("../../../std/script/machine.dovy")),
     ("script", "script/net.dovy", include_str!("../../../std/script/net.dovy")),
     ("script", "script/typed.dovy", include_str!("../../../std/script/typed.dovy")),
     ("events", "events/events.dovy", include_str!("../../../std/events/events.dovy")),
@@ -239,6 +250,8 @@ const FILES: &[(&str, &str, &str)] = &[
     ("golang", "golang/golang.dovy", include_str!("../../../std/golang/golang.dovy")),
     ("javalib", "javalib/javalib.dovy", include_str!("../../../std/javalib/javalib.dovy")),
     ("cppbridge", "cppbridge/cppbridge.dovy", include_str!("../../../std/cppbridge/cppbridge.dovy")),
+    ("witbridge", "witbridge/witbridge.dovy", include_str!("../../../std/witbridge/witbridge.dovy")),
+    ("javabridge", "javabridge/javabridge.dovy", include_str!("../../../std/javabridge/javabridge.dovy")),
     ("rustbridge", "rustbridge/rustbridge.dovy", include_str!("../../../std/rustbridge/rustbridge.dovy")),
     ("rustbridge", "rustbridge/serde.dovy", include_str!("../../../std/rustbridge/serde.dovy")),
     ("python", "python/python.dovy", include_str!("../../../std/python/python.dovy")),
@@ -320,6 +333,14 @@ const FILES: &[(&str, &str, &str)] = &[
         "security/settings/settings.dovy",
         include_str!("../../../std/security/settings/settings.dovy"),
     ),
+    ("sql.compat.dbapi", "sql/compat/dbapi.dovy", include_str!("../../../std/sql/compat/dbapi.dovy")),
+    ("ml.compat.torch", "ml/compat/torch.dovy", include_str!("../../../std/ml/compat/torch.dovy")),
+    ("tensor.compat.numpy", "tensor/compat/numpy.dovy", include_str!("../../../std/tensor/compat/numpy.dovy")),
+    (
+        "tensor.compat.numpy",
+        "tensor/compat/numpy_linalg.dovy",
+        include_str!("../../../std/tensor/compat/numpy_linalg.dovy"),
+    ),
     ("sql", "sql/sql.dovy", include_str!("../../../std/sql/sql.dovy")),
     ("sql", "sql/memory.dovy", include_str!("../../../std/sql/memory.dovy")),
     ("sql", "sql/datasource.dovy", include_str!("../../../std/sql/datasource.dovy")),
@@ -329,6 +350,7 @@ const FILES: &[(&str, &str, &str)] = &[
     ("validation", "validation/translations.dovy", include_str!("../../../std/validation/translations.dovy")),
     ("validation", "validation/validation.dovy", include_str!("../../../std/validation/validation.dovy")),
     ("browser", "browser/browser.dovy", include_str!("../../../std/browser/browser.dovy")),
+    ("workers", "workers/workers.dovy", include_str!("../../../std/workers/workers.dovy")),
     ("web", "web/web.dovy", include_str!("../../../std/web/web.dovy")),
     ("web", "web/openapi.dovy", include_str!("../../../std/web/openapi.dovy")),
     ("xml", "xml/xml.dovy", include_str!("../../../std/xml/xml.dovy")),
@@ -490,6 +512,11 @@ fn package_of(path: &str) -> Option<&'static str> {
         .max_by_key(|p| p.len())
 }
 
+/// The text of a file of the standard library.
+pub fn text(path: &str) -> Option<&'static str> {
+    FILES.iter().find(|(_, p, _)| *p == path).map(|(_, _, t)| &t[..])
+}
+
 /// Add to `unit` the standard library's packages its files import. Only
 /// the packages imported are compiled, and those they import: importing
 /// `net` does not compile `net.tls`.
@@ -520,6 +547,9 @@ pub fn add(unit: &mut Unit) {
                 .filter(|p| all.contains(first(p).as_str()) && !hides.is_some_and(|h| h.contains(&first(p))))
                 .filter_map(package_of),
         );
+    }
+    if unit.recorded {
+        queue.push("perf");
     }
     while let Some(p) = queue.pop() {
         if !wanted.insert(p) {

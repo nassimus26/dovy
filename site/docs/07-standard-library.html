@@ -149,7 +149,7 @@ import collections.{Deque, SortedMap}</code></pre></div>
 <tr><td><code>sync</code></td><td>Atomics and lock-free collections: concurrent maps, queues, sets, skip lists, work-stealing deques (<a href="22-thread-safe-collections.html">thread-safe collections</a>)</td></tr>
 <tr><td><code>fs</code></td><td>Files and directories (<code>fs.removeAll(path)</code> deletes a directory with all it holds, without following links), symbolic links and permission bits, the standard streams</td></tr>
 <tr><td><code>os</code></td><td>The environment, arguments and processors; other programs run to their end (<code>os.run</code>) or started and driven through pipes while they run (<code>os.start</code>)<details class="more"><summary>Read more</summary><ul><li>the request to end, so a server stops in order (<code>os.awaitShutdown</code>, <code>os.shutdownAsked</code>); <code>SIGHUP</code> and the user signals as events (<code>os.signals(Signal.Hangup).next()</code>)</li></ul></details></td></tr>
-<tr><td><code>compress</code>, <code>archive</code></td><td>gzip, Zstandard and Brotli in memory; zip archives read (from memory or a file, entry by entry) and written (<code>compress.zip</code>); tar archives read, written and unpacked safely, with no external program</td></tr>
+<tr><td><code>compress</code>, <code>archive</code></td><td>gzip, Zstandard and Brotli in memory; <code>.xz</code> files read; zip archives read (from memory or a file, entry by entry) and written (<code>compress.zip</code>); tar archives read, written and unpacked safely, with no external program</td></tr>
 <tr><td><code>memory</code></td><td>Memory budgets</td></tr>
 <tr><td><code>schedule</code></td><td>Cron expressions and scheduled jobs</td></tr>
 <tr><td><code>resilience</code></td><td>Retries, circuit breakers, rate limits, bulkheads</td></tr>
@@ -175,6 +175,7 @@ import collections.{Deque, SortedMap}</code></pre></div>
 <tr><td><code>log</code></td><td>Structured logging</td></tr>
 <tr><td><code>metrics</code></td><td>Counters, gauges, histograms, <code>@Timed</code></td></tr>
 <tr><td><code>trace</code>, <code>otel</code></td><td>Traces, and export to OpenTelemetry</td></tr>
+<tr><td><code>runtime.remote</code></td><td>Lets <code>dovy monitor</code> and <code>dovy profile</code> in from another machine</td></tr>
 </table></div>
 <h2 id="ai-and-numbers">AI and numbers</h2>
 <div class="table"><table>

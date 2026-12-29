@@ -104,10 +104,14 @@ pub class Target(pub gpu: Gpu, pub width: Int, pub height: Int) {
     }
 }
 
-// A heap of one render-target view, and the view's CPU handle.
-internal fun rtvHeapOf(gpu: Gpu, count: Int = 1): Result<(Com, u64), D3dError> {
+// A heap of `count` render-target views, and the first one's CPU handle.
+internal fun rtvHeapOf(gpu: Gpu, count: Int = 1): Result<(Com, u64), D3dError> = viewHeapOf(gpu, HEAP_TYPE_RTV, count)
+
+// A heap of `count` views of render targets or depth textures, and the
+// first one's CPU handle.
+internal fun viewHeapOf(gpu: Gpu, kind: u32, count: Int = 1): Result<(Com, u64), D3dError> {
     let d = gpu.dev
-    let desc = Raw(16).u32At(0, HEAP_TYPE_RTV).u32At(4, u32(count))
+    let desc = Raw(16).u32At(0, kind).u32At(4, u32(count))
     let iid = iidDescriptorHeap()
     let out = Raw(8)
     let hr = unsafe { unsafe {

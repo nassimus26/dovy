@@ -63,7 +63,7 @@ fun openBlas(): Ptr<u8>? {
             free(name)
             if found == null { "it has no cblas_sgemm" } else {
                 // Kept for the life of the program, as the library is.
-                let cell = malloc(u64(8)) ?? fail("out of memory")
+                let cell = malloc(cSize(8)) ?? fail("out of memory")
                 cell.cast<Ptr<Unit>?>().write(found)
                 if blasRight(cell) {
                     return cell
@@ -80,7 +80,7 @@ fun openBlas(): Ptr<u8>? {
 fun cText(text: String): Ptr<u8> {
     let bytes = text.bytes().toList()
     unsafe {
-        let p = malloc(u64(bytes.count + 1)) ?? fail("out of memory")
+        let p = malloc(cSize(bytes.count + 1)) ?? fail("out of memory")
         for i in 0..<bytes.count {
             p.offset(i).write(bytes[i])
         }
@@ -95,9 +95,9 @@ fun cText(text: String): Ptr<u8> {
 unsafe fun blasRight(cell: Ptr<u8>): Bool {
     let (m, k, n) = (3, 5, 4)
     unsafe {
-        let a = malloc(u64(k * m * 4)) ?? fail("out of memory")
-        let b = malloc(u64(n * k * 4)) ?? fail("out of memory")
-        let out = malloc(u64(m * n * 4)) ?? fail("out of memory")
+        let a = malloc(cSize(k * m * 4)) ?? fail("out of memory")
+        let b = malloc(cSize(n * k * 4)) ?? fail("out of memory")
+        let out = malloc(cSize(m * n * 4)) ?? fail("out of memory")
         for i in 0..<k * m {
             a.cast<f32>().offset(i).write(f32(i * 3 % 7 - 2))
         }

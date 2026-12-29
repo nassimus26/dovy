@@ -1,0 +1,138 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Composed annotations that list the built-in ones that write code for
+// what they are on (chapter 13.6): derived traits, repositories and their
+// queries, tables and their columns, clients, mappers, builders, columns
+// of values and the rules of routes. Arguments are passed on.
+
+import http.{Server, Request}
+import json
+import security
+import security.{Auth, Owned, Principal, Public, Security, actingAs}
+import sql
+import sql.{Crud, Migration}
+import time.{Instant}
+import web
+
+annotation Entity(table: String) = [Table(table), Derive(Json, Ord), Builder]
+
+annotation Key = [Id(generated = true)]
+
+annotation Store = [Repository]
+
+// One composed of another.
+annotation Finds(where_: String = "select * from todos where done = true") = [Query(where_)]
+annotation Late = [Finds("select * from todos where id > :id")]
+
+annotation Mine(by: String) = [Owned(by = by), SoftDelete]
+
+annotation Client = [HttpClient]
+annotation Read(path: String) = [Get(path)]
+annotation Asked = [Query]
+
+annotation Copies = [Mapper]
+annotation Titled(from: String) = [Map(from), Ignore("extra")]
+
+annotation Model = [Data, Derive(Default)]
+
+annotation Columns = [Soa]
+
+annotation Admins = [Auth(role = "admin")]
+annotation Open = [Public, Produces(Format.Json)]
+
+@Entity("todos")
+value Todo(@Key id: Int, title: String, done: Bool = false)
+
+@Store
+trait Todos : Crud<Todo, Int> {
+    @Finds
+    fun finished(): Result<List<Todo>>
+
+    @Finds("select * from todos where title = ?")
+    fun titled(title: String): Result<List<Todo>>
+
+    @Late
+    fun after(id: Int): Result<List<Todo>>
+
+    fun findByTitle(title: String): Result<Todo?>
+}
+
+@Table("notes")
+@Mine("author")
+value Note(@Key id: Int, author: String, text: String, @DeletedAt deletedAt: Instant? = null)
+
+@Store
+trait Notes : Crud<Note, Int> {}
+
+value Card(name: String, extra: String = "none")
+
+@Copies
+trait Cards {
+    @Titled("name = title")
+    fun card(t: Todo): Card
+}
+
+@Model
+class Point(pub x: Int = 1, pub y: Int = 2)
+
+@Columns
+value Pixel(r: Int, g: Int)
+
+@Controller("/api")
+shared class Api() {
+    @Open
+    @Read("/hello")
+    fun hello(@Asked name: String): String = "hello $name"
+
+    @Admins
+    @Read("/secret")
+    fun secret(): String = "secret"
+}
+
+@Client
+trait Hello {
+    @Read("/api/hello")
+    fun hello(@Asked name: String): Result<String>
+}
+
+fun main(): Result<Unit> {
+    let db = sql.memory()
+    db.apply([
+        Migration("0001.sql", "create table todos (id integer primary key, title text not null, done boolean not null)"),
+        Migration("0002.sql", "create table notes (id integer primary key, author text not null, text text not null, deletedAt text)"),
+    ])?
+    let todos: any Todos = TodosImpl(db)
+    let first = todos.insert(Todo.builder().id(0).title("milk").build()?)?
+    print(json.encode(first))
+    todos.insertAll([Todo(0, "walk", true), Todo(0, "bread")])?
+    print(todos.finished()?)
+    print(todos.titled("bread")?)
+    print((todos.after(1)?).map { it.id })
+    print(todos.findByTitle("milk")?)
+    print(first < Todo(2, "a"))
+
+    let notes: any Notes = NotesImpl(db)
+    actingAs(Principal("ana")) {
+        print(notes.insert(Note(0, "ana", "hers")).ok() != null)
+        print(notes.insert(Note(0, "bob", "his")).ok() != null)
+        print(notes.count())
+    }
+    actingAs(Principal("bob")) {
+        print(notes.count())
+    }
+
+    print(CardsImpl().card(first))
+    print(Point() == Point.default())
+    var pixels = PixelSoa()
+    pixels.add(Pixel(1, 2))
+    print(pixels.r)
+
+    let app = Security([]).protect(Api())
+    print(app.handle(Request("GET", "/api/secret")).status)
+    let server = Server(host = "127.0.0.1", port = 0, workers = 2).bind()?
+    let serving = async { server.serve(app, connections = 1) }
+    print(HelloClient("http://127.0.0.1:${server.port}").hello("bob")?)
+    let _ = await serving
+    return Ok(())
+}

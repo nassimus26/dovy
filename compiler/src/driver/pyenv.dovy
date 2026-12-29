@@ -18,11 +18,12 @@
 import archive
 import archive.{TarEntry}
 import compress
+import compress.zip.{ZipReader}
 import fs
 import os
 import json
 import json.{JsonValue}
-import hir.{nativePackage, nativeKept, typedPackage}
+import hir.{nativeKept, nativeOffered, nativePackage, typedPackage}
 
 // Every target name, with the triple it builds for (targets.rs).
 internal const TARGET_NAMES: List<(String, String)> = [
@@ -164,6 +165,10 @@ internal fun pyReplaced(graph: Graph): Result<Bool, String> {
                 return Err("Python dependency `${d.name}`: `${d.native}` does not say that it replaces it, in [provides] of its dovy.toml")
             } else if own == null {
                 if d.native != "" {
+                    let library = nativeOffered(pyNormalize(d.name))
+                    if library != null {
+                        return Err("Python dependency `${d.name}`: `native = \"$library\"` is how Dovy's own library is asked for")
+                    }
                     return Err("Python dependency `${d.name}`: no library of Dovy's own replaces it yet")
                 }
                 all = false
@@ -199,16 +204,22 @@ internal fun nativeChoices(graph: Graph, i: Int): List<String> {
         }
     }
     for d in m.pythonDependencies {
+        var own = true
         for k in graph.packages[i].deps {
             if k.0 != d.native {
                 continue
             }
+            own = false
             for g in graph.packages[k.1].manifest.provides {
                 if g.package == pyNormalize(d.name) {
                     let facade = if g.facade == "" then k.0 else "${k.0}.${g.facade}"
                     out.add("${g.package}=${k.0}:${g.module}:$facade")
                 }
             }
+        }
+        // A library of Dovy's own that is chosen only when it is named.
+        if own and d.native != "" and nativeOffered(pyNormalize(d.name)) == d.native {
+            out.add("${pyNormalize(d.name)}=${d.native}")
         }
     }
     return out
@@ -1011,23 +1022,42 @@ internal fun unpackArchive(url: String, file: String, dest: String): Result<Unit
     let clean = if q >= 0 then url.__slice(0, q) else url
     let slash = (clean.lastIndexOf("/")?.byte ?? -1)
     let name = if slash >= 0 then clean.__slice(slash + 1, clean.byteCount) else clean
+    let zipped = name.endsWith(".zip")
     let gzipped = name.endsWith(".tar.gz") or name.endsWith(".tgz")
-    if not gzipped and not name.endsWith(".tar") {
-        return Err("`$name` is not an archive `dovy` unpacks: `.tar.gz`, `.tgz` or `.tar`")
+    let xz = name.endsWith(".tar.xz") or name.endsWith(".txz")
+    if not zipped and not gzipped and not xz and not name.endsWith(".tar") {
+        return Err("`$name` is not an archive `dovy` unpacks: `.tar.gz`, `.tgz`, `.tar.xz`, `.txz`, `.tar` or `.zip`")
     }
     var bytes = match fs.readBytes(file) {
         Ok(b)  -> b
         Err(e) -> return Err("cannot read $name: ${e.message}")
     }
-    if gzipped {
-        bytes = match compress.gunzip(bytes) {
+    if gzipped or xz {
+        bytes = match if gzipped { compress.gunzip(bytes) } else { compress.unxz(bytes) } {
             Ok(b)  -> b
             Err(e) -> return Err("cannot read $name: ${e.message}")
         }
     }
-    let all = match archive.readTar(bytes) {
-        Ok(l)  -> l
-        Err(e) -> return Err("cannot read $name: ${e.message}")
+    var all: List<TarEntry> = []
+    if zipped {
+        let z = match ZipReader.of(bytes) {
+            Ok(z)  -> z
+            Err(e) -> return Err("cannot read $name: ${e.message}")
+        }
+        for e in z.entries {
+            if e.isDirectory {
+                continue
+            }
+            match z.read(e) {
+                Ok(b)  -> all.add(TarEntry(e.name, data = b, mode = if e.mode == 0 { 0o644 } else { e.mode }))
+                Err(e) -> return Err("cannot read $name: ${e.message}")
+            }
+        }
+    } else {
+        all = match archive.readTar(bytes) {
+            Ok(l)  -> l
+            Err(e) -> return Err("cannot read $name: ${e.message}")
+        }
     }
     var kept: List<TarEntry> = []
     var tops: List<String> = []

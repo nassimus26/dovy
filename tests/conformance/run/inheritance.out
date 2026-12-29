@@ -18,5 +18,6 @@ IntBox <- Box(8)
 flush 4
 close cache
 hits 11
+hits 11
 flush 3
 close db

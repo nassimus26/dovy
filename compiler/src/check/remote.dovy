@@ -15,8 +15,10 @@ extend BodyCk {
     }
 
     // The function `name` of the `cluster` package, or -1.
-    internal fun clusterFunc(name: String): Int {
-        let item = ck.cx.pkgItem("std.cluster", name) ?? return -1
+    internal fun clusterFunc(name: String): Int = self.packageFunc("std.cluster", name)
+
+    internal fun packageFunc(home: String, name: String): Int {
+        let item = ck.cx.pkgItem(home, name) ?? return -1
         return if item.kind == ITEM_FUNC then item.id else -1
     }
 
@@ -24,6 +26,13 @@ extend BodyCk {
     internal fun isClusterAdt(t: Type, name: String): Bool {
         let c = self.clusterAdt(name)
         return c >= 0 and types.adtOf(t) == c
+    }
+
+    // Whether `t` is `Workers`, whose tasks are compiled as the cluster's
+    // (chapter 23.5).
+    internal fun isWorkers(t: Type): Bool {
+        let item = ck.cx.pkgItem("std.workers", "Workers") ?? return false
+        return item.kind == ITEM_ADT and types.adtOf(t) == item.id
     }
 
     // The object type `T` of `t` when it is the cluster's `Remote<T>`.
@@ -236,11 +245,18 @@ extend BodyCk {
             return call
         }
         // `run` and `spawn` take the node, `race` the nodes, `parMap` the
-        // items and the placement; the block comes last.
+        // items and the placement; the block comes last. Those of `Workers`
+        // take neither node nor placement.
         let pieces = program.funcs[f].name.split(".")
         let method = pieces[pieces.count - 1]
         let mapped = method == "parMap"
-        let last = if mapped then 2 else 1
+        let worker = self.isWorkers(ty(recv))
+        let home = if worker then "std.workers" else "std.cluster"
+        let imported = if worker then "workers" else "cluster"
+        let example = if worker then "pool.run { ... }" else "on.run(node) { ... }"
+        let what = if worker then "a worker's task" else "a remote task"
+        let crossing = if worker then "be copied to a worker" else "cross machines"
+        let last = (if mapped then 1 else 0) + (if worker then 0 else 1)
         var given: List<Int> = []
         var k = 0
         while k < last {
@@ -271,13 +287,13 @@ extend BodyCk {
         }
         let bx = body.exprs[block]
         if written < 0 or bx.kind != E_LAMBDA {
-            error(nameAt, "the work of a remote task is written at the call", help = "give it as a trailing block: `on.run(node) { ... }`")
+            error(nameAt, "the work of $what is written at the call", help = "give it as a trailing block: `$example`")
             return errorExpr(start, end)
         }
         let textAt = tree.starts[written]
         let wanted = if mapped then 1 else 0
         if bx.items.count != wanted {
-            error(textAt, if mapped then "a `parMap` block takes one parameter, the item" else "a remote task's block takes no parameters", tree.ends[written])
+            error(textAt, if mapped then "a `parMap` block takes one parameter, the item" else "the block of $what takes no parameters", tree.ends[written])
             return errorExpr(start, end)
         }
         // `spawn` starts the task and lets its value go.
@@ -293,36 +309,43 @@ extend BodyCk {
         if ret.kind == TypeKind.Error or blockRet.kind == TypeKind.Error {
             return errorExpr(start, end)
         }
-        let run = self.clusterFunc("runRemote")
-        let runUnit = self.clusterFunc("runRemoteUnit")
-        let spawn = self.clusterFunc("spawnRemote")
-        let encode = self.clusterFunc("encodeArg")
-        let parMap = self.clusterFunc("parMapRemote")
-        let race = self.clusterFunc("raceRemote")
-        if run < 0 or runUnit < 0 or spawn < 0 or encode < 0 or parMap < 0 or race < 0 {
+        // The function of the package that sends the task.
+        let sender = if placed >= 0 {
+            "spawnPlaced"
+        } else if detached {
+            "spawnRemote"
+        } else if method == "race" {
+            "raceRemote"
+        } else if mapped {
+            "parMapRemote"
+        } else if ret == UNIT {
+            "runRemoteUnit"
+        } else {
+            "runRemote"
+        }
+        let func = self.packageFunc(home, sender)
+        let encode = self.packageFunc(home, "encodeArg")
+        if func < 0 or encode < 0 {
             return errorExpr(start, end)
         }
-        let spawnPlacedF = self.clusterFunc("spawnPlaced")
-        if spawnPlacedF < 0 {
-            return errorExpr(start, end)
-        }
-        let bind = ck.cx.packageBind(file, "std.cluster")
+        let bind = ck.cx.packageBind(file, home)
         if bind == "" {
-            error(start, "a remote task needs the `cluster` package itself", end, "add `import cluster` to this file")
+            error(start, "$what needs the `$imported` package itself", end, "add `import $imported` to this file")
             return errorExpr(start, end)
         }
         var ok = true
-        let sent = self.taskCaptures(textAt, tree.ends[written], bx.places)
+        let sent = self.taskCaptures(textAt, tree.ends[written], bx.places, worker)
         if taskFailed {
             ok = false
         }
         let decls = taskDecls(sent, bind)
         if item != null and not ck.cx.transferable(item) {
-            error(textAt, "a `parMap` across machines cannot send `${show(item)}` items: they cannot cross machines", tree.ends[written], "map over values of the types of 29.3")
+            let place = if worker then "on workers" else "across machines"
+            error(textAt, "a `parMap` $place cannot send `${show(item)}` items: they cannot $crossing", tree.ends[written], "map over values of the types of 29.3")
             ok = false
         }
         if not ck.cx.transferable(ret) {
-            error(textAt, "a remote task cannot return `${show(ret)}`: it cannot cross machines", tree.ends[written], "return a value of the types of 29.3")
+            error(textAt, "$what cannot return `${show(ret)}`: it cannot $crossing", tree.ends[written], "return a value of the types of 29.3")
             ok = false
         }
         if not ok {
@@ -342,7 +365,7 @@ extend BodyCk {
         }
         let finish = if ret == UNIT then "    _ = $callBody\n    return Ok(Bytes.empty())\n" else "    return Ok($bind.encodeArg($callBody))\n"
         let source = "fun __remoteTask_$key(__args: List<Bytes>): Result<Bytes, String> {\n    if __args.count != $takes {\n        return Err(\"incompatible: the task takes $takes values\")\n    }\n$decls    let __body: $sig = ${tree.textOf(written)}\n$finish}\n"
-        if not self.taskEntry(key, source, sent, ret, start, end) {
+        if not self.taskEntry(key, source, sent, ret, start, end, worker) {
             return errorExpr(start, end)
         }
         let list = self.encodedCaptures(encode, sent, start, end)
@@ -368,23 +391,12 @@ extend BodyCk {
             places.add(i)
             i += 1
         }
-        var func = run
-        var targs: List<Type> = [ret]
-        if placed >= 0 {
-            func = spawnPlacedF
-            targs = []
-        } else if item != null {
-            func = parMap
-            targs = [item, ret]
-        } else if method == "race" {
-            func = race
-            targs = [ret]
-        } else if detached {
-            func = spawn
-            targs = []
-        } else if ret == UNIT {
-            func = runUnit
-            targs = []
+        let targs: List<Type> = if sender == "parMapRemote" {
+            [item ?? UNIT, ret]
+        } else if sender == "raceRemote" or sender == "runRemote" {
+            [ret]
+        } else {
+            []
         }
         let x = self.expandFor(func, targs, start, end)
         if x == -1 {
@@ -404,19 +416,22 @@ extend BodyCk {
     // The values a remote block captures that can be sent: each local
     // once. Reports, setting `taskFailed`, captures that cannot cross
     // machines or are `var`s.
-    internal fun taskCaptures(textAt: Int, textEnd: Int, captures: List<Int>): List<Int> {
+    internal fun taskCaptures(textAt: Int, textEnd: Int, captures: List<Int>, worker: Bool = false): List<Int> {
+        let what = if worker then "a worker's task" else "a remote task"
+        let crossing = if worker then "be copied to a worker" else "cross machines"
+        let place = if worker then "worker" else "other node"
         taskFailed = false
         var sent: List<Int> = []
         for c in captures {
             let local = body.locals[c]
             if local.isSelf or not ck.cx.transferable(local.ty) {
-                let what = if local.isSelf then "`self`" else "`${local.name}`"
-                error(textAt, "a remote task cannot capture $what: its type cannot cross machines", textEnd, help = "a remote task copies what it captures to the other node: capture values of the types of 29.3")
+                let name = if local.isSelf then "`self`" else "`${local.name}`"
+                error(textAt, "$what cannot capture $name: its type cannot $crossing", textEnd, help = "$what copies what it captures to the $place: capture values of the types of 29.3")
                 taskFailed = true
                 continue
             }
             if local.mutable {
-                error(textAt, "a remote task cannot capture `${local.name}`, a `var`", textEnd, help = "the task gets a copy, which the `var` would not follow: `let copy = ${local.name}` first")
+                error(textAt, "$what cannot capture `${local.name}`, a `var`", textEnd, help = "the task gets a copy, which the `var` would not follow: `let copy = ${local.name}` first")
                 taskFailed = true
                 continue
             }
@@ -441,7 +456,7 @@ extend BodyCk {
     // Declares and checks the entry point `__remoteTask_{key}` written in
     // `source`, the same on every node of the build; false when it has
     // errors.
-    internal fun taskEntry(key: String, source: String, sent: List<Int>, ret: Type, at: Int, end: Int): Bool {
+    internal fun taskEntry(key: String, source: String, sent: List<Int>, ret: Type, at: Int, end: Int, worker: Bool = false): Bool {
         let before = ck.errors.count + program.problems.count
         let entry = ck.cx.declareGenerated(file, source, "__remoteTask_$key", at, end)
         lastEntry = entry
@@ -455,7 +470,12 @@ extend BodyCk {
             names.add(body.locals[c].name)
             tys.add(body.locals[c].ty)
         }
-        ck.remoteEntries.add(RemoteTask(key, entry, names, tys, ret))
+        let task = RemoteTask(key, entry, names, tys, ret)
+        if worker {
+            ck.workerEntries.add(task)
+        } else {
+            ck.remoteEntries.add(task)
+        }
         ck.adopt()
         ck.ensure(entry)
         return ck.errors.count + program.problems.count == before

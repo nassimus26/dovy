@@ -657,6 +657,9 @@ unsafe fun dovy_rt_parallel(body: @Convention(C) (Ptr<Unit>?, Int) -> Unit, arg:
 @Foreign
 unsafe fun malloc(n: c.Size): Ptr<u8>?
 
+// `n` as C counts bytes: 32 bits where an address has 32.
+internal fun cSize(n: Int): c.Size = c.Size(n)
+
 @Foreign
 unsafe fun free(p: Ptr<u8>?)
 
@@ -716,7 +719,7 @@ internal fun layerNormRows(
         if groups < 2 {
             layerNormGroup(xp, rows, n, wp, bp, epsilon, nh.cast<f32>(), ih.cast<f32>(), oh.cast<f32>(), 0, period, silu, ah.cast<f32>())
         } else {
-            let block = malloc(u64(104)) ?? fail("out of memory")
+            let block = malloc(cSize(104)) ?? fail("out of memory")
             block.offset(80).cast<i64>().write(period)
             block.offset(88).cast<i64>().write(if silu { 1 } else { 0 })
             block.offset(96).cast<Ptr<f32>>().write(ah.cast<f32>())
@@ -905,7 +908,7 @@ internal fun layerNormBackRows(
         let wsh = __bufferHold(gw) ?? fail("an empty result")
         let bsh = __bufferHold(gb) ?? fail("an empty result")
         let ph = __bufferHold(pre) ?? fail("an empty input")
-        let block = malloc(u64(120)) ?? fail("out of memory")
+        let block = malloc(cSize(120)) ?? fail("out of memory")
         block.offset(104).cast<i64>().write(if silu { 1 } else { 0 })
         block.offset(112).cast<Ptr<f32>>().write(ph.offset(po * 4).cast<f32>())
         block.offset(72).cast<i64>().write(period)

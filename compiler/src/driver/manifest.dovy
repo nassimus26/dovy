@@ -66,6 +66,8 @@ internal class Manifest(pub name: String) {
     // carries; the machine's own when empty.
     pub var javaTargets: List<String> = []
     pub var javaRelease: Int = 0
+    // `[lib.java] developers`: `Name` or `Name <address>`, for the pom.
+    pub var javaDevelopers: List<String> = []
     // `[package] dovy = "0.1"`: the toolchain versions the project builds with.
     pub var dovy: Req? = null
     pub var migrated: Bool = false
@@ -94,6 +96,10 @@ internal class Manifest(pub name: String) {
     // `grace`, what one past its limit has to stop in, in nanoseconds
     // (19.12).
     pub var testTimeout: Int = TEST_TIMEOUT
+    // `[bench] forks`: how many processes of its own each benchmark runs
+    // in, 0 for one process for all; `[bench] regress`, such as `5%`.
+    pub var benchForks: Int = 0
+    pub var benchRegress: String? = null
     pub var testGrace: Int = TEST_GRACE
     pub var registries: List<(String, String)> = []
     pub var patches: List<(String, Source)> = []
@@ -314,6 +320,18 @@ fun stripGit(s: String): String = if s.endsWith(".git") then s.__slice(0, s.byte
 
 // A repository URL normalized: the URL to fetch and the identity, which
 // ignores the scheme and the case of GitHub paths (`normalize_url`).
+// The name and the address, or "", of `Name <address>`, or of a name alone.
+internal fun developerOf(s: String): (String, String)? {
+    let at = splitOnce(s.trim(), "<") ?? return (if s.trim().isEmpty then null else (s.trim(), ""))
+    let name = at.0.trim()
+    let rest = at.1
+    if name.isEmpty or not rest.endsWith(">") {
+        return null
+    }
+    let address = rest.__slice(0, rest.byteCount - 1).trim()
+    return if address.isEmpty then null else (name, address)
+}
+
 internal fun normalizeUrl(written: String): Result<(String, String), String> {
     var raw = written.trim()
     while raw.endsWith("/") {
@@ -947,6 +965,31 @@ internal fun parseManifest(text: String, dir: String): Result<Manifest, String> 
         m.testTimeout = testTime(testing, "timeout", TEST_TIMEOUT)?
         m.testGrace = testTime(testing, "grace", TEST_GRACE)?
     }
+    let benches = memberOf(table, "bench")
+    if benches != null {
+        let t = tableOf(benches) ?? return Err("[bench] must be a table, like `forks = 3`")
+        for f in sortedMembers(t) {
+            if f.key != "forks" and f.key != "regress" {
+                return Err("[bench]: unknown key `${f.key}`; [bench] takes `forks` and `regress`")
+            }
+        }
+        match memberOf(t, "forks") {
+            JsonValue.Integer(n) if n >= 1 and n <= 100 -> {
+                m.benchForks = n
+            }
+            null                                        -> {}
+            else                                        -> return Err("[bench] forks is a number of processes from 1 to 100")
+        }
+        let regress = memberOf(t, "regress")
+        if regress != null {
+            let text = stringOf(regress) ?? ""
+            let n = if text.endsWith("%") then text.dropLast(1).toFloat() ?? -1.0 else -1.0
+            if n < 0.0 or n > 1.0e300 {
+                return Err("[bench] regress is a percentage, like \"5%\"")
+            }
+            m.benchRegress = text
+        }
+    }
     let modules = memberOf(table, "modules")
     if modules != null {
         let t = tableOf(modules) ?? return Err("[modules] must be a table of modules, like `orders = [\"catalog\"]`")
@@ -1100,7 +1143,20 @@ internal fun parseManifest(text: String, dir: String): Result<Manifest, String> 
         }
         if java != null {
             let j = tableOf(java) ?? return Err("[lib.java] must be a table, like `[lib.java]` then `group = \"com.acme\"`")
-            onlyKeys(j, ["group", "artifact", "release", "repository", "targets"], "[lib.java]", "`group`, `artifact`, `release`, `repository` and `targets`")?
+            onlyKeys(j, ["group", "artifact", "release", "repository", "targets", "developers"], "[lib.java]", "`group`, `artifact`, `release`, `repository`, `targets` and `developers`")?
+            let developers = memberOf(j, "developers")
+            if developers != null {
+                let says = "[lib.java] developers lists people, like [\"Ada Lovelace <ada@example.com>\"]"
+                let list = match developers {
+                    JsonValue.Array(items) -> items
+                    else                   -> return Err(says)
+                }
+                for d in list {
+                    let who = stringOf(d) ?? return Err(says)
+                    _ = developerOf(who) ?? return Err(says)
+                    m.javaDevelopers.add(who)
+                }
+            }
             let targets = memberOf(j, "targets")
             if targets != null {
                 let list = match targets {

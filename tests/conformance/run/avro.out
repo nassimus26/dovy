@@ -6,10 +6,10 @@ Record(name=org.example.test, fields=[AvroField(name=a, value=Integer(value=27))
 05
 true
 true
-{"name":"Order","type":"record","fields":[{"name":"id","type":"long"},{"name":"customer","type":"long"},{"name":"lines","type":{"type":"array","items":{"name":"Line","type":"record","fields":[{"name":"product","type":"string"},{"name":"price","type":"double"},{"name":"qty","type":"int"}]}}},{"name":"status","type":{"name":"Status","type":"enum","symbols":["Open","Shipped"]}},{"name":"note","type":["null","string"],"default":null},{"name":"tags","type":{"type":"map","values":"long"}},{"name":"shape","type":{"name":"Shape","type":"record","fields":[{"name":"value","type":[{"name":"Shape.Circle","type":"record","fields":[{"name":"r","type":"double"}]},{"name":"Shape.Rect","type":"record","fields":[{"name":"w","type":"double"},{"name":"h","type":"double"}]},{"name":"Shape.Dot","type":"record","fields":[]}]}]}},{"name":"raw","type":"bytes"},{"name":"ok","type":"boolean"}]}
+{"name":"Order","type":"record","fields":[{"name":"id","type":"long"},{"name":"customer","type":"long"},{"name":"lines","type":{"type":"array","items":{"name":"Line","type":"record","fields":[{"name":"product","type":"string"},{"name":"price","type":"double"},{"name":"qty","type":"int"}]}}},{"name":"status","type":{"name":"Status","type":"enum","symbols":["Open","Shipped"]}},{"name":"note","type":["null","string"],"default":null},{"name":"tags","type":{"type":"map","values":"long"}},{"name":"shape","type":{"name":"Shape","type":"record","fields":[{"name":"value","type":[{"name":"Shape_Circle","type":"record","fields":[{"name":"r","type":"double"}]},{"name":"Shape_Rect","type":"record","fields":[{"name":"w","type":"double"},{"name":"h","type":"double"}]},{"name":"Shape_Dot","type":"record","fields":[]}]}]}},{"name":"raw","type":"bytes"},{"name":"ok","type":"boolean"}]}
 69 bytes: 0e54040670656e000000000000f83f0406696e6b0000000000000a40020002020e66726167696c65020872757368020002000000000000004000000000000008400401ff01
 Order(id=7, customerId=42, lines=[Line(product=pen, price=1.5, qty=2), Line(product=ink, price=3.25, qty=1)], status=Shipped, note=fragile, cached=0, tags=[rush: 1], shape=Rect(w=2, h=3), raw=Bytes(01ff), ok=true)
-Record(name=Shape, fields=[AvroField(name=value, value=Record(name=Shape.Rect, fields=[AvroField(name=w, value=Double(value=2)), AvroField(name=h, value=Double(value=3))]))])
+Record(name=Shape, fields=[AvroField(name=value, value=Record(name=Shape_Rect, fields=[AvroField(name=w, value=Double(value=2)), AvroField(name=h, value=Double(value=3))]))])
 true
 true
 OrderV2(id=7, customerId=42, lines=[Line(product=pen, price=1.5, qty=2), Line(product=ink, price=3.25, qty=1)], status=Shipped, region=eu, priority=null)
@@ -23,6 +23,10 @@ Dict(entries=[AvroField(name=pi, value=Double(value=3.5))])
 [1, 2]
 c301
 true
+{"name":"Marks","type":"record","fields":[{"name":"mark","type":{"name":"Mark","type":"record","fields":[{"name":"value","type":[{"name":"Mark_Plain","type":"record","fields":[]},{"name":"Mark_Painted","type":"record","fields":[{"name":"colour","type":{"name":"Status","type":"enum","symbols":["Open","Shipped"]}},{"name":"by","type":{"name":"Line","type":"record","fields":[{"name":"product","type":"string"},{"name":"price","type":"double"},{"name":"qty","type":"int"}]}}]}]}]}},{"name":"status","type":"Status"},{"name":"pair","type":{"name":"PairIntString","type":"record","fields":[{"name":"first","type":"long"},{"name":"second","type":"string"}]}},{"name":"other","type":{"name":"PairStatusOptionalBool","type":"record","fields":[{"name":"first","type":"Status"},{"name":"second","type":["null","boolean"],"default":null}]}}]}
+true
+true
+Dot
 Err(AvroError(reason=a length of 3 is more than the data left))
 Err(AvroError(reason=68 bytes left after the value))
 Err(AvroError(reason=a string cannot be written as a record))

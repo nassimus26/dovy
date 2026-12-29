@@ -1,0 +1,443 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The .xz format, read (`unxz`): streams of blocks compressed with LZMA2,
+// one after the other, as `xz` and `tar -J` write them. Its filters for
+// machine code and for differences are refused. The checksums CRC32 and
+// CRC64, which `xz` writes unless told otherwise, are checked.
+
+/// The data of the .xz file `data`; `limit` bytes at most when given.
+pub fun unxz(data: Bytes, limit: Int? = null): Result<Bytes, CompressError> {
+    let d = LzmaDecoder(data, limit ?? UNLIMITED)
+    var at = 0
+    var streams = 0
+    while at < data.count {
+        // Streams may have zeros between them, four at a time.
+        if streams > 0 and data.count - at >= 4 and data.readU32(at) == 0 {
+            at += 4
+            continue
+        }
+        if data.count - at < 12 or data.slice(at, at + 6) != XZ_MAGIC {
+            return Err(CompressError("not .xz data"))
+        }
+        if crc32(data.slice(at + 6, at + 8)) != data.readU32(at + 8) {
+            return Err(XZ_DAMAGED)
+        }
+        let check = data.readU8(at + 7)
+        at += 12
+        while true {
+            if at >= data.count {
+                return Err(XZ_CUT)
+            }
+            let head = data.readU8(at)
+            if head == 0 {
+                break
+            }
+            at = xzBlock(d, at, (head + 1) * 4, check)?
+        }
+        at = xzIndex(data, at)?
+        streams += 1
+    }
+    return if streams == 0 { Err(CompressError("not .xz data")) } else { Ok(Bytes.of(d.out)) }
+}
+
+lazy let XZ_MAGIC: Bytes = Bytes.of([0xFD, 0x37, 0x7A, 0x58, 0x5A, 0])
+
+const XZ_CUT: CompressError = CompressError("the .xz data is cut short")
+
+const XZ_DAMAGED: CompressError = CompressError("the .xz data is damaged")
+
+value XzNumber(value: Int, end: Int)
+
+// A number of seven bits a byte, and where it ends.
+fun xzNumber(data: Bytes, start: Int): Result<XzNumber, CompressError> {
+    var (n, at, shift) = (0, start, 0)
+    while at < data.count and shift < 63 {
+        let b = data.readU8(at)
+        n |= (b & 127) << shift
+        at += 1
+        if b < 128 {
+            return Ok(XzNumber(n, at))
+        }
+        shift += 7
+    }
+    return Err(XZ_CUT)
+}
+
+// Reads the block at `start`, whose header has `size` bytes; where it ends.
+fun xzBlock(d: LzmaDecoder, start: Int, size: Int, check: Int): Result<Int, CompressError> {
+    let data = d.data
+    if data.count - start < size {
+        return Err(XZ_CUT)
+    }
+    if crc32(data.slice(start, start + size - 4)) != data.readU32(start + size - 4) {
+        return Err(XZ_DAMAGED)
+    }
+    let flags = data.readU8(start + 1)
+    var at = start + 2
+    for bit in [64, 128] {
+        if (flags & bit) != 0 {
+            let skipped = xzNumber(data, at)?
+            at = skipped.end
+        }
+    }
+    let filter = xzNumber(data, at)?
+    if (flags & 3) != 0 or filter.value != 0x21 {
+        return Err(CompressError("the .xz data uses a filter other than LZMA2"))
+    }
+    let from = d.out.count
+    let end = d.lzma2(start + size)?
+    // Up to a multiple of four, counted from the block's start.
+    at = end
+    while (at - start) % 4 != 0 {
+        if at >= data.count {
+            return Err(XZ_CUT)
+        }
+        if data.readU8(at) != 0 {
+            return Err(XZ_DAMAGED)
+        }
+        at += 1
+    }
+    let sum = match check {
+        0 -> 0
+        1 -> 4
+        4 -> 8
+        10 -> 32
+        _ -> return Err(CompressError("a checksum of a kind not known"))
+    }
+    if data.count - at < sum {
+        return Err(XZ_CUT)
+    }
+    let made = d.out.slice(from, d.out.count)
+    if check == 1 and crc32(Bytes.of(made)) != data.readU32(at) or check == 4 and crc64(made) != u64.wrapping(data.readI64(at)) {
+        return Err(XZ_DAMAGED)
+    }
+    return Ok(at + sum)
+}
+
+// Passes over the index and the end of a stream.
+fun xzIndex(data: Bytes, start: Int): Result<Int, CompressError> {
+    let records = xzNumber(data, start + 1)?
+    var at = records.end
+    // Two numbers for each block.
+    for _ in 0..<(2 * records.value) {
+        let n = xzNumber(data, at)?
+        at = n.end
+    }
+    at += (4 - (at - start) % 4) % 4
+    if data.count - at < 16 {
+        return Err(XZ_CUT)
+    }
+    let end = data.slice(at + 8, at + 14)
+    if crc32(data.slice(start, at)) != data.readU32(at) or crc32(end) != data.readU32(at + 4) or data.readU16(at + 14) != 0x5A59 {
+        return Err(XZ_DAMAGED)
+    }
+    return Ok(at + 16)
+}
+
+lazy let CRC64: List<u64> = List.generate(256) { n ->
+    var c = u64(n)
+    for _ in 0..<8 {
+        c = if (c & 1) == 1 { (c >> 1) ^ 0xC96C5795D7870F42 } else { c >> 1 }
+    }
+    c
+}
+
+fun crc64(data: List<u8>): u64 {
+    let table = CRC64
+    var c: u64 = 0xFFFFFFFFFFFFFFFF
+    for b in data {
+        c = table[Int((c ^ u64(b)) & 255)] ^ (c >> 8)
+    }
+    return c ^ 0xFFFFFFFFFFFFFFFF
+}
+
+const PROB: Int = 1024
+
+// Where each kind of model stands in the one list of them.
+const IS_MATCH: Int = 0
+const IS_REP: Int = 192
+const IS_REP_G0: Int = 204
+const IS_REP_G1: Int = 216
+const IS_REP_G2: Int = 228
+const IS_REP0_LONG: Int = 240
+const SLOTS: Int = 432
+const SPECIAL: Int = 688
+const ALIGN: Int = 816
+// Of a length: a choice between eight, eight and 256, then their models.
+const LENGTHS: Int = 832
+const REP_LENGTHS: Int = 1346
+const LITERALS: Int = 1860
+
+// LZMA2: chunks of LZMA, or of bytes as they are, over one window, which is
+// all that was written.
+class LzmaDecoder(internal let data: Bytes, let most: Int) {
+    internal var out: List<u8> = []
+    // Where the window begins: nothing before it may be repeated.
+    var window: Int = 0
+    var at: Int = 0
+    // The range coder.
+    var range: Int = 0
+    var code: Int = 0
+    // The number of the bytes before that a literal depends on, and masks of
+    // the place in the data.
+    var lc: Int = 3
+    var lp: Int = 0
+    var lpMask: Int = 0
+    var pbMask: Int = 3
+    var state: Int = 0
+    var rep0: Int = 0
+    var rep1: Int = 0
+    var rep2: Int = 0
+    var rep3: Int = 0
+    var probs: List<Int> = []
+
+    fun reset() {
+        state = 0
+        rep0 = 0
+        rep1 = 0
+        rep2 = 0
+        rep3 = 0
+        probs = List.generate(LITERALS + (0x300 << (lc + lp))) { _ -> PROB }
+    }
+
+    // Reads the chunks from `start`; where they end.
+    internal fun lzma2(start: Int): Result<Int, CompressError> {
+        var p = start
+        var ready = false
+        while true {
+            if p >= data.count {
+                return Err(XZ_CUT)
+            }
+            let control = data.readU8(p)
+            if control == 0 {
+                return Ok(p + 1)
+            }
+            if data.count - p < 6 {
+                return Err(XZ_CUT)
+            }
+            let low = data.readU8(p + 1) * 256 + data.readU8(p + 2) + 1
+            if control < 128 {
+                if control > 2 {
+                    return Err(CompressError("a chunk of a kind not known"))
+                }
+                if control == 1 {
+                    window = out.count
+                }
+                p += 3
+                if data.count - p < low {
+                    return Err(XZ_CUT)
+                }
+                if out.count + low > most {
+                    return Err(tooLong(most))
+                }
+                for i in p..<(p + low) {
+                    out.add(u8(data.readU8(i)))
+                }
+                p += low
+                continue
+            }
+            let size = ((control & 31) << 16) + low
+            let packed = data.readU8(p + 3) * 256 + data.readU8(p + 4) + 1
+            p += 5
+            let fresh = (control >> 5) & 3
+            if fresh == 3 {
+                window = out.count
+            }
+            if fresh >= 2 {
+                let props = data.readU8(p)
+                p += 1
+                if props > 224 {
+                    return Err(CompressError("properties not known"))
+                }
+                lc = props % 9
+                lp = props / 9 % 5
+                lpMask = (1 << lp) - 1
+                pbMask = (1 << (props / 45)) - 1
+            } else if not ready {
+                return Err(CompressError("a chunk without its properties"))
+            }
+            if fresh >= 1 {
+                reset()
+            }
+            ready = true
+            if data.count - p < packed or packed < 5 {
+                return Err(XZ_CUT)
+            }
+            if out.count + size > most {
+                return Err(tooLong(most))
+            }
+            if data.readU8(p) != 0 {
+                return Err(XZ_DAMAGED)
+            }
+            range = 0xFFFFFFFF
+            code = data.readU8(p + 1) << 24 | data.readU8(p + 2) << 16 | data.readU8(p + 3) << 8 | data.readU8(p + 4)
+            at = p + 5
+            p += packed
+            if not chunk(out.count + size, p) or at != p {
+                return Err(XZ_DAMAGED)
+            }
+        }
+    }
+
+    // One bit, by the model `i`.
+    fun bit(i: Int): Int {
+        let v = probs[i]
+        let bound = (range >> 11) * v
+        var b = 0
+        if code < bound {
+            range = bound
+            probs[i] = v + ((2048 - v) >> 5)
+        } else {
+            range -= bound
+            code -= bound
+            probs[i] = v - (v >> 5)
+            b = 1
+        }
+        if range < 0x1000000 {
+            range <<= 8
+            code = code << 8 | next()
+        }
+        return b
+    }
+
+    fun next(): Int {
+        at += 1
+        return if at <= data.count { data.readU8(at - 1) } else { 0 }
+    }
+
+    // `count` bits from the highest, by the models from `base`.
+    fun tree(base: Int, count: Int): Int {
+        var m = 1
+        for _ in 0..<count {
+            m = m << 1 | bit(base + m)
+        }
+        return m - (1 << count)
+    }
+
+    // The same from the lowest.
+    fun reversed(base: Int, count: Int): Int {
+        var m = 1
+        var out = 0
+        for i in 0..<count {
+            let b = bit(base + m)
+            m = m << 1 | b
+            out |= b << i
+        }
+        return out
+    }
+
+    fun direct(count: Int): Int {
+        var out = 0
+        for _ in 0..<count {
+            range >>= 1
+            var b = 0
+            if code >= range {
+                code -= range
+                b = 1
+            }
+            out = out << 1 | b
+            if range < 0x1000000 {
+                range <<= 8
+                code = code << 8 | next()
+            }
+        }
+        return out
+    }
+
+    fun length(base: Int, place: Int): Int {
+        if bit(base) == 0 {
+            return 2 + tree(base + 2 + place * 8, 3)
+        }
+        if bit(base + 1) == 0 {
+            return 10 + tree(base + 130 + place * 8, 3)
+        }
+        return 18 + tree(base + 258, 8)
+    }
+
+    fun distance(length: Int): Int {
+        let slot = tree(SLOTS + min(length - 2, 3) * 64, 6)
+        if slot < 4 {
+            return slot
+        }
+        let bits = (slot >> 1) - 1
+        let base = (2 | slot & 1) << bits
+        return if slot < 14 { base + reversed(SPECIAL + base - slot, bits) } else { base + (direct(bits - 4) << 4) + reversed(ALIGN, 4) }
+    }
+
+    // Decodes until `end` bytes are written; whether the data is sound.
+    fun chunk(end: Int, last: Int): Bool {
+        while out.count < end {
+            let n = out.count
+            let place = (n - window) & pbMask
+            if bit(IS_MATCH + state * 16 + place) == 0 {
+                let before = if n > window { Int(out[n - 1]) } else { 0 }
+                let base = LITERALS + 0x300 * ((((n - window) & lpMask) << lc) + (before >> (8 - lc)))
+                var m = 1
+                if state >= 7 {
+                    var other = Int(out[n - rep0 - 1])
+                    while m < 256 {
+                        let want = other >> 7 & 1
+                        other <<= 1
+                        let b = bit(base + ((1 + want) << 8) + m)
+                        m = m << 1 | b
+                        if b != want {
+                            break
+                        }
+                    }
+                }
+                while m < 256 {
+                    m = m << 1 | bit(base + m)
+                }
+                out.add(u8(m & 255))
+                state = if state < 4 { 0 } else if state < 10 { state - 3 } else { state - 6 }
+                continue
+            }
+            var len = 0
+            if bit(IS_REP + state) == 0 {
+                rep3 = rep2
+                rep2 = rep1
+                rep1 = rep0
+                len = length(LENGTHS, place)
+                rep0 = distance(len)
+                state = if state < 7 { 7 } else { 10 }
+            } else {
+                if bit(IS_REP_G0 + state) == 0 {
+                    if bit(IS_REP0_LONG + state * 16 + place) == 0 {
+                        if rep0 >= n - window {
+                            return false
+                        }
+                        out.add(out[n - rep0 - 1])
+                        state = if state < 7 { 9 } else { 11 }
+                        continue
+                    }
+                } else {
+                    var d = rep1
+                    if bit(IS_REP_G1 + state) == 1 {
+                        d = rep2
+                        if bit(IS_REP_G2 + state) == 1 {
+                            d = rep3
+                            rep3 = rep2
+                        }
+                        rep2 = rep1
+                    }
+                    rep1 = rep0
+                    rep0 = d
+                }
+                len = length(REP_LENGTHS, place)
+                state = if state < 7 { 8 } else { 11 }
+            }
+            if rep0 >= n - window or n + len > end {
+                return false
+            }
+            for i in n..<(n + len) {
+                out.add(out[i - rep0 - 1])
+            }
+            if at > last {
+                return false
+            }
+        }
+        // What the coder keeps back.
+        return code == 0
+    }
+}

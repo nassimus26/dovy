@@ -1,0 +1,60 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Pointers and sizes in C structs and arrays (chapters 10.5 and 15.2):
+// their places are C's on every target, where an address has 64 bits and
+// where it has 32 (WebAssembly).
+
+import c "c_pointers.h" as h
+
+fun longest(n: Ptr<h.Name>?, data: Ptr<Unit>?): c.Int = unsafe {
+    let name = n?.read() ?? return i32(-1000)
+    let best = data?.cast<c.Size>() ?? return i32(-1000)
+    if name.length > best.read() {
+        best.write(name.length)
+    }
+    return i32(name.rank)
+}
+
+fun rename(n: h.Name, by: c.Size): h.Name = h.Name(n.kind + 1, n.text, n.rank, n.length + by)
+
+fun main(): Unit = unsafe {
+    // An array of pointers, up to its null.
+    let words = h.all_words() ?? fail("no words")
+    var i = 0
+    while true {
+        let w = words.offset(i).read() ?? break
+        print("$i ${String.fromC(w)}")
+        i += 1
+    }
+
+    // By value, both ways.
+    let n = h.name_of(3)
+    print("${n.kind} ${n.text == null} ${n.rank} ${n.length}")
+    print(h.name_sum(n))
+    print(h.name_sum(h.Name(1, "A".toC(), 2, c.Size(3))))
+    print(String.fromC(h.open_handle(n).text ?? fail("no text")))
+    print(h.handle_first(h.open_handle(n)))
+
+    // Through memory that both read and write.
+    let names = h.new_names(c.Size(3)) ?? fail("no memory")
+    names.offset(1).write(n)
+    names.offset(2).write(h.name_of(2))
+    print("${names.offset(1).read().length} ${names.offset(2).read().rank} ${names.read().text == null}")
+    let pair = h.pair_of(names.offset(1))
+    print("${pair.first.rank} ${pair.second?.read()?.length ?? c.Size(0)} ${h.pair_same(pair)}")
+    print(h.pair_same(h.Pair(names.offset(1).read(), names.offset(1))))
+
+    // Functions C calls, with pointers and with values.
+    let best = names.cast<c.Size>()
+    best.write(c.Size(0))
+    print(h.visit_all(h.Table(7, longest, best.cast<Unit>())))
+    print(best.read())
+    print(h.renamed(rename, 3))
+    let f: @Convention(C) (h.Name, c.Size) -> h.Name = rename
+    print(f(n, c.Size(1)).length)
+    h.free(names.cast<Unit>())
+
+    // What C writes itself comes in its place.
+    print(h.say("hello".toC()))
+}

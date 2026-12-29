@@ -1,0 +1,515 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// How a value crosses between a script that runs in the host's process
+// (`machine.dovy`) and the host, when it is more than a number or a text:
+// as its parts, one after the other, with no JSON in between. The code that
+// takes a value apart on the script's side and puts one together is Dovy,
+// written here for each type a host function names, and compiled with the
+// script; the host's side follows the type's shape. In the worker, where
+// the two sides are two processes, the same functions send JSON.
+
+import json
+import json.{JsonValue}
+
+internal const S_INT: Int = 0
+internal const S_BOOL: Int = 1
+internal const S_FLOAT: Int = 2
+internal const S_TEXT: Int = 3
+internal const S_UNIT: Int = 4
+internal const S_MAYBE: Int = 5
+internal const S_LIST: Int = 6
+internal const S_MAP: Int = 7
+internal const S_RECORD: Int = 8
+internal const S_CASES: Int = 9
+internal const S_RESULT: Int = 10
+// A value of any type: what it is, then its parts.
+internal const S_ANY: Int = 11
+// A parameter of a type that has no shape: its JSON, as one text.
+internal const S_JSON: Int = 12
+
+// A type that crosses: its parts, and the names of a record's fields; for
+// an enum a part per case, a record of the case's name.
+internal shared class Shape(
+    internal kind: Int,
+    internal type: String,
+    internal parts: List<Shape> = [],
+    internal fields: List<String> = [],
+)
+
+// The shape of `t`, or null for a type that crosses as JSON only.
+fun shapeOf(t: TypeRef, types: Map<String, TypeDecl>, depth: Int = 0): Shape? {
+    if depth > 8 {
+        return null
+    }
+    let text = if t.name == "" { "Unit" } else { wholeType(t.show()) }
+    if t.nullable {
+        let of = shapeOf(t.copy(nullable = false), types, depth + 1) ?? return null
+        return if of.kind == S_UNIT { null } else { Shape(S_MAYBE, text, [of]) }
+    }
+    var parts: List<Shape> = []
+    for a in t.args {
+        parts.add(shapeOf(a, types, depth + 1) ?? return null)
+    }
+    let known = types[t.name]
+    if known != null {
+        return shapeOfDeclared(known, types, depth)
+    }
+    return match t.name {
+        "Int"       -> Shape(S_INT, text)
+        "Bool"      -> Shape(S_BOOL, text)
+        "f64"       -> Shape(S_FLOAT, text)
+        "String"    -> Shape(S_TEXT, text)
+        "Unit" | "" -> Shape(S_UNIT, "Unit")
+        "Any"       -> Shape(S_ANY, text)
+        "List"      -> if parts.count == 1 and parts[0].kind != S_UNIT { Shape(
+            S_LIST,
+            text,
+            parts,
+        ) } else { null }
+        "Map"       -> if parts.count == 2 and parts[0].kind == S_TEXT and parts[1].kind != S_UNIT { Shape(S_MAP, text, [parts[1]]) } else { null }
+        "Result"    -> if parts.count == 2 and parts[1].kind != S_UNIT { Shape(S_RESULT, text, parts) } else { null }
+        else        -> null
+    }
+}
+
+// Whether a value of the shape holds one of any type.
+fun holdsAny(s: Shape): Bool = s.kind == S_ANY or s.parts.any { holdsAny(it) }
+
+fun shapeOfDeclared(d: TypeDecl, types: Map<String, TypeDecl>, depth: Int): Shape? {
+    if not d.isEnum {
+        return shapeOfFields(d.name, d.fields.map { nameOf(it) }, d.fields.map { typeOf(it) }, types, depth)
+    }
+    var cases: List<Shape> = []
+    for c in d.cases {
+        cases.add(shapeOfFields(c.name, c.fields, c.types, types, depth) ?? return null)
+    }
+    return Shape(S_CASES, d.name, cases)
+}
+
+fun shapeOfFields(name: String, fields: List<String>, texts: List<String>, types: Map<String, TypeDecl>, depth: Int): Shape? {
+    if texts.count != fields.count {
+        return null
+    }
+    var parts: List<Shape> = []
+    for t in texts {
+        let part = shapeOf(parseTypeText(t), types, depth + 1) ?? return null
+        if part.kind == S_UNIT {
+            return null
+        }
+        parts.add(part)
+    }
+    return Shape(S_RECORD, name, parts, fields)
+}
+
+// A host function whose values cross in parts, by the number the script's
+// side asks for it with.
+internal value Crossed(internal api: String, internal name: String, internal params: List<Shape>, internal result: Shape)
+
+// The functions a script sends and takes the parts with, which the machine
+// has as its own, by their place here.
+internal const CARRIERS: List<String> = [
+    "__dovyInside",
+    "__dovyAsk",
+    "__dovySendInt",
+    "__dovySendBool",
+    "__dovySendFloat",
+    "__dovySendText",
+    "__dovyTakeInt",
+    "__dovyTakeBool",
+    "__dovyTakeFloat",
+    "__dovyTakeText",
+]
+
+// The functions of a script's host that cross in parts, and the Dovy that
+// takes their values apart and puts them together.
+internal class Crossings(types: Map<String, TypeDecl>, on: Bool) {
+    pub(read) var all: List<Crossed> = []
+    var numbers: Map<String, Int> = [:]
+    let code: StringBuilder = StringBuilder()
+
+    // The lines a function of the host's begins with: `args` are its
+    // arguments as expressions, `encoded` their JSON, `params` their types. "" when one of them
+    // or the result does not cross in parts.
+    pub fun call(api: String, name: String, args: List<String>, encoded: List<String>, params: List<TypeRef>, result: TypeRef): String {
+        if not on {
+            return ""
+        }
+        var shapes: List<Shape> = []
+        for t in params {
+            // A script gives any of its types for `Any`.
+            let s = shapeOf(t, types)
+            shapes.add(if s == null or holdsAny(s) { Shape(S_JSON, t.show()) } else { s })
+        }
+        let gives = shapeOf(result, types) ?? return ""
+        let sb = StringBuilder()
+        sb.append("        if __dovyInside() {\n")
+        for (i, s) in shapes.indexed() {
+            sb.append("            ${if s.kind == S_JSON { "__dovySendText(${encoded[i]})" } else { sends(s, args[i]) }}\n")
+        }
+        sb.append("            __dovyAsk(${all.count})\n")
+        sb.append(if gives.kind == S_UNIT { "            return\n" } else { "            return ${takes(gives)}\n" })
+        sb.append("        }\n")
+        all.add(Crossed(api, name, shapes, gives))
+        return sb.build()
+    }
+
+    // The statement that sends `x`.
+    fun sends(s: Shape, x: String): String = match s.kind {
+        S_INT   -> "__dovySendInt($x)"
+        S_BOOL  -> "__dovySendBool($x)"
+        S_FLOAT -> "__dovySendFloat($x)"
+        S_TEXT  -> "__dovySendText($x)"
+        S_UNIT  -> "()"
+        else    -> "__dovyOut${sender(s)}($x)"
+    }
+
+    // The expression that takes a value of the shape.
+    fun takes(s: Shape): String = match s.kind {
+        S_INT   -> "__dovyTakeInt()"
+        S_BOOL  -> "__dovyTakeBool()"
+        S_FLOAT -> "__dovyTakeFloat()"
+        S_TEXT  -> "__dovyTakeText()"
+        S_UNIT  -> "()"
+        else    -> "__dovyIn${taker(s)}()"
+    }
+
+    fun sender(s: Shape): Int {
+        let key = "out ${s.type}"
+        let had = numbers[key]
+        if had != null {
+            return had
+        }
+        let n = numbers.count
+        numbers[key] = n
+        let sb = StringBuilder()
+        sb.append("fun __dovyOut$n(x: ${s.type}) {\n")
+        match s.kind {
+            S_MAYBE  -> {
+                sb.append("    if x == null {\n        __dovySendBool(false)\n        return\n    }\n    __dovySendBool(true)\n")
+                sb.append("    ${sends(s.parts[0], "x")}\n")
+            }
+            S_LIST   -> sb.append("    __dovySendInt(x.count)\n    for e in x {\n        ${sends(s.parts[0], "e")}\n    }\n")
+            S_MAP    -> sb.append("    __dovySendInt(x.count)\n    for (k, e) in x {\n        __dovySendText(k)\n        ${sends(s.parts[0], "e")}\n    }\n")
+            S_RESULT -> {
+                sb.append("    match x {\n        Ok(v) -> {\n            __dovySendBool(true)\n            ${sends(s.parts[0], "v")}\n        }\n")
+                sb.append("        Err(e) -> {\n            __dovySendBool(false)\n            ${sends(s.parts[1], "e")}\n        }\n    }\n")
+            }
+            S_RECORD -> {
+                for (i, f) in s.fields.indexed() {
+                    sb.append("    ${sends(s.parts[i], "x.$f")}\n")
+                }
+            }
+            else     -> {
+                sb.append("    match x {\n")
+                for (i, c) in s.parts.indexed() {
+                    let bound = c.fields.map { "its_$it" }
+                    sb.append("        ${c.type}${if bound.isEmpty { "" } else { "(${bound.join(", ")})" }} -> {\n            __dovySendInt($i)\n")
+                    for (k, b) in bound.indexed() {
+                        sb.append("            ${sends(c.parts[k], b)}\n")
+                    }
+                    sb.append("        }\n")
+                }
+                sb.append("    }\n")
+            }
+        }
+        sb.append("}\n")
+        code.append(sb.build())
+        return n
+    }
+
+    fun taker(s: Shape): Int {
+        let key = "in ${s.type}"
+        let had = numbers[key]
+        if had != null {
+            return had
+        }
+        let n = numbers.count
+        numbers[key] = n
+        let sb = StringBuilder()
+        sb.append("fun __dovyIn$n(): ${s.type} {\n")
+        match s.kind {
+            S_MAYBE  -> sb.append("    if not __dovyTakeBool() {\n        return null\n    }\n    return ${takes(s.parts[0])}\n")
+            S_LIST   -> sb.append("    var out: ${s.type} = []\n    let n = __dovyTakeInt()\n    for i in 0..<n {\n        out.add(${takes(s.parts[0])})\n    }\n    return out\n")
+            S_MAP    -> sb.append("    var out: ${s.type} = [:]\n    let n = __dovyTakeInt()\n    for i in 0..<n {\n        let k = __dovyTakeText()\n        out[k] = ${takes(s.parts[0])}\n    }\n    return out\n")
+            S_RESULT -> sb.append("    if __dovyTakeBool() {\n        return Ok(${takes(s.parts[0])})\n    }\n    return Err(${takes(s.parts[1])})\n")
+            S_RECORD -> sb.append("    return ${made(s.type, s)}\n")
+            S_ANY    -> sb.append("""
+                    match __dovyTakeInt() {
+                        1 -> return json.JsonValue.Bool(__dovyTakeBool())
+                        2 -> return json.JsonValue.Integer(__dovyTakeInt())
+                        3 -> return json.JsonValue.Number(__dovyTakeFloat())
+                        4 -> return json.JsonValue.Str(__dovyTakeText())
+                        5 -> {
+                            var items: List<json.JsonValue> = []
+                            let n = __dovyTakeInt()
+                            for i in 0..<n {
+                                items.add(__dovyIn$n())
+                            }
+                            return json.JsonValue.Array(items)
+                        }
+                        6 -> {
+                            var members: List<json.JsonMember> = []
+                            let n = __dovyTakeInt()
+                            for i in 0..<n {
+                                let k = __dovyTakeText()
+                                members.add(json.JsonMember(k, __dovyIn$n()))
+                            }
+                            return json.JsonValue.Object(members)
+                        }
+                        else -> return json.JsonValue.Null
+                    }
+
+                """)
+            else     -> {
+                sb.append("    match __dovyTakeInt() {\n")
+                for (i, c) in s.parts.indexed() {
+                    sb.append("        $i -> return ${made("${s.type}.${c.type}", c)}\n")
+                }
+                sb.append("        else -> fail(\"the host gave no `${s.type}`\")\n    }\n")
+            }
+        }
+        sb.append("}\n")
+        code.append(sb.build())
+        return n
+    }
+
+    fun made(name: String, s: Shape): String =
+        if s.parts.isEmpty { name } else { "$name(${s.parts.map { takes(it) }.join(", ")})" }
+
+    // The functions above. Those the machine has as its own do nothing
+    // here, in a way no compiler can tell.
+    pub fun source(): String {
+        if all.isEmpty {
+            return ""
+        }
+        return """
+            fun __dovyInside(): Bool = __monotonicNanos() < 0
+            fun __dovyAsk(k: Int) {
+                _ = __monotonicNanos() + k
+            }
+            fun __dovySendInt(x: Int) {
+                _ = __monotonicNanos() + x
+            }
+            fun __dovySendBool(x: Bool) {
+                _ = __monotonicNanos() < 0 and x
+            }
+            fun __dovySendFloat(x: f64) {
+                _ = f64(__monotonicNanos()) < x
+            }
+            fun __dovySendText(x: String) {
+                _ = __monotonicNanos() < x.byteCount
+            }
+            fun __dovyTakeInt(): Int = __monotonicNanos()
+            fun __dovyTakeBool(): Bool = __monotonicNanos() < 0
+            fun __dovyTakeFloat(): f64 = f64(__monotonicNanos())
+            fun __dovyTakeText(): String = "\${__monotonicNanos()}"
+
+            """ + code.build()
+    }
+}
+
+// The next value of shape `s` of what a script sent, from `at[0]` on.
+internal fun gathered(sent: List<ScriptValue>, at: inout Int, s: Shape, cfg: HostConfig): ScriptValue {
+    let first = if s.kind == S_UNIT or s.kind == S_RECORD { ScriptValue.Null } else {
+        at += 1
+        if at <= sent.count { sent[at - 1] } else { return ScriptValue.Null }
+    }
+    match s.kind {
+        S_MAYBE  -> return if first.asBool() ?? false { gathered(sent, &at, s.parts[0], cfg) } else { ScriptValue.Null }
+        S_LIST   -> {
+            var items: List<ScriptValue> = []
+            for _ in 0..<(first.asInt() ?? 0) {
+                items.add(gathered(sent, &at, s.parts[0], cfg))
+            }
+            return ScriptValue.list(items)
+        }
+        S_MAP    -> {
+            var entries: Map<String, ScriptValue> = [:]
+            for _ in 0..<(first.asInt() ?? 0) {
+                let k = if at < sent.count { sent[at].asString() ?? "" } else { "" }
+                at += 1
+                entries[k] = gathered(sent, &at, s.parts[0], cfg)
+            }
+            return ScriptValue.map(entries)
+        }
+        S_RESULT -> return if first.asBool() ?? false { ScriptValue.ok(gathered(sent, &at, s.parts[0], cfg)) } else { ScriptValue.err(gathered(sent, &at, s.parts[1], cfg)) }
+        S_RECORD -> {
+            var values: List<ScriptValue> = []
+            for p in s.parts {
+                values.add(gathered(sent, &at, p, cfg))
+            }
+            return ScriptValue.Record(s.type, s.fields, values)
+        }
+        S_CASES  -> {
+            let k = first.asInt() ?? 0
+            let c = if k < s.parts.count { s.parts[k] } else { return ScriptValue.Null }
+            var values: List<ScriptValue> = []
+            for p in c.parts {
+                values.add(gathered(sent, &at, p, cfg))
+            }
+            return ScriptValue.variant(s.type, c.type, values, c.fields)
+        }
+        S_JSON   -> return valueOfJson(json.parse(first.asString() ?? "").ok() ?? JsonValue.Null, s.type, cfg)
+        else     -> return first
+    }
+}
+
+// Adds what `v` is and its parts to `out`, as `json` writes it.
+fun anyParted(v: ScriptValue, out: inout List<ScriptValue>) {
+    let kind = match v {
+        Null       -> 0
+        Bool(_)    -> 1
+        Integer(_) -> 2
+        // JSON has no infinity and no NaN.
+        Number(x)  -> if x - x == 0.0 { 3 } else { 0 }
+        Str(_)     -> 4
+        ListOf(_)  -> 5
+        MapOf(_)   -> 6
+        else       -> 7
+    }
+    if kind == 7 {
+        anyParted(generic(json.parse(toJsonText(v)).ok() ?? JsonValue.Null), &out)
+        return
+    }
+    out.add(ScriptValue.Integer(kind))
+    match v {
+        ListOf(l) -> {
+            out.add(ScriptValue.Integer(l.items.count))
+            for x in l.items {
+                anyParted(x, &out)
+            }
+        }
+        MapOf(m)  -> {
+            out.add(ScriptValue.Integer(m.entries.count))
+            for (k, x) in m.entries {
+                out.add(ScriptValue.Str(keyText(k)))
+                anyParted(x, &out)
+            }
+        }
+        else      -> {
+            if kind != 0 {
+                out.add(v)
+            }
+        }
+    }
+}
+
+// Adds the parts of `v` to `out`; false when it is not of the shape.
+internal fun parted(v: ScriptValue, s: Shape, out: inout List<ScriptValue>): Bool {
+    match s.kind {
+        S_INT    -> {
+            out.add(v)
+            return v.asInt() != null
+        }
+        S_BOOL   -> {
+            out.add(v)
+            return v.asBool() != null
+        }
+        S_TEXT   -> {
+            out.add(v)
+            return v.asString() != null
+        }
+        S_FLOAT  -> {
+            let x = v.asFloat() ?? return false
+            out.add(ScriptValue.Number(x))
+            // JSON has no infinity and no NaN.
+            return x - x == 0.0
+        }
+        S_UNIT   -> return true
+        S_ANY    -> {
+            anyParted(v, &out)
+            return true
+        }
+        S_MAYBE  -> {
+            var none = v.isNull
+            if not none and s.parts[0].kind == S_FLOAT {
+                let x = v.asFloat() ?? 0.0
+                none = x - x != 0.0
+            }
+            out.add(ScriptValue.Bool(not none))
+            return none or parted(v, s.parts[0], &out)
+        }
+        S_LIST   -> {
+            match v {
+                ListOf(l) -> {
+                    out.add(ScriptValue.Integer(l.items.count))
+                    for x in l.items {
+                        if not parted(x, s.parts[0], &out) {
+                            return false
+                        }
+                    }
+                    return true
+                }
+                else      -> return false
+            }
+        }
+        S_MAP    -> {
+            match v {
+                MapOf(m) -> {
+                    out.add(ScriptValue.Integer(m.entries.count))
+                    for (k, x) in m.entries {
+                        out.add(ScriptValue.Str(keyText(k)))
+                        if not parted(x, s.parts[0], &out) {
+                            return false
+                        }
+                    }
+                    return true
+                }
+                else     -> return false
+            }
+        }
+        S_RESULT -> {
+            match v {
+                Variant(_, name, _, values) -> {
+                    out.add(ScriptValue.Bool(name == "Ok"))
+                    let part = s.parts[if name == "Ok" { 0 } else { 1 }]
+                    return part.kind == S_UNIT or (values.count == 1 and parted(values[0], part, &out))
+                }
+                else                        -> return false
+            }
+        }
+        S_RECORD -> {
+            match v {
+                Record(_, fields, values) -> {
+                    for (i, f) in s.fields.indexed() {
+                        let at = if i < fields.count and fields[i] == f { i } else { fields.indexOf(f) ?? -1 }
+                        if not parted(if at >= 0 { values[at] } else { ScriptValue.Null }, s.parts[i], &out) {
+                            return false
+                        }
+                    }
+                    return true
+                }
+                MapOf(_)                  -> {
+                    let had = v.asMap() ?? return false
+                    for (i, f) in s.fields.indexed() {
+                        if not parted(had[f] ?? ScriptValue.Null, s.parts[i], &out) {
+                            return false
+                        }
+                    }
+                    return true
+                }
+                else                      -> return false
+            }
+        }
+        else     -> {
+            match v {
+                Variant(_, name, _, values) -> {
+                    for (i, c) in s.parts.indexed() {
+                        if c.type == name and c.parts.count == values.count {
+                            out.add(ScriptValue.Integer(i))
+                            for (k, p) in c.parts.indexed() {
+                                if not parted(values[k], p, &out) {
+                                    return false
+                                }
+                            }
+                            return true
+                        }
+                    }
+                    return false
+                }
+                else                        -> return false
+            }
+        }
+    }
+}

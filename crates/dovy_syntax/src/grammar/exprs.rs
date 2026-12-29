@@ -866,26 +866,46 @@ fn lambda(p: &mut Parser<'_>) -> CompletedMarker {
     let has_params = lambda_has_params(p);
     p.bump(L_BRACE);
     if has_params {
-        let params = p.start();
-        while !p.at(ARROW) && !p.at_end() {
-            let param = p.start();
-            pattern(p);
-            if p.eat(COLON) {
-                type_(p);
-            }
-            param.complete(p, LAMBDA_PARAM);
-            if !p.eat(COMMA) {
-                break;
-            }
-        }
-        p.expect(ARROW);
-        params.complete(p, LAMBDA_PARAMS);
+        lambda_params(p);
     }
     let outer = std::mem::replace(&mut p.no_trailing_lambda, false);
     stmts(p);
     p.no_trailing_lambda = outer;
     p.expect(R_BRACE);
     m.complete(p, LAMBDA)
+}
+
+/// The block of a benchmark, whose parameters are written as a lambda's:
+/// `{ size: Int -> ... }` (chapter 19.14).
+pub(crate) fn bench_block(p: &mut Parser<'_>) {
+    if !lambda_has_params(p) {
+        block(p);
+        return;
+    }
+    let m = p.start();
+    p.bump(L_BRACE);
+    lambda_params(p);
+    stmts(p);
+    p.expect(R_BRACE);
+    m.complete(p, BLOCK);
+}
+
+/// `a, (b, c): Pair ->`.
+fn lambda_params(p: &mut Parser<'_>) {
+    let params = p.start();
+    while !p.at(ARROW) && !p.at_end() {
+        let param = p.start();
+        pattern(p);
+        if p.eat(COLON) {
+            type_(p);
+        }
+        param.complete(p, LAMBDA_PARAM);
+        if !p.eat(COMMA) {
+            break;
+        }
+    }
+    p.expect(ARROW);
+    params.complete(p, LAMBDA_PARAMS);
 }
 
 /// `if c { } else if d { } else { }` and `if c then a else b`.

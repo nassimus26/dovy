@@ -42,7 +42,7 @@ Every remote call returns `Result<T, RemoteError>`, and the error says what happ
 
 ## Joining a cluster
 
-`cluster.join(ClusterConfig(...))` starts a node and joins the others through seed addresses. Membership is kept by gossip: each node probes a few others every `probeInterval`, a node that does not answer is suspected, then declared lost after `suspectTimeout` on every side, and a node that comes back is a new node. Labels let a node say what it is for (`"worker"`, `"gpu"`), and `nodes(label = ...)` finds them.
+`cluster.join(ClusterConfig(...))` starts a node and joins the others through seed addresses. Membership is kept by gossip: each node probes a few others every `probeInterval`, a node that does not answer is suspected, then declared lost after `suspectTimeout` on every side. One that was only slow, frozen or cut off comes back by itself; a process that starts again is a new node. Labels let a node say what it is for (`"worker"`, `"gpu"`), and `nodes(label = ...)` finds them.
 
 ```kotlin dovy
 import cluster
@@ -928,8 +928,7 @@ fun main() {
         Err(e) -> print("${e.kind == RemoteErrorKind.NodeLost} ${e.isTransient}")
     }
     sim.heal()
-    sleep(Duration(300000000))
-    print("${lost(a, d.node)} ${a.nodes().count}")
+    print("${waitFor { a.nodes().count == 5 and d.nodes().count == 5 }} ${lost(a, d.node)}")
     sim.crash(4)
 
     // Node 3 crashes without a word; the others find out, and a restart
@@ -962,7 +961,7 @@ true on b false
 true
 true
 true true
-true 4
+true false
 true
 true
 true
@@ -1043,6 +1042,7 @@ Fields marked `@Id(n)` keep their identity across renames, and a field added wit
 - **Chatty calls.** Ten remote calls in a loop are ten round trips. Send one task that does the ten steps where the data is (`on.run(owner) { }`), or one call with a list.
 - **Moving data to code.** Prefer moving the code to the data: `cluster.owner(key)` and sharded objects put the work where the state is.
 - **Assuming membership is instant.** A lost node is noticed after `suspectTimeout`, and for that time calls to it time out. Size the timeouts for your network, and test with `Faults`.
+- **Assuming that lost means gone.** A lost node may only be cut off, and come back. If your service gives nodes numbers and starts another under the number of a lost one, call `cluster.settlePlaces(on, label, place)` when you look at the members: the old one then stays out.
 - **Split brain.** During a network cut, both sides may think the other is lost. Use replicated state, leases and fencing tokens for anything that must have a single owner, never "the node with the smallest id".
 - **Clocks.** Nodes' clocks drift. Order events with a replicated log or version numbers, not with timestamps from different machines.
 - **Testing only the happy path.** Run the cluster tests under `Faults` and several seeds; that is what the simulator is for.

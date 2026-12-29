@@ -12,239 +12,452 @@ import collections.{ListCursor}
 
 // How a `ConcurrentMap` is laid out.
 //
-// A table is a `List<Int>` of n + 2 atomic words, n a power of two: word
-// 0 holds n - 1, the mask that picks a key's bin; word 1 + i holds bin i;
-// word n + 1 holds the table that replaces this one while the map grows,
-// or 0. A bin word is 0 for an empty bin, MOVED once the bin has been
-// copied into the next table, or else a `List<(Int, K, V)>` of the bin's
-// entries, each with its spread hash. A bin's list is never changed once
-// published: a writer builds the next one, a copy with one entry changed,
-// and swaps it in, so a reader always sees a whole bin.
+// The keys are spread over STRIPES stripes by the low bits of their spread
+// hash. A stripe has a table of its own, a lock that its writers take, and
+// its counts. The map's root words hold the address of each stripe's table
+// (word s, 0 while the stripe is empty), read by every operation, then the
+// counts (from COUNTS on, a cache line for each stripe), which writers
+// change: the entries of the stripe, and the slots of its table in use.
 //
-// The map's root words hold the current table (word 0), a request to grow
-// it (word 1) and the count of each stripe (word 8 + 8 * s, a cache line
-// apart). A table word and a bin word own a reference to what they name.
+// A table is a `List<Int>` of atomic words: a head of HEAD words, then two
+// words for each of its n slots, n a power of two: the slot's key and its
+// value. A key that is a number stands there itself, and so does its value
+// when that is a number too (`inTable`): such a read touches one place in
+// memory. Any other key is there as its spread hash, and any other value as
+// the address of a `MapEntry`, which the slot owns. Word 0 of the head holds
+// n - 1; word 1 the key of a slot that was never used, `none`, and word 2
+// the value of a slot whose entry was removed, `gone`: two numbers that are
+// no key and no value of the table. When one of them comes to be added, the
+// table is made again with another.
 //
-// Writers lock one of STRIPES stripes: bin i belongs to stripe i % STRIPES,
-// whatever the size of the table, since a bin's entries go to bins i and
-// i + n of the next table, which belong to the same stripe. A writer
-// holding a stripe finds its bins in the newest table whose stripe is not
-// moved, changes one bin, and counts the entry added or removed.
+// The search for a key starts at a slot its hash picks, and goes on slot
+// after slot until it finds the key or a slot that was never used, which at
+// least a quarter of the slots are.
 //
-// Growing, and why no update is lost. When a stripe holds more than LOAD
-// entries a bin on average, its writer asks for growth; the map then makes
-// a table of twice the bins, hangs it in the old table's last word (the
-// first one to do so wins), and moves the stripes one after the other,
-// each under its own lock: the mover copies each bin of the stripe into
-// the two bins of the new table, then marks the old bin MOVED. Because a
-// stripe is moved and written under the same lock, a writer either finds
-// its stripe not moved, and the mover waits for it, or moved, and follows
-// the old table's last word to the new one, where the bin already holds
-// everything the old one had. Once every stripe is moved, the new table
-// replaces the old one in the root (one compare-and-swap, so of two
-// fibers finishing a move only one publishes), and the old table is
-// retired. A reader that holds the old table and meets a MOVED bin
-// follows the same last word, whose bins were filled before the mark was
-// set. At most two tables are live at once: a new table is only made for
-// the table in the root, which is replaced only after its move.
+// Once a slot has a key, it keeps it as long as the table lives, also after
+// the entry was removed: a reader that found the key and then loads the
+// value gets a value of that key, or `gone`. A writer that adds a key writes
+// the value first. An entry is never changed: a writer, holding its stripe's
+// lock, swaps the next one in. So a reader sees the old value or the new
+// one, and a search that runs beside writers can't miss a key that is there
+// all along.
 //
-// Readers take no lock: inside an epoch they load the root's table, the
-// bin's word (following MOVED marks), and retain the bin's list; tables
-// and lists are released through `__wordRetire`, after every reader that
-// could hold them has left its epoch. A writer leaves its epoch before it
-// runs a caller's function, since that may park and move the fiber to
-// another thread.
+// When a table is full, its writer makes another, of a size that leaves it
+// half empty at least, moves the entries into it, publishes it in the root,
+// and retires the old one, which stays as it was for the readers still
+// there. They may miss what was written since, as if they had read before.
+//
+// Readers take no lock: inside an epoch they load the table and the slots,
+// and take a reference to the value alone. Entries and tables are released
+// through `__wordRetire`, after every reader that could hold them has left
+// its epoch. A reader leaves its epoch before it runs an `==` or a function
+// of the program, since that may park and move the fiber to another thread:
+// it takes references to the entries it still needs first.
 
 const STRIPES: Int = 16
-// Few entries a bin: a read goes through half of them, and a write copies
-// them all. Fewer still cost more in bins than they save.
-const LOAD: Int = 2
-const MOVED: Int = 1
+const STRIPE_BITS: Int = 4
+const COUNTS: Int = 16
+const HEAD: Int = 4
+// How many slots a snapshot reads in one epoch.
+const CHUNK: Int = 1024
 
-// The bits of a hash that pick its bin: its low bits folded with higher
-// ones, so that hashes that differ only above the mask still spread.
-internal fun spread(h: Int): Int = h ^ (h >> 20) ^ (h >> 40)
+// Whether a `T` is a number that stands in a table itself. These four are
+// constants of each instance.
+fun flat<T>(): Bool =
+    __sameType<T, Int>() or __sameType<T, i32>() or __sameType<T, u32>() or __sameType<T, u8>() or __sameType<T, Bool>()
 
-// A table of `n` empty bins.
-internal fun newTable(n: Int): List<Int> {
-    var out = zeroWords(n + 2)
-    out[0] = n - 1
+fun flatValue<T>(): Bool = flat<T>() or __sameType<T, f64>() or __sameType<T, f32>()
+
+// Whether a table of `K` and `V` holds its values themselves.
+fun inTable<K, V>(): Bool = flat<K>() and flatValue<V>()
+
+// Whether `==` on a `K` runs no code of the program, so that a reader may
+// compare inside its epoch.
+fun simple<K>(): Bool = flat<K>() or __sameType<K, String>()
+
+// The word a number stands as, and the number of a word.
+fun toWord<T>(x: T): Int {
+    if __sameType<T, Int>() {
+        return __as<T, Int>(x)
+    }
+    if __sameType<T, f64>() {
+        return __f64Bits(__as<T, f64>(x))
+    }
+    if __sameType<T, f32>() {
+        return __f32Bits(__as<T, f32>(x))
+    }
+    if __sameType<T, i32>() {
+        return Int(__as<T, i32>(x))
+    }
+    if __sameType<T, u32>() {
+        return Int(__as<T, u32>(x))
+    }
+    if __sameType<T, u8>() {
+        return Int(__as<T, u8>(x))
+    }
+    if __sameType<T, Bool>() {
+        return if __as<T, Bool>(x) { 1 } else { 0 }
+    }
+    fail("not a number")
+}
+
+fun fromWord<T>(w: Int): T {
+    if __sameType<T, Int>() {
+        return __as<Int, T>(w)
+    }
+    if __sameType<T, f64>() {
+        return __as<f64, T>(__f64FromBits(w))
+    }
+    if __sameType<T, f32>() {
+        return __as<f32, T>(__f32FromBits(w))
+    }
+    if __sameType<T, i32>() {
+        return __as<i32, T>(i32(w))
+    }
+    if __sameType<T, u32>() {
+        return __as<u32, T>(u32(w))
+    }
+    if __sameType<T, u8>() {
+        return __as<u8, T>(u8(w))
+    }
+    if __sameType<T, Bool>() {
+        return __as<Bool, T>(w != 0)
+    }
+    fail("not a number")
+}
+
+// The bits of a hash that pick its stripe and its slot: its upper bits, the
+// best mixed of the hash, turned to the bottom. Integer keys in a row then
+// get slots of their own, nearly all of them, as in a `Map`. A `hash()` that
+// the program wrote may leave the upper bits all the same, so it is
+// multiplied first.
+internal fun spread<K>(h: Int): Int {
+    let m = if simple<K>() { h } else { h.wrappingMul(-7046029254386353131) }
+    return ((m >> 43) & 2097151) | (m << 21)
+}
+
+// The word of `key`, of spread hash `x`, in a slot.
+fun keyWord<K>(key: K, x: Int): Int = if flat<K>() { toWord<K>(key) } else { x }
+
+// The slot after `i`, and the words of a slot.
+fun after(i: Int, mask: Int): Int = i.wrappingAdd(1) & mask
+
+fun keyAt(i: Int): Int = (i << 1).wrappingAdd(HEAD)
+
+fun valueOfKeyAt(at: Int): Int = at.wrappingAdd(1)
+
+// One key and its value: never changed.
+internal shared class MapEntry<K, V>(internal let key: K, internal let value: V)
+
+// What a reader asks of an entry it holds no reference to, inside an epoch.
+fun holds<K: Hash, V>(e: MapEntry<K, V>, key: K): Bool = e.key == key
+
+fun valueIn<K, V>(e: MapEntry<K, V>): V = e.value
+
+// The value that the word `w` of a slot stands for.
+fun valueOf<K, V>(w: Int): V =
+    if inTable<K, V>() { fromWord<V>(w) } else { valueIn(__wordPeek<MapEntry<K, V>>(w)) }
+
+// The entry of a slot, whatever it holds.
+fun entryOf<K, V>(k: Int, w: Int): MapEntry<K, V> =
+    if inTable<K, V>() { MapEntry(fromWord<K>(k), fromWord<V>(w)) } else { __wordRef<MapEntry<K, V>>(w) }
+
+// The entries whose spread hash is `x`, as the map is now: one, but for keys
+// whose whole hashes are equal. Only for keys that are not `simple`.
+fun entriesOf<K, V>(rootAt: Int, x: Int): List<MapEntry<K, V>> {
+    var out: List<MapEntry<K, V>> = []
+    __epochEnter()
+    let t = __atomicLoad(rootAt, x & (STRIPES - 1))
+    if t != 0 {
+        let mask = __atomicLoad(t, 0)
+        let none = __atomicLoad(t, 1)
+        let gone = __atomicLoad(t, 2)
+        var i = (x >> STRIPE_BITS) & mask
+        while x != none {
+            let k = __atomicLoad(t, keyAt(i))
+            if k == x {
+                let w = __atomicLoad(t, valueOfKeyAt(keyAt(i)))
+                if w != gone {
+                    out.add(__wordRef<MapEntry<K, V>>(w))
+                }
+            } else if k == none {
+                break
+            }
+            i = after(i, mask)
+        }
+    }
+    __epochLeave()
     return out
 }
 
-// The bin for spread hash `x`, as it is now: the reading side, lock-free.
-internal fun readBin<K, V>(rootAt: Int, x: Int): List<(Int, K, V)> {
-    __epochEnter()
-    var t = __atomicLoad(rootAt, 0)
-    while true {
-        let mask = __atomicLoad(t, 0)
-        let w = __atomicLoad(t, 1 + (x & mask))
-        if w != MOVED {
-            if w == 0 {
-                __epochLeave()
-                return []
-            }
-            let b = __wordRef<List<(Int, K, V)>>(w)
-            __epochLeave()
-            return b
-        }
-        t = __atomicLoad(t, mask + 2)
+// The word of the value of `key`, of spread hash `x`, in the table `t`, or
+// the table's `gone`. Inside an epoch, for a `simple` key.
+fun seek<K: Hash, V>(t: Int, x: Int, key: K): Int {
+    let none = __atomicLoad(t, 1)
+    let gone = __atomicLoad(t, 2)
+    let word = keyWord(key, x)
+    if word == none {
+        return gone
     }
-    return []
-}
-
-// Releases a table that no fiber uses any more, with its bins and the
-// table hanging from it.
-internal fun releaseTable(t: Int) {
     let mask = __atomicLoad(t, 0)
-    for i in 0..mask {
-        let w = __atomicSwap(t, 1 + i, 0)
-        if w != MOVED {
-            __wordRelease(w)
+    var i = (x >> STRIPE_BITS) & mask
+    while true {
+        let k = __atomicLoad(t, keyAt(i))
+        if k == word {
+            let w = __atomicLoad(t, valueOfKeyAt(keyAt(i)))
+            if flat<K>() or (w != gone and holds(__wordPeek<MapEntry<K, V>>(w), key)) {
+                return w
+            }
+        } else if k == none {
+            return gone
         }
+        i = after(i, mask)
     }
-    let next = __atomicSwap(t, mask + 2, 0)
-    if next != 0 {
-        releaseTable(next)
-    }
-    __wordRelease(t)
 }
 
-// The root words of a `ConcurrentMap`, released with it.
-internal shared class MapRoot() : Closeable {
-    internal let words: List<Int> = zeroWords(8 + 8 * STRIPES)
-
-    init {
-        __atomicStore(__address(words), 0, __wordOf(newTable(STRIPES)))
-    }
+// The root words of a `ConcurrentMap`, released with it; `owns` when its
+// slots own entries.
+internal shared class MapRoot(let owns: Bool) : Closeable {
+    internal let words: List<Int> = zeroWords(COUNTS + 8 * STRIPES)
 
     /// Releases what the collection still holds; called when the last reference goes.
     pub fun close() {
-        let t = __atomicSwap(__address(words), 0, 0)
-        if t != 0 {
-            releaseTable(t)
+        for s in 0..<STRIPES {
+            let t = __atomicSwap(__address(words), s, 0)
+            if t != 0 {
+                if owns {
+                    let gone = __atomicLoad(t, 2)
+                    for i in 0..__atomicLoad(t, 0) {
+                        let w = __atomicSwap(t, valueOfKeyAt(keyAt(i)), gone)
+                        if w != gone {
+                            __wordRelease(w)
+                        }
+                    }
+                }
+                __wordRelease(t)
+            }
         }
     }
 }
 
-// One of the STRIPES locks of a `ConcurrentMap`: every method that changes
-// a bin of the stripe runs here, holding the lock (each counts its
-// `turns`), so that the stripe's changes and its move to a new table take
-// turns.
+// One of the STRIPES stripes of a `ConcurrentMap`: every method that
+// changes its table runs here, holding the lock (each counts its `turns`),
+// so that the stripe's changes take turns.
 internal shared class MapStripe<K: Hash, V>(let s: Int) {
     var turns = 0
+    // How many times the table changed: an `==` of the program may change
+    // the map, and the search it was called from then starts again.
+    var changes = 0
 
-    // The table holding this stripe's bins: the newest one whose stripe
-    // is not moved. It stays live while the stripe's lock is held, since a
-    // table is retired only after all its stripes are moved.
-    fun live(rootAt: Int): Int {
-        __epochEnter()
-        var t = __atomicLoad(rootAt, 0)
+    // The word of the stripe's table that holds the value of `key`; or
+    // minus the word where a new value for it goes; or 0 when the table has
+    // no place for it.
+    fun find(rootAt: Int, x: Int, key: K): Int {
         while true {
-            let mask = __atomicLoad(t, 0)
-            if __atomicLoad(t, 1 + s) != MOVED {
-                break
-            }
-            t = __atomicLoad(t, mask + 2)
-        }
-        __epochLeave()
-        return t
-    }
-
-    // Bin word `i` of table `t` as a list; only this stripe's writers
-    // replace it, so it needs no epoch.
-    fun bin(t: Int, i: Int): List<(Int, K, V)> {
-        let w = __atomicLoad(t, i)
-        if w == 0 {
-            return []
-        }
-        return __wordRef<List<(Int, K, V)>>(w)
-    }
-
-    fun publish(t: Int, i: Int, next: List<(Int, K, V)>) {
-        let w = if next.isEmpty { 0 } else { __wordOf(next) }
-        __wordRetire(__atomicSwap(t, i, w))
-    }
-
-    // Counts `n` entries added (or removed, when negative), and asks for
-    // growth when the stripe passes its share of the load.
-    fun counted(rootAt: Int, t: Int, n: Int) {
-        let total = __atomicAdd(rootAt, 8 + 8 * s, n) + n
-        if n > 0 {
-            let bins = __atomicLoad(t, 0) + 1
-            if total * STRIPES > LOAD * bins and __atomicLoad(rootAt, 0) == t {
-                __atomicStore(rootAt, 1, t)
-            }
-        }
-    }
-
-    // Where `key` is in bin `b`, or -1.
-    fun find(b: List<(Int, K, V)>, x: Int, key: K): Int {
-        for j in 0..<b.count {
-            let e = b[j]
-            if e.0 == x and e.1 == key {
+            let before = changes
+            let j = search(rootAt, x, key)
+            if simple<K>() or changes == before {
                 return j
             }
         }
-        return -1
+    }
+
+    // The table and the entries it reads stay until the lock is let go,
+    // whatever an `==` of the program does: only this stripe's writers
+    // retire them, and what is retired under a lock waits for its end.
+    fun search(rootAt: Int, x: Int, key: K): Int {
+        let t = __atomicLoad(rootAt, s)
+        if t == 0 {
+            return 0
+        }
+        let mask = __atomicLoad(t, 0)
+        let none = __atomicLoad(t, 1)
+        let gone = __atomicLoad(t, 2)
+        let word = keyWord(key, x)
+        if word == none {
+            return 0
+        }
+        var i = (x >> STRIPE_BITS) & mask
+        var free = 0
+        while true {
+            let k = __atomicLoad(t, keyAt(i))
+            let at = valueOfKeyAt(keyAt(i))
+            if k == word {
+                let w = __atomicLoad(t, at)
+                if w == gone {
+                    if free == 0 {
+                        free = at
+                    }
+                } else if flat<K>() or __wordRef<MapEntry<K, V>>(w).key == key {
+                    return at
+                }
+            } else if k == none {
+                if free > 0 {
+                    return -free
+                }
+                let used = __atomicLoad(rootAt, COUNTS + 8 * s + 1)
+                return if (used + 1) * 4 > (mask + 1) * 3 { 0 } else { -at }
+            }
+            i = after(i, mask)
+        }
+    }
+
+    // Another table with the entries of this one, half empty at least, where
+    // a slot can take the key word `word` and the value word `value`.
+    fun rebuild(rootAt: Int, word: Int, value: Int) {
+        let old = __atomicLoad(rootAt, s)
+        let entries = __atomicLoad(rootAt, COUNTS + 8 * s)
+        var n = 8
+        while n < (entries + 1) * 2 {
+            n *= 2
+        }
+        // Numbers that nobody outside can foresee: `hash()` is keyed.
+        var none = if old == 0 { 1.hash() } else { __atomicLoad(old, 1) }
+        var gone = if inTable<K, V>() { if old == 0 { 2.hash() } else { __atomicLoad(old, 2) } } else { 0 }
+        while word == none {
+            none = none.hash().wrappingAdd(1)
+        }
+        while inTable<K, V>() and value == gone {
+            gone = gone.hash().wrappingAdd(1)
+        }
+        while true {
+            let table = filled(rootAt, old, n, none, gone)
+            if table != null {
+                changes += 1
+                __atomicStore(rootAt, COUNTS + 8 * s + 1, entries)
+                __atomicStore(rootAt, s, __wordOf(table))
+                if old != 0 {
+                    __wordRetire(old)
+                }
+                return
+            }
+            none = none.hash().wrappingAdd(1)
+            gone = if inTable<K, V>() { gone.hash().wrappingAdd(1) } else { 0 }
+            while word == none {
+                none = none.hash().wrappingAdd(1)
+            }
+            while inTable<K, V>() and value == gone {
+                gone = gone.hash().wrappingAdd(1)
+            }
+        }
+    }
+
+    // A table of `n` slots with the entries of the table `old`; null when
+    // `none` or `gone` is one of their words.
+    fun filled(rootAt: Int, old: Int, n: Int, none: Int, gone: Int): List<Int>? {
+        var table: List<Int> = []
+        table.reserve(HEAD + 2 * n)
+        table.add(n - 1)
+        table.add(none)
+        table.add(gone)
+        table.add(0)
+        for _ in 0..<n {
+            table.add(none)
+            table.add(gone)
+        }
+        if old == 0 {
+            return table
+        }
+        let t = __address(table)
+        let mask = n - 1
+        let oldNone = __atomicLoad(old, 1)
+        let oldGone = __atomicLoad(old, 2)
+        for j in 0..__atomicLoad(old, 0) {
+            let k = __atomicLoad(old, keyAt(j))
+            if k == oldNone {
+                continue
+            }
+            let w = __atomicLoad(old, valueOfKeyAt(keyAt(j)))
+            if w == oldGone {
+                continue
+            }
+            if k == none or w == gone {
+                return null
+            }
+            let x = if flat<K>() { spread<K>(fromWord<K>(k).hash()) } else { k }
+            var i = (x >> STRIPE_BITS) & mask
+            while __atomicLoad(t, keyAt(i)) != none {
+                i = after(i, mask)
+            }
+            __atomicStore(t, keyAt(i), k)
+            __atomicStore(t, valueOfKeyAt(keyAt(i)), w)
+        }
+        return table
+    }
+
+    // The value in word `j`.
+    fun valueAt(rootAt: Int, j: Int): V = valueOf<K, V>(__atomicLoad(__atomicLoad(rootAt, s), j))
+
+    // The value of `key`, or null.
+    fun lookup(rootAt: Int, x: Int, key: K): V? {
+        let j = find(rootAt, x, key)
+        return if j > 0 { valueAt(rootAt, j) } else { null }
+    }
+
+    // Sets `key` to `value`, and returns the value it had. The methods that
+    // run a caller's function first read, then run it, then come here: the
+    // function may itself have written to the map, even grown it, so the key
+    // is looked for again.
+    fun write(rootAt: Int, x: Int, key: K, value: V): V? {
+        let flatWord = if inTable<K, V>() { toWord<V>(value) } else { 0 }
+        var j = find(rootAt, x, key)
+        while j == 0 or (inTable<K, V>() and flatWord == __atomicLoad(__atomicLoad(rootAt, s), 2)) {
+            rebuild(rootAt, keyWord(key, x), flatWord)
+            j = find(rootAt, x, key)
+        }
+        // Only NaN differs from itself: it could never be found again.
+        if not simple<K>() and j < 0 and key != key {
+            fail("NaN cannot be a key of a ConcurrentMap or ConcurrentSet")
+        }
+        let t = __atomicLoad(rootAt, s)
+        changes += 1
+        let w = if inTable<K, V>() { flatWord } else { __wordOf(MapEntry(key, value)) }
+        if j > 0 {
+            return letGo(__atomicSwap(t, j, w))
+        }
+        let at = -j
+        __atomicStore(t, at, w)
+        if __atomicLoad(t, at - 1) == __atomicLoad(t, 1) {
+            __atomicStore(t, at - 1, keyWord(key, x))
+            _ = __atomicAdd(rootAt, COUNTS + 8 * s + 1, 1)
+        }
+        _ = __atomicAdd(rootAt, COUNTS + 8 * s, 1)
+        return null
+    }
+
+    // The value of the word `w`, just taken out of its slot.
+    fun letGo(w: Int): V {
+        let had = valueOf<K, V>(w)
+        if not inTable<K, V>() {
+            __wordRetire(w)
+        }
+        return had
+    }
+
+    // Removes `key`, and returns the value it had.
+    fun drop(rootAt: Int, x: Int, key: K): V? {
+        let j = find(rootAt, x, key)
+        if j <= 0 {
+            return null
+        }
+        let t = __atomicLoad(rootAt, s)
+        changes += 1
+        _ = __atomicAdd(rootAt, COUNTS + 8 * s, -1)
+        return letGo(__atomicSwap(t, j, __atomicLoad(t, 2)))
     }
 
     internal fun put(rootAt: Int, x: Int, key: K, value: V): V? {
         turns += 1
-        return store(rootAt, x, key, value)
+        return write(rootAt, x, key, value)
     }
 
     internal fun putIfAbsent(rootAt: Int, x: Int, key: K, value: V): V? {
         turns += 1
-        let t = live(rootAt)
-        let i = 1 + (x & __atomicLoad(t, 0))
-        var b = bin(t, i)
-        let j = find(b, x, key)
-        if j >= 0 {
-            return b[j].2
+        let found = lookup(rootAt, x, key)
+        if found != null {
+            return found
         }
-        b.add((x, key, value))
-        publish(t, i, b)
-        counted(rootAt, t, 1)
-        return null
-    }
-
-    // The value of `key` in the live table, or null.
-    fun lookup(rootAt: Int, x: Int, key: K): V? {
-        let t = live(rootAt)
-        let b = bin(t, 1 + (x & __atomicLoad(t, 0)))
-        let j = find(b, x, key)
-        return if j >= 0 { b[j].2 } else { null }
-    }
-
-    // Sets `key` to `next`, or removes it when `next` is null, and returns
-    // the value it had. The methods that run a caller's function first
-    // read, then run it, then store here: the function may itself have
-    // written to the map, even grown it, so the table and the bin are
-    // looked up again.
-    fun store(rootAt: Int, x: Int, key: K, next: V?): V? {
-        let t = live(rootAt)
-        let i = 1 + (x & __atomicLoad(t, 0))
-        var b = bin(t, i)
-        let j = find(b, x, key)
-        if j >= 0 {
-            let old = b[j].2
-            if next == null {
-                b.removeAt(j)
-                publish(t, i, b)
-                counted(rootAt, t, -1)
-            } else {
-                b[j] = (x, key, next)
-                publish(t, i, b)
-            }
-            return old
-        }
-        if next != null {
-            b.add((x, key, next))
-            publish(t, i, b)
-            counted(rootAt, t, 1)
-        }
-        return null
+        return write(rootAt, x, key, value)
     }
 
     internal fun getOrPut(rootAt: Int, x: Int, key: K, make: () -> V): V {
@@ -254,14 +467,14 @@ internal shared class MapStripe<K: Hash, V>(let s: Int) {
             return found
         }
         let value = make()
-        _ = store(rootAt, x, key, value)
+        _ = write(rootAt, x, key, value)
         return value
     }
 
     internal fun compute(rootAt: Int, x: Int, key: K, change: (V?) -> V?): V? {
         turns += 1
         let next = change(lookup(rootAt, x, key))
-        _ = store(rootAt, x, key, next)
+        _ = if next == null { drop(rootAt, x, key) } else { write(rootAt, x, key, next) }
         return next
     }
 
@@ -269,28 +482,18 @@ internal shared class MapStripe<K: Hash, V>(let s: Int) {
         turns += 1
         let old = lookup(rootAt, x, key)
         let next = if old == null { value } else { combine(old, value) }
-        _ = store(rootAt, x, key, next)
+        _ = write(rootAt, x, key, next)
         return next
     }
 
     internal fun replace(rootAt: Int, x: Int, key: K, value: V): V? {
         turns += 1
-        let t = live(rootAt)
-        let i = 1 + (x & __atomicLoad(t, 0))
-        var b = bin(t, i)
-        let j = find(b, x, key)
-        if j < 0 {
-            return null
-        }
-        let old = b[j].2
-        b[j] = (x, key, value)
-        publish(t, i, b)
-        return old
+        return if find(rootAt, x, key) > 0 { write(rootAt, x, key, value) } else { null }
     }
 
     internal fun remove(rootAt: Int, x: Int, key: K): V? {
         turns += 1
-        return store(rootAt, x, key, null)
+        return drop(rootAt, x, key)
     }
 
     // Removes the stripe's entries that `remove` accepts: it is asked
@@ -298,72 +501,62 @@ internal shared class MapStripe<K: Hash, V>(let s: Int) {
     // are removed one by one.
     internal fun removeIf(rootAt: Int, remove: (K, V) -> Bool): Int {
         turns += 1
-        let t = live(rootAt)
-        let n = __atomicLoad(t, 0) + 1
-        var doomed: List<(Int, K, V)> = []
-        var i = s
-        while i < n {
-            for e in bin(t, 1 + i) {
-                if remove(e.1, e.2) {
-                    doomed.add(e)
-                }
-            }
-            i += STRIPES
+        let t = __atomicLoad(rootAt, s)
+        if t == 0 {
+            return 0
         }
-        var gone = 0
-        for e in doomed {
-            if store(rootAt, e.0, e.1, null) != null {
-                gone += 1
+        // Held here: `remove` may write to the map.
+        var entries: List<MapEntry<K, V>> = []
+        take(t, 0, __atomicLoad(t, 0) + 1, &entries)
+        var doomed: List<K> = []
+        for e in entries {
+            if remove(e.key, e.value) {
+                doomed.add(e.key)
             }
         }
-        return gone
+        var removed = 0
+        for key in doomed {
+            if drop(rootAt, spread<K>(key.hash()), key) != null {
+                removed += 1
+            }
+        }
+        return removed
     }
 
     internal fun clear(rootAt: Int) {
         turns += 1
-        let t = live(rootAt)
-        let n = __atomicLoad(t, 0) + 1
-        var i = s
-        while i < n {
-            __wordRetire(__atomicSwap(t, 1 + i, 0))
-            i += STRIPES
-        }
-        __atomicStore(rootAt, 8 + 8 * s, 0)
-    }
-
-    // Copies this stripe's bins of table `from` into table `to`, of twice
-    // the bins, and marks them MOVED; nothing when already done.
-    internal fun move(from: List<Int>, to: List<Int>) {
-        turns += 1
-        let fa = __address(from)
-        let ta = __address(to)
-        let n = __atomicLoad(fa, 0) + 1
-        if __atomicLoad(fa, 1 + s) == MOVED {
+        let t = __atomicSwap(rootAt, s, 0)
+        if t == 0 {
             return
         }
-        var i = s
-        while i < n {
-            let w = __atomicLoad(fa, 1 + i)
-            if w != 0 {
-                let b = __wordRef<List<(Int, K, V)>>(w)
-                var low: List<(Int, K, V)> = []
-                var high: List<(Int, K, V)> = []
-                for e in b {
-                    if e.0 & n == 0 {
-                        low.add(e)
-                    } else {
-                        high.add(e)
-                    }
-                }
-                if not low.isEmpty {
-                    __atomicStore(ta, 1 + i, __wordOf(low))
-                }
-                if not high.isEmpty {
-                    __atomicStore(ta, 1 + i + n, __wordOf(high))
+        changes += 1
+        __atomicStore(rootAt, COUNTS + 8 * s, 0)
+        __atomicStore(rootAt, COUNTS + 8 * s + 1, 0)
+        if not inTable<K, V>() {
+            let gone = __atomicLoad(t, 2)
+            for i in 0..__atomicLoad(t, 0) {
+                let w = __atomicLoad(t, valueOfKeyAt(keyAt(i)))
+                if w != gone {
+                    __wordRetire(w)
                 }
             }
-            __wordRetire(__atomicSwap(fa, 1 + i, MOVED))
-            i += STRIPES
+        }
+        __wordRetire(t)
+    }
+}
+
+// Adds the entries of the slots `from..<to` of the table `t` to `out`:
+// inside an epoch, or holding the lock of the table's stripe.
+fun take<K, V>(t: Int, from: Int, to: Int, out: inout List<MapEntry<K, V>>) {
+    let none = __atomicLoad(t, 1)
+    let gone = __atomicLoad(t, 2)
+    for i in from..<to {
+        let k = __atomicLoad(t, keyAt(i))
+        if k != none {
+            let w = __atomicLoad(t, valueOfKeyAt(keyAt(i)))
+            if w != gone {
+                out.add(entryOf<K, V>(k, w))
+            }
         }
     }
 }
@@ -377,11 +570,10 @@ internal fun makeStripes<K: Hash, V>(): List<MapStripe<K, V>> {
 }
 
 /// A hash map for many fibers: `get`, `put`, `remove` and the compound
-/// operations on one key are atomic. The keys are spread over a table of
-/// small bins that grows with the map, each bin an unchanging list of
-/// entries that a word refers to: reads load the word and take no lock; a
-/// write takes the lock of one of 16 stripes of bins, for the few steps of
-/// building the bin's next list and publishing it.
+/// operations on one key are atomic. The keys are spread over 16 tables
+/// that grow with the map. A read takes no lock and never waits; a write
+/// takes the lock of its key's table, for the few steps of publishing the
+/// new entry.
 pub shared class ConcurrentMap<K: Hash, V>() : ConcurrentKeyed<K, V>, Buildable<(K, V)> {
     /// Adds `element` as `set` does: the `Buildable` member that
     /// `collect(into = ...)` calls.
@@ -398,75 +590,19 @@ pub shared class ConcurrentMap<K: Hash, V>() : ConcurrentKeyed<K, V>, Buildable<
         return out
     }
 
-    let root: MapRoot = MapRoot()
+    let root: MapRoot = MapRoot(not inTable<K, V>())
     let rootAt: Int = __address(root.words)
     let stripes: List<MapStripe<K, V>> = makeStripes()
 
     // The stripe of spread hash `x`.
     fun stripe(x: Int): MapStripe<K, V> = stripes[x & (STRIPES - 1)]
 
-    // Grows the table if a writer asked.
-    fun grown() {
-        if __atomicLoad(rootAt, 1) != 0 {
-            grow()
-        }
-    }
-
-    // Moves the table in the root into one of twice the bins, helping a
-    // move already under way, and publishes the new table.
-    fun grow() {
-        __epochEnter()
-        let tw = __atomicLoad(rootAt, 0)
-        let asked = __atomicLoad(rootAt, 1)
-        if asked != tw {
-            // A request for a table already replaced.
-            _ = __atomicCas(rootAt, 1, asked, 0)
-            __epochLeave()
-            return
-        }
-        let old = __wordRef<List<Int>>(tw)
-        let mask = __atomicLoad(tw, 0)
-        let made = __atomicLoad(tw, mask + 2)
-        __epochLeave()
-        if made == 0 {
-            let w = __wordOf(newTable(2 * (mask + 1)))
-            if __atomicCas(tw, mask + 2, 0, w) != 0 {
-                __wordRelease(w)
-            }
-        }
-        // The old table's last word owns the new table until it is
-        // published; hold it too, through the move. When another fiber has
-        // published it meanwhile, there is nothing left to do, and it may
-        // even have been replaced in turn and freed.
-        __epochEnter()
-        if __atomicLoad(rootAt, 0) != tw {
-            __epochLeave()
-            return
-        }
-        let nw = __atomicLoad(tw, mask + 2)
-        let next = __wordRef<List<Int>>(nw)
-        __epochLeave()
-        for st in stripes {
-            st.move(old, next)
-        }
-        let rw = __wordOf(next)
-        if __atomicCas(rootAt, 0, __address(old), rw) == tw {
-            _ = __atomicCas(rootAt, 1, tw, 0)
-            // The root's reference to the old table, and the old table's
-            // to the new one: its word stays for the readers still there.
-            __wordRetire(tw)
-            __wordRetire(nw)
-        } else {
-            __wordRelease(rw)
-        }
-    }
-
     /// Exact when no write is in progress; otherwise a count the map had
     /// while it was being read.
     pub get count: Int {
         var n = 0
         for s in 0..<STRIPES {
-            n += __atomicLoad(rootAt, 8 + 8 * s)
+            n += __atomicLoad(rootAt, COUNTS + 8 * s)
         }
         return n
     }
@@ -476,12 +612,26 @@ pub shared class ConcurrentMap<K: Hash, V>() : ConcurrentKeyed<K, V>, Buildable<
 
     /// `map[key]`: the value for `key`, or null.
     pub fun get(key: K): V? {
-        let x = spread(key.hash())
-        for e in readBin<K, V>(rootAt, x) {
-            if e.0 == x and e.1 == key {
-                return e.2
+        let x = spread<K>(key.hash())
+        if not simple<K>() {
+            for e in entriesOf<K, V>(rootAt, x) {
+                if e.key == key {
+                    return e.value
+                }
+            }
+            return null
+        }
+        __epochEnter()
+        let t = __atomicLoad(rootAt, x & (STRIPES - 1))
+        if t != 0 {
+            let w = seek<K, V>(t, x, key)
+            if w != __atomicLoad(t, 2) {
+                let value = valueOf<K, V>(w)
+                __epochLeave()
+                return value
             }
         }
+        __epochLeave()
         return null
     }
 
@@ -490,36 +640,35 @@ pub shared class ConcurrentMap<K: Hash, V>() : ConcurrentKeyed<K, V>, Buildable<
 
     /// Whether `key` has a value.
     pub fun containsKey(key: K): Bool {
-        let x = spread(key.hash())
-        for e in readBin<K, V>(rootAt, x) {
-            if e.0 == x and e.1 == key {
-                return true
-            }
+        let x = spread<K>(key.hash())
+        if not simple<K>() {
+            return entriesOf<K, V>(rootAt, x).any { it.key == key }
         }
-        return false
+        __epochEnter()
+        let t = __atomicLoad(rootAt, x & (STRIPES - 1))
+        let found = t != 0 and seek<K, V>(t, x, key) != __atomicLoad(t, 2)
+        __epochLeave()
+        return found
     }
 
     /// `map[key] = value`.
     pub fun set(key: K, value: V) {
-        let x = spread(key.hash())
+        let x = spread<K>(key.hash())
         _ = stripe(x).put(rootAt, x, key, value)
-        grown()
     }
 
     /// Puts `value` under `key` and returns the value it replaces, or null.
     pub fun put(key: K, value: V): V? {
-        let x = spread(key.hash())
+        let x = spread<K>(key.hash())
         let old = stripe(x).put(rootAt, x, key, value)
-        grown()
         return old
     }
 
     /// Puts `value` only when `key` is absent, and returns the value that
     /// was there, or null when it put it.
     pub fun putIfAbsent(key: K, value: V): V? {
-        let x = spread(key.hash())
+        let x = spread<K>(key.hash())
         let old = stripe(x).putIfAbsent(rootAt, x, key, value)
-        grown()
         return old
     }
 
@@ -534,9 +683,8 @@ pub shared class ConcurrentMap<K: Hash, V>() : ConcurrentKeyed<K, V>, Buildable<
         if found != null {
             return found
         }
-        let x = spread(key.hash())
+        let x = spread<K>(key.hash())
         let value = stripe(x).getOrPut(rootAt, x, key, make)
-        grown()
         return value
     }
 
@@ -547,9 +695,8 @@ pub shared class ConcurrentMap<K: Hash, V>() : ConcurrentKeyed<K, V>, Buildable<
     /// for: it is short, may read any map but changes none, and calls no
     /// object that changes this one.
     pub fun compute(key: K, change: (V?) -> V?): V? {
-        let x = spread(key.hash())
+        let x = spread<K>(key.hash())
         let next = stripe(x).compute(rootAt, x, key, change)
-        grown()
         return next
     }
 
@@ -559,23 +706,22 @@ pub shared class ConcurrentMap<K: Hash, V>() : ConcurrentKeyed<K, V>, Buildable<
     /// for: it is short, may read any map but changes none, and calls no
     /// object that changes this one.
     pub fun merge(key: K, value: V, combine: (V, V) -> V): V {
-        let x = spread(key.hash())
+        let x = spread<K>(key.hash())
         let next = stripe(x).merge(rootAt, x, key, value, combine)
-        grown()
         return next
     }
 
     /// Replaces the value of `key` only when it has one; returns the old
     /// value, or null.
     pub fun replace(key: K, value: V): V? {
-        let x = spread(key.hash())
+        let x = spread<K>(key.hash())
         return stripe(x).replace(rootAt, x, key, value)
     }
 
     /// Removes `key` and returns its value, or null: of two fibers
     /// removing the same key, one gets the value.
     pub fun remove(key: K): V? {
-        let x = spread(key.hash())
+        let x = spread<K>(key.hash())
         return stripe(x).remove(rootAt, x, key)
     }
 
@@ -606,42 +752,49 @@ pub shared class ConcurrentMap<K: Hash, V>() : ConcurrentKeyed<K, V>, Buildable<
         }
     }
 
-    // Adds to `out` the entries of bin `i` of a table of `mask` + 1 bins:
-    // from the table that has that many, or from the two bins they went to
-    // once the map has grown. It starts from the root each time: a table
-    // reached from one that the root no longer names may be freed.
-    fun collect(i: Int, mask: Int, out: inout Map<K, V>) {
-        __epochEnter()
-        var t = __atomicLoad(rootAt, 0)
-        while __atomicLoad(t, 0) < mask {
-            t = __atomicLoad(t, __atomicLoad(t, 0) + 2)
-        }
-        let w = if __atomicLoad(t, 0) == mask { __atomicLoad(t, 1 + i) } else { MOVED }
-        if w == MOVED {
+    // The entries of stripe `s`: CHUNK slots at a time, each time in an
+    // epoch of its own, so that the memory other fibers let go of need not
+    // wait for the whole table. A table replaced meanwhile is begun again,
+    // and the second time read in one go.
+    fun entriesIn(s: Int): List<MapEntry<K, V>> {
+        var out: List<MapEntry<K, V>> = []
+        // Held between two epochs, so that no other table gets its address.
+        var table: List<Int> = []
+        var from = 0
+        var whole = false
+        while true {
+            __epochEnter()
+            let t = __atomicLoad(rootAt, s)
+            if from > 0 and t != __address(table) {
+                out.clear()
+                from = 0
+                whole = true
+            }
+            if t == 0 {
+                __epochLeave()
+                return out
+            }
+            if from == 0 {
+                table = __wordRef<List<Int>>(t)
+            }
+            let n = __atomicLoad(t, 0) + 1
+            let to = if whole or n - from < CHUNK { n } else { from + CHUNK }
+            take(t, from, to, &out)
             __epochLeave()
-            collect(i, 2 * mask + 1, &out)
-            collect(i + mask + 1, 2 * mask + 1, &out)
-            return
-        }
-        if w == 0 {
-            __epochLeave()
-            return
-        }
-        let b = __wordRef<List<(Int, K, V)>>(w)
-        __epochLeave()
-        for e in b {
-            out[e.1] = e.2
+            if to == n {
+                return out
+            }
+            from = to
         }
     }
 
-    /// The entries as a plain map: each bin as it was at one instant.
+    /// The entries as a plain map: each entry as it was at one instant.
     pub fun snapshot(): Map<K, V> {
         var out: Map<K, V> = Map()
-        __epochEnter()
-        let mask = __atomicLoad(__atomicLoad(rootAt, 0), 0)
-        __epochLeave()
-        for i in 0..mask {
-            collect(i, mask, &out)
+        for s in 0..<STRIPES {
+            for e in entriesIn(s) {
+                out[e.key] = e.value
+            }
         }
         return out
     }

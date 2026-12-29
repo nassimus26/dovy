@@ -1,0 +1,111 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The names of Python's `psycopg` over this driver (spec 15.10): what
+// `import py "psycopg"`, or `import py "psycopg2"`, binds in a project that
+// says so, `psycopg = { native = "postgres" }` among its
+// `[python-dependencies]`. Statements take `%s` and `%(name)s`.
+
+import postgres
+import postgres.PgDriver
+import sql.compat.dbapi
+import sql.compat.dbapi.{Implicit, ParamStyle}
+import sql.{DbError, DbErrorKind}
+
+pub type Connection = dbapi.Connection
+pub type Cursor = dbapi.Cursor
+pub type Error = DbError
+pub type DatabaseError = DbError
+pub type OperationalError = DbError
+pub type IntegrityError = DbError
+pub type ProgrammingError = DbError
+
+pub const paramstyle: String = "pyformat"
+
+// Connects to PostgreSQL. `conninfo` is a URL, `postgresql://user@host/shop`,
+// or pairs, `host=localhost dbname=shop`; the other arguments win over it.
+// With `autocommit` each statement is kept by itself.
+pub fun connect(
+    conninfo: String = "",
+    host: String? = null,
+    port: Int? = null,
+    dbname: String? = null,
+    user: String? = null,
+    password: String? = null,
+    sslmode: String? = null,
+    autocommit: Bool = false,
+): Result<dbapi.Connection, DbError> {
+    let said =
+        if conninfo.contains("://") { postgres.Config.url(conninfo)? } else { paired(conninfo)? }
+    let who = user ?? said.user
+    let c = postgres.Connection.open(
+        said.copy(
+            host = host ?? said.host,
+            port = port ?? said.port,
+            user = who,
+            password = password ?? said.password,
+            // As libpq: the user's own database when none is named.
+            database = dbname ?? if said.database == "" { who } else { said.database },
+            tls = if sslmode != null { postgres.TlsMode.named(sslmode)? } else { said.tls },
+        ),
+    )?
+    let implicit = if autocommit { Implicit.Never } else { Implicit.Always }
+    return Ok(dbapi.Connection(PgDriver(c), ParamStyle.Format, implicit, { c.close() }))
+}
+
+// `host=localhost password='two words'`.
+fun paired(text: String): Result<postgres.Config, DbError> {
+    var config = postgres.Config()
+    var words: List<String> = []
+    let word = StringBuilder()
+    var quoted = false
+    var escaped = false
+    for c in text.chars() {
+        if escaped {
+            word.append("$c")
+            escaped = false
+        } else if c == '\\' {
+            escaped = true
+        } else if c == '\'' {
+            quoted = not quoted
+        } else if c == ' ' and not quoted {
+            words.add(word.build())
+            word.clear()
+        } else {
+            word.append("$c")
+        }
+    }
+    words.add(word.build())
+    for w in words {
+        if w == "" {
+            continue
+        }
+        let cut =
+            w.indexOf("=") ?? return Err(
+                DbError(DbErrorKind.Driver, "a part of the connection string is not `name=value`"),
+            )
+        let value = w.slice(StrIndex(cut.byte + 1))
+        match w.slice(StrIndex(0), cut) {
+            "host" | "hostaddr" -> { config = config.copy(host = value) }
+            "port"              -> {
+                config = config.copy(
+                    port = value.toInt() ?? return Err(
+                        DbError(DbErrorKind.Driver, "`$value` is no port"),
+                    ),
+                )
+            }
+            "dbname"            -> { config = config.copy(database = value) }
+            "user"              -> { config = config.copy(user = value) }
+            "password"          -> { config = config.copy(password = value) }
+            "sslmode"           -> { config = config.copy(tls = postgres.TlsMode.named(value)?) }
+            "application_name"  -> { config = config.copy(applicationName = value) }
+            else                -> return Err(
+                DbError(
+                    DbErrorKind.Driver,
+                    "`${w.slice(StrIndex(0), cut)}`: this driver has no such setting",
+                ),
+            )
+        }
+    }
+    return Ok(config)
+}

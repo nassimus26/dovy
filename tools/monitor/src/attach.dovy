@@ -4,7 +4,7 @@
 // The running Dovy programs, and the connection to one.
 
 import fs
-import net.{TcpStream, StreamReader}
+import net.{TcpStream}
 import os
 
 pub value ToolError(text: String) : Error {
@@ -22,8 +22,37 @@ fun output(program: String, args: List<String>): String? {
 
 fun userId(): String = (output("id", ["-u"]) ?? "").trim()
 
+fun onWindows(): Bool = os.target().contains("windows")
+
+// Where the programs of this user have their sockets. On Windows each makes
+// one as it runs, and the directory lists them.
+fun directory(): String =
+    if onWindows() { "${os.env("LOCALAPPDATA") ?? ""}\\dovy" } else { "/tmp/dovy-${userId()}" }
+
+fun listening(): List<Running> {
+    let dir = directory()
+    var out: List<Running> = []
+    for name in fs.list(dir).ok() ?? [] {
+        let pid =
+            if name.endsWith(".sock") { name.dropLast(5).toInt() ?? continue } else { continue }
+        let stream = TcpStream.connectUnix("$dir\\$name").ok()
+        if stream == null {
+            // Of a program that was killed.
+            let _ = fs.remove("$dir\\$name")
+            continue
+        }
+        let program = Attached(Target(pid), Line.Near(Local(stream)))
+        out.add(Running(pid, program.ask("program").ok() ?? ""))
+        program.close()
+    }
+    return out.sortedBy { it.pid }
+}
+
 // The Dovy programs of this user.
 pub fun running(): List<Running> {
+    if onWindows() {
+        return listening()
+    }
     let me = userId()
     let linux = os.target().contains("linux")
     var known: Map<String, Bool> = Map()
@@ -90,38 +119,93 @@ fun has(bytes: Bytes, part: Bytes): Bool {
     return false
 }
 
-// A connection to the runtime of a program.
-pub class Attached(pub pid: Int, stream: TcpStream) {
-    let reader: StreamReader = stream.reader()
+// The program a tool looks at: a process of this machine, or one that serves
+// its diagnostics (`runtime.remote`) at the address of `remote`.
+pub value Target(pub pid: Int, pub remote: Remote? = null) {
+    // As a title and a message say it.
+    pub get name: String {
+        let place = remote?.place ?? return "process $pid"
+        return "the program at $place"
+    }
 
+    // As the name of a file has it.
+    pub get label: String = remote?.place?.replace(":", "-") ?? "$pid"
+
+    pub fun attach(): Result<Attached, any Error> {
+        let far = remote ?? return attachTo(self)
+        return reach(self, far)
+    }
+}
+
+// A connection to the runtime of a program.
+pub shared class Attached(let target: Target, let line: Line) {
     // Sends a request and gives its answer.
     pub fun ask(request: String): Result<String, any Error> {
-        stream.writeLine(request)?
-        let head = reader.readLine()? ?? return Err(ToolError("process $pid has ended"))
-        let count = head.trim().toInt() ?? return Err(
-            ToolError("process $pid gave an answer this version does not know"),
-        )
-        let body = ByteBuffer()
-        while body.count < count {
-            let part = reader.read(count - body.count)?
-            if part.isEmpty {
-                return Err(ToolError("process $pid has ended"))
-            }
-            body.addBytes(part)
-        }
-        let text = __string(body.toBytes().toList())
+        let bytes = line.exchange(target.name, request)?
+        let text = bytes.decodeUtf8() ?? __string(bytes.toList())
         if text == "?" {
             return Err(
-                ToolError("process $pid was built with a Dovy that does not know `$request`"),
+                ToolError("${target.name} was built with a Dovy that does not know `$request`"),
             )
         }
         if text.startsWith("!") {
-            return Err(ToolError("process $pid: ${text.drop(1).trim()}"))
+            return Err(ToolError("${target.name}: ${text.drop(1).trim()}"))
         }
         return Ok(text)
     }
 
     pub fun close() {
+        line.close()
+    }
+}
+
+// What carries the requests to the program and the answers back.
+pub enum Line {
+    Near(Local)
+    Far(Wire)
+
+    internal fun exchange(name: String, request: String): Result<Bytes, any Error> = match self {
+        Near(l) -> l.exchange(name, request)
+        Far(w)  -> w.exchange(name, request)
+    }
+
+    internal fun close() {
+        match self {
+            Near(l) -> l.close()
+            Far(w)  -> w.close()
+        }
+    }
+}
+
+// The diagnostics socket of a process: an answer is a line with its
+// length, then the text.
+pub shared class Local(let stream: TcpStream) {
+    internal fun exchange(name: String, request: String): Result<Bytes, any Error> {
+        stream.writeLine(request)?
+        var count = -1
+        let body = ByteBuffer()
+        while count < 0 or body.count < count {
+            let part = stream.read(65536)?
+            if part.isEmpty {
+                return Err(ToolError("$name has ended"))
+            }
+            if count >= 0 {
+                body.addBytes(part)
+                continue
+            }
+            // The first line comes at once: nothing else was asked for.
+            let end = part.toList().indexOf(10) ?? return Err(
+                ToolError("$name gave an answer this version does not know"),
+            )
+            count = __string(part.slice(0, end).toList()).trim().toInt() ?? return Err(
+                ToolError("$name gave an answer this version does not know"),
+            )
+            body.addBytes(part.slice(end + 1, part.count))
+        }
+        return Ok(body.toBytes())
+    }
+
+    internal fun close() {
         stream.close()
     }
 }
@@ -142,8 +226,25 @@ fun sweep(dir: String) {
 
 // Attaches to the program `pid`: leaves word that a tool wants its socket,
 // and sends it `SIGURG`, which a program that is not a Dovy one ignores.
-pub fun attach(pid: Int): Result<Attached, any Error> {
-    let dir = "/tmp/dovy-${userId()}"
+fun attachTo(target: Target): Result<Attached, any Error> {
+    let pid = target.pid
+    let dir = directory()
+    if onWindows() {
+        // It listens once it has run for half a second or, when it never
+        // waits, for a second.
+        for _ in 0..<30 {
+            let stream = TcpStream.connectUnix("$dir\\$pid.sock").ok()
+            if stream != null {
+                return Ok(Attached(target, Line.Near(Local(stream))))
+            }
+            sleep(50ms)
+        }
+        return Err(
+            ToolError(
+                "process $pid does not answer: it does not run, is not a Dovy program of yours, was built before Dovy had a diagnostics socket on Windows, runs with DOVY_DIAGNOSTICS=off or was built with `[profile] monitor = false`",
+            ),
+        )
+    }
     let socket = "$dir/$pid.sock"
     if output("mkdir", ["-p", "-m", "700", dir]) == null or output("test", ["-O", dir]) == null {
         return Err(ToolError("$dir is not a directory of yours"))
@@ -152,7 +253,7 @@ pub fun attach(pid: Int): Result<Attached, any Error> {
     // It may listen already, for a tool before this one.
     let open = TcpStream.connectUnix(socket).ok()
     if open != null {
-        return Ok(Attached(pid, open))
+        return Ok(Attached(target, Line.Near(Local(open))))
     }
     fs.writeText("$dir/$pid.attach", "")?
     if output("kill", ["-URG", "$pid"]) == null {
@@ -167,7 +268,7 @@ pub fun attach(pid: Int): Result<Attached, any Error> {
         }
         let stream = TcpStream.connectUnix(socket).ok()
         if stream != null {
-            return Ok(Attached(pid, stream))
+            return Ok(Attached(target, Line.Near(Local(stream))))
         }
     }
     let _ = fs.remove("$dir/$pid.attach")

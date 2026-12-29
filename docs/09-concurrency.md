@@ -518,6 +518,33 @@ The lambda given to `parMap` is a `shared` function: the compiler checks that it
 
 CPU-bound work scales with cores: measure it in a release build (`dovy build --release`), and compare with `DOVY_THREADS=1`. I/O-bound work scales with the number of fibers, which is why `parMap(limit = n)` is the usual way to call a remote service with at most `n` requests in flight.
 
+In a web page all fibers share one thread. The `workers` package runs a block on another one, so a long computation does not freeze the page:
+
+```kotlin dovy
+import workers
+
+fun sumTo(n: Int): Int {
+    var total = 0
+    for k in 1..n {
+        total += k
+    }
+    return total
+}
+
+fun main() {
+    use pool = workers.Workers(4)
+    print(pool.run { sumTo(1_000_000) })
+    print(pool.parMap([10, 100, 1000]) { sumTo(it) })
+}
+```
+
+```text
+Ok(500000500000)
+Ok([55, 5050, 500500])
+```
+
+The block works on copies of what it captures, so nothing is shared. A `timeout` around the call stops the computation. The same program runs on a computer too.
+
 ## Shared state: shared classes
 
 A `shared class` is the one kind of mutable object that several fibers may use at once. It is a monitor: each method that reads or writes a `var` field holds the object's lock for the call, so its fields are never seen half-changed. Its fields must be shareable themselves.

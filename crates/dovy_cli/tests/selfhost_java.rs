@@ -116,6 +116,10 @@ fn a_java_library_builds_the_same() {
     let out = publish_over_http(&exe, &project, &home, port);
     assert!(out.status.success(), "{}", text(&out));
     check_deployed(&seen.lock().unwrap(), &project);
+    // Maven Central's bundle holds the same files and the same pom.
+    let theirs = central_bundle(Path::new(env!("CARGO_BIN_EXE_dovy")), &dir, &project, &home);
+    let mine = central_bundle(&exe, &dir, &project, &home);
+    assert_eq!(theirs, mine);
     // `[lib.java] targets`: dovyc cross-builds linux-arm64's library and glue
     // into the jar too, where this dovy carries that target's runtime.
     let targets = Command::new(env!("CARGO_BIN_EXE_dovy")).arg("targets").output().unwrap();

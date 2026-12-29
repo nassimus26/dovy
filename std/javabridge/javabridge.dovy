@@ -1,0 +1,722 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Java libraries (chapter 15.5): what the bindings that `import java`
+// writes have in common. A program runs them in a JVM inside its process,
+// or compiled by Native Image into a library of its own; both are called
+// the same way, through one function that takes the number of a member and
+// memory with the values. Numbers, `Bool`, `Char`, `String`, `Bytes`,
+// lists, sets and maps are copied; every other Java object is held by a
+// number, which Java's side keeps alive until the last Dovy reference to
+// it goes away.
+
+import fs
+import os
+
+@Foreign
+unsafe fun malloc(size: c.Size): Ptr<u8>?
+@Foreign
+unsafe fun realloc(p: Ptr<u8>?, size: c.Size): Ptr<u8>?
+@Foreign
+unsafe fun free(p: Ptr<u8>?)
+@Foreign
+unsafe fun memcpy(dst: Ptr<u8>?, src: Ptr<u8>?, n: c.Size): Ptr<u8>?
+@Foreign
+unsafe fun dovy_rt_dying(block: Int): Bool
+@Foreign
+unsafe fun dovy_rt_java(table: Ptr<Int>, op: i32, a: Int, b: Ptr<u8>?, c: Int): i32
+@Foreign
+unsafe fun dovy_rt_java_library(table: Ptr<Int>, create: Ptr<Unit>?, start: Ptr<Unit>?, back: @Convention(C) (Int, Ptr<u8>?, Int, Ptr<Ptr<u8>?>?) -> i32): i32
+@Foreign
+unsafe fun dovy_rt_java_vm(table: Ptr<Int>, create: Ptr<Unit>?, options: Ptr<Ptr<u8>>, count: Int, back: @Convention(C) (Int, Ptr<u8>?, Int, Ptr<Ptr<u8>?>?) -> i32): i32
+@When(os != "windows")
+@Foreign
+unsafe fun dlopen(path: Ptr<u8>, flags: c.Int): Ptr<Unit>?
+@When(os != "windows")
+@Foreign
+unsafe fun dlsym(handle: Ptr<Unit>?, name: Ptr<u8>): Ptr<Unit>?
+@When(os != "windows")
+@Foreign
+unsafe fun dlerror(): Ptr<u8>?
+
+@When(os == "windows")
+@Foreign("LoadLibraryExA")
+unsafe fun loadLibraryEx(path: Ptr<u8>, file: Ptr<Unit>?, flags: u32): Ptr<Unit>?
+@When(os == "windows")
+@Foreign("GetProcAddress")
+unsafe fun procAddress(handle: Ptr<Unit>?, name: Ptr<u8>): Ptr<Unit>?
+
+// 0x1100: the library's own folder and the system's (`dlopen` elsewhere).
+@When(os == "windows")
+unsafe fun dlopen(path: Ptr<u8>, _flags: c.Int): Ptr<Unit>? = unsafe { loadLibraryEx(path, null, u32(0x1100)) }
+@When(os == "windows")
+unsafe fun dlsym(handle: Ptr<Unit>?, name: Ptr<u8>): Ptr<Unit>? = unsafe { procAddress(handle, name) }
+@When(os == "windows")
+unsafe fun dlerror(): Ptr<u8>? = null
+
+/// An exception that a Java method declares: its class
+/// (`java.io.IOException`), its message, its stack trace, and the exception
+/// itself, for `cast` of its class or to give back to Java.
+pub value JavaError(pub class_: String, pub text: String, pub trace: String, pub value: JavaObject) : Error {
+    pub get message: String = if text == "" then class_ else text
+    pub fun show(): String = if text == "" then class_ else "$class_: $text"
+}
+
+/// A value that can be given to Java where it takes any object.
+pub trait ToJava {
+    fun write(call: Call)
+}
+
+/// The place of an object in Java's memory. Only the bindings make one.
+pub shared class Held(internal let id: Int) : Closeable {
+    /// Lets Java forget the object, if nothing else of Java's holds it.
+    pub fun close() {
+        unsafe { _ = dovy_rt_java(bridge.table, i32(1), id, null, 0) }
+    }
+}
+
+/// A Java object. The class that a binding has for a Java class extends it;
+/// this alone is an object of a class that the program does not import.
+/// Java keeps the object while Dovy has a reference to it. Fibers may share
+/// one, as Java's threads do: whether that is of use is the library's to
+/// say.
+pub open shared class JavaObject(pub let held: Held) : ToJava {
+    pub fun write(call: Call) {
+        call.int(1)
+        call.int(held.id)
+    }
+
+    /// Java's `toString()`.
+    pub fun show(): String = asked(self, 1).takeText()
+
+    /// Java's `toString()`.
+    pub fun toString(): String = show()
+
+    /// Java's `equals`.
+    pub fun equals(other: any ToJava): Bool = asked(self, 2, other).takeBool()
+
+    /// Whether both are one object: Java's `==`.
+    pub fun same(other: JavaObject): Bool = asked(self, 13, other).takeBool()
+
+    /// Java's `hashCode()`.
+    pub fun hashCode(): Int = asked(self, 3).takeInt()
+
+    /// The name of its class, such as `java.util.ArrayList`.
+    pub fun javaClass(): String = asked(self, 4).takeText()
+
+    /// The text, if it is a `CharSequence` or a `Character`.
+    pub fun asText(): String? {
+        let c = asked(self, 5)
+        return c.orNull { c.takeText() }
+    }
+
+    /// The number, if it is a whole one: a `Long`, `Integer`, `Short` or `Byte`.
+    pub fun asInt(): Int? {
+        let c = asked(self, 6)
+        return c.orNull { c.boxed { c.takeInt() } }
+    }
+
+    /// The number, if it is a `Double` or a `Float`.
+    pub fun asFloat(): f64? {
+        let c = asked(self, 7)
+        return c.orNull { c.boxed { c.takeFloat() } }
+    }
+
+    /// The value, if it is a `Boolean`.
+    pub fun asBool(): Bool? {
+        let c = asked(self, 8)
+        return c.orNull { c.boxed { c.takeBool() } }
+    }
+
+    /// The bytes, if it is a `byte[]`.
+    pub fun asBytes(): Bytes? {
+        let c = asked(self, 9)
+        return c.orNull { c.takeBytes() }
+    }
+
+    /// Its elements, if it is a collection or an array of objects.
+    pub fun asList(): List<JavaObject?>? {
+        let c = asked(self, 10)
+        return c.orNull { c.takeList { c.orNull { JavaObject(c.takeHeld()) } } }
+    }
+
+    /// Its keys and values, if it is a map.
+    pub fun asMap(): List<(JavaObject?, JavaObject?)>? {
+        let c = asked(self, 11)
+        return c.orNull {
+            c.takeList { (c.orNull { JavaObject(c.takeHeld()) }, c.orNull { JavaObject(c.takeHeld()) }) }
+        }
+    }
+}
+
+extend String : ToJava {
+    pub fun write(call: Call) {
+        call.int(2)
+        call.text(self)
+    }
+}
+
+/// A `Long`; `i32(n)` is an `Integer`.
+extend Int : ToJava {
+    pub fun write(call: Call) {
+        call.int(3)
+        call.int(self)
+    }
+}
+
+extend i32 : ToJava {
+    pub fun write(call: Call) {
+        call.int(4)
+        call.int(Int(self))
+    }
+}
+
+extend f64 : ToJava {
+    pub fun write(call: Call) {
+        call.int(5)
+        call.float(self)
+    }
+}
+
+extend f32 : ToJava {
+    pub fun write(call: Call) {
+        call.int(10)
+        call.float(f64(self))
+    }
+}
+
+extend Bool : ToJava {
+    pub fun write(call: Call) {
+        call.int(6)
+        call.bool(self)
+    }
+}
+
+extend Bytes : ToJava {
+    pub fun write(call: Call) {
+        call.int(8)
+        call.bytes(self)
+    }
+}
+
+/// A Java object of a Dovy value: `java.of("text")` is a `String`,
+/// `java.of(3)` a `Long`.
+pub fun of(value: any ToJava): JavaObject = JavaObject(asked(value, 12).takeHeld())
+
+/// A Java `ArrayList` of the values.
+pub fun list(items: List<any ToJava>): JavaObject {
+    let all = begin()
+    all.int(7)
+    all.list(items) { x -> x.write(all) }
+    all.run(12, "a list")
+    return JavaObject(all.takeHeld())
+}
+
+/// The object of the class `name`, for a method that takes a `Class`; null
+/// when the program's libraries have none. A release that is compiled
+/// (15.5) finds only a class that `java-config` names.
+pub fun class_(name: String): JavaObject? {
+    let c = begin()
+    c.text(name)
+    c.run(0, "class")
+    return c.orNull { JavaObject(c.takeHeld()) }
+}
+
+// ----------------------------------------------------- the running Java
+
+// How Java is called: its functions, as the runtime reads them.
+shared class Bridge(internal let table: Ptr<Int>)
+
+lazy let bridge: Bridge = start()
+
+// What the build wrote for the program: `lib/java/NAME` beside the
+// executable.
+fun folder(): String {
+    let own = os.executablePath()
+    if own != null {
+        var parts = own.replace("\\", "/").split("/")
+        let name = parts.removeLast() ?? ""
+        let plain = if name.endsWith(".exe") then name.replace(".exe", "") else name
+        let beside = "${parts.join("/")}/lib/java/$plain"
+        if fs.exists("$beside/java.conf") {
+            return beside
+        }
+    }
+    fail("the program's Java libraries are not with it: the folder `lib/java` that the build writes belongs beside the executable")
+}
+
+fun absolute(dir: String, path: String): String = if path.startsWith("/") or path.contains(":\\") or path.contains(":/") then path else "$dir/$path"
+
+unsafe fun cText(text: String): Ptr<u8> {
+    unsafe {
+        let n = text.byteCount
+        let p = malloc(c.Size(n + 1)) ?? fail("out of memory")
+        _ = memcpy(p, text.toC().bytes(), c.Size(n))
+        p.offset(n).write(u8(0))
+        return p
+    }
+}
+
+unsafe fun symbol(library: Ptr<Unit>?, name: String): Ptr<Unit>? = unsafe { dlsym(library, cText(name)) }
+
+@When(os == "windows")
+const BETWEEN: String = ";"
+@When(os != "windows")
+const BETWEEN: String = ":"
+
+// The system's libraries that a JVM needs, and those of its own that it
+// loads by name, are in `bin`, where Windows looks only for the `java`
+// command: load them first.
+@When(os == "windows")
+fun loadBeside(library: String) {
+    let bin = library.replace("\\", "/").replace("/server/jvm.dll", "")
+    for name in ["vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll", "server/jvm.dll", "java.dll"] {
+        if fs.exists("$bin/$name") {
+            unsafe {
+                _ = dlopen(cText("$bin/$name"), c.Int(2))
+            }
+        }
+    }
+}
+
+@When(os != "windows")
+fun loadBeside(library: String) {
+}
+
+fun start(): Bridge {
+    let dir = folder()
+    let text = fs.readText("$dir/java.conf").orFail("the program's Java libraries cannot be read")
+    var library = ""
+    var compiled = false
+    var classes: List<String> = []
+    // Of the program's first thread, a JVM takes as much stack as its own
+    // threads have, from the top, where 1 MB may be in use (`main_c_stack`
+    // of the runtime).
+    var options = ["--enable-native-access=ALL-UNNAMED", "-Xrs", "-Xss4m"]
+    for line in text.lines() {
+        let words = line.split("\t")
+        if words.count < 2 {
+            continue
+        }
+        if words[0] == "class" {
+            classes.add(absolute(dir, words[1]))
+        } else if words[0] == "option" {
+            options.add(words[1])
+        } else {
+            library = absolute(dir, words[1])
+            compiled = words[0] == "native"
+        }
+    }
+    let trace = os.env("DOVY_JAVA_CONFIG") ?? ""
+    if trace != "" {
+        options.add("-agentlib:native-image-agent=config-merge-dir=$trace")
+    }
+    options.add("-Djava.class.path=${classes.join(BETWEEN)}")
+    unsafe {
+        let table = (malloc(c.Size(48)) ?? fail("out of memory")).cast<Int>()
+        for i in 0..<6 {
+            table.offset(i).write(0)
+        }
+        if not compiled {
+            loadBeside(library)
+        }
+        let loaded = dlopen(cText(library), c.Int(2))
+        if loaded == null {
+            let why = dlerror()
+            fail("cannot load $library${if why == null then "" else ": ${String.fromC(why)}"}")
+        }
+        if compiled {
+            let at = table.cast<Ptr<Unit>?>()
+            at.offset(1).write(symbol(loaded, "graal_get_current_thread"))
+            at.offset(2).write(symbol(loaded, "graal_attach_thread"))
+            at.offset(3).write(symbol(loaded, "dovy_java_call"))
+            at.offset(4).write(symbol(loaded, "dovy_java_release"))
+            at.offset(5).write(symbol(loaded, "dovy_java_fetch"))
+            let status = dovy_rt_java_library(table, symbol(loaded, "graal_create_isolate"), symbol(loaded, "dovy_java_start"), back)
+            if status != 0 {
+                fail("the program's Java libraries do not start (status $status)")
+            }
+        } else {
+            let texts = (malloc(c.Size(8 * options.count)) ?? fail("out of memory")).cast<Ptr<u8>>()
+            for i in 0..<options.count {
+                texts.offset(i).write(cText(options[i]))
+            }
+            let status = dovy_rt_java_vm(table, symbol(loaded, "JNI_CreateJavaVM"), texts, options.count, back)
+            if status != 0 {
+                fail(if status == 1 then "the bridge to Java does not start; the JVM says why above" else "the JVM does not start (status $status)")
+            }
+        }
+        return Bridge(table)
+    }
+}
+
+// ------------------------------------------------------------- the calls
+
+/// A call to Java: the values of its arguments, then those of its result,
+/// in words of 8 bytes. A null is the word -1.
+pub class Call(buffer: Ptr<u8>?, var size: Int) : Closeable {
+    var p: Ptr<u8>? = buffer
+    var at: Int = 0
+    var cap: Int = size
+    var what: String = ""
+    // Memory that another frees: the arguments of a function Java calls.
+    var lent: Bool = buffer != null
+
+    pub fun close() {
+        if not lent {
+            unsafe { free(p) }
+        }
+        p = null
+    }
+
+    fun room(more: Int) {
+        if at + more > cap {
+            let grown = max(256, max(cap * 2, at + more))
+            unsafe {
+                p = realloc(p, c.Size(grown)) ?? fail("out of memory for a call to Java")
+            }
+            cap = grown
+        }
+    }
+
+    unsafe fun place(i: Int): Ptr<u8> = unsafe { (p ?? fail("a call to Java that is over")).offset(i) }
+
+    pub fun int(v: Int) {
+        room(8)
+        unsafe {
+            place(at).cast<Int>().write(v)
+        }
+        at += 8
+    }
+
+    pub fun none() {
+        int(-1)
+    }
+
+    /// Before a number or a `Bool` where Java has an object.
+    pub fun some() {
+        int(1)
+    }
+
+    pub fun bool(v: Bool) {
+        int(if v then 1 else 0)
+    }
+
+    pub fun char(v: Char) {
+        int(Int(v))
+    }
+
+    pub fun float(v: f64) {
+        room(8)
+        unsafe {
+            place(at).cast<f64>().write(v)
+        }
+        at += 8
+    }
+
+    pub fun duration(v: Duration) {
+        int(v.nanos)
+    }
+
+    pub fun text(v: String) {
+        let n = v.byteCount
+        int(n)
+        room(n + 8)
+        unsafe {
+            _ = memcpy(place(at), v.toC().bytes(), c.Size(n))
+        }
+        at += (n + 7) / 8 * 8
+    }
+
+    pub fun bytes(v: Bytes) {
+        let n = v.count
+        int(n)
+        room(n + 8)
+        unsafe {
+            let q = place(at)
+            var i = 0
+            for b in v {
+                q.offset(i).write(b)
+                i += 1
+            }
+        }
+        at += (n + 7) / 8 * 8
+    }
+
+    pub fun list<T>(v: List<T>, item: (T) -> Unit) {
+        int(v.count)
+        for x in v {
+            item(x)
+        }
+    }
+
+    pub fun map<K, V>(v: Map<K, V>, item: (K, V) -> Unit) where K: Eq + Hash {
+        int(v.count)
+        for (k, x) in v {
+            item(k, x)
+        }
+    }
+
+    /// The constant at `place` of the program's `type`-th `enum`.
+    pub fun constant(type: Int, place: Int) {
+        int(11)
+        int(type)
+        int(place)
+    }
+
+    /// A function that Java calls with a call of its own: it takes the
+    /// arguments, and writes its result after `reply()`.
+    pub fun function(f: shared (Call) -> Unit) {
+        int(callbacks.add(f))
+    }
+
+    // ---------------------------------------------------------- running it
+
+    fun go(member: Int, what: String): Bool {
+        self.what = what
+        room(512)
+        unsafe {
+            let status = dovy_rt_java(bridge.table, i32(0), member, p, cap)
+            let need = place(0).cast<Int>().read()
+            if need + 8 > cap {
+                let id = place(8).cast<Int>().read()
+                at = 0
+                room(need + 8)
+                _ = dovy_rt_java(bridge.table, i32(2), id, place(8), 0)
+            }
+            size = need + 8
+            at = 8
+            return status == 0
+        }
+    }
+
+    /// Calls the member, and fails with what it throws.
+    pub fun run(member: Int, what: String) {
+        if not go(member, what) {
+            _ = exception(false)
+        }
+    }
+
+    /// Calls a member that declares exceptions: one of those it may throw
+    /// is an `Err`, any other a failure.
+    pub fun attempt(member: Int, what: String): Result<Unit, JavaError> {
+        if go(member, what) {
+            return Ok(())
+        }
+        return Err(exception(true))
+    }
+
+    fun exception(declared: Bool): JavaError {
+        let value = JavaObject(takeHeld())
+        let checked = takeInt() == 1
+        let e = JavaError(takeText(), takeText(), takeText(), value)
+        if not declared or not checked {
+            fail("`$what` threw ${e.show()}\n\n${e.trace.trimEnd()}")
+        }
+        return e
+    }
+
+    // ------------------------------------------------------- what it gives
+
+    pub fun takeInt(): Int {
+        let v = peek()
+        at += 8
+        return v
+    }
+
+    fun peek(): Int {
+        if at + 8 > size {
+            fail("`$what` gave less than its binding says")
+        }
+        unsafe {
+            return place(at).cast<Int>().read()
+        }
+    }
+
+    // A value that Java may leave out and the binding says is there.
+    fun present() {
+        if peek() == -1 {
+            fail("`$what` gave null: `${what.split(".").last ?? what}OrNull` gives it as a value")
+        }
+    }
+
+    pub fun orNull<T>(take: () -> T): T? {
+        if peek() == -1 {
+            at += 8
+            return null
+        }
+        return take()
+    }
+
+    pub fun boxed<T>(take: () -> T): T {
+        present()
+        at += 8
+        return take()
+    }
+
+    pub fun takeBool(): Bool = takeInt() != 0
+
+    pub fun takeChar(): Char = Char(takeInt())
+
+    pub fun takeFloat(): f64 {
+        _ = takeInt()
+        unsafe {
+            return place(at - 8).cast<f64>().read()
+        }
+    }
+
+    pub fun takeDuration(): Duration = Duration(takeInt())
+
+    pub fun takeHeld(): Held {
+        present()
+        return Held(takeInt())
+    }
+
+    pub fun takeText(): String {
+        present()
+        return takeBytes().decodeUtf8() ?? ""
+    }
+
+    pub fun takeBytes(): Bytes {
+        present()
+        let n = takeInt()
+        unsafe {
+            let q = place(at)
+            var out: List<u8> = []
+            for i in 0..<n {
+                out.add(q.offset(i).read())
+            }
+            at += (n + 7) / 8 * 8
+            return Bytes.of(out)
+        }
+    }
+
+    pub fun takeList<T>(item: () -> T): List<T> {
+        present()
+        let n = takeInt()
+        var out: List<T> = []
+        for _ in 0..<n {
+            out.add(item())
+        }
+        return out
+    }
+
+    pub fun takeMap<K, V>(key: () -> K, item: () -> V): Map<K, V> where K: Eq + Hash {
+        present()
+        let n = takeInt()
+        var out: Map<K, V> = [:]
+        for _ in 0..<n {
+            let k = key()
+            out[k] = item()
+        }
+        return out
+    }
+
+    /// In a function that Java called: what follows is its result.
+    pub fun reply() {
+        p = null
+        lent = false
+        at = 0
+        cap = 0
+    }
+
+    // The memory with the result, which Java's side frees by a call.
+    internal fun given(): Ptr<u8>? {
+        room(8)
+        let q = p
+        p = null
+        lent = true
+        return q
+    }
+}
+
+/// A call to the program's Java libraries.
+pub fun begin(): Call = Call(null, 0)
+
+// One of the bridge's own members, on an object.
+fun asked(value: any ToJava, member: Int, other: (any ToJava)? = null): Call {
+    let c = begin()
+    value.write(c)
+    if other != null {
+        other.write(c)
+    }
+    c.run(member, "Object")
+    return c
+}
+
+/// Whether the member says that `value` is of its class.
+pub fun isOne(member: Int, value: JavaObject): Bool {
+    use c = begin()
+    value.write(c)
+    c.run(member, "of")
+    return c.takeBool()
+}
+
+/// Runs the member, Java's `close()`, unless this is called because the
+/// last reference to `value` went: only the program closes an object that
+/// Java may still use.
+pub fun close(value: JavaObject, member: Int, what: String) {
+    if unsafe { dovy_rt_dying(__address(value)) } {
+        return
+    }
+    use c = begin()
+    value.write(c)
+    c.run(member, what)
+}
+
+// ------------------------------------------------- functions Java calls
+
+shared class Callbacks {
+    var next: Int = 1
+    var all: Map<Int, shared (Call) -> Unit> = [:]
+
+    internal fun add(f: shared (Call) -> Unit): Int {
+        let id = next
+        next += 1
+        all[id] = f
+        return id
+    }
+
+    internal fun find(id: Int): (shared (Call) -> Unit)? = all[id]
+
+    internal fun forget(id: Int) {
+        all.remove(id)
+    }
+}
+
+lazy let callbacks: Callbacks = Callbacks()
+
+// What Java calls. `id` is a function's number, less than 0 when Java lets
+// it go, or 0 to free the result at `buffer`; its arguments are `length`
+// bytes at `buffer`, and the address of its result goes to `slot`.
+fun back(id: Int, buffer: Ptr<u8>?, length: Int, slot: Ptr<Ptr<u8>?>?): i32 {
+    if id == 0 {
+        unsafe { free(buffer) }
+        return i32(0)
+    }
+    if id < 0 {
+        callbacks.forget(-id)
+        return i32(0)
+    }
+    let call = Call(buffer, length)
+    let f = callbacks.find(id)
+    let done = catchFailure {
+        if f == null {
+            fail("Java called a function that Dovy no longer has")
+        }
+        f(call)
+    }
+    let status = match done {
+        Ok(_)  -> 0
+        Err(e) -> {
+            call.reply()
+            call.none()
+            call.text(e.message)
+            1
+        }
+    }
+    if slot != null {
+        unsafe { slot.write(call.given()) }
+    }
+    return i32(status)
+}

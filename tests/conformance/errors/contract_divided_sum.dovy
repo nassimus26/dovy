@@ -12,9 +12,6 @@ fun even(a: Int, b: Int): Int requires (a + b) % 2 == 0 = a
 @Foreign("abs")
 unsafe fun cAbs(n: c.Int): c.Int requires n > 0
 
-@Init
-fun route(n: Int): Int requires n > 0 = n
-
 fun main() {
     print(even(1, 2))
     print(unsafe { cAbs(-1) })

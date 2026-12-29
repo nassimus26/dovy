@@ -7,7 +7,9 @@
 //! Maven's layout, `<group as a path>/<artifact>/<version>/`, to a
 //! directory (the local repository, `~/.m2/repository`, by default) or to
 //! an HTTP repository with PUT, and the artifact's `maven-metadata.xml`
-//! listing its versions. `compiler/src/driver/maven.dovy` does the same.
+//! listing its versions. For Maven Central, which takes no PUT, the signed
+//! files go in one zip (`--bundle` writes it, `--repository central` sends
+//! it to be looked at and released on central.sonatype.com). `compiler/src/driver/maven.dovy` does the same.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -17,6 +19,94 @@ pub struct MavenArgs {
     pub repository: Option<String>,
     pub sign: bool,
     pub build: bool,
+    /// Write Maven Central's zip and send nothing.
+    pub bundle: bool,
+}
+
+/// `--repository central`: Maven Central.
+pub const CENTRAL: &str = "central";
+
+/// What the pom says of a library beyond its coordinates.
+#[derive(Debug, Clone, Default)]
+pub struct About {
+    pub description: Option<String>,
+    /// `<url>`, `<licenses>`, `<developers>` and `<scm>`, those known.
+    pub elements: String,
+}
+
+/// The [`About`] of a project: `[package] description`, `repository` and
+/// `license`, and `[lib.java] developers`.
+pub fn about(m: &dovy_pkg::manifest::Manifest) -> About {
+    let mut out = String::new();
+    let at = m
+        .repository
+        .as_deref()
+        .and_then(|r| dovy_pkg::manifest::normalize_url(r).ok())
+        .filter(|(url, _)| !url.starts_with("file://"))
+        .map(|(_, id)| escaped(&id));
+    if let Some(at) = &at {
+        out.push_str(&format!("  <url>https://{at}</url>\n"));
+    }
+    if let Some(l) = &m.license {
+        out.push_str("  <licenses>\n");
+        // `MIT OR Apache-2.0` is a choice: each is one of the pom's licenses.
+        for one in l.split(" OR ").map(str::trim) {
+            let name = escaped(one);
+            out.push_str(&format!("    <license>\n      <name>{name}</name>\n"));
+            if !one.contains([' ', '(', '+']) {
+                out.push_str(&format!("      <url>https://spdx.org/licenses/{name}.html</url>\n"));
+            }
+            out.push_str("    </license>\n");
+        }
+        out.push_str("  </licenses>\n");
+    }
+    let developers = m.lib_java.as_ref().map(|j| j.developers.as_slice()).unwrap_or_default();
+    if !developers.is_empty() {
+        out.push_str("  <developers>\n");
+        for (name, address) in developers.iter().filter_map(|d| dovy_pkg::manifest::developer(d)) {
+            out.push_str(&format!("    <developer>\n      <name>{}</name>\n", escaped(name)));
+            if let Some(a) = address {
+                out.push_str(&format!("      <email>{}</email>\n", escaped(a)));
+            }
+            out.push_str("    </developer>\n");
+        }
+        out.push_str("  </developers>\n");
+    }
+    if let Some(at) = &at {
+        out.push_str(&format!(
+            "  <scm>\n    <connection>scm:git:https://{at}.git</connection>\n    <url>https://{at}</url>\n  </scm>\n"
+        ));
+    }
+    About { description: m.description.as_deref().map(escaped), elements: out }
+}
+
+fn escaped(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
+/// What Maven Central asks of a pom and `m` does not give, as an error.
+fn ready_for_central(m: &dovy_pkg::manifest::Manifest) -> Result<(), String> {
+    let about = about(m);
+    let mut missing = Vec::new();
+    if about.description.is_none() {
+        missing.push("`description` under [package]");
+    }
+    if !about.elements.contains("<scm>") {
+        missing.push("`repository = \"github.com/owner/repo\"` under [package]");
+    }
+    if m.license.is_none() {
+        missing.push("`license = \"MIT\"` under [package]");
+    }
+    if !about.elements.contains("<developers>") {
+        missing.push("`developers = [\"Your Name <you@example.com>\"]` under [lib.java]");
+    }
+    if m.lib_java.as_ref().is_none_or(|j| j.group.is_none()) {
+        missing.push("`group = \"com.example\"`, a namespace of yours, under [lib.java]");
+    }
+    if missing.is_empty() {
+        return Ok(());
+    }
+    Err(format!("Maven Central refuses a library without these; add to dovy.toml:\n  {}", missing.join("\n  ")))
 }
 
 /// `dovy publish --maven`: what was deployed, and where, on stdout.
@@ -31,6 +121,11 @@ pub fn publish(args: &MavenArgs) -> Result<(), String> {
     let version = m.version.as_ref().map(|v| v.to_string()).unwrap_or_else(|| "0.1.0".into());
     if version.ends_with("-SNAPSHOT") {
         return Err(format!("{version}: snapshot versions are not deployed by dovy; publish a release version"));
+    }
+    let central =
+        args.bundle || args.repository.as_deref().or(config.repository.as_deref()).is_some_and(|r| r == CENTRAL);
+    if central {
+        ready_for_central(&m)?;
     }
     let (group, artifact) = crate::java::coordinates(&m.name, &config);
     let java = root.join("target/release/java");
@@ -53,9 +148,24 @@ pub fn publish(args: &MavenArgs) -> Result<(), String> {
     let mut all = Vec::new();
     for f in &files {
         all.push(f.clone());
-        if args.sign {
+        if (args.sign || central) && f.extension().is_none_or(|x| x != "md5" && x != "sha1") {
             all.push(sign(f)?);
         }
+    }
+    if central {
+        let zip = bundle(&java, &group, &artifact, &version, &all, config.release)?;
+        if args.bundle {
+            println!(
+                "Wrote {}\nUpload it at https://central.sonatype.com/publishing, or let `dovy publish --maven --repository central` do it",
+                zip.display()
+            );
+            return Ok(());
+        }
+        let id = send_to_central(&zip, &format!("{group}:{artifact}:{version}"))?;
+        println!(
+            "Sent {group}:{artifact}:{version} to Maven Central as deployment {id}\nIt is not public yet: once it is validated, release it at https://central.sonatype.com/publishing/deployments"
+        );
+        return Ok(());
     }
     let repo = args
         .repository
@@ -79,6 +189,67 @@ pub fn publish(args: &MavenArgs) -> Result<(), String> {
         println!("  {base}/{version}/{}", f.file_name().unwrap().to_string_lossy());
     }
     Ok(())
+}
+
+/// Maven Central's zip of `files`, in Maven's layout.
+fn bundle(
+    java: &Path,
+    group: &str,
+    artifact: &str,
+    version: &str,
+    files: &[PathBuf],
+    release: u32,
+) -> Result<PathBuf, String> {
+    let dir = java.join("bundle");
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir).map_err(|e| format!("cannot clear {}: {e}", dir.display()))?;
+    }
+    let top = group.split('.').next().unwrap_or(group);
+    let base = format!("{}/{artifact}/{version}", group.replace('.', "/"));
+    std::fs::create_dir_all(dir.join(&base)).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    for f in files {
+        let to = dir.join(&base).join(f.file_name().unwrap());
+        std::fs::copy(f, &to).map_err(|e| format!("cannot write {}: {e}", to.display()))?;
+    }
+    let zip = java.join(format!("{artifact}-{version}-bundle.zip"));
+    let _ = std::fs::remove_file(&zip);
+    run(
+        Command::new(crate::java::tool(&crate::java::jdk_bin(release)?, "jar"))
+            .args(["--create", "--no-manifest", "--file"])
+            .arg(&zip)
+            .arg("-C")
+            .arg(&dir)
+            .arg(top),
+        "writing the bundle",
+    )?;
+    Ok(zip)
+}
+
+/// Sends the zip to Maven Central, to be released by hand once it is
+/// validated (`USER_MANAGED`); the deployment's number.
+fn send_to_central(zip: &Path, name: &str) -> Result<String, String> {
+    let auth = match (
+        std::env::var("DOVY_MAVEN_TOKEN"),
+        std::env::var("DOVY_MAVEN_USERNAME"),
+        std::env::var("DOVY_MAVEN_PASSWORD"),
+    ) {
+        (Ok(t), _, _) => format!("Bearer {t}"),
+        (_, Ok(u), Ok(p)) => format!("Bearer {}", base64(format!("{u}:{p}").as_bytes())),
+        _ => {
+            return Err("Maven Central needs a user token: make one at https://central.sonatype.com/usertoken and set DOVY_MAVEN_USERNAME and DOVY_MAVEN_PASSWORD to its two parts".into());
+        }
+    };
+    let bytes = std::fs::read(zip).map_err(|e| format!("cannot read {}: {e}", zip.display()))?;
+    let base = std::env::var("DOVY_MAVEN_CENTRAL").unwrap_or_else(|_| "https://central.sonatype.com".into());
+    let url = format!(
+        "{}/api/v1/publisher/upload?name={}&publishingType=USER_MANAGED",
+        base.trim_end_matches('/'),
+        name.replace('+', "%2B")
+    );
+    let file = zip.file_name().unwrap().to_string_lossy();
+    // No file holds its own checksum.
+    let boundary = format!("dovy-{}", hex(&sha1_of(&bytes)));
+    dovy_pkg::http::post_file(&url, "bundle", &file, &bytes, &boundary, &Some(auth)).map(|t| t.trim().to_string())
 }
 
 /// The local Maven repository: `~/.m2/repository`.

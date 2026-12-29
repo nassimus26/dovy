@@ -21,6 +21,42 @@ internal fun apiNameOf(tree: Tree, node: Int): String {
     return if at >= 0 then tree.textOf(at).trim() else ""
 }
 
+// The `///` lines of a declaration, as the text of a string literal; ""
+// without any.
+internal fun apiDocsOf(tree: Tree, node: Int): String {
+    // Inside the declaration, or before its first token.
+    var found: List<Int> = []
+    var at = node + 1
+    while at < tree.afters[node] {
+        if tree.isToken(at) {
+            if tree.kinds[at] == Kind.DOC_COMMENT {
+                found.add(at)
+            }
+            at += 1
+        } else {
+            at = tree.afters[at]
+        }
+    }
+    if found.isEmpty {
+        at = node - 1
+        while at >= 0 and (not tree.isToken(at) or tree.kinds[at] == Kind.DOC_COMMENT or tree.kinds[at] == Kind.WHITESPACE or tree.kinds[at] == Kind.NEWLINE) {
+            if tree.isToken(at) and tree.kinds[at] == Kind.DOC_COMMENT {
+                found.insert(0, at)
+            }
+            at -= 1
+        }
+    }
+    var lines: List<String> = []
+    for f in found {
+        var text = tree.textOf(f).trim()
+        while text.startsWith("/") {
+            text = text.drop(1)
+        }
+        lines.add(text.trim())
+    }
+    return lines.join("\n").replace("\\", "\\\\").replace("\"", "\\\"").replace("\$", "\\\$").replace("\n", "\\n")
+}
+
 // The type written in a parameter, field or result, or "".
 internal fun apiTypeOf(tree: Tree, node: Int): String {
     for n in tree.nodes(node) {
@@ -106,9 +142,110 @@ internal fun addNew(list: List<String>, words: List<String>): List<String> {
     return out
 }
 
+// The methods of a trait that scripts can call, and what each is for.
+fun methodsOf(tree: Tree, decl: Int): (List<ApiMethod>, List<String>) {
+    var methods: List<ApiMethod> = []
+    var docs: List<String> = []
+    let body = tree.child(decl, Kind.BODY)
+    let members = if body >= 0 then tree.nodes(body) else []
+    for member in members {
+        if tree.kinds[member] != Kind.FUN_DECL {
+            continue
+        }
+        let mods = tree.child(member, Kind.MODIFIERS)
+        if (mods >= 0 and tree.textOf(mods).contains("static")) or tree.child(member, Kind.RECEIVER) >= 0 or tree.child(member, Kind.TYPE_PARAMS) >= 0 {
+            continue
+        }
+        var params: List<String> = []
+        var types: List<String> = []
+        let list = tree.child(member, Kind.PARAM_LIST)
+        if list >= 0 {
+            for p in tree.nodes(list) {
+                if tree.kinds[p] == Kind.PARAM {
+                    params.add(apiNameOf(tree, p))
+                    types.add(apiTypeOf(tree, p))
+                }
+            }
+        }
+        let retAt = tree.child(member, Kind.RET_TYPE)
+        let ret = if retAt >= 0 then apiTypeOf(tree, retAt) else "Unit"
+        docs.add(apiDocsOf(tree, member))
+        methods.add(ApiMethod(apiNameOf(tree, member), params, types, if ret == "" then "Unit" else ret))
+    }
+    return (methods, docs)
+}
+
+// `Folder` as the names of its functions begin: `folder`.
+fun apiLower(name: String): String =
+    if name.byteCount > 0 then name.__slice(0, 1).lower() + name.__slice(1, name.byteCount) else ""
+
+// The trait of `handles` a type names, as `any Folder`, `any Folder?` or
+// `List<any Folder>`, or "".
+fun handleIn(ty: String, handles: List<String>): String {
+    for h in handles {
+        if ty == "any $h" or ty == "any $h?" or ty == "List<any $h>" {
+            return h
+        }
+    }
+    return ""
+}
+
+// A type as scripts write it: `Folder` for `any Folder`.
+fun scriptType(ty: String, handles: List<String>): String =
+    if handleIn(resultOkPart(ty) ?? ty, handles) != "" then ty.replace("any ", "") else ty
+
+// `x`, a value of the type `ty`, as a value of the script.
+fun givenText(x: String, ty: String, handles: List<String>): String {
+    let h = handleIn(ty, handles)
+    if h == "" {
+        return "types.encode($x, \"$ty\")"
+    }
+    if ty.startsWith("List<") {
+        return "script.ScriptValue.list(($x).map { ${apiLower(h)}Handle(call.run, it) })"
+    }
+    return "${apiLower(h)}Handle(call.run, $x)"
+}
+
+// The lines that read the argument `i` of the type `ty` into `name`.
+fun takenText(name: String, i: Int, ty: String, handles: List<String>): List<String> {
+    let h = handleIn(ty, handles)
+    if h == "" {
+        return ["        let $name = script.argument<$ty>(call, $i)?"]
+    }
+    let held = "__${apiLower(h)}Held"
+    if ty.startsWith("List<") {
+        return [
+            "        var $name: $ty = []",
+            "        for x in call.args[$i].asList() ?? [] {",
+            "            $name.add($held(call.run, x)?)",
+            "        }",
+        ]
+    }
+    if ty.endsWith("?") {
+        return ["        let $name: $ty = if call.args[$i].isNull { null } else { $held(call.run, call.args[$i])? }"]
+    }
+    return ["        let $name = $held(call.run, call.args[$i])?"]
+}
+
+// What a script holds of the trait `name`: the class that keeps the object
+// for the run, the function that gives a handle on one and the one that
+// finds it again.
+fun handleText(name: String, vis: String): String {
+    let lower = apiLower(name)
+    return "\n// Generated from `@ScriptApi` on `${name}` (chapter 31.3): what a script holds of it.\nclass __${name}Held(pub let it: any ${name}) : script.ScriptHandle {}\n${vis}fun ${lower}Handle(run: script.RunState, it: any ${name}?): script.ScriptValue =\n    if it == null { script.ScriptValue.Null } else { run.hold(\"${name}\", __${name}Held(it)) }\nfun __${lower}Held(run: script.RunState, handle: script.ScriptValue): Result<any ${name}, String> {\n    let held = run.held(handle)? as? __${name}Held\n    return if held == null { Err(\"expected a `${name}`\") } else { Ok(held.it) }\n}\n"
+}
+
 // The function of each `@ScriptApi` trait of a file, as text.
 internal fun scriptApiFunctions(tree: Tree): String {
     let decls = tree.nodes(0)
+    // The traits scripts may hold by a handle, and those a method names.
+    var marked: List<String> = []
+    for d in decls {
+        if tree.kinds[d] == Kind.TRAIT_DECL and annotationNamed(tree, d, "ScriptApi") >= 0 {
+            marked.add(apiNameOf(tree, d))
+        }
+    }
+    var held: List<String> = []
     var out = StringBuilder()
     for decl in decls {
         if tree.kinds[decl] != Kind.TRAIT_DECL {
@@ -119,38 +256,17 @@ internal fun scriptApiFunctions(tree: Tree): String {
             continue
         }
         let traitName = apiNameOf(tree, decl)
-        let lower = if traitName.byteCount > 0 then traitName.__slice(0, 1).lower() + traitName.__slice(1, traitName.byteCount) else ""
+        let lower = apiLower(traitName)
         let api = trimQuotes(annotationArg(tree, ann, "name") ?? "")
         let apiName = if api == "" then lower else api
         let version = annotationArg(tree, ann, "version") ?? "1"
         let visAt = tree.child(decl, Kind.VISIBILITY)
         let vis = if visAt >= 0 then "${tree.textOf(visAt).trim()} " else ""
 
-        var methods: List<ApiMethod> = []
-        let body = tree.child(decl, Kind.BODY)
-        let members = if body >= 0 then tree.nodes(body) else []
-        for member in members {
-            if tree.kinds[member] != Kind.FUN_DECL {
-                continue
-            }
-            let mods = tree.child(member, Kind.MODIFIERS)
-            if (mods >= 0 and tree.textOf(mods).contains("static")) or tree.child(member, Kind.RECEIVER) >= 0 or tree.child(member, Kind.TYPE_PARAMS) >= 0 {
-                continue
-            }
-            var params: List<String> = []
-            var types: List<String> = []
-            let list = tree.child(member, Kind.PARAM_LIST)
-            if list >= 0 {
-                for p in tree.nodes(list) {
-                    if tree.kinds[p] == Kind.PARAM {
-                        params.add(apiNameOf(tree, p))
-                        types.add(apiTypeOf(tree, p))
-                    }
-                }
-            }
-            let retAt = tree.child(member, Kind.RET_TYPE)
-            let ret = if retAt >= 0 then apiTypeOf(tree, retAt) else "Unit"
-            methods.add(ApiMethod(apiNameOf(tree, member), params, types, if ret == "" then "Unit" else ret))
+        let (methods, said) = methodsOf(tree, decl)
+        var docs: List<(String, String)> = [("", apiDocsOf(tree, decl))]
+        for (i, m) in methods.indexed() {
+            docs.add((m.name, said[i]))
         }
 
         var needed: List<String> = []
@@ -184,6 +300,14 @@ internal fun scriptApiFunctions(tree: Tree): String {
                         }
                         at += 1
                     }
+                } else if tree.kinds[d] == Kind.TRAIT_DECL and marked.contains(apiNameOf(tree, d)) {
+                    let (its, _) = methodsOf(tree, d)
+                    for m in its {
+                        for t in m.types {
+                            more = addNew(more, typeWords(t))
+                        }
+                        more = addNew(more, typeWords(m.ret))
+                    }
                 }
             }
             needed = addNew(needed, more)
@@ -198,6 +322,7 @@ internal fun scriptApiFunctions(tree: Tree): String {
             if not needed.contains(n) {
                 continue
             }
+            docs.add((n, apiDocsOf(tree, d)))
             if tree.kinds[d] == Kind.VALUE_DECL {
                 var fields: List<String> = []
                 let header = tree.child(d, Kind.HEADER)
@@ -231,45 +356,81 @@ internal fun scriptApiFunctions(tree: Tree): String {
                 lines.add("    api = api.enumType(\"$n\", [${cases.join(", ")}])")
             }
         }
+        // The API's own functions, then those of each handle.
+        var handles: List<String> = []
+        for h in marked {
+            if needed.contains(h) {
+                handles.add(h)
+            }
+        }
+        var groups: List<(String, List<ApiMethod>)> = [("", methods)]
+        for d in decls {
+            let name = apiNameOf(tree, d)
+            if tree.kinds[d] != Kind.TRAIT_DECL or not handles.contains(name) {
+                continue
+            }
+            lines.add("    api = api.handle(\"$name\")")
+            let (own, ownSaid) = methodsOf(tree, d)
+            for (i, m) in own.indexed() {
+                docs.add(("$name.${m.name}", ownSaid[i]))
+            }
+            if not held.contains(name) {
+                held.add(name)
+                let at = tree.child(d, Kind.VISIBILITY)
+                out.append(handleText(name, if at >= 0 then "${tree.textOf(at).trim()} " else ""))
+            }
+            groups.add((name, own))
+        }
         var anyResult = false
-        for m in methods {
-            anyResult = anyResult or m.ret != "Unit"
+        for (_, ms) in groups {
+            for m in ms {
+                anyResult = anyResult or m.ret != "Unit"
+            }
         }
         if anyResult {
             lines.add("    let types = api")
         }
-        for m in methods {
-            var list: List<String> = []
-            var args: List<String> = []
-            var i = 0
-            while i < m.params.count {
-                list.add("\"${m.params[i]}: ${m.types[i]}\"")
-                i += 1
+        for (owner, ms) in groups {
+            // The argument 0 of a handle's function is the handle.
+            let first = if owner == "" then 0 else 1
+            for m in ms {
+                var list: List<String> = []
+                var args: List<String> = []
+                for (i, p) in m.params.indexed() {
+                    list.add("\"$p: ${scriptType(m.types[i], handles)}\"")
+                    args.add("a$i")
+                }
+                let result = if m.ret == "Unit" then "" else ", result = \"${scriptType(m.ret, handles)}\""
+                let head = if owner == "" then "function(\"${m.name}\"" else "method(\"$owner\", \"${m.name}\""
+                lines.add("    api = api.$head, [${list.join(", ")}]$result) { call ->")
+                if first == 1 {
+                    lines.add("        let its = __${apiLower(owner)}Held(call.run, call.args[0])?")
+                }
+                for (i, t) in m.types.indexed() {
+                    lines.addAll(takenText("a$i", i + first, t, handles))
+                }
+                let call = "${if first == 0 then "impl" else "its"}.${m.name}(${args.join(", ")})"
+                let ok = resultOkPart(m.ret)
+                if m.ret == "Unit" {
+                    lines.add("        $call")
+                    lines.add("        Ok(script.ScriptValue.Null)")
+                } else if ok != null {
+                    let okv = if ok == "Unit" then "script.ScriptValue.Null" else givenText("v", ok, handles)
+                    let bind = if ok == "Unit" then "_" else "v"
+                    lines.add("        match $call {")
+                    lines.add("            Ok($bind) -> Ok(script.ScriptValue.ok($okv))")
+                    lines.add("            Err(e) -> Ok(script.ScriptValue.err(script.ScriptValue.text(\"\$e\")))")
+                    lines.add("        }")
+                } else {
+                    lines.add("        Ok(${givenText(call, m.ret, handles)})")
+                }
+                lines.add("    }")
             }
-            let result = if m.ret == "Unit" then "" else ", result = \"${m.ret}\""
-            lines.add("    api = api.function(\"${m.name}\", [${list.join(", ")}]$result) { call ->")
-            i = 0
-            while i < m.params.count {
-                lines.add("        let a$i = script.argument<${m.types[i]}>(call, $i)?")
-                args.add("a$i")
-                i += 1
+        }
+        for (name, text) in docs {
+            if text != "" {
+                lines.add("    api = api.documented(\"$name\", \"$text\")")
             }
-            let call = "impl.${m.name}(${args.join(", ")})"
-            let ok = resultOkPart(m.ret)
-            if m.ret == "Unit" {
-                lines.add("        $call")
-                lines.add("        Ok(script.ScriptValue.Null)")
-            } else if ok != null {
-                let okv = if ok == "Unit" then "script.ScriptValue.Null" else "types.encode(v, \"$ok\")"
-                let bind = if ok == "Unit" then "_" else "v"
-                lines.add("        match $call {")
-                lines.add("            Ok($bind) -> Ok(script.ScriptValue.ok($okv))")
-                lines.add("            Err(e) -> Ok(script.ScriptValue.err(script.ScriptValue.text(\"\$e\")))")
-                lines.add("        }")
-            } else {
-                lines.add("        Ok(types.encode($call, \"${m.ret}\"))")
-            }
-            lines.add("    }")
         }
         lines.add("    return api")
         out.append("\n// Generated from `@ScriptApi` on `$traitName` (chapter 31.3).\n${vis}fun ${apiName}ScriptApi<T: $traitName>(impl: T): script.ScriptApi {\n${lines.join("\n")}\n}\n")

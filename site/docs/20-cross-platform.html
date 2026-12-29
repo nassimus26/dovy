@@ -155,6 +155,7 @@
 <tr><td><code>riscv32imac-none</code></td><td>RISC-V microcontrollers such as SiFive's FE310</td><td>🔄 Runs in QEMU, from a <code>dovy</code> built with its runtime</td></tr>
 <tr><td><code>riscv32imc-none</code></td><td>The ESP32-C3, with no operating system</td><td>🔄 Runs in its maker's version of QEMU, from a <code>dovy</code> built with its runtime</td></tr>
 </table></div>
+<p><code>crypto</code> works on both WebAssembly targets, and TLS under WASI, where a program has sockets. A program that uses either grows by about 330 KB compressed.</p>
 </details>
 <h2 id="building-for-another-platform">Building for another platform</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy build --release                          # for this machine

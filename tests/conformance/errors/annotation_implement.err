@@ -1,0 +1,33 @@
+error: an RPC method must return a `Result`
+  --> annotation_implement.dovy:24:9
+   |
+24 |     fun total(): Int
+   |         ^^^^^
+error: `implement` gives a body to methods, and `currency` is a property: make it a method
+  --> annotation_implement.dovy:25:9
+   |
+25 |     get currency: String
+   |         ^^^^^^^^
+error: the block gives no code for `a`: end it with `quote { ... }`
+  --> annotation_implement.dovy:30:26
+   |
+30 |         target.implement { method -> method.name }
+   |                          ^^^^^^^^^^^^^^^^^^^^^^^^^
+error: `implement` takes `fields = quote { ... }`, `component = true` and a block
+  --> annotation_implement.dovy:41:26
+   |
+41 |         target.implement(component = "yes") { method -> quote { 1 } }
+   |                          ^^^^^^^^^^^^^^^^^
+error: `Missing` is not an annotation
+  --> annotation_implement.dovy:54:16
+   |
+54 |             if m.annotation<Missing>() != null { m.error("never") }
+   |                ^^^^^^^^^^^^^^^^^^^^^^^
+error: expected `Int`, found `String`
+  --> annotation_implement.dovy:69:1
+   |
+69 | @Text
+   | ^^^^^
+   |
+help: in the code `@Text` generates for `Number`, which `dovy expand` shows
+error: could not compile `annotation_implement`: 6 errors

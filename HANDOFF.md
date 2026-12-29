@@ -2348,23 +2348,55 @@ that compares their dumps.
      (release.yml, build-musl.sh; 24 Dec); 0.5.0's binaries do not.
      26 Dec: `wasm32-wasi` is the same runtime built for wasip2 but
      importing WASI preview 1 (`wasi.rs`, `host.rs` `mod system`), one
-     stack, waits nested (`nest` in `fiber.rs`); test `--test wasi`,
-     run by Node (`tests/web/wasi.mjs`); dovyc's is `--test
-     selfhost_wasm`. `std/browser` is the page's JavaScript (`page()` in
+     stack that a fiber leaves where it waits: `turns.rs` and
+     `turns.dovy`, the same pass, rewrite the linked program of one with
+     tasks, and write the five functions of `wasi.rs` whose names begin
+     with `dovy_wasi_` (a new one that must not wait inside goes in their
+     lists, as `dovy_wasi_end`). Inside a callback of C or Rust a wait is
+     nested (`nest` in `fiber.rs`). Test `--test wasi`, run by Node
+     (`tests/web/wasi.mjs`); dovyc's is `--test selfhost_wasm`. `std/browser` is the page's JavaScript (`page()` in
      `loader.js`; an operation's number is its place in the table there
      and a constant in `browser.dovy`). `--prerender` runs the native
      program with DOVY_PRERENDER. On main since 27 Dec, both rows
      tested (`--test web --test wasi --test selfhost_wasm`, `dovy test` in
-     `ui/shell-web`). On WASI a task that never ends starves the one below
-     it on the stack, and `lazy_let` (many tasks waiting for one that
-     sleeps) fails with the message about turns: neither is in the list of
-     `wasi.rs`. The same crate serves the boards: `host.rs` and `board.rs`
+     `ui/shell-web`). The same crate serves the boards: `host.rs` and `board.rs`
      must offer the same functions (`SLEEPS`, `sleep_until`, `alarm`); no
      thumb target is installed on the Mac, so CI alone builds that one. A text
      field of the page holds the program's text and caret (`told`, `sync`
      in `host.js`, `fieldState` in `web.dovy`): iOS's accents delete and
-     type again, so emptying it loses letters. Left: typed bindings, `import js`,
-     components, taking turns on WASI, traces, C libraries, workers.
+     type again, so emptying it loses letters. On WASI,
+     `turns.rs`/`turns.dovy` rewrite a program with tasks so that fibers
+     leave the stack; `main` runs 64 KB below what the loop between turns
+     uses. Components: `compiler/src/driver/wit*.dovy` is the one
+     implementation; `dovy` builds it as a tool into `~/.dovy/tools/wit-HASH`
+     at the first use (`witimport.rs`), so a change of those files needs a
+     new `dovy`. The tests need `wasmtime` and `wasm-tools` in `PATH`. `std/workers`:
+     blocks compiled as the cluster's remote tasks (`check/remote.*`), run by
+     `serve` in `loader.js`, whose copy for dovyc is
+     `compiler/src/driver/web/loader.js`. `crypto` on wasm:
+     `crates/dovy_cli/build/wasm.rs` compiles AWS-LC's portable C with the
+     headers and the shim of `crates/dovy_runtime_web/crypto`, so a release
+     needs a clang that writes WebAssembly on the machine that builds
+     `dovy` (Apple's does not: Homebrew's `llvm`); without one the build
+     warns, and that `dovy` has no `crypto` on wasm.
+     `import java` (15.5): `compiler/src/driver/JavaBind.java` is the one
+     implementation, embedded by both compilers and compiled by the JDK into
+     `~/.dovy/tools/javabind-HASH`; it resolves Maven, reads classes, writes
+     the bindings over `std/javabridge` and the Java half of the bridge, and
+     builds what a program runs with (`lib/java/NAME/`). `javaimport.rs` and
+     `javaimport.dovy` only ask it (lines `WORD<tab>VALUE`). Runtime part:
+     `java.rs`. Tests: `java_import.rs` (JDK 24 or newer, `DOVY_JAVA_HOME`; the
+     Native Image one with `--ignored` and a GraalVM). GraalVM's and
+     Temurin's archives and checksums are at the top of both `javaimport`s.
+     `packages/wasm` hosts components over Wasmtime's static C library
+     (`[c-dependencies]` with `build = "none"`). Its callbacks run on the
+     guest's stack, which must end at a multiple of 8 MB (`newStack`), since
+     compiled code tells from the low bits how much stack is left. The C
+     API's own async WASI needs a tokio runtime and aborts, so
+     `src/system.dovy` is WASI. `rust_eh_personality` in the runtime is weak
+     because that library brings its own. A function given to another
+     component calls nothing outside once `wit.keep` ran (no clock, so no
+     poll). Test: `--test wasm_host`, `dovy test` in the package.
      Known not to pass on wasm: `catch_failure` (the trace has only the
      raise's place), `float_math` (no `lgamma`), `fs_lock` (no files). Was: one renderer interface (front: batching,
      damage, layers, atlas, caches; back end: begin frame, upload, draw
@@ -3168,32 +3200,61 @@ that compares their dumps.
    on Linux, `sandbox_init` profile on macOS, untested there; libc dep);
    diagnostics read from a stderr file instead of spawning `dovy check`;
    `DOVY_SCRIPT_UNCONFINED` for debugging; op `confinement` for the test.
-   Disk cache: dovy_mir types derive serde, `Program::to_bytes/from_bytes`
-   (postcard); `ScriptHost(diskCache = dir)` -> `dovy script-worker --cache
-   DIR` (Landlock write grant); key = FNV-1a of build identity (version +
-   exe size + mtime), name, source, api, apis, allow; 150 ms -> 5 ms.
-   In-process interpreter (first piece of the real stage 2):
-   crates/dovy_cli/src/script_fast.rs turns host-callable functions whose
-   MIR is only Int/Bool locals, Bin/Neg on 64-bit signed ints (And/Or/Xor/
-   comparisons on I8 too), Goto/Branch/Return/Trap and Func calls into a
-   register code sent as `"fast"` in the compile reply; std/script/fast.dovy
-   runs it in the host (flat code/meta lists, one `inout` register list for
-   all frames; a struct copy or a local `let code = p.code` per call cost
-   20-40% on calls, measured). `ScriptHost(inProcess = true)` default,
+   Disk cache (`ScriptHost(diskCache = dir)`): the host keeps the worker's
+   answer in `HASH.code` (full.dovy, `keptAnswer`), 0.3 ms to load and no
+   worker; the worker keeps `HASH.mir` (`dovy script-worker --cache DIR`,
+   Landlock write grant) only when a call needed it (`"keep":true`).
+   Values cross in parts, not as JSON (crossing.dovy): Dovy code written per
+   type into the API's source, whose `__dovySend*`/`__dovyTake*` functions
+   the machine has as its own (`CARRIERS`); `__dovyInside()` is false in the
+   worker, which takes the JSON path beside it. script_inline.rs `used`
+   leaves out what a script cannot reach.
+   Pages: hosting/serve/src/speed.dovy moves a page whose run takes 20 ms
+   to the full engine, and back when it is not faster.
+   In-process interpreter: crates/dovy_cli/src/script_inline.rs (prelude
+   functions written out, small values in registers) and script_machine.rs
+   turn the whole MIR into a register code sent as `"machine"` in the
+   compile reply; std/script/machine.dovy runs it in the host on a memory of
+   its own with checked offsets. The operations' numbers, the runtime
+   functions' and the headers are the two files' agreement: a change takes a
+   new VERSION; numbers under 64 are the hot ones (LLVM splits the jump
+   table there). What it lacks stops the call (`MachineStop.Remote`), which
+   starts again in the worker with the host's answers given again.
+   `ScriptHost(inProcess = true)` default,
    `script.runsInProcess(name)`. Bench (bench/script, `fast` column):
-   loop 1.0x, while 0.7x, calls 1.5x CPython 3.13. Tests run/script_typed,
-   script_plugin, script_cache, script_fast (each call both ways). Traits as
-   handles: blocked on the language (`any Trait` is not shareable; `shared
-   trait` is "not compiled yet"), noted in spec 31.3. Roadmap: Scripts 60%
+   loop and while 0.1x, calls 0.5x, lists 0.6x, maps 1.0x CPython 3.13.
+   `bench/script/targets.py` checks every target of 31.9 (known misses in
+   its MISSED). VERSION is 2 (NEXT, NEXTI: a counting loop's step, test and
+   jump in one; REMI, DIVI: by a positive constant). A removed map entry
+   keeps its key in place: the short ways to a map's entry must look at
+   `holes` first. std/script/digests.dovy: md5, sha1, sha256 and the
+   secure bytes, so that no program with scripts links aws-lc. Tests run/script_typed,
+   script_plugin, script_cache, script_fast, script_machine, script_crossing (each call both ways). Handles
+   (31.3): an `@ScriptApi` trait another one names. The objects are in
+   `RunState.handles`, which one fiber uses, so no `shared trait` is needed;
+   a handle is a record with the field `__handle`, its functions are the
+   API's `Folder.files` (`Folder__files` in the full engine's source).
+   Roadmap: Scripts 60%
    -> 70% (Phase 7 figure not recomputed, stays 21%); site/index.html not
    touched.
-   Left, in order: the in-process interpreter for the rest of the MIR
-   (f64 first, then strings/lists/maps/records as runtime values, then host
-   calls), so lists/maps stop going to the worker; then the Dovy-written
-   front end in the host (load under 20 ms with no worker; the compiler in
-   `compiler/` would have to be linkable as a package); traits as handles
-   once `shared trait` exists, `@Adapts`, editor support for script
-   folders, `dovy build --script`. Old list: stage 2 (compiler front end + MIR interpreter, `@ScriptApi`,
+   The Dovy-written front end in the host was measured and left out:
+   about 16 MB of code, 190 ms for a 200-line script (the prelude's
+   declarations take most of it; checking again in a kept `Session` still
+   takes 250 ms, and leaving out what a script does not name keeps half the
+   prelude). It would take a prelude checked ahead of time.
+   First load of a script (29 Dec): the Rust worker checks only the library
+   functions a script reaches (dovy_hir check/reached.rs, REACHED_ONLY);
+   what the compiler itself calls by name is listed there. A body read by
+   another pass goes through `Hir::body_of` or `Hir::func`, which tell when
+   it was left out: then, and for a script with an error, the whole check
+   runs. A new pass that reads `funcs[i].body` of one function must use
+   `body_of`. `script_suite.rs` compares both checks. The 20 ms are for 0.7:
+   three quarters of the 35 ms left are collect.rs over the prelude.
+   Left: the WebAssembly component of `dovy build --script` (waits for
+   the `wasm` module of 23.5). Built scripts: std/script/built.dovy holds the
+   worker's answer with hashes of the API; `dovy build --script`
+   (script_folder.rs `build`) runs a small generated program that calls
+   `host.build`. Old list: stage 2 (compiler front end + MIR interpreter, `@ScriptApi`,
    tasks, network grants, `Isolation.Process`, disk cache, editor support)
    and the speed target (12-18 Dec: vm.dovy fuses local/Int ops, compare+jump,
    `x op= y`, methods on locals, compiles lambdas, fast calls; vs CPython
@@ -3221,7 +3282,7 @@ that compares their dumps.
    there after a full-engine run on the live site and removes it when that
    run fails, so `./deploy.sh` is safe at any time. The worker is
    `dovy-script-worker` (crates/dovy_worker: `dovy`'s script_worker.rs,
-   script_fast.rs, confine.rs, diag.rs and stdlib.rs by `#[path]`, with a
+   script_machine.rs, script_inline.rs, confine.rs, diag.rs and stdlib.rs by `#[path]`, with a
    front end for one script; change `frontend` there when main.rs's
    check_and_lower changes what a script's check does), uploaded as
    `cgi-bin/dovy-script-worker` (denied to the web) only when it is
@@ -3300,10 +3361,8 @@ that compares their dumps.
    over one batch run, tried only in one process; publishing the packages
    in the index.
    Paused by the owner on 27 December at 10:20, for the language upgrade.
-   Open, nobody on it: `ConcurrentMap` as an open-addressed table with 16
-   stripes (local branch `claude/concurrent-map-table`, not timed: reads
-   within 1.3 times a plain `Map` is the target, not met so far); context
-   switches under 50 ns; `mir(instance)`; in Dovy-DB, plain indexes on
+   (`ConcurrentMap` and context switches: item 25, "Speed of collections".)
+   Open, nobody on it: `mir(instance)`; in Dovy-DB, plain indexes on
    several columns and queries inside `from`; an index through `pgvector`
    for `packages/vector`; the repository traits of 24.6 over `kv`,
    `vector`, `graph` and `timeseries`.
@@ -4110,7 +4169,19 @@ that compares their dumps.
      from traces: the runtime reads a block's type there. Same in dovyc.
    - Tool: `tools/monitor` -> `dovy-monitor`, run by `dovy monitor` and
      `dovy profile` (and dovyc's) from beside the program, or
-     `DOVY_MONITOR`; release archives of macOS and Linux, not the deb/rpm.
+     `DOVY_MONITOR`; in the release archives, not the deb/rpm.
+   - Windows (29 Dec): `diag_windows.rs` (the program listens by itself on
+     `%LOCALAPPDATA%\dovy\PID.sock` after half a second) and
+     `stacks_windows.rs` (a carrier is suspended, its registers and stack
+     copied, the copy unwound with the system's tables). `heap` walks in the
+     program itself while the carriers stand still, so nothing it calls may
+     take a lock: not the scheduler's, nor one of the C library (`_msize` does). A program
+     that ends stops all looks first (`no_more_looks`): the system ends the
+     other threads, and one ended while it had `main` stand left it so. Dev
+     builds have no unwind tables there, so a crash is reported by the
+     vectored handler (`trace::search_ends`). Under Wine 9 there is no
+     `AF_UNIX`, and it cannot unwind a crash in Dovy code: prove those with a
+     `windows-x64` probe.
      Test `cargo test -p dovy_cli --test monitor`.
    - `profile wall` is the tool's own (it asks `stacks` again and again);
      `waits` also records `carrier` (ready to running) and `holder`.
@@ -4716,8 +4787,8 @@ that compares their dumps.
    repeat). Front face is COUNTER_CLOCKWISE (the VS flips y, so the image
    is not mirrored). Vulkan matches the reference within 1 level on lavapipe.
    `DOVY_UI_GPU_SCENES=0` falls back to pictures. ui/metal, d3d12 and web
-   draw `sceneImage` as a picture (GpuFrame.canDrawScenes false): a Metal
-   scene pipeline is for the Mac lane. Viewport3D emits Op.Scene on GPU
+   drew `sceneImage` as a picture (GpuFrame.canDrawScenes false) until then.
+   Viewport3D emits Op.Scene on GPU
    windows (points still painter-sorted squares).
    TEXTURES (item 2, done): `Material.baseColorTexture: Texture(name,
    image?)` (std `image.Image`), `textures.dovy` (withTextureFiles: unique
@@ -4738,28 +4809,22 @@ that compares their dumps.
    (`SceneEnvironment`, SceneLight.position/range) and scene.frag; scene
    records are 160 floats (88 env params, 96 rotation, 112 irradiance),
    env levels placed in the pictures texture. GPU limit 8 lights.
-   Left: the viewport on a Mac (Metal) and Windows.
-   METAL / D3D12 SCENE PIPELINE (not started: needs a Mac, then a Windows
-   machine; no machine was attached to the cloud session, and an untested
-   GPU pipeline was not put on main). Today both draw `sceneImage(...)`
-   as a picture (GpuFrame.canDrawScenes false), which is correct but CPU
-   bound. Plan, mirroring ui/vulkan/src/scene.dovy: port
-   shaders/scene.vert|frag to MSL (then HLSL) unchanged in maths; same
-   per-frame records (scene 160 floats, mesh 64; float 48 of a mesh =
-   the environment background triangle); vertex buffers cached by
-   `buffersKey`; an offscreen RGBA8 + Depth32Float target at 2x, opaque
-   pipeline (depth write, LESS_EQUAL) then translucent (no write), CCW
-   front faces, no culling (fragment discards back faces when asked);
-   blit linear into box ∩ clip, then resume the main pass. Test as
-   ui/vulkan/src/scene_test.dovy does: the crossing scene, textures and
-   environment against `Image.drawing` (<=0.1% channels off by >3),
-   then set canDrawScenes true for that back end.
+   METAL / D3D12 SCENE PIPELINES (done, 29 Dec): `ui/metal/src/scene.dovy`
+   and `ui/d3d12/src/scene.dovy`, mirroring ui/vulkan's, from the same
+   records (`ui/core/src/scenerecords.dovy`). The shader is written once in
+   GLSL; `ui/vulkan/shaders/port_scene.py` writes the MSL and HLSL from it
+   into the `.in` templates: run it after a change of scene.frag. Only the
+   web still draws `sceneImage(...)`. Tests: `scene_test.dovy` of each and
+   `3d/ui/src/gpu_test.dovy`, which draws the viewport on every renderer of
+   the system. A missing device passes with a note; `DOVY_UI_NEED_GPU=1`
+   makes it a failure (use it in a GitHub probe: windows-x64 has WARP,
+   macos-arm64 a paravirtual Metal device; two probes of one branch cancel
+   each other).
    BACKGROUND (done): `RenderOptions.showEnvironment` /
    `Scene3D.showEnvironment` draw the environment's level 0 where nothing
-   is covered. Vulkan draws it as a fullscreen triangle first
+   is covered. The GPUs draw it as a fullscreen triangle first
    (`BACKGROUND` SceneMesh, mesh record float 48 = 1, depth 1.0, view
-   direction from the projection's p0/p5/p8/p9); Metal/D3D12 get it
-   through `sceneImage`.
+   direction from the projection's p0/p5/p8/p9).
    SCENES (item 4, done): dovy3d `scene.dovy` (Scene, Node, Instance,
    Animation, Channel with Linear/Step/CubicSpline; `at(i, t, looping)`
    poses). gltf.dovy writer is now `GltfWriter` (meshes, nodes,
@@ -5499,6 +5564,42 @@ review, and two of its findings were withdrawn). State:
   `site/llms-full.txt`): that needs
   `DOVY_BLESS=1 cargo test -p dovy_cli --test tutorials`, a build of the
   compiler, which is not run on the owner's Mac. A cloud lane does it.
+
+25. **Speed of collections, tasks and rebuilds** (cloud thread, 29 Dec; roadmap
+    rows "Performance in depth" and 7.7).
+    - `Set` and `Map`: the index is an open table of the elements' places
+      beside a short piece of their hash (`prelude.dovy`). `Map.insert`,
+      `remove` and `removeAt` own what they are given (`lower.rs`,
+      `lower.dovy`), so an object that closes or a `hash()` that fails in the
+      middle leaves the map whole: `given_away`, `moved_together` and
+      `map_hash_fails` hold that.
+    - A remainder whose left operand is known not to be negative is `urem`
+      (`remainder` in `crates/dovy_codegen_llvm` and `codegen/function.dovy`):
+      it brought `List` level with C. `Set` stays at 1.28x
+      of GCC's program and about 1.45x of Clang's, which the gate uses: each removal marks
+      two tables and checks that the buffers are its own.
+    - The scheduler (`fiber.rs`): a fiber that parks with nothing else to run
+      first leaves its stack for the worker's idle fiber. When a worker slept
+      on the parked fiber's own stack, whoever woke it could not take it
+      along, and one run in fifteen of a channel ping-pong was ten times
+      slower. The epochs' `membarrier` is asked for before the second thread
+      starts (`epoch::prepare`): asked for later, it stops the thread for
+      milliseconds.
+    - `bench/gate.sh BEFORE AFTER` times two compilers on one machine, which
+      need not be quiet or the same each time. What looks slower is timed
+      again, then once more built in one part (`DOVY_UNITS=1`): the place of
+      the code in the program alone changes a time by up to 13%; `.github/workflows/gates.yml`
+      runs it for each push to `main` that touches the compiler, the runtime
+      or `std`. Machines kept only for the gates need the owner's hardware.
+    - A build does not keep the MIR of each function: 21 says what was
+      measured. What is left to gain in a rebuild is in `effects::held`,
+      `lambdas::ends` and `lockorder::edges`, which still read all functions
+      once.
+    - Direct3D 12 on a machine without a graphics card (WARP): its own shader
+      compiler crashes when several devices draw at once, so the tests of
+      `ui/d3d12` run there with `--jobs 1`.
+    - Two files of `selfhost_*` tests at once build into the same
+      `compiler/target/dev`: a link that fails there passes alone.
 
 ## Deploying dovy.cc
 

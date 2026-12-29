@@ -1,0 +1,17 @@
+other 0
+other 1
+other 2
+waited true
+random 12
+args [one, two] [one, two]
+env true b
+dir d true
+error NoEntry
+wall true
+write true one
+two
+
+append true [one, two, three, ]
+list [a.txt, sub]
+info nothing: permission denied
+list []

@@ -122,7 +122,7 @@ fun cAddEntry(root: String, tomlPath: String, text: String, a: AddRequest, offli
     return Ok("Added c $key, $from\n  use      $used")
 }
 
-fun cWrite(path: String, text: String): Result<Unit, String> = match fs.writeText(path, text) {
+internal fun cWrite(path: String, text: String): Result<Unit, String> = match fs.writeText(path, text) {
     Ok(_) -> Ok(Unit)
     Err(e) -> Err("cannot write dovy.toml: ${e.message}")
 }

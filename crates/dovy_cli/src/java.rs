@@ -562,6 +562,8 @@ pub struct JavaLib {
     /// The targets whose native libraries the jar carries besides this
     /// machine's.
     pub targets: Vec<String>,
+    /// What `[package]` and `[lib.java]` say of the library, for its pom.
+    pub about: crate::maven::About,
 }
 
 /// The first release whose classes call through the Foreign Function and
@@ -570,7 +572,12 @@ pub const FFM_RELEASE: u32 = 22;
 
 /// The glue of a Java library (a file of the root package) and its Java
 /// sources.
-pub fn add_glue(unit: &mut Unit, config: &dovy_pkg::manifest::JavaConfig, version: &str) -> Result<JavaLib, String> {
+pub fn add_glue(
+    unit: &mut Unit,
+    manifest: &dovy_pkg::manifest::Manifest,
+    config: &dovy_pkg::manifest::JavaConfig,
+    version: &str,
+) -> Result<JavaLib, String> {
     let lib = unit.name.clone();
     let own: Vec<&crate::project::File> =
         unit.files.iter().zip(&unit.file_scope).filter(|(f, s)| **s == 0 && !f.generated).map(|(f, _)| f).collect();
@@ -606,6 +613,7 @@ pub fn add_glue(unit: &mut Unit, config: &dovy_pkg::manifest::JavaConfig, versio
         sources,
         jni: glue_c,
         targets: config.targets.clone(),
+        about: crate::maven::about(manifest),
     })
 }
 
@@ -1913,11 +1921,15 @@ pub fn tool(bin: &Path, name: &str) -> PathBuf {
 /// The `pom.xml` of the jar.
 fn pom(lib: &JavaLib, name: &str) -> String {
     format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<project xmlns=\"http://maven.apache.org/POM/4.0.0\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xsi:schemaLocation=\"http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd\">\n  <modelVersion>4.0.0</modelVersion>\n  <groupId>{}</groupId>\n  <artifactId>{}</artifactId>\n  <version>{}</version>\n  <packaging>jar</packaging>\n  <name>{name}</name>\n  <description>The Dovy library {name}, called through {}.</description>\n  <properties>\n    <maven.compiler.release>{}</maven.compiler.release>\n  </properties>\n</project>\n",
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<project xmlns=\"http://maven.apache.org/POM/4.0.0\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xsi:schemaLocation=\"http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd\">\n  <modelVersion>4.0.0</modelVersion>\n  <groupId>{}</groupId>\n  <artifactId>{}</artifactId>\n  <version>{}</version>\n  <packaging>jar</packaging>\n  <name>{name}</name>\n  <description>{}</description>\n{}  <properties>\n    <maven.compiler.release>{}</maven.compiler.release>\n  </properties>\n</project>\n",
         lib.group,
         lib.artifact,
         lib.version,
-        if lib.jni.is_some() { "JNI" } else { "the Foreign Function and Memory API" },
+        lib.about.description.clone().unwrap_or_else(|| format!(
+            "The Dovy library {name}, called through {}.",
+            if lib.jni.is_some() { "JNI" } else { "the Foreign Function and Memory API" }
+        )),
+        lib.about.elements,
         lib.release
     )
 }

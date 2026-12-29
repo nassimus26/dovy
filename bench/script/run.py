@@ -8,7 +8,7 @@ cargo after a change to std/script) and `python3.13` installed:
     python3 run.py [--full]
 
 `fast` is the full engine with its in-process interpreter (31.10), which
-runs the `Int` and `Bool` functions in the host's process; `--full` adds
+runs scripts in the host's process; `--full` adds
 the full engine with every call in its worker.
 
 Prints, per program, CPython's time for `bench(n)` and each engine's, and
@@ -64,4 +64,5 @@ def main():
             cells.append(f"{load:.1f} ms, {call:.1f} ms, {work / pms:.1f}x")
         print(f"| {name} | {n} | {pms:.1f} ms | " + " | ".join(cells) + " |")
 
-main()
+if __name__ == "__main__":
+    main()

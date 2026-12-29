@@ -47,6 +47,12 @@ impl Parse {
         &self.text
     }
 
+    /// `text`, this file changed, parsed as this one was: as a file, or as
+    /// a snippet.
+    pub fn again(&self, text: &str) -> Parse {
+        if self.snippet { parse_snippet(text) } else { parse(text) }
+    }
+
     pub fn syntax(&self) -> SyntaxNode {
         SyntaxNode::new_root(self.green.clone())
     }
@@ -261,6 +267,68 @@ pub fn parse_all(files: &[(&str, bool)]) -> Vec<Parse> {
         }
     });
     out.into_iter().map(|p| p.expect("every file is parsed")).collect()
+}
+
+/// `text`, a long source file, in up to `n` pieces to parse apart, on as
+/// many threads, for [`joined`] to put together: each begins a declaration
+/// after the closed brace and the empty line that end the one before.
+pub fn pieces(text: &str, n: usize) -> Vec<&str> {
+    const END: &str = "\n}\n\n";
+    let mut out = Vec::new();
+    let mut rest = text;
+    for left in (2..=n).rev() {
+        let mut at = rest.len() / left;
+        while !rest.is_char_boundary(at) {
+            at += 1;
+        }
+        let Some(end) = rest[at..]
+            .match_indices(END)
+            .map(|(i, _)| at + i + END.len())
+            .find(|i| !rest[*i..].starts_with(char::is_whitespace))
+        else {
+            break;
+        };
+        let (piece, after) = rest.split_at(end);
+        out.push(piece);
+        rest = after;
+    }
+    out.push(rest);
+    out
+}
+
+/// What [`parse`] gives for `text` from its [`pieces`], parsed.
+pub fn joined(text: &str, pieces: &[Parse]) -> Parse {
+    // An error may be of the place where a piece was cut.
+    if pieces.iter().any(|p| !p.errors.is_empty()) {
+        return parse(text);
+    }
+    let children: Vec<_> = pieces
+        .iter()
+        .flat_map(|p| p.green.children())
+        .map(|c| match c {
+            NodeOrToken::Node(n) => NodeOrToken::Node(n.to_owned()),
+            NodeOrToken::Token(t) => NodeOrToken::Token(t.to_owned()),
+        })
+        .collect();
+    let green = GreenNode::new(SyntaxKind::SOURCE_FILE.into(), children);
+    Parse { green, errors: Vec::new(), text: text.into(), snippet: false }
+}
+
+/// Goes through the nodes (without a text) and the tokens of `node`, in
+/// the order of the text, much faster than by [`SyntaxNode`]s, which know
+/// their place in the file and what is around them.
+pub fn walk(node: &SyntaxNode, see: &mut dyn FnMut(SyntaxKind, Option<&str>)) {
+    fn go(node: &rowan::GreenNodeData, see: &mut dyn FnMut(SyntaxKind, Option<&str>)) {
+        let kind = <syntax_kind::DovyLanguage as rowan::Language>::kind_from_raw;
+        see(kind(node.kind()), None);
+        for c in node.children() {
+            match c {
+                NodeOrToken::Node(n) => go(n, see),
+                NodeOrToken::Token(t) => see(kind(t.kind()), Some(t.text())),
+            }
+        }
+    }
+    go(node.green(), see);
 }
 
 fn parse_with(text: &str, entry: fn(&mut Parser<'_>)) -> Parse {

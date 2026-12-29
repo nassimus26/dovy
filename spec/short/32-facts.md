@@ -91,7 +91,6 @@ There is no proof language to learn, and nothing that depends on luck or on a ti
 ## 32.16
 
 - **Works today:** `where` on types, `requires` and `ensures`, conditions that call your own function, named facts, `dovy check --facts`, and the warning about a test whose answer is known.
-- **Not yet:** in a `requires` or an `ensures`, the fields of the object a method is called on.
 
 ## 32.17
 

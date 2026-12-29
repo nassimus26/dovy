@@ -5,15 +5,23 @@
 // whatever device there is (vkd3d on lavapipe, under Wine, in the cloud):
 // the Vulkan back end's tests (ui/vulkan), the same display lists and the
 // same bounds. Off Windows, or without a device, the tests say so and pass.
+// Where Windows draws in software (WARP, as on a virtual machine), run them
+// with `dovy test --jobs 1`: its shader compiler crashes now and then when
+// several devices draw at once.
 
 
+import os
 import ui.{Color, Op, Rect, Image, Icons, Weight, Window, Screen, Column, Row, Text, Avatar, LazyColumn, Modifier, View, byRole, Role, displayList, dp}
 
-// The device, or null with a note when there is none.
+// The device, or null with a note when there is none, which is a failure
+// where `DOVY_UI_NEED_GPU=1` says that there is one.
 fun gpuOrSkip(): Gpu? {
     return match Gpu.open() {
         Ok(g)  -> g
         Err(e) -> {
+            if os.env("DOVY_UI_NEED_GPU") == "1" {
+                fail("no Direct3D 12 device: ${e.show()}")
+            }
             print("no Direct3D 12 device (${e.show()}): GPU test skipped")
             null
         }

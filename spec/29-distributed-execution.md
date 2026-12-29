@@ -52,7 +52,7 @@ identity = "certs/node.pem"                  # mutual TLS is required outside `d
 | `cluster.members` | A `Signal<Set<Node>>` ([28.8](28-collections-and-streams.md#288-push-based-streams-events-state-and-subscriptions)) that changes when a node joins, leaves or is declared lost |
 | `cluster.any`, `cluster.least(load)`, `cluster.owner(key)` | Placement choices: any live node, the least loaded, or the node that owns a key by consistent hashing |
 
-**Membership** uses a gossip protocol with indirect probing (SWIM): each node probes a few others, a node that misses its probes is first suspected and then declared lost, and the declaration reaches every member in a time logarithmic in the size of the cluster. A node declared lost is never readmitted under the same identity; if it was only partitioned away, it rejoins as a new node, so no member ever sees the same node die and come back.
+**Membership** uses a gossip protocol with indirect probing (SWIM): each node probes a few others, a node that misses its probes is first suspected and then declared lost, and the declaration reaches every member in a time logarithmic in the size of the cluster. A node declared lost that was only slow, frozen or partitioned away comes back as the same member, without a restart: the members ask the lost ones again, less and less often, and a node that learns it was held for lost refutes it with a new incarnation. What was settled by the loss stays settled: its leases and remote tasks are over, its channels are closed, and the sharded objects it held start anew. Two kinds of node never come back: one that left, and one whose place another node took meanwhile (`cluster.settlePlaces`). A process that starts again is always a new member.
 
 **Transport.** Nodes on one host talk through shared memory, other nodes through QUIC or TCP with TLS 1.3 and mutual authentication by certificate. Messages to one node share one connection, with separate streams so that a large transfer does not delay small messages.
 
@@ -61,7 +61,7 @@ identity = "certs/node.pem"                  # mutual TLS is required outside `d
 Done:
 
 - `cluster.join(ClusterConfig)` gives a `Cluster` handle. Closing it leaves the cluster.
-- Membership by SWIM: probes, indirect probes, suspicion, refutation and announced leaves. `nodes(label)` and `stateOf(node)` read it.
+- Membership by SWIM: probes, indirect probes, suspicion, refutation, announced leaves and the return of a node that was only away. `nodes(label)` and `stateOf(node)` read it.
 - Named entry points: `handle(name) { request -> ... }` serves one, `call(node, name, payload, limit)` calls it.
 - Typed entry points: `Endpoint<A, R>(name)`, served with `cluster.serve` and called with `cluster.request`, their values in the binary format of 29.3.
 - Errors are `RemoteError`: `NodeLost`, `Unreachable`, `TimedOut`, `Gone`, `Failed` or `Incompatible`.

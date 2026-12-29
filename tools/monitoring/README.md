@@ -15,3 +15,10 @@ under Prometheus' standard `process_*` names and `dovy_*` names (spec 20.10,
   a growing heap, full or refusing memory budgets, backlogged run queues,
   blocking calls waiting for an I/O thread, lock contention, open files and
   restarts.
+- `dovy-runtime-alerts.test.yml`: the unit tests of those rules
+  (`promtool test rules dovy-runtime-alerts.test.yml`).
+
+`crates/dovy_cli/tests/monitoring.rs` runs a program with a real Prometheus,
+Grafana and OpenTelemetry collector in Docker: every rule loads and is
+healthy, every query of the dashboard answers through Grafana, and the
+collector takes the profiles.

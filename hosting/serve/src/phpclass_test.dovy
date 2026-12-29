@@ -1,0 +1,364 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Sites written with PHP classes, converted and run: what each page shows
+// is what PHP 8 shows for the same files.
+import fs
+import os
+
+fun site(name: String, files: List<(String, String)>): String {
+    let dir = tempSite(name)
+    for (path, text) in files {
+        let slash = path.lastIndexOf("/")
+        if slash != null {
+            _ = fs.createDir(fs.join(dir, path.__slice(0, slash.byte)), parents = true)
+        }
+        _ = fs.writeText(fs.join(dir, path), text)
+    }
+    return dir
+}
+
+// What the converted page shows; the full engine runs it, where there is one.
+fun shown(dir: String, query: String = ""): String? {
+    if os.env("DOVY_SCRIPT_WORKER") == null {
+        return null
+    }
+    let s = Site.open(dir, SiteConfig(time = 5s)).ok() ?? fail("open")
+    return bodyOf(s.handle(PageRequest("GET", "/index.php", query)))
+}
+
+test "interfaces, abstract classes, traits and enums" {
+    let dir = site("php-shop", [
+        ("index.php", """
+        <?php
+        require_once 'lib/Cart.php';
+        use Shop\\Cart;
+        use Shop\\Book;
+        use Shop\\Mug;
+        \$cart = new Cart();
+        \$book = new Book('Dovy', 30, 400);
+        \$book->tag('new')->tag('code');
+        \$book->sell(3);
+        \$cart->add(\$book)->add(new Mug('Blue', 5.0), 2);
+        \$names = array_map(fn(\$i) => \$i->name(), \$cart->sorted());
+        \$title = \$_GET['title'] ?? 'Shop';
+        \$status = Status::tryFrom('sent');
+        ?>
+        <h1><?= htmlspecialchars(\$title) ?></h1>
+        <?php foreach (\$cart->sorted() as \$n => \$item): ?>
+        <li><?= \$n ?>: <?= \$item ?> <?= number_format(\$item->price(), 2) ?><?php if (\$item instanceof Book): ?> (book)<?php endif; ?></li>
+        <?php endforeach; ?>
+        <p><?= implode(', ', \$names) ?> <?= implode('/', \$book->tags()) ?> <?= \$book->sold() ?></p>
+        <p>Total <?= number_format(\$cart->total(), 2) ?>, <?= \$cart->status->label() ?></p>
+        <?php if (\$cart->last) { echo "<p>Last: {\$cart->last->name()}</p>"; } ?>
+        """),
+        ("lib/Cart.php", """
+        <?php
+        namespace Shop;
+        require_once __DIR__ . '/Product.php';
+
+        class Cart {
+            /** @var Item[] */
+            private array \$items = [];
+            private \$counts = [];
+            public ?Item \$last = null;
+            public Status \$status = Status::Open;
+
+            public function add(Item \$item, int \$n = 1): self {
+                \$this->items[] = \$item;
+                \$this->counts[\$item->name()] = \$n;
+                \$this->last = \$item;
+                return \$this;
+            }
+            public function total(): float {
+                \$sum = 0.0;
+                foreach (\$this->items as \$item) {
+                    \$sum += \$item->price() * \$this->counts[\$item->name()];
+                }
+                return \$sum;
+            }
+            /** @return Item[] */
+            public function sorted(): array {
+                \$copy = \$this->items;
+                usort(\$copy, fn(\$a, \$b) => \$a->price() <=> \$b->price());
+                return \$copy;
+            }
+            public function isEmpty(): bool { return count(\$this->items) === 0; }
+        }
+        """),
+        ("lib/Product.php", """
+        <?php
+        namespace Shop;
+
+        interface Priced {
+            public function price(): float;
+        }
+
+        /** Where an order stands. */
+        enum Status: string {
+            case Open = 'open';
+            case Sent = 'sent';
+            const START = self::Open;
+            public function label(): string {
+                return match (\$this) {
+                    Status::Open => 'being prepared',
+                    self::Sent => 'on its way',
+                };
+            }
+        }
+
+        trait Named {
+            protected string \$name = 'none';
+            public function name(): string { return \$this->name; }
+            public function rename(string \$name): void { \$this->name = \$name; }
+        }
+
+        /** A thing the shop sells. */
+        abstract class Item implements Priced {
+            use Named;
+            const VAT = 0.2;
+            public static function vat(): float { return self::VAT; }
+            public function __construct(string \$name, protected float \$net) {
+                \$this->name = \$name;
+            }
+            abstract public function kind(): string;
+            public function price(): float { return \$this->net * (1 + self::VAT); }
+            public function __toString(): string { return \$this->kind() . ' ' . \$this->name; }
+        }
+
+        class Book extends Item {
+            private \$tags = [];
+            private int \$sold = 0;
+            public function __construct(\$name, float \$net, private readonly int \$pages = 100) {
+                parent::__construct(\$name, \$net);
+                if (\$pages > 300) {
+                    \$this->tags[] = 'long';
+                }
+            }
+            public function kind(): string { return 'book'; }
+            public function price(): float { return parent::price() - 1; }
+            public function tag(string \$t): static { \$this->tags[] = \$t; return \$this; }
+            public function tags(): array { return \$this->tags; }
+            public function sell(int \$n = 1) { \$this->sold += \$n; \$this->sold++; }
+            public function sold() { return \$this->sold; }
+        }
+
+        class Mug extends Item {
+            public function kind(): string { return 'mug'; }
+        }
+        """),
+    ])
+    let report = convertPhpTree(dir).ok() ?? fail("convert")
+    assert report.written.sorted() == ["index.dhtml", "lib/Cart.dovy", "lib/Product.dovy"]
+    assert report.notes == []
+    let product = fs.readText(fs.join(dir, "lib/Product.dovy")).ok() ?? ""
+    assert product.contains(
+        "open class Item(protected var name_: String, protected var net: f64): Priced, Show {",
+    )
+    assert product.contains(
+        "class Book(newName: String, net: f64, pages: Int = 100): Item(newName, net) {",
+    )
+    assert product.contains(
+        "    pub override fun price(): f64 {\n        return super.price() - 1.0\n",
+    )
+    let page = shown(dir, "title=A%26B")
+    assert page == null or page == "<h1>A&amp;B</h1>\n<li>0: mug Blue 6.00</li>\n<li>1: book Dovy 35.00 (book)</li>\n<p>Blue, Dovy long/new/code 4</p>\n<p>Total 47.00, being prepared</p>\n<p>Last: Blue</p>"
+    _ = fs.removeAll(dir)
+}
+
+test "types from comments and use, static properties, rows" {
+    let dir = site("php-blog", [
+        ("index.php", """
+        <?php
+        spl_autoload_register(function (\$class) {
+            require __DIR__ . '/src/' . str_replace('\\\\', '/', \$class) . '.php';
+        });
+        use App\\Blog;
+        use App\\Model\\Post;
+        use App\\Model\\Author;
+
+        \$ada = new Author('ada', email: 'ada@example.org');
+        \$ada->promote();
+        \$blog = new Blog();
+        \$rows = [
+            ['id' => '1', 'title' => ' First steps in a new language ', 'published' => '1'],
+            ['id' => '2', 'title' => 'Second', 'published' => '1'],
+            ['id' => '3', 'title' => 'Draft', 'published' => ''],
+        ];
+        foreach (\$rows as \$row) {
+            \$blog->add(Post::fromRow(\$row));
+        }
+        \$own = new Post(9, 'By Ada', \$ada);
+        \$own->addComment('bob', 'Nice <b>one</b>');
+        \$blog->add(\$own);
+        \$found = \$blog->find(1);
+        ?>
+        <h1><?= count(\$blog->recent()) ?> of <?= \$blog->count() ?>, <?= \$blog->size(count(\$rows)) ?></h1>
+        <ul>
+        <?php foreach (\$blog->recent() as \$post) { ?>
+          <li><?= htmlspecialchars(\$post->summary()) ?></li>
+        <?php } ?>
+        </ul>
+        <?php foreach (\$own->comments() as \$c): ?>
+        <p><?= htmlspecialchars(\$c['who']) ?>: <?= htmlspecialchars(\$c['text']) ?></p>
+        <?php endforeach ?>
+        <p><?= \$own->author()?->name() ?> <?= \$ada->email() ?> <?= \$ada->roleName() ?> <?= \$ada->isAdmin() ? 'yes' : 'no' ?></p>
+        <?php if (\$found !== null && !\$found->author()): ?><p><?= \$found->title ?>, no author</p><?php endif ?>
+        <?php echo Author::class, ' ', sprintf('%05.1f', 3.14159); ?>
+        """),
+        ("src/Blog.php", """
+        <?php
+        namespace App;
+
+        use App\\Model\\{Post, Author};
+
+        class Blog implements \\Countable
+        {
+            /** @var array<int, Post> */
+            private \$posts = [];
+            private \$byAuthor = [];
+
+            public function add(Post \$post)
+            {
+                \$this->posts[\$post->id] = \$post;
+                if (\$post->author()) {
+                    \$this->byAuthor[\$post->author()->name()][] = \$post->getTitle();
+                }
+                return \$this;
+            }
+
+            public function find(int \$id): ?Post
+            {
+                return \$this->posts[\$id] ?? null;
+            }
+
+            public function count(): int { return count(\$this->posts); }
+
+            /** @return Post[] */
+            public function recent(callable \$keep = null): array
+            {
+                \$all = array_filter(\$this->posts, function (\$p) { return \$p->isPublished(); });
+                usort(\$all, function (\$a, \$b) { return \$b->id <=> \$a->id; });
+                return \$all;
+            }
+
+            public function size(int \$n): string
+            {
+                return match (true) {
+                    \$n < 2 => 'small',
+                    \$n < 10, \$n === 11 => 'medium',
+                    default => 'large',
+                };
+            }
+        }
+        """),
+        ("src/Model/Author.php", """
+        <?php
+        namespace App\\Model;
+
+        class Author
+        {
+            const ROLE_ADMIN = 'admin';
+            const ROLES = ['admin' => 'Administrator', 'user' => 'Member'];
+
+            private string \$role = 'user';
+
+            public function __construct(private string \$name, private ?string \$email = null) {}
+
+            public function name(): string { return ucfirst(\$this->name); }
+            public function email(): string { return \$this->email ?? 'none'; }
+            public function promote(): void { \$this->role = self::ROLE_ADMIN; }
+            public function isAdmin(): bool { return \$this->role === self::ROLE_ADMIN; }
+            public function roleName(): string { return self::ROLES[\$this->role] ?? '?'; }
+        }
+        """),
+        ("src/Model/Post.php", """
+        <?php
+        declare(strict_types=1);
+        namespace App\\Model;
+
+        use App\\Model\\Author;
+
+        final class Post
+        {
+            private static \$count = 0;
+            public \$id;
+            public \$title;
+            private ?Author \$author = null;
+            private array \$comments = array();
+            protected \$published = false;
+
+            /**
+             * @param int \$id
+             * @param string \$title The title shown.
+             */
+            public function __construct(\$id, \$title, Author \$author = null)
+            {
+                \$this->id = \$id;
+                \$this->title = trim(\$title);
+                \$this->author = \$author;
+                self::\$count++;
+            }
+
+            public static function fromRow(array \$row): self
+            {
+                \$p = new self((int) \$row['id'], \$row['title']);
+                \$p->published = (bool) \$row['published'];
+                return \$p;
+            }
+
+            public function getTitle()
+            {
+                return \$this->title;
+            }
+
+            public function setTitle(string \$title): static
+            {
+                if (\$title === '') {
+                    throw new \\InvalidArgumentException('A post needs a title');
+                }
+                \$this->title = \$title;
+                return \$this;
+            }
+
+            public function addComment(string \$who, string \$text)
+            {
+                \$this->comments[] = ['who' => \$who, 'text' => \$text];
+            }
+
+            public function comments() { return \$this->comments; }
+
+            public function author(): ?Author { return \$this->author; }
+
+            public function isPublished(): bool { return \$this->published; }
+
+            public function summary(int \$max = 20): string
+            {
+                \$words = explode(' ', \$this->title);
+                \$out = '';
+                foreach (\$words as \$w) {
+                    if (strlen(\$out) + strlen(\$w) > \$max) {
+                        break;
+                    }
+                    \$out .= (\$out ? ' ' : '') . \$w;
+                }
+                return \$out;
+            }
+
+            public function __get(\$name) { return null; }
+        }
+        """),
+    ])
+    let report = convertPhpTree(dir).ok() ?? fail("convert")
+    // The callable nobody passes, the exception and the magic method.
+    assert report.notes.count == 3
+    let blog = fs.readText(fs.join(dir, "src/Blog.dovy")).ok() ?? ""
+    assert blog.contains("var posts: Map<Int, Post> = [:]")
+    assert blog.contains("var byAuthor: Map<String, List<String>> = [:]")
+    let post = fs.readText(fs.join(dir, "src/Model/Post.dovy")).ok() ?? ""
+    assert post.contains("Post.statics.setCount(Post.statics.count + 1)")
+    assert post.contains("pub static fun fromRow(row: Map<String, json.JsonValue>): Post {")
+    let page = shown(dir)
+    assert page == null or page == "<h1>2 of 4, medium</h1>\n<ul>\n  <li>Second</li>\n  <li>First steps in a new</li>\n</ul>\n<p>bob: Nice &lt;b&gt;one&lt;/b&gt;</p>\n<p>Ada ada@example.org Administrator yes</p>\n<p>First steps in a new language, no author</p>Author 003.1"
+    _ = fs.removeAll(dir)
+}

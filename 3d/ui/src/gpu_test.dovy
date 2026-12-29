@@ -1,61 +1,116 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// The viewport's 3D scene (`Op.Scene`) drawn by a GPU renderer: Vulkan (lavapipe in
-// the cloud) against the reference rasterizer. Without a Vulkan device the
-// test says so and passes.
+// The viewport's 3D scene (`Op.Scene`) drawn by the GPU renderers of
+// Dovy-UI, Vulkan (lavapipe in the cloud), Metal on a Mac and Direct3D 12 on
+// Windows, against the reference rasterizer. A renderer without a device is
+// left out, and with none the tests say so and pass, unless
+// `DOVY_UI_NEED_GPU=1` says that there is one.
 
-import ui.{render, state, Modifier, Dp, Image, displayList}
-import uivulkan.{Gpu, Target, Renderer}
-import dovy3d.{sphere, Rgba, Material, RenderOptions, Environment, Light, Vec3}
+import ui.{render, state, Modifier, Dp, Image, Op, displayList}
+import uivulkan
+import uimetal
+import uid3d12
+import dovy3d.{sphere, Rgba, Material, Mesh, RenderOptions, Environment, Light, Vec3}
 import image
+import os
 
-test "the viewport's scene on Vulkan is the reference rasterizer's, depth buffer and all" {
-    let gpu = match Gpu.open() {
-        Ok(g) -> g
-        Err(e) -> {
-            print("no Vulkan device (${e.show()}): GPU test skipped")
-            return Ok(())
-        }
-    }
-    let m = sphere(1, 24, 12).withMaterial(Material(baseColor = Rgba(220, 170, 60), metallic = 1, roughness = 0.35))
-    let screen = render(width = 160, height = 120) {
-        let cam = state(OrbitCamera.framing(m))
-        Viewport3D(m, cam, label = "Sphere", modifier = Modifier.size(Dp(160), Dp(120)))
-    }
-    // What a GPU-drawn window's frame holds: a scene, not a picture.
-    screen.window.gpuDrawn = true
-    screen.resize(160, 120)
-    screen.frame()
-    let ops = screen.window.displayList()
-    let r = Renderer.open(gpu).ok() ?? fail("no renderer")
-    let t = Target.open(gpu, 160, 120).ok() ?? fail("no target")
+const WIDTH: Int = 160
+const HEIGHT: Int = 120
+
+fun onVulkan(ops: List<Op>): Image? {
+    let gpu = uivulkan.Gpu.open().ok() ?? return null
+    let r = uivulkan.Renderer.open(gpu).ok() ?? fail("no renderer")
+    let t = uivulkan.Target.open(gpu, WIDTH, HEIGHT).ok() ?? fail("no target")
     r.draw(t, ops, 1).ok() ?? fail("draw failed")
-    let onGpu = t.read().ok() ?? fail("read failed")
-    let reference = Image.drawing(160, 120, ops)
-    let a = onGpu.rgba()
-    let b = reference.rgba()
-    var worst = 0
-    var differ = 0
-    var i = 0
-    while i < a.count {
-        for k in 0..<4 {
-            let d = Int(a[i + k]) - Int(b[i + k])
-            let ad = if d < 0 then -d else d
-            worst = max(worst, ad)
-            if ad > 2 {
-                differ += 1
-            }
-        }
-        i += 4
-    }
-    // Each pixel is four samples: on the silhouette, where many thin
-    // triangles meet at the pole, a sample exactly on an edge may fall to
-    // the other side (a quarter of the pixel's contrast).
-    assert differ <= a.count / 1000 and worst <= 80, "$differ channels differ by more than 2 (largest $worst)"
+    let drawn = t.read().ok() ?? fail("read failed")
     t.close()
     r.close()
     gpu.close()
+    return drawn
+}
+
+fun onMetal(ops: List<Op>): Image? {
+    let gpu = uimetal.Gpu.open().ok() ?? return null
+    let r = uimetal.Renderer.open(gpu).ok() ?? fail("no renderer")
+    let t = uimetal.Target.open(gpu, WIDTH, HEIGHT).ok() ?? fail("no target")
+    r.draw(t, ops, 1).ok() ?? fail("draw failed")
+    let drawn = t.read()
+    t.close()
+    r.close()
+    gpu.close()
+    return drawn
+}
+
+fun onDirect3D(ops: List<Op>): Image? {
+    let gpu = uid3d12.Gpu.open().ok() ?? return null
+    let r = uid3d12.Renderer.open(gpu).ok() ?? fail("no renderer")
+    let t = uid3d12.Target.open(gpu, WIDTH, HEIGHT).ok() ?? fail("no target")
+    r.draw(t, ops, 1).ok() ?? fail("draw failed")
+    let drawn = t.read().ok() ?? fail("read failed")
+    t.close()
+    r.close()
+    gpu.close()
+    return drawn
+}
+
+// What a GPU-drawn window's frame holds: a scene, not a picture.
+fun viewed(m: Mesh, options: RenderOptions): List<Op> {
+    let w = f32(WIDTH)
+    let h = f32(HEIGHT)
+    let screen = render(width = w, height = h) {
+        let cam = state(OrbitCamera.framing(m))
+        Viewport3D(m, cam, label = "Sphere", options = options, modifier = Modifier.size(Dp(w), Dp(h)))
+    }
+    screen.window.gpuDrawn = true
+    screen.resize(w, h)
+    screen.frame()
+    return screen.window.displayList()
+}
+
+// What each renderer of this system draws, null where it finds no device.
+fun pictures(ops: List<Op>): List<(String, Image?)> {
+    comptime if Target.os() == "windows" {
+        return [("Direct3D 12", onDirect3D(ops))]
+    } else {
+        return [("Vulkan", onVulkan(ops)), ("Metal", onMetal(ops))]
+    }
+}
+
+// Fails unless each GPU's picture is the reference's: at most one channel in
+// `among` differs by more than `by`, and none by more than `most`.
+fun check(ops: List<Op>, by: Int, among: Int, most: Int = 255) {
+    let b = Image.drawing(WIDTH, HEIGHT, ops).rgba()
+    var devices = 0
+    for (name, drawn) in pictures(ops) {
+        let a = (drawn ?? continue).rgba()
+        devices += 1
+        assert(a.count == b.count)
+        var worst = 0
+        var differ = 0
+        for i in 0..<a.count {
+            let d = max(Int(a[i]), Int(b[i])) - min(Int(a[i]), Int(b[i]))
+            worst = max(worst, d)
+            if d > by {
+                differ += 1
+            }
+        }
+        assert differ <= a.count / among and worst <= most, "$name: $differ channels differ by more than $by (largest $worst)"
+    }
+    if devices == 0 {
+        if os.env("DOVY_UI_NEED_GPU") == "1" {
+            fail("no graphics device")
+        }
+        print("no graphics device: GPU test skipped")
+    }
+}
+
+test "the viewport's scene on the GPU is the reference rasterizer's, depth buffer and all" {
+    let m = sphere(1, 24, 12).withMaterial(Material(baseColor = Rgba(220, 170, 60), metallic = 1, roughness = 0.35))
+    // Each pixel is four samples: on the silhouette, where many thin
+    // triangles meet at the pole, a sample exactly on an edge may fall to
+    // the other side (a quarter of the pixel's contrast).
+    check(viewed(m, RenderOptions()), by = 2, among = 1000, most = 80)
 }
 
 // A sky for image-based lighting: blue above, brown below, a sun.
@@ -72,95 +127,19 @@ fun skyPicture(): image.Image {
     return image.Image(64, 32, 3, data)
 }
 
-test "the viewport's scene with an environment and a point light on Vulkan is the reference rasterizer's" {
-    let gpu = match Gpu.open() {
-        Ok(g) -> g
-        Err(e) -> {
-            print("no Vulkan device (${e.show()}): GPU test skipped")
-            return Ok(())
-        }
-    }
-    let m = sphere(1, 32, 16).withMaterial(Material(baseColor = Rgba(200, 200, 210), metallic = 0.6, roughness = 0.35))
-    let opts = RenderOptions(environment = Environment.of(skyPicture()), lights = [Light.point(Vec3(1.5, 1.5, 1.5), intensity = 3)])
-    let screen = render(width = 160, height = 120) {
-        let cam = state(OrbitCamera.framing(m))
-        Viewport3D(m, cam, label = "Sphere", options = opts, modifier = Modifier.size(Dp(160), Dp(120)))
-    }
-    screen.window.gpuDrawn = true
-    screen.resize(160, 120)
-    screen.frame()
-    let ops = screen.window.displayList()
-    let r = Renderer.open(gpu).ok() ?? fail("no renderer")
-    let t = Target.open(gpu, 160, 120).ok() ?? fail("no target")
-    r.draw(t, ops, 1).ok() ?? fail("draw failed")
-    let onGpu = t.read().ok() ?? fail("read failed")
-    let reference = Image.drawing(160, 120, ops)
-    let a = onGpu.rgba()
-    let b = reference.rgba()
-    var worst = 0
-    var differ = 0
-    var i = 0
-    while i < a.count {
-        for k in 0..<4 {
-            let d = Int(a[i + k]) - Int(b[i + k])
-            let ad = if d < 0 then -d else d
-            worst = max(worst, ad)
-            if ad > 3 {
-                differ += 1
-            }
-        }
-        i += 4
-    }
-    assert differ <= a.count / 500, "$differ channels differ by more than 3 (largest $worst)"
-    t.close()
-    r.close()
-    gpu.close()
+fun lit(background: Bool): RenderOptions =
+    RenderOptions(environment = Environment.of(skyPicture()), lights = [Light.point(Vec3(1.5, 1.5, 1.5), intensity = 3)], showEnvironment = background)
+
+fun steel(): Mesh = sphere(1, 32, 16).withMaterial(Material(baseColor = Rgba(200, 200, 210), metallic = 0.6, roughness = 0.35))
+
+test "the viewport's scene with an environment and a point light on the GPU is the reference rasterizer's" {
+    check(viewed(steel(), lit(false)), by = 3, among = 500)
 }
 
-test "the environment as the background on Vulkan is the reference rasterizer's" {
-    let gpu = match Gpu.open() {
-        Ok(g) -> g
-        Err(e) -> {
-            print("no Vulkan device (${e.show()}): GPU test skipped")
-            return Ok(())
-        }
-    }
-    let m = sphere(1, 32, 16).withMaterial(Material(baseColor = Rgba(200, 200, 210), metallic = 0.6, roughness = 0.35))
-    let opts = RenderOptions(environment = Environment.of(skyPicture()), lights = [Light.point(Vec3(1.5, 1.5, 1.5), intensity = 3)], showEnvironment = true)
-    let screen = render(width = 160, height = 120) {
-        let cam = state(OrbitCamera.framing(m))
-        Viewport3D(m, cam, label = "Sphere", options = opts, modifier = Modifier.size(Dp(160), Dp(120)))
-    }
-    screen.window.gpuDrawn = true
-    screen.resize(160, 120)
-    screen.frame()
-    let ops = screen.window.displayList()
-    let r = Renderer.open(gpu).ok() ?? fail("no renderer")
-    let t = Target.open(gpu, 160, 120).ok() ?? fail("no target")
-    r.draw(t, ops, 1).ok() ?? fail("draw failed")
-    let onGpu = t.read().ok() ?? fail("read failed")
-    let reference = Image.drawing(160, 120, ops)
+test "the environment as the background on the GPU is the reference rasterizer's" {
+    let ops = viewed(steel(), lit(true))
     // The corner shows the surroundings, not the background colour.
-    let c = reference.rgba()
-    assert not (c[0] == u8(250) and c[1] == u8(250) and c[2] == u8(250)), "the corner is the background colour"
-    let a = onGpu.rgba()
-    let b = reference.rgba()
-    var worst = 0
-    var differ = 0
-    var i = 0
-    while i < a.count {
-        for k in 0..<4 {
-            let d = Int(a[i + k]) - Int(b[i + k])
-            let ad = if d < 0 then -d else d
-            worst = max(worst, ad)
-            if ad > 3 {
-                differ += 1
-            }
-        }
-        i += 4
-    }
-    assert differ <= a.count / 500, "$differ channels differ by more than 3 (largest $worst)"
-    t.close()
-    r.close()
-    gpu.close()
+    let c = Image.drawing(WIDTH, HEIGHT, ops).rgba()
+    assert not (c[0] == 250 and c[1] == 250 and c[2] == 250), "the corner is the background colour"
+    check(ops, by = 3, among = 500)
 }

@@ -2664,7 +2664,7 @@ impl Flow<'_, '_> {
                 each.extend(self.read(l, ty));
             }
             let each = self.parted(&c, each);
-            if !c.calls.is_empty() && !c.ensures {
+            if !c.calls.is_empty() && !c.ensures && !self.ck.cx.hir.called.contains(&pledge.func) {
                 self.pledged_opaque(&c, pledge, each);
                 continue;
             }

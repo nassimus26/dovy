@@ -292,10 +292,13 @@ pub shared class StreamServer(internal listener: TcpListener?, internal broker: 
     // to another of its live voters, as Kafka's controlled shutdown moves
     // leadership off a broker before it stops: clients then find the new
     // leaders at once instead of waiting for an election. Waits until the
-    // node leads nothing or `timeout` passes; the groups still led.
+    // node leads nothing that another could take, or `timeout` passes; the
+    // number of groups still led that another could. Nodes that stop at
+    // the same moment do not hand their groups to each other.
     pub fun drain(timeout: Duration = 30s): Int {
         let link = broker.link() ?? return 0
         let deadline = monotonicMs() + timeout.nanos / 1000000
+        link.tellStop()
         while true {
             var led = List<(Int, List<Int>)>()
             if link.leads(META_GROUP) {
@@ -308,14 +311,16 @@ pub shared class StreamServer(internal listener: TcpListener?, internal broker: 
                     }
                 }
             }
-            if led.isEmpty or monotonicMs() > deadline {
-                return led.count
-            }
+            var left = 0
             for (group, voters) in led {
-                let others = voters.filter({ n -> n != link.id and not link.isGone(n) })
+                let others = voters.filter({ link.takesLeads(it) })
                 if not others.isEmpty {
                     link.service.transferLeader(group, others[group % others.count])
+                    left += 1
                 }
+            }
+            if left == 0 or monotonicMs() > deadline {
+                return left
             }
             sleep(300ms)
         }

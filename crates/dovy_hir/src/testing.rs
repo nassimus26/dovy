@@ -40,11 +40,36 @@ pub struct TestDecl {
     pub table: bool,
     /// A `bench` block (19.11), which only `dovy bench` runs.
     pub bench: bool,
+    /// A benchmark's parameters, each with its values (19.14).
+    pub params: Vec<BenchParam>,
+    /// `@Forks(n)`: how many processes of its own a benchmark runs in.
+    pub forks: Option<u32>,
+    /// `@Profile(cpu = true, memory = true, waits = true)`: which of the
+    /// three are recorded while the test runs (19.14).
+    pub profile: Option<[bool; 3]>,
     /// Annotations that are not understood, with why.
     pub problems: Vec<(TextRange, String)>,
 }
 
+/// `{ size: Int -> ... }` with `@Param("size", [100, 10_000])`: the name,
+/// and the values as they are written.
+#[derive(Debug, Clone)]
+pub struct BenchParam {
+    pub name: String,
+    pub values: Vec<String>,
+}
+
 impl TestDecl {
+    /// What each run of a benchmark gives its parameters: every value of
+    /// one with every value of the others, in the order written.
+    pub fn runs(&self) -> Vec<Vec<&str>> {
+        let mut out = vec![Vec::new()];
+        for p in &self.params {
+            out = out.iter().flat_map(|r| p.values.iter().map(|v| [r.as_slice(), &[v.as_str()]].concat())).collect();
+        }
+        out
+    }
+
     pub fn timeout(&self) -> i64 {
         self.timeout_nanos.unwrap_or(DEFAULT_TIMEOUT_NANOS)
     }
@@ -75,6 +100,23 @@ pub fn tests_kept(files: &[Parse]) -> Vec<TestDecl> {
     tests_in(kept.as_deref().unwrap_or(files))
 }
 
+const PROFILE: &str = "`@Profile` takes what to record: `@Profile(cpu = true, memory = true, waits = true)`";
+
+/// What `@Profile(memory = true)` records: the CPU unless it says no, and of
+/// memory and waits those it names.
+fn recorded(annotation: &SyntaxNode) -> Option<[bool; 3]> {
+    let mut kinds = [true, false, false];
+    if let Some(list) = annotation.children().find(|n| n.kind() == ARG_LIST) {
+        for arg in list.children().filter(|n| n.kind() == ARG) {
+            let text = arg.text().to_string();
+            let (name, value) = text.split_once('=')?;
+            let k = ["cpu", "memory", "waits"].iter().position(|k| *k == name.trim())?;
+            kinds[k] = value.trim().parse().ok()?;
+        }
+    }
+    kinds.contains(&true).then_some(kinds)
+}
+
 pub(crate) fn read(file: usize, decl: &SyntaxNode) -> TestDecl {
     let name = decl
         .children()
@@ -100,6 +142,9 @@ pub(crate) fn read(file: usize, decl: &SyntaxNode) -> TestDecl {
         tags: Vec::new(),
         table: decl.children_with_tokens().any(|e| e.kind() == FOR_KW),
         bench: decl.kind() == BENCH_DECL,
+        params: Vec::new(),
+        forks: None,
+        profile: None,
         problems: Vec::new(),
     };
     for a in decl.children().filter(|n| n.kind() == ANNOTATION) {
@@ -128,6 +173,31 @@ pub(crate) fn read(file: usize, decl: &SyntaxNode) -> TestDecl {
                 Some(n) if n > 0 => t.timeout_nanos = Some(n),
                 _ => t.problems.push((d.text_range(), "`@Timeout` takes a duration, such as `@Timeout(5s)`".into())),
             },
+            ("Param", [n, values]) if t.bench => match (string(n), literals(values)) {
+                (Some(name), Some(values)) if t.params.iter().all(|p| p.name != name) => {
+                    t.params.push(BenchParam { name, values });
+                }
+                (Some(name), Some(_)) => {
+                    t.problems.push((range, format!("`{name}` has its values already: write one `@Param` for it")));
+                }
+                _ => t.problems.push((range, PARAM.into())),
+            },
+            ("Param", _) if t.bench => t.problems.push((range, PARAM.into())),
+            ("Forks", [n]) if t.bench => match n.text().to_string().trim().parse::<u32>().ok() {
+                Some(n) if (1..=100).contains(&n) => t.forks = Some(n),
+                _ => t.problems.push((range, FORKS.into())),
+            },
+            ("Forks", _) if t.bench => t.problems.push((range, FORKS.into())),
+            ("Param" | "Forks", _) => t.problems.push((range, format!("`@{name}` is for benchmarks (`bench`)"))),
+            ("Profile", _) if t.bench => t.problems.push((
+                range,
+                "`@Profile` is for tests (`test`); `dovy bench` times a benchmark, which recording would slow down".into(),
+            )),
+            // Nothing else may run beside it: what is recorded is the program.
+            ("Profile", _) => match recorded(&a) {
+                Some(kinds) => (t.profile, t.serial) = (Some(kinds), true),
+                None => t.problems.push((range, PROFILE.into())),
+            },
             ("Ignore", _) => t.problems.push((range, "`@Ignore` takes a reason: `@Ignore(\"flaky on CI\")`".into())),
             ("Serial", _) => t.problems.push((range, "`@Serial` takes no arguments".into())),
             ("Softly", _) => t.problems.push((range, "`@Softly` takes no arguments".into())),
@@ -136,12 +206,76 @@ pub(crate) fn read(file: usize, decl: &SyntaxNode) -> TestDecl {
             (other, _) => t.problems.push((
                 range,
                 format!(
-                    "`@{other}` is not an annotation of tests; they take `@Ignore`, `@Serial`, `@Softly`, `@Tag`, `@Timeout` and `@When`"
+                    "`@{other}` is not an annotation of tests; they take `@Ignore`, `@Profile`, `@Serial`, `@Softly`, `@Tag`, `@Timeout` and `@When`"
                 ),
             )),
         }
     }
+    // Each parameter has its values, and in the order of the block.
+    let written = bench_params(decl);
+    for p in &t.params {
+        if !written.iter().any(|w| w.0 == p.name) {
+            let name = &p.name;
+            t.problems
+                .push((t.range, format!("`{name}` is no parameter of this benchmark: `{{ {name}: Type -> ... }}`")));
+        }
+    }
+    let mut ordered = Vec::new();
+    for (name, range, ty) in &written {
+        if ty.is_none() {
+            t.problems.push((*range, format!("a benchmark's parameter has its type written: `{name}: Int`")));
+        }
+        match t.params.iter().find(|p| p.name == *name) {
+            Some(p) => ordered.push(p.clone()),
+            None => {
+                let missing = format!("`{name}` has no values: write `@Param(\"{name}\", [...])` before the benchmark");
+                t.problems.push((*range, missing));
+            }
+        }
+    }
+    t.params = ordered;
     t
+}
+
+const PARAM: &str =
+    "`@Param` takes a parameter's name and its values, literals in a list: `@Param(\"size\", [100, 10_000])`";
+const FORKS: &str = "`@Forks` takes how many processes the benchmark runs in, from 1 to 100: `@Forks(3)`";
+
+/// The parameters of a benchmark's block: name, place and type.
+pub(crate) fn bench_params(decl: &SyntaxNode) -> Vec<(String, TextRange, Option<SyntaxNode>)> {
+    let list =
+        decl.children().find(|n| n.kind() == BLOCK).and_then(|b| b.children().find(|n| n.kind() == LAMBDA_PARAMS));
+    let Some(list) = list else { return Vec::new() };
+    let params = list.children().filter(|n| n.kind() == LAMBDA_PARAM);
+    params
+        .map(|p| {
+            let name = p.children().next().map(|n| n.text().to_string().trim().to_string()).unwrap_or_default();
+            (name, p.text_range(), crate::collect::written_type(&p))
+        })
+        .collect()
+}
+
+/// The texts of a list of literals; `None` when it is not one.
+fn literals(list: &SyntaxNode) -> Option<Vec<String>> {
+    if list.kind() != LIST_EXPR {
+        return None;
+    }
+    let mut out = Vec::new();
+    for n in list.children() {
+        let text = n.text().to_string().trim().to_string();
+        let known = match n.kind() {
+            STRING_LIT => ast::StringLit::cast(n).and_then(|s| s.value()).is_some(),
+            LITERAL => true,
+            // `-1`.
+            PREFIX_EXPR => text.starts_with('-') && n.children().all(|c| c.kind() == LITERAL),
+            _ => false,
+        };
+        if !known {
+            return None;
+        }
+        out.push(text);
+    }
+    (!out.is_empty()).then_some(out)
 }
 
 /// A duration literal (`250ms`, `5s`, `2min`) in nanoseconds.

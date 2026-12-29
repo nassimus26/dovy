@@ -155,6 +155,12 @@ pub fn replaced(graph: &Graph) -> Result<bool, String> {
                 ));
             }
             (Some(_), None) => {
+                if let Some(library) = dovy_hir::native::offered(&py_name(&d.name)) {
+                    return Err(format!(
+                        "Python dependency `{}`: `native = \"{library}\"` is how Dovy's own library is asked for",
+                        d.name
+                    ));
+                }
                 return Err(format!("Python dependency `{}`: no library of Dovy's own replaces it yet", d.name));
             }
             (Some(n), Some(own)) if n != "only" && n != own.library => {
@@ -183,8 +189,13 @@ pub fn native_choices(graph: &Graph, i: usize) -> Vec<String> {
     let mut out = p.manifest.native_choices();
     for d in &p.manifest.python_dependencies {
         let Some(library) = &d.native else { continue };
-        let Some((key, at)) = p.deps.iter().find(|(k, _)| k == library) else { continue };
         let name = py_name(&d.name);
+        let Some((key, at)) = p.deps.iter().find(|(k, _)| k == library) else {
+            if dovy_hir::native::offered(&name) == Some(library) {
+                out.push(format!("{name}={library}"));
+            }
+            continue;
+        };
         if let Some(g) = graph.packages[*at].manifest.provides.iter().find(|g| g.package == name) {
             let facade = if g.facade.is_empty() { key.clone() } else { format!("{key}.{}", g.facade) };
             out.push(format!("{name}={key}:{}:{facade}", g.module));
@@ -534,6 +545,10 @@ pub fn add(root: &Path, a: &AddPython, offline: bool) -> Result<String, String> 
             .find(|(_, at)| graph.packages[*at].manifest.provides.iter().any(|g| g.package == py_name(name)));
         if let Some((key, _)) = found {
             offered = format!("\n  native   `native = \"{key}\"` on its line takes {key}, which replaces it");
+        } else if let Some(library) = dovy_hir::native::offered(&py_name(name)) {
+            offered = format!(
+                "\n  native   `native = \"{library}\"` on its line takes `{library}`, Dovy's own library, under its names"
+            );
         }
     }
     let a = &a;
@@ -1211,7 +1226,7 @@ fn uv(
 /// Unpack uv's archive for Windows, a `.zip`, into `dir`, with the `tar`
 /// that Windows carries, which reads them: not one of the `PATH`, as Git's
 /// does not.
-fn unzip(url: &str, bytes: &[u8], dir: &Path) -> Result<(), String> {
+pub fn unzip(url: &str, bytes: &[u8], dir: &Path) -> Result<(), String> {
     let ctx = |e: String| format!("cannot unpack {url}: {e}");
     let part = dir.with_extension(format!("part{}", std::process::id()));
     std::fs::create_dir_all(&part).map_err(|e| ctx(e.to_string()))?;

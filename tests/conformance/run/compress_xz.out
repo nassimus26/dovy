@@ -1,0 +1,8 @@
+3494 true
+shortshort
+3494
+Err(CompressError(detail=the data unpacks to more than 3493 bytes))
+Err(CompressError(detail=the .xz data uses a filter other than LZMA2))
+Err(CompressError(detail=not .xz data))
+Err(CompressError(detail=the .xz data is cut short))
+0 changes missed

@@ -601,7 +601,15 @@ fn build_one(
     let _ = std::fs::remove_dir_all(&dir);
     let src = dir.join("src");
     let work = dir.join("build");
-    fetch(&src).map_err(|e| format!("C dependency `{}`: {e}", d.key))?;
+    let fetched = |to: &Path| fetch(to).map_err(|e| format!("C dependency `{}`: {e}", d.key));
+    // An archive that holds the library built, for this target.
+    if d.build.as_deref() == Some("none") {
+        eprintln!("   Unpacking C library {} ({})", d.key, crate::targets::name_of(&tc.triple));
+        fetched(&prefix)?;
+        std::fs::write(dir.join("built"), commit).map_err(|e| format!("cannot write the cache: {e}"))?;
+        return Ok(prefix);
+    }
+    fetched(&src)?;
     let url = match &d.source {
         CSource::Git { url, .. } | CSource::Archive { url, .. } => url.as_str(),
         _ => "",

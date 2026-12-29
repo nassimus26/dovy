@@ -1,0 +1,444 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What the converter from PHP knows of a site's classes, interfaces,
+// traits and enums (`php.dovy` writes them in Dovy): the members of each,
+// read from the words of its file, and the types PHP writes or its
+// `/** @param int[] $xs */` comments say.
+
+// One member: `kind` is `prop`, `fun`, `const` or `case`. `type` is the
+// type as PHP writes it (the result of a function), `doc` the comment
+// before it. `at` is the word its value starts at (-1: none), or the
+// parenthesis of a function's parameters; `body` the brace of its body.
+internal value PhpMember(
+    internal kind: String,
+    internal name: String,
+    internal vis: String = "public",
+    internal isStatic: Bool = false,
+    internal isReadonly: Bool = false,
+    internal type: String = "",
+    internal doc: String = "",
+    internal at: Int = -1,
+    internal body: Int = -1,
+    internal params: List<PhpParam> = [],
+    internal line: Int = 0,
+    // The words the numbers above count, those of the member's file.
+    internal toks: List<Tok> = [],
+)
+
+// A parameter: `vis` is set for one that declares a property too.
+internal value PhpParam(
+    internal name: String,
+    internal type: String = "",
+    internal at: Int = -1,
+    internal vis: String = "",
+    internal isReadonly: Bool = false,
+    internal byRef: Bool = false,
+    internal variadic: Bool = false,
+)
+
+// A class, an interface, a trait or an enum. `end` is the word after it.
+pub value PhpClass(
+    pub name: String,
+    internal kind: String,
+    internal parent: String = "",
+    internal traits: List<String> = [],
+    internal uses: List<String> = [],
+    internal members: List<PhpMember> = [],
+    internal file: String = "",
+    internal doc: String = "",
+    internal line: Int = 0,
+    internal end: Int = 0,
+)
+
+internal fun lastName(name: String): String {
+    let cut = name.lastIndexOf("\\") ?? return name
+    return name.__slice(cut.byte + 1, name.byteCount)
+}
+
+internal const CLASS_WORDS: List<String> = ["class", "interface", "trait", "enum"]
+
+// The classes a file declares.
+pub fun phpClasses(src: String, file: String): List<PhpClass> = classesIn(lexPhp(src), file)
+
+internal fun classesIn(toks: List<Tok>, file: String): List<PhpClass> {
+    var out: List<PhpClass> = []
+    var i = 0
+    var doc = ""
+    while i < toks.count {
+        let t = toks[i]
+        if t.kind == K_COMMENT {
+            doc = t.text
+        } else if t.kind == K_ID and CLASS_WORDS.contains(t.text.lower()) and i + 1 < toks.count and toks[i + 1].kind == K_ID and not (i > 0 and toks[i - 1].kind == K_OP and toks[i - 1].text == "::") {
+            let c = classAt(toks, i, file, doc)
+            out.add(c)
+            i = max(c.end, i + 1)
+            doc = ""
+            continue
+        } else if t.kind == K_OP and (t.text == ";" or t.text == "}") {
+            doc = ""
+        }
+        i += 1
+    }
+    return out
+}
+
+fun isOpAt(toks: List<Tok>, i: Int, text: String): Bool = i < toks.count and toks[i].kind == K_OP and toks[i].text == text
+
+fun isWordAt(toks: List<Tok>, i: Int, word: String): Bool = i < toks.count and toks[i].kind == K_ID and toks[i].text.lower() == word
+
+// The word that closes the bracket opened at `i`, or the last one.
+internal fun closingWord(toks: List<Tok>, i: Int): Int {
+    var depth = 0
+    var k = i
+    while k < toks.count {
+        let t = toks[k]
+        if t.kind == K_OP {
+            if t.text == "(" or t.text == "[" or t.text == "{" {
+                depth += 1
+            } else if t.text == ")" or t.text == "]" or t.text == "}" {
+                depth -= 1
+                if depth == 0 {
+                    return k
+                }
+            }
+        }
+        k += 1
+    }
+    return toks.count - 1
+}
+
+// The class whose word `class`, `interface`, `trait` or `enum` is at `at`.
+fun classAt(toks: List<Tok>, at: Int, file: String, doc: String): PhpClass {
+    let kind = toks[at].text.lower()
+    let name = toks[at + 1].text
+    var parent = ""
+    var traits: List<String> = []
+    var i = at + 2
+    // `extends A implements B, C`, `enum A: string`.
+    var into = ""
+    while i < toks.count and not isOpAt(toks, i, "{") and toks[i].kind != K_END {
+        let t = toks[i]
+        if t.kind == K_ID {
+            let w = t.text.lower()
+            if w == "extends" or w == "implements" {
+                into = w
+            } else if into == "extends" and kind == "class" {
+                parent = lastName(t.text)
+            } else if into != "" {
+                traits.add(lastName(t.text))
+            } else if kind == "enum" {
+                parent = w
+            }
+        }
+        i += 1
+    }
+    let end = closingWord(toks, i)
+    var members: List<PhpMember> = []
+    var uses: List<String> = []
+    var comment = ""
+    i += 1
+    while i < end {
+        let t = toks[i]
+        if t.kind == K_COMMENT {
+            comment = if comment == "" { t.text } else { "$comment ${t.text}" }
+            i += 1
+            continue
+        }
+        if isWordAt(toks, i, "use") {
+            while i < end and not isOpAt(toks, i, ";") and not isOpAt(toks, i, "{") {
+                if toks[i].kind == K_ID and toks[i].text.lower() != "use" {
+                    uses.add(lastName(toks[i].text))
+                }
+                i += 1
+            }
+            if isOpAt(toks, i, "{") {
+                i = closingWord(toks, i)
+            }
+            i += 1
+            continue
+        }
+        if t.kind == K_OP and t.text == "#" and isOpAt(toks, i + 1, "[") {
+            i = closingWord(toks, i + 1) + 1
+            continue
+        }
+        let (m, next) = memberAt(toks, i, end, comment)
+        if m.name != "" {
+            members.add(m)
+        }
+        i = max(next, i + 1)
+        comment = ""
+    }
+    return PhpClass(name, kind, parent, traits, uses, members, file, doc, toks[at].line, end + 1)
+}
+
+// The member that starts at `at`, and the word after it.
+internal fun memberAt(toks: List<Tok>, at: Int, end: Int, doc: String): (PhpMember, Int) {
+    var i = at
+    var m = PhpMember("", "", doc = doc, toks = toks, line = toks[at].line)
+    while i < end and toks[i].kind == K_ID and ["public", "protected", "private", "static", "readonly", "abstract", "final", "var"].contains(toks[i].text.lower()) {
+        match toks[i].text.lower() {
+            "public" | "protected" | "private" -> {
+                m = m.copy(vis = toks[i].text.lower())
+            }
+            "static"                           -> {
+                m = m.copy(isStatic = true)
+            }
+            "readonly"                         -> {
+                m = m.copy(isReadonly = true)
+            }
+            else                               -> {}
+        }
+        i += 1
+    }
+    if isWordAt(toks, i, "function") {
+        i += 1
+        if isOpAt(toks, i, "&") {
+            i += 1
+        }
+        let name = toks[i].text
+        let open = i + 1
+        let shut = closingWord(toks, open)
+        let params = paramsAt(toks, open)
+        i = shut + 1
+        var type = ""
+        if isOpAt(toks, i, ":") {
+            i += 1
+            while i < end and not isOpAt(toks, i, "{") and not isOpAt(toks, i, ";") {
+                type = type + toks[i].text
+                i += 1
+            }
+        }
+        while i < end and not isOpAt(toks, i, "{") and not isOpAt(toks, i, ";") {
+            i += 1
+        }
+        let body = if isOpAt(toks, i, "{") { i } else { -1 }
+        let next = if body >= 0 { closingWord(toks, i) + 1 } else { i + 1 }
+        return (m.copy(kind = "fun", name = name, type = type, at = open, body = body, params = params), next)
+    }
+    let word = if toks[i].kind == K_ID { toks[i].text.lower() } else { "" }
+    var type = ""
+    if word == "const" or word == "case" {
+        i += 1
+        // `const string NAME = ...`: a type before the name.
+        while i + 1 < end and toks[i + 1].kind == K_ID {
+            type = type + toks[i].text
+            i += 1
+        }
+    } else {
+        while i < end and toks[i].kind != K_VAR and not isOpAt(toks, i, ";") {
+            type = type + toks[i].text
+            i += 1
+        }
+    }
+    if i >= end or not (toks[i].kind == K_VAR or word == "const" or word == "case") {
+        return (m, i + 1)
+    }
+    let name = toks[i].text
+    i += 1
+    let value = if isOpAt(toks, i, "=") { i + 1 } else { -1 }
+    while i < end and not isOpAt(toks, i, ";") {
+        if isOpAt(toks, i, "(") or isOpAt(toks, i, "[") {
+            i = closingWord(toks, i)
+        }
+        i += 1
+    }
+    return (m.copy(kind = if word == "const" or word == "case" { word } else { "prop" }, name = name, type = type, at = value), i + 1)
+}
+
+// The parameters between the parentheses that open at `at`.
+internal fun paramsAt(toks: List<Tok>, at: Int): List<PhpParam> {
+    let end = closingWord(toks, at)
+    var out: List<PhpParam> = []
+    var i = at + 1
+    while i < end {
+        var p = PhpParam("")
+        while i < end and toks[i].kind != K_VAR {
+            let t = toks[i]
+            if t.kind == K_ID and ["public", "protected", "private"].contains(t.text.lower()) {
+                p = p.copy(vis = t.text.lower())
+            } else if isWordAt(toks, i, "readonly") {
+                p = p.copy(isReadonly = true, vis = if p.vis == "" { "public" } else { p.vis })
+            } else if isOpAt(toks, i, "&") {
+                p = p.copy(byRef = true)
+            } else if isOpAt(toks, i, "...") {
+                p = p.copy(variadic = true)
+            } else if t.kind != K_COMMENT {
+                p = p.copy(type = p.type + t.text)
+            }
+            i += 1
+        }
+        if i >= end {
+            break
+        }
+        p = p.copy(name = toks[i].text)
+        i += 1
+        if isOpAt(toks, i, "=") {
+            p = p.copy(at = i + 1)
+        }
+        while i < end and not isOpAt(toks, i, ",") {
+            if isOpAt(toks, i, "(") or isOpAt(toks, i, "[") {
+                i = closingWord(toks, i)
+            }
+            i += 1
+        }
+        i += 1
+        out.add(p)
+    }
+    return out
+}
+
+// The type a `/** ... */` comment gives after `tag` (`@param`, `@var`,
+// `@return`), for the parameter `name` when there is one; "" for none.
+internal fun docType(doc: String, tag: String, name: String = ""): String {
+    let words = doc.split(" ").filter { it != "" }
+    for i in 0..<words.count {
+        if words[i] != tag or i + 1 >= words.count {
+            continue
+        }
+        // `array<string, int>` holds a space.
+        var type = words[i + 1]
+        var k = i + 2
+        while k < words.count and type.split("<").count > type.split(">").count {
+            type = type + words[k]
+            k += 1
+        }
+        if name == "" or (k < words.count and words[k] == "\$$name") {
+            return type
+        }
+    }
+    return ""
+}
+
+// The Dovy type of a type PHP writes or a comment says; "" when it says
+// nothing Dovy can use (`mixed`, `array`, two types at once). `own` is the
+// class it is written in (`self`, `static`).
+internal fun dovyType(php: String, classes: Map<String, PhpClass>, own: String = ""): String {
+    var text = php.trim()
+    var nullable = false
+    if text.startsWith("?") {
+        nullable = true
+        text = text.drop(1)
+    }
+    if text.contains("|") and not text.contains("<") {
+        var left: List<String> = []
+        for part in text.split("|") {
+            if part.lower() == "null" {
+                nullable = true
+            } else {
+                left.add(part)
+            }
+        }
+        if left.count != 1 {
+            return ""
+        }
+        text = left[0]
+    }
+    let base = plainType(text, classes, own)
+    return if base == "" or base == "Unit" or not nullable { base } else { "$base?" }
+}
+
+fun plainType(text: String, classes: Map<String, PhpClass>, own: String): String {
+    match text.lower() {
+        "int" | "integer"                     -> return "Int"
+        "string"                              -> return "String"
+        "bool" | "boolean" | "true" | "false" -> return "Bool"
+        "float" | "double"                    -> return "f64"
+        "void" | "never"                      -> return "Unit"
+        "self" | "static" | "\$this"          -> return own
+        else                                  -> {}
+    }
+    if text.endsWith("[]") {
+        let of = plainType(text.dropLast(2), classes, own)
+        return if of == "" { "" } else { "List<$of>" }
+    }
+    let open = text.indexOf("<")
+    if open != null and text.endsWith(">") and ["array", "list", "iterable"].contains(text.__slice(0, open.byte).lower()) {
+        let inside = text.__slice(open.byte + 1, text.byteCount - 1)
+        // The comma between a key and a value, not one deeper.
+        var depth = 0
+        for i in 0..<inside.byteCount {
+            match inside.__slice(i, i + 1) {
+                "<"  -> {
+                    depth += 1
+                }
+                ">"  -> {
+                    depth -= 1
+                }
+                ","  -> {
+                    if depth == 0 {
+                        let k = plainType(inside.__slice(0, i).trim(), classes, own)
+                        let v = plainType(inside.__slice(i + 1, inside.byteCount).trim(), classes, own)
+                        return if k == "" or v == "" { "" } else if k == "Int" { "List<$v>" } else { "Map<$k, $v>" }
+                    }
+                }
+                else -> {}
+            }
+        }
+        let of = plainType(inside.trim(), classes, own)
+        return if of == "" { "" } else { "List<$of>" }
+    }
+    let name = lastName(text)
+    return if classes.containsKey(name) { name } else { "" }
+}
+
+// `T` of `List<T>`, `V` of `Map<K, V>`; "" for another type.
+internal fun elementType(type: String): String {
+    let t = if type.endsWith("?") { type.dropLast(1) } else { type }
+    if t.startsWith("List<") {
+        return t.__slice(5, t.byteCount - 1)
+    }
+    if t.startsWith("Map<") {
+        let comma = t.indexOf(", ") ?? return ""
+        return t.__slice(comma.byte + 2, t.byteCount - 1)
+    }
+    return ""
+}
+
+internal fun keyType(type: String): String {
+    if type.startsWith("List<") {
+        return "Int"
+    }
+    let comma = type.indexOf(", ") ?? return ""
+    return if type.startsWith("Map<") { type.__slice(4, comma.byte) } else { "" }
+}
+
+// What a variable of `type` holds before anything is put in it.
+internal fun emptyValue(type: String): String? = match type {
+    "Int"    -> "0"
+    "f64"    -> "0.0"
+    "String" -> "\"\""
+    "Bool"   -> "false"
+    else     -> if type.endsWith("?") { "null" } else if type.startsWith("List<") { "[]" } else if type.startsWith("Map<") { "[:]" } else { null }
+}
+
+// Whether a file declares functions and classes and does nothing else, but
+// include others.
+internal fun declaresOnly(src: String): Bool {
+    let toks = lexPhp(src)
+    var i = 0
+    while i < toks.count {
+        let t = toks[i]
+        let w = if t.kind == K_ID { t.text.lower() } else { "" }
+        if t.kind == K_HTML and t.text.trim() != "" {
+            return false
+        }
+        if t.kind == K_HTML or t.kind == K_COMMENT or t.kind == K_CLOSE or t.kind == K_END or (t.kind == K_OP and t.text == ";") {
+            i += 1
+        } else if CLASS_WORDS.contains(w) or w == "function" {
+            while i < toks.count and not isOpAt(toks, i, "{") {
+                i += 1
+            }
+            i = closingWord(toks, i) + 1
+        } else if ["abstract", "final", "readonly"].contains(w) {
+            i += 1
+        } else if ["namespace", "use", "declare", "require", "require_once", "include", "include_once"].contains(w) {
+            while i < toks.count and not isOpAt(toks, i, ";") {
+                i += 1
+            }
+        } else {
+            return false
+        }
+    }
+    return true
+}

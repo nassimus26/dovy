@@ -464,6 +464,49 @@ test "sessions of one node that insert at once lose no row" {
     stop(r)
 }
 
+test "numbers a table generates, inserted at once from every node, are never refused" {
+    let r = ring("sql-numbers")
+    let a = Session(r.dbs[0])
+    ok(a, "create table numbered (id bigint generated always as identity primary key, n int)")
+    let scope = TaskScope()
+    let dbs = r.dbs
+    let refusals = Channel<String>(capacity = 1000)
+    for who in 0..<9 {
+        scope.spawn {
+            let s = Session(dbs[who % 3])
+            for i in 0..<20 {
+                let got = code(s, "insert into numbered (n) values (${who * 100 + i})")
+                if got != "ok" {
+                    refusals.send(got)
+                }
+            }
+        }
+    }
+    scope.join()
+    refusals.close()
+    assert refusals.receive() == null
+    let b = Session(r.dbs[1])
+    assert q(b, "select count(*) from numbered") == ["180"]
+    assert q(b, "select distinct id from numbered").count == 180
+    // Made, set and used in one block, and undone with it.
+    ok(b, "begin")
+    ok(b, "create sequence s start 10")
+    assert q(b, "select nextval('s')") == ["10"]
+    assert q(b, "select nextval('s')") == ["11"]
+    ok(b, "rollback")
+    ok(a, "create sequence s start 10")
+    assert q(b, "select nextval('s')") == ["10"]
+    ok(b, "begin")
+    _ = q(b, "select setval('s', 50)")
+    assert q(b, "select nextval('s')") == ["51"]
+    ok(b, "commit")
+    assert q(a, "select nextval('s')") == ["52"]
+    ok(a, "drop sequence s")
+    ok(b, "create sequence s")
+    assert q(a, "select nextval('s')") == ["1"]
+    stop(r)
+}
+
 test "a number out of range on any node is an error of its statement alone" {
     let r = ring("range")
     let a = Session(r.dbs[0])
@@ -481,5 +524,21 @@ test "a number out of range on any node is an error of its statement alone" {
         ok(s, "update t set b = b + 0")
     }
     assert q(a, "select id from t order by id") == ["-1", "2", "3"]
+    stop(r)
+}
+
+@Timeout(120s)
+test "a sequence that reached the largest number says so, and the node goes on" {
+    let r = ring("seq-end")
+    let a = Session(r.dbs[0])
+    ok(a, "create sequence s start 9223372036854775806")
+    assert q(a, "select nextval('s')") == ["9223372036854775806"]
+    assert q(a, "select nextval('s')") == ["9223372036854775807"]
+    assert timeout(20s) { code(a, "select nextval('s')") } == "22003"
+    assert timeout(20s) { code(Session(r.dbs[1]), "select nextval('s')") } == "22003"
+    ok(a, "create table t (id int primary key)")
+    ok(a, "insert into t values (1)")
+    assert numbersAfter(9223372036854775804, 1, 2, 5) == [9223372036854775806]
+    assert numbersAfter(null, -9223372036854775808, 1, 2) == [-9223372036854775808, -9223372036854775807]
     stop(r)
 }

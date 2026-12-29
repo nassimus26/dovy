@@ -361,6 +361,7 @@ test result: ok. 1 passed, 0 failed, 4 filtered out</div></div>
 <tr><td><code>dovy test --schedule &lt;seed&gt;</code></td><td>Replays the one schedule a <code>--race</code> failure named</td></tr>
 <tr><td><code>dovy test --format teamcity</code></td><td>Reports in the format IDE test trees read</td></tr>
 <tr><td><code>dovy test --target linux-arm64</code></td><td>Builds the tests for another target and runs them through qemu, wine or the <code>runner</code> of <code>[target.linux-arm64]</code> in <code>dovy.toml</code></td></tr>
+<tr><td><code>dovy test --profiles</code></td><td>Records what every test does, and writes a flame graph of each (<a href="#where-the-time-of-a-test-goes">below</a>)</td></tr>
 <tr><td><code>dovy test --no-run</code></td><td>Builds the test runner and prints its path</td></tr>
 <tr><td><code>dovy test --update-snapshots</code></td><td>Writes the files <code>assertSnapshot</code> compares with, instead of comparing</td></tr>
 <tr><td><code>dovy test --update-goldens</code></td><td>Writes the golden images of user-interface tests instead of comparing with them</td></tr>
@@ -493,6 +494,7 @@ softly {
 <li><code>softly { }</code> reports every failed check of its block at once, and <code>@Softly</code> on a test does so for the whole test; a message starts with the expression you check, <code>[order.total] expected ...</code>, and <code>.describedAs("the invoice of $id")</code> puts a name of yours there. Your own checks can do the same with a parameter <code>@ArgumentText expression: String = ""</code>.</li>
 <li>A project adds its own checks as extensions: <code>extend Subject&lt;Invoice&gt; { pub fun isPaid(): Subject&lt;Invoice&gt; { if not actual.paid { failWith("expected $actual to be paid") }; return self } }</code>.</li>
 </ul>
+<p><strong>Coming from Java:</strong> <code>dovy migrate checks CartTest.java --out src/cart_test.dovy</code> writes the checks of JUnit, AssertJ, Hamcrest and Truth in Dovy, one for one, and leaves what has no plain form as a comment with its line (<a href="../spec/19-testing.html#1913-migrated-tests">spec 19.13</a>).</p>
 </details>
 <h2 id="turning-an-annotation-off-in-a-test">Turning an annotation off in a test</h2>
 <p>A test sometimes needs the plain function under <code>@Cached</code>, <code>@Retry</code> or a wrapping annotation of yours. <code>disabling</code> runs a block without it, and <code>replacing</code> puts another annotation in its place (<a href="../spec/13-annotations-and-comptime.html#changing-what-an-annotation-does">spec 13.6</a>):</p>
@@ -541,7 +543,7 @@ test "an entity gets its table name" {
 
 test "the hot path does not allocate" {
     let xs = squares(100)
-    assertNoAllocation { total(xs) }          // fails with the count if it does
+    assertNoAllocation { total(xs) }          // if it does, the failure says where
 }
 
 test "parsing stays lean" {
@@ -563,27 +565,73 @@ bench "making lists" {
 }</code></pre></div>
 <p><code>dovy bench</code> builds the <code>bench</code> blocks in release mode and runs them one after the other; <code>dovy test</code> leaves them out. Each <code>measure</code> gives a row:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="out">bench "making lists" (src/main_test.dovy)
-                runs   median     mean  ± spread      p99  allocations/run  bytes/run
-  100 squares    200   585 ns   597 ns     28 ns   710 ns               10       3712
-  1000 squares    50  1.34 µs  1.36 µs     34 ns  1.46 µs               15      26120</code></pre></div>
+                runs   median     mean  ± spread      p99  allocations/run  bytes/run  peak bytes
+  100 squares    200   585 ns   597 ns     28 ns   710 ns               10       4000        1160
+  1000 squares    50  1.34 µs  1.36 µs     34 ns  1.46 µs               15      26472        8560</code></pre></div>
 <details class="deep"><summary>Read more</summary>
+<p><code>bytes/run</code> is all that a run allocates; <code>peak bytes</code> is the most it holds at once (<code>peakLiveBytes</code>).</p>
+<p>A benchmark for several sizes takes a parameter, and <code>@Param</code> gives its values; the table has a row for each:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">import perf.{measure, measureWith, consume}
+
+@Param("size", [100, 10_000])
+bench "sorting" { size: Int -&gt;
+    // Sorting in place changes the list: each run gets a new one.
+    measureWith({ shuffled(size) }) { xs -&gt; consume(sortedInPlace(xs)) }
+}</code></pre></div>
 <ul>
+<li><code>measureWith(setup, cleanup) { value -&gt; ... }</code> makes a value before each run and puts it away after, outside what is timed and counted.</li>
+<li><code>@Forks(5)</code> on a benchmark, <code>dovy bench --forks 5</code>, or <code>forks = 5</code> under <code>[bench]</code> in <code>dovy.toml</code> runs it in five processes one after the other and reports them together, so that the luck of one process weighs less.</li>
 <li><code>dovy bench making</code> runs the benchmarks whose name contains <code>making</code>; <code>--dev</code> builds without optimizing, to check them quickly.</li>
 <li><code>consume(x)</code> keeps a result from being optimized away, as JMH's <code>Blackhole</code> does.</li>
 <li>Counts cover the whole program, so a test that measures runs nothing else meanwhile. Times depend on the machine: assert on them in release builds (<code>dovy test --release</code>).</li>
 <li><code>measureFor(1s) { ... }</code> runs a block for a time instead of a count, and times short ones in batches; <code>measureFibers(64, runs = 10_000) { cache.get(key) }</code> runs it from 64 fibers at once and shows what its locks cost.</li>
-<li><code>assertWithin(200us, m)</code> puts a limit on a measurement's median, and <code>assertFasterThan(old, new, by = 10.0)</code> compares two. Both check in release builds, and say in a dev build that they did not.</li>
+<li><code>assertWithin(200us, m)</code> puts a limit on a measurement's median, and <code>assertFasterThan(old, new, by = 10.0)</code> compares two.<details class="more"><summary>Read more</summary>
+<p><code>assertRunsWithin(200us) { Json.parse(text) }</code> measures the block itself, and names the functions the time goes to when it is too slow. All three check in release builds, and say in a dev build that they did not.</p>
+</details></li>
 </ul>
 <p>Save the results of a run and compare later ones with them:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy bench --save baseline      # writes target/bench/baseline.tsv
 dovy bench --compare baseline   # shows what changed
+dovy bench --compare main       # runs the benchmarks of a Git branch first, then compares
 dovy bench --check              # fails when something got worse</code></pre></div>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="out">against `baseline`
                               before    after   change
   making lists: 100 squares   585 ns   702 ns   +20.0%  slower
   making lists: 1000 squares  1.34 µs  1.33 µs   -0.7%  same</code></pre></div>
-<p>A measurement is slower when its median rose by more than 5% (<code>--regress 10</code> for another limit) and the two means are further apart than noise explains (twice their standard error).</p>
+<p>A measurement is slower when its median rose by more than 5% (<code>--regress 10</code>, or <code>regress = "10%"</code> under <code>[bench]</code> in <code>dovy.toml</code>, for another limit) and the two means are further apart than noise explains (twice their standard error).</p>
 <p><code>--check</code> also fails when a run allocates more than before, which is exact on every machine. Times only compare on one machine: in CI, save the baseline on the machine that checks.</p>
+</details>
+<h3 id="where-the-time-of-a-test-goes">Where the time of a test goes</h3>
+<p>Put <code>@Profile</code> on a test and it runs with the profilers of <a href="24-tools-and-plugins.html"><code>dovy profile</code></a>, which look at the running code a thousand times a second:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">@Profile(memory = true)
+test "a day of orders" {
+    simulate(orders)
+}</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="out">profiles:
+  "a day of orders": target/test/profiles/shop_test.a_day_of_orders.html
+  "a day of orders": target/test/profiles/shop_test.a_day_of_orders.memory.html</code></pre></div>
+<p>Open the pages in a browser: they are flame graphs of the time, and of the memory it allocated. <code>waits = true</code> adds what it waited for (locks, channels, tasks). <code>dovy test --profiles</code> records every test, without an annotation.</p>
+<p>A test can also check a profile itself:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">import perf.profile
+
+@Serial                                       // a profile sees the whole program
+test "parsing spends its time in the lexer" {
+    let p = profile(memory = true) {
+        for _ in 0..&lt;500 { parse(text) }
+    }
+    assert p.share("json.Lexer") &gt; 50.0       // percent of the time, in it and what it calls
+    print(p.hottest(3))                       // the functions that ran the most
+    print(p.allocations.take(3))              // the places that allocated the most
+}</code></pre></div>
+<details class="deep"><summary>Read more</summary>
+<details class="vs-more"><summary></summary>
+<ul>
+<li><code>p.waits</code> lists what the block waited for, and <code>p.save("target/parse")</code> writes the recording and its flame graph.</li>
+<li>With <code>memory = true</code> every allocation is recorded, which slows down a block that allocates a lot: look at its time without it.</li>
+<li>Each profiler makes one recording at a time: a <code>profile</code> inside another one runs its block and records nothing.</li>
+<li>Programs record themselves on Linux and macOS. Elsewhere, or with <code>monitor = false</code> under <code>[profile]</code>, the block runs and nothing is recorded; <code>canProfile()</code> says which.</li>
+</ul>
+</details>
 </details>
 <h2 id="habits-that-keep-a-suite-fast-and-trustworthy">Habits that keep a suite fast and trustworthy</h2>
 <ol>

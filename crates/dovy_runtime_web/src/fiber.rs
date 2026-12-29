@@ -12,7 +12,12 @@
 //! fiber has its own stack in linear memory for what its frames keep
 //! there.
 //!
-//! In an engine without it, and under WASI, a fiber cannot leave the stack.
+//! Under WASI the compiler rewrites a program that starts tasks, so that its
+//! functions can be left and entered again (`turns.rs`), and `wasi.rs` runs
+//! the fibers in turn.
+//!
+//! In an engine without JavaScript Promise Integration, and inside a
+//! function that C code or a host called, a fiber cannot leave the stack.
 //! One that has to wait runs the tasks that did not start yet on top of
 //! itself, each until it is done or waits in turn, and under WASI stops the
 //! program until the next sleep is over. That serves an `await`, a producer
@@ -65,6 +70,9 @@ enum Park {
     /// For an interrupt line of a microcontroller.
     #[cfg(not(target_arch = "wasm32"))]
     Line,
+    /// For what the host of a component says is ready.
+    #[cfg(target_os = "wasi")]
+    Host,
 }
 
 pub struct Fiber {
@@ -72,9 +80,16 @@ pub struct Fiber {
     arg: W,
     stack: usize,
     stack_size: usize,
-    /// Its stack pointer while it is parked, on a microcontroller.
-    #[cfg(not(target_arch = "wasm32"))]
+    /// Its stack pointer while it is parked, on a microcontroller and
+    /// under WASI.
+    #[cfg(any(not(target_arch = "wasm32"), target_os = "wasi"))]
     saved: usize,
+    /// Under WASI, whether it left the stack, and where the locals of the
+    /// functions it left end.
+    #[cfg(target_os = "wasi")]
+    left: bool,
+    #[cfg(target_os = "wasi")]
+    frames: usize,
     started: bool,
     done: bool,
     /// How many times it waited for the lock it waits for now.
@@ -97,6 +112,8 @@ pub struct Fiber {
     /// How many locks it holds, each counted once, with the `lazy let`s
     /// it computes.
     locks: u32,
+    /// How many C functions it is inside of.
+    in_c: u32,
     /// What a lock-free collection let go of while it held one.
     later: Vec<W>,
     shield: u32,
@@ -128,8 +145,12 @@ impl Fiber {
             arg: 0,
             stack: 0,
             stack_size: 0,
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(any(not(target_arch = "wasm32"), target_os = "wasi"))]
             saved: 0,
+            #[cfg(target_os = "wasi")]
+            left: false,
+            #[cfg(target_os = "wasi")]
+            frames: 0,
             started: true,
             done: false,
             lost: 0,
@@ -144,6 +165,7 @@ impl Fiber {
             queued: 0,
             held: (0, 0),
             locks: 0,
+            in_c: 0,
             later: Vec::new(),
             shield: 0,
             shield_from: 0,
@@ -203,6 +225,69 @@ pub unsafe fn stack_of(f: usize) -> usize {
     unsafe { (*(f as *const Fiber)).stack }
 }
 
+/// The fiber of `main`, which has the linker's stack.
+#[cfg(target_os = "wasi")]
+pub fn main_fiber() -> *mut Fiber {
+    // SAFETY: one thread, before anything else runs.
+    unsafe {
+        CURRENT = &raw mut PAGE;
+        SINCE = host::now();
+        CURRENT
+    }
+}
+
+/// What the fiber `f` runs: a task's entry, or nothing for `main`.
+#[cfg(target_os = "wasi")]
+pub fn entry_of(f: *mut Fiber) -> Option<extern "C" fn(*mut Fiber)> {
+    // SAFETY: a live fiber.
+    unsafe { (*f).entry }.map(|_| dovy_web_run as extern "C" fn(*mut Fiber))
+}
+
+/// Where the fiber `f` goes on, if it left the stack: its stack pointer,
+/// and where the locals of its functions end. It is on the stack again.
+#[cfg(target_os = "wasi")]
+pub unsafe fn back_at(f: *mut Fiber) -> Option<(usize, usize)> {
+    // SAFETY: guaranteed by the caller: a live fiber.
+    let f = unsafe { &mut *f };
+    core::mem::take(&mut f.left).then_some((f.saved, f.frames))
+}
+
+/// The stack pointer the new fiber `f` starts with, 0 for the one there
+/// is, and where the locals of its functions will be: after the word that
+/// says its stack did not overflow.
+#[cfg(target_os = "wasi")]
+pub unsafe fn fresh_at(f: *mut Fiber) -> (usize, usize) {
+    // SAFETY: as above.
+    let f = unsafe { &*f };
+    if f.stack == 0 { (0, 16) } else { (f.stack + f.stack_size, f.stack + 16) }
+}
+
+/// The fiber `f` left the stack, with this stack pointer, the locals of its
+/// functions ending at `frames`.
+#[cfg(target_os = "wasi")]
+pub unsafe fn left_at(f: *mut Fiber, saved: usize, frames: usize) {
+    if frames > saved {
+        overflow();
+    }
+    // SAFETY: as above.
+    let f = unsafe { &mut *f };
+    (f.left, f.saved, f.frames) = (true, saved, frames);
+}
+
+#[cfg(target_os = "wasi")]
+pub fn is_left(f: *const Fiber) -> bool {
+    // SAFETY: the callers' fiber lives.
+    unsafe { (*f).left }
+}
+
+/// Whether the running fiber can leave the stack: not inside C code, whose
+/// functions cannot, and not in a function its host calls by itself.
+#[cfg(target_os = "wasi")]
+pub fn may_leave() -> bool {
+    // SAFETY: one thread.
+    unsafe { !CURRENT.is_null() && (*CURRENT).in_c == 0 }
+}
+
 /// The running fiber.
 pub fn current() -> &'static mut Fiber {
     // SAFETY: the running fiber lives until it is done.
@@ -224,7 +309,9 @@ fn timers() -> &'static mut Vec<(*mut Fiber, u64, u64)> {
 #[cfg(all(target_arch = "wasm32", not(target_os = "wasi")))]
 const NO_PARK: &[u8] = b"this browser cannot wait inside a WebAssembly program: it needs JavaScript Promise Integration (Chrome 137 or Safari 27, or later)";
 #[cfg(target_os = "wasi")]
-const NO_PARK: &[u8] = b"tasks that take turns waiting for each other cannot run on WebAssembly without a browser: a task here runs until it is done, on top of the one that waits";
+const NO_PARK: &[u8] =
+    b"a wait inside a function that C code or the host called: what it waits for is below it on the stack";
+pub const DEADLOCK: &[u8] = b"deadlock: every fiber is waiting, and nothing can wake one";
 #[cfg(not(target_arch = "wasm32"))]
 const NO_PARK: &[u8] = b"a task cannot wait here";
 
@@ -262,16 +349,54 @@ fn nest(f: *mut Fiber) -> bool {
                 run_here(next);
                 continue;
             }
+            // Those that left the stack go on from here; the time of `f`
+            // itself may come as they do.
+            #[cfg(target_os = "wasi")]
+            if host::turn() || (*f).parked == Park::None || host::wait_host(next_due()) {
+                continue;
+            }
             match next_due() {
                 Some(at) if host::SLEEPS => host::sleep_until(at),
                 // Woken, but below `f` on the stack: it waits for `f`.
                 _ if READY > 0 || !host::SLEEPS => return false,
-                _ => fail::fail_plain(b"deadlock: every fiber is waiting, and nothing can wake one"),
+                _ => fail::fail_plain(DEADLOCK),
             }
         }
     }
+    #[cfg(target_os = "wasi")]
+    host::forget(f as usize);
     resumed(f);
     true
+}
+
+/// The fibers that wait for what the host says is ready, a `pollable` each.
+#[cfg(target_os = "wasi")]
+pub fn waited_for() -> &'static mut Vec<(i32, *mut Fiber)> {
+    static mut WAITED: Vec<(i32, *mut Fiber)> = Vec::new();
+    // SAFETY: one thread, and never held across a call that uses it.
+    unsafe { &mut *(&raw mut WAITED) }
+}
+
+/// Wait until the host says that `pollable` is ready; false when a
+/// cancellation ended the wait.
+#[cfg(target_os = "wasi")]
+pub fn wait_for(pollable: i32) -> bool {
+    let f = me();
+    if current().cancel != 0 {
+        return false;
+    }
+    waited_for().push((pollable, f));
+    current().parked = Park::Host;
+    park();
+    current().cancel == 0
+}
+
+/// `pollable` is ready.
+#[cfg(target_os = "wasi")]
+pub fn ready(pollable: i32) {
+    let Some(i) = waited_for().iter().position(|w| w.0 == pollable) else { return };
+    let (_, f) = waited_for().remove(i);
+    wake(f);
 }
 
 /// `f` goes on.
@@ -369,7 +494,7 @@ pub extern "C" fn dovy_rt_preempt_poll() {
     // SAFETY: one thread.
     unsafe {
         POLLS = POLLS.wrapping_add(1);
-        if !POLLS.is_multiple_of(1024) || HELD > 0 || CURRENT.is_null() {
+        if !POLLS.is_multiple_of(1024) || HELD > 0 || CURRENT.is_null() || (*CURRENT).in_c > 0 {
             return;
         }
         if !host::can_park() || host::now() < SINCE + if (*CURRENT).locks > 0 { LOCKED_TURN } else { TURN } {
@@ -408,15 +533,36 @@ fn wake(f: *mut Fiber) {
     host::wake(f as usize, false);
 }
 
+/// The running fiber calls C (`true`) or is back from it: Dovy code that C
+/// calls meanwhile does not give way, for the C function may hold a lock.
+pub fn in_c(on: bool) {
+    // SAFETY: one thread.
+    unsafe {
+        if CURRENT.is_null() {
+            return;
+        }
+        if on {
+            (*CURRENT).in_c += 1;
+        } else {
+            (*CURRENT).in_c -= 1;
+            check_stack(CURRENT);
+        }
+    }
+}
+
 fn check_stack(f: *mut Fiber) {
     // SAFETY: a live fiber; its stack starts with the word written when it
     // was made.
     unsafe {
         if (*f).stack != 0 && *((*f).stack as *const u64) != CANARY {
-            host::write(2, b"failure: stack overflow\n");
-            host::exit(crate::FAILURE_STATUS);
+            overflow();
         }
     }
+}
+
+pub fn overflow() -> ! {
+    host::write(2, b"failure: stack overflow\n");
+    host::exit(crate::FAILURE_STATUS)
 }
 
 /// The failure of a sleep that cannot be made here, or 0.
@@ -508,6 +654,11 @@ fn cancel_from(at: *mut Fiber, reason: u64, outside: bool) {
         #[cfg(not(target_arch = "wasm32"))]
         Park::Line => {
             lines().retain(|l| l.1 != at);
+            wake(at);
+        }
+        #[cfg(target_os = "wasi")]
+        Park::Host => {
+            waited_for().retain(|w| w.1 != at);
             wake(at);
         }
     }
@@ -628,7 +779,7 @@ fn alarm() {
     host::alarm(next_due());
 }
 
-fn stack(size: usize) -> usize {
+pub fn stack(size: usize) -> usize {
     // SAFETY: one thread.
     let spare = unsafe { &mut *(&raw mut SPARE) };
     let s = match spare.iter_mut().find(|s| **s != 0 && heap::room(**s) == size) {
@@ -699,6 +850,7 @@ pub extern "C" fn dovy_web_run(f: *mut Fiber) {
         if let Some(entry) = (*f).entry {
             entry((*f).arg);
         }
+        check_stack(f);
         finish(f);
         // Its stack is over with this call, and nothing takes it before: the
         // program may keep the task much longer, for its result.
@@ -782,7 +934,7 @@ unsafe fn free(f: *mut Fiber) {
 }
 
 /// Keep a stack no fiber uses any more for the next task, or free it.
-fn put_back(stack: usize) {
+pub fn put_back(stack: usize) {
     if stack != 0 {
         // SAFETY: one thread.
         match unsafe { &mut *(&raw mut SPARE) }.iter_mut().find(|s| **s == 0) {
@@ -858,6 +1010,8 @@ fn run_here(f: *mut Fiber) {
         let Some(i) = fresh.iter().position(|&x| x == f) else { return };
         fresh.remove(i);
         (*f).started = true;
+        // On top of a function that cannot be left, it cannot leave either.
+        (*f).in_c = 1;
         let back = (&raw mut CURRENT).replace(f);
         dovy_web_run(f);
         CURRENT = back;
@@ -939,6 +1093,8 @@ pub extern "C" fn dovy_rt_fiber_join(f: W) {
         }
         free(f);
     }
+    // The program waits for a task here: any code may run.
+    rc::close_waiting();
 }
 
 #[unsafe(no_mangle)]
@@ -1487,6 +1643,7 @@ pub extern "C" fn dovy_rt_once_failed(o: W) -> u8 {
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_once_failure(o: W) -> W {
     rc::dovy_rt_retain(once(o).value);
+    crate::fail::seal(once(o).value);
     once(o).value
 }
 

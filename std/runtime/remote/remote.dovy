@@ -1,0 +1,147 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `dovy monitor` and `dovy profile` over the network (chapter 20.6), for a
+// program on another machine. Off unless the program serves it, and never
+// without a proof of who asks:
+//
+//     // At https://HOST:9465, for whoever has a certificate `clients` signed.
+//     async { remote.serve(9465, tls = tls.copy(clients = authority)) }
+//
+//     // In the application's own server, for whoever has the token.
+//     remote.mounted(router, token)
+//
+// The tool sends its requests over a WebSocket, which the program answers
+// from its own diagnostics socket. A profiler stops when the tool leaves.
+
+import crypto
+import http.{HttpError, HttpErrorKind, Listening, Request, Response, Router, Server, WebSocket, WsMessage}
+import net.{TcpStream}
+import net.tls.{TlsServerConfig}
+
+// Where the tools connect.
+pub const PATH: String = "/dovy/diagnostics"
+
+// The header with the token: not `Authorization`, which the application may
+// want for itself.
+const TOKEN: String = "X-Dovy-Token"
+
+const PROTOCOL: String = "dovy-diagnostics"
+
+// The fewest bytes of a token: 32 hexadecimal digits hold 128 random bits.
+const SHORTEST: Int = 32
+
+const RULE: String = "the token of the diagnostics"
+
+// `router` with the diagnostics at `PATH`, for a server of the
+// application's: only a request with the token is let in, whatever else the
+// application asks for. Serve it over TLS, or behind a proxy that does: the
+// token and what the program holds go through.
+pub fun mounted(router: Router, token: String): Router {
+    require(token.byteCount >= SHORTEST, "the token of the diagnostics needs $SHORTEST bytes or more, made at random")
+    let gated = endpoint().guarded(RULE, gate(token))
+    // A router that nothing protects has no rules to say.
+    return router.include(if router.isProtected { gated } else { Router(gated.allRoutes.map { it.copy(rule = "") }) })
+}
+
+// Serves the diagnostics alone until the program ends, on a port of their
+// own. Someone is let in by the token, by a certificate that `tls.clients`
+// signed (mutual TLS), or by both when both are given.
+//
+// It refuses to serve with neither, and to serve without TLS on an address
+// that other machines reach.
+pub fun serve(port: Int, host: String = "127.0.0.1", token: String? = null, tls: TlsServerConfig? = null): Result<Unit, HttpError> {
+    let listening = bind(port, host, token, tls)?
+    return listening.serve(app(token))
+}
+
+// As `serve`, but gives the server as soon as it listens: `port` says which
+// port 0 has picked, `serve(app)` serves, `close` stops.
+internal fun bind(port: Int, host: String, token: String?, tls: TlsServerConfig?): Result<Listening, HttpError> {
+    if token == null and tls?.clients == null {
+        return Err(HttpError(HttpErrorKind.Unsupported, "the diagnostics need a token, or a `tls` whose `clients` says which certificates are let in"))
+    }
+    if tls == null and not ["127.0.0.1", "::1", "localhost"].contains(host) {
+        return Err(HttpError(HttpErrorKind.Unsupported, "the diagnostics are served on $host only with `tls`"))
+    }
+    return Server(host = host, port = port, workers = 8, tls = tls).bind()
+}
+
+internal fun app(token: String?): Router = if token == null { endpoint() } else { mounted(Router(), token) }
+
+fun endpoint(): Router = Router().websocket(PATH, answer, protocols = [PROTOCOL])
+
+fun gate(token: String): shared (Request) -> Response? = { r ->
+    let given = r.header(TOKEN) ?? ""
+    // Compared as hashes: neither its bytes nor its length show in the time.
+    if crypto.equal(crypto.sha256(given.bytes()), crypto.sha256(token.bytes())) { null } else {
+        Response.text("the token is missing or wrong", 401)
+    }
+}
+
+// Answers the requests of one tool until it leaves.
+fun answer(tool: WebSocket) {
+    var program: TcpStream? = null
+    while true {
+        let request = match tool.receive() {
+            Ok(WsMessage.Text(t)) -> t
+            _                     -> break
+        }
+        let open = program ?? diagnostics()
+        program = open
+        let reply = if open == null {
+            "!its diagnostics are off: it runs with DOVY_DIAGNOSTICS=off, or was built with `[profile] monitor = false`".bytes()
+        } else {
+            asked(open, request) ?? "!it gave no answer".bytes()
+        }
+        // The answer to `heap` ends the connection.
+        if open != null and (request == "heap" or (reply.count > 0 and reply[0] == u8(33))) {
+            open.close()
+            program = null
+        }
+        if tool.sendBytes(reply).ok() == null {
+            break
+        }
+    }
+    program?.close()
+}
+
+// The program's own diagnostics socket.
+fun diagnostics(): TcpStream? {
+    let path = __fs(84, "", "")
+    if path.isEmpty {
+        return null
+    }
+    for _ in 0..<100 {
+        let stream = TcpStream.connectUnix(path).ok()
+        if stream != null {
+            return stream
+        }
+        sleep(10ms)
+    }
+    return null
+}
+
+// An answer: a line with its length, then that many bytes.
+fun asked(program: TcpStream, request: String): Bytes? {
+    if request.byteCount > 200 or request.contains("\n") {
+        return "?".bytes()
+    }
+    program.writeLine(request).ok() ?? return null
+    var count = -1
+    let body = ByteBuffer()
+    while count < 0 or body.count < count {
+        let part = program.read(65536).ok() ?? return null
+        if part.isEmpty {
+            return null
+        }
+        if count >= 0 {
+            body.addBytes(part)
+            continue
+        }
+        let end = part.toList().indexOf(10) ?? return null
+        count = part.slice(0, end).decodeUtf8()?.toInt() ?? return null
+        body.addBytes(part.slice(end + 1, part.count))
+    }
+    return body.toBytes()
+}

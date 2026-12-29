@@ -85,7 +85,7 @@ pub(crate) fn without_excluded(files: &[Parse], build: &Build) -> (Option<Vec<Pa
         }
         let text = blanked(parse.text(), &cut);
         let files = out.get_or_insert_with(|| files.to_vec());
-        files[file] = dovy_syntax::parse(&text);
+        files[file] = parse.again(&text);
     }
     (out, errors)
 }
