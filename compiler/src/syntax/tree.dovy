@@ -27,6 +27,8 @@ pub class Tree(pub text: String) {
     pub var parents: List<Int> = []
     pub var afters: List<Int> = []
     pub var errors: List<SyntaxError> = []
+    // Parsed as a snippet, whose top level holds statements too.
+    pub var mixed: Bool = false
 
     // How many nodes and tokens the tree holds.
     pub get count: Int = kinds.count
@@ -200,7 +202,9 @@ internal fun parseWith(text: String, mixed: Bool): Tree {
     } else {
         sourceFile(p)
     }
-    return buildTree(p)
+    let tree = buildTree(p)
+    tree.mixed = mixed
+    return tree
 }
 
 // Turn the events into the tree, putting the trivia back between the

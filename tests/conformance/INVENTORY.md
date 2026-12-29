@@ -126,7 +126,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 12.4 Dependencies, versions and resolution | none |
 | 12.5 Kinds of output | none |
 | 12.6 Workspaces | none |
-| 12.7 Features and conditional compilation | run/comptime_if_build.dovy, run/conditional_compilation.dovy, errors/build_facts.dovy, errors/conditional_compilation.dovy |
+| 12.7 Features and conditional compilation | run/comptime_if_build.dovy, run/conditional_compilation.dovy, run/when_in_statements.dovy, errors/build_facts.dovy, errors/conditional_compilation.dovy |
 | 12.8 Editions | none |
 | 12.9 Build profiles | none |
 | 12.10 Cross-compilation | none |
