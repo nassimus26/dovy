@@ -778,10 +778,19 @@ impl BodyCk<'_> {
     fn said_test(&mut self, said: &Said, reads: &[Read], calls: &[ExprId], range: TextRange) -> ExprId {
         match said {
             Said::All(parts) | Said::Any(parts) => {
-                let logic = if matches!(said, Said::All(_)) { Logic::And } else { Logic::Or };
-                let a = self.said_test(&parts[0], reads, calls, range);
-                let b = self.said_test(&parts[1], reads, calls, range);
-                self.alloc(ExprKind::Logic(logic, a, b), Ty::Bool, range)
+                // A type whose condition is on a type with conditions has a
+                // part for each of them, and none when they are not read.
+                let all = matches!(said, Said::All(_));
+                let logic = if all { Logic::And } else { Logic::Or };
+                let mut test = None;
+                for part in parts {
+                    let next = self.said_test(part, reads, calls, range);
+                    test = Some(match test {
+                        Some(before) => self.alloc(ExprKind::Logic(logic, before, next), Ty::Bool, range),
+                        None => next,
+                    });
+                }
+                test.unwrap_or_else(|| self.alloc(ExprKind::Lit(Lit::Bool(all)), Ty::Bool, range))
             }
             Said::Not(a) => {
                 let a = self.said_test(a, reads, calls, range);

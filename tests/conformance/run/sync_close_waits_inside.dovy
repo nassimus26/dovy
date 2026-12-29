@@ -46,5 +46,7 @@ fun main() {
             await t
         }
     }
-    print("made ${made.sum()} most closed ${closed.sum() * 10 > made.sum() * 9} logged ${log.count}")
+    // Half of them, and not nearly all: with more carriers than cores, 77 to
+    // 89% are closed by now. When they waited for the end it was about 10%.
+    print("made ${made.sum()} most closed ${closed.sum() * 2 > made.sum()} logged ${log.count}")
 }

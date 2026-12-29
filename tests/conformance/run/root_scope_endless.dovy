@@ -1,0 +1,32 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A task that starts itself again each time it is cancelled does not keep
+// the program alive for ever: its end fails (11.2, 11.3).
+
+import sync.Atomic
+
+value Box(name: String, parts: List<Int>)
+
+lazy let cell: Atomic<Box> = Atomic(Box("a", [1, 2]))
+
+class Again(n: Int) : Closeable {
+    pub fun close() {
+        let k = n
+        TaskScope.root.spawn { work(k + 1) }
+    }
+}
+
+fun work(n: Int) {
+    use end = Again(n)
+    while true {
+        cell.store(Box("name of the box $n", [n, n]))
+        checkCancelled()
+    }
+}
+
+fun main() {
+    TaskScope.root.spawn { work(0) }
+    sleep(1ms)
+    print("main ends")
+}

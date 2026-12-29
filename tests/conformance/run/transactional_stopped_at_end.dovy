@@ -1,0 +1,69 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A `timeout` that stops a transaction while a `RequiresNew` or a
+// `NotSupported` method inside it gives its connection back (24.6, 11.4):
+// the connection is given back whole, the outer transaction is rolled back,
+// and nothing written after the method is kept without what came before.
+
+import sql.{Database, Driver, SqlValue, Exec, Rows, DbError}
+import sync.{CopyOnWriteList}
+
+lazy let said: CopyOnWriteList<String> = CopyOnWriteList<String>()
+
+// A connection that says what it is sent. Giving it back takes a while.
+class Line(name: String) : Driver {
+    pub fun execute(text: String, params: List<SqlValue>): Result<Exec, DbError> {
+        sleep(1ms)
+        said.add("$name: $text")
+        return Ok(Exec(1, 0))
+    }
+
+    pub fun query(text: String, params: List<SqlValue>): Result<Rows, DbError> = Ok(Rows([], []))
+
+    pub fun returnsKeys(): Bool = false
+
+    override fun another(): Result<any Driver, DbError> = Ok(Line("second"))
+
+    override fun letGo() {
+        said.add("$name: goes back")
+        sleep(400ms)
+        said.add("$name: is back")
+    }
+}
+
+class Orders(db: Database) {
+    @Transactional(propagation = Propagation.RequiresNew)
+    pub fun apart(): Result<Int> {
+        db.execute("apart", [])?
+        return Ok(1)
+    }
+
+    @Transactional(propagation = Propagation.NotSupported)
+    pub fun outside(): Result<Int> {
+        db.execute("outside", [])?
+        return Ok(2)
+    }
+
+    @Transactional
+    pub fun place(alone: Bool): Result<Int> {
+        db.execute("before", [])?
+        let n = (if alone { apart() } else { outside() })?
+        db.execute("after", [])?
+        return Ok(n)
+    }
+}
+
+fun main() {
+    for alone in [true, false] {
+        let orders = Orders(Database(Line("first")))
+        let r = timeout(200ms) { orders.place(alone) }
+        print("stopped: ${r == null}")
+        // The connection is ready for the next transaction.
+        let next = orders.place(alone)
+        print("then: ${next.ok()}")
+    }
+    for s in said.snapshot() {
+        print(s)
+    }
+}

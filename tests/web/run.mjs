@@ -18,7 +18,7 @@ try {
   status = await program.call("main", 0, 0);
   // What woke up as `main` ended.
   await new Promise((go) => setTimeout(go, 3));
-  if (program.status === null) process.stderr.write(`leaked ${program.end()}\n`);
+  if (program.status === null) process.stderr.write(`leaked ${await program.end()}\n`);
 } catch (e) {
   if (e.name !== "DovyExit") throw e;
   status = e.status;

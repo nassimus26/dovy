@@ -772,14 +772,15 @@ fn kept(parts: &[&[u8]]) -> &'static [u8] {
     unsafe { core::slice::from_raw_parts(copy, size) }
 }
 
-/// The value the file of `--secrets` gives for `name`: what follows
-/// `name=` on a line, or, after `name=@`, the content of the file named
+/// A value the file of `--secrets` gives for `name`, from the `n`th line
+/// that names it (an option may be given twice): what follows `name=`, or, after `name=@`, the content of the file named
 /// there, from the directory of the file of `--secrets`.
-fn given(name: &[u8]) -> Option<&'static [u8]> {
-    let line = state().secrets.split(|b| *b == b'\n').find_map(|l| {
+fn given(name: &[u8], n: usize) -> Option<&'static [u8]> {
+    let lines = state().secrets.split(|b| *b == b'\n').filter_map(|l| {
         let l = l.strip_suffix(b"\r").unwrap_or(l);
         l.strip_prefix(name)?.strip_prefix(b"=")
-    })?;
+    });
+    let line = lines.skip(n).next()?;
     let Some(file) = line.strip_prefix(b"@") else { return Some(line) };
     let separator = |b: &u8| *b == b'/' || cfg!(windows) && *b == b'\\';
     let whole = file.first().is_some_and(separator) || cfg!(windows) && file.get(1) == Some(&b':');
@@ -794,7 +795,9 @@ fn given(name: &[u8]) -> Option<&'static [u8]> {
 fn secret(name: &[u8], digest: u64) -> &'static [u8] {
     let is = |v: &[u8]| digest_of(|d| d.text(v)) == digest;
     let mut why = Text::new();
-    if let Some(value) = given(name) {
+    let mut n = 0;
+    while let Some(value) = given(name, n) {
+        n += 1;
         if is(value) {
             return value;
         }
@@ -805,6 +808,8 @@ fn secret(name: &[u8], digest: u64) -> &'static [u8] {
                 return value;
             }
         }
+    }
+    if n > 0 {
         why.push(b"the value `--secrets` gives for ");
         why.push(name);
         why.push(b" is not the one of the recorded run");
@@ -817,7 +822,6 @@ fn secret(name: &[u8], digest: u64) -> &'static [u8] {
         why.push(name);
         why.push(b"=@PATH` for the content of another");
     }
-    state().count -= 1;
     stopped(why.bytes())
 }
 
@@ -931,15 +935,58 @@ fn start(path: &[u8], build: &[u8]) {
     let argc = crate::ARGC.load(Ordering::Relaxed);
     let argv = crate::ARGV.load(Ordering::Relaxed);
     put_number(argc as u64);
+    // The option before this argument, when it may be its hidden value.
+    let mut hidden: Option<&[u8]> = None;
     for i in 0..argc {
         // SAFETY: `argv` holds `argc` C strings, by the C start-up code.
         let arg = unsafe {
             let p = argv.add(i).read();
             if p.is_null() { &[][..] } else { core::ffi::CStr::from_ptr(p).to_bytes() }
         };
-        put_text(arg);
+        if !arg.starts_with(b"--") {
+            match hidden.take() {
+                Some(option) => put_secret_arg(b' ', option, arg),
+                None => put_text(arg),
+            }
+            continue;
+        }
+        let end = arg.iter().position(|b| *b == b'=').unwrap_or(arg.len());
+        let option = &arg[..end];
+        let secret = i > 0 && may_be_hidden(&option[2..]);
+        hidden = (secret && end == arg.len()).then_some(option);
+        if secret && end < arg.len() {
+            put_secret_arg(b'=', option, &arg[end + 1..]);
+        } else {
+            put_text(arg);
+        }
     }
     flush();
+}
+
+/// An argument that holds a secret (33.4), which no other starts as: a NUL,
+/// the digest of the value, then `=` when the argument is `option=value` and
+/// a space when it is the value alone, and the option.
+fn put_secret_arg(shape: u8, option: &[u8], value: &[u8]) {
+    put_number((10 + option.len()) as u64);
+    put(&[0]);
+    put(&digest_of(|d| d.text(value)).to_le_bytes());
+    put(&[shape]);
+    put(option);
+}
+
+/// Whether the option `path`, without its `--`, may give a `@Hidden`
+/// setting: its keys are compared as the configuration does (24.3), whatever
+/// their case and without `-` and `_`. Bytes that are not ASCII are left out
+/// too, so that no other spelling of them passes.
+fn may_be_hidden(path: &[u8]) -> bool {
+    fn plain(key: &[u8]) -> impl Iterator<Item = u8> + '_ {
+        key.iter().filter(|b| b.is_ascii_alphanumeric()).map(u8::to_ascii_lowercase)
+    }
+    crate::trace::any_hidden(&mut |name| match name.split_first() {
+        Some((b'=', name)) => path.split(|b| *b == b'.').any(|key| plain(key).eq(plain(name))),
+        Some((b'~', name)) => path.rsplit(|b| *b == b'.').next().is_some_and(|key| plain(key).eq(plain(name))),
+        _ => true,
+    })
 }
 
 /// Read the recording at `path`, encrypted when `sealed`, and take its
@@ -1631,8 +1678,9 @@ pub(crate) fn result_on(kind: u8, obj: *mut u8, value: u64, want: u64) {
     }
 }
 
-/// A fiber starts another: the number of the new one.
-pub(crate) fn started() -> u64 {
+/// A fiber starts another, itself cancelled already or not as `late`
+/// says: the number of the new one, and `late` as the recording has it.
+pub(crate) fn started(late: bool) -> (u64, bool) {
     SHARED.store(true, Ordering::Relaxed);
     match MODE.load(Ordering::Relaxed) {
         RECORDING => {
@@ -1640,22 +1688,22 @@ pub(crate) fn started() -> u64 {
             let n = state().fibers;
             state().fibers += 1;
             if MODE.load(Ordering::Relaxed) == RECORDING {
-                ordered(START, n, 0);
+                ordered(START, n, u64::from(late));
             }
             unlock();
-            n
+            (n, late)
         }
         REPLAYING => {
-            let Some(op) = take(START, ANY, 0) else { return 0 };
+            let Some(op) = take(START, ANY, 0) else { return (0, late) };
             let n = state().fibers;
             state().fibers += 1;
             if op.object != n {
                 state().count -= 1;
                 diverged(kind_name(START), b"started another fiber");
             }
-            n
+            (n, op.value != 0)
         }
-        _ => 0,
+        _ => (0, late),
     }
 }
 
@@ -1809,10 +1857,16 @@ pub(crate) fn moved(from: *mut u8, to: *mut u8) {
 /// whose cell is at `cell` now, as the recording's next operation says. When
 /// that operation is another fiber's, this fiber waits first, until its
 /// turn may have come or a `lazy let` changed ([`wake_all`]), and the
-/// answer is no: the caller looks at the cell again. Called with no lock
-/// held, for a cell nobody computes or has computed.
-pub(crate) fn once_turn(cell: *mut u8) -> bool {
+/// answer is no: the caller looks at the cell again, as it does when the
+/// cell, whose state is `state`, changed since. Called with no lock held,
+/// for a cell nobody computed when the caller looked.
+pub(crate) fn once_turn(cell: *mut u8, state: &AtomicU64) -> bool {
     fiber::turn_lock();
+    // The state changes only under this lock.
+    if state.load(Ordering::Acquire) != 0 {
+        fiber::turn_unlock();
+        return false;
+    }
     lock();
     if MODE.load(Ordering::Relaxed) != REPLAYING {
         unlock();
@@ -1840,9 +1894,14 @@ pub(crate) fn once_turn(cell: *mut u8) -> bool {
 }
 
 /// Replaying: the running fiber waits for a `lazy let` that another fiber
-/// computes, until [`wake_all`] or its turn. Called with no lock held.
-pub(crate) fn once_wait() {
+/// computes, until [`wake_all`] or its turn, unless it is computed by now, as
+/// `state` says. Called with no lock held.
+pub(crate) fn once_wait(state: &AtomicU64) {
     fiber::turn_lock();
+    if state.load(Ordering::Acquire) != 1 {
+        fiber::turn_unlock();
+        return;
+    }
     lock();
     if MODE.load(Ordering::Relaxed) != REPLAYING {
         unlock();
@@ -1979,7 +2038,11 @@ pub(crate) fn system_replayed(
     let status = i64::from_le_bytes(bytes[..8].try_into().unwrap_or([0; 8]));
     if kind == SECRET && status == 0 {
         let digest = bytes[8..].try_into().map_or(0, u64::from_le_bytes);
-        return Some((status, secret(a, digest)));
+        // The replay stops at this operation, which was counted.
+        state().count -= 1;
+        let value = secret(a, digest);
+        state().count += 1;
+        return Some((status, value));
     }
     Some((status, &bytes[8..]))
 }
@@ -2017,7 +2080,16 @@ pub(crate) fn arg(index: usize) -> Option<&'static [u8]> {
     for _ in 0..=index.min(args.saturating_sub(1)) {
         found = text_at(bytes, &mut at).unwrap_or(&[]);
     }
-    Some(if index < args { found } else { &[] })
+    if index >= args {
+        return Some(&[]);
+    }
+    // One that holds a secret, as `put_secret_arg` writes it.
+    let Some((digest, rest)) = found.strip_prefix(b"\0").and_then(|f| f.split_first_chunk()) else {
+        return Some(found);
+    };
+    let Some((shape, option)) = rest.split_first() else { return Some(&[]) };
+    let value = secret(option, u64::from_le_bytes(*digest));
+    Some(if *shape == b'=' { kept(&[option, b"=", value]) } else { value })
 }
 
 // ------------------------------------------------------------- limits

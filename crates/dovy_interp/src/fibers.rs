@@ -31,6 +31,8 @@ pub(crate) const SIBLING_FAILED: u64 = u64::MAX - 1;
 pub(crate) const TASK_FAILED: u64 = u64::MAX - 2;
 /// Fiber handles, as the program holds them: never dereferenced.
 const FIBER_BLOCKS: u64 = 0xE000_0000;
+/// The `lazy let` of the prelude that holds the root scope.
+const ROOT_SCOPE_NAME: &[u8] = b"__rootScope";
 /// The virtual nanoseconds one statement takes.
 const NANOS_PER_STEP: u64 = 10;
 /// How long a test clock waits for fibers that go on running, in virtual
@@ -78,6 +80,8 @@ pub(crate) struct Fiber {
     shield: u32,
     shield_from: u64,
     held_cancel: u64,
+    /// As in the runtime: started by a fiber that was cancelled already.
+    late: bool,
     /// The lock depth to restore when it gets a lock back.
     depth: u64,
     /// Its state while another fiber runs.
@@ -498,7 +502,8 @@ impl Machine<'_> {
         let context = self.sched.fibers[me].context;
         self.retain(context)?;
         let (owner, owner_region) = if owned { (Some(me), self.sched.fibers[me].region) } else { (None, 0) };
-        self.sched.fibers.push(Fiber { context, owner, owner_region, ..Fiber::default() });
+        let late = self.sched.fibers[me].cancel != 0;
+        self.sched.fibers.push(Fiber { context, owner, owner_region, late, ..Fiber::default() });
         let shared = Shared((self as *mut Machine<'_>).cast::<Machine<'static>>());
         let thread = std::thread::Builder::new()
             .name(format!("dovy-fiber-{id}"))
@@ -572,6 +577,9 @@ impl Machine<'_> {
                 self.counted.task_waits += 1;
                 self.sched.fibers[f].waiter = Some(me);
                 self.sched.fibers[me].parked = Some(Park::Join(f));
+                if before != 0 && !self.sched.fibers[f].late {
+                    self.cancel_fiber(f, CANCELLED);
+                }
                 self.park()?;
             }
             self.adopt(f)?;
@@ -900,12 +908,25 @@ impl Machine<'_> {
 
     // -------------------------------------------------------- lazy let
 
+    /// Whether the text at `at`, which ends with a zero, is `want`.
+    fn named(&self, at: u64, want: &[u8]) -> Result<bool, Raise> {
+        for (i, w) in want.iter().chain(&[0]).enumerate() {
+            if self.load(at + i as u64, MTy::I8)? as u8 != *w {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     /// Whether the caller computes the cell; parks while another fiber
     /// does.
     pub(crate) fn once_begin(&mut self, cell: u64, name: u64) -> Result<bool, Raise> {
         loop {
             match self.load(cell, MTy::I64)? {
                 0 => {
+                    if self.named(name, ROOT_SCOPE_NAME)? {
+                        self.root_scope = Some(cell);
+                    }
                     self.store(cell, MTy::I64, 1)?;
                     self.sched.onces.insert(cell, (self.sched.cur, Vec::new()));
                     self.onces.push(cell);

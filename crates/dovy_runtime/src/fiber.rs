@@ -27,7 +27,7 @@
 //! wakes another, and takes `LOCK` when it has nothing to run.
 
 use core::ptr::null_mut;
-use core::sync::atomic::{AtomicBool, AtomicI64, AtomicPtr, AtomicU8, AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI64, AtomicPtr, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use crate::counters::C;
 use crate::stats::{self, Stat};
@@ -381,6 +381,9 @@ pub struct Fiber {
     shield_from: u64,
     /// A cancellation held back until the `close()` calls end, or 0.
     held_cancel: u64,
+    /// The fiber that started this one was cancelled already: this is work
+    /// of a cleanup, which the end of its block does not cut short.
+    late: bool,
     /// While a handler lets go of a value that may hold tasks: `shield`
     /// then, plus 1, so that what a `close()` it runs lets go of is not
     /// meant; else 0. The tasks that go are cancelled first.
@@ -1010,6 +1013,7 @@ const fn thread_fiber() -> Fiber {
         shield: 0,
         shield_from: 0,
         held_cancel: 0,
+        late: false,
         failing: 0,
         queued_cancel: 0,
         dying: crate::cycles::Blocks::new(),
@@ -1184,6 +1188,14 @@ pub(crate) fn own_frames(out: &mut [usize; crate::diag::DEPTH], from: usize) -> 
 }
 
 /// The same from the frame record at `fp`, or 0 to search for the first.
+/// On Windows the system's unwinder finds them all.
+#[cfg(windows)]
+pub(crate) fn own_frames_at(out: &mut [usize; crate::diag::DEPTH], from: usize, _fp: usize) -> usize {
+    crate::trace::own_frames(out, from)
+}
+
+/// The same from the frame record at `fp`, or 0 to search for the first.
+#[cfg(not(windows))]
 pub(crate) fn own_frames_at(out: &mut [usize; crate::diag::DEPTH], from: usize, fp: usize) -> usize {
     let here = 0u8;
     let w = worker();
@@ -3995,7 +4007,11 @@ extern "C" fn fiber_main(f: *mut Fiber) -> ! {
 pub extern "C" fn dovy_rt_fiber_start(entry: extern "C" fn(*mut u8), arg: *mut u8, owned: usize) -> *mut Fiber {
     // In a recorded run, the fiber's number, by an ordered operation of
     // the fiber that starts it.
-    let number = if crate::record::on() { crate::record::started() } else { 0 };
+    let creator = current();
+    // SAFETY: the running fiber, or null; `cancel` is read atomically.
+    let late =
+        !creator.is_null() && unsafe { AtomicU64::from_ptr(&raw mut (*creator).cancel).load(Ordering::Acquire) != 0 };
+    let (number, late) = if crate::record::on() { crate::record::started(late) } else { (0, late) };
     crate::counters::count(C::FibersStarted);
     // A task, which its owner waits for when it drops it.
     crate::dovy_rt_effect_new();
@@ -4034,6 +4050,7 @@ pub extern "C" fn dovy_rt_fiber_start(entry: extern "C" fn(*mut u8), arg: *mut u
             context,
             group: if me.is_null() { null_mut() } else { (*me).group },
             number,
+            late,
             ..thread_fiber()
         });
         if owned != 0 && !me.is_null() {
@@ -4174,6 +4191,11 @@ pub fn task_end_wait(f: usize) -> *mut u8 {
                 (*me).parked = Park::Join(f);
             }
             wunlock(at);
+            // Cancelled before it came here: the task that ran then is
+            // cancelled too, as it is when that happens during the wait.
+            if parks && before != 0 && !(*f).late {
+                cancel_locked(f, CANCELLED);
+            }
         }
         if replayed {
             // The task's end comes before this fiber's turn, which wakes
@@ -4367,6 +4389,12 @@ pub extern "C" fn sleep(nanos: usize) -> *mut u8 {
     lock();
     // SAFETY: `LOCK` is held; `me` is running, so it is in no queue.
     unsafe {
+        // Cancelled since the look above, when it slept nowhere yet: no
+        // one would wake it, so it does not sleep.
+        if (*me).cancel != 0 {
+            unlock();
+            return cancelled();
+        }
         let w = (*me).worker;
         (*me).wake_at = clock(w).saturating_add(nanos as u64);
         (*me).wake_turn = NEXT_TURN;
@@ -7226,21 +7254,23 @@ pub unsafe extern "C" fn dovy_rt_once_begin(o: *mut Once, name: *const u8) -> u8
                 // A replay computes the value in the fiber the recording
                 // names, when it says so; a fiber that found the value
                 // computed, or waited for it, waits here until it is.
-                if (*o).state.load(Ordering::Acquire) == 0 && crate::record::once_turn(named) {
+                if (*o).state.load(Ordering::Acquire) == 0 && crate::record::once_turn(named, &(*o).state) {
                     lock();
+                    note_root_scope(o, name);
                     (*o).state.store(1, Ordering::Release);
                     (*o).owner = me;
                     unlock();
                     return 1;
                 }
                 if (*o).state.load(Ordering::Acquire) == 1 {
-                    crate::record::once_wait();
+                    crate::record::once_wait(&(*o).state);
                 }
                 continue;
             }
             lock();
             match (*o).state.load(Ordering::Acquire) {
                 0 => {
+                    note_root_scope(o, name);
                     (*o).state.store(1, Ordering::Release);
                     (*o).owner = me;
                     if recorded {
@@ -7355,34 +7385,115 @@ pub unsafe extern "C" fn dovy_rt_once_value(o: *mut Once) -> *mut u8 {
     unsafe { (*o).value }
 }
 
-/// At the end of the program: release every `lazy let`'s value, most
-/// recent first, so that the leak check sees only real leaks; whether
-/// there was any.
-pub fn release_onces() -> bool {
-    let mut any = false;
+/// The cell of the program's root scope (chapter 11.2), once a fiber
+/// computed it.
+static ROOT_SCOPE: AtomicPtr<Once> = AtomicPtr::new(null_mut());
+
+/// How many times in a row the end of the program closes a root scope that
+/// the tasks of the last one computed again, before it says that they never
+/// stop.
+const ROOT_SCOPES: u32 = 100;
+
+/// The root scopes closed in a row at the end of the program.
+static ROOT_ENDS: AtomicU32 = AtomicU32::new(0);
+
+/// The name of the `lazy let` that holds the root scope, in the prelude.
+const ROOT_SCOPE_NAME: &[u8] = b"__rootScope";
+
+/// Keeps the cell `o` when it is the root scope's.
+///
+/// # Safety
+/// `name` is a C string.
+unsafe fn note_root_scope(o: *mut Once, name: *const u8) {
+    // SAFETY: guaranteed by the caller.
+    if unsafe { core::ffi::CStr::from_ptr(name.cast()) }.to_bytes() == ROOT_SCOPE_NAME {
+        ROOT_SCOPE.store(o, Ordering::Relaxed);
+    }
+}
+
+/// At the end of the program: close the root scope, whose tasks may still
+/// run, and wait for them. They read `lazy let`s, those computed after the
+/// root scope too, so it ends before any other value is released. A task
+/// that starts another one as it ends computes the root scope again: that
+/// one is closed too, until there is none.
+pub fn release_root_scope() {
     loop {
         lock();
         // SAFETY: `LOCK` is held; the cells live for the whole program.
-        // The cell is reset before its value goes: what that release
-        // runs (a `close()` of an object it held) may read the `lazy
-        // let` again, or another one released already, and then computes
-        // it afresh, which puts it back on the list, instead of reading
-        // a freed value.
-        let v = unsafe {
-            let o = ONCES;
-            if o.is_null() {
-                None
-            } else {
-                ONCES = (*o).next;
-                (*o).state.store(0, Ordering::Release);
-                (*o).next = null_mut();
-                Some(core::mem::replace(&mut (*o).value, null_mut()))
-            }
-        };
+        unsafe { first_root_scope() };
+        // SAFETY: as above.
+        let first = unsafe { !ONCES.is_null() && ONCES == ROOT_SCOPE.load(Ordering::Relaxed) };
         unlock();
-        let Some(v) = v else { return any };
-        any = true;
-        // SAFETY: a computed cell owned its value or failure.
-        unsafe { crate::dovy_rt_release(v) };
+        if !first {
+            return;
+        }
+        release_once();
     }
+}
+
+/// Moves the root scope's cell, when it is on the list, to its front.
+///
+/// # Safety
+/// `LOCK` is held.
+unsafe fn first_root_scope() {
+    let root = ROOT_SCOPE.load(Ordering::Relaxed);
+    // SAFETY: guaranteed by the caller; the cells live for the whole program.
+    unsafe {
+        let mut at = &raw mut ONCES;
+        while !(*at).is_null() && *at != root {
+            at = &raw mut (**at).next;
+        }
+        if !(*at).is_null() {
+            *at = (*root).next;
+            (*root).next = ONCES;
+            ONCES = root;
+        }
+    }
+}
+
+/// At the end of the program: release every `lazy let`'s value, most
+/// recent first, so that the leak check sees only real leaks; whether
+/// there was any. The root scope, which a release may compute again to
+/// start a task, always goes first.
+pub fn release_onces() -> bool {
+    let mut any = false;
+    while release_once() {
+        any = true;
+    }
+    any
+}
+
+/// Releases the first value of the list; whether there was one.
+fn release_once() -> bool {
+    lock();
+    // SAFETY: `LOCK` is held; the cells live for the whole program.
+    // The cell is reset before its value goes: what that release
+    // runs (a `close()` of an object it held) may read the `lazy
+    // let` again, or another one released already, and then computes
+    // it afresh, which puts it back on the list, instead of reading
+    // a freed value.
+    let v = unsafe {
+        first_root_scope();
+        let o = ONCES;
+        let root = !o.is_null() && o == ROOT_SCOPE.load(Ordering::Relaxed);
+        let row = if root { ROOT_ENDS.load(Ordering::Relaxed) + 1 } else { 0 };
+        ROOT_ENDS.store(row, Ordering::Relaxed);
+        if row > ROOT_SCOPES {
+            unlock();
+            crate::fail_plain(b"the root scope does not end: a task that is cancelled starts another one each time");
+        }
+        if o.is_null() {
+            None
+        } else {
+            ONCES = (*o).next;
+            (*o).state.store(0, Ordering::Release);
+            (*o).next = null_mut();
+            Some(core::mem::replace(&mut (*o).value, null_mut()))
+        }
+    };
+    unlock();
+    let Some(v) = v else { return false };
+    // SAFETY: a computed cell owned its value or failure.
+    unsafe { crate::dovy_rt_release(v) };
+    true
 }

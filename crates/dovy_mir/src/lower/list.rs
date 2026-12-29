@@ -1001,7 +1001,7 @@ impl FnLower<'_, '_> {
 
     /// Whether the operation `e` is proved not to fail (32.10).
     pub(super) fn proved(&self, e: ExprId) -> bool {
-        self.body.proved.binary_search_by_key(&e.0, |p| p.0).is_ok()
+        !self.doubted && self.body.proved.binary_search_by_key(&e.0, |p| p.0).is_ok()
     }
 
     /// Fail unless `0 <= index < n`.

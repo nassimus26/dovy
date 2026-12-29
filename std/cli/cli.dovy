@@ -89,9 +89,17 @@ fun made<T>(given: Map<String, List<String>>, specs: List<Spec>): Result<T, CliE
                 }
             }
         } else {
-            valueOf<f.type>(texts, describe(specs, name))?
+            let what = describe(specs, name)
+            readOf(valueOf<f.type>(texts, what), what, f.annotation<Hidden>() != null)?
         }
     })
+}
+
+// What was read of an argument. The message of an error may quote its text,
+// which that of a `@Hidden` one does not show.
+fun readOf<T>(r: Result<T, CliError>, what: String, hidden: Bool): Result<T, CliError> = match r {
+    Ok(x)  -> Ok(x)
+    Err(e) -> Err(if hidden then CliError(e.kind, "$what cannot be read") else e)
 }
 
 /// The help of `T`'s arguments: usage, the command's `@Help`, then the

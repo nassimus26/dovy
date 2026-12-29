@@ -1,0 +1,30 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Tasks still change an `Atomic` and a `ConcurrentMap` when `main` returns
+// (11.2): they end before the blocks that these left behind are freed.
+
+import sync.{Atomic, ConcurrentMap}
+
+value Box(name: String, parts: List<Int>)
+
+lazy let cell: Atomic<Box> = Atomic(Box("a", [1, 2]))
+lazy let seen: ConcurrentMap<Int, String> = ConcurrentMap<Int, String>()
+
+fun work(n: Int) {
+    for i in 0..<2000 {
+        cell.store(Box("name of the box $i", [i, n]))
+        seen.set(i % 50, "a long text for the entry $i")
+        if i % 7 == 0 {
+            seen.remove(i % 50)
+        }
+        checkCancelled()
+    }
+}
+
+fun main() {
+    for n in 0..<12 {
+        TaskScope.current.spawn { work(n) }
+    }
+    print(cell.load().parts.count)
+}

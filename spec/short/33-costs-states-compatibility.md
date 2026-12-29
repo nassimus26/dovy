@@ -70,7 +70,7 @@ Record a run that fails, then replay it as often as you like, under the debugger
 
 - `dovy replay --until N` stops at operation N, so you can look at the program just before the failure.
 - `--record-limit SIZE` stops the recording at that size.
-- Settings marked `@Hidden` are not in the recording. `dovy replay --secrets FILE` gives them back, one `NAME=value` on each line.
+- Settings marked `@Hidden` are not in the recording, options of the command line included. `dovy replay --secrets FILE` gives them back, one `NAME=value` on each line.
 - **Keep a recording private.** It can still hold passwords or other data the program read. `--record-key my.key` encrypts it, and makes the key the first time; give `dovy replay` the same option.
 
 ## 33.5

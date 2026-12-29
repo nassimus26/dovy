@@ -17,6 +17,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 const AT_LEAST: usize = 78;
 /// The random schedules each program with fibers runs under.
 const SEEDS: u64 = 4;
+/// Programs too long for the interpreter, with the reason; compiled, they
+/// run in the conformance suite.
+const TOO_LONG: [(&str, &str); 1] =
+    [("compress_limit.dovy", "unpacks 3 MB some fifteen times, a byte at a time: over 30 minutes")];
 
 fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).replace("\r\n", "\n")
@@ -34,6 +38,9 @@ enum Run {
 
 fn run(dir: &Path, program: &Path, seed: Option<u64>) -> Run {
     let name = program.file_name().unwrap().to_str().unwrap();
+    if let Some((_, why)) = TOO_LONG.iter().find(|(n, _)| *n == name) {
+        return Run::Skipped(format!("{name}: {why}"));
+    }
     let input = std::fs::read(program.with_extension("in")).ok();
     let extra = std::fs::read_to_string(program.with_extension("args")).unwrap_or_default();
     let mut args = vec!["interpret", name];

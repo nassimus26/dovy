@@ -6,7 +6,8 @@
 # fibers. A `sql.Driver`.
 [package]
 name = "mysql"
-version = "0.1.0"
+version = "0.2.0"
+dovy = ">=0.5.4"
 description = "MySQL and MariaDB driver for std/sql"
 keywords = ["database", "mysql", "mariadb", "sql", "driver"]
 license = "MIT OR Apache-2.0"

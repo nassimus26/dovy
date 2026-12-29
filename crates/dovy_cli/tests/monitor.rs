@@ -15,9 +15,11 @@ const PROGRAM: &str = r#"class Item(let name: String, let n: Int)
 
 shared class Box() {
     var total = 0
+    // Long beside the 2 ms of `rest`: on a fast machine a shorter loop is a
+    // few samples of a second, below what the runtime spends waking.
     pub fun slow(n: Int) {
         var x = 0
-        for i in 0..<100000 {
+        for i in 0..<1000000 {
             x = (x * 31 + i + n) % 1000003
         }
         total += x
@@ -156,10 +158,13 @@ fn a_running_program_is_watched_and_profiled() {
     // What the flight recorder kept since the start.
     let flight = tmp.join("flight.dovyrec");
     let flight = flight.to_str().unwrap();
-    ok(
-        &["profile", "dump", &pid, "-o", flight],
-        &["live memory", "hot", "lock: Box.", "allocated, from samples", "build"],
-    );
+    let text = ok(&["profile", "dump", &pid, "-o", flight], &["live memory", "hot", "lock: Box."]);
+    // The allocations' own lines: `build` is among the functions that ran
+    // too, whatever the allocations count for.
+    let made = text.split("allocated, from samples").nth(1).and_then(|t| t.split("\n\n").next());
+    let made = made.unwrap_or_else(|| panic!("no allocations were sampled: {text}"));
+    assert!(made.contains(" build (watched.dovy:"), "the allocations do not count for `build`: {text}");
+    assert!(!made.contains(" main ("), "allocations of `build` count for `main`: {text}");
     ok(&["profile", "show", flight], &["samples", "hot"]);
     drop(watched);
 

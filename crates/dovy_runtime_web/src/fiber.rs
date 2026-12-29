@@ -90,6 +90,8 @@ pub struct Fiber {
     cancel: u64,
     queued: u64,
     held: u64,
+    /// As in the native runtime: started by a fiber cancelled already.
+    late: bool,
     shield: u32,
     shield_from: u64,
     /// As in the native runtime: `shield` plus 1 while a handler lets go
@@ -129,6 +131,7 @@ impl Fiber {
             cancel: 0,
             queued: 0,
             held: 0,
+            late: false,
             shield: 0,
             shield_from: 0,
             failing: 0,
@@ -741,6 +744,7 @@ pub extern "C" fn dovy_rt_fiber_start(entry: W, arg: W, owned: W) -> W {
     f.entry = Some(unsafe { core::mem::transmute::<usize, extern "C" fn(W)>(entry as usize) });
     f.arg = arg;
     f.started = false;
+    f.late = current().cancel != 0;
     f.context = current().context;
     rc::dovy_rt_retain(f.context);
     let f = if owned != 0 {
@@ -813,6 +817,12 @@ pub extern "C" fn dovy_rt_task_wait_value(task: W, fiber_at: W) -> W {
     if task != 0 && rc::head(task).count & rc::STRONG <= 1 {
         let f = task_fiber(task, fiber_at);
         if !f.is_null() {
+            // Cancelled before it came here: the task that ran then is
+            // cancelled too, as it is when that happens during the wait.
+            // SAFETY: a task not joined yet.
+            if before != 0 && unsafe { !(*f).late } {
+                cancel(f, CANCELLED);
+            }
             wait(f, true);
         }
     }
@@ -1250,6 +1260,15 @@ pub struct Once {
 
 static mut ONCES: Vec<*mut Once> = Vec::new();
 
+/// The cell of the program's root scope, once it is computed, and its name
+/// in the prelude: see `release_onces`.
+static mut ROOT_SCOPE: *mut Once = core::ptr::null_mut();
+const ROOT_SCOPE_NAME: &[u8] = b"__rootScope";
+/// How many root scopes the end of the program closes in a row, and how
+/// many it has: more are tasks that never stop starting others.
+const ROOT_SCOPES: u32 = 100;
+static mut ROOT_ENDS: u32 = 0;
+
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_once_begin(o: W, name: W) -> u8 {
     let o = o as usize as *mut Once;
@@ -1258,6 +1277,9 @@ pub extern "C" fn dovy_rt_once_begin(o: W, name: W) -> u8 {
         loop {
             match (*o).state {
                 0 => {
+                    if core::ffi::CStr::from_ptr(name as usize as *const _).to_bytes() == ROOT_SCOPE_NAME {
+                        ROOT_SCOPE = o;
+                    }
                     (*o).state = 1;
                     (*o).owner = me() as usize as u64;
                     return 1;
@@ -1323,21 +1345,48 @@ pub extern "C" fn dovy_rt_once_value(o: W) -> W {
     once(o).value
 }
 
-/// Release every `lazy let`, most recent first; whether there was one.
+/// Release every `lazy let`, the root scope first, whose tasks read the
+/// others, then the most recent; whether there was one.
 fn release_onces() -> bool {
     let mut any = false;
-    // SAFETY: one thread; the list is not held across the release, which
-    // may compute a `lazy let` again.
-    while let Some(o) = unsafe { (*(&raw mut ONCES)).pop() } {
+    while release_once(false) {
         any = true;
-        // SAFETY: a cell of static memory.
-        let v = unsafe {
-            (*o).state = 0;
-            core::mem::take(&mut (*o).value)
-        };
-        rc::dovy_rt_release(v);
     }
     any
+}
+
+/// Release the next `lazy let`, or the root scope alone; whether there was
+/// one.
+fn release_once(root_alone: bool) -> bool {
+    // SAFETY: one thread; the list is not held across the release, which
+    // may compute a `lazy let` again.
+    let next = unsafe {
+        let all = &mut *(&raw mut ONCES);
+        match all.iter().position(|o| *o == ROOT_SCOPE) {
+            Some(at) => {
+                ROOT_ENDS += 1;
+                if ROOT_ENDS > ROOT_SCOPES {
+                    fail::fail_plain(
+                        b"the root scope does not end: a task that is cancelled starts another one each time",
+                    );
+                }
+                Some(all.remove(at))
+            }
+            None if root_alone => None,
+            None => {
+                ROOT_ENDS = 0;
+                all.pop()
+            }
+        }
+    };
+    let Some(o) = next else { return false };
+    // SAFETY: a cell of static memory.
+    let v = unsafe {
+        (*o).state = 0;
+        core::mem::take(&mut (*o).value)
+    };
+    rc::dovy_rt_release(v);
+    true
 }
 
 /// End the program: release what it still holds, and give the number of
@@ -1345,6 +1394,8 @@ fn release_onces() -> bool {
 /// tests call it; a page is simply closed.
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_web_end() -> i32 {
+    // The tasks that still run read what is released below.
+    while release_once(true) {}
     loop {
         rc::collect_if_linked();
         if !release_onces() {

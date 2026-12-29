@@ -12,7 +12,7 @@ use super::FnLower;
 impl FnLower<'_, '_> {
     /// The answer of the condition `e`, where the facts give it.
     fn answer(&self, e: ExprId) -> Option<bool> {
-        let settled = &self.body.settled;
+        let settled = if self.doubted { &[][..] } else { &self.body.settled[..] };
         if let Ok(at) = settled.binary_search_by_key(&e.0, |s| s.0.0) {
             return Some(settled[at].1);
         }
@@ -55,7 +55,7 @@ impl FnLower<'_, '_> {
 
     /// Whether the pattern `p` of an arm never matches.
     pub(super) fn never_taken(&self, p: Option<PatId>) -> bool {
-        p.is_some_and(|p| self.body.never_taken.binary_search_by_key(&p.0, |q| q.0).is_ok())
+        !self.doubted && p.is_some_and(|p| self.body.never_taken.binary_search_by_key(&p.0, |q| q.0).is_ok())
     }
 
     /// Whether computing `e` gives its value and does nothing else: no
