@@ -11,7 +11,7 @@ To run a program again: `cargo build --release -p dovy_cli --bin dovy`, then
 `dovyc build bughunt/NAME.dovy -o out` with `DOVY_STD`, `DOVY_PRELUDE` and
 `DOVY_RUNTIME_DIR` set as `compiler/README.md` says.
 
-Last run of the open bugs, and of the one fixed since 18:12: 2026-12-28, 19:15 Paris time, on `63beba8c1` (main at `1d5d42fcf`, still the newest on 29 December at 01:45), with both compilers; of every other program: 14:40, on `a14047768`. The commits named are those on which each bug was seen.
+Last run of the open bugs, and of the one fixed since 18:12: 2026-12-28, 19:15 Paris time, on `63beba8c1` (main at `1d5d42fcf`, still the newest on 29 December at 02:55), with both compilers; of every other program: 14:40, on `a14047768`. The commits named are those on which each bug was seen.
 
 The random programs are made by `fuzz.py`, `effects.py`, `parks.py`, `copies.py`, `live.py`, `stops.py`, `objects.py`, `handoffs.py`, `integers.py`, `transactions.py`, `predicates.py`, `rebuilds.py`, `constants.py`, `floats.py`, `replays.py` and `edits.py` in `bughunt/tools/`, and the renames and the completion of an editor are asked by `bughunt/tools/rename.py` and `bughunt/tools/complete.py`; each says at its top how to run it.
 
@@ -2361,9 +2361,14 @@ fun main() {
   - A tree built by nested tasks, with weak links, changed through a copy, awaited twice and raced; the end of an object by the last use, a list and a shared field while its task is cancelled.
   - New seeds: 20 programs each of `effects.py`, `copies.py` and `fuzz.py`.
   - Shared objects in a cycle are never freed: 10.5 and 25.10 say that the error for them is not built yet.
+- On 29 December at 02:55, on `63beba8c1` again:
+  - A transaction, alone and with a `Nested` one inside, stopped by a `timeout` at 220 moments on a PostgreSQL whose messages come 3 ms late, `commit` and `release savepoint` included: all of its rows or none, nothing left open, and the connection went on.
+  - `TaskScope`, `tryParMap`, `raceOk`, `race` and `async` stopped while they wait for their tasks: no task ran past the call.
+  - 10 ways for an object to end while its fiber is stopped (a loop, a `match`, an assignment, a value without a name, a map): each `close()` finished. Four of these programs replayed the same from a recording.
+  - New seeds: 12 programs of `transactions.py` with levels and timeouts on PostgreSQL, 12 of `handoffs.py`, 15 of `live.py`, 15 of `predicates.py`, 12 of `stops.py`.
 
 ## Next
 
-- `use` with the locks, the transactions and the servers of the library, when a task is cancelled at the end of the block.
+- Transactions stopped at every moment on MySQL, and with replicas; the servers of the library when a request is stopped.
 - `--compatibility`, rename and completion again, once their bugs are gone.
 - The lock proof across fibers, once the open bug is gone.
