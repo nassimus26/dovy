@@ -107,6 +107,15 @@ internal fun lift<T>(r: Result<T, DbError>): Result<T, SqlError> = match r {
     Err(e) -> Err(sqlErr(e))
 }
 
+// What a client is told of a failure inside a statement. A task that is
+// cancelled is no failure of the statement, and goes on ending.
+pub fun ofFailure(e: Failure): SqlError {
+    if e.message == "cancelled" {
+        __raise(e)
+    }
+    return if e.message.endsWith("integer overflow") { SqlError("bigint out of range", "22003") } else { SqlError("internal error: ${e.message}", "XX000") }
+}
+
 // Order-preserving bytes of a value, for index keys.
 internal fun indexBytes(d: Datum): Bytes {
     let out = ByteBuffer()
@@ -118,8 +127,8 @@ internal fun indexBytes(d: Datum): Bytes {
         }
         Datum.I(v) -> {
             out.add(u8(2))
-            // Flip the sign bit, so negative numbers sort first.
-            out.addBytes(beKey(v + (-9223372036854775807 - 1)))
+            // The sign bit is turned over, so negative numbers sort first.
+            out.addBytes(beKey(v ^ (-9223372036854775807 - 1)))
         }
         Datum.F(v) -> {
             out.add(u8(3))
@@ -934,7 +943,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
 
     // Run one statement with its parameters.
     pub fun execute(sql: String, params: List<Datum> = []): Result<ResultSet, SqlError> {
-        let statement = match parse(sql) {
+        let statement = match self.guarded({ parse(sql) }) {
             Ok(s) -> s
             Err(e) -> {
                 if txn != null {
@@ -946,12 +955,33 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
         return run(statement, params)
     }
 
+    // Run `body`. A failure inside it (a whole number out of range, or a
+    // fault of the database itself) is the statement's error: the open block
+    // is failed by it, and nothing of the statement stays in the session.
+    internal fun guarded<T>(body: () -> Result<T, SqlError>): Result<T, SqlError> {
+        let (was, all, views) = (acting, everything, opened)
+        return match catchFailure(body) {
+            Ok(r) -> r
+            Err(e) -> {
+                acting = was
+                everything = all
+                opened = views
+                alone = false
+                cascading = Set()
+                cascades = 0
+                cascadesLeft = []
+                abortBlock()
+                Err(ofFailure(e))
+            }
+        }
+    }
+
     // The types of `statement`'s parameters and result columns, before it
     // runs (the wire protocol's `Describe`).
     pub fun describe(statement: Statement): Result<Description, SqlError> {
         let open = txn
         let t = open ?? db.beginTxn(isolation)
-        let r = self.identify(t).andThen({ _ -> describeIn(t, statement) })
+        let r = self.guarded({ self.identify(t).andThen({ _ -> describeIn(t, statement) }) })
         if open == null {
             t.txnRollback()
         }
@@ -1092,7 +1122,9 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
         }
     }
 
-    pub fun run(statement: Statement, params: List<Datum> = []): Result<ResultSet, SqlError> {
+    pub fun run(statement: Statement, params: List<Datum> = []): Result<ResultSet, SqlError> = self.guarded({ runNow(statement, params) })
+
+    internal fun runNow(statement: Statement, params: List<Datum>): Result<ResultSet, SqlError> {
         match statement {
             Statement.SetParameter(name, value) -> {
                 let n = name.lower()
@@ -1175,7 +1207,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                     failed = false
                     return Ok(ResultSet([], [], [], "ROLLBACK"))
                 }
-                match settle(t) {
+                match self.guarded({ settle(t) }) {
                     Ok(_) -> {}
                     Err(e) -> {
                         t.txnRollback()
@@ -1237,7 +1269,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                 return Err(SqlError("current transaction is aborted, commands ignored until end of transaction block", "25P02"))
             }
             fresh = false
-            let r = inTxn(open, statement, params)
+            let r = self.guarded({ inTxn(open, statement, params) })
             if r.ok() == null {
                 failed = true
             }
@@ -1274,9 +1306,9 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
             tries += 1
             let t = begun(isolation)
             endDeferred()
-            var r = inTxn(t, statement, params)
+            var r = self.guarded({ inTxn(t, statement, params) })
             if r.ok() != null {
-                match settle(t) {
+                match self.guarded({ settle(t) }) {
                     Ok(_) -> {}
                     Err(e) -> {
                         r = Err(e)

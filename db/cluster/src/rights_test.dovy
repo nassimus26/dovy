@@ -44,3 +44,29 @@ test "rights hold on every node" {
     assert soon { far.execute("select 1").err()?.code == "28000" }
     stop(r)
 }
+
+// Nothing waits for a lock here: what a statement reads of roles and grants
+// is checked by its commit, like any row.
+test "a right taken away on another node before a transaction commits" {
+    let r = ring("rights-race", factor = 3)
+    let root = user(r.dbs[0], "root")
+    for text in ["create table t (id int)", "create role x", "create role owner", "create role chief superuser", "alter table t owner to owner"] {
+        ok(root, text)
+    }
+    let owner = user(r.dbs[1], "owner")
+    ok(owner, "begin")
+    ok(owner, "grant select on t to x")
+    ok(root, "alter table t owner to root")
+    assert owner.execute("commit").err()?.code == "40001"
+    let chief = user(r.dbs[2], "chief")
+    ok(chief, "begin")
+    ok(chief, "create role y superuser")
+    ok(root, "alter role chief nosuperuser")
+    assert chief.execute("commit").err()?.code == "40001"
+    // At once, not only when the session looks at its role again.
+    assert refused(chief, "alter role chief superuser")
+    assert refused(chief, "grant select on t to x")
+    assert refused(owner, "grant select on t to x")
+    assert q(root, "select count(*) from dovy_grants where role = 'x'") == ["0"]
+    stop(r)
+}

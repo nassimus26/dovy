@@ -103,9 +103,14 @@ pub shared class PgServer(internal listener: TcpListener, internal store: shared
                     let service = replication
                     let more = extensions
                     scope.spawn {
-                        serveClient(tcp, database(), schema, rules, notices, service, more)
+                        // Whatever ends it, its client is not left waiting.
+                        let ended = catchFailure({ serveClient(tcp, database(), schema, rules, notices, service, more) })
                         connections.remove(tcp)
                         tcp.close()
+                        match ended {
+                            Ok(_) -> {}
+                            Err(e) -> __raise(e)
+                        }
                     }
                 }
                 Err(_) -> return
@@ -598,6 +603,17 @@ internal class Client(internal wire: Wire, internal session: Session, internal n
         return session.run(statement, params)
     }
 
+    // Run `body`; a failure inside it is an error sent to the client, and
+    // fails the open block. False when it failed.
+    internal fun guarded(body: () -> Unit): Bool = match catchFailure(body) {
+        Ok(_) -> true
+        Err(e) -> {
+            session.abortBlock()
+            fail(ofFailure(e))
+            false
+        }
+    }
+
     // End the implicit transaction: commit, or roll back after an error.
     // An error from the commit is sent.
     internal fun settle(failed: Bool) {
@@ -831,7 +847,15 @@ internal class Client(internal wire: Wire, internal session: Session, internal n
         var sent = 0
         var ok = wire.flush()
         while ok {
-            let r = live.next() ?? break
+            let came = match catchFailure({ live.next() }) {
+                Ok(v) -> v
+                Err(err) -> {
+                    live.close()
+                    fail(ofFailure(err))
+                    return false
+                }
+            }
+            let r = came ?? break
             let e = match r {
                 Ok(v) -> v
                 Err(err) -> {
@@ -1283,8 +1307,9 @@ internal fun serveClient(tcp: TcpStream, db: any Store, schema: Schema, access: 
                 client.ready()
             } else if replicating and catalogCommand(wire, db, user, replicationService(), text, conn) {
                 client.ready()
-            } else {
-                client.simple(text)
+            } else if not client.guarded({ client.simple(text) }) {
+                client.settle(true)
+                client.ready()
             }
             skipping = false
         } else if kind == 83 {
@@ -1296,7 +1321,11 @@ internal fun serveClient(tcp: TcpStream, db: any Store, schema: Schema, access: 
         } else if kind == 72 {
             // Flush.
         } else if not skipping {
-            match client.extended(kind, body) {
+            let done = match catchFailure({ client.extended(kind, body) }) {
+                Ok(r) -> r
+                Err(e) -> Err(ofFailure(e))
+            }
+            match done {
                 Ok(_) -> {}
                 Err(e) -> {
                     client.fail(e)
