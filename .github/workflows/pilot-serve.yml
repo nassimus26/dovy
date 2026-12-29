@@ -47,8 +47,7 @@ jobs:
           printf 'trait Named {\n    fun name(): String\n}\nvalue Dog(n: String) : Named {\n    fun name(): String = n\n}\nfun main() {\n    let d: any Named = Dog("Rex")\n    print(d.name())\n}\n' > dist/full.dovy
           dist/site/dovy-serve --play dist/full.dovy | tee dist/full.out
           grep -q '"output":"Rex' dist/full.out
-          # The worker goes up only when it fits the host: a new copy lies
-          # beside the old one while it is replaced.
+          # The worker goes up only when it fits the host.
           size=$(stat -c %s dist/dovy-script-worker)
           echo "worker: $size bytes"
           if [ "$size" -le 20000000 ]; then echo "SHIP_WORKER=1" >> "$GITHUB_ENV"; else echo "::warning::the worker is $size bytes, more than the host has room for: not uploaded"; fi
@@ -57,33 +56,29 @@ jobs:
           DOVY_DEPLOY_USER: ${{ secrets.OVH_FTP_USER }}
           LFTP_PASSWORD: ${{ secrets.OVH_FTP_PASSWORD }}
           HOST_SECRET: ${{ secrets.OVH_FTP_HOST }}
+          OVH_HOST_KEY: ${{ vars.OVH_HOST_KEY }}
         run: |
+          # Only a host that shows our key is given the password, and only
+          # over SSH: FTP would send it in clear. The next step's uploads
+          # read the same settings.
+          tools/site/ovh_host_key.sh
           sudo apt-get update -qq && sudo apt-get install -y -qq lftp dnsutils >/dev/null
-          cp dist/dovy-serve hosting/serve/demo/cgi-bin/dovy-serve
-          worker=""
-          if [ "${SHIP_WORKER:-}" = 1 ]; then
-            cp dist/dovy-script-worker hosting/serve/demo/cgi-bin/dovy-script-worker
-            worker="chmod 755 www/demo/cgi-bin/dovy-script-worker;"
-          fi
           hosts="$HOST_SECRET"
           ip="$(dig +short A dovy.cc | tail -1)"
           cluster="$(dig +short -x "$ip" | grep -o 'cluster[0-9]*' | head -1 || true)"
           [ -n "$cluster" ] && hosts="$hosts ftp.$cluster.hosting.ovh.net"
           hosts="$hosts ftp.dovy.cc dovy.cc"
-          # The first host and protocol that answer, asked for a listing
+          # The first host that answers, asked for a listing
           # only: a host that does not answer is skipped, but once one
           # does, a transfer that fails there is a failure of this job.
           target=""
           for h in $hosts; do
-            for proto in sftp ftp; do
-              port=22; [ "$proto" = ftp ] && port=21
-              echo "Trying $proto://$h:$port"
-              if lftp --env-password -u "$DOVY_DEPLOY_USER" -p "$port" "$proto://$h" -e "
-                  set cmd:fail-exit yes; set sftp:auto-confirm yes; set ftp:ssl-allow yes; set net:max-retries 2; set net:timeout 20;
-                  cls -d www; bye" >/dev/null; then
-                target="$proto://$h"; target_port="$port"; break 2
-              fi
-            done
+            echo "Trying sftp://$h"
+            if lftp --env-password -u "$DOVY_DEPLOY_USER" "sftp://$h" -e "
+                set cmd:fail-exit yes; set net:max-retries 2; set net:timeout 20;
+                cls -d www; bye" >/dev/null; then
+              target="sftp://$h"; break
+            fi
           done
           [ -n "$target" ] || { echo "All hosts failed" >&2; exit 1; }
           echo "Uploading via $target"
@@ -92,16 +87,57 @@ jobs:
           # fails (a full disk, a dropped connection) leaves the file that
           # was there. cmd:fail-exit ends lftp with an error at the first
           # command that fails, the mirror included: no later `ls` hides it.
-          lftp --env-password -u "$DOVY_DEPLOY_USER" -p "$target_port" "$target" -e "
-              set cmd:fail-exit yes; set sftp:auto-confirm yes; set ftp:ssl-allow yes; set net:max-retries 2; set net:timeout 20;
-              set xfer:use-temp-file yes;
+          # `timeout`, since on a full disk lftp may try again without end.
+          lftp_do() {
+            timeout 300 lftp --env-password -u "$DOVY_DEPLOY_USER" "$target" -e "
+              set cmd:fail-exit yes; set net:max-retries 2; set net:timeout 20;
+              set xfer:use-temp-file yes; $1; bye"
+          }
+          # The programs that are there now, kept with this run (the step
+          # after this one) to go back to.
+          mkdir -p old
+          for f in dovy-serve dovy-script-worker; do
+            lftp_do "get www/demo/cgi-bin/$f -o old/$f" || echo "::warning::no copy of the old $f"
+          done
+          # The host is nearly full: a new program does not fit beside both
+          # old ones. The old worker makes room first, and the list of the
+          # blocks that need it goes before it: until the new worker is up,
+          # the playground runs the scripts dovy-serve runs alone.
+          if [ "${SHIP_WORKER:-}" = 1 ]; then
+            lftp_do "rm -f www/run-snippets-live.json; rm -f www/demo/cgi-bin/dovy-script-worker"
+          fi
+          # The old dovy-serve answers until the new one is whole, and stays
+          # when the new one does not fit. The job then goes on, so that the
+          # worker comes back, and fails at its end.
+          if ! lftp_do "put dist/dovy-serve -o www/demo/cgi-bin/dovy-serve; chmod 755 www/demo/cgi-bin/dovy-serve"; then
+            echo "::error::dovy-serve was not replaced: the old one stays"
+            echo "KEPT_OLD=1" >> "$GITHUB_ENV"
+            lftp_do "rm -f www/demo/cgi-bin/.in.dovy-serve" || true
+          fi
+          if [ "${SHIP_WORKER:-}" = 1 ]; then
+            up_worker() { lftp_do "put $1 -o www/demo/cgi-bin/dovy-script-worker; chmod 755 www/demo/cgi-bin/dovy-script-worker"; }
+            if ! up_worker dist/dovy-script-worker; then
+              echo "::error::dovy-script-worker was not replaced: the old one goes back"
+              echo "KEPT_OLD=1" >> "$GITHUB_ENV"
+              lftp_do "rm -f www/demo/cgi-bin/.in.dovy-script-worker" || true
+              [ ! -s old/dovy-script-worker ] || up_worker old/dovy-script-worker
+            fi
+          fi
+          lftp_do "
               mirror --reverse --verbose -x '^data/guestbook\.json$' hosting/serve/demo www/demo;
-              chmod 755 www/demo/cgi-bin/dovy-serve; $worker chmod 755 www/demo/probe/cgi/sh.cgi;
+              chmod 755 www/demo/probe/cgi/sh.cgi;
               rm -f www/demo/probe/fcgi/test.fcgi www/demo/probe/fcgi/.htaccess www/demo/index.dovy www/demo/guestbook.dovy;
-              ls -la www/demo www/demo/cgi-bin; bye"
+              ls -la www/demo www/demo/cgi-bin"
           echo "Uploaded via $target"
           echo "UPLOAD_TARGET=$target" >> "$GITHUB_ENV"
-          echo "UPLOAD_PORT=$target_port" >> "$GITHUB_ENV"
+      - name: Keep the old programs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: replaced-programs
+          path: old/
+          if-no-files-found: ignore
+          retention-days: 30
       - name: Ask the live site
         env:
           DOVY_DEPLOY_USER: ${{ secrets.OVH_FTP_USER }}
@@ -115,7 +151,7 @@ jobs:
           done
           # What must work after an upload, or the job fails: the home page,
           # the stylesheet, and a run of the playground.
-          bad=0
+          bad="${KEPT_OLD:-0}"
           for u in "" css/site.css play/; do
             code=$(curl -s -o /dev/null -w '%{http_code}' "https://dovy.cc/demo/$u")
             [ "$code" = 200 ] || { echo "::error::/demo/$u answered $code"; bad=1; }
@@ -130,8 +166,8 @@ jobs:
           # it is put only after the full engine ran on the live site, and
           # taken away when it did not.
           lftp_do() {
-            lftp --env-password -u "$DOVY_DEPLOY_USER" -p "$UPLOAD_PORT" "$UPLOAD_TARGET" -e "
-              set cmd:fail-exit yes; set sftp:auto-confirm yes; set ftp:ssl-allow yes; set net:max-retries 2; set net:timeout 20;
+            lftp --env-password -u "$DOVY_DEPLOY_USER" "$UPLOAD_TARGET" -e "
+              set cmd:fail-exit yes; set net:max-retries 2; set net:timeout 20;
               set xfer:use-temp-file yes; $1; bye"
           }
           live=0

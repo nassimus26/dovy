@@ -5494,6 +5494,12 @@ review, and two of its findings were withdrawn). State:
   folder, `.deploy.env` copied from the Mac checkout, and the password in the
   Keychain item `dovy-deploy`. It takes under a minute. Cloud sessions reach
   the Mac through Remote Control.
+- `deploy.sh` puts the uncommitted `site/` edits of the folder it runs in on
+  top of main, never changes that folder and never stops because main moved on
+  (owner, 29 Dec: a change made in the folder can always be deployed). Pages
+  are merged, and where both changed the same lines, or the same video or
+  image, the folder's go up; only a mere older copy of main's file gives way.
+  Test: `python3 tools/test_deploy.py` (it only stages).
 - Hazard: `deploy.sh` mirrors with deletion. The Mac working folder has site
   work that isn't committed (`site/newsletter.php`, `site/videos/`, pages that
   embed the video). A deploy from main deletes those from dovy.cc, so after
@@ -5649,6 +5655,8 @@ together and re-bless the site pages.
    `gh release create vX.Y.Z --repo nassimus26/dovy --target <main sha> --title "Dovy X.Y.Z" --notes-file NOTES --latest`.
    Never mark it as a pre-release: `releases/latest` skips those, and so does
    every channel.
+   Then change the version, and its link, under "Install" in `site/index.html`
+   and `site/get-started.html`: they name the version to install.
 3. `release.yml` (on publish) builds `dovy-<target>.tar.gz|.zip` for six
    targets, `dovy_X.Y.Z_{amd64,arm64}.deb` and `dovy-X.Y.Z-1.{x86_64,aarch64}.rpm`
    (`tools/packaging/build-deb.sh`, `build-rpm.sh`; the .deb is installed and
@@ -5700,7 +5708,7 @@ IntelliJ and Android Studio download a JDK. Done and merged:
   `releases/index.json`, written by `tools/site/release_index.py` from
   `deploy.sh` (and so by the deploy-site workflow, which now also runs after
   each Release workflow). The newest stable release's archives (and newest
-  nightly) are copied to dovy.cc (`DOVY_MIRROR_RELEASES`, default 1); lftp
+  nightly) are copied to dovy.cc only with `DOVY_MIRROR_RELEASES=1` (default 0: the host has no room for them); lftp
   uploads them only when changed. **The mirror is live only after the next
   deploy.** No nightly builds exist yet; the clients show a `channel:
   "nightly"` entry of the index when one appears. `DOVY_RELEASES_MIRROR`

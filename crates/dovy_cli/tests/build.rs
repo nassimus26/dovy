@@ -1905,25 +1905,115 @@ fn the_validators_package_passes_its_tests() {
     assert!(said.contains("this breaks a constraint of `Client`: account: must be an IBAN"), "{said}");
 }
 
-/// Batch jobs, the outbox, feature flags, the gateway and links in responses
-/// (chapter 24): each package's own tests.
+/// Batch jobs, the outbox, feature flags, the gateway, links in responses and
+/// tools for agents (chapter 24): each package's own tests.
 #[test]
 fn the_service_packages_pass_their_tests() {
     let packages = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages").canonicalize().unwrap();
-    for name in ["batch", "outbox", "kv", "vector", "geo", "graph", "timeseries", "flags", "gateway", "hypermedia"] {
+    for name in
+        ["batch", "outbox", "kv", "vector", "geo", "graph", "timeseries", "flags", "gateway", "hypermedia", "mcp"]
+    {
         let tmp = tempfile::tempdir().unwrap();
-        let read = |f: &str| std::fs::read_to_string(packages.join(name).join(f)).unwrap();
-        write_tree(
-            tmp.path(),
-            &[
-                ("dovy.toml", &read("dovy.toml")),
-                ("src/lib.dovy", &read("src/lib.dovy")),
-                ("src/lib_test.dovy", &read("src/lib_test.dovy")),
-            ],
-        );
+        let mut files = vec!["dovy.toml".to_string()];
+        for f in std::fs::read_dir(packages.join(name).join("src")).unwrap().flatten() {
+            files.push(format!("src/{}", f.file_name().to_string_lossy()));
+        }
+        let files: Vec<(String, String)> = files
+            .into_iter()
+            .map(|f| {
+                let text = std::fs::read_to_string(packages.join(name).join(&f)).unwrap();
+                (f, text)
+            })
+            .collect();
+        let files: Vec<(&str, &str)> = files.iter().map(|(f, t)| (f.as_str(), t.as_str())).collect();
+        write_tree(tmp.path(), &files);
         let t = dovy(tmp.path(), &["test"]);
         assert!(t.status.success(), "{name}: {}{}", String::from_utf8_lossy(&t.stdout), stderr(&t));
     }
+}
+
+/// Tools for agents (chapter 24.5): what an agent would say of who calls,
+/// and what only a route checks, does not compile as a tool.
+#[test]
+fn the_mcp_package_refuses_what_an_agent_must_not_give() {
+    let mcp = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/mcp").canonicalize().unwrap();
+    let manifest =
+        format!("[package]\nname = \"shop\"\n\n[dependencies]\nmcp = {{ path = {:?} }}\n", mcp.display().to_string());
+    let who = Some("a parameter of a tool holds a `Principal`");
+    let route = |a: &str| format!("`S.tried` cannot be a tool: `@{a}` on `p` is for a route");
+    let (header, body, group) = (route("RequestHeader"), route("Body"), route("Validated"));
+    let cases = [
+        ("", "p: Principal", who),
+        ("", "p: Principal?", who),
+        ("", "p: List<Principal>", who),
+        ("", "p: Map<String, Order>", who),
+        ("", "p: Kept", who),
+        ("", "p: Later", who),
+        ("", "p: Asked?", who),
+        ("", "p: Held", who),
+        ("", "p: Box<Principal>", who),
+        ("", "p: Request?", Some("a parameter of a tool holds a `Request`")),
+        ("", "@RequestHeader(\"X-User\") p: String", Some(header.as_str())),
+        ("", "@Body p: Box<Int>", Some(body.as_str())),
+        ("", "@Validated(OnCreate) p: Box<Int>", Some(group.as_str())),
+        ("@Allow(rule = \"even\")", "p: Int", Some("`@Allow` is checked on a route only")),
+        ("", "p: Tree, q: Box<List<String>>, r: Instant?, s: JsonValue?", None),
+    ];
+    std::thread::scope(|scope| {
+        for part in cases.chunks(4) {
+            let manifest = &manifest;
+            scope.spawn(move || {
+                for (above, params, refused) in part {
+                    let tmp = tempfile::tempdir().unwrap();
+                    let main = format!(
+                        r#"import http.{{Request}}
+import json.{{JsonValue}}
+import mcp.{{McpServer, Tool}}
+import security.{{Allow, Principal}}
+import time.{{Instant}}
+
+type Admin = Principal where it.id.byteCount > 3
+value Order(name: String, by: Principal?, parts: List<Order>)
+value Held(by: Admin)
+value Tree(name: String, kids: List<Tree>)
+value Box<T>(x: T)
+class Kept(by: Principal, pub n: Int)
+@Derive(Json)
+class Later(pub n: Int) {{
+    var by: Principal? = null
+    pub fun who(): String = by?.id ?? ""
+}}
+enum Asked {{
+    By(who: Principal)
+    Nobody
+}}
+const OnCreate: Group = Group("create")
+
+fun even(who: Principal, p: Int): Bool = p % 2 == 0
+
+shared class S() {{
+    {above}
+    @Tool("Tries")
+    pub fun tried({params}): Int = 1
+}}
+
+fun main() {{
+    print(McpServer("x").offer(S()).toolNames)
+}}
+"#
+                    );
+                    write_tree(tmp.path(), &[("dovy.toml", manifest), ("src/main.dovy", &main)]);
+                    let o = dovy(tmp.path(), &["check"]);
+                    match refused {
+                        Some(said) => {
+                            assert!(!o.status.success() && stderr(&o).contains(said), "{params}: {}", stderr(&o))
+                        }
+                        None => assert!(o.status.success(), "{params}: {}", stderr(&o)),
+                    }
+                }
+            });
+        }
+    });
 }
 
 /// `[modules]` (chapter 12.3): a module imports the modules it lists, and

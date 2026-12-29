@@ -29,12 +29,15 @@ use std::process::ExitCode;
 mod confine;
 #[path = "../../dovy_cli/src/diag.rs"]
 mod diag;
+mod packed;
 #[path = "../../dovy_cli/src/script_fast.rs"]
 mod script_fast;
 #[path = "../../dovy_cli/src/script_worker.rs"]
 mod script_worker;
-#[path = "../../dovy_cli/src/stdlib.rs"]
-mod stdlib;
+/// `dovy`'s `stdlib.rs` with each file packed (`build.rs`).
+mod stdlib {
+    include!(concat!(env!("OUT_DIR"), "/stdlib.rs"));
+}
 
 /// What `stdlib` and the check need of a program's files: `dovy`'s own
 /// `project` module without the project.

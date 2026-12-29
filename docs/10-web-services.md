@@ -1012,6 +1012,71 @@ fun page(orders: List<Order>, n: Int, total: Int): Response =
 
 The body is HAL: the order's own fields, and its links in `_links`. To keep the body as it is, put `hypermedia.linkHeader(links)` in a `Link` header.
 
+## Tools for AI agents
+
+The `mcp` package lets AI agents call the methods of a service. Add it with `dovy add mcp`, mark a method with `@Tool` and say what it does; the same method can also be a route:
+
+```kotlin dovy preview
+import http.{Server}
+import mcp.{About, McpServer, Tool, ToolError}
+import web
+
+@Controller("/items")
+shared class Stock() {
+    var units: Map<String, Int> = ["plumbus": 5]
+
+    @Get("/{item}/stock")
+    @Tool("Get the number of units of an item in stock", readOnly = true)
+    pub fun unitsOf(@About("The item's name") item: String): Int = units[item] ?? 0
+
+    @Tool("Take units of an item out of the stock")
+    pub fun reserve(item: String, @Positive count: Int): Result<Int> {
+        let left = units[item] ?? return Err(ToolError("there is no `$item`"))
+        if left < count {
+            return Err(ToolError("only $left left"))
+        }
+        units[item] = left - count
+        return Ok(left - count)
+    }
+}
+
+fun main(): Result<Unit> {
+    let stock = Stock()
+    let agents = McpServer("shop").offer(stock)
+    Server(host = "127.0.0.1", port = 8080).serve(stock.router().include(agents.router()))?
+    return Ok(())
+}
+```
+
+`GET /items/plumbus/stock` answers a browser, and agents find both tools at `/mcp`. The names, the parameters and the result are described from the types.
+
+**Who can call the tools.** Everyone who can reach the server: this example asks for no sign-in, and `host = "127.0.0.1"` keeps it to your own computer. Without `host`, the whole network can call them. Before you open it, ask for a sign-in:
+
+```kotlin dovy no-run
+let app = Security([bearer(tokens)]).protect(Routes().add(stock).with(agents, Rule.signedIn()))
+Server(port = 8080).serve(app)?
+```
+
+- Each route of the service then says who may call it, with `@Auth` or `@Public`. A controller that does so keeps what changes, such as `units`, in a `shared class` of its own.
+- `@Auth` on a method that a tool calls is then checked for the agent's caller.
+- `@Allow` is checked on routes only, so a tool must not call a method that relies on it.
+- The agent never says who calls: a parameter that holds a `Principal` or a `Request`, at any depth, does not compile. Read `Principal.current()` in the method.
+- A web page on another site needs its address in `McpServer("shop", origins = ["https://app.example.com"])`, and in `Security(..., defences = Defences(cors = Cors(["https://app.example.com"])))`.
+
+**What the agent reads.** The message of a `ToolError`, a constraint that does not hold, and what a route would answer with a status under 500. Any other error, a text in `Err("...")` included, is only "the tool failed", and the details go to your log. A result is written as a route writes it: `@Hidden` fields are in it, and `@Skip` leaves a field out.
+
+**A route that is a tool too.** `@Body`, `@Validated` and `@RequestHeader` do not go on a method marked `@Tool`, since the route's own checks would not run for an agent. Give the tool a method of its own.
+
+For an agent that starts your program itself, call `agents.serveStdio()` instead of serving, and print nothing else.
+
+**Test which tools are offered.** With Dovy 0.5.4, a method that has both `@Tool` and an annotation such as `@Auth` or `@Transactional` is not offered, and nothing stops the program. Put `@Tool` on a method that calls the other one, and keep a test with the list you expect:
+
+```kotlin dovy no-run
+test "the tools offered to agents" {
+    assert McpServer("shop").offer(Stock()).toolNames == ["unitsOf", "reserve"]
+}
+```
+
 ## Pitfalls
 
 - **Blocking calls in handlers.** There are none to worry about: I/O parks the fiber. But CPU-heavy work in a handler holds its core; split it with `parMap` or move it to a worker pool ([Producers and consumers](21-producer-consumer.md#a-pool-of-workers)).

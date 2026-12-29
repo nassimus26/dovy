@@ -175,4 +175,19 @@ fun main() {
         Ok(s) -> print(s.engine)
         Err(e) -> print(e.message)
     }
+
+    print("-- a closed host")
+    let given = ScriptHost(engine = Engine.Full)
+    let kept = given.compile("kept.dovy", "print(\"kept\")").ok() ?? fail("kept.dovy loads")
+    print(kept.run())
+    given.close()
+    given.close()
+    match kept.run() {
+        Ok(_) -> print("ran?!")
+        Err(e) -> print(e.text)
+    }
+    match given.compile("late.dovy", "print(1)") {
+        Ok(_) -> print("loaded?!")
+        Err(e) -> print(e.message)
+    }
 }

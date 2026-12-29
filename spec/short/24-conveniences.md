@@ -210,6 +210,12 @@ The `hypermedia` package adds links to a response, so that the client knows what
 
 {example}
 
+## Tools for AI agents
+
+The `mcp` package lets an AI agent call the methods of a service marked `@Tool`:
+
+{example}
+
 ## What a service speaks
 
 One program can offer REST, GraphQL, gRPC and WebSocket at the same time, from the same components.

@@ -20,11 +20,20 @@
 # It always publishes the latest main from GitHub, whatever this folder has
 # checked out: it fetches origin/main into a temporary worktree and runs from
 # there, so an old checkout never uploads old pages over new ones. Every
-# change under site/ that this folder has not committed goes on top of the
-# latest main, and the script names each such file: a file main has not
-# touched since this folder's commit is copied, one that main changed too is
-# merged, and the script stops if the two edits collide. So an edit made
-# here is published by a plain ./deploy.sh, before it is committed.
+# change made under site/ in this folder goes on top of the latest main, and
+# the script names each such file. It never stops because main moved on:
+#
+#   - a file main has not touched since is copied as it is here;
+#   - a page that main changed too is merged, and where both changed the
+#     same lines, the lines of this folder are published;
+#   - another file that main changed too (an image, a video) is published as
+#     it is here, unless it is only an older version of main's own file:
+#     then nobody edited it, and the newer one is published.
+#
+# A change counts before it is committed, and on the branch `main` also once
+# it is committed and not pushed yet. The folder itself is never changed. The
+# script that runs is main's too, so a folder that is behind has its latest
+# repairs (DOVY_DEPLOY_SELF=1 runs this folder's).
 #
 # The host, the account and the password are never stored in this
 # repository. Put the host and account in `.deploy.env` at the root of the
@@ -40,7 +49,8 @@
 # installed, remote files the site no longer has are also removed.
 set -euo pipefail
 
-root="$(cd "$(dirname "$0")" && pwd)"
+root="${DOVY_DEPLOY_ROOT:-$(cd "$(dirname "$0")" && pwd)}"
+unset DOVY_DEPLOY_ROOT
 cd "$root"
 
 local_only=""
@@ -56,6 +66,15 @@ set -- "${args[@]+"${args[@]}"}"
 from_main=""
 if [ -z "${DOVY_DEPLOY_FROM_MAIN:-}" ] && git rev-parse --git-dir >/dev/null 2>&1; then
     git fetch --quiet origin +refs/heads/main:refs/remotes/origin/main
+    if [ -z "${DOVY_DEPLOY_SELF:-}" ] && ! git show origin/main:deploy.sh | cmp -s - "$root/deploy.sh"; then
+        latest_script="$(mktemp "${TMPDIR:-/tmp}/dovy-deploy-script.XXXXXX")"
+        git show origin/main:deploy.sh > "$latest_script"
+        set +e
+        DOVY_DEPLOY_SELF=1 DOVY_DEPLOY_ROOT="$root" bash "$latest_script" "$@"
+        status=$?
+        rm -f "$latest_script"
+        exit $status
+    fi
     from_main=1
     # A folder that already holds the latest main is published as it is.
     if [ -n "$local_only" ] && git merge-base --is-ancestor origin/main HEAD; then from_main=""; fi
@@ -68,28 +87,48 @@ if [ -n "$from_main" ]; then
     cleanup() { git -C "$root" worktree remove --force "$tree" >/dev/null 2>&1; rm -rf "$holder"; git -C "$root" worktree prune; }
     trap cleanup EXIT
     [ -f .deploy.env ] && cp .deploy.env "$tree/"
-    # What this folder changed under site/ and has not committed goes up too.
-    git status --porcelain --untracked-files=all -- site > "$holder/changed"
-    while read -r _ path; do
+    # What this folder changed under site/ goes up too. `base` is the version
+    # of main it was changed from.
+    base=HEAD
+    if [ "$(git symbolic-ref --quiet --short HEAD || true)" = main ]; then
+        base="$(git merge-base HEAD origin/main || echo HEAD)"
+    fi
+    {
+        git diff --name-only --no-renames -z "$base" -- site
+        git ls-files --others --exclude-standard -z -- site
+    } > "$holder/changed"
+    # Whether the file here is a version main had before: a copy left behind,
+    # not an edit.
+    older_copy() {
+        git log --format= --raw --no-abbrev --no-renames origin/main -- "$1" > "$holder/versions"
+        grep -q " $(git hash-object "$1") " "$holder/versions"
+    }
+    while IFS= read -r -d '' path; do
         if [ ! -f "$path" ]; then
             rm -f "$tree/$path"              # deleted here: not published
+            echo "  without $path, deleted in this folder"
             continue
         fi
         mkdir -p "$tree/$(dirname "$path")"
-        if ! git cat-file -e "HEAD:$path" 2>/dev/null || git diff --quiet HEAD origin/main -- "$path"; then
-            cp -p "$path" "$tree/$path"      # new here, or main has not touched it
-        elif [ ! -f "$tree/$path" ]; then
-            echo "error: $path is edited here and deleted on main; update this folder first (git pull)" >&2
-            exit 1
-        else
-            git show "HEAD:$path" > "$holder/base"
-            if ! git merge-file -p "$path" "$holder/base" "$tree/$path" > "$holder/merged" 2>/dev/null; then
-                echo "error: the edit to $path here collides with a newer one on main; update this folder first (git pull)" >&2
-                exit 1
-            fi
+        if cmp -s "$path" "$tree/$path"; then
+            continue                         # main has the same file already
+        elif git diff --quiet "$base" origin/main -- "$path"; then
+            cp -p "$path" "$tree/$path"      # main has not touched it
+        elif older_copy "$path"; then
+            echo "  main's newer $path (the one in this folder is an older version of it)"
+            continue
+        elif [ -f "$tree/$path" ] && git cat-file -e "$base:$path" 2>/dev/null \
+            && git show "$base:$path" > "$holder/base" \
+            && git merge-file -p --ours "$path" "$holder/base" "$tree/$path" > "$holder/merged" 2>/dev/null; then
             cp "$holder/merged" "$tree/$path"
+            echo "  with this folder's $path, merged with main's newer one"
+            continue
+        else
+            cp -p "$path" "$tree/$path"
+            echo "  with this folder's $path, in place of main's change of $(git log -1 --format='%cd (%s)' --date=short origin/main -- "$path")"
+            continue
         fi
-        echo "  with this folder's uncommitted $path"
+        echo "  with this folder's $path"
     done < "$holder/changed"
     echo "Publishing origin/main $(git rev-parse --short origin/main)"
     # A dry run leaves its staged copy in this folder, not in the temporary one.
@@ -172,8 +211,9 @@ cp docs/ai/*.md "$stage/docs/ai/"
 cp SPEC.md LICENSE-DOCS COMMERCIAL-LICENSE.md "$stage/"
 cp .claude/skills/dovy/SKILL.md "$stage/skills/dovy/"
 # The releases for the editor plugins and `dovy toolchain`, for networks
-# that block GitHub: releases/index.json, and the newest release's archives
-# beside it (DOVY_MIRROR_RELEASES, default 1; 0 writes the index alone).
+# that block GitHub: releases/index.json, which points at GitHub's downloads
+# (DOVY_MIRROR_RELEASES=1 also copies the newest release's archives, more than
+# the web host has room for).
 # Without the network the site still goes up, without the index.
 python3 tools/site/release_index.py "$stage" || echo "warning: releases/index.json not written" >&2
 # The web server must be able to read every file: files kept private in
