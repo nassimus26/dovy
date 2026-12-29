@@ -928,8 +928,7 @@ fun main() {
         Err(e) -> print("${e.kind == RemoteErrorKind.NodeLost} ${e.isTransient}")
     }
     sim.heal()
-    sleep(Duration(300000000))
-    print("${lost(a, d.node)} ${a.nodes().count}")
+    print("${waitFor { a.nodes().count == 5 and d.nodes().count == 5 }} ${lost(a, d.node)}")
     sim.crash(4)
 
     // Node 3 crashes without a word; the others find out, and a restart
@@ -962,7 +961,7 @@ true on b false
 true
 true
 true true
-true 4
+true false
 true
 true
 true
