@@ -151,7 +151,7 @@ fn field_id(hir: &Hir, adt: crate::AdtId, index: usize) -> Option<i128> {
         .annotations_on(Annotated::Field(adt, index))
         .find(|u| hir.annotation_defs[u.ann.0 as usize].name == "Id")?;
     let f = *u.args.first()?;
-    let body = hir.funcs[f.0 as usize].body.as_ref()?;
+    let body = hir.body_of(f)?;
     match &body.expr(body.root?).kind {
         ExprKind::Lit(Lit::Int(n)) => Some(*n),
         _ => None,

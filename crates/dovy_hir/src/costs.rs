@@ -402,7 +402,7 @@ fn unmarked(hir: &Hir, f: FuncId, of: FuncId, how: &str, diags: &mut Vec<Diagnos
 /// The body of a function written in Dovy: not of an intrinsic, a C
 /// function or a member without one.
 pub(crate) fn body_of(hir: &Hir, f: FuncId) -> Option<(&Body, ExprId)> {
-    let body = hir.funcs[f.0 as usize].body.as_ref()?;
+    let body = hir.body_of(f)?;
     let root = body.root?;
     (!matches!(body.expr(root).kind, ExprKind::Builtin(Builtin::Intrinsic, _))).then_some((body, root))
 }

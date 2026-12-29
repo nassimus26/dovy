@@ -393,7 +393,7 @@ for script in rules.all() {
 <p><code>bench/script/targets.py</code> measures each target below, against CPython 3.13 and Lua 5.5, and fails when one is missed that it does not list as known:</p>
 <div class="table"><table>
 <tr><th>Measure</th><th>Target</th></tr>
-<tr><td>Load and check of a 200-line script</td><td>Under 20 ms; under 1 ms from the cache</td></tr>
+<tr><td>Load and check of a 200-line script</td><td>Under 20 ms, in the full engine from 0.7; under 1 ms from the cache</td></tr>
 <tr><td>A host's call into a script that returns at once</td><td>Under 1 µs</td></tr>
 <tr><td>A script's call into the host's API</td><td>Under 200 ns more than a direct call</td></tr>
 <tr><td>Throughput of interpreted scripts</td><td>At least the latest Lua release's interpreter and CPython's, on the same programs</td></tr>
@@ -403,7 +403,10 @@ for script in rules.all() {
 <p>Met: loading in the compact engine (1 ms), a call each way (0.7 µs, and 0.17 µs more than a direct call), and the speed of CPython on every program (0.1 to 0.6 of its time on loops, calls and lists, about the same on maps).</p>
 <p>Against Lua 5.5, loops take 0.5 to 0.9 of its time, recursive calls 1.1 to 1.4x and lists about the same (0.9 to 1.3x); a map with the keys 0, 1, 2 and on takes 6 times as long, since Lua keeps those in an array. Missed:</p>
 <ul>
-<li>A script of the full engine loads in about 320 ms the first time, because the compiler checks the prelude with it. It loads from the disk cache or built ahead of time (31.8) in 0.3 ms when it is small, and in 1.5 ms when it has 200 lines and types that read JSON.</li>
+<li>A script of the full engine loads in about 50 ms the first time when it is small and its functions take and give plain values (35 ms for the next one), and in 150 ms when it has 200 lines and types that read JSON.<details class="more"><summary>Read more</summary>
+<p>What is left is mostly reading the declarations of the prelude, for every script again. The 20 ms are a goal of version 0.7: they need a prelude that is checked when Dovy is built and loaded as it is.</p>
+<p>A script checked before loads from the disk cache or built ahead of time (31.8) in 0.3 ms when it is small, and in 1.5 ms when it has 200 lines and types that read JSON.</p>
+</details></li>
 <li>The size added is 6.5 MB, for the two interpreters and their packages, without the compiler's front end.</li>
 </ul>
 <p>The front end written in Dovy does not reach these two targets from inside the host's process: it is about 16 MB of code, and checks the same script in 190 ms.</p>
@@ -472,9 +475,12 @@ for script in rules.all() {
 <li>on macOS, a sandbox profile that denies the network, starting programs and writing outside the folder;</li>
 <li>elsewhere nothing more.</li>
 </ul>
-<p>The front end's diagnostics are read back from a file of that folder, so checking a script starts no program. <code>DOVY_SCRIPT_UNCONFINED</code> turns the confinement off for debugging.</p>
+<p>The front end's diagnostics are read back from a file of that folder, so checking a script starts no program.</p>
+<p>Of the standard library, only the functions that a script may run are checked with it: those its own functions call, what these call, every implementation of a trait's member called, and what runs on the values of the types met.</p>
+<p>A script with an error is checked again with the whole library, so it is told what <code>dovy check</code> tells, and so is one for which the compiler asks for a function left out (test: <code>script_suite.rs</code> compares the two checks on the programs of the conformance suite, those with errors included).</p>
+<p><code>DOVY_SCRIPT_UNCONFINED</code> turns the confinement off for debugging.</p>
 <p><code>ScriptHost(diskCache = dir)</code> is the on-disk cache: the host keeps each checked program in <code>dir</code> as the code its own process runs, under an FNV-1a hash of the script's name and source, the API's declarations, the APIs and packages it may import, and the build of <code>dovy</code>, and with all of that beside it, compared when it is read.</p>
-<p>A script loaded again takes about 0.3 ms and starts no worker (checking it takes about 250 ms).</p>
+<p>A script loaded again takes about 0.3 ms and starts no worker (checking it takes 50 to 150 ms).</p>
 <p>A call that needs the worker loads the script there, and the worker then keeps its MIR (serialized with postcard) in the same folder; its confinement lets it write there too. A script with errors is not kept.</p>
 <p><code>diskCacheLimit</code> is what the folder may take, 64 MB by default: past it the scripts kept longest ago are removed. Test: <code>tests/conformance/run/script_cache.dovy</code>.</p>
 <p>The worker alone does not reach the targets of 31.9 (scripts 4 to 23 times slower than CPython 3.13 on loops and calls; <code>bench/script</code>), so it runs only what needs it.</p>
@@ -491,12 +497,7 @@ for script in rules.all() {
 <p><code>ScriptHost(inProcess = false)</code> keeps every call in the worker, <code>script.runsInProcess(name)</code> tells which way a call goes.</p>
 <p>Measured on 29 December 2026 against CPython 3.13 (<code>bench/script</code>): <code>loop</code> and <code>while</code> 0.1x its time, <code>calls</code> 0.5x, <code>lists</code> 0.6x, <code>maps</code> 1.0x (31.9 has the other targets).</p>
 <p>Tests: <code>tests/conformance/run/script_fast.dovy</code> <code>script_machine.dovy</code> and <code>script_crossing.dovy</code>, which run each call both ways.</p>
-<p>Left of stage 2:</p>
-<ul>
-<li>the <code>Isolation</code> type and <code>ScriptHost(isolation = ...)</code>, so a host picks in-process or confined-process runs itself;</li>
-<li>loading in under 20 ms the first time, which needs a check that does not go through the whole prelude (31.9);</li>
-<li>and the WebAssembly component of <code>dovy build --script</code>.</li>
-</ul>
+<p>Left of stage 2: the <code>Isolation</code> type and <code>ScriptHost(isolation = ...)</code>, so a host picks in-process or confined-process runs itself; loading in under 20 ms the first time, a goal of version 0.7 (31.9); and the WebAssembly component of <code>dovy build --script</code>.</p>
 <p><code>@ScriptApi</code> traits (31.3) and network grants (31.5) work in both engines. Test: <code>tests/conformance/run/script_full.dovy</code>.</p>
 <ul>
 <li><strong>Targets.</strong> Scripting works on every native tier-1 target and on <code>wasm32-wasi</code> and <code>wasm32-web</code>. It is not available in the <code>embedded</code> and <code>freestanding</code> profiles (<a href="23-targets-and-execution.html#238-embedded-and-freestanding-programs">23.8</a>).</li>
@@ -566,7 +567,7 @@ print("""&lt;form method="post"&gt;&lt;input name="name"&gt;&lt;input name="mess
 <p>A page that does not check answers <code>500</code>, with its diagnostics in the server's log (and on the page with <code>debug = true</code>); the other pages keep working.</p>
 </details></li>
 <li><strong>Slow pages.</strong> A page starts in the simple interpreter of 31.10, which reads it in under a millisecond.<details class="more"><summary>Read more</summary>
-<p>When a run takes 20 ms or more, the next runs try the full engine, which checks the page once (about a quarter of a second); the page stays there when its shortest run is at least a tenth shorter, and goes back when it is not after three runs, when a run fails, or when the full engine refuses the page or the server has none.</p>
+<p>When a run takes 20 ms or more, the next runs try the full engine, which checks the page once (50 to 150 ms); the page stays there when its shortest run is at least a tenth shorter, and goes back when it is not after three runs, when a run fails, or when the full engine refuses the page or the server has none.</p>
 <p>The choice and the checked page are kept in the site's <code>.cache/scripts/</code> (at most 4 MB, never served), so a server run as CGI, which starts for each request, finds both; a changed page starts again. A page that sums 300,000 terms goes from 36 ms to 4 ms.</p>
 <p>Tests: <code>hosting/serve</code> (<code>a page that computes for long moves to the full interpreter, and a short one stays</code>).</p>
 </details></li>

@@ -3197,6 +3197,14 @@ that compares their dumps.
    declarations take most of it; checking again in a kept `Session` still
    takes 250 ms, and leaving out what a script does not name keeps half the
    prelude). It would take a prelude checked ahead of time.
+   First load of a script (29 Dec): the Rust worker checks only the library
+   functions a script reaches (dovy_hir check/reached.rs, REACHED_ONLY);
+   what the compiler itself calls by name is listed there. A body read by
+   another pass goes through `Hir::body_of` or `Hir::func`, which tell when
+   it was left out: then, and for a script with an error, the whole check
+   runs. A new pass that reads `funcs[i].body` of one function must use
+   `body_of`. `script_suite.rs` compares both checks. The 20 ms are for 0.7:
+   three quarters of the 35 ms left are collect.rs over the prelude.
    Left: the WebAssembly component of `dovy build --script` (waits for
    the `wasm` module of 23.5). Built scripts: std/script/built.dovy holds the
    worker's answer with hashes of the API; `dovy build --script`

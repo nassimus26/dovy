@@ -1340,7 +1340,7 @@ impl Hir {
     /// computed.
     pub fn annotation_str(&self, u: &AnnotationUse, index: usize) -> Option<String> {
         let f = *u.args.get(index)?;
-        let body = self.funcs[f.0 as usize].body.as_ref()?;
+        let body = self.body_of(f)?;
         match &body.expr(body.root?).kind {
             ExprKind::Lit(Lit::Str(s)) => Some(s.clone()),
             _ => None,

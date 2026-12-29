@@ -97,6 +97,24 @@ pub static OPEN_FILES: std::sync::atomic::AtomicBool = std::sync::atomic::Atomic
 /// then has its positions in that file, where a debugger shows it and
 /// steps through it, and no longer the one position of its type.
 pub static GENERATED_FILE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Set for the check of a script: the bodies of the standard library that
+/// the script cannot reach are not checked (`check/reached.rs`).
+pub static REACHED_ONLY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the program asked for a function whose body [`REACHED_ONLY`]
+/// left out: it must be checked again whole.
+static LEFT_OUT_ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The same of a check, which reads one body for another.
+static LEFT_OUT_READ: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the last program checked with [`REACHED_ONLY`] asked for a
+/// function it left out.
+pub fn left_out_asked() -> bool {
+    use std::sync::atomic::Ordering::Relaxed;
+    LEFT_OUT_ASKED.load(Relaxed) || LEFT_OUT_READ.load(Relaxed)
+}
 pub use annotations::EXPERIMENTAL;
 pub use constraints::is_constraint;
 pub use dovy_syntax::{TextRange, TextSize};
@@ -647,6 +665,9 @@ pub struct Hir {
     /// checks of Dovy-UI infer them (30.11): the type's name and the
     /// smallest name of a function that reads it, for editors to show.
     pub ambient_requires: std::collections::HashMap<FuncId, Vec<(String, String)>>,
+    /// By function, whether its body was not checked; empty when all are
+    /// ([`REACHED_ONLY`]).
+    pub left_out: Vec<bool>,
 }
 
 impl Hir {
@@ -1005,7 +1026,7 @@ impl Hir {
     /// `shareable`, where the answer needs no type the table lacks: a
     /// copy of the table for each capture of each closure was a tenth of
     /// the time taken to check a small program.
-    fn shareable_at_sight(&self, ty: Ty) -> Option<bool> {
+    pub(crate) fn shareable_at_sight(&self, ty: Ty) -> Option<bool> {
         match ty {
             Ty::Nullable(_) => self.shareable_at_sight(self.tys.inner(ty)?),
             Ty::Dyn(_) => Some(false),
@@ -1173,7 +1194,19 @@ impl Hir {
     }
 
     pub fn func(&self, id: FuncId) -> &FuncDef {
+        if self.left_out.get(id.0 as usize) == Some(&true) {
+            LEFT_OUT_ASKED.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         &self.funcs[id.0 as usize]
+    }
+
+    /// The body of `id`, which another function or the program's checks
+    /// depend on.
+    pub(crate) fn body_of(&self, id: FuncId) -> Option<&Body> {
+        if self.left_out.get(id.0 as usize) == Some(&true) {
+            LEFT_OUT_READ.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        self.funcs[id.0 as usize].body.as_ref()
     }
 
     pub fn nullable(&mut self, inner: Ty) -> Ty {
@@ -2283,6 +2316,9 @@ pub fn check_with_dependencies(
 
 /// The prelude, parsed once for the process: a tree never changes.
 fn prelude() -> Parse {
+    if PRELUDE_TREE.get().is_none() {
+        parse_files(&[]);
+    }
     PRELUDE_TREE.get_or_init(|| dovy_syntax::parse(PRELUDE)).clone()
 }
 
@@ -2294,13 +2330,14 @@ pub fn parse_files(files: &[(&str, bool)]) -> Vec<Parse> {
     if PRELUDE_TREE.get().is_some() {
         return dovy_syntax::parse_all(files);
     }
+    // By far the longest file: in pieces, no thread waits for it.
+    let pieces = dovy_syntax::pieces(PRELUDE, 8);
     let mut all = files.to_vec();
-    all.push((PRELUDE, false));
+    all.extend(pieces.iter().map(|p| (*p, false)));
     let mut out = dovy_syntax::parse_all(&all);
-    if let Some(p) = out.pop() {
-        // Another thread may have been first; its tree is the same.
-        let _ = PRELUDE_TREE.set(p);
-    }
+    let parts = out.split_off(files.len());
+    // Another thread may have been first; its tree is the same.
+    let _ = PRELUDE_TREE.set(dovy_syntax::joined(PRELUDE, &parts));
     out
 }
 
@@ -2970,6 +3007,7 @@ pub(crate) fn check_parses(
     tys: TyTable,
     incr: incremental::Incr,
 ) -> (Hir, Vec<Diagnostic>, incremental::Incr) {
+    LEFT_OUT_READ.store(false, std::sync::atomic::Ordering::Relaxed);
     let mut cx = collect::collect_with(all, layout, tys);
     cx.unproved_lint = layout.scopes.first().and_then(|s| s.unproved);
     // What a body kept from the last check does not prove is not kept.
@@ -2996,6 +3034,8 @@ pub(crate) fn check_parses(
         if cx.unproved_lint == Some(true) { diags = found } else { cx.hir.warnings.extend(found) }
     }
     let incr = std::mem::take(&mut cx.incr);
+    // The checks above read the signatures of functions left out, too.
+    LEFT_OUT_ASKED.store(false, std::sync::atomic::Ordering::Relaxed);
     (cx.hir, diags, incr)
 }
 

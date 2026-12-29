@@ -215,10 +215,17 @@ fn a_script_is_built_and_loaded_without_a_compiler() {
     assert!(ok, "{err}");
     assert_eq!(out, "tag very-big\nWon 1\n", "{err}");
     // The same script gives the same file, with nothing of the process that
-    // made it.
+    // made it, nor of the length of its temporary folder's name.
     let first = std::fs::read(rules.join("big.built")).unwrap();
-    let (ok, _, err) = dovy(&["build", "--script", "rules/big.dovy", "-o", "again.built"]);
-    assert!(ok, "{err}");
+    let longer = dir.path().join("a-longer-temporary-folder");
+    std::fs::create_dir(&longer).unwrap();
+    let again = Command::new(env!("CARGO_BIN_EXE_dovy"))
+        .args(["build", "--script", "rules/big.dovy", "-o", "again.built"])
+        .current_dir(dir.path())
+        .env("TMPDIR", &longer)
+        .output()
+        .unwrap();
+    assert!(again.status.success(), "{}", String::from_utf8_lossy(&again.stderr));
     assert!(first == std::fs::read(dir.path().join("again.built")).unwrap());
     assert!(!String::from_utf8_lossy(&first).contains("/dovy-script-"));
     // In a folder with no `script.toml`.

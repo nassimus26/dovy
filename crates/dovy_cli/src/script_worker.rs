@@ -162,6 +162,9 @@ struct Compiled {
     name: String,
     /// Lines past this one are the host's, not the script's.
     lines: usize,
+    /// The request, for a script without the function that takes a call's
+    /// arguments as JSON: a call loads it again with it.
+    plain: Option<Value>,
 }
 
 pub fn run(cache: Option<&Path>) -> Result<(), String> {
@@ -205,14 +208,18 @@ pub fn run(cache: Option<&Path>) -> Result<(), String> {
                     let mut answer = json!({"id": next - 1});
                     if for_host(&req) {
                         answer["machine"] = machine(&programs[&(next - 1)], &functions, &req["plain"], &dir);
+                        if req["built"] == true {
+                            answer["machine"]["built"] = true.into();
+                        }
                     }
                     answer["functions"] = functions;
                     answer
                 }
                 Err(text) => json!({"error": text}),
             },
-            "call" | "run" => match programs.get(&req["id"].as_u64().unwrap_or(0)) {
-                Some(c) => call(c, &req, op == "run"),
+            "call" | "run" => match with_json(&mut programs, &req, op == "run", &dir) {
+                Some(Ok(c)) => call(c, &req, op == "run"),
+                Some(Err(text)) => json!({"failure": text, "kind": "failure", "out": ""}),
                 None => json!({"failure": "the script is not loaded", "kind": "failure", "out": ""}),
             },
             "drop" => {
@@ -220,8 +227,10 @@ pub fn run(cache: Option<&Path>) -> Result<(), String> {
                 json!({})
             }
             // What the operating system confines, and whether a socket, a
-            // program or a file outside the folder is refused (for tests).
+            // program or a file outside the folder is refused, and how many
+            // scripts were checked again whole (for tests).
             "confinement" => json!({
+                "wholeChecks": WHOLE_CHECKS.load(std::sync::atomic::Ordering::Relaxed),
                 "seccomp": confined.seccomp,
                 "landlock": confined.landlock,
                 "sandbox": confined.sandbox,
@@ -237,6 +246,26 @@ pub fn run(cache: Option<&Path>) -> Result<(), String> {
     let _ = std::env::set_current_dir(std::env::temp_dir());
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
+}
+
+/// The loaded script that `req` calls, loaded again with the function that
+/// takes a call's arguments when it was left out.
+fn with_json<'a>(
+    programs: &'a mut HashMap<u64, Compiled>,
+    req: &Value,
+    top: bool,
+    dir: &Path,
+) -> Option<Result<&'a Compiled, String>> {
+    let id = req["id"].as_u64().unwrap_or(0);
+    let c = programs.get_mut(&id)?;
+    if !top && let Some(mut again) = c.plain.take() {
+        again["keep"] = true.into();
+        match compile(&again, dir, id) {
+            Ok((with, _)) => *c = with,
+            Err(text) => return Some(Err(text)),
+        }
+    }
+    Some(Ok(c))
 }
 
 /// The whole program for the host's process, with what a call needs to
@@ -267,8 +296,11 @@ fn machine(c: &Compiled, functions: &Value, plain: &Value, dir: &Path) -> Value 
     v
 }
 
+/// The types of the values the host's process hands over as they are.
+const PLAIN: [&str; 4] = ["Int", "Bool", "f64", "String"];
+
 /// The script's functions the host may call whose parameters and result are
-/// `Int`, `Bool`, `f64` and `String`, by their number: the host's process
+/// of `PLAIN`, by their number: the host's process
 /// calls them with the values themselves (31.10).
 fn entries(c: &Compiled, functions: &Value) -> Value {
     use dovy_mir::{MTy, STRING};
@@ -323,6 +355,20 @@ fn fnv(parts: &[&[u8]]) -> u64 {
     h
 }
 
+/// The marker of a built script: the same for the same source, and no text
+/// that the source can hold, since each change of the source changes it. The
+/// host replaces it wherever it stands in the program, so a script that held
+/// it would be given the host's own.
+fn built_nonce(source: &str) -> String {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let part = |n: u8| {
+        let mut h = DefaultHasher::new();
+        (n, source).hash(&mut h);
+        h.finish()
+    };
+    format!("{:07x}{:016x}", part(0) & 0x0fff_ffff, part(1))
+}
+
 const CACHE_MAGIC: &[u8] = b"dovy-script-cache 1\n";
 
 /// Whether the host's process runs the script: a request that says `keep`
@@ -341,7 +387,7 @@ fn cached_compile(
     cache: Option<&Path>,
     build: &str,
 ) -> Result<(Compiled, Value), String> {
-    let Some(cache) = cache else { return compile(req, dir, id) };
+    let Some(cache) = cache.filter(|_| req["built"] != true) else { return compile(req, dir, id) };
     let text = |k: &str| req[k].to_string();
     let key = fnv(&[
         build.as_bytes(),
@@ -397,6 +443,7 @@ fn read_entry(bytes: &[u8]) -> Option<(Compiled, Value)> {
         path: s(parts[1])?,
         name: s(parts[2])?,
         lines: s(parts[3])?.parse().ok()?,
+        plain: None,
     };
     let functions = serde_json::from_slice(parts[4]).ok()?;
     Some((c, functions))
@@ -516,7 +563,7 @@ fn compile(req: &Value, dir: &Path, id: u64) -> Result<(Compiled, Value), String
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0) as u64
             ^ id
     );
-    let nonce = if req["built"] == true { "0".repeat(23) } else { nonce };
+    let nonce = if req["built"] == true { built_nonce(&source) } else { nonce };
     let marker = format!("\u{1}{nonce}");
     let original_lines = source.lines().count().max(1);
 
@@ -526,6 +573,16 @@ fn compile(req: &Value, dir: &Path, id: u64) -> Result<(Compiled, Value), String
     // Functions with an inferred result whose value does not cross as
     // JSON: called for what they do, giving null.
     let mut as_unit: Vec<String> = Vec::new();
+    // The whole check follows when the quick one finds an error, so that
+    // the script is told the same as ever, or asks for more.
+    let mut whole = req["whole"] == true;
+    // The host's process enters functions of plain values directly. A
+    // script of no others, which uses nothing of the host's, goes without
+    // `json`, a third of what is read and checked.
+    let mut plain = for_host(req)
+        && !imported_json
+        && api_text.trim().is_empty()
+        && sigs.iter().all(|s| s.params.iter().chain([&s.result]).all(|t| PLAIN.contains(&t.as_str())));
     loop {
         let callable: Vec<&Signature> = sigs.iter().filter(|s| !left_out.contains(&s.name)).collect();
         let mut full = text.clone();
@@ -544,57 +601,62 @@ fn compile(req: &Value, dir: &Path, id: u64) -> Result<(Compiled, Value), String
         if !api_text.ends_with('\n') {
             g.push('\n');
         }
-        g.push_str(&format!(
+        if !plain {
+            g.push_str(&format!(
             "fun __dovyHost(api: String, name: String, args: List<String>): String {{\n    var all: List<String> = [api, name]\n    for x in args {{\n        all.add(x)\n    }}\n    print(\"\\u{{1}}{nonce}H\" + json.encode(all))\n    let r = readLine() ?? fail(\"the host did not answer\")\n    if r.startsWith(\"!\") {{\n        fail(r.drop(1))\n    }}\n    return r.drop(1)\n}}\n"
         ));
-        g.push_str(&format!("fun __dovyResult(text: String) {{\n    print(\"\\u{{1}}{nonce}R\" + text)\n}}\n"));
-        g.push_str("fun __dovyCall() {\n    let a = json.decode<List<String>>(readLine() ?? \"\").ok() ?? fail(\"the call was not understood\")\n    match a[0] {\n");
-        for s in &callable {
-            let args: Vec<String> = s
-                .params
-                .iter()
-                .enumerate()
-                .map(|(i, t)| {
+            g.push_str(&format!("fun __dovyResult(text: String) {{\n    print(\"\\u{{1}}{nonce}R\" + text)\n}}\n"));
+            g.push_str("fun __dovyCall() {\n    let a = json.decode<List<String>>(readLine() ?? \"\").ok() ?? fail(\"the call was not understood\")\n    match a[0] {\n");
+            for s in &callable {
+                let args: Vec<String> = s
+                    .params
+                    .iter()
+                    .enumerate()
+                    .map(|(i, t)| {
+                        format!(
+                            "json.decode<{t}>(a[{}]).ok() ?? fail(\"argument {} of `{}` is not a `{}`\")",
+                            i + 1,
+                            i + 1,
+                            s.name,
+                            t.replace('"', "")
+                        )
+                    })
+                    .collect();
+                let call = format!("{}({})", s.name, args.join(", "));
+                let line = generated_from + g.lines().count();
+                let arm = if s.result == "Unit" || (s.result == "?" && as_unit.contains(&s.name)) {
                     format!(
-                        "json.decode<{t}>(a[{}]).ok() ?? fail(\"argument {} of `{}` is not a `{}`\")",
-                        i + 1,
-                        i + 1,
-                        s.name,
-                        t.replace('"', "")
+                        "        \"{}\" -> {{\n            {call}\n            __dovyResult(\"null\")\n        }}\n",
+                        s.name
                     )
-                })
-                .collect();
-            let call = format!("{}({})", s.name, args.join(", "));
-            let line = generated_from + g.lines().count();
-            let arm = if s.result == "Unit" || (s.result == "?" && as_unit.contains(&s.name)) {
-                format!(
-                    "        \"{}\" -> {{\n            {call}\n            __dovyResult(\"null\")\n        }}\n",
-                    s.name
-                )
-            } else if s.result.starts_with("Result<") {
-                format!(
-                    "        \"{}\" -> match {call} {{\n            Ok(v) -> __dovyResult(\"[\\\"Ok\\\",\" + json.encode(v) + \"]\")\n            Err(e) -> __dovyResult(\"[\\\"Err\\\",\" + json.encode(\"$e\") + \"]\")\n        }}\n",
-                    s.name
-                )
-            } else {
-                format!("        \"{}\" -> __dovyResult(json.encode({call}))\n", s.name)
-            };
-            let lines = arm.lines().count();
-            g.push_str(&arm);
-            arms.push((line, s.name.clone()));
-            arms.push((line + lines - 1, s.name.clone()));
-        }
-        g.push_str("        else -> fail(\"the script has no function `${a[0]}` the host can call\")\n    }\n}\n");
-        if !imported_json {
-            g.push_str("import json\n");
+                } else if s.result.starts_with("Result<") {
+                    format!(
+                        "        \"{}\" -> match {call} {{\n            Ok(v) -> __dovyResult(\"[\\\"Ok\\\",\" + json.encode(v) + \"]\")\n            Err(e) -> __dovyResult(\"[\\\"Err\\\",\" + json.encode(\"$e\") + \"]\")\n        }}\n",
+                        s.name
+                    )
+                } else {
+                    format!("        \"{}\" -> __dovyResult(json.encode({call}))\n", s.name)
+                };
+                let lines = arm.lines().count();
+                g.push_str(&arm);
+                arms.push((line, s.name.clone()));
+                arms.push((line + lines - 1, s.name.clone()));
+            }
+            g.push_str("        else -> fail(\"the script has no function `${a[0]}` the host can call\")\n    }\n}\n");
+            if !imported_json {
+                g.push_str("import json\n");
+            }
         }
         full.push_str(&g);
 
         let path = dir.join(safe_name(&name));
         std::fs::write(&path, &full).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
-        capture_reset();
-        match crate::frontend(Some(&path), dir) {
-            Ok((_, program)) => {
+        match checked(&path, dir, whole) {
+            Ok(None) => {
+                WHOLE_CHECKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                whole = true;
+            }
+            Ok(Some(program)) => {
                 let functions: Vec<Value> = callable
                     .iter()
                     .map(|s| {
@@ -604,12 +666,19 @@ fn compile(req: &Value, dir: &Path, id: u64) -> Result<(Compiled, Value), String
                     .collect();
                 let c = Compiled {
                     program,
-                    marker: marker.into_bytes(),
+                    marker: marker.clone().into_bytes(),
                     path: safe_name(&name),
-                    name,
+                    name: name.clone(),
                     lines: original_lines,
+                    plain: plain.then(|| req.clone()),
                 };
-                return Ok((c, Value::Array(functions)));
+                let functions = Value::Array(functions);
+                // A script's own type may have the name of a plain one.
+                if plain && entries(&c, &functions).as_object().is_none_or(|e| e.len() < sigs.len()) {
+                    plain = false;
+                    continue;
+                }
+                return Ok((c, functions));
             }
             Err(_) => {
                 let text = diagnostics(&path, dir);
@@ -639,6 +708,10 @@ fn compile(req: &Value, dir: &Path, id: u64) -> Result<(Compiled, Value), String
                         _ => user_errors = true,
                     }
                 }
+                if (user_errors || bad.is_empty()) && !whole {
+                    whole = true;
+                    continue;
+                }
                 if user_errors || bad.is_empty() {
                     let shown = keep_user_lines(&text, generated_from);
                     return Err(shown.replace(&format!("--> {}:", safe_name(&name)), &format!("--> {name}:")));
@@ -655,6 +728,29 @@ fn compile(req: &Value, dir: &Path, id: u64) -> Result<(Compiled, Value), String
         }
     }
 }
+
+/// The script at `path`, checked and lowered. Not `whole`, the standard
+/// library is checked only where the script reaches it, which takes a part
+/// of the time; `Ok(None)` when lowering asked for more.
+fn checked(path: &Path, dir: &Path, whole: bool) -> Result<Option<dovy_mir::Program>, ()> {
+    use std::sync::atomic::Ordering::Relaxed;
+    capture_reset();
+    if whole {
+        return crate::frontend(Some(path), dir).map(|(_, program)| Some(program)).map_err(|_| ());
+    }
+    dovy_hir::REACHED_ONLY.store(true, Relaxed);
+    // Lowering stops at a function that has no body.
+    let quick = std::panic::catch_unwind(|| crate::frontend(Some(path), dir));
+    dovy_hir::REACHED_ONLY.store(false, Relaxed);
+    match quick {
+        Ok(Ok((_, program))) if !dovy_hir::left_out_asked() => Ok(Some(program)),
+        Ok(Err(_)) => Err(()),
+        _ => Ok(None),
+    }
+}
+
+/// How often the check of the reached functions was not enough.
+static WHOLE_CHECKS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// Where the front end's diagnostics go: the worker points its standard
 /// error at a file of its folder, so that it reads them back without

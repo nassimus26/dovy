@@ -27,6 +27,7 @@ pub(crate) mod opaque;
 mod paths;
 mod pattern;
 pub(crate) mod prove;
+mod reached;
 mod reflect;
 mod remote;
 pub(crate) mod secret;
@@ -65,10 +66,18 @@ pub(crate) fn check_bodies(cx: &mut Cx) {
     let infers = |a: &crate::AdtDef| a.ctor.0 != u32::MAX && a.fields.iter().any(|f| f.ty == Ty::Error);
     cx.incr.inferred_fields = (0..cx.hir.adts.len()).filter(|a| infers(&cx.hir.adts[*a])).collect();
     check_impls(cx);
-    for i in 0..cx.hir.funcs.len() {
-        ensure_body(cx, FuncId(i as u32));
+    if crate::REACHED_ONLY.load(std::sync::atomic::Ordering::Relaxed) {
+        let mut reach = reached::check(cx);
+        late::expand_late(cx);
+        // An expansion may call what nothing else does.
+        reach.follow(cx);
+        cx.hir.left_out = cx.checked.iter().map(|c| *c == Progress::NotStarted).collect();
+    } else {
+        for i in 0..cx.hir.funcs.len() {
+            ensure_body(cx, FuncId(i as u32));
+        }
+        late::expand_late(cx);
     }
-    late::expand_late(cx);
     flow::callers::settle_callers(cx);
     crate::inherit::settle_fields(cx);
     crate::collect::shared_fields(cx);

@@ -369,7 +369,7 @@ typo.dovy:1: error: expected `Int`, found `String`</div></div>
 <li>A host function that takes a list of <code>Any</code>, as <code>db.query</code> does, takes <code>[id, name, null]</code>.</li>
 </ul>
 <details class="deep"><summary>Read more</summary>
-<p>Loading a script takes about a quarter of a second, because the compiler checks the prelude with it.</p>
+<p>The first load of a script that needs the whole language takes 50 to 150 ms, because the compiler checks it.</p>
 <p><code>ScriptHost(diskCache = dir)</code> keeps each checked program in <code>dir</code>, keyed by the script, the host's API, its grants and the build of <code>dovy</code>, so a later run loads the same script in under a millisecond, with no worker while no call needs one.</p>
 <p>A script with errors is never kept, and a changed script or API is a new entry. <code>diskCacheLimit</code> is what the folder may take (64 MB by default); past it, the scripts kept longest ago are removed. The worker may write in that folder and its own, nowhere else.</p>
 </details>
