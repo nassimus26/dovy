@@ -494,7 +494,20 @@ fun main() {
 
 ## Calling JavaScript
 
-In a page (`--target wasm32-web`), `import js` uses an ES module: a file of your project, or a package of npm.
+In a page (`--target wasm32-web`), the `dom` package is the page itself, typed:
+
+```kotlin dovy
+import dom.{document}
+
+fun main() {
+    let title = document.createElement("h1")
+    title.textContent = "Hello from Dovy"
+    title.setOnclick { event -> title.textContent = "Clicked at ${event.clientX}" }
+    document.body.append(title)
+}
+```
+
+`import js` uses an ES module: a file of your project, or a package of npm.
 
 ```kotlin
 import js "./shapes.js"

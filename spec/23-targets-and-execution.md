@@ -133,18 +133,20 @@ WebAssembly is a first-class target, not a port. *(Locked)* No language feature 
 ### In the browser
 
 ```kotlin dovy
-import browser.{document, fetch}
+import browser.{fetch}
+import dom.{document}
 
 @Export
 fun showUser(id: Int) {
     let name = fetch("/api/users/$id/name").orFail("no name").text().orFail("no name")
-    let place = document().call("querySelector", ["#name"]).orFail("no place")
-    place.set("textContent", name)
+    let place = document.querySelector("#name") ?? fail("no place")
+    place.textContent = name
 }
 ```
 
 - `dovy build --target wasm32-web` produces the `.wasm` file, a JavaScript loader and TypeScript declarations for every `@Export`.
-- The `browser` package reaches everything the page has: `Js` holds a value of JavaScript, with `get`, `set`, `call`, `construct` and `on` for events; `settled()` waits for a promise while other tasks run; `jsFunction` makes a function JavaScript calls, on a fiber of its own, so it gets a promise back; `jsModule` loads a module; `fetch` is the browser's. What JavaScript throws is a `JsError`. (`web` is the package of controllers, 24.5.) Typed bindings, generated from the interface definitions of browser APIs, are planned on top of it.
+- The `browser` package reaches everything the page has: `Js` holds a value of JavaScript, with `get`, `set`, `call`, `construct` and `on` for events; `settled()` waits for a promise while other tasks run; `jsFunction` makes a function JavaScript calls, on a fiber of its own, so it gets a promise back; `jsModule` loads a module; `fetch` is the browser's. What JavaScript throws is a `JsError`. (`web` is the package of controllers, 24.5.)
+- The `dom` package is the same page typed, over `browser` ("The page, typed" below).
 - `import js "./chart.js" as chart` imports a JavaScript module, and `import js "chart.js"` a package of npm; its values are `Js` unless TypeScript declarations are present ("JavaScript modules" below).
 - Strings, lists and values cross the boundary by copy; large numeric buffers are shared as typed-array views.
 
@@ -162,7 +164,28 @@ This lets a team write validation, models and business rules once and run them o
 - `--prerender[=WIDTHxHEIGHT]` puts the first frame of a Dovy-UI program in its page (30.7).
 - `size-budget` and `--size-report` count the module compressed with gzip, which is what a visitor downloads.
 - `import js` works in both compilers, as below.
-- Not yet: typed bindings to browser APIs, workers.
+- Not yet: workers.
+
+### The page, typed
+
+```kotlin dovy
+import dom
+import dom.{document, HTMLInputElement}
+
+fun main() {
+    let input = HTMLInputElement.of(document.getElementById("name") ?? fail("no field")) ?? fail("not a field")
+    input.value = "Ada"
+    input.addEventListener("input") { event -> print("${input.value} ${event.type}") }
+    dom.localStorage.setItem("name", input.value)
+}
+```
+
+- `dom` has the elements of a page, its events, the canvas, storage, addresses, files, observers, sockets and the rest of what a program uses there: 150 types, written from the declarations TypeScript has of them by `compiler/tools/dom.mjs`, with the rules of "JavaScript modules" below. `document`, `window`, `localStorage`, `location`, `history` and `navigator` are its values.
+- A property is read and assigned as one of a class: `input.value = "Ada"`. One that takes several types is given with its setter: `pen.setFillStyle("red")`. A handler property is set with one too: `button.setOnclick { event -> ... }`.
+- The classes are below one another as in the page, so an `HTMLInputElement` goes where an `Element` is asked for. `HTMLInputElement.of(element)` gives the element as one, or null.
+- A list of nodes is a `List`, copied when it is read.
+- `js()` gives the object itself, for what `dom` does not have. A declaration of a module that names one of these types gives it (`HTMLElement` is `dom.HTMLElement`).
+- Only what a program uses is in it: one with a form, a canvas and storage is about 60 KB compressed.
 
 ### JavaScript modules
 

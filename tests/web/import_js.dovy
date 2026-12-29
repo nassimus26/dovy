@@ -22,7 +22,7 @@ fun main() {
     print("${box.name} ${box.sides} ${shapes.find("star") == null}")
     let twice = box.resize(2.0)
     print("${twice.sides} ${twice.js().same(box.js())}")
-    box.setName("case")
+    box.name = "case"
     print(box.name)
     let square = shapes.Shape.square(3.0)
     let round = shapes.Shape.new("round")

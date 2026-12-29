@@ -61,7 +61,7 @@ Build for another system from your own machine:
 
 {example}
 
-The build gives the `.wasm` file and the JavaScript that loads it. The `browser` package reaches the page. You can use the same rules on the server and in the browser.
+The build gives the `.wasm` file and the JavaScript that loads it. The `dom` package is the page, with its elements, events and storage. `import js` uses a JavaScript module, or a package of npm that you add with `dovy add --js`. You can use the same rules on the server and in the browser.
 
 ## On the server and at the edge
 

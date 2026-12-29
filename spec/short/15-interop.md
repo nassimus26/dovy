@@ -105,7 +105,7 @@ A project with `[lib] type = "java"` gives a jar that Java and Kotlin use like a
 
 ## 15.7
 
-Dovy also compiles to WebAssembly, for a server or for a browser. In a browser, the `browser` package reaches the page, and JavaScript can call your functions. See [chapter 23](23-targets-and-execution.md).
+Dovy also compiles to WebAssembly, for a server or for a browser. In a browser, the `dom` package reaches the page, `import js "chart.js"` uses a JavaScript package, and JavaScript can call your functions. See [chapter 23](23-targets-and-execution.md).
 
 ## 15.8
 

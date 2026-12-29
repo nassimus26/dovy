@@ -297,6 +297,19 @@ class Declarations {
     this.stars = [];
     this.imports = new Map();
     this.body(true);
+    this.pairs();
+  }
+  /** `interface X` beside `var X: { new(): X }` is a class. */
+  pairs() {
+    for (const [name, t] of this.types) {
+      const made = this.values.get(name)?.type?.members;
+      if (t.is !== "interface" || !made?.makes) continue;
+      const [first, ...overloads] = made.makes;
+      t.is = "class";
+      t.members.push({ doc: "", name: "constructor", is: "method", ...first, overloads });
+      for (const m of made) if (m.name !== "prototype" && !m.optional) t.members.push({ ...m, static: true });
+      this.values.delete(name);
+    }
   }
   get t() { return this.list[this.i] ?? { kind: "end", text: "", doc: "" }; }
   peek(n = 1) { return this.list[this.i + n] ?? { kind: "end", text: "", doc: "" }; }
@@ -476,13 +489,16 @@ class Declarations {
 
   /** `<T, U extends V = W>`: the names. */
   generics() {
+    // The names, and what each stands for: its default, or its bound.
     const names = [];
+    names.bounds = {};
     if (!this.eat("<")) return names;
     while (!this.eat(">")) {
       if (this.is("const") || this.is("in") || this.is("out")) this.i++;
-      names.push(this.name());
-      if (this.eat("extends")) this.type();
-      if (this.eat("=")) this.type();
+      const name = this.name();
+      names.push(name);
+      if (this.eat("extends")) names.bounds[name] = this.type();
+      if (this.eat("=")) names.bounds[name] = this.type();
       this.eat(",");
     }
     return names;
@@ -557,10 +573,11 @@ class Declarations {
       if (this.eat("-") || this.eat("+")) continue;
       if (this.is("[")) {
         // An index signature, a computed name or a mapped type.
+        const numbers = this.peek(2).text === ":" && this.peek(3).text === "number";
         this.balanced();
         this.eat("?");
         if (this.is("(") || this.is("<")) this.signature();
-        else if (this.eat(":")) out.index = this.type();
+        else if (this.eat(":")) numbers ? (out.items = this.type()) : (out.index = this.type());
         else if (this.eat("-") || this.eat("+")) this.eat("?"), this.eat(":") && this.type();
         continue;
       }
@@ -570,7 +587,7 @@ class Declarations {
       }
       if (this.is("new") && /^[(<]$/.test(this.peek().text)) {
         this.i++;
-        this.signature();
+        (out.makes ??= []).push(this.signature());
         continue;
       }
       if (this.t.kind === "number") this.i++, (m.hidden = true);
@@ -619,8 +636,9 @@ class Declarations {
   intersection() {
     this.eat("&");
     let t = this.suffixed();
-    while (this.eat("&")) this.suffixed(), (t = { is: "other" });
-    return t;
+    const of = [t];
+    while (this.eat("&")) of.push(this.suffixed());
+    return of.length === 1 ? t : { is: "both", of };
   }
   suffixed() {
     let t = this.primary();
@@ -666,14 +684,14 @@ class Declarations {
     if (/^(keyof|unique|infer)$/.test(t.text) && this.peek().kind !== "sign") {
       this.i++;
       this.suffixed();
-      return { is: "other" };
+      return { is: "other", key: t.text === "keyof" };
     }
     if (t.text === "readonly") return this.i++, this.suffixed();
     if (t.text === "typeof") {
       this.i += 2;
       while (this.eat(".")) this.i++;
       if (this.is("<")) this.args();
-      return { is: "other" };
+      return { is: "other", own: true };
     }
     if (t.text === "import" && this.peek().text === "(") {
       this.i++;
@@ -822,6 +840,8 @@ class Binding {
     this.parents = new Map();
     this.names = new Map();
     this.above = new Map();
+    /** What the type parameters in scope stand for. */
+    this.vars = new Map();
     this.extended = new Set();
   }
 
@@ -832,13 +852,20 @@ class Binding {
     const js = { is: "Js" };
     if (!t || depth > 12) return js;
     const go = (x) => this.type(x, d, depth + 1);
+    if (t.is === "both") {
+      const parts = t.of.filter((x) => !x.own);
+      return parts.length === 1 ? go(parts[0]) : js;
+    }
     if (t.is === "made") return t.type;
     if (t.is === "text") return { is: "String" };
     if (t.is === "list") return { is: "List", of: go(t.of) };
     if (t.is === "function") {
       const params = t.params.filter((p) => p.name !== "this");
       if (t.generics.length || params.some((p) => p.rest)) return js;
-      return { is: "Function", params: params.map((p) => (p.optional ? this.option(go(p.type)) : go(p.type))), result: go(t.result) };
+      // What a handler gives is not looked at.
+      const any = t.result.is === "name" && /^(any|unknown)$/.test(t.result.name);
+      const result = any && params.length < t.params.length ? { is: "Unit" } : go(t.result);
+      return { is: "Function", params: params.map((p) => (p.optional ? this.option(go(p.type)) : go(p.type))), result };
     }
     if (t.is === "union") {
       const none = (x) => x.is === "name" && /^(null|undefined|void)$/.test(x.name);
@@ -855,6 +882,10 @@ class Binding {
     }
     if (t.is !== "name") return js;
     if (t.name === "this") return this.self ?? js;
+    if (this.vars.has(t.name)) {
+      const bound = this.vars.get(t.name);
+      return bound && depth < 6 ? go(bound) : js;
+    }
     const of = t.args[0];
     switch (t.name) {
       case "number": return { is: "f64" };
@@ -863,12 +894,15 @@ class Binding {
       case "boolean": return { is: "Bool" };
       case "void": case "undefined": case "null": case "never": return { is: "Unit" };
       case "Uint8Array": case "ArrayBuffer": case "Uint8ClampedArray": return { is: "Bytes" };
+      case "EventListenerOrEventListenerObject": return go({ is: "name", name: "EventListener", args: [] });
+      case "NodeListOf": case "HTMLCollectionOf":
       case "Array": case "ReadonlyArray": return of ? { is: "List", of: go(of) } : js;
       case "Promise": case "PromiseLike": return of ? { is: "Promise", of: go(of) } : js;
       case "Readonly": case "Awaited": case "NonNullable": return of ? go(of) : js;
       case "Record": return t.args.length === 2 && go(of).is === "String" ? { is: "Map", of: go(t.args[1]) } : js;
     }
     const found = this.library.find(t.name, d);
+    if (!found && DOM.has(t.name) && !this.only) return (this.usesDom = true), { is: "Class", name: `dom.${t.name}`, dom: true };
     if (!found) return js;
     const [at, name] = found;
     const decl = at.types.get(name);
@@ -878,6 +912,10 @@ class Binding {
       return this.type(decl.type, at, depth + 1);
     }
     if (decl.is === "enum") return js;
+    if (decl.members.call && decl.members.length === 0) return this.type({ is: "function", ...decl.members.call }, at, depth + 1);
+    if (this.only && DOM.has(name)) return this.named(at, name, decl);
+    const items = this.itemsOf(at, decl);
+    if (items) return { is: "List", of: this.type(...items, depth + 1) };
     if (decl.members.index || decl.members.call) return js;
     return this.named(at, name, decl);
   }
@@ -887,6 +925,7 @@ class Binding {
   named(at, name, decl) {
     const known = this.classes.get(decl.members);
     if (known) return known;
+    if (this.left(name, decl) || (this.only && DOM_PARTS.has(name))) return { is: "Js" };
     // Properties only, each of a type a value can hold: an object of the
     // caller's. Anything else keeps the JavaScript object.
     const own = this.allMembers(at, decl);
@@ -904,11 +943,21 @@ class Binding {
     this.queue.push(() => (data ? this.data(as, own, decl) : this.above.get(made)()));
     return made;
   }
+  /** What a list of another name holds, with where that is declared. */
+  itemsOf(at, decl) {
+    if (decl.members.items && decl.members.some((m) => m.name === "item")) return [decl.members.items, at];
+    for (const p of decl.parents ?? []) {
+      const found = p.is === "name" && this.library.find(p.name, at);
+      const up = found && found[0].types.get(found[1]);
+      const items = up?.members && this.itemsOf(found[0], up);
+      if (items) return items;
+    }
+  }
   /** The class above another: its first parent that is one. */
   parentOf(at, decl, made) {
     for (const p of decl.parents ?? []) {
       const up = this.type(p, at);
-      if (up.is !== "Class") continue;
+      if (up.is !== "Class" || up.dom) continue;
       let above = up;
       while (above && above !== made) above = this.parents.get(above);
       if (!above) return up;
@@ -930,6 +979,10 @@ class Binding {
     this.taken.add(as);
     return as;
   }
+  /** Whether a package of the page's own types is written without this one. */
+  left(name, decl) {
+    return !!this.only && (this.only.has(name) ? false : this.without.has(name) || decl.is === "class" || decl.members.some((m) => m.is === "method"));
+  }
   /** The members of a type, its parents' first: `{ m, d }`. */
   allMembers(at, decl, depth = 0) {
     const out = [];
@@ -937,7 +990,7 @@ class Binding {
       for (const p of decl.parents ?? []) {
         const found = p.is === "name" && this.library.find(p.name, at);
         const up = found && found[0].types.get(found[1]);
-        if (up?.members) out.push(...this.allMembers(found[0], up, depth + 1).filter(({ m }) => !m.static && m.name !== "constructor"));
+        if (up?.members && !this.left(found[1], up)) out.push(...this.allMembers(found[0], up, depth + 1).filter(({ m }) => !m.static && m.name !== "constructor"));
       }
     }
     for (const m of decl.members) {
@@ -1004,10 +1057,28 @@ class Binding {
     }
   }
 
+  /** Runs `body` where the type parameters `generics` are known. */
+  within(generics, body) {
+    const before = this.vars;
+    this.vars = new Map([...before, ...(generics ?? []).map((g) => [g, generics.bounds?.[g]])]);
+    try {
+      return body();
+    } finally {
+      this.vars = before;
+    }
+  }
   /** A function for all its overloads: what they don't agree on is `Js`. */
   merged(f, d) {
-    if (!f.overloads?.length) return f;
-    const all = [f, ...f.overloads].map((o) => ({ params: o.params.filter((p) => p.name !== "this"), result: o.result }));
+    // One for each name of a table is said again by the one for any name.
+    const byName = (o) => Object.values(o.generics?.bounds ?? {}).some((b) => b.is === "other" && b.key);
+    const given = [f, ...(f.overloads ?? [])];
+    const made = (type) => ({ is: "made", type: this.type(type, d) });
+    const all = (given.every(byName) ? given : given.filter((o) => !byName(o))).map((o) =>
+      this.within(o.generics, () => ({
+        params: o.params.filter((p) => p.name !== "this").map((p) => ({ ...p, type: p.rest ? (p.type.is === "list" ? { is: "list", of: made(p.type.of) } : p.type) : made(p.type) })),
+        result: made(o.result),
+      })));
+    if (all.length === 1) return all[0];
     const longest = all.reduce((a, b) => (b.params.length > a.params.length ? b : a)).params;
     const same = (types) => {
       const made = types.map((t) => this.type(t, d));
@@ -1108,7 +1179,7 @@ class Binding {
       this.above.get(up)();
       this.extended.add(up.name);
     }
-    this.names.set(made, this.class_(made.name, own, decl, at, name, up));
+    this.names.set(made, this.within(decl.generics, () => this.class_(made.name, own, decl, at, name, up)));
   }
   class_(as, members, decl, at, name, up) {
     const what = `${this.shown}.${name}`;
@@ -1166,7 +1237,8 @@ class Binding {
       const promise = r.is === "Promise";
       text += `\n${docs(by === decl && m.doc, "    ")}    pub ${m.static ? "static fun" : "get"} ${own}${m.static ? "()" : ""}: ${this.dovy(promise ? { is: "Js" } : r)} = ${this.take(promise ? { is: "Js" } : r, `${on}.get(${quoted(m.name)})`, said)}\n`;
       if (!m.readonly && !m.static && !promise && this.given(r) && r.is !== "Unit") {
-        text += `\n    pub fun ${setter(own)}(value_: ${this.dovy(r, true)}) {\n        held.set(${quoted(m.name)}, ${this.give(r, "value_")})\n    }\n`;
+        const head = r.is === "Js" ? `fun ${setter(own)}(value_: any ToJs)` : `set ${own}(value_)`;
+        text += `\n    pub ${head} {\n        held.set(${quoted(m.name)}, ${this.give(r, "value_")})\n    }\n`;
       }
     }
     this.out += `${text}}\n`;
@@ -1183,6 +1255,7 @@ class Binding {
   write(declared) {
     if (declared) {
       this.exported = this.library.all(declared);
+      if (this.only) this.exported = this.exported.filter(([as]) => DOM.has(as) || this.shownValues.has(as));
       // Values take their names first; a type beside one of the same name
       // is found through it.
       const values = [];
@@ -1197,7 +1270,7 @@ class Binding {
       }
       for (const [as, own, v, d] of values) {
         const what = `${this.shown}.${as}`;
-        const f = v.is === "function" ? this.merged(v, d) : v.type.is === "function" ? v.type : null;
+        const f = v.is === "function" ? this.merged(v, d) : v.type.is === "function" ? this.merged(v.type, d) : null;
         if (f) {
           this.out += `\n${docs(v.doc, "")}` + this.function_(`pub fun ${own}`, f.params, f.result, d, (args) => `jsbridge.method(module_, ${quoted(as)}, ${args}, ${quoted(what)})`, what, "");
         } else {
@@ -1210,8 +1283,22 @@ class Binding {
       // Declarations in a form that isn't read: the module's own text.
       if (!this.out) this.untyped();
     } else this.untyped();
+    if (this.only) return this.page();
     this.out = this.out.replace(/\0(\w+)\0/g, (_, name) => (this.extended.has(name) ? "open " : ""));
-    return `// The JavaScript module ${quoted(this.target)}: written by \`dovy\`.\n\nimport browser.{jsFunction, jsUndefined, Js, JsError, ToJs}\nimport jsbridge\n\n/// The module itself, for what is not declared.\npub lazy let module_: Js = jsbridge.module(${quoted(this.file.name)})\n${this.out}`;
+    return `// The JavaScript module ${quoted(this.target)}: written by \`dovy\`.\n\nimport browser.{jsFunction, jsUndefined, Js, JsError, ToJs}\n${this.usesDom ? "import dom\n" : ""}import jsbridge\n\n/// The module itself, for what is not declared.\npub lazy let module_: Js = jsbridge.module(${quoted(this.file.name)})\n${this.out}`;
+  }
+
+  /** The text of the package `dom`: a link instead of what TypeScript says. */
+  page() {
+    const text = this.out.replace(/\0(\w+)\0/g, (_, name) => (this.extended.has(name) ? "open " : ""))
+      .replace(/(\n *\/\/\/[^\n]*)+/g, (all) => {
+        const own = /\/\/\/ `value` as one[^\n]*|\/\/\/ The object itself[^\n]*/.exec(all);
+        if (own) return `\n    ${own[0]}`;
+        const link = /https:\/\/developer\.mozilla\.org[^\s)]*/.exec(all)?.[0];
+        return link && all.startsWith("\n///") ? `\n/// ${link}` : "";
+      })
+      .replace(/\{\n\n/g, "{\n");
+    return text;
   }
 
   /** A module without declarations: its functions take and give `Js`. */
@@ -1229,6 +1316,40 @@ class Binding {
     }
   }
 }
+/** The types of a page that the package `dom` has: those bindings use too. */
+const DOM = new Set((
+  "Window Document DocumentFragment ShadowRoot Node CharacterData Text Comment Element HTMLElement SVGElement SVGSVGElement EventTarget " +
+  "HTMLAnchorElement HTMLAudioElement HTMLBodyElement HTMLButtonElement HTMLCanvasElement HTMLDetailsElement HTMLDialogElement HTMLDivElement HTMLFieldSetElement HTMLFormElement HTMLHeadElement HTMLHeadingElement HTMLIFrameElement HTMLImageElement HTMLInputElement HTMLLIElement HTMLLabelElement HTMLLinkElement HTMLMediaElement HTMLMeterElement HTMLOListElement HTMLOptionElement HTMLOutputElement HTMLParagraphElement HTMLPreElement HTMLProgressElement HTMLScriptElement HTMLSelectElement HTMLSlotElement HTMLSpanElement HTMLStyleElement HTMLTableCellElement HTMLTableElement HTMLTableRowElement HTMLTableSectionElement HTMLTemplateElement HTMLTextAreaElement HTMLUListElement HTMLVideoElement " +
+  "Event UIEvent MouseEvent PointerEvent WheelEvent DragEvent KeyboardEvent InputEvent CompositionEvent FocusEvent TouchEvent Touch SubmitEvent FormDataEvent CustomEvent MessageEvent CloseEvent ErrorEvent StorageEvent PopStateEvent HashChangeEvent ProgressEvent TransitionEvent AnimationEvent ClipboardEvent ToggleEvent MediaQueryListEvent BeforeUnloadEvent " +
+  "CanvasRenderingContext2D CanvasGradient CanvasPattern Path2D ImageData ImageBitmap TextMetrics OffscreenCanvas OffscreenCanvasRenderingContext2D " +
+  "DOMRect DOMRectReadOnly DOMMatrix DOMMatrixReadOnly DOMPoint DOMPointReadOnly DOMTokenList DOMStringMap CSSStyleDeclaration NamedNodeMap Attr Range Selection ValidityState DataTransfer DataTransferItem DataTransferItemList DOMParser XMLSerializer Animation " +
+  "Storage Location History Navigator Clipboard ClipboardItem Geolocation GeolocationPosition GeolocationCoordinates GeolocationPositionError Screen Performance PerformanceEntry MediaQueryList MediaDevices MediaStream MediaStreamTrack Notification Permissions PermissionStatus CustomElementRegistry " +
+  "URL URLSearchParams Headers Request Response FormData Blob File FileReader AbortController AbortSignal " +
+  "WebSocket EventSource BroadcastChannel MessageChannel MessagePort Worker " +
+  "IntersectionObserver IntersectionObserverEntry ResizeObserver ResizeObserverEntry ResizeObserverSize MutationObserver MutationRecord"
+).split(" "));
+/** The parts those types are put together from, whose members they have. */
+const DOM_PARTS = new Set((
+  "Animatable Body CanvasCompositing CanvasDrawImage CanvasDrawPath CanvasFillStrokeStyles CanvasFilters CanvasImageData CanvasImageSmoothing CanvasPath CanvasPathDrawingStyles CanvasRect CanvasSettings CanvasShadowStyles CanvasState CanvasText CanvasTextDrawingStyles CanvasTransform CanvasUserInterface " +
+  "ChildNode DocumentOrShadowRoot ElementCSSInlineStyle ElementContentEditable GlobalEventHandlers GlobalFetch HTMLHyperlinkElementUtils HTMLOrSVGElement InnerHTML NavigatorID NavigatorLanguage NavigatorOnLine NonDocumentTypeChildNode NonElementParentNode ParentNode PopoverInvokerElement PopoverTargetAttributes Slottable WindowEventHandlers WindowLocalStorage WindowSessionStorage WindowOrWorkerGlobalScope"
+).split(" "));
+
+/** The package `dom`: the page's own types and values, from TypeScript's
+ * `lib.dom.d.ts`. `compiler/tools/dom.mjs` asks for it. */
+function page({ file, values, members }) {
+  const library = new Library(".");
+  const d = library.file(file);
+  for (const [name, kept] of Object.entries(members)) {
+    const t = d.types.get(name);
+    t.members = Object.assign(t.members.filter((m) => m.name === "constructor" || kept.includes(m.name)), { index: undefined, items: undefined });
+  }
+  const b = new Binding(library, "", { name: "" }, "dom");
+  b.only = new Set([...DOM, ...DOM_PARTS]);
+  b.without = new Set(["ARIAMixin"]);
+  b.shownValues = new Set(values);
+  return { text: b.write(d) };
+}
+
 const short = (key, v) => (key === "doc" ? undefined : v);
 
 /** The exports of a module's own text: name to `{ is, params, name }`. */
@@ -1489,7 +1610,7 @@ function find({ name }) {
 const request = JSON.parse(fs.readFileSync(0, "utf8"));
 let answer;
 try {
-  answer = { bind, install, find }[request.do](request);
+  answer = { bind, install, find, page }[request.do](request);
 } catch (e) {
   if (!(e instanceof Refused)) throw e;
   answer = { error: e.message };

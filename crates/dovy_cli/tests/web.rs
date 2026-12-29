@@ -245,6 +245,26 @@ fn a_program_imports_modules() {
     assert_eq!(text(&o.stdout), want, "{}", text(&o.stderr));
 }
 
+/// The package `dom` in Chrome: elements, events, a canvas, storage.
+#[test]
+fn a_program_uses_the_typed_page() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("web-dom");
+    if !ready(&dir) {
+        return;
+    }
+    let out = dir.join("dom.wasm");
+    let source = root().join("tests/web/dom.dovy");
+    let o = dovy(&["build", "--target", "wasm32-web", "-o", out.to_str().unwrap(), source.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    let Some(chrome) = chrome() else {
+        skipped("Chrome is not installed (DOVY_CHROME names it)");
+        return;
+    };
+    let o = node("chrome.mjs", &[chrome.to_str().unwrap(), out.with_extension("js").to_str().unwrap()], true);
+    let want = std::fs::read_to_string(root().join("tests/web/dom.out")).unwrap();
+    assert_eq!(text(&o.stdout), want, "{}", text(&o.stderr));
+}
+
 /// A package of npm's, here a folder of the project's, so that nothing is
 /// fetched: added, locked, bound, loaded and removed.
 #[test]
