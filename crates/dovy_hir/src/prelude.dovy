@@ -661,13 +661,41 @@ pub value List<T>() : Growable<T>, Buildable<T> {
             }
             return
         }
+        if __countsNothing<T>() and count <= 16 {
+            __sortNumbers(1)
+            return
+        }
         let before = self
         let sorted = __mergeSortCompare(self, 1)
         __sortedInto(before, sorted)
     }
 
+    // `sort` and `sortDescending` of a few numbers, which nothing of the
+    // program compares: no comparison can change the list, so it is sorted
+    // where it is, with no other list and without being held once more.
+    mut fun __sortNumbers(sign: Int) {
+        let n = count
+        var i = 1
+        while i < n {
+            let item = get(i)
+            var j = i - 1
+            while j >= 0 and __compare(get(j), item) * sign > 0 {
+                set(j + 1, get(j))
+                j -= 1
+            }
+            if j + 1 != i {
+                set(j + 1, item)
+            }
+            i += 1
+        }
+    }
+
     /// Sorts in place from the largest to the smallest, stable.
     pub mut fun sortDescending() {
+        if __countsNothing<T>() and count <= 16 {
+            __sortNumbers(-1)
+            return
+        }
         let before = self
         let sorted = __mergeSortCompare(self, -1)
         __sortedInto(before, sorted)
