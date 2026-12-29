@@ -5495,8 +5495,11 @@ review, and two of its findings were withdrawn). State:
   Keychain item `dovy-deploy`. It takes under a minute. Cloud sessions reach
   the Mac through Remote Control.
 - `deploy.sh` puts the uncommitted `site/` edits of the folder it runs in on
-  top of main and never changes that folder. When both changed a file it takes
-  main's text, or the newer of two videos or images, and says so at its end.
+  top of main, never changes that folder and never stops because main moved on
+  (owner, 29 Dec: a change made in the folder can always be deployed). Pages
+  are merged, and where both changed the same lines, or the same video or
+  image, the folder's go up; only a mere older copy of main's file gives way.
+  Test: `python3 tools/test_deploy.py` (it only stages).
 - Hazard: `deploy.sh` mirrors with deletion. The Mac working folder has site
   work that isn't committed (`site/newsletter.php`, `site/videos/`, pages that
   embed the video). A deploy from main deletes those from dovy.cc, so after
