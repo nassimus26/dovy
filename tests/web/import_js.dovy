@@ -1,0 +1,57 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `import js`: a module with TypeScript declarations beside it, and one
+// without (`js/`).
+
+import js "./js/shapes.js"
+import js "./js/plain.js"
+
+fun failed(body: () -> Unit): String = catchFailure { body() }.err()?.message ?? "no failure"
+
+fun main() {
+    // Values and functions have the types of the declarations.
+    print("${shapes.area(2.5, 1.111)} ${shapes.area(3.0)} ${shapes.UNIT} ${shapes.COUNTS}")
+    print(shapes.label(shapes.Named("box")))
+    print(shapes.label(shapes.Named("box"), shapes.Options(suffix = "es", bold = true)))
+    print(shapes.total(1.0, 2.0, 3.5))
+    print(shapes.big(1 << 40))
+
+    // A class, its properties and methods; one that may be absent.
+    let box = shapes.find("box") ?? fail("no box")
+    print("${box.name} ${box.sides} ${shapes.find("star") == null}")
+    let twice = box.resize(2.0)
+    print("${twice.sides} ${twice.js().same(box.js())}")
+    box.name = "case"
+    print(box.name)
+    let square = shapes.Shape.square(3.0)
+    let round = shapes.Shape.new("round")
+    print("${square.sides} ${round.sides} ${shapes.Shape.made()}")
+
+    // A class below another is one of those too.
+    let cube = shapes.Cube.new(2.0)
+    let all: List<shapes.Shape> = [box, cube]
+    print("${all.map { it.name }} ${shapes.Cube.of(all[1])?.volume()} ${shapes.Cube.of(box) == null} ${cube.show_()}")
+    // Overloads are one function, and a name of the language ends in `_`.
+    print("${shapes.twice(4).number()} ${shapes.twice("ab").text()} ${shapes.print_("a", "b", "c")}")
+
+    // A promise is waited for; a function of Dovy's is called back.
+    print(shapes.each(["a", "b"]) { item, index -> "$item${Int(index)}" }.orFail("rejected"))
+    square.setOnresize { count, what ->
+        sleep(1ms)
+        print("${Int(count)} $what")
+    }
+    print(square.measure().orFail("rejected"))
+    let late = shapes.later(1.0, true).orFail("rejected")
+    print(late.get("tags").at(0).text())
+    print(shapes.later(1.0, false).err()?.text ?? "")
+
+    // What a module does against its declarations, or throws, is a failure.
+    print(failed { _ = shapes.wrong() })
+    print(failed { shapes.broken() })
+
+    // Without declarations everything is `Js`.
+    print("${plain.VERSION.text()} ${plain.twice(21).number()} ${plain.join("-", "a", 1, true).text()}")
+    let counter = plain.Counter(5)
+    print(counter.call("next").orFail("threw").number())
+}

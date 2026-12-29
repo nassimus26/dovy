@@ -8197,6 +8197,15 @@ impl<'a> BodyCk<'a> {
         {
             return self.int_fitted(target, &name, args, range);
         }
+        // `c.Size(n)`: the conversion to a C number of the target (15.2).
+        if base.kind() == PATH_EXPR
+            && base.text() == "c"
+            && self.lookup_local("c").is_none()
+            && self.cx.lookup(self.file, "c").is_none()
+            && let Some(target @ (Ty::Int(_) | Ty::Float(_))) = crate::foreign::c_type(self.cx, &name)
+        {
+            return self.conversion(&format!("c.{name}"), target, name_range, args, range);
+        }
         if base.kind() == GENERIC_EXPR
             && let Some(e) = self.trait_operator_call(&base, &name, name_range, args, range)
         {
@@ -8433,7 +8442,7 @@ impl<'a> BodyCk<'a> {
             return self.spawn_placed(recv, name_range, args, range, expect);
         }
         if matches!(name.as_str(), "run" | "spawn" | "parMap" | "race")
-            && self.is_cluster(rt)
+            && (self.is_cluster(rt) || self.is_workers(rt))
             && let Some((adt, _)) = self.cx.hir.adt_of(rt)
             && let Some(Member::Method(f)) = self.cx.members[adt.0 as usize].get(&name).copied()
         {
@@ -10628,14 +10637,7 @@ impl<'a> BodyCk<'a> {
                 if !arity(self, 1, 1) {
                     return self.error_expr(range);
                 }
-                let e = if is_number_literal(&exprs[0]) && target == Ty::Char {
-                    self.expr(&exprs[0], Expect::Hint(Ty::INT))
-                } else if is_number_literal(&exprs[0]) {
-                    self.expr(&exprs[0], Expect::Hint(target))
-                } else {
-                    self.expr(&exprs[0], Expect::Infer)
-                };
-                self.converted(name, target, e, range)
+                self.convert_node(name, target, &exprs[0], range)
             }
             _ => {
                 self.unknown(name, name_range);
@@ -10688,6 +10690,32 @@ impl<'a> BodyCk<'a> {
         let sign = if to.signed() { "i" } else { "u" };
         let name = format!("__{}_{sign}{}", if wrapping { "wrap" } else { "saturate" }, to.bits());
         as_int.and_then(|n| self.prelude_call(&name, vec![n], range)).unwrap_or_else(|| self.error_expr(range))
+    }
+
+    /// The conversion `name` (to `target`) of the expression `node` (2.2).
+    fn convert_node(&mut self, name: &str, target: Ty, node: &SyntaxNode, range: TextRange) -> ExprId {
+        let expect = match is_number_literal(node) {
+            true if target == Ty::Char => Expect::Hint(Ty::INT),
+            true => Expect::Hint(target),
+            false => Expect::Infer,
+        };
+        let e = self.expr(node, expect);
+        self.converted(name, target, e, range)
+    }
+
+    /// `c.Size(n)`: the conversion to the C type `name`, which is `target`.
+    fn conversion(&mut self, name: &str, target: Ty, at: TextRange, args: &[ast::Arg], range: TextRange) -> ExprId {
+        if let [arg] = args
+            && arg.name().is_none()
+            && let Some(x) = arg.expr()
+        {
+            return self.convert_node(name, target, &x, range);
+        }
+        for x in args.iter().filter_map(ast::Arg::expr) {
+            self.expr(&x, Expect::Infer);
+        }
+        self.error_help(at, format!("`{name}` takes 1 argument"), format!("write `{name}(n)`"));
+        self.error_expr(range)
     }
 
     /// The conversion `name` (to `target`) of the checked `e` (2.2).

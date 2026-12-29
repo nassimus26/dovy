@@ -1,0 +1,189 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Work on threads of its own (chapter 23.5). In a page all of a program's
+// fibers share one thread, so a long computation holds up the others, and
+// a machine's other cores do nothing. `Workers` runs blocks in Web Workers,
+// each of which has the program and a memory of its own: a block's
+// captured values are copied there, and its value is copied back.
+//
+//     import workers
+//
+//     use pool = workers.Workers(4)
+//     let report = pool.run { analyse(data) }?
+//     let totals = pool.parMap(files) { file -> count(file) }?
+//
+// The compiler makes each block a task of the build, as those of
+// `cluster` (29.4), and a block holds what can cross machines (29.3). On
+// other targets, whose fibers already run on every core, a block runs on
+// a fiber, on copies of what it captures, so a program means the same
+// everywhere.
+
+import browser.{Js, window, jsFunction, jsWorker}
+import encoding.binary
+import os
+
+/// Why a block gave no value: it failed, with the message and the stack
+/// trace of the failure, or its worker ended.
+pub value WorkerError(pub message: String, pub trace: String = "") : Error {
+    pub fun show(): String = message
+}
+
+// A block to run, by the name the compiler gave it, with what it captured.
+value Work(task: String, args: List<Bytes>)
+
+// What became of it.
+value Done(value: Bytes?, message: String = "", trace: String = "")
+
+/// Up to `count` blocks at a time, each on a thread of its own: by default
+/// one for each core but that of the page. The threads start as they are
+/// needed. Closing the pool ends them.
+pub shared class Workers(pub count: Int = cores()) : Closeable {
+    internal let threads: List<Js> = (0..<count).toList().map { _ -> thread() }
+    internal let idle: Channel<Int> = filled(count)
+
+    /// The value of `body`, run in a worker. A cancellation of the call
+    /// ends the block, even in the middle of a computation.
+    pub fun run<T>(body: () -> T): Result<T, WorkerError> = Err(WorkerError("a worker's task is compiled where it is called"))
+
+    /// The value of `body` for each item, in the items' order, or the
+    /// first error.
+    pub fun parMap<T, R>(items: List<T>, body: (T) -> R): Result<List<R>, WorkerError> =
+        Err(WorkerError("a worker's task is compiled where it is called"))
+
+    pub fun close() {
+        idle.close()
+        // A closed channel still gives what it holds.
+        while idle.tryReceive() != null {}
+        for t in threads {
+            stop(t)
+        }
+    }
+}
+
+fun filled(count: Int): Channel<Int> {
+    require(count > 0, "a pool has at least one worker")
+    let idle = Channel<Int>(capacity = count)
+    for i in 0..<count {
+        idle.send(i)
+    }
+    return idle
+}
+
+// A worker while a block runs there. One that is left before the block has
+// ended was cancelled: the worker is stopped, and another takes its place.
+class Turn(pool: Workers, index: Int) : Closeable {
+    var over: Bool = false
+
+    internal fun carry(work: Bytes): Result<Bytes, WorkerError> {
+        let r = send(pool.threads[index], work)
+        over = true
+        return r
+    }
+
+    pub fun close() {
+        if not over {
+            stop(pool.threads[index])
+        }
+        _ = pool.idle.trySend(index)
+    }
+}
+
+fun carry(pool: Workers, task: String, args: List<Bytes>): Result<Bytes, WorkerError> {
+    let index = pool.idle.receive() ?? return Err(WorkerError("the workers are closed"))
+    use turn = Turn(pool, index)
+    let answer = turn.carry(binary.encode(Work(task, args)))?
+    let done = match binary.decode<Done>(answer) {
+        Ok(d)  -> d
+        Err(e) -> return Err(WorkerError(e.reason))
+    }
+    let value = done.value ?? return Err(WorkerError(done.message, done.trace))
+    return Ok(value)
+}
+
+// ------------------------------------------------- what the compiler calls
+
+pub fun encodeArg<A>(x: A): Bytes = binary.encodeWire(x)
+
+pub fun decodeArg<A>(b: Bytes): Result<A, String> = binary.decodeWire<A>(b).mapErr { it.reason }
+
+// `pool.run { ... }`.
+pub fun runRemote<R>(pool: Workers, task: String, args: List<Bytes>): Result<R, WorkerError> {
+    let value = carry(pool, task, args)?
+    return decodeArg<R>(value).mapErr { WorkerError(it) }
+}
+
+// `pool.run { ... }` of a block that gives nothing.
+pub fun runRemoteUnit(pool: Workers, task: String, args: List<Bytes>): Result<Unit, WorkerError> {
+    _ = carry(pool, task, args)?
+    return Ok(())
+}
+
+// `pool.parMap(items) { item -> ... }`.
+pub fun parMapRemote<T, R>(pool: Workers, items: List<T>, task: String, args: List<Bytes>): Result<List<R>, WorkerError> {
+    let results = items.parMap { item ->
+        var all = args
+        all.add(encodeArg(item))
+        runRemote<R>(pool, task, all)
+    }
+    var out: List<R> = []
+    for r in results {
+        out.add(r?)
+    }
+    return Ok(out)
+}
+
+// ---------------------------------------------------------- in the worker
+
+// Runs a block: the compiler adds an arm for each of the build.
+internal fun runTask(id: String, args: List<Bytes>): Result<Bytes, String> = match id {
+    else -> Err("this build has no block `$id`")
+}
+
+fun perform(request: Bytes): Bytes {
+    let work = binary.decode<Work>(request).orFail("a block for a worker")
+    let caught = catchFailure { runTask(work.task, work.args) }
+    let done = match caught {
+        Ok(r) -> match r {
+            Ok(v)  -> Done(v)
+            Err(e) -> Done(null, e)
+        }
+        Err(f) -> Done(null, f.message, f.trace)
+    }
+    return binary.encode(done)
+}
+
+// What the loader calls in a worker, in place of `main`.
+@When(os = "web")
+@Export("dovy_worker")
+fun worker() {
+    window().set("dovyWorker", jsFunction { args -> perform(args.at(0).bytes()).js() })
+}
+
+@When(os = "web")
+fun thread(): Js = jsWorker()
+
+@When(os = "web")
+fun send(thread: Js, work: Bytes): Result<Bytes, WorkerError> =
+    thread.call("run", [work]).andThen { it.settled() }.map { it.bytes() }.mapErr { WorkerError(it.text) }
+
+@When(os = "web")
+fun stop(thread: Js) {
+    _ = thread.call("stop")
+}
+
+@When(os = "web")
+fun cores(): Int = max(1, Int(window().get("navigator").get("hardwareConcurrency").number()) - 1)
+
+// Elsewhere a block runs on the fiber that asks for it.
+@When(not (os == "web"))
+fun thread(): Js = Js(0)
+
+@When(not (os == "web"))
+fun send(thread: Js, work: Bytes): Result<Bytes, WorkerError> = Ok(perform(work))
+
+@When(not (os == "web"))
+fun stop(thread: Js) {}
+
+@When(not (os == "web"))
+fun cores(): Int = os.cpuCount()

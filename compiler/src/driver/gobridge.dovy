@@ -416,7 +416,7 @@ fun goSystemLibs(triple: String): List<String> {
 }
 
 // FNV-1a of the text, for the stamp (the Rust compiler's `hash`).
-fun goHash(text: String): String {
+internal fun goHash(text: String): String {
     var h: u64 = 0xcbf29ce484222325
     var i = 0
     while i < text.byteCount {

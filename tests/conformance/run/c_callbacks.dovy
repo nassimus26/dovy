@@ -39,12 +39,12 @@ fun square(x: c.Int): c.Int = x * x
 /// `values` in C memory, sorted by `order`, read back.
 fun sorted(values: List<Int>, order: @Convention(C) (Ptr<Unit>?, Ptr<Unit>?) -> c.Int): List<Int> = unsafe {
     let n = values.count
-    let p = stdlib.calloc(u64(n), 8) ?? return []
+    let p = stdlib.calloc(c.Size(n), 8) ?? return []
     let q = p.cast<i64>()
     for i in 0..<n {
         q.offset(i).write(values[i])
     }
-    stdlib.qsort(p, u64(n), 8, order)
+    stdlib.qsort(p, c.Size(n), 8, order)
     var out: List<Int> = []
     for i in 0..<n {
         out.add(q.offset(i).read())

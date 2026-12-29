@@ -12,6 +12,8 @@ pub enum Arch {
     SysV64
     Win64
     Aapcs64(apple: Bool)
+    // WebAssembly's "basic C ABI".
+    Wasm32
 }
 
 // One part of a struct in a register: its offset and its type.
@@ -141,6 +143,7 @@ pub fun plan(arch: Arch, program: Program, params: List<MTy>, ret: MTy?): Result
     var made = match arch {
         Arch.SysV64         -> sysv(program, ints, r)
         Arch.Win64          -> win64(program, ints, r)
+        Arch.Wasm32         -> wasmPlan(program, ints, r)
         Arch.Aapcs64(apple) -> match aapcs(program, ints, r, apple) {
             Ok(p)  -> p
             Err(e) -> return Err(e)
@@ -163,6 +166,32 @@ pub fun plan(arch: Arch, program: Program, params: List<MTy>, ret: MTy?): Result
         }
     }
     return Ok(Plan(passes, out))
+}
+
+// ------------------------------------------------------------- WebAssembly
+
+// The scalar of a struct that has one, which is passed as itself.
+fun onePart(s: Shape): List<Part>? =
+    if s.leaves.count == 1 and s.size == size(s.leaves[0].ty) then s.leaves else null
+
+// Any other struct is passed by the address of a copy.
+fun wasmPlan(program: Program, params: List<MTy>, ret: MTy?): Plan {
+    var out: List<Pass> = []
+    for t in params {
+        let s = shape(program, t)
+        if s == null {
+            out.add(Pass.Scalar)
+            continue
+        }
+        let parts = onePart(s)
+        out.add(if parts != null then Pass.Parts([], parts) else Pass.Ref)
+    }
+    if ret == null {
+        return Plan(out, Ret.None)
+    }
+    let s = shape(program, ret) ?? return Plan(out, Ret.Scalar)
+    let parts = onePart(s)
+    return Plan(out, if parts != null then Ret.Parts(parts) else Ret.Sret)
 }
 
 // ---------------------------------------------------------------- System V

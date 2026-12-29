@@ -186,7 +186,9 @@
 <ol>
 <li><strong>Developer tools.</strong> <code>dovy repl</code> and hot reload use Cranelift as a JIT. They are part of the <code>dovy</code> tool, not of your binary.</li>
 <li><strong>The compiler itself</strong> interprets compile-time code (<a href="13-annotations-and-comptime.html">chapter 13</a>).</li>
-<li><strong>The optional Java and Python bridges.</strong> A project that imports a Java library starts a JVM inside its process (<a href="15-interop.html#155-java">chapter 15</a>), and one that imports a Python package embeds CPython (<a href="15-interop.html">chapter 15</a>). The migration report lists every use, and a project without <code>import java</code> or <code>import py</code> contains neither.</li>
+<li><strong>The optional Java and Python bridges.</strong> A project that imports a Java library runs it in a JVM inside its process while it is developed, and compiled to native code in a release unless it asks for the JVM (<a href="15-interop.html#155-java">chapter 15</a>), and one that imports a Python package embeds CPython (<a href="15-interop.html">chapter 15</a>).<details class="more"><summary>Read more</summary>
+<p>The migration report lists every use, and a project without <code>import java</code> or <code>import py</code> contains neither.</p>
+</details></li>
 <li><strong>Hosted WebAssembly.</strong> A program that uses the <code>wasm</code> module to run components (<a href="#hosting-webassembly-from-dovy">23.5</a>) loads and runs code supplied at run time, sandboxed.</li>
 <li><strong>Scripts.</strong> A program that imports <code>script</code> loads Dovy source at run time and runs it in an interpreter, sandboxed (<a href="31-scripting.html">chapter 31</a>). It generates no machine code.</li>
 <li><strong>GPU kernels.</strong> Kernels are compiled for the device by its vendor's driver, which is how every GPU program runs, including fused kernels for tensor graphs built at run time (<a href="27-performance.html#276-tensors">27.6</a>). CPU code never is.</li>
@@ -302,8 +304,8 @@ dovy build --release --target all            # every target listed in dovy.toml<
 <tr><td>Code generation</td><td>LLVM's WebAssembly backend. Cranelift does not emit WebAssembly, so dev builds for this target also use LLVM, without optimization</td></tr>
 <tr><td>Memory</td><td>Linear memory with Dovy's own allocator and reference counting. Value types stay flat. The WebAssembly garbage-collection extension is not used</td></tr>
 <tr><td>Integers</td><td><code>Int</code> remains 64-bit.<details class="more"><summary>Read more</summary><ul><li>An address is 32-bit for the engine and for C, but a stored reference, a string and a list keep the layout of the 64-bit targets, 8 bytes a reference, so that a program is lowered once and shares its hashes, tables and inline strings with them</li></ul></details></td></tr>
-<tr><td>Fibers</td><td>Fiber progress must follow chapter 11 on every conforming engine. <strong>Current deviation (25.10).</strong> Where the engine provides stack switching, the runtime uses it.<details class="more"><summary>Read more</summary><ul><li>Elsewhere a fiber that has to wait runs the tasks that have not started on its own stack until what it waits for is there, so tasks that take turns waiting for each other fail with a message that says so, and a task that never ends keeps the one below it from going on; transforming the functions that can park into state machines (<a href="https://github.com/nassimus26/dovy/blob/main/spec/decisions.md#q22">Q22</a>) is not done</li></ul></details></td></tr>
-<tr><td>Parallelism</td><td>One thread by default: fibers interleave but do not run in parallel. With the threads extension, carrier threads map to workers</td></tr>
+<tr><td>Fibers</td><td>Fiber progress must follow chapter 11 on every conforming engine.<details class="more"><summary>Read more</summary><ul><li>In a page, the runtime uses the engine's stack switching.</li><li>Under WASI, <code>dovy</code> rewrites the linked program of one that has tasks: a function that may wait can leave the stack, its locals kept in the fiber's memory, and go on from there later (<a href="https://github.com/nassimus26/dovy/blob/main/spec/decisions.md#q22">Q22</a>). <strong>Current deviation (25.10).</strong> In an engine for pages without stack switching, and for a wait inside a function that C or Rust called, a fiber runs the tasks that have not started on its own stack until what it waits for is there: tasks that take turns waiting for each other fail there with a message that says so</li></ul></details></td></tr>
+<tr><td>Parallelism</td><td>One thread by default: fibers interleave but do not run in parallel. The package <code>workers</code> runs blocks on threads of their own (<a href="#workers">23.5</a>)</td></tr>
 <tr><td>Blocking calls</td><td><code>fetch</code>, timers and other asynchronous host APIs park the fiber, so Dovy code stays in direct style with no callbacks and no <code>await</code> on promises</td></tr>
 <tr><td>Failures</td><td>Unwind with the exception-handling extension where available, otherwise by explicit return paths</td></tr>
 <tr><td>Size</td><td>The runtime is linked selectively: a program that starts no fibers carries no scheduler. Unused code and unused standard-library modules are removed</td></tr>
@@ -311,23 +313,25 @@ dovy build --release --target all            # every target listed in dovy.toml<
 </table></div>
 </details>
 <h3 id="in-the-browser">In the browser</h3>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import browser.{document, fetch}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import browser.{fetch}
+import dom.{document}
 
 @Export
 fun showUser(id: Int) {
     let name = fetch("/api/users/$id/name").orFail("no name").text().orFail("no name")
-    let place = document().call("querySelector", ["#name"]).orFail("no place")
-    place.set("textContent", name)
+    let place = document.querySelector("#name") ?? fail("no place")
+    place.textContent = name
 }</code></pre></div>
-<p>The build gives the <code>.wasm</code> file and the JavaScript that loads it. The <code>browser</code> package reaches the page. You can use the same rules on the server and in the browser.</p>
+<p>The build gives the <code>.wasm</code> file and the JavaScript that loads it. The <code>dom</code> package is the page, with its elements, events and storage. <code>import js</code> uses a JavaScript module, or a package of npm that you add with <code>dovy add --js</code>. The <code>workers</code> package runs a long computation on another thread, with <code>pool.run { ... }</code>. You can use the same rules on the server and in the browser.</p>
 <details class="deep"><summary>Read more</summary>
 <ul>
 <li><code>dovy build --target wasm32-web</code> produces the <code>.wasm</code> file, a JavaScript loader and TypeScript declarations for every <code>@Export</code>.</li>
 <li>The <code>browser</code> package reaches everything the page has: <code>Js</code> holds a value of JavaScript, with <code>get</code>, <code>set</code>, <code>call</code>, <code>construct</code> and <code>on</code> for events…<details class="more"><summary>Read more</summary>
 <p>…<code>settled()</code> waits for a promise while other tasks run; <code>jsFunction</code> makes a function JavaScript calls, on a fiber of its own, so it gets a promise back; <code>jsModule</code> loads a module; <code>fetch</code> is the browser's. What JavaScript throws is a <code>JsError</code>.</p>
-<p>(<code>web</code> is the package of controllers, 24.5.) Typed bindings, generated from the interface definitions of browser APIs, are planned on top of it.</p>
+<p>(<code>web</code> is the package of controllers, 24.5.)</p>
 </details></li>
-<li><code>import js "./chart.js" as chart</code> imports a JavaScript module; its values are <code>dyn</code> unless TypeScript declarations are present.</li>
+<li>The <code>dom</code> package is the same page typed, over <code>browser</code> ("The page, typed" below).</li>
+<li><code>import js "./chart.js" as chart</code> imports a JavaScript module, and <code>import js "chart.js"</code> a package of npm; its values are <code>Js</code> unless TypeScript declarations are present ("JavaScript modules" below).</li>
 <li>Strings, lists and values cross the boundary by copy; large numeric buffers are shared as typed-array views.</li>
 </ul>
 <p>This lets a team write validation, models and business rules once and run them on the server natively and in the browser.</p>
@@ -343,46 +347,211 @@ fun showUser(id: Int) {
 <li>Tasks, channels, locks, <code>sleep</code>, timeouts and cancellation work where the engine has JavaScript Promise Integration (<code>WebAssembly.Suspending</code>: Chrome 137, Safari 27, Node 26, and later).<details class="more"><summary>Read more</summary>
 <p>A long computation gives way every 2 ms while something else waits, or every 16 ms where it holds a lock. Without it, see the table above; a Dovy-UI application whose handlers do not wait runs there too.</p>
 </details></li>
-<li><code>fs</code>, <code>os.env</code>, sockets, processes and <code>crypto</code> answer that they are not supported.</li>
+<li><code>fs</code>, <code>os.env</code>, sockets and processes answer that they are not supported.</li>
+<li><code>crypto</code> works as in a native program (17.8): the same library, AWS-LC, compiled for WebAssembly from its portable C and linked only into programs that use it, with random bytes from the page's <code>crypto.getRandomValues</code>.<details class="more"><summary>Read more</summary>
+<p>It adds about 330 KB compressed, whichever part is used. An engine does not promise that a computation takes the same time for every key, which AWS-LC's code is written for: keep long-lived private keys on a server.</p>
+</details></li>
+<li><code>import c</code>, <code>[c-dependencies]</code> built from source, C callbacks and function pointers work as in a native program (<a href="15-interop.html#152-c">15.2</a>), and so do C structs, whose pointers take 4 bytes there. The C code and C's library, wasi-libc, are linked into the program. C's output goes where Dovy's does; a page gives C no files.</li>
 <li>It needs LLVM's <code>clang</code> and <code>wasm-ld</code>, found on <code>PATH</code>, in Homebrew's <code>lld</code>, or in a Rust toolchain; <code>DOVY_WASM_LD</code> names another. Releases of <code>dovy</code> after 0.5.0 carry the runtime (<code>crates/dovy_runtime_web</code>); one built from source does when <code>DOVY_RUNTIME_TARGETS</code> lists <code>wasm32-unknown-unknown</code>.</li>
 <li><code>--prerender[=WIDTHxHEIGHT]</code> puts the first frame of a Dovy-UI program in its page (30.7).</li>
 <li><code>size-budget</code> and <code>--size-report</code> count the module compressed with gzip, which is what a visitor downloads.</li>
-<li>Not yet: typed bindings to browser APIs, <code>import js</code>, stack traces (a failure gives the place it was raised), C function pointers in both directions, C libraries, workers.</li>
+<li><code>import js</code> works in both compilers, as below.</li>
 </ul>
 </details>
-<h3 id="on-the-server-and-at-the-edge">On the server and at the edge</h3>
-<p><code>wasm32-wasi</code> runs outside a browser, on servers and edge platforms. Files, time and logs work as usual where the host allows them.</p>
+<h3 id="the-page-typed">The page, typed</h3>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dom
+import dom.{document, HTMLInputElement}
+
+fun main() {
+    let input = HTMLInputElement.of(document.getElementById("name") ?? fail("no field")) ?? fail("not a field")
+    input.value = "Ada"
+    input.addEventListener("input") { event -&gt; print("${input.value} ${event.type}") }
+    dom.localStorage.setItem("name", input.value)
+}</code></pre></div>
+<ul>
+<li><code>dom</code> has the elements of a page, its events, the canvas, storage, addresses, files, observers, sockets and the rest of what a program uses there: 150 types, written from the declarations TypeScript has of them by <code>compiler/tools/dom.mjs</code>, with the rules of "JavaScript modules" below. <code>document</code>, <code>window</code>, <code>localStorage</code>, <code>location</code>, <code>history</code> and <code>navigator</code> are its values.</li>
+<li>A property is read and assigned as one of a class: <code>input.value = "Ada"</code>. One that takes several types is given with its setter: <code>pen.setFillStyle("red")</code>. A handler property is set with one too: <code>button.setOnclick { event -&gt; ... }</code>.</li>
+<li>The classes are below one another as in the page, so an <code>HTMLInputElement</code> goes where an <code>Element</code> is asked for. <code>HTMLInputElement.of(element)</code> gives the element as one, or null.</li>
+<li>A list of nodes is a <code>List</code>, copied when it is read.</li>
+</ul>
 <details class="deep"><summary>Read more</summary>
 <ul>
-<li><code>wasm32-wasi</code> output is a WebAssembly component. Its <code>pub</code> API is described in the standard interface language, so it can be called from any language that runs components.</li>
-<li><code>import wit "wasi:http/proxy"</code> imports an interface, which is how a Dovy component plugs into an edge platform's request handler.</li>
-<li>The standard library's <code>http</code>, <code>fs</code>, <code>net</code>, <code>time</code> and <code>log</code> modules work unchanged on WASI where the host grants the capability.</li>
+<li><code>js()</code> gives the object itself, for what <code>dom</code> does not have. A declaration of a module that names one of these types gives it (<code>HTMLElement</code> is <code>dom.HTMLElement</code>).</li>
+<li>Only what a program uses is in it: one with a form, a canvas and storage is about 60 KB compressed.</li>
 </ul>
 </details>
-<details class="deep status"><summary>Implementation status</summary>
-<p><strong>Status (<code>wasm32-wasi</code>).</strong> Both compilers build for it.</p>
+<h3 id="workers">Workers</h3>
+<p>A page's fibers share its one thread. The package <code>workers</code> runs a block on another, a Web Worker, which has the program and a memory of its own:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import workers
+
+fun joined(words: List&lt;String&gt;): String = words.join("-")
+
+fun main() {
+    use pool = workers.Workers(2)
+    let words = ["a", "worker", "has", "its", "own", "thread"]
+    print(pool.run { joined(words) })
+    print(pool.parMap([[1, 2], [3, 4, 5]]) { list -&gt; list.fold(0) { a, b -&gt; a + b } })
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+Ok(a-worker-has-its-own-thread)
+Ok([3, 12])</div></div>
 <ul>
-<li><code>dovy build --target wasm32-wasi app.dovy</code> writes <code>app.wasm</code>, a module of WASI preview 1 that starts at <code>_start</code>: <code>wasmtime run --dir=. app.wasm</code>, or any host of preview 1. A component is not written yet.</li>
+<li><code>run</code> gives a <code>Result&lt;T, WorkerError&gt;</code>, and <code>parMap</code> the values in the items' order or the first error. The caller waits, and the page's other tasks go on. A failure of the block is a <code>WorkerError</code> with its message and its stack trace.</li>
+<li>What a block captures, takes and gives is copied, so it is of the types that cross machines (<a href="29-distributed-execution.html#293-what-may-cross-machines">29.3</a>). A <code>var</code>, a lambda or an object with an identity is an error at the call. A shared object or a value of the top level is each worker's own.</li>
+</ul>
+<details class="deep"><summary>Read more</summary>
+<ul>
+<li>A cancellation, by <code>timeout</code> or by a scope that ends, stops the block in the middle of its computation, and the worker starts anew.</li>
+<li><code>Workers()</code> has a worker for each core but one, started at its first block and kept until <code>close()</code>. What a block prints goes where the page's does.</li>
+<li>A block has no page: <code>document</code> is not there.</li>
+<li>On the other targets, whose fibers use every core already, the block runs on the caller's fiber, on copies, so the same program gives the same values. A cancellation is there seen at the block's next wait.</li>
+</ul>
+</details>
+<h3 id="javascript-modules">JavaScript modules</h3>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">import js "./shapes.js"
+import js "date-fns" as dates
+
+fun main() {
+    print(shapes.area(2.5, 4.0))
+    let shape = shapes.Shape.new("round")
+    shape.setOnresize { count, what -&gt; print("$what: $count") }
+}</code></pre></div>
+<p><code>import js "TARGET" [as NAME]</code> binds an ES module: a file of the project, named from the file that imports it, or a package of npm that <code>[js-dependencies]</code> lists. The name is the last part of the target up to its first dot. Two files in different directories may not import one relative target.</p>
+<p><strong>The types</strong> come from TypeScript's declarations: <code>shapes.d.ts</code> beside the file, those a package has, or those of its <code>@types</code> package.</p>
+<details class="deep"><summary>Read more</summary>
+<div class="table"><table>
+<tr><th>TypeScript</th><th>Dovy</th></tr>
+<tr><td><code>number</code>, <code>bigint</code>, <code>string</code>, <code>boolean</code></td><td><code>f64</code>, <code>Int</code>, <code>String</code>, <code>Bool</code></td></tr>
+<tr><td><code>T[]</code>, <code>Record&lt;string, T&gt;</code>, <code>Uint8Array</code></td><td><code>List&lt;T&gt;</code>, <code>Map&lt;String, T&gt;</code>, <code>Bytes</code></td></tr>
+<tr><td><code>T \| null</code>, <code>T \| undefined</code>, an optional parameter</td><td><code>T?</code>, with <code>null</code> as its default</td></tr>
+<tr><td><code>Promise&lt;T&gt;</code> a function gives</td><td><code>Result&lt;T, JsError&gt;</code>: the call waits for it, while other tasks run</td></tr>
+<tr><td><code>...rest: T[]</code></td><td><code>rest: T...</code></td></tr>
+<tr><td><code>(a: A) =&gt; B</code> as a parameter</td><td>a <code>shared</code> lambda, called on a fiber of its own</td></tr>
+<tr><td>a class, or an interface with methods</td><td>a class that holds the JavaScript object: <code>C.new(...)</code>, methods, properties, <code>setX(...)</code> for one that can be written, <code>js()</code> for the object itself, <code>C.of(value)</code> for a value that may be one</td></tr>
+<tr><td><code>class B extends A</code></td><td><code>B</code> below <code>A</code>: a <code>B</code> goes where an <code>A</code> is asked for</td></tr>
+<tr><td>an interface with properties only</td><td>a <code>value</code>, copied each way</td></tr>
+<tr><td>anything else, such as a type with parameters</td><td><code>Js</code>; a parameter takes any <code>ToJs</code></td></tr>
+</table></div>
+<p>Overloads are one function: a parameter or a result they do not agree on is <code>Js</code>. A name that is a word of Dovy's ends in <code>_</code>. Without declarations every function takes and gives <code>Js</code>. <code>module_</code> is the module itself, for what is not bound.</p>
+<p><strong>What JavaScript throws</strong> in a call is a failure of the program with the function's name and the message, and so is a value of another type than declared. A promise that is rejected is the <code>Err</code> of its call.</p>
+<p><strong>Packages.</strong> <code>dovy add --js chart.js[@4]</code>, or <code>--js --path js/shapes</code> for a folder with a <code>package.json</code>, writes <code>[js-dependencies]</code>, with the <code>@types</code> package when the package has no types of its own; <code>dovy remove --js</code> takes it out.</p>
+<p>A version is a range as npm reads it. npm resolves them; <code>dovy.lock</code> pins every one with its address and hash, a build installs exactly those into <code>target/js</code>, and <code>dovy update</code> moves them. No script of a package runs.</p>
+<p>A package that has only a CommonJS build is refused, with the reason. Node 22 or later and npm must be installed; <code>DOVY_NODE</code> names another <code>node</code>.</p>
+<p><strong>What the build writes.</strong> <code>app.modules/</code> beside <code>app.js</code> holds every module the program reaches, copied, with the names of packages resolved to files, so a page needs no bundler and no import map. The loader loads them before <code>main</code>.</p>
+<p>A release's bill of materials lists the packages they are of (18.12).</p>
+<p>A program that uses them on another target than <code>wasm32-web</code> fails at the first use, as the <code>browser</code> package does.</p>
+</details>
+<h3 id="on-the-server-and-at-the-edge">On the server and at the edge</h3>
+<p><code>wasm32-wasi</code> runs outside a browser, on servers and edge platforms. Files, time and logs work as usual where the host allows them. So do sockets and HTTP. <code>import wit "wasi:http/types"</code> uses an interface of another component, and <code>@Export("wasi:http/incoming-handler#handle")</code> gives one.</p>
+<details class="deep"><summary>Read more</summary>
+<p>A <code>wasm32-wasi</code> program that uses an interface of the component model is a WebAssembly component of WASI 0.2; any other is a module of WASI preview 1, which more hosts run. <code>dovy</code> chooses by what the program has: <code>import wit</code>, a function it gives, or sockets.</p>
+<p>Nothing else changes.</p>
+<p><strong>Using an interface.</strong></p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">import wit "wasi:clocks/monotonic-clock"
+import wit "example:calc/shapes" as shapes
+
+fun main() {
+    let start = monotonicClock.now()
+    print(shapes.area(shapes.Shape.Circle(2.0)))
+    print("${monotonicClock.now() - start} ns")
+}</code></pre></div>
+<ul>
+<li><code>import wit "namespace:package/interface"</code> binds a package named after the interface, in lowerCamelCase, or as <code>as</code> says. A version may follow, <code>@0.2.0</code>; without one, it is the newest known.</li>
+<li>The interfaces of WASI 0.2 are part of <code>dovy</code>. Those of others are <code>.wit</code> files in the project's <code>wit</code> folder, and in <code>wit/deps</code> for the packages they use, a file or a folder for each, as other languages' tools lay them out.</li>
+<li>A name written <code>status-code</code> is <code>statusCode</code>, and a type <code>incoming-request</code> is <code>IncomingRequest</code>.</li>
+</ul>
+<div class="table"><table>
+<tr><th>WIT</th><th>Dovy</th></tr>
+<tr><td><code>u8</code> … <code>u64</code>, <code>s8</code> … <code>s64</code>, <code>f32</code>, <code>f64</code>, <code>bool</code>, <code>char</code>, <code>string</code></td><td><code>u8</code> … <code>u64</code>, <code>i8</code> … <code>i64</code>, <code>f32</code>, <code>f64</code>, <code>Bool</code>, <code>Char</code>, <code>String</code></td></tr>
+<tr><td><code>list&lt;u8&gt;</code>, <code>list&lt;T&gt;</code></td><td><code>Bytes</code>, <code>List&lt;T&gt;</code></td></tr>
+<tr><td><code>option&lt;T&gt;</code></td><td><code>T?</code></td></tr>
+<tr><td><code>result&lt;T, E&gt;</code></td><td><code>Result&lt;T, E&gt;</code></td></tr>
+<tr><td><code>tuple&lt;A, B&gt;</code></td><td><code>(A, B)</code></td></tr>
+<tr><td><code>record</code></td><td>a <code>value</code></td></tr>
+<tr><td><code>variant</code>, <code>enum</code></td><td>an <code>enum</code></td></tr>
+<tr><td><code>flags</code></td><td>a <code>value</code> with a <code>Bool</code> for each, <code>false</code> when not given</td></tr>
+<tr><td><code>resource</code></td><td>a class with its functions as methods, <code>new</code> and its static functions on the type, and <code>close()</code></td></tr>
+</table></div>
+<p>A resource goes back to the host when its last reference does, or with <code>close()</code> or <code>use</code>. Giving one to a function that takes it, and not a <code>borrow</code>, moves it: using it afterwards fails with a message.</p>
+<p>A function of an interface runs like any other call. <code>pollable.block()</code> waits as <code>sleep</code> does: the other tasks go on, and a cancellation ends the wait.</p>
+<p><strong>Giving an interface.</strong> <code>@Export</code> with the interface and the function's name in it gives it to the host, and to other components. The function is <code>pub</code> or <code>internal</code>.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">import wit "wasi:http/types"
+
+@Export("wasi:http/incoming-handler#handle")
+pub fun handle(request: types.IncomingRequest, out: types.ResponseOutparam) {
+    let response = types.OutgoingResponse.new(types.Fields.new())
+    let body = response.body().orFail("a new response has a body")
+    types.ResponseOutparam.set(out, Ok(response))
+    let stream = body.write().orFail("a new body has a stream")
+    _ = stream.blockingWriteAndFlush("hello from ${request.pathWithQuery() ?? "/"}\n".bytes())
+    stream.close()
+    _ = types.OutgoingBody.finish(body, null)
+}
+
+fun main() {}</code></pre></div>
+<p><code>wasmtime serve -S cli app.wasm</code> runs it, and so does any host of <code>wasi:http/proxy</code> that gives the command line's interfaces too. <code>@Export("#add")</code> gives a function of the component itself, outside of any interface.</p>
+<p>An interface is given whole: <code>dovy</code> lists the functions that are missing. The host may call a given function without having run <code>main</code>.</p>
+</details>
+<details class="deep status"><summary>Implementation status</summary>
+<p><strong>Status (<code>wasm32-wasi</code>).</strong> Both compilers build for it, and write the same bindings.</p>
+<ul>
+<li><code>dovy build --target wasm32-wasi app.dovy</code> writes <code>app.wasm</code>: <code>wasmtime run --dir=. app.wasm</code>. A module starts at <code>_start</code> and runs on any host of preview 1; a component gives <code>wasi:cli/run</code>. The status with which a component ends is 0 or 1, all that WASI 0.2 has.</li>
 <li>A program has its arguments, the environment, the standard streams, the clocks, random numbers and <code>fs</code>, on the directories its host opens. A failure prints its message and ends with status 70.</li>
-<li>There is one stack, so tasks run as the table above says for an engine without stack switching. <code>sleep</code> waits in the host.</li>
+<li>Tasks, channels, locks, <code>sleep</code>, timeouts and cancellation work on any host, with nothing asked of the engine: each fiber leaves the stack to the next where it waits ("Fibers" in the table above).<details class="more"><summary>Read more</summary>
+<p>A program with tasks is larger for it, by about the size of its functions that may wait; one without is as it was. A task has a stack of 256 KB, and <code>main</code> one of 8 MB; a call that goes too deep ends the program with a message.</p>
+<p>When every fiber sleeps, the program waits in the host.</p>
+</details></li>
+<li><code>net</code> works in a component, TCP and UDP, and so do <code>http</code> and what is built on it, client and server: <code>wasmtime run -S inherit-network,allow-ip-name-lookup app.wasm</code>. The host decides what a program reaches. There are no Unix sockets, and <code>setNoDelay</code> changes nothing.</li>
+<li>C code works as for <code>wasm32-web</code>, and a function of C's library can be declared with <code>@Foreign</code> alone. C opens the files its host allows.</li>
+<li>C code for WebAssembly needs wasi-libc: <code>apt install wasi-libc</code> on Debian and Ubuntu, or the <code>sysroot</code> of wasi-sdk, in <code>~/.dovy/toolchains/wasm32-wasi/sysroot</code> or where <code>DOVY_SYSROOT_WASM32_WASI</code> says. A program with no C needs none.</li>
 <li><code>dovy test --target wasm32-wasi</code> runs the tests with <code>wasmtime</code> or <code>wasmer</code> when one is installed.</li>
 <li>Built from source, <code>dovy</code> carries the runtime when <code>DOVY_RUNTIME_TARGETS</code> lists <code>wasm32-wasip2</code>.</li>
-<li>Not yet: components and <code>import wit</code>, tasks that take turns, sockets and HTTP, <code>crypto</code>, stack traces, C libraries. File permissions are not in preview 1.</li>
+<li><code>crypto</code> works as in a page, with random bytes from the host, and so does TLS, client and server, over the component's sockets.</li>
+<li>Built from source, <code>dovy</code> carries the cryptography of both targets when a <code>clang</code> that writes WebAssembly is there at its build, with its <code>llvm-ar</code> (Apple's <code>clang</code> does not; <code>DOVY_CLANG</code> names another).</li>
+<li>Not yet: giving an interface that defines a resource; the asynchronous functions of WASI 0.3. File permissions are not in WASI.</li>
 </ul>
 </details>
 <h3 id="hosting-webassembly-from-dovy">Hosting WebAssembly from Dovy</h3>
-<p>The <code>wasm</code> module runs WebAssembly components inside a native Dovy program, sandboxed, with explicit grants for memory, time and host functions.</p>
-<details class="more"><summary>Read more</summary>
-<p>It is the supported way to load compiled code at run time: plugins, user-supplied rules and extensions, written in Dovy or any other language.</p>
-<p>Rules and extensions kept as Dovy source, changed while the program runs without any build, are scripts (<a href="31-scripting.html">chapter 31</a>), which run under the same kind of grants.</p>
+<p>The package <code>wasm</code> runs WebAssembly components inside a native Dovy program, sandboxed, with explicit grants of memory, time and functions. It is the supported way to load compiled code at run time: plugins, user-supplied rules and extensions, written in Dovy or any other language. Rules and extensions kept as Dovy source, changed while the program runs without any build, are scripts (<a href="31-scripting.html">chapter 31</a>), which run under the same kind of grants.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">import wasm.{Component, Host, Limits, Value}
+
+let host = Host()
+host.define("demo:plugin/log", "write") { args -&gt;
+    print("plugin: ${args[0].asString() ?? ""}")
+    null
+}
+let plugin = Component.open("plugin.wasm")?
+use p = plugin.start(host, limits = Limits(time = 50ms, memory = 16_000_000))?
+let answer = p.call("greet", [Value.String("Ada")])?
+print(answer?.asString() ?? "")</code></pre></div>
+<ul>
+<li><strong>Loading.</strong> <code>Component.open(path)</code> and <code>Component.load(bytes)</code> check a component and compile it to machine code. <code>imports</code> and <code>exports</code> list its functions, each with its interface, its name and the types of its parameters and result.</li>
+<li><strong>Values.</strong> <code>Value</code> has a case for each type of WIT: numbers, <code>String</code>, <code>List</code>, <code>Record</code>, <code>Variant</code>, <code>Option</code>, <code>Result</code> and the others. A value that does not have the type a function takes is an <code>Err</code> before anything runs. Resources of the host's own can't be given to a component yet.</li>
+</ul>
+<details class="deep"><summary>Read more</summary>
+<ul>
+<li><strong>The host's functions.</strong> <code>host.define(interface, name)</code> lends a function, which gets the arguments and gives the result. It may wait, as any Dovy function does. What a component imports and no one lends makes <code>start</code> an <code>Err</code> that names it, or, with <code>trapMissing = true</code>, stops the component when it calls it.</li>
+<li><strong>Limits.</strong> <code>Limits</code> holds the time of one call, a second by default, and the memory of the instance, 64 MB by default.<details class="more"><summary>Read more</summary>
+<p>The depth of the calls, <code>stack</code>, is given when the component is loaded, since it is part of the machine code. A component that does not come back is stopped, and gives way to other fibers meanwhile.</p>
+</details></li>
+<li><strong>Failures.</strong> Whatever a component does is an <code>Err(WasmError)</code>, whose <code>problem</code> says what happened: <code>Time</code>, <code>Memory</code>, <code>Stack</code>, <code>Trap</code>, <code>Exit</code>, <code>Missing</code>, <code>Mismatch</code> or <code>Invalid</code>. The host goes on.<details class="more"><summary>Read more</summary>
+<p>After one of the first five, the instance takes no more calls; another is made with <code>start</code>, in less than a millisecond. A failure of the host's own function goes through to the caller.</p>
+</details></li>
+<li><strong>The system.</strong> A component reaches nothing of the computer unless <code>start</code> is given <code>wasi = Wasi(...)</code>: arguments, environment, what it reads and where its output goes, and <code>Folder</code>s, each to read only or to write.<details class="more"><summary>Read more</summary>
+<p>Links in a folder are not followed, and <code>..</code> does not leave it. Clocks and random numbers come with <code>Wasi</code>; sockets do not.</p>
+</details></li>
+<li><strong>Instances</strong> have their own memory. One runs one call at a time, and any number run in parallel.</li>
+<li><strong>Compiled code.</strong> <code>component.compiled()</code> gives the machine code, to keep in a file, and <code>Component.restore(code)</code> loads it in milliseconds. <code>restore</code> is <code>unsafe</code>: it runs what it is given, so the file must be one that only you can write.</li>
+</ul>
+<p>Wasmtime runs the components: its static library, about 30 MB in the program, is downloaded at the first build, with its checksum in the package. Only programs that use the package carry it.</p>
+<p>It is there for the native systems of tiers 1 and 2, and tested on Linux x64 and on Windows; macOS, musl and Linux on Arm are not tested yet.</p>
 </details>
 <h3 id="what-is-not-available-on-webassembly">What is not available on WebAssembly</h3>
-<p>Threads, Python and Java libraries, and raw sockets in a browser. The compiler tells you when your code uses one of them.</p>
+<p>Threads that share memory, Python and Java libraries, and raw sockets in a browser. The compiler tells you when your code uses one of them.</p>
 <details class="deep"><summary>Read more</summary>
 <div class="table"><table>
 <tr><th>Feature</th><th>Status</th></tr>
 <tr><td><code>Thread</code>, core affinity, priorities</td><td>Not available</td></tr>
-<tr><td>C libraries</td><td>Only those compiled to WebAssembly and linked statically</td></tr>
+<tr><td>C libraries</td><td>Built from source and linked in (<code>[c-dependencies]</code> from Git or an archive); an installed one is for the machine itself</td></tr>
 <tr><td>Python and Java bridges</td><td>Not available</td></tr>
 <tr><td>Raw sockets in the browser</td><td>Not available; use <code>fetch</code> and WebSocket</td></tr>
 <tr><td>File system in the browser</td><td>Only through the browser's storage APIs</td></tr>

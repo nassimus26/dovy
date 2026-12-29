@@ -139,7 +139,7 @@ pub fun big(text: String): BigInt = BigInt.parse(text) ?? fail("Rust gave the nu
 pub unsafe fun slots(count: Int): Ptr<i64> {
     unsafe {
         let n = if count < 1 { 1 } else { count }
-        let p = malloc(u64(n * 8)) ?? fail("out of memory for a call to Rust")
+        let p = malloc(c.Size(n * 8)) ?? fail("out of memory for a call to Rust")
         let s = p.cast<i64>()
         for i in 0..<n {
             s.offset(i).write(0)
@@ -227,9 +227,9 @@ pub class Writer(answers: Bool = false) {
         while size < count + n {
             size *= 2
         }
-        let p = (malloc(u64(size * 8)) ?? fail("out of memory for a call to Rust")).cast<i64>()
+        let p = (malloc(c.Size(size * 8)) ?? fail("out of memory for a call to Rust")).cast<i64>()
         if old != null {
-            _ = memcpy(p.cast<u8>(), old.cast<u8>(), u64(count * 8))
+            _ = memcpy(p.cast<u8>(), old.cast<u8>(), c.Size(count * 8))
             freeSlots(old)
         }
         data = p
@@ -266,7 +266,7 @@ pub class Writer(answers: Bool = false) {
         unsafe {
             p.offset(count).write(n)
             if n > 0 {
-                _ = memcpy(p.offset(count + 1).cast<u8>(), v.toC().bytes(), u64(n))
+                _ = memcpy(p.offset(count + 1).cast<u8>(), v.toC().bytes(), c.Size(n))
             }
         }
         count += words + 1

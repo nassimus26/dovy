@@ -51,6 +51,102 @@ impl Lower<'_> {
         Some(m)
     }
 
+    /// The type C sees for `m`, a result of [`Self::c_mty`]: another only
+    /// for a `@Layout(C)` value with a pointer where an address has 32
+    /// bits, whose fields C keeps in 4 bytes and Dovy in 8.
+    fn c_side(&mut self, ty: Ty) -> Option<MTy> {
+        let m = self.c_mty(ty)?;
+        let MTy::Agg(l) = m else { return Some(m) };
+        if !hir::foreign::word_is_32() || self.program.c_enums.contains_key(&l) {
+            return Some(m);
+        }
+        if let Some(c) = self.narrow.get(&l) {
+            return Some(MTy::Agg(c.layout));
+        }
+        let (size, align, moves) = self.c_shape(ty);
+        if !moves.iter().any(|x| x.2 == MTy::Ptr) {
+            return Some(m);
+        }
+        let layout = LayoutId(self.program.layouts.len() as u32);
+        self.program.layouts.push(Layout {
+            size,
+            align,
+            name: format!("<{} in C>", self.program.layout(l).name),
+            class: false,
+            fields: Vec::new(),
+            variants: Vec::new(),
+            refs: Vec::new(),
+        });
+        let leaves = moves.iter().map(|(_, at, t)| (*at, if *t == MTy::Ptr { MTy::I32 } else { *t })).collect();
+        self.program.c_structs.insert(layout, leaves);
+        self.narrow.insert(l, Narrow { layout, moves });
+        Some(MTy::Agg(layout))
+    }
+
+    /// The type Dovy keeps a value of the C type `m` in.
+    fn dovy_side(&self, m: MTy) -> MTy {
+        match self.narrowed(m) {
+            Some((l, _)) => MTy::Agg(l),
+            None => m,
+        }
+    }
+
+    /// Whether C can hold a value of `ty`: a scalar, an address, or a
+    /// `@Layout(C)` value or enum.
+    fn crosses(&mut self, ty: Ty) -> bool {
+        match self.mty(ty) {
+            Some(MTy::Agg(_)) => {
+                self.hir.c_struct(ty).is_some()
+                    || self.tys.adt_of(ty).is_some_and(|(a, _)| self.hir.c_enum(a).is_some())
+            }
+            Some(MTy::Ptr) => {
+                let t = self.tys.inner(ty).unwrap_or(ty);
+                self.is_raw_ptr(t)
+            }
+            _ => true,
+        }
+    }
+
+    /// Dovy's layout of the value C lays out as `m`, and what each differs
+    /// in, when they do.
+    fn narrowed(&self, m: MTy) -> Option<(LayoutId, &Narrow)> {
+        let MTy::Agg(c) = m else { return None };
+        self.narrow.iter().find(|(_, n)| n.layout == c).map(|(l, n)| (*l, n))
+    }
+
+    /// How C lays out `ty` where an address has 32 bits: its size, its
+    /// alignment, and each scalar with its place in Dovy's value and in
+    /// C's.
+    fn c_shape(&mut self, ty: Ty) -> (u32, u32, Vec<(u32, u32, MTy)>) {
+        let Some(m) = self.mty(ty) else { return (0, 1, Vec::new()) };
+        let scalar = |m: MTy, size: u32| (size, size, vec![(0, 0, m)]);
+        let MTy::Agg(l) = m else {
+            return scalar(m, if m == MTy::Ptr { 4 } else { self.program.size_of(m) });
+        };
+        let whole = (self.program.layout(l).size, self.program.layout(l).align, Vec::new());
+        let Some((a, _)) = self.tys.adt_of(ty) else { return whole };
+        if self.hir.c_enum(a).is_some() {
+            let tag = self.tag_mty(a);
+            return scalar(tag, self.program.size_of(tag));
+        }
+        if self.hir.c_struct(ty).is_none() {
+            return whole;
+        }
+        let least = self.hir.reprs.get(&a).and_then(|r| r.align).unwrap_or(1);
+        let (mut size, mut align, mut moves) = (0u32, 1u32, Vec::new());
+        for (fi, off) in self.adt(ty).offsets.clone().iter().enumerate() {
+            let Some(off) = off else { continue };
+            let fty = self.field_ty(ty, fi);
+            let (s, al, inner) = self.c_shape(fty);
+            size = size.next_multiple_of(al);
+            moves.extend(inner.into_iter().map(|(d, c, m)| (off + d, size + c, m)));
+            size += s;
+            align = align.max(al);
+        }
+        let align = align.max(least);
+        (size.next_multiple_of(align), align, moves)
+    }
+
     /// Each scalar of the `@Layout(C)` value type `ty`, by its offset.
     fn c_leaves(&mut self, ty: Ty, base: u32) -> Vec<(u32, MTy)> {
         let adt = self.adt(ty);
@@ -150,12 +246,12 @@ impl Lower<'_> {
         let mut locals = Vec::new();
         let mut params = Vec::new();
         for p in &def.params {
-            if let Some(m) = self.c_mty(p.ty) {
+            if let Some(m) = self.c_side(p.ty) {
                 params.push(LocalId(locals.len() as u32));
                 locals.push(m);
             }
         }
-        let ret = self.c_mty(def.ret);
+        let ret = self.c_side(def.ret);
         let ret_local = ret.map(|m| {
             locals.push(m);
             LocalId(locals.len() as u32 - 1)
@@ -172,10 +268,30 @@ impl Lower<'_> {
             let ty = locals[l.0 as usize];
             if ty.is_agg() { Operand::Addr(Place::local(l, ty)) } else { Operand::Copy(Place::local(l, ty)) }
         };
-        let args: Vec<Operand> = params.iter().map(|p| copy(*p, &locals)).collect();
+        // What C lays out in another way, as Dovy does.
+        let mut first = Vec::new();
+        let mut given = params.clone();
+        for p in &mut given {
+            let ty = locals[p.0 as usize];
+            if let Some((l, n)) = self.narrowed(ty) {
+                let d = new(&mut locals, MTy::Agg(l));
+                from_c(&n.moves, Place::local(d, MTy::Agg(l)), Place::local(*p, ty), &mut first);
+                *p = d;
+            }
+        }
+        let args: Vec<Operand> = given.iter().map(|p| copy(*p, &locals)).collect();
         let rt = |r: RuntimeFn, args: Vec<Operand>| Stmt::Call { dest: None, callee: Callee::Runtime(r), args };
         let at = |kind, unwind| Statement { kind, loc, unwind };
-        let dest = ret_local.zip(ret).map(|(l, m)| Place::local(l, m));
+        let result = ret_local.zip(ret).map(|(l, m)| Place::local(l, m));
+        let mut last = Vec::new();
+        let dest = match result.and_then(|r| Some((r, self.narrowed(r.ty)?))) {
+            Some((r, (l, n))) => {
+                let d = Place::local(new(&mut locals, MTy::Agg(l)), MTy::Agg(l));
+                to_c(&n.moves, r, d, &mut last);
+                Some(d)
+            }
+            None => result,
+        };
         let call = Stmt::Call { dest, callee: Callee::Func(target), args: args.clone() };
         let enter = Stmt::Call {
             dest: Some(Place::local(on, MTy::I8)),
@@ -188,7 +304,7 @@ impl Lower<'_> {
             .iter()
             .enumerate()
             .map(|(i, a)| {
-                let ty = locals[params[i].0 as usize];
+                let ty = locals[given[i].0 as usize];
                 let ty = if ty.is_agg() { MTy::Ptr } else { ty };
                 at(Stmt::Assign(pack.field(i as u32 * SLOT, ty), Rvalue::Use(*a)), None)
             })
@@ -205,6 +321,11 @@ impl Lower<'_> {
             let slot = pack.field(params.len() as u32 * SLOT, d.ty);
             visit.push(at(Stmt::Assign(d, Rvalue::Use(Operand::Copy(slot))), None));
         }
+        visit.extend(last.iter().map(|s| at(s.clone(), None)));
+        let mut start: Vec<Statement> = first.into_iter().map(|s| at(s, None)).collect();
+        start.push(at(enter, None));
+        let mut run = vec![at(call, Some(BlockId(2))), at(rt(RuntimeFn::CallbackLeave, vec![]), None)];
+        run.extend(last.into_iter().map(|s| at(s, None)));
         Function {
             name: format!("C calls {}", def.name),
             symbol,
@@ -214,7 +335,7 @@ impl Lower<'_> {
             ret_local,
             blocks: vec![
                 Block {
-                    stmts: vec![at(enter, None)],
+                    stmts: start,
                     term: Terminator::Branch {
                         cond: Operand::Copy(Place::local(on, MTy::I8)),
                         then: BlockId(1),
@@ -223,12 +344,7 @@ impl Lower<'_> {
                     term_loc: loc,
                     unwind: None,
                 },
-                Block {
-                    stmts: vec![at(call, Some(BlockId(2))), at(rt(RuntimeFn::CallbackLeave, vec![]), None)],
-                    term: Terminator::Return,
-                    term_loc: loc,
-                    unwind: None,
-                },
+                Block { stmts: run, term: Terminator::Return, term_loc: loc, unwind: None },
                 Block {
                     stmts: vec![at(
                         rt(RuntimeFn::CallbackFailed, vec![Operand::Copy(Place::local(exn, MTy::Ptr))]),
@@ -370,8 +486,8 @@ impl Lower<'_> {
             .unwrap_or(short);
         let tys: Vec<Ty> = def.params.iter().map(|p| p.ty).collect();
         let ret_ty = def.ret;
-        let params: Vec<(MTy, bool)> = tys.iter().filter_map(|t| self.c_mty(*t).map(|m| (m, signed(*t)))).collect();
-        let ret = self.c_mty(ret_ty).map(|m| (m, signed(ret_ty)));
+        let params: Vec<(MTy, bool)> = tys.iter().filter_map(|t| self.c_side(*t).map(|m| (m, signed(*t)))).collect();
+        let ret = self.c_side(ret_ty).map(|m| (m, signed(ret_ty)));
         let variadic = self.hir.c_variadic.contains(&f).then_some(params.len());
         // Another declaration of the same C function, as the prelude's
         // `exp` and a program's own: one function, one thunk.
@@ -417,8 +533,8 @@ impl Lower<'_> {
             return *x;
         }
         let (tys, ret_ty) = self.tys.fn_of(fty).map(|(p, r)| (p.to_vec(), r)).expect("a function type");
-        let params: Vec<(MTy, bool)> = tys.iter().filter_map(|t| self.c_mty(*t).map(|m| (m, signed(*t)))).collect();
-        let ret = self.c_mty(ret_ty).map(|m| (m, signed(ret_ty)));
+        let params: Vec<(MTy, bool)> = tys.iter().filter_map(|t| self.c_side(*t).map(|m| (m, signed(*t)))).collect();
+        let ret = self.c_side(ret_ty).map(|m| (m, signed(ret_ty)));
         let id = ForeignId(self.program.foreigns.len() as u32);
         let symbol = format!("<C function pointer {}>", self.program.foreigns.len());
         self.program.foreigns.push(Foreign { symbol, params: params.clone(), ret, variadic: None });
@@ -498,6 +614,13 @@ impl Lower<'_> {
             locals.push(lty);
             let slot = Place { base: Base::Deref(data), offset: (first + i as u32) * SLOT, ty: lty };
             stmts.push(Stmt::Assign(Place::local(l, lty), Rvalue::Use(Operand::Copy(slot))));
+            if let Some((_, n)) = self.narrowed(*ty) {
+                let c = LocalId(locals.len() as u32);
+                locals.push(*ty);
+                to_c(&n.moves, Place::local(c, *ty), Place { base: Base::Deref(l), offset: 0, ty: *ty }, &mut stmts);
+                args.push(Operand::Addr(Place::local(c, *ty)));
+                continue;
+            }
             args.push(by_slot(l, *ty));
         }
         let ret_off = (first + c.params.len() as u32) * SLOT;
@@ -513,7 +636,15 @@ impl Lower<'_> {
             stmts.push(Stmt::Assign(Place::local(l, MTy::Ptr), Rvalue::Use(Operand::Copy(slot))));
             Place { base: Base::Deref(l), offset: 0, ty }
         });
-        stmts.push(Stmt::Call { dest: ret, callee, args });
+        match ret.and_then(|r| Some((r, self.narrowed(r.ty)?.1))) {
+            Some((r, n)) => {
+                let c = Place::local(LocalId(locals.len() as u32), r.ty);
+                locals.push(r.ty);
+                stmts.push(Stmt::Call { dest: Some(c), callee, args });
+                from_c(&n.moves, r, c, &mut stmts);
+            }
+            None => stmts.push(Stmt::Call { dest: ret, callee, args }),
+        }
         if let Some(r) = ret.filter(|r| !r.ty.is_agg()) {
             let slot = Place { base: Base::Deref(data), offset: (first + c.params.len() as u32) * SLOT, ty: r.ty };
             stmts.push(Stmt::Assign(slot, Rvalue::Use(Operand::Copy(r))));
@@ -562,6 +693,39 @@ impl Lower<'_> {
             list_blocks: Default::default(),
             elem_ranges: Default::default(),
             idiom: None,
+        }
+    }
+}
+
+/// A `@Layout(C)` value with a pointer, where an address has 32 bits.
+pub(super) struct Narrow {
+    /// C's layout of it.
+    layout: LayoutId,
+    /// Each scalar's place in Dovy's value and in C's.
+    moves: Vec<(u32, u32, MTy)>,
+}
+
+/// The same place, `by` bytes further, of the type `ty`.
+fn part(p: Place, by: u32, ty: MTy) -> Place {
+    Place { offset: p.offset + by, ty, ..p }
+}
+
+/// Write the value at `dovy` as C keeps it, at `c`: of each address, its
+/// low 4 bytes.
+fn to_c(moves: &[(u32, u32, MTy)], c: Place, dovy: Place, out: &mut Vec<Stmt>) {
+    for &(d, at, t) in moves {
+        let t = if t == MTy::Ptr { MTy::I32 } else { t };
+        out.push(Stmt::Assign(part(c, at, t), Rvalue::Use(Operand::Copy(part(dovy, d, t)))));
+    }
+}
+
+/// Read C's value at `c` into `dovy`: an address is 4 bytes and 4 zeros.
+fn from_c(moves: &[(u32, u32, MTy)], dovy: Place, c: Place, out: &mut Vec<Stmt>) {
+    for &(d, at, t) in moves {
+        let w = if t == MTy::Ptr { MTy::I32 } else { t };
+        out.push(Stmt::Assign(part(dovy, d, w), Rvalue::Use(Operand::Copy(part(c, at, w)))));
+        if t == MTy::Ptr {
+            out.push(Stmt::Assign(part(dovy, d + 4, w), Rvalue::Use(Operand::Const(Const::Int(0, w)))));
         }
     }
 }
@@ -617,13 +781,14 @@ impl FnLower<'_, '_> {
 
     /// An argument as its slot holds it: a `@Layout(C)` value by address.
     fn slot_arg(&mut self, v: Val, mty: MTy) -> (Operand, MTy) {
+        let mty = self.l.dovy_side(mty);
         if mty.is_agg() { (Operand::Addr(self.mem(v, mty)), MTy::Ptr) } else { (self.op(v, mty), mty) }
     }
 
     /// Before the call: where a `@Layout(C)` result goes, its address in
     /// the result slot.
     fn slot_result(&mut self, pack: Place, offset: u32, ret: Option<MTy>) -> Option<Place> {
-        let ty = ret.filter(|t| t.is_agg())?;
+        let ty = self.l.dovy_side(ret.filter(|t| t.is_agg())?);
         let t = self.temp(ty);
         self.assign(pack.field(offset, MTy::Ptr), Rvalue::Use(Operand::Addr(t)));
         Some(t)
@@ -755,6 +920,29 @@ impl FnLower<'_, '_> {
         };
         let result = match name.rsplit('.').next().unwrap_or(name) {
             "address" | "cast" | "bytes" => Val::Op(self.compute(self.func.ret.unwrap(), Rvalue::Use(ptr))),
+            "read" if let Some(moves) = self.c_moves() => {
+                let ty = self.func.ret.unwrap();
+                let word = self.word_cell();
+                let to = if ty.is_agg() { self.temp(ty) } else { word };
+                let mut out = Vec::new();
+                from_c(&moves, to, Place { base: Base::Deref(me), offset: 0, ty }, &mut out);
+                out.into_iter().for_each(|s| self.push(s));
+                if ty.is_agg() { Val::Mem(to) } else { Val::Op(Operand::Copy(to.field(0, ty))) }
+            }
+            "write" if let Some(moves) = self.c_moves() => {
+                let value = param(self, 0);
+                let from = if value.ty.is_agg() {
+                    value
+                } else {
+                    let w = self.word_cell();
+                    self.assign(w.field(0, value.ty), Rvalue::Use(Operand::Copy(value)));
+                    w
+                };
+                let mut out = Vec::new();
+                to_c(&moves, Place { base: Base::Deref(me), offset: 0, ty: value.ty }, from, &mut out);
+                out.into_iter().for_each(|s| self.push(s));
+                Val::None
+            }
             "read" => {
                 let ty = self.func.ret.unwrap();
                 let at = Place { base: Base::Deref(me), offset: 0, ty };
@@ -773,7 +961,10 @@ impl FnLower<'_, '_> {
             }
             "offset" => {
                 let elem = self.l.tys.adt_of(self.local_tys[self.body.params[0].0 as usize]).map(|(_, a)| a[0]);
-                let size = elem.and_then(|t| self.l.mty(t)).map_or(1, |m| self.l.program.size_of(m)) as i64;
+                let size = match elem {
+                    Some(t) if hir::foreign::word_is_32() && self.l.crosses(t) => self.l.c_shape(t).0.max(1),
+                    _ => elem.and_then(|t| self.l.mty(t)).map_or(1, |m| self.l.program.size_of(m)),
+                } as i64;
                 // Unchecked, as everything about a raw pointer is: an
                 // address computed in place, which optimized code folds
                 // into the loads and stores that use it. A count may be
@@ -800,6 +991,32 @@ impl FnLower<'_, '_> {
             self.store(Place::local(r, t), result);
         }
         self.term(Terminator::Return);
+    }
+
+    /// How C lays out what this member of `Ptr<T>` reads or writes, when it
+    /// is not as Dovy does.
+    fn c_moves(&mut self) -> Option<Vec<(u32, u32, MTy)>> {
+        if !hir::foreign::word_is_32() {
+            return None;
+        }
+        let of = self.l.tys.adt_of(self.local_tys[self.body.params[0].0 as usize]).map(|(_, a)| a[0])?;
+        let moves = if self.l.crosses(of) { self.l.c_shape(of).2 } else { Vec::new() };
+        moves.iter().any(|m| m.2 == MTy::Ptr).then_some(moves)
+    }
+
+    /// A cell of 8 bytes, which holds an address.
+    fn word_cell(&mut self) -> Place {
+        let layout = LayoutId(self.l.program.layouts.len() as u32);
+        self.l.program.layouts.push(Layout {
+            size: SLOT,
+            align: SLOT,
+            name: "<an address>".into(),
+            class: false,
+            fields: Vec::new(),
+            variants: Vec::new(),
+            refs: Vec::new(),
+        });
+        self.temp(MTy::Agg(layout))
     }
 
     /// The prelude's `__hex(n)`: `n` in hexadecimal.

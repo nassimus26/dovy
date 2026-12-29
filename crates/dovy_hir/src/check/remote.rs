@@ -133,6 +133,14 @@ impl BodyCk<'_> {
         self.cx.hir.adt_of(ty).is_some_and(|(a, _)| a == c)
     }
 
+    /// Whether `ty` is `Workers`, whose tasks are compiled as the
+    /// cluster's (chapter 23.5).
+    pub(super) fn is_workers(&self, ty: Ty) -> bool {
+        let Some(pkg) = self.cx.pkgs.names.iter().position(|n| n == "std.workers") else { return false };
+        let Some(Item::Adt(c)) = self.cx.pkgs.items[pkg].get("Workers").copied() else { return false };
+        self.cx.hir.adt_of(ty).is_some_and(|(a, _)| a == c)
+    }
+
     /// `on.run(node) { body }` (chapter 29.4): the block becomes an entry
     /// point of its own, the same on every node of the build, that decodes
     /// what the block captures, runs it and encodes its value; the call
@@ -266,10 +274,17 @@ impl BodyCk<'_> {
         }
         let ExprKind::Call { args: cargs, .. } = self.kind(call).clone() else { return call };
         // `run` and `spawn` take the node, `race` the nodes, `parMap` the
-        // items and the placement; the block comes last.
+        // items and the placement; the block comes last. Those of `Workers`
+        // take neither node nor placement.
         let method = self.cx.hir.funcs[f.0 as usize].name.rsplit('.').next().unwrap_or("").to_string();
         let mapped = method == "parMap";
-        let last = if mapped { 2 } else { 1 };
+        let worker = self.is_workers(self.ty(recv));
+        let (home, import, example, what) = if worker {
+            (WORKERS, "workers", "pool.run { ... }", "a worker's task")
+        } else {
+            (CLUSTER, "cluster", "on.run(node) { ... }", "a remote task")
+        };
+        let last = usize::from(mapped) + usize::from(!worker);
         let given: Vec<ExprId> = (0..last).filter_map(|k| cargs.iter().find(|(i, _)| *i == k).map(|x| x.1)).collect();
         let (true, Some(mut block)) = (given.len() == last, cargs.iter().find(|(i, _)| *i == last).map(|x| x.1)) else {
             return call;
@@ -280,16 +295,16 @@ impl BodyCk<'_> {
         let (Some(text), ExprKind::Lambda { params, captures, .. }) = (written, self.kind(block).clone()) else {
             self.error_help(
                 name_range,
-                "the work of a remote task is written at the call",
-                "give it as a trailing block: `on.run(node) { ... }`",
+                format!("the work of {what} is written at the call"),
+                format!("give it as a trailing block: `{example}`"),
             );
             return self.error_expr(range);
         };
         if params.len() != usize::from(mapped) {
             let want = if mapped {
-                "a `parMap` block takes one parameter, the item"
+                "a `parMap` block takes one parameter, the item".to_string()
             } else {
-                "a remote task's block takes no parameters"
+                format!("the block of {what} takes no parameters")
             };
             self.error(text.text_range(), want);
             return self.error_expr(range);
@@ -304,45 +319,42 @@ impl BodyCk<'_> {
         if ret == Ty::Error || block_ret == Ty::Error {
             return self.error_expr(range);
         }
-        let pkg = self.cx.pkgs.names.iter().position(|n| n == "std.cluster");
+        // The function of the package that sends the task.
+        let sender = match method.as_str() {
+            _ if placed.is_some() => "spawnPlaced",
+            _ if detached => "spawnRemote",
+            "race" => "raceRemote",
+            _ if mapped => "parMapRemote",
+            _ if ret == Ty::Unit => "runRemoteUnit",
+            _ => "runRemote",
+        };
+        let pkg = self.cx.pkgs.names.iter().position(|n| n == home);
         let items = pkg.map(|p| &self.cx.pkgs.items[p]);
-        let (
-            Some(Item::Func(run)),
-            Some(Item::Func(run_unit)),
-            Some(Item::Func(spawn)),
-            Some(Item::Func(encode)),
-            Some(Item::Func(par_map)),
-            Some(Item::Func(race)),
-        ) = (
-            items.and_then(|i| i.get("runRemote").copied()),
-            items.and_then(|i| i.get("runRemoteUnit").copied()),
-            items.and_then(|i| i.get("spawnRemote").copied()),
-            items.and_then(|i| i.get("encodeArg").copied()),
-            items.and_then(|i| i.get("parMapRemote").copied()),
-            items.and_then(|i| i.get("raceRemote").copied()),
-        )
+        let (Some(Item::Func(func)), Some(Item::Func(encode))) =
+            (items.and_then(|i| i.get(sender).copied()), items.and_then(|i| i.get("encodeArg").copied()))
         else {
             return self.error_expr(range);
         };
-        let Some(Item::Func(spawn_placed)) = items.and_then(|i| i.get("spawnPlaced").copied()) else {
-            return self.error_expr(range);
-        };
-        let Some(bind) = crate::web::alias(self.cx, self.file, "std.cluster") else {
+        let Some(bind) = crate::web::alias(self.cx, self.file, home) else {
             self.error_help(
                 range,
-                "a remote task needs the `cluster` package itself",
-                "add `import cluster` to this file",
+                format!("{what} needs the `{import}` package itself"),
+                format!("add `import {import}` to this file"),
             );
             return self.error_expr(range);
         };
-        let (mut ok, decls, sent) = self.task_captures(&text, &captures, &bind);
+        let (mut ok, decls, sent) = self.task_captures(&text, &captures, &bind, worker);
         if let Some(t) = item
             && !crate::derive::transferable(&self.cx.hir, t)
         {
             let shown = self.show(t);
             self.error_help(
                 text.text_range(),
-                format!("a `parMap` across machines cannot send `{shown}` items: they cannot cross machines"),
+                if worker {
+                    format!("a `parMap` on workers cannot send `{shown}` items: they cannot be copied to a worker")
+                } else {
+                    format!("a `parMap` across machines cannot send `{shown}` items: they cannot cross machines")
+                },
                 "map over values of the types of 29.3",
             );
             ok = false;
@@ -351,7 +363,7 @@ impl BodyCk<'_> {
             let shown = self.show(ret);
             self.error_help(
                 text.text_range(),
-                format!("a remote task cannot return `{shown}`: it cannot cross machines"),
+                format!("{what} cannot return `{shown}`: it cannot {}", crossing(worker)),
                 "return a value of the types of 29.3",
             );
             ok = false;
@@ -380,7 +392,9 @@ impl BodyCk<'_> {
             "fun __remoteTask_{key}(__args: List<Bytes>): Result<Bytes, String> {{\n    if __args.count != {takes} {{\n        return Err(\"incompatible: the task takes {takes} values\")\n    }}\n{decls}    let __body: {sig} = {}\n{finish}}}\n",
             text.text()
         );
-        let Some(entry) = self.task_entry(&key, &source, &sent, ret, range) else { return self.error_expr(range) };
+        let Some(entry) = self.task_entry(home, &key, &source, &sent, ret, range) else {
+            return self.error_expr(range);
+        };
         _ = entry;
         let Some(list) = self.encoded_captures(encode, sent, range) else { return self.error_expr(range) };
         let key = self.alloc(ExprKind::Lit(Lit::Str(key)), Ty::Str, range);
@@ -394,18 +408,10 @@ impl BodyCk<'_> {
         if let Some(scope) = placed {
             args.push((args.len(), scope));
         }
-        let (func, targs) = if placed.is_some() {
-            (spawn_placed, Vec::new())
-        } else if let Some(t) = item {
-            (par_map, vec![t, ret])
-        } else if method == "race" {
-            (race, vec![ret])
-        } else if detached {
-            (spawn, Vec::new())
-        } else if ret == Ty::Unit {
-            (run_unit, Vec::new())
-        } else {
-            (run, vec![ret])
+        let targs = match sender {
+            "parMapRemote" => vec![item.unwrap_or(Ty::Unit), ret],
+            "raceRemote" | "runRemote" => vec![ret],
+            _ => Vec::new(),
         };
         let kind = match self.expand(func, &targs, range) {
             Some(Some(x)) => ExprKind::Call { func: x, receiver: None, args, defaults: Vec::new(), targs: Vec::new() },
@@ -425,18 +431,21 @@ impl BodyCk<'_> {
         text: &SyntaxNode,
         captures: &[LocalId],
         bind: &str,
+        worker: bool,
     ) -> (bool, String, Vec<(LocalId, Ty)>) {
+        let what = if worker { "a worker's task" } else { "a remote task" };
         let mut ok = true;
         let mut decls = String::new();
         let mut sent = Vec::new();
         for (i, c) in captures.iter().enumerate() {
             let local = self.body.locals[c.0 as usize].clone();
             if local.is_self || !crate::derive::transferable(&self.cx.hir, local.ty) {
-                let what = if local.is_self { "`self`".to_string() } else { format!("`{}`", local.name) };
+                let name = if local.is_self { "`self`".to_string() } else { format!("`{}`", local.name) };
+                let place = if worker { "worker" } else { "other node" };
                 self.error_help(
                     text.text_range(),
-                    format!("a remote task cannot capture {what}: its type cannot cross machines"),
-                    "a remote task copies what it captures to the other node: capture values of the types of 29.3",
+                    format!("{what} cannot capture {name}: its type cannot {}", crossing(worker)),
+                    format!("{what} copies what it captures to the {place}: capture values of the types of 29.3"),
                 );
                 ok = false;
                 continue;
@@ -444,7 +453,7 @@ impl BodyCk<'_> {
             if local.mutable {
                 self.error_help(
                     text.text_range(),
-                    format!("a remote task cannot capture `{}`, a `var`", local.name),
+                    format!("{what} cannot capture `{}`, a `var`", local.name),
                     format!(
                         "the task gets a copy, which the `var` would not follow: `let copy = {}` first",
                         local.name
@@ -464,6 +473,7 @@ impl BodyCk<'_> {
     /// `source`, the same on every node of the build.
     fn task_entry(
         &mut self,
+        home: &'static str,
         key: &str,
         source: &str,
         sent: &[(LocalId, Ty)],
@@ -487,10 +497,14 @@ impl BodyCk<'_> {
         self.cx.sources[entry.0 as usize] =
             crate::collect::Source::Generated { file: self.file, node: decl, at: range };
         self.cx.hir.funcs[entry.0 as usize].span.range = range;
-        self.cx.remote_tasks.push((key.to_string(), entry));
+        self.cx.remote_tasks.push((home, key.to_string(), entry));
         let captured = sent.iter().map(|(c, t)| (self.body.locals[c.0 as usize].name.clone(), *t)).collect();
         let span = crate::Span { file: self.file, range };
-        self.cx.hir.remote_tasks.push(crate::RemoteTask { key: key.to_string(), entry, captures: captured, ret, span });
+        // Other builds of a cluster compare its tasks; a worker is of this one.
+        if home == CLUSTER {
+            let key = key.to_string();
+            self.cx.hir.remote_tasks.push(crate::RemoteTask { key, entry, captures: captured, ret, span });
+        }
         let before = self.cx.diags.len();
         super::ensure_body(self.cx, entry);
         if self.cx.diags.len() > before {
@@ -621,7 +635,7 @@ impl BodyCk<'_> {
                 return self.error_expr(range);
             };
             let bytes = self.cx.hir.funcs[encode.0 as usize].ret;
-            if self.task_entry(&key, &source, &[], bytes, range).is_none() {
+            if self.task_entry(CLUSTER, &key, &source, &[], bytes, range).is_none() {
                 return self.error_expr(range);
             }
             let lit = self.alloc(ExprKind::Lit(Lit::Str(key)), Ty::Str, range);
@@ -706,7 +720,7 @@ impl BodyCk<'_> {
             );
             return self.error_expr(range);
         };
-        let (mut ok, decls, sent) = self.task_captures(&text, &captures, &bind);
+        let (mut ok, decls, sent) = self.task_captures(&text, &captures, &bind, false);
         // What crosses machines: the elements, and what the block gives.
         let out = match method {
             "map" => Some(block_ret),
@@ -862,12 +876,12 @@ impl BodyCk<'_> {
         } else {
             (list_ty, None)
         };
-        let Some(entry) = self.task_entry(&key, &source, &sent, entry_ret, range) else {
+        let Some(entry) = self.task_entry(CLUSTER, &key, &source, &sent, entry_ret, range) else {
             return self.error_expr(range);
         };
         let merge = match merge {
             Some((merge_key, merge_source)) => {
-                if self.task_entry(&merge_key, &merge_source, &[], list_ty, range).is_none() {
+                if self.task_entry(CLUSTER, &merge_key, &merge_source, &[], list_ty, range).is_none() {
                     return self.error_expr(range);
                 }
                 Some(self.alloc(ExprKind::Lit(Lit::Str(merge_key)), Ty::Str, range))
@@ -921,6 +935,16 @@ pub(super) struct Fusable {
     sent: Vec<(LocalId, Ty)>,
 }
 
+/// The packages whose blocks run elsewhere: on another machine, and in a
+/// worker of this program.
+const CLUSTER: &str = "std.cluster";
+const WORKERS: &str = "std.workers";
+
+/// What a value that a remote task holds must be able to do.
+fn crossing(worker: bool) -> &'static str {
+    if worker { "be copied to a worker" } else { "cross machines" }
+}
+
 /// `text` with each type named `name` written `bind.name`.
 fn qualify(text: &str, name: &str, bind: &str) -> String {
     let mut out = String::new();
@@ -945,7 +969,8 @@ fn qualify(text: &str, name: &str, bind: &str) -> String {
 /// node by its key: an arm for each entry point made in the build, before
 /// the arm that answers `gone`.
 pub(crate) fn remote_dispatch(cx: &mut crate::collect::Cx) {
-    let Some(pkg) = cx.pkgs.names.iter().position(|n| n == "std.cluster") else { return };
+    dispatch(cx, WORKERS);
+    let Some(pkg) = cx.pkgs.names.iter().position(|n| n == CLUSTER) else { return };
     // `cluster.buildManifest()` gives the build's manifest (29.8), which
     // nodes compare before they call each other.
     if let Some(Item::Func(m)) = cx.pkgs.items[pkg].get("buildManifest").copied() {
@@ -960,11 +985,18 @@ pub(crate) fn remote_dispatch(cx: &mut crate::collect::Cx) {
             }
         }
     }
-    if cx.remote_tasks.is_empty() {
+    dispatch(cx, CLUSTER);
+}
+
+/// The arms of `runTask` of the package `home`, for its tasks.
+fn dispatch(cx: &mut crate::collect::Cx, home: &str) {
+    let tasks: Vec<(String, FuncId)> =
+        cx.remote_tasks.iter().filter(|t| t.0 == home).map(|t| (t.1.clone(), t.2)).collect();
+    if tasks.is_empty() {
         return;
     }
+    let Some(pkg) = cx.pkgs.names.iter().position(|n| n == home) else { return };
     let Some(Item::Func(run)) = cx.pkgs.items[pkg].get("runTask").copied() else { return };
-    let tasks = cx.remote_tasks.clone();
     let result_ty = cx.hir.funcs[run.0 as usize].ret;
     let Some(body) = cx.hir.funcs[run.0 as usize].body.as_mut() else { return };
     let (Some(&args), Some(root)) = (body.params.get(1), body.root) else { return };

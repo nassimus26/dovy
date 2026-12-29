@@ -4,15 +4,18 @@
 //! Builds for `wasm32-wasi` (chapter 23.5): programs of the conformance
 //! suite run by Node's WASI and compared with their recorded output, leaks
 //! included, and what the host gives a program: arguments, the
-//! environment, the standard input and files.
+//! environment, the standard input and files. Components are run by Wasmtime.
 //!
 //! The target is tested when this `dovy` carries its runtime
-//! (`DOVY_RUNTIME_TARGETS=wasm32-wasip2`) and `wasm-ld` and Node 22 or
+//! (`DOVY_RUNTIME_TARGETS=wasm32-wasip2`) and `wasm-ld` and Node 24 or
 //! later are installed; otherwise the test says what it skipped, or fails
-//! when `DOVY_WEB_REQUIRED` is set, as in CI.
+//! when `DOVY_WEB_REQUIRED` is set, as in CI. Node 22 may crash where its
+//! WASI collects garbage inside a write.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+
+mod component;
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap()
@@ -46,8 +49,8 @@ fn ready(dir: &Path) -> bool {
     }
     let node = Command::new("node").args(["-p", "process.versions.node.split('.')[0]"]).output();
     let version: u32 = node.ok().and_then(|o| text(&o.stdout).trim().parse().ok()).unwrap_or(0);
-    if version < 22 {
-        skipped("Node 22 or later is not installed");
+    if version < 24 {
+        skipped("Node 24 or later is not installed");
         return false;
     }
     true
@@ -63,7 +66,7 @@ fn run(dir: &Path, program: &Path, args: &[&str], input: Option<&Path>) -> Outpu
 }
 
 /// Programs of `tests/conformance/run`, one for each part of the runtime.
-const PROGRAMS: [&str; 27] = [
+const PROGRAMS: [&str; 23] = [
     "strings",
     "string_api",
     "sort_strings",
@@ -75,15 +78,10 @@ const PROGRAMS: [&str; 27] = [
     "cycles",
     "close_failure",
     "cast_failure",
+    "stack_trace",
     "json",
     "regex",
     "sort_radix",
-    // What waits, on the one stack.
-    "fibers",
-    "cancellation",
-    "task_failure",
-    "unawaited_failure",
-    "deadlock",
     "read_line",
     // Files.
     "fs_files",
@@ -95,15 +93,133 @@ const PROGRAMS: [&str; 27] = [
     "fs_stdin",
 ];
 
+/// What waits: each task leaves the stack to the next, by the program that
+/// `turns.rs` rewrote.
+const TURNS: [&str; 26] = [
+    "lazy_let",
+    "test_clock",
+    "fibers",
+    "channels",
+    "cancellation",
+    "wait_cancel",
+    "locked",
+    "timeout_cancelled_from_outside",
+    "task_failure",
+    "task_turns",
+    "task_drop_moves",
+    "tasks_kept_done",
+    "unawaited_failure",
+    "deadlock",
+    "par_map_race",
+    "sync_concurrent_map_growth",
+    "context_plain_values",
+    "fiber_stacks",
+    "root_scope_ends",
+    "root_scope_ends_close",
+    "root_scope_ends_events",
+    "root_scope_ends_again",
+    "root_scope_held",
+    "shared_lock_turns",
+    "lazy_scope_ends",
+    "lazy_scope_ends_first",
+];
+
+/// C code: its functions and what it calls back, structs by value and in
+/// memory, inline functions, and C's library, which wasi-libc gives.
+const C: [&str; 12] = [
+    "c_import",
+    "c_calls",
+    "c_writes",
+    "c_fn_fields",
+    "c_inline",
+    "c_narrow",
+    "c_enums",
+    "c_structs",
+    "c_pointers",
+    "c_variadic",
+    "c_callbacks",
+    "c_callback_lock",
+];
+
+/// Cryptography (chapter 17.8), by AWS-LC compiled for WebAssembly.
+const CRYPTO: [&str; 5] = ["crypto", "crypto_algorithms", "crypto_bcrypt", "security_passwords", "x509_describe"];
+/// With sockets, so components: tokens and TLS between two tasks.
+const SECURED: [&str; 2] = ["security_jwt", "tls"];
+
+#[test]
+fn cryptography_runs_under_wasi() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("wasi-crypto");
+    let suite = root().join("tests/conformance/run");
+    let first = dir.join("crypto.wasm");
+    if !ready(&dir) {
+        return;
+    }
+    build(&suite.join("crypto.dovy"), &first, &[]).unwrap();
+    if !component::carries_crypto(&first, "wasm32-wasi") {
+        return;
+    }
+    check(&dir, &CRYPTO);
+    for name in SECURED {
+        let out = dir.join(format!("{name}.wasm"));
+        build(&suite.join(format!("{name}.dovy")), &out, &[]).unwrap();
+        component::secured(&out, &suite.join(format!("{name}.out")));
+    }
+}
+
 #[test]
 fn conformance_programs_run_under_wasi() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("wasi");
+    if ready(&dir) {
+        check(&dir, &PROGRAMS);
+    }
+}
+
+#[test]
+fn tasks_take_turns_under_wasi() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("wasi-turns");
+    if !ready(&dir) {
+        return;
+    }
+    check(&dir, &TURNS);
+    // Of a release too, whose functions are inlined.
+    let out = dir.join("released.wasm");
+    build(&root().join("tests/conformance/run/channels.dovy"), &out, &["--release"]).unwrap();
+    let o = run(&dir, &out, &[], None);
+    let want = std::fs::read_to_string(root().join("tests/conformance/run/channels.out")).unwrap();
+    assert_eq!(text(&o.stdout), want, "{}", text(&o.stderr));
+}
+
+#[test]
+fn c_code_runs_under_wasi() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("wasi-c");
     if !ready(&dir) {
         return;
     }
     let suite = root().join("tests/conformance/run");
+    match build(&suite.join("c_inline.dovy"), &dir.join("c_inline.wasm"), &[]) {
+        Err(e) if e.contains("needs wasi-libc") => return skipped(&e),
+        _ => {}
+    }
+    // What `c_import` reads.
+    std::fs::copy(suite.join("c_import.h"), dir.join("c_import.h")).unwrap();
+    check(&dir, &C);
+}
+
+#[test]
+fn components_run_and_are_composed() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("wasi-component");
+    let _ = std::fs::remove_dir_all(&dir);
+    if ready(&dir) {
+        component::check(&dir, &|source, out| build(source, out, &[]).unwrap());
+    }
+}
+
+/// Programs of the conformance suite, built into `dir`, print what is
+/// recorded.
+fn check(dir: &Path, programs: &[&str]) {
+    let suite = root().join("tests/conformance/run");
     let mut wrong = Vec::new();
-    for name in PROGRAMS {
+    for name in programs {
         let out = dir.join(format!("{name}.wasm"));
         if let Err(e) = build(&suite.join(format!("{name}.dovy")), &out, &[]) {
             wrong.push(format!("{name}: {e}"));
@@ -113,9 +229,17 @@ fn conformance_programs_run_under_wasi() {
         let status: i32 = status.map_or(0, |s| s.trim().parse().unwrap());
         let want = std::fs::read_to_string(suite.join(format!("{name}.out"))).unwrap();
         let input = suite.join(format!("{name}.in"));
-        let o = run(&dir, &out, &[], input.is_file().then_some(&input));
+        let o = run(dir, &out, &[], input.is_file().then_some(&input));
         let got = text(&o.stdout);
         let failed = suite.join(format!("{name}.fail")).exists();
+        if failed {
+            // The message and the trace.
+            let want = std::fs::read_to_string(suite.join(format!("{name}.fail"))).unwrap();
+            let err = text(&o.stderr).replace(&format!("{}/", suite.display()), "");
+            if !err.starts_with(&want) {
+                wrong.push(format!("{name}: not the trace\n{want}but\n{err}"));
+            }
+        }
         if got != want || (!failed && o.status.code() != Some(status)) {
             wrong.push(format!("{name}: {:?}\n{got}{}", o.status.code(), text(&o.stderr)));
         }
@@ -137,22 +261,4 @@ fn a_program_gets_what_its_host_gives() {
     let want = std::fs::read_to_string(root().join("tests/web/wasi_host.out")).unwrap();
     assert_eq!(text(&o.stdout), want, "{}", text(&o.stderr));
     assert_eq!(o.status.code(), Some(3), "{}", text(&o.stderr));
-}
-
-/// Two tasks that take turns need what WASI does not have; the wait says so.
-#[test]
-fn a_wait_wasi_cannot_make_says_so() {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("wasi-turns");
-    if !ready(&dir) {
-        return;
-    }
-    let source = dir.join("turns.dovy");
-    let program = "fun main() {\n    let c = Channel<Int>()\n    let t = async {\n        for i in 1..3 {\n            c.send(i)\n        }\n    }\n    \
-                   print(\"${c.receive()}\")\n    print(\"${c.receive()}\")\n    await t\n}\n";
-    std::fs::write(&source, program).unwrap();
-    let out = dir.join("turns.wasm");
-    build(&source, &out, &[]).unwrap();
-    let o = run(&dir, &out, &[], None);
-    assert_eq!(o.status.code(), Some(70), "{}", text(&o.stdout));
-    assert!(text(&o.stderr).contains("tasks that take turns waiting for each other"), "{}", text(&o.stderr));
 }

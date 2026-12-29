@@ -1,0 +1,302 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The functions of Wasmtime's C library that this package calls, and how
+// its structures lie in memory. The places and sizes are those of its
+// headers for 64-bit systems, the only ones Wasmtime compiles for:
+//
+// - `wasm_byte_vec_t`, and every other vector: the count, then the address.
+// - `wasmtime_component_val_t`, 32 bytes: the kind in the first byte, the
+//   value from byte 8.
+// - `wasmtime_component_valtype_t`, 16 bytes: the kind, then the address
+//   of what describes it.
+
+@Foreign
+internal unsafe fun malloc(size: c.Size): Ptr<u8>?
+@Foreign
+internal unsafe fun calloc(count: c.Size, size: c.Size): Ptr<u8>?
+@Foreign
+internal unsafe fun free(p: Ptr<u8>?)
+@Foreign
+internal unsafe fun memcpy(dst: Ptr<u8>?, src: Ptr<u8>?, n: c.Size): Ptr<u8>?
+
+// ------------------------------------------------- the engine and stores
+
+@Foreign
+internal unsafe fun wasm_config_new(): Ptr<Unit>?
+@Foreign
+internal unsafe fun wasmtime_config_consume_fuel_set(config: Ptr<Unit>?, on: Bool)
+@Foreign
+internal unsafe fun wasmtime_config_concurrency_support_set(config: Ptr<Unit>?, on: Bool)
+@Foreign
+internal unsafe fun wasmtime_config_max_wasm_stack_set(config: Ptr<Unit>?, size: c.Size)
+@Foreign
+internal unsafe fun wasmtime_config_async_stack_size_set(config: Ptr<Unit>?, size: u64)
+@Foreign
+internal unsafe fun wasmtime_config_host_stack_creator_set(config: Ptr<Unit>?, creator: Ptr<u8>?)
+@Foreign
+internal unsafe fun wasmtime_config_host_memory_creator_set(config: Ptr<Unit>?, creator: Ptr<u8>?)
+@Foreign
+internal unsafe fun wasm_engine_new_with_config(config: Ptr<Unit>?): Ptr<Unit>?
+@Foreign
+internal unsafe fun wasm_engine_delete(engine: Ptr<Unit>?)
+@Foreign
+internal unsafe fun wasmtime_store_new(engine: Ptr<Unit>?, data: Ptr<u8>?, finalizer: Ptr<Unit>?): Ptr<Unit>?
+@Foreign
+internal unsafe fun wasmtime_store_context(store: Ptr<Unit>?): Ptr<Unit>?
+@Foreign
+internal unsafe fun wasmtime_store_limiter(store: Ptr<Unit>?, memory: i64, elements: i64, instances: i64, tables: i64, memories: i64)
+@Foreign
+internal unsafe fun wasmtime_store_delete(store: Ptr<Unit>?)
+@Foreign
+internal unsafe fun wasmtime_context_set_fuel(context: Ptr<Unit>?, fuel: u64): Ptr<Unit>?
+@Foreign
+internal unsafe fun wasmtime_context_get_fuel(context: Ptr<Unit>?, fuel: Ptr<u64>): Ptr<Unit>?
+@Foreign
+internal unsafe fun wasmtime_context_fuel_async_yield_interval(context: Ptr<Unit>?, fuel: u64): Ptr<Unit>?
+@Foreign
+internal unsafe fun wasmtime_error_new(message: c.Str): Ptr<Unit>?
+@Foreign
+internal unsafe fun wasmtime_error_message(e: Ptr<Unit>?, message: Ptr<u8>)
+@Foreign
+internal unsafe fun wasmtime_error_delete(e: Ptr<Unit>?)
+@Foreign
+internal unsafe fun wasm_byte_vec_new(out: Ptr<u8>, size: c.Size, data: Ptr<u8>?)
+@Foreign
+internal unsafe fun wasm_byte_vec_delete(v: Ptr<u8>)
+
+// ----------------------------------------------------------- components
+
+@Foreign
+internal unsafe fun wasmtime_component_new(engine: Ptr<Unit>?, data: Ptr<u8>?, size: c.Size, out: Ptr<Ptr<Unit>?>): Ptr<Unit>?
+@Foreign
+internal unsafe fun wasmtime_component_serialize(component: Ptr<Unit>?, out: Ptr<u8>): Ptr<Unit>?
+@Foreign
+internal unsafe fun wasmtime_component_deserialize(engine: Ptr<Unit>?, data: Ptr<u8>?, size: c.Size, out: Ptr<Ptr<Unit>?>): Ptr<Unit>?
+@Foreign
+internal unsafe fun wasmtime_component_delete(component: Ptr<Unit>?)
+@Foreign
+internal unsafe fun wasmtime_component_type(component: Ptr<Unit>?): Ptr<Unit>?
+@Foreign
+internal unsafe fun wasmtime_component_type_delete(type: Ptr<Unit>?)
+@Foreign
+internal unsafe fun wasmtime_component_type_import_count(type: Ptr<Unit>?, engine: Ptr<Unit>?): c.Size
+@Foreign
+internal unsafe fun wasmtime_component_type_import_nth(type: Ptr<Unit>?, engine: Ptr<Unit>?, i: c.Size, name: Ptr<Ptr<u8>?>, size: Ptr<u64>, out: Ptr<Ptr<Unit>?>): Bool
+@Foreign
+internal unsafe fun wasmtime_component_type_export_count(type: Ptr<Unit>?, engine: Ptr<Unit>?): c.Size
+@Foreign
+internal unsafe fun wasmtime_component_type_export_nth(type: Ptr<Unit>?, engine: Ptr<Unit>?, i: c.Size, name: Ptr<Ptr<u8>?>, size: Ptr<u64>, out: Ptr<Ptr<Unit>?>): Bool
+@Foreign
+internal unsafe fun wasmtime_component_extern_type(e: Ptr<Unit>?, out: Ptr<u8>)
+@Foreign
+internal unsafe fun wasmtime_component_extern_delete(e: Ptr<Unit>?)
+@Foreign
+internal unsafe fun wasmtime_component_item_delete(item: Ptr<u8>)
+@Foreign
+internal unsafe fun wasmtime_component_instance_type_export_count(type: Ptr<Unit>?, engine: Ptr<Unit>?): c.Size
+@Foreign
+internal unsafe fun wasmtime_component_instance_type_export_nth(type: Ptr<Unit>?, engine: Ptr<Unit>?, i: c.Size, name: Ptr<Ptr<u8>?>, size: Ptr<u64>, out: Ptr<Ptr<Unit>?>): Bool
+@Foreign
+internal unsafe fun wasmtime_component_func_type_param_count(type: Ptr<Unit>?): c.Size
+@Foreign
+internal unsafe fun wasmtime_component_func_type_param_nth(type: Ptr<Unit>?, i: c.Size, name: Ptr<Ptr<u8>?>, size: Ptr<u64>, out: Ptr<u8>): Bool
+@Foreign
+internal unsafe fun wasmtime_component_func_type_result(type: Ptr<Unit>?, out: Ptr<u8>): Bool
+@Foreign
+internal unsafe fun wasmtime_component_valtype_delete(type: Ptr<u8>)
+@Foreign
+internal unsafe fun wasmtime_component_list_type_element(type: Ptr<Unit>?, out: Ptr<u8>)
+@Foreign
+internal unsafe fun wasmtime_component_option_type_ty(type: Ptr<Unit>?, out: Ptr<u8>)
+@Foreign
+internal unsafe fun wasmtime_component_result_type_ok(type: Ptr<Unit>?, out: Ptr<u8>): Bool
+@Foreign
+internal unsafe fun wasmtime_component_result_type_err(type: Ptr<Unit>?, out: Ptr<u8>): Bool
+@Foreign
+internal unsafe fun wasmtime_component_record_type_field_count(type: Ptr<Unit>?): c.Size
+@Foreign
+internal unsafe fun wasmtime_component_record_type_field_nth(type: Ptr<Unit>?, i: c.Size, name: Ptr<Ptr<u8>?>, size: Ptr<u64>, out: Ptr<u8>): Bool
+@Foreign
+internal unsafe fun wasmtime_component_tuple_type_types_count(type: Ptr<Unit>?): c.Size
+@Foreign
+internal unsafe fun wasmtime_component_tuple_type_types_nth(type: Ptr<Unit>?, i: c.Size, out: Ptr<u8>): Bool
+@Foreign
+internal unsafe fun wasmtime_component_variant_type_case_count(type: Ptr<Unit>?): c.Size
+@Foreign
+internal unsafe fun wasmtime_component_variant_type_case_nth(type: Ptr<Unit>?, i: c.Size, name: Ptr<Ptr<u8>?>, size: Ptr<u64>, has: Ptr<Bool>, out: Ptr<u8>): Bool
+@Foreign
+internal unsafe fun wasmtime_component_enum_type_names_count(type: Ptr<Unit>?): c.Size
+@Foreign
+internal unsafe fun wasmtime_component_enum_type_names_nth(type: Ptr<Unit>?, i: c.Size, name: Ptr<Ptr<u8>?>, size: Ptr<u64>): Bool
+@Foreign
+internal unsafe fun wasmtime_component_flags_type_names_count(type: Ptr<Unit>?): c.Size
+@Foreign
+internal unsafe fun wasmtime_component_flags_type_names_nth(type: Ptr<Unit>?, i: c.Size, name: Ptr<Ptr<u8>?>, size: Ptr<u64>): Bool
+
+// ---------------------------------------------- linking, instances, calls
+
+internal type HostCallback = @Convention(C) (Ptr<Unit>?, Ptr<Unit>?, Ptr<Unit>?, Ptr<u8>?, c.Size, Ptr<u8>?, c.Size, Ptr<Ptr<Unit>?>?, Ptr<u8>?) -> Unit
+
+@Foreign
+internal unsafe fun wasmtime_component_linker_new(engine: Ptr<Unit>?): Ptr<Unit>?
+@Foreign
+internal unsafe fun wasmtime_component_linker_delete(linker: Ptr<Unit>?)
+@Foreign
+internal unsafe fun wasmtime_component_linker_root(linker: Ptr<Unit>?): Ptr<Unit>?
+@Foreign
+internal unsafe fun wasmtime_component_linker_instance_delete(at: Ptr<Unit>?)
+@Foreign
+internal unsafe fun wasmtime_component_linker_instance_add_instance(at: Ptr<Unit>?, name: Ptr<u8>, size: c.Size, out: Ptr<Ptr<Unit>?>): Ptr<Unit>?
+@Foreign
+internal unsafe fun wasmtime_component_linker_instance_add_func_async(at: Ptr<Unit>?, name: Ptr<u8>, size: c.Size, f: HostCallback, data: Ptr<Unit>?, finalizer: Ptr<Unit>?): Ptr<Unit>?
+@Foreign
+internal unsafe fun wasmtime_component_linker_define_unknown_imports_as_traps(linker: Ptr<Unit>?, component: Ptr<Unit>?): Ptr<Unit>?
+@Foreign
+internal unsafe fun wasmtime_component_linker_instantiate_async(linker: Ptr<Unit>?, context: Ptr<Unit>?, component: Ptr<Unit>?, out: Ptr<u8>, error: Ptr<Ptr<Unit>?>): Ptr<Unit>?
+@Foreign
+internal unsafe fun wasmtime_component_instance_get_export_index(instance: Ptr<u8>, context: Ptr<Unit>?, within: Ptr<Unit>?, name: Ptr<u8>, size: c.Size): Ptr<Unit>?
+@Foreign
+internal unsafe fun wasmtime_component_export_index_delete(index: Ptr<Unit>?)
+@Foreign
+internal unsafe fun wasmtime_component_instance_get_func(instance: Ptr<u8>, context: Ptr<Unit>?, index: Ptr<Unit>?, out: Ptr<u8>): Bool
+@Foreign
+internal unsafe fun wasmtime_component_func_call_async(f: Ptr<u8>, context: Ptr<Unit>?, args: Ptr<u8>?, count: c.Size, results: Ptr<u8>?, resultCount: c.Size, error: Ptr<Ptr<Unit>?>): Ptr<Unit>?
+@Foreign
+internal unsafe fun wasmtime_call_future_poll(future: Ptr<Unit>?): Bool
+@Foreign
+internal unsafe fun wasmtime_call_future_delete(future: Ptr<Unit>?)
+
+// --------------------------------------------------------------- values
+
+@Foreign
+internal unsafe fun wasmtime_component_val_new(v: Ptr<u8>): Ptr<u8>?
+@Foreign
+internal unsafe fun wasmtime_component_val_delete(v: Ptr<u8>)
+@Foreign
+internal unsafe fun wasmtime_component_vallist_new_uninit(out: Ptr<u8>, size: c.Size)
+@Foreign
+internal unsafe fun wasmtime_component_valrecord_new_uninit(out: Ptr<u8>, size: c.Size)
+@Foreign
+internal unsafe fun wasmtime_component_valtuple_new_uninit(out: Ptr<u8>, size: c.Size)
+@Foreign
+internal unsafe fun wasmtime_component_valflags_new_uninit(out: Ptr<u8>, size: c.Size)
+
+// ----------------------------------------------------------- resources
+
+@Foreign
+internal unsafe fun wasmtime_component_resource_type_new_host(type: u32): Ptr<Unit>?
+@Foreign
+internal unsafe fun wasmtime_component_resource_type_delete(type: Ptr<Unit>?)
+@Foreign
+internal unsafe fun wasmtime_component_linker_instance_add_resource(at: Ptr<Unit>?, name: Ptr<u8>, size: c.Size, type: Ptr<Unit>?, drop: @Convention(C) (Ptr<Unit>?, Ptr<Unit>?, u32) -> Ptr<Unit>?, data: Ptr<Unit>?, finalizer: Ptr<Unit>?): Ptr<Unit>?
+@Foreign
+internal unsafe fun wasmtime_component_resource_host_new(owned: Bool, id: u32, type: u32): Ptr<Unit>?
+@Foreign
+internal unsafe fun wasmtime_component_resource_host_rep(h: Ptr<Unit>?): u32
+@Foreign
+internal unsafe fun wasmtime_component_resource_host_type(h: Ptr<Unit>?): u32
+@Foreign
+internal unsafe fun wasmtime_component_resource_host_delete(h: Ptr<Unit>?)
+@Foreign
+internal unsafe fun wasmtime_component_resource_any_to_host(context: Ptr<Unit>?, any: Ptr<Unit>?, out: Ptr<Ptr<Unit>?>): Ptr<Unit>?
+@Foreign
+internal unsafe fun wasmtime_component_resource_host_to_any(context: Ptr<Unit>?, h: Ptr<Unit>?, out: Ptr<Ptr<Unit>?>): Ptr<Unit>?
+
+// ------------------------------------------------- memory for the guests
+
+@When(os != "windows")
+@Foreign
+unsafe fun mmap(at: Ptr<u8>?, size: c.Size, access: c.Int, flags: c.Int, file: c.Int, offset: i64): Ptr<u8>?
+@When(os != "windows")
+@Foreign
+unsafe fun mprotect(at: Ptr<u8>?, size: c.Size, access: c.Int): c.Int
+@When(os != "windows")
+@Foreign
+unsafe fun munmap(at: Ptr<u8>?, size: c.Size): c.Int
+@When(os == "windows")
+@Foreign("VirtualAlloc")
+unsafe fun virtualAlloc(at: Ptr<u8>?, size: c.Size, kind: u32, access: u32): Ptr<u8>?
+@When(os == "windows")
+@Foreign("VirtualFree")
+unsafe fun virtualFree(at: Ptr<u8>?, size: c.Size, kind: u32): c.Int
+
+// `size` bytes of addresses that nothing may touch yet; null when the
+// system has none.
+@When(os == "linux")
+internal unsafe fun reserve(size: Int): Ptr<u8>? = unsafe { mapped(mmap(null, c.Size(size), i32(0), i32(0x4022), i32(-1), i64(0))) }
+@When(os == "macos")
+internal unsafe fun reserve(size: Int): Ptr<u8>? = unsafe { mapped(mmap(null, c.Size(size), i32(0), i32(0x1042), i32(-1), i64(0))) }
+@When(os == "windows")
+internal unsafe fun reserve(size: Int): Ptr<u8>? = unsafe { virtualAlloc(null, c.Size(size), u32(0x2000), u32(1)) }
+
+// `mmap` says no with the address -1.
+@When(os != "windows")
+unsafe fun mapped(p: Ptr<u8>?): Ptr<u8>? {
+    unsafe {
+        let q = p ?? return null
+        return if q.address == -1 { null } else { p }
+    }
+}
+
+// Makes the first `size` bytes at `base` memory to read and write.
+@When(os != "windows")
+internal unsafe fun commit(base: Ptr<u8>, size: Int): Bool = unsafe { size == 0 or mprotect(base, c.Size(size), i32(3)) == 0 }
+@When(os == "windows")
+internal unsafe fun commit(base: Ptr<u8>, size: Int): Bool = unsafe { size == 0 or virtualAlloc(base, c.Size(size), u32(0x1000), u32(4)) != null }
+
+@When(os != "windows")
+internal unsafe fun giveBack(base: Ptr<u8>, size: Int) {
+    unsafe { _ = munmap(base, c.Size(size)) }
+}
+@When(os == "windows")
+internal unsafe fun giveBack(base: Ptr<u8>, _size: Int) {
+    unsafe { _ = virtualFree(base, c.Size(0), u32(0x8000)) }
+}
+
+// ------------------------------------------------------- reading memory
+
+internal unsafe fun wordAt(p: Ptr<u8>, at: Int): Int = unsafe { p.offset(at).cast<Int>().read() }
+
+internal unsafe fun setWord(p: Ptr<u8>, at: Int, v: Int) {
+    unsafe { p.offset(at).cast<Int>().write(v) }
+}
+
+internal unsafe fun pointerAt(p: Ptr<u8>, at: Int): Ptr<u8>? = unsafe { p.offset(at).cast<Ptr<u8>?>().read() }
+
+internal unsafe fun setPointer(p: Ptr<u8>, at: Int, v: Ptr<u8>?) {
+    unsafe { p.offset(at).cast<Ptr<u8>?>().write(v) }
+}
+
+// The `n` bytes at `p`.
+internal unsafe fun bytesAt(p: Ptr<u8>?, n: Int): Bytes {
+    var out: List<u8> = []
+    unsafe {
+        let q = p ?? return Bytes.of(out)
+        for i in 0..<n {
+            out.add(q.offset(i).read())
+        }
+    }
+    return Bytes.of(out)
+}
+
+internal unsafe fun textAt(p: Ptr<u8>?, n: Int): String = unsafe { bytesAt(p, n) }.decodeUtf8() ?? ""
+
+// Writes `s` as a `wasm_name_t` of the engine's at `at`.
+internal unsafe fun writeName(at: Ptr<u8>, s: String) {
+    unsafe { wasm_byte_vec_new(at, c.Size(s.byteCount), s.toC().bytes()) }
+}
+
+// A block of `size` bytes, all zero, for `f` alone.
+internal fun withBlock<T>(size: Int, f: (Ptr<u8>) -> T): T {
+    use block = Block(size)
+    return f(block.at)
+}
+
+internal class Block(size: Int) : Closeable {
+    pub let at: Ptr<u8> = unsafe { calloc(c.Size(1), c.Size(size)) ?? fail("out of memory") }
+
+    pub fun close() {
+        unsafe { free(at) }
+    }
+}

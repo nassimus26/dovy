@@ -282,15 +282,17 @@ fun main() {
 <div class="table"><table>
 <tr><th>Command</th><th>What it does</th></tr>
 <tr><td><code>dovy add postgres</code></td><td>Adds the newest version of a registry package (<code>dovy search &lt;words&gt;</code> finds them)</td></tr>
+<tr><td><code>dovy add --js chart.js</code></td><td>Adds a package of npm for a page, for <code>import js</code> (<a href="15-interoperability.html#calling-javascript">15</a>)</td></tr>
+<tr><td><code>dovy add --java org.apache.pdfbox:pdfbox</code></td><td>Adds a Java library, for <code>import java</code> (<a href="15-interoperability.html#calling-java">15</a>)</td></tr>
 <tr><td><code>dovy add github.com/acme/orm@0.9</code></td><td>Adds a dependency (<code>--path ../lib</code> for a local one, <code>--dev</code> for tests only, <code>--optional</code> for one a feature enables)</td></tr>
 <tr><td><code>dovy remove orm</code></td><td>Removes a dependency</td></tr>
 <tr><td><code>dovy update [names]</code></td><td>Moves to the newest versions the requirements allow</td></tr>
-<tr><td><code>dovy outdated</code></td><td>Shows newer versions, including those the requirements exclude</td></tr>
-<tr><td><code>dovy tree</code></td><td>Shows the dependency graph (<code>--json</code> for tools); an optional dependency is marked, with <code>left out</code> when no feature asked enables it</td></tr>
 </table></div>
 <details class="deep"><summary>Read more</summary>
 <div class="table"><table>
 <tr><th>Command</th><th>What it does</th></tr>
+<tr><td><code>dovy outdated</code></td><td>Shows newer versions, including those the requirements exclude</td></tr>
+<tr><td><code>dovy tree</code></td><td>Shows the dependency graph (<code>--json</code> for tools); an optional dependency is marked, with <code>left out</code> when no feature asked enables it</td></tr>
 <tr><td><code>dovy why &lt;name&gt;</code></td><td>Shows which packages pull a package in</td></tr>
 <tr><td><code>dovy fetch</code></td><td>Downloads every locked dependency into the cache</td></tr>
 <tr><td><code>dovy vendor</code></td><td>Copies every dependency's source into <code>vendor/</code></td></tr>
@@ -379,7 +381,7 @@ dev = "run --watch"</code></pre></div>
 <tr><td><code>[workspace]</code></td><td>Several projects built together, with one <code>dovy.lock</code> at the workspace's root (a package that several members use is locked at one version for all of them) and one build cache; <code>[workspace.groups]</code> names sets of members</td></tr>
 <tr><td><code>[c-dependencies]</code></td><td>C and C++ libraries from vcpkg, Conan, Git or the system</td></tr>
 <tr><td><code>[python-dependencies]</code>, <code>[python]</code></td><td>PyPI packages, and the pinned Python they run on</td></tr>
-<tr><td><code>[java-dependencies]</code></td><td>Maven packages</td></tr>
+<tr><td><code>[java-dependencies]</code>, <code>[java]</code></td><td>Java libraries from Maven, and how a release runs them: <code>mode = "native"</code>, the default, or <code>"jvm"</code></td></tr>
 </table></div>
 <p>Code reads the features of the build at compile time, with <code>Feature.enabled(name)</code>, and the target with <code>Target.os()</code> and <code>Target.arch()</code>: in a constant, in <code>@Component(when = ...)</code>, or in the condition of a <code>comptime if</code>, which compiles only the branch the build takes.</p>
 <p><code>dovy build --features search</code> turns a feature on; <code>--no-default-features</code> leaves out the <code>default</code> list.</p>

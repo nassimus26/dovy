@@ -1,0 +1,288 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What the bindings of `import wit` (chapter 23.5) call: the program's
+// memory, through which values that are not numbers cross to another
+// component and back, as the canonical ABI of components lays them out. An
+// address is an `Int`; the numbers of a call that belong to a choice are
+// `Int`s with their bits.
+
+@Foreign
+unsafe fun dovy_wit_alloc(size: Int, align: Int): Int
+@Foreign
+unsafe fun dovy_wit_free(at: Int)
+@Foreign
+unsafe fun dovy_wit_at(at: Int): Ptr<u8>
+@Foreign
+unsafe fun dovy_wit_read8(at: Int): Int
+@Foreign
+unsafe fun dovy_wit_read16(at: Int): Int
+@Foreign
+unsafe fun dovy_wit_read32(at: Int): Int
+@Foreign
+unsafe fun dovy_wit_read64(at: Int): Int
+@Foreign
+unsafe fun dovy_wit_write8(at: Int, v: Int)
+@Foreign
+unsafe fun dovy_wit_write16(at: Int, v: Int)
+@Foreign
+unsafe fun dovy_wit_write32(at: Int, v: Int)
+@Foreign
+unsafe fun dovy_wit_write64(at: Int, v: Int)
+@Foreign
+unsafe fun dovy_wit_float32(bits: Int): f32
+@Foreign
+unsafe fun dovy_wit_float64(bits: Int): f64
+@Foreign
+unsafe fun dovy_wit_bits32(v: f32): Int
+@Foreign
+unsafe fun dovy_wit_bits64(v: f64): Int
+@Foreign
+unsafe fun dovy_wit_block(pollable: Int)
+@Foreign
+unsafe fun dovy_wit_enter()
+@Foreign
+unsafe fun dovy_wit_after()
+@Foreign
+unsafe fun dovy_wit_leave()
+@Foreign
+unsafe fun memcpy(dst: Ptr<u8>?, src: Ptr<u8>?, n: c.Size): Ptr<u8>?
+
+/// The error of a function that says only that it failed (`result` in WIT).
+pub value Failed() : Error {
+    pub get message: String = "the other component says only that it failed"
+}
+
+pub fun read8(at: Int): Int = unsafe { dovy_wit_read8(at) }
+pub fun read16(at: Int): Int = unsafe { dovy_wit_read16(at) }
+pub fun read32(at: Int): Int = unsafe { dovy_wit_read32(at) }
+pub fun read64(at: Int): Int = unsafe { dovy_wit_read64(at) }
+
+pub fun write8(at: Int, v: Int) {
+    unsafe { dovy_wit_write8(at, v) }
+}
+
+pub fun write16(at: Int, v: Int) {
+    unsafe { dovy_wit_write16(at, v) }
+}
+
+pub fun write32(at: Int, v: Int) {
+    unsafe { dovy_wit_write32(at, v) }
+}
+
+pub fun write64(at: Int, v: Int) {
+    unsafe { dovy_wit_write64(at, v) }
+}
+
+pub fun float32(bits: Int): f32 = unsafe { dovy_wit_float32(bits) }
+pub fun float64(bits: Int): f64 = unsafe { dovy_wit_float64(bits) }
+pub fun bits32(v: f32): Int = unsafe { dovy_wit_bits32(v) }
+pub fun bits64(v: f64): Int = unsafe { dovy_wit_bits64(v) }
+pub fun bitsOf(v: Bool): Int = if v then 1 else 0
+
+pub fun charOf(v: Int): Char = Char(v)
+
+/// Memory that a call lends to the other side, freed after it.
+pub class Area {
+    var held: List<Int> = []
+
+    pub fun room(size: Int, align: Int): Int {
+        if size == 0 {
+            return align
+        }
+        let p = unsafe { dovy_wit_alloc(size, align) }
+        held.add(p)
+        return p
+    }
+
+    pub fun text(v: String): Int {
+        let n = v.byteCount
+        let p = room(n, 1)
+        if n > 0 {
+            unsafe { _ = memcpy(dovy_wit_at(p), v.toC().bytes(), c.Size(n)) }
+        }
+        return p
+    }
+
+    pub fun bytes(v: Bytes): Int {
+        let n = v.count
+        let p = room(n, 1)
+        if n > 0 {
+            let all = v.toList()
+            unsafe {
+                let from = __bufferHold(all)
+                _ = memcpy(dovy_wit_at(p), from, c.Size(n))
+                __bufferRelease(from)
+            }
+        }
+        return p
+    }
+
+    /// The elements one after another, each written by `put`.
+    pub fun list<T>(v: List<T>, size: Int, align: Int, put: (Int, T) -> Unit): Int {
+        let p = room(v.count * size, align)
+        var at = p
+        for x in v {
+            put(at, x)
+            at += size
+        }
+        return p
+    }
+
+    pub fun free() {
+        for p in held {
+            unsafe { dovy_wit_free(p) }
+        }
+        held = []
+    }
+
+    // What it has, for another to free.
+    internal fun give(): List<Int> {
+        let all = held
+        held = []
+        return all
+    }
+}
+
+/// Writes an address and a count, as a text and a list lie in memory.
+pub fun writePair(at: Int, p: Int, n: Int) {
+    write32(at, p)
+    write32(at + 4, n)
+}
+
+/// The text the other side left at `p`, freed once copied.
+pub fun text(p: Int, n: Int): String {
+    let b = bytes(p, n)
+    return b.decodeUtf8() ?? fail("the other component gave a text that is not UTF-8")
+}
+
+pub fun bytes(p: Int, n: Int): Bytes {
+    if n == 0 {
+        return Bytes.of([])
+    }
+    var out: List<u8> = []
+    out.__addCopies(u8(0), n)
+    unsafe {
+        let to = __bufferHold(out)
+        _ = memcpy(to, dovy_wit_at(p), c.Size(n))
+        __bufferRelease(to)
+        dovy_wit_free(p)
+    }
+    return Bytes.of(out)
+}
+
+pub fun list<T>(p: Int, n: Int, size: Int, get: (Int) -> T): List<T> {
+    var out: List<T> = []
+    for i in 0..<n {
+        out.add(get(p + i * size))
+    }
+    if n * size > 0 {
+        unsafe { dovy_wit_free(p) }
+    }
+    return out
+}
+
+/// A value that may be missing: `tag` says whether it is there.
+pub fun option<T>(tag: Int, at: Int, get: (Int) -> T): T? = if tag == 0 then null else get(at)
+
+pub fun result<T, E>(tag: Int, at: Int, ok: (Int) -> T, err: (Int) -> E): Result<T, E> =
+    if tag == 0 { Ok(ok(at)) } else { Err(err(at)) }
+
+pub fun putOption<T>(at: Int, payload: Int, v: T?, put: (Int, T) -> Unit) {
+    if v != null {
+        write8(at, 1)
+        put(payload, v)
+    } else {
+        write8(at, 0)
+    }
+}
+
+pub fun putResult<T, E>(at: Int, payload: Int, v: Result<T, E>, ok: (Int, T) -> Unit, err: (Int, E) -> Unit) {
+    match v {
+        Ok(x) -> {
+            write8(at, 0)
+            ok(payload, x)
+        }
+        Err(e) -> {
+            write8(at, 1)
+            err(payload, e)
+        }
+    }
+}
+
+/// Where a resource's handle is kept while the program has it: -1 once it
+/// was given away.
+pub fun cell(handle: Int): Int = unsafe {
+    let c = dovy_wit_alloc(8, 8)
+    dovy_wit_write64(c, handle)
+    c
+}
+
+pub fun borrow(cell: Int, what: String): Int {
+    let h = read64(cell)
+    return if h < 0 { gone(what) } else { h }
+}
+
+pub fun take(cell: Int, what: String): Int {
+    let h = borrow(cell, what)
+    write64(cell, -1)
+    return h
+}
+
+pub fun end(cell: Int): Int {
+    let h = read64(cell)
+    unsafe { dovy_wit_free(cell) }
+    return h
+}
+
+/// Waits for a `pollable`, while the other tasks go on.
+pub fun block(pollable: Int) {
+    unsafe { dovy_wit_block(pollable) }
+}
+
+pub fun wrong(what: String, tag: Int): Never = fail("the other component gave a `$what` that is not one: $tag")
+
+pub fun gone(what: String): Never = fail("this `$what` was closed, or given to a function that keeps it")
+
+// What a function this program gives returned, until the other side has
+// read it.
+shared class Given {
+    var held: List<Int> = []
+
+    pub fun keep(all: List<Int>) {
+        held = all
+    }
+
+    pub fun free() {
+        for p in held {
+            unsafe { dovy_wit_free(p) }
+        }
+        held = []
+    }
+}
+
+lazy let GIVEN: Given = Given()
+
+/// Runs `f` for another component that calls this one: on a task of its
+/// own, which may wait, while the caller waits for it.
+pub fun answer<T>(f: shared () -> T): T {
+    unsafe { dovy_wit_enter() }
+    let t = async { f() }
+    let v = await t
+    unsafe { dovy_wit_leave() }
+    return v
+}
+
+/// Keeps what the function returns until `over`. Meanwhile nothing outside
+/// the component may be called, not even the clock that tells a function how
+/// long it has run.
+pub fun keep(a: Area) {
+    GIVEN.keep(a.give())
+    unsafe { dovy_wit_after() }
+}
+
+/// The other side has read what `keep` kept.
+pub fun over() {
+    GIVEN.free()
+    unsafe { dovy_wit_leave() }
+}

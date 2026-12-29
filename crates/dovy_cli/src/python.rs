@@ -1211,7 +1211,7 @@ fn uv(
 /// Unpack uv's archive for Windows, a `.zip`, into `dir`, with the `tar`
 /// that Windows carries, which reads them: not one of the `PATH`, as Git's
 /// does not.
-fn unzip(url: &str, bytes: &[u8], dir: &Path) -> Result<(), String> {
+pub fn unzip(url: &str, bytes: &[u8], dir: &Path) -> Result<(), String> {
     let ctx = |e: String| format!("cannot unpack {url}: {e}");
     let part = dir.with_extension(format!("part{}", std::process::id()));
     std::fs::create_dir_all(&part).map_err(|e| ctx(e.to_string()))?;

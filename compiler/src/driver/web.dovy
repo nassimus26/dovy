@@ -17,6 +17,7 @@ import time.{Instant}
 const WEB_LOADER: String = embed("web/loader.js")
 const WEB_TYPES: String = embed("web/loader.d.ts")
 const WEB_PAGE: String = embed("web/page.html")
+const WASI_C: String = embed("web/wasi_c.c")
 
 // Bytes of the linker's own stack, which `main` runs on in an engine
 // where fibers cannot park; elsewhere each fiber has its own.
@@ -42,10 +43,22 @@ const WEB_RUNTIME: List<String> = [
     "dovy_web_end",
 ]
 
+fun holdsText(bytes: Bytes, text: String): Bool {
+    let wanted = text.bytes()
+    var at = 0
+    while true {
+        at = bytes.indexOf(wanted[0], at) ?? return false
+        if bytes.drop(at).startsWith(wanted) {
+            return true
+        }
+        at += 1
+    }
+}
+
 // LLVM's linker for WebAssembly and the arguments it starts with:
 // `wasm-ld`, which Homebrew keeps out of `PATH` (`lld@22`), or the copy
 // that comes with a Rust toolchain (`wasm_ld`).
-fun wasmLinker(triple: String): Result<List<String>, String> {
+internal fun wasmLinker(triple: String): Result<List<String>, String> {
     let given = os.env("DOVY_WASM_LD")
     if given != null {
         return Ok([given])
@@ -87,11 +100,51 @@ fun webExports(program: Program): List<String> {
 
 // Link `objects` with `runtime` into `output`, and for a page write what
 // goes beside it (`link`, `link_wasi`).
-pub fun linkWasm(program: Program, name: String, objects: List<String>, runtime: String, output: String, triple: String, release: Bool): Result<Unit, String> {
+pub fun linkWasm(program: Program, name: String, js: JsModules, wit: WitUse, objects: List<String>, runtime: String, output: String, triple: String, release: Bool, libs: List<String>): Result<Unit, String> {
+    // Sockets are of WASI 0.2, whose programs are components.
+    let net = program.functions.any { textOf(it.symbol).endsWith(WASI_NET) }
+    if targetOs(triple) != "wasi" or not net and not wit.isOne {
+        return linkModule(program, name, js, objects, runtime, output, triple, release, libs, [])
+    }
+    var exports = ["wasi:cli/run@0.2.0#run", "cabi_realloc", "dovy_component_start"]
+    if net {
+        exports.add("dovy_component_net")
+    }
+    // The functions of preview 1 that it calls are only known once it is
+    // linked: the runtime then gives those itself.
+    let core = joinPath(parentOf(objects[0]) ?? ".", "component.core.wasm")
+    linkModule(program, name, js, objects, runtime, core, triple, release, libs, exports)?
+    let bytes = fs.readBytes(core).mapErr { "cannot read $core: ${it.message}" }?
+    let made = WitCore(bytes.toList())
+    made.read()
+    let calls = made.imports.filter { it.module == WIT_PREVIEW1 }
+    if not calls.isEmpty {
+        for c in calls {
+            exports.add("dovy_p1_${c.name}")
+        }
+        linkModule(program, name, js, objects, runtime, core, triple, release, libs, exports)?
+    }
+    return makeComponent(wit, core, output)
+}
+
+// How the symbol ends of the function of `net` that every use of a socket
+// calls.
+const WASI_NET: String = "3std3net6answer"
+
+// Link the program as one module (`link_module`); `component` is what it
+// exports to be made a component, whose imports are looked at after.
+fun linkModule(program: Program, name: String, js: JsModules, objects: List<String>, runtime: String, output: String, triple: String, release: Bool, libs: List<String>, component: List<String>): Result<Unit, String> {
     let wasi = targetOs(triple) == "wasi"
     var args = wasmLinker(triple)?
     if wasi {
-        args.addAll(["--gc-sections", "--fatal-warnings", "--stack-first", "--export=_start", "-z", "stack-size=$WASI_STACK"])
+        args.addAll(["--gc-sections", "--fatal-warnings", "--stack-first"])
+        if component.isEmpty {
+            args.add("--export=_start")
+        } else {
+            args.addAll(["--no-entry", "--allow-undefined"])
+            args.addAll(component.map { "--export=$it" })
+        }
+        args.addAll(["-z", "stack-size=$WASI_STACK"])
     } else {
         args.addAll(["--no-entry", "--gc-sections", "--allow-undefined", "--fatal-warnings", "--stack-first", "-z", "stack-size=$WEB_STACK", "--export=__stack_pointer"])
         for f in WEB_RUNTIME {
@@ -104,7 +157,33 @@ pub fun linkWasm(program: Program, name: String, objects: List<String>, runtime:
     if release {
         args.addAll(["-O2", "--strip-all"])
     }
+    // A program with tasks is rewritten, so that they can wait for each
+    // other.
+    var tasks = false
+    if wasi {
+        for o in objects {
+            let made = fs.readBytes(o).ok()
+            if made != null and holdsText(made, "dovy_rt_fiber_start") {
+                tasks = true
+            }
+        }
+    }
+    if tasks {
+        for f in turnsExports() {
+            args.add("--export=$f")
+        }
+    }
     args.addAll(objects)
+    // C's library is there for what a program declares with `@Foreign` too.
+    let c = program.foreigns.any { not runtimeHas(it.symbol) }
+    if not libs.isEmpty or wasi and c and (
+        toolchainFor(triple)?
+    ).wasiLink().isOk() {
+        if wasi {
+            args.add(wasiAtEnd(objects[0], triple)?)
+        }
+        args.addAll(cCode(runtime, triple, libs)?)
+    }
     args.addAll([runtime, "-o", output])
     let out = match os.run(args[0], args.drop(1)) {
         Ok(o)  -> o
@@ -113,15 +192,92 @@ pub fun linkWasm(program: Program, name: String, objects: List<String>, runtime:
     if not out.success {
         return Err("linking failed\n  command: ${args.join(" ")}\n${out.stderr}")
     }
+    if tasks {
+        let made = fs.readBytes(output).mapErr { "cannot read $output: ${it.message}" }?
+        let new = rewriteTurns(made.toList())?
+        fs.writeBytes(output, Bytes.of(new)).mapErr { "cannot write $output: ${it.message}" }?
+    }
     if wasi {
         return Ok(())
     }
+    // Rust code compiled for `wasm-bindgen` imports from this module.
+    let made = fs.readBytes(output).ok()
+    if made != null and libs.count > 0 and holdsText(made, "__wbindgen_placeholder__") {
+        let _ = fs.remove(output)
+        return Err("a Rust crate of this program calls JavaScript through `wasm-bindgen` (`js-sys`, `web-sys`), which Dovy's page does not have: call the page from Dovy (`import js`, the packages `browser` and `dom`) and give the crate what it needs, or turn off the feature of the crate that does this")
+    }
     let base = webBase(output)
     let file = jsText(partsOf(base).last ?? name)
-    writeWeb("$base.js", WEB_LOADER.replace("__DOVY_NAME__", file))?
+    if not js.files.isEmpty {
+        let to = "$base.modules"
+        match fs.createDir(to, parents = true) {
+            Err(e) -> return Err("cannot create $to: ${e.message}")
+            else   -> {}
+        }
+        for f in js.files {
+            let copied = fs.readBytes(joinPath(js.dir, f)).andThen { fs.writeBytes(joinPath(to, f), it) }
+            match copied {
+                Err(e) -> return Err("cannot copy the module $f: ${e.message}")
+                else   -> {}
+            }
+        }
+    }
+    let modules = js.first.map { "\"${jsText(it)}\"" }.join(", ")
+    writeWeb("$base.js", WEB_LOADER.replace("__DOVY_NAME__", file).replace("/* __DOVY_MODULES__ */", modules))?
     writeWeb("$base.d.ts", webTypes(program))?
     let title = name.replace("&", "&amp;").replace("<", "&lt;")
     return writeWeb("$base.html", WEB_PAGE.replace("__DOVY_TITLE__", title).replace("__DOVY_NAME__", file))
+}
+
+// Whether the runtime has the function `symbol`, or an interface of
+// another component (`own`).
+fun runtimeHas(symbol: String): Bool = symbol.contains("#") or symbol.startsWith("dovy_") or [
+    "malloc",
+    "calloc",
+    "realloc",
+    "free",
+    "memcpy",
+    "memmove",
+    "memset",
+    "memcmp",
+    "strlen",
+].contains(symbol)
+
+// `wasi_c.c`, compiled beside the program's `object` (`at_end`).
+fun wasiAtEnd(object: String, triple: String): Result<String, String> {
+    let dir = parentOf(object) ?? "."
+    let source = joinPath(dir, "wasi_c.c")
+    let out = joinPath(dir, "wasi_c.o")
+    writeWeb(source, WASI_C)?
+    var args = (toolchainFor(triple)?).targetFlags()
+    args.addAll(["-c", "-O2", source, "-o", out])
+    let done = match os.run(clang(cross = true), args) {
+        Ok(o)  -> o
+        Err(e) -> return Err(noClang(e.message))
+    }
+    return if done.success then Ok(out) else Err("linking failed\n${done.stderr}")
+}
+
+// The C code the program uses, and C's library (`c_code`). The runtime
+// comes first for what both have, such as `malloc`, so that there is one
+// of each.
+fun cCode(runtime: String, triple: String, libs: List<String>): Result<List<String>, String> {
+    let c = (toolchainFor(triple)?).wasiLink()?
+    var out: List<String> = []
+    if targetOs(triple) == "web" {
+        // C's own start and what it still holds of its output, for the
+        // loader. Naming the start keeps the linker from running it at
+        // each call of an export.
+        out = ["--export=__wasm_call_ctors", "--export-if-defined=fflush"]
+    }
+    for l in libs {
+        if l != "-lm" and l != "-lc" and l != "-lpthread" and l != "-ldl" {
+            out.add(l)
+        }
+    }
+    out.add(runtime)
+    out.addAll(c)
+    return Ok(out)
 }
 
 // `output` without its ending.
@@ -148,6 +304,10 @@ fun webTypes(program: Program): String {
     let names = webExports(program)
     for i in 0..<min(names.count, program.prototypes.count) {
         let p = program.prototypes[i]
+        // What the loader itself calls.
+        if names[i].startsWith("dovy_") {
+            continue
+        }
         var params: List<String> = []
         for q in p.params {
             // A prototype has the type first (`cDeclare`).

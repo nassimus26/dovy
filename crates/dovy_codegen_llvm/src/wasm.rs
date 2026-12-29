@@ -126,9 +126,13 @@ fn closing(s: &str) -> usize {
     1 + value_end(&s[1..].replace(',', ";"))
 }
 
-/// The functions of C's library that take or give a `size_t`: the places of
-/// those parameters, and whether the result is one. `c.Size` is 8 bytes on
-/// every target, and a `size_t` 4 here.
+/// What marks a call through a pointer as one of a C function.
+pub(crate) const C_CALL: &str = " \"dovy-c\"";
+
+/// The functions of C's library that take or give a `size_t`, 4 bytes here:
+/// the places of those parameters, and whether the result is one. A
+/// declaration that says `c.Size` has 4 bytes there already; one that says
+/// `u64` is given what it means on the other targets.
 const SIZED: [(&str, &[usize], bool); 9] = [
     ("memcpy", &[2], false),
     ("memmove", &[2], false),
@@ -172,7 +176,8 @@ fn is_c(symbol: &str) -> bool {
     !name.starts_with("dovy_rt_")
         && !name.starts_with("dovy.")
         && !name.starts_with("dovy_entry")
-        && !name.starts_with("_D")
+        // A Dovy function that C calls back is one of C's.
+        && (!name.starts_with("_D") || name.contains("cb$$"))
 }
 
 /// The word that says how a load or a store is made, and the rest.
@@ -246,6 +251,12 @@ impl Pass {
             rest = r;
         }
         let (ret, after) = take_type(rest);
+        // A variadic function's own type.
+        let (signature, after) = match after.starts_with('(') {
+            true => after.split_at(closing(after) + 1),
+            false => ("", after),
+        };
+        let after = after.trim_start();
         let (callee, args_at) = match after.starts_with('@') {
             true => {
                 let (_, end) = symbol(after).expect("a call names its function");
@@ -259,13 +270,15 @@ impl Pass {
         let close = args_at + closing(&after[args_at..]);
         let args = &after[args_at + 1..close];
         let attributes = after[close + 1..].trim_end();
+        let through = attributes.contains(C_CALL.trim_start());
+        let attributes = &attributes.replace(C_CALL, "");
         if callee.starts_with("@llvm.frameaddress") {
             // No code reads a frame here: there is no stack trace.
             let d = dest.expect("a frame's address is used");
             self.line(&format!("{d} = add i64 0, 0{tail}"));
             return;
         }
-        let address = callee.starts_with("@llvm.") || self.c.contains(callee);
+        let address = through || callee.starts_with("@llvm.") || self.c.contains(callee);
         let mut args: Vec<String> = split(args).into_iter().map(|a| self.argument(a, address)).collect();
         if args.len() == 2 && self.drops.contains(callee) {
             args.push("i64 0".into());
@@ -286,20 +299,21 @@ impl Pass {
                 return;
             }
         }
+        let signature = if signature.is_empty() { String::new() } else { format!("{signature} ") };
         let args = args.join(", ");
         let target = if callee.starts_with('%') { self.address(callee) } else { callee.to_string() };
         if address && ret == "ptr" {
             let Some(d) = dest else {
-                self.line(&format!("{head}call ptr {target}({args}){attributes}{tail}"));
+                self.line(&format!("{head}call ptr {signature}{target}({args}){attributes}{tail}"));
                 return;
             };
-            self.line(&format!("{d}.p = {head}call ptr {target}({args}){attributes}{tail}"));
+            self.line(&format!("{d}.p = {head}call ptr {signature}{target}({args}){attributes}{tail}"));
             self.line(&format!("{d} = ptrtoint ptr {d}.p to i64"));
             self.known.insert(d.into());
             return;
         }
         let d = dest.map(|d| format!("{d} = ")).unwrap_or_default();
-        self.line(&format!("{d}{head}call {} {target}({args}){attributes}{tail}", wide(ret)));
+        self.line(&format!("{d}{head}call {} {signature}{target}({args}){attributes}{tail}", wide(ret)));
     }
 
     fn instruction(&mut self, line: &str) {
@@ -471,9 +485,8 @@ pub fn rewrite(ir: &str) -> String {
         {
             p.drops.insert(values[..value_end(values)].into());
         }
-        let host =
-            line.starts_with("declare ") || (line.starts_with("define ") && !line.starts_with("define internal"));
-        if host
+        let host = line.starts_with("declare ") || line.starts_with("define ") && !line.starts_with("define internal");
+        if (host || line.starts_with("define ") && line.contains("cb$$"))
             && let Some((at, end)) = symbol(line)
             && is_c(&line[at..end])
         {
@@ -619,6 +632,16 @@ mod tests {
         assert!(out.contains(&"%t1.s = call i32 @\"strlen\"(ptr %.w1), !dbg !1".to_string()), "{out:#?}");
         assert!(out.contains(&"%t1 = zext i32 %t1.s to i64".to_string()), "{out:#?}");
         assert!(out.contains(&"%.w4 = trunc i64 %t1 to i32".to_string()), "{out:#?}");
+    }
+
+    #[test]
+    fn a_call_through_a_c_pointer_and_a_variadic_one() {
+        let out = body(
+            "declare i32 @\"printf\"(ptr, ...)\ndefine internal void @\"_D1a4cb$$f\"(ptr %p1) #0 {\nb0:\n  %t1 = call i32 %f(ptr %p1) \"dovy-c\", !dbg !1\n  %t2 = call i32 (ptr, ...) @\"printf\"(ptr %p1, i64 1)\n  ret void\n}",
+        );
+        assert_eq!(out[1], "define internal void @\"_D1a4cb$$f\"(ptr %p1.p) #0 {");
+        assert!(out.contains(&"%t1 = call i32 %.w1(ptr %p1.p), !dbg !1".to_string()), "{out:#?}");
+        assert!(out.contains(&"%t2 = call i32 (ptr, ...) @\"printf\"(ptr %p1.p, i64 1)".to_string()), "{out:#?}");
     }
 
     #[test]

@@ -293,7 +293,13 @@ static mut FOUND: Vec<W> = Vec::new();
 static mut COLLECTING: bool = false;
 /// The collector, once a program that needs it asked: the linker leaves
 /// it out of the others.
-static mut COLLECT: Option<fn()> = None;
+static mut COLLECT: Option<fn(bool)> = None;
+/// Garbage cycles that hold an object to close were found, and wait for a
+/// place where a `close()` may run ([`close_waiting`]).
+static mut WAITING: bool = false;
+/// How many candidates start a collection: more than `THRESHOLD` when that
+/// many wait.
+static mut LIMIT: usize = THRESHOLD;
 
 fn roots() -> &'static mut Vec<W> {
     // SAFETY: one thread, and never held across a call that uses it.
@@ -356,8 +362,12 @@ fn candidate(b: W) {
             false
         });
     }
-    if roots().len() >= THRESHOLD {
-        collect_if_linked();
+    // SAFETY: one thread.
+    if roots().len() >= unsafe { LIMIT } {
+        // In the middle of a release the program goes on reading what it
+        // read before, which a `close()` could change: cycles that hold an
+        // object to close wait.
+        run(false);
     }
 }
 
@@ -369,7 +379,7 @@ fn unbuffer(b: W) {
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_use_cycles() {
     // SAFETY: one thread.
-    unsafe { COLLECT = Some(core::hint::black_box(collect as fn())) };
+    unsafe { COLLECT = Some(core::hint::black_box(collect as fn(bool))) };
 }
 
 /// How many times the end of the program collects, at most, while each
@@ -382,16 +392,37 @@ pub fn left() -> bool {
 }
 
 pub fn collect_if_linked() {
+    run(true);
+}
+
+fn run(closes: bool) {
     // SAFETY: one thread.
     if let Some(f) = unsafe { COLLECT } {
-        f();
+        f(closes);
     }
 }
 
-fn collect() {
+/// The program makes an object to close, or waits for a task, where any
+/// code may run: the cycles that wait for such a place are closed and
+/// freed.
+pub fn close_waiting() {
+    // SAFETY: one thread.
+    if unsafe { WAITING } {
+        run(true);
+    }
+}
+
+/// Free every garbage cycle reachable from the candidates; those that hold
+/// an object to close only when `closes`.
+fn collect(closes: bool) {
     // SAFETY: one thread.
     unsafe {
-        if COLLECTING || roots().is_empty() {
+        if COLLECTING {
+            return;
+        }
+        if roots().is_empty() {
+            // What waited was used again, or died.
+            WAITING = false;
             return;
         }
         COLLECTING = true;
@@ -411,6 +442,16 @@ fn collect() {
     for &b in &candidates {
         scan(b, &mut stack);
     }
+    let mut kept = Vec::new();
+    if !closes {
+        for &b in &candidates {
+            if keep_closing(b, &mut stack) {
+                dovy_rt_weak_retain(b);
+                kept.push(b);
+            }
+        }
+    }
+    let garbage = if closes { WHITE } else { GRAY };
     for &b in &candidates {
         head(b).count &= !BUFFERED;
     }
@@ -418,7 +459,7 @@ fn collect() {
     for &b in &candidates {
         stack.push(b);
         while let Some(b) = stack.pop() {
-            if color(b) == WHITE && head(b).count & BUFFERED == 0 {
+            if color(b) == garbage && head(b).count & BUFFERED == 0 {
                 paint(b, BLACK);
                 white.push(b);
                 children(b, &mut stack);
@@ -429,11 +470,47 @@ fn collect() {
     for &b in &candidates {
         dovy_rt_weak_release(b);
     }
-    // SAFETY: one thread.
-    unsafe { COLLECTING = false };
-    if roots().len() >= THRESHOLD {
-        collect();
+    let waiting = !kept.is_empty();
+    for b in kept {
+        if strong(b) > 0 && head(b).count & BUFFERED == 0 {
+            // A candidate still.
+            paint(b, PURPLE);
+            head(b).count |= BUFFERED;
+            roots().push(b);
+        } else {
+            dovy_rt_weak_release(b);
+        }
     }
+    // SAFETY: one thread.
+    unsafe {
+        WAITING = waiting;
+        LIMIT = if waiting { THRESHOLD.max(2 * roots().len()) } else { THRESHOLD };
+        COLLECTING = false;
+        if roots().len() >= LIMIT {
+            collect(closes);
+        }
+    }
+}
+
+/// Whether `root` is garbage that reaches an object to close: then all it
+/// reaches gets its references back. What is garbage and reaches none ends
+/// gray.
+fn keep_closing(root: W, stack: &mut Vec<W>) -> bool {
+    let mut found = false;
+    stack.push(root);
+    while let Some(b) = stack.pop() {
+        // Black: kept already, with all it reaches. Gray: reaches none.
+        if found || color(b) != WHITE {
+            continue;
+        }
+        found = info(b).is_some_and(|i| i.close.is_some());
+        paint(b, GRAY);
+        children(b, stack);
+    }
+    if found {
+        give_back(root);
+    }
+    found
 }
 
 fn mark_gray(root: W, stack: &mut Vec<W>) {
@@ -464,16 +541,21 @@ fn scan(root: W, stack: &mut Vec<W>) {
         }
         // Referenced from outside: it and what it reaches get their
         // references back.
-        paint(b, BLACK);
-        let (mut black, mut kids) = (alloc::vec![b], Vec::new());
-        while let Some(b) = black.pop() {
-            children(b, &mut kids);
-            while let Some(c) = kids.pop() {
-                adjust(c, 1);
-                if color(c) != BLACK {
-                    paint(c, BLACK);
-                    black.push(c);
-                }
+        give_back(b);
+    }
+}
+
+/// `b` lives: what it reaches gets its references back.
+fn give_back(b: W) {
+    paint(b, BLACK);
+    let (mut black, mut kids) = (alloc::vec![b], Vec::new());
+    while let Some(b) = black.pop() {
+        children(b, &mut kids);
+        while let Some(c) = kids.pop() {
+            adjust(c, 1);
+            if color(c) != BLACK {
+                paint(c, BLACK);
+                black.push(c);
             }
         }
     }

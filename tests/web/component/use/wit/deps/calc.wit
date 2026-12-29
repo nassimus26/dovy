@@ -1,0 +1,22 @@
+package example:calc@1.0.0;
+
+interface base { type size = u32; enum color { red, green } }
+
+interface shapes {
+  use base.{size, color as paint};
+  type sizes = list<size>;
+  type tiny = u8;
+  sum: func(s: sizes, p: paint) -> tiny;
+  record point { x: f32, y: f64, name: option<string> }
+  variant shape { circle(point), line(tuple<point, point>), none }
+  enum side { left, right }
+  flags marks { bold, thin, wide }
+  area: func(s: shape, side: side, m: marks) -> result<list<string>, string>;
+  big: func(a: string, b: string, c: string, d: string, e: string, f: string, g: string, h: string, i: char) -> string;
+}
+
+world calc {
+  export shapes;
+  export add: func(a: s32, b: s32) -> s32;
+  export greet: func(name: string, times: option<u8>) -> string;
+}

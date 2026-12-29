@@ -1,0 +1,52 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+import java "org.shapes" as sh
+import java "java.time" as time
+
+// The first line of what a call failed with, without Java's own words.
+fun why(call: () -> i32): String = match catchFailure(call) {
+    Ok(n)  -> "$n"
+    Err(e) -> e.message.split("\n")[0].split(": ")[0]
+}
+
+fun main() {
+    print(sh.Shapes.NAME())
+    print(sh.Shapes.counts("a", "b", "a"))
+    let c = sh.ShapesCircle.new(2.0)
+    print("${c.area()} ${c.describe()} ${c.scaled(2.0).area()}")
+    print(sh.Shapes.total([c, sh.ShapesRing.new(3.0, 1.0)]))
+    print(sh.Shapes.some().map { s -> s.describe() })
+    match sh.Shapes.parse("42") {
+        Ok(n)  -> print(n)
+        Err(e) -> print(e)
+    }
+    match sh.Shapes.parse(null) {
+        Ok(n)  -> print(n)
+        Err(e) -> print("${e.class_}: ${e.message}")
+    }
+    print(why({ sh.Shapes.nulls([1]) }))
+    print(why({ sh.Shapes.forever() }))
+    print(sh.Shapes.findOrNull("b"))
+    print(sh.Shapes.maybe(true))
+    print(sh.Shapes.map([1, 2, 3]) { x -> x * i32(10) })
+    let l = sh.ShapesListener.new(finished = { n, names -> n == 2 and names.count == 2 }, started = { s -> print("started $s") })
+    print(sh.Shapes.run(l))
+    print(sh.Shapes.grid(2))
+    print(sh.Shapes.kind(1))
+    print(sh.Shapes.kind(sh.ShapesColor.GREEN))
+    print(sh.ShapesColor.GREEN.next())
+    print(sh.Shapes.upper('a'))
+    print(sh.Shapes.onThread { x -> x + i32(1) })
+    print(sh.Shapes.reversed("abc".bytes()).decodeUtf8())
+    print(sh.ShapesRing.cast(sh.Shapes.any(c)))
+    print(time.LocalDate.of(2026, 1, 31).plusMonths(1))
+    written()
+    print("closed ${sh.ShapesLog.closed()}")
+}
+
+fun written() {
+    use log = sh.ShapesLog.new()
+    _ = log.append("a").appendInt(3).appendObject(4)
+    print(log.text())
+}

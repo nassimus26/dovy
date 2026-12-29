@@ -50,7 +50,7 @@ internal class Blas(table: Ptr<u8>?, handle: Ptr<Unit>?, plain: Int, internal na
             if lib == null {
                 return Blas(null, null, 0, called, "$called is not installed")
             }
-            let table = malloc(u64(8 * names.count)) ?? fail("out of memory")
+            let table = malloc(c.Size(8 * names.count)) ?? fail("out of memory")
             for i in 0..<names.count {
                 let f = dlsym(lib, cString(names[i]))
                 if f == null {
@@ -58,7 +58,7 @@ internal class Blas(table: Ptr<u8>?, handle: Ptr<Unit>?, plain: Int, internal na
                 }
                 table.cast<Ptr<Unit>?>().offset(i).write(f)
             }
-            let cell = malloc(u64(8)) ?? fail("out of memory")
+            let cell = malloc(c.Size(8)) ?? fail("out of memory")
             let create = table.cast<BlasCreate>().offset(0).read()
             let status = create(cell)
             let handle = cell.cast<Ptr<Unit>?>().read()
@@ -76,7 +76,7 @@ internal class Blas(table: Ptr<u8>?, handle: Ptr<Unit>?, plain: Int, internal na
     internal fun gemm(a: BlasMatrix, b: BlasMatrix, out: BlasMatrix, m: Int, k: Int, n: Int, keep: Bool, count: Int): Result<Unit, GpuError> {
         let t = table ?? return Err(GpuError(why))
         unsafe {
-            let cell = malloc(u64(8)) ?? fail("out of memory")
+            let cell = malloc(c.Size(8)) ?? fail("out of memory")
             let factors = cell.cast<f32>()
             factors.write(1.0)
             factors.offset(1).write(if keep then 1.0 else 0.0)

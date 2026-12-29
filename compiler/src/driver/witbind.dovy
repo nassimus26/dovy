@@ -1,0 +1,890 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The bindings of `import wit` (chapter 23.5): for each interface a
+// package with its types and functions, and those that it uses types of;
+// and for each function that the program gives, one that the host calls.
+
+import fs
+
+const WIT_KEYWORDS: List<String> = ["and", "as", "assert", "async", "await", "break", "class", "const", "continue", "else", "enum", "extend", "false", "for", "fun", "if", "import", "in", "inout", "internal", "is", "let", "match", "mut", "not", "null", "or", "override", "protected", "pub", "return", "self", "Self", "static", "super", "then", "trait", "true", "unsafe", "var", "weak", "where", "while"]
+
+// `incoming-request` as a type, `IncomingRequest`; an abbreviation keeps
+// its capitals: `DNS-error`, `DNSError`.
+internal fun witTypeName(n: String): String {
+    var out = ""
+    for part in n.split("-") {
+        out += part.__slice(0, 1).upper() + part.__slice(1, part.byteCount)
+    }
+    return out
+}
+
+// `status-code` as a function or a field, `statusCode`.
+internal fun witValueName(n: String): String {
+    var out = ""
+    for part in n.split("-") {
+        out += if out == "" { part.lower() } else { part.__slice(0, 1).upper() + part.__slice(1, part.byteCount) }
+    }
+    return if WIT_KEYWORDS.contains(out) then "${out}_" else out
+}
+
+// The package that `import wit "TARGET"` binds (`ForeignImport::package`).
+internal fun witPackage(target: String): String {
+    var out: List<u8> = []
+    for b in target.bytes() {
+        let word = (b >= 0x30 and b <= 0x39) or (b >= 0x41 and b <= 0x5a) or (b >= 0x61 and b <= 0x7a)
+        out.add(if word then b else u8(0x5f))
+    }
+    return "__wit_${Bytes.of(out).decodeUtf8() ?? ""}"
+}
+
+pub value WitWanted(pub target: String, pub package: String)
+
+// A function the program gives: `wasi:http/incoming-handler#handle`, or
+// `#name` for one of the component itself; and where it is.
+pub value WitGiven(pub name: String, pub package: String, pub function: String, pub signature: String)
+
+// The package's text, by its name.
+pub class WitBinder(let set: WitSet, wanted: List<WitWanted>) {
+    let layout: WitLayout = WitLayout(set)
+    // The package of each interface, by its id.
+    var packages: Map<String, String> = [:]
+    var todo: List<WitInterface> = []
+    pub var made: Map<String, String> = [:]
+    pub var failed: String = ""
+
+    // While one package is written.
+    var here: String = ""
+    var used: Map<String, String> = [:]
+    var foreign: String = ""
+    var foreigns: Int = 0
+    var vars: Int = 0
+
+    pub fun run(given: List<WitGiven>) {
+        for w in wanted {
+            let i = set.interface_(w.target, "", "")
+            if i == null {
+                failed = missing(w.target)
+                return
+            }
+            packages[i.id()] = w.package
+            todo.add(i)
+        }
+        var files: Map<String, List<WitGiven>> = [:]
+        for g in given {
+            var l = files[g.package] ?? []
+            l.add(g)
+            files[g.package] = l
+        }
+        for (p, gs) in files {
+            made["$p|given"] = gives(p, gs)
+        }
+        while not todo.isEmpty {
+            let i = todo.removeAt(0)
+            let p = packages[i.id()] ?? ""
+            if not made.containsKey(p) {
+                made[p] = package(i, p)
+            }
+        }
+    }
+
+    fun missing(target: String): String {
+        let w = set.world(target)
+        if w != null {
+            var names = w.imports
+            for e in w.exports {
+                names.add(e)
+            }
+            return "`$target` is a world: import the interfaces of it that the program calls, and give the functions it asks for with `@Export(\"interface#function\")`. It has: ${names.join(", ")}"
+        }
+        var known: List<String> = []
+        for i in set.interfaces {
+            if i.name != "" {
+                known.add(i.id())
+            }
+        }
+        return "no interface `$target`: put its WIT files into the project's `wit` folder, or those of its package into `wit/deps`. Known here: ${known.join(", ")}"
+    }
+
+    // ------------------------------------------------------------- packages
+
+    fun package(i: WitInterface, name: String): String {
+        here = name
+        used = [:]
+        foreign = ""
+        foreigns = 0
+        vars = 0
+        var body = ""
+        for (_, d) in i.defs {
+            body += define(d, i)
+        }
+        for f in i.funcs {
+            if not f.name.startsWith("[") and layout.knownFunc(f) {
+                body += "\n" + function(f, i, witValueName(f.name), "pub fun", false)
+            }
+        }
+        return head() + body + foreign
+    }
+
+    fun head(): String {
+        var out = "import witbridge as wit\n"
+        for (p, alias) in used {
+            out += "import $p as $alias\n"
+        }
+        return out
+    }
+
+    // How the package of `d` is written here: `w1.`, or nothing for this
+    // one's own.
+    fun prefix(d: WitDef): String {
+        let id = d.scope.id()
+        let there = packages[id]
+        let name = there ?? witPackage(id.split("@")[0])
+        if there == null {
+            packages[id] = name
+            todo.add(d.scope)
+        }
+        if name == here {
+            return ""
+        }
+        let alias = used[name] ?? "w${used.count + 1}"
+        used[name] = alias
+        return "$alias."
+    }
+
+    fun named(d: WitDef, before: String = "", after: String = ""): String = "${prefix(d)}$before${witTypeName(d.name)}$after"
+
+    // A type as Dovy writes it.
+    fun type(of: WitType): String {
+        let t = set.plain(of)
+        let first = if t.args.isEmpty then "" else type(t.args[0])
+        return match t.kind {
+            "none"              -> "Unit"
+            "bool"              -> "Bool"
+            "s8" | "s16" | "s32" -> "i" + t.kind.__slice(1, t.kind.byteCount)
+            "s64"               -> "Int"
+            "char"              -> "Char"
+            "string"            -> "String"
+            "list"              -> if first == "u8" then "Bytes" else "List<$first>"
+            "option"            -> "$first?"
+            "result"            -> "Result<$first, ${error(t.args[1])}>"
+            "tuple"             -> "(${t.args.map { type(it) }.join(", ")})"
+            "own" | "borrow"    -> first
+            "name"              -> name(t)
+            _                   -> t.kind
+        }
+    }
+
+    fun name(t: WitType): String {
+        let d = set.def(t) ?? return "Unit"
+        return named(d)
+    }
+
+    fun error(t: WitType): String = if t.kind == WIT_NONE then "wit.Failed" else type(t)
+
+    fun fresh(what: String): String {
+        vars += 1
+        return "wit$what$vars"
+    }
+
+    fun define(d: WitDef, i: WitInterface): String {
+        let n = witTypeName(d.name)
+        if d.kind == "resource" {
+            return resource(d, i, n)
+        }
+        if d.kind == "type" {
+            return if layout.known(d.fields[0].type) { "\npub type $n = ${type(d.fields[0].type)}\n" } else { "" }
+        }
+        let self_ = WitType("name", [], d.name, d.scope)
+        if not layout.known(self_) {
+            return ""
+        }
+        if d.kind == "record" {
+            let ps = d.fields.map { p -> "pub ${witValueName(p.name)}: ${type(p.type)}" }
+            var put = ""
+            var get: List<String> = []
+            var at = 0
+            for p in d.fields {
+                let (size, align) = layout.size(p.type)
+                at = witAlign(at, align)
+                put += indent(store(p.type, "witAt + $at", "witV.${witValueName(p.name)}"))
+                get.add(load(p.type, "witAt + $at"))
+                at += size
+            }
+            return "\npub value $n(${ps.join(", ")})\n" + putGet(n, put, "$n(${get.join(", ")})")
+        }
+        if d.kind == "flags" {
+            let ps = d.fields.map { p -> "pub ${witValueName(p.name)}: Bool = false" }
+            var bits: List<String> = []
+            var get: List<String> = []
+            for k in 0..<d.fields.count {
+                bits.add("(wit.bitsOf(witV.${witValueName(d.fields[k].name)}) << $k)")
+                get.add("witV & ${1 << k} != 0")
+            }
+            return "\npub value $n(${ps.join(", ")})\n\npub fun witBits$n(witV: $n): Int = ${bits.join(" | ")}\n\npub fun witFrom$n(witV: Int): $n = $n(${get.join(", ")})\n"
+        }
+        // A choice.
+        let simple = d.bare()
+        // Unless the interface has another `error`.
+        let error = not i.defs.containsKey("error") and not i.uses.containsKey("error")
+        var text = "\npub enum $n${if error then " : Error" else ""} {\n"
+        for c in d.fields {
+            text += "    ${witTypeName(c.name)}${if c.type.kind == WIT_NONE then "" else "(${type(c.type)})"}\n"
+        }
+        text += "\n    pub get message: String = match self {\n"
+        for c in d.fields {
+            text += "        $n.${witTypeName(c.name)}${if c.type.kind == WIT_NONE then "" else "(_)"} -> \"${c.name}\"\n"
+        }
+        text += "    }\n}\n"
+        text += "\npub fun witTag$n(witV: $n): Int = match witV {\n"
+        for k in 0..<d.fields.count {
+            let c = d.fields[k]
+            text += "    $n.${witTypeName(c.name)}${if c.type.kind == WIT_NONE then "" else "(_)"} -> $k\n"
+        }
+        text += "}\n"
+        if simple {
+            text += "\npub fun witFrom$n(witV: Int): $n = match witV {\n"
+            for k in 0..<d.fields.count {
+                text += "    $k -> $n.${witTypeName(d.fields[k].name)}\n"
+            }
+            return text + "    _ -> wit.wrong(\"${d.name}\", witV)\n}\n"
+        }
+        let at = layout.payload(d.fields.map { it.type })
+        let tag = 8 * layout.tag(d.fields.count)
+        var put = "    wit.write$tag(witAt, witTag$n(witV))\n    match witV {\n"
+        var get = "match wit.read$tag(witAt) {\n"
+        for k in 0..<d.fields.count {
+            let c = d.fields[k]
+            let case = "$n.${witTypeName(c.name)}"
+            if c.type.kind == WIT_NONE {
+                put += "        $case -> {}\n"
+                get += "        $k -> $case\n"
+            } else {
+                put += "        $case(witX) -> {\n${indent(indent(indent(store(c.type, "witAt + $at", "witX"))))}        }\n"
+                get += "        $k -> $case(${load(c.type, "witAt + $at")})\n"
+            }
+        }
+        put += "    }\n"
+        get += "        _ -> wit.wrong(\"${d.name}\", wit.read$tag(witAt))\n    }"
+        return text + putGet(n, put, get)
+    }
+
+    fun putGet(n: String, put: String, get: String): String =
+        "\npub fun witPut$n(witA: wit.Area, witAt: Int, witV: $n) {\n    _ = witA\n    _ = witAt\n${if put == "" then "    _ = witV\n" else put}}\n\npub fun witGet$n(witAt: Int): $n {\n    _ = witAt\n    return $get\n}\n"
+
+    fun resource(d: WitDef, i: WitInterface, n: String): String {
+        let drop = needed("${i.id()}#[resource-drop]${d.name}", ["i32"], "")
+        var text = "\n/// The resource `${d.name}` of `${i.id()}`.\npub shared class $n(handle: Int) : Closeable {\n    let witCell: Int = wit.cell(handle)\n\n"
+        text += "    pub fun witBorrow(): Int = wit.borrow(witCell, \"${d.name}\")\n\n    pub fun witTake(): Int = wit.take(witCell, \"${d.name}\")\n\n"
+        text += "    pub fun close() {\n        let h = wit.end(witCell)\n        if h >= 0 {\n            unsafe { $drop(i32(h)) }\n        }\n    }\n"
+        for f in i.funcs {
+            if not f.name.endsWith("]${d.name}") and not f.name.contains("]${d.name}.") {
+                continue
+            }
+            if not layout.knownFunc(f) {
+                continue
+            }
+            var body = ""
+            if f.name.startsWith("[constructor]") {
+                body = function(f, i, "new", "pub static fun", false)
+            } else {
+                let short = witValueName(f.name.split(".")[1])
+                if f.name.startsWith("[static]") {
+                    body = function(f, i, short, "pub static fun", false)
+                } else {
+                    body = function(f, i, short, "pub fun", true)
+                }
+            }
+            text += "\n" + indent(body)
+        }
+        return text + "}\n"
+    }
+
+    // The name of the program's import `symbol`, a function of the numbers
+    // `params`.
+    fun needed(symbol: String, params: List<String>, result: String): String {
+        foreigns += 1
+        let name = "witCall$foreigns"
+        var ps: List<String> = []
+        for k in 0..<params.count {
+            ps.add("a$k: ${params[k]}")
+        }
+        foreign += "\n@Foreign(\"$symbol\")\nunsafe fun $name(${ps.join(", ")})${if result == "" then "" else ": $result"}\n"
+        return name
+    }
+
+    // ----------------------------------------------------------- in memory
+
+    // Statements that write `v` at the address `at`.
+    fun store(of: WitType, at: String, v: String): String {
+        let t = set.plain(of)
+        return match t.kind {
+            "none"                                     -> "_ = $v\n"
+            "bool"                                     -> "wit.write8($at, wit.bitsOf($v))\n"
+            "s8" | "u8"                                -> "wit.write8($at, Int($v))\n"
+            "s16" | "u16"                              -> "wit.write16($at, Int($v))\n"
+            "s32" | "u32" | "char"                     -> "wit.write32($at, Int($v))\n"
+            "s64"                                      -> "wit.write64($at, $v)\n"
+            "u64"                                      -> "wit.write64($at, Int.wrapping($v))\n"
+            "f32"                                      -> "wit.write32($at, wit.bits32($v))\n"
+            "f64"                                      -> "wit.write64($at, wit.bits64($v))\n"
+            "string"                                   -> "wit.writePair($at, witA.text($v), $v.byteCount)\n"
+            "list"                                     -> "wit.writePair($at, ${listAt(t, v)}, $v.count)\n"
+            "own"                                      -> "wit.write32($at, $v.witTake())\n"
+            "borrow"                                   -> "wit.write32($at, $v.witBorrow())\n"
+            "tuple" | "option" | "result"              -> storeParts(t, at, v)
+            _                                          -> storeNamed(t, at, v)
+        }
+    }
+
+    fun listAt(t: WitType, v: String): String {
+        if type(t) == "Bytes" {
+            return "witA.bytes($v)"
+        }
+        let (size, align) = layout.size(t.args[0])
+        let (p, x) = (fresh("P"), fresh("X"))
+        return "witA.list($v, $size, $align) { $p, $x ->\n${indent(store(t.args[0], p, x))}}"
+    }
+
+    fun storeParts(t: WitType, at: String, v: String): String {
+        if t.kind == "tuple" {
+            var out = ""
+            var to = 0
+            for k in 0..<t.args.count {
+                let (size, align) = layout.size(t.args[k])
+                to = witAlign(to, align)
+                out += store(t.args[k], "$at + $to", if t.args.count == 1 then v else "$v.$k")
+                to += size
+            }
+            return out
+        }
+        let to = "$at + ${layout.payload(layout.cases(t) ?? [])}"
+        let (p, x) = (fresh("P"), fresh("X"))
+        if t.kind == "option" {
+            return "wit.putOption($at, $to, $v) { $p, $x ->\n${indent(store(t.args[0], p, x))}}\n"
+        }
+        return "wit.putResult($at, $to, $v, { $p, $x ->\n${indent(storeOr(t.args[0], p, x))}}, { $p, $x ->\n${indent(storeOr(t.args[1], p, x))}})\n"
+    }
+
+    fun storeOr(t: WitType, p: String, x: String): String = (if t.kind == WIT_NONE then "_ = $p\n" else "") + store(t, p, x)
+
+    fun storeNamed(t: WitType, at: String, v: String): String {
+        let d = set.def(t) ?? return ""
+        if d.kind == "resource" {
+            return "wit.write32($at, $v.witTake())\n"
+        }
+        if d.kind == "flags" {
+            return "wit.write${8 * layout.flagBytes(d.fields.count)}($at, ${named(d, "witBits")}($v))\n"
+        }
+        if d.kind != "record" and d.bare() {
+            return "wit.write${8 * layout.tag(d.fields.count)}($at, ${named(d, "witTag")}($v))\n"
+        }
+        return "${named(d, "witPut")}(witA, $at, $v)\n"
+    }
+
+    // The value at the address `at`.
+    fun load(of: WitType, at: String): String {
+        let t = set.plain(of)
+        return match t.kind {
+            "none"             -> "()"
+            "bool" | "s8" | "u8" -> lift(t, ["wit.read8($at)"])
+            "s16" | "u16"      -> lift(t, ["wit.read16($at)"])
+            "s64" | "u64" | "f64" -> lift(t, ["wit.read64($at)"])
+            "string" | "list"  -> lift(t, ["wit.read32($at)", "wit.read32($at + 4)"])
+            "tuple" | "option" | "result" -> loadParts(t, at)
+            "name"             -> loadNamed(t, at)
+            _                  -> lift(t, ["wit.read32($at)"])
+        }
+    }
+
+    fun loadParts(t: WitType, at: String): String {
+        if t.kind == "tuple" {
+            var out: List<String> = []
+            var to = 0
+            for a in t.args {
+                let (size, align) = layout.size(a)
+                to = witAlign(to, align)
+                out.add(load(a, "$at + $to"))
+                to += size
+            }
+            return "(${out.join(", ")})"
+        }
+        let to = "$at + ${layout.payload(layout.cases(t) ?? [])}"
+        let p = fresh("P")
+        if t.kind == "option" {
+            return "wit.option(wit.read8($at), $to) { $p -> ${load(t.args[0], p)} }"
+        }
+        return "wit.result(wit.read8($at), $to, ${ending(t.args[0], p, load(t.args[0], p))}, ${ending(t.args[1], p, failedOr(t.args[1], load(t.args[1], p)))})"
+    }
+
+    fun failedOr(t: WitType, text: String): String = if t.kind == WIT_NONE then "wit.Failed()" else text
+
+    fun ending(t: WitType, p: String, text: String): String = "{ ${if t.kind == WIT_NONE then "_" else p} -> $text }"
+
+    fun loadNamed(t: WitType, at: String): String {
+        let d = set.def(t) ?? return "()"
+        if d.kind == "resource" {
+            return "${named(d)}(wit.read32($at))"
+        }
+        if d.kind == "flags" {
+            return "${named(d, "witFrom")}(wit.read${8 * layout.flagBytes(d.fields.count)}($at))"
+        }
+        if d.kind != "record" and d.bare() {
+            return "${named(d, "witFrom")}(wit.read${8 * layout.tag(d.fields.count)}($at))"
+        }
+        return "${named(d, "witGet")}($at)"
+    }
+
+    // --------------------------------------------------- as a call's numbers
+
+    // The value whose numbers have the bits `slots`, `Int`s; those of a
+    // choice are read only where they mean something.
+    fun lift(of: WitType, slots: List<String>): String {
+        let t = set.plain(of)
+        let a = if slots.isEmpty then "0" else slots[0]
+        return match t.kind {
+            "none"           -> "()"
+            "bool"           -> "$a != 0"
+            "s8" | "s16" | "s32" -> "i${t.kind.__slice(1, t.kind.byteCount)}.wrapping($a)"
+            "u8" | "u16" | "u32" | "u64" -> "${t.kind}.wrapping($a)"
+            "s64"            -> a
+            "f32"            -> "wit.float32($a)"
+            "f64"            -> "wit.float64($a)"
+            "char"           -> "wit.charOf($a)"
+            "string"         -> "wit.text($a, ${slots[1]})"
+            "list"           -> liftList(t, a, slots[1])
+            "own" | "borrow" -> "${type(t)}($a)"
+            _                -> liftParts(t, slots)
+        }
+    }
+
+    fun liftList(t: WitType, p: String, n: String): String {
+        if type(t) == "Bytes" {
+            return "wit.bytes($p, $n)"
+        }
+        let (size, _) = layout.size(t.args[0])
+        let x = fresh("P")
+        return "wit.list($p, $n, $size) { $x -> ${load(t.args[0], x)} }"
+    }
+
+    fun liftParts(t: WitType, slots: List<String>): String {
+        let ps = layout.parts(t)
+        if ps != null {
+            var out: List<String> = []
+            var at = 0
+            for p in ps {
+                let n = layout.flat(p).count
+                out.add(lift(p, slots.slice(at, at + n)))
+                at += n
+            }
+            let d = set.def(t)
+            return "${if d == null then "" else named(d)}(${out.join(", ")})"
+        }
+        let rest = slots.slice(1, slots.count)
+        if t.kind == "option" {
+            return "wit.option(${slots[0]}, 0) { _ -> ${lift(t.args[0], rest)} }"
+        }
+        if t.kind == "result" {
+            return "wit.result(${slots[0]}, 0, { _ -> ${lift(t.args[0], rest)} }, { _ -> ${failedOr(t.args[1], lift(t.args[1], rest))} })"
+        }
+        let d = set.def(t) ?? return "()"
+        if d.kind == "resource" {
+            return "${named(d)}(${slots[0]})"
+        }
+        if d.kind == "flags" or d.bare() {
+            return "${named(d, "witFrom")}(${slots[0]})"
+        }
+        var out = "match ${slots[0]} {\n"
+        for k in 0..<d.fields.count {
+            let c = d.fields[k]
+            out += "    $k -> ${named(d)}.${witTypeName(c.name)}${if c.type.kind == WIT_NONE then "" else "(${lift(c.type, rest)})"}\n"
+        }
+        return out + "    _ -> wit.wrong(\"${d.name}\", ${slots[0]})\n}"
+    }
+
+    // The numbers that `v` is, each with its type: an expression that gives
+    // an `Int`, or a float for `f32` and `f64`. `before` gets what is to be
+    // done first.
+    fun lower(of: WitType, v: String, before: List<String>): (List<(String, String)>, List<String>) {
+        let t = set.plain(of)
+        var first = before
+        let one: (String, String)? = match t.kind {
+            "bool"  -> ("i32", "wit.bitsOf($v)")
+            "s64"   -> ("i64", v)
+            "u64"   -> ("i64", "Int.wrapping($v)")
+            "f32"   -> ("f32", v)
+            "f64"   -> ("f64", v)
+            "own"   -> ("i32", "$v.witTake()")
+            "borrow" -> ("i32", "$v.witBorrow()")
+            "string" | "list" | "tuple" | "option" | "result" | "name" | "none" -> null
+            _       -> ("i32", "Int($v)")
+        }
+        if one != null {
+            return ([one], first)
+        }
+        if t.kind == WIT_NONE {
+            return ([], first)
+        }
+        if t.kind == "string" or t.kind == "list" {
+            let p = fresh("V")
+            first.add("let $p = ${if t.kind == "string" then "witA.text($v)" else listAt(t, v)}")
+            return ([("i32", p), ("i32", if t.kind == "string" then "$v.byteCount" else "$v.count")], first)
+        }
+        let ps = layout.parts(t)
+        if ps != null {
+            var out: List<(String, String)> = []
+            let d = set.def(t)
+            for k in 0..<ps.count {
+                let part = if d != null then "$v.${witValueName(d.fields[k].name)}" else if ps.count == 1 then v else "$v.$k"
+                let (ns, more) = lower(ps[k], part, first)
+                first = more
+                for n in ns {
+                    out.add(n)
+                }
+            }
+            return (out, first)
+        }
+        let d = set.def(t)
+        if d != null and d.kind == "resource" {
+            return ([("i32", "$v.witTake()")], first)
+        }
+        if d != null and d.kind == "flags" {
+            return ([("i32", "${named(d, "witBits")}($v)")], first)
+        }
+        if d != null and d.bare() {
+            return ([("i32", "${named(d, "witTag")}($v)")], first)
+        }
+        // A choice: variables that its case fills.
+        let flat = layout.flat(t)
+        var slots: List<String> = []
+        for _ in flat {
+            let s = fresh("V")
+            slots.add(s)
+            first.add("var $s = 0")
+        }
+        var cs = layout.cases(t) ?? []
+        if t.kind == "option" {
+            let x = fresh("X")
+            first.add("let $x = $v")
+            first.add("if $x != null {")
+            first.add("    ${slots[0]} = 1")
+            first = fill(cs[1], x, slots, first)
+            first.add("}")
+        } else {
+            first.add("match $v {")
+            for k in 0..<cs.count {
+                let x = fresh("X")
+                let case = if d != null { "${named(d)}.${witTypeName(d.fields[k].name)}" } else if k == 0 { "Ok" } else { "Err" }
+                let none = cs[k].kind == WIT_NONE
+                first.add("    $case${if none and d != null then "" else "(${if none then "_" else x})"} -> {")
+                first.add("        ${slots[0]} = $k")
+                if not none {
+                    first = fill(cs[k], x, slots, first)
+                }
+                first.add("    }")
+            }
+            first.add("}")
+        }
+        var out: List<(String, String)> = []
+        for k in 0..<flat.count {
+            out.add((flat[k], if flat[k] == "f32" then "wit.float32(${slots[k]})" else if flat[k] == "f64" then "wit.float64(${slots[k]})" else slots[k]))
+        }
+        return (out, first)
+    }
+
+    // The slots after the first from the numbers of `x`.
+    fun fill(t: WitType, x: String, slots: List<String>, before: List<String>): List<String> {
+        var (ns, first) = lower(t, x, before)
+        for k in 0..<ns.count {
+            let (kind, e) = ns[k]
+            first.add("        ${slots[k + 1]} = ${bits(kind, e)}")
+        }
+        return first
+    }
+
+    fun bits(kind: String, e: String): String =
+        if kind == "i32" then "$e & 0xffffffff" else if kind == "f32" then "wit.bits32($e)" else if kind == "f64" then "wit.bits64($e)" else e
+
+    fun passed(n: (String, String)): String = if n.0 == "i32" then "i32.wrapping(${n.1})" else n.1
+
+    fun core(kind: String): String = if kind == "i64" then "Int" else kind
+
+    // The numbers a call gives or takes, as `Int`s with their bits.
+    fun given(kind: String, name: String): String =
+        if kind == "i32" then "Int($name) & 0xffffffff" else if kind == "i64" then name else if kind == "f32" then "wit.bits32($name)" else "wit.bits64($name)"
+
+    // ----------------------------------------------------------- functions
+
+    fun function(f: WitFunc, i: WitInterface, name: String, start: String, method: Bool): String {
+        let params = if method then f.params.slice(1, f.params.count) else f.params
+        let shown = params.map { p -> "${witValueName(p.name)}: ${type(p.type)}" }
+        let result = if f.result.kind == WIT_NONE then "" else ": ${type(f.result)}"
+        let symbol = "${i.id()}#${f.name}"
+        var out = "/// `${f.name.split("]")[if f.name.startsWith("[") then 1 else 0]}` of `${i.id()}`.\n$start $name(${shown.join(", ")})$result {\n"
+        if symbol.startsWith("wasi:io/poll@0.2.") and f.name == "[method]pollable.block" {
+            // The program's other tasks go on meanwhile.
+            return out + "    wit.block(witBorrow())\n}\n"
+        }
+        var before: List<String> = []
+        var args: List<(String, String)> = []
+        for k in 0..<f.params.count {
+            let v = if method and k == 0 then "self" else witValueName(f.params[k].name)
+            let (ns, more) = lower(f.params[k].type, v, before)
+            before = more
+            for n in ns {
+                args.add(n)
+            }
+        }
+        if args.count > 16 {
+            // All of them in memory.
+            before = []
+            let (size, align) = layout.size(WitType("tuple", f.params.map { it.type }))
+            before.add("let witAt = witA.room($size, $align)")
+            var at = 0
+            for k in 0..<f.params.count {
+                let (n, a) = layout.size(f.params[k].type)
+                at = witAlign(at, a)
+                before.add(store(f.params[k].type, "witAt + $at", if method and k == 0 then "self" else witValueName(f.params[k].name)).trimEnd())
+                at += n
+            }
+            args = [("i32", "witAt")]
+        }
+        let flat = layout.flat(f.result)
+        var kinds = args.map { core(it.0) }
+        var given_ = args.map { passed(it) }
+        let back = flat.count > 1
+        if back {
+            kinds.add("i32")
+            given_.add("i32.wrapping(witR)")
+        }
+        let call = "${needed(symbol, kinds, if back or flat.isEmpty then "" else core(flat[0]))}(${given_.join(", ")})"
+        let area = back or before.any { it.contains("witA") }
+        if area {
+            out += "    let witA = wit.Area()\n"
+        }
+        for b in before {
+            out += indent("$b\n")
+        }
+        if back {
+            let (size, align) = layout.size(f.result)
+            out += "    let witR = witA.room($size, $align)\n    unsafe { $call }\n    let witOut$result = ${load(f.result, "witR")}\n"
+        } else if flat.isEmpty {
+            out += "    unsafe { $call }\n"
+        } else {
+            out += "    let witR = unsafe { $call }\n    let witOut$result = ${lift(f.result, [given(flat[0], "witR")])}\n"
+        }
+        if area {
+            out += "    witA.free()\n"
+        }
+        if not flat.isEmpty {
+            out += "    return witOut\n"
+        }
+        return out + "}\n"
+    }
+
+    // -------------------------------------------- what the program gives
+
+    fun gives(package: String, all: List<WitGiven>): String {
+        here = package
+        used = [:]
+        foreign = ""
+        foreigns = 0
+        vars = 0
+        var body = ""
+        for k in 0..<all.count {
+            let g = all[k]
+            let (f, id) = asked(g) ?? return ""
+            if not layout.knownFunc(f) {
+                failed = "`${g.name}` has a stream or a future in it, which is not done yet"
+                return ""
+            }
+            body += "\n" + gift(g, f, id, "witGiven$k")
+        }
+        return head() + body
+    }
+
+    // The function that `g` says it is, and its export's name.
+    fun asked(g: WitGiven): (WitFunc, String)? {
+        let parts = g.name.split("#")
+        if parts[0] == "" {
+            for w in set.worlds {
+                for f in w.own.funcs {
+                    if f.name == parts[1] {
+                        return (f, f.name)
+                    }
+                }
+            }
+            let f = witSignature(parts[1], g.signature)
+            if f == null {
+                failed = "`${g.function}`, given as `${g.name}`, has a type that needs a name in WIT: write the world's functions and types in the project's `wit` folder"
+                return null
+            }
+            return (f, parts[1])
+        }
+        let i = set.interface_(parts[0], "", "")
+        if i == null {
+            failed = missing(parts[0])
+            return null
+        }
+        for f in i.funcs {
+            if f.name == parts[1] {
+                return (f, "${i.id()}#${f.name}")
+            }
+        }
+        failed = "`${i.id()}` has no function `${parts[1]}`: it has ${i.funcs.map { it.name }.join(", ")}"
+        return null
+    }
+
+    fun gift(g: WitGiven, f: WitFunc, id: String, name: String): String {
+        var kinds = layout.flatAll(f.params)
+        let direct = kinds.count <= 16
+        var args: List<String> = []
+        if direct {
+            var at = 0
+            for p in f.params {
+                let n = layout.flat(p.type).count
+                var slots: List<String> = []
+                for k in at..<at + n {
+                    slots.add("b$k")
+                }
+                at += n
+                args.add(lift(p.type, slots))
+            }
+        } else {
+            kinds = ["i32"]
+            var at = 0
+            for p in f.params {
+                let (n, a) = layout.size(p.type)
+                at = witAlign(at, a)
+                args.add(load(p.type, "b0 + $at"))
+                at += n
+            }
+        }
+        var ps: List<String> = []
+        for k in 0..<kinds.count {
+            ps.add("a$k: ${core(kinds[k])}")
+        }
+        let flat = layout.flat(f.result)
+        let result = if flat.isEmpty then "" else if flat.count > 1 then "i32" else core(flat[0])
+        var out = "@Export(\"$id\")\npub fun $name(${ps.join(", ")})${if result == "" then "" else ": $result"} {\n"
+        for k in 0..<kinds.count {
+            out += "    let b$k = ${given(kinds[k], "a$k")}\n"
+        }
+        let call = "${g.function}(${args.join(", ")})"
+        if flat.isEmpty {
+            return out + "    wit.answer {\n${indent(indent("$call\n"))}    }\n}\n"
+        }
+        out += "    let witR = wit.answer {\n${indent(indent("$call\n"))}    }\n    let witA = wit.Area()\n"
+        if flat.count > 1 {
+            let (size, align) = layout.size(f.result)
+            out += "    let witAt = witA.room($size, $align)\n${indent(store(f.result, "witAt", "witR"))}    wit.keep(witA)\n    return i32.wrapping(witAt)\n}\n"
+            return out + "\n@Export(\"cabi_post_$id\")\npub fun ${name}Over(a0: i32) {\n    _ = a0\n    wit.over()\n}\n"
+        }
+        let (ns, before) = lower(f.result, "witR", [])
+        for b in before {
+            out += indent("$b\n")
+        }
+        return out + "    witA.free()\n    return ${passed(ns[0])}\n}\n"
+    }
+
+    fun indent(text: String): String {
+        var out = ""
+        for line in text.split("\n") {
+            if line != "" {
+                out += "    $line\n"
+            }
+        }
+        return out
+    }
+}
+
+// The function of a component that a function of Dovy is, from what is
+// written between its name and its body, when all its types have a name of
+// their own in WIT.
+internal fun witSignature(name: String, text: String): WitFunc? {
+    let r = WitDovyTypes(text)
+    var params: List<WitField> = []
+    if not r.take("(") {
+        return null
+    }
+    while not r.take(")") {
+        let p = r.word()
+        if p == "" or not r.take(":") {
+            return null
+        }
+        var kebab = ""
+        for b in p.bytes() {
+            let one = Bytes.of([b]).decodeUtf8() ?? "_"
+            kebab += if b >= 0x41 and b <= 0x5a then "-${one.lower()}" else one
+        }
+        params.add(WitField(kebab, r.type() ?? return null))
+        _ = r.take(",")
+    }
+    let result = if r.take(":") { r.type() ?? return null } else { WitType(WIT_NONE) }
+    return WitFunc(name, params, result, false)
+}
+
+class WitDovyTypes(text: String) {
+    let b: Bytes = text.bytes()
+    var at: Int = 0
+
+    fun space() {
+        while at < b.count and (b[at] == 0x20 or b[at] == 0x0a or b[at] == 0x0d or b[at] == 0x09) {
+            at += 1
+        }
+    }
+
+    pub fun take(what: String): Bool {
+        space()
+        let w = what.bytes()
+        if at < b.count and b[at] == w[0] {
+            at += 1
+            return true
+        }
+        return false
+    }
+
+    pub fun word(): String {
+        space()
+        let from = at
+        while at < b.count and ((witIsWord(b[at]) and b[at] != 0x2d) or b[at] == 0x5f) {
+            at += 1
+        }
+        return b.slice(from, at).decodeUtf8() ?? ""
+    }
+
+    pub fun type(): WitType? {
+        var t: WitType? = null
+        if take("(") {
+            var parts: List<WitType> = []
+            while not take(")") {
+                parts.add(type() ?? return null)
+                _ = take(",")
+            }
+            t = WitType("tuple", parts)
+        } else {
+            let w = word()
+            var args: List<WitType> = []
+            if take("<") {
+                while not take(">") {
+                    args.add(type() ?? return null)
+                    _ = take(",")
+                }
+            }
+            t = match w {
+                "Int" | "i64" -> WitType("s64")
+                "i8" | "i16" | "i32" -> WitType("s${w.__slice(1, w.byteCount)}")
+                "u8" | "u16" | "u32" | "u64" | "f32" | "f64" -> WitType(w)
+                "Bool"   -> WitType("bool")
+                "Char"   -> WitType("char")
+                "String" -> WitType("string")
+                "Bytes"  -> WitType("list", [WitType("u8")])
+                "Unit"   -> WitType(WIT_NONE)
+                "List" | "Result" -> if args.isEmpty { null } else { WitType(w.lower(), args) }
+                _        -> null
+            }
+        }
+        let whole = t ?? return null
+        return if take("?") { WitType("option", [whole]) } else { whole }
+    }
+}

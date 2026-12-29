@@ -31,14 +31,20 @@ const RUNTIME: [&str; 12] = [
     "dovy_web_end",
 ];
 
+/// The module from which Rust code compiled for `wasm-bindgen` imports.
+const BINDGEN: &str = "__wbindgen_placeholder__";
+const BINDGEN_USED: &str = "a Rust crate of this program calls JavaScript through `wasm-bindgen` (`js-sys`, `web-sys`), which Dovy's page does not have: call the page from Dovy (`import js`, the packages `browser` and `dom`) and give the crate what it needs, or turn off the feature of the crate that does this";
+
 pub fn link(
     object: &Path,
     runtime: &Path,
     output: &Path,
-    name: &str,
+    unit: &crate::project::Unit,
     program: &Program,
     release: bool,
+    libs: &[String],
 ) -> Result<(), String> {
+    let name = unit.name.as_str();
     let mut cmd = crate::toolchain::wasm_ld()?;
     // Nothing starts the module by itself; what the page does not define
     // is an import, and a call whose types differ from the function's is
@@ -52,10 +58,26 @@ pub fn link(
         // The names of functions are for whoever reads a trace.
         cmd.args(["-O2", "--strip-all"]);
     }
-    cmd.arg(object).arg(runtime).arg("-o").arg(output);
+    cmd.arg(object);
+    if !libs.is_empty() {
+        c_code(&mut cmd, runtime, libs)?;
+    }
+    cmd.arg(runtime).arg("-o").arg(output);
     run(cmd)?;
+    let made = std::fs::read(output).map_err(|e| format!("cannot read {}: {e}", output.display()))?;
+    if !libs.is_empty() && made.windows(BINDGEN.len()).any(|w| w == BINDGEN.as_bytes()) {
+        let _ = std::fs::remove_file(output);
+        return Err(BINDGEN_USED.into());
+    }
     let file = output.file_stem().and_then(|s| s.to_str()).unwrap_or(name);
-    write(&output.with_extension("js"), &loader(file))?;
+    if !unit.js.files.is_empty() {
+        let to = output.with_file_name(format!("{file}.modules"));
+        std::fs::create_dir_all(&to).map_err(|e| format!("cannot create {}: {e}", to.display()))?;
+        for f in &unit.js.files {
+            std::fs::copy(unit.js.dir.join(f), to.join(f)).map_err(|e| format!("cannot copy the module {f}: {e}"))?;
+        }
+    }
+    write(&output.with_extension("js"), &loader(file, &unit.js.first))?;
     write(&output.with_extension("d.ts"), &declarations(program))?;
     write(&output.with_extension("html"), &page(name, file))
 }
@@ -67,22 +89,179 @@ const WASI_STACK: u32 = 8 << 20;
 /// The program for `wasm32-wasi`: `_start` runs it, and the functions it
 /// exports can be called after that. What it declares with `@Foreign` and
 /// the runtime does not have is an error here.
-pub fn link_wasi(object: &Path, runtime: &Path, output: &Path, program: &Program, release: bool) -> Result<(), String> {
+pub fn link_wasi(
+    object: &Path,
+    runtime: &Path,
+    output: &Path,
+    program: &Program,
+    release: bool,
+    libs: &[String],
+    wit: &crate::witimport::Component,
+) -> Result<(), String> {
+    // Sockets are of WASI 0.2, whose programs are components.
+    let net = program.functions.iter().any(|f| f.symbol.ends_with(NET));
+    if !net && !wit.is_one() {
+        return link_module(object, runtime, output, program, release, libs, None);
+    }
+    let mut exports: Vec<String> = COMPONENT.map(String::from).to_vec();
+    if net {
+        exports.push("dovy_component_net".into());
+    }
+    // The functions of preview 1 that it calls are only known once it is
+    // linked: the runtime then gives those itself.
+    let core = object.with_extension("core.wasm");
+    let mut started = exports.clone();
+    link_module(object, runtime, &core, program, release, libs, Some(&started))?;
+    let made = std::fs::read(&core).map_err(|e| format!("cannot read {}: {e}", core.display()))?;
+    let calls = preview1(&made).ok_or("the linker made a module that cannot be read")?;
+    if !calls.is_empty() {
+        started.extend(calls.iter().map(|f| format!("dovy_p1_{f}")));
+        link_module(object, runtime, &core, program, release, libs, Some(&started))?;
+    }
+    crate::witimport::make(wit, &core, output)
+}
+
+/// How the symbol ends of the function of `net` that every use of a socket
+/// calls.
+const NET: &str = "3std3net6answer";
+
+/// What the maker of components needs of a program.
+const COMPONENT: [&str; 3] = ["wasi:cli/run@0.2.0#run", "cabi_realloc", "dovy_component_start"];
+
+/// The functions that a linked program imports from WASI preview 1.
+fn preview1(module: &[u8]) -> Option<Vec<String>> {
+    fn number(b: &[u8], at: &mut usize) -> Option<usize> {
+        let (mut v, mut shift) = (0, 0);
+        loop {
+            let c = *b.get(*at)?;
+            *at += 1;
+            v |= ((c & 127) as usize) << shift;
+            shift += 7;
+            if c < 128 {
+                return Some(v);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    let mut at = 8;
+    while at < module.len() {
+        let id = module[at];
+        at += 1;
+        let end = number(module, &mut at)? + at;
+        if id == 2 {
+            for _ in 0..number(module, &mut at)? {
+                let mut text = || {
+                    let n = number(module, &mut at)?;
+                    at += n;
+                    module.get(at - n..at)
+                };
+                let (from, name) = (text()?, text()?);
+                // A function; nothing else is imported.
+                at += 1;
+                number(module, &mut at)?;
+                if from == b"wasi_snapshot_preview1" {
+                    out.push(String::from_utf8_lossy(name).into_owned());
+                }
+            }
+        }
+        at = end;
+    }
+    Some(out)
+}
+
+/// Link the program as one module; `component` is what it exports to be
+/// made a component, whose imports are looked at after.
+fn link_module(
+    object: &Path,
+    runtime: &Path,
+    output: &Path,
+    program: &Program,
+    release: bool,
+    libs: &[String],
+    component: Option<&[String]>,
+) -> Result<(), String> {
     let mut cmd = crate::toolchain::wasm_ld()?;
-    cmd.args(["--gc-sections", "--fatal-warnings", "--stack-first", "--export=_start"]);
+    cmd.args(["--gc-sections", "--fatal-warnings", "--stack-first"]);
+    match component {
+        None => {
+            cmd.arg("--export=_start");
+        }
+        Some(all) => {
+            cmd.args(["--no-entry", "--allow-undefined"]).args(all.iter().map(|f| format!("--export={f}")));
+        }
+    }
     cmd.arg("-z").arg(format!("stack-size={WASI_STACK}"));
     cmd.args(exports(program).map(|f| format!("--export={f}")));
     if release {
         cmd.args(["-O2", "--strip-all"]);
     }
-    cmd.arg(object).arg(runtime).arg("-o").arg(output);
-    run(cmd)
+    // A program with tasks is rewritten, so that they can wait for each
+    // other.
+    let tasks = {
+        let made = std::fs::read(object).map_err(|e| format!("cannot read {}: {e}", object.display()))?;
+        made.windows(START.len()).any(|w| w == START.as_bytes())
+    };
+    if tasks {
+        cmd.args(crate::turns::EXPORTS.map(|f| format!("--export={f}")));
+    }
+    cmd.arg(object);
+    // C's library is there for what a program declares with `@Foreign`
+    // too.
+    let c = program.foreigns.iter().any(|f| !own(&f.symbol));
+    if !libs.is_empty() || c && crate::toolchain::current()?.wasi_link().is_ok() {
+        cmd.arg(at_end(object)?);
+        c_code(&mut cmd, runtime, libs)?;
+    }
+    cmd.arg(runtime).arg("-o").arg(output);
+    run(cmd)?;
+    if tasks {
+        let made = std::fs::read(output).map_err(|e| format!("cannot read {}: {e}", output.display()))?;
+        std::fs::write(output, crate::turns::rewrite(&made)?)
+            .map_err(|e| format!("cannot write {}: {e}", output.display()))?;
+    }
+    Ok(())
 }
 
-/// Run the linker.
+/// Whether the runtime has the function `symbol`, or an interface of
+/// another component.
+fn own(symbol: &str) -> bool {
+    symbol.contains('#')
+        || symbol.starts_with("dovy_")
+        || ["malloc", "calloc", "realloc", "free", "memcpy", "memmove", "memset", "memcmp", "strlen"].contains(&symbol)
+}
+
+/// What starts a task, by its name in the program's object.
+const START: &str = "dovy_rt_fiber_start";
+
+/// `wasi_c.c`, compiled beside the program's `object`.
+fn at_end(object: &Path) -> Result<std::path::PathBuf, String> {
+    let (source, out) = (object.with_file_name("wasi_c.c"), object.with_file_name("wasi_c.o"));
+    write(&source, include_str!("../../dovy_runtime_web/src/wasi_c.c"))?;
+    let mut cc = std::process::Command::new(crate::cimport::clang());
+    cc.args(crate::toolchain::current()?.target_flags()).args(["-c", "-O2"]).arg(&source).arg("-o").arg(&out);
+    run(cc)?;
+    Ok(out)
+}
+
+/// The C code the program uses, and C's library. The runtime comes first
+/// for what both have, such as `malloc`, so that there is one of each.
+fn c_code(cmd: &mut std::process::Command, runtime: &Path, libs: &[String]) -> Result<(), String> {
+    let c = crate::toolchain::current()?.wasi_link()?;
+    if crate::targets::web(crate::targets::current()) {
+        // C's own start and what it still holds of its output, for the
+        // loader. Naming the start keeps the linker from running it at
+        // each call of an export.
+        cmd.args(["--export=__wasm_call_ctors", "--export-if-defined=fflush"]);
+    }
+    cmd.args(libs.iter().filter(|l| !matches!(l.as_str(), "-lm" | "-lc" | "-lpthread" | "-ldl")));
+    cmd.arg(runtime).args(c);
+    Ok(())
+}
+
+/// Run the linker, or the C compiler for it.
 fn run(mut cmd: std::process::Command) -> Result<(), String> {
     let shown = format!("{cmd:?}");
-    let out = cmd.output().map_err(|e| format!("cannot run the WebAssembly linker: {e}"))?;
+    let out = cmd.output().map_err(|e| format!("cannot run {}: {e}", cmd.get_program().display()))?;
     if !out.status.success() {
         return Err(format!("linking failed\n  command: {shown}\n{}", String::from_utf8_lossy(&out.stderr)));
     }
@@ -94,8 +273,11 @@ fn exports(program: &Program) -> impl Iterator<Item = &str> {
 }
 
 /// The loader's module, for the program in `<file>.wasm` beside it.
-fn loader(file: &str) -> String {
-    include_str!("../../dovy_runtime_web/src/loader.js").replace("__DOVY_NAME__", &js_text(file))
+fn loader(file: &str, modules: &[String]) -> String {
+    let modules: Vec<String> = modules.iter().map(|m| format!("\"{}\"", js_text(m))).collect();
+    include_str!("../../dovy_runtime_web/src/loader.js")
+        .replace("__DOVY_NAME__", &js_text(file))
+        .replace("/* __DOVY_MODULES__ */", &modules.join(", "))
 }
 
 fn js_text(s: &str) -> String {
@@ -185,6 +367,10 @@ fn with_first_frame(page: &str, title: &str, inner: &str) -> String {
 fn declarations(program: &Program) -> String {
     let mut functions = String::new();
     for (name, p) in exports(program).zip(&program.prototypes) {
+        // What the loader itself calls.
+        if name.starts_with("dovy_") {
+            continue;
+        }
         let params: Vec<String> = p.params.iter().map(|(ty, n)| format!("{n}_: {}", ts_type(ty))).collect();
         functions.push_str(&format!("  {name}({}): {};\n", params.join(", "), ts_type(&p.ret)));
     }
@@ -210,7 +396,7 @@ mod tests {
 
     #[test]
     fn the_loader_names_the_program() {
-        let l = loader("my-app");
+        let l = loader("my-app", &[]);
         assert!(l.contains("const NAME = \"my-app\";"), "{}", &l[..200]);
         assert!(!l.contains("__DOVY_NAME__"));
         assert!(page("A < B & C", "my-app").contains("<title>A &lt; B &amp; C</title>"));

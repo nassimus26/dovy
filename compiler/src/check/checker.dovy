@@ -172,6 +172,8 @@ pub class Checker(pub cx: Collected) {
     // The entry points of the remote tasks made, for the manifest and
     // for `cluster.runTask` (`remoteDispatch`).
     pub var remoteEntries: List<RemoteTask> = []
+    // Those of `workers.Workers`, for `workers.runTask`.
+    pub var workerEntries: List<RemoteTask> = []
     // The incremental state, when a session checks (incremental.dovy).
     internal var incr: Incr? = null
     // The fields with a constraint (24.1), found when first asked for, how
@@ -7171,15 +7173,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             if not builtinArity(name, exprs, 1, 1, start, end) {
                 return errorExpr(start, end)
             }
-            var e = -1
-            if isNumberLiteral(exprs[0]) and target == CHAR {
-                e = expr(exprs[0], hintOf(INT))
-            } else if isNumberLiteral(exprs[0]) {
-                e = expr(exprs[0], hintOf(target))
-            } else {
-                e = expr(exprs[0], INFER)
-            }
-            return self.converted(name, target, e, start, end)
+            return self.convertNode(name, target, exprs[0], start, end)
         }
         let generated = source.kind == SOURCE_GENERATED
         let inPrelude = ck.cx.isPrelude(file)
@@ -7517,6 +7511,13 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             let target = primitive(tree.textOf(base))
             if target != null and target.kind == TypeKind.Int {
                 return self.intFitted(target, name, args, start, end)
+            }
+        }
+        // `c.Size(n)`: the conversion to a C number of the target (15.2).
+        if bk == Kind.PATH_EXPR and tree.textOf(base) == "c" and lookupLocal("c") < 0 and ck.cx.lookup(file, "c") == null {
+            let target = ck.cx.cTypeNamed(name)
+            if target.kind == TypeKind.Int or target.kind == TypeKind.Float {
+                return self.cConversion("c.$name", target, nameAt, tree.ends[nameN], args, start, end)
             }
         }
         let tp = self.typeParamBase(base)
@@ -8163,7 +8164,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 }
             }
         }
-        if (name == "run" or name == "spawn" or name == "parMap" or name == "race") and self.isClusterAdt(rt, "Cluster") and rtHas {
+        if (name == "run" or name == "spawn" or name == "parMap" or name == "race") and (self.isClusterAdt(rt, "Cluster") or self.isWorkers(rt)) and rtHas {
             let m = ck.cx.member(rtAdt, name)
             if m != null and m.kind == MEMBER_METHOD {
                 return self.remoteTask(recv, m.id, nameAt, args, start, end, expect)
@@ -10614,6 +10615,37 @@ extend BodyCk {
         let to = if target == INT then "i64" else shown
         let made = if n < 0 then -1 else self.preludeCall("__${if wrapping then "wrap" else "saturate"}_$to", [n], start, end)
         return if made < 0 then self.errorExpr(start, end) else made
+    }
+
+    // The conversion `name` (to `target`) of the expression `node` (2.2).
+    internal fun convertNode(name: String, target: Type, node: Int, start: Int, end: Int): Int {
+        var e = -1
+        if isNumberLiteral(node) and target == CHAR {
+            e = self.expr(node, hintOf(INT))
+        } else if isNumberLiteral(node) {
+            e = self.expr(node, hintOf(target))
+        } else {
+            e = self.expr(node, INFER)
+        }
+        return self.converted(name, target, e, start, end)
+    }
+
+    // `c.Size(n)`: the conversion to the C type `name`, which is `target`.
+    internal fun cConversion(name: String, target: Type, at: Int, atEnd: Int, args: List<Int>, start: Int, end: Int): Int {
+        if args.count == 1 and self.tree.child(args[0], Kind.NAME) < 0 {
+            let x = self.argExpr(args[0])
+            if x >= 0 {
+                return self.convertNode(name, target, x, start, end)
+            }
+        }
+        for g in args {
+            let x = self.argExpr(g)
+            if x >= 0 {
+                self.expr(x, INFER)
+            }
+        }
+        self.error(at, "`$name` takes 1 argument", atEnd, "write `$name(n)`")
+        return self.errorExpr(start, end)
     }
 
     // The conversion `name` (to `target`) of the checked `e` (2.2).

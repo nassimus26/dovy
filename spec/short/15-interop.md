@@ -15,7 +15,7 @@ One command adds a library, and one import uses it. Its types are known to the c
 | Rust | `dovy add --rust serde_json` | `import rust "serde_json"` |
 | Go | `dovy add --go PACKAGE` | `import go "net/url"` |
 
-Java libraries come later: `import java` is designed and not available yet.
+Java libraries are added the same way: `dovy add --java org.apache.pdfbox:pdfbox`, then `import java "org.apache.pdfbox"`.
 
 ## 15.2
 
@@ -87,7 +87,7 @@ Dovy reads the public API of the crate and gives you a normal package, with its 
 
 {example}
 
-This is designed and not available yet. The library will be compiled into your program, with no Java to install, or run in a JVM with `mode = "jvm"`. Its checked exceptions will become `Result` errors.
+You need no Java on your machine: `dovy` fetches what it uses. A release compiles the library into native code, with no JVM; `mode = "jvm"` ships a small Java runtime instead, for the few libraries that need one. A method's checked exceptions are `Result` errors, and a Dovy function goes where Java takes a functional interface.
 
 ## Exposing Dovy to Java
 
@@ -105,7 +105,7 @@ A project with `[lib] type = "java"` gives a jar that Java and Kotlin use like a
 
 ## 15.7
 
-Dovy also compiles to WebAssembly, for a server or for a browser. In a browser, the `browser` package reaches the page, and JavaScript can call your functions. See [chapter 23](23-targets-and-execution.md).
+Dovy also compiles to WebAssembly, for a server or for a browser. In a browser, the `dom` package reaches the page, `import js "chart.js"` uses a JavaScript package, and JavaScript can call your functions. See [chapter 23](23-targets-and-execution.md).
 
 ## 15.8
 

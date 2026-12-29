@@ -32,19 +32,33 @@ extern crate alloc;
 mod blocks;
 #[cfg(any(target_arch = "arm", target_arch = "riscv32"))]
 mod brief;
+#[cfg(target_os = "wasi")]
+mod component;
+#[cfg(all(target_arch = "wasm32", feature = "crypto"))]
+#[path = "../../dovy_runtime/src/crypto.rs"]
+#[allow(dead_code)]
+mod crypto;
 mod fail;
 mod fiber;
+#[cfg(all(target_arch = "wasm32", feature = "crypto"))]
+mod fs;
 #[path = "../../dovy_runtime/src/half.rs"]
 mod half;
 mod heap;
 #[cfg_attr(any(target_arch = "arm", target_arch = "riscv32"), path = "board.rs")]
 mod host;
 mod rc;
+#[cfg(target_arch = "wasm32")]
+mod rust;
 #[path = "../../dovy_runtime/src/search.rs"]
 mod search;
+#[cfg(target_os = "wasi")]
+mod sockets;
 mod text;
 #[cfg(target_os = "wasi")]
 mod wasi;
+#[cfg(target_os = "wasi")]
+mod wit;
 
 #[cfg(target_arch = "wasm32")]
 use heap as blocks;
@@ -112,7 +126,9 @@ pub extern "C" fn dovy_web_init() {
 pub extern "C" fn dovy_rt_main_end() {}
 
 #[unsafe(no_mangle)]
-pub extern "C" fn dovy_rt_effect_new() {}
+pub extern "C" fn dovy_rt_effect_new() {
+    rc::close_waiting();
+}
 
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_set_exit_status(code: i64) {
@@ -935,7 +951,9 @@ pub extern "C" fn dovy_rt_stripe() -> i64 {
 pub extern "C" fn dovy_rt_ffi_call(thunk: W, data: W) {
     // SAFETY: the compiler passes a function of the call's slots.
     let thunk: extern "C" fn(W) = unsafe { core::mem::transmute(thunk as usize) };
-    thunk(data)
+    fiber::in_c(true);
+    thunk(data);
+    fiber::in_c(false);
 }
 
 /// The page calls a Dovy function: it runs as the fiber the loader made
@@ -1161,6 +1179,12 @@ pub extern "C" fn dovy_rt_fs(out: W, op: i64, a: W, b: W) {
             let mut bytes = [0u8; 8];
             host::random(&mut bytes);
             return number(out, u64::from_le_bytes(bytes) >> 1, false);
+        }
+        #[cfg(all(target_arch = "wasm32", feature = "crypto"))]
+        short if crypto::owns(short) => {
+            let done = fs::run(short, Str::at(a).bytes(), Str::at(b).bytes());
+            f.fs_status = done.status;
+            return new_str(out, done.len(), |to| to.copy_from_slice(done.bytes()));
         }
         #[cfg(target_os = "wasi")]
         short => match wasi::run(short, Str::at(a).bytes(), Str::at(b).bytes(), op / 1000 & 1 == 0) {

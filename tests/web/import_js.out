@@ -1,0 +1,20 @@
+2.78 3 cm [1, 2, 3]
+box
+boxes!
+6.5
+2199023255552
+box [1, 2] true
+[2, 4] true
+case
+[3, 3] [] 3
+[case, cube] 8 true true
+8 abab a|b|c
+a0,b1
+2 sides
+9
+a
+Error: too late
+`shapes.wrong` is a string, and its declaration says a number
+`shapes.broken` threw TypeError: broken
+1.2 42 a-1-true
+6

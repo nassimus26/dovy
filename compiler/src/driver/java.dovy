@@ -1486,9 +1486,12 @@ internal fun jdkTool(bin: String, name: String): String {
     return joinPath(bin, if WINDOWS then "$name.exe" else name)
 }
 
+fun pomDescription(unit: BuildUnit): String =
+    if unit.javaAbout.0 != "" then unit.javaAbout.0 else "The Dovy library ${unit.name}, called through ${if unit.javaJni != "" then "JNI" else "the Foreign Function and Memory API"}."
+
 // The `pom.xml` of the jar.
 fun pomOf(unit: BuildUnit): String =
-    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<project xmlns=\"http://maven.apache.org/POM/4.0.0\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xsi:schemaLocation=\"http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd\">\n  <modelVersion>4.0.0</modelVersion>\n  <groupId>${unit.javaGroup}</groupId>\n  <artifactId>${unit.javaArtifact}</artifactId>\n  <version>${unit.javaVersion}</version>\n  <packaging>jar</packaging>\n  <name>${unit.name}</name>\n  <description>The Dovy library ${unit.name}, called through ${if unit.javaJni != "" then "JNI" else "the Foreign Function and Memory API"}.</description>\n  <properties>\n    <maven.compiler.release>${unit.javaRelease}</maven.compiler.release>\n  </properties>\n</project>\n"
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<project xmlns=\"http://maven.apache.org/POM/4.0.0\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xsi:schemaLocation=\"http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd\">\n  <modelVersion>4.0.0</modelVersion>\n  <groupId>${unit.javaGroup}</groupId>\n  <artifactId>${unit.javaArtifact}</artifactId>\n  <version>${unit.javaVersion}</version>\n  <packaging>jar</packaging>\n  <name>${unit.name}</name>\n  <description>${pomDescription(unit)}</description>\n${unit.javaAbout.1}  <properties>\n    <maven.compiler.release>${unit.javaRelease}</maven.compiler.release>\n  </properties>\n</project>\n"
 
 internal fun writeAll(path: String, text: String): Result<Unit, String> {
     let dir = parentOf(path) ?? "."

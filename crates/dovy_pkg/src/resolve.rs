@@ -822,10 +822,23 @@ fn lexical(path: &Path) -> Vec<std::path::Component<'_>> {
     out
 }
 
+/// `path` without the `\\?\` that Windows writes before a path it has
+/// resolved: `\\?\D:\app` and `D:\app` are the same folder.
+fn plain(path: &Path) -> std::borrow::Cow<'_, Path> {
+    #[cfg(windows)]
+    if let Some(rest) = path.to_str().and_then(|p| p.strip_prefix(r"\\?\"))
+        && rest.as_bytes().get(1) == Some(&b':')
+    {
+        return Path::new(rest).into();
+    }
+    path.into()
+}
+
 /// `to` as a path from the directory `from`, with `/` between its parts
 /// (`../utils`), worked out without reading the disk; as it is when the
 /// two share no root.
 pub fn relative_path(from: &Path, to: &Path) -> String {
+    let (from, to) = (&*plain(from), &*plain(to));
     let (a, b) = (lexical(from), lexical(to));
     let common = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
     if common == 0 || from.is_absolute() != to.is_absolute() {
@@ -965,4 +978,17 @@ fn dependency_cycle(packages: &[Package]) -> Option<Vec<String>> {
             )
             .collect(),
     )
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    #[test]
+    fn a_resolved_path_is_the_same_folder() {
+        let rel = |a: &str, b: &str| relative_path(Path::new(a), Path::new(b));
+        assert_eq!(rel(r"D:\ws", r"\\?\D:\ws\db\sql"), "db/sql");
+        assert_eq!(rel(r"\\?\D:\ws", r"\\?\D:\ws\db\app\../sql"), "db/sql");
+        assert_eq!(rel(r"C:\ws", r"D:\ws"), r"D:\ws");
+    }
 }

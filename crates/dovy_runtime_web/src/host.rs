@@ -29,15 +29,17 @@ mod system {
         crate::wasi::clock(0) as i64
     }
 
-    /// WASI has no way to leave a call and come back to it.
-    pub fn can_park() -> bool {
-        false
+    /// WASI has no way to leave a call and come back to it, but the
+    /// functions of a program with tasks are made to.
+    pub use crate::wasi::{alarm, can_park, forget, start, turn, wait_host};
+
+    pub fn park(_: usize) {
+        crate::wasi::park()
     }
 
-    pub fn park(_: usize) {}
-    pub fn wake(_: usize, _: bool) {}
-    pub fn start(_: usize) {}
-    pub fn alarm(_: Option<u64>) {}
+    pub fn wake(fiber: usize, _: bool) {
+        crate::wasi::wake(fiber)
+    }
 }
 
 #[cfg(not(target_os = "wasi"))]

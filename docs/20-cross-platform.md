@@ -21,6 +21,8 @@ This guide covers the targets, building for another platform, what the language 
 | `riscv32imac-none` | RISC-V microcontrollers such as SiFive's FE310 | 🔄 Runs in QEMU, from a `dovy` built with its runtime |
 | `riscv32imc-none` | The ESP32-C3, with no operating system | 🔄 Runs in its maker's version of QEMU, from a `dovy` built with its runtime |
 
+`crypto` works on both WebAssembly targets, and TLS under WASI, where a program has sockets. A program that uses either grows by about 330 KB compressed.
+
 ## Building for another platform
 
 ```text

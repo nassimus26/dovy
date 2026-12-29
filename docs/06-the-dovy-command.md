@@ -187,6 +187,8 @@ Dependencies are packages of the registry, Git repositories with semver tags, or
 | Command | What it does |
 |---|---|
 | `dovy add postgres` | Adds the newest version of a registry package (`dovy search <words>` finds them) |
+| `dovy add --js chart.js` | Adds a package of npm for a page, for `import js` ([15](15-interoperability.md#calling-javascript)) |
+| `dovy add --java org.apache.pdfbox:pdfbox` | Adds a Java library, for `import java` ([15](15-interoperability.md#calling-java)) |
 | `dovy add github.com/acme/orm@0.9` | Adds a dependency (`--path ../lib` for a local one, `--dev` for tests only, `--optional` for one a feature enables) |
 | `dovy remove orm` | Removes a dependency |
 | `dovy update [names]` | Moves to the newest versions the requirements allow |
@@ -285,7 +287,7 @@ dev = "run --watch"
 | `[workspace]` | Several projects built together, with one `dovy.lock` at the workspace's root (a package that several members use is locked at one version for all of them) and one build cache; `[workspace.groups]` names sets of members |
 | `[c-dependencies]` | C and C++ libraries from vcpkg, Conan, Git or the system |
 | `[python-dependencies]`, `[python]` | PyPI packages, and the pinned Python they run on |
-| `[java-dependencies]` | Maven packages |
+| `[java-dependencies]`, `[java]` | Java libraries from Maven, and how a release runs them: `mode = "native"`, the default, or `"jvm"` |
 
 Code reads the features of the build at compile time, with `Feature.enabled(name)`, and the target with `Target.os()` and `Target.arch()`: in a constant, in `@Component(when = ...)`, or in the condition of a `comptime if`, which compiles only the branch the build takes. `dovy build --features search` turns a feature on; `--no-default-features` leaves out the `default` list.
 

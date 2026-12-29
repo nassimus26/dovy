@@ -1,0 +1,21 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+import workers
+
+class Counter {
+    pub var n: Int = 0
+}
+
+fun main() {
+    use pool = workers.Workers(2)
+    let counter = Counter()
+    var total = 0
+    _ = pool.run { counter.n }
+    _ = pool.run { total + 1 }
+    _ = pool.run { Counter() }
+    _ = pool.parMap([1, 2]) { 3 }
+    let work = { -> 5 }
+    _ = pool.run(work)
+    total += 1
+}

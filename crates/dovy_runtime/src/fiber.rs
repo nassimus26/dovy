@@ -2586,7 +2586,7 @@ pub(crate) fn ffi_enter(size: usize) -> Option<*mut u8> {
         if (*w).ffi_stack.is_null() {
             (*w).ffi_stack = c_stack_top(w, size);
         }
-        Some((*w).ffi_stack)
+        (!(*w).ffi_stack.is_null()).then_some((*w).ffi_stack)
     }
 }
 
@@ -2600,11 +2600,20 @@ pub(crate) fn ffi_enter(size: usize) -> Option<*mut u8> {
 /// a thread the runtime did not start, in a simulation, or without the
 /// check, it is a stack made for the purpose.
 ///
+/// On Windows it is the same: what is left of a carrier's own stack, right
+/// under the frame its own fiber parked in, whose words say what the stack
+/// is ([`saved_limits`]). On any other thread it is null: the call runs on
+/// the fiber's stack.
+///
 /// # Safety
 /// `w` is this thread's worker, running a fiber with a stack of its own.
 unsafe fn c_stack_top(w: *mut Worker, size: usize) -> *mut u8 {
     /// Left free under the frames a carrier's own fiber parked in.
     const UNDER_OWN: usize = 64 << 10;
+    if cfg!(windows) {
+        // SAFETY: guaranteed by the caller.
+        return unsafe { if (*w).own_stack { (*w).base.sp } else { null_mut() } };
+    }
     // SAFETY: guaranteed by the caller.
     unsafe {
         if CHECKED && (*w).own_stack {
@@ -6531,6 +6540,11 @@ mod windows_stack {
         }
     }
 
+    /// Those words in the frame at `sp` of a parked fiber.
+    pub(crate) fn saved_limits(sp: *mut u8) -> *mut usize {
+        sp.cast::<usize>().wrapping_add(20)
+    }
+
     /// The limit of a stack nothing runs on: what the last fiber on it left
     /// (`keep_limit`), or that of a stack no fiber has used. An idle
     /// fiber's stack, which is not `STACK_SIZE` long, has all its memory.
@@ -6553,6 +6567,9 @@ mod windows_stack {
         unsafe { top.sub(16).cast::<usize>().write(super::arch::limit()) };
     }
 }
+
+#[cfg(windows)]
+pub(crate) use windows_stack::saved_limits;
 
 use arch::{FIBER_SLOT, FRAME_WORDS, RETURN_SLOT, stack_limits, start, switch};
 

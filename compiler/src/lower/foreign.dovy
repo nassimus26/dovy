@@ -18,7 +18,7 @@ import check.{Expr, E_LIT, L_STR}
 import hir.{AdtKind, FuncDef}
 import types.{Type, TypeKind, intBits, intSigned, STR, F32}
 import mir.{Abi, BinOp, Block, CEnum, CField, CPrototype, CStruct, CStructDecl, CType, Callee, Const, Export, Foreign, Function, Layout, Loc, MTy, Named, NamedValue, Num, Operand, Place, Rvalue, RuntimeFn, Statement, Stmt, Terminator}
-import mir.{localPlace, runtimeSymbol, hexOf, showTy, STRING_LAYOUT}
+import mir.{localPlace, runtimeSymbol, hexOf, textOf, showTy, STRING_LAYOUT}
 
 internal const WORK_FFI_THUNK: Int = 12
 internal const WORK_CALLBACK: Int = 13
@@ -30,6 +30,53 @@ const SLOT: Int = 8
 
 // What a slot is given, and the type it is given as.
 value SlotArg(op: Operand, ty: MTy)
+
+// A scalar of a `@Layout(C)` value: its place in Dovy's and in C's.
+internal value Move(dovy: Int, c: Int, ty: MTy)
+
+// How C lays out a type where an address has 32 bits: its size, its
+// alignment and its scalars.
+value CShape(size: Int, align: Int, moves: List<Move>) {
+    internal fun holdsAddress(): Bool = moves.any { it.ty == MTy.Ptr }
+}
+
+// A `@Layout(C)` value with a pointer, where an address has 32 bits:
+// Dovy's layout of it and C's.
+internal value Narrow(dovy: Int, c: Int, moves: List<Move>)
+
+// The number of an aggregate's layout, or -1.
+fun aggOf(m: MTy): Int = match m {
+    MTy.Agg(l) -> l
+    else       -> -1
+}
+
+// The same place, `by` bytes further, of the type `ty`.
+fun partAt(p: Place, by: Int, ty: MTy): Place = Place(p.deref, p.local, p.offset + by, ty)
+
+// Write the value at `dovy` as C keeps it, at `c`: of each address, its
+// low 4 bytes (`to_c`).
+fun toC(moves: List<Move>, c: Place, dovy: Place): List<Stmt> {
+    var out: List<Stmt> = []
+    for x in moves {
+        let t = if x.ty == MTy.Ptr then MTy.I32 else x.ty
+        out.add(Stmt.Assign(partAt(c, x.c, t), Rvalue.Use(Operand.Copy(partAt(dovy, x.dovy, t)))))
+    }
+    return out
+}
+
+// Read C's value at `c` into `dovy`: an address is 4 bytes and 4 zeros
+// (`from_c`).
+fun fromC(moves: List<Move>, dovy: Place, c: Place): List<Stmt> {
+    var out: List<Stmt> = []
+    for x in moves {
+        let t = if x.ty == MTy.Ptr then MTy.I32 else x.ty
+        out.add(Stmt.Assign(partAt(dovy, x.dovy, t), Rvalue.Use(Operand.Copy(partAt(c, x.c, t)))))
+        if x.ty == MTy.Ptr {
+            out.add(Stmt.Assign(partAt(dovy, x.dovy + 4, t), Rvalue.Use(intOp(0, t))))
+        }
+    }
+    return out
+}
 
 // Whether C extends a narrow integer of `ty` as signed.
 fun signedInt(ty: Type): Bool = ty.kind == TypeKind.Int and intSigned(ty.id)
@@ -112,6 +159,96 @@ extend Lower {
         } else {
             program.cEnums.insert(at, e)
         }
+    }
+
+    // The type C sees for `ty`: another than `cMty` gives only for a
+    // `@Layout(C)` value with a pointer where an address has 32 bits,
+    // whose fields C keeps in 4 bytes and Dovy in 8 (`c_side`).
+    fun cSide(ty: Type): MTy? {
+        let m = self.cMty(ty) ?? return null
+        let lay = aggOf(m)
+        if lay < 0 or not cx.wordIs32() or cx.cEnumInt(adtOf(ty)) >= 0 {
+            return m
+        }
+        for n in narrow {
+            if n.dovy == lay {
+                return MTy.Agg(n.c)
+            }
+        }
+        let shape = self.cShape(ty)
+        if not shape.holdsAddress() {
+            return m
+        }
+        let s = CStruct(program.layouts.count)
+        for x in shape.moves {
+            s.fields.add(CField(x.c, if x.ty == MTy.Ptr then MTy.I32 else x.ty))
+        }
+        program.layouts.add(Layout(hexOf("<${textOf(program.layouts[lay].name)} in C>"), shape.size, shape.align, false))
+        program.cStructs.add(s)
+        narrow.add(Narrow(lay, s.layout, shape.moves))
+        return MTy.Agg(s.layout)
+    }
+
+    // The type Dovy keeps a value of the C type `m` in.
+    fun dovySide(m: MTy): MTy {
+        let n = self.narrowed(m)
+        return if n != null then MTy.Agg(n.dovy) else m
+    }
+
+    // The value C lays out as `m`, when Dovy does it in another way.
+    fun narrowed(m: MTy): Narrow? {
+        let lay = aggOf(m)
+        for n in narrow {
+            if n.c == lay {
+                return n
+            }
+        }
+        return null
+    }
+
+    // Whether C can hold a value of `ty`: a scalar, an address, or a
+    // `@Layout(C)` value or enum.
+    fun crosses(ty: Type): Bool {
+        let m = mty(ty) ?? return true
+        let a = adtOf(if m == MTy.Ptr then tys.inner(ty) ?? ty else ty)
+        if m == MTy.Ptr {
+            return a >= 0 and (a == ptr or a == cstr or a == cfn)
+        }
+        return not isAgg(m) or a >= 0 and (cx.cEnumInt(a) >= 0 or self.isCStruct(a))
+    }
+
+    fun isCStruct(a: Int): Bool = cx.layoutC(a) and hir.adts[a].kind == AdtKind.Value
+
+    // How C lays out `ty` where an address has 32 bits (`c_shape`).
+    fun cShape(ty: Type): CShape {
+        let m = mty(ty) ?? return CShape(0, 1, [])
+        let a = adtOf(ty)
+        if not isAgg(m) or a >= 0 and cx.cEnumInt(a) >= 0 {
+            let t = if isAgg(m) then tagMty(a) else m
+            let size = if t == MTy.Ptr then 4 else program.sizeOf(t)
+            return CShape(size, size, [Move(0, 0, t)])
+        }
+        if a < 0 or not self.isCStruct(a) {
+            let whole = program.layouts[aggOf(m)]
+            return CShape(whole.size, whole.align, [])
+        }
+        var size = 0
+        var align = 1
+        var moves: List<Move> = []
+        let offsets = adt(ty).offsets
+        for fi in 0..<offsets.count {
+            if offsets[fi] < 0 {
+                continue
+            }
+            let inner = self.cShape(fieldTy(ty, fi))
+            size = (size + inner.align - 1) / inner.align * inner.align
+            for x in inner.moves {
+                moves.add(Move(offsets[fi] + x.dovy, size + x.c, x.ty))
+            }
+            size += inner.size
+            align = max(align, inner.align)
+        }
+        return CShape((size + align - 1) / align * align, align, moves)
     }
 
     // Each scalar of the `@Layout(C)` value type `ty`, by its offset.
@@ -199,13 +336,13 @@ extend Lower {
         let pos = loc(funcFile(f), funcStart(f))
         let func = Function(hexOf("C calls ${def.name}"), hexOf(self.callbackSymbol(f)))
         for p in def.params {
-            let m = self.cMty(p.ty)
+            let m = self.cSide(p.ty)
             if m != null {
                 func.params.add(func.locals.count)
                 func.locals.add(m)
             }
         }
-        let ret = self.cMty(def.ret)
+        let ret = self.cSide(def.ret)
         var dest: Place? = null
         if ret != null {
             func.locals.add(ret)
@@ -221,16 +358,38 @@ extend Lower {
         let pack = localPlace(func.locals.count - 1, MTy.Agg(entry.layout))
         // A `@Layout(C)` value goes by address, to Dovy and into a slot.
         var args: List<Operand> = []
-        for p in func.params {
+        let first = Block(null, pos)
+        for p0 in func.params {
+            var p = p0
+            // What C lays out in another way, as Dovy does.
+            let n = self.narrowed(func.locals[p])
+            if n != null {
+                p = func.locals.count
+                func.locals.add(MTy.Agg(n.dovy))
+                for s in fromC(n.moves, localPlace(p, MTy.Agg(n.dovy)), localPlace(p0, MTy.Agg(n.c))) {
+                    first.stmts.add(Statement(s, pos, null))
+                }
+            }
             let ty = func.locals[p]
             args.add(if isAgg(ty) then Operand.Addr(localPlace(p, ty)) else Operand.Copy(localPlace(p, ty)))
         }
-        let first = Block(null, pos)
+        var back: List<Statement> = []
+        let result = dest
+        let rn = if result != null then self.narrowed(result.ty) else null
+        if result != null and rn != null {
+            func.locals.add(MTy.Agg(rn.dovy))
+            let d = localPlace(func.locals.count - 1, MTy.Agg(rn.dovy))
+            for s in toC(rn.moves, result, d) {
+                back.add(Statement(s, pos, null))
+            }
+            dest = d
+        }
         first.stmts.add(Statement(Stmt.Call(localPlace(on, MTy.I8), Callee.Runtime(runtimeSymbol(RuntimeFn.CallbackEnter)), []), pos, null))
         first.term = Terminator.Branch(Operand.Copy(localPlace(on, MTy.I8)), 1, 3)
         let direct = Block(null, pos)
         direct.stmts.add(Statement(Stmt.Call(dest, Callee.Func(target), args), pos, 2))
         direct.stmts.add(Statement(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.CallbackLeave)), []), pos, null))
+        direct.stmts.addAll(back)
         direct.term = Terminator.Return
         let failed = Block(null, pos)
         failed.stmts.add(Statement(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.CallbackFailed)), [Operand.Copy(localPlace(exn, MTy.Ptr))]), pos, null))
@@ -253,6 +412,7 @@ extend Lower {
         if given != null and not isAgg(given.ty) {
             visit.stmts.add(Statement(Stmt.Assign(given, Rvalue.Use(Operand.Copy(pack.field(last, given.ty)))), pos, null))
         }
+        visit.stmts.addAll(back)
         visit.term = Terminator.Return
         func.blocks = [first, direct, failed, visit]
         func.loc = pos
@@ -321,7 +481,7 @@ extend Lower {
     fun cTypes(tys: List<Type>): List<CType> {
         var out: List<CType> = []
         for t in tys {
-            let m = self.cMty(t)
+            let m = self.cSide(t)
             if m != null {
                 out.add(CType(m, signedInt(t)))
             }
@@ -344,7 +504,7 @@ extend Lower {
         }
         let c = Foreign(hexOf(symbol))
         c.params = self.cTypes(tys)
-        let rm = self.cMty(def.ret)
+        let rm = self.cSide(def.ret)
         if rm != null {
             c.ret = CType(rm, signedInt(def.ret))
         }
@@ -386,7 +546,7 @@ extend Lower {
         let c = Foreign(hexOf("<C function pointer ${program.foreigns.count}>"))
         c.params = self.cTypes(tys.paramsOf(fty))
         let ret = tys.resultOf(fty) ?? fail("lowering: a C function pointer of what is not a function type")
-        let rm = self.cMty(ret)
+        let rm = self.cSide(ret)
         if rm != null {
             c.ret = CType(rm, signedInt(ret))
         }
@@ -469,7 +629,17 @@ extend Lower {
             let lty = if isAgg(ty) then MTy.Ptr else ty
             func.locals.add(lty)
             body.stmts.add(Statement(Stmt.Assign(localPlace(local, lty), Rvalue.Use(Operand.Copy(Place(true, 0, (first + i) * SLOT, lty)))), pos, null))
-            args.add(bySlot(local, ty))
+            let n = self.narrowed(ty)
+            if n != null {
+                let copy = localPlace(func.locals.count, ty)
+                func.locals.add(ty)
+                for s in toC(n.moves, copy, Place(true, local, 0, ty)) {
+                    body.stmts.add(Statement(s, pos, null))
+                }
+                args.add(Operand.Addr(copy))
+            } else {
+                args.add(bySlot(local, ty))
+            }
             i += 1
         }
         let last = (first + c.params.count) * SLOT
@@ -487,8 +657,18 @@ extend Lower {
                 ret = localPlace(local, cr.ty)
             }
         }
-        body.stmts.add(Statement(Stmt.Call(ret, callee, args), pos, null))
         let given = ret
+        let rn = if given != null then self.narrowed(given.ty) else null
+        if given != null and rn != null {
+            let copy = localPlace(func.locals.count, given.ty)
+            func.locals.add(given.ty)
+            body.stmts.add(Statement(Stmt.Call(copy, callee, args), pos, null))
+            for s in fromC(rn.moves, given, copy) {
+                body.stmts.add(Statement(s, pos, null))
+            }
+        } else {
+            body.stmts.add(Statement(Stmt.Call(ret, callee, args), pos, null))
+        }
         if given != null and not isAgg(given.ty) {
             body.stmts.add(Statement(Stmt.Assign(Place(true, 0, last, given.ty), Rvalue.Use(Operand.Copy(given))), pos, null))
         }
@@ -648,7 +828,10 @@ extend FnLower {
     }
 
     // An argument as its slot holds it: a `@Layout(C)` value by address.
-    fun slotArg(v: Val, m: MTy): SlotArg = if isAgg(m) then SlotArg(Operand.Addr(mem(v, m)), MTy.Ptr) else SlotArg(op(v, m), m)
+    fun slotArg(v: Val, m0: MTy): SlotArg {
+        let m = l.dovySide(m0)
+        return if isAgg(m) then SlotArg(Operand.Addr(mem(v, m)), MTy.Ptr) else SlotArg(op(v, m), m)
+    }
 
     // Before the call: where a `@Layout(C)` result goes, its address in
     // the result slot.
@@ -656,7 +839,7 @@ extend FnLower {
         if ret == null or not isAgg(ret) {
             return null
         }
-        let t = temp(ret)
+        let t = temp(l.dovySide(ret))
         assign(pack.field(offset, MTy.Ptr), Rvalue.Use(Operand.Addr(t)))
         return t
     }
@@ -828,9 +1011,27 @@ extend FnLower {
         let ptr = Operand.Copy(localPlace(me, MTy.Ptr))
         let short = shortName(name)
         var result = Val.None
+        let moves = self.cMoves()
         if short == "address" or short == "cast" or short == "bytes" {
             let rt = func.ret ?? fail("lowering: `$short` gives a value")
             result = Val.Op(compute(rt, Rvalue.Use(ptr)))
+        } else if short == "read" and moves.count > 0 {
+            let rt = func.ret ?? fail("lowering: `read` gives a value")
+            let to = if isAgg(rt) then temp(rt) else self.wordCell()
+            for s in fromC(moves, to, Place(true, me, 0, rt)) {
+                push(s)
+            }
+            result = if isAgg(rt) then Val.Mem(to) else Val.Op(Operand.Copy(to.field(0, rt)))
+        } else if short == "write" and moves.count > 0 {
+            let value = self.cParam(0)
+            var from = value
+            if not isAgg(value.ty) {
+                from = self.wordCell()
+                assign(from.field(0, value.ty), Rvalue.Use(Operand.Copy(value)))
+            }
+            for s in toC(moves, Place(true, me, 0, value.ty), from) {
+                push(s)
+            }
         } else if short == "read" {
             let rt = func.ret ?? fail("lowering: `read` gives a value")
             let at0 = Place(true, me, 0, rt)
@@ -850,7 +1051,7 @@ extend FnLower {
             if args.count > 0 {
                 let m = l.mty(args[0])
                 if m != null {
-                    size = l.program.sizeOf(m)
+                    size = if l.cx.wordIs32() and l.crosses(args[0]) then max(l.cShape(args[0]).size, 1) else l.program.sizeOf(m)
                 }
             }
             // Unchecked, as everything about a raw pointer is: an address
@@ -870,6 +1071,23 @@ extend FnLower {
             store(localPlace(r, rt), result)
         }
         term(Terminator.Return)
+    }
+
+    // How C lays out what this member of `Ptr<T>` reads or writes, when it
+    // is not as Dovy does; else nothing (`c_moves`).
+    fun cMoves(): List<Move> {
+        let args = l.tys.argsOf(localTys[body.params[0]])
+        if not l.cx.wordIs32() or args.count == 0 or not l.crosses(args[0]) {
+            return []
+        }
+        let shape = l.cShape(args[0])
+        return if shape.holdsAddress() then shape.moves else []
+    }
+
+    // A cell of 8 bytes, which holds an address.
+    fun wordCell(): Place {
+        l.program.layouts.add(Layout(hexOf("<an address>"), SLOT, SLOT, false))
+        return temp(MTy.Agg(l.program.layouts.count - 1))
     }
 
     // The parameter after `self` numbered `i`.

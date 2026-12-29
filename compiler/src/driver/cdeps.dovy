@@ -30,7 +30,7 @@ internal class CDep(pub key: String, pub kind: String) {
     pub var selectValue: String = ""
     // For `url`: the checksum required, 64 lowercase hexadecimal digits.
     pub var sha256: String? = null
-    // `cmake`, `meson`, `make` or `configure`, when given.
+    // `cmake`, `meson`, `make`, `configure` or `none`, when given.
     pub var build: String? = null
     // Build options by name, booleans as `ON` and `OFF`.
     pub var options: List<(String, String)> = []
@@ -156,8 +156,11 @@ internal fun parseCDep(key: String, value: JsonValue): Result<CDep, String> {
         return Err("$ctx: `sha256` is for an archive given by `url`")
     }
     let build = strField(t, "build", ctx)?
-    if build != null and not ["cmake", "meson", "make", "configure"].contains(build) {
-        return Err("$ctx: `build` is `cmake`, `meson`, `make` or `configure`, not `$build`")
+    if build != null and not ["cmake", "meson", "make", "configure", "none"].contains(build) {
+        return Err("$ctx: `build` is `cmake`, `meson`, `make`, `configure` or `none`, not `$build`")
+    }
+    if build == "none" and d.sha256 == null {
+        return Err("$ctx: `build = \"none\"` is for an archive of a built library, given by `url` and its `sha256`")
     }
     d.build = build
     let options = memberOf(t, "options")
@@ -288,9 +291,11 @@ internal fun cLibrariesLocked(
     libs.cflags = prepended(built.cflags, libs.cflags)
     libs.link = prepended(built.link, libs.link)
     var pinned = built.lock
-    if leftOut.count > 0 {
+    // Kept too: those of the libraries for other targets.
+    let elsewhere = declared.filter { not it.forTarget(target) }.map { it.key }
+    if leftOut.count > 0 or elsewhere.count > 0 {
         for f in parseForeign(old)? {
-            if f.kind == "c" and leftOut.contains(f.name) and not pinned.any(
+            if f.kind == "c" and (leftOut.contains(f.name) or elsewhere.contains(f.name)) and not pinned.any(
                 { b -> b.name == f.name },
             ) {
                 pinned.add(f)

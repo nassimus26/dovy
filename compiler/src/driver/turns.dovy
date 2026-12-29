@@ -1,0 +1,1488 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Tasks that take turns under WASI (chapter 23.5), as crates/dovy_cli/src/
+// turns.rs does it, which says how: the linked program is rewritten, so that
+// a function that may wait can be left in the middle and entered again
+// there. Both write the same bytes.
+
+const TURNS_LEAVE: String = "dovy_wasi_leave"
+const TURNS_RESUME: String = "dovy_wasi_resume"
+// What C has run as the program ends, inside of which nothing waits.
+const TURNS_END: String = "dovy_wasi_end"
+
+// Ends the program: the stack is used up.
+const TURNS_OVERFLOW: String = "dovy_wasi_overflow"
+
+// The most that a fiber's stack has: what `main` has (`web.dovy`).
+const TURNS_STACK: Int = 8388608
+
+// The runtime's functions whose bodies are written here.
+fun turnsHelpers(): List<String> = [TURNS_LEAVE, "dovy_wasi_turns", "dovy_wasi_state", "dovy_wasi_frames", "dovy_wasi_stack"]
+
+// What the linker is asked to export for it, which goes again.
+internal fun turnsExports(): List<String> = [TURNS_LEAVE, TURNS_RESUME, TURNS_END, TURNS_OVERFLOW, "dovy_wasi_turns", "dovy_wasi_state", "dovy_wasi_frames", "dovy_wasi_stack", "__stack_pointer"]
+
+const T_I32: Int = 0x7f
+const T_I64: Int = 0x7e
+const T_F32: Int = 0x7d
+const T_F64: Int = 0x7c
+const T_V128: Int = 0x7b
+const T_FUNCREF: Int = 0x70
+
+const OP_BLOCK: Int = 0x02
+const OP_LOOP: Int = 0x03
+const OP_IF: Int = 0x04
+const OP_ELSE: Int = 0x05
+const OP_END: Int = 0x0b
+const OP_BR: Int = 0x0c
+const OP_BR_IF: Int = 0x0d
+const OP_BR_TABLE: Int = 0x0e
+const OP_RETURN: Int = 0x0f
+const OP_CALL: Int = 0x10
+const OP_CALL_INDIRECT: Int = 0x11
+const OP_REF_FUNC: Int = 0xd2
+
+fun turnsWrong(what: String): String = "the linked program has $what, which `dovy` cannot rewrite for tasks that wait"
+
+const TURNS_CUT: String = "an end in the middle"
+const TURNS_UNKNOWN: String = "an instruction it does not know"
+
+// Reads a module's bytes, from `at` to before `to`. What is wrong is kept in
+// `failed`, and the bytes after it are zeros.
+class WasmBytes(b: List<u8>, internal var at: Int, internal let to: Int) {
+    internal var failed: String = ""
+
+    internal fun byte(): Int {
+        if at >= to {
+            failed = TURNS_CUT
+            return 0
+        }
+        at += 1
+        return Int(b[at - 1])
+    }
+
+    internal fun number(): Int {
+        var v = 0
+        var shift = 0
+        while true {
+            let c = byte()
+            v = v | ((c & 127) << shift)
+            shift += 7
+            if c & 128 == 0 {
+                return v & 0xffffffff
+            }
+        }
+        return v
+    }
+
+    internal fun signed(): Int {
+        var v = 0
+        var shift = 0
+        while true {
+            let c = byte()
+            if shift < 63 {
+                v = v | ((c & 127) << shift)
+            } else {
+                v = v | (c << 63)
+            }
+            shift += 7
+            if c & 128 == 0 {
+                if shift < 64 and c & 64 != 0 {
+                    v = v | (-1 << shift)
+                }
+                return v
+            }
+        }
+        return v
+    }
+
+    internal fun skip(n: Int) {
+        at += n
+        if at > to {
+            failed = TURNS_CUT
+        }
+    }
+
+    // Where a run of bytes begins, after which this goes on.
+    internal fun run(): (Int, Int) {
+        let n = number()
+        let from = at
+        skip(n)
+        return (from, at)
+    }
+
+    internal fun limits() {
+        let flags = byte()
+        _ = number()
+        if flags & 1 != 0 {
+            _ = number()
+        }
+    }
+
+    // A constant expression; what functions it names go to `held`.
+    internal fun constant(held: Set<Int>): Set<Int> {
+        var out = held
+        while failed == "" {
+            let op = byte()
+            if op == OP_END {
+                return out
+            }
+            if op == 0x41 or op == 0x42 {
+                _ = signed()
+            } else if op == 0x43 {
+                skip(4)
+            } else if op == 0x44 {
+                skip(8)
+            } else if op == OP_REF_FUNC {
+                out.add(number())
+            } else if op == 0xd0 or op == 0x23 {
+                _ = number()
+            } else if op == 0xfd {
+                _ = number()
+                skip(16)
+            } else if not ((op >= 0x6a and op <= 0x6c) or (op >= 0x7c and op <= 0x7e)) {
+                failed = "a constant it does not know"
+            }
+        }
+        return out
+    }
+}
+
+// Bytes being written.
+class WasmOut {
+    internal var b: List<u8> = []
+
+    internal fun byte(v: Int) {
+        b.add(u8(v & 255))
+    }
+
+    internal fun bytes(vs: List<Int>) {
+        for v in vs {
+            byte(v)
+        }
+    }
+
+    internal fun number(value: Int) {
+        var v = value
+        while v >= 128 {
+            byte(v & 127 | 128)
+            v = v >> 7
+        }
+        byte(v)
+    }
+
+    internal fun signed(value: Int) {
+        var v = value
+        while true {
+            let c = v & 127
+            v = v >> 7
+            if (v == 0 and c & 64 == 0) or (v == -1 and c & 64 != 0) {
+                byte(c)
+                return
+            }
+            byte(c | 128)
+        }
+    }
+
+    internal fun copy(from: List<u8>, start: Int, end: Int) {
+        b.reserve(end - start)
+        b.__appendBytes(from, start, end)
+    }
+
+    internal fun all(from: List<u8>) {
+        copy(from, 0, from.count)
+    }
+
+    internal fun op(op: Int, n: Int) {
+        byte(op)
+        number(n)
+    }
+
+    internal fun const32(v: Int) {
+        byte(0x41)
+        signed(v)
+    }
+}
+
+value WasmType(params: List<Int>, results: List<Int>, key: String)
+
+// One instruction: its number (with that after a prefix, `0xfc` and `0xfd`,
+// in the higher bits), where its bytes are, and the number it names.
+value WasmInstr(op: Int, from: Int, to: Int, index: Int)
+
+value WasmExport(name: String, kind: Int, index: Int)
+
+value WasmBody(from: Int, to: Int)
+
+// The locals and instructions of a function; `known` is false for one that
+// has an instruction no code of Dovy has: those that throw and catch, of
+// Rust's crates, whose functions are never left in the middle.
+value WasmCode(known: Bool, locals: List<Int>, code: List<WasmInstr>)
+
+// What the program has, as far as it is needed here.
+class WasmModule(internal let b: List<u8>) {
+    internal var failed: String = ""
+    internal var types: List<WasmType> = []
+    // The type of each function, those of the host first.
+    internal var funcs: List<Int> = []
+    internal var imported: Int = 0
+    internal var globals: List<Int> = []
+    internal var tables: List<Int> = []
+    internal var exports: List<WasmExport> = []
+    // The functions the tables hold.
+    internal var held: Set<Int> = []
+    internal var bodies: List<WasmBody> = []
+    // Each section's number and where its bytes are.
+    internal var sections: List<(Int, Int, Int)> = []
+
+    internal fun exported(name: String): Int {
+        for e in exports {
+            if e.name == name {
+                return e.index
+            }
+        }
+        return -1
+    }
+
+    fun valueTypes(s: WasmBytes): List<Int> {
+        let (from, to) = s.run()
+        var out: List<Int> = []
+        for i in from..<to {
+            out.add(Int(b[i]))
+        }
+        return out
+    }
+
+    internal fun text(range: (Int, Int)): String {
+        let out = WasmOut()
+        out.copy(b, range.0, range.1)
+        return Bytes.of(out.b).decodeUtf8() ?? ""
+    }
+
+    internal fun parse() {
+        let r = WasmBytes(b, 8, b.count)
+        while r.at < b.count and r.failed == "" {
+            let id = r.byte()
+            let (from, to) = r.run()
+            sections.add((id, from, to))
+            let s = WasmBytes(b, from, to)
+            section(id, s)
+            if s.failed != "" {
+                failed = s.failed
+            }
+        }
+        if r.failed != "" {
+            failed = r.failed
+        }
+    }
+
+    fun section(id: Int, s: WasmBytes) {
+        if id == 1 {
+            for _ in 0..<s.number() {
+                if s.byte() != 0x60 {
+                    s.failed = "a type it does not know"
+                }
+                let params = valueTypes(s)
+                let results = valueTypes(s)
+                types.add(WasmType(params, results, "$params$results"))
+            }
+        } else if id == 2 {
+            for _ in 0..<s.number() {
+                _ = s.run()
+                _ = s.run()
+                let kind = s.byte()
+                if kind == 0 {
+                    funcs.add(s.number())
+                    imported += 1
+                } else if kind == 1 {
+                    tables.add(s.byte())
+                    s.limits()
+                } else if kind == 2 {
+                    s.limits()
+                } else if kind == 3 {
+                    globals.add(s.byte())
+                    _ = s.byte()
+                } else {
+                    _ = s.byte()
+                    _ = s.number()
+                }
+            }
+        } else if id == 3 {
+            for _ in 0..<s.number() {
+                funcs.add(s.number())
+            }
+        } else if id == 4 {
+            for _ in 0..<s.number() {
+                tables.add(s.byte())
+                s.limits()
+            }
+        } else if id == 6 {
+            for _ in 0..<s.number() {
+                globals.add(s.byte())
+                _ = s.byte()
+                held = s.constant(held)
+            }
+        } else if id == 7 {
+            for _ in 0..<s.number() {
+                let name = text(s.run())
+                let kind = s.byte()
+                exports.add(WasmExport(name, kind, s.number()))
+            }
+        } else if id == 9 {
+            for _ in 0..<s.number() {
+                elements(s)
+            }
+        } else if id == 10 {
+            for _ in 0..<s.number() {
+                let (from, to) = s.run()
+                bodies.add(WasmBody(from, to))
+            }
+        }
+    }
+
+    fun elements(s: WasmBytes) {
+        let flags = s.number()
+        // Passive and declared segments have no place.
+        if flags & 1 == 0 {
+            if flags & 2 != 0 {
+                _ = s.number()
+            }
+            held = s.constant(held)
+        }
+        if flags & 3 != 0 {
+            _ = s.byte()
+        }
+        for _ in 0..<s.number() {
+            if flags & 4 != 0 {
+                held = s.constant(held)
+            } else {
+                held.add(s.number())
+            }
+        }
+    }
+
+    internal fun code(body: WasmBody): WasmCode {
+        let r = WasmBytes(b, body.from, body.to)
+        var locals: List<Int> = []
+        for _ in 0..<r.number() {
+            let n = r.number()
+            let t = r.byte()
+            for _ in 0..<n {
+                locals.add(t)
+            }
+        }
+        var out: List<WasmInstr> = []
+        while r.at < body.to and r.failed == "" {
+            let from = r.at
+            let op = instruction(r)
+            if op.0 < 0 {
+                return WasmCode(false, [], [])
+            }
+            out.add(WasmInstr(op.0, from, r.at, op.1))
+        }
+        if r.failed != "" {
+            failed = r.failed
+        }
+        return WasmCode(true, locals, out)
+    }
+}
+
+// Reads an instruction: its number, -1 for one no code of Dovy has, and the
+// number it names.
+fun instruction(r: WasmBytes): (Int, Int) {
+    let op = r.byte()
+    if (op >= 0x45 and op <= 0xc4) or op <= 0x01 or op == OP_ELSE or op == OP_END or op == OP_RETURN or op == 0x1a or op == 0x1b or op == 0xd1 {
+        return (op, 0)
+    }
+    if op >= OP_BLOCK and op <= OP_IF {
+        _ = r.signed()
+        return (op, 0)
+    }
+    if op == OP_BR or op == OP_BR_IF or op == OP_CALL or (op >= 0x20 and op <= 0x26) or op == OP_REF_FUNC or op == 0xd0 {
+        return (op, r.number())
+    }
+    if op == OP_BR_TABLE {
+        for _ in 0..<r.number() + 1 {
+            _ = r.number()
+        }
+        return (op, 0)
+    }
+    if op == OP_CALL_INDIRECT {
+        let t = r.number()
+        _ = r.number()
+        return (op, t)
+    }
+    if op == 0x1c {
+        for _ in 0..<r.number() {
+            _ = r.byte()
+        }
+        return (op, 0)
+    }
+    if op >= 0x28 and op <= 0x3e {
+        _ = r.number()
+        _ = r.number()
+        return (op, 0)
+    }
+    if op == 0x3f or op == 0x40 {
+        _ = r.byte()
+        return (op, 0)
+    }
+    if op == 0x41 or op == 0x42 {
+        _ = r.signed()
+        return (op, 0)
+    }
+    if op == 0x43 {
+        r.skip(4)
+        return (op, 0)
+    }
+    if op == 0x44 {
+        r.skip(8)
+        return (op, 0)
+    }
+    if op == 0xfc {
+        let more = r.number()
+        var index = 0
+        if more == 8 or more == 10 or more == 12 or more == 14 {
+            _ = r.number()
+            _ = r.number()
+        } else if more > 8 and more <= 17 {
+            index = r.number()
+        } else if more > 17 {
+            r.failed = TURNS_UNKNOWN
+        }
+        return (op << 16 | more, index)
+    }
+    if op == 0xfd {
+        let more = r.number()
+        if more <= 11 or more == 92 or more == 93 {
+            _ = r.number()
+            _ = r.number()
+        } else if more <= 13 {
+            r.skip(16)
+        } else if more >= 21 and more <= 34 {
+            _ = r.byte()
+        } else if more >= 84 and more <= 91 {
+            _ = r.number()
+            _ = r.number()
+            _ = r.byte()
+        } else if more > 275 {
+            r.failed = TURNS_UNKNOWN
+        }
+        return (op << 16 | more, 0)
+    }
+    return (-1, 0)
+}
+
+fun inRange(v: Int, from: Int, to: Int): Bool = v >= from and v <= to
+
+// What a plain instruction takes from the stack, by how many, and what it
+// gives: 0 for nothing, and -1 of both for one that is not known.
+fun wasmEffect(op: Int): (Int, Int) {
+    if op >= 0xfd0000 {
+        return wasmVector(op & 0xffff)
+    }
+    if op == 0x01 {
+        return (0, 0)
+    }
+    if op == 0x1a {
+        return (1, 0)
+    }
+    if op == 0x28 or inRange(op, 0x2c, 0x2f) {
+        return (1, T_I32)
+    }
+    if op == 0x29 or inRange(op, 0x30, 0x35) {
+        return (1, T_I64)
+    }
+    if op == 0x2a {
+        return (1, T_F32)
+    }
+    if op == 0x2b {
+        return (1, T_F64)
+    }
+    if inRange(op, 0x36, 0x3e) {
+        return (2, 0)
+    }
+    if op == 0x3f or op == 0x41 {
+        return (0, T_I32)
+    }
+    if op == 0x40 {
+        return (1, T_I32)
+    }
+    if op == 0x42 {
+        return (0, T_I64)
+    }
+    if op == 0x43 {
+        return (0, T_F32)
+    }
+    if op == 0x44 {
+        return (0, T_F64)
+    }
+    if op == 0x45 or op == 0x50 or inRange(op, 0x67, 0x69) or inRange(op, 0xa7, 0xab) or op == 0xbc or op == 0xc0 or op == 0xc1 or op == 0xd1 {
+        return (1, T_I32)
+    }
+    if inRange(op, 0x46, 0x78) {
+        return (2, T_I32)
+    }
+    if inRange(op, 0x79, 0x7b) or inRange(op, 0xac, 0xb1) or op == 0xbd or inRange(op, 0xc2, 0xc4) {
+        return (1, T_I64)
+    }
+    if inRange(op, 0x7c, 0x8a) {
+        return (2, T_I64)
+    }
+    if inRange(op, 0x8b, 0x91) or inRange(op, 0xb2, 0xb6) or op == 0xbe {
+        return (1, T_F32)
+    }
+    if inRange(op, 0x92, 0x98) {
+        return (2, T_F32)
+    }
+    if inRange(op, 0x99, 0x9f) or inRange(op, 0xb7, 0xbb) or op == 0xbf {
+        return (1, T_F64)
+    }
+    if inRange(op, 0xa0, 0xa6) {
+        return (2, T_F64)
+    }
+    if op == OP_REF_FUNC {
+        return (0, T_FUNCREF)
+    }
+    if op >= 0xfc0000 {
+        let more = op & 0xffff
+        if more <= 3 {
+            return (1, T_I32)
+        }
+        if more <= 7 {
+            return (1, T_I64)
+        }
+        if more == 9 or more == 13 {
+            return (0, 0)
+        }
+        if more == 15 {
+            return (2, T_I32)
+        }
+        if more == 16 {
+            return (0, T_I32)
+        }
+        return (3, 0)
+    }
+    return (-1, -1)
+}
+
+// As `wasmEffect`, for the instructions on vectors.
+fun wasmVector(op: Int): (Int, Int) {
+    if op == 11 or inRange(op, 88, 91) {
+        return (2, 0)
+    }
+    if op == 12 {
+        return (0, T_V128)
+    }
+    if op == 21 or op == 22 or op == 24 or op == 25 or op == 27 or op == 83 or op == 99 or op == 100 or op == 131 or op == 132 or op == 163 or op == 164 or op == 195 or op == 196 {
+        return (1, T_I32)
+    }
+    if op == 29 {
+        return (1, T_I64)
+    }
+    if op == 31 {
+        return (1, T_F32)
+    }
+    if op == 33 {
+        return (1, T_F64)
+    }
+    if op == 82 or inRange(op, 261, 268) or op == 275 {
+        return (3, T_V128)
+    }
+    if op <= 10 or inRange(op, 15, 20) or op == 77 or inRange(op, 92, 98) or inRange(op, 103, 106) or op == 116 or op == 117 or op == 122 or inRange(op, 124, 129) or op == 148 {
+        return (1, T_V128)
+    }
+    if inRange(op, 135, 138) or op == 160 or op == 161 or inRange(op, 167, 170) or op == 192 or op == 193 or inRange(op, 199, 202) {
+        return (1, T_V128)
+    }
+    if op == 224 or op == 225 or op == 227 or op == 236 or op == 237 or op == 239 or inRange(op, 248, 255) or inRange(op, 257, 260) {
+        return (1, T_V128)
+    }
+    if op == 162 or op == 194 or op == 226 or op == 238 or op > 275 {
+        return (-1, -1)
+    }
+    return (2, T_V128)
+}
+
+// The program `b` with functions that can be left where they wait.
+internal fun rewriteTurns(b: List<u8>): Result<List<u8>, String> {
+    let m = WasmModule(b)
+    m.parse()
+    let leave = m.exported(TURNS_LEAVE)
+    let resume = m.exported(TURNS_RESUME)
+    let end = m.exported(TURNS_END)
+    let stack = m.exported("__stack_pointer")
+    if m.failed != "" {
+        return Err(turnsWrong(m.failed))
+    }
+    if leave < 0 {
+        return Err(turnsWrong("no function that parks"))
+    }
+    if stack < 0 {
+        return Err(turnsWrong("no stack pointer"))
+    }
+    let overflow = m.exported(TURNS_OVERFLOW)
+    if overflow < 0 {
+        return Err(turnsWrong("no function for a stack used up"))
+    }
+    let state = m.globals.count
+    let frames = state + 1
+
+    // Each function's locals and instructions.
+    var code: List<WasmCode> = []
+    var held = m.held
+    for body in m.bodies {
+        let c = m.code(body)
+        for i in c.code {
+            if i.op == OP_REF_FUNC {
+                held.add(i.index)
+            }
+        }
+        code.add(c)
+    }
+    if m.failed != "" {
+        return Err(turnsWrong(m.failed))
+    }
+
+    // The functions a wait may be inside of: those that call one, by its
+    // name or, for one that a table holds, by its type.
+    var helpers: Map<Int, String> = [:]
+    for h in turnsHelpers() {
+        let f = m.exported(h)
+        if f >= 0 and not helpers.containsKey(f) {
+            helpers[f] = h
+        }
+    }
+    var callers: List<List<Int>> = []
+    for _ in m.funcs {
+        callers.add([])
+    }
+    var askers: Map<String, List<Int>> = [:]
+    for k in 0..<code.count {
+        let f = m.imported + k
+        if f == resume or f == end or helpers.containsKey(f) {
+            continue
+        }
+        for i in code[k].code {
+            if i.op == OP_CALL {
+                callers[i.index].add(f)
+            } else if i.op == OP_CALL_INDIRECT {
+                let key = m.types[i.index].key
+                var there = askers[key] ?? []
+                if there.isEmpty or there[there.count - 1] != f {
+                    there.add(f)
+                    askers[key] = there
+                }
+            }
+        }
+    }
+    var waits: List<Bool> = []
+    for _ in m.funcs {
+        waits.add(false)
+    }
+    waits[leave] = true
+    var asked: Set<String> = []
+    var todo: List<Int> = [leave]
+    while not todo.isEmpty {
+        let f = todo.removeAt(todo.count - 1)
+        var found = callers[f]
+        let key = m.types[m.funcs[f]].key
+        if held.contains(f) and not asked.contains(key) {
+            asked.add(key)
+            for c in askers[key] ?? [] {
+                found.add(c)
+            }
+        }
+        for c in found {
+            if not waits[c] {
+                waits[c] = true
+                todo.add(c)
+            }
+        }
+    }
+
+    // The bodies, rewritten.
+    let room = TurnsRoom(frames, stack, overflow)
+    let section = WasmOut()
+    section.number(m.bodies.count)
+    for k in 0..<m.bodies.count {
+        let f = m.imported + k
+        let body = m.bodies[k]
+        let helper = helpers[f]
+        if helper != null {
+            let new = turnsHelper(helper, state, frames, stack)
+            section.number(new.count)
+            section.all(new)
+        } else if waits[f] and code[k].known {
+            let t = m.types[m.funcs[f]]
+            let w = TurnsWriter(m, code[k].code, waits, asked, state, frames, room, t.params, code[k].locals)
+            let new = w.function(t.results)
+            if w.failed != "" {
+                return Err(turnsWrong(w.failed))
+            }
+            section.number(new.count)
+            section.all(new)
+        } else if f != overflow and code[k].known {
+            let c = code[k].code
+            let new = WasmOut()
+            var done = body.from
+            for n in 0..<c.count {
+                if room.taken(c, n) {
+                    new.copy(b, done, c[n].from)
+                    room.check(new, c, n)
+                    done = c[n].from
+                }
+            }
+            new.copy(b, done, body.to)
+            section.number(new.b.count)
+            section.all(new.b)
+        } else {
+            section.number(body.to - body.from)
+            section.copy(b, body.from, body.to)
+        }
+    }
+
+    let out = WasmOut()
+    out.copy(b, 0, 8)
+    let gone = turnsExports()
+    for (id, from, to) in m.sections {
+        let s = WasmOut()
+        if id == 6 {
+            let r = WasmBytes(b, from, to)
+            let count = r.number()
+            s.number(count + 2)
+            s.copy(b, r.at, to)
+            // `(global (mut i32) (i32.const 0))`, twice.
+            s.bytes([T_I32, 1, 0x41, 0, 0x0b, T_I32, 1, 0x41, 0, 0x0b])
+        } else if id == 7 {
+            let kept = m.exports.filter { not gone.contains(it.name) }
+            s.number(kept.count)
+            for e in kept {
+                let name = e.name.bytes().toList()
+                s.number(name.count)
+                s.all(name)
+                s.byte(e.kind)
+                s.number(e.index)
+            }
+        } else if id == 10 {
+            s.all(section.b)
+        } else {
+            if id == 0 {
+                let r = WasmBytes(b, from, to)
+                // The places in the code that these name moved.
+                if m.text(r.run()).startsWith(".debug_") {
+                    continue
+                }
+            }
+            s.copy(b, from, to)
+        }
+        out.byte(id)
+        out.number(s.b.count)
+        out.all(s.b)
+    }
+    return Ok(out.b)
+}
+
+// The body of one of the runtime's functions that ask for what only the
+// rewritten program has.
+fun turnsHelper(name: String, state: Int, frames: Int, stack: Int): List<u8> {
+    let o = WasmOut()
+    o.byte(0)
+    if name == TURNS_LEAVE {
+        // state = if state == 2 { 0 } else { 1 }
+        o.op(0x23, state)
+        o.bytes([0x41, 2, 0x47])
+        o.op(0x24, state)
+    } else if name == "dovy_wasi_turns" {
+        o.bytes([0x41, 1])
+    } else {
+        // The value there was, and the new one.
+        let g = if name == "dovy_wasi_state" { state } else if name == "dovy_wasi_frames" { frames } else { stack }
+        o.op(0x23, g)
+        o.bytes([0x20, 0])
+        o.op(0x24, g)
+    }
+    o.byte(0x0b)
+    return o.b
+}
+
+// What looks whether a function's frame has room on the stack, above the
+// locals of the functions left (`frames`).
+class TurnsRoom(frames: Int, stack: Int, overflow: Int) {
+    // Whether the instruction `k` takes a frame: the stack pointer less a
+    // number, kept in a local too, becomes the stack pointer.
+    internal fun taken(code: List<WasmInstr>, k: Int): Bool =
+        k >= 2 and code[k].op == 0x24 and code[k].index == stack and code[k - 1].op == 0x22 and code[k - 2].op == 0x6b
+
+    internal fun check(out: WasmOut, code: List<WasmInstr>, k: Int) {
+        out.op(0x20, code[k - 1].index)
+        out.op(0x23, frames)
+        out.byte(0x6b)
+        out.const32(TURNS_STACK)
+        out.bytes([0x4b, 0x04, 0x40])
+        out.op(0x10, overflow)
+        out.byte(0x0b)
+    }
+}
+
+// The label of the whole function's block, in which one is left.
+const TURNS_LEFT: Int = 1
+
+// In a function with many calls and many locals, one place that keeps them
+// all makes every local live at every call, over which a compiler that gives
+// them registers takes minutes. There each call keeps what is needed after
+// it.
+const TURNS_MANY: Int = 100000
+
+fun turnsJoin(a: List<u64>, b: List<u64>): List<u64> = List.generate(a.count) { k -> a[k] | b[k] }
+
+fun turnsNone(words: Int): List<u64> = List.generate(words) { _ -> 0 }
+
+fun turnsBit(l: Int): u64 = u64(1) << u64(l % 64)
+
+// Finds what each call that may wait needs after it, from the end of the
+// function back to its start. A set of locals has a bit for each.
+class TurnsNeeds(w: TurnsWriter, begins: Map<Int, Int>, words: Int) {
+    // What is needed at each label, the innermost last.
+    internal var labels: List<List<u64>> = [turnsNone(words)]
+    // And at the start of each loop, as far as it is known.
+    var loops: Map<Int, List<u64>> = [:]
+    internal var found: Map<Int, List<u64>> = [:]
+
+    fun label(l: Int): List<u64> = labels[labels.count - 1 - l]
+
+    // What is needed before the instructions from `from` to before `to`, of
+    // `after`, which is needed after them.
+    internal fun back(from: Int, to: Int, after: List<u64>): List<u64> {
+        var set = after
+        var k = to
+        while k > from {
+            k -= 1
+            let i = w.code[k]
+            if i.op == OP_END {
+                let end = k
+                k = begins[end] ?? 0
+                let middle = w.ends[k]
+                let op = w.code[k].op
+                if op == OP_LOOP {
+                    var head = loops[k] ?? turnsNone(words)
+                    while true {
+                        labels.add(head)
+                        var start = back(k + 1, end, set)
+                        labels.removeAt(labels.count - 1)
+                        start = turnsJoin(start, head)
+                        if start == head {
+                            break
+                        }
+                        loops[k] = start
+                        head = start
+                    }
+                    set = head
+                } else {
+                    labels.add(set)
+                    var start = back(k + 1, middle, set)
+                    if middle != end {
+                        start = turnsJoin(start, back(middle + 1, end, set))
+                    } else if op == OP_IF {
+                        start = turnsJoin(start, set)
+                    }
+                    labels.removeAt(labels.count - 1)
+                    set = start
+                }
+            } else if i.op == 0x00 or i.op == OP_RETURN {
+                set = turnsNone(words)
+            } else if i.op == OP_BR {
+                set = label(i.index)
+            } else if i.op == OP_BR_IF {
+                set = turnsJoin(set, label(i.index))
+            } else if i.op == OP_BR_TABLE {
+                let r = WasmBytes(w.m.b, i.from + 1, i.to)
+                set = turnsNone(words)
+                for _ in 0..<r.number() + 1 {
+                    set = turnsJoin(set, label(r.number()))
+                }
+            } else if i.op == 0x20 {
+                set[i.index / 64] = set[i.index / 64] | turnsBit(i.index)
+            } else if i.op == 0x21 or i.op == 0x22 {
+                set[i.index / 64] = set[i.index / 64] & ~turnsBit(i.index)
+            } else if w.mayWait(i) {
+                found[k] = set
+            }
+        }
+        return set
+    }
+}
+
+// Rewrites one function.
+class TurnsWriter(internal let m: WasmModule, internal let code: List<WasmInstr>, waits: List<Bool>, asked: Set<String>, state: Int, frames: Int, room: TurnsRoom, params: List<Int>, own: List<Int>) {
+    internal var failed: String = ""
+    // The types of its parameters and locals, then of those added.
+    var locals: List<Int> = own
+    // The local that keeps the value at a height of the stack, by both.
+    var kept: Map<Int, Int> = [:]
+    var out: WasmOut = WasmOut()
+    // How many blocks were open in `out` outside each label.
+    var labels: List<Int> = []
+    var depth: Int = 0
+    // The types of the values on the stack.
+    var stack: List<Int> = []
+    // The local that says in which call the function was left.
+    var which: Int = 0
+    // For each instruction that opens a block or its `else`: its `else` or
+    // `end`; how many calls that may wait come before each instruction; and
+    // whether it is never reached.
+    internal var ends: List<Int> = []
+    var firsts: List<Int> = []
+    var dead: List<Bool> = []
+    // Where what the function keeps is, and which of its locals the calls
+    // that may wait still need after them, when each keeps those alone.
+    var places: Map<Int, Int> = [:]
+    var needed: Map<Int, List<u64>> = [:]
+    var roomFor: Int = 0
+
+    fun get(local: Int) {
+        out.op(0x20, local)
+    }
+
+    fun set(local: Int) {
+        out.op(0x21, local)
+    }
+
+    fun open(op: Int) {
+        out.byte(op)
+        out.byte(0x40)
+        depth += 1
+    }
+
+    fun close() {
+        out.byte(OP_END)
+        depth -= 1
+    }
+
+    // Whether a fiber comes back: the state is 2.
+    fun comingBack() {
+        out.op(0x23, state)
+        out.const32(2)
+        out.byte(0x46)
+    }
+
+    fun callType(i: WasmInstr): WasmType = m.types[if i.op == OP_CALL { m.funcs[i.index] } else { i.index }]
+
+    internal fun mayWait(i: WasmInstr): Bool {
+        if i.op == OP_CALL {
+            return waits[i.index]
+        }
+        return i.op == OP_CALL_INDIRECT and asked.contains(m.types[i.index].key)
+    }
+
+    // The parameters and results of a block.
+    fun blockType(i: WasmInstr): (List<Int>, List<Int>) {
+        let t = WasmBytes(m.b, i.from + 1, i.to).signed()
+        if t == -64 {
+            return ([], [])
+        }
+        if t < 0 {
+            return ([], [t & 127])
+        }
+        let whole = m.types[t]
+        return (whole.params, whole.results)
+    }
+
+    // Where each block ends, what is never reached, and where the calls that
+    // may wait are.
+    fun look() {
+        let n = code.count
+        for _ in 0..<n {
+            ends.add(0)
+            firsts.add(0)
+            dead.add(false)
+        }
+        firsts.add(0)
+        // The blocks around: where each begins, and whether what comes next
+        // in it is never reached.
+        var openAt: List<Int> = [-1]
+        var openDead: List<Bool> = [false]
+        var calls = 0
+        for k in 0..<n {
+            let i = code[k]
+            let last = openAt.count - 1
+            let gone = openDead[last]
+            firsts[k] = calls
+            if i.op == OP_BLOCK or i.op == OP_LOOP or i.op == OP_IF {
+                dead[k] = gone
+                openAt.add(k)
+                openDead.add(gone)
+            } else if i.op == OP_ELSE {
+                let from = openAt[last]
+                ends[from] = k
+                dead[k] = dead[from]
+                openAt[last] = k
+                openDead[last] = dead[from]
+            } else if i.op == OP_END {
+                let from = openAt[last]
+                openAt.removeAt(last)
+                openDead.removeAt(last)
+                if from >= 0 {
+                    ends[from] = k
+                    dead[k] = dead[from]
+                }
+            } else {
+                dead[k] = gone
+                if not gone and mayWait(i) {
+                    calls += 1
+                }
+                if i.op == 0x00 or i.op == OP_BR or i.op == OP_BR_TABLE or i.op == OP_RETURN {
+                    openDead[last] = true
+                }
+            }
+        }
+        firsts[n] = calls
+    }
+
+    // The local for the value at `height` of the stack, of the type `t`.
+    fun spare(height: Int, t: Int): Int {
+        let key = height * 256 + t
+        let there = kept[key]
+        if there != null {
+            return there
+        }
+        let l = locals.count
+        kept[key] = l
+        locals.add(t)
+        return l
+    }
+
+    // Takes the values from the height `from` off the stack into locals.
+    fun spill(from: Int) {
+        var h = stack.count - 1
+        while h >= from {
+            set(spare(h, stack[h]))
+            h -= 1
+        }
+    }
+
+    // And puts them back.
+    fun unspill(from: Int, to: Int) {
+        for h in from..<to {
+            get(spare(h, stack[h]))
+        }
+    }
+
+    // The values from `base` to `under`, which are in locals, go below the
+    // results, which are on the stack.
+    fun tuck(base: Int, under: Int) {
+        if base < under {
+            spill(under)
+            unspill(base, stack.count)
+        }
+    }
+
+    fun cut(to: Int) {
+        while stack.count > to {
+            stack.removeAt(stack.count - 1)
+        }
+    }
+
+    // Whether each call keeps what is needed after it, and what that is.
+    fun needs() {
+        if firsts[code.count] * locals.count < TURNS_MANY {
+            return
+        }
+        let last = code.count - 1
+        var begins: Map<Int, Int> = [:]
+        for k in 0..<last {
+            if opens(k) {
+                begins[endOf(k)] = k
+            }
+        }
+        let words = (locals.count + 63) / 64
+        let n = TurnsNeeds(self, begins, words)
+        let _ = n.back(0, last, turnsNone(words))
+        needed = n.found
+    }
+
+    // Where the local `l` is kept.
+    fun place(l: Int): Int {
+        let there = places[l]
+        if there != null {
+            return there
+        }
+        let at = roomFor
+        let t = locals[l]
+        places[l] = at
+        roomFor += if t == T_I32 or t == T_F32 { 4 } else if t == T_I64 or t == T_F64 { 8 } else { 16 }
+        if t < T_V128 {
+            failed = "a local of a type it does not know"
+        }
+        return at
+    }
+
+    fun keep(l: Int) {
+        let at = place(l)
+        out.op(0x23, frames)
+        get(l)
+        let t = locals[l]
+        out.bytes(if t == T_I32 { [0x36, 2] } else if t == T_I64 { [0x37, 3] } else if t == T_F32 { [0x38, 2] } else if t == T_F64 { [0x39, 3] } else { [0xfd, 11, 0] })
+        out.number(at)
+    }
+
+    // After the call `k`: leave the function when the fiber leaves. What is
+    // under the call's results on the stack is in locals up to `under`.
+    fun leave(k: Int, under: Int) {
+        out.op(0x23, state)
+        let set = needed[k]
+        if set == null {
+            // `$left` is the outermost block.
+            out.op(OP_BR_IF, depth - TURNS_LEFT)
+            return
+        }
+        open(OP_IF)
+        for l in 0..<set.count * 64 {
+            if set[l / 64] & turnsBit(l) != 0 {
+                keep(l)
+            }
+        }
+        for h in 0..<under {
+            keep(spare(h, stack[h]))
+        }
+        if code[k].op == OP_CALL_INDIRECT {
+            let h = stack.count - 1
+            keep(spare(h, stack[h]))
+        }
+        keep(which)
+        out.op(OP_BR, depth - TURNS_LEFT)
+        close()
+    }
+
+    internal fun function(results: List<Int>): List<u8> {
+        locals = []
+        locals.addAll(params)
+        locals.addAll(own)
+        look()
+        needs()
+        let each = not needed.isEmpty
+        which = locals.count
+        locals.add(T_I32)
+        // block $left; block $body (the function's own label). The body is
+        // written first, to know the locals.
+        depth = 1
+        out.byte(OP_BLOCK)
+        if results.isEmpty {
+            out.byte(0x40)
+        } else if results.count == 1 {
+            out.byte(results[0])
+        } else {
+            var t = -1
+            for k in 0..<m.types.count {
+                if t < 0 and m.types[k].params.isEmpty and m.types[k].results == results {
+                    t = k
+                }
+            }
+            if t < 0 {
+                failed = "a function of several results"
+                return []
+            }
+            out.signed(t)
+        }
+        depth += 1
+        labels.add(depth)
+        block(0, code.count - 1)
+        close()
+        out.byte(OP_RETURN)
+        let body = out.b
+
+        if not each {
+            for l in 0..<locals.count {
+                let _ = place(l)
+            }
+        }
+        let size = (roomFor + 15) / 16 * 16
+
+        out = WasmOut()
+        out.byte(OP_BLOCK)
+        out.byte(0x40)
+        comingBack()
+        out.byte(OP_IF)
+        out.byte(0x40)
+        out.op(0x23, frames)
+        out.const32(size)
+        out.byte(0x6b)
+        out.op(0x24, frames)
+        for l in 0..<locals.count {
+            let at = places[l]
+            if at == null {
+                continue
+            }
+            out.op(0x23, frames)
+            let t = locals[l]
+            out.bytes(if t == T_I32 { [0x28, 2] } else if t == T_I64 { [0x29, 3] } else if t == T_F32 { [0x2a, 2] } else if t == T_F64 { [0x2b, 3] } else { [0xfd, 0, 0] })
+            out.number(at)
+            set(l)
+        }
+        out.byte(OP_END)
+        out.all(body)
+        out.byte(OP_END)
+        // Left: its locals are kept, and what it returns is not looked at.
+        if not each {
+            for l in 0..<locals.count {
+                keep(l)
+            }
+        }
+        out.op(0x23, frames)
+        out.const32(size)
+        out.byte(0x6a)
+        out.op(0x24, frames)
+        for t in results {
+            if t == T_I32 {
+                out.bytes([0x41, 0])
+            } else if t == T_I64 {
+                out.bytes([0x42, 0])
+            } else if t == T_F32 {
+                out.bytes([0x43, 0, 0, 0, 0])
+            } else if t == T_F64 {
+                out.bytes([0x44, 0, 0, 0, 0, 0, 0, 0, 0])
+            } else if t == T_V128 {
+                out.bytes([0xfd, 12, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+            } else {
+                failed = "a result of a type it does not know"
+            }
+        }
+        out.byte(OP_END)
+
+        var runs: List<(Int, Int)> = []
+        for k in params.count..<locals.count {
+            let t = locals[k]
+            let last = runs.count - 1
+            if last >= 0 and runs[last].1 == t {
+                runs[last] = (runs[last].0 + 1, t)
+            } else {
+                runs.add((1, t))
+            }
+        }
+        let whole = WasmOut()
+        whole.number(runs.count)
+        for (n, t) in runs {
+            whole.number(n)
+            whole.byte(t)
+        }
+        whole.all(out.b)
+        return whole.b
+    }
+
+    // The instructions from `from` to before `to`, the inside of a block.
+    fun block(from: Int, to: Int) {
+        // What in it may be left in the middle, in order: calls, and blocks
+        // with such calls inside; and the calls before the end of each.
+        var parts: List<Int> = []
+        var until: List<Int> = []
+        var k = from
+        while k < to {
+            let last = if opens(k) { endOf(k) } else { k }
+            if not dead[k] and firsts[k] != firsts[last + 1] {
+                parts.add(k)
+                until.add(firsts[last + 1])
+            }
+            k = last + 1
+        }
+        if not parts.isEmpty {
+            for _ in parts {
+                open(OP_BLOCK)
+            }
+            comingBack()
+            open(OP_IF)
+            get(which)
+            let first = firsts[from]
+            if first != 0 {
+                out.const32(first)
+                out.byte(0x6b)
+            }
+            // The label of each call's part, the first part's nearest; the
+            // last one also stands for any other number.
+            var toPart: List<Int> = []
+            var c = first
+            for n in 0..<parts.count {
+                while c < until[n] {
+                    toPart.add(n + 1)
+                    c += 1
+                }
+            }
+            out.op(OP_BR_TABLE, toPart.count - 1)
+            for l in toPart {
+                out.number(l)
+            }
+            close()
+        }
+        let base = stack.count
+        var next = 0
+        k = from
+        while k < to and failed == "" {
+            if dead[k] {
+                k = (if opens(k) { endOf(k) } else { k }) + 1
+            } else if next < parts.count and parts[next] == k {
+                next += 1
+                k = part(k, base)
+            } else {
+                k = plain(k)
+            }
+        }
+    }
+
+    fun opens(k: Int): Bool = code[k].op >= OP_BLOCK and code[k].op <= OP_IF
+
+    // The `end` of the block that begins at `k`.
+    fun endOf(k: Int): Int {
+        let e = ends[k]
+        return if code[e].op == OP_ELSE { ends[e] } else { e }
+    }
+
+    // An instruction in which the function may be left: a call, or a block
+    // with one inside. All that is on the stack is in locals before it.
+    fun part(k: Int, base: Int): Int {
+        let i = code[k]
+        if i.op == OP_CALL or i.op == OP_CALL_INDIRECT {
+            let t = callType(i)
+            spill(base)
+            close()
+            let under = stack.count - t.params.count - (if i.op == OP_CALL_INDIRECT { 1 } else { 0 })
+            unspill(under, stack.count)
+            out.const32(firsts[k])
+            set(which)
+            out.copy(m.b, i.from, i.to)
+            leave(k, under)
+            cut(under)
+            stack.addAll(t.results)
+            tuck(base, under)
+            return k + 1
+        }
+        let (takes, results) = blockType(i)
+        if not takes.isEmpty {
+            failed = "a block with parameters"
+            return k + 1
+        }
+        let end = endOf(k)
+        let middle = ends[k]
+        spill(base)
+        close()
+        if i.op == OP_IF {
+            // Coming back, the branch is that of the call it was in.
+            let t = stack[stack.count - 1]
+            cut(stack.count - 1)
+            let c = spare(stack.count, t)
+            get(which)
+            out.const32(firsts[middle])
+            out.byte(0x49)
+            get(c)
+            comingBack()
+            out.byte(0x1b)
+        }
+        let under = stack.count
+        out.copy(m.b, i.from, i.to)
+        depth += 1
+        labels.add(depth)
+        block(k + 1, middle)
+        if middle != end {
+            out.byte(OP_ELSE)
+            cut(under)
+            block(middle + 1, end)
+        }
+        labels.removeAt(labels.count - 1)
+        close()
+        cut(under)
+        stack.addAll(results)
+        tuck(base, under)
+        return end + 1
+    }
+
+    fun take(n: Int) {
+        if stack.count < n {
+            failed = "a stack it does not follow"
+            return
+        }
+        cut(stack.count - n)
+    }
+
+    // The label `l` of the program, from here.
+    fun label(l: Int): Int = depth - labels[labels.count - 1 - l]
+
+    // An instruction in which the function is never left.
+    fun plain(k: Int): Int {
+        let i = code[k]
+        if opens(k) {
+            let (takes, results) = blockType(i)
+            if i.op == OP_IF {
+                take(1)
+            }
+            out.copy(m.b, i.from, i.to)
+            depth += 1
+            labels.add(depth)
+            let under = stack.count - takes.count
+            let middle = ends[k]
+            let end = endOf(k)
+            block(k + 1, middle)
+            if middle != end {
+                out.byte(OP_ELSE)
+                cut(under)
+                stack.addAll(takes)
+                block(middle + 1, end)
+            }
+            labels.removeAt(labels.count - 1)
+            close()
+            cut(under)
+            stack.addAll(results)
+            return end + 1
+        }
+        if i.op == OP_BR or i.op == OP_BR_IF {
+            if i.op == OP_BR_IF {
+                take(1)
+            }
+            out.op(i.op, label(i.index))
+            return k + 1
+        }
+        if i.op == OP_BR_TABLE {
+            let r = WasmBytes(m.b, i.from + 1, i.to)
+            let n = r.number()
+            out.op(OP_BR_TABLE, n)
+            for _ in 0..<n + 1 {
+                out.number(label(r.number()))
+            }
+            return k + 1
+        }
+        if room.taken(code, k) {
+            room.check(out, code, k)
+        }
+        out.copy(m.b, i.from, i.to)
+        if i.op == 0x00 or i.op == OP_RETURN or i.op == 0x22 {
+            return k + 1
+        }
+        if i.op == OP_CALL or i.op == OP_CALL_INDIRECT {
+            let t = callType(i)
+            take(t.params.count + (if i.op == OP_CALL_INDIRECT { 1 } else { 0 }))
+            stack.addAll(t.results)
+        } else if i.op == 0x1b or i.op == 0x1c or i.op == 0x26 {
+            take(2)
+        } else if i.op == 0x20 {
+            stack.add(locals[i.index])
+        } else if i.op == 0x21 or i.op == 0x24 {
+            take(1)
+        } else if i.op == 0x23 {
+            stack.add(m.globals[i.index])
+        } else if i.op == 0x25 {
+            take(1)
+            stack.add(m.tables[i.index])
+        } else if i.op == 0xd0 {
+            stack.add(i.index)
+        } else {
+            let (takes, gives) = wasmEffect(i.op)
+            if takes < 0 {
+                failed = TURNS_UNKNOWN
+                return k + 1
+            }
+            take(takes)
+            if gives != 0 {
+                stack.add(gives)
+            }
+        }
+        return k + 1
+    }
+}

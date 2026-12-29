@@ -19,6 +19,12 @@ bench = false
 # A workspace of its own, as the native runtime's: no std, abort on panic.
 [workspace]
 
+[features]
+# AWS-LC's primitives for the `crypto` and `tls` packages, as the native
+# runtime's: compiled for WebAssembly by the `dovy` tool's build, which puts
+# them in the same archive, for programs that use them.
+crypto = []
+
 [profile.dev]
 panic = "abort"
 
