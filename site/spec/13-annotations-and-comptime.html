@@ -184,7 +184,7 @@ fun getCustomer(id: Int): Customer? = repo.find(id)</code></pre></div>
 <tr><td><code>@Inline</code>, <code>@NoInline</code></td><td>Functions</td><td>Guide inlining</td></tr>
 <tr><td><code>@PluginInterface(version = n)</code>, <code>@Plugin</code></td><td>Traits; classes and values</td><td>Declare a plugin interface and implement it in a plugin library; <a href="23-targets-and-execution.html#plugins">chapter 23</a></td></tr>
 <tr><td><code>@FastMath</code></td><td>Functions</td><td>Allow floating-point reassociation inside the function; <a href="25-semantics.html#259-floating-point">chapter 25</a></td></tr>
-<tr><td><code>@Cold</code></td><td>Functions</td><td>Mark as rarely called</td></tr>
+<tr><td><code>@Cold</code></td><td>Functions</td><td>Mark as rarely called: a release build does not inline it, and compiles it for size, with every function that only such functions reach</td></tr>
 <tr><td><code>@MultiVersion</code></td><td>Functions</td><td>Compile for several instruction sets and choose at startup; <a href="23-targets-and-execution.html">chapter 23</a></td></tr>
 <tr><td><code>@MustUse</code></td><td>Functions, types</td><td>Make an ignored result an error</td></tr>
 <tr><td><code>@When(...)</code></td><td>Declarations, imports</td><td>Conditional compilation; <a href="12-modules-and-packages.html">chapter 12</a></td></tr>

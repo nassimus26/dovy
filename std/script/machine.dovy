@@ -147,6 +147,7 @@ internal value Hosted(
 // The host's functions of plain values, by the names the worker knows them
 // by. The runtime's call has room for five values, one of them for a text
 // that is given back.
+@Cold
 internal fun hostedOf(cfg: HostConfig): Map<String, Hosted> {
     var out: Map<String, Hosted> = [:]
     for (_, a) in cfg.apis {
@@ -353,6 +354,7 @@ fun packedShape(s: String): Int {
 
 // The program of the worker's answer, or null when it has none this
 // machine runs, or one whose code does not hold together.
+@Cold
 internal fun machineCodeOf(v: JsonValue?, functions: Map<String, FullFunction>, hosted: Map<String, Hosted>, crossed: List<Crossed>): MachineCode? {
     let mv = v ?? return null
     if intOf(memberOf(mv, "version"), 0) != MACHINE_VERSION {
@@ -590,6 +592,7 @@ fun putMarker(image: inout List<Int>, old: List<Int>, new: List<Int>) {
     }
 }
 
+@Cold
 fun entriesOf(v: JsonValue?, funs: Int, functions: Map<String, FullFunction>): Map<String, Entry> {
     var out: Map<String, Entry> = [:]
     match v {

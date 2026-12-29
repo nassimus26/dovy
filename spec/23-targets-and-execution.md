@@ -403,6 +403,7 @@ A binary contains the code its program can reach, and nothing else. This holds f
 - **The runtime is a set of components, linked only when used.** The scheduler and its worker threads, the I/O event loop, timers, the cycle collector, the lock machinery of `shared class`, the failure and unwinding support, the C stack for foreign calls, and the debugger hooks are separate parts. The compiler records which ones the program reaches, and the linker takes only those: a program that never starts a fiber has no scheduler and starts no thread; one that holds no class that can form a cycle has no cycle collector; one that never touches the network has no event loop.
 - **Data tables are code too.** The Unicode tables, the time-zone database and the certificate store are linked per table, only when a function that reads them is reachable; `--tz host` and `--certs host` read them from the system instead.
 - **Generic code is specialized only for the types used**, and whole-program optimization removes every function nothing calls, across packages, before code generation ([27.3](27-performance.md#273-the-release-backend)).
+- **What rarely runs is kept small.** A function marked `@Cold` ([13.2](13-annotations-and-comptime.md#132-built-in-annotations)), and every function that only such functions call or name, is compiled for size: reference counting and memory are calls there, not code written at each place. One mark at the entrance of a parser or of a report covers all that is behind it, and the rest of the program is as fast as before.
 - **Reflection costs nothing unless a type asks for it.** Compile-time reflection is expanded by the compiler ([13.5](13-annotations-and-comptime.md#135-reflection)), so it keeps no type tables. Runtime reflection keeps a `TypeInfo` only for the types marked `@Derive(Reflect)`, and only the annotations declared `@Runtime`; a program with no such type carries no reflection table at all, and `--size-report` lists the tables of one that has them.
 - `dovy build --size-report` lists what the binary contains, by package, by runtime component and by function, with what made each one reachable, so a team can see why a byte is there and remove it. A release gate can fail a build that grows past a budget: `size-budget = "600 KB"` in `[profile.release]`.
 
@@ -414,7 +415,7 @@ The footprint targets above are checked by the benchmark suite on every merge fr
 - For each runtime component it says which Dovy function first calls into it.
 - A release build over `size-budget` fails and names the report.
 - The compiler leaves out the runtime components the program cannot reach: preemption polls when no fiber starts, and the cycle collector when no reached type can form a cycle.
-- Hello world is 464 KB on disk on Linux x86-64 in a release build, under the 500 KB target. About 155 KB of it answer `dovy monitor` and `dovy profile`, which every program can.
+- Hello world is 471 KB on disk on Linux x86-64 in a release build, under the 500 KB target. About 155 KB of it answer `dovy monitor` and `dovy profile`, which every program can.
 
 ## 23.8 Embedded and freestanding programs
 

@@ -210,6 +210,7 @@ pub fun packageCall(pkg: String, name: String, args: List<String>): String {
 }
 
 // Answers a call of one of those functions.
+@Cold
 internal fun packageAnswer(program: Program, cfg: HostConfig, pkg: String, name: String, given: List<ScriptValue>, run: RunState): Result<ScriptValue, String> {
     var args = given
     let arity = PACKAGE_MEMBERS[pkg]?[name] ?? return Err("the package `$pkg` has no function `$name`")

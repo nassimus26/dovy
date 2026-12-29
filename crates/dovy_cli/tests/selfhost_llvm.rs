@@ -62,8 +62,8 @@ fn sorted(dir: PathBuf, file: Option<&str>) -> Vec<PathBuf> {
 fn programs() -> Vec<PathBuf> {
     let all = std::env::var_os("DOVY_SELFHOST_ALL").is_some_and(|v| v == "1");
     let run = sorted(root().join("tests/conformance/run"), None);
-    let mut out: Vec<PathBuf> =
-        run.into_iter().enumerate().filter(|(i, _)| all || i % 8 == 0).map(|(_, p)| p).collect();
+    let chosen = |i: usize, p: &Path| all || i.is_multiple_of(8) || p.ends_with("cold_code.dovy");
+    let mut out: Vec<PathBuf> = run.into_iter().enumerate().filter(|(i, p)| chosen(*i, p)).map(|(_, p)| p).collect();
     out.extend(sorted(root().join("bench/general"), Some("main.dovy")));
     out
 }

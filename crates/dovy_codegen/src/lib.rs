@@ -15,6 +15,7 @@
 //! passes `@Layout(C)` values ([`cabi`]).
 
 pub mod cabi;
+pub mod table;
 
 pub use target_lexicon::Triple;
 
@@ -286,8 +287,8 @@ pub const LIST_HEAD: i64 = 32;
 /// The runtime's preemption flag (chapter 11.1).
 pub const PREEMPT_SYMBOL: &str = "dovy_rt_preempt";
 
-/// The symbol the runtime looks the trace table up by: see the Cranelift
-/// backend's `trace` module for its layout.
+/// The symbol the runtime looks the trace table up by: see [`table`]
+/// for its layout.
 pub const TRACE_TABLE_SYMBOL: &str = "dovy_trace_table";
 
 /// How an object was built, in the last word of its trace table's header,

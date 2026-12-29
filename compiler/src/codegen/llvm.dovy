@@ -20,7 +20,8 @@
 // scalar result and `ptr` (the failure) otherwise. Functions the runtime
 // or C calls use the C convention.
 
-import mir.{Abi, CType, Export, Foreign, Inline, Function, MTy, Program, TableEntry, GLOBAL_BYTES}
+import mir.{rarely, Abi, CType, Export, Foreign, Inline, Function, MTy, Program, TableEntry, GLOBAL_BYTES}
+
 
 pub const ENTRY_SYMBOL: String = "dovy_entry"
 
@@ -175,6 +176,17 @@ internal class Module(pub program: Program, pub triple: String, pub dot: DotFeat
     pub var lengthTag: Int = 0
     pub var roomTag: Int = 0
     pub var numberTag: Int = 0
+    // The functions the program rarely runs, compiled for size (chapter
+    // 13.2): what counts references and takes memory is called there
+    // instead of written at each place.
+    pub var rares: List<Bool> = []
+    // Whether the function being written is one of them.
+    pub var rare = false
+
+    // A helper's name and its attributes: written at each call, or for a
+    // function rarely run a function that is called.
+    fun helper(name: String): (String, Int) =
+        if rare then ("@\"$name.called\"", 9) else ("@\"$name\"", 3)
 
     pub fun start() {
         arch = cArch(triple)
@@ -271,8 +283,8 @@ internal class Module(pub program: Program, pub triple: String, pub dot: DotFeat
         if not poolSlot {
             return "@\"dovy_rt_alloc_class\""
         }
-        let name = "@\"dovy.pool.alloc\""
-        declare(name, "define internal ptr $name(i64 %class) #3 {\nentry:\n  %h = $POOL_SLOT\n  %none = icmp eq ptr %h, null\n  br i1 %none, label %slow, label %list\nlist:\n  %slot = getelementptr inbounds ptr, ptr %h, i64 %class\n  %head = load ptr, ptr %slot, align 8\n  %empty = icmp eq ptr %head, null\n  br i1 %empty, label %page, label %pop\npop:\n  %next = load ptr, ptr %head, align 8\n  store ptr %next, ptr %slot, align 8\n  %pi = add i64 %class, 51\n  %pc = getelementptr inbounds i64, ptr %h, i64 %pi\n  %pn = load i64, ptr %pc, align 8\n  %pn1 = add i64 %pn, 1\n  store i64 %pn1, ptr %pc, align 8\n  ret ptr %head\npage:\n  %ni = add i64 %class, 17\n  %ei = add i64 %class, 34\n  %np = getelementptr inbounds ptr, ptr %h, i64 %ni\n  %ep = getelementptr inbounds ptr, ptr %h, i64 %ei\n  %fresh = load ptr, ptr %np, align 8\n  %end = load ptr, ptr %ep, align 8\n  %room = icmp ult ptr %fresh, %end\n  br i1 %room, label %bump, label %slow\nbump:\n  %bytes = shl i64 %class, 4\n  %after = getelementptr inbounds i8, ptr %fresh, i64 %bytes\n  store ptr %after, ptr %np, align 8\n  %bi = add i64 %class, 51\n  %bc = getelementptr inbounds i64, ptr %h, i64 %bi\n  %bn = load i64, ptr %bc, align 8\n  %bn1 = add i64 %bn, 1\n  store i64 %bn1, ptr %bc, align 8\n  ret ptr %fresh\nslow:\n  %p = call ptr @\"dovy_rt_alloc_class\"(i64 %class)\n  ret ptr %p\n}")
+        let (name, attrs) = helper("dovy.pool.alloc")
+        declare(name, "define internal ptr $name(i64 %class) #$attrs {\nentry:\n  %h = $POOL_SLOT\n  %none = icmp eq ptr %h, null\n  br i1 %none, label %slow, label %list\nlist:\n  %slot = getelementptr inbounds ptr, ptr %h, i64 %class\n  %head = load ptr, ptr %slot, align 8\n  %empty = icmp eq ptr %head, null\n  br i1 %empty, label %page, label %pop\npop:\n  %next = load ptr, ptr %head, align 8\n  store ptr %next, ptr %slot, align 8\n  %pi = add i64 %class, 51\n  %pc = getelementptr inbounds i64, ptr %h, i64 %pi\n  %pn = load i64, ptr %pc, align 8\n  %pn1 = add i64 %pn, 1\n  store i64 %pn1, ptr %pc, align 8\n  ret ptr %head\npage:\n  %ni = add i64 %class, 17\n  %ei = add i64 %class, 34\n  %np = getelementptr inbounds ptr, ptr %h, i64 %ni\n  %ep = getelementptr inbounds ptr, ptr %h, i64 %ei\n  %fresh = load ptr, ptr %np, align 8\n  %end = load ptr, ptr %ep, align 8\n  %room = icmp ult ptr %fresh, %end\n  br i1 %room, label %bump, label %slow\nbump:\n  %bytes = shl i64 %class, 4\n  %after = getelementptr inbounds i8, ptr %fresh, i64 %bytes\n  store ptr %after, ptr %np, align 8\n  %bi = add i64 %class, 51\n  %bc = getelementptr inbounds i64, ptr %h, i64 %bi\n  %bn = load i64, ptr %bc, align 8\n  %bn1 = add i64 %bn, 1\n  store i64 %bn1, ptr %bc, align 8\n  ret ptr %fresh\nslow:\n  %p = call ptr @\"dovy_rt_alloc_class\"(i64 %class)\n  ret ptr %p\n}")
         return name
     }
 
@@ -287,15 +299,20 @@ internal class Module(pub program: Program, pub triple: String, pub dot: DotFeat
             let plain = if retain then "dovy_rt_retain" else "dovy_rt_release"
             runtime(plain, ["ptr"], null, false)
             let inner = counting(plain) ?? fail("a counting helper")
-            let name = if retain then "@\"dovy.rc.retain_dyn\"" else "@\"dovy.rc.release_dyn\""
-            declare(name, "define internal void $name(ptr %data, ptr %table) #3 {\nentry:\n  %none = icmp eq ptr %table, null\n  br i1 %none, label %done, label %go\ndone:\n  ret void\ngo:\n  %op = getelementptr i8, ptr %table, i64 8\n  %off = load i64, ptr %op, align 8\n  %neg = sub i64 0, %off\n  %p = getelementptr i8, ptr %data, i64 %neg\n  call void $inner(ptr %p)\n  ret void\n}")
+            let (name, attrs) = helper(if retain then "dovy.rc.retain_dyn" else "dovy.rc.release_dyn")
+            declare(name, "define internal void $name(ptr %data, ptr %table) #$attrs {\nentry:\n  %none = icmp eq ptr %table, null\n  br i1 %none, label %done, label %go\ndone:\n  ret void\ngo:\n  %op = getelementptr i8, ptr %table, i64 8\n  %off = load i64, ptr %op, align 8\n  %neg = sub i64 0, %off\n  %p = getelementptr i8, ptr %data, i64 %neg\n  call void $inner(ptr %p)\n  ret void\n}")
             return name
         }
         if rt == "dovy_rt_release_exact" {
             runtime("dovy_rt_release_into", ["ptr", "ptr"], null, false)
             runtime("dovy_rt_free_dead", ["ptr"], null, false)
             runtime("dovy_rt_free_class", ["ptr", "i64"], null, false)
+            // Written at each place in every function: it calls a drop
+            // function, whose failures name their callers.
+            let wasRare = rare
+            rare = false
             let inner = counting("dovy_rt_release_into") ?? fail("a counting helper")
+            rare = wasRare
             let name = "@\"dovy.rc.release_exact\""
             let push = if poolSlot and not program.recorded then "  %h = $POOL_SLOT\n  %noh = icmp eq ptr %h, null\n  br i1 %noh, label %call, label %push\npush:\n  %slot = getelementptr inbounds ptr, ptr %h, i64 %class\n  %head = load ptr, ptr %slot, align 8\n  store ptr %head, ptr %p, align 8\n  store ptr %p, ptr %slot, align 8\n  %fi = add i64 %class, 68\n  %fc = getelementptr inbounds i64, ptr %h, i64 %fi\n  %fn = load i64, ptr %fc, align 8\n  %fn1 = add i64 %fn, 1\n  store i64 %fn1, ptr %fc, align 8\n  ret void\ncall:\n" else ""
             declare(name, "define internal void $name(ptr %p, ptr %list, i64 %depth, ptr %drop, i64 %class) #3 {\nentry:\n  %null = icmp eq ptr %p, null\n  br i1 %null, label %done, label %load\ndone:\n  ret void\nload:\n  %c = load i64, ptr %p, align 8\n  %one = icmp eq i64 %c, 1\n  %shallow = icmp ult i64 %depth, 48\n  %ok = and i1 %one, %shallow\n  br i1 %ok, label %direct, label %generic\ndirect:\n  %none = icmp eq ptr %drop, null\n  br i1 %none, label %free, label %fields\nfields:\n  %d = add i64 %depth, 1\n  call void %drop(ptr %p, ptr %list, i64 %d)\n  br label %free\nfree:\n  %sized = icmp ne i64 %class, 0\n  br i1 %sized, label %pooled, label %any\npooled:\n$push  call void @\"dovy_rt_free_class\"(ptr %p, i64 %class)\n  ret void\nany:\n  call void @\"dovy_rt_free_dead\"(ptr %p)\n  ret void\ngeneric:\n  call void $inner(ptr %p, ptr %list)\n  ret void\n}")
@@ -304,18 +321,19 @@ internal class Module(pub program: Program, pub triple: String, pub dot: DotFeat
         var name = ""
         var body = ""
         if rt == "dovy_rt_retain" {
-            name = "@\"dovy.rc.retain\""
+            name = "dovy.rc.retain"
             body = "  %c = load atomic i64, ptr %p monotonic, align 8\n  %hi = lshr i64 %c, 59\n  %s = and i64 %c, 4294967295\n  %plain = icmp eq i64 %hi, 0\n  %alive = icmp ne i64 %s, 0\n  %ok = and i1 %plain, %alive\n  br i1 %ok, label %fast, label %slow, !prof !$likely\nfast:\n  %n = add i64 %c, 1\n  store atomic i64 %n, ptr %p monotonic, align 8\n  ret void\nslow:\n  call void @\"dovy_rt_retain\"(ptr %p)\n  ret void\n"
         } else if rt == "dovy_rt_release" or rt == "dovy_rt_release_into" {
-            name = if rt == "dovy_rt_release" then "@\"dovy.rc.release\"" else "@\"dovy.rc.release_into\""
+            name = if rt == "dovy_rt_release" then "dovy.rc.release" else "dovy.rc.release_into"
             let slow = if rt == "dovy_rt_release_into" then "call void @\"dovy_rt_release_into\"(ptr %p, ptr %list)" else "call void @\"dovy_rt_release\"(ptr %p)"
             body = "  %c = load atomic i64, ptr %p monotonic, align 8\n  %hi = lshr i64 %c, 59\n  %s = and i64 %c, 4294967295\n  %plain = icmp eq i64 %hi, 0\n  %more = icmp ugt i64 %s, 1\n  %ok = and i1 %plain, %more\n  br i1 %ok, label %info, label %slow, !prof !$likely\ninfo:\n  %ip = getelementptr i8, ptr %p, i64 8\n  %i = load ptr, ptr %ip, align 8\n  %none = icmp eq ptr %i, null\n  br i1 %none, label %fast, label %flags\nflags:\n  %fp = getelementptr i8, ptr %i, i64 16\n  %f = load i64, ptr %fp, align 8\n  %cyc = and i64 %f, 1\n  %acyclic = icmp eq i64 %cyc, 0\n  br i1 %acyclic, label %fast, label %slow, !prof !$likely\nfast:\n  %n = sub i64 %c, 1\n  store atomic i64 %n, ptr %p monotonic, align 8\n  ret void\nslow:\n  $slow\n  ret void\n"
         } else {
             return null
         }
         let params = if rt == "dovy_rt_release_into" then "ptr %p, ptr %list" else "ptr %p"
-        declare(name, "define internal void $name($params) #3 {\nentry:\n  %null = icmp eq ptr %p, null\n  br i1 %null, label %done, label %load\ndone:\n  ret void\nload:\n$body}")
-        return name
+        let (called, attrs) = helper(name)
+        declare(called, "define internal void $called($params) #$attrs {\nentry:\n  %null = icmp eq ptr %p, null\n  br i1 %null, label %done, label %load\ndone:\n  ret void\nload:\n$body}")
+        return called
     }
 
     fun listTag(what: String, lists: Int): Int {
@@ -333,11 +351,11 @@ internal class Module(pub program: Program, pub triple: String, pub dot: DotFeat
         if rt != "dovy_rt_list_reserve" or program.recorded {
             return null
         }
-        let name = "@\"dovy.list.reserve\""
+        let (name, attrs) = helper("dovy.list.reserve")
         // STRONG | WEAK | IMMORTAL | BUFFERED of the runtime's count word.
         let mask = "-4035225266123964417"
         declare("@llvm.assume", "declare void @llvm.assume(i1 noundef)")
-        declare(name, "define internal void $name(ptr %slot, ptr %size, ptr %extra, ptr %retain, ptr %info) #3 {\nentry:\n  %own = alloca ptr, align 8\n  %old = load ptr, ptr %slot, align 8, !tbaa !$slotTag\n  %null = icmp eq ptr %old, null\n  br i1 %null, label %slow, label %head\nhead:\n  %c = load atomic i64, ptr %old monotonic, align 8, !tbaa !$countTag\n  %m = and i64 %c, $mask\n  %unique = icmp eq i64 %m, 1\n  %lp = getelementptr i8, ptr %old, i64 16\n  %len = load i64, ptr %lp, align 8, !tbaa !$lengthTag\n  %cp = getelementptr i8, ptr %old, i64 24\n  %cap = load i64, ptr %cp, align 8, !tbaa !$roomTag\n  %x = ptrtoint ptr %extra to i64\n  %need = add nuw i64 %len, %x\n  %room = icmp ule i64 %need, %cap\n  %none = icmp eq i64 %x, 0\n  %fits = or i1 %room, %none\n  %ok = and i1 %unique, %fits\n  br i1 %ok, label %done, label %slow, !prof !$likely\ndone:\n  ret void\nslow:\n  store ptr %old, ptr %own, align 8\n  call void @\"dovy_rt_list_reserve\"(ptr %own, ptr %size, ptr %extra, ptr %retain, ptr %info)\n  %new = load ptr, ptr %own, align 8\n  %there = icmp ne ptr %new, null\n  %asked = ptrtoint ptr %extra to i64\n  %nothing = icmp eq i64 %asked, 0\n  %known = or i1 %there, %nothing\n  call void @llvm.assume(i1 %known)\n  store ptr %new, ptr %slot, align 8, !tbaa !$slotTag\n  ret void\n}")
+        declare(name, "define internal void $name(ptr %slot, ptr %size, ptr %extra, ptr %retain, ptr %info) #$attrs {\nentry:\n  %own = alloca ptr, align 8\n  %old = load ptr, ptr %slot, align 8, !tbaa !$slotTag\n  %null = icmp eq ptr %old, null\n  br i1 %null, label %slow, label %head\nhead:\n  %c = load atomic i64, ptr %old monotonic, align 8, !tbaa !$countTag\n  %m = and i64 %c, $mask\n  %unique = icmp eq i64 %m, 1\n  %lp = getelementptr i8, ptr %old, i64 16\n  %len = load i64, ptr %lp, align 8, !tbaa !$lengthTag\n  %cp = getelementptr i8, ptr %old, i64 24\n  %cap = load i64, ptr %cp, align 8, !tbaa !$roomTag\n  %x = ptrtoint ptr %extra to i64\n  %need = add nuw i64 %len, %x\n  %room = icmp ule i64 %need, %cap\n  %none = icmp eq i64 %x, 0\n  %fits = or i1 %room, %none\n  %ok = and i1 %unique, %fits\n  br i1 %ok, label %done, label %slow, !prof !$likely\ndone:\n  ret void\nslow:\n  store ptr %old, ptr %own, align 8\n  call void @\"dovy_rt_list_reserve\"(ptr %own, ptr %size, ptr %extra, ptr %retain, ptr %info)\n  %new = load ptr, ptr %own, align 8\n  %there = icmp ne ptr %new, null\n  %asked = ptrtoint ptr %extra to i64\n  %nothing = icmp eq i64 %asked, 0\n  %known = or i1 %there, %nothing\n  call void @llvm.assume(i1 %known)\n  store ptr %new, ptr %slot, align 8, !tbaa !$slotTag\n  ret void\n}")
         return name
     }
 
@@ -665,8 +683,11 @@ internal class Module(pub program: Program, pub triple: String, pub dot: DotFeat
         let base = "nounwind uwtable \"frame-pointer\"=\"all\" \"disable-tail-calls\"=\"true\""
         out.append("attributes #4 = { alwaysinline $base }\n")
         out.append("attributes #5 = { noinline $base }\n")
-        out.append("attributes #6 = { cold noinline $base }\n")
-        out.append("attributes #7 = { noreturn }\n\n")
+        // What a program rarely runs is compiled for size, `@Cold` first.
+        out.append("attributes #6 = { cold noinline optsize $base }\n")
+        out.append("attributes #7 = { noreturn }\n")
+        out.append("attributes #8 = { optsize $base }\n")
+        out.append("attributes #9 = { noinline $base }\n\n")
         out.append("!llvm.dbg.cu = !{!$unit}\n")
         let dwarf = if darwin then 4 else 5
         let flags = meta.count
@@ -754,6 +775,10 @@ pub fun emitPart(program: Program, triple: String, dot: DotFeatures, part: Split
     m.part = part
     m.quick = quick
     m.dataNames = dataNames
+    // Not in a part the build cache keeps, whose IR is of its own functions.
+    if dataNames == null {
+        m.rares = rarely(program)
+    }
     m.start()
     m.globals()
     var i = 0

@@ -210,12 +210,10 @@ Test: `crates/dovy_cli/tests/wasm_script.rs`, which runs `tests/wasm_script` wit
 | Throughput of interpreted scripts | At least the latest Lua release's interpreter and CPython's, on the same programs |
 | Size added to a binary that imports `script` | Under 4 MB (the compiler's front end and the interpreter) |
 
-Measured on 29 December 2026 on a 4-core Linux x86-64 machine. Met: loading in the compact engine (1 ms), a call each way (0.7 µs, and 0.17 µs more than a direct call), and the speed of CPython on every program (0.1 to 0.6 of its time on loops, calls and lists, about the same on maps). Against Lua 5.5, loops take 0.5 to 0.9 of its time, recursive calls 1.1 to 1.4x and lists about the same (0.9 to 1.3x); a map with the keys 0, 1, 2 and on takes 6 times as long, since Lua keeps those in an array. Missed:
+Measured on 29 December 2026 on a 4-core Linux x86-64 machine. Met: loading in the compact engine (1 ms), a call each way (0.7 µs, and 0.17 µs more than a direct call), the size added (4.0 MB, for the two interpreters and their packages, without the compiler's front end), and the speed of CPython on every program (0.1 to 0.6 of its time on loops, calls and lists, about the same on maps). Against Lua 5.5, loops take 0.5 to 0.9 of its time, recursive calls 1.1 to 1.4x and lists about the same (0.9 to 1.3x); a map with the keys 0, 1, 2 and on takes 6 times as long, since Lua keeps those in an array. Missed:
 
 - A script of the full engine loads in about 50 ms the first time when it is small and its functions take and give plain values (35 ms for the next one), and in 150 ms when it has 200 lines and types that read JSON. What is left is mostly reading the declarations of the prelude, for every script again. The 20 ms are a goal of version 0.7: they need a prelude that is checked when Dovy is built and loaded as it is. A script checked before loads from the disk cache or built ahead of time (31.8) in 0.3 ms when it is small, and in 1.5 ms when it has 200 lines and types that read JSON.
-- The size added is 7.1 MB, for the two interpreters and their packages, without the compiler's front end.
-
-The front end written in Dovy does not reach these two targets from inside the host's process: it is about 16 MB of code, and checks the same script in 190 ms.
+The front end written in Dovy does not reach this target from inside the host's process: it is about 16 MB of code, and checks the same script in 190 ms.
 
 ## 31.10 How it is built
 

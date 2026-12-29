@@ -653,6 +653,7 @@ fun commandOf(args: List<String>): Int {
             if functions != null {
                 options.split = true
                 options.partIndex = index
+                options.functions = functions
                 options.partCount = if mixed then 2 else parts.count
                 path = if mixed then out else "$out.$index"
                 ir = match emitPart(program, args[2], dot, SplitPart(index, functions, not mixed)) {

@@ -227,6 +227,7 @@ internal class Interp(
         return x & 0x7FFFFFFFFFFFFFFF
     }
 
+    @Cold
     internal fun start() {
         steps = 0
         allocated = 0
@@ -242,6 +243,7 @@ internal class Interp(
 
     // ---- Limits and failures ----
 
+    @Cold
     internal fun failure(kind: FailureKind, text: String): Halt {
         var trace: List<TraceLine> = []
         var i = names.count - 1
@@ -252,8 +254,10 @@ internal class Interp(
         return Halt(H_FAIL, ScriptFailure(kind, text, trace), NULL)
     }
 
+    @Cold
     internal fun bug(text: String): Halt = failure(FailureKind.Failure, text)
 
+    @Cold
     internal fun limit(k: LimitKind, text: String): Halt = failure(FailureKind.Limit(k), text)
 
     fun tooDeep(): Halt = limit(
@@ -553,6 +557,22 @@ internal class Interp(
             }
             return runDecl(decl, cells, envs, isLambda)
         }
+        return callNaming(decl, args, argNames, envs, cells)
+    }
+
+    // The call with arguments given by name, left out, or too many: `cells`
+    // has a place for each local of the function.
+    @Cold
+    fun callNaming(
+        decl: Node,
+        args: List<ScriptValue>,
+        argNames: List<String>,
+        envs: List<List<Cell?>>,
+        given: List<Cell?>,
+    ): Result<ScriptValue, Halt> {
+        let nparams = decl.slot
+        let isLambda = decl.text == "lambda"
+        var cells = given
         var bound: List<ScriptValue?> = List()
         for _ in 0..<nparams {
             bound.add(null)
@@ -1209,6 +1229,7 @@ internal class Interp(
         return r
     }
 
+    @Cold
     fun execNode(n: Node, f: Frame): Result<ScriptValue, Halt> {
         tick(n.line)?
         match n.kind {
@@ -1300,6 +1321,7 @@ internal class Interp(
         }
     }
 
+    @Cold
     internal fun execFor(n: Node, f: Frame): Result<ScriptValue, Halt> {
         let it = eval(n.kids[0], f)?
         let body = n.kids[1]
@@ -1389,6 +1411,7 @@ internal class Interp(
         }
     }
 
+    @Cold
     internal fun assign(n: Node, v: ScriptValue, f: Frame): Result<Unit, Halt> {
         match n.kind {
             E_LOCAL  -> {
@@ -1477,6 +1500,7 @@ internal class Interp(
 
     // Before an element of a list or map is changed in place, the list or
     // map holding it is made this place's own, all the way up.
+    @Cold
     internal fun ownBase(place: Node, f: Frame): Result<Unit, Halt> {
         if place.kind != E_INDEX and place.kind != E_MEMBER {
             return Ok(())
@@ -1507,6 +1531,7 @@ internal class Interp(
         return r
     }
 
+    @Cold
     fun evalNode(n: Node, f: Frame): Result<ScriptValue, Halt> {
         match n.kind {
             E_INT    -> return Ok(ScriptValue.Integer(n.ival))
@@ -1708,6 +1733,7 @@ internal class Interp(
     }
 
     // `Type.Case` or `Type.Case(args)` of an enum the script or host declares.
+    @Cold
     internal fun typeCase(type: String, name: String, args: List<ScriptValue>, line: Int): Result<ScriptValue, Halt>? {
         let decl = prog.types[type] ?? cfg.types[type] ?? return null
         if not decl.isEnum {
@@ -1732,6 +1758,7 @@ internal class Interp(
         return Ok(out)
     }
 
+    @Cold
     internal fun evalCall(n: Node, f: Frame): Result<ScriptValue, Halt> {
         let callee = n.kids[0]
         let args = evalArgs(n.kids, 1, f)?
@@ -1755,6 +1782,7 @@ internal class Interp(
         }
     }
 
+    @Cold
     internal fun construct(td: TypeDecl, args: List<ScriptValue>, argNames: List<String>): Result<ScriptValue, Halt> {
         var values: List<ScriptValue?> = []
         for _ in td.fields {
@@ -1782,6 +1810,7 @@ internal class Interp(
         return Ok(ScriptValue.Record(td.name, td.fields, out))
     }
 
+    @Cold
     internal fun evalMethod(n: Node, f: Frame): Result<ScriptValue, Halt> {
         let recvNode = n.kids[0]
         let name = n.name
@@ -1869,6 +1898,7 @@ internal class Interp(
         return callMethod(self, recv, name, args, line)
     }
 
+    @Cold
     internal fun evalMatch(n: Node, f: Frame): Result<ScriptValue, Halt> {
         let subjectless = n.kids[0].kind == E_NONE
         let subject = if subjectless { NULL } else { eval(n.kids[0], f)? }
@@ -1888,6 +1918,7 @@ internal class Interp(
         return Err(bug("no arm of this `match` fits ${describeValue(subject)}"))
     }
 
+    @Cold
     internal fun matches(pat: Node, v: ScriptValue, f: Frame): Result<Bool, Halt> {
         match pat.kind {
             P_WILD  -> return Ok(true)
@@ -2061,6 +2092,7 @@ internal class Interp(
     }
 
     // `a + b`, `a - b` on durations, `d * n` and `d / n` with an Int.
+    @Cold
     internal fun durationBinary(op: Int, x: Int, b: ScriptValue): Result<ScriptValue, Halt> {
         let other = durationNanos(b)
         let r: Int? = match op {
