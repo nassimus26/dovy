@@ -68,7 +68,13 @@ pub fun toWkt(g: Geometry, digits: Int = 15): String {
 // PostGIS's text: WKT after `SRID=4326;`, left out when the SRID is 0.
 pub fun toEwkt(s: Spatial, digits: Int = 15): String = "${if s.srid != 0 { "SRID=${s.srid};" } else { "" }}${toWkt(s.shape, digits)}"
 
+// How deep collections of collections may nest.
+internal const MAX_COLLECTIONS = 32
+
 internal class WktReader(internal let b: Bytes, internal var at: Int = 0) {
+    // How many collections the geometry being read is in.
+    internal var deep: Int = 0
+
     internal fun space() {
         while at < b.count and Int(b[at]) <= 32 {
             at += 1
@@ -183,6 +189,10 @@ internal class WktReader(internal let b: Bytes, internal var at: Int = 0) {
             }
             "GEOMETRYCOLLECTION" -> {
                 var out = List<Geometry>()
+                deep += 1
+                if deep > MAX_COLLECTIONS {
+                    return Err(badGeometry("collections nested too deep"))
+                }
                 if not empty {
                     need(40)?
                     out.add(geometry()?)
@@ -191,6 +201,7 @@ internal class WktReader(internal let b: Bytes, internal var at: Int = 0) {
                     }
                     need(41)?
                 }
+                deep -= 1
                 Geometry.Collection(out)
             }
             else -> return Err(badGeometry("\"${name}\" is no geometry"))
@@ -321,7 +332,7 @@ internal class WkbReader(internal let b: Bytes, internal var at: Int = 0) {
 
     internal fun geometry(depth: Int): Result<Geometry, DbError> {
         have(5)?
-        if depth > 32 {
+        if depth > MAX_COLLECTIONS {
             return Err(badGeometry("collections nested too deep"))
         }
         let order = Int(b[at])

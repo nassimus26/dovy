@@ -296,7 +296,7 @@ extend Session {
         for e in lift(catalog.list(t))? {
             if e.model == "view" {
                 let def = e.definition.decodeUtf8() ?? ""
-                if queryReads(parseSelect(def.__slice(2, def.byteCount))?, name, c) {
+                if queryReads(parseSelect(def.__slice(2, def.byteCount), kept = true)?, name, c) {
                     let view = if e.name.startsWith("matview:") { e.name.__slice(8, e.name.byteCount) } else { e.name }
                     return Err(SqlError("$what view $view depends on it", why))
                 }
@@ -304,7 +304,7 @@ extend Session {
                 // It follows the table's rows where they are stored, which
                 // changes whatever columns it reads.
                 let d = decodeReplication(e.definition)
-                let s = parseSelect(d.select)?
+                let s = parseSelect(d.select, kept = true)?
                 if s.from == name or s.joins.any({ it.table == name }) {
                     return Err(SqlError("\"$name\" is read by the replication or publication \"${d.name}\": drop it first", "0A000"))
                 }

@@ -53,6 +53,20 @@ pub trait TableFunction {
     fun functionName(): String
     fun functionColumns(): List<Column>
     fun functionRows(catalog: Catalog, kv: any Kv, args: List<Datum>): Result<List<List<Datum>>, DbError>
+
+    // The objects of the catalog it reads when it is given `args`: a user
+    // needs the right to read each (db/docs/user-rights.md). Null when it
+    // does not say, and then only a superuser may call it.
+    fun functionReads(args: List<Datum>): List<String>? = null
+}
+
+// The object the argument `i` names, for `functionReads`.
+pub fun argObject(args: List<Datum>, i: Int): List<String> = if i >= args.count { [] } else {
+    match args[i] {
+        Datum.S(v) -> [v]
+        Datum.I(v) -> ["$v"]
+        else -> []
+    }
 }
 
 internal fun argError(function: String, detail: String): DbError =
