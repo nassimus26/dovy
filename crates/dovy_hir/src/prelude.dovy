@@ -5818,7 +5818,15 @@ pub shared class Channel<T>(pub let capacity: Int = 0) {
         }
         if capacity == 0 {
             let ticket = sent
-            waitUntil { received >= ticket or closed }
+            let stopped = runCaught { waitUntil { received >= ticket or closed } }
+            // Stopped before a `receive` took the item, the only one here:
+            // it is not sent. After one took it, it is.
+            if stopped != null and received < ticket {
+                items.clear()
+                head = 0
+                sent -= 1
+                raise(stopped)
+            }
         }
     }
 

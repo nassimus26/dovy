@@ -406,7 +406,7 @@ The producer is started as a statement, so the block around these lines holds it
 | `close()` | No more sends; pending items can still be received |
 | `capacity` | How many items it holds before `send` parks; 0 for a rendezvous |
 
-`Channel<T>(capacity = 0)` is a rendezvous: each `send` waits for a `receive`.
+`Channel<T>(capacity = 0)` is a rendezvous: each `send` waits for a `receive`. A `send` stopped while it waits, by a `timeout` or a cancellation, has sent nothing; one whose item was already received returns as usual.
 
 Waiting on several channels at once:
 
