@@ -1126,7 +1126,8 @@ pub shared class ClusterDatabase(
                 return Err(conflict())
             }
             if reply.error != "" {
-                return Err(DbError(DbErrorKind.Io, reply.error))
+                // A sum too large is the query's error, not the node's.
+                return Err(if reply.error == "bigint out of range" { DbError(DbErrorKind.Schema, reply.error, "22003") } else { DbError(DbErrorKind.Io, reply.error) })
             }
             replies.add((ask, reply))
         }

@@ -611,3 +611,19 @@ test "a read committed transaction of a store is started in the engine when it w
     }
     db.close()
 }
+
+test "an engine that fails refuses every call instead of leaving it waiting" {
+    let db = open("engine-fails")
+    seed(db, [("a", "1")])
+    let open = db.begin()
+    open.put(k("a"), k("2")).must()
+    // A call no program can make: a step without its body.
+    assert db.ask(Call(Op.Step, 0, reply = Channel<Answer>(capacity = 1))).error?.kind == DbErrorKind.Closed
+    assert open.commit().failed(DbErrorKind.Closed)
+    assert db.begin().get(k("a")).failed(DbErrorKind.Closed)
+    db.close()
+    // What was committed is there when it opens again.
+    let again = Database.open(db.directory).must()
+    assert value(again, "a") == "1"
+    again.close()
+}
