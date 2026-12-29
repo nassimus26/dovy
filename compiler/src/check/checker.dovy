@@ -89,6 +89,9 @@ pub class Checker(pub cx: Collected) {
     pub var names: TypeNames = cx.program.names()
     internal var checked: List<Int> = []
     internal var retState: List<Int> = []
+    // The fields, as `earlyKey`, read while the constructor that infers
+    // their type was still being checked.
+    internal var readEarly: Set<Int> = Set()
     // What each private function was found to say of its result, place 0,
     // and of its parameters, from place 1 (32.6).
     internal var said: Map<Int, Form> = [:]
@@ -696,6 +699,7 @@ pub class Checker(pub cx: Collected) {
                 if settled and selfContained(cx, f, body, own) {
                     let c = Cached(key, declStartOf(cx, f), movedBody(body, 0))
                     c.exports = self.exportsOf(f)
+                    c.inside = self.insideOf(f)
                     c.says = said[f]
                     c.reflective = reflective[f] ?? false
                     c.errors = own
@@ -706,6 +710,7 @@ pub class Checker(pub cx: Collected) {
                             seen[g] = true
                             c.reads.add(g)
                             c.readExports.add(self.exportsOf(g))
+                            c.readInside.add(self.insideOf(g))
                         }
                     }
                     c.words = wordsRead[wordsRead.count - 1]
@@ -1160,6 +1165,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     // `inside.dovy` finds that a value meets, and the arguments of a value
     // made for a decoder, tested just before (32.2).
     internal var writtenOn: Map<Int, Within> = [:]
+    // The variables of a constructor that become fields without a written
+    // type, each with its field.
+    internal var unwritten: Map<Int, Int> = [:]
     internal var givesWritten: Map<Int, Within> = [:]
     internal var knownOf: Map<Int, Int> = [:]
     // The conditions of the type arguments written at a call,
@@ -1679,6 +1687,10 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             return
         }
         def.ret = t
+        let inside = program.retParts[init]
+        if inside != null {
+            program.retParts[func] = inside
+        }
         if t != ERROR and not self.shareable(t, []) {
             let help = self.shareHelp(t, "use a value type or a `shared class`")
             errorAt(at, "`${def.name}` is read from any fiber, so its type must be safe to share, and `${show(t)}` is not", help)
@@ -1957,6 +1969,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                     // As the type written on a variable.
                     if typed and not old.whole().isNone {
                         writtenOn[l] = old.whole()
+                    }
+                    if not typed {
+                        unwritten[l] = next
                     }
                     if old.cond >= 0 {
                         self.meets(l, old.cond)
@@ -2317,7 +2332,14 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             }
         }
         alloc(E_LIST_LIT, slot, start, end)
-        return addLocal("$name\$lazy", slot, true, false)
+        let l = addLocal("$name\$lazy", slot, true, false)
+        // Empty until the first read, it is a list of whatever is kept there.
+        let whole = program.adts[adt].fields[index].whole()
+        if not whole.isNone {
+            ck.setField(adt, index, whole)
+            writtenOn[l] = whole
+        }
+        return l
     }
 
     // The getter of `lazy let name = init` (chapter 4.1): `{ if
@@ -4300,6 +4322,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     // when that is not ported.
     internal fun fieldTy(adt: Int, index: Int): Type? {
         ck.noteFields(adt)
+        ck.noteEarly(func, adt, index)
         let t = program.adts[adt].fields[index].ty
         if t.kind != TypeKind.Error {
             return t
@@ -4321,6 +4344,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 let t = types.subst(raw, binds)
                 let old = program.adts[adt].fields[index]
                 program.adts[adt].fields[index] = FieldDef(old.name, t, old.mutable, old.isWeak, old.cond, old.parts)
+                ck.inheritField(adt, parent, index)
                 return t
             }
         }

@@ -26,13 +26,15 @@
 
 import syntax.{Tree, Kind}
 import types.{Type, TypeKind, TypeTable, ERROR}
-import hir.{Form, sameForm, Collected, Program, AdtDef, TraitDef, Layout, Problem, FieldDef, collectedWith, isDifferentiable, oneLine, SOURCE_FUN, SOURCE_CONST, SOURCE_DEFAULT, SOURCE_CTOR, SOURCE_TEST, SOURCE_GENERATED, SOURCE_LAZY, SOURCE_LAZY_GETTER, SOURCE_PARENT_INIT, SOURCE_SETTER, SOURCE_LAZY_FIELD, FuncKind}
+import hir.{Within, Form, sameForm, Collected, Program, AdtDef, TraitDef, Layout, Problem, FieldDef, collectedWith, isDifferentiable, oneLine, SOURCE_FUN, SOURCE_CONST, SOURCE_DEFAULT, SOURCE_CTOR, SOURCE_TEST, SOURCE_GENERATED, SOURCE_LAZY, SOURCE_LAZY_GETTER, SOURCE_PARENT_INIT, SOURCE_SETTER, SOURCE_LAZY_FIELD, FuncKind}
 
 // What checking one function produced, and what it read to produce it.
 internal class Cached(internal key: String, internal start: Int, internal body: Body) {
     // Its result type, and for a constructor its type's field types, then
     // `ERROR` when it is reflective: what other bodies may read of it.
     internal var exports: List<Type> = []
+    // The conditions inside each of those types.
+    internal var inside: List<Within> = []
     // What its body says of its result (32.6), and what those of the
     // functions it calls said to it.
     internal var says: Form? = null
@@ -43,6 +45,7 @@ internal class Cached(internal key: String, internal start: Int, internal body: 
     // The functions whose exports it read, and what they were.
     internal var reads: List<Int> = []
     internal var readExports: List<List<Type>> = []
+    internal var readInside: List<List<Within>> = []
     // The names its text mentions, and the parts of its own name: the
     // functions and fields whose header it may have read.
     internal var idents: Map<String, Bool> = [:]
@@ -1014,6 +1017,7 @@ extend Checker {
         }
         let out = Cached(c.key, c.start, body)
         out.exports = c.exports
+        out.inside = c.inside
         out.says = c.says
         out.wordSays = c.wordSays
         for g in c.words {
@@ -1023,6 +1027,7 @@ extend Checker {
         out.errors = c.errors
         out.idents = c.idents
         out.readExports = c.readExports
+        out.readInside = c.readInside
         for g in c.reads {
             out.reads.add(incr.newOf[g] ?? return null)
         }
@@ -1042,6 +1047,18 @@ extend Checker {
         // callers then expand it rather than call it.
         if self.reflective[f] ?? false {
             out.add(ERROR)
+        }
+        return out
+    }
+
+    // The conditions inside each of those types.
+    internal fun insideOf(f: Int): List<Within> {
+        let def = self.program.funcs[f]
+        var out: List<Within> = [self.program.retParts[f] ?? Within()]
+        if def.kind == FuncKind.Ctor and def.owner >= 0 {
+            for field in self.program.adts[def.owner].fields {
+                out.add(Within(-1, field.parts))
+            }
         }
         return out
     }
@@ -1129,7 +1146,7 @@ extend Checker {
                 }
                 self.ensure(g)
             }
-            if self.exportsOf(g) != c.readExports[i] {
+            if self.exportsOf(g) != c.readExports[i] or self.insideOf(g) != c.readInside[i] {
                 return false
             }
             i += 1
@@ -1148,12 +1165,17 @@ extend Checker {
         if not def.known {
             def.ret = c.exports[0]
         }
+        if not c.inside[0].isNone {
+            self.program.parts = true
+            self.program.retParts[f] = c.inside[0]
+        }
         if def.kind == FuncKind.Ctor and def.owner >= 0 {
             let adt = self.program.adts[def.owner]
             var k = 0
             while k < adt.fields.count and k + 1 < c.exports.count {
                 let old = adt.fields[k]
                 adt.fields[k] = FieldDef(old.name, c.exports[k + 1], old.mutable, old.isWeak, old.cond, old.parts)
+                self.setField(def.owner, k, c.inside[k + 1])
                 k += 1
             }
         }
@@ -1178,12 +1200,14 @@ extend Checker {
         // Kept for the next check, at its new place.
         let kept = Cached(key, now, movedBody(c.body, delta))
         kept.exports = c.exports
+        kept.inside = c.inside
         kept.says = c.says
         kept.words = c.words
         kept.wordSays = c.wordSays
         kept.reflective = c.reflective
         kept.reads = c.reads
         kept.readExports = c.readExports
+        kept.readInside = c.readInside
         kept.idents = c.idents
         for d in c.errors {
             kept.errors.add(d.moved(delta))

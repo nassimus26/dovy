@@ -77,7 +77,16 @@ extend BodyCk {
             walk.locals[selfLocal] = on
         }
         walk.ret = program.retParts[func] ?? Within()
-        walk.visit(body.root, if ty(body.root) == def.ret then walk.ret else OPEN_WITHIN)
+        let asked = if ty(body.root) == def.ret then walk.ret else OPEN_WITHIN
+        if self.givesUnwritten() {
+            let got = walk.infer(body.root).closed()
+            let t = ty(body.root)
+            if not ck.keepResult(func, got) and not program.fitsWithin(t, got, asked) {
+                walk.mismatch(body.root, t, got, asked)
+            }
+            return
+        }
+        walk.visit(body.root, asked)
     }
 }
 
@@ -103,7 +112,7 @@ class InsideWalk(ck: BodyCk) {
     }
 
     // The conditions `e` has, where nothing is asked of it.
-    fun infer(e: Int): Within = self.visit(e, OPEN_WITHIN)
+    internal fun infer(e: Int): Within = self.visit(e, OPEN_WITHIN)
 
     // `e` goes where its conditions are not known: it cannot have one that
     // is written through it.
@@ -144,6 +153,12 @@ class InsideWalk(ck: BodyCk) {
         }
         if x.kind == E_BLOCK {
             let made = if x.a >= 0 then self.built(x.stmts, x.a) else -1
+            if made >= 0 and want.hasOpen() {
+                let got = self.entries(x.stmts, made, x.ty, want)
+                if got != null {
+                    return self.settle(e, x.ty, got, want)
+                }
+            }
             if made >= 0 and not want.open {
                 locals[made] = want.withoutOwn()
             }
@@ -175,6 +190,63 @@ class InsideWalk(ck: BodyCk) {
         let named = ck.body.locals[t.a].name.startsWith("<")
         let calls = stmts.drop(1).all { s -> s.kind == S_EXPR }
         return if first and named and calls then t.a else -1
+    }
+
+    // What the map that the literal `stmts` makes in `l` has, where all of it
+    // is not asked yet: what is common to its keys, and to its values.
+    fun entries(stmts: List<Stmt>, l: Int, t: Type, want: Within): Within? {
+        let adt = ck.types.adtOf(t)
+        if adt < 0 {
+            return null
+        }
+        let generics = ck.program.adts[adt].generics
+        var each: List<List<Int>> = generics.map { _ -> [] }
+        for s in stmts.drop(1) {
+            let c = ck.body.exprs[s.a]
+            if s.kind != S_EXPR or c.kind != E_CALL or c.b < 0 or ck.body.exprs[c.b].kind != E_LOCAL or ck.body.exprs[c.b].a != l {
+                return null
+            }
+            let params = ck.program.funcs[c.a].params
+            for (k, a) in c.items.indexed() {
+                if c.places[k] >= params.count {
+                    return null
+                }
+                let p = params[c.places[k]].ty
+                let i = generics.indexOf(p.id) ?? return null
+                if p.kind != TypeKind.Param {
+                    return null
+                }
+                each[i].add(a)
+            }
+        }
+        self.infer(stmts[0].b)
+        locals[l] = Within()
+        var parts: List<Within> = []
+        for (i, all) in each.indexed() {
+            parts.add(self.alike(all, want.part(i)))
+        }
+        return filledWithin(want.withoutOwn(), within(-1, parts))
+    }
+
+    // What is common to `items`, the elements of a literal, of which `ask`
+    // is asked.
+    fun alike(items: List<Int>, ask: Within): Within {
+        let gives = items.map { a -> self.visit(a, ask) }
+        if items.isEmpty {
+            return OPEN_WITHIN
+        }
+        let elem = self.ty(items[0])
+        var all = OPEN_WITHIN
+        for g in gives {
+            all = all.common(g)
+        }
+        all = all.closed()
+        for (i, a) in items.indexed() {
+            if not ck.program.fitsWithin(elem, gives[i], all) {
+                self.mismatch(a, elem, gives[i], all)
+            }
+        }
+        return all.withoutOwn()
     }
 
     // What `e` has, where `want` is asked: it is, or it is an error.
@@ -251,7 +323,7 @@ class InsideWalk(ck: BodyCk) {
         ck.asks.add(Ask(e, c, tmp))
     }
 
-    fun mismatch(e: Int, t: Type, got: Within, want: Within) {
+    internal fun mismatch(e: Int, t: Type, got: Within, want: Within) {
         let w = ck.ck.cx.shownWithin(t, want.closed().withoutOwn())
         let g = ck.ck.cx.shownWithin(t, got.withoutOwn())
         let c = self.missing(t, got, want)
@@ -332,6 +404,8 @@ class InsideWalk(ck: BodyCk) {
             let got = self.infer(s.b).closed()
             locals[s.a] = got.withoutOwn()
             self.infer(s.c)
+        } else if s.kind == S_ASSIGN and ck.isUnwrittenSlot(s.a) {
+            ck.keepSlot(self.infer(s.b).closed())
         } else if s.kind == S_ASSIGN {
             changesPart(s.a)
             let to = self.infer(s.a).closed()
@@ -350,11 +424,12 @@ class InsideWalk(ck: BodyCk) {
     // `let local = init`.
     fun declared(local: Int, init: Int, made: Int) {
         // A local function may call itself.
+        let typed = ck.writtenOn[local] != null
         let own = self.signature(init)
-        if not own.isNone {
+        if not own.isNone and not typed {
             locals[local] = own
         }
-        let known = made == local or ck.writtenOn[local] != null
+        let known = made == local or typed
         let isLambda = ck.body.exprs[init].kind == E_LAMBDA
         let written = if known and (made < 0 or not isLambda) then locals[local] else null
         let got = self.visit(init, (written ?? OPEN_WITHIN).withoutOwn()).closed()
@@ -377,6 +452,7 @@ class InsideWalk(ck: BodyCk) {
             locals[local] = Within()
             return
         }
+        ck.keepUnwritten(local, got)
         if got.own >= 0 and not def.mutable {
             self.holds(local, got.own)
         }
@@ -584,26 +660,13 @@ class InsideWalk(ck: BodyCk) {
         if x.items.isEmpty {
             return Within(-1, [OPEN_WITHIN])
         }
-        let ask = want.part(0)
-        var gives: List<Within> = []
-        for a in x.items {
-            gives.add(self.visit(a, ask))
-        }
-        if not want.open {
+        if not want.hasOpen() {
+            for a in x.items {
+                self.visit(a, want.part(0))
+            }
             return want.withoutOwn()
         }
-        let elem = self.ty(x.items[0])
-        var all = OPEN_WITHIN
-        for g in gives {
-            all = all.common(g)
-        }
-        all = all.closed()
-        for (i, a) in x.items.indexed() {
-            if not ck.program.fitsWithin(elem, gives[i], all) {
-                self.mismatch(a, elem, gives[i], all)
-            }
-        }
-        return within(-1, [all.withoutOwn()])
+        return filledWithin(want.withoutOwn(), within(-1, [self.alike(x.items, want.part(0))]))
     }
 
     // A new instance, or a variant of an enum.
@@ -641,7 +704,7 @@ class InsideWalk(ck: BodyCk) {
         let got = self.visit(x.a, gives)
         around.removeLast()
         if not givesUnit {
-            parts.add(if gives.open then got.closed() else gives)
+            parts.add(if gives.open then got.closed() else filledWithin(gives, got))
         }
         return within(-1, parts)
     }

@@ -3601,7 +3601,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         // Its type, `List<T>`, is set when the getter is checked, as the
         // prelude's `List` is not known yet.
         let field = fields.count
-        fields.add(FieldDef("$name\$lazy", ERROR, true, false))
+        fields.add(FieldDef("$name\$lazy", ERROR, true, false, -1, within(-1, [cond.withoutOwn()]).parts))
         let def = FuncDef("$adtName.$name", FuncKind.Method, [], ret, scope)
         def.owner = id
         def.known = written >= 0

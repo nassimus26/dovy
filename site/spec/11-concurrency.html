@@ -763,7 +763,7 @@ for job in jobs {              // ends when the channel is closed and empty
     run(job)
 }</code></pre></div>
 <p>The producer is started as a statement, so the block around these lines holds it (<a href="#113-structured-concurrency">11.3</a>): it fills the channel while the loop below empties it, and is awaited where that block ends.</p>
-<p><code>Channel&lt;T&gt;(capacity = 0)</code> is a rendezvous: each <code>send</code> waits for a <code>receive</code>.</p>
+<p><code>Channel&lt;T&gt;(capacity = 0)</code> is a rendezvous: each <code>send</code> waits for a <code>receive</code>. A <code>send</code> stopped while it waits, by a <code>timeout</code> or a cancellation, has sent nothing; one whose item was already received returns as usual.</p>
 <p>Waiting on several channels at once:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">select {
     msg from inbox     -&gt; handle(msg)

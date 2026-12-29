@@ -507,6 +507,36 @@ internal fun runLeased(on: Cluster, r: Request): Result<Bytes, String> {
 /// `thaw` lets them go on, and `close` turns them away as `Gone`, for the
 /// object now lives elsewhere.
 pub shared class ObjectGate() {
+    let state = GateState()
+
+    internal fun enter(): Bool = state.enter()
+
+    internal fun leave() {
+        state.leave()
+    }
+
+    /// Holds new calls, and waits until the running ones are done. When the
+    /// wait is stopped, the object is not frozen.
+    pub fun freeze() {
+        state.hold()
+        use freezing = Freezing(state)
+        state.awaitIdle()
+        freezing.done = true
+    }
+
+    /// Lets held and new calls run again.
+    pub fun thaw() {
+        state.thaw()
+    }
+
+    /// Turns held and new calls away.
+    pub fun close() {
+        state.close()
+    }
+}
+
+// The state of an `ObjectGate`, under its lock.
+shared class GateState() {
     var running = 0
     var frozen = false
     var gone = false
@@ -526,22 +556,33 @@ pub shared class ObjectGate() {
         running -= 1
     }
 
-    /// Holds new calls, and waits until the running ones are done.
-    @ParksLocked
-    pub fun freeze() {
+    internal fun hold() {
         frozen = true
+    }
+
+    @ParksLocked
+    internal fun awaitIdle() {
         waitUntil { running == 0 }
     }
 
-    /// Lets held and new calls run again.
-    pub fun thaw() {
+    internal fun thaw() {
         frozen = false
     }
 
-    /// Turns held and new calls away.
-    pub fun close() {
+    internal fun close() {
         gone = true
         frozen = false
+    }
+}
+
+// A `freeze` under way, taken back unless it is done.
+class Freezing(gate: GateState) : Closeable {
+    internal var done: Bool = false
+
+    pub fun close() {
+        if not done {
+            gate.thaw()
+        }
     }
 }
 

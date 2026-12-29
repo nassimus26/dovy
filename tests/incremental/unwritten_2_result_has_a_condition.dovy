@@ -1,0 +1,25 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+type Port = Int where it in 1..65535
+
+class Box<T>(pub var one: T)
+
+fun made() = Box<Port>(1)
+
+class Holder {
+    internal let kept = Box<Int>(2)
+}
+
+fun first() {
+    made().one = 0
+}
+
+fun second(h: Holder) {
+    h.kept.one = 0
+}
+
+fun main() {
+    first()
+    second(Holder())
+}

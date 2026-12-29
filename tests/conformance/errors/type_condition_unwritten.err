@@ -1,0 +1,64 @@
+error: expected `Holder<Int>`, found `Holder<Port>`
+  --> type_condition_unwritten.dovy:19:18
+   |
+19 |     fun made() = Holder<Port>(1)
+   |                  ^^^^^^^^^^^^^^^
+   |
+help: what is written or given through a `Holder<Int>` would not be checked: write `Holder<Port>` here too
+error: expected `Holder<Int>`, found `Holder<Port>`
+  --> type_condition_unwritten.dovy:23:33
+   |
+23 |     internal open fun given() = Holder<Port>(1)
+   |                                 ^^^^^^^^^^^^^^^
+   |
+help: what is written or given through a `Holder<Int>` would not be checked: write `Holder<Port>` here too
+error: this is never a `Port`: it is 0
+  --> type_condition_unwritten.dovy:45:16
+   |
+45 |     ports.send(0)
+   |                ^
+   |
+help: a `Port` meets `it in 1..65535`
+error: this is never a `Port`: it is 0
+  --> type_condition_unwritten.dovy:47:18
+   |
+47 |     s.port.one = 0
+   |                  ^
+   |
+help: a `Port` meets `it in 1..65535`
+error: this is never a `Port`: it is 0
+  --> type_condition_unwritten.dovy:48:18
+   |
+48 |     s.slow.one = 0
+   |                  ^
+   |
+help: a `Port` meets `it in 1..65535`
+error: expected `Holder<Int>`, found `Holder<Port>`
+  --> type_condition_unwritten.dovy:51:10
+   |
+51 |     wide(s.port)
+   |          ^^^^^^
+   |
+help: what is written or given through a `Holder<Int>` would not be checked: write `Holder<Port>` here too
+error: expected `Holder<Int>`, found `Holder<Port>`
+  --> type_condition_unwritten.dovy:52:10
+   |
+52 |     wide(s.slow)
+   |          ^^^^^^
+   |
+help: what is written or given through a `Holder<Int>` would not be checked: write `Holder<Port>` here too
+error: this is never a `Port`: it is 70000
+  --> type_condition_unwritten.dovy:55:18
+   |
+55 |     s.port.one = n
+   |                  ^
+   |
+help: a `Port` meets `it in 1..65535`
+error: expected `Holder<Int>`, found `Holder<Port>`
+  --> type_condition_unwritten.dovy:58:24
+   |
+58 | fun either(on: Bool) = if on then Holder<Port>(1) else Holder<Int>(0)
+   |                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: what is written or given through a `Holder<Int>` would not be checked: write `Holder<Port>` here too
+error: could not compile `type_condition_unwritten`: 9 errors

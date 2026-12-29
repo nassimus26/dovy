@@ -36,6 +36,7 @@ use dovy_syntax::{NodeOrToken, Parse, SyntaxNode, TextRange, TextSize, WalkEvent
 
 use crate::collect::Source;
 use crate::packages::ImportKind;
+use crate::within::Within;
 use crate::{Body, Diagnostic, FuncId, Hir, TraitId, Ty, TyData, TyTable, effects};
 
 /// What checking one function produced, and what it read to produce it.
@@ -49,7 +50,7 @@ pub(crate) struct Cached {
     /// Whether it was reflective, so its body was left unchecked.
     pub template: bool,
     /// What other bodies may read of this one: see [`exports`].
-    pub exports: Vec<Ty>,
+    pub exports: Vec<(Ty, Within)>,
     /// What its body says of its result (32.6), and what those of the
     /// functions it calls said to it.
     pub word: Option<Form>,
@@ -60,7 +61,7 @@ pub(crate) struct Cached {
     pub diags: Vec<Diagnostic>,
     pub warnings: Vec<Diagnostic>,
     /// The functions whose exports it read, and what they were.
-    pub reads: Vec<(FuncId, Vec<Ty>)>,
+    pub reads: Vec<(FuncId, Vec<(Ty, Within)>)>,
     /// The names its text mentions (hashed): the free functions whose
     /// signature it may have read (`signature(item)`).
     pub idents: Vec<u64>,
@@ -101,6 +102,9 @@ pub(crate) struct Incr {
     pub inferred: Vec<bool>,
     /// The types with a field whose type the constructor infers.
     pub inferred_fields: Vec<usize>,
+    /// The fields of those types that a body read while the constructor was
+    /// still being checked.
+    pub read_early: HashSet<(crate::AdtId, usize)>,
     /// The bodies taken from the previous check.
     pub reused: HashSet<FuncId>,
     /// `effects(fn)` and the walk of each body, from the previous check

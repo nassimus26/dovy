@@ -38,6 +38,7 @@ mod tuple;
 pub(crate) mod typetest;
 mod unmet;
 mod unsafe_code;
+mod unwritten;
 
 pub(crate) use enforce::Constrained;
 use infer::Infer;
@@ -393,16 +394,16 @@ fn inferring(cx: &Cx, id: FuncId) -> bool {
 
 /// What other bodies may learn from checking `f`: its result type, and for
 /// a constructor the types of its type's fields.
-fn exports(cx: &Cx, f: FuncId) -> Vec<Ty> {
+fn exports(cx: &Cx, f: FuncId) -> Vec<(Ty, Within)> {
     let def = &cx.hir.funcs[f.0 as usize];
-    let mut out = vec![def.ret];
+    let mut out = vec![(def.ret, cx.hir.ret_parts.get(&f).cloned().unwrap_or_default())];
     if let FuncKind::Ctor { adt } = def.kind {
-        out.extend(cx.hir.adts[adt.0 as usize].fields.iter().map(|x| x.ty));
+        out.extend(cx.hir.adts[adt.0 as usize].fields.iter().map(|x| (x.ty, x.parts.clone())));
     }
     // A body edit can make a generic function reflective (21.3), and its
     // callers then expand it rather than call it.
     if cx.reflect.is_template(f) {
-        out.push(Ty::Error);
+        out.push((Ty::Error, Within::default()));
     }
     out
 }
@@ -497,14 +498,21 @@ fn reuse_body(cx: &mut Cx, id: FuncId) -> bool {
         cx.pkgs.used_in_bodies.get_mut().extend(at.map(|k| (*file, k)));
     }
     c.start = extent.start();
-    cx.hir.funcs[i].ret = c.exports[0];
+    let (ret, inside) = c.exports[0].clone();
+    cx.hir.funcs[i].ret = ret;
+    if !inside.is_none() {
+        cx.hir.parts = true;
+        cx.hir.ret_parts.insert(id, inside);
+    }
     match &c.word {
         Some(f) => cx.hir.inferred.insert(id, f.clone()),
         None => cx.hir.inferred.remove(&id),
     };
     if let FuncKind::Ctor { adt } = cx.hir.funcs[i].kind {
-        for (f, t) in cx.hir.adts[adt.0 as usize].fields.iter_mut().zip(&c.exports[1..]) {
-            f.ty = *t;
+        let fields = cx.hir.adts[adt.0 as usize].fields.len();
+        for (i, (ty, inside)) in c.exports[1..].iter().enumerate().take(fields) {
+            cx.hir.adts[adt.0 as usize].fields[i].ty = *ty;
+            unwritten::set_field(cx, adt, i, inside.clone());
         }
     }
     cx.hir.funcs[i].body = Some(c.body.clone());
@@ -715,6 +723,9 @@ struct BodyCk<'a> {
     /// parameters of lambdas, those of the results of local functions, and
     /// what `inside.rs` finds that a value meets (32.2).
     written: Vec<(LocalId, Within)>,
+    /// The variables of a constructor that become fields without a written
+    /// type, each with its field.
+    unwritten: Vec<(LocalId, AdtId, usize)>,
     gives_written: std::collections::HashMap<ExprId, Within>,
     known_of: std::collections::HashMap<ExprId, u32>,
     /// The conditions of the type arguments written at a call,
@@ -908,6 +919,7 @@ impl<'a> BodyCk<'a> {
             pledged: std::collections::HashSet::new(),
             met: Vec::new(),
             written: Vec::new(),
+            unwritten: Vec::new(),
             gives_written: Default::default(),
             known_of: Default::default(),
             targs_written: Default::default(),
@@ -1053,6 +1065,7 @@ impl<'a> BodyCk<'a> {
                     ty
                 };
                 ck.cx.hir.funcs[func.0 as usize].ret = ty;
+                unwritten::keep_as(ck.cx, func, init);
                 if ty != Ty::Error && !ck.cx.hir.shareable(ty) {
                     let name = ck.cx.hir.funcs[func.0 as usize].name.clone();
                     let shown = ck.show(ty);
@@ -2442,6 +2455,7 @@ impl<'a> BodyCk<'a> {
 
     fn field_ty(&mut self, adt: AdtId, index: usize) -> Ty {
         note_fields(self.cx, adt);
+        unwritten::note_early(self.cx, self.func, adt, index);
         let ty = self.cx.hir.adts[adt.0 as usize].fields[index].ty;
         let def = &self.cx.hir.adts[adt.0 as usize];
         if ty == Ty::Error
@@ -2453,6 +2467,9 @@ impl<'a> BodyCk<'a> {
             let s: Vec<(ParamId, Ty)> = self.cx.hir.adts[padt.0 as usize].generics.iter().copied().zip(pargs).collect();
             let t = self.cx.hir.subst(raw, &s);
             self.cx.hir.adts[adt.0 as usize].fields[index].ty = t;
+            if let Some(parent) = self.cx.hir.adts[adt.0 as usize].parent {
+                unwritten::inherit_field(self.cx, adt, parent, index);
+            }
             return t;
         }
         if ty == Ty::Error {
@@ -2905,6 +2922,9 @@ impl<'a> BodyCk<'a> {
                         if typed && !whole.is_none() {
                             self.written.push((l, whole));
                         }
+                        if !typed {
+                            self.unwritten.push((l, adt, next_field));
+                        }
                         if let Some(c) = self.cx.hir.adts[adt.0 as usize].fields[next_field].cond {
                             self.meets(l, c);
                             if let Some(e) = init {
@@ -3221,6 +3241,12 @@ impl<'a> BodyCk<'a> {
         }
         let init = self.alloc(ExprKind::ListLit(Vec::new()), slot, range);
         let l = self.add_local(format!("{name}$lazy"), slot, true, false);
+        // Empty until the first read, it is a list of whatever is kept there.
+        let whole = self.cx.hir.adts[adt.0 as usize].fields[index].whole();
+        if !whole.is_none() {
+            unwritten::set_field(self.cx, adt, index, whole.clone());
+            self.written.push((l, whole));
+        }
         (l, init)
     }
 
