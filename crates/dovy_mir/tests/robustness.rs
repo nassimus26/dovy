@@ -271,6 +271,8 @@ fn fuzzer_findings_stay_fixed() {
         "fun main() {\n    while true { readLine() ?? break ?? break }\n}\n",
         // `= { }` took the block-body path and left the return type unset.
         "fun f() = {}\nfun main() = { f() }\n",
+        // A type whose condition was not read met no condition in a clause.
+        "value P(low: Int, high: Int)\ntype S = P where it.low <=. it.high\nfun f(p: P): Int\n    requires p is S\n{\n    return p.low\n}\nfun main() {}\n",
     ];
     for text in cases {
         on_compiler_thread("a fuzzer finding", Duration::from_secs(20), move || front_end(text));
