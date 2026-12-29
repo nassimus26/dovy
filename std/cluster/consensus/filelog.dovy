@@ -96,7 +96,7 @@ pub class FileLog(pub dir: String, internal mem: MemoryLog, internal var file: F
         }
         mem.append(entries)
         let record = entriesFrame(null, entries)
-        sure(file.writeBytesAt(size, record))
+        kept("the Raft log", { file.writeBytesAt(size, record) })
         size += record.count
     }
 
@@ -135,19 +135,45 @@ pub class FileLog(pub dir: String, internal mem: MemoryLog, internal var file: F
     }
 
     internal fun persistSnapshot(snapshot: Snapshot) {
-        sure(writeSnapshot(dir, snapshot))
+        kept("the Raft log", { writeSnapshot(dir, snapshot) })
         retired.add(file)
-        let (f, s) = sure(rewrite(dir, mem))
+        let (f, s) = kept("the Raft log", { rewrite(dir, mem) })
         file = f
         size = s
     }
 
     internal fun write(payload: Bytes) {
         let record = frame(payload)
-        sure(file.writeBytesAt(size, record))
+        kept("the Raft log", { file.writeBytesAt(size, record) })
         size += record.count
     }
 }
+
+// What `write` gives once it is done. A full disk is waited for: the log
+// must not lose what it was given, and the node goes on by itself once
+// there is room. Until then it answers nobody, so the others go on
+// without it. `write` starts anew each time.
+internal fun kept<T>(what: String, write: () -> Result<T, IoError>): T {
+    var told = false
+    while true {
+        match write() {
+            Ok(v) -> return v
+            Err(e) -> {
+                if not isFull(e) {
+                    return sure(Err(e))
+                }
+                if not told {
+                    printError("$what waits for room on the disk: ${e.message}")
+                    told = true
+                }
+            }
+        }
+        sleep(Duration(100000000))
+    }
+}
+
+// No space left, or a quota reached, on Linux, macOS or Windows.
+internal fun isFull(e: IoError): Bool = e.code == 28 or e.code == 122 or e.code == 69 or e.code == 112
 
 internal fun sure<T>(r: Result<T, IoError>): T = match r {
     Ok(v) -> v
