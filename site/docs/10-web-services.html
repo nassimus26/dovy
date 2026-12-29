@@ -1034,7 +1034,7 @@ fun page(orders: List&lt;Order&gt;, n: Int, total: Int): Response =
     hypermedia.collection("orders", orders, hypermedia.pageLinks("/orders", n, 20, total), { o -&gt; [Link("self", "/orders/${o.id}")] })</code></pre></div>
 <p>The body is HAL: the order's own fields, and its links in <code>_links</code>. To keep the body as it is, put <code>hypermedia.linkHeader(links)</code> in a <code>Link</code> header.</p>
 <h2 id="tools-for-ai-agents">Tools for AI agents</h2>
-<p>The <code>mcp</code> package (<code>packages/mcp</code>) lets AI agents call the methods of a service. Mark a method with <code>@Tool</code> and say what it does; the same method can also be a route:</p>
+<p>The <code>mcp</code> package lets AI agents call the methods of a service. Add it with <code>dovy add mcp</code>, mark a method with <code>@Tool</code> and say what it does; the same method can also be a route:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import http.{Server}
 import mcp.{About, McpServer, Tool, ToolError}
 import web
