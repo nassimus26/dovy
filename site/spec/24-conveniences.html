@@ -368,7 +368,9 @@ shared class UsernameFree(users: UserRepository) : Check&lt;SignUp&gt; {
 </ul>
 <details class="deep"><summary>Read more</summary>
 <ul>
-<li><strong><code>ValidationErrors</code></strong> is a list of <code>Violation</code>s, each with its <code>path</code>, a <code>code</code> (<code>length.min</code>, <code>email</code>, <code>username.taken</code>), the <code>message</code>, the constraint's <code>args</code> and the <code>rejected</code> value as text. <code>rejected</code> is left out for <code>@Hidden</code> fields, so a password never reaches a log, and no response holds it.</li>
+<li><strong><code>ValidationErrors</code></strong> is a list of <code>Violation</code>s, each with its <code>path</code>, a <code>code</code> (<code>length.min</code>, <code>email</code>, <code>username.taken</code>), the <code>message</code>, the constraint's <code>args</code> and the <code>rejected</code> value as text.<details class="more"><summary>Read more</summary>
+<p><code>rejected</code> is left out for <code>@Hidden</code> fields, so a password never reaches a log, and no response holds it. The <code>path</code> in a <code>@Hidden</code> map tells the place of the entry, <code>tokens[0]</code>, and not its key.</p>
+</details></li>
 <li><strong>Messages.</strong> Each built-in constraint has an English message.<details class="more"><summary>Read more</summary>
 <p><code>message = "between {min} and {max} characters"</code> replaces it; the braces name the constraint's arguments and are filled when the message is reported, in the reader's language. <code>messageKey = "signup.username"</code> takes it from the program's catalogue instead.</p>
 </details></li>

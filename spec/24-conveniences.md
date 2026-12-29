@@ -205,7 +205,7 @@ shared class UsernameFree(users: UserRepository) : Check<SignUp> {
 
 ### Messages, translations and errors
 
-- **`ValidationErrors`** is a list of `Violation`s, each with its `path`, a `code` (`length.min`, `email`, `username.taken`), the `message`, the constraint's `args` and the `rejected` value as text. `rejected` is left out for `@Hidden` fields, so a password never reaches a log, and no response holds it.
+- **`ValidationErrors`** is a list of `Violation`s, each with its `path`, a `code` (`length.min`, `email`, `username.taken`), the `message`, the constraint's `args` and the `rejected` value as text. `rejected` is left out for `@Hidden` fields, so a password never reaches a log, and no response holds it. The `path` in a `@Hidden` map tells the place of the entry, `tokens[0]`, and not its key.
 - **Messages.** Each built-in constraint has an English message. `message = "between {min} and {max} characters"` replaces it; the braces name the constraint's arguments and are filled when the message is reported, in the reader's language. `messageKey = "signup.username"` takes it from the program's catalogue instead.
 - **Translations.** A message is looked up by its code in the `i18n` catalogue for the locale in context (chapter 17). The `validation` package ships catalogues for the common languages, and a program's own catalogue overrides them. The catalogue is the program's own: `i18n.addMessages(locale, texts)`. The locale in context is set by `i18n.withLocale(locale) { ... }`, and is English otherwise.
 - **HTTP.** A request that fails validation gets a 400 response in the Problem Details format (RFC 9457), with an `errors` list of path, code and message, translated for the request's `Accept-Language`.

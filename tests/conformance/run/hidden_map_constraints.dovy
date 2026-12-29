@@ -1,0 +1,61 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A broken constraint inside a `@Hidden` map tells the place of the entry,
+// not its key, which may be the secret (24.2, 24.3): made, checked, decoded,
+// and through a map or a list on the way. A map that is not hidden, around
+// a hidden one, still tells its key.
+
+import json
+
+@Derive(Json)
+value In(@Positive n: Int, @Hidden pins: Map<@Length(3..5) String, @Positive Int>)
+
+@Derive(Json)
+value Vault(
+    @Hidden secrets: Map<@Length(3..5) String, @Positive Int>,
+    @Hidden nested: Map<String, Map<String, @Positive Int>> = [:],
+    @Hidden list: List<@Positive Int> = [],
+    @Hidden inner: List<In> = [],
+    shown: Map<String, In> = [:],
+)
+
+fun tell(what: String, r: Result<Vault, any Error>) {
+    match r {
+        Ok(v)  -> print("$what ok")
+        Err(e) -> print("$what: ${e.message}")
+    }
+}
+
+fun long(): String = "topsecret".upper()
+
+fun main() {
+    let made = catchFailure { Vault([long(): 1]) }
+    match made {
+        Ok(_)  -> print("ok")
+        Err(e) -> print("made: ${e.message}")
+    }
+    match Vault.checked([long(): 1, "ABC".lower(): -5], [long(): ["LONGKEY": -3]], [1, -2]) {
+        Ok(_)  -> print("ok")
+        Err(e) -> {
+            print(e.message)
+            for (at, m) in e.byField() {
+                print("$at $m")
+            }
+        }
+    }
+    for t in [
+        "{\"secrets\": {\"TOPSECRET\": 1}}",
+        "{\"secrets\": {\"abcd\": -7}}",
+        "{\"secrets\": {\"abcd\": \"zzz\"}}",
+        "{\"secrets\": {}, \"nested\": {\"TOPSECRET\": {\"77\": -1}}}",
+        "{\"secrets\": {}, \"list\": [1, -4]}",
+        "{\"secrets\": {}, \"inner\": [{\"n\": 1, \"pins\": {\"TOPSECRET\": 1}}]}",
+        "{\"secrets\": {}, \"shown\": {\"open\": {\"n\": 1, \"pins\": {\"TOPSECRET\": 1}}}}",
+    ] {
+        match json.decode<Vault>(t) {
+            Ok(_)  -> print("ok")
+            Err(e) -> print("json: ${e.message}")
+        }
+    }
+}
