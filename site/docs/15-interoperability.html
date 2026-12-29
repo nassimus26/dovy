@@ -882,12 +882,12 @@ fun main(): Result&lt;Unit&gt; {
 <details class="vs-more"><summary></summary>
 <ul>
 <li><code>plugin.exports</code> and <code>plugin.imports</code> list the functions with their types: <code>greet: func(name: string) -&gt; string</code>.</li>
-<li><code>e.problem</code> says what stopped it: <code>Time</code>, <code>Memory</code>, <code>Stack</code>, <code>Trap</code> or <code>Exit</code>. Your program goes on. The instance is finished: start another, which takes less than a millisecond.</li>
+<li><code>e.problem</code> says what stopped it: <code>Time</code>, <code>Memory</code>, <code>Stack</code>, <code>Output</code>, <code>Trap</code> or <code>Exit</code>. Your program goes on. The instance is finished: start another, which takes less than a millisecond.</li>
 <li>To give it a folder, an environment or an output, pass <code>wasi = Wasi(folders = [Folder("data", "/data", writable = true)], stdout = { b -&gt; ... })</code>. It reaches nothing outside the folder.</li>
 <li>Loading compiles the component, about a second for one of 1.5 MB. Keep <code>plugin.compiled()?</code> in a file and load it with <code>unsafe { Component.restore(code) }?</code>, in milliseconds. It runs as it is, so nobody else may be able to write that file.</li>
 <li>Instances run in parallel, each with its own memory. Your functions may wait for a database or the network.</li>
 <li>The first build downloads the engine, Wasmtime, which adds about 30 MB to the program.</li>
-<li>For rules written in Dovy that change while the program runs, see <a href="26-scripting-and-hosting.html#scripts-in-your-program">scripts</a>, which need no build.</li>
+<li>For rules written in Dovy that change while the program runs, see <a href="26-scripting-and-hosting.html#scripts-in-your-program">scripts</a>, which need no build, or <a href="26-scripting-and-hosting.html#scripts-built-ahead">build one as a component</a>.</li>
 </ul>
 </details>
 <h2 id="calling-dovy-from-java-and-kotlin">Calling Dovy from Java and Kotlin</h2>

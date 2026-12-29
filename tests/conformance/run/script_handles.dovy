@@ -117,6 +117,13 @@ fun main() {
         fun wrong(): String = "\${drive.root()} \${drive.root().add("a", -1)}"
 
         fun keep(): Folder = drive.root()
+
+        fun many(): String {
+            for i in 0..<100001 {
+                drive.root()
+            }
+            return drive.root().name()
+        }
         """
     for engine in [Engine.Compact, Engine.Full] {
         let host = ScriptHost(api = api, engine = engine)
@@ -139,18 +146,27 @@ fun main() {
         let docs = disk().child("docs")
         print(shown(s.call("sizes", [folderHandle(run, docs)], run)))
         print(shown(s.call("sizes", [folderHandle(RunState(), docs)])))
+        // More objects than a run may hold: an error of the script.
+        print(shown(s.call("many", [])).split("\n")[0])
         let kept = s.call("keep", []).ok() ?? ScriptValue.Null
         print(shown(s.call("sizes", [kept])))
         host.close()
     }
     let host = ScriptHost(api = api)
     for bad in ["fun go(): Folder = Folder(1)", "fun go() { drive.name() }"] {
-        match ScriptHost(api = api, engine = Engine.Compact).compile("bad.dovy", "import drive\n$bad") {
+        match ScriptHost(
+            api = api,
+            engine = Engine.Compact,
+        ).compile("bad.dovy", "import drive\n$bad") {
             Ok(_)  -> print("accepted")
             Err(e) -> print(e.message)
         }
     }
     let text = "import drive\nfun go() {\n    let f = drive.root().child(\"docs\")\n    f?."
-    print(host.complete(text, text.byteCount).filter({ it.kind == "function" }).map({ it.detail }).take(5))
+    print(
+        host.complete(text, text.byteCount).filter(
+            { it.kind == "function" },
+        ).map({ it.detail }).take(5),
+    )
     print(api.declarations())
 }

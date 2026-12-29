@@ -178,7 +178,9 @@ const MD5: List<Int> = [
 
 const MD5_TURNS: List<Int> = [7, 12, 17, 22, 5, 9, 14, 20, 4, 11, 16, 23, 6, 10, 15, 21]
 
-internal fun sha256(data: Bytes): Bytes {
+// Each of these calls `step` after 64 KB of its data, so that a time limit
+// can end it.
+internal fun sha256(data: Bytes, step: () -> Unit = { -> }): Bytes {
     let m = padded(data, true)
     var h = [
         0x6A09E667,
@@ -193,6 +195,9 @@ internal fun sha256(data: Bytes): Bytes {
     var w: List<Int> = []
     w.__addCopies(0, 64)
     for block in 0..<m.count / 64 {
+        if block & 1023 == 1023 {
+            step()
+        }
         let at = block * 64
         for i in 0..<16 {
             w[i] = word(m, at, i, true)
@@ -226,23 +231,26 @@ internal fun sha256(data: Bytes): Bytes {
     return bytesOf(h, true)
 }
 
-internal fun hmacSha256(key: Bytes, data: Bytes): Bytes {
-    var k = if key.count > 64 { sha256(key).toList() } else { key.toList() }
+internal fun hmacSha256(key: Bytes, data: Bytes, step: () -> Unit = { -> }): Bytes {
+    var k = if key.count > 64 { sha256(key, step).toList() } else { key.toList() }
     k.__addCopies(u8(0), 64 - k.count)
     let of = { pad: Int, rest: Bytes ->
         var all = k.map { u8(Int(it) ^ pad) }
         all.addAll(rest.toList())
-        sha256(Bytes.of(all))
+        sha256(Bytes.of(all), step)
     }
     return of(0x5C, of(0x36, data))
 }
 
-internal fun sha1(data: Bytes): Bytes {
+internal fun sha1(data: Bytes, step: () -> Unit = { -> }): Bytes {
     let m = padded(data, true)
     var h = [0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0]
     var w: List<Int> = []
     w.__addCopies(0, 80)
     for block in 0..<m.count / 64 {
+        if block & 1023 == 1023 {
+            step()
+        }
         let at = block * 64
         for i in 0..<80 {
             w[i] = if i < 16 { word(m, at, i, true) } else { turned(
@@ -272,10 +280,13 @@ internal fun sha1(data: Bytes): Bytes {
     return bytesOf(h, true)
 }
 
-internal fun md5(data: Bytes): Bytes {
+internal fun md5(data: Bytes, step: () -> Unit = { -> }): Bytes {
     let m = padded(data, false)
     var h = [0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476]
     for block in 0..<m.count / 64 {
+        if block & 1023 == 1023 {
+            step()
+        }
         let at = block * 64
         var (a, b, c, d) = (h[0], h[1], h[2], h[3])
         for i in 0..<64 {

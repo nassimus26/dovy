@@ -396,7 +396,9 @@ fn cached_compile(
     cache: Option<&Path>,
     build: &str,
 ) -> Result<(Compiled, Value), String> {
-    let Some(cache) = cache.filter(|_| req["built"] != true && req["component"] != true) else { return compile(req, dir, id) };
+    let Some(cache) = cache.filter(|_| req["built"] != true && req["component"] != true) else {
+        return compile(req, dir, id);
+    };
     let text = |k: &str| req[k].to_string();
     let key = fnv(&[
         build.as_bytes(),

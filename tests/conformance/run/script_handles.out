@@ -8,6 +8,7 @@ Folder Err(a has no size)
 docs: [120]
 `drive.Folder.name` failed: the `Folder` was held by a run that is over
   at sizes (folders.dovy:22)
+`drive.Folder.name` failed: a run holds at most 100000 objects of the host
 `drive.Folder.name` failed: the `Folder` was held by a run that is over
   at sizes (folders.dovy:22)
 Full
@@ -20,6 +21,7 @@ Folder Err(a has no size)
 docs: [120]
 `drive.Folder.name` failed: the `Folder` was held by a run that is over
   at sizes (folders.dovy:22)
+`drive.Folder.name` failed: a run holds at most 100000 objects of the host
 `drive.Folder.name` failed: the `Folder` was held by a run that is over
   at sizes (folders.dovy:22)
 bad.dovy:2: error: a `Folder` is given by the host: a script cannot make one

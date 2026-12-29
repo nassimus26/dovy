@@ -224,10 +224,8 @@ internal fun packageAnswer(program: Program, cfg: HostConfig, pkg: String, name:
             }
         }
     }
-    return match callPackage(Interp(program, cfg, run), pkg, name, args, [], 0) {
-        Ok(v)  -> Ok(v)
-        Err(h) -> Err(h.failure?.text ?? "it did not finish")
-    }
+    let it = Interp(program, cfg, run)
+    return it.guarded { callPackage(it, pkg, name, args, [], 0) }.mapErr { f -> f.text }
 }
 
 fun isNone(v: ScriptValue): Bool = match v {

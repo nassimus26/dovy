@@ -61,9 +61,9 @@ fun endless(): Int {
 }
 
 fun greedy(): Int {
-    var l: List<Int> = []
+    var l = [1]
     while true {
-        l.add(1)
+        l.addAll(l)
     }
     return l.count
 }

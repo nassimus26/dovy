@@ -251,4 +251,4 @@ jobs:
           wasm-ld --version
           node --version
           google-chrome --version
-          cargo test --release -p dovy_cli --test web --test wasi --test rust_wasm --test selfhost_wasm --test wasm_host -- --nocapture
+          cargo test --release -p dovy_cli --test web --test wasi --test rust_wasm --test selfhost_wasm --test wasm_host --test wasm_script -- --nocapture

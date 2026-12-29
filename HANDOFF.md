@@ -3250,8 +3250,14 @@ that compares their dumps.
    runs. A new pass that reads `funcs[i].body` of one function must use
    `body_of`. `script_suite.rs` compares both checks. The 20 ms are for 0.7:
    three quarters of the 35 ms left are collect.rs over the prelude.
-   Left: the WebAssembly component of `dovy build --script` (waits for
-   the `wasm` module of 23.5). Built scripts: std/script/built.dovy holds the
+   Scripts as components (29 Dec): script_folder.rs `write_component` compiles
+   the program that `ScriptHost.componentSource` gives and appends what the
+   script was checked against as the section `dovy-script`;
+   std/script/component.dovy loads it, packages/wasm/src/scripts.dovy runs it.
+   What a component sends is checked with `jsonFits` (full.dovy). The types
+   between the two are the module `script.component` (std/script/engine.dovy),
+   small, so that `wasm` alone does not check all of `script` (0.3 s).
+   Built scripts: std/script/built.dovy holds the
    worker's answer with hashes of the API; `dovy build --script`
    (script_folder.rs `build`) runs a small generated program that calls
    `host.build`. Old list: stage 2 (compiler front end + MIR interpreter, `@ScriptApi`,

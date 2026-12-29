@@ -517,8 +517,9 @@ internal fun listMethod(it: Interp, items: List<ScriptValue>, name: String, args
     match name {
         "contains"                    -> {
             want(it, args, 1, name)?
+            let weight = it.weightOf(args[0])?
             for x in items {
-                if it.same(x, args[0])? {
+                if it.sameAs(x, args[0], weight)? {
                     return Ok(ScriptValue.Bool(true))
                 }
             }
@@ -526,8 +527,9 @@ internal fun listMethod(it: Interp, items: List<ScriptValue>, name: String, args
         }
         "indexOf"                     -> {
             want(it, args, 1, name)?
+            let weight = it.weightOf(args[0])?
             for i in 0..<items.count {
-                if it.same(items[i], args[0])? {
+                if it.sameAs(items[i], args[0], weight)? {
                     return Ok(ScriptValue.Integer(i))
                 }
             }
@@ -699,8 +701,9 @@ internal fun listMethod(it: Interp, items: List<ScriptValue>, name: String, args
             for x in items {
                 var seen = false
                 it.work(out.count)?
+                let weight = it.weightOf(x)?
                 for y in out {
-                    if it.same(x, y)? {
+                    if it.sameAs(y, x, weight)? {
                         seen = true
                         break
                     }
@@ -806,8 +809,9 @@ internal fun mutateList(it: Interp, l: ScriptList, name: String, args: List<Scri
         }
         "remove"     -> {
             want(it, args, 1, name)?
+            let weight = it.weightOf(args[0])?
             for i in 0..<l.items.count {
-                if it.same(l.items[i], args[0])? {
+                if it.sameAs(l.items[i], args[0], weight)? {
                     _ = l.items.removeAt(i)
                     return Ok(ScriptValue.Bool(true))
                 }
@@ -1001,6 +1005,7 @@ internal fun textCall(it: Interp, name: String, args: List<ScriptValue>): Result
     }
     let s = strArg(it, args[0], "the text")?
     it.work(s.byteCount >> 4)?
+    let step = { -> it.workOrStop(256) }
     match name {
         "escapeHtml"                                                           -> return charged(it, escapeHtml(s))
         "urlEncode"                                                            -> return charged(it, urlEncode(s))
@@ -1016,12 +1021,12 @@ internal fun textCall(it: Interp, name: String, args: List<ScriptValue>): Result
             let t = b.decodeUtf8() ?? return Ok(NULL)
             return charged(it, t)
         }
-        "sha256"                                                               -> return charged(it, sha256(s.bytes()).hex().lower())
-        "sha1"                                                                 -> return charged(it, sha1(s.bytes()).hex().lower())
-        "md5"                                                                  -> return charged(it, md5(s.bytes()).hex().lower())
+        "sha256"                                                               -> return charged(it, sha256(s.bytes(), step).hex().lower())
+        "sha1"                                                                 -> return charged(it, sha1(s.bytes(), step).hex().lower())
+        "md5"                                                                  -> return charged(it, md5(s.bytes(), step).hex().lower())
         "hmacSha256"                                                           -> {
             let key = strArg(it, args[1], "the key")?
-            return charged(it, hmacSha256(key.bytes(), s.bytes()).hex().lower())
+            return charged(it, hmacSha256(key.bytes(), s.bytes(), step).hex().lower())
         }
         "search" | "searchAll" | "isMatch" | "replacePattern" | "splitPattern" -> {
             return patternCall(it, name, s, args)

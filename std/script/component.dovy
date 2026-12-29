@@ -2,12 +2,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 // Scripts built as WebAssembly components (chapter 31.8), which run at
-// near native speed. `dovy build --script FILE --target wasm32-wasi`
+// the speed of machine code. `dovy build --script FILE --target wasm32-wasi`
 // writes one; `host.load` reads it as it reads source. A call crosses as
 // JSON: the component gives one function, `call`, and needs one,
 // `dovy:script/host#call`, for what the script asks of its host.
 //
-// What runs a component is WebAssembly's engine, some 25 MB, so it is not
+// What runs a component is WebAssembly's engine, some 30 MB, so it is not
 // in here: the package `wasm` has it, and a host gives it to its
 // `ScriptHost`.
 

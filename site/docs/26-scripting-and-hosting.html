@@ -380,9 +380,28 @@ typo.dovy:1: error: expected `Int`, found `String`</div></div>
 <p>The script is checked against the API file its folder's <code>script.toml</code> names, or the one given with <code>--api</code>. The program loads the file as it loads source, <code>host.load("rules/big-deals.built")</code>, in under a millisecond, with its own grants and limits. <code>host.build(name, source)</code> gives the same text from inside a program, and <code>ScriptHost(sources = false)</code> refuses everything else.</p>
 <ul>
 <li>When the host's API changes, the script is built again: a file built for another API is refused, and the message says so.</li>
-<li>A built script holds no source, and it cannot start tasks.</li>
+<li>A <code>.built</code> file holds no source, and it cannot start tasks.</li>
 <li>The same script gives the same file each time, so a changed file means a changed script.</li>
 </ul>
+<details class="deep"><summary>Read more</summary>
+<p>A script whose calls compute for long can be built as a WebAssembly component instead, which runs 2 to 4 times as fast and can start tasks:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="console">$ dovy build --script rules/big-deals.dovy --target wasm32-wasi     # writes rules/big-deals.wasm</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">import script.{ScriptHost}
+import wasm
+
+let host = ScriptHost(api = crmScriptApi(app), wasm = wasm.scripts())
+let rules = host.load("rules/big-deals.wasm")?</code></pre></div>
+<p>The API, the grants and the limits are the same as for the source.</p>
+<details class="vs-more"><summary></summary>
+<ul>
+<li>The package <code>wasm</code> holds the engine, about 30 MB in your program: <code>dovy add wasm</code>.</li>
+<li>Starting a call takes about 0.25 ms, and a microsecond for a script that is not a component. Choose a component when a call computes for a millisecond or more.</li>
+<li>Loading compiles the component, in about 0.3 s. <code>wasm.scripts(cache = "folder")</code> keeps the machine code there, and the next start takes 5 ms. The code runs as it is, so nobody else may be able to write to that folder.</li>
+<li>Each call has a memory of its own, and reaches nothing but your API.</li>
+<li><code>Limits.depth</code> is counted as stack, 2 KB for each level. <code>Limits.tasks</code> is not counted; the memory of the tasks is.</li>
+</ul>
+</details>
+</details>
 <h2 id="websites-dovy-serve">Websites: <code>dovy serve</code></h2>
 <p>How this compares with PHP on the same shared hosting, for security and measured speed: <a href="https://dovy.cc/dovy-vs-php.html">Dovy instead of PHP</a>.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="console">$ dovy serve site                 # http://127.0.0.1:8080
