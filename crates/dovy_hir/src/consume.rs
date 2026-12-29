@@ -457,12 +457,7 @@ impl Walk<'_> {
         st: State,
         turn: &impl Fn(&mut Self, State) -> (Option<State>, Option<State>),
     ) -> (Option<State>, Option<State>, Option<State>) {
-        self.loops.push(Loop {
-            scope: self.scope.len(),
-            declared: self.declared.len(),
-            breaks: None,
-            turns: None,
-        });
+        self.loops.push(Loop { scope: self.scope.len(), declared: self.declared.len(), breaks: None, turns: None });
         let (done, end) = turn(self, st);
         let l = self.loops.pop().unwrap();
         self.declared.truncate(l.declared);

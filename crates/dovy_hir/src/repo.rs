@@ -1099,8 +1099,12 @@ fn repository(
         let known = loaders.paths(&row, &rt, files)?;
         let (one, all) = match &known {
             Some(f) => (
-                format!("        if __knows(path) {{\n            let all = {f}([x], path.split(\".\"), 0)?\n            return Ok(all[0])\n        }}\n"),
-                format!("        if __knows(path) {{\n            return Ok({f}(xs, path.split(\".\"), 0)?)\n        }}\n"),
+                format!(
+                    "        if __knows(path) {{\n            let all = {f}([x], path.split(\".\"), 0)?\n            return Ok(all[0])\n        }}\n"
+                ),
+                format!(
+                    "        if __knows(path) {{\n            return Ok({f}(xs, path.split(\".\"), 0)?)\n        }}\n"
+                ),
             ),
             None => Default::default(),
         };
