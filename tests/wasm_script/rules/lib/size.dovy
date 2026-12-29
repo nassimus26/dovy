@@ -1,0 +1,3 @@
+fun big(n: Int): Bool = n > 50
+
+fun at(list: List<Int>, i: Int): Int = list[i]

@@ -129,7 +129,8 @@ enum Command {
         build: BuildArgs,
         /// Build the script FILE of an application (chapter 31.8) into a
         /// file its host loads with no compiler beside it: `FILE` with
-        /// `.built` for its ending, or the one `-o` names.
+        /// `.built` for its ending, or the one `-o` names. With
+        /// `--target wasm32-wasi` it is a WebAssembly component, `.wasm`.
         #[arg(long, value_name = "FILE")]
         script: Option<PathBuf>,
         /// The host's API file, for a script in no folder with a
@@ -823,10 +824,17 @@ fn command(cli: Cli) -> ExitCode {
             if let Some(api) = api {
                 script_folder::set_api(api);
             }
-            script_folder::build(&file, args.output.as_deref()).map(|out| {
-                eprintln!("Built {}", out.display());
-                ExitCode::SUCCESS
-            })
+            match args.target.as_deref() {
+                None | Some("wasm32-wasi") => script_folder::build(&file, args.output.as_deref(), args.target.is_some())
+                    .map(|out| {
+                        eprintln!("Built {}", out.display());
+                        ExitCode::SUCCESS
+                    }),
+                Some(other) => Err(format!(
+                    "a script is not built for {other}: it runs in its host's process, or, with `--target wasm32-wasi`, as a WebAssembly component there"
+                )
+                .into()),
+            }
         }
         Command::Build { build: args, .. } => build_selected(&args).map(|outputs| {
             for out in outputs {

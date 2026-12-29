@@ -26,6 +26,8 @@
 //! - `{"op":"compile","name":N,"source":S,"api":A,"apis":[names],"allow":[packages]}`
 //!   gives `{"id":I,"functions":[{"name","params":[types],"result"}]}`, or
 //!   `{"error":TEXT}` with the diagnostics as `dovy check` prints them.
+//!   With `"component":true` the answer has the script as the program of a
+//!   WebAssembly component too (31.8): `program`, `file` and `lines`.
 //! - `{"op":"call","id":I,"fn":F,"args":[JSON],"limits":L}` and
 //!   `{"op":"run","id":I,"limits":L}` (the top-level statements) give
 //!   `{"result":JSON?,"out":TEXT}` or `{"failure":TEXT,"kind":K,"out":TEXT}`,
@@ -165,6 +167,8 @@ struct Compiled {
     /// The request, for a script without the function that takes a call's
     /// arguments as JSON: a call loads it again with it.
     plain: Option<Value>,
+    /// The script with the code of a component around it, when asked for.
+    component: Option<String>,
 }
 
 pub fn run(cache: Option<&Path>) -> Result<(), String> {
@@ -211,6 +215,11 @@ pub fn run(cache: Option<&Path>) -> Result<(), String> {
                         if req["built"] == true {
                             answer["machine"]["built"] = true.into();
                         }
+                    }
+                    if let Some(text) = &programs[&(next - 1)].component {
+                        answer["program"] = text.as_str().into();
+                        answer["file"] = programs[&(next - 1)].path.as_str().into();
+                        answer["lines"] = programs[&(next - 1)].lines.into();
                     }
                     answer["functions"] = functions;
                     answer
@@ -387,7 +396,7 @@ fn cached_compile(
     cache: Option<&Path>,
     build: &str,
 ) -> Result<(Compiled, Value), String> {
-    let Some(cache) = cache.filter(|_| req["built"] != true) else { return compile(req, dir, id) };
+    let Some(cache) = cache.filter(|_| req["built"] != true && req["component"] != true) else { return compile(req, dir, id) };
     let text = |k: &str| req[k].to_string();
     let key = fnv(&[
         build.as_bytes(),
@@ -444,6 +453,7 @@ fn read_entry(bytes: &[u8]) -> Option<(Compiled, Value)> {
         name: s(parts[2])?,
         lines: s(parts[3])?.parse().ok()?,
         plain: None,
+        component: None,
     };
     let functions = serde_json::from_slice(parts[4]).ok()?;
     Some((c, functions))
@@ -464,6 +474,23 @@ struct Signature {
     /// The line it is declared on, from 1.
     line: usize,
 }
+
+/// How the generated code asks the host, and gives it a call's result: by
+/// lines that begin with a marker, or, in a component, by its import and the
+/// result of its export.
+fn host_call(nonce: &str) -> String {
+    format!(
+        "fun __dovyHost(api: String, name: String, args: List<String>): String {{\n    var all: List<String> = [api, name]\n    for x in args {{\n        all.add(x)\n    }}\n    print(\"\\u{{1}}{nonce}H\" + json.encode(all))\n    let r = readLine() ?? fail(\"the host did not answer\")\n    if r.startsWith(\"!\") {{\n        fail(r.drop(1))\n    }}\n    return r.drop(1)\n}}\n"
+    )
+}
+
+fn result_call(nonce: &str) -> String {
+    format!("fun __dovyResult(text: String) {{\n    print(\"\\u{{1}}{nonce}R\" + text)\n}}\n")
+}
+
+const CALL_HEAD: &str = "fun __dovyCall() {\n    let a = json.decode<List<String>>(readLine() ?? \"\").ok() ?? fail(\"the call was not understood\")\n    match a[0] {\n";
+const COMPONENT_HEAD: &str = "@Export(\"#call\")\npub fun __dovyCall(request: String): String {\n    let a = json.decode<List<String>>(request).ok() ?? fail(\"the call was not understood\")\n    return match a[0] {\n";
+const COMPONENT_HOST: &str = "fun __dovyHost(api: String, name: String, args: List<String>): String {\n    var all: List<String> = [api, name]\n    for x in args {\n        all.add(x)\n    }\n    let r = __dovyApi.call(json.encode(all))\n    if r.startsWith(\"!\") {\n        fail(r.drop(1))\n    }\n    return r.drop(1)\n}\n";
 
 fn compile(req: &Value, dir: &Path, id: u64) -> Result<(Compiled, Value), String> {
     let name = req["name"].as_str().unwrap_or("script.dovy").to_string();
@@ -602,11 +629,9 @@ fn compile(req: &Value, dir: &Path, id: u64) -> Result<(Compiled, Value), String
             g.push('\n');
         }
         if !plain {
-            g.push_str(&format!(
-            "fun __dovyHost(api: String, name: String, args: List<String>): String {{\n    var all: List<String> = [api, name]\n    for x in args {{\n        all.add(x)\n    }}\n    print(\"\\u{{1}}{nonce}H\" + json.encode(all))\n    let r = readLine() ?? fail(\"the host did not answer\")\n    if r.startsWith(\"!\") {{\n        fail(r.drop(1))\n    }}\n    return r.drop(1)\n}}\n"
-        ));
-            g.push_str(&format!("fun __dovyResult(text: String) {{\n    print(\"\\u{{1}}{nonce}R\" + text)\n}}\n"));
-            g.push_str("fun __dovyCall() {\n    let a = json.decode<List<String>>(readLine() ?? \"\").ok() ?? fail(\"the call was not understood\")\n    match a[0] {\n");
+            g.push_str(&host_call(&nonce));
+            g.push_str(&result_call(&nonce));
+            g.push_str(CALL_HEAD);
             for s in &callable {
                 let args: Vec<String> = s
                     .params
@@ -664,8 +689,17 @@ fn compile(req: &Value, dir: &Path, id: u64) -> Result<(Compiled, Value), String
                         json!({"name": s.name, "params": s.params, "result": result, "line": s.line})
                     })
                     .collect();
+                let component = (req["component"] == true).then(|| {
+                    let own = |text: &str| text.replace(CALL_HEAD, COMPONENT_HEAD);
+                    let bridged = g
+                        .replace(&host_call(&nonce), COMPONENT_HOST)
+                        .replace(&result_call(&nonce), "fun __dovyResult(text: String): String = text\n");
+                    let body = full.len() - g.len();
+                    format!("{}{}import wit \"dovy:script/host\" as __dovyApi\n", &full[..body], own(&bridged))
+                });
                 let c = Compiled {
                     program,
+                    component,
                     marker: marker.clone().into_bytes(),
                     path: safe_name(&name),
                     name: name.clone(),

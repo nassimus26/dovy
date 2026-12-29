@@ -68,11 +68,14 @@ class Names(internal let folder: String, internal let names: List<String>, inter
 class Node(internal let path: String, internal let file: fs.File?, internal let writable: Bool)
 
 /// The end of a component that calls `exit`.
-internal class System(let wasi: Wasi) {
+internal class System(let wasi: Wasi, let limit: Int?) {
     var things: Map<Int, Thing> = [:]
     var last: Int = 0
     // The status it ended itself with.
     internal var exited: Int? = null
+    // Whether it wrote more than it may, and how much it wrote.
+    internal var flooded: Bool = false
+    var wrote: Int = 0
 
     fun give(kind: Int, t: Thing): Value {
         last += 1
@@ -188,7 +191,13 @@ internal class System(let wasi: Wasi) {
     }
 
     fun writes(to: (Bytes) -> Unit): Value = give(output, Thing.Output(Output({ b ->
-        to(b)
+        wrote += b.count
+        let most = limit
+        if most != null and wrote > most {
+            flooded = true
+        } else {
+            to(b)
+        }
         Ok(())
     })))
 

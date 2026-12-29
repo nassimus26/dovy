@@ -1,0 +1,178 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Scripts built as WebAssembly components (chapter 31.8), which run at
+// near native speed. `dovy build --script FILE --target wasm32-wasi`
+// writes one; `host.load` reads it as it reads source. A call crosses as
+// JSON: the component gives one function, `call`, and needs one,
+// `dovy:script/host#call`, for what the script asks of its host.
+//
+// What runs a component is WebAssembly's engine, some 25 MB, so it is not
+// in here: the package `wasm` has it, and a host gives it to its
+// `ScriptHost`.
+
+import json
+import json.{JsonValue}
+import script.component.{ComponentCall, ComponentEnd, LoadedComponent}
+
+// What the calls of the host and of a script mean to each other.
+const COMPONENT_VERSION: Int = 1
+// The name of the section with what the script was checked against.
+const COMPONENT_SECTION: String = "dovy-script"
+// The stack for one level of `Limits.depth`, and for the code around the
+// script's.
+const LEVEL_STACK: Int = 2048
+const BASE_STACK: Int = 262_144
+
+// The program of the component for the script `source`, and what the host
+// that loads it compares, for `dovy build --script`.
+internal fun componentScript(host: ScriptHost, name: String, source: String): Result<String, ScriptError> {
+    let served = host.configFor(source)
+    let whole = WholeSource(served.root, name).build(source)
+    let cfg = only(served, importedNames(whole).filter { served.apis.containsKey(it) })
+    let c = fullCheck(host.copy(inProcess = false), cfg, name, source, component = true)?
+    return Ok(
+        "{\"component\":$COMPONENT_VERSION,\"file\":${json.encode(memberOf(c.reply, "file"))},\"lines\":${intOf(memberOf(c.reply, "lines"), 0)},${checkedAgainst(name, source, whole, cfg, c)},\"answer\":{\"id\":0,\"functions\":${json.encode(memberOf(c.reply, "functions"))}},\"program\":${json.encode(memberOf(c.reply, "program"))}}",
+    )
+}
+
+// Loads a script built as a component.
+internal fun loadComponent(host: ScriptHost, name: String, data: Bytes): Result<Script, ScriptError> {
+    let refused = { why: String -> ScriptError(name, [Diagnostic(name, 0, why)]) }
+    let text = sectionOf(data, COMPONENT_SECTION) ?? return Err(refused("the component is not a script: `dovy build --script` makes one"))
+    let v = json.parse(text).ok() ?? return Err(refused("the built script is damaged: build it again"))
+    if intOf(memberOf(v, "component"), 0) != COMPONENT_VERSION {
+        return Err(refused("the script was built by another version of Dovy: build it again"))
+    }
+    let engine = host.wasm ?? return Err(refused("a script built as a WebAssembly component needs `ScriptHost(wasm = scripts())`, from the package `wasm`"))
+    // What the file says of itself is not to be trusted either.
+    for f in arrayOf(memberOf(memberOf(v, "answer") ?? JsonValue.Null, "functions")) ?? [] {
+        var types = namesOf(memberOf(f, "params"))
+        types.add(textOf(memberOf(f, "result")) ?? "")
+        for t in types {
+            if t.split("<").count + t.split("(").count > 100 {
+                return Err(refused("the built script is damaged: build it again"))
+            }
+        }
+    }
+    let (cfg, c) = accepted(host, name, v, false)?
+    let stack = BASE_STACK + LEVEL_STACK * min(max(cfg.limits.depth, 0), 2500)
+    let ready = match engine.load(data, stack) {
+        Ok(r)  -> r
+        Err(e) -> return Err(refused(e))
+    }
+    let file = textOf(memberOf(v, "file")) ?? name
+    let part = ComponentScript(ready, file, intOf(memberOf(v, "lines"), 0))
+    return Ok(scriptOf(host.copy(inProcess = false), cfg, textOf(memberOf(v, "name")) ?? name, textOf(memberOf(v, "hash")) ?? "", c, part))
+}
+
+// A script's component; the script's lines are those of `file` up to
+// `lines`.
+internal value ComponentScript(internal ready: LoadedComponent, internal file: String, internal lines: Int)
+
+// The custom section `name` of a component, the last one with that name.
+fun sectionOf(data: Bytes, name: String): String? {
+    var at = 8
+    var found: String? = null
+    while at < data.count {
+        let id = data[at]
+        let (size, start) = numberAt(data, at + 1) ?? return null
+        let end = start + size
+        if end > data.count {
+            return null
+        }
+        if id == 0 {
+            let (n, from) = numberAt(data, start) ?? return null
+            if from + n <= end and data.slice(from, from + n).decodeUtf8() == name {
+                found = data.slice(from + n, end).decodeUtf8()
+            }
+        }
+        at = end
+    }
+    return found
+}
+
+// A number in LEB128, of 32 bits at most, and where what follows starts.
+fun numberAt(data: Bytes, from: Int): (Int, Int)? {
+    var n = 0
+    for i in 0..<5 {
+        if from + i >= data.count {
+            return null
+        }
+        let b = Int(data[from + i])
+        n = n | ((b & 127) << (7 * i))
+        if b < 128 {
+            return (n, from + i + 1)
+        }
+    }
+    return null
+}
+
+// Whether the file's first bytes are a component's.
+internal fun isComponent(data: Bytes): Bool = data.count > 8 and data[0] == 0 and data[1] == 0x61 and data[2] == 0x73 and data[3] == 0x6D
+
+// Calls the function `name` of a component, or runs the script's top level
+// (`name` empty).
+internal fun componentCall(fs: FullScript, part: ComponentScript, name: String, args: List<ScriptValue>, run: RunState): Result<ScriptValue, ScriptFailure> {
+    var request: String? = null
+    var resultType = "Unit"
+    if name != "" {
+        resultType = (callable(fs, name, args)?).result
+        var all = [quoted(name)]
+        all.addAll(args.map { quoted(toJsonText(it)) })
+        request = "[${all.join(",")}]"
+    }
+    let out = ByteBuffer()
+    let lim = fs.config.limits
+    let ready = part.ready
+    let end = ready.call(ComponentCall(
+        request,
+        lim.time,
+        lim.memory,
+        lim.output,
+        { asked -> replyTo(fs, asked, run) },
+        { b -> _ = out.addBytes(b) },
+    ))
+    // A result of another type than the script's is no result of a script.
+    let said = match end {
+        Done(t) -> t
+        else    -> null
+    }
+    if said != null and resultType != "?" and resultType != "Unit" {
+        let v = json.parse(said).ok()
+        if v == null or not jsonFits(v, parseTypeText(resultType), fs.config) {
+            return Err(ScriptFailure(FailureKind.Failure, "`$name` did not give a `$resultType`"))
+        }
+    }
+    let printed = out.toBytes().decodeUtf8() ?? ""
+    return match end {
+        Done(text)   -> outcome(fs, resultType, printed, null, "", null, text, run)
+        Failed(text) -> outcome(fs, resultType, printed, FailureKind.Failure, ownFrames(part, text, fs.name), null, null, run)
+        Time         -> outcome(fs, resultType, "", FailureKind.Limit(LimitKind.Time), "", null, null, run)
+        Memory       -> outcome(fs, resultType, "", FailureKind.Limit(LimitKind.Memory), "", null, null, run)
+        Depth        -> outcome(fs, resultType, "", FailureKind.Limit(LimitKind.Depth), "", null, null, run)
+        Output       -> outcome(fs, resultType, "", FailureKind.Limit(LimitKind.Output), "", null, null, run)
+    }
+}
+
+// A failure's text without the code around the script's.
+fun ownFrames(part: ComponentScript, text: String, name: String): String {
+    var out: List<String> = []
+    let place = "${part.file}:"
+    for l in text.split("\n") {
+        let t = l.trim()
+        if t.startsWith("at ") {
+            if t.contains("__dovyCall") {
+                break
+            }
+            let at = t.indexOf(place)
+            if t.contains("__dovy") or (at != null and (t.__slice(at.byte + place.byteCount, t.byteCount).toInt() ?? 0) > part.lines) {
+                continue
+            }
+            out.add(l.replace(place, "$name:"))
+        } else if t != "" and not t.startsWith("a Dovy function called from C") {
+            out.add(l)
+        }
+    }
+    return out.join("\n")
+}

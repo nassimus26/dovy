@@ -1,0 +1,78 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The rules that `src/main.dovy` runs from their source and as a component.
+
+import crm
+import json
+import text
+import "lib/size.dovy"
+
+value Line(name: String, amount: Int)
+
+print("top: ${crm.deal("top")?.amount ?? 0}")
+
+fun onDeal(id: String): String {
+    let d = crm.deal(id) ?? return "none"
+    print("deal ${d.id}, é")
+    return "${text.slug("Very Big")} ${big(d.amount)} ${d.stage}"
+}
+
+fun lines(all: List<Line>): Map<String, Int> {
+    var out: Map<String, Int> = [:]
+    for l in all {
+        out[l.name] = (out[l.name] ?? 0) + l.amount
+    }
+    return out
+}
+
+fun lost(): Stage = Stage.Lost("price", 3)
+
+fun halves(n: Int): Result<Int, String> = if n % 2 == 0 { Ok(n / 2) } else { Err("$n is odd") }
+
+fun closes(id: String): String = match crm.close(id) {
+    Ok(n)  -> "closed $n"
+    Err(e) -> "not closed: $e"
+}
+
+fun fib(n: Int): Int = if n < 2 { n } else { fib(n - 1) + fib(n - 2) }
+
+fun noted(n: Int): String = json.encode(["n": n])
+
+fun squares(): List<Int> = (1..5).toList().parMap { it * it }
+
+fun outside(i: Int): Int = at([1, 2, 3], i)
+
+fun stops(): Int = fail("nothing to do")
+
+fun hostFails(): Int = crm.broken()
+
+fun waits() {
+    crm.slow(1100)
+    _ = endless()
+}
+
+fun endless(): Int {
+    var n = 0
+    while true {
+        n = (n + 1) % 7
+    }
+    return n
+}
+
+fun greedy(): Int {
+    var l: List<Int> = []
+    while true {
+        l.add(1)
+    }
+    return l.count
+}
+
+fun deep(n: Int): Int = 1 + deep(n + 1)
+
+fun talks(): Int {
+    while true {
+        print("again and again")
+    }
+    return 0
+}

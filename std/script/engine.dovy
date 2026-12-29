@@ -1,0 +1,40 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What a `ScriptHost` asks of WebAssembly's engine (chapter 31.8). It is a
+// module of its own, so that the package `wasm`, which answers it, does not
+// bring the whole of `script` into programs that run no scripts.
+
+/// What runs scripts built as WebAssembly components: `scripts()` of the
+/// package `wasm`, for `ScriptHost(wasm = ...)`. `load` takes the bytes of
+/// a component and how many bytes of stack its calls may take.
+pub value ComponentEngine(pub load: shared (Bytes, Int) -> Result<LoadedComponent, String>)
+
+/// A component that is ready to run; each call has a memory of its own.
+pub value LoadedComponent(pub call: shared (ComponentCall) -> ComponentEnd)
+
+/// One call of a component.
+pub value ComponentCall(
+    /// What its function `call` takes, or null to run its `main`.
+    pub request: String?,
+    pub time: Duration,
+    /// Bytes the script may allocate, above those the component starts with.
+    pub memory: Int,
+    /// Bytes it may print.
+    pub output: Int,
+    /// Answers `dovy:script/host#call`.
+    pub ask: (String) -> String,
+    pub printed: (Bytes) -> Unit,
+)
+
+/// How the call ended.
+pub enum ComponentEnd {
+    /// With this result; null for `main`.
+    Done(text: String?)
+    /// It failed: what it wrote of why.
+    Failed(text: String)
+    Time
+    Memory
+    Depth
+    Output
+}

@@ -14,7 +14,7 @@ internal const BUILT_MARK: String = "dovy-script-built 1\n"
 
 // The host's configuration with only the APIs `names`, which are what a
 // built script depends on.
-fun only(cfg: HostConfig, names: List<String>): HostConfig {
+internal fun only(cfg: HostConfig, names: List<String>): HostConfig {
     var apis: Map<String, ScriptApi> = [:]
     var types: Map<String, TypeDecl> = [:]
     for n in names {
@@ -52,16 +52,21 @@ internal fun buildScript(
             ),
         )
     }
-    let imports = importedNames(whole).filter { not cfg.apis.containsKey(it) }
-    let apis = cfg.apis.values.map { a -> "[${quoted(a.name)},${a.version}]" }.join(",")
-    let parts = c.whole.parts.map { p -> "[${quoted(p.file)},${p.after}]" }.join(",")
     return Ok(
-        "$BUILT_MARK{\"machine\":$MACHINE_VERSION,\"name\":${quoted(name)},\"hash\":${quoted(sourceHash(source))},\"api\":${quoted(sourceHash(c.api))},\"apis\":[$apis],\"uses\":${json.encode(c.packages)},\"imports\":${json.encode(imports)},\"parts\":[$parts],\"answer\":${json.encode(c.reply)}}\n",
+        "$BUILT_MARK{\"machine\":$MACHINE_VERSION,${checkedAgainst(name, source, whole, cfg, c)},\"answer\":${json.encode(c.reply)}}\n",
     )
 }
 
+// What a built script was checked against, as members of its JSON.
+internal fun checkedAgainst(name: String, source: String, whole: String, cfg: HostConfig, c: Checked): String {
+    let imports = importedNames(whole).filter { not cfg.apis.containsKey(it) }
+    let apis = cfg.apis.values.map { a -> "[${quoted(a.name)},${a.version}]" }.join(",")
+    let parts = c.whole.parts.map { p -> "[${quoted(p.file)},${p.after}]" }.join(",")
+    return "\"name\":${quoted(name)},\"hash\":${quoted(sourceHash(source))},\"api\":${quoted(sourceHash(c.api))},\"apis\":[$apis],\"uses\":${json.encode(c.packages)},\"imports\":${json.encode(imports)},\"parts\":[$parts]"
+}
+
 // The packages and APIs `source` imports by name.
-fun importedNames(source: String): List<String> {
+internal fun importedNames(source: String): List<String> {
     var out: List<String> = []
     let toks = Lexer(source, "", 1).run()
     for i in 0..<(toks.count - 1) {
@@ -76,7 +81,7 @@ fun importedNames(source: String): List<String> {
     return out
 }
 
-fun namesOf(v: JsonValue?): List<String> = (arrayOf(v) ?? []).map { textOf(it) ?? "" }
+internal fun namesOf(v: JsonValue?): List<String> = (arrayOf(v) ?? []).map { textOf(it) ?? "" }
 
 // Loads a built script: `Err` when it is another version's, or was checked
 // against another API than this host's.
@@ -86,6 +91,15 @@ internal fun loadBuilt(host: ScriptHost, name: String, text: String): Result<Scr
     if intOf(memberOf(v, "machine"), 0) != MACHINE_VERSION {
         return Err(refused("the script was built by another version of Dovy: build it again"))
     }
+    let (cfg, c) = accepted(host, name, v, true)?
+    let s = scriptOf(host.copy(inProcess = true), cfg, textOf(memberOf(v, "name")) ?? name, textOf(memberOf(v, "hash")) ?? "", c)
+    return if s.full?.machine == null { Err(refused("the built script is damaged: build it again")) } else { Ok(s) }
+}
+
+// What the host gives the built script of `v`, when it is what the script
+// was checked against. `quick` says how values cross (crossing.dovy).
+internal fun accepted(host: ScriptHost, name: String, v: JsonValue, quick: Bool): Result<(HostConfig, Checked), ScriptError> {
+    let refused = { why: String -> ScriptError(name, [Diagnostic(name, 0, why)]) }
     // Each API at the version the script was built for (31.3).
     var versions: Map<String, Int> = [:]
     for (n, version) in pairsOf(memberOf(v, "apis")) {
@@ -105,7 +119,7 @@ internal fun loadBuilt(host: ScriptHost, name: String, text: String): Result<Scr
         }
     }
     let uses = json.decode<Map<String, List<String>>>(json.encode(memberOf(v, "uses") ?? JsonValue.Null)).ok() ?? [:]
-    let parts = Crossings(cfg.types, true)
+    let parts = Crossings(cfg.types, quick)
     let api = apiSource(cfg, parts) + packagesSource(uses, parts) + parts.source()
     if sourceHash(api) != textOf(memberOf(v, "api")) {
         return Err(refused("the script was built for another API than this host's: build it again with the host's API file"))
@@ -114,9 +128,7 @@ internal fun loadBuilt(host: ScriptHost, name: String, text: String): Result<Scr
     for (file, after) in pairsOf(memberOf(v, "parts")) {
         whole.parts.add(SourcePart(file, after))
     }
-    let c = Checked("", memberOf(v, "answer") ?? JsonValue.Null, true, whole, api, uses, parts)
-    let s = scriptOf(host.copy(inProcess = true), cfg, textOf(memberOf(v, "name")) ?? name, textOf(memberOf(v, "hash")) ?? "", c)
-    return if s.full?.machine == null { Err(refused("the built script is damaged: build it again")) } else { Ok(s) }
+    return Ok((cfg, Checked("", memberOf(v, "answer") ?? JsonValue.Null, true, whole, api, uses, parts)))
 }
 
 // `[["crm",2],...]`.
