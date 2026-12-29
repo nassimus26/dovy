@@ -300,21 +300,21 @@ pub class TextSearch() : SqlExtension {
             "plainto_tsquery",
             ["text"],
             q,
-            { a -> shownQuery(plainQuery(configuration(plainText(a[0]))?, plainText(a[1]))) },
+            { a -> shownQuery(plainQuery(configuration(plainText(a[0]))?, plainText(a[1]))?) },
         )
         configured(
             "phraseto_tsquery",
             ["text"],
             q,
             { a -> shownQuery(
-                settledQuery(following(configuration(plainText(a[0]))?, plainText(a[1]))),
+                phraseQuery(configuration(plainText(a[0]))?, plainText(a[1]))?,
             ) },
         )
         configured(
             "websearch_to_tsquery",
             ["text"],
             q,
-            { a -> shownQuery(webQuery(configuration(plainText(a[0]))?, plainText(a[1]))) },
+            { a -> shownQuery(webQuery(configuration(plainText(a[0]))?, plainText(a[1]))?) },
         )
         configured("ts_headline", ["text", q], "text", { a -> headline(a[0], a[1], a[2], "") })
         configured(
@@ -369,7 +369,7 @@ pub class TextSearch() : SqlExtension {
             let c = configuration(plainText(a[0]))?
             Ok(
                 Datum.B(
-                    matchesVector(plainQuery(c, plainText(a[2])), TsVector.of(c, plainText(a[1]))),
+                    matchesVector(plainQuery(c, plainText(a[2]))?, TsVector.of(c, plainText(a[1]))),
                 ),
             )
         }, setting = CONFIG))
@@ -880,6 +880,8 @@ pub class SearchFunction() : TableFunction {
     pub fun functionName(): String = "search"
     pub fun functionColumns(): List<Column> = [Column("id", ColumnType.Text), Column("score", ColumnType.Float)]
 
+    pub override fun functionReads(args: List<Datum>): List<String>? = argObject(args, 0)
+
     pub fun functionRows(catalog: Catalog, kv: any Kv, args: List<Datum>): Result<List<List<Datum>>, DbError> {
         let name = functionName()
         argCount(name, args, 2, 3)?
@@ -895,6 +897,8 @@ pub class SearchFunction() : TableFunction {
 pub class FacetsFunction() : TableFunction {
     pub fun functionName(): String = "search_facets"
     pub fun functionColumns(): List<Column> = [Column("value", ColumnType.Text), Column("count", ColumnType.Integer)]
+
+    pub override fun functionReads(args: List<Datum>): List<String>? = argObject(args, 0)
 
     pub fun functionRows(catalog: Catalog, kv: any Kv, args: List<Datum>): Result<List<List<Datum>>, DbError> {
         let name = functionName()

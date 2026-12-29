@@ -166,6 +166,11 @@ pub shared class Database(internal calls: Channel<Call>, pub locks: Locks, inter
     // This open of the database, apart from every other in the process.
     override fun storeKey(): String = "$directory@$openedAt"
 
+    override fun catalogNow(): CatalogView? {
+        let at = catalog.at
+        return if at < 0 { null } else { CatalogView(catalog, at) }
+    }
+
     pub fun begin(isolation: Isolation = Isolation.Serializable): Transaction {
         let id = ids.take()
         // The commits counted before the snapshot is taken: while none
@@ -945,6 +950,10 @@ pub trait Store {
     // so that sessions on it share what they cache (a table's row ids
     // above all); "" when nothing is shared.
     fun storeKey(): String = ""
+
+    // The catalog as it is committed now, held in memory, without a
+    // transaction; null when this store holds none.
+    fun catalogNow(): CatalogView? = null
 
     // Keep the keys from `start` to `end` on one group of a cluster's
     // nodes. One database refuses.

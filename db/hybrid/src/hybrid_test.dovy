@@ -56,5 +56,19 @@ test "one statement ranks rows by their text and their embedding" {
     assert s.rows("select p.slug, h.text_rank, h.vector_rank from hybrid_search('posts_text', 'hot or backup', 'posts_vectors', \$1, 3) h join posts p on p.slug = h.id order by h.score desc", [Datum.S("[1, 0]")]) == "copy|1|2 dump|2|3 snap|-|1"
     assert s.rows("select id from hybrid_search('posts_text', 'fish', 'posts_vectors', '[1, 0]', 1, 5.0)") == "fish"
     assert s.rows("select id from hybrid_search('nothing', 'fish', 'posts_vectors', '[1, 0]', 1)").startsWith("42")
+    // A role reads both, or neither; the index of a table counts as it.
+    let both = "select id from hybrid_search('posts_text', 'fish', 'posts_vectors', '[1, 0]', 1, 5.0)"
+    let words = "select id from search('posts_text', 'fish')"
+    assert s.rows("create role reader") == "" and s.rows("create table open_notes (body text)") == ""
+    assert s.rows("grant select on posts_vectors, open_notes to reader") == "" and s.rows("set role reader") == ""
+    for text in [both, words, "select id from search_facets('posts_text', 'fish', 'body')", "select slug from posts where search_match('posts_text', 'fish')"] {
+        assert s.rows(text).startsWith("42501"), "$text: ${s.rows(text)}"
+    }
+    assert s.rows("select body from open_notes where search_match('posts_text', 'fish')") == ""
+    assert s.rows("reset role") == "" and s.rows("grant select on posts to reader") == "" and s.rows("revoke select on posts_vectors from reader") == ""
+    assert s.rows("set role reader") == "" and s.rows(words) == "fish" and s.rows(both).startsWith("42501")
+    assert s.rows("select slug from posts where search_match('posts_text', 'fish')") == "fish"
+    assert s.rows("reset role") == "" and s.rows("grant select on posts_vectors to reader") == "" and s.rows("set role reader") == ""
+    assert s.rows(both) == "fish"
     db.close()
 }

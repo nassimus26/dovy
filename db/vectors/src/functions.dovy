@@ -17,6 +17,8 @@ pub class VectorSearch() : TableFunction {
 
     pub fun functionColumns(): List<Column> = [Column("id", ColumnType.Text), Column("distance", ColumnType.Float)]
 
+    pub override fun functionReads(args: List<Datum>): List<String>? = argObject(args, 0)
+
     pub fun functionRows(catalog: Catalog, kv: any Kv, args: List<Datum>): Result<List<List<Datum>>, DbError> {
         let name = functionName()
         argCount(name, args, 3, 4)?

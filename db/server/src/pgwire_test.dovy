@@ -336,14 +336,18 @@ test "alter table add column over the wire, seen by the other connections" {
 }
 
 // A raw connection after its start-up.
-fun rawClient(server: PgServer): TcpStream {
+fun rawClient(server: PgServer, user: String = "me", replicating: Bool = false): TcpStream {
     let tcp = match TcpStream.connect("127.0.0.1", server.port) {
         Ok(t) -> t
         Err(e) -> fail(e.message)
     }
     let start = ByteBuffer()
     start.addU32(196608, true)
-    start.addBytes("user".bytes()).add(u8(0)).addBytes("me".bytes()).add(u8(0)).add(u8(0))
+    start.addBytes("user".bytes()).add(u8(0)).addBytes(user.bytes()).add(u8(0))
+    if replicating {
+        start.addBytes("replication".bytes()).add(u8(0)).addBytes("database".bytes()).add(u8(0))
+    }
+    start.add(u8(0))
     let packet = ByteBuffer().addU32(start.count + 4, true)
     packet.addBytes(start.toBytes())
     _ = tcp.write(packet.toBytes())
