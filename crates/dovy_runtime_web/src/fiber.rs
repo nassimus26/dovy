@@ -735,6 +735,7 @@ unsafe fn finish(f: *mut Fiber) {
         rc::dovy_rt_release(core::mem::take(&mut (*f).context));
         release_scope();
         (*f).done = true;
+        TASKS_LIVE -= 1;
         let w = core::mem::replace(&mut (*f).waiter, null_mut());
         if !w.is_null() {
             wake(w);
@@ -825,6 +826,8 @@ pub extern "C" fn dovy_rt_fiber_start(entry: W, arg: W, owned: W) -> W {
     fresh().push_back(f);
     #[cfg(not(target_arch = "wasm32"))]
     fresh().push(f);
+    // SAFETY: one thread.
+    unsafe { TASKS_LIVE += 1 };
     others_wait();
     host::start(f as usize);
     f as usize as W
@@ -1344,7 +1347,8 @@ pub extern "C" fn dovy_rt_monitor_rewait_value(obj: W, _key: i64) -> W {
 // ---------------------------------------------------------------- lazy let
 
 /// The cell of a `lazy let` (`dovy_mir::GLOBAL_BYTES`). `state` is 0:
-/// never read; 1: being computed; 2: computed; 3: failed.
+/// never read; 1: being computed; 2: computed; 3: failed; 4: computed, and
+/// the value may hold a task (`value` is 1 while such a one is computed).
 #[repr(C)]
 pub struct Once {
     state: u64,
@@ -1355,6 +1359,14 @@ pub struct Once {
 }
 
 static mut ONCES: Vec<*mut Once> = Vec::new();
+
+/// Those left of a pass of the end of the program over them, while tasks
+/// still run, and how many times later ones joined it: see [`next_once`].
+static mut PASS: Vec<*mut Once> = Vec::new();
+static mut JOINS: u32 = 0;
+
+/// The tasks that have not ended.
+static mut TASKS_LIVE: usize = 0;
 
 /// The cell of the program's root scope, once it is computed, and its name
 /// in the prelude: see `release_onces`.
@@ -1370,6 +1382,9 @@ pub extern "C" fn dovy_rt_once_begin(o: W, name: W) -> u8 {
     let o = o as usize as *mut Once;
     // SAFETY: the compiler passes a cell of static memory and a C string.
     unsafe {
+        // A name that starts with a 1 is of a value that may hold a task.
+        let holds = *(name as usize as *const u8) == 1;
+        let name = name + W::from(holds);
         loop {
             match (*o).state {
                 0 => {
@@ -1377,6 +1392,7 @@ pub extern "C" fn dovy_rt_once_begin(o: W, name: W) -> u8 {
                         ROOT_SCOPE = o;
                     }
                     (*o).state = 1;
+                    (*o).value = W::from(holds);
                     (*o).owner = me() as usize as u64;
                     current().locks += 1;
                     return 1;
@@ -1403,9 +1419,10 @@ fn once_finish(o: W, value: W, state: u64) {
     let o = o as usize as *mut Once;
     // SAFETY: as in `dovy_rt_once_begin`; the running fiber computes it.
     unsafe {
+        let holds = state == 2 && (*o).value == 1;
         (*o).value = value;
         (*o).owner = 0;
-        (*o).state = state;
+        (*o).state = if holds { 4 } else { state };
         (*(&raw mut ONCES)).push(o);
         take_all(&raw mut (*o).queue).into_iter().for_each(wake);
     }
@@ -1453,6 +1470,27 @@ fn release_onces() -> bool {
     any
 }
 
+/// The next cell to release: the most recent, but while tasks still run
+/// those that may hold tasks go first, and each cell once before those
+/// computed meanwhile. As the native runtime's `next_once`.
+fn next_once() -> Option<*mut Once> {
+    // SAFETY: one thread, and nothing here runs code of the program.
+    unsafe {
+        let (all, pass) = (&mut *(&raw mut ONCES), &mut *(&raw mut PASS));
+        let shared = TASKS_LIVE > 0;
+        let holding = |cells: &[*mut Once]| cells.iter().rposition(|&o| (*o).state == 4);
+        let more = pass.is_empty() || JOINS < ROOT_SCOPES && holding(all).is_some();
+        if !shared || holding(pass).is_none() && more {
+            JOINS += u32::from(shared && !pass.is_empty());
+            pass.append(all);
+        }
+        match holding(pass).filter(|_| shared) {
+            Some(at) => Some(pass.remove(at)),
+            None => pass.pop(),
+        }
+    }
+}
+
 /// Release the next `lazy let`, or the root scope alone; whether there was
 /// one.
 fn release_once(root_alone: bool) -> bool {
@@ -1473,7 +1511,7 @@ fn release_once(root_alone: bool) -> bool {
             None if root_alone => None,
             None => {
                 ROOT_ENDS = 0;
-                all.pop()
+                next_once()
             }
         }
     };

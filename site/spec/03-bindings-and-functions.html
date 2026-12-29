@@ -203,7 +203,8 @@ lazy let config = loadConfig()   // top-level: computed once, on first use</code
 <li>There is no top-level <code>var</code>. Global mutable state is a <code>shared class</code> instance or an <code>Atomic&lt;T&gt;</code> held in a top-level <code>lazy let</code>, so every access is synchronized by construction.</li>
 <li>Fibers that read a <code>lazy let</code> while another computes it wait for it. An initializer that reads its own binding, directly or through another <code>lazy let</code>, fails at run time naming it.<details class="more"><summary>Read more</summary>
 <p>Values still held when <code>main</code> returns are released then, so their <code>close()</code> runs.</p>
-<p>Tasks of a <code>TaskScope</code> that a <code>lazy let</code> holds may still run at that time, until that scope closes: one that reads a <code>lazy let</code> already released computes it again.</p>
+<p>The most recent goes first; but while tasks of a <code>TaskScope</code> that a <code>lazy let</code> holds still run, the values whose type may hold a task go before all others, so that these tasks end before what they read is released.</p>
+<p>What a function value or an <code>any Trait</code> holds is not known there: a task that such a value keeps may read a <code>lazy let</code> already released, and computes it again.</p>
 </details></li>
 </ul>
 </details>

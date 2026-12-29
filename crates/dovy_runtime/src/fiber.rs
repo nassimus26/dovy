@@ -7386,13 +7386,15 @@ fn deliver_to(events: &[(usize, bool, bool)], here: *mut Worker) {
 #[repr(C)]
 pub struct Once {
     /// 0: never read; 1: being computed, or about to be released
-    /// ([`close_to_readers`]); 2: computed; 3: failed.
+    /// ([`close_to_readers`]); 2: computed; 3: failed; 4: computed, and the
+    /// value may hold a task.
     state: core::sync::atomic::AtomicU64,
     /// The fiber computing it.
     owner: *mut Fiber,
     /// The fibers waiting for it.
     queue: *mut Fiber,
-    /// The heap cell holding the value, or the failure.
+    /// The heap cell holding the value, or the failure; while it is
+    /// computed, [`HOLDS_TASKS`] or null.
     value: *mut u8,
     /// The next computed cell, for the release at exit.
     next: *mut Once,
@@ -7404,6 +7406,25 @@ static mut ONCES: *mut Once = null_mut();
 /// The cells left of a pass of the end of the program over [`ONCES`],
 /// while tasks still run ([`next_once`]).
 static mut PASS: *mut Once = null_mut();
+
+/// What the name of a `lazy let` starts with when its value may hold a task.
+const TASKS_MARK: u8 = 1;
+
+/// The value of such a cell while it is computed: no block's address.
+const HOLDS_TASKS: *mut u8 = core::ptr::without_provenance_mut(1);
+
+/// The name the program gave to a `lazy let`, and whether it is marked.
+///
+/// # Safety
+/// `name` is a C string.
+unsafe fn once_name(name: *const u8) -> (&'static [u8], bool) {
+    // SAFETY: guaranteed by the caller; the names are in the program's data.
+    let text = unsafe { core::ffi::CStr::from_ptr(name.cast()) }.to_bytes();
+    match text.strip_prefix(&[TASKS_MARK]) {
+        Some(text) => (text, true),
+        None => (text, false),
+    }
+}
 
 /// Whether the caller computes the value: the first reader. Parks while
 /// another fiber computes it. A fiber reading the value its own
@@ -7455,12 +7476,8 @@ pub unsafe extern "C" fn dovy_rt_once_begin(o: *mut Once, name: *const u8) -> u8
                 }
                 1 if (*o).owner == me => {
                     unlock();
-                    let mut len = 0;
-                    while name.add(len).read() != 0 {
-                        len += 1;
-                    }
                     sys::write_stderr(b"failure: `");
-                    sys::write_stderr(core::slice::from_raw_parts(name, len));
+                    sys::write_stderr(once_name(name).0);
                     sys::write_stderr(
                         b"` is read while its `lazy let` is computed: its initializer depends on itself\n",
                     );
@@ -7495,6 +7512,7 @@ unsafe fn once_finish(o: *mut Once, value: *mut u8, state: u64) {
     // SAFETY: guaranteed by the caller; `LOCK` is held.
     let me = unsafe {
         let me = (*o).owner;
+        let state = if state == 2 && (*o).value == HOLDS_TASKS { 4 } else { state };
         (*o).value = value;
         (*o).owner = null_mut();
         (*o).next = ONCES;
@@ -7583,13 +7601,19 @@ static ROOT_ENDS: AtomicU32 = AtomicU32::new(0);
 /// The name of the `lazy let` that holds the root scope, in the prelude.
 const ROOT_SCOPE_NAME: &[u8] = b"__rootScope";
 
-/// Keeps the cell `o` when it is the root scope's.
+/// Keeps the cell `o`, about to be computed, when it is the root scope's,
+/// and in it whether its value may hold a task.
 ///
 /// # Safety
 /// `name` is a C string.
 unsafe fn note_root_scope(o: *mut Once, name: *const u8) {
-    // SAFETY: guaranteed by the caller.
-    if unsafe { core::ffi::CStr::from_ptr(name.cast()) }.to_bytes() == ROOT_SCOPE_NAME {
+    // SAFETY: guaranteed by the caller, which holds `LOCK`.
+    let name = unsafe {
+        let (name, holds) = once_name(name);
+        (*o).value = if holds { HOLDS_TASKS } else { null_mut() };
+        name
+    };
+    if name == ROOT_SCOPE_NAME {
         ROOT_SCOPE.store(o, Ordering::Relaxed);
     }
 }
@@ -7752,28 +7776,56 @@ unsafe fn close_to_readers(o: *mut Once) {
     readers_left();
 }
 
+/// How many times [`next_once`] put cells computed meanwhile before the
+/// others of a pass, since they may hold tasks: at most [`ROOT_SCOPES`]
+/// times, for tasks that always start others.
+static mut JOINS: u32 = 0;
+
+/// The link of `list` to its first cell whose value may hold a task, or to
+/// its end.
+///
+/// # Safety
+/// `LOCK` is held; `list` is a list of cells.
+unsafe fn first_holding(list: *mut *mut Once) -> *mut *mut Once {
+    // SAFETY: guaranteed by the caller; the cells live for the whole program.
+    unsafe {
+        let mut at = list;
+        while !(*at).is_null() && (**at).state.load(Ordering::Relaxed) != 4 {
+            at = &raw mut (**at).next;
+        }
+        at
+    }
+}
+
 /// Take the next cell to release off its list; null when none is left.
 ///
-/// The most recent goes first. While tasks still run (`shared`), they may
-/// compute at once what was released, again and again: each cell is then
-/// released once before any that was computed meanwhile, so that the one
-/// whose release ends the tasks has its turn.
+/// The most recent goes first. While tasks still run (`shared`), they read
+/// the others: the values that may hold tasks go before these, and end them.
+/// The tasks may also compute at once what was released, again and again:
+/// each cell is then released once before any that was computed meanwhile,
+/// so that every one has its turn.
 ///
 /// # Safety
 /// `LOCK` is held, and the root scope's cell is not on [`ONCES`].
 unsafe fn next_once(shared: bool) -> *mut Once {
     // SAFETY: guaranteed by the caller; the cells live for the whole program.
     unsafe {
-        if shared && PASS.is_null() {
-            PASS = core::ptr::replace(&raw mut ONCES, null_mut());
-        } else if !shared && !PASS.is_null() {
+        let mut from = first_holding(&raw mut PASS);
+        let more = PASS.is_null() || JOINS < ROOT_SCOPES && !(*first_holding(&raw mut ONCES)).is_null();
+        if !shared || (*from).is_null() && more {
+            JOINS += u32::from(shared && !PASS.is_null());
+            // What was computed since is the most recent.
             let mut end = &raw mut ONCES;
             while !(*end).is_null() {
                 end = &raw mut (**end).next;
             }
-            *end = core::ptr::replace(&raw mut PASS, null_mut());
+            *end = PASS;
+            PASS = core::ptr::replace(&raw mut ONCES, null_mut());
+            from = first_holding(&raw mut PASS);
         }
-        let from = if shared { &raw mut PASS } else { &raw mut ONCES };
+        if !shared || (*from).is_null() {
+            from = &raw mut PASS;
+        }
         let o = *from;
         if !o.is_null() {
             *from = (*o).next;

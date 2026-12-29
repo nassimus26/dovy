@@ -1,0 +1,50 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// When `main` returns, a `lazy let` that holds a `TaskScope` is released
+// before the others, also those computed after it (3.1, 11.2): its tasks
+// end first, so they read the same store until their last line.
+
+shared class Workers() : Closeable {
+    let scope: TaskScope = TaskScope()
+    pub get tasks: TaskScope = scope
+    pub fun close() {
+        print("the workers close, with ${store.name}")
+    }
+}
+
+class Ended(name: String) : Closeable {
+    pub fun close() {
+        print("the task ends, with ${store.name}")
+    }
+}
+
+shared class Store(pub name: String) : Closeable {
+    init { print("$name opens") }
+    pub fun close() {
+        print("$name closes")
+    }
+}
+
+lazy let workers: Workers = Workers()
+lazy let store: Store = Store("the store")
+lazy let last: List<Int> = [1, 2, 3]
+
+fun work(started: Channel<Int>) {
+    use end = Ended("task")
+    started.send(last.count)
+    while true {
+        if store.name != "the store" or last.count != 3 {
+            print("another store")
+        }
+        checkCancelled()
+    }
+}
+
+fun main() {
+    let started = Channel<Int>()
+    let tasks = workers.tasks
+    tasks.spawn { work(started) }
+    _ = started.receive()
+    print("main ends, with ${store.name}")
+}

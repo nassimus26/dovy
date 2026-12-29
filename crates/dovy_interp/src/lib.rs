@@ -180,16 +180,21 @@ fn run_main(m: &mut Machine<'_>, options: &Options<'_>) -> Result<(), Error> {
         m.release(scope)?;
         // The tasks that still run read what is released below.
         while m.release_once(true)? {}
-        m.epoch_depth = 0;
-        m.adopt_ended();
         let mut rounds = 0;
         loop {
+            // Those of a `TaskScope` that a `lazy let` holds run until it is
+            // released: what they leave is freed on the next round.
+            let running = m.sched.tasks_live();
+            if !running {
+                m.epoch_depth = 0;
+            }
+            m.adopt_ended();
             m.flush_retired()?;
             m.collect(true)?;
             let onces = m.release_onces()?;
             rounds += 1;
             // As the runtime's `LAST_ROUNDS`.
-            if !onces && (m.cycles.roots.is_empty() || rounds >= 100) {
+            if !onces && running == m.sched.tasks_live() && (m.cycles.roots.is_empty() || rounds >= 100) {
                 break;
             }
         }
@@ -375,6 +380,13 @@ struct Machine<'p> {
     found: Vec<u64>,
     /// The `lazy let` cells used, to release their values at the end.
     onces: Vec<u64>,
+    /// Those left of a pass of the end of the program over them, while
+    /// tasks still run, and how many times later ones joined it: as the
+    /// runtime's `next_once`.
+    once_pass: Vec<u64>,
+    once_joins: u32,
+    /// The cells whose value may hold a task.
+    once_tasks: std::collections::HashSet<u64>,
     /// The one that holds the program's root scope, once it is computed.
     root_scope: Option<u64>,
     /// The root scopes closed in a row at the end of the program.
@@ -443,6 +455,9 @@ impl<'p> Machine<'p> {
             cycles: Cycles::default(),
             found: Vec::new(),
             onces: Vec::new(),
+            once_pass: Vec::new(),
+            once_joins: 0,
+            once_tasks: std::collections::HashSet::new(),
             root_scope: None,
             root_ends: 0,
             failure_texts: HashMap::new(),
@@ -2520,6 +2535,25 @@ impl<'p> Machine<'p> {
         Ok(any)
     }
 
+    /// The next cell to release: the most recent, but while tasks still run
+    /// those that may hold tasks go first, and each cell once before those
+    /// computed meanwhile. As the runtime's `next_once`.
+    fn next_once(&mut self) -> Option<u64> {
+        let shared = self.sched.tasks_live();
+        let tasks = &self.once_tasks;
+        let holding = |cells: &[u64]| cells.iter().rposition(|c| tasks.contains(c));
+        let more = self.once_pass.is_empty() || self.once_joins < ROOT_SCOPES && holding(&self.onces).is_some();
+        if !shared || holding(&self.once_pass).is_none() && more {
+            self.once_joins += u32::from(shared && !self.once_pass.is_empty());
+            self.once_pass.append(&mut self.onces);
+        }
+        let first = holding(&self.once_pass).filter(|_| shared);
+        match first {
+            Some(at) => Some(self.once_pass.remove(at)),
+            None => self.once_pass.pop(),
+        }
+    }
+
     /// Give up the root scope, whose tasks read the other `lazy let`s, or
     /// else, unless it is asked for alone, the most recent value; whether
     /// there was one.
@@ -2536,7 +2570,7 @@ impl<'p> Machine<'p> {
             None if root_alone => None,
             None => {
                 self.root_ends = 0;
-                self.onces.pop()
+                self.next_once()
             }
         };
         let Some(cell) = next else { return Ok(false) };
