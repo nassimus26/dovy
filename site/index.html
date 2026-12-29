@@ -68,7 +68,7 @@
   function gtag(){dataLayer.push(arguments);}
   gtag('js', new Date());
 </script>
-<link rel="stylesheet" href="ecosystem.css?v=20261229w">
+<link rel="stylesheet" href="ecosystem.css?v=20261229x">
 <style>@media (min-width: 961px) { .side-tagline { font-size: .84rem; white-space: normal; text-wrap: balance; } }</style>
 </head>
 <body>
@@ -129,10 +129,23 @@
         </aside>
       </div>
       <div class="hero-side">
-        <figure id="full_video" class="mini-video" aria-label="Dovy presentation video">
-          <video controls playsinline preload="none" width="1920" height="1080" poster="videos/presentation.webp" aria-label="Dovy presentation">
-            <source src="videos/presentation.mp4?v=20261228c" type="video/mp4">
-          </video>
+        <figure id="full_video" class="mini-video" aria-label="Dovy videos">
+          <div class="seg video-switch" role="group" aria-label="Choose the video" data-video-switch hidden>
+            <button type="button" aria-pressed="true" data-shows="video-dovy">Dovy</button>
+            <button type="button" aria-pressed="false" data-shows="video-dovy-db">Dovy-DB</button>
+          </div>
+          <div id="video-dovy">
+            <video controls playsinline preload="none" width="1920" height="1080" poster="videos/presentation.webp" aria-label="Dovy presentation">
+              <source src="videos/presentation.mp4?v=20261228c" type="video/mp4">
+            </video>
+          </div>
+          <div id="video-dovy-db" hidden>
+            <a class="yt-player" href="https://youtu.be/Pj4A4A-bKNo" data-video="Pj4A4A-bKNo" data-title="Dovy-DB in four minutes" aria-label="Play the video: Dovy-DB in four minutes, from YouTube">
+              <img src="img/dovy-db-video.webp" alt="" width="1280" height="720" loading="lazy">
+              <span aria-hidden="true"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 4.5v15l12.5-7.5z"/></svg>Play</span>
+            </a>
+          </div>
+          <script src="video.js?v=20261229a" defer></script>
         </figure>
         <div class="code-card">
           <div class="code-head ex-head"><span></span><span></span><span></span><select id="home-example" aria-label="Choose an example"><option>Shapes and tasks</option></select></div>
