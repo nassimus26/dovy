@@ -22,15 +22,9 @@ pub enum ColumnType { Integer, Float, Text, Boolean }
 // with a key of its own (db/docs/security.md). `missing` is its value in
 // the rows written before `alter table ... add column` made it, which are
 // not rewritten.
-pub value Column(
-    pub name: String,
-    pub type: ColumnType,
-    pub sealing: Sealing = Sealing.Plain,
-    pub missing: Datum = Datum.Null,
-) {
+pub value Column(pub name: String, pub type: ColumnType, pub sealing: Sealing = Sealing.Plain, pub missing: Datum = Datum.Null) {
     // The type its values are stored as: sealed values are text.
-    internal get storedType: ColumnType =
-        if sealing == Sealing.Plain { type } else { ColumnType.Text }
+    internal get storedType: ColumnType = if sealing == Sealing.Plain { type } else { ColumnType.Text }
 }
 
 pub enum Datum {
@@ -45,7 +39,7 @@ pub enum Datum {
 
     pub get isNull: Bool = match self {
         Datum.Null -> true
-        else       -> false
+        else -> false
     }
 }
 
@@ -58,42 +52,26 @@ pub enum Storage { Rows, Columns }
 pub trait TableFunction {
     fun functionName(): String
     fun functionColumns(): List<Column>
-    fun functionRows(
-        catalog: Catalog,
-        kv: any Kv,
-        args: List<Datum>,
-    ): Result<List<List<Datum>>, DbError>
+    fun functionRows(catalog: Catalog, kv: any Kv, args: List<Datum>): Result<List<List<Datum>>, DbError>
 }
 
 internal fun argError(function: String, detail: String): DbError =
     DbError(DbErrorKind.Schema, "$function: $detail", "22023")
 
 // The arguments of table functions, checked.
-pub fun argCount(
-    function: String,
-    args: List<Datum>,
-    least: Int,
-    most: Int,
-): Result<Unit, DbError> {
+pub fun argCount(function: String, args: List<Datum>, least: Int, most: Int): Result<Unit, DbError> {
     if args.count < least or args.count > most {
         let expected = if least == most { "$least" } else { "$least to $most" }
-        return Err(
-            DbError(
-                DbErrorKind.Schema,
-                "function $function takes $expected arguments, not ${args.count}",
-                "42883",
-            ),
-        )
+        return Err(DbError(DbErrorKind.Schema, "function $function takes $expected arguments, not ${args.count}", "42883"))
     }
     return Ok(Unit)
 }
 
-pub fun argText(function: String, args: List<Datum>, i: Int): Result<String, DbError> =
-    match args[i] {
-        Datum.S(v) -> Ok(v)
-        Datum.I(v) -> Ok("$v")
-        else       -> Err(argError(function, "argument ${i + 1} must be text"))
-    }
+pub fun argText(function: String, args: List<Datum>, i: Int): Result<String, DbError> = match args[i] {
+    Datum.S(v) -> Ok(v)
+    Datum.I(v) -> Ok("$v")
+    else -> Err(argError(function, "argument ${i + 1} must be text"))
+}
 
 pub fun argInt(function: String, args: List<Datum>, i: Int): Result<Int, DbError> = match args[i] {
     Datum.I(v) -> Ok(v)
@@ -101,19 +79,18 @@ pub fun argInt(function: String, args: List<Datum>, i: Int): Result<Int, DbError
         null -> Err(argError(function, "argument ${i + 1} must be an integer"))
         else -> Ok(v.trim().toInt() ?? 0)
     }
-    else       -> Err(argError(function, "argument ${i + 1} must be an integer"))
+    else -> Err(argError(function, "argument ${i + 1} must be an integer"))
 }
 
-pub fun argFloat(function: String, args: List<Datum>, i: Int): Result<f64, DbError> =
-    match args[i] {
-        Datum.F(v) -> Ok(v)
-        Datum.I(v) -> Ok(f64(v))
-        Datum.S(v) -> match v.trim().toFloat() {
-            null -> Err(argError(function, "argument ${i + 1} must be a number"))
-            else -> Ok(v.trim().toFloat() ?? 0.0)
-        }
-        else       -> Err(argError(function, "argument ${i + 1} must be a number"))
+pub fun argFloat(function: String, args: List<Datum>, i: Int): Result<f64, DbError> = match args[i] {
+    Datum.F(v) -> Ok(v)
+    Datum.I(v) -> Ok(f64(v))
+    Datum.S(v) -> match v.trim().toFloat() {
+        null -> Err(argError(function, "argument ${i + 1} must be a number"))
+        else -> Ok(v.trim().toFloat() ?? 0.0)
     }
+    else -> Err(argError(function, "argument ${i + 1} must be a number"))
+}
 
 // The operations of a transaction that tables need, from the engine's
 // own transactions (`Txn`) and from those of a shared `Database`.
@@ -219,11 +196,7 @@ pub trait Kv {
     // A scan of `table` run where its rows are, when the store can (a
     // cluster runs it on each range's leader and gets only the rows that
     // pass `ranges`); null runs it here over `kvScan`.
-    fun kvTableScan(
-        table: Table,
-        select: List<Int>?,
-        ranges: List<Range>,
-    ): Result<(List<Row>, ScanStats), DbError>? {
+    fun kvTableScan(table: Table, select: List<Int>?, ranges: List<Range>): Result<(List<Row>, ScanStats), DbError>? {
         return null
     }
 
@@ -231,11 +204,7 @@ pub trait Kv {
     // folded where the rows are, when the store can (a cluster folds on
     // each range's leader and merges the partial groups); null folds them
     // here over a scan.
-    fun kvTableAggregate(
-        table: Table,
-        query: AggQuery,
-        ranges: List<Range>,
-    ): Result<List<AggGroup>, DbError>? {
+    fun kvTableAggregate(table: Table, query: AggQuery, ranges: List<Range>): Result<List<AggGroup>, DbError>? {
         return null
     }
 
@@ -245,13 +214,7 @@ pub trait Kv {
     // of the join value, and each node joins its share); with `outer`, a
     // left row that matches none comes back once with no right row. Null
     // joins them here.
-    fun kvTableJoin(
-        left: Table,
-        right: Table,
-        leftColumn: Int,
-        rightColumn: Int,
-        outer: Bool,
-    ): Result<List<JoinedRow>, DbError>? {
+    fun kvTableJoin(left: Table, right: Table, leftColumn: Int, rightColumn: Int, outer: Bool): Result<List<JoinedRow>, DbError>? {
         return null
     }
 
@@ -260,11 +223,7 @@ pub trait Kv {
     // null for a span that must be read from here: its keys are in several
     // ranges, this transaction wrote to it, or the node there does not
     // know the task. Null when the store keeps its keys here.
-    fun kvRunThere(
-        name: String,
-        spans: List<(Bytes, Bytes)>,
-        inputs: List<Bytes>,
-    ): Result<List<Bytes?>, DbError>? {
+    fun kvRunThere(name: String, spans: List<(Bytes, Bytes)>, inputs: List<Bytes>): Result<List<Bytes?>, DbError>? {
         return null
     }
 }
@@ -286,13 +245,7 @@ pub fun joinPart(d: Datum, parts: Int): Int {
 
 // The rows of `right` joined to each row of `left` (see `Kv.kvTableJoin`),
 // by a hash table of the right rows' join values.
-pub fun hashJoin(
-    left: List<Row>,
-    right: List<Row>,
-    leftColumn: Int,
-    rightColumn: Int,
-    outer: Bool,
-): List<JoinedRow> {
+pub fun hashJoin(left: List<Row>, right: List<Row>, leftColumn: Int, rightColumn: Int, outer: Bool): List<JoinedRow> {
     var byValue = Map<String, List<Int>>()
     for (i, r) in right.indexed() {
         let v = r.values[rightColumn]
@@ -325,6 +278,7 @@ pub fun hashJoin(
     return joined
 }
 
+
 // ------------------------------------------------------------ aggregates
 
 // What an aggregate folds: rows (`count(*)`), or the values of a column
@@ -346,20 +300,14 @@ pub value AggQuery(pub groupBy: List<Int>, pub specs: List<AggSpec>)
 // The partial state of one aggregate, which merges with another's: rows
 // or values counted, the sum as integers while every value is one, and
 // the least or greatest value.
-pub value AggState(
-    pub count: Int = 0,
-    pub isum: Int = 0,
-    pub fsum: f64 = 0.0,
-    pub ints: Bool = true,
-    pub best: Datum = Datum.Null,
-) {
+pub value AggState(pub count: Int = 0, pub isum: Int = 0, pub fsum: f64 = 0.0, pub ints: Bool = true, pub best: Datum = Datum.Null) {
     // The value counted, summed, or the best, as SQL shows it: a sum of
     // no values is null.
     pub fun result(kind: AggKind): Datum = match kind {
         AggKind.CountAll -> Datum.I(count)
-        AggKind.Count    -> Datum.I(count)
-        AggKind.Sum      -> if count == 0 { Datum.Null } else if ints { Datum.I(isum) } else { Datum.F(fsum) }
-        else             -> best
+        AggKind.Count -> Datum.I(count)
+        AggKind.Sum -> if count == 0 { Datum.Null } else if ints { Datum.I(isum) } else { Datum.F(fsum) }
+        else -> best
     }
 
     // The average of the values summed; null with none.
@@ -394,11 +342,11 @@ internal fun foldValue(kind: AggKind, state: AggState, v: Datum): AggState {
         AggKind.Sum -> match v {
             Datum.I(i) -> AggState(state.count + 1, state.isum + i, state.fsum + f64(i), state.ints)
             Datum.F(f) -> AggState(state.count + 1, state.isum, state.fsum + f, false)
-            else       -> state
+            else -> state
         }
         AggKind.Min -> AggState(state.count + 1, best = if state.best.isNull or compareDatums(v, state.best) < 0 { v } else { state.best })
         AggKind.Max -> AggState(state.count + 1, best = if state.best.isNull or compareDatums(v, state.best) > 0 { v } else { state.best })
-        else        -> AggState(state.count + 1)
+        else -> AggState(state.count + 1)
     }
 }
 
@@ -431,7 +379,7 @@ internal class AggCell {
                     isum += i
                     fsum += f64(i)
                 }
-                else       -> {}
+                else -> {}
             }
             return
         }
@@ -461,7 +409,7 @@ internal fun mergeStates(kind: AggKind, a: AggState, b: AggState): AggState {
         AggKind.Sum -> AggState(a.count + b.count, a.isum + b.isum, a.fsum + b.fsum, a.ints and b.ints)
         AggKind.Min -> AggState(a.count + b.count, best = if compareDatums(b.best, a.best) < 0 { b.best } else { a.best })
         AggKind.Max -> AggState(a.count + b.count, best = if compareDatums(b.best, a.best) > 0 { b.best } else { a.best })
-        else        -> AggState(a.count + b.count)
+        else -> AggState(a.count + b.count)
     }
 }
 
@@ -978,7 +926,7 @@ internal fun encodeColumn(type: ColumnType, values: List<Datum>): Bytes {
             for v in values {
                 xs.add(match v {
                     Datum.I(x) -> x
-                    else       -> 0
+                    else -> 0
                 })
             }
             out.addBytes(encodeInts(xs))
@@ -988,29 +936,29 @@ internal fun encodeColumn(type: ColumnType, values: List<Datum>): Bytes {
             for v in values {
                 xs.add(match v {
                     Datum.B(x) -> if x { 1 } else { 0 }
-                    else       -> 0
+                    else -> 0
                 })
             }
             out.addBytes(encodeInts(xs))
         }
-        ColumnType.Float   -> {
+        ColumnType.Float -> {
             // The bits of each float: runs and dictionaries still apply.
             var xs = List<Int>()
             for v in values {
                 xs.add(match v {
                     Datum.F(x) -> __f64Bits(x)
-                    else       -> 0
+                    else -> 0
                 })
             }
             out.addBytes(encodeInts(xs))
         }
-        ColumnType.Text    -> {
+        ColumnType.Text -> {
             var xs = List<String>()
             for v in values {
                 xs.add(match v {
                     Datum.S(x) -> x
                     Datum.P(x) -> packedText(x)
-                    else       -> ""
+                    else -> ""
                 })
             }
             out.addBytes(encodeTexts(xs))
@@ -1037,30 +985,30 @@ internal fun cell(type: ColumnType, isRaw: Bool, raw: List<Int>, decoded: List<D
     let x = raw[i]
     return match type {
         ColumnType.Integer -> Datum.I(x)
-        ColumnType.Float   -> Datum.F(__f64FromBits(x))
+        ColumnType.Float -> Datum.F(__f64FromBits(x))
         ColumnType.Boolean -> Datum.B(x == 1)
-        else               -> Datum.I(x)
+        else -> Datum.I(x)
     }
 }
 
 internal fun intBound(d: Datum): Bool = match d {
     Datum.Null -> true
     Datum.I(_) -> true
-    else       -> false
+    else -> false
 }
 
 // Whether integer `x` is within a range whose bounds are integers or none.
 internal fun intWithin(x: Int, r: Range): Bool {
     let lowOk = match r.low {
         Datum.I(l) -> x >= l
-        else       -> true
+        else -> true
     }
     if not lowOk {
         return false
     }
     return match r.high {
         Datum.I(h) -> x <= h
-        else       -> true
+        else -> true
     }
 }
 
@@ -1084,12 +1032,12 @@ internal fun decodeColumn(type: ColumnType, b: Bytes, count: Int): List<Datum> {
                 out.add(Datum.B(x == 1))
             }
         }
-        ColumnType.Float   -> {
+        ColumnType.Float -> {
             for x in decodeInts(rest, count) {
                 out.add(Datum.F(__f64FromBits(x)))
             }
         }
-        ColumnType.Text    -> {
+        ColumnType.Text -> {
             for x in decodeTexts(rest, count) {
                 out.add(Datum.S(x))
             }
@@ -1109,24 +1057,24 @@ internal fun decodeColumn(type: ColumnType, b: Bytes, count: Int): List<Datum> {
 pub fun compareDatums(a: Datum, b: Datum): Int = match a {
     Datum.I(x) -> match b {
         Datum.I(y) -> if x < y { -1 } else if x > y { 1 } else { 0 }
-        else       -> 0
+        else -> 0
     }
     Datum.F(x) -> match b {
         Datum.F(y) -> if x < y { -1 } else if x > y { 1 } else { 0 }
-        else       -> 0
+        else -> 0
     }
     Datum.S(x) -> match b {
         Datum.S(y) -> compareBytes(x.bytes(), y.bytes())
         Datum.P(_) -> compareDatums(a, unpacked(b))
-        else       -> 0
+        else -> 0
     }
     Datum.P(x) -> match b {
         Datum.P(y) -> if x == y { 0 } else { compareDatums(unpacked(a), unpacked(b)) }
-        else       -> compareDatums(unpacked(a), b)
+        else -> compareDatums(unpacked(a), b)
     }
     Datum.B(x) -> match b {
         Datum.B(y) -> (if x { 1 } else { 0 }) - (if y { 1 } else { 0 })
-        else       -> 0
+        else -> 0
     }
     Datum.Null -> 0
 }
@@ -1140,7 +1088,7 @@ internal fun inRange(v: Datum, r: Range): Bool {
                 let lowOk = match r.low {
                     Datum.Null -> true
                     Datum.I(l) -> x >= l
-                    else       -> compareDatums(v, r.low) >= 0
+                    else -> compareDatums(v, r.low) >= 0
                 }
                 if not lowOk {
                     return false
@@ -1148,10 +1096,10 @@ internal fun inRange(v: Datum, r: Range): Bool {
                 return match r.high {
                     Datum.Null -> true
                     Datum.I(h) -> x <= h
-                    else       -> compareDatums(v, r.high) <= 0
+                    else -> compareDatums(v, r.high) <= 0
                 }
             }
-            else       -> {}
+            else -> {}
         }
     }
     if v.isNull {
@@ -1185,19 +1133,19 @@ internal fun inRange(v: Datum, r: Range): Bool {
 internal fun sameKind(a: Datum, b: Datum): Bool = match a {
     Datum.I(_) -> match b {
         Datum.I(_) -> true
-        else       -> false
+        else -> false
     }
     Datum.F(_) -> match b {
         Datum.F(_) -> true
-        else       -> false
+        else -> false
     }
     Datum.S(_) -> match b {
         Datum.S(_) -> true
-        else       -> false
+        else -> false
     }
     Datum.B(_) -> match b {
         Datum.B(_) -> true
-        else       -> false
+        else -> false
     }
     Datum.P(_) -> sameKind(unpacked(a), unpacked(b))
     Datum.Null -> false
@@ -1285,9 +1233,9 @@ pub shared class Table(pub name: String, pub columns: List<Column>, pub storage:
     // When a row of `values` written at `now` expires; null for never.
     pub fun expiresAt(values: List<Datum>, now: Int): Result<Int?, DbError> {
         match expiry {
-            null                -> return Ok(null)
+            null -> return Ok(null)
             Expiry.After(nanos) -> return Ok(later(now, nanos))
-            Expiry.At(column)   -> {
+            Expiry.At(column) -> {
                 if values[column].isNull {
                     return Ok(null)
                 }
@@ -1669,7 +1617,7 @@ pub shared class Table(pub name: String, pub columns: List<Column>, pub storage:
                         let row = decodeRow(plain)
                         out.add(if row.isEmpty { Datum.Null } else { row[0] })
                     }
-                    else          -> out.add(v)
+                    else -> out.add(v)
                 }
             }
         }

@@ -6,6 +6,7 @@
 // documents in one SQL statement, in one transaction.
 
 import dovydb.*
+import dovydb_documents
 import dovydb_vectors.{VectorSearch, vectorIndex, createVectorIndex, VectorConfig, Vectors}
 import dovydb_geo.{GeoWithin, GeoNearest, ShapesContaining, ShapesInBox, createGeoIndex, createShapeIndex, Places, Shapes, GeoPoint, GeoBox, Shape}
 import dovydb_graph.{graph, GraphMatch, GraphNeighbours, createGraph, Graphs}
@@ -102,9 +103,11 @@ test "time series joined with tables, and table functions refuse bad arguments" 
 test "one transaction over a row, a document, a vector, graph links and a message" {
     let s = mixedSession("mixed-all")
     ok(s, "create table orders (id bigint primary key, total bigint check (total > 0))")
-    ok(s, "create collection notes")
     ok(s, "create topic order_events")
-    let catalog = Catalog([Tables(), Buckets(), Vectors(), Places(), Shapes(), Graphs(), TimeSeriesModel()])
+    let catalog = Catalog([Tables(), Buckets(), Vectors(), Places(), Shapes(), Graphs(), TimeSeriesModel(), dovydb_documents.Documents()])
+    ok(s, "begin")
+    _ = dovydb_documents.createCollection(catalog, s.transaction() ?? fail("no open transaction"), "notes").sure()
+    ok(s, "commit")
     fun write(id: Int, total: Int): Bool {
         let t = s.transaction() ?? fail("no open transaction")
         ok(s, "insert into notes values ('{\"_id\": \"n$id\", \"order\": $id}')")

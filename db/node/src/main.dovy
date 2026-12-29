@@ -48,30 +48,29 @@
 // SIGTERM or Ctrl-C stops the server in order: no new connections, the
 // database's log synced.
 
+import fs
+import http
+import os
+import net.tls.{TlsServerConfig, TlsConfig, TrustStore}
 import cluster
-import cluster.consensus.{RaftPeer, RaftConfig}
 import cluster.{ClusterConfig}
+import cluster.consensus.{RaftPeer, RaftConfig}
 import dovydb.{Database, Store, cleanTopics}
 import dovydb_cluster.{ClusterDatabase, Layout, databaseLabels}
 import dovydb_geo.{Gis}
 import dovydb_handover.{Handover}
-import dovydb_hybrid.{Hybrid}
 import dovydb_join.{Joining}
+import dovydb_hybrid.{Hybrid}
 import dovydb_search.{TextSearch, serveSearch}
 import dovydb_server.{PgServer, PgUser}
 import dovystream.{StreamNodes}
-import fs
-import http
-import net.tls.{TlsServerConfig, TlsConfig, TrustStore}
-import os
 import sync.{Atomic}
 
 value UsageError(text: String) : Error {
     get message = text
 }
 
-fun usage(): String =
-    "usage: dovy-db --data DIR [--listen HOST:PORT] [--user NAME:PASSWORD_FILE]... [--trust] [--tls-cert FILE --tls-key FILE [--require-tls]] [--stream HOST:PORT,... [--stream-user NAME:PASSWORD_FILE] [--stream-tls | --stream-ca FILE]] [--participants HOST:PORT] [--node-id N --cluster HOST:PORT [--seeds HOST:PORT,...] [--nodes K] [--replicas R] [--join] [--lost-after SECS]]"
+fun usage(): String = "usage: dovy-db --data DIR [--listen HOST:PORT] [--user NAME:PASSWORD_FILE]... [--trust] [--tls-cert FILE --tls-key FILE [--require-tls]] [--stream HOST:PORT,... [--stream-user NAME:PASSWORD_FILE] [--stream-tls | --stream-ca FILE]] [--participants HOST:PORT] [--node-id N --cluster HOST:PORT [--seeds HOST:PORT,...] [--nodes K] [--replicas R] [--join] [--lost-after SECS]]"
 
 fun hostPort(option: String, text: String): Result<(String, Int)> {
     let parts = text.split(":")
@@ -160,15 +159,15 @@ fun main(args: List<String>): Result<Unit> {
         let a = args[i]
         let next = if i + 1 < args.count { args[i + 1] } else { "" }
         match a {
-            "--listen"       -> {
+            "--listen" -> {
                 (host, port) = hostPort(a, next)?
                 i += 1
             }
-            "--data"         -> {
+            "--data" -> {
                 data = next
                 i += 1
             }
-            "--user"         -> {
+            "--user" -> {
                 let parts = next.split(":")
                 if parts.count != 2 or parts[0].isEmpty {
                     return Err(UsageError("--user takes NAME:PASSWORD_FILE"))
@@ -176,21 +175,21 @@ fun main(args: List<String>): Result<Unit> {
                 users.add(PgUser(parts[0], readSecret(parts[1])?))
                 i += 1
             }
-            "--trust"        -> {
+            "--trust" -> {
                 trust = true
             }
-            "--tls-cert"     -> {
+            "--tls-cert" -> {
                 tlsCert = next
                 i += 1
             }
-            "--tls-key"      -> {
+            "--tls-key" -> {
                 tlsKey = next
                 i += 1
             }
-            "--require-tls"  -> {
+            "--require-tls" -> {
                 requireTls = true
             }
-            "--stream"       -> {
+            "--stream" -> {
                 stream = next.split(",").map({ it.trim() }).filter({ not it.isEmpty })
                 for one in stream {
                     _ = hostPort(a, one)?
@@ -201,7 +200,7 @@ fun main(args: List<String>): Result<Unit> {
                 joinAt = hostPort(a, next)?
                 i += 1
             }
-            "--stream-user"  -> {
+            "--stream-user" -> {
                 let parts = next.split(":")
                 if parts.count != 2 or parts[0].isEmpty {
                     return Err(UsageError("--stream-user takes NAME:PASSWORD_FILE"))
@@ -209,10 +208,10 @@ fun main(args: List<String>): Result<Unit> {
                 streamUser = (parts[0], readSecret(parts[1])?)
                 i += 1
             }
-            "--stream-tls"   -> {
+            "--stream-tls" -> {
                 streamTls = TlsConfig()
             }
-            "--stream-ca"    -> {
+            "--stream-ca" -> {
                 let pem = fs.readText(next).ok() ?? return Err(UsageError("cannot read $next"))
                 let roots = TrustStore.fromPem(pem)
                 if roots.roots.isEmpty {
@@ -221,42 +220,42 @@ fun main(args: List<String>): Result<Unit> {
                 streamTls = TlsConfig(roots = roots)
                 i += 1
             }
-            "--node-id"      -> {
+            "--node-id" -> {
                 nodeId = next.toInt() ?? return Err(UsageError("not a node id: $next"))
                 i += 1
             }
-            "--cluster"      -> {
+            "--cluster" -> {
                 (clusterHost, clusterPort) = hostPort(a, next)?
                 i += 1
             }
-            "--seeds"        -> {
+            "--seeds" -> {
                 seeds = next.split(",").map({ it.trim() }).filter({ not it.isEmpty })
                 i += 1
             }
-            "--nodes"        -> {
+            "--nodes" -> {
                 expected = next.toInt() ?? return Err(UsageError("not a number: $next"))
                 i += 1
             }
-            "--replicas"     -> {
+            "--replicas" -> {
                 replicas = next.toInt() ?? return Err(UsageError("not a number: $next"))
                 i += 1
             }
-            "--join"         -> {
+            "--join" -> {
                 join = true
             }
-            "--lost-after"   -> {
+            "--lost-after" -> {
                 lostAfter = next.toInt() ?? return Err(UsageError("not a number of seconds: $next"))
                 i += 1
             }
-            "--help" | "-h"  -> {
+            "--help" | "-h" -> {
                 print(usage())
                 return Ok(())
             }
-            "--version"      -> {
+            "--version" -> {
                 print("dovy-db 0.1.0")
                 return Ok(())
             }
-            else             -> return Err(UsageError("unknown option: $a\n${usage()}"))
+            else -> return Err(UsageError("unknown option: $a\n${usage()}"))
         }
         i += 1
     }
@@ -281,7 +280,7 @@ fun main(args: List<String>): Result<Unit> {
         let certs = fs.readText(certFile).ok() ?? return Err(UsageError("cannot read $certFile"))
         let key = fs.readText(keyFile).ok() ?? return Err(UsageError("cannot read $keyFile"))
         tls = match TlsServerConfig.fromPem(certs, key) {
-            Ok(c)  -> c
+            Ok(c) -> c
             Err(e) -> return Err(UsageError("TLS: $e"))
         }
     } else if requireTls {
@@ -305,7 +304,7 @@ fun main(args: List<String>): Result<Unit> {
     if nodeId == 0 {
         let db = Database.open(dir)?
         let server = match PgServer.start(db, host = host, port = port, users = users, tls = tls, requireTls = requireTls, extensions = { [TextSearch(), Hybrid(), Gis()] }) {
-            Ok(s)  -> s
+            Ok(s) -> s
             Err(e) -> {
                 db.close()
                 return Err(UsageError(e.message))
@@ -323,7 +322,7 @@ fun main(args: List<String>): Result<Unit> {
     }
     serveSearch()
     let on = match cluster.join(ClusterConfig(name = "dovy-db-$nodeId", host = clusterHost, port = clusterPort, seeds = seeds, labels = databaseLabels(nodeId))) {
-        Ok(c)  -> c
+        Ok(c) -> c
         Err(e) -> return Err(UsageError("could not join the cluster: ${e.message}"))
     }
     // The first nodes wait for one another; a node that joins a running
@@ -355,7 +354,7 @@ fun main(args: List<String>): Result<Unit> {
     let ids = peers.map({ it.id }).sorted()
     let first = if join { Layout([]) } else { Layout.spread([], ids, factor = if replicas < ids.count { replicas } else { ids.count }) }
     let db = match ClusterDatabase.start(dir, on, nodeId, peers, first, config = RaftConfig(seed = nodeId), splitAbove = 100000, splitLoad = 2000) {
-        Ok(d)  -> d
+        Ok(d) -> d
         Err(e) -> {
             on.close()
             return Err(UsageError("could not start the database: ${e.message}"))
@@ -363,7 +362,7 @@ fun main(args: List<String>): Result<Unit> {
     }
     let watch = db.rebalanceOnMembership(grace = Duration(lostAfter * 1000000000))
     let server = match PgServer.start(db, host = host, port = port, users = users, tls = tls, requireTls = requireTls, extensions = { [TextSearch(), Hybrid(), Gis()] }) {
-        Ok(s)  -> s
+        Ok(s) -> s
         Err(e) -> {
             watch.close()
             db.close()

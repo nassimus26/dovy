@@ -457,7 +457,8 @@ test "the change feed, a flush and an encrypted topic hold messages with their p
         let e = (feed.next() ?? fail("the feed ended")).must()
         for w in e.writes {
             assert onItsWay(w.key) == null
-            if topicOf(w.key) != null {
+            // Not the partition's next position, which moves with them.
+            if topicOf(w.key) != null and Int(w.key[w.key.count - 1]) != NEXT_MARK {
                 placed.add("${w.key.readI64(w.key.count - 8, bigEndian = true)}")
             }
         }
