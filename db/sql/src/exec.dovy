@@ -1223,6 +1223,9 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                 return Ok(ResultSet([n], [ColumnType.Text], [[Datum.S(v)]], "SHOW"))
             }
             Statement.Begin(requested) -> {
+                if failed {
+                    return Err(ABORTED)
+                }
                 if txn != null {
                     return Ok(ResultSet([], [], [], "BEGIN"))
                 }
@@ -1267,6 +1270,11 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                 return Ok(ResultSet([], [], [], "ROLLBACK"))
             }
             Statement.Savepoint(name) -> {
+                // A savepoint made here would keep what the statement that
+                // failed had written.
+                if failed {
+                    return Err(ABORTED)
+                }
                 let t = txn ?? return Err(SqlError("SAVEPOINT can only be used in transaction blocks", "25P01"))
                 savepoints.add((name, t.txnSavepoint()))
                 return Ok(ResultSet([], [], [], "SAVEPOINT"))
@@ -1284,9 +1292,13 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                     }
                     i -= 1
                 }
+                failed = txn != null
                 return Err(SqlError("savepoint \"$name\" does not exist", "3B001"))
             }
             Statement.Release(name) -> {
+                if failed {
+                    return Err(ABORTED)
+                }
                 var i = savepoints.count - 1
                 while i >= 0 {
                     if savepoints[i].0 == name {
@@ -1295,6 +1307,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                     }
                     i -= 1
                 }
+                failed = txn != null
                 return Err(SqlError("savepoint \"$name\" does not exist", "3B001"))
             }
             else -> {}
@@ -1302,7 +1315,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
         let open = txn
         if open != null {
             if failed {
-                return Err(SqlError("current transaction is aborted, commands ignored until end of transaction block", "25P02"))
+                return Err(ABORTED)
             }
             fresh = false
             let r = self.guarded({ inTxn(open, statement, params) })
@@ -4247,6 +4260,8 @@ internal fun nulls(n: Int): List<Datum> {
 
 // A hash of a key that keys `sameKey` finds equal share: numbers by their
 // value as a float, so 1 and 1.0 land together.
+const ABORTED = SqlError("current transaction is aborted, commands ignored until end of transaction block", "25P02")
+
 // Whether one column of `left` and one of `right` hold values of one kind.
 fun sameKinds(left: List<List<Datum>>, lc: Int, right: List<List<Datum>>, rc: Int): Bool {
     var kind = 0
