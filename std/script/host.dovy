@@ -384,6 +384,16 @@ pub value ScriptHost(
     // `loadAs` for a script given as text.
     pub fun compileAs<I>(name: String, source: String): Result<I, ScriptError> = scriptAs<I>(compile(name, source))
 
+    // Ends the worker process of the full engine, once the call it runs has
+    // ended: for a host that is given up while the program goes on. The
+    // scripts of the full engine then fail when they are called, and no
+    // other can be loaded; those of the compact engine still run.
+    pub fun close() {
+        _ = token.receive()
+        worker.close()
+        token.send(1)
+    }
+
     // Loads and checks the script at `path`.
     pub fun load(path: String): Result<Script, ScriptError> {
         let src = match fs.readText(path) {

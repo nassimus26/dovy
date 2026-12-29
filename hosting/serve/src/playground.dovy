@@ -90,6 +90,8 @@ pub fun runPlayground(source: String, cfg: PlaygroundConfig): PlayResult {
             }
         }
     }
+    // The host is this run's own: its worker ends with it.
+    host.close()
     let ms = (__monotonicNanos() - t0) / 1000000
     let out = run.output
     return match outcome {
