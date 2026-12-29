@@ -612,7 +612,8 @@ fn retained_dying(h: *mut Header) -> ! {
 /// that kept its memory meanwhile. A cascade of blocks reaching zero is
 /// a work list of the current fiber, not a recursion, so it never
 /// overflows the stack; each object's fields are destroyed in reverse
-/// order of declaration, depth first (chapter 10.12).
+/// order of declaration, depth first (chapter 10.12). What dies in the
+/// body of a `close()` is destroyed there, by a list of its own.
 ///
 /// # Safety
 /// `block` must be a block whose strong count just reached zero.
@@ -620,24 +621,35 @@ unsafe fn destroy(block: *mut u8) {
     if left_to_exit() {
         return;
     }
-    let Some((list, busy)) = fiber::dying() else {
+    let Some((list, busy, closing)) = fiber::dying() else {
         // SAFETY: guaranteed by the caller.
         unsafe { destroy_one(block, None) };
         return;
     };
     // SAFETY: the current fiber's own list and flag, used by it alone.
     unsafe {
+        let from = (*list).len;
         (*list).push(block);
         if *busy {
             return;
         }
         *busy = true;
-        while let Some(b) = (*list).pop() {
-            destroy_one(b, Some(list));
+        // What is before `from` waits for the end of the `close()` this
+        // destruction is part of.
+        while (*list).len > from
+            && let Some(b) = (*list).pop()
+        {
+            destroy_one(b, Some((list, busy, closing)));
         }
         *busy = false;
     }
 }
+
+/// How many `close()` calls of dying objects run one inside the other: what
+/// dies in the body of the last waits until it returned, so that a chain
+/// whose every `close()` lets go of the next object does not overflow the
+/// stack. The page's runtime and the interpreter have the same number.
+const CLOSES_INSIDE: u32 = 64;
 
 /// Destroy one block. Both functions it calls may park the fiber, which
 /// may resume on another carrier: a `close` on a lock or on I/O, and the
@@ -649,7 +661,7 @@ unsafe fn destroy(block: *mut u8) {
 ///
 /// # Safety
 /// `block` must be a dying block.
-unsafe fn destroy_one(block: *mut u8, list: Option<*mut cycles::Blocks>) {
+unsafe fn destroy_one(block: *mut u8, work: Option<(*mut cycles::Blocks, *mut bool, *mut u32)>) {
     let h = block.cast::<Header>();
     // SAFETY: the block is dying and kept by a weak reference.
     unsafe {
@@ -657,10 +669,22 @@ unsafe fn destroy_one(block: *mut u8, list: Option<*mut cycles::Blocks>) {
         if !info.is_null() {
             if let Some(close) = (*info).close {
                 fiber::shield(1);
-                close(h);
+                match work {
+                    // Its body runs as any other code: an object that ends
+                    // there is destroyed there.
+                    Some((_, busy, closing)) if *closing < CLOSES_INSIDE => {
+                        *busy = false;
+                        *closing += 1;
+                        close(h);
+                        *closing -= 1;
+                        *busy = true;
+                    }
+                    _ => close(h),
+                }
                 fiber::shield(-1);
                 effect_gone();
             }
+            let list = work.map(|w| w.0);
             if let Some(drop) = (*info).drop {
                 let from = list.map_or(0, |l| (*l).len);
                 drop(h, list.unwrap_or(core::ptr::null_mut()), 0);

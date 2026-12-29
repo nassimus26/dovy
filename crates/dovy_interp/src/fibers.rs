@@ -92,6 +92,7 @@ pub(crate) struct Fiber {
     stack: Vec<Frame>,
     dying: Vec<u64>,
     dying_busy: bool,
+    closing: u32,
     cycles: crate::Cycles,
     thread: Option<std::thread::JoinHandle<()>>,
     /// Its context values (chapter 11.9): a counted frame, or 0.
@@ -471,6 +472,7 @@ impl Machine<'_> {
         f.stack = std::mem::take(&mut self.stack);
         f.dying = std::mem::take(&mut self.dying);
         f.dying_busy = self.dying_busy;
+        f.closing = self.closing;
         f.cycles = std::mem::take(&mut self.cycles);
     }
 
@@ -480,6 +482,7 @@ impl Machine<'_> {
         self.stack = std::mem::take(&mut f.stack);
         self.dying = std::mem::take(&mut f.dying);
         self.dying_busy = f.dying_busy;
+        self.closing = f.closing;
         self.cycles = std::mem::take(&mut f.cycles);
     }
 

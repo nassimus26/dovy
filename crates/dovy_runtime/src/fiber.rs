@@ -402,6 +402,9 @@ pub struct Fiber {
     /// (chapter 10.12). `destroying` says a destruction runs.
     dying: crate::cycles::Blocks,
     destroying: bool,
+    /// How many `close()` calls of dying objects run now, one inside the
+    /// other.
+    closing: u32,
     /// The cycle collector of the blocks this fiber owns (chapter 10.12).
     cycles: crate::cycles::State,
     /// Off its carrier's stack: a fiber in a ready queue may be stolen by
@@ -1043,6 +1046,7 @@ const fn thread_fiber() -> Fiber {
         queued_cancel: 0,
         dying: crate::cycles::Blocks::new(),
         destroying: false,
+        closing: 0,
         cycles: crate::cycles::State::new(),
         off_cpu: false,
         c_strings: null_mut(),
@@ -2375,9 +2379,10 @@ fn signal_now() {
     }
 }
 
-/// The current fiber's destruction work list and whether it is
-/// destroying objects already; `None` on a thread with no fibers.
-pub fn dying() -> Option<(*mut crate::cycles::Blocks, *mut bool)> {
+/// The current fiber's destruction work list, whether it is destroying
+/// objects already, and how many `close()` calls of these run now; `None`
+/// on a thread with no fibers.
+pub fn dying() -> Option<(*mut crate::cycles::Blocks, *mut bool, *mut u32)> {
     let w = worker();
     if w.is_null() {
         return None;
@@ -2388,7 +2393,7 @@ pub fn dying() -> Option<(*mut crate::cycles::Blocks, *mut bool)> {
         if f.is_null() {
             return None;
         }
-        Some((&raw mut (*f).dying, &raw mut (*f).destroying))
+        Some((&raw mut (*f).dying, &raw mut (*f).destroying, &raw mut (*f).closing))
     }
 }
 
