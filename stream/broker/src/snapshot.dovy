@@ -17,7 +17,7 @@
 // large the partition grows, and nothing holds the partition in memory.
 
 import encoding.binary
-import dovydb.{Change}
+import dovydb.{Database, Change}
 import sync.{add, sub}
 import cluster.consensus.{Committed}
 
@@ -72,23 +72,133 @@ internal fun maybeSnapshot(b: Broker, link: Replication, c: Committed) {
     _ = b.raftLogBytes.sub(part.snapshotTaken())
 }
 
-// Replace this node's copy of a partition by the snapshot `c` carries.
-internal fun installSnapshot(b: Broker, c: Committed) {
+// --- Installing one ---
+
+// The installation of a group's snapshot, in a fiber of its own: it may
+// wait long for batches (their node restarts, the network is cut), and the
+// node's other partitions must not wait with it. The group's later entries
+// wait in `parked`. Its writes go through here, so that none comes after
+// `cancel` returns.
+internal shared class Install(internal group: Int) {
+    var cancelled = false
+
+    internal get stopped: Bool = cancelled
+
+    internal fun cancel() {
+        cancelled = true
+    }
+
+    // Write `changes`; false once cancelled, or when the database refuses.
+    @ParksLocked
+    internal fun write(db: Database, changes: List<Change>): Bool {
+        if cancelled {
+            return false
+        }
+        return changes.isEmpty or db.applyWrites(changes).ok() != null
+    }
+
+    // The last write, after which the partition is what the snapshot says.
+    // The group counts as applied up to it under the same lock: said after
+    // a `cancel`, it would make the node pass over entries of its next stay.
+    @ParksLocked
+    internal fun finish(db: Database, state: ClusterState, index: Int, part: Partition, changes: List<Change>, entries: List<Entry>, bounds: (Int, Int), producers: Map<Int, ProducerState>, snap: PartSnapshot): Bool {
+        if cancelled or db.applyWrites(changes).ok() == null {
+            return false
+        }
+        part.restore(entries, bounds, producers, snap.aborted, snap.segments)
+        state.reached(group, index)
+        return true
+    }
+
+    // The group's copy starts anew: nothing of it counts as applied.
+    internal fun restart(state: ClusterState): Bool {
+        if cancelled {
+            return false
+        }
+        state.forget(group)
+        return true
+    }
+
+    // A snapshot of a partition this node does not know: passed over.
+    @ParksLocked
+    internal fun skip(db: Database, state: ClusterState, index: Int): Bool {
+        if cancelled or db.applyWrites([appliedWrite(group, index)]).ok() == null {
+            return false
+        }
+        state.reached(group, index)
+        return true
+    }
+}
+
+// The installations under way, and the entries that wait for them.
+internal shared class Installs() {
+    var running: Map<Int, Install> = Map()
+    var parked: Map<Int, List<Committed>> = Map()
+
+    // Keep `c` for its group's installation; false when there is none.
+    internal fun park(c: Committed): Bool {
+        if not running.containsKey(c.group) {
+            return false
+        }
+        var list = parked[c.group] ?? List<Committed>()
+        list.add(c)
+        parked[c.group] = list
+        return true
+    }
+
+    internal fun begin(group: Int): Install {
+        let job = Install(group)
+        running[group] = job
+        return job
+    }
+
+    // What waited for `job`, in order; none when nothing waits any more, and
+    // the group's entries are applied as they come again.
+    internal fun next(job: Install): List<Committed> {
+        if job.stopped {
+            return []
+        }
+        let list = parked.remove(job.group) ?? List<Committed>()
+        if list.isEmpty {
+            running.remove(job.group)
+        }
+        return list
+    }
+
+    // The node gives the group up, or starts it afresh.
+    internal fun forget(group: Int): Install? {
+        parked.remove(group)
+        return running.remove(group)
+    }
+}
+
+// Stop installing `group`'s snapshot: nothing is written once this returns.
+internal fun cancelInstall(link: Replication, group: Int) {
+    link.installs.forget(group)?.cancel()
+}
+
+// Replace this node's copy of a partition by the snapshot `c` carries;
+// false when it was cancelled first.
+internal fun installSnapshot(b: Broker, link: Replication, c: Committed, job: Install): Bool {
     let applied = appliedWrite(c.group, c.index)
     let part = b.topics.ofGroup(c.group)
     let snap = binary.decode<PartSnapshot>(c.data).ok()
     let pull = snap != null and snap.batches.isEmpty and not snap.entries.isEmpty
     if part == null or snap == null or (not pull and snap.entries.count != snap.batches.count) {
-        _ = b.db.applyWrites([applied])
-        return
+        return job.skip(b.db, link.state, c.index)
     }
     let topic = part.topic
     let index = part.index
     var writes = List<Change>()
     var entries = snap.entries
     var start = snap.start
+    // Until it is installed the copy is not one others may count on, even
+    // if the node stops in between (`holdsUpTo`).
+    if not job.restart(link.state) {
+        return false
+    }
     if pull {
-        entries = pullBatches(b, part, snap, c.group)
+        entries = pullBatches(b, link, part, snap, job) ?? return false
         if not entries.isEmpty and entries[0].base > start {
             // The oldest batches went to retention on every replica first.
             start = entries[0].base
@@ -96,9 +206,10 @@ internal fun installSnapshot(b: Broker, c: Committed) {
     } else {
         // What the node kept goes first; if it stops in between, the
         // applied index has not moved and the snapshot comes again.
-        let old = keysOf(b.db, topic, index)
-        if not old.isEmpty {
-            _ = b.db.applyWrites(old, false)
+        var old = keysOf(b.db, topic, index)
+        old.add(Change(appliedKey(c.group), null))
+        if not job.write(b.db, old) {
+            return false
         }
         for i in 0..<snap.entries.count {
             let e = snap.entries[i]
@@ -123,17 +234,22 @@ internal fun installSnapshot(b: Broker, c: Committed) {
         writes.add(Change(segmentKey(topic, index, s.base), encodeSegment(s)))
     }
     writes.add(applied)
-    _ = b.db.applyWrites(writes)
-    part.restore(entries, (start, snap.next), producers, snap.aborted, snap.segments)
+    if not job.finish(b.db, link.state, c.index, part, writes, entries, (start, snap.next), producers, snap) {
+        return false
+    }
     _ = b.raftLogBytes.sub(part.snapshotTaken())
     part.closeAll()
+    return true
 }
 
 // --- Batches pulled from another replica ---
 
 internal value BatchesRequest(internal topic: String, internal partition: Int, internal bases: List<Int>)
 
-// One batch asked for: `found` false when the replica has no batch there.
+// One batch asked for. `found` is false when the replica has none there:
+// with `deletedMark` for its bytes when the replica holds the whole partition,
+// so retention or the cleaner deleted the batch; with no bytes from a node
+// of 0.5.4 or older, which says so of a batch it did not get yet too.
 internal value FoundBatch(internal base: Int, internal found: Bool, internal batch: Bytes)
 
 internal value BatchesReply(internal items: List<FoundBatch>)
@@ -141,16 +257,30 @@ internal value BatchesReply(internal items: List<FoundBatch>)
 // How many bytes of batches one answer carries at most.
 internal const PULL_PAGE_BYTES: Int = 16777216
 
+internal fun deletedMark(): Bytes = "deleted".bytes()
+
+// The pages of batches a node pulls at once, for all its partitions: what
+// they may hold in memory.
+internal const PULLS_AT_ONCE: Int = 4
+
 // Answer another replica's "stream.batches": the batches asked for, in
-// order, until a page is full.
+// order, until a page is full, or one is missing that this replica may
+// not have got yet.
 internal fun serveBatches(b: Broker, request: Bytes): Bytes {
     let req = binary.decode<BatchesRequest>(request).ok() ?? return binary.encode(BatchesReply([]))
+    let part = b.topics.get(req.topic)?.partitions?.getOrNull(req.partition)
+    let link = b.link()
+    let whole = part != null and link != null and link.state.appliedOf(part.group) > 0
+    let end = if whole { part?.logEnd ?? 0 } else { 0 }
     var items = List<FoundBatch>()
     var total = 0
     for base in req.bases {
         let v = readKey(b.db, batchKey(req.topic, req.partition, base)).ok() ?? null
         if v == null {
-            items.add(FoundBatch(base, false, Bytes.empty()))
+            if base >= end {
+                break
+            }
+            items.add(FoundBatch(base, false, deletedMark()))
         } else {
             items.add(FoundBatch(base, true, v))
             total += v.count
@@ -165,11 +295,15 @@ internal fun serveBatches(b: Broker, request: Bytes): Bytes {
 // Make this node's copy of the partition hold the batches `snap` lists:
 // keep the ones it has, delete the others, pull the missing ones from the
 // other replicas (the group's leader first), a page at a time. The
-// entries this node then holds, in order; a batch no replica has any more
-// (retention took it meanwhile) is left out.
-internal fun pullBatches(b: Broker, part: Partition, snap: PartSnapshot, group: Int): List<Entry> {
+// entries this node then holds, in order; a batch that a replica holding
+// the whole partition has no more (retention took it meanwhile) is left
+// out. For as long as nobody says so of a batch, and nobody has it, this
+// asks again: a copy with a gap would pass for a good one. Null when the
+// installation was cancelled.
+internal fun pullBatches(b: Broker, link: Replication, part: Partition, snap: PartSnapshot, job: Install): List<Entry>? {
     let topic = part.topic
     let index = part.index
+    let group = part.group
     var mine: Map<Int, Entry> = Map()
     for e in part.snapshotView().entries {
         mine[e.base] = e
@@ -180,7 +314,7 @@ internal fun pullBatches(b: Broker, part: Partition, snap: PartSnapshot, group: 
     }
     // Drop what the snapshot does not keep as this node has it, and the
     // partition's other keys, which the snapshot writes again.
-    var drop = List<Change>()
+    var drop = [Change(appliedKey(group), null)]
     for (base, e) in mine {
         if wanted[base] != e {
             drop.add(Change(batchKey(topic, index, base), null))
@@ -194,8 +328,8 @@ internal fun pullBatches(b: Broker, part: Partition, snap: PartSnapshot, group: 
             drop.add(Change(k, null))
         }
     }
-    if not drop.isEmpty {
-        _ = b.db.applyWrites(drop, false)
+    if not job.write(b.db, drop) {
+        return null
     }
     var missing = List<Int>()
     for e in snap.entries {
@@ -204,10 +338,14 @@ internal fun pullBatches(b: Broker, part: Partition, snap: PartSnapshot, group: 
         }
     }
     var gone: Map<Int, Bool> = Map()
-    let link = b.link()
-    if link != null and not missing.isEmpty {
-        var sources = List<Int>()
+    var left = missing
+    var pause = 100
+    var quietSince = monotonicMs()
+    while not left.isEmpty {
+        let before = left.count
+        // Asked again each time: the leader and the replicas change.
         let leader = link.leaderOf(group)
+        var sources = List<Int>()
         if leader != 0 and leader != link.id {
             sources.add(leader)
         }
@@ -216,71 +354,53 @@ internal fun pullBatches(b: Broker, part: Partition, snap: PartSnapshot, group: 
                 sources.add(r)
             }
         }
-        var left = missing
-        var rounds = 0
-        // A source that does not answer is tried again later: the
-        // snapshot cannot be installed without the batches.
-        while not left.isEmpty and rounds < 600 {
-            var progress = false
-            for src in sources {
-                let node = link.nodeOf(src) ?? continue
-                var lacking = List<Int>()
-                var at = 0
-                while at < left.count {
-                    let ask = BatchesRequest(topic, index, left.drop(at).take(4096))
-                    let reply = match link.on.call(node, "stream.batches", binary.encode(ask), 30s) {
-                        Ok(bytes) -> binary.decode<BatchesReply>(bytes).ok()
-                        Err(_) -> null
-                    }
-                    if reply == null or reply.items.isEmpty {
-                        break
-                    }
-                    var writes = List<Change>()
-                    for item in reply.items {
-                        if item.found {
-                            let e = wanted[item.base] ?? continue
-                            writes.add(Change(batchKey(topic, index, item.base), item.batch))
-                            writes.add(Change(indexKey(topic, index, item.base), encodeEntry(e)))
-                        } else {
-                            lacking.add(item.base)
-                        }
-                    }
-                    if not writes.isEmpty {
-                        _ = b.db.applyWrites(writes)
-                    }
-                    at += reply.items.count
-                    progress = true
-                }
-                if at >= left.count {
-                    left = lacking
-                    if left.isEmpty {
-                        break
-                    }
-                } else {
-                    // This source stopped answering partway: the rest,
-                    // and what it lacked, from the next one.
-                    var rest = lacking
-                    rest.addAll(left.drop(at))
-                    left = rest
-                }
+        for src in sources {
+            if left.isEmpty {
+                break
             }
-            if not progress {
-                rounds += 1
-                sleep(100ms)
-            } else if not left.isEmpty {
-                // Every source answered, and none has these batches.
-                for base in left {
+            let node = link.nodeOf(src) ?? continue
+            var lacking = List<Int>()
+            var at = 0
+            while at < left.count {
+                if job.stopped {
+                    return null
+                }
+                let ask = binary.encode(BatchesRequest(topic, index, left.drop(at).take(4096)))
+                link.pulls.send(())
+                let taken = match link.on.call(node, "stream.batches", ask, 30s) {
+                    Ok(bytes) -> keepBatches(b, job, topic, index, wanted, binary.decode<BatchesReply>(bytes).ok()?.items ?? [], src == leader)
+                    Err(_) -> Taken(0, [], [])
+                }
+                _ = link.pulls.tryReceive()
+                for base in taken.deleted {
                     gone[base] = true
                 }
-                left = []
+                lacking.addAll(taken.unknown)
+                at += taken.count
+                if taken.count == 0 {
+                    // The rest, and what it lacked, from the next one.
+                    break
+                }
+            }
+            lacking.addAll(left.drop(at))
+            left = lacking
+        }
+        if left.isEmpty {
+            break
+        }
+        if left.count < before {
+            pause = 100
+            quietSince = monotonicMs()
+        } else {
+            pause = min(pause * 2, 5000)
+            if monotonicMs() - quietSince > 60000 {
+                printError("node ${link.id}: partition $index of $topic waits for ${left.count} batches that no replica it can reach has")
+                quietSince = monotonicMs()
             }
         }
-        for base in left {
-            gone[base] = true
-        }
-    } else {
-        for base in missing {
-            gone[base] = true
+        sleep(Duration(pause * 1000000))
+        if job.stopped {
+            return null
         }
     }
     var held = List<Entry>()
@@ -289,10 +409,38 @@ internal fun pullBatches(b: Broker, part: Partition, snap: PartSnapshot, group: 
             held.add(e)
         } else {
             // Not on this node: its index key must not stay.
-            _ = b.db.applyWrites([Change(indexKey(topic, index, e.base), null)], false)
+            if not job.write(b.db, [Change(indexKey(topic, index, e.base), null)]) {
+                return null
+            }
         }
     }
     return held
+}
+
+// What one page of batches gave: how many of those asked for it answers,
+// the ones deleted for good, and the ones its node does not know of.
+internal value Taken(internal count: Int, internal deleted: List<Int>, internal unknown: List<Int>)
+
+// Store the batches of a page.
+internal fun keepBatches(b: Broker, job: Install, topic: String, index: Int, wanted: Map<Int, Entry>, items: List<FoundBatch>, leads: Bool): Taken {
+    var writes = List<Change>()
+    var deleted = List<Int>()
+    var unknown = List<Int>()
+    for item in items {
+        let e = wanted[item.base] ?? continue
+        if item.found {
+            writes.add(Change(batchKey(topic, index, item.base), item.batch))
+            writes.add(Change(indexKey(topic, index, item.base), encodeEntry(e)))
+        } else if leads or not item.batch.isEmpty {
+            deleted.add(item.base)
+        } else {
+            unknown.add(item.base)
+        }
+    }
+    if not job.write(b.db, writes) {
+        return Taken(0, [], [])
+    }
+    return Taken(items.count, deleted, unknown)
 }
 
 // Past the node's budget, the partitions holding the most Raft log ask to
