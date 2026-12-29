@@ -429,6 +429,7 @@ for script in rules.all() {
 <p>Stage 2 adds the <code>tasks</code> limit, network grants, <code>Isolation.Process</code>, the on-disk cache, the editor support of 31.7, and the performance targets of 31.9, which stage 1 does not reach. Scripts written for stage 1 run unchanged in stage 2.</p>
 <ul>
 <li><strong>Built so far: the full engine.</strong> <code>ScriptHost(engine = Engine.Full)</code> runs a script through the front end of the compiler written in Rust and its reference MIR interpreter (<a href="21-implementation.html">21.8</a>), in a worker process the host starts once and keeps (<code>dovy script-worker</code>, found through <code>ScriptHost(dovy = ...)</code>, <code>DOVY_SCRIPT_WORKER</code> or the <code>PATH</code>).<details class="more"><summary>Read more</summary>
+<p>The process runs until the program ends or <code>host.close()</code> ends it; after that the host's full engine scripts fail when called and it loads no other.</p>
 <p><code>Engine.Auto</code>, the default, runs a script in stage 1 when stage 1 accepts it, and in the full engine when stage 1 refuses what the script uses and every record field and parameter of the host's <code>ScriptApi</code> has a type; <code>Engine.Compact</code> is stage 1 alone.</p>
 <ul>
 <li>The worker checks the script with the whole language and gives the messages of <code>dovy check</code> by the script's own lines;</li>

@@ -20,15 +20,20 @@
 # It always publishes the latest main from GitHub, whatever this folder has
 # checked out: it fetches origin/main into a temporary worktree and runs from
 # there, so an old checkout never uploads old pages over new ones. Every
-# change under site/ that this folder has not committed goes on top of the
-# latest main, and the script names each such file: a file main has not
-# touched since this folder's commit is copied, and one that main changed too
-# is merged. When the two edits collide the deploy still goes on, and says
-# at its end which version it took: main's for a text, the newer of the two
-# for a file that cannot be merged (a video, an image). The folder itself is
-# never changed. So an edit made here is published by a plain ./deploy.sh,
-# before it is committed. The script that runs is main's too, so a folder
-# that is behind has its latest repairs (DOVY_DEPLOY_SELF=1 runs this one).
+# change made under site/ in this folder goes on top of the latest main, and
+# the script names each such file. It never stops because main moved on:
+#
+#   - a file main has not touched since is copied as it is here;
+#   - a page that main changed too is merged, and where both changed the
+#     same lines, the lines of this folder are published;
+#   - another file that main changed too (an image, a video) is published as
+#     it is here, unless it is only an older version of main's own file:
+#     then nobody edited it, and the newer one is published.
+#
+# A change counts before it is committed, and on the branch `main` also once
+# it is committed and not pushed yet. The folder itself is never changed. The
+# script that runs is main's too, so a folder that is behind has its latest
+# repairs (DOVY_DEPLOY_SELF=1 runs this folder's).
 #
 # The host, the account and the password are never stored in this
 # repository. Put the host and account in `.deploy.env` at the root of the
@@ -61,7 +66,7 @@ set -- "${args[@]+"${args[@]}"}"
 from_main=""
 if [ -z "${DOVY_DEPLOY_FROM_MAIN:-}" ] && git rev-parse --git-dir >/dev/null 2>&1; then
     git fetch --quiet origin +refs/heads/main:refs/remotes/origin/main
-    if [ -z "${DOVY_DEPLOY_SELF:-}" ] && ! git show origin/main:deploy.sh | cmp -s - "$0"; then
+    if [ -z "${DOVY_DEPLOY_SELF:-}" ] && ! git show origin/main:deploy.sh | cmp -s - "$root/deploy.sh"; then
         latest_script="$(mktemp "${TMPDIR:-/tmp}/dovy-deploy-script.XXXXXX")"
         git show origin/main:deploy.sh > "$latest_script"
         set +e
@@ -82,49 +87,48 @@ if [ -n "$from_main" ]; then
     cleanup() { git -C "$root" worktree remove --force "$tree" >/dev/null 2>&1; rm -rf "$holder"; git -C "$root" worktree prune; }
     trap cleanup EXIT
     [ -f .deploy.env ] && cp .deploy.env "$tree/"
-    # What this folder changed under site/ and has not committed goes up too.
-    : > "$holder/notes"
-    git status --porcelain -z --no-renames --untracked-files=all -- site > "$holder/changed"
-    while read -r -d '' _ path; do
-        # Whether main changed this file since this folder's commit.
-        moved=""
-        git diff --quiet HEAD origin/main -- "$path" || moved=1
-        if [ ! -f "$path" ]; then            # deleted here
-            if [ -n "$moved" ] && [ -f "$tree/$path" ]; then
-                echo "$path: deleted here, but main has a newer one, which is published" >> "$holder/notes"
-            else
-                rm -f "$tree/$path"
-            fi
+    # What this folder changed under site/ goes up too. `base` is the version
+    # of main it was changed from.
+    base=HEAD
+    if [ "$(git symbolic-ref --quiet --short HEAD || true)" = main ]; then
+        base="$(git merge-base HEAD origin/main || echo HEAD)"
+    fi
+    {
+        git diff --name-only --no-renames -z "$base" -- site
+        git ls-files --others --exclude-standard -z -- site
+    } > "$holder/changed"
+    # Whether the file here is a version main had before: a copy left behind,
+    # not an edit.
+    older_copy() {
+        git log --format= --raw --no-abbrev --no-renames origin/main -- "$1" > "$holder/versions"
+        grep -q " $(git hash-object "$1") " "$holder/versions"
+    }
+    while IFS= read -r -d '' path; do
+        if [ ! -f "$path" ]; then
+            rm -f "$tree/$path"              # deleted here: not published
+            echo "  without $path, deleted in this folder"
             continue
         fi
         mkdir -p "$tree/$(dirname "$path")"
-        if [ -z "$moved" ] || cmp -s "$path" "$tree/$path"; then
+        if cmp -s "$path" "$tree/$path"; then
+            continue                         # main has the same file already
+        elif git diff --quiet "$base" origin/main -- "$path"; then
             cp -p "$path" "$tree/$path"      # main has not touched it
-        elif [ ! -f "$tree/$path" ]; then
-            echo "$path: edited here, but deleted on main, so it is not published" >> "$holder/notes"
+        elif older_copy "$path"; then
+            echo "  main's newer $path (the one in this folder is an older version of it)"
+            continue
+        elif [ -f "$tree/$path" ] && git cat-file -e "$base:$path" 2>/dev/null \
+            && git show "$base:$path" > "$holder/base" \
+            && git merge-file -p --ours "$path" "$holder/base" "$tree/$path" > "$holder/merged" 2>/dev/null; then
+            cp "$holder/merged" "$tree/$path"
+            echo "  with this folder's $path, merged with main's newer one"
             continue
         else
-            base="$holder/base"
-            git show "HEAD:$path" > "$base" 2>/dev/null || : > "$base"
-            if git merge-file -p "$path" "$base" "$tree/$path" > "$holder/merged" 2>/dev/null; then
-                cp "$holder/merged" "$tree/$path"
-            elif [ "$(git diff --no-index --numstat -- /dev/null "$path" | cut -c1)" = "-" ]; then
-                # Not a text: the newer of the two.
-                here="$(stat -c %Y "$path" 2>/dev/null || stat -f %m "$path")"
-                there="$(git log -1 --format=%ct origin/main -- "$path")"
-                if [ "$here" -gt "$there" ]; then
-                    cp -p "$path" "$tree/$path"
-                    echo "$path: changed here and on main; this folder's is newer and is published" >> "$holder/notes"
-                else
-                    echo "$path: changed here and on main; main's is newer and is published" >> "$holder/notes"
-                    continue
-                fi
-            else
-                echo "$path: the edit here collides with a newer one on main; main's is published" >> "$holder/notes"
-                continue
-            fi
+            cp -p "$path" "$tree/$path"
+            echo "  with this folder's $path, in place of main's change of $(git log -1 --format='%cd (%s)' --date=short origin/main -- "$path")"
+            continue
         fi
-        echo "  with this folder's uncommitted $path"
+        echo "  with this folder's $path"
     done < "$holder/changed"
     echo "Publishing origin/main $(git rev-parse --short origin/main)"
     # A dry run leaves its staged copy in this folder, not in the temporary one.
@@ -133,10 +137,6 @@ if [ -n "$from_main" ]; then
     DOVY_DEPLOY_FROM_MAIN=1 "$tree/deploy.sh" "$@"
     status=$?
     set -e
-    if [ -s "$holder/notes" ]; then
-        echo "Changed both here and on main (nothing in this folder was changed):"
-        sed 's/^/  /' "$holder/notes"
-    fi
     exit $status
 fi
 

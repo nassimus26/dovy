@@ -77,11 +77,24 @@ internal fun workerProgram(asked: String): String {
 }
 
 // The worker process of one host, shared by its fibers. One call at a
-// time talks to it: `token` holds the right to.
+// time talks to it: `token` holds the right to. `ScriptHost.close` ends
+// the process.
 pub shared class ScriptWorker() {
     var proc: os.Process? = null
     var pending: String = ""
     var failed: String = ""
+
+    // Ends the process, and starts no other: the scripts it held are gone
+    // with it.
+    // One call at a time reaches here (the host's token): waiting under
+    // the lock delays no other.
+    @ParksLocked
+    internal fun close() {
+        proc?.close()
+        proc = null
+        pending = ""
+        failed = "the script host is closed"
+    }
 
     // One call at a time reaches here (the host's token): waiting under
     // the lock delays no other.
@@ -121,6 +134,7 @@ pub shared class ScriptWorker() {
         match p.stdin.write("$line\n") {
             Ok(_) -> return Ok(())
             Err(e) -> {
+                p.close()
                 proc = null
                 return Err("the script worker stopped: ${e.message}")
             }
@@ -142,6 +156,7 @@ pub shared class ScriptWorker() {
             }
             let more = p.stdout.read().ok() ?? ""
             if more == "" {
+                p.close()
                 proc = null
                 pending = ""
                 return Err("the script worker stopped")

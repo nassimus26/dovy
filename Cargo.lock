@@ -833,6 +833,7 @@ dependencies = [
  "dovy_interp",
  "dovy_mir",
  "dovy_syntax",
+ "flate2",
  "libc",
  "serde_json",
  "toml",

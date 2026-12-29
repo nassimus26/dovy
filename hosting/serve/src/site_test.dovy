@@ -187,6 +187,33 @@ test "the playground reaches the full engine" {
     }
 }
 
+// The processes this one started that still run (Linux; 0 elsewhere).
+fun childProcesses(): Int {
+    let mine = (fs.readText("/proc/self/stat").ok() ?? return 0).split(" ")[0]
+    var n = 0
+    for pid in fs.list("/proc").ok() ?? [] {
+        let stat = fs.readText("/proc/$pid/stat").ok() ?? continue
+        // `PID (NAME) STATE PARENT ...`, where the name may hold spaces.
+        let end = stat.lastIndexOf(")") ?? continue
+        let rest = stat.__slice(end.byte + 1, stat.byteCount).trim().split(" ")
+        if rest.count > 1 and rest[1] == mine {
+            n += 1
+        }
+    }
+    return n
+}
+
+test "a run in the full engine leaves no process behind" {
+    if os.env("DOVY_SCRIPT_WORKER") != null {
+        let program = "value Dog(n: String) {\n    pub fun name(): String = n\n}\nfun main() {\n    print(Dog(\"Rex\").name())\n}\nclass A()\n"
+        for _ in 0..<20 {
+            assert runPlayground(program, PlaygroundConfig(path = "play/run")).output == "Rex\n"
+        }
+        // The tests that run beside this one hold a few workers of their own.
+        assert childProcesses() < 20
+    }
+}
+
 test "the snippets of a web site the playground runs" {
     let html = "<pre><code class=\"dovy\">print(1 &lt; 2)</code></pre><pre><code class=\"dovy\">class A()</code></pre>"
     assert dovyBlocks(html) == ["print(1 < 2)", "class A()"]
