@@ -43,12 +43,17 @@ os.chmod(root, 0o755)
 running = []
 
 
+# Below the ports the system gives to clients, so that a server that comes
+# back finds its own still free.
 def port():
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    p = s.getsockname()[1]
-    s.close()
-    return p
+    while True:
+        p = random.SystemRandom().randrange(11000, 32000)
+        with socket.socket() as s:
+            try:
+                s.bind(("127.0.0.1", p))
+                return p
+            except OSError:
+                pass
 
 
 def start(name, cmd, **more):

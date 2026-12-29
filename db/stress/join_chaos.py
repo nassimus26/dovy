@@ -56,12 +56,17 @@ HOT = 5
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
+# Below the ports the system gives to clients, so that a server that comes
+# back finds its own still free.
 def port():
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    p = s.getsockname()[1]
-    s.close()
-    return p
+    while True:
+        p = random.SystemRandom().randrange(11000, 32000)
+        with socket.socket() as s:
+            try:
+                s.bind(("127.0.0.1", p))
+                return p
+            except OSError:
+                pass
 
 
 class Proc:
@@ -617,6 +622,9 @@ try:
     began_settling = time.time()
     rest = [("?",)]
     while rest and time.time() - began_settling < a.settle:
+        # A trap that closed late may have filled one after it was emptied.
+        for d in disks.values():
+            d.empty()
         revive()
         try:
             rest = left()
