@@ -55,6 +55,30 @@ value UsageError(text: String) : Error {
     get message = text
 }
 
+// Waits until the server is asked to stop. When its disk fails first, it
+// ends at once and closes nothing: a disk that lost a write is not asked
+// to write more. Started again, the server reads what the disk holds.
+fun ended(failure: shared () -> String?): Result<Unit> {
+    let why = Channel<String?>(capacity = 2)
+    let scope = TaskScope()
+    scope.spawn {
+        _ = os.awaitShutdown()
+        _ = why.trySend(null)
+    }
+    scope.spawn {
+        let problem = failure()
+        if problem != null {
+            _ = why.trySend(problem)
+        }
+    }
+    let first = why.receive() ?? null
+    scope.close()
+    if first != null {
+        return Err(UsageError("the disk fails, so the server ends; nothing acknowledged is lost. Start it again once the disk is well: $first"))
+    }
+    return Ok(())
+}
+
 fun usage(): String = "usage: dovy-db --data DIR [--listen HOST:PORT] [--user NAME:PASSWORD_FILE]... [--trust] [--tls-cert FILE --tls-key FILE [--require-tls]] [--node-id N --cluster HOST:PORT [--seeds HOST:PORT,...] [--nodes K] [--replicas R] [--join] [--lost-after SECS]]"
 
 fun hostPort(option: String, text: String): Result<(String, Int)> {
@@ -206,7 +230,7 @@ fun main(args: List<String>): Result<Unit> {
             }
         }
         print("dovy-db listening on $host:${server.port}$secured, data in $dir")
-        _ = os.awaitShutdown()
+        ended({ db.failure() })?
         print("stopping")
         server.close()
         db.close()
@@ -264,7 +288,7 @@ fun main(args: List<String>): Result<Unit> {
         }
     }
     print("dovy-db node $nodeId listening on $host:${server.port}$secured, data in $dir")
-    _ = os.awaitShutdown()
+    ended({ db.failure() })?
     print("stopping")
     server.close()
     watch.close()

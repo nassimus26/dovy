@@ -46,6 +46,8 @@ internal enum ServiceCommand {
     Open(group: Int, voters: List<Int>)
     Drop(group: Int, erase: Bool)
     Compact(group: Int, index: Int, data: Bytes)
+    // The log could not be synced, for the reason given.
+    SyncFailed(why: String)
     CompactKeeping(group: Int, index: Int, keepBytes: Int, last: Int?)
     Transfer(group: Int, to: Int)
     // Sync every group's log (`syncEvery`).
@@ -118,6 +120,8 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
     let book = LeaderBook()
     // Closed when the serving loop has stopped and answered every caller.
     let finished = Channel<Unit>(capacity = 1)
+    // Why the serving loop ended by itself (`failure`).
+    let broke = Channel<String>(capacity = 1)
 
     // Run the groups `groups` of node `id` on `on`, each bootstrapped with
     // `peers` as its voters and logs in memory, and send each committed
@@ -202,7 +206,19 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
                     _ = host.open(g, if join { MemoryLog() } else { MemoryLog.bootstrap(gv, gl) })
                 }
             }
-            service.serve(on, host, peers, committed, shared, watch)
+            match catchFailure({ service.serve(on, host, peers, committed, shared, watch) }) {
+                Ok(_) -> service.broke.close()
+                Err(e) -> {
+                    // The groups go on without this node: it sends nothing
+                    // any more, and nobody waits for it.
+                    inbox.close()
+                    refuse(inbox)
+                    _ = service.broke.trySend(e.message)
+                    service.broke.close()
+                    service.finished.close()
+                    __raise(e)
+                }
+            }
         }
         service.scope.every(tick) { _ = inbox.trySend(ServiceCommand.Tick) }
         let period = syncEvery
@@ -299,6 +315,7 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
                             _ = raft.compactKeeping(index, keepBytes, Bytes.empty(), last)
                         }
                     }
+                    ServiceCommand.SyncFailed(why) -> fail("the Raft log cannot be synced: $why")
                     ServiceCommand.SyncAll -> {
                         for g in host.ids() {
                             let raft = host.group(g) ?? continue
@@ -531,16 +548,7 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
         inbox.close()
         host.closeAll()
         shared?.close()
-        while true {
-            let left = inbox.tryReceive() ?? break
-            match left {
-                ServiceCommand.Propose(_, _, _, reply) -> reply.close()
-                ServiceCommand.Status(_, reply) -> reply.close()
-                ServiceCommand.Read(_, reply) -> reply.close()
-                ServiceCommand.Members(_, _, _, reply) -> reply.close()
-                else -> {}
-            }
-        }
+        refuse(inbox)
         for ws in waiting.values {
             for reply in ws {
                 reply.close()
@@ -572,7 +580,17 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
         let box = inbox
         scope.spawn {
             if h != null {
-                sure(h.run())
+                match h.run() {
+                    Ok(_) -> {}
+                    Err(e) -> {
+                        // Never tried again: the system may call the pages
+                        // it lost clean, so that a second sync succeeds
+                        // without them.
+                        finished.close()
+                        _ = post(box, ServiceCommand.SyncFailed(e.message))
+                        return
+                    }
+                }
             }
             finished.send(gen)
             _ = post(box, ServiceCommand.Synced)
@@ -723,12 +741,31 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
     // lag what an earlier leader answered.
     pub fun readyAt(group: Int): Int = book.ready(group)
 
+    // Waits until the service can go on no longer because its log cannot be
+    // kept, and says why; null when it was closed. A program that runs it
+    // should end then: started again, it reads what the disk really holds.
+    pub fun failure(): String? = broke.receive()
+
     pub fun close() {
         if post(inbox, ServiceCommand.Stop) {
             // Let the loop answer its callers before its tasks are cancelled.
             _ = timeout(Duration(2000000000)) { finished.receive() }
         }
         scope.close()
+    }
+}
+
+// Nobody waits for an answer to what is left in `inbox`, which is closed.
+internal fun refuse(inbox: Channel<ServiceCommand>) {
+    while true {
+        let left = inbox.tryReceive() ?? break
+        match left {
+            ServiceCommand.Propose(_, _, _, reply) -> reply.close()
+            ServiceCommand.Status(_, reply) -> reply.close()
+            ServiceCommand.Read(_, reply) -> reply.close()
+            ServiceCommand.Members(_, _, _, reply) -> reply.close()
+            else -> {}
+        }
     }
 }
 

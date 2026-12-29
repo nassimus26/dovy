@@ -724,6 +724,7 @@ pub shared class ClusterDatabase(
     internal let drops = Drops()
     // An agreed entry waits because it cannot be written here.
     internal let full = Atomic<Bool>(false)
+    internal let broke = Channel<String>(capacity = 1)
     internal let copies = Copies()
     let changing = Turns()
     internal let fetches = Fetches()
@@ -899,7 +900,7 @@ pub shared class ClusterDatabase(
                         }
                         continue
                     }
-                    node.wentBy(c, applyRangeEntry(db, c.group, c.index, c.data, node.full))
+                    node.wentBy(c, applyRangeEntry(db, c.group, c.index, c.data, node.full, node.broke))
                 }
                 node.settleHeld()
             }
@@ -910,6 +911,8 @@ pub shared class ClusterDatabase(
         // would never come back.
         node.openMissing()
         node.applier.every(Duration(1000000000)) { node.openMissing() }
+        node.applier.spawn { _ = node.broke.trySend(service.failure() ?? return) }
+        node.applier.spawn { _ = node.broke.trySend(db.failure() ?? return) }
         node.applier.every(Duration(2000000000)) {
             for range in node.drops.waiting() {
                 _ = node.dropCopy(range)
@@ -1091,7 +1094,15 @@ pub shared class ClusterDatabase(
         return counting.taken() ?? counting.keep(Counters({ body, sync -> db.runStep(body, sync) }, applier, window))
     }
 
+    // Waits until the disk of this node no longer keeps what it is given,
+    // and says why; null when the database was closed. The other nodes go
+    // on without this one. A program that runs a node should end then:
+    // started again, the node reads what the disk really holds, and takes
+    // from the others what it lacks.
+    pub fun failure(): String? = broke.receive()
+
     pub fun close() {
+        broke.close()
         counting.taken()?.close()
         service.close()
         feed.close()
@@ -2018,7 +2029,7 @@ pub shared class ClusterDatabase(
                 held.markReady(group)
             }
             for c in held.take(group) {
-                wentBy(c, applyRangeEntry(local, c.group, c.index, c.data, full))
+                wentBy(c, applyRangeEntry(local, c.group, c.index, c.data, full, broke))
             }
         }
     }
@@ -3793,8 +3804,9 @@ internal fun appliedIn(db: Database, range: Int): Result<Int, DbError> {
 // an attempt that loses a lock to the node's other local work (a copy
 // being installed, a range dropped) is run again.
 // `waits` says so while the disk takes nothing.
-internal fun applyRangeEntry(db: Database, range: Int, index: Int, data: Bytes, waits: Atomic<Bool>): Bool? {
+internal fun applyRangeEntry(db: Database, range: Int, index: Int, data: Bytes, waits: Atomic<Bool>, broke: Channel<String>): Bool? {
     var attempt = 0
+    var errors = 0
     while true {
         match applyOnce(db, range, index, data) {
             Ok(vote) -> {
@@ -3806,8 +3818,16 @@ internal fun applyRangeEntry(db: Database, range: Int, index: Int, data: Bytes, 
             Err(e) -> {
                 let retry = e.sqlState == "40P01" or e.sqlState == "40001" or e.sqlState == "55P03"
                 if e.kind == DbErrorKind.Io {
-                    // The disk is full, or fails: the entry is agreed, so
-                    // it waits here until it can be written.
+                    // The disk is full: the entry is agreed, so it waits
+                    // here until it can be written. One that fails is given
+                    // two seconds, then the node is of no use.
+                    if e.sqlState != "53100" {
+                        errors += 1
+                        if errors > 20 {
+                            _ = broke.trySend("range $range cannot apply an agreed entry: ${e.message}")
+                            fail("a range cannot apply an agreed entry: ${e.message}")
+                        }
+                    }
                     if not waits.swap(true) {
                         printError("range $range waits to apply an entry: ${e.message}")
                     }

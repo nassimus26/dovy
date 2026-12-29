@@ -69,6 +69,8 @@ A node told about a split or a move after a client used the old layout answers `
 - **No majority answers in time.** A commit fails with `08007`: its outcome is unknown, and it may still apply. A leader cut off from the others stops answering reads when its lease ends.
 - **A replica falls behind the trimmed log.** The leader sends a snapshot marker, and the replica copies the range from it.
 - **A node freezes or is cut off, then answers again.** It comes back by itself and catches up from its log, whether it was away for a moment or lost for long enough to be drained; in that case it is given ranges again. A node you drained stays drained, and one whose id another node took meanwhile stays out.
+- **A node's disk is full.** The node waits, the others go on, and it catches up once there is room.
+- **A node's disk returns errors.** The node ends with a message and exit code 1, and the others go on. Let a supervisor start it again: it reads what the disk really holds and takes the rest from the others. In a program of yours, `db.failure()` waits for this and says why.
 - **A node restarts.** It reopens its Raft logs and its engine, skips the entries it had applied, and catches up. A node that comes back under a new address joins as a new member.
 
 These cases are tested on real clusters over loopback, with partitions and crashes injected, and over the simulated network and disks of chapter 29.11 ([What is guaranteed and tested](replication.md#what-is-guaranteed-and-tested)).
