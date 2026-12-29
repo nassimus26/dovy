@@ -165,6 +165,14 @@ Upgrade, restart or move a node one at a time:
 
 Nodes of two releases run side by side while the upgrade goes through the cluster. What they exchange is Raft's messages and the commands of the metadata and partition groups, encoded with `encoding.binary`; a release adds a new command only at the end of its enum and never changes one that exists, so an older node reads every command it knows. A newer node may propose a command an older one does not know yet, so features that need one (a new kind of metadata) are used once every node runs the new release; a release that changes a stored format says so in its notes. Downgrading is upgrading to the older release the same way, as long as no feature of the newer one was used.
 
+### Adding a node
+
+Start it with `--join` once every node of the cluster runs the same release, one node after the other. It takes replicas from the busiest nodes, one at a time. A replica leaves its old node only when the new copy holds every record, so for that time the partition has one replica more than its topic asks for (`kafka-topics.sh --describe` shows it), and the disk holds both copies. If the new node stops during the copy, the old replica stays and the copy goes on when the node is back.
+
+With replication 1, a partition that is being copied needs both nodes: while the new one is down, producers and consumers of that partition wait. Replication 3 has no such wait.
+
+**Upgrading from 0.5.4 or older:** upgrade every node before you add one or move a replica. Those releases remove the old replica before the new copy is complete, and can lose acknowledged records.
+
 ## Capacity
 
 Disk: the local retention of the partitions a node holds, times their replication factor divided by the number of nodes. Memory: the page cache does the heavy lifting, as with Kafka; the broker's own memory is bounded per connection and per fetch. Network: each acknowledged byte crosses the network once to each follower.
