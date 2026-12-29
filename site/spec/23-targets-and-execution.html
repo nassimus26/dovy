@@ -543,7 +543,7 @@ print(answer?.asString() ?? "")</code></pre></div>
 <li><strong>Compiled code.</strong> <code>component.compiled()</code> gives the machine code, to keep in a file, and <code>Component.restore(code)</code> loads it in milliseconds. <code>restore</code> is <code>unsafe</code>: it runs what it is given, so the file must be one that only you can write.</li>
 </ul>
 <p>Wasmtime runs the components: its static library, about 30 MB in the program, is downloaded at the first build, with its checksum in the package. Only programs that use the package carry it.</p>
-<p>It has the native systems of tiers 1 and 2; Windows on Arm and macOS are not tested yet.</p>
+<p>It is there for the native systems of tiers 1 and 2, and tested on Linux x64 and on Windows; macOS, musl and Linux on Arm are not tested yet.</p>
 </details>
 <h3 id="what-is-not-available-on-webassembly">What is not available on WebAssembly</h3>
 <p>Threads that share memory, Python and Java libraries, and raw sockets in a browser. The compiler tells you when your code uses one of them.</p>

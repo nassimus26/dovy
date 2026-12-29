@@ -355,7 +355,7 @@ print(answer?.asString() ?? "")
 - **Instances** have their own memory. One runs one call at a time, and any number run in parallel.
 - **Compiled code.** `component.compiled()` gives the machine code, to keep in a file, and `Component.restore(code)` loads it in milliseconds. `restore` is `unsafe`: it runs what it is given, so the file must be one that only you can write.
 
-Wasmtime runs the components: its static library, about 30 MB in the program, is downloaded at the first build, with its checksum in the package. Only programs that use the package carry it. It has the native systems of tiers 1 and 2; Windows on Arm and macOS are not tested yet.
+Wasmtime runs the components: its static library, about 30 MB in the program, is downloaded at the first build, with its checksum in the package. Only programs that use the package carry it. It is there for the native systems of tiers 1 and 2, and tested on Linux x64 and on Windows; macOS, musl and Linux on Arm are not tested yet.
 
 ### What is not available on WebAssembly
 
