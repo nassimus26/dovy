@@ -199,8 +199,10 @@ internal fun installSnapshot(b: Broker, link: Replication, c: Committed, job: In
     }
     if pull {
         entries = pullBatches(b, link, part, snap, job) ?? return false
-        if not entries.isEmpty and entries[0].base > start {
+        if snap.segments.isEmpty and not entries.isEmpty and entries[0].base > start {
             // The oldest batches went to retention on every replica first.
+            // With segments in tiered storage the partition starts there,
+            // before any batch a node keeps.
             start = entries[0].base
         }
     } else {
