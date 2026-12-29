@@ -205,6 +205,9 @@ pub fn run(cache: Option<&Path>) -> Result<(), String> {
                     let mut answer = json!({"id": next - 1});
                     if for_host(&req) {
                         answer["machine"] = machine(&programs[&(next - 1)], &functions, &req["plain"], &dir);
+                        if req["built"] == true {
+                            answer["machine"]["built"] = true.into();
+                        }
                     }
                     answer["functions"] = functions;
                     answer
@@ -323,6 +326,20 @@ fn fnv(parts: &[&[u8]]) -> u64 {
     h
 }
 
+/// The marker of a built script: the same for the same source, and no text
+/// that the source can hold, since each change of the source changes it. The
+/// host replaces it wherever it stands in the program, so a script that held
+/// it would be given the host's own.
+fn built_nonce(source: &str) -> String {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let part = |n: u8| {
+        let mut h = DefaultHasher::new();
+        (n, source).hash(&mut h);
+        h.finish()
+    };
+    format!("{:07x}{:016x}", part(0) & 0x0fff_ffff, part(1))
+}
+
 const CACHE_MAGIC: &[u8] = b"dovy-script-cache 1\n";
 
 /// Whether the host's process runs the script: a request that says `keep`
@@ -341,7 +358,7 @@ fn cached_compile(
     cache: Option<&Path>,
     build: &str,
 ) -> Result<(Compiled, Value), String> {
-    let Some(cache) = cache else { return compile(req, dir, id) };
+    let Some(cache) = cache.filter(|_| req["built"] != true) else { return compile(req, dir, id) };
     let text = |k: &str| req[k].to_string();
     let key = fnv(&[
         build.as_bytes(),
@@ -516,7 +533,7 @@ fn compile(req: &Value, dir: &Path, id: u64) -> Result<(Compiled, Value), String
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0) as u64
             ^ id
     );
-    let nonce = if req["built"] == true { "0".repeat(23) } else { nonce };
+    let nonce = if req["built"] == true { built_nonce(&source) } else { nonce };
     let marker = format!("\u{1}{nonce}");
     let original_lines = source.lines().count().max(1);
 
