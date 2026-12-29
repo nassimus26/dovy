@@ -7521,12 +7521,30 @@ unsafe fn once_name(name: *const u8) -> (&'static [u8], bool) {
 pub unsafe extern "C" fn dovy_rt_once_begin(o: *mut Once, name: *const u8) -> u8 {
     // SAFETY: guaranteed by the caller; the fields change under `LOCK`.
     unsafe {
-        if (*o).state.load(Ordering::Acquire) >= 2 {
+        let recorded = crate::record::on();
+        // The end of the program releases what may hold tasks while these
+        // still read it, so a recording holds each reading of it.
+        let holds = recorded && once_name(name).1;
+        if !holds && (*o).state.load(Ordering::Acquire) >= 2 {
             return 0;
         }
         let me = current();
-        let recorded = crate::record::on();
         let named = o.cast::<u8>();
+        if holds && (*o).owner != me && crate::record::replaying() {
+            match crate::record::once_look(named) {
+                Some(true) => {
+                    lock();
+                    note_root_scope(o, name);
+                    (*o).state.store(1, Ordering::Release);
+                    (*o).owner = me;
+                    (*me).held += 1;
+                    unlock();
+                    return 1;
+                }
+                Some(false) => return 0,
+                None => {}
+            }
+        }
         loop {
             if crate::record::replaying() && (*o).state.load(Ordering::Acquire) < 2 && (*o).owner != me {
                 // A replay computes the value in the fiber the recording
@@ -7573,6 +7591,9 @@ pub unsafe extern "C" fn dovy_rt_once_begin(o: *mut Once, name: *const u8) -> u8
                     park_locked();
                 }
                 _ => {
+                    if holds {
+                        crate::record::result_on(crate::record::ONCE_READ, named, 0, 0);
+                    }
                     unlock();
                     return 0;
                 }
@@ -7709,18 +7730,7 @@ unsafe fn note_root_scope(o: *mut Once, name: *const u8) {
 /// that starts another one as it ends computes the root scope again: that
 /// one is closed too, until there is none.
 pub fn release_root_scope() {
-    loop {
-        lock();
-        // SAFETY: `LOCK` is held; the cells live for the whole program.
-        unsafe { first_root_scope() };
-        // SAFETY: as above.
-        let first = unsafe { !ONCES.is_null() && ONCES == ROOT_SCOPE.load(Ordering::Relaxed) };
-        unlock();
-        if !first {
-            return;
-        }
-        release_once();
-    }
+    while release_once(true) {}
 }
 
 /// Moves the root scope's cell, when it is on the list, to its front.
@@ -7749,14 +7759,29 @@ unsafe fn first_root_scope() {
 /// start a task, always goes first.
 pub fn release_onces() -> bool {
     let mut any = false;
-    while release_once() {
+    while release_once(false) {
         any = true;
     }
     any
 }
 
+/// Whether tasks still run that a `lazy let` holds, at the end of the
+/// program.
+pub fn tasks_held() -> bool {
+    use crate::record;
+    if !record::crowd() {
+        return others_live() && onces_left();
+    }
+    if record::replaying() {
+        return record::turn(record::LET_GO, 0) != 0;
+    }
+    let held = others_live() && onces_left();
+    record::result(record::LET_GO, 0, u64::from(held), 0);
+    held
+}
+
 /// Whether a `lazy let` is left to release.
-pub fn onces_left() -> bool {
+fn onces_left() -> bool {
     lock();
     // SAFETY: `LOCK` is held.
     let left = unsafe { !ONCES.is_null() || !PASS.is_null() };
@@ -7765,7 +7790,7 @@ pub fn onces_left() -> bool {
 }
 
 /// Whether a fiber other than the program's first has not ended.
-pub fn others_live() -> bool {
+fn others_live() -> bool {
     short_lock(&LISTED_BUSY);
     let mut live = false;
     // SAFETY: the list's lock is held, so what it holds is not freed.
@@ -7846,21 +7871,6 @@ fn readers_left() {
 /// fiber's address.
 const FAILED_BEFORE: *mut Fiber = core::ptr::without_provenance_mut(1);
 
-/// Keep every fiber from the value of `o`, computed and off the list, and
-/// wait for those that read it now. Until it is released, a fiber that
-/// reads the `lazy let` waits as while it is computed.
-///
-/// # Safety
-/// `o` is the cell of a `lazy let` that only this fiber releases.
-unsafe fn close_to_readers(o: *mut Once) {
-    // SAFETY: guaranteed by the caller.
-    unsafe {
-        (*o).owner = if (*o).state.load(Ordering::Acquire) == 3 { FAILED_BEFORE } else { null_mut() };
-        (*o).state.store(1, Ordering::SeqCst);
-    }
-    readers_left();
-}
-
 /// How many times [`next_once`] put cells computed meanwhile before the
 /// others of a pass, since they may hold tasks: at most [`ROOT_SCOPES`]
 /// times, for tasks that always start others.
@@ -7922,38 +7932,66 @@ unsafe fn next_once(shared: bool) -> *mut Once {
 
 /// Releases the first value of the list; whether there was one. The tasks
 /// of a `TaskScope` that another `lazy let` holds may still run and read
-/// this one: its value goes once none of them is reading it.
-fn release_once() -> bool {
+/// this one: its value goes once none of them is reading it. With
+/// `root_only`, only the root scope's value goes, when there is one.
+///
+/// In a recorded run where a fiber was started, each choice is an operation
+/// of the recording, made with the same order whether tasks still run or
+/// not: a replay cannot tell when the last of them ended.
+fn release_once(root_only: bool) -> bool {
+    use crate::record;
+    let recorded = record::crowd();
+    let want = if recorded { record::turn(record::LET_GO, record::ANY) } else { 0 };
     // A replay runs its fibers in turn, on one thread at a time.
-    let shared = !crate::record::replaying() && others_live();
+    let shared = !record::replaying() && others_live();
     lock();
     // SAFETY: `LOCK` is held; the cells live for the whole program.
     let o = unsafe {
         first_root_scope();
         let first = ONCES;
         let root = !first.is_null() && first == ROOT_SCOPE.load(Ordering::Relaxed);
-        let row = if root { ROOT_ENDS.load(Ordering::Relaxed) + 1 } else { 0 };
-        ROOT_ENDS.store(row, Ordering::Relaxed);
-        if row > ROOT_SCOPES {
-            unlock();
-            crate::fail_plain(b"the root scope does not end: a task that is cancelled starts another one each time");
+        if root || !root_only {
+            let row = if root { ROOT_ENDS.load(Ordering::Relaxed) + 1 } else { 0 };
+            ROOT_ENDS.store(row, Ordering::Relaxed);
+            if row > ROOT_SCOPES {
+                unlock();
+                crate::fail_plain(
+                    b"the root scope does not end: a task that is cancelled starts another one each time",
+                );
+            }
         }
         if root {
             ONCES = (*first).next;
             (*first).next = null_mut();
             first
+        } else if root_only {
+            null_mut()
         } else {
-            next_once(shared)
+            next_once(shared || recorded)
         }
     };
+    if recorded {
+        if o.is_null() {
+            record::result(record::LET_GO, 0, 0, want);
+        } else {
+            record::result_on(record::LET_GO, o.cast(), 1, want);
+        }
+    }
     if o.is_null() {
         unlock();
         return false;
     }
     if shared {
+        // Keep every fiber from the value, and wait for those that read it
+        // now. Until it is released, a fiber that reads the `lazy let`
+        // waits as while it is computed.
+        // SAFETY: as above; taken off the list by this fiber.
+        unsafe {
+            (*o).owner = if (*o).state.load(Ordering::Acquire) == 3 { FAILED_BEFORE } else { null_mut() };
+            (*o).state.store(1, Ordering::SeqCst);
+        }
         unlock();
-        // SAFETY: taken off the list by this fiber.
-        unsafe { close_to_readers(o) };
+        readers_left();
         lock();
     }
     // SAFETY: `LOCK` is held; the cells live for the whole program.

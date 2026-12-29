@@ -107,7 +107,7 @@ pub extern "C" fn dovy_rt_main_bare(argc: c_int, argv: *const *const c_char, ent
             // the next round, as is what the `close()` of a cycle retired.
             // Tasks that a `lazy let` still holds may retire more now: it
             // is all released once they have ended.
-            let running = fiber::others_live() && fiber::onces_left();
+            let running = fiber::tasks_held();
             let retired = !running && epoch::flush();
             cycles::collect_if_linked();
             let onces = fiber::release_onces();
@@ -184,10 +184,11 @@ pub unsafe extern "C" fn dovy_rt_print_error(s: *const Str) {
     let want = if recorded { record::turn(record::OUTPUT, 2) } else { 0 };
     if recorded {
         printing();
-        record::result(record::OUTPUT, 2, record::line(text), want);
     }
-    sys::write_stderr(text);
-    sys::write_stderr(b"\n");
+    if !(recorded || record::over()) || record::line(2, text, want) {
+        sys::write_stderr(text);
+        sys::write_stderr(b"\n");
+    }
     if recorded {
         PRINTING.store(false, Ordering::Release);
     }
@@ -1396,6 +1397,14 @@ fn printing() {
     }
 }
 
+/// Wait, a second at most, until the line being written is.
+fn printed() {
+    let until = sys::now().saturating_add(1_000_000_000);
+    while PRINTING.load(Ordering::Acquire) && sys::now() < until {
+        sys::nap();
+    }
+}
+
 /// `print(text)`: write the text and a line break to standard output.
 ///
 /// # Safety
@@ -1412,10 +1421,9 @@ pub unsafe extern "C" fn dovy_rt_print(s: *const Str) {
     let recorded = record::on();
     let want = if recorded { record::turn(record::OUTPUT, 1) } else { 0 };
     printing();
-    if recorded {
-        record::result(record::OUTPUT, 1, record::line(text), want);
-    }
-    if len < line.len() {
+    if (recorded || record::over()) && !record::line(1, text, want) {
+        // The run is over, and the process about to end.
+    } else if len < line.len() {
         line[..len].copy_from_slice(text);
         line[len] = b'\n';
         sys::write_stdout(&line[..=len]);
