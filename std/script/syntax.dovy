@@ -17,15 +17,15 @@ internal value Token(
     pieceLines: List<Int>,
 )
 
-const T_EOF: Int = 0
-const T_NL: Int = 1
-const T_IDENT: Int = 2
-const T_INT: Int = 3
-const T_FLOAT: Int = 4
+internal const T_EOF: Int = 0
+internal const T_NL: Int = 1
+internal const T_IDENT: Int = 2
+internal const T_INT: Int = 3
+internal const T_FLOAT: Int = 4
 // `50ms`, `2s`, `1h`: `ival` nanoseconds.
-const T_DUR: Int = 90
-const T_STR: Int = 5
-const T_OP: Int = 6
+internal const T_DUR: Int = 90
+internal const T_STR: Int = 5
+internal const T_OP: Int = 6
 
 // A type as written. Function types are named `fun`, tuples `tuple`.
 pub value TypeRef(pub name: String, pub args: List<TypeRef> = [], pub nullable: Bool = false) {
