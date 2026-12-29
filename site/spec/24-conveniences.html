@@ -1247,7 +1247,7 @@ Server(host = "127.0.0.1", port = 8080).serve(stock.router().include(agents.rout
 <details class="deep status"><summary>Implementation status</summary>
 <p>Status: written in Dovy, in <code>packages/mcp</code>.</p>
 <p>With Dovy 0.5.4, a method that another annotation wraps (<code>@Auth</code>, <code>@Transactional</code>, <code>@Retry</code>...) is not offered, and nothing says so but <code>agents.toolNames</code>, which a test should compare with the list expected, and the log: put <code>@Tool</code> on a method that calls it.</p>
-<p>Later versions offer it, with what is around it (13.5, <code>run/reflect_wrapped.dovy</code>).</p>
+<p>Dovy 0.5.5 and later offer it, with what is around it (13.5, <code>run/reflect_wrapped.dovy</code>).</p>
 </details>
 <h3 id="what-a-service-speaks">What a service speaks</h3>
 <p>One program can offer REST, GraphQL, gRPC and WebSocket at the same time, from the same components.</p>
@@ -1723,7 +1723,7 @@ fun invoiceTotal(@Loaded("orders") c: Customer): Decimal =
 <p>A relation field has the type <code>Rel&lt;T&gt;</code>: the related rows, or nothing loaded yet. <code>@Embedded</code> maps a value's fields to columns of the same table, prefixed by the field's name.</p>
 <p><strong>Loading is in the type.</strong> Whether a relation is loaded is known at compile time, as the fact <code>sql.Loaded</code> on the value's type (13.6).</p>
 <p>A value read by a method with <code>@Load("orders.lines")</code>, by <code>repo.load(c, "orders")</code>, or by a query that names the relation, has a type that records the loaded paths (shown as <code>Customer[orders.lines, profile]</code> in messages and the editor).</p>
-<p>Reading a loaded relation gives the value itself: <code>c.orders</code> is a <code>List&lt;Order&gt;</code>. <code>c.orders.value</code> gives the same rows, with a warning that says to drop <code>.value</code>, which <code>dovy fix</code> does; the version after 0.5.4 refuses it.</p>
+<p>Reading a loaded relation gives the value itself: <code>c.orders</code> is a <code>List&lt;Order&gt;</code>. <code>c.orders.value</code> gives the same rows, with a warning that says to drop <code>.value</code>, which <code>dovy fix</code> does; a later version refuses it.</p>
 <p>Reading one that is not loaded is a compile error, never a hidden query: *<code>orders</code> is not loaded here: add <code>@Load("orders")</code> to <code>findById</code>, or call <code>customers.load(c, "orders")</code>*.</p>
 <p>A parameter asks for what it reads with <code>@Loaded("orders")</code>, so the requirement shows in the signature and is checked at each call; <code>c: Customer[sql.Loaded("orders")]</code> says the same, and a result type may name it too: <code>Result&lt;Customer[sql.Loaded("orders")]&gt;</code>.</p>
 <p>Loading never runs one query per row: each level of a path is one query with <code>where key in (...)</code>, so <code>orders.lines</code> for 500 customers is three queries, whatever the data.</p>
