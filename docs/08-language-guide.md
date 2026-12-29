@@ -1141,6 +1141,24 @@ annotation Quick on Function {
 
 `target.package.types` and `target.package.functions` list what the package declares, for a rule about a whole package ([spec 13.9](../spec/13-annotations-and-comptime.md#reading-bodies-and-packages)).
 
+On a trait, `target.implement` writes the class that implements it: the block gives the code of each method that has no body, from its name, its parameters, its result and its annotations. This is how a package turns an interface into HTTP calls, queries or messages:
+
+```kotlin
+annotation Rpc(service: String) on Trait {
+    comptime fun apply(target: TraitDecl) = target.implement(fields = quote { line: Line }, component = true) { method ->
+        if not method.returnType.isResult { method.error("a remote method must return a `Result`") }
+        quote { return line.call($service, "${method.name}", [$(method.params.map { p -> quote { ${p.name}.show() } })]) }
+    }
+}
+
+@Rpc("billing")
+trait Billing {
+    fun invoice(id: Int, currency: String): Result<String>
+}
+```
+
+A component that asks for an `any Billing` receives the class ([spec 13.6](../spec/13-annotations-and-comptime.md#136-annotations-that-act)).
+
 `finish` sees every use of the annotation at once, after the whole program was read. It is the place for a rule between declarations, or for a file that lists them:
 
 ```kotlin

@@ -437,6 +437,7 @@ pub class Program {
     pub var quoted: List<Quoted> = []
     // The nested types and the declarations annotations generated (13.9).
     pub var declared: List<MadeDecl> = []
+    pub var declaredAt: List<DeclPlace> = []
     // The files annotations emitted (13.9).
     pub var resources: List<Resource> = []
     // The wrappers around each wrapped function, outermost first (13.6),

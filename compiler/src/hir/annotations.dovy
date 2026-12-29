@@ -161,7 +161,7 @@ fun describeTarget(target: String): String = match target {
 }
 
 // The kinds of declaration `annotation Name on Kind` may list.
-internal const TARGETS: List<String> = ["Type", "Function", "Field", "Parameter", "Variant", "Property", "Constant", "Import", "TypeArgument", "Fact"]
+internal const TARGETS: List<String> = ["Type", "Trait", "Function", "Field", "Parameter", "Variant", "Property", "Constant", "Import", "TypeArgument", "Fact"]
 
 // A declaration with annotations, kept until every name is known.
 // `uses` are the annotations themselves for a type argument, whose `node`
@@ -725,7 +725,7 @@ extend Collector {
             problem(file, tree, node, "`@ReportAs` is written on the declaration of a composed annotation", "`@ReportAs(\"...\") annotation Name = [...]`")
             return -1
         }
-        if def.limited and not def.targets.contains(target) and not typeWrap {
+        if def.limited and not def.targets.contains(target) and not (target == "Trait" and def.targets.contains("Type")) and not typeWrap {
             let what = describeTarget(target)
             if via != null {
                 problem(via.at.file, via.at.tree, via.at.node, "`@${via.name}` is not used on $what: it lists `@$name`")

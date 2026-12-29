@@ -75,7 +75,7 @@ annotation Route(method: String, path: String) on Function
 ```
 
 - An annotation is declared like a value type, with the `annotation` keyword. Its parameters are its data.
-- `on` lists where it may be used: `Type`, `Function`, `Field`, `Parameter`, `Variant`, `Property`, `Constant`, `Import`, `Fact`, and `TypeArgument` for validation constraints written on a type argument or a result type (`List<@Email String>`, 24.1). Several targets are separated by commas. Without `on`, it may be used anywhere.
+- `on` lists where it may be used: `Type` (a class, a value, an enum or a trait), `Trait`, `Function`, `Field`, `Parameter`, `Variant`, `Property`, `Constant`, `Import`, `Fact`, and `TypeArgument` for validation constraints written on a type argument or a result type (`List<@Email String>`, 24.1). Several targets are separated by commas. Without `on`, it may be used anywhere.
 - An annotation with nothing else is **metadata**: it does nothing by itself and can be read by compile-time code.
 - Annotations have visibility and are imported like any other declaration. Their names are their own, read only after `@`, so an annotation may share a name with a type, a function or a constant: the prelude has both `@Range` (24.2) and `Range<T>` (7.8). `import pkg.{Name}` imports both when the package has both.
 - Arguments are matched to parameters as in a call: positional first, then named. Each argument, and each default a use relies on, is computed by the compiler like a `const` ([13.4](#134-compile-time-evaluation)); one that cannot be computed is an error at the argument.
@@ -245,18 +245,43 @@ fun main() {
 | Implement the methods of a trait that have no body | `@Repository`, typed HTTP clients, RPC stubs |
 | Declare facts that a type's values carry and members that need them | Loaded relations of the object mapping (24.6), a validated input, an open connection |
 
-**Implementing a trait.** On a trait, `target.implement { method -> ... }` gives a body to each method that has none, from what reflection says about it: its name, parameters, result and annotations. It returns the body as code (13.4), or reports a compile error for that method. The generated class is the trait's only implementation, registered as a component when the annotation says so (24.4). This is how `@Repository` turns `findByCode(code)` into a query, and any package can do the same for its own kind of interface.
+**Implementing a trait.** On a trait, `target.implement { method -> ... }` gives a body to each method that has none, from what its declaration says: its name, parameters, result and annotations. The block ends with the body as code (13.4), or reports what is wrong with that method. The compiler writes a class named after the trait, `BillingImpl` for `Billing`, with these methods. `fields = quote { ... }` gives the class its fields, and `component = true` registers it as a component (24.4), which receives those fields. This is what `@Repository` does when it turns `findByCode(code)` into a query, and any package can do the same for its own kind of interface.
 
 ```kotlin dovy
 annotation Rpc(service: String) on Trait {
-    comptime fun apply(target: TraitDecl) = target.implement { method ->
-        if method.returnType.isResult() == false {
-            compileError("an RPC method must return a Result")
+    comptime fun apply(target: TraitDecl) = target.implement(fields = quote { line: Line }, component = true) { method ->
+        if not method.returnType.isResult {
+            method.error("an RPC method must return a `Result`")
         }
-        quote { rpcCall(service, method.name, args) }
+        quote { return line.call($service, "${method.name}", [$(method.params.map { p -> quote { ${p.name}.show() } })]) }
     }
 }
+
+@Component
+class Line() {
+    pub fun call(service: String, method: String, args: List<String>): Result<String> =
+        Ok("$service.$method(${args.join(", ")})")
+}
+
+@Rpc("billing")
+trait Billing {
+    fun invoice(id: Int, currency: String): Result<String>
+}
+
+@Component
+class Shop(billing: any Billing) {
+    pub fun checkout(): Result<String> = billing.invoice(7, "EUR")
+}
+
+fun main(): Result<Unit> {
+    print(wire<Shop>().checkout()?)                    // billing.invoice(7, EUR)
+    return Ok(())
+}
 ```
+
+- The class has the visibility and the type parameters of the trait. A method written with a body in the trait keeps it, and a class of the same name written by hand in the file replaces the generated one.
+- `apply(target: TraitDecl)` runs before the types are known, on the declaration as written: `target.name`, `methods`, `visibility`, `annotation<A>()`, `error` and `warning`, and `target.addDeclaration(quote { ... })`. Its statements are `let`, `for` and `if`. A method has `name`, `params`, `returnType`, `visibility` and `annotation<A>()`, and a type `isResult`, `isNullable`, `inner` and `typeArgs`.
+- What does not compile in the generated class is reported at the annotation, with its name and the trait's.
 
 **Generated code.** A quoted body is checked twice: once as written, with each spliced `Code` at its declared type, and again where it is inserted, as if written there. Names are hygienic: a local introduced inside a quote never captures or shadows a name of the code around it, and a name the quote uses refers to what it meant where the quote was written, not at the insertion point. Errors in generated code point at the quote, with a note naming the annotation and the declaration it applied to. Annotations run in source order of their declarations, each annotation once per target, and an annotation cannot see the members another adds in the same pass: what one generates is visible to the next pass only, and a cycle between passes is an error.
 
@@ -327,7 +352,8 @@ An annotation cannot rewrite the body of a function that has one, add fields to 
   - A `mut fun` of a value is wrapped too, and each retry sees what the previous one changed.
   - Errors point into the block and say for which types it failed.
   - Facts, in both compilers: `fact`, `T[f]` in receivers, parameters, results and bounds, `@Gives`, `@Requires(Paid)`, `target.gives(...)`, `@WhenMissing`, `dovy audit`, and the rules above. Loaded relations (24.6) are the fact `Loaded` of the `sql` package.
-  - Not yet: static functions of generic types, `quote` and `implement`.
+  - `target.implement { method -> ... }` implements a trait, in both compilers (`run/annotation_implement`, `errors/annotation_implement`).
+  - Not yet: wrapping static functions of generic types.
 
 ### Aspects: wrapping a whole type, and composed annotations
 

@@ -213,7 +213,10 @@ pub struct AnnParam {
 /// The kinds of declaration an annotation may be written on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Target {
+    /// A class, a value, an enum or a trait.
     Type,
+    /// A trait only.
+    Trait,
     Function,
     Field,
     Parameter,
@@ -228,8 +231,9 @@ pub enum Target {
 }
 
 impl Target {
-    pub const ALL: [Target; 10] = [
+    pub const ALL: [Target; 11] = [
         Target::Type,
+        Target::Trait,
         Target::Function,
         Target::Field,
         Target::Parameter,
@@ -244,6 +248,7 @@ impl Target {
     pub fn name(self) -> &'static str {
         match self {
             Target::Type => "Type",
+            Target::Trait => "Trait",
             Target::Function => "Function",
             Target::Field => "Field",
             Target::Parameter => "Parameter",
@@ -261,6 +266,7 @@ impl Target {
     pub fn describe(self) -> &'static str {
         match self {
             Target::Type => "a type",
+            Target::Trait => "a trait",
             Target::Extend => "an `extend` block",
             Target::Function => "a function",
             Target::Field => "a field",
@@ -2537,8 +2543,7 @@ pub fn expansion(text: &str, hir: &Hir, at: usize, quoted: &[(AdtId, String, boo
 pub fn expanded(files: &[Parse]) -> String {
     let mut all = files.to_vec();
     all.push(prelude());
-    let (declared, _, _) = crate::declared::with_declared(&all);
-    let all: Vec<Parse> = declared.unwrap_or(all);
+    let all: Vec<Parse> = crate::declared::with_declared(&all).files.unwrap_or(all);
     let all: Vec<Parse> = crate::brought::with_brought(&all, &[]).unwrap_or(all);
     let (augmented, _, _) = crate::web::with_generated(&all);
     let all: Vec<Parse> = augmented.unwrap_or(all);
@@ -2983,6 +2988,7 @@ pub(crate) fn check_parses(
     check::remote_dispatch(&mut cx);
     let mut diags = std::mem::take(&mut cx.diags);
     after_bodies(&mut cx, all, &mut diags, !layout.library);
+    declared::placed(&cx.declared_at, &mut diags);
     diags.sort_by_key(|d| (d.file, d.range.start()));
     let unused = packages::unused_imports(&cx);
     cx.hir.warnings.extend(unused);

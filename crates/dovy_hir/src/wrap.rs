@@ -338,6 +338,10 @@ pub(crate) fn read_apply(cx: &mut Cx, file: usize, ann: AnnId, decl: &SyntaxNode
     }
     let wrap =
         calls.iter().find(|c| c.children().next().is_some_and(|f| f.text().to_string() == format!("{target}.wrap")));
+    // On a trait it has run whole, before anything was declared.
+    if target_type.as_deref() == Some("TraitDecl") {
+        return;
+    }
     let of_type = target_type.as_deref() == Some("TypeDecl");
     // What a function's `apply` does besides wrapping, registering or
     // giving a fact reads the function, as that of a type does.

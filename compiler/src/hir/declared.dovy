@@ -8,6 +8,10 @@
 // declared, and written after the file of the type. It follows
 // crates/dovy_hir/src/declared.rs of the compiler written in Rust, and
 // writes the same text.
+//
+// The `apply(target: TraitDecl)` of an annotation on traits runs here
+// whole: what it reports, and the class `target.implement { method ->
+// ... }` makes, which gives the trait's methods the bodies they lack.
 
 import syntax.{Tree, Kind, parse, parseSnippet}
 
@@ -15,11 +19,17 @@ import syntax.{Tree, Kind, parse, parseSnippet}
 // annotation, and the code as it is written after the file.
 pub value MadeDecl(pub file: Int, pub ann: String, pub text: String, pub on: String)
 
+// Where a generated declaration is written in the text of `file`, the use
+// of the annotation it comes from, and what to say of an error in it.
+pub value DeclPlace(pub file: Int, pub start: Int, pub end: Int, pub usedStart: Int, pub usedEnd: Int, pub from: String)
+
 // The files with what their annotations generate written after them.
 internal class DeclaredFiles(internal var files: List<Tree>) {
     internal var errors: List<GenError> = []
     internal var errorFiles: List<Int> = []
     internal var declared: List<MadeDecl> = []
+    internal var warnings: List<Problem> = []
+    internal var places: List<DeclPlace> = []
 
     internal fun fail(file: Int, start: Int, end: Int, message: String) {
         errors.add(GenError(start, end, message))
@@ -35,6 +45,8 @@ class DeclMaker(pub file: Int, pub tree: Tree, pub name: String) {
     pub var target: String = ""
     pub var block: Int = -1
     pub var parts: List<Int> = []
+    // Its `apply` takes a `TraitDecl`.
+    pub var onTrait: Bool = false
 }
 
 // A maker reached from a use, with the values of its parameters.
@@ -46,19 +58,21 @@ internal fun isTypeDecl(k: Kind): Bool = k == Kind.VALUE_DECL or k == Kind.CLASS
 
 internal fun withDeclared(files: List<Tree>): DeclaredFiles {
     let out = DeclaredFiles(files)
-    if not files.any({ t -> generatesDecls(t.text) }) {
+    if not files.any({ t -> generatesDecls(t.text) or t.text.contains("TraitDecl") }) {
         return out
     }
     let makers = declMakers(files)
     if not makers.any({ m -> m.block >= 0 }) {
         return out
     }
+    let annotations = annotationTexts(files, makers)
     var made: List<Tree> = []
     var file = 0
     for tree in files {
         var extra = StringBuilder()
         for decl in tree.nodes(0) {
-            if not isTypeDecl(tree.kinds[decl]) {
+            let onTrait = tree.kinds[decl] == Kind.TRAIT_DECL
+            if not onTrait and not isTypeDecl(tree.kinds[decl]) {
                 continue
             }
             let name = nameOf(tree, decl) ?? continue
@@ -70,7 +84,9 @@ internal fun withDeclared(files: List<Tree>): DeclaredFiles {
                 var reached: List<MakerUse> = []
                 makerUses(makers, file, tree, a, [], [], 0, &reached)
                 for u in reached {
-                    generateDecls(out, file, on, u, &extra)
+                    if u.maker.onTrait == onTrait {
+                        generateDecls(out, file, on, a, u, annotations, &extra)
+                    }
                 }
             }
         }
@@ -89,8 +105,9 @@ internal fun withDeclared(files: List<Tree>): DeclaredFiles {
     return out
 }
 
-// What the use `u` on the type `on` of `file` generates, added to `extra`.
-fun generateDecls(out: DeclaredFiles, file: Int, on: TypeText, u: MakerUse, extra: inout StringBuilder) {
+// What the use `u`, written at `at`, on the type or the trait `on` of
+// `file` generates, added to `extra`.
+fun generateDecls(out: DeclaredFiles, file: Int, on: TypeText, at: Int, u: MakerUse, annotations: List<AnnText>, extra: inout StringBuilder) {
     let m = u.maker
     let f = QuoteFiller()
     f.names.add(m.target)
@@ -101,10 +118,27 @@ fun generateDecls(out: DeclaredFiles, file: Int, on: TypeText, u: MakerUse, extr
         f.vals.add(u.vals[i])
         i += 1
     }
-    let codes = f.run(m.tree, m.block, m.target, ["addNestedType", "addDeclaration"])
-    // A problem elsewhere in the block is reported once the types are
-    // known, by `generateQuoted`.
-    if f.failed and inDeclAction(m.tree, m.block, m.target, f.failStart, f.failEnd) {
+    f.annotations = annotations
+    var codes: List<MadeCode> = []
+    if m.onTrait {
+        f.onTrait = m.target
+        f.statements(m.tree, m.block)
+        for s in f.said {
+            if s.warning {
+                out.warnings.add(Problem(file, s.start, s.end, s.message))
+            } else {
+                out.fail(file, s.start, s.end, s.message)
+            }
+        }
+        codes = f.made
+    } else {
+        codes = f.run(m.tree, m.block, m.target, ["addNestedType", "addDeclaration"])
+    }
+    // On a type, a problem elsewhere in the block is reported once the
+    // types are known, by `generateQuoted`.
+    if f.failed and m.onTrait {
+        out.fail(m.file, f.failStart, f.failEnd, f.failMessage)
+    } else if f.failed and inDeclAction(m.tree, m.block, m.target, f.failStart, f.failEnd) {
         out.fail(m.file, f.failStart, f.failEnd, f.failMessage)
     }
     for c in codes {
@@ -142,16 +176,77 @@ fun generateDecls(out: DeclaredFiles, file: Int, on: TypeText, u: MakerUse, extr
         }
         var code = "${c.text}\n"
         if nested {
-            var lines: List<String> = []
-            for l in c.text.split("\n") {
-                lines.add(if l == "" then "" else "    $l")
-            }
-            let own = on.tree.child(on.node, Kind.TYPE_PARAMS)
-            let params = if own >= 0 then on.tree.textOf(own).trim() else ""
-            code = "extend$params ${on.whole()} {\n${lines.join("\n")}\n}\n"
+            code = "extend${typeParams(on.tree, on.node)} ${on.whole()} {\n${codeIndented(c.text, "    ")}\n}\n"
         }
+        // After the line break that ends the file's text.
+        let start = on.tree.text.byteCount + 1 + extra.byteCount + 1
+        let from = "in the code `@${m.name}` generates for `${on.name}`, which `dovy expand` shows"
+        out.places.add(DeclPlace(file, start, start + code.byteCount, on.tree.starts[at], on.tree.ends[at], from))
         extra.append("\n$code")
         out.declared.add(MadeDecl(file, m.name, code, on.name))
+    }
+}
+
+// `problems` with those in a generated declaration said at the annotation
+// that asked for it, since its code is in no file; each once.
+pub fun placedProblems(places: List<DeclPlace>, problems: List<Problem>): List<Problem> {
+    if places.isEmpty {
+        return problems
+    }
+    var out: List<Problem> = []
+    for p in problems {
+        var d = p
+        var moved = false
+        for x in places {
+            if not moved and x.file == p.file and x.start <= p.start and (if p.end < 0 then p.start else p.end) <= x.end {
+                d = Problem(p.file, x.usedStart, x.usedEnd, p.message, if p.help == "" then x.from else p.help)
+                moved = true
+            }
+        }
+        let used = places.any { x -> x.file == d.file and x.usedStart == d.start and x.usedEnd == d.end }
+        if not used or not out.any({ o -> o.file == d.file and o.start == d.start and o.end == d.end and o.message == d.message }) {
+            out.add(d)
+        }
+    }
+    return out
+}
+
+// Every annotation of `files`, when one of `makers` asks for another.
+fun annotationTexts(files: List<Tree>, makers: List<DeclMaker>): List<AnnText> {
+    var out: List<AnnText> = []
+    if not makers.any({ m -> m.block >= 0 and m.tree.textOf(m.block).contains("annotation<") }) {
+        return out
+    }
+    for tree in files {
+        if not tree.text.contains("annotation ") {
+            continue
+        }
+        for decl in tree.nodes(0) {
+            let name = if tree.kinds[decl] == Kind.ANNOTATION_DECL then nameOf(tree, decl) else null
+            if name == null {
+                continue
+            }
+            let m = DeclMaker(0, tree, name)
+            headerParams(m, decl)
+            out.add(AnnText(name, m.params, m.defaults.map { x -> if x >= 0 then makerValue(tree, x, [], []) else null }))
+        }
+    }
+    return out
+}
+
+// Read the parameters of the annotation `decl` with their defaults.
+fun headerParams(m: DeclMaker, decl: Int) {
+    let tree = m.tree
+    let header = tree.child(decl, Kind.HEADER)
+    if header < 0 {
+        return
+    }
+    for f in tree.nodes(header) {
+        if tree.kinds[f] == Kind.FIELD {
+            let p = nameOf(tree, f) ?? continue
+            m.params.add(p)
+            m.defaults.add(initializer(tree, f))
+        }
     }
 }
 
@@ -187,16 +282,7 @@ fun declMakers(files: List<Tree>): List<DeclMaker> {
             }
             let name = nameOf(tree, decl) ?? continue
             let m = DeclMaker(file, tree, name)
-            let header = tree.child(decl, Kind.HEADER)
-            if header >= 0 {
-                for f in tree.nodes(header) {
-                    if tree.kinds[f] == Kind.FIELD {
-                        let p = nameOf(tree, f) ?? continue
-                        m.params.add(p)
-                        m.defaults.add(initializer(tree, f))
-                    }
-                }
-            }
+            headerParams(m, decl)
             let list = tree.child(decl, Kind.LIST_EXPR)
             if list >= 0 {
                 for p in tree.nodes(list) {
@@ -215,16 +301,25 @@ fun declMakers(files: List<Tree>): List<DeclMaker> {
                 }
                 at += 1
             }
-            if fn < 0 or not generatesDecls(tree.textOf(fn)) {
+            if fn < 0 {
                 continue
             }
             let params = tree.child(fn, Kind.PARAM_LIST)
             let first = if params >= 0 then tree.child(params, Kind.PARAM) else -1
+            let of = if first >= 0 then writtenType(tree, first) else -1
+            m.onTrait = of >= 0 and tree.textOf(of) == "TraitDecl"
+            if not m.onTrait and not generatesDecls(tree.textOf(fn)) {
+                continue
+            }
             let target = if first >= 0 then nameOf(tree, first) else null
             let body = tree.child(fn, Kind.FUN_BODY)
             var block = tree.child(fn, Kind.BLOCK)
             if block < 0 and body >= 0 {
                 block = tree.child(body, Kind.BLOCK)
+                // `apply(target: TraitDecl) = target.implement { ... }`.
+                if block < 0 and m.onTrait {
+                    block = body
+                }
             }
             if target != null and block >= 0 {
                 m.target = target

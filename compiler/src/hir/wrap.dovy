@@ -350,6 +350,10 @@ extend Collector {
             block = if fb >= 0 then tree.child(fb, Kind.BLOCK) else -1
         }
         let targetType = if param >= 0 then writtenType(tree, param) else -1
+        // On a trait it has run whole, before anything was declared.
+        if targetType >= 0 and tree.textOf(targetType) == "TraitDecl" {
+            return
+        }
         let ofType = targetType >= 0 and tree.textOf(targetType) == "TypeDecl"
         // What a function's `apply` does besides wrapping, registering or
         // giving a fact reads the function, as that of a type does.

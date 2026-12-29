@@ -348,6 +348,17 @@ internal class GeneratedFiles {
     internal var errorFiles: List<Int> = []
     // What annotations declared beside their types (13.9).
     internal var declared: List<MadeDecl> = []
+    internal var declaredAt: List<DeclPlace> = []
+    internal var warnings: List<Problem> = []
+
+    // Keep in `program` what the annotations declared and what they warn of.
+    internal fun tell(program: Program) {
+        program.declared = declared
+        program.declaredAt = declaredAt
+        for w in warnings {
+            program.warnings.add(w)
+        }
+    }
 }
 
 internal fun withGenerated(files: List<Tree>): GeneratedFiles = withGeneratedFor(files, Schema(), [])
@@ -361,6 +372,8 @@ internal fun withGeneratedFor(written: List<Tree>, schema: Schema, packages: Lis
     // What composed annotations bring that is read from the text.
     let files = withBrought(made.files, packages)
     out.declared = made.declared
+    out.declaredAt = made.places
+    out.warnings = made.warnings
     for e in made.errors {
         out.errors.add(e)
     }

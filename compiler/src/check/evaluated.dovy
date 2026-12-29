@@ -9,7 +9,7 @@
 // after it, as `dovy evaluated` does.
 
 import syntax.Tree
-import hir.{Collected, collected, collectedProject, constraintOn, AnnotationUse, ON_PLACE, placeOf, layerOf, FuncKind, Layout, Problem, SOURCE_CONST}
+import hir.{Collected, collected, collectedProject, constraintOn, AnnotationUse, ON_PLACE, placeOf, layerOf, placedProblems, FuncKind, Layout, Problem, SOURCE_CONST}
 
 // The dump of the bodies of the first of `files` once evaluated, the
 // prelude being the last.
@@ -67,7 +67,7 @@ internal fun dumpChecked(cx: Collected, packages: List<String>, project: Bool, i
         for e in found {
             all.add(Problem(e.file, e.start, e.end, e.message, e.help))
         }
-        incr.errors = problemsInOrder(all)
+        incr.errors = problemsInOrder(placedProblems(cx.program.declaredAt, all))
     }
     let dumper = Dumper(cx.program, ck.names)
     var out = StringBuilder()

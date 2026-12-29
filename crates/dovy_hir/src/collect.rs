@@ -372,6 +372,8 @@ pub(crate) struct Cx {
     pub adt_spans: HashMap<AdtId, (usize, TextRange)>,
     /// Where the name of each trait is, by its number.
     pub trait_spans: Vec<Span>,
+    /// Where the declarations annotations generate are written.
+    pub declared_at: Vec<crate::declared::Place>,
     /// Each `@Builder` type: the builder, the type it builds, and the
     /// position of the latter's name.
     pub builders: Vec<(AdtId, AdtId, TextRange)>,
@@ -2204,13 +2206,13 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         crate::when::without_excluded(files, &crate::when::Build::current(layout.tests.is_some()));
     let files: &[Parse] = kept.as_deref().unwrap_or(files);
     // The types and declarations annotations generate (chapter 13.9).
-    let (made, made_errors, declared) = crate::declared::with_declared(files);
-    let files: &[Parse] = made.as_deref().unwrap_or(files);
+    let made = crate::declared::with_declared(files);
+    let files: &[Parse] = made.files.as_deref().unwrap_or(files);
     // What composed annotations bring that is read from the text.
     let brought = crate::brought::with_brought(files, layout.packages);
     let files: &[Parse] = brought.as_deref().unwrap_or(files);
     let (augmented, mut generated_errors, inherited) = crate::web::with_generated(files);
-    generated_errors.splice(0..0, when_errors.into_iter().chain(made_errors));
+    generated_errors.splice(0..0, when_errors.into_iter().chain(made.problems));
     let files: &[Parse] = augmented.as_deref().unwrap_or(files);
     // `@Differentiable` functions get their derivatives (chapter 27.8).
     let derived = crate::diff::with_derivatives(files);
@@ -2231,7 +2233,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         None => files,
     };
     let mut cx = Cx {
-        hir: Hir { tys, declared, ..Hir::default() },
+        hir: Hir { tys, declared: made.declared, ..Hir::default() },
         incr: Default::default(),
         unproved_lint: None,
         unproved: Vec::new(),
@@ -2297,6 +2299,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         pending_annotations: Vec::new(),
         adt_spans: HashMap::new(),
         trait_spans: Vec::new(),
+        declared_at: made.places,
         builders: Vec::new(),
         repeats_types: false,
         lambda_impls: HashMap::new(),
@@ -2339,6 +2342,9 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
     };
     for (file, range, message) in generated_errors {
         cx.error(file, range, message, None);
+    }
+    for (file, range, message) in made.warnings {
+        cx.hir.warnings.push(crate::Diagnostic { file, range, message, help: None });
     }
     for (file, parse) in prelude_first(files) {
         for e in parse.errors() {
@@ -5556,7 +5562,7 @@ pub(crate) fn property_signature(
 /// have no body (chapter 5.2).
 fn trait_members(cx: &mut Cx, id: TraitId, file: usize, node: &SyntaxNode) {
     let tname = cx.hir.traits[id.0 as usize].name.clone();
-    annotations::note(cx, file, node, Annotated::Trait(id), Target::Type);
+    annotations::note(cx, file, node, Annotated::Trait(id), Target::Trait);
     for m in modifiers(node) {
         cx.not_yet(file, m.text_range(), &format!("a `{}` trait", m.text()));
     }

@@ -13,7 +13,7 @@
 
 import syntax.{Kind, Tree, parse}
 import types.{BOOL, STR}
-import hir.{collected, expansion, Problem, Program, SOURCE_FUN, SOURCE_CONST, SOURCE_CTOR, SOURCE_LAZY, SOURCE_DEFAULT, SOURCE_TEST}
+import hir.{collected, expansion, placedProblems, Problem, Program, SOURCE_FUN, SOURCE_CONST, SOURCE_CTOR, SOURCE_LAZY, SOURCE_DEFAULT, SOURCE_TEST}
 
 // A message of the compiler and the text of the snippet it points at.
 internal value Reported(message: String, at: String)
@@ -220,7 +220,7 @@ fun snippetProblems(files: List<Tree>): (List<Problem>, List<Problem>, Program) 
             mine.add(w)
         }
     }
-    return (errors, mine, cx.program)
+    return (placedProblems(cx.program.declaredAt, errors), mine, cx.program)
 }
 
 // Each problem with the text of `source` it points at, in the order of

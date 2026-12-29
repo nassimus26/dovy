@@ -839,6 +839,7 @@ fn read_use(
     }
     if let Some(targets) = &def.targets
         && !targets.contains(&target)
+        && !(target == Target::Trait && targets.contains(&Target::Type))
         && !type_wrap
     {
         if let Some(v) = via {
