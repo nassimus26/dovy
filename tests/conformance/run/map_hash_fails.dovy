@@ -8,8 +8,6 @@
 class Switch(pub var on: Bool = false)
 
 class Name(pub let text: String, let broken: Switch) : Hash {
-    pub fun equals(other: Name): Bool = text == other.text
-
     pub override fun hash(): Int {
         if broken.on and text == "k7" {
             fail("no hash")
