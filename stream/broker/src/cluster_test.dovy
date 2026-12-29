@@ -9,7 +9,7 @@
 import dovydb.{Database}
 import fs
 import cluster
-import cluster.{Cluster, ClusterConfig, Node}
+import cluster.{Cluster, ClusterConfig, Node, MemberChange}
 import cluster.consensus.{RaftPeer, RaftConfig, Committed}
 import encoding.binary
 import kafka.{Producer, Consumer, Admin, Outgoing, KafkaError}
@@ -1083,4 +1083,19 @@ test "a node that stops hands its groups over, and all of them stopping at once 
     assert done.receive() == 0 and done.receive() == 0
     assert __monotonicNanos() - started < 5s.nanos
     stopAll(r)
+
+test "a node that starts again is neither missing nor lost" {
+    let w = MemberWatch()
+    let one = Node("a", "h", 1, streamLabels(1))
+    let before = Node("b", "h", 2, streamLabels(2))
+    let after = Node("c", "h", 2, streamLabels(2))
+    w.start([one, before])
+    assert w.changes([one], 0, 10).isEmpty
+    assert w.missingNodes() == [2]
+    assert w.changes([one, after], 5, 10) == [MemberChange.Joined(after)]
+    assert w.missingNodes().isEmpty
+    assert w.changes([one, after], 100, 10).isEmpty
+    // One that stays away is lost after the grace.
+    assert w.changes([one], 101, 10).isEmpty
+    assert w.changes([one], 120, 10) == [MemberChange.Lost(after)]
 }
