@@ -864,3 +864,41 @@ test "a snapshot's batches are not taken for deleted because a replica lacks the
 }
 
 internal fun partOf(r: Ring, i: Int): Partition = r.servers[i].broker.topics.get("gap")?.partitions?.first ?? fail("the partition")
+
+test "a replica that moves keeps the records in tiered storage readable" {
+    let store = ".dovy-build/stream-moved-tier-${__wallNanos()}"
+    _ = fs.createDir(store, parents = true)
+    // Every snapshot lists its batches, and no local copy goes by itself.
+    let r = ring("moved-tier", options = StreamOptions(retentionCheck = 1h, cleanerBackoff = 1h, tier = TierStore.directory(store), snapshotEvery = 5, snapshotMaxBytes = 0, defaultReplicas = 1, reassignAfter = 600s))
+    var configs: Map<String, String> = Map()
+    configs["remote.storage.enable"] = "true"
+    configs["segment.bytes"] = "4096"
+    let admin = mustOk(Admin.open(base(r)))
+    mustOk(admin.createTopic("moved", 1, configs = configs))
+    admin.close()
+    assert soon({ r.servers.any({ it.leads("moved", 0) }) })
+    let from = r.servers[0].replicas("moved", 0)[0]
+    let to = from % 3 + 1
+    var settings = base(r)
+    settings["linger.ms"] = "0"
+    settings["batch.num.messages"] = "25"
+    let producer = mustOk(Producer.open(settings))
+    var out = List<Outgoing>()
+    for i in 0..<300 {
+        out.add(Outgoing("moved", "rec $i".bytes(), partition = 0))
+    }
+    assert mustOk(producer.sendAll(out)).count == 300
+    assert r.servers[from - 1].tierNow().uploaded > 0
+    for i in 300..<310 {
+        _ = mustOk(producer.send("moved", "rec $i", partition = 0))
+    }
+    producer.close()
+    assert r.servers[from - 1].moveReplica("moved", 0, from, to).ok() == true
+    assert soon({ r.servers[to - 1].leads("moved", 0) })
+    let p = r.servers[to - 1].broker.topics.get("moved")?.partitions?.first ?? fail("the partition")
+    assert p.logStart == 0 and p.logEnd == 310
+    // Its local batches begin after the ones in the store.
+    assert p.localStart > 0
+    assert consumeAll(r, "moved-readers", "moved", 310) == 310
+    stopAll(r)
+}
