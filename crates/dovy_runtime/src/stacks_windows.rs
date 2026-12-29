@@ -110,13 +110,16 @@ impl Registers {
         Registers { pc: 0, sp: 0, high: 0, general: [0; 31] }
     }
 
-    /// Those that `fiber::arch::switch` pushed at `sp`, as it returns.
-    ///
-    /// # Safety
-    /// `sp` is what a fiber that is parked saved; its stack can be read.
-    pub unsafe fn parked(sp: usize) -> Registers {
-        // SAFETY: guaranteed by the caller.
-        let word = |i: usize| unsafe { (sp as *const usize).add(i).read_volatile() };
+    /// Those that `fiber::arch::switch` pushed at `sp`, as it returns. None
+    /// when they are not there any more: the fiber may have gone on, and its
+    /// stack may have ended with it.
+    pub fn parked(sp: usize) -> Option<Registers> {
+        let mut words = [0usize; 32];
+        // SAFETY: `words` is as long as said.
+        if !unsafe { crate::diag::copy_from(sp, words.as_mut_ptr().cast(), core::mem::size_of_val(&words)) } {
+            return None;
+        }
+        let word = |i: usize| words[i];
         let mut r = Registers::new();
         #[cfg(target_arch = "x86_64")]
         {
@@ -136,7 +139,7 @@ impl Registers {
             (r.pc, r.sp) = (word(11), sp + 24 * 8);
         }
         r.high = word(22);
-        r
+        Some(r)
     }
 
     /// Whether the stack pointer is in a stack that ends at `high`.
@@ -247,19 +250,18 @@ const COPIED: usize = 256 * 1024;
 static mut COPY: *mut u8 = null_mut();
 
 /// Copy the stack that ends at `r.high`, as much of it as there is room for;
-/// how much, 0 without memory for it.
-///
-/// # Safety
-/// The words from `r.sp` to `r.high` can be read.
-pub(crate) unsafe fn copy(r: &Registers) -> usize {
+/// how much, 0 without memory for it. A thread may stand in the middle of a
+/// switch, with the stack pointer of one fiber and the end of another's
+/// stack, and one that was parked may run on and end: what is not one piece
+/// of memory that can be read is no stack.
+pub(crate) fn copy(r: &Registers) -> usize {
     // SAFETY: only the diagnostics thread uses the copy.
     unsafe {
         if COPY.is_null() || !r.fits() {
             return 0;
         }
         let n = (r.high - r.sp).min(COPIED);
-        core::ptr::copy_nonoverlapping(r.sp as *const u8, COPY, n);
-        n
+        if crate::diag::copy_from(r.sp, COPY, n) { n } else { 0 }
     }
 }
 

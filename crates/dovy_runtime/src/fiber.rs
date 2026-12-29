@@ -6729,8 +6729,7 @@ fn take_look(w: &Worker, thread: usize) -> bool {
     use crate::stacks_windows::{Stopped, copied_frames, copy};
     let Some((stopped, mut r)) = Stopped::thread(thread) else { return false };
     let fiber = stopped_fiber(w, &mut r);
-    // SAFETY: the thread stands, and its stack stays.
-    let n = unsafe { copy(&r) };
+    let n = copy(&r);
     drop(stopped);
     let mut pcs = [0; crate::diag::DEPTH];
     // As a return address is, one past the instruction it stands for.
@@ -7005,7 +7004,7 @@ unsafe fn stands_at(p: *mut Fiber) -> Option<crate::stacks_windows::Registers> {
         }
         if off_cpu(p).load(Ordering::Acquire) {
             let sp = (&raw const (*p).sp).read_volatile() as usize;
-            return (sp != 0).then(|| Registers::parked(sp));
+            return if sp != 0 { Registers::parked(sp) } else { None };
         }
         let w = (&raw const (*p).worker).read_volatile();
         if w.is_null() || (&raw const (*w).current).read_volatile() != p {

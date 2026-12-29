@@ -58,6 +58,7 @@ unsafe extern "system" {
         used: *mut i32,
     ) -> c_int;
     fn GetCurrentProcessId() -> u32;
+    fn ReadProcessMemory(process: Handle, at: usize, to: *mut u8, n: usize, read: *mut usize) -> i32;
     fn VirtualQuery(at: usize, to: *mut Region, len: usize) -> usize;
     fn SetHandleInformation(h: usize, mask: u32, flags: u32) -> i32;
     fn CreateThread(
@@ -427,21 +428,41 @@ pub fn send(s: Client, bytes: &[u8]) -> bool {
     true
 }
 
-/// The word at `a`, or none where there is no memory that may be read. A
-/// guard page is not: a look at it would take the guard away.
-pub fn word_at(a: usize) -> Option<usize> {
+/// The end of the memory around `a` that may be read, 0 where none may. A
+/// guard page may not: a look at it would take the guard away.
+pub fn readable(a: usize) -> usize {
     const COMMITTED: u32 = 0x1000;
     /// PAGE_NOACCESS, PAGE_EXECUTE and PAGE_GUARD.
     const CLOSED: u32 = 0x01 | 0x10 | 0x100;
     let mut r =
         Region { base: 0, allocation: 0, made_as: 0, partition: 0, size: 0, state: 0, protect: 0, kind: 0, rest: 0 };
-    // SAFETY: `r` is writable and as long as said; the word is on a page that
-    // may be read, which nothing that is asked about here gives back.
-    unsafe {
-        let n = VirtualQuery(a, &mut r, core::mem::size_of::<Region>());
-        let open = n != 0 && r.state == COMMITTED && r.protect != 0 && r.protect & CLOSED == 0;
-        open.then(|| (a as *const usize).read_volatile())
-    }
+    // SAFETY: `r` is writable and as long as said.
+    let n = unsafe { VirtualQuery(a, &mut r, core::mem::size_of::<Region>()) };
+    let open = n != 0 && r.state == COMMITTED && r.protect != 0 && r.protect & CLOSED == 0;
+    if open { r.base + r.size } else { 0 }
+}
+
+/// The word at `a`, or none where there is no memory that may be read.
+pub fn word_at(a: usize) -> Option<usize> {
+    // SAFETY: the word is on a page that may be read, which nothing that is
+    // asked about here gives back.
+    (readable(a) != 0).then(|| unsafe { (a as *const usize).read_volatile() })
+}
+
+/// Copy the `n` bytes at `from`, which may go away meanwhile, to `to`;
+/// whether they were all there.
+///
+/// # Safety
+/// `to` is writable for `n` bytes.
+pub unsafe fn copy_from(from: usize, to: *mut u8, n: usize) -> bool {
+    let mut read = 0;
+    let end = readable(from);
+    // SAFETY: the system looks at each page itself, and `to` is as asked. The
+    // pseudo handle -1 is this process.
+    end != 0
+        && end - from >= n
+        && unsafe { ReadProcessMemory(usize::MAX as Handle, from, to, n, &mut read) } != 0
+        && read == n
 }
 
 /// The function of a library of the system or of C that holds `pc`: the last
