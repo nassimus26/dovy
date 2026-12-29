@@ -39,6 +39,7 @@
 
 import fs
 import os
+import runtime
 import net.tls.{TlsServerConfig}
 import cluster
 import cluster.{ClusterConfig}
@@ -157,7 +158,7 @@ fun main(args: List<String>): Result<Unit> {
                 return Ok(())
             }
             "--version" -> {
-                print("dovy-db 0.1.0")
+                print("dovy-db ${runtime.stats().build.version}")
                 return Ok(())
             }
             else -> return Err(UsageError("unknown option: $a\n${usage()}"))

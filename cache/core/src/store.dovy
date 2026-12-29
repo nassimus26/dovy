@@ -8,12 +8,14 @@
 // watched keys, the scripts loaded, the configuration and the counts
 // `INFO` shows.
 
+import runtime
 import sync.{Atomic}
 import dovylua.{sha1Hex}
 
 // The version this server reports to clients that check Redis's.
 pub const REDIS_VERSION: String = "7.4.0"
-pub const DOVY_CACHE_VERSION: String = "0.1.0"
+// Dovy-Cache is released with the version of Dovy it is built with.
+pub lazy let DOVY_CACHE_VERSION: String = runtime.stats().build.version
 
 // A connection that tracks the keys it reads, for its client-side cache
 // (CLIENT TRACKING): in BCAST mode it hears of every change to a key
@@ -192,6 +194,8 @@ pub shared class Store(databases: Int = 16) {
     var connections = 0
     var connected = 0
     var blockedClients = 0
+    // Read here: `INFO` runs under the store's lock.
+    let release: String = DOVY_CACHE_VERSION
     var inCluster = false
     // Keyspace notifications: the classes asked for, whether this node
     // stays quiet (a cluster replica applying its leader's entries), and
@@ -1444,7 +1448,7 @@ pub shared class Store(databases: Int = 16) {
                 else -> Reply.Array([])
             }
         }
-        "lolwut" -> Reply.Verbatim("txt", "Dovy-Cache ver. $DOVY_CACHE_VERSION, answering as Redis ver. 7.4.0\n")
+        "lolwut" -> Reply.Verbatim("txt", "Dovy-Cache ver. $release, answering as Redis ver. 7.4.0\n")
         // Replication is a cluster's Raft groups, never REPLICAOF: a node
         // is always a master to the protocol.
         "role" -> {
@@ -2033,7 +2037,7 @@ pub shared class Store(databases: Int = 16) {
             }
         }
         let uptime = (now - started) / 1000
-        section("server", "redis_version:$REDIS_VERSION\r\ndovy_cache_version:$DOVY_CACHE_VERSION\r\nredis_mode:standalone\r\narch_bits:64\r\nprocess_id:0\r\ntcp_port:${config["port"] ?? "6379"}\r\nuptime_in_seconds:$uptime\r\nuptime_in_days:${uptime / 86400}\r\nhz:10\r\nexecutable:dovy-cache\r\n")
+        section("server", "redis_version:$REDIS_VERSION\r\ndovy_cache_version:$release\r\nredis_mode:standalone\r\narch_bits:64\r\nprocess_id:0\r\ntcp_port:${config["port"] ?? "6379"}\r\nuptime_in_seconds:$uptime\r\nuptime_in_days:${uptime / 86400}\r\nhz:10\r\nexecutable:dovy-cache\r\n")
         section("clients", "connected_clients:$connected\r\nblocked_clients:$blockedClients\r\ntotal_blocking_keys:${blockingKeys.count}\r\ntotal_blocking_keys_on_nokey:${blockingKeysOnNoKey()}\r\nmaxclients:10000\r\n")
         let used = memory
         section("memory", "used_memory:$used\r\nused_memory_human:${used / 1024}K\r\nused_memory_dataset:$used\r\nmaxmemory:$maxMemory\r\nmaxmemory_policy:${config["maxmemory-policy"] ?? "noeviction"}\r\nmem_allocator:dovy\r\n")
