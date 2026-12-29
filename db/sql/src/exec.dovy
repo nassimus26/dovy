@@ -969,6 +969,8 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
     internal var opened = 0
     // Whether `runOpen` runs a statement, and what it found.
     internal var running = false
+    // The transaction of a statement alone, which a failure rolls back.
+    internal var single: (any StoreTxn)? = null
     internal var actingBefore: Standing? = null
     internal var everythingBefore = false
     internal var openedBefore = 0
@@ -1020,13 +1022,19 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
 
     // Whether commits wait for the disk: `synchronous_commit` is not off. When
     // it is, a crash may lose the last commits, never part of one.
-    internal get waitsForDisk: Bool = not ["off", "false", "no", "0"].contains((parameters["synchronous_commit"] ?? "on").lower())
+    internal get waitsForDisk: Bool {
+        let asked = parameters["synchronous_commit"] ?? return true
+        return not ["off", "false", "no", "0"].contains(asked.lower())
+    }
 
     // A failure inside it leaves unknown what the store kept, so nothing is
     // undone after it.
-    internal fun committed(t: any StoreTxn): Result<Int, DbError> = match catchFailure({ if waitsForDisk { t.txnCommit() } else { t.txnCommitWithoutSync() } }) {
-        Ok(r) -> r
-        Err(e) -> Err(DbError(DbErrorKind.Closed, "${ofFailure(e).message}: the commit may have been kept or not", "08007"))
+    internal fun committed(t: any StoreTxn): Result<Int, DbError> {
+        let waits = waitsForDisk
+        return match catchFailure({ if waits { t.txnCommit() } else { t.txnCommitWithoutSync() } }) {
+            Ok(r) -> r
+            Err(e) -> Err(DbError(DbErrorKind.Closed, "${ofFailure(e).message}: the commit may have been kept or not", "08007"))
+        }
     }
 
     // A transaction whose statements wait for a lock as long as
@@ -1101,6 +1109,8 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
         cascading = Set()
         cascades = 0
         cascadesLeft = []
+        single?.txnRollback()
+        single = null
         abortBlock()
     }
 
@@ -1451,7 +1461,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                 return Err(ABORTED)
             }
             fresh = false
-            let r = self.guarded({ inTxn(open, statement, params) })
+            let r = inTxn(open, statement, params)
             if r.ok() == null {
                 failed = true
             }
@@ -1488,15 +1498,17 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
             tries += 1
             let t = begun(isolation)
             endDeferred()
-            var r = self.guarded({ inTxn(t, statement, params) })
+            single = t
+            var r = inTxn(t, statement, params)
             if r.ok() != null {
-                match self.guarded({ settle(t) }) {
+                match settle(t) {
                     Ok(_) -> {}
                     Err(e) -> {
                         r = Err(e)
                     }
                 }
             }
+            single = null
             let failure = match r {
                 Ok(rs) -> match committed(t) {
                     Ok(_) -> return Ok(rs)
