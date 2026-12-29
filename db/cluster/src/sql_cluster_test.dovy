@@ -589,7 +589,7 @@ test "numbers a table generates, inserted at once from every node, are never ref
 }
 
 @Timeout(120s)
-test "a sequence that reached the largest number says so, and the node goes on" {
+test "a sequence that reached the largest number says so on every node, and the nodes go on" {
     let r = ring("seq-end")
     let a = Session(r.dbs[0])
     ok(a, "create sequence s start 9223372036854775806")

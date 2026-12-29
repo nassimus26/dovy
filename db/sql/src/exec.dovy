@@ -80,8 +80,17 @@ pub shared class Schema() {
         if n.of != want.of or n.count < want.count or want.safe and not n.safe {
             return null
         }
-        numbers[name] = n.after(want.count)
+        keepNumbers(name, n.after(want.count))
         return n.next
+    }
+
+    // Keep `n` for `name`, or nothing when no value is left of it.
+    internal fun keepNumbers(name: String, n: Numbers) {
+        if n.count > 0 {
+            numbers[name] = n
+        } else {
+            numbers.remove(name)
+        }
     }
 
     // How many values the caller, the one that takes more, asks for: twice
@@ -105,7 +114,7 @@ pub shared class Schema() {
         if n == null {
             return false
         }
-        numbers[name] = n
+        keepNumbers(name, n)
         let first = not givesBack
         givesBack = true
         return first
@@ -3685,7 +3694,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
         let of = (lift(catalog.find(t, name))?)?.definition ?? Bytes.empty()
         let first = taken(name, Numbers(start, step, count, of, alone and waitsForDisk))?
         if first != null {
-            ahead[name] = Numbers(first + step, step, count - 1, of)
+            ahead[name] = Numbers(first, step, count, of).after(1)
             currvals[name] = first
             return Ok(first)
         }
@@ -3695,11 +3704,8 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
         let raw = lift(t.kvGet(key))?
         var next = start
         if raw != null {
-            let last = (raw.decodeUtf8() ?? "").toInt() ?? (start - step)
-            next = last.checkedAdd(step) ?? {
-                let end = if step > 0 { "maximum" } else { "minimum" }
-                return Err(SqlError("nextval: reached $end value of sequence \"$name\" ($last)", "2200H"))
-            }
+            let last = (raw.decodeUtf8() ?? "").toInt()
+            next = if last == null { start } else { last.checkedAdd(step) ?? return lift(Err(atItsEnd(name))) }
         }
         lift(t.kvPut(key, "$next".bytes()))?
         currvals[name] = next
@@ -3739,32 +3745,42 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                     return Err(ofFailure(e))
                 }
             }
-            let at = first.ok() ?? null
-            if schema.hasAsked(name, if at == null { null } else { Numbers(at, want.step, count, want.of, want.safe or db.oneDatabase() == null).after(want.count) }) {
+            let got = match first {
+                Ok(n)  -> n
+                Err(e) -> {
+                    _ = schema.hasAsked(name, null)
+                    return Err(e)
+                }
+            }
+            if schema.hasAsked(name, got?.after(want.count)) {
                 let mine = schema
                 db.atClose { giveBack(it, mine) }
             }
-            return first
+            return Ok(got?.next)
         }
         return Ok(null)
     }
 
-    internal fun numbersFrom(name: String, want: Numbers, count: Int): Result<Int?, SqlError> {
+    // `count` more values of the sequence `name`, or as many as are left of
+    // it when those are enough for `want`.
+    internal fun numbersFrom(name: String, want: Numbers, count: Int): Result<Numbers?, SqlError> {
         let key = "N/$name".bytes()
-        let out = Found<Int?>(null)
+        let out = Found<Numbers?>(null)
+        // One database answers before its log is on disk, unless asked to wait.
+        let onDisk = want.safe or db.oneDatabase() == null
         lift(db.runStep({ kv ->
             out.set(null)
             // The sequence this transaction reads must be the one there is.
             if kv.kvTryLock(key)? and definitionIn(kv, name)? == want.of {
-                let raw = kv.kvGet(key)?
-                let before = want.next - want.step
-                let last = if raw == null { before } else { (raw.decodeUtf8() ?? "").toInt() ?? before }
-                if (f64(last) + f64(want.step) * f64(count)).abs() > 9.2e18 {
-                    // The last ones are taken one at a time, by `nextval`.
-                    return Ok(Unit)
+                let last = ((kv.kvGet(key)?)?.decodeUtf8() ?? "").toInt()
+                let first = (if last == null { want.next } else { last.checkedAdd(want.step) }) ?? return Err(atItsEnd(name))
+                let left = min(count - 1, stepsAfter(first, want.step)) + 1
+                if left < want.count {
+                    return Err(atItsEnd(name))
                 }
-                kv.kvPut(key, "${last + want.step * count}".bytes())?
-                out.set(last + want.step)
+                let more = Numbers(first, want.step, left, want.of, onDisk)
+                kv.kvPut(key, "${more.last}".bytes())?
+                out.set(more)
             }
             Ok(Unit)
         }, want.safe))?
@@ -4721,18 +4737,34 @@ internal value NamedRows(rows: List<Row>)
 // `count` values of a sequence from `next` on, under its definition `of`;
 // `safe` when it is on disk that they are taken.
 internal value Numbers(next: Int, step: Int, count: Int, of: Bytes, safe: Bool = false) {
-    internal fun after(n: Int): Numbers = Numbers(next + step * n, step, count - n, of, safe)
+    // What is left once `n` of them are given.
+    internal fun after(n: Int): Numbers = Numbers(if n < count { next + step * n } else { next }, step, count - n, of, safe)
 
+    // Only while one is left.
     internal get last: Int = next + step * (count - 1)
 }
+
+// How many steps of `step` an `Int` has room for after `from`, or fewer when
+// they are more than anyone asks for at once.
+internal fun stepsAfter(from: Int, step: Int): Int {
+    if step >= 0 {
+        let room = 9223372036854775807.checkedSub(from) ?? 9223372036854775807
+        return room / max(step, 1)
+    }
+    let room = (-9223372036854775807 - 1).checkedSub(from) ?? -9223372036854775807
+    return max(room, -9223372036854775807) / step
+}
+
+internal fun atItsEnd(name: String): DbError = DbError(DbErrorKind.Schema, "nextval: \"$name\" has reached its last value", "2200H")
 
 // Give the values nobody got back to `db`, which closes.
 internal fun giveBack(db: any Store, schema: Schema) {
     for (name, n) in schema.takeAll() {
         _ = db.runStep({ kv ->
             let key = "N/$name".bytes()
-            if n.count > 0 and definitionIn(kv, name)? == n.of and kv.kvGet(key)? == "${n.last}".bytes() {
-                kv.kvPut(key, "${n.next - n.step}".bytes())?
+            let before = n.next.checkedSub(n.step) ?? return Ok(Unit)
+            if definitionIn(kv, name)? == n.of and kv.kvGet(key)? == "${n.last}".bytes() {
+                kv.kvPut(key, "$before".bytes())?
             }
             Ok(Unit)
         })

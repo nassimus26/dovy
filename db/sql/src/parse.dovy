@@ -1944,8 +1944,8 @@ internal fun signedInt(p: Parser): Result<Int, SqlError> {
     let negative = p.eatSym("-")
     return match p.next() {
         Tok.Num(n) -> {
-            let v = n.toInt() ?? return Err(SqlError("syntax error: expected an integer at $n"))
-            Ok(if negative { -v } else { v })
+            let v = (if negative { "-$n" } else { n }).toInt() ?? return Err(SqlError("syntax error: expected an integer at $n"))
+            Ok(v)
         }
         else -> Err(SqlError("syntax error: expected an integer"))
     }
