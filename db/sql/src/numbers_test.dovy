@@ -110,3 +110,31 @@ test "a value a condition reckons finds the row by its key" {
     assert q(s, "select count(*) from t where now() = now()") == ["2"]
     db.close()
 }
+
+test "every number up to the largest and the smallest one is given, then the sequence is at its end" {
+    let db = open("numbers-ends")
+    let s = Session(db)
+    ok(s, "create sequence up start 9223372036854775806")
+    assert q(s, "select nextval('up')") == ["9223372036854775806"]
+    assert q(s, "select nextval('up')") == ["9223372036854775807"]
+    assert code(s, "select nextval('up')") == "2200H"
+    ok(s, "create sequence down start with -9223372036854775806 increment by -1")
+    assert q(s, "select nextval('down')") == ["-9223372036854775806"]
+    assert q(s, "select nextval('down')") == ["-9223372036854775807"]
+    assert q(s, "select nextval('down')") == ["-9223372036854775808"]
+    assert code(s, "select nextval('down')") == "2200H"
+    ok(s, "create sequence low start with -9223372036854775808")
+    assert q(s, "select nextval('low')") == ["-9223372036854775808"]
+    assert q(s, "select nextval('low')") == ["-9223372036854775807"]
+    // More rows than numbers left: no row, and the numbers are still there.
+    ok(s, "create table t (id bigserial primary key, v text)")
+    ok(s, "select setval('t_id_seq', 9223372036854775805)")
+    assert code(s, "insert into t (v) values ('a'), ('b'), ('c')") == "2200H"
+    assert q(s, "insert into t (v) values ('a'), ('b') returning id") == ["9223372036854775806", "9223372036854775807"]
+    assert code(s, "insert into t (v) values ('c')") == "2200H"
+    assert q(s, "select count(*) from t") == ["2"]
+    assert stepsAfter(0, -1) == 9223372036854775807
+    assert stepsAfter(-5, 9223372036854775807) == 1
+    assert stepsAfter(9223372036854775804, 2) == 1
+    db.close()
+}
