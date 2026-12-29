@@ -1,0 +1,311 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `insert into t values ($1, ...)` of one row, alone or with `on conflict`,
+// into a table whose rows need no more than their one key: what the table
+// asks for is worked out once and kept with the prepared statement, and the
+// row is looked up, written and committed in one step of the engine. The
+// locks are those the ordinary way takes. Whatever does not fit, a row that
+// another transaction holds among it, goes the ordinary way.
+
+import dovydb.*
+
+// Where a column's new value comes from in `do update set`.
+internal enum Source {
+    // The row that was proposed (`excluded.c`).
+    Proposed(column: Int)
+    // A constant or a parameter.
+    Given(value: Expr)
+    // `t.c + n` of an integer column.
+    Added(column: Int, by: Expr, sign: Int)
+}
+
+internal class WritePlan(
+    internal let table: Table,
+    internal let checked: Checked,
+    internal let key: UniqueKey,
+    // The columns of the key, and of the ones a row must fill.
+    internal let keyed: List<Int>,
+    internal let filled: List<Int>,
+    // The columns the values are for, in the order given.
+    internal let positions: List<Int>,
+    internal let values: List<Expr>,
+    // `on conflict`: null without it, empty for `do nothing`.
+    internal let sets: List<(Int, Source)>?,
+)
+
+// A change of a column, with its value.
+internal value Change1(
+    internal column: Int,
+    internal from: Int,
+    internal value: Datum,
+    internal add: Int,
+)
+
+extend Session {
+    // The answer of an `insert` in a transaction of its own done in one
+    // step, null when it is left to the ordinary way.
+    internal fun writeByKey(
+        ready: Ready,
+        insert: Statement,
+        params: List<Datum>,
+    ): Result<ResultSet, SqlError>? {
+        if txn != null or isolation != Isolation.ReadCommitted or not pending.isEmpty or db.oneDatabase() == null {
+            return null
+        }
+        let t = begun(Isolation.ReadCommitted)
+        let r = self.writeKeyed(t, ready, insert, params)
+        // The step committed by itself: only the locks are left to end.
+        t.txnRollback()
+        return r
+    }
+
+    fun writeKeyed(
+        t: any StoreTxn,
+        ready: Ready,
+        insert: Statement,
+        params: List<Datum>,
+    ): Result<ResultSet, SqlError>? {
+        let before = t.kvCatalog() ?? return null
+        if before.at != ready.at or ready.role != roleNow {
+            let made = self.writePlan(t, insert).ok() ?? null
+            let needed = if made?.sets == null { INSERT } else { INSERT | UPDATE | SELECT }
+            ready.writePlan = if made != null and mayKeep(t, made.checked.table, needed) { made } else { null }
+            ready.at = before.at
+            ready.role = roleNow
+        }
+        let p = ready.writePlan ?? return null
+        let table = p.table
+        var row = table.columns.map({ Datum.Null })
+        for (i, e) in p.values.indexed() {
+            let v = givenIn(e, params) ?? return null
+            let at = p.positions[i]
+            // An error is left to the ordinary way, which gives it.
+            row[at] = coerce(table.columns[at], v).ok() ?? return null
+        }
+        if p.filled.any({ row[it].isNull }) {
+            return null
+        }
+        var changes = List<Change1>()
+        for (column, from) in p.sets ?? [] {
+            changes.add(
+                match from {
+                    Source.Proposed(c)       -> Change1(column, -1, row[c], 0)
+                    Source.Given(e)          -> Change1(
+                        column,
+                        -1,
+                        coerce(
+                            table.columns[column],
+                            givenIn(e, params) ?? return null,
+                        ).ok() ?? return null,
+                        0,
+                    )
+                    Source.Added(c, e, sign) -> match givenIn(e, params) ?? return null {
+                        // Small enough that a sum with any count is no surprise.
+                        Datum.I(n) -> if n > -SMALL and n < SMALL { Change1(
+                            column,
+                            c,
+                            Datum.Null,
+                            sign * n,
+                        ) } else { return null }
+                        else       -> return null
+                    }
+                },
+            )
+        }
+        for c in changes {
+            if c.from < 0 and c.value.isNull and p.filled.contains(c.column) {
+                return null
+            }
+        }
+        let key = p.checked.entryOf(p.key, pick(row, p.keyed)) ?? return null
+        match t.txnLockTable(p.checked.table, TableLock.RowExclusive, LockWait.Block, null) {
+            Ok(_)  -> {}
+            Err(e) -> return Err(sqlErr(e))
+        }
+        match t.txnLockRow("", key.lock, RowLock.Update, LockWait.Block, null) {
+            Ok(_)  -> {}
+            Err(e) -> return Err(sqlErr(e))
+        }
+        // The locks may have waited for a change of the table.
+        if t.kvCatalog()?.at != ready.at {
+            return null
+        }
+        let proposed = row
+        let asked = changes
+        let onConflict = p.sets != null
+        // How many rows were written; -1 when it is left to the ordinary way.
+        let out = Found<Int>(-1)
+        let done = t.txnStep(
+            { kv ->
+                out.set(upsert(kv, table, key, proposed, asked, onConflict)?)
+                Ok(Unit)
+            },
+            waitsForDisk,
+        )
+        match done {
+            Ok(ran) -> {
+                let n = out.get()
+                return if ran and n >= 0 { Ok(ResultSet([], [], [], "INSERT 0 $n")) } else { null }
+            }
+            Err(e)  -> return Err(sqlErr(e))
+        }
+    }
+
+    // How `insert` is done in one step, null when it asks for more.
+    fun writePlan(t: any StoreTxn, insert: Statement): Result<WritePlan?, SqlError> {
+        let (name, columns, rows, conflict, returning) = match insert {
+            Statement.Insert(n, c, r, o, back) -> (n, c, r, o, back)
+            else                               -> return Ok(null)
+        }
+        if rows.count != 1 or not returning.isEmpty or t.kvNode() != 0 or not rows[0].all(
+            { isValue(it) },
+        ) {
+            return Ok(null)
+        }
+        let entry = lift(catalog.find(t, name))? ?? return Ok(null)
+        if entry.model != "table" {
+            return Ok(null)
+        }
+        writable(t, name)?
+        let table = tableNamed(t, name)?
+        let checked = checkedFor(t, name, table)? ?? return Ok(null)
+        if table.storage != Storage.Rows or checked.keys.count != 1 or not checked.blind.isEmpty or not checked.checks.isEmpty or not checked.fks.isEmpty or not checked.generated.isEmpty or table.columns.any({ it.sealing != Sealing.Plain or checked.declared(it.name) != null }) {
+            return Ok(null)
+        }
+        let (indexes, others) = self.allIndexes(t, name, true)?
+        if not indexes.isEmpty or not others.isEmpty or not (referencing(t, name)?).isEmpty {
+            return Ok(null)
+        }
+        var positions = List<Int>()
+        if columns.isEmpty {
+            for i in 0..<table.columns.count {
+                positions.add(i)
+            }
+        }
+        for c in columns {
+            let at = columnAt(table.columns, c)
+            if at < 0 or positions.contains(at) {
+                return Ok(null)
+            }
+            positions.add(at)
+        }
+        if positions.count != rows[0].count or positions.any({ checked.always.contains(it) }) or checked.defaults.any({ not positions.contains(it.0) }) {
+            return Ok(null)
+        }
+        let (key, keyed) = checked.keys[0]
+        var filled = checked.notNull
+        for c in keyed {
+            if not filled.contains(c) {
+                filled.add(c)
+            }
+        }
+        var sets: List<(Int, Source)>? = null
+        if conflict != null {
+            if conflict.filter != null or not conflict.columns.isEmpty and not sameNames(conflict.columns, key.columns) or conflict.columns.isEmpty and conflict.sets != null {
+                return Ok(null)
+            }
+            var made = List<(Int, Source)>()
+            for (c, e) in conflict.sets ?? [] {
+                let at = columnAt(table.columns, c)
+                if at < 0 or keyed.contains(at) or made.any({ it.0 == at }) {
+                    return Ok(null)
+                }
+                made.add((at, sourceOf(e, name, table, at) ?? return Ok(null)))
+            }
+            sets = made
+        }
+        return Ok(WritePlan(table, checked, key, keyed, filled, positions, rows[0], sets))
+    }
+}
+
+// The most that `do update set n = t.n + $1` adds in a step.
+const SMALL = 1_000_000_000
+
+// `e` as the new value of the column at `at`, null when it is more.
+fun sourceOf(e: Expr, name: String, table: Table, at: Int): Source? {
+    match e {
+        Expr.Lit(_) | Expr.Param(_) -> return Source.Given(e)
+        Expr.Col(from, c)           -> {
+            let i = columnAt(table.columns, c)
+            if from != "excluded" or i < 0 or table.columns[i].type != table.columns[at].type {
+                return null
+            }
+            return Source.Proposed(i)
+        }
+        Expr.Op(op, args)           -> {
+            if op != "+" and op != "-" or args.count != 2 or not isValue(args[1]) or table.columns[at].type != ColumnType.Integer {
+                return null
+            }
+            return match args[0] {
+                Expr.Col(from, c) -> {
+                    let i = columnAt(table.columns, c)
+                    if from != name or i < 0 or table.columns[i].type != ColumnType.Integer {
+                        return null
+                    }
+                    Source.Added(i, args[1], if op == "+" { 1 } else { -1 })
+                }
+                else              -> null
+            }
+        }
+        else                        -> return null
+    }
+}
+
+// The value of a constant or a parameter, null when there is none.
+fun givenIn(e: Expr, params: List<Datum>): Datum? = match e {
+    Expr.Lit(v)   -> v
+    Expr.Param(n) -> if n >= 1 and n <= params.count { params[n - 1] } else { null }
+    else          -> null
+}
+
+// Write `row`, whose unique key is `key`, or change the row that holds the
+// key: how many rows were written, -1 when it must be done the ordinary way.
+fun upsert(
+    kv: any Kv,
+    table: Table,
+    key: Place,
+    row: List<Datum>,
+    changes: List<Change1>,
+    onConflict: Bool,
+): Result<Int, DbError> {
+    let at = kv.kvGet(key.key)?
+    if at == null {
+        let w = table.writer(kv, row)?
+        let id = table.insertWith(w, row, held = true)?
+        if not key.isRow {
+            w.kvPutNew(key.key, beKey(id))?
+        }
+        return Ok(1)
+    }
+    if not onConflict {
+        return Ok(-1)
+    }
+    if changes.isEmpty {
+        return Ok(0)
+    }
+    let id = key.holder(at)
+    if not kv.kvHoldRow("t:${table.name}", beKey(id))? or not kv.kvHoldRow("", table.rowKey(id))? {
+        return Err(DbError(DbErrorKind.Locked, "a transaction holds the row"))
+    }
+    let current = if key.isRow { table.storedRow(kv, at)? } else { table.get(kv, id)? ?? return Ok(-1) }
+    var next = current
+    for c in changes {
+        if c.from < 0 {
+            next[c.column] = c.value
+            continue
+        }
+        next[c.column] = match current[c.from] {
+            Datum.I(n) -> if n > -SMALL * SMALL and n < SMALL * SMALL { Datum.I(n + c.add) } else { return Ok(-1) }
+            else       -> return Ok(-1)
+        }
+    }
+    let w = table.writer(kv, next)?
+    if table.updateWith(w, id, next)? == null {
+        return Ok(-1)
+    }
+    if not key.isRow {
+        w.kvPut(key.key, at)?
+    }
+    return Ok(1)
+}

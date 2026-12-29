@@ -1,0 +1,104 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+import collections.{SortedMap}
+
+// The memtable against a plain sorted map of its entries.
+class MemModel(internal var held: List<Entry>) {
+    internal fun put(key: Bytes, ts: Int, value: Bytes?) {
+        held = held.filter { not (it.ikey.key == key and it.ikey.ts == ts) }
+        held.add(Entry(IKey(key, ts), value))
+        held.sortWith({ a, b -> compareIKeys(a.ikey, b.ikey) })
+    }
+
+    internal fun drop(key: Bytes) {
+        held = held.filter { it.ikey.key != key }
+    }
+
+    internal fun find(key: Bytes, ts: Int): Slot? {
+        for e in held {
+            if e.ikey.key == key and e.ikey.ts <= ts {
+                return Slot(e.value)
+            }
+        }
+        return null
+    }
+}
+
+test "a memtable holds what a sorted map of its writes does, whatever the order they come in" {
+    for seed in 1..12 {
+        let rng = CrashRng(7000 + seed)
+        let table = MemTable()
+        let model = MemModel([])
+        var ts = 0
+        // Few keys with many versions, or many keys, by seed.
+        let keys = if seed % 3 == 0 { 8 } else { 400 }
+        for step in 0..<600 {
+            ts += 1
+            let key = "k${rng.next(keys)}".bytes()
+            let newest = "J/${rng.next(20)}".bytes()
+            let value: Bytes? = if rng.next(4) == 0 { null } else { "v$step".bytes() }
+            match rng.next(8) {
+                0    -> {
+                    table.replace(newest, ts, value)
+                    model.drop(newest)
+                    model.put(newest, ts, value)
+                }
+                1    -> {
+                    table.remove(newest)
+                    model.drop(newest)
+                }
+                2    -> {
+                    let at = rng.next(ts + 2)
+                    assert table.find(key, at) == model.find(key, at)
+                    assert table.find(newest, ts) == model.find(newest, ts)
+                }
+                3    -> {
+                    let low = "k${rng.next(9)}".bytes()
+                    let high = "k${rng.next(9)}${rng.next(9)}".bytes()
+                    let wanted =
+                        model.held.filter { compareBytes(it.ikey.key, low) >= 0 and compareBytes(it.ikey.key, high) < 0 }
+                    assert table.range(low, high) == wanted
+                    assert table.holds(low, high) == (wanted.count > 0)
+                }
+                else -> {
+                    table.set(key, ts, value)
+                    model.put(key, ts, value)
+                }
+            }
+            if step % 97 == 0 {
+                assert table.entries == model.held
+                let from = IKey(key, rng.next(ts + 1))
+                let c = table.from(from)
+                for e in model.held.filter({ compareIKeys(it.ikey, from) >= 0 }) {
+                    assert c.peek() == e
+                    c.advance()
+                }
+                assert c.peek() == null
+            }
+        }
+        assert table.entries == model.held
+        assert table.isEmpty == model.held.isEmpty
+    }
+}
+
+test "the writes of a transaction are its last ones, by key and in order" {
+    for count in [3, 8, 9, 200] {
+        let rng = CrashRng(count)
+        var writes = WriteSet()
+        var model = SortedMap<String, Slot>()
+        for i in 0..<count * 3 {
+            let key = "k${rng.next(count)}"
+            let slot = Slot(if rng.next(5) == 0 { null } else { "v$i".bytes() })
+            writes.set(key.bytes(), slot)
+            model[key] = slot
+        }
+        assert writes.count == model.count
+        assert writes.entries.map({ (it.0.decodeUtf8() ?? "", it.1) }) == model.entries.map({ (it.0, it.1) })
+        for (k, s) in model {
+            assert writes.get(k.bytes()) == s
+        }
+        assert writes.get("none".bytes()) == null
+        assert writes.within("k1".bytes(), "k2".bytes()).count == model.keys.filter({ it >= "k1" and it < "k2" }).count
+    }
+}

@@ -16,6 +16,33 @@ pub enum Balance {
 // second over the last window.
 pub value RangeStats(pub range: Int, pub rows: Int, pub bytes: Int, pub load: Int)
 
+// What a node serves as a leader: requests a second, all its ranges together.
+internal value LeadsReply(load: Int)
+
+// Which of the ranges this node leads (`mine`: a range, its requests a
+// second and its other replicas) to hand to whom, so that this node, which
+// serves `own`, and the others come closer: null when no transfer brings
+// them closer by a tenth of what this node serves, or by `LEAST_LOAD`.
+internal fun leadToGive(own: Int, mine: List<(Int, Int, List<Int>)>, others: Map<Int, Int>): (Int, Int)? {
+    var best: (Int, Int)? = null
+    var bestGain = max(own / 10, LEAST_LOAD)
+    for (range, rate, replicas) in mine {
+        for n in replicas {
+            let theirs = others[n] ?? continue
+            // How far apart the two are now, and would be.
+            let after = own - theirs - 2 * rate
+            let gain = own - theirs - (if after < 0 { -after } else { after })
+            if gain > bestGain {
+                bestGain = gain
+                best = (range, n)
+            }
+        }
+    }
+    return best
+}
+
+const LEAST_LOAD: Int = 50
+
 internal value StatsRequest(range: Int)
 
 internal value StatsReply(leader: Int, served: Bool, rows: Int, bytes: Int, load: Int, error: String = "")
@@ -27,6 +54,9 @@ internal shared class RangeLoad() {
     var samples = Map<Int, List<Bytes>>()
     var since = __wallNanos()
     var rates = Map<Int, Int>()
+    // The last key asked for in each range, in the last window that was
+    // looked at.
+    var last = Map<Int, Bytes>()
 
     internal fun record(range: Int, key: Bytes?) {
         let n = (counts[range] ?? 0) + 1
@@ -58,6 +88,25 @@ internal shared class RangeLoad() {
         samples = Map<Int, List<Bytes>>()
         since = now
         return out
+    }
+
+    // Whether the window's `keys` of `range` lie past those of the window
+    // before: a split would leave the work where it is, at the end of the
+    // range, and be asked for again without end.
+    internal fun movesOn(range: Int, keys: List<Bytes>): Bool {
+        if keys.isEmpty {
+            return false
+        }
+        let sorted = keys.sortedWith({ a, b -> compareKeys(a, b) })
+        let before = last[range]
+        last[range] = sorted[sorted.count - 1]
+        return before != null and compareKeys(sorted[sorted.count / 2], before) > 0
+    }
+
+    // Range `made` was split from `range`: what was asked of it is known.
+    internal fun splitOff(range: Int, made: Int) {
+        let l = last[range] ?? return
+        last[made] = l
     }
 
     // Requests per second for `range` over the last window, or so far in

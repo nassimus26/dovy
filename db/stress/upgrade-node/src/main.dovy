@@ -29,7 +29,10 @@ fun main(args: List<String>): Result<Unit> {
     let seeds = if args[4] == "-" { List<String>() } else { args[4].split(",") }
     let count = args[5].toInt() ?? 3
     _ = fs.createDir(dir, parents = true)
-    let on = cluster.join(ClusterConfig(name = "upgrade-$id", port = port, seeds = seeds, labels = databaseLabels(id))).ok() ?? fail("node $id cannot join")
+    let on = match cluster.join(ClusterConfig(name = "upgrade-$id", port = port, seeds = seeds, labels = databaseLabels(id))) {
+        Ok(c)  -> c
+        Err(e) -> fail("node $id cannot join: ${e.message}")
+    }
     // The others, by their database label; one not up yet stands at its
     // address until it joins.
     var tries = 0

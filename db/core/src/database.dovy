@@ -18,7 +18,7 @@
 // once with a serialization failure, as PostgreSQL's "could not serialize
 // access due to concurrent update".
 
-internal enum Op { Stats, Begin, Get, Scan, Put, Delete, Changed, Savepoint, Rollback, RollbackTo, Commit, Close, BackupStart, BackupEnd, Rotate, Flush, RotateKey, Rewrap, Prepare, Apply, Follow, TableScan, TableAggregate, PutMany, BeginAt, Slot, DropSlot, Slots, Versions, CommitAt, Peek, Step, Synced, Through }
+internal enum Op { Stats, Begin, Get, Scan, Put, Delete, Changed, Savepoint, Rollback, RollbackTo, Commit, Close, BackupStart, BackupEnd, Rotate, Flush, RotateKey, Rewrap, Prepare, Apply, Follow, TableScan, TableAggregate, PutMany, BeginAt, Slot, DropSlot, Slots, Versions, CommitAt, Peek, Reach, ReachBack, Step, Synced, Through, GetAll }
 
 internal value Call(
     internal op: Op,
@@ -107,14 +107,29 @@ shared class Hooks() {
     }
 
     internal fun get(): (shared (Transaction) -> Result<Int, DbError>)? = committer
+
+    // What runs at the close of the database.
+    var last = List<shared (any Store) -> Unit>()
+
+    internal fun closing(f: shared (any Store) -> Unit) {
+        last.add(f)
+    }
+
+    internal fun takeClosing(): List<shared (any Store) -> Unit> {
+        let all = last
+        last = []
+        return all
+    }
 }
 
-pub shared class Database(internal calls: Channel<Call>, pub locks: Locks, internal encryption: Encryption? = null, pub directory: String = "") : Closeable, Store {
+pub shared class Database(internal calls: Channel<Call>, pub locks: Locks, internal encryption: Encryption? = null, pub directory: String = "", rowCacheBytes: Int = 0) : Closeable, Store {
     internal let openedAt: Int = __wallNanos()
     let ids = Counter()
     internal let commits = Commits()
     // The catalog, held for the transactions (catalog.dovy).
     internal let catalog = CatalogCache()
+    // The rows read lately (rows.dovy).
+    internal let rows = RowCache(rowCacheBytes)
     let counting = CountersHome()
     // Rung as commits add jobs (queue.dovy).
     pub let wakes = Wakes()
@@ -125,11 +140,12 @@ pub shared class Database(internal calls: Channel<Call>, pub locks: Locks, inter
     pub static fun open(dir: String, options: Options = Options()): Result<Database, DbError> {
         let calls = Channel<Call>(capacity = 64)
         let ready = Channel<Answer>(capacity = 1)
-        let db = Database(calls, Locks(), options.encryption, dir)
+        let db = Database(calls, Locks(), options.encryption, dir, options.rowCacheBytes)
         db.scope.spawn {
             match Db.open(dir, options) {
                 Ok(engine) -> {
                     ready.send(Answer())
+                    engine.rows = db.rows
                     let now = Serving()
                     match catchFailure({ serve(engine, calls, db.commits, db.catalog, db.locks, db.wakes, now) }) {
                         Ok(_) -> {}
@@ -137,6 +153,7 @@ pub shared class Database(internal calls: Channel<Call>, pub locks: Locks, inter
                             // Nothing serves the database any more: every
                             // call is refused, and none waits.
                             db.ids.close()
+                            db.rows.shut()
                             calls.close()
                             // First, so that who is refused can open the
                             // directory again.
@@ -171,6 +188,10 @@ pub shared class Database(internal calls: Channel<Call>, pub locks: Locks, inter
         if isolation == Isolation.ReadCommitted { Transaction(self, ids.take(), isolation, later = true) } else { begin(isolation) }
 
     override fun oneDatabase(): Database? = self
+
+    override fun atClose(f: shared (any Store) -> Unit) {
+        hooks.closing(f)
+    }
 
     override fun liveRows(table: Table, select: List<Int>?, ranges: List<Range>, capacity: Int): Result<any LiveRows, DbError> {
         let q = table.live(self, select, ranges, capacity)?
@@ -301,6 +322,9 @@ pub shared class Database(internal calls: Channel<Call>, pub locks: Locks, inter
         }
         return call.reply.receive() ?? Answer(error = DbError(DbErrorKind.Closed, "the database is closed"))
     }
+
+    // Send `call` without waiting for its answer; false when closed.
+    internal fun post(call: Call): Bool = not ids.isClosed and catchFailure({ calls.send(call) }).ok() != null
 
     // Run `body` as one short transaction inside the engine: no locks, no
     // round trips, committed with the group. A replicated database agrees
@@ -445,6 +469,11 @@ pub shared class Database(internal calls: Channel<Call>, pub locks: Locks, inter
         if ids.isClosed {
             return
         }
+        if committer() == null {
+            for f in hooks.takeClosing() {
+                f(self)
+            }
+        }
         counting.taken()?.close()
         // Closed first, so a call made while the engine stops (a change
         // feed starting again) is refused instead of waiting forever.
@@ -463,10 +492,10 @@ internal fun answer(r: Result<Int, DbError>): Answer = match r {
 
 // Run `body` in a transaction of its own, whole, in the engine's fiber:
 // nothing commits between its first read and its commit.
-fun runBody(db: Db, locks: Locks, step: Step): Result<Int, DbError> {
+fun runBody(db: Db, locks: Locks, step: Step, owner: Int): Result<Int, DbError> {
     let t = db.beginNewest()
     let body = step.body
-    let r = match catchFailure({ body(StepKv(t, locks)) }) {
+    let r = match catchFailure({ body(StepKv(t, locks, owner)) }) {
         Ok(done) -> done
         Err(e) -> Err(DbError(DbErrorKind.Schema, "a step failed: ${e.message}", "XX000"))
     }
@@ -480,8 +509,9 @@ fun runBody(db: Db, locks: Locks, step: Step): Result<Int, DbError> {
 }
 
 // What a step sees: the engine's transaction, and the row locks other
-// transactions hold. It takes none itself, since nothing runs beside it.
-class StepKv(internal t: Txn, internal locks: Locks) : Kv {
+// transactions hold. It takes none itself, since nothing runs beside it,
+// but for the transaction `owner` it runs in, if any.
+class StepKv(internal t: Txn, internal locks: Locks, internal owner: Int) : Kv {
     fun kvGet(key: Bytes): Result<Bytes?, DbError> = t.get(key)
 
     fun kvPut(key: Bytes, value: Bytes): Result<Unit, DbError> = t.kvPut(key, value)
@@ -505,20 +535,34 @@ class StepKv(internal t: Txn, internal locks: Locks) : Kv {
     }
 
     override fun kvTryLock(key: Bytes): Result<Bool, DbError> = Ok(not locks.rowIsLocked("", key))
+
+    override fun kvHoldRow(table: String, key: Bytes): Result<Bool, DbError> {
+        if owner == 0 {
+            return Ok(false)
+        }
+        return Ok(locks.lockRow(owner, table, key, RowLock.Update, LockWait.SkipLocked).ok() ?? false)
+    }
 }
 
-// What the engine works on: the call it serves, and the answers that wait
-// for a sync. When the engine fails, these are the ones to refuse.
+// What the engine works on: the call it serves, the one it read ahead, and
+// the answers that wait for a sync. When the engine fails, these are the
+// ones to refuse; whether a commit among them is kept is not known.
 internal class Serving() {
     internal var call: Call? = null
+    internal var carried: Call? = null
     internal var parked = List<Parked>()
 
     internal fun refuse(calls: Channel<Call>) {
         let no = Answer(error = DbError(DbErrorKind.Closed, "the engine failed"))
+        let unknown = Answer(error = DbError(DbErrorKind.Closed, "the engine failed, and may have kept the commit or not", "08007"))
         for p in parked {
-            _ = p.call.reply.trySend(no)
+            _ = p.call.reply.trySend(if p.call.commits { unknown } else { no })
         }
-        _ = call?.reply?.trySend(no)
+        let at = call
+        if at != null {
+            _ = at.reply.trySend(if at.commits { unknown } else { no })
+        }
+        _ = carried?.reply?.trySend(no)
         while true {
             let left = calls.tryReceive() ?? break
             _ = left.reply.trySend(no)
@@ -533,7 +577,6 @@ internal fun serve(db: Db, calls: Channel<Call>, commits: Commits, catalog: Cata
     let gone = Answer(error = DbError(DbErrorKind.Closed, "the transaction has ended"))
     // Answers the reads of the transactions not started here.
     let reader = Txn(db, 0, Isolation.ReadCommitted)
-    var carried: Call? = null
     // The calls served (`Database.engineCalls`).
     var served = 0
     var shown = db.visible
@@ -551,7 +594,7 @@ internal fun serve(db: Db, calls: Channel<Call>, commits: Commits, catalog: Cata
         db.pollSync()
         // When commits are next, one group of them is taken before a sync
         // starts, so that it covers them too. No other call holds it up.
-        var waiting = carried
+        var waiting = now.carried
         if db.syncing == 0 and not db.mustSync and not grouped {
             waiting = waiting ?? calls.tryReceive()
         }
@@ -559,6 +602,11 @@ internal fun serve(db: Db, calls: Channel<Call>, commits: Commits, catalog: Cata
         if not grouped or db.mustSync {
             db.startSync()
             grouped = false
+        }
+        if db.doubt == null {
+            db.rows?.open()
+        } else {
+            db.rows?.shut()
         }
         if db.visible != shown or db.durable != saved or (db.doubt != null and not now.parked.isEmpty) {
             // What the log may have lost, or not, is held by nobody.
@@ -573,8 +621,17 @@ internal fun serve(db: Db, calls: Channel<Call>, commits: Commits, catalog: Cata
                 wakes.ring(db.takeWoken())
             }
         }
+        if waiting == null and db.unsynced and db.syncing == 0 and db.doubt == null {
+            // Commits that asked for no sync get one soon all the same.
+            select {
+                c from calls -> {
+                    waiting = c
+                }
+                after Duration(nanos = max(db.lazyLeft, 1)) -> continue
+            }
+        }
         let call = waiting ?? calls.receive() ?? break
-        carried = null
+        now.carried = null
         if call.op == Op.Synced {
             continue
         }
@@ -583,6 +640,7 @@ internal fun serve(db: Db, calls: Channel<Call>, commits: Commits, catalog: Cata
             served += 1
         }
         // A merge that ended beside the writes takes its place now.
+        _ = db.pollFlush()
         _ = db.pollMerge()
         if call.commits {
             // Group commit: this commit and every commit already waiting
@@ -593,18 +651,19 @@ internal fun serve(db: Db, calls: Channel<Call>, commits: Commits, catalog: Cata
             while true {
                 let c = next ?? break
                 if not c.commits {
-                    carried = c
+                    now.carried = c
                     break
                 }
                 now.call = c
                 served += 1
                 db.lazily = c.lazy
-                db.lockless = c.op != Op.Commit
+                // A step in a transaction holds the locks of what it writes.
+                db.lockless = c.op != Op.Commit and (c.op != Op.Step or c.txn == 0)
                 var a = gone
                 if c.op == Op.Apply {
                     a = answer(db.applyChanges(c.changes))
                 } else if c.op == Op.Step {
-                    a = answer(runBody(db, locks, c.step ?? fail("a step without its body")))
+                    a = answer(runBody(db, locks, c.step ?? fail("a step without its body"), c.txn))
                 } else {
                     let t = txns[c.txn]
                     if t != null {
@@ -799,11 +858,16 @@ internal fun serve(db: Db, calls: Channel<Call>, commits: Commits, catalog: Cata
         }
         db.owed = 0
         var reply = match call.op {
+            Op.Get if t === reader and call.point == 0 -> match readNow(db, t, call.key) {
+                Ok(v) -> Answer(value = v)
+                Err(e) -> Answer(error = e)
+            }
             Op.Get -> match if call.point == 1 { expiryIn(t, call.key) } else { t.get(call.key) } {
                 Ok(v) -> Answer(value = v)
                 Err(e) -> Answer(error = e)
             }
-            Op.Through -> match t.kvThrough(call.key, call.value) {
+            Op.GetAll -> getAll(t, call.changes)
+            Op.Through -> match if t === reader { throughNow(db, t, call.key, call.value) } else { t.kvThrough(call.key, call.value) } {
                 Ok(v) -> Answer(rows = if v == null { [] } else { [v] })
                 Err(e) -> Answer(error = e)
             }
@@ -840,6 +904,10 @@ internal fun serve(db: Db, calls: Channel<Call>, commits: Commits, catalog: Cata
             Op.CommitAt -> answer(db.commitAt(call.point))
             Op.Peek -> match t.kvPeek(call.key, call.high, call.point) {
                 Ok(rows) -> Answer(rows = rows)
+                Err(e) -> Answer(error = e)
+            }
+            Op.Reach | Op.ReachBack -> match db.reach(call.key, call.high ?? Bytes.empty(), call.point, call.op == Op.ReachBack) {
+                Ok(at) -> Answer(value = at)
                 Err(e) -> Answer(error = e)
             }
             Op.Scan -> match if call.point == 2 { t.scanStored(call.key, call.high) } else { t.scan(call.key, call.high) } {
@@ -902,9 +970,37 @@ internal fun serve(db: Db, calls: Channel<Call>, commits: Commits, catalog: Cata
     }
 }
 
+// The value of `key` for a reader that wrote nothing and has no snapshot,
+// kept for the next ones when it is what is committed now.
+fun readNow(db: Db, reader: Txn, key: Bytes): Result<Bytes?, DbError> {
+    let stored = db.read(key, reader.snapshotOf(key))?
+    if db.owed <= db.visible and db.doubt == null and not newestOnly(key) and db.objectKeys.entries.isEmpty {
+        db.rows?.keep(key, stored)
+    }
+    return reader.shownNow(key, stored)
+}
+
+fun throughNow(db: Db, reader: Txn, key: Bytes, base: Bytes): Result<(Bytes, Bytes)?, DbError> {
+    let at = readNow(db, reader, key)? ?? return Ok(null)
+    let v = readNow(db, reader, base.add(at))? ?? return Ok(null)
+    return Ok((at, v))
+}
+
+// The value of the key of each of `asked`, in order.
+fun getAll(t: Txn, asked: List<Change>): Answer {
+    var found = List<Change>()
+    for c in asked {
+        match t.get(c.key) {
+            Ok(v) -> found.add(Change(c.key, v))
+            Err(e) -> return Answer(error = e)
+        }
+    }
+    return Answer(changes = found)
+}
+
 // Whether `op` reads what is committed now and leaves nothing behind.
 fun onlyReads(op: Op): Bool = match op {
-    Op.Get | Op.Through | Op.Scan | Op.Peek | Op.TableScan | Op.TableAggregate | Op.Versions | Op.CommitAt -> true
+    Op.Get | Op.GetAll | Op.Through | Op.Scan | Op.Peek | Op.Reach | Op.ReachBack | Op.TableScan | Op.TableAggregate | Op.Versions | Op.CommitAt -> true
     else -> false
 }
 
@@ -941,6 +1037,11 @@ pub trait Store {
     // null for a cluster.
     fun oneDatabase(): Database? = null
 
+    // Run `f` when this store closes, before it stops; nothing here for a
+    // store other processes go on with.
+    fun atClose(f: shared (any Store) -> Unit) {
+    }
+
     // A live query of `table`'s rows in all of `ranges`, with the columns
     // of `select` (all when null) (reactive.dovy): one database's or a
     // cluster's.
@@ -956,12 +1057,6 @@ pub trait Store {
     fun runStep(body: shared (any Kv) -> Result<Unit, DbError>, sync: Bool = true): Result<Unit, DbError> {
         return retried(self, Isolation.Serializable, body)
     }
-
-    // The next number after the one under `key`, `step` further, `start`
-    // when there is none: taken at once and for good, whatever becomes of
-    // the transaction that asks. Null where that transaction takes it
-    // itself, holding the key's lock, which a cluster does not have.
-    fun drawNumber(key: Bytes, start: Int, step: Int): Result<Int, DbError>? = null
 
     // Wait until a job of `queue` may be there to take, for `most` at the
     // longest; whether one is. A store that hears no commits looks now and
@@ -1036,12 +1131,11 @@ fun retried(store: any Store, isolation: Isolation, body: shared (any Kv) -> Res
 // A transaction of a `Store`: its keys, PostgreSQL's row and table locks,
 // savepoints, and its end.
 pub trait StoreTxn : Kv {
-    // Whether this transaction wrote `key`, where numbers are drawn apart
-    // (`Store.drawNumber`): the others do not see that number yet.
-    fun txnWrote(key: Bytes): Bool = false
-
     fun txnLockRow(table: String, key: Bytes, mode: RowLock, wait: LockWait, limit: Duration?): Result<Bool, DbError>
     fun txnLockTable(table: String, mode: TableLock, wait: LockWait, limit: Duration?): Result<Bool, DbError>
+    // Whether every node that reads this store knows the tables of 0.6:
+    // those whose rows are kept by their key, or spread.
+    fun txnNewTables(): Bool = true
     // The longest a statement waits for a lock when it names no limit of its
     // own, as `lock_timeout` says; null for no limit.
     fun txnLockLimit(limit: Duration?) {
@@ -1049,7 +1143,16 @@ pub trait StoreTxn : Kv {
     fun txnSavepoint(): Mark
     fun txnRollbackTo(mark: Mark)
     fun txnCommit(): Result<Int, DbError>
+    // The same without waiting for the disk, where the store can
+    // (`Transaction.commitWithoutSync`).
+    fun txnCommitWithoutSync(): Result<Int, DbError> = txnCommit()
     fun txnRollback()
+    // Run `body` whole in the engine, as `Store.runStep` does, and wait for
+    // the disk with `sync`. The locks this transaction holds stand, and the
+    // rows `body` holds are locked for it (`Kv.kvHoldRow`); nothing else was
+    // done in it, and `txnRollback` ends it. False when nothing was done: a
+    // row is held by another transaction, or the store has no such steps.
+    fun txnStep(body: shared (any Kv) -> Result<Unit, DbError>, sync: Bool): Result<Bool, DbError> = Ok(false)
 }
 
 // How many commits the engine has made, for transactions to tell whether
@@ -1087,18 +1190,26 @@ shared class LockLimit() {
     internal fun get(): Duration? = limit
 }
 
-// The puts a transaction has not sent yet.
 // Whether a transaction has ended, whether the engine knows it, and
 // whether it wrote to the catalog.
 shared class TxnEnd(var open: Bool) {
     var done = false
     var wrote = false
+    // It asked for the lock of a row.
+    var locks = false
 
     internal fun opens() {
         open = true
     }
 
     internal fun isOpen(): Bool = open
+
+    internal fun willLock() {
+        locks = true
+    }
+
+    // The engine does not know it, and it holds no lock.
+    internal fun onlyLooks(): Bool = not open and not locks
 
     internal fun writesCatalog() {
         wrote = true
@@ -1113,8 +1224,21 @@ shared class TxnEnd(var open: Bool) {
     internal fun isSet(): Bool = done
 }
 
+// The puts a transaction has not sent yet, and the last it sent ahead.
 shared class PendingPuts() {
     var changes = List<Change>()
+    // The answer to the puts sent ahead, not taken yet.
+    var ahead: Channel<Answer>? = null
+
+    internal fun expect(reply: Channel<Answer>) {
+        ahead = reply
+    }
+
+    internal fun takeAhead(): Channel<Answer>? {
+        let out = ahead
+        ahead = null
+        return out
+    }
 
     // Add `c`; how many are waiting now.
     internal fun add(c: Change): Int {
@@ -1193,7 +1317,40 @@ pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: 
         return a
     }
 
+    // The answer to the puts sent ahead, waited for.
+    fun settle(): Answer {
+        let reply = pending.takeAhead() ?? return Answer()
+        return reply.receive() ?? Answer(error = DbError(DbErrorKind.Closed, "the database is closed"))
+    }
+
+    // Send the gathered puts and go on without the answer, so that what the
+    // next ones are made of is computed while the engine takes these. The
+    // answer is waited for before anything else is sent: an error is given
+    // by that call, as `put` says.
+    internal fun sendAhead(): Answer {
+        let before = settle()
+        if before.error != null {
+            return before
+        }
+        let changes = pending.take()
+        if changes.isEmpty {
+            return before
+        }
+        let reply = Channel<Answer>(capacity = 1)
+        let c = Call(Op.PutMany, id, isolation, point = changeCheck(), changes = changes, fresh = not end.isOpen(), reply = reply)
+        end.opens()
+        if not db.post(c) {
+            return Answer(error = DbError(DbErrorKind.Closed, "the database is closed"))
+        }
+        pending.expect(reply)
+        return before
+    }
+
     internal fun flush(): Answer {
+        let before = settle()
+        if before.error != null {
+            return before
+        }
         let changes = pending.take()
         if changes.isEmpty {
             return Answer()
@@ -1201,7 +1358,19 @@ pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: 
         return send(Call(Op.PutMany, id, isolation, point = changeCheck(), changes = changes, reply = Channel<Answer>(capacity = 1)))
     }
 
+    // Whether the rows read lately answer it: it reads what is committed
+    // now, and it wrote and locked nothing. One that holds a row's lock must
+    // see the commit of a step that looked at the row just before, which the
+    // engine may be making.
+    fun plain(): Bool = isolation == Isolation.ReadCommitted and end.onlyLooks() and pending.isEmpty()
+
     pub fun get(key: Bytes): Result<Bytes?, DbError> {
+        if plain() and db.rows.now() & 1 == 0 {
+            let held = db.rows.get(key)
+            if held != null {
+                return Ok(visibleAt(held.stored ?? return Ok(null), __wallNanos()))
+            }
+        }
         let a = call(Op.Get, key)
         let e = a.error
         if e != null {
@@ -1259,7 +1428,7 @@ pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: 
             return check(flush())
         }
         if pending.add(Change(key, value)) >= PENDING_PUTS {
-            return check(flush())
+            return check(sendAhead())
         }
         return Ok(Unit)
     }
@@ -1290,6 +1459,7 @@ pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: 
     // row `key` of `table`: true when locked, false when `SkipLocked`
     // skipped it.
     pub fun lockRow(table: String, key: Bytes, mode: RowLock, wait: LockWait = LockWait.Block, limit: Duration? = null): Result<Bool, DbError> {
+        end.willLock()
         return match db.locks.lockRow(id, table, key, mode, wait, limit ?? lockLimit.get()) {
             Ok(b) -> Ok(b)
             Err(e) -> Err(locked(e))
@@ -1298,6 +1468,9 @@ pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: 
 
     // `lock table ... in <mode> mode`.
     pub fun lockTable(table: String, mode: TableLock, wait: LockWait = LockWait.Block, limit: Duration? = null): Result<Bool, DbError> {
+        if mode != TableLock.AccessShare {
+            end.willLock()
+        }
         return match db.locks.lockTable(id, table, mode, wait, limit ?? lockLimit.get()) {
             Ok(b) -> Ok(b)
             Err(e) -> Err(locked(e))
@@ -1306,6 +1479,7 @@ pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: 
 
     // `pg_advisory_xact_lock(id)`, shared or not.
     pub fun lockAdvisory(key: Int, shared: Bool = false, wait: LockWait = LockWait.Block, limit: Duration? = null): Result<Bool, DbError> {
+        end.willLock()
         return match db.locks.lockAdvisory(id, key, shared, wait, limit ?? lockLimit.get()) {
             Ok(b) -> Ok(b)
             Err(e) -> Err(locked(e))
@@ -1323,6 +1497,17 @@ pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: 
     }
 
     fun txnCommit(): Result<Int, DbError> = commit()
+
+    override fun txnCommitWithoutSync(): Result<Int, DbError> = commitWithoutSync()
+
+    override fun txnStep(body: shared (any Kv) -> Result<Unit, DbError>, sync: Bool): Result<Bool, DbError> {
+        if db.committer() != null or end.isOpen() or not pending.isEmpty() {
+            return Ok(false)
+        }
+        end.willLock()
+        let e = db.ask(Call(Op.Step, id, lazy = not sync, step = Step(body), reply = Channel<Answer>(capacity = 1))).error ?? return Ok(true)
+        return if e.kind == DbErrorKind.Locked { Ok(false) } else { Err(e) }
+    }
 
     fun txnRollback() {
         rollback()
@@ -1398,6 +1583,18 @@ pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: 
     pub override fun kvEncryption(): Encryption? = db.encryption
 
     pub override fun kvThrough(key: Bytes, base: Bytes): Result<(Bytes, Bytes)?, DbError> {
+        let turn = db.rows.now()
+        if turn & 1 == 0 and plain() {
+            let first = db.rows.get(key)
+            if first != null {
+                let at = visibleAt(first.stored ?? return Ok(null), __wallNanos()) ?? return Ok(null)
+                let second = db.rows.get(base.add(at))
+                if second != null and db.rows.now() == turn {
+                    let v = visibleAt(second.stored ?? return Ok(null), __wallNanos()) ?? return Ok(null)
+                    return Ok((at, v))
+                }
+            }
+        }
         let a = call(Op.Through, key, value = base)
         let e = a.error
         if e != null {
@@ -1423,6 +1620,26 @@ pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: 
 
     pub fun kvPut(key: Bytes, value: Bytes): Result<Unit, DbError> = put(key, value)
 
+    pub override fun kvPutNew(key: Bytes, value: Bytes): Result<Unit, DbError> {
+        readOnly()?
+        if pending.add(Change(key, value)) >= PENDING_PUTS {
+            return check(sendAhead())
+        }
+        return Ok(Unit)
+    }
+
+    pub override fun kvGetAll(keys: List<Bytes>): Result<List<Bytes?>, DbError> {
+        if keys.isEmpty {
+            return Ok([])
+        }
+        let a = ask(Call(Op.GetAll, id, isolation, changes = keys.map({ Change(it, null) }), reply = Channel<Answer>(capacity = 1)))
+        let e = a.error
+        if e != null {
+            return Err(e)
+        }
+        return Ok(a.changes.map({ it.value }))
+    }
+
     pub fun kvDelete(key: Bytes): Result<Unit, DbError> = delete(key)
 
     pub fun kvScan(low: Bytes, high: Bytes?): Result<List<(Bytes, Bytes)>, DbError> = scan(low, high)
@@ -1434,6 +1651,12 @@ pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: 
             return Err(e)
         }
         return Ok(a.rows)
+    }
+
+    pub override fun kvReach(low: Bytes, high: Bytes, n: Int, back: Bool): Result<Bytes, DbError>? {
+        let a = call(if back { Op.ReachBack } else { Op.Reach }, low, high, point = n)
+        let e = a.error
+        return if e != null { Err(e) } else { Ok(a.value ?? low) }
     }
 
     pub override fun kvLock(key: Bytes): Result<Unit, DbError> = writable(key, RowLock.Update, LockWait.Block, null)

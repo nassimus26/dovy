@@ -183,9 +183,12 @@ internal class Sst(
     }
 
     // Whether the table may hold `key`.
-    internal fun mayHold(key: Bytes): Bool {
+    internal fun mayHold(key: Bytes): Bool = mayHoldHashed(bloomHashes(key))
+
+    // The same from the key's hashes, for a look in several tables.
+    internal fun mayHoldHashed(hashes: (Int, Int)): Bool {
         let bits = filter.count * 8
-        let (h1, h2) = bloomHashes(key)
+        let (h1, h2) = hashes
         for i in 0..<BLOOM_PROBES {
             let bit = (h1 + i * h2) % bits
             if (Int(filter[bit / 8]) & (1 << (bit % 8))) == 0 {
@@ -206,9 +209,11 @@ internal class Sst(
         return Ok(decoded)
     }
 
-    internal fun readBlock(i: Int): Result<List<Entry>, any Error> {
-        let h = blocks[i]
-        let body = unsealBlock(ring, path, id, h.at, checked(path, file.readBytesAt(h.at, h.length)?)?)?
+    internal fun readBlock(i: Int): Result<List<Entry>, any Error> = decodeBlock(i, file.readBytesAt(blocks[i].at, blocks[i].length)?)
+
+    // The entries of block `i`, whose bytes in the file are `raw`.
+    internal fun decodeBlock(i: Int, raw: Bytes): Result<List<Entry>, any Error> {
+        let body = unsealBlock(ring, path, id, blocks[i].at, checked(path, raw)?)?
         let r = Reader(body)
         var out = List<Entry>()
         while r.left > 0 {
@@ -235,9 +240,66 @@ internal class Sst(
         return low
     }
 
+    // The key of the `n`th entry from `low` on, null when fewer lie in
+    // `low..<high`.
+    internal fun ahead(low: Bytes, high: Bytes, n: Int): Result<Bytes?, any Error> {
+        var i = firstBlock(IKey(low, NEWEST))
+        var left = n
+        var first = true
+        while i < blocks.count {
+            let entries = block(i)?
+            var at = 0
+            while first and at < entries.count and compareBytes(entries[at].ikey.key, low) < 0 {
+                at += 1
+            }
+            first = false
+            if left <= entries.count - at {
+                let key = entries[at + left - 1].ikey.key
+                return Ok(if compareBytes(key, high) >= 0 { null } else { key })
+            }
+            left -= entries.count - at
+            if compareBytes(blocks[i].last.key, high) >= 0 {
+                return Ok(null)
+            }
+            i += 1
+        }
+        return Ok(null)
+    }
+
+    // The key of the `n`th entry back from `high`, null when fewer lie in
+    // `low..<high`.
+    internal fun back(low: Bytes, high: Bytes, n: Int): Result<Bytes?, any Error> {
+        var i = firstBlock(IKey(high, NEWEST))
+        var left = n
+        var first = true
+        while true {
+            if i < blocks.count {
+                let entries = block(i)?
+                var at = entries.count
+                while first and at > 0 and compareBytes(entries[at - 1].ikey.key, high) >= 0 {
+                    at -= 1
+                }
+                first = false
+                if left <= at {
+                    let key = entries[at - left].ikey.key
+                    return Ok(if compareBytes(key, low) < 0 { null } else { key })
+                }
+                left -= at
+                if at > 0 and compareBytes(entries[0].ikey.key, low) < 0 {
+                    return Ok(null)
+                }
+            }
+            i -= 1
+            if i < 0 {
+                return Ok(null)
+            }
+        }
+        return Ok(null)
+    }
+
     // The newest version of `key` at or before `ts`, if the table has one.
-    internal fun get(key: Bytes, ts: Int): Result<Entry?, any Error> {
-        if not mayHold(key) {
+    internal fun get(key: Bytes, ts: Int, hashes: (Int, Int) = bloomHashes(key)): Result<Entry?, any Error> {
+        if not mayHoldHashed(hashes) {
             return Ok(null)
         }
         let target = IKey(key, ts)
@@ -476,6 +538,9 @@ internal class TableWriter(internal file: File, internal id: Int, internal ring:
 // cache, for compaction.
 internal class TableCursor(internal table: Sst) {
     internal var blockAt = 0
+    // The bytes of the file read ahead, and where they start.
+    internal var ahead = Bytes.empty()
+    internal var aheadAt = 0
     internal var entries = List<Entry>()
     internal var j = 0
 
@@ -485,17 +550,35 @@ internal class TableCursor(internal table: Sst) {
             if blockAt >= table.blocks.count {
                 return Ok(null)
             }
-            entries = table.readBlock(blockAt)?
+            entries = table.decodeBlock(blockAt, next(table.blocks[blockAt])?)?
             blockAt += 1
             j = 0
         }
         return Ok(entries[j])
     }
 
+    // The bytes of the block at `h`, read with those of the blocks after it.
+    internal fun next(h: BlockHandle): Result<Bytes, any Error> {
+        if h.at < aheadAt or h.at + h.length > aheadAt + ahead.count {
+            var end = h.at + h.length
+            var i = blockAt + 1
+            while i < table.blocks.count and end - h.at < READ_AHEAD {
+                end = table.blocks[i].at + table.blocks[i].length
+                i += 1
+            }
+            ahead = table.file.readBytesAt(h.at, end - h.at)?
+            aheadAt = h.at
+        }
+        return Ok(ahead.slice(h.at - aheadAt, h.at - aheadAt + h.length))
+    }
+
     internal fun advance() {
         j += 1
     }
 }
+
+// How much of a table a merge reads at once.
+internal const READ_AHEAD: Int = 262144
 
 // Reads a table's entries in order from a key on, a block at a time
 // through the block cache: for a reader that wants the first few.

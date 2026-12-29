@@ -58,7 +58,7 @@ internal fun startArchiving(db: Database, dir: String): Result<Unit, DbError> {
 }
 
 // Keep `r` with the apply, until the node moves it to its archive.
-internal fun keepForArchive(t: Transaction, range: Int, r: ArchiveRecord): Result<Unit, DbError> {
+internal fun keepForArchive(t: LocalKeys, range: Int, r: ArchiveRecord): Result<Unit, DbError> {
     let key = ByteBuffer()
     key.addBytes("H/".bytes())
     putFixed8(key, r.version)

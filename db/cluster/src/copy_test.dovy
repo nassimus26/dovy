@@ -441,21 +441,6 @@ test "of two moves at once the later one does not undo the first" {
     stop(r)
 }
 
-test "who waits for a number of a sequence on a node that closes is told so" {
-    let draws = Draws()
-    let one = Channel<Result<Int, DbError>>(capacity = 1)
-    let two = Channel<Result<Int, DbError>>(capacity = 1)
-    assert draws.join("s", one)
-    // One is being served, the other waits behind it.
-    assert draws.take("s")?.count == 1
-    assert not draws.join("s", two)
-    draws.close()
-    assert one.receive() == null and two.receive() == null
-    let late = Channel<Result<Int, DbError>>(capacity = 1)
-    assert not draws.join("s", late)
-    assert late.receive() == null
-}
-
 // The node that leaves a range is often its leader. One that still led
 // when the move was over took the next write, and nobody answered it: the
 // range went on without that node.

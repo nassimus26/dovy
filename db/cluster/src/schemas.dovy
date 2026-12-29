@@ -1,0 +1,211 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The catalog on every node.
+//
+// Every statement needs the descriptions of its tables, the rights on them
+// and its role. Read from the range that keeps them, they cost calls to
+// another node for each statement, all to the same one, and made each
+// commit one of two ranges. So each node holds the catalog in memory, and
+// each range keeps the number of the catalog it knows (`Q/c/<range>`): a
+// transaction that changes the catalog gives it a new number on every
+// range, in its two-phase commit, and any other says which number it
+// worked with. A range that knows another one, or that a change is about
+// to reach, refuses it, and it runs again with the new catalog. What a
+// node holds may be late; what it commits, or answers from a range, never
+// is.
+//
+// A node of a release before 0.6.0 knows none of this. While a cluster is
+// updated node by node, the ranges have no number: every transaction reads
+// the catalog from its range, and every entry of the log and every message
+// is one the older nodes read. Once each node says that it knows, the one
+// that leads the catalog's range gives all ranges a first number
+// (`startSchemas`); from then on a change of the catalog that names no new
+// one is refused, and no older node can join.
+
+import encoding.binary
+import crypto
+import dovydb.*
+
+// What a commit says of the catalog: the number it worked with (-1: it
+// read the catalog from its range), and for a change the new number and
+// the end of the range as the transaction knows it.
+internal value SchemaMark(seen: Int, next: Int = 0, end: Bytes? = null)
+
+// The catalog a range knows, and the change that is about to reach it.
+internal value SchemaState(at: Int, txn: String = "", next: Int = 0, anchor: Int = 0, wall: Int = 0)
+
+internal fun schemaKey(range: Int): Bytes = "Q/c/$range".bytes()
+
+internal fun schemaOf(t: LocalKeys, range: Int): Result<SchemaState, DbError> {
+    let raw = t.get(schemaKey(range))? ?? return Ok(SchemaState(0))
+    return match binary.decode<SchemaState>(raw) {
+        Ok(s)  -> Ok(s)
+        Err(_) -> Err(
+            DbError(DbErrorKind.Corruption, "the catalog's number of range $range does not decode"),
+        )
+    }
+}
+
+// What an answer says of the catalog: its number, or `CHANGING`.
+internal fun schemaSeen(t: LocalKeys, range: Int): Int {
+    let s = schemaOf(t, range).ok() ?? return CHANGING
+    return if s.txn == "" { s.at } else { CHANGING }
+}
+
+// The same of the value of a range's `schemaKey`.
+internal fun schemaIn(raw: Bytes?): Int {
+    let s = binary.decode<SchemaState>(raw ?? return 0).ok() ?? return CHANGING
+    return if s.txn == "" { s.at } else { CHANGING }
+}
+
+internal const CHANGING: Int = -2
+
+// A number no other catalog had.
+internal fun newSchema(): Int {
+    var n = 0
+    for b in crypto.random(7) {
+        n = n * 256 + Int(b)
+    }
+    return n + 1
+}
+
+// The catalog one node holds.
+internal shared class Schemas() {
+    let cache = CatalogCache()
+    // Goes up when the catalog changed, so that a number asked for before
+    // is not taken for the newest.
+    var turns = 0
+    // Tests only: a node that no other can tell of a change.
+    var deaf = false
+
+    internal fun forget() {
+        turns += 1
+        cache.changed(-1)
+    }
+
+    internal fun beDeaf() {
+        deaf = true
+    }
+
+    // The ranges have a number, as far as this node knows. They keep one.
+    var started = false
+    // Whether to ask for it at the next statement.
+    var due = true
+    // Tests only: a node of an earlier release.
+    var early = false
+
+    internal get on: Bool = started
+
+    // No number, and no reason to ask again.
+    internal get silent: Bool = not started and not due
+
+    internal get knows: Bool = not early
+
+    internal fun beEarly(yes: Bool) {
+        early = yes
+    }
+
+    internal fun saw(at: Int) {
+        started = started or at > 0
+        due = false
+    }
+
+    internal get hears: Bool = not deaf
+
+    // Another node changed the catalog.
+    internal fun told() {
+        if not deaf {
+            due = true
+            forget()
+        }
+    }
+
+    internal fun set(at: Int) {
+        started = true
+        turns += 1
+        cache.changed(at)
+    }
+
+    internal fun turn(): Int = turns
+
+    // What was asked at `turn` `asked`, unless the catalog changed since.
+    internal fun take(at: Int, asked: Int) {
+        if turns == asked {
+            cache.changed(at)
+        }
+    }
+
+    internal fun held(): CatalogView? = cache.view()
+}
+
+// The catalog this node holds, its number asked for first when it is not
+// known; null when no leader says it in time.
+internal fun catalogHeld(node: ClusterDatabase): CatalogView? {
+    let held = node.schemas.held()
+    if held != null {
+        return held
+    }
+    if node.schemas.silent or not knowsSchemas(node) {
+        return null
+    }
+    let until = __monotonicNanos() + SETTLE_WAIT
+    while __monotonicNanos() < until {
+        let asked = node.schemas.turn()
+        let at = newestSchema(node) ?? return null
+        if at >= 0 {
+            node.schemas.take(at, asked)
+            let now = node.schemas.held()
+            if now != null {
+                return now
+            }
+        } else {
+            sleep(Duration(2000000))
+        }
+    }
+    return null
+}
+
+// Each second: whether the catalog is still the one held, for a node that
+// could not be told of a change.
+internal fun lookAtSchema(node: ClusterDatabase) {
+    if not node.schemas.on {
+        startSchemas(node)
+        return
+    }
+    if node.schemas.held() == null or not node.schemas.hears {
+        return
+    }
+    let asked = node.schemas.turn()
+    let at = newestSchema(node) ?? return
+    node.schemas.take(if at < 0 { -1 } else { at }, asked)
+}
+
+// Whether the ranges have a number, asked when this node knows of none.
+internal fun knowsSchemas(node: ClusterDatabase): Bool {
+    if not node.schemas.on {
+        node.schemas.saw(newestSchema(node, 200ms) ?? 0)
+    }
+    return node.schemas.on
+}
+
+// Give every range its first number, once every node knows what it is.
+internal fun startSchemas(node: ClusterDatabase) {
+    if not node.schemas.knows or knowsSchemas(node) or not node.leads(catalogRange(node)) or not node.allKnow() {
+        return
+    }
+    let t = node.begin()
+    t.starting = true
+    _ = t.commit()
+}
+
+fun catalogRange(node: ClusterDatabase): Int = node.layout().rangeOf("S/catalog/".bytes()).id
+
+// The number the range that keeps the catalog knows, or `CHANGING`; null
+// when its leader does not say, as one of an earlier release.
+fun newestSchema(node: ClusterDatabase, most: Duration? = null): Int? {
+    let ask = binary.encode(GetRequest(catalogRange(node), "S/catalog/".bytes()))
+    let bytes = node.callLeader(catalogRange(node), "dovydb.getknown", ask, most).ok() ?? return null
+    let got = binary.decode<KnownGet>(bytes).ok() ?? return null
+    return if got.reply.error == "" { got.schema } else { null }
+}

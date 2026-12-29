@@ -1,0 +1,281 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The catalog that every node holds (schemas.dovy): a change made on one
+// node is there for the next statement on any other, and a node that was
+// not told of it writes nothing by the old one.
+
+import dovydb.*
+import dovydb_sql.*
+import encoding.binary
+
+fun twenty(): String {
+    var rows = List<String>()
+    for i in 1..20 {
+        rows.add("($i, $i)")
+    }
+    return rows.join(", ")
+}
+
+fun splitTable(r: Ring, name: String, at: Int) {
+    let row = r.dbs[0].transact<Bytes> { t ->
+        let rows = t.scan("R/$name/".bytes(), "R/${name}0".bytes())?
+        Ok(rows[at].key)
+    }.must()
+    let range = r.dbs[0].layout().rangeOf(row).id
+    assert patiently { r.dbs.any({ (it.split(range, row).ok() ?? null) != null }) }
+}
+
+test "a change of a table is there for the next statement on every node" {
+    let r = ring("schema1", factor = 3)
+    assert patiently { r.dbs.all({ it.schemas.on }) }
+    let sessions = r.dbs.map { Session(it) }
+    ok(sessions[0], "create table t (n int primary key)")
+    for i in 1..9 {
+        let at = sessions[i % 3]
+        ok(at, "alter table t add column c$i int default $i")
+        for s in sessions {
+            assert q(s, "select count(c$i) from t") == ["${3 * (i - 1)}"]
+        }
+        for (j, s) in sessions.indexed() {
+            ok(s, "insert into t (n) values (${i * 10 + j})")
+        }
+        if i == 4 {
+            splitTable(r, "t", 5)
+        }
+    }
+    for s in sessions {
+        assert q(s, "select count(*), sum(c9) from t") == ["27|243"]
+    }
+    ok(sessions[1], "drop table t")
+    for s in sessions {
+        assert code(s, "select * from t") == "42P01"
+        assert code(s, "insert into t values (1)") == "42P01"
+    }
+    stop(r)
+}
+
+test "a node that was not told of a change commits nothing by the old catalog" {
+    let r = ring("schema2", factor = 3)
+    assert patiently { r.dbs.all({ it.schemas.on }) }
+    let a = Session(r.dbs[0])
+    let b = Session(r.dbs[1])
+    ok(a, "create table t (n int primary key, v int)")
+    ok(a, "create table gone (n int primary key)")
+    ok(a, "insert into t values ${twenty()}")
+    splitTable(r, "t", 10)
+    // Now b holds both.
+    ok(b, "insert into t values (21, 21)")
+    ok(b, "insert into gone values (1)")
+    r.dbs[1].schemas.beDeaf()
+    ok(a, "create index t_v on t (v)")
+    ok(a, "drop table gone")
+    ok(b, "insert into t values (22, 22), (0, 0)")
+    assert q(a, "select n from t where v = 22") == ["22"]
+    assert q(a, "select n from t where v = 0") == ["0"]
+    ok(a, "alter table t add column w int default 5")
+    assert q(b, "select * from t where n = 3") == ["3|3|5"]
+    ok(a, "alter table t add column x int default 6")
+    assert q(b, "select * from t where n in (3, 15) order by n") == ["3|3|5|6", "15|15|5|6"]
+    ok(a, "create table late (n int primary key)")
+    ok(b, "insert into late values (1)")
+    ok(a, "drop table late")
+    assert code(b, "insert into late values (2)") == "42P01"
+    assert r.dbs[0].heldUnder("R/gone") == r.dbs[0].heldUnder("R/late")
+    stop(r)
+}
+
+test "rows written while indexes are made are in them" {
+    let r = ring("schema3", factor = 3)
+    let a = Session(r.dbs[0])
+    ok(a, "create table t (n int primary key, v int)")
+    let scope = TaskScope()
+    let end = StopFlag()
+    let wrote = Tally()
+    for (i, db) in r.dbs.indexed() {
+        scope.spawn {
+            let s = Session(db)
+            var n = i
+            while not end.isStopped() {
+                if code(s, "insert into t (n, v) values ($n, ${n % 7})") == "ok" {
+                    wrote.add()
+                }
+                n += 3
+                // An index is made over rows that hold still for a moment.
+                sleep(Duration(40000000))
+            }
+        }
+    }
+    for i in 1..12 {
+        // The first while the ranges get their number, the others after.
+        if i == 9 {
+            assert patiently { wrote.get() > 10 and r.dbs.all({ it.schemas.on }) }
+        }
+        assert patiently { code(a, "create index t_v$i on t (v)") == "ok" }
+        assert patiently { code(a, "alter table t add column c$i int") == "ok" }
+    }
+    end.stop()
+    scope.join()
+    scope.close()
+    let all = q(a, "select count(*) from t")
+    assert all == ["${wrote.get()}"]
+    assert wrote.get() > 10
+    var found = 0
+    for v in 0..6 {
+        found += q(a, "select count(*) from t where v = $v")[0].toInt() ?? 0
+    }
+    assert found == wrote.get()
+    stop(r)
+}
+
+test "a cluster is updated node by node" {
+    let r = ring("schema5", factor = 3, early = 3)
+    let sessions = r.dbs.map { Session(it) }
+    ok(sessions[0], "create table t (n int primary key, v int)")
+    ok(sessions[1], "insert into t values ${twenty()}")
+    splitTable(r, "t", 10)
+    let begun = __monotonicNanos()
+    var i = 0
+    while __monotonicNanos() - begun < 3000000000 {
+        i += 1
+        checkCancelled()
+        for (j, s) in sessions.indexed() {
+            assert patiently { code(s, "create table x${i}_$j (n int primary key)") == "ok" }
+            ok(s, "update t set v = v + 1 where n in (${j + 1}, ${j + 15})")
+            for other in sessions {
+                assert q(other, "select count(*) from x${i}_$j") == ["0"]
+                assert q(other, "select sum(v) from t") == ["${210 + ((i - 1) * 3 + j + 1) * 2}"]
+            }
+        }
+    }
+    // The third node has yet to be updated: no range has a number, so no
+    // entry of a log names one.
+    let ranges = r.dbs[0].layout().ranges
+    fun numbers(db: ClusterDatabase): List<Int> {
+        let t = db.local.begin(Isolation.ReadCommitted)
+        let out = ranges.map { schemaSeen(LocalKeys(t), it.id) }
+        t.rollback()
+        return out
+    }
+    for db in r.dbs {
+        assert not db.schemas.on
+        assert numbers(db).all({ it == 0 })
+    }
+    // Now it is.
+    r.dbs[2].schemas.beEarly(false)
+    assert patiently { r.dbs.all({ it.schemas.on }) }
+    assert patiently { r.dbs.all({ numbers(it) == numbers(r.dbs[0]) and numbers(it)[0] > 0 }) }
+    ok(sessions[2], "alter table t add column w int default 5")
+    for s in sessions {
+        assert q(s, "select sum(w) from t") == ["100"]
+    }
+    // A change of the catalog that gives no new number is refused.
+    let key = "S/catalog/zz".bytes()
+    let t = r.dbs[1].begin()
+    let change = PrepareEntry("late", true, [], [Change(key, key)], wall = r.dbs[1].wall())
+    let range = r.dbs[1].layout().rangeOf(key).id
+    assert t.vote(range, RangeEntry(3, prepare = change)).ok() == false
+    t.rollback()
+    stop(r)
+}
+
+test "an entry without a catalog's number is one of an earlier release" {
+    let p = PrepareEntry("t", true, [], [Change("a".bytes(), "b".bytes())])
+    let plain = RangeEntry(3, prepare = p)
+    let marked = RangeEntry(3, prepare = p, schema = SchemaMark(4))
+    assert binary.decode<RangeEntry055>(writeEntry(plain)).ok() == asBefore(plain)
+    assert binary.decode<RangeEntry055>(writeEntry(marked)).ok() == null
+    assert readEntry(writeEntry(plain)) == plain
+    assert readEntry(writeEntry(marked)) == marked
+    assert readProposal(proposal(7, plain)) == ProposeRequest(7, plain)
+    assert readProposal(proposal(7, marked)) == ProposeRequest(7, marked)
+}
+
+test "a read goes through no log" {
+    let r = ring("schema4", factor = 3)
+    assert patiently { r.dbs.all({ it.schemas.on }) }
+    let s = Session(r.dbs[1])
+    ok(s, "create table t (n int primary key, v int)")
+    ok(s, "insert into t values ${twenty()}")
+    splitTable(r, "t", 10)
+    assert q(s, "select count(*) from t") == ["20"]
+    let before = r.dbs[1].layout().ranges.map { r.dbs[1].applied(it.id) }
+    for i in 1..20 {
+        assert q(s, "select v from t where n = $i") == ["$i"]
+        assert q(s, "select sum(v) from t") == ["210"]
+    }
+    assert r.dbs[1].layout().ranges.map({ r.dbs[1].applied(it.id) }) == before
+    stop(r)
+}
+
+// The keys under `prefix` in the whole cluster.
+fun keysUnder(r: Ring, prefix: String): Int = r.dbs[0].transact<Int> { t -> Ok(
+    (t.scan(prefix.bytes(), after(prefix.bytes()))?).count,
+) }.must()
+
+test "tables are kept by their key once every node knows it, beside those made before" {
+    let r = ring("keyed1", factor = 3, early = 3)
+    let sessions = r.dbs.map { Session(it) }
+    ok(sessions[0], "create table old (n int primary key, v int)")
+    ok(sessions[1], "insert into old values ${twenty()}")
+    assert keysUnder(r, "R/old/") == 20 and keysUnder(r, "U/") == 20
+    assert code(sessions[0], "create table s (n int primary key) with (spread = 4)") == "0A000"
+    r.dbs[2].schemas.beEarly(false)
+    assert patiently { r.dbs.all({ it.schemas.on }) }
+    ok(sessions[2], "create table new (n int primary key, v int)")
+    ok(sessions[1], "create index new_v on new (v)")
+    ok(sessions[0], "insert into new values ${twenty()}, (-5, 100)")
+    // A row and no entry of a key.
+    assert keysUnder(r, "R/new/") == 21 and keysUnder(r, "U/") == 20
+    ok(sessions[2], "create table s (n int primary key) with (spread = 4)")
+    splitTable(r, "new", 10)
+    splitTable(r, "old", 10)
+    for (i, s) in sessions.indexed() {
+        for t in ["old", "new"] {
+            assert code(s, "insert into $t values (7, 0)") == "23505"
+            ok(s, "insert into $t values (${30 + i}, 1000)")
+            ok(s, "update $t set v = v + 1 where n in (3, 17)")
+            ok(s, "update $t set n = ${-10 - i} where n = ${30 + i}")
+            assert code(s, "update $t set n = 7 where n = 8") == "23505"
+            ok(
+                s,
+                "insert into $t values (${-10 - i}, 5) on conflict (n) do update set v = excluded.v",
+            )
+            assert q(s, "select v from $t where n = ${-10 - i}") == ["5"]
+        }
+        assert q(s, "select count(*) from new n join old o on o.n = n.n where o.v = n.v") == ["${21 + i}"]
+        assert q(s, "select n from new where v = 100") == ["-5"]
+    }
+    for t in ["old", "new"] {
+        assert q(sessions[0], "select sum(v) from $t where n between 1 and 20") == ["216"]
+        assert patiently { sessions[1].checkIntegrity().ok() == [] }
+    }
+    stop(r)
+}
+
+test "spans of a key read the same on every node, over the ranges they cross" {
+    let r = ring("spans")
+    let a = Session(r.dbs[0])
+    ok(a, "create table k (id bigint primary key, g int)")
+    ok(a, "create index k_g on k (g)")
+    ok(a, "create table p (id bigint, g int)")
+    var rows = List<String>()
+    for i in 0..<120 {
+        rows.add("(${(i * 7) % 120 - 30}, ${i % 6})")
+    }
+    for t in ["k", "p"] {
+        ok(a, "insert into $t values ${rows.join(", ")}")
+    }
+    splitTable(r, "k", 40)
+    for d in r.dbs {
+        let s = Session(d)
+        for c in ["id between 30 and 50", "id > -5 and id < 45", "id < -20", "id in (-3, 39, 40, 41, 900)", "id >= 88", "g between 2 and 3 and id > 20", "g = 4", "true"] {
+            for what in ["count(*), sum(g), min(id), max(id) from TAB where $c", "id, g from TAB where $c order by id", "id from TAB where $c order by id limit 7", "id from TAB where $c order by id desc limit 7"] {
+                let got = q(s, "select $what".replace("TAB", "k"))
+                assert got == q(s, "select $what".replace("TAB", "p"))
+                assert not got[0].startsWith("error")
+            }
+        }
+    }
+    stop(r)
+}

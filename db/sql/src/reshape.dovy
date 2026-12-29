@@ -179,6 +179,10 @@ extend Session {
             else -> {}
         }
 
+        // Rows kept by a key that goes or changes its type keep their ids.
+        let kept = if tbl.key >= 0 { tbl.columns[tbl.key].name } else { "" }
+        let key = if kept == "" or gone.contains(kept) or retyped.containsKey(kept) { -1 } else { columnAt(columns, kept) }
+
         // The indexes on a column that goes, go; those on one that changes
         // its type are made again once the rows are.
         let (own, others) = self.allIndexes(t, name, true)?
@@ -216,7 +220,7 @@ extend Session {
             let by = retyped[c.name]?.by
             made.add(if by == null { null } else { binder.expression(by)? })
         }
-        let changed = lift(catalog.reshape(t, name, columns, expiry, { self.changedRow(it, scope, columns, from, made, retyped) }))?
+        let changed = lift(catalog.reshape(t, name, columns, expiry, key, { self.changedRow(it, scope, columns, from, made, retyped) }))?
         let entry = lift(catalog.find(t, name))? ?? return Err(SqlError("relation \"$name\" does not exist", "42P01"))
         schema.keep(changed, entry.definition)
 

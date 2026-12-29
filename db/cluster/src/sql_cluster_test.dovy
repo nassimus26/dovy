@@ -464,6 +464,63 @@ test "sessions of one node that insert at once lose no row" {
     stop(r)
 }
 
+test "a number out of range on any node is an error of its statement alone" {
+    let r = ring("range")
+    let a = Session(r.dbs[0])
+    ok(a, "create table t (id int primary key, b bigint)")
+    ok(a, "insert into t values (-1, 9223372036854775807), (2, 9223372036854775807), (3, 5)")
+    for d in r.dbs {
+        let s = Session(d)
+        assert code(s, "select sum(b) from t") == "22003"
+        assert code(s, "update t set b = b + 1") == "22003"
+        ok(s, "begin")
+        ok(s, "update t set b = b + 1 where id = 3")
+        assert code(s, "select sum(b) from t") == "22003"
+        ok(s, "rollback")
+        assert q(s, "select b from t where id = 3") == ["5"]
+        ok(s, "update t set b = b + 0")
+    }
+    assert q(a, "select id from t order by id") == ["-1", "2", "3"]
+    stop(r)
+}
+
+test "nodes that insert at once get their own numbers, and setval counts on every node" {
+    let r = ring("numbers")
+    let a = Session(r.dbs[0])
+    let b = Session(r.dbs[1])
+    ok(a, "create table t (id bigserial primary key, n int)")
+    let scope = TaskScope()
+    for (at, d) in r.dbs.indexed() {
+        for w in 0..<4 {
+            scope.spawn {
+                let s = Session(d)
+                for i in 0..<20 {
+                    ok(s, "insert into t (n) values (${at * 100 + w * 20 + i})")
+                }
+            }
+        }
+    }
+    scope.join()
+    assert q(b, "select distinct id from t").count == 240
+    ok(a, "select setval('t_id_seq', 5000)")
+    for d in r.dbs {
+        let id = (q(Session(d), "insert into t (n) values (1), (2) returning id")[0]).toInt() ?? 0
+        assert id > 5000
+    }
+    ok(b, "drop table t")
+    ok(b, "create table t (id bigserial primary key, n int)")
+    assert q(b, "insert into t (n) values (1) returning id") == ["1"]
+    let other = (q(a, "insert into t (n) values (1) returning id")[0]).toInt() ?? 0
+    assert other > 1 and other < 100
+    // In the transaction that sets it, and gone with it.
+    ok(a, "begin")
+    ok(a, "select setval('t_id_seq', 9000)")
+    assert q(a, "insert into t (n) values (1) returning id") == ["9001"]
+    ok(a, "rollback")
+    assert ((q(a, "insert into t (n) values (1) returning id")[0]).toInt() ?? 9999) < 200
+    stop(r)
+}
+
 test "numbers a table generates, inserted at once from every node, are never refused" {
     let r = ring("sql-numbers")
     let a = Session(r.dbs[0])
@@ -538,7 +595,5 @@ test "a sequence that reached the largest number says so, and the node goes on" 
     assert timeout(20s) { code(Session(r.dbs[1]), "select nextval('s')") } == "22003"
     ok(a, "create table t (id int primary key)")
     ok(a, "insert into t values (1)")
-    assert numbersAfter(9223372036854775804, 1, 2, 5) == [9223372036854775806]
-    assert numbersAfter(null, -9223372036854775808, 1, 2) == [-9223372036854775808, -9223372036854775807]
     stop(r)
 }

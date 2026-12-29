@@ -16,6 +16,10 @@
 // Serializable: each prepare checks the reads of its range and leaves
 // intents that make any later conflicting prepare vote no until the
 // decision, so committed transactions are ordered by their prepares.
+//
+// A transaction that wrote nothing prepares nothing. What it read with one
+// call to one range was so at that moment; after more calls it asks each
+// range once whether what it read still is (`serveCheck`).
 
 import encoding.binary
 import dovydb.*
@@ -37,6 +41,16 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) : 
     // read (cluster backups) reads while its span intents hold writers off.
     internal var whilePrepared: (() -> Result<Unit, DbError>)? = null
 
+    // The number of the catalog it works with, -1 while it used none that
+    // the node holds, and whether it changed the catalog.
+    internal var schema = -1
+    internal var wroteCatalog = false
+    // It gives the ranges their first number (`startSchemas`).
+    internal var starting = false
+    // How many calls it read with, those whose answer cannot stand by
+    // itself counted twice.
+    internal var calls = 0
+
     // When the keys it read expire.
     internal var expiries = Map<String, Int>()
 
@@ -48,14 +62,21 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) : 
             return Ok(shownNow(own.value))
         }
         let range = node.layout().rangeOf(key)
-        let bytes = node.callLeader(range.id, "dovydb.get", binary.encode(GetRequest(range.id, key)))?
-        let reply = binary.decode<GetReply>(bytes).ok() ?? return Err(DbError(DbErrorKind.Io, "a reply that does not decode"))
+        let (reply, known) = node.getAt(range.id, key)?
         if reply.error == PENDING {
             return Err(conflict())
         }
         if reply.error != "" {
             return Err(DbError(DbErrorKind.Io, reply.error))
         }
+        if schema >= 0 {
+            sameSchema(known)?
+            // Its number stands for all of the catalog.
+            if inCatalog(key) {
+                return Ok(if reply.present { reply.value } else { null })
+            }
+        }
+        calls += 1
         let before = reads[k]
         if before == null {
             reads[k] = ReadMark(key, reply.version)
@@ -103,10 +124,12 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) : 
         let answers = Channel<ScanPart>(capacity = asks.count + 1)
         let scope = TaskScope()
         let cluster = node
+        let knows = node.schemas.on
+        let name = if knows { "dovydb.scanknown" } else { "dovydb.scan" }
         for i in 0..<asks.count {
             let ask = asks[i]
             scope.spawn {
-                answers.send(match cluster.callLeader(ask.range, "dovydb.scan", binary.encode(ask)) {
+                answers.send(match cluster.callLeader(ask.range, name, binary.encode(ask)) {
                     Ok(bytes) -> ScanPart(i, bytes, null)
                     Err(e) -> ScanPart(i, Bytes.empty(), e)
                 })
@@ -133,16 +156,23 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) : 
         for i in 0..<asks.count {
             let ask = asks[i]
             let bytes = parts[i] ?? return Err(DbError(DbErrorKind.Io, "range ${ask.range} did not answer"))
-            let reply = binary.decode<ScanReply>(bytes).ok() ?? return Err(DbError(DbErrorKind.Io, "a reply that does not decode"))
+            let answer = scanAnswer(bytes, knows) ?? return Err(DbError(DbErrorKind.Io, "a reply that does not decode"))
+            let reply = answer.reply
             if reply.error == PENDING {
                 return Err(conflict())
             }
             if reply.error != "" {
                 return Err(DbError(DbErrorKind.Io, reply.error))
             }
-            var marks = spans.remove(ask.range) ?? []
-            marks.add(SpanMark(ask.start, ask.end, reply.at))
-            spans[ask.range] = marks
+            if schema >= 0 {
+                sameSchema(answer.schema)?
+            }
+            if schema < 0 or not inCatalog(start) or end == null or compareKeys(end, after("S/catalog/".bytes())) > 0 {
+                calls += 1
+                var marks = spans.remove(ask.range) ?? []
+                marks.add(SpanMark(ask.start, ask.end, reply.at))
+                spans[ask.range] = marks
+            }
             for j in 0..<reply.keys.count {
                 let k = reply.keys[j].hex()
                 if not writes.containsKey(k) {
@@ -161,13 +191,36 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) : 
         return Ok(out)
     }
 
+    // The answer of a range that knows the catalog numbered `known`; the
+    // error 40001 when it is not the one this transaction works with.
+    internal fun sameSchema(known: Int): Result<Unit, DbError> {
+        if known != schema {
+            node.schemas.forget()
+            return Err(conflict())
+        }
+        return Ok(Unit)
+    }
+
+    override fun kvCatalog(): CatalogView? {
+        if wroteCatalog {
+            return null
+        }
+        let view = catalogHeld(node) ?? return null
+        if schema < 0 {
+            schema = view.at
+        }
+        return if view.at == schema { view } else { null }
+    }
+
     pub fun put(key: Bytes, value: Bytes) {
+        wroteCatalog = wroteCatalog or inCatalog(key)
         let k = key.hex()
         note(k)
         writes[k] = Change(key, value)
     }
 
     pub fun delete(key: Bytes) {
+        wroteCatalog = wroteCatalog or inCatalog(key)
         let k = key.hex()
         note(k)
         writes[k] = Change(key, null)
@@ -320,6 +373,7 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) : 
     }
 
     internal fun markRead(range: Int, start: Bytes, end: Bytes?, at: Int) {
+        calls += 2
         var marks = spans.remove(range) ?? []
         marks.add(SpanMark(start, end, at))
         spans[range] = marks
@@ -459,8 +513,6 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) : 
         return Ok(out)
     }
 
-    override fun txnWrote(key: Bytes): Bool = writes.containsKey(key.hex())
-
     // As a `StoreTxn`, it runs SQL sessions. Every transaction across
     // ranges is serializable and takes no locks: the rows a statement
     // locks are rows it read, so a concurrent write to them makes one of
@@ -470,6 +522,25 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) : 
     }
 
     fun txnLockTable(table: String, mode: TableLock, wait: LockWait, limit: Duration?): Result<Bool, DbError> = Ok(true)
+
+    // A cluster that was just started, or updated, turns its new tables on
+    // within seconds: worth the wait, as a table keeps the form it has.
+    override fun txnNewTables(): Bool {
+        if knowsSchemas(node) {
+            return true
+        }
+        if not node.allKnow() {
+            return false
+        }
+        let start = __monotonicNanos()
+        while __monotonicNanos() - start < 5000000000 {
+            if knowsSchemas(node) {
+                return true
+            }
+            sleep(Duration(20000000))
+        }
+        return false
+    }
 
     fun txnSavepoint(): Mark {
         marks.add((writes, order))
@@ -532,13 +603,42 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) : 
                 ranges.add(id)
             }
         }
+        // A change of the catalog reaches every range.
+        let next = if starting or wroteCatalog and knowsSchemas(node) { newSchema() } else { 0 }
+        var ends = Map<Int, Bytes?>()
+        if next != 0 {
+            for r in node.rangesCovering(Bytes.empty(), null)? {
+                ends[r.id] = r.end
+                if not ranges.contains(r.id) {
+                    ranges.add(r.id)
+                }
+            }
+        }
+        fun marked(id: Int): SchemaMark? =
+            if next == 0 and schema < 0 { null } else { SchemaMark(schema, next, ends[id] ?? null) }
         if ranges.isEmpty {
+            return Ok(Unit)
+        }
+        // Without a number the check goes through the log, as a commit.
+        if writes.isEmpty and whilePrepared == null and not starting and (calls < 2 or node.schemas.on) {
+            if calls < 2 {
+                return Ok(Unit)
+            }
+            for id in ranges {
+                let p = PrepareEntry(txn, false, rangeReads[id] ?? [], [], spans = spans[id] ?? [])
+                if not (vote(id, RangeEntry(1, prepare = p, schema = marked(id)), "dovydb.check")?) {
+                    return Err(conflict())
+                }
+            }
             return Ok(Unit)
         }
         if ranges.count == 1 and whilePrepared == null {
             let id = ranges[0]
             let p = PrepareEntry(txn, false, rangeReads[id] ?? [], rangeWrites[id] ?? [], wall = node.wall(), spans = spans[id] ?? [])
-            let v = vote(id, RangeEntry(3, prepare = p))?
+            let v = vote(id, RangeEntry(3, prepare = p, schema = marked(id)))?
+            if v and next != 0 {
+                node.tellSchema(next)
+            }
             return if v { Ok(Unit) } else { Err(conflict()) }
         }
         // Every transaction prepares its ranges in one order, by range id,
@@ -556,7 +656,7 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) : 
         var failure: DbError? = null
         for id in prepareOrder {
             let p = PrepareEntry(txn, id == anchor, rangeReads[id] ?? [], rangeWrites[id] ?? [], anchor, wall, spans[id] ?? [])
-            match vote(id, RangeEntry(1, prepare = p)) {
+            match vote(id, RangeEntry(1, prepare = p, schema = marked(id))) {
                 Ok(v) -> {
                     if v {
                         prepared.add(id)
@@ -623,6 +723,9 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) : 
             }
         }
         if yes {
+            if next != 0 {
+                node.tellSchema(next)
+            }
             return Ok(Unit)
         }
         return Err(failure ?? conflict())
@@ -650,14 +753,24 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) : 
         return f()
     }
 
-    internal fun vote(range: Int, entry: RangeEntry): Result<Bool, DbError> {
-        let bytes = node.callLeader(range, "dovydb.propose", binary.encode(ProposeRequest(range, entry)))?
+    internal fun vote(range: Int, entry: RangeEntry, by: String = "dovydb.propose"): Result<Bool, DbError> {
+        let bytes = node.callLeader(range, by, proposal(range, entry))?
         let reply = binary.decode<VoteReply>(bytes).ok() ?? return Err(DbError(DbErrorKind.Io, "a reply that does not decode"))
         if reply.unknown {
             return Err(DbError(DbErrorKind.Io, "no majority agreed in time; the outcome is unknown", "08007"))
         }
+        if reply.error == SCHEMA {
+            node.schemas.forget()
+        }
         return Ok(reply.vote)
     }
+}
+
+internal fun scanAnswer(bytes: Bytes, knows: Bool): KnownScan? {
+    if knows {
+        return binary.decode<KnownScan>(bytes).ok()
+    }
+    return KnownScan(binary.decode<ScanReply>(bytes).ok() ?? return null)
 }
 
 internal fun conflict(): DbError = DbError(DbErrorKind.Conflict, "a concurrent transaction changed or holds a key this one used")

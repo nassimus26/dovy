@@ -1,0 +1,123 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Values read lately, where a reader finds them without asking the engine:
+// a hot row costs a look in a map, on any processor.
+//
+// Only the engine writes here. It keeps what a read by key found, when that
+// is what is committed now, and as it shows a commit to readers it puts the
+// commit's values in place of the ones held, before any client hears that
+// the commit was made. So what is held is always what the engine would
+// answer to a read committed reader. A commit of several keys is not half
+// here to a reader of two keys: `turn` is odd while the values change, and
+// one that sees it move asks the engine instead.
+
+import sync.{Atomic}
+
+const ROW_PARTS: Int = 64
+// What a value held takes besides its bytes.
+const ROW_OVERHEAD: Int = 96
+
+// The value of a key as it is stored, null when it has none.
+internal value HeldRow(internal stored: Bytes?)
+
+shared class RowPart() {
+    var known: Map<Bytes, HeldRow> = Map()
+    var bytes = 0
+
+    internal fun get(key: Bytes): HeldRow? = known[key]
+
+    // Full, the part forgets everything: what is hot comes back at once.
+    internal fun keep(key: Bytes, row: HeldRow, budget: Int) {
+        let size = key.count + (row.stored?.count ?? 0) + ROW_OVERHEAD
+        if size > budget {
+            return
+        }
+        if bytes + size > budget {
+            known = Map()
+            bytes = 0
+        }
+        known[key] = row
+        bytes += size
+    }
+
+    internal fun change(key: Bytes, row: HeldRow?) {
+        let had = known[key] ?? return
+        bytes -= key.count + (had.stored?.count ?? 0) + ROW_OVERHEAD
+        if row == null {
+            _ = known.remove(key)
+        } else {
+            known[key] = row
+            bytes += key.count + (row.stored?.count ?? 0) + ROW_OVERHEAD
+        }
+    }
+
+    internal fun clear() {
+        known = Map()
+        bytes = 0
+    }
+}
+
+internal shared class RowCache(internal budget: Int) {
+    let parts: List<RowPart> = (0..<ROW_PARTS).toList().map({ _ -> RowPart() })
+    // Odd while the values change, or while none may be read.
+    let turn = Atomic<Int>(0)
+    // Whether anything was kept since the last `clear`.
+    let used = Atomic<Bool>(false)
+
+    fun part(key: Bytes): RowPart = parts[crc32c(key) & (ROW_PARTS - 1)]
+
+    internal fun now(): Int = turn.load()
+
+    internal fun get(key: Bytes): HeldRow? = part(key).get(key)
+
+    // From the engine's fiber only, as the rest below.
+    internal fun keep(key: Bytes, stored: Bytes?) {
+        if budget <= 0 {
+            return
+        }
+        part(key).keep(key, HeldRow(stored), budget / ROW_PARTS)
+        if not used.load() {
+            used.store(true)
+        }
+    }
+
+    // `changes` are shown to readers from now on. Without `plain` some may
+    // be sealed, and none is held.
+    internal fun changed(changes: List<Change>, plain: Bool) {
+        if not used.load() {
+            return
+        }
+        let at = turn.load()
+        turn.store(at + 1)
+        for c in changes {
+            part(c.key).change(c.key, if plain { HeldRow(c.value) } else { null })
+        }
+        turn.store(at + 2)
+    }
+
+    internal fun forget(changes: List<Change>) {
+        if used.load() {
+            for c in changes {
+                part(c.key).change(c.key, null)
+            }
+        }
+    }
+
+    // Hold nothing and answer nobody, until `open`.
+    internal fun shut() {
+        if turn.load() & 1 == 0 {
+            _ = turn.update({ it + 1 })
+            for p in parts {
+                p.clear()
+            }
+            used.store(false)
+        }
+    }
+
+    internal fun open() {
+        if turn.load() & 1 == 1 {
+            _ = turn.update({ it + 1 })
+        }
+    }
+}

@@ -38,11 +38,18 @@ internal const CATALOG: String = "S/catalog/"
 // `rights:<name>` (db/docs/user-rights.md), which goes with the object.
 pub const RIGHTS_ENTRY: String = "rights:"
 
+// The definition the catalog holds under `name`, as the store has it now.
+pub fun definitionIn(kv: any Kv, name: String): Result<Bytes?, DbError> {
+    let raw = kv.kvGet(entryKey(name))? ?? return Ok(null)
+    return Ok(decodeEntry(raw).definition)
+}
+
 internal fun entryKey(name: String): Bytes = "$CATALOG$name".bytes()
 
 lazy let catalogKeys: Bytes = CATALOG.bytes()
 
-internal fun inCatalog(key: Bytes): Bool = key.count >= catalogKeys.count and key[0] == u8(83) and compareBytes(key.slice(0, catalogKeys.count), catalogKeys) == 0
+// Whether `key` is one of the catalog's.
+pub fun inCatalog(key: Bytes): Bool = key.count >= catalogKeys.count and key[0] == u8(83) and compareBytes(key.slice(0, catalogKeys.count), catalogKeys) == 0
 
 // What the catalog holds under a name: null for nothing.
 internal value HeldEntry(internal entry: CatalogEntry?)
@@ -59,7 +66,7 @@ pub shared class CatalogCache() {
 
     // The catalog changed at commit `at`; -1 while what was committed is
     // in doubt, when nothing is held.
-    internal fun changed(at: Int) {
+    pub fun changed(at: Int) {
         if at != version {
             version = at
             entries = Map()
@@ -67,7 +74,13 @@ pub shared class CatalogCache() {
         }
     }
 
-    internal get at: Int = version
+    pub get at: Int = version
+
+    // The catalog as it is held now, null while nothing is.
+    pub fun view(): CatalogView? {
+        let at = version
+        return if at < 0 { null } else { CatalogView(self, at) }
+    }
 
     internal fun entry(at: Int, name: String): HeldEntry? = if at == version { entries[name] } else { null }
 
@@ -104,7 +117,10 @@ pub value CatalogView(internal cache: CatalogCache, internal version: Int) {
 
 internal fun encodeEntry(e: CatalogEntry): Bytes {
     let out = ByteBuffer()
-    for s in [e.name, e.model, e.physical] {
+    // A release before 0.6.0 would misread the definition of a table that
+    // is spread or kept by its key: to it, this is no table.
+    let model = if e.model == "table" and isNewer(e.definition) { NEWER_TABLE } else { e.model }
+    for s in [e.name, model, e.physical] {
         let b = s.bytes()
         putVarint(out, b.count)
         out.addBytes(b)
@@ -117,6 +133,13 @@ internal fun encodeEntry(e: CatalogEntry): Bytes {
     return out.toBytes()
 }
 
+const NEWER_TABLE = "table of 0.6"
+
+fun isNewer(definition: Bytes): Bool {
+    let shape = decodeColumns(definition)
+    return shape.spread > 1 or shape.key >= 0
+}
+
 internal fun decodeEntry(b: Bytes): CatalogEntry {
     let r = Reader(b)
     let name = r.take(r.varint()).decodeUtf8() ?? ""
@@ -124,7 +147,7 @@ internal fun decodeEntry(b: Bytes): CatalogEntry {
     let physical = r.take(r.varint()).decodeUtf8() ?? ""
     let definition = r.take(r.varint())
     let encrypted = r.left > 0 and r.fixed(1) == 1
-    return CatalogEntry(name, model, physical, definition, encrypted)
+    return CatalogEntry(name, if model == NEWER_TABLE { "table" } else { model }, physical, definition, encrypted)
 }
 
 internal fun schemaError(detail: String, state: String): DbError =
@@ -147,7 +170,7 @@ pub shared class Tables() : DataModel {
     }
 }
 
-internal fun encodeColumns(columns: List<Column>, storage: Storage, expiry: Expiry? = null): Bytes {
+internal fun encodeColumns(columns: List<Column>, storage: Storage, expiry: Expiry? = null, spread: Int = 1, key: Int = -1): Bytes {
     let out = ByteBuffer()
     out.add(u8(if storage == Storage.Rows { 0 } else { 1 }))
     putVarint(out, columns.count)
@@ -184,6 +207,16 @@ internal fun encodeColumns(columns: List<Column>, storage: Storage, expiry: Expi
             }
         }
     }
+    // For a table whose growing keys are spread.
+    if spread > 1 {
+        out.add(u8(4))
+        putVarint(out, spread)
+    }
+    // For a table whose rows are kept by key.
+    if key >= 0 {
+        out.add(u8(5))
+        putVarint(out, key)
+    }
     // Last, for a table whose rows expire.
     match expiry {
         null -> {}
@@ -199,7 +232,10 @@ internal fun encodeColumns(columns: List<Column>, storage: Storage, expiry: Expi
     return out.toBytes()
 }
 
-internal fun decodeColumns(b: Bytes): (List<Column>, Storage, Expiry?) {
+// What a table is made of, as its catalog entry says.
+internal value TableShape(internal columns: List<Column>, internal storage: Storage, internal expiry: Expiry?, internal spread: Int, internal key: Int)
+
+internal fun decodeColumns(b: Bytes): TableShape {
     let r = Reader(b)
     let storage = if r.fixed(1) == 0 { Storage.Rows } else { Storage.Columns }
     var columns = List<Column>()
@@ -215,22 +251,25 @@ internal fun decodeColumns(b: Bytes): (List<Column>, Storage, Expiry?) {
         let sealing = if tag >= 32 { Sealing.Deterministic } else if tag >= 16 { Sealing.Randomized } else { Sealing.Plain }
         columns.add(Column(name, type, sealing))
     }
-    if r.left == 0 {
-        return (columns, storage, null)
-    }
-    var how = r.fixed(1)
-    if how == 3 {
-        for _ in 0..<r.varint() {
-            let i = r.varint()
-            columns[i] = columns[i].copy(missing = readDatum(r))
+    var spread = 1
+    var key = -1
+    while r.left > 0 {
+        let how = r.fixed(1)
+        if how == 3 {
+            for _ in 0..<r.varint() {
+                let i = r.varint()
+                columns[i] = columns[i].copy(missing = readDatum(r))
+            }
+        } else if how == 4 {
+            spread = r.varint()
+        } else if how == 5 {
+            key = r.varint()
+        } else {
+            let n = r.fixed(8)
+            return TableShape(columns, storage, if how == 1 { Expiry.After(n) } else { Expiry.At(n) }, spread, key)
         }
-        if r.left == 0 {
-            return (columns, storage, null)
-        }
-        how = r.fixed(1)
     }
-    let n = r.fixed(8)
-    return (columns, storage, if how == 1 { Expiry.After(n) } else { Expiry.At(n) })
+    return TableShape(columns, storage, null, spread, key)
 }
 
 // The catalog of one database, with the models it knows.
@@ -355,10 +394,23 @@ pub class Catalog(internal models: List<any DataModel> = [Tables(), Buckets()]) 
     // Remove the entry `name` alone: one that no model keeps data for.
     pub fun forget(kv: any Kv, name: String): Result<Unit, DbError> = kv.kvDelete(entryKey(name))
 
-    // `create table`.
-    pub fun createTable(kv: any Kv, name: String, columns: List<Column>, storage: Storage = Storage.Rows, encrypted: Bool = false, expiry: Expiry? = null, physical: String = name): Result<Table, DbError> {
+    // `create table`. With `spread` above 1, the rows are kept in that many
+    // parts by turns, and their keys by a checksum of their values: in a
+    // cluster, keys that grow then reach several ranges at once
+    // (`Table.spread`). `key` is the column whose value is a row's id
+    // (`Table.key`): the caller keeps it unique and never null.
+    pub fun createTable(kv: any Kv, name: String, columns: List<Column>, storage: Storage = Storage.Rows, encrypted: Bool = false, expiry: Expiry? = null, physical: String = name, spread: Int = 1, key: Int = -1): Result<Table, DbError> {
         checkExpiry(columns, storage, expiry)?
-        _ = create(kv, name, "table", encodeColumns(columns, storage, expiry), encrypted, physical)?
+        if spread < 1 or spread > MAX_SPREAD {
+            return Err(schemaError("a table is spread over 1 to $MAX_SPREAD parts, not $spread", "22023"))
+        }
+        if spread > 1 and storage != Storage.Rows {
+            return Err(schemaError("only the rows of a row table can be spread", "0A000"))
+        }
+        if key >= 0 and (spread > 1 or storage != Storage.Rows or columns[key].type != ColumnType.Integer or columns[key].sealing != Sealing.Plain) {
+            return Err(schemaError("the rows of `$name` cannot be kept by this column", "0A000"))
+        }
+        _ = create(kv, name, "table", encodeColumns(columns, storage, expiry, spread, key), encrypted, physical)?
         for c in columns {
             if c.sealing != Sealing.Plain {
                 createObjectKey(kv, fieldKeyName(physical, c.name))?
@@ -367,7 +419,7 @@ pub class Catalog(internal models: List<any DataModel> = [Tables(), Buckets()]) 
         if expiry != null {
             noteExpiring(kv, physical)?
         }
-        return Ok(Table(physical, columns, storage, expiry))
+        return Ok(Table(physical, columns, storage, expiry, spread, key))
     }
 
     fun checkExpiry(columns: List<Column>, storage: Storage, expiry: Expiry?): Result<Unit, DbError> {
@@ -398,9 +450,9 @@ pub class Catalog(internal models: List<any DataModel> = [Tables(), Buckets()]) 
         if e.model != "table" {
             return Err(schemaError("`$name` is not a table", "42809"))
         }
-        let (columns, storage, _) = decodeColumns(e.definition)
-        checkExpiry(columns, storage, expiry)?
-        kv.kvPut(entryKey(name), encodeEntry(CatalogEntry(name, "table", e.physical, encodeColumns(columns, storage, expiry), e.encrypted)))?
+        let shape = decodeColumns(e.definition)
+        checkExpiry(shape.columns, shape.storage, expiry)?
+        kv.kvPut(entryKey(name), encodeEntry(CatalogEntry(name, "table", e.physical, encodeColumns(shape.columns, shape.storage, expiry, shape.spread, shape.key), e.encrypted)))?
         if expiry != null {
             noteExpiring(kv, e.physical)?
         }
@@ -415,8 +467,8 @@ pub class Catalog(internal models: List<any DataModel> = [Tables(), Buckets()]) 
         if e.model != "table" {
             return Err(schemaError("`$name` is not a table", "42809"))
         }
-        let (before, storage, expiry) = decodeColumns(e.definition)
-        var columns = before
+        let shape = decodeColumns(e.definition)
+        var columns = shape.columns
         for c in added {
             if columns.any({ it.name == c.name }) {
                 return Err(schemaError("column \"${c.name}\" of relation \"$name\" already exists", "42701"))
@@ -429,7 +481,7 @@ pub class Catalog(internal models: List<any DataModel> = [Tables(), Buckets()]) 
             }
             columns.add(c)
         }
-        kv.kvPut(entryKey(name), encodeEntry(CatalogEntry(name, "table", e.physical, encodeColumns(columns, storage, expiry), e.encrypted)))?
+        kv.kvPut(entryKey(name), encodeEntry(CatalogEntry(name, "table", e.physical, encodeColumns(columns, shape.storage, shape.expiry, shape.spread, shape.key), e.encrypted)))?
         return table(kv, name)
     }
 
@@ -439,8 +491,8 @@ pub class Catalog(internal models: List<any DataModel> = [Tables(), Buckets()]) 
         if e.model != "table" {
             return Err(schemaError("`$name` is not a table", "42809"))
         }
-        let (columns, storage, expiry) = decodeColumns(e.definition)
-        let t = Table(e.physical, columns, storage, expiry)
+        let shape = decodeColumns(e.definition)
+        let t = Table(e.physical, shape.columns, shape.storage, shape.expiry, shape.spread, shape.key)
         t.recover(kv)?
         return Ok(t)
     }
@@ -449,8 +501,10 @@ pub class Catalog(internal models: List<any DataModel> = [Tables(), Buckets()]) 
     // rewritten with `columns` in this transaction, each as `change` makes
     // it, under new keys, so that a transaction that began before still
     // reads the old ones. Row ids stay, and with them the entries of the
-    // indexes on other columns; the caller sees to the rest.
-    pub fun reshape(kv: any Kv, name: String, columns: List<Column>, expiry: Expiry?, change: (List<Datum>) -> Result<List<Datum>, DbError>): Result<Table, DbError> {
+    // indexes on other columns; the caller sees to the rest. `key` is
+    // where the column the rows are kept by is among `columns`, -1 for
+    // none: the ids of the rows after them are then given in turn.
+    pub fun reshape(kv: any Kv, name: String, columns: List<Column>, expiry: Expiry?, key: Int, change: (List<Datum>) -> Result<List<Datum>, DbError>): Result<Table, DbError> {
         let t = table(kv, name)?
         let e = find(kv, name)? ?? return Err(schemaError("table `$name` does not exist", "42P01"))
         checkExpiry(columns, t.storage, expiry)?
@@ -466,7 +520,7 @@ pub class Catalog(internal models: List<any DataModel> = [Tables(), Buckets()]) 
         if t.mayExpire(kv)? {
             noteExpiring(kv, physical)?
         }
-        let made = t.reshape(kv, physical, columns, expiry, change)?
+        let made = t.reshape(kv, physical, columns, expiry, key, change)?
         for p in Tables().dataPrefixes(e.physical) {
             if kv.kvGet("$KEY_SPACE$p".bytes())? != null {
                 dropObjectKey(kv, p)?
@@ -477,8 +531,20 @@ pub class Catalog(internal models: List<any DataModel> = [Tables(), Buckets()]) 
             }
         }
         dropFieldKeys(kv, e.physical)?
-        kv.kvPut(entryKey(name), encodeEntry(CatalogEntry(name, "table", physical, encodeColumns(columns, t.storage, expiry), e.encrypted)))?
+        kv.kvPut(entryKey(name), encodeEntry(CatalogEntry(name, "table", physical, encodeColumns(columns, t.storage, expiry, t.spread, key), e.encrypted)))?
         return Ok(made)
+    }
+
+    // The rows of `name` are no longer kept by its key, which is no longer
+    // unique: they stay where they are, and new ones get ids after theirs.
+    pub fun releaseKey(kv: any Kv, name: String): Result<Table, DbError> {
+        let e = find(kv, name)? ?? return Err(schemaError("table `$name` does not exist", "42P01"))
+        let shape = decodeColumns(e.definition)
+        if Table(e.physical, shape.columns, shape.storage).crowdedAbove(kv)? {
+            return Err(crowded(name))
+        }
+        kv.kvPut(entryKey(name), encodeEntry(CatalogEntry(name, "table", e.physical, encodeColumns(shape.columns, shape.storage, shape.expiry, shape.spread), e.encrypted)))?
+        return table(kv, name)
     }
 
     // `alter table ... set storage = rows | columns`: the rows rewritten
@@ -491,6 +557,9 @@ pub class Catalog(internal models: List<any DataModel> = [Tables(), Buckets()]) 
         }
         if t.expiry != null {
             return Err(schemaError("the rows of `$name` expire: only a row table's can", "0A000"))
+        }
+        if t.spread > 1 {
+            return Err(schemaError("the rows of `$name` are spread: only a row table's can be", "0A000"))
         }
         let e = find(kv, name)? ?? return Err(schemaError("table `$name` does not exist", "42P01"))
         let physical = "$name~${__wallNanos()}"

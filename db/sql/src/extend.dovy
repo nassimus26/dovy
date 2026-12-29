@@ -296,10 +296,12 @@ extend Session {
         }
         let view = viewQuery(t, name)?
         if view != null {
-            let (shape, types) = self.asOwner(t, name, { ->
+            let known = viewTypes[name]
+            let (shape, types) = known ?? self.asOwner(t, name, { ->
                 let (bound, types) = extendedSelect(t, view, [])?
                 Ok((describeIn(t, Statement.Query(bound))?, types))
             })?
+            viewTypes[name] = (shape, types)
             var out = List<((String, String), String)>()
             for (i, c) in shape.columns.indexed() {
                 out.add(((alias, c), if i < types.count and types[i] != "" { types[i] } else { columnTypeName(shape.types[i]) }))
@@ -586,9 +588,9 @@ extend Session {
                 if parts.count == 2 and tbl.columns[i].name == parts[1] {
                     if blindFor(t, table, tbl.columns[i])? {
                         let key = lift(fieldKey(t, e.physical, "token"))?
-                        own.add(IndexDef(e.physical, table, i, key))
+                        own.add(IndexDef(e.physical, table, i, key, tbl.spread))
                     } else {
-                        own.add(IndexDef(e.physical, table, i))
+                        own.add(IndexDef(e.physical, table, i, spread = tbl.spread))
                     }
                 }
             }
@@ -813,7 +815,7 @@ extend Session {
             }
             generated.add((at, x))
         }
-        return Ok(Checked(c.table, c.meta, c.notNull, defaults, checks, c.keys, c.fks, c.always, c.blind, generated))
+        return Ok(Checked(c.table, c.meta, c.notNull, defaults, checks, c.keys, c.fks, c.always, c.blind, generated, c.spread, c.rows))
     }
 
     // `vacuum`: the indexes of extensions compacted, each in a
@@ -971,6 +973,52 @@ internal fun generate(checked: Checked?, tbl: Table, scope: Scope, values: List<
     var out = values
     for (at, e) in checked.generated {
         out[at] = evalPacked(e, values, scope, [])?
+    }
+    return Ok(out)
+}
+
+// How many fibers compute the generated columns of many rows.
+const GENERATORS: Int = 4
+
+// What `generate` gives for each of `rows`, in order. A generated column
+// depends on its row alone, and may cost far more than the rest of the
+// insert (a `tsvector` of a text), so the rows are shared among fibers.
+internal fun generateAll(checked: Checked?, tbl: Table, scope: Scope, rows: List<List<Datum>>): Result<List<List<Datum>>, SqlError> {
+    if checked == null or checked.generated.isEmpty {
+        return Ok(rows)
+    }
+    let columns = checked.generated
+    if rows.count < 8 * GENERATORS {
+        return generated(columns, scope, rows)
+    }
+    let done = Channel<(Int, Result<List<List<Datum>>, SqlError>)>(capacity = GENERATORS)
+    let tasks = TaskScope()
+    for n in 0..<GENERATORS {
+        let part = rows.slice(rows.count * n / GENERATORS, rows.count * (n + 1) / GENERATORS)
+        tasks.spawn { done.send((n, generated(columns, scope, part))) }
+    }
+    tasks.join()
+    tasks.close()
+    var parts: List<Result<List<List<Datum>>, SqlError>> = (0..<GENERATORS).toList().map({ _ -> Ok([]) })
+    for _ in 0..<GENERATORS {
+        let (n, part) = done.receive() ?? break
+        parts[n] = part
+    }
+    var out = List<List<Datum>>()
+    for part in parts {
+        out.addAll(part?)
+    }
+    return Ok(out)
+}
+
+fun generated(columns: List<(Int, Expr)>, scope: Scope, rows: List<List<Datum>>): Result<List<List<Datum>>, SqlError> {
+    var out = List<List<Datum>>()
+    for values in rows {
+        var row = values
+        for (at, e) in columns {
+            row[at] = evalPacked(e, values, scope, [])?
+        }
+        out.add(row)
     }
     return Ok(out)
 }

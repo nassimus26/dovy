@@ -313,8 +313,8 @@ test "constraints, sequences, views and returning over the wire" {
     assert refused(c, "insert into tags (name) values ('red')").contains("tags_name_key")
     _ = run(c, "create view names as select name from tags")
     assert rowsOf(c, "select name from names") == ["sred"]
-    // The skipped insert took a value, as in PostgreSQL.
-    assert rowsOf(c, "select nextval('tags_id_seq')") == ["i3"]
+    // The skipped insert and the refused one took a value, as in PostgreSQL.
+    assert rowsOf(c, "select nextval('tags_id_seq')") == ["i4"]
     server.close()
     db.close()
 }

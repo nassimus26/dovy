@@ -25,6 +25,27 @@ let db = ClusterDatabase.start("/var/lib/dovydb", on, 1, peers, layout)?
 
 `start` also takes the knobs for log compaction (`keepEntries`, `compactEvery`), for automatic splits (`splitAbove` rows, `splitLoad` requests a second, looked at every `splitEvery`); a busy range is split at the middle of the keys its leader was asked for, or, when more than half of them name one key, just before and just after that key, so the hot key has a range of its own that `rebalance(by: Balance.Load)` can move, for intent resolution (`resolveAfter`) and for the time a commit waits for a majority (`commitTimeout`).
 
+**`spreadLeads`** (on in the `dovy-db` server) has a node hand the lead of a range to a replica that serves fewer requests, one range at a time. Only the leader of a range works for its reads and prepares its commits, so without it one node of three may do the work of all.
+
+## What nodes bring
+
+A cluster keeps the data and goes on answering when a machine is lost. It does not make inserts faster: each one is copied to three nodes, and takes them together about 14 times the processor time it takes one node by itself ([measured](../../bench/results/2026-12-29-dovy-db-vs-postgres-linux-x64.md) on one computer).
+
+## Keys that grow
+
+A table whose primary key is one whole number column keeps its rows in the order of that key. Other tables keep their rows in the order they were inserted, and each key in the order of its values. A table that only grows, or a key that is a counter or a time, is then always written at its end: in one range, on one leader, however many nodes there are. Splitting that range does not help, since the next key goes after the last one again.
+
+Create such a table with `spread`:
+
+```sql
+create table events (id bigserial primary key, at timestamptz, body text) with (spread = 16);
+```
+
+- **What it does**: rows go to 16 parts in turn, apart from their primary key, and each entry of a primary key, unique constraint or index to the part a checksum of its value gives. Each part has an end of its own, and busy parts are split onto ranges that different nodes lead.
+- **What it costs**: nothing for a read by key, which finds its part from the value. An insert writes its row and its keys in parts that may be in different ranges, and is then a two-phase commit: on five small nodes [measured on one computer](../../bench/results/2026-12-29-dovy-db-vs-postgres-linux-x64.md), a spread table took half the inserts of one that was not. Measure before you choose it. Rows read without `order by` come part after part, not in the order they were inserted.
+- **How many**: a few times the number of nodes, 64 at most. It is chosen when the table is created and stays. Only row tables can be spread.
+- **When to leave it out**: on one node it brings nothing, and on a cluster nothing as long as one leader keeps up.
+
 ## Transactions and SQL
 
 `db.begin()` gives a `ClusterTransaction` with `get`, `scan`, `put`, `delete`, `commit` and `rollback`. `db.transact { t -> ... }` runs a body and retries it on `40001`. Every cluster transaction is serializable:
@@ -35,7 +56,7 @@ let db = ClusterDatabase.start("/var/lib/dovydb", on, 1, peers, layout)?
 
 SQL runs on a cluster unchanged: `Session(db)` takes any `Store`, and `PgServer.start(db, ...)` serves the PostgreSQL wire protocol from any node. Aggregates are folded on the range leaders where the rows are, and joins run where the rows are. A statement with one join of two tables on equal columns of one type is repartitioned: every node that holds ranges takes a share of the join values (a CRC-32C of the value's encoding, modulo the number of nodes), asks each range's leader of both tables for the rows of its share only, and joins them by hash; the node that asked gets back only the joined rows, and every span the shares read counts for the transaction's serializable check. Joins of other shapes push the key set of one side down to the other's ranges, then join by hash on the node that asked.
 
-A sequence, and so a `serial` or identity column, gives its numbers apart from the transaction that asks, as PostgreSQL does: inserts from every node never wait for each other or fail over a number, and a transaction that rolls back leaves a gap.
+A sequence, and so a `serial` or identity column, gives its numbers apart from the transaction that asks, as PostgreSQL does: inserts from every node never wait for each other or fail over a number, and a transaction that rolls back leaves a gap. Each node takes them in blocks, so rows inserted on two nodes are not numbered in the order they came.
 
 ## Growing, shrinking and balancing
 
@@ -62,6 +83,17 @@ A range keeps serving while it is repaired as long as a majority of its replicas
 
 A node told about a split or a move after a client used the old layout answers `MOVED`. The client learns the new layout and the transaction fails with `40001`, so `transact` runs it again.
 
+## The catalog on every node
+
+Each node holds the descriptions of the tables, the rights and the roles in memory, so a statement asks no other node for them. A change made on one node is told to the others before the statement that made it answers.
+
+- **A change of the catalog** (`create`, `alter`, `drop`, `grant`...) is a commit on every range, which gives the catalog a new number there. It needs a majority of every range, not only of the ranges of its table.
+- **Any other commit** says the number it worked with. A range that knows another one refuses it, and the statement runs again with the new catalog (in a transaction block, it fails with `40001`). A node that could not be told of a change writes nothing by the old catalog; it finds out within a second.
+
+## What a read costs
+
+A statement that only reads goes through no log. One key, or a scan inside one range, is one call to the leader of its range. A statement that made several calls then asks each range once whether what it read still holds, and runs again when it does not: what it answers was all true at one moment.
+
 ## Failures
 
 - **A replica's node is lost.** Its ranges keep a majority as long as fewer than half of each range's replicas are gone, and with `rebalanceOnMembership` their lost replicas are made again on the live nodes. A range that lost its leader elects another within an election timeout. Clients follow the new leader by the hints in each answer.
@@ -75,7 +107,14 @@ These cases are tested on real clusters over loopback, with partitions and crash
 
 ## Upgrades
 
-Each binary carries its cluster manifest: the entry points, remote methods and value shapes it speaks. A node refuses a call that its build cannot read as `Incompatible`, instead of misreading it. A rolling upgrade therefore works between builds whose manifests agree. Translating between builds that disagree (field ids, 29.8) comes later.
+Update a cluster one node after the other: stop a node, start it with the new version on the same data and the same address, wait until it answers, then take the next one. Old and new nodes serve together meanwhile.
+
+- **From 0.5 to 0.6:** the new nodes write only what the older ones read. Within a few seconds after the last node was updated, the cluster turns on what is new in 0.6 by itself: the catalog on every node, and [rows kept by their primary key](storage-format.md#rows-and-their-keys) in tables created from then on. All its nodes must be up for that. Until then, `create table ... with (spread = n)` is refused with `0A000`.
+- **Going back:** a node can return to 0.5 as long as one node of the cluster still runs it. Once all of them run 0.6, none can go back, and a node of 0.5 can no longer join.
+
+A node refuses a call that its version cannot read as `Incompatible`, instead of misreading it.
+
+Tested by three nodes of 0.5.4 under load, replaced one at a time, with tables made, changed and dropped on nodes of both versions at each step: no acknowledged row was lost ([testing](testing.md)).
 
 ---
 

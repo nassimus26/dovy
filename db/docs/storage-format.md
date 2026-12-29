@@ -49,9 +49,22 @@ A database directory holds:
 - The merge streams a block of each table at a time, so it needs little memory.
 - It keeps every version an open snapshot may still read, and drops a deletion only when no older table may hold its key. A flush applies the same rule.
 - `Db.compact()` merges every table.
-- With `Options(backgroundMerges = true)` the merge runs in its own fiber while writes go on. A crash mid-merge leaves the old tables in place. Writes wait only when the tables reach three times `maxTables`.
+- The merge runs in its own fiber while writes go on (`Options(backgroundMerges = false)` runs it inside the flush). A crash in the middle of a merge leaves the old tables in place. Writes wait only when the tables reach three times `maxTables`.
+
+**Flushes.** A full memtable is set aside, and its table is written in a fiber of its own too. New commits go to a new memtable and a new log segment. Reads look in the new memtable, then in the one set aside, then in the tables. The old log segment is removed only once the manifest names the new table, so a crash before that replays both segments. When the table cannot be written, the memtable set aside goes on serving reads, and the flush is tried again.
 
 Leveled compaction is planned.
+
+### Rows and their keys
+
+A row is one entry, under `R/<table>/` and its number. There are two ways to number rows:
+
+- **By the primary key**, in a table created with a primary key of one whole number column. The row is then the only entry of that key.
+- **In turn**, in every other table: one without a primary key, one whose key has several columns or another type, one created with `spread`, and every table created before 0.6. Each primary key then has an entry of its own that names the row.
+
+Unique constraints and indexes always have entries of their own. Tables of both forms work side by side, in one database and in one statement, and an older table keeps its form. To give an old table the new form, create a new one and let a program copy the rows.
+
+A release before 0.6 does not know a table kept by its key, or one with `spread`: it answers that the relation is not a table, and does not read or change it.
 
 **Column tables** are not a separate file format. A chunk of up to 65,536 rows is stored as keys of the same engine: per column, the encoded values (run lengths, a dictionary, bit packing from the minimum, or plain, whichever is smallest) and their statistics (minimum, maximum, null count). The row-format delta store and the delete marks are keys too, so column tables get snapshots, locks, recovery and backups from the engine unchanged, and a scan reads only the keys of the columns it names.
 

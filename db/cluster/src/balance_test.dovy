@@ -1,0 +1,45 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+fun named(from: Int, to: Int): List<Bytes> {
+    var out = List<Bytes>()
+    for i in from..to {
+        out.add("k${100000 + i}".bytes())
+    }
+    return out
+}
+
+test "a range whose keys grow is not split again and again" {
+    let load = RangeLoad()
+    // The first window tells nothing yet.
+    assert not load.movesOn(1, named(0, 60))
+    assert load.movesOn(1, named(61, 120))
+    // Split all the same (it was too long): its new half goes on growing.
+    load.splitOff(1, 2)
+    assert load.movesOn(2, named(121, 180))
+    // Keys all over the range, or the same ones again: a split helps.
+    assert not load.movesOn(3, named(0, 60))
+    assert not load.movesOn(3, named(10, 70))
+    assert not load.movesOn(3, named(10, 70))
+    assert not load.movesOn(3, [])
+}
+
+test "ranges split after the nodes joined are evened out over them" {
+    let r = ring("even", factor = 1)
+    let db = r.dbs[0]
+    let watches = r.dbs.map { it.rebalanceOnMembership(every = 50ms, even = 100ms) }
+    for i in 0..5 {
+        assert patiently { (
+            db.split(db.layout().rangeOf("a5".bytes()).id, "a$i".bytes()).ok() ?? null
+        ) != null }
+    }
+    assert patiently {
+        let l = db.layout()
+        let held = [1, 2, 3].map { l.rangesOf(it).count }
+        held.all { it >= 3 and it <= 4 }
+    }
+    for w in watches {
+        w.close()
+    }
+    stop(r)
+}

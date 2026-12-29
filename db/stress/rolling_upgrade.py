@@ -8,8 +8,9 @@ range on all three. Writers move money between accounts and append to a
 ledger over the PostgreSQL wire protocol, each to a random live node,
 while the nodes are replaced one at a time by the other build on the same
 data directory and address: first from OLD to NEW, then back to OLD when
---and-back is given. After each swap the cluster must serve, and at the
-end every acknowledged ledger row must be on every node and the total of
+--and-back is given. After each swap the cluster must serve, and a table
+made, changed and filled on different nodes must be the same on all of
+them. At the end every acknowledged ledger row must be on every node and the total of
 the accounts unchanged.
 
     python3 db/stress/rolling_upgrade.py --old /tmp/node-0.2.0 --new /tmp/node-new
@@ -149,6 +150,51 @@ class Load:
             t.join()
 
 
+def again(i, sql, limit=30):
+    """Run `sql` on node i, once more after a conflict; its rows."""
+    end = time.time() + limit
+    while True:
+        try:
+            c = connect(i)
+            c.autocommit = True
+            cur = c.cursor()
+            cur.execute(sql)
+            rows = cur.fetchall() if cur.description else None
+            c.close()
+            return rows
+        except (psycopg2.OperationalError, psycopg2.errors.SerializationFailure):
+            if time.time() > end:
+                raise
+            time.sleep(0.2)
+
+
+def catalog(nodes, turn, log):
+    """Tables made on each node, changed on the next and read on all."""
+    ids = [n.i for n in nodes]
+    for k, a in enumerate(ids):
+        b, c = ids[(k + 1) % 3], ids[(k + 2) % 3]
+        t = f"t{turn}_{a}"
+        again(a, f"create table {t} (id int primary key, v int)")
+        again(b, f"insert into {t} values (1, 1), (2, 2)")
+        again(c, f"alter table {t} add column w int default 7")
+        again(a, f"create index {t}_v on {t} (v)")
+        again(b, f"insert into {t} values (3, 3, 3)")
+        for i in ids:
+            rows = again(i, f"select v, w from {t} order by id")
+            if rows != [(1, 7), (2, 7), (3, 3)] or again(i, f"select id from {t} where v = 3") != [(3,)]:
+                log(f"node {i}: table {t} is {rows}")
+                return False
+        again(c, f"drop table {t}")
+        for i in ids:
+            try:
+                again(i, f"select * from {t}")
+                log(f"node {i}: table {t} is still there")
+                return False
+            except psycopg2.errors.UndefinedTable:
+                pass
+    return True
+
+
 def check(nodes, acked, log):
     ok = True
     for n in nodes:
@@ -207,6 +253,7 @@ def main():
     time.sleep(a.settle)
     rounds = [(a.new, "upgrade")] + ([(a.old, "downgrade")] if a.and_back else [])
     ok = True
+    turn = 0
     for binary, what in rounds:
         for n in nodes:
             before = load.commits
@@ -220,6 +267,9 @@ def main():
                 ok = False
                 break
             time.sleep(a.settle)
+            turn += 1
+            if not catalog(nodes, turn, log):
+                ok = False
             log(f"{what}: node {n.i} back on {os.path.basename(binary)}; {load.commits - before} commits meanwhile, {load.errors} failed attempts so far")
             if load.commits == before:
                 log(f"{what}: no commit went through while node {n.i} was swapped")

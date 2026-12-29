@@ -343,6 +343,7 @@ internal fun typeOfOid(oid: Int): ColumnType? {
 // A statement prepared by `Parse`: null for an empty query.
 internal class Prepared(internal statement: Statement?, internal given: List<ColumnType?>, internal text: String = "", internal canned: Bool = false, internal notice: NoticeCommand? = null) {
     internal var described: Description? = null
+    internal let ready = Ready()
 }
 
 // A statement bound to its parameters by `Bind`.
@@ -509,16 +510,12 @@ pub fun splitStatements(text: String): List<String> {
     var out = List<String>()
     let b = text.bytes()
     var start = 0
-    var quote = 0
     var i = 0
     while i < b.count {
         let c = Int(b[i])
-        if quote != 0 {
-            if c == quote {
-                quote = 0
-            }
-        } else if c == 39 or c == 34 {
-            quote = c
+        if c == 39 or c == 34 {
+            // To the closing quote; a doubled one opens the next text.
+            i = b.indexOf(b[i], i + 1) ?? b.count
         } else if c == 59 {
             let piece = b.slice(start, i).decodeUtf8() ?? ""
             if piece.trim() != "" {
@@ -582,7 +579,7 @@ internal class Client(internal wire: Wire, internal session: Session, internal n
     // that is `alone` in its transaction is left to the session, which runs
     // it again after a serialization failure and takes the steps of queues
     // and counters without a transaction around them.
-    internal fun run(statement: Statement, params: List<Datum>, alone: Bool = false): Result<ResultSet, SqlError> {
+    internal fun run(statement: Statement, params: List<Datum>, alone: Bool = false, ready: Ready? = null): Result<ResultSet, SqlError> {
         let call = notifyCall(statement)
         if call != null {
             let rs = step(call.arguments, params, alone)?
@@ -591,12 +588,12 @@ internal class Client(internal wire: Wire, internal session: Session, internal n
             }
             return Ok(ResultSet([call.name], [ColumnType.Text], rs.rows.map { _ -> [Datum.S("")] }, rs.tag))
         }
-        return step(statement, params, alone)
+        return step(statement, params, alone, ready)
     }
 
-    fun step(statement: Statement, params: List<Datum>, alone: Bool): Result<ResultSet, SqlError> {
+    fun step(statement: Statement, params: List<Datum>, alone: Bool, ready: Ready? = null): Result<ResultSet, SqlError> {
         if session.status == "I" and alone {
-            return session.run(statement, params)
+            return session.run(statement, params, ready)
         }
         if session.status == "I" and not isControl(statement) {
             _ = session.run(Statement.Begin(null))?
@@ -614,7 +611,7 @@ internal class Client(internal wire: Wire, internal session: Session, internal n
                 else -> {}
             }
         }
-        let rs = session.run(statement, params)?
+        let rs = session.run(statement, params, ready)?
         match statement {
             Statement.Commit -> ended(rs.tag == "COMMIT")
             Statement.Rollback -> ended(false)
@@ -1214,7 +1211,7 @@ internal class Client(internal wire: Wire, internal session: Session, internal n
                 return Ok(Unit)
             }
             let d = describeOf(portal.prepared)?
-            let rs = run(statement, portal.params, alone = not implicit and wire.syncNext())?
+            let rs = run(statement, portal.params, alone = not implicit and wire.syncNext(), ready = portal.prepared.ready)?
             // The described types, so binary values match what the client
             // was told.
             let types = if d.types.count == rs.columns.count { d.types } else { rs.types }
@@ -1742,7 +1739,32 @@ internal value NoticeCommand(internal verb: String, internal channel: String, in
 // `LISTEN ch`, `UNLISTEN ch` or `UNLISTEN *`, `NOTIFY ch [, 'payload']`;
 // null for any other statement. A channel is an identifier: lowercased
 // unless it is quoted.
+// Whether `text`, past its spaces, starts with `word` in any case: a look
+// at its first bytes, however long it is.
+internal fun startsWithWord(text: String, word: String): Bool {
+    var i = 0
+    while i < text.byteCount and Int(text.byteAt(i)) <= 32 {
+        i += 1
+    }
+    if text.byteCount - i < word.byteCount {
+        // Another kind of space may come first.
+        return i < text.byteCount and Int(text.byteAt(i)) >= 128
+    }
+    if Int(text.byteAt(i)) >= 128 {
+        return true
+    }
+    for k in 0..<word.byteCount {
+        if Int(text.byteAt(i + k)) | 32 != Int(word.byteAt(k)) {
+            return false
+        }
+    }
+    return true
+}
+
 internal fun noticeCommand(text: String): Result<NoticeCommand, SqlError>? {
+    if not startsWithWord(text, "listen") and not startsWithWord(text, "unlisten") and not startsWithWord(text, "notify") {
+        return null
+    }
     let t = text.trim()
     let words = t.split(" ")
     if words.isEmpty {
@@ -1788,6 +1810,9 @@ internal value SubscribeCommand(internal query: String, internal upTo: Int? = nu
 // TO token]`, or either inside `COPY (...) TO STDOUT`; null for any other
 // statement.
 internal fun subscribeCommand(text: String): Result<SubscribeCommand, SqlError>? {
+    if not startsWithWord(text, "copy") and not startsWithWord(text, "subscribe") {
+        return null
+    }
     var t = text.trim()
     let lower = t.lower()
     if lower.startsWith("copy") {

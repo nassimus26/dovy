@@ -177,55 +177,173 @@ internal fun readLengths(c: Cursor): List<Int> {
     return out
 }
 
-// A segment being made, in memory.
+internal class TermNumbers() {
+    internal var at: Map<String, Int> = Map()
+}
+
+// A segment being made, in memory. Its documents come in order. What each
+// holds of a term is a posting: the postings of a term are a chain, and all
+// their places one list, so that a term of one document costs no list.
 internal class SegmentWriter(internal let fields: Int) {
-    internal var terms: Map<String, Postings> = Map()
+    // The number of each term, by field.
+    internal var numbers: List<TermNumbers> = []
+    // By term: its key, and where its chain starts and ends.
+    internal var keys: List<String> = []
+    internal var first: List<Int> = []
+    internal var last: List<Int> = []
+    // By posting: the next of the same term (-1 at the end), the document,
+    // and where its places start; they end where the next one's start.
+    internal var next: List<Int> = []
+    internal var holder: List<Int> = []
+    internal var from: List<Int> = []
+    // Each place as `position * 4 + weight`.
+    internal var places: List<Int> = []
+    // By document.
     internal var docs: List<Int> = []
-    internal var lengths: List<Int> = []
+    internal var versions: List<Int> = []
+    internal var sizes: List<List<Int>> = []
 
-    internal fun start() {
-        for _ in 0..<fields {
-            docs.add(0)
-            lengths.add(0)
+    internal fun startDoc(doc: Int, version: Int, sizes: List<Int>) {
+        if numbers.isEmpty {
+            for _ in 0..<fields {
+                numbers.add(TermNumbers())
+            }
+        }
+        docs.add(doc)
+        versions.add(version)
+        self.sizes.add(sizes)
+    }
+
+    // The document started last holds `term` in `field`, at the places
+    // added next.
+    internal fun startTerm(field: Int, term: String) {
+        let p = next.count
+        next.add(-1)
+        holder.add(docs.count - 1)
+        from.add(places.count)
+        let known = numbers[field]
+        let k = known.at[term]
+        if k == null {
+            known.at[term] = keys.count
+            keys.add(fieldMark(field) + term)
+            first.add(p)
+            last.add(p)
+        } else {
+            next[last[k]] = p
+            last[k] = p
         }
     }
 
-    // One document's terms: by key, their positions.
-    internal fun add(doc: Int, version: Int, terms: Map<String, List<Int>>, sizes: List<Int>, weights: Map<String, List<Int>>) {
+    // `fresh`: nobody else can write these keys, as the documents are new.
+    internal fun write(kv: any Kv, base: Bytes, segment: Bytes, fresh: Bool): Result<Unit, DbError> {
+        var held = List<Int>()
+        var lengths = List<Int>()
         for f in 0..<fields {
-            if sizes[f] > 0 {
-                docs[f] = docs[f] + 1
-                lengths[f] = lengths[f] + sizes[f]
+            var n = 0
+            var total = 0
+            for s in sizes {
+                if s[f] > 0 {
+                    n += 1
+                    total += s[f]
+                }
             }
+            held.add(n)
+            lengths.add(total)
         }
-        for (key, at) in terms {
-            let have = self.terms[key]
-            let list = have ?? Postings()
-            if have == null {
-                self.terms[key] = list
-            }
-            list.add(doc, version, sizes[Int(key.byteAt(0)) - 1], at, weights[key] ?? [])
-        }
-    }
-
-    internal fun write(kv: any Kv, base: Bytes, segment: Bytes): Result<Unit, DbError> {
         let head = ByteBuffer()
-        putLengths(head, docs)
+        putLengths(head, held)
         putLengths(head, lengths)
-        kv.kvPut(base.add("g/".bytes()).add(segment), head.toBytes())?
-        var keys = terms.keys
-        keys.sort()
-        writeTerms(kv, base, segment, keys)?
-        for key in keys {
-            let list = (terms[key] ?? continue).sorted()
-            writeBlocks(kv, base, segment, key, list)?
+        put(kv, base.add("g/".bytes()).add(segment), head.toBytes(), fresh)?
+        var order = List<Int>()
+        for i in 0..<keys.count {
+            order.add(i)
+        }
+        order.sortWith({ a, b -> if keys[a] < keys[b] { -1 } else { 1 } })
+        writeTerms(kv, base, segment, order.map({ keys[it] }), fresh)?
+        var block = List<Int>()
+        for k in order {
+            var p = first[k]
+            var number = 0
+            while p >= 0 {
+                block.clear()
+                while p >= 0 and block.count < BLOCK_DOCS {
+                    block.add(p)
+                    p = next[p]
+                }
+                put(kv, blockKey(base, keys[k], segment, number), encode(block, Int(keys[k].byteAt(0)) - 1), fresh)?
+                number += 1
+            }
         }
         return Ok(Unit)
     }
+
+    internal fun put(kv: any Kv, key: Bytes, value: Bytes, fresh: Bool): Result<Unit, DbError> =
+        if fresh { kv.kvPutNew(key, value) } else { kv.kvPut(key, value) }
+
+    internal fun end(p: Int): Int = if p + 1 < from.count { from[p + 1] } else { places.count }
+
+    // The postings `block` of a term of `field`, as `Postings.encode` lays
+    // them out.
+    internal fun encode(block: List<Int>, field: Int): Bytes {
+        let out = ByteBuffer(capacity = 16 + block.count * 6)
+        putInt(out, block.count)
+        var before = 0
+        var versioned = false
+        var weighed = false
+        for p in block {
+            let d = holder[p]
+            putInt(out, docs[d] - before)
+            before = docs[d]
+            if versions[d] != 0 {
+                versioned = true
+            }
+            for i in from[p]..<end(p) {
+                if places[i] & 3 != 0 {
+                    weighed = true
+                }
+            }
+        }
+        out.add(u8((if versioned { 1 } else { 0 }) | (if weighed { 2 } else { 0 })))
+        if versioned {
+            for p in block {
+                putInt(out, versions[holder[p]])
+            }
+        }
+        for p in block {
+            putInt(out, end(p) - from[p])
+        }
+        for p in block {
+            putInt(out, sizes[holder[p]][field])
+        }
+        if weighed {
+            for p in block {
+                for i in from[p]..<end(p) {
+                    out.add(u8(places[i] & 3))
+                }
+            }
+        }
+        for p in block {
+            var last = 0
+            for i in from[p]..<end(p) {
+                let at = places[i] >> 2
+                putInt(out, at - last)
+                last = at
+            }
+        }
+        return out.toBytes()
+    }
 }
 
-internal fun blockKey(base: Bytes, key: String, segment: Bytes, block: Int): Bytes =
-    base.add("p/$key\u{0}".bytes()).add(segment).add(beKey(block, 3))
+internal fun blockKey(base: Bytes, key: String, segment: Bytes, block: Int): Bytes {
+    let out = ByteBuffer(capacity = base.count + key.byteCount + segment.count + 6)
+    out.addBytes(base)
+    out.addText("p/")
+    out.addText(key)
+    out.add(u8(0))
+    out.addBytes(segment)
+    out.addBytes(beKey(block, 3))
+    return out.toBytes()
+}
 
 internal fun writeBlocks(
     kv: any Kv,
@@ -252,7 +370,10 @@ internal fun writeTerms(
     base: Bytes,
     segment: Bytes,
     keys: List<String>,
+    fresh: Bool = false,
 ): Result<Unit, DbError> {
+    fun put(key: Bytes, value: Bytes): Result<Unit, DbError> = if fresh { kv.kvPutNew(key, value) } else { kv.kvPut(key, value) }
+
     let prefix = base.add("t/".bytes()).add(segment)
     var out = ByteBuffer()
     var chunk = 0
@@ -268,14 +389,14 @@ internal fun writeTerms(
         out.addBytes(b.slice(same, b.count))
         last = b
         if out.count >= TERM_CHUNK {
-            kv.kvPut(prefix.add(beKey(chunk, 4)), out.toBytes())?
+            put(prefix.add(beKey(chunk, 4)), out.toBytes())?
             out = ByteBuffer()
             last = Bytes.empty()
             chunk += 1
         }
     }
     if out.count > 0 {
-        kv.kvPut(prefix.add(beKey(chunk, 4)), out.toBytes())?
+        put(prefix.add(beKey(chunk, 4)), out.toBytes())?
     }
     return Ok(Unit)
 }
@@ -421,10 +542,9 @@ internal fun intAt(b: Bytes, at: Int): Int = (Int(b[at]) << 24) | (Int(b[at + 1]
 
 // A document given to the index under its number. `known` is false for a
 // document the caller knows to be new, which saves looking for it.
-// Its terms come from its texts, unless `terms` gives them: by field, with
-// their positions. `weights` has those of the positions of a key, for the
-// keys where one is not D.
-internal value Incoming(internal doc: Int, internal id: String, internal texts: List<String>, internal known: Bool = true, internal terms: List<Map<String, List<Int>>>? = null, internal let weights: Map<String, List<Int>> = Map())
+// Its terms come from its texts, unless `vector` gives them; `weighted`
+// keeps the weights of their places.
+internal value Incoming(internal doc: Int, internal id: String, internal texts: List<String>, internal known: Bool = true, internal vector: Lexemes? = null, internal weighted: Bool = true)
 
 // Terms given by field, as a document's terms are kept.
 internal fun placed(fields: List<Map<String, List<Int>>>): (Map<String, List<Int>>, List<Int>) {
@@ -493,40 +613,86 @@ pub class SearchIndex(pub let name: String, pub let root: String, pub let config
     internal fun index(kv: any Kv, docs: List<Incoming>): Result<Unit, DbError> {
         var writers = Map<Int, SegmentWriter>()
         var names = Map<Int, Bytes>()
-        for d in docs {
+        // Postings are in the order of their documents.
+        let inOrder = docs.sortedWith({ a, b -> if a.doc < b.doc { -1 } else if a.doc > b.doc { 1 } else { 0 } })
+        let fresh = not docs.any({ it.known })
+        for d in inOrder {
             let s = shardOf(d.doc)
             let at = base(s)
             var version = 0
             if d.known {
                 version = retire(kv, at, d.doc)?
             }
-            let given = d.terms
-            let (terms, sizes) = if given == null { analyzed(d.texts) } else { placed(given) }
             let have = writers[s]
             let w = have ?? SegmentWriter(config.fields.count)
             if have == null {
-                w.start()
                 writers[s] = w
                 names[s] = segmentName(d.doc, version)
             }
-            w.add(d.doc, version, terms, sizes, d.weights)
+            let given = d.vector
+            let sizes = if given == null { addTexts(w, d.doc, version, d.texts) } else { addVector(w, d.doc, version, given, d.weighted) }
             let record = ByteBuffer()
             putInt(record, version)
             putLengths(record, sizes)
             putText(record, d.id)
-            kv.kvPut(at.add("d/".bytes()).add(beKey(d.doc)), record.toBytes())?
+            w.put(kv, at.add("d/".bytes()).add(beKey(d.doc)), record.toBytes(), fresh)?
             if config.store {
                 let text = ByteBuffer()
                 for t in d.texts {
                     putText(text, t)
                 }
-                kv.kvPut(at.add("s/".bytes()).add(beKey(d.doc)), text.toBytes())?
+                w.put(kv, at.add("s/".bytes()).add(beKey(d.doc)), text.toBytes(), fresh)?
             }
         }
         for (s, w) in writers {
-            w.write(kv, base(s), names[s] ?? continue)?
+            w.write(kv, base(s), names[s] ?? continue, fresh)?
         }
         return Ok(Unit)
+    }
+
+    // Add a document's texts to a segment; how many terms each field has.
+    internal fun addTexts(w: SegmentWriter, doc: Int, version: Int, texts: List<String>): List<Int> {
+        var found = List<List<Placed>>()
+        for (f, text) in texts.indexed() {
+            var mine = List<Placed>()
+            for t in analyzers[f].tokens(text) {
+                mine.add(Placed(leading(t.term), t.position * 4, t.term))
+            }
+            found.add(mine)
+        }
+        let sizes = found.map({ it.count })
+        w.startDoc(doc, version, sizes)
+        for f in 0..<found.count {
+            var mine = found[f]
+            sortPlaced(&mine)
+            for i in 0..<mine.count {
+                if i == 0 or mine[i].lexeme != mine[i - 1].lexeme {
+                    w.startTerm(f, mine[i].lexeme)
+                }
+                w.places.add(mine[i].place)
+            }
+        }
+        return sizes
+    }
+
+    // The same with a packed `tsvector`, for the one field.
+    internal fun addVector(w: SegmentWriter, doc: Int, version: Int, v: Lexemes, weighted: Bool): List<Int> {
+        let sizes = [v.places]
+        w.startDoc(doc, version, sizes)
+        for i in 0..<v.count {
+            w.startTerm(0, clean(v.lexeme(i)))
+            let n = v.open(i)
+            var p = 0
+            for _ in 0..<n {
+                p += v.next()
+                w.places.add(if weighted { p } else { p / 4 * 4 })
+            }
+            if n == 0 {
+                // A lexeme without places counts once, at none.
+                w.places.add(0)
+            }
+        }
+        return sizes
     }
 
     // The terms of a document by key, with their positions, and how many

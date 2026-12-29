@@ -554,6 +554,24 @@ test "a commit without its own sync is visible at once and durable after the nex
     again.close()
 }
 
+test "a commit that asked for no sync gets one soon, with nothing else to do" {
+    let dir = ".dovy-build/db-test-lazy-soon-${__wallNanos()}"
+    _ = fs.createDir(dir, parents = true)
+    let db = Database.open(dir).must()
+    let before = db.syncs()
+    let t = db.begin()
+    t.put(k("lazy"), k("1")).must()
+    _ = t.commitWithoutSync().must()
+    assert db.syncs() == before
+    // The engine answers before it looks whether a sync is due, so only one
+    // it started by itself is counted.
+    sleep(500ms)
+    assert db.syncs() == before + 1
+    sleep(300ms)
+    assert db.syncs() == before + 1
+    db.close()
+}
+
 // The calls of the engine that `body` makes.
 internal fun callsOf(db: Database, body: () -> Unit): Int {
     let before = db.engineCalls()

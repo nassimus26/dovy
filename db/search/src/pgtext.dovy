@@ -44,6 +44,11 @@ internal fun cut(b: Bytes): List<Word> {
             out[out.count - 1] = Word(out[out.count - 1].start, w.end)
             continue
         }
+        let c = Int(b[w.start])
+        if c != 46 and (c < 48 or c > 57) {
+            out.add(w)
+            continue
+        }
         var i = w.start
         var point = false
         while i < w.end and ((Int(b[i]) >= 48 and Int(b[i]) <= 57) or Int(b[i]) == 46) {
@@ -69,7 +74,7 @@ internal fun lexed(a: Analyzer, text: String): List<Lexed> {
     var i = 0
     // Tags and entities end here.
     var past = 0
-    fun piece(from: Int, to: Int): String = b.slice(from, to).decodeUtf8() ?? ""
+    fun piece(from: Int, to: Int): String = text.__slice(from, to)
     fun whole(from: Int, to: Int) {
         out.add(Lexed(piece(from, to).lower(), from, to))
     }
@@ -87,6 +92,13 @@ internal fun lexed(a: Analyzer, text: String): List<Lexed> {
         // `<b class="x">`, `</b>`: the bytes before a word tell.
         let before = if w.start > 0 { Int(b[w.start - 1]) } else { 0 }
         let earlier = if w.start > 1 { Int(b[w.start - 2]) } else { 0 }
+        // Most words are letters with nothing around them that could make
+        // them a part of something longer.
+        if lone(before) and lone(if w.end < b.count { Int(b[w.end]) } else { 32 }) and not (before == 32 and earlier == 45) and onlyLetters(b, w) {
+            out.add(Lexed(a.termOf(piece(w.start, w.end)), w.start, w.end))
+            i += 1
+            continue
+        }
         if (
             before == 60 or (before == 47 and earlier == 60)
         ) and not hasDigit(b, w.start, w.start + 1) and endsName(b, w.end) {
@@ -163,7 +175,7 @@ internal fun lexed(a: Analyzer, text: String): List<Lexed> {
         while stop < run and Int(b[stop]) != 47 {
             stop += 1
         }
-        if not rooted and isHost(piece(w.start, stop)) {
+        if not rooted and hasPoint(b, w.start, stop) and isHost(piece(w.start, stop)) {
             // `example.com:80/a?b=1`: the URL, its host and its path.
             var host = stop
             if host + 1 < b.count and Int(b[host]) == 58 and hasDigit(b, host + 1, host + 2) {
@@ -224,6 +236,29 @@ internal fun lexed(a: Analyzer, text: String): List<Lexed> {
     return out
 }
 
+// Whether a word next to this byte stands by itself: the byte neither
+// joins words (`-`, `/`, `@`...) nor starts a tag, an entity or a number.
+internal fun lone(c: Int): Bool = c == 32 or c == 10 or c == 44 or c == 13 or c == 9 or c == 34 or c == 40 or c == 41 or c == 63 or c == 33 or c == 39 or c == 0
+
+internal fun onlyLetters(b: Bytes, w: Word): Bool {
+    for i in w.start..<w.end {
+        let c = Int(b[i]) | 32
+        if c < 97 or c > 122 {
+            return false
+        }
+    }
+    return true
+}
+
+internal fun hasPoint(b: Bytes, from: Int, to: Int): Bool {
+    for i in from..<to {
+        if Int(b[i]) == 46 {
+            return true
+        }
+    }
+    return false
+}
+
 // Whether a tag's name ends at `i`.
 internal fun endsName(b: Bytes, i: Int): Bool = i < b.count and (Int(b[i]) <= 32 or Int(b[i]) == 62 or Int(b[i]) == 47)
 
@@ -277,6 +312,37 @@ internal fun isHost(word: String): Bool {
 
 // ------------------------------------------------------------- tsvector
 
+// A word of a text: its lexeme, the lexeme's first bytes as a number, and
+// its place.
+internal value Placed(internal head: Int, internal place: Int, internal lexeme: String)
+
+// By lexeme, then by place.
+internal fun sortPlaced(found: inout List<Placed>) {
+    found.sortWith({ x, y ->
+        if x.head != y.head {
+            if x.head < y.head { -1 } else { 1 }
+        } else if x.lexeme.byteCount <= 7 or x.lexeme == y.lexeme {
+            x.place - y.place
+        } else if x.lexeme < y.lexeme {
+            -1
+        } else {
+            1
+        }
+    })
+}
+
+// The first seven bytes of `s` and how many they are, as a number that
+// orders strings as their bytes do; those of seven bytes or fewer have one
+// each.
+internal fun leading(s: String): Int {
+    let n = s.byteCount
+    var h = 0
+    for i in 0..<7 {
+        h = (h << 8) | (if i < n { Int(s.byteAt(i)) } else { 0 })
+    }
+    return (h << 4) | min(n, 8)
+}
+
 // A lexeme with its places, each `place * 4 + weight` (0 for D, 3 for A).
 internal value Lexeme(internal text: String, internal places: List<Int>)
 
@@ -304,6 +370,35 @@ internal class TsVector(internal var lexemes: List<Lexeme> = [], internal let wh
         }
         words.sort()
         return TsVector(words.map({ Lexeme(it, places[known[it] ?? 0]) }))
+    }
+
+    // The same packed, for a text on its way to a table: no list for each
+    // lexeme between the two.
+    internal static fun packedOf(a: Analyzer, text: String): Datum {
+        // Sorted by its first bytes, then whole, then by its place.
+        var found = List<Placed>()
+        for (i, w) in lexed(a, text).indexed() {
+            if w.lexeme != "" {
+                found.add(Placed(leading(w.lexeme), min(i + 1, MAX_PLACE) * 4, w.lexeme))
+            }
+        }
+        sortPlaced(&found)
+        let out = LexemeWriter()
+        var places = List<Int>()
+        var i = 0
+        while i < found.count {
+            let lexeme = found[i].lexeme
+            places.clear()
+            while i < found.count and found[i].lexeme == lexeme {
+                let p = found[i].place
+                if places.count < MAX_PLACES and (places.isEmpty or places[places.count - 1] != p) {
+                    places.add(p)
+                }
+                i += 1
+            }
+            out.add(lexeme, places)
+        }
+        return out.done()
     }
 
     internal static fun made(at: Map<String, List<Int>>): TsVector {

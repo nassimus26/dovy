@@ -42,7 +42,7 @@ import os
 import runtime
 import net.tls.{TlsServerConfig}
 import cluster
-import cluster.{ClusterConfig}
+import cluster.{Cluster, ClusterConfig, ClusterError}
 import cluster.consensus.{RaftPeer, RaftConfig}
 import dovydb.{Database}
 import dovydb_cluster.{ClusterDatabase, Layout, databaseLabels}
@@ -214,7 +214,7 @@ fun main(args: List<String>): Result<Unit> {
         return Ok(())
     }
     serveSearch()
-    let on = match cluster.join(ClusterConfig(name = "dovy-db-$nodeId", host = clusterHost, port = clusterPort, seeds = seeds, labels = databaseLabels(nodeId))) {
+    let on = match joined(ClusterConfig(name = "dovy-db-$nodeId", host = clusterHost, port = clusterPort, seeds = seeds, labels = databaseLabels(nodeId))) {
         Ok(c) -> c
         Err(e) -> return Err(UsageError("could not join the cluster: ${e.message}"))
     }
@@ -246,14 +246,14 @@ fun main(args: List<String>): Result<Unit> {
     // it grows; a joining node starts with none and is given its share.
     let ids = peers.map({ it.id }).sorted()
     let first = if join { Layout([]) } else { Layout.spread([], ids, factor = if replicas < ids.count { replicas } else { ids.count }) }
-    let db = match ClusterDatabase.start(dir, on, nodeId, peers, first, config = RaftConfig(seed = nodeId), splitAbove = 100000, splitLoad = 2000) {
+    let db = match ClusterDatabase.start(dir, on, nodeId, peers, first, config = RaftConfig(seed = nodeId), splitAbove = 100000, splitLoad = 2000, spreadLeads = true) {
         Ok(d) -> d
         Err(e) -> {
             on.close()
             return Err(UsageError("could not start the database: ${e.message}"))
         }
     }
-    let watch = db.rebalanceOnMembership(grace = Duration(lostAfter * 1000000000))
+    let watch = db.rebalanceOnMembership(grace = Duration(lostAfter * 1000000000), even = Duration(10000000000))
     let server = match PgServer.start(db, host = host, port = port, users = users, tls = tls, requireTls = requireTls, extensions = { [TextSearch(), Hybrid(), Gis()] }) {
         Ok(s) -> s
         Err(e) -> {
@@ -272,4 +272,25 @@ fun main(args: List<String>): Result<Unit> {
     on.close()
     print("stopped")
     return Ok(())
+}
+
+// Join the cluster, trying again for half a minute: a node that is started
+// again may find its port still taken, or the others too busy to answer.
+fun joined(config: ClusterConfig): Result<Cluster, ClusterError> {
+    var left = 30
+    while true {
+        match cluster.join(config) {
+            Ok(c)  -> return Ok(c)
+            Err(e) -> {
+                if left == 0 {
+                    return Err(e)
+                }
+                if left == 30 {
+                    printError("could not join the cluster yet: ${e.message}")
+                }
+            }
+        }
+        left -= 1
+        sleep(1s)
+    }
 }
