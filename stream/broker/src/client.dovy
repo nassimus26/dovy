@@ -67,6 +67,19 @@ pub enum HandOutcome {
 // A partition as its leader sees it.
 pub value PartitionEnd(pub partition: Int, pub end: Int)
 
+// Records to hold for one partition: those of each transaction, under its
+// sender's name for it, all in the order of their offsets, none left out.
+pub value Holding(
+    pub topic: String,
+    pub partition: Int,
+    pub parts: List<(Bytes, List<PlacedRecord>)>,
+)
+
+// Records held, from offset `first` to `last`.
+pub value HeldRecords(pub first: Int, pub last: Int, pub txn: Bytes)
+
+pub value HeldState(pub end: Int, pub held: List<HeldRecords>)
+
 const SEQUENCES: Int = 2147483648
 
 fun faultText(code: Int): String = match code {
@@ -716,5 +729,155 @@ pub class StreamClient(pub let nodes: StreamNodes) {
             }
         }
         return out
+    }
+
+    // Ask the leaders of `parts` one kind of question, all at the same
+    // time: `write` puts down the part of partition i, `read` takes its
+    // answer. Null where no answer came, with the reason in `why`.
+    fun atLeaders<T>(
+        api: Int,
+        parts: List<(String, Int)>,
+        write: (Writer, Int) -> Unit,
+        read: (Reader, Int) -> T,
+    ): List<Result<T, StreamFault>> {
+        var out = List<Result<T, StreamFault>>()
+        var byNode = Map<String, List<Int>>()
+        for (i, (topic, partition)) in parts.indexed() {
+            match leaderOf(topic, partition) {
+                Ok(address) -> {
+                    var mine = byNode[address] ?? []
+                    mine.add(i)
+                    byNode[address] = mine
+                    out.add(Err(StreamFault("the client is closed")))
+                }
+                Err(e)      -> out.add(Err(e))
+            }
+        }
+        var waiting = List<(List<Int>, Channel<Result<Bytes, StreamFault>>)>()
+        for (address, mine) in byNode {
+            let w = Writer()
+            w.arrayCount(mine.count)
+            for i in mine {
+                w.string(parts[i].0)
+                w.int32(parts[i].1)
+                write(w, i)
+            }
+            waiting.add((mine, begin(address, api, 0, w.toBytes())))
+        }
+        for (mine, reply) in waiting {
+            match reply.receive() {
+                Ok(b)  -> {
+                    let r = Reader(b)
+                    let n = r.arrayCount()
+                    for i in mine {
+                        out[i] = if n == mine.count and not r.bad { Ok(read(r, i)) } else { Err(StreamFault("the node does not answer this request")) }
+                    }
+                    if r.bad {
+                        for i in mine {
+                            out[i] = Err(StreamFault("the node's answer is cut short"))
+                        }
+                    }
+                }
+                Err(e) -> {
+                    for i in mine {
+                        out[i] = Err(e)
+                        known.forget(parts[i].0)
+                    }
+                }
+                null   -> {}
+            }
+        }
+        return out
+    }
+
+    fun outcome(topic: String, partition: Int, code: Int): HandOutcome {
+        if code == ERR_NONE {
+            return HandOutcome.Stored
+        }
+        if code == ERR_OUT_OF_ORDER_SEQUENCE_NUMBER {
+            return HandOutcome.Elsewhere
+        }
+        known.forget(topic)
+        return HandOutcome.Failed(fault("partition $partition of topic $topic", code))
+    }
+
+    // Whether the nodes can hold records back (held.dovy). Kafka's cannot.
+    pub fun canHold(): Result<Bool, StreamFault> {
+        let got = readApiVersionsResponse(Reader(anyone(API_API_VERSIONS, 0, Bytes.empty())?), 0)
+        return Ok(got.apiKeys.any({ it.apiKey == API_HOLD }))
+    }
+
+    // Like `hand`, but nobody reads the records, nor any after them, until
+    // `release`. The parts of a `Holding` are stored together or not at
+    // all, one after the other from where the partition ends.
+    pub fun hold(producer: Int, all: List<Holding>): List<HandOutcome> {
+        let codes = atLeaders(
+            API_HOLD,
+            all.map({ (it.topic, it.partition) }),
+            { w, i ->
+                w.arrayCount(all[i].parts.count)
+                for (txn, records) in all[i].parts {
+                    w.bytes(txn)
+                    w.bytes(handingBatch(Handing(all[i].topic, all[i].partition, records[0].offset, records), producer))
+                }
+            },
+            { r, _ -> r.int16() },
+        )
+        var out = List<HandOutcome>()
+        for (i, code) in codes.indexed() {
+            out.add(match code {
+                Ok(c)  -> outcome(all[i].topic, all[i].partition, c)
+                Err(e) -> HandOutcome.Failed(e)
+            })
+        }
+        return out
+    }
+
+    // Say what becomes of records held: each partition with the first
+    // offset of some transactions' records, and whether they are kept.
+    pub fun release(all: List<(String, Int, List<(Int, Bool)>)>): List<Result<Unit, StreamFault>> {
+        let codes = atLeaders(
+            API_RELEASE,
+            all.map({ (it.0, it.1) }),
+            { w, i ->
+                w.arrayCount(all[i].2.count)
+                for (base, keep) in all[i].2 {
+                    w.int64(base)
+                    w.bool(keep)
+                }
+            },
+            { r, _ -> r.int16() },
+        )
+        var out = List<Result<Unit, StreamFault>>()
+        for (i, code) in codes.indexed() {
+            out.add(match code {
+                Ok(c)  -> match outcome(all[i].0, all[i].1, c) {
+                    HandOutcome.Stored    -> Ok(Unit)
+                    HandOutcome.Elsewhere -> Err(fault("partition ${all[i].1} of topic ${all[i].0}", c))
+                    HandOutcome.Failed(f) -> Err(f)
+                }
+                Err(e) -> Err(e)
+            })
+        }
+        return out
+    }
+
+    // Where a partition ends, what is held counted in, and what is held.
+    pub fun held(topic: String, partition: Int): Result<HeldState, StreamFault> {
+        let got = atLeaders(API_HELD, [(topic, partition)], { _, _ -> {} }, { r, _ ->
+            let code = r.int16()
+            let end = r.int64()
+            var all = List<HeldRecords>()
+            for _ in 0..<r.arrayCount() {
+                all.add(HeldRecords(r.int64(), r.int64(), r.bytes()))
+            }
+            (code, HeldState(end, all))
+        })
+        let (code, state) = got[0]?
+        if code != ERR_NONE {
+            known.forget(topic)
+            return Err(fault("partition $partition of topic $topic", code))
+        }
+        return Ok(state)
     }
 }

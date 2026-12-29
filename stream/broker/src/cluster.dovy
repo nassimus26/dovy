@@ -99,6 +99,9 @@ internal enum PartCommand {
     // Snapshot the partition now: a node's Raft logs are past their budget
     // and this partition holds some of it (`settleLogs`).
     Settle
+    // Batches to hold, each for the transaction in `txns` (held.dovy).
+    Hold(batches: List<Bytes>, now: Int, txns: List<Bytes>)
+    Release(done: List<Released>)
 }
 
 // A broker's address, as clients reach it.
@@ -795,6 +798,21 @@ internal fun applyPart(b: Broker, link: Replication, c: Committed): Bytes {
             // the entry committed, keeps it until a snapshot, and the
             // database is synced before one is taken.
             return encodeAppended(part.append(parsed, now, false, [applied]))
+        }
+        Hold(batches, now, txns) -> {
+            var parsed = List<(BatchHeader, Bytes)>()
+            for raw in batches {
+                parsed.add((readHeader(raw, 0, verifyCrc = false).ok() ?? break, raw))
+            }
+            if parsed.count != batches.count or txns.count != batches.count {
+                _ = b.db.applyWrites([applied])
+                return encodeAppended([Appended(ERR_CORRUPT_MESSAGE)])
+            }
+            return encodeAppended(part.append(parsed, now, false, [applied], holds = txns))
+        }
+        Release(done) -> {
+            let ok = part.release(done, false, [applied])
+            return encodeAppended([Appended(if ok { ERR_NONE } else { ERR_KAFKA_STORAGE_ERROR }, -1, part.logStart)])
         }
         Marker(batch, now, serial) -> {
             let h = match readHeader(batch, 0, verifyCrc = false) {

@@ -247,7 +247,7 @@ internal fun readParts(b: Broker, h: Header, wanted: List<FetchPart>, maxBytes: 
         part.watch(wake)
         let room = if total == 0 { f.maxBytes } else { min(f.maxBytes, maxBytes - total) }
         if room <= 0 {
-            out.add((f, ReadPlan(ERR_NONE, part.logEnd, part.logStart, part.lastStable()), Bytes.empty()))
+            out.add((f, ReadPlan(ERR_NONE, part.readEnd, part.logStart, part.lastStable()), Bytes.empty()))
             continue
         }
         let plan = part.plan(f.offset, room, committed)

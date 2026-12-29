@@ -6,7 +6,7 @@
 import dovydb.{Database}
 import kafka.{Consumer}
 
-fun Result<T, StreamFault>.given<T>(): T = match self {
+internal fun Result<T, StreamFault>.given<T>(): T = match self {
     Ok(v)  -> v
     Err(e) -> fail(e.text)
 }
