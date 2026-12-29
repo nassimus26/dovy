@@ -1,0 +1,17 @@
+// 24.7: a `Bulkhead` lets `maxWaiting` calls wait for a place. One that a
+// `timeout` stops while it waits is counted for ever: after as many of them as
+// may wait, no call waits any more, though nobody is waiting.
+import resilience.{Bulkhead}
+
+fun main() {
+    let two = Bulkhead(maxConcurrent = 1, maxWaiting = 1)
+    let busy = async { two.call {
+        sleep(40ms)
+        Ok(1)
+    } }
+    sleep(5ms)
+    print(timeout(5ms) { two.call { Ok(2) } })
+    print("waiting ${two.waiting}")
+    print(two.call { Ok(3) })
+    print(await busy)
+}
