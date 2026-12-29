@@ -974,6 +974,13 @@ pub struct Worker {
     call_seen: u64,
     call_from: u64,
     call_long: bool,
+    /// For [`readers_left`]: it may still be reading a `lazy let` as it
+    /// was, and how many switches it had made by then. Changed with `LOCK`
+    /// held.
+    reading: bool,
+    switches: u64,
+    /// It reached a poll since.
+    polled: AtomicBool,
 }
 
 /// A deterministic simulation (chapter 19.9): a carrier of its own whose
@@ -1412,6 +1419,9 @@ unsafe fn new_worker(w: *mut Worker) {
             call_seen: 0,
             call_from: 0,
             call_long: false,
+            reading: false,
+            switches: 0,
+            polled: AtomicBool::new(false),
         });
         (*w).base.worker = w;
         (*w).current = &raw mut (*w).base;
@@ -4002,6 +4012,8 @@ pub extern "C" fn dovy_rt_preempt_poll() {
     if w.is_null() {
         return;
     }
+    // SAFETY: this thread's worker.
+    unsafe { (*w).polled.store(true, Ordering::SeqCst) };
     // SAFETY: this thread's worker.
     let told = unsafe { (*w).no_pool.load(Ordering::Relaxed) } != crate::watch::sees_allocations();
     if told || crate::diag::wanted() {
@@ -7373,7 +7385,8 @@ fn deliver_to(events: &[(usize, bool, bool)], here: *mut Worker) {
 /// The cell of a `lazy let`: [`dovy_mir::GLOBAL_BYTES`] long.
 #[repr(C)]
 pub struct Once {
-    /// 0: never read; 1: being computed; 2: computed; 3: failed.
+    /// 0: never read; 1: being computed, or about to be released
+    /// ([`close_to_readers`]); 2: computed; 3: failed.
     state: core::sync::atomic::AtomicU64,
     /// The fiber computing it.
     owner: *mut Fiber,
@@ -7387,6 +7400,10 @@ pub struct Once {
 
 /// The cells computed or failed, most recent first.
 static mut ONCES: *mut Once = null_mut();
+
+/// The cells left of a pass of the end of the program over [`ONCES`],
+/// while tasks still run ([`next_once`]).
+static mut PASS: *mut Once = null_mut();
 
 /// Whether the caller computes the value: the first reader. Parks while
 /// another fiber computes it. A fiber reading the value its own
@@ -7523,7 +7540,12 @@ pub unsafe extern "C" fn dovy_rt_once_fail(o: *mut Once, failure: *mut u8) {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dovy_rt_once_failed(o: *mut Once) -> u8 {
     // SAFETY: guaranteed by the caller.
-    unsafe { u8::from((*o).state.load(Ordering::Acquire) == 3) }
+    // One that failed may be about to be released since the caller found it
+    // so: its owner says it then.
+    unsafe {
+        let state = (*o).state.load(Ordering::Acquire);
+        u8::from(state == 3 || state == 1 && (*o).owner == FAILED_BEFORE)
+    }
 }
 
 /// # Safety
@@ -7624,9 +7646,179 @@ pub fn release_onces() -> bool {
     any
 }
 
-/// Releases the first value of the list; whether there was one.
-fn release_once() -> bool {
+/// Whether a `lazy let` is left to release.
+pub fn onces_left() -> bool {
     lock();
+    // SAFETY: `LOCK` is held.
+    let left = unsafe { !ONCES.is_null() || !PASS.is_null() };
+    unlock();
+    left
+}
+
+/// Whether a fiber other than the program's first has not ended.
+pub fn others_live() -> bool {
+    short_lock(&LISTED_BUSY);
+    let mut live = false;
+    // SAFETY: the list's lock is held, so what it holds is not freed.
+    unsafe {
+        let mut f = dovy_debug_fibers.head;
+        while !f.is_null() && !live {
+            live = !done(f).load(Ordering::Acquire);
+            f = (*f).listed_next;
+        }
+    }
+    LISTED_BUSY.store(false, Ordering::Release);
+    live
+}
+
+/// How long [`readers_left`] waits at most, in nanoseconds: a carrier in
+/// a long loop without a poll, or in a C call the runtime was not told of,
+/// must not keep the program from ending.
+const READERS_WAIT: u64 = 1_000_000_000;
+
+/// Wait until no carrier can still be reading a `lazy let` in the state it
+/// had before this call. A read finds the value and counts a reference to
+/// it without a switch or a poll in between: so a carrier has left it once
+/// it sleeps, runs C, switched to another fiber or reached a poll.
+fn readers_left() {
+    let here = worker();
+    let switches = |w: *mut Worker| {
+        // SAFETY: a worker lives as long as the program.
+        unsafe { (&raw const (*w).counters).as_ref() }.map_or(0, |c| c[C::Switches as usize].load(Ordering::SeqCst))
+    };
+    let until = sys::now().saturating_add(READERS_WAIT);
+    let mut first = true;
+    core::sync::atomic::fence(Ordering::SeqCst);
+    loop {
+        let mut wait = false;
+        lock();
+        // SAFETY: `LOCK` is held; the workers live as long as the program.
+        unsafe {
+            let mut pinned = PINNED;
+            let outside = core::iter::from_fn(|| {
+                let w = pinned;
+                if w.is_null() {
+                    return None;
+                }
+                pinned = (*w).next_pinned;
+                Some(w)
+            });
+            for w in carriers().chain(outside).filter(|w| *w != here) {
+                if first {
+                    (*w).switches = switches(w);
+                    (*w).polled.store(false, Ordering::SeqCst);
+                    (*w).reading = true;
+                }
+                // Dovy code that C called runs with a pin: read before the
+                // depth, it says that the carrier was in no such code.
+                let current = core::ptr::read_volatile(&raw const (*w).current);
+                let called = !current.is_null() && core::ptr::read_volatile(&raw const (*current).pins) > 0;
+                let in_c = !called && core::ptr::read_volatile(&raw const (*w).ffi_depth) > 0;
+                if (*w).idle || in_c || (*w).polled.load(Ordering::SeqCst) || switches(w) != (*w).switches {
+                    (*w).reading = false;
+                }
+                wait |= (*w).reading;
+            }
+        }
+        if wait {
+            // Polls take their slow path, until the ticker looks again.
+            dovy_rt_preempt.store(1, Ordering::SeqCst);
+        }
+        unlock();
+        first = false;
+        if !wait || sys::now() >= until {
+            return;
+        }
+        sys::nap();
+    }
+}
+
+/// The owner of a cell that failed, while it is about to be released: no
+/// fiber's address.
+const FAILED_BEFORE: *mut Fiber = core::ptr::without_provenance_mut(1);
+
+/// Keep every fiber from the value of `o`, computed and off the list, and
+/// wait for those that read it now. Until it is released, a fiber that
+/// reads the `lazy let` waits as while it is computed.
+///
+/// # Safety
+/// `o` is the cell of a `lazy let` that only this fiber releases.
+unsafe fn close_to_readers(o: *mut Once) {
+    // SAFETY: guaranteed by the caller.
+    unsafe {
+        (*o).owner = if (*o).state.load(Ordering::Acquire) == 3 { FAILED_BEFORE } else { null_mut() };
+        (*o).state.store(1, Ordering::SeqCst);
+    }
+    readers_left();
+}
+
+/// Take the next cell to release off its list; null when none is left.
+///
+/// The most recent goes first. While tasks still run (`shared`), they may
+/// compute at once what was released, again and again: each cell is then
+/// released once before any that was computed meanwhile, so that the one
+/// whose release ends the tasks has its turn.
+///
+/// # Safety
+/// `LOCK` is held, and the root scope's cell is not on [`ONCES`].
+unsafe fn next_once(shared: bool) -> *mut Once {
+    // SAFETY: guaranteed by the caller; the cells live for the whole program.
+    unsafe {
+        if shared && PASS.is_null() {
+            PASS = core::ptr::replace(&raw mut ONCES, null_mut());
+        } else if !shared && !PASS.is_null() {
+            let mut end = &raw mut ONCES;
+            while !(*end).is_null() {
+                end = &raw mut (**end).next;
+            }
+            *end = core::ptr::replace(&raw mut PASS, null_mut());
+        }
+        let from = if shared { &raw mut PASS } else { &raw mut ONCES };
+        let o = *from;
+        if !o.is_null() {
+            *from = (*o).next;
+            (*o).next = null_mut();
+        }
+        o
+    }
+}
+
+/// Releases the first value of the list; whether there was one. The tasks
+/// of a `TaskScope` that another `lazy let` holds may still run and read
+/// this one: its value goes once none of them is reading it.
+fn release_once() -> bool {
+    // A replay runs its fibers in turn, on one thread at a time.
+    let shared = !crate::record::replaying() && others_live();
+    lock();
+    // SAFETY: `LOCK` is held; the cells live for the whole program.
+    let o = unsafe {
+        first_root_scope();
+        let first = ONCES;
+        let root = !first.is_null() && first == ROOT_SCOPE.load(Ordering::Relaxed);
+        let row = if root { ROOT_ENDS.load(Ordering::Relaxed) + 1 } else { 0 };
+        ROOT_ENDS.store(row, Ordering::Relaxed);
+        if row > ROOT_SCOPES {
+            unlock();
+            crate::fail_plain(b"the root scope does not end: a task that is cancelled starts another one each time");
+        }
+        if root {
+            ONCES = (*first).next;
+            (*first).next = null_mut();
+            first
+        } else {
+            next_once(shared)
+        }
+    };
+    if o.is_null() {
+        unlock();
+        return false;
+    }
+    if shared {
+        unlock();
+        // SAFETY: taken off the list by this fiber.
+        unsafe { close_to_readers(o) };
+        lock();
+    }
     // SAFETY: `LOCK` is held; the cells live for the whole program.
     // The cell is reset before its value goes: what that release
     // runs (a `close()` of an object it held) may read the `lazy
@@ -7634,26 +7826,17 @@ fn release_once() -> bool {
     // it afresh, which puts it back on the list, instead of reading
     // a freed value.
     let v = unsafe {
-        first_root_scope();
-        let o = ONCES;
-        let root = !o.is_null() && o == ROOT_SCOPE.load(Ordering::Relaxed);
-        let row = if root { ROOT_ENDS.load(Ordering::Relaxed) + 1 } else { 0 };
-        ROOT_ENDS.store(row, Ordering::Relaxed);
-        if row > ROOT_SCOPES {
-            unlock();
-            crate::fail_plain(b"the root scope does not end: a task that is cancelled starts another one each time");
+        let v = core::mem::replace(&mut (*o).value, null_mut());
+        (*o).owner = null_mut();
+        (*o).state.store(0, Ordering::Release);
+        while !(*o).queue.is_null() {
+            let f = (*o).queue;
+            (*o).queue = (*f).next;
+            make_ready(f);
         }
-        if o.is_null() {
-            None
-        } else {
-            ONCES = (*o).next;
-            (*o).state.store(0, Ordering::Release);
-            (*o).next = null_mut();
-            Some(core::mem::replace(&mut (*o).value, null_mut()))
-        }
+        v
     };
     unlock();
-    let Some(v) = v else { return false };
     // SAFETY: a computed cell owned its value or failure.
     unsafe { crate::dovy_rt_release(v) };
     true

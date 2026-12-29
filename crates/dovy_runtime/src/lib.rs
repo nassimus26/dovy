@@ -105,11 +105,14 @@ pub extern "C" fn dovy_rt_main_bare(argc: c_int, argv: *const *const c_char, ent
             // A task that a `close()` of these starts ends with the root
             // scope, in `release_onces`; what it retired is released on
             // the next round, as is what the `close()` of a cycle retired.
-            let retired = epoch::flush();
+            // Tasks that a `lazy let` still holds may retire more now: it
+            // is all released once they have ended.
+            let running = fiber::others_live() && fiber::onces_left();
+            let retired = !running && epoch::flush();
             cycles::collect_if_linked();
             let onces = fiber::release_onces();
             rounds += 1;
-            if !onces && !retired && !epoch::left() && (!cycles::left() || rounds >= cycles::LAST_ROUNDS) {
+            if !running && !onces && !retired && !epoch::left() && (!cycles::left() || rounds >= cycles::LAST_ROUNDS) {
                 break;
             }
         }
