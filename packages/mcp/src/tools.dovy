@@ -5,6 +5,7 @@
 // its name, what it does, the JSON Schema of what it takes and gives, and a
 // function that calls it with JSON. Nothing here knows a protocol.
 
+import http.Response
 import json
 import json.{JsonValue, JsonMember}
 import log
@@ -76,9 +77,15 @@ internal fun offeredBy<T>(service: T): List<Offered> {
                 comptime if p.isInout or p.isLazy or p.isVariadic {
                     compileError("`${T.name}.${m.name}` cannot be a tool: `${p.name}` is `inout`, `lazy` or variadic")
                 }
-                comptime if p.type.name == "Principal" or p.type.name == "Request" {
-                    compileError("`${T.name}.${m.name}` cannot be a tool: the agent would say who calls in `${p.name}`; read `Principal.current()` in the method")
+                comptime for a in p.annotations {
+                    comptime if a.name == "Body" or a.name == "Validated" or a.name == "RequestHeader" {
+                        compileError(
+                            "`${T.name}.${m.name}` cannot be a tool: `@${a.name}` on `${p.name}` is for a route, and what the route checks would not be checked for an agent; put `@Tool` on a method of its own",
+                        )
+                    }
                 }
+                // Compiled for its errors, never called.
+                let _: () -> Unit = { noCaller<p.type>() }
                 comptime if p.hasDefault and p.type.kind != Nullable {
                     compileError("`${T.name}.${m.name}` cannot be a tool: write `${p.name}` as a nullable parameter, and its default in the method with `??`")
                 }
@@ -123,6 +130,39 @@ internal fun offeredBy<T>(service: T): List<Offered> {
         }
     }
     return out
+}
+
+// A compile error when a `T` can hold the caller or the request, at any
+// depth: the agent would say who calls. It is only compiled: a type that
+// holds itself would make it call itself for ever.
+fun noCaller<T>() {
+    comptime if T.qualifiedName == "std.security.Principal" or T.qualifiedName == "std.http.Request" {
+        compileError(
+            "a parameter of a tool holds a `${T.name}`: the agent would say who calls; read `Principal.current()` in the method",
+        )
+    } else if T.kind == Nullable {
+        noCaller<T.inner>()
+    } else {
+        comptime for a in T.typeArgs {
+            noCaller<a>()
+        }
+        comptime if T.name != "List" and T.name != "Map" and T.name != "Set" {
+            comptime for f in T.fields {
+                noCaller<f.type>()
+            }
+            comptime for v in T.variants {
+                comptime for f in v.fields {
+                    noCaller<f.type>()
+                }
+            }
+            comptime if T.kind == Class {
+                // Its private fields too: JSON gives them.
+                comptime for p in T.constructor.params {
+                    noCaller<p.type>()
+                }
+            }
+        }
+    }
 }
 
 // The object types several parameters use, each once: `\$defs` of a schema.
@@ -249,23 +289,28 @@ fun answerOf<R>(name: String, r: R): Answer {
 }
 
 // What the agent is told of an error: the message of a `ToolError`, and what
-// a route would tell (`web.failure`): an `HttpStatus`, the constraints that
-// do not hold, and that the caller may not.
+// a route would tell (`web.failure`): an `HttpStatus` under 500, the
+// constraints that do not hold, and that the caller may not. Anything else,
+// a text included, goes to the log.
 fun refusal<E>(name: String, e: E): Answer {
     comptime if E.name == "ToolError" {
         return Answer(e.message, failed = true)
-    } else if E.name == "String" {
-        return Answer(e, failed = true)
+    } else if E.name == "HttpStatus" {
+        return if e.status >= 400 and e.status < 500 then told(name, web.failure(e)) else unexpected(name, "$e")
+    } else if E.name == "ValidationErrors" or E.name == "Denied" {
+        return told(name, web.failure(e))
+    } else if E.name == "any Error" {
+        if e is ToolError {
+            return Answer(e.message, failed = true)
+        }
+        let kind = e.kindName
+        return if kind == "Unauthenticated" or kind == "Forbidden" then told(name, web.failure(e)) else unexpected(name, "$e")
     } else {
-        comptime if E.name == "any Error" {
-            if e is ToolError {
-                return Answer(e.message, failed = true)
-            }
-        }
-        let told = web.failure(e)
-        if told.status >= 500 {
-            return Answer("the tool failed", failed = true)
-        }
-        return Answer(told.body.decodeUtf8() ?? "the tool failed", failed = true)
+        return unexpected(name, "$e")
     }
+}
+
+fun told(name: String, r: Response): Answer {
+    let text = r.body.decodeUtf8() ?? return unexpected(name, "an answer that is not text")
+    return Answer(text, failed = true)
 }
