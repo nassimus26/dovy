@@ -152,6 +152,10 @@ fn begin() {
     }
     BEGAN.store(sys::now(), Ordering::Relaxed);
     TAKEN.store(true, Ordering::Relaxed);
+    // Not when the thread starts: the program may be ending by then, past the
+    // functions it calls at its end.
+    // SAFETY: a function that takes and returns nothing.
+    unsafe { atexit(ends) };
     crate::flight::init();
     // For a program that computes and never waits. The system starts the
     // thread that runs this when it is due.
@@ -352,9 +356,6 @@ extern "system" fn serve(_: *mut c_void) -> u32 {
     let mut fds = [PollFd { fd: NONE, events: POLLIN, revents: 0 }; CLIENTS + 1];
     let mut lines = [const { Line::new() }; CLIENTS];
     let mut tried = false;
-    // Before the first look.
-    // SAFETY: a function that takes and returns nothing.
-    unsafe { atexit(ends) };
     loop {
         let wait = crate::sampler::wait_millis();
         if fds[0].fd == NONE {
