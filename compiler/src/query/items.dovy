@@ -6,10 +6,12 @@
 // left out, as `items_fingerprint` of crates/dovy_hir/src/incremental.rs
 // reads it. Of a body only whether there is one and whether its result
 // is inferred count, except for `@Differentiable` functions, whose body
-// is read whole to write their derivatives. While it holds, the
+// is read whole to write their derivatives, and for what an `expose { }`
+// block declares, which are members of a type (30.2). While it holds, the
 // declarations keep their ids and what the first pass collects is the
 // same, so only the bodies that changed are checked again.
 
+import hir.{exposedText}
 import syntax.{Tree, Kind}
 
 fun isTrivia(k: Kind): Bool = k == Kind.WHITESPACE or k == Kind.NEWLINE or k == Kind.COMMENT or k == Kind.DOC_COMMENT
@@ -58,7 +60,7 @@ pub fun itemsText(tree: Tree): String {
                 let eq = tree.token(i, Kind.EQ) >= 0
                 let first = tree.firstNode(i)
                 let block = if first < 0 then "none" else (if tree.kinds[first] == Kind.BLOCK then "block" else "expr")
-                out.append("body ${if eq then "=" else "-"} $block\n")
+                out.append("body ${if eq then "=" else "-"} $block${exposedText(tree, tree.parents[i])}\n")
             }
             i = tree.afters[i]
             continue
