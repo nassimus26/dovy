@@ -11,9 +11,9 @@ To run a program again: `cargo build --release -p dovy_cli --bin dovy`, then
 `dovyc build bughunt/NAME.dovy -o out` with `DOVY_STD`, `DOVY_PRELUDE` and
 `DOVY_RUNTIME_DIR` set as `compiler/README.md` says.
 
-Last run of the open bugs, and of the one fixed since 18:12: 2026-12-28, 19:15 Paris time, on `63beba8c1` (main at `1d5d42fcf`, still the newest on 29 December at 00:42), with both compilers; of every other program: 14:40, on `a14047768`. The commits named are those on which each bug was seen.
+Last run of the open bugs, and of the one fixed since 18:12: 2026-12-28, 19:15 Paris time, on `63beba8c1` (main at `1d5d42fcf`, still the newest on 29 December at 01:45), with both compilers; of every other program: 14:40, on `a14047768`. The commits named are those on which each bug was seen.
 
-The random programs are made by `fuzz.py`, `effects.py`, `parks.py`, `copies.py`, `live.py`, `stops.py`, `objects.py`, `integers.py`, `transactions.py`, `predicates.py`, `rebuilds.py`, `constants.py`, `floats.py`, `replays.py` and `edits.py` in `bughunt/tools/`, and the renames and the completion of an editor are asked by `bughunt/tools/rename.py` and `bughunt/tools/complete.py`; each says at its top how to run it.
+The random programs are made by `fuzz.py`, `effects.py`, `parks.py`, `copies.py`, `live.py`, `stops.py`, `objects.py`, `handoffs.py`, `integers.py`, `transactions.py`, `predicates.py`, `rebuilds.py`, `constants.py`, `floats.py`, `replays.py` and `edits.py` in `bughunt/tools/`, and the renames and the completion of an editor are asked by `bughunt/tools/rename.py` and `bughunt/tools/complete.py`; each says at its top how to run it.
 
 # Still there
 
@@ -2203,6 +2203,7 @@ fun main() {
 
 - `assert(login.word == "x")` prints the value of a `@Hidden` field, as `assert` prints both sides. 19.3 says that `assertThat` never does; nothing is said of `assert`.
 - An annotation of a program that prints `call.args` prints a `@Hidden` argument too. `@Traced` leaves it out.
+- With an effect error in the file, `dovyc` leaves out the warning on an unused import that `dovy` gives beside it.
 
 ## Tried, with no bug found
 
@@ -2265,9 +2266,14 @@ fun main() {
 - On 29 December at 00:42, on `63beba8c1` again:
   - `bughunt/tools/objects.py`: objects with a `close()` kept in fields, lists, maps, values, variants and lambdas, taken out and given back, run with the leak check. 68 programs without cycles, about 27,000 objects, each closed once, the same output from the four builds; with cycles, 12 programs from `dovy` and 100 from the four builds, where only the bug "A cycle that is closed by the last use" was found.
   - What comes from outside: a C program that calls `@Export` functions with values the program never gives, the routes of a controller, the rows of a repository, the arguments of GraphQL. Each condition is tested, or refused as not built.
+- On 29 December at 01:45, on `63beba8c1` again:
+  - `bughunt/tools/handoffs.py`: tasks that give back objects with a `close()`, and share others through shared classes, channels, maps and atomics, while some are cancelled, run out of time or fail. The last 25 programs, about 7,200 objects, in the four builds and with the leak check: each closed once, nothing left. The programs before them led to the cut `close()` above. 18 programs recorded and replayed, 6 times each: each replay the same.
+  - A tree built by nested tasks, with weak links, changed through a copy, awaited twice and raced; the end of an object by the last use, a list and a shared field while its task is cancelled.
+  - New seeds: 20 programs each of `effects.py`, `copies.py` and `fuzz.py`.
+  - Shared objects in a cycle are never freed: 10.5 and 25.10 say that the error for them is not built yet.
 
 ## Next
 
-- `objects.py` with tasks and shared classes.
+- `use` with the locks, the transactions and the servers of the library, when a task is cancelled at the end of the block.
 - `--compatibility`, rename and completion again, once their bugs are gone.
 - The lock proof across fibers, once the open bug is gone.
