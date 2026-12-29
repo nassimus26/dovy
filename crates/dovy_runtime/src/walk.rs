@@ -10,9 +10,10 @@ pub(crate) const DEPTH: usize = 64;
 /// The return addresses in Dovy code, which lies from `low` to `end`, of
 /// the stack from `sp` to `high`, innermost first, and how many. `fp` is
 /// the frame pointer there, which is only trusted while it stays in the
-/// stack and leads to Dovy code: from code that keeps none (the runtime's,
-/// C's, where the register may hold any number), the frames are searched
-/// for the first frame record of a Dovy function. Safe in a signal
+/// stack and leads to Dovy code, over the frames of the runtime and of C
+/// that keep one. From code that keeps none, where the register may hold
+/// any number, the stack is searched for the first frame record of a Dovy
+/// function, which may be one that a call that ended left. Safe in a signal
 /// handler, and on a stack whose fiber runs on meanwhile, whose addresses
 /// may then be wrong but are Dovy code's all the same.
 ///
@@ -65,7 +66,14 @@ pub(crate) unsafe fn records(
     let word = |a: usize| unsafe { (a as *const usize).read_volatile() };
     let fits = |fp: usize, at: usize| fp >= at && fp.is_multiple_of(8) && fp <= last;
     loop {
-        if !(fits(fp, at) && dovy(word(fp + 8))) {
+        // The frames of other code, each further up than the last.
+        let (mut to, mut from) = (fp, at);
+        while fits(to, from) && !dovy(word(to + 8)) {
+            (from, to) = (to + 16, word(to));
+        }
+        if fits(to, from) {
+            fp = to;
+        } else {
             // The next pair of a frame pointer further up and a return
             // address in Dovy code.
             let stop = last.min(at + SEARCH);

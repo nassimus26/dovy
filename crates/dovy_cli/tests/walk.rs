@@ -38,6 +38,22 @@ fn a_register_that_is_no_frame_pointer_is_not_followed() {
 }
 
 #[test]
+fn a_record_that_an_ended_call_left_is_no_frame() {
+    let mut stack = vec![0usize; 32];
+    let at = |i: usize, s: &[usize]| s.as_ptr() as usize + i * 8;
+    // Two frames of the runtime, then two of Dovy.
+    (stack[2], stack[3]) = (at(8, &stack), 0x9100);
+    (stack[8], stack[9]) = (at(12, &stack), 0x9200);
+    (stack[12], stack[13]) = (at(20, &stack), 0x1100);
+    (stack[20], stack[21]) = (0, 0x1200);
+    // Between them, what an earlier call wrote and nothing has written over.
+    (stack[4], stack[5]) = (at(20, &stack), 0x1800);
+    assert_eq!(frames(&stack, at(2, &stack)), [0x1100, 0x1200]);
+    // With no frame pointer, there is no telling.
+    assert_eq!(frames(&stack, 0), [0x1800, 0x1200]);
+}
+
+#[test]
 fn a_stack_that_is_not_known_is_not_read() {
     let mut out = [0; walk::DEPTH];
     for sp in [0, 8, 16, usize::MAX - 7] {

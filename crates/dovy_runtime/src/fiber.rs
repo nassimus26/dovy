@@ -1239,7 +1239,7 @@ pub(crate) fn own_frames_at(out: &mut [usize; crate::diag::DEPTH], from: usize, 
     crate::trace::own_frames(out, from)
 }
 
-/// The same from the frame record at `fp`, or 0 to search for the first.
+/// The same from the frame record at `fp`, or 0 for this function's own.
 #[cfg(not(windows))]
 pub(crate) fn own_frames_at(out: &mut [usize; crate::diag::DEPTH], from: usize, fp: usize) -> usize {
     let here = 0u8;
@@ -1247,11 +1247,32 @@ pub(crate) fn own_frames_at(out: &mut [usize; crate::diag::DEPTH], from: usize, 
     if w.is_null() {
         return from;
     }
+    let fp = if fp == 0 { frame_pointer() } else { fp };
     // SAFETY: this thread's worker; `bounds` gives words of a stack.
     unsafe {
         let (sp, fp, high, _) = bounds(w, &raw const here as usize, fp);
         crate::diag::walk(sp, fp, high, out, from)
     }
+}
+
+/// The frame pointer of the function this is inlined into: the runtime keeps
+/// them where programs are profiled (`dovy_cli`'s build script). 0 elsewhere.
+#[cfg(not(windows))]
+#[inline(always)]
+fn frame_pointer() -> usize {
+    #[allow(unused_mut)]
+    let mut fp = 0usize;
+    // SAFETY: a register is read.
+    #[cfg(target_arch = "x86_64")]
+    unsafe {
+        core::arch::asm!("mov {}, rbp", out(reg) fp, options(nomem, nostack, preserves_flags));
+    }
+    // SAFETY: as above.
+    #[cfg(target_arch = "aarch64")]
+    unsafe {
+        core::arch::asm!("mov {}, x29", out(reg) fp, options(nomem, nostack, preserves_flags));
+    }
+    fp
 }
 
 /// 0 before the runtime is set up, 1 while a thread sets it up, 2 after.
