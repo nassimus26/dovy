@@ -36,7 +36,7 @@ Each call is a `POST` of a JSON object to `/dovy-join/v1/<name>`, answered with 
 
 1. After `ready`, it keeps the part through its own crash, and can always commit it.
 2. It never decides alone. It waits for `finish`, or asks `outcome`.
-3. The same call twice gives the same answer and does the work once.
+3. The same call twice gives the same answer and does the work once. A `prepare` that comes again after the commit is answered `ready` and does nothing.
 4. An abort for a transaction it does not know is answered with `done`.
 5. Readers do not see a prepared part.
 6. `list` names every part that is prepared and not finished.

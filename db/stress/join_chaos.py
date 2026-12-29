@@ -3,7 +3,7 @@
 """Transactions of Dovy-DB with parts in other products, under every fault.
 
     python3 join_chaos.py --bin DIR [--with pg,my,stream,py] [--db-nodes 1|3]
-                          [--seconds N] [--seed N] [--faults kill,freeze,net,step]
+                          [--seconds N] [--seed N] [--faults kill,freeze,net,step,power,disk]
 
 DIR holds dovy-db, dovy-stream, dovy-join-postgres, dovy-join-mysql and
 dovy-join-stream. `py` is the example of db/join-kit/examples. Clients write
@@ -19,6 +19,11 @@ Meanwhile, one fault after the other, drawn from the seed:
           product, is cut, slow, refuses, or loses the answers
   step    SIGKILL at one exact moment: before or after a call (prepare,
           finish) reaches a participant, on either side
+  power   the computer of a server or a product goes off: every write it had
+          not synced is lost (needs root, for a file system of its own)
+  disk    its disk is full for some seconds (the same)
+
+With `power` or `disk`, a step also does those at its moment.
 
 At the end every product must have the same rows, once each, all those
 acknowledged and none of those refused, the shared rows must count them, and
@@ -27,7 +32,7 @@ nothing may be left prepared or waiting.
 Needs psycopg, pymysql and confluent-kafka, PostgreSQL 12 and MySQL 8.0.29 or
 later.
 """
-import argparse, asyncio, collections, glob, hashlib, hmac, json, os, random, re, shutil, signal, socket, sqlite3, subprocess, sys, tempfile, threading, time, urllib.request
+import argparse, asyncio, collections, fcntl, glob, hashlib, hmac, json, os, random, re, shutil, signal, socket, sqlite3, struct, subprocess, sys, tempfile, threading, time, urllib.request
 import psycopg
 
 ap = argparse.ArgumentParser()
@@ -42,6 +47,7 @@ ap.add_argument("--settle", type=int, default=100, help="seconds to get everythi
 ap.add_argument("--keep", action="store_true")
 a = ap.parse_args()
 rng = random.Random(a.seed)
+kinds = a.faults.split(",")
 products = a.products.split(",")
 root = tempfile.mkdtemp(prefix="join-chaos-")
 os.chmod(root, 0o755)
@@ -62,23 +68,101 @@ class Proc:
     def __init__(self, name, cmd, pause=0.0, **more):
         self.name, self.cmd, self.pause, self.more, self.p = name, cmd, pause, more, None
         self.lock = threading.Lock()
+        self.disk = None
 
     def start(self):
         with self.lock:
             if self.p is None or self.p.poll() is not None:
                 self.p = subprocess.Popen(self.cmd, stdout=open(f"{root}/{self.name}.log", "a"), stderr=subprocess.STDOUT, start_new_session=True, cwd="/", **self.more)
 
+    # To the program and what it started, PostgreSQL's sessions too.
     def signal(self, s):
-        try:
-            os.killpg(self.p.pid, s)
-        except (ProcessLookupError, AttributeError):
-            pass
+        if self.p is None or self.p.poll() is not None:
+            return
+        ids = [self.p.pid]
+        for i in ids:
+            try:
+                ids += [int(x) for t in os.listdir(f"/proc/{i}/task") for x in open(f"/proc/{i}/task/{t}/children").read().split()]
+            except OSError:
+                pass
+        for i in ids:
+            try:
+                os.kill(i, s)
+            except ProcessLookupError:
+                pass
 
     def kill(self):
         self.signal(signal.SIGKILL)
         if self.p:
             self.p.wait()
         time.sleep(self.pause)
+
+
+# A disk of its own for each server, which can fill up, and forget what was
+# not synced.
+disks = {}
+
+
+class Disk:
+    def __init__(self, name, mb):
+        self.at, self.image = f"{root}/disk-{name}", f"{root}/{name}.img"
+        os.mkdir(self.at)
+        with open(self.image, "wb") as f:
+            f.truncate(mb << 20)
+        subprocess.run(["mkfs.ext4", "-q", "-m", "0", self.image], check=True)
+        self.mount()
+
+    def mount(self):
+        subprocess.run(["mount", "-o", "loop", self.image, self.at], check=True)
+        os.chmod(self.at, 0o755)
+
+    def unmount(self):
+        for _ in range(100):
+            if subprocess.run(["umount", self.at], stderr=subprocess.DEVNULL).returncode == 0:
+                return
+            time.sleep(0.1)
+        raise RuntimeError(f"{self.at} is still in use")
+
+    # EXT4_IOC_SHUTDOWN without a flush of the journal: nothing reaches the
+    # disk from here on.
+    def off(self):
+        d = os.open(self.at, os.O_RDONLY)
+        fcntl.ioctl(d, 0x8004587D, struct.pack("I", 2))
+        os.close(d)
+
+    def fill(self):
+        with open(f"{self.at}/filler", "ab") as f:
+            for step in (16 << 20, 1 << 20, 4096):
+                while True:
+                    try:
+                        os.posix_fallocate(f.fileno(), f.seek(0, 2), step)
+                    except OSError:
+                        break
+
+    def empty(self):
+        try:
+            os.remove(f"{self.at}/filler")
+        except FileNotFoundError:
+            pass
+
+
+# Where the server `name` keeps its files.
+def home(name, mb):
+    if "power" not in kinds and "disk" not in kinds:
+        return f"{root}/{name}"
+    disks[name] = Disk(name, mb)
+    return f"{root}/disk-{name}/{name}"
+
+
+def power(who):
+    d = disks.get(who.disk)
+    if d is None:
+        return who.kill()
+    who.signal(signal.SIGSTOP)
+    d.off()
+    who.kill()
+    d.unmount()
+    d.mount()
 
 
 # A way between two programs that can be made to fail.
@@ -165,42 +249,51 @@ pg_bin = os.path.dirname(sorted(glob.glob("/usr/lib/postgresql/*/bin/initdb") or
 if "pg" in products:
     pp = port()
     as_pg = {"user": "postgres"} if os.getuid() == 0 else {}
-    os.mkdir(f"{root}/pg")
+    pg_home = home("pg", 250)
+    os.mkdir(pg_home)
     if as_pg:
-        shutil.chown(f"{root}/pg", "postgres")
-    subprocess.run([f"{pg_bin}/initdb", "-D", f"{root}/pg", "-A", "trust", "-U", "postgres"], check=True, stdout=subprocess.DEVNULL, cwd="/", **as_pg)
+        shutil.chown(pg_home, "postgres")
+    subprocess.run([f"{pg_bin}/initdb", "-D", pg_home, "-A", "trust", "-U", "postgres", "--wal-segsize=1"], check=True, stdout=subprocess.DEVNULL, cwd="/", **as_pg)
     # Its children end with it, a moment later.
-    procs["postgres"] = Proc("postgres", [f"{pg_bin}/postgres", "-D", f"{root}/pg", "-p", str(pp), "-k", "/tmp", "-c", "max_prepared_transactions=1000", "-c", "max_connections=200", "-c", "fsync=off"], pause=1, **as_pg)
+    procs["postgres"] = Proc("postgres", [f"{pg_bin}/postgres", "-D", pg_home, "-p", str(pp), "-k", "/tmp", "-c", "max_prepared_transactions=1000", "-c", "max_connections=200", "-c", f"fsync={'on' if disks else 'off'}", "-c", "min_wal_size=2MB", "-c", "max_wal_size=8MB", "-c", "wal_recycle=off"], pause=1, **as_pg)
     beside("pg-adapter", [f"{a.bin}/dovy-join-postgres", "--database", f"postgres://postgres@127.0.0.1:{link('adapter-pg', pp)}/postgres", "--work"], "pg")
 if "my" in products:
     import pymysql
 
     mp = port()
     me = ["--user=root"] if os.getuid() == 0 else []
-    os.mkdir(f"{root}/my")
-    subprocess.run(["mysqld", "--no-defaults", "--initialize-insecure", f"--datadir={root}/my/data", f"--log-error={root}/my-init.log"] + me, check=True)
-    procs["mysql"] = Proc("mysql", ["mysqld", "--no-defaults", f"--datadir={root}/my/data", f"--port={mp}", "--bind-address=127.0.0.1", f"--socket={root}/my/s", "--mysqlx=0", "--secure-file-priv=NULL", f"--pid-file={root}/my/pid", "--innodb-flush-log-at-trx-commit=2", "--skip-log-bin", "--max-connections=200"] + me)
+    my_home = home("my", 450)
+    os.mkdir(my_home)
+    subprocess.run(["mysqld", "--no-defaults", "--initialize-insecure", f"--datadir={my_home}/data", f"--log-error={root}/my-init.log"] + me, check=True)
+    procs["mysql"] = Proc("mysql", ["mysqld", "--no-defaults", f"--datadir={my_home}/data", f"--port={mp}", "--bind-address=127.0.0.1", f"--socket={my_home}/s", "--mysqlx=0", "--secure-file-priv=NULL", f"--pid-file={my_home}/pid", f"--innodb-flush-log-at-trx-commit={1 if disks else 2}", "--innodb-redo-log-capacity=8M", "--skip-log-bin", "--max-connections=200"] + me)
     beside("my-adapter", [f"{a.bin}/dovy-join-mysql", "--database", f"mysql://root@127.0.0.1:{link('adapter-my', mp)}/shop?ssl-mode=disabled", "--work"], "my")
 if "stream" in products:
     from confluent_kafka import Consumer, TopicPartition
     from confluent_kafka.admin import AdminClient, NewTopic
 
     sp = port()
-    procs["stream"] = Proc("stream", [f"{a.bin}/dovy-stream", "--data", f"{root}/s", "--listen", f"127.0.0.1:{sp}", "--no-auto-create"])
+    procs["stream"] = Proc("stream", [f"{a.bin}/dovy-stream", "--data", home("s", 250), "--listen", f"127.0.0.1:{sp}", "--no-auto-create"])
     beside("stream-adapter", [f"{a.bin}/dovy-join-stream", "--nodes", f"127.0.0.1:{sp}"], "stream")
 if "py" in products:
-    beside("warehouse", [sys.executable, f"{HERE}/../join-kit/examples/warehouse.py", "--data", f"{root}/wh.db"], "py")
+    wh = home("wh", 60) if len(disks) else f"{root}/wh"
+    os.mkdir(wh)
+    wh += "/wh.db"
+    beside("warehouse", [sys.executable, f"{HERE}/../join-kit/examples/warehouse.py", "--data", wh], "py")
 
 dp, dc = [port() for _ in range(a.db_nodes)], [port() for _ in range(a.db_nodes)]
 dbs = []
 for i in range(a.db_nodes):
-    cmd = [f"{a.bin}/dovy-db", "--data", f"{root}/d{i + 1}", "--listen", f"127.0.0.1:{dp[i]}"]
+    cmd = [f"{a.bin}/dovy-db", "--data", home(f"d{i + 1}", 300), "--listen", f"127.0.0.1:{dp[i]}"]
     if a.db_nodes > 1:
         cmd += ["--node-id", str(i + 1), "--cluster", f"127.0.0.1:{dc[i]}", "--nodes", str(a.db_nodes)]
         cmd += ["--seeds", ",".join(f"127.0.0.1:{dc[j]}" for j in range(a.db_nodes) if j != i)] if i else []
     dbs.append(Proc(f"db{i + 1}", cmd))
 for i, d in enumerate(dbs):
     procs[d.name] = d
+    d.disk = f"d{i + 1}"
+for name, disk in (("postgres", "pg"), ("mysql", "my"), ("stream", "s"), ("warehouse", "wh")):
+    if name in procs:
+        procs[name].disk = disk
 
 
 def start_all():
@@ -332,7 +425,7 @@ def revive():
 
 
 def fault():
-    kind = rng.choice(a.faults.split(","))
+    kind = rng.choice(kinds)
     who = rng.choice(list(procs.values()))
     away = rng.uniform(0.2, 2.5)
     if kind == "kill":
@@ -345,6 +438,16 @@ def fault():
         who.signal(signal.SIGSTOP)
         time.sleep(away)
         who.signal(signal.SIGCONT)
+    elif kind == "power":
+        faults[f"power {who.name}"] += 1
+        power(who)
+        time.sleep(away)
+    elif kind == "disk":
+        name = rng.choice(list(disks))
+        faults[f"disk {name}"] += 1
+        disks[name].fill()
+        time.sleep(rng.uniform(1, 8))
+        disks[name].empty()
     elif kind == "net":
         l = rng.choice(list(links.values()))
         mode = rng.choice(["cut", "slow", "refuse", "lose"])
@@ -359,16 +462,25 @@ def fault():
         victim = rng.choice(sides)
         where, call = rng.choice(["before", "after"]), rng.choice(["prepare", "finish"])
         done = threading.Event()
+        how = rng.choice(["kill"] + [k for k in ("power", "disk") if k in kinds and victim.disk in disks])
 
         def act():
-            victim.kill()
+            if how == "disk":
+                disks[victim.disk].fill()
+            elif how == "power":
+                power(victim)
+            else:
+                victim.kill()
             done.set()
 
         to.trap = (where, call, act)
         if done.wait(5):
-            faults[f"step {where} {call} at {name}: kill {re.sub(r'[0-9]', '', victim.name)}"] += 1
+            faults[f"step {where} {call} at {name}: {how} {re.sub(r'[0-9]', '', victim.name)}"] += 1
         to.trap = None
         time.sleep(away)
+        if how == "disk":
+            time.sleep(3)
+            disks[victim.disk].empty()
     revive()
 
 
@@ -411,7 +523,7 @@ def left():
     if "my" in products:
         out += [("mysql", x[3]) for x in rows("xa recover", mysql)]
     if "py" in products:
-        w = sqlite3.connect(f"{root}/wh.db", timeout=5)
+        w = sqlite3.connect(wh, timeout=5)
         out += [("warehouse", x) for (x,) in w.execute("select id from parts where state = 'prepared'")]
         w.close()
     out += [("waiting", *x) for x in rows("select * from join_waiting()", dovy)]
@@ -441,7 +553,7 @@ try:
         rows("insert into hot values " + ", ".join(f"({i}, 0)" for i in range(HOT)), mysql)
     if "py" in products:
         time.sleep(1)
-        w = sqlite3.connect(f"{root}/wh.db", timeout=5)
+        w = sqlite3.connect(wh, timeout=5)
         w.execute("update stock set count = 1000000000")
         w.commit()
         w.close()
@@ -513,7 +625,7 @@ try:
     if "stream" in products:
         there["stream"] = when("Dovy-Stream", sent)
     if "py" in products:
-        w = sqlite3.connect(f"{root}/wh.db", timeout=5)
+        w = sqlite3.connect(wh, timeout=5)
         there["py"] = [one["id"] for (work,) in w.execute("select work from parts where state = 'committed'") for one in json.loads(work)]
         bad = w.execute("select count(*) from stock where reserved <> 0").fetchone()[0]
         gone = w.execute("select sum(1000000000 - count) from stock").fetchone()[0]
@@ -541,6 +653,10 @@ finally:
     for q in procs.values():
         q.signal(signal.SIGCONT)
         q.kill()
+    for d in disks.values():
+        d.empty()
+        if not failed:
+            d.unmount()
 for f in failed:
     print("FAIL:", f)
 if failed:

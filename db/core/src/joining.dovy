@@ -43,6 +43,9 @@ pub value JoinPart(
     pub participant: String,
     pub work: List<String> = [],
     pub later: Bool = false,
+    // Work for later that is prepared: it is only told of the commit from
+    // here on, since a second prepare could do the work twice.
+    pub ready: Bool = false,
     pub done: Bool = false,
     pub problem: String = "",
 )
@@ -314,6 +317,18 @@ pub fun keepAnswers(store: any Store, id: String, answers: List<(String, String?
             if now.done {
                 kv.kvDelete(waitingKey(id))?
             }
+        }
+        Ok(Unit)
+    })
+
+// Keep that `names` have prepared the work of `id` that was left for later.
+// To be written before they are told of the commit.
+pub fun keepReady(store: any Store, id: String, names: List<String>): Result<Unit, DbError> =
+    store.runStep({ kv ->
+        let r = joinRecord(kv, id)? ?? return Ok(Unit)
+        let now = r.copy(parts = r.parts.map({ if it.later and names.contains(it.participant) { it.copy(ready = true) } else { it } }))
+        if now != r {
+            kv.kvPut(joinKey(id), json.encode(now).bytes())?
         }
         Ok(Unit)
     })

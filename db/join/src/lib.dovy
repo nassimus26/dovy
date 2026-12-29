@@ -12,7 +12,7 @@
 // participant is asked now and then what it still has prepared, which is
 // then decided from the record.
 
-import dovydb.{Store, Kv, DbError, DbErrorKind, Isolation, Outcome, Participant, JoinRecord, JoinPart, JoinHook, participants, waitingJoined, decideJoined, keepAnswers, cleanJoined, joinName, joinRecord}
+import dovydb.{Store, Kv, DbError, DbErrorKind, Isolation, Outcome, Participant, JoinRecord, JoinPart, JoinHook, participants, waitingJoined, decideJoined, keepAnswers, keepReady, cleanJoined, joinName, joinRecord}
 import http
 import http.{Response, Router}
 import join
@@ -323,7 +323,7 @@ shared class Desk(store: shared () -> any Store, leftAfter: Duration, warn: shar
         var no = List<(String, String?)>()
         for part in left {
             let p = known[part.participant] ?? continue
-            if part.later {
+            if part.later and not part.ready {
                 let why = send(p, "prepare", record.id, workOf(part)).receive() ?? "the server is stopping"
                 if why != null {
                     no.add((part.participant, why))
@@ -335,7 +335,7 @@ shared class Desk(store: shared () -> any Store, leftAfter: Duration, warn: shar
         if not no.isEmpty {
             _ = keepAnswers(store(), record.id, no)
         }
-        if not ready.isEmpty {
+        if not ready.isEmpty and keepReady(store(), record.id, ready.map({ it.participant })).ok() != null {
             _ = finish(record.id, ready, true)
         }
     }
@@ -361,7 +361,10 @@ shared class Desk(store: shared () -> any Store, leftAfter: Duration, warn: shar
                     continue
                 }
                 let commit = match decideJoined(store(), w.transaction, p.name)? {
-                    Outcome.Committed -> true
+                    Outcome.Committed -> {
+                        keepReady(store(), w.transaction, [p.name])?
+                        true
+                    }
                     Outcome.Aborted   -> false
                     Outcome.Undecided -> continue
                 }

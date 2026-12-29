@@ -946,7 +946,9 @@ fun release(db: Db, parked: List<Parked>, doubt: DbError?): List<Parked> {
         if p.at <= (if p.durable { db.durable } else { db.visible }) {
             p.call.reply.send(p.answer)
         } else if doubt != null {
-            p.call.reply.send(if p.answer.error == null { Answer(error = doubt) } else { p.answer })
+            // The commit is in the log, or not, and may be there later.
+            let why = if p.call.commits { doubt.copy(detail = "the commit may or may not be kept: ${doubt.detail}", code = "08007") } else { doubt }
+            p.call.reply.send(if p.answer.error == null { Answer(error = why) } else { p.answer })
         } else {
             left.add(p)
         }

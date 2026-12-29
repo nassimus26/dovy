@@ -218,6 +218,22 @@ test "a commit is told until it is confirmed, work sent later waits, and what is
     db.close()
 }
 
+test "work sent later is prepared once, however often its commit is repeated" {
+    let db = Database.open(folder("once")).ok() ?? fail("no database")
+    let joining = Joining.start(db)
+    let b = Shop.open()
+    let s = Session(db)
+    ok(s, "create table orders (id int primary key)")
+    ok(s, "create participant b with (url = 'http://127.0.0.1:${b.port}', secret = '$SECRET', delivery = 'later')")
+    b.stock.ignore(2)
+    assert sell(s, 1, ["b"]) == "ok"
+    soon("b has its work") { ok(s, "select * from join_waiting()") == [] }
+    assert b.stock.all() == (0, 1) and b.stock.asked() == 1
+    joining.close()
+    b.close()
+    db.close()
+}
+
 test "what a program prepared itself is dropped when it goes back" {
     let db = Database.open(folder("back")).ok() ?? fail("no database")
     let joining = Joining.start(db, leftAfter = 3s)

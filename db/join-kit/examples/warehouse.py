@@ -59,8 +59,8 @@ class Warehouse:
         def store(db):
             before = db.execute("select state, work from parts where id = ?", [id]).fetchone()
             if before:
-                if before[0] == "prepared" and json.loads(before[1]) == work:
-                    return  # the same call again
+                if before[0] != "aborted" and json.loads(before[1]) == work:
+                    return  # the same call again, perhaps after the commit
                 raise Refused("this transaction is already " + before[0])
             if not work:
                 raise Refused("nothing is prepared under this id")
