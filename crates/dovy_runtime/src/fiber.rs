@@ -915,6 +915,9 @@ pub struct Worker {
     idler: *mut Fiber,
     /// Its idle fiber runs because a fiber finished.
     ended: bool,
+    /// Its idle fiber runs in place of a fiber that looked for work already
+    /// (`spin`), and goes to sleep without another look.
+    looked: bool,
     /// The timeouts of this worker's fibers.
     timers: Due<Timer>,
     /// No sooner than the first of `sleepers` and `timers` is due, on
@@ -1439,6 +1442,7 @@ unsafe fn new_worker(w: *mut Worker) {
             previous: null_mut(),
             idler: null_mut(),
             ended: false,
+            looked: false,
             timers: Due::new(),
             due: AtomicU64::new(u64::MAX),
             slice_start: 0,
@@ -3434,7 +3438,7 @@ fn park_counted() {
         if (*me).done {
             (*w).zombie = me;
         }
-        let mut spun = false;
+        let mut spun = core::mem::replace(&mut (*w).looked, false);
         loop {
             let mut next = pop_ready(w);
             let kept = under_foreign(w);
@@ -3491,7 +3495,9 @@ fn park_counted() {
             // Nor sleep on the stack of a fiber that could run elsewhere:
             // who wakes it could not take it along, and two fibers that
             // hand each other values would wake each other's threads for
-            // each one, for as long as they run.
+            // each one, for as long as they run. One that waits for the
+            // network or for a time is woken by no fiber: it stays, and the
+            // carrier saves two switches and the fiber a cold cache.
             if STARTED > 1
                 && !kept
                 && (*w).sim.is_null()
@@ -3499,7 +3505,9 @@ fn park_counted() {
                 && me != (*w).idler
                 && !(*me).stack.is_null()
                 && (*me).pins == 0
+                && !matches!((*me).parked, Park::Io(..) | Park::Sleep)
             {
+                (*w).looked = spun;
                 next = idler(w);
                 unlock();
                 switch_to(w, me, next);
