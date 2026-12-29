@@ -122,7 +122,8 @@ shared class Hooks() {
 }
 
 pub shared class Database(internal calls: Channel<Call>, pub locks: Locks, internal encryption: Encryption? = null, pub directory: String = "") : Closeable, Store {
-    internal let openedAt: Int = __wallNanos()
+    // Names this opening too (`Topic.give`).
+    pub let openedAt: Int = __wallNanos()
     let ids = Counter()
     internal let commits = Commits()
     // The catalog, held for the transactions (catalog.dovy).
@@ -144,7 +145,7 @@ pub shared class Database(internal calls: Channel<Call>, pub locks: Locks, inter
             match Db.open(dir, options) {
                 Ok(engine) -> {
                     ready.send(Answer())
-                    serve(engine, calls, db.commits, db.catalog, db.locks, db.wakes, db.gate)
+                    serve(engine, calls, db.commits, db.catalog, db.locks, db.wakes, db.gate, db.openedAt)
                 }
                 Err(e) -> ready.send(Answer(error = e))
             }
@@ -547,8 +548,9 @@ class StepKv(internal t: Txn, internal locks: Locks) : Kv {
 }
 
 // The engine's fiber: one call at a time.
-internal fun serve(db: Db, calls: Channel<Call>, commits: Commits, catalog: CatalogCache, locks: Locks, wakes: Wakes, gate: SendGate) {
+internal fun serve(db: Db, calls: Channel<Call>, commits: Commits, catalog: CatalogCache, locks: Locks, wakes: Wakes, gate: SendGate, boot: Int) {
     db.gate = gate
+    db.boot = boot
     var txns = Map<Int, Txn>()
     var points = Map<Int, List<Savepoint>>()
     let gone = Answer(error = DbError(DbErrorKind.Closed, "the transaction has ended"))

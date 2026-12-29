@@ -315,12 +315,19 @@ class Relay(store: any Store, client: StreamClient, ended: Atomic<Int>, orders: 
         store.oneDatabase()?.gate?.close(parts)
         // Every commit so far is durable after this step.
         let ends = Ends()
-        let topics = used.map({ (it.topic, it.partition, it.producer) })
+        var counts = Map<Bytes, Int>()
+        for g in going {
+            for m in g.messages {
+                counts[m.next] = (counts[m.next] ?? 0) + 1
+            }
+        }
+        let topics = used.indexed().map({ (i, lane) -> (lane.topic, lane.partition, lane.producer, counts[parts[i]] ?? 0) })
+        let boot = store.oneDatabase()?.openedAt ?? 0
         store.runStep({ kv ->
             ends.clear()
-            for (topic, partition, producer) in topics {
+            for (topic, partition, producer, count) in topics {
                 let same = (topic.handedOver(kv, partition)?)?.producer == producer
-                ends.add(if same { topic.nextIn(kv, partition)? ?? -1 } else { -1 })
+                ends.add(if same { topic.give(kv, partition, count, boot)? ?? -1 } else { -1 })
             }
             Ok(Unit)
         })?

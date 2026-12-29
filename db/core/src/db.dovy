@@ -193,6 +193,8 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
     // The commit being made asks for no sync of its own; it holds no row
     // locks (a step, or writes applied as they are).
     internal var lazily = false
+    // Names this opening of the database.
+    internal var boot = 0
     // Where the messages of the transaction being committed go
     // (`placeMessages`), when it says so.
     internal var places = List<(Bytes, Int)>()
@@ -1348,7 +1350,11 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
     // The number under `key` as the last commit left it, null for none.
     internal fun nextPosition(key: Bytes): Result<Int?, DbError> {
         let raw = read(key, clock)? ?? return Ok(null)
-        return Ok(fixedAt(opened(key, raw)?, 0, 8))
+        let next = fixedAt(opened(key, raw)?, 0, 8)
+        let at = givenKey(key)
+        let given = read(at, clock)? ?? return Ok(next)
+        let end = givenBefore(opened(at, given)?, boot)
+        return Ok(if end > next { end } else { next })
     }
 
     internal fun takeWoken(): Set<String> {

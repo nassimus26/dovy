@@ -225,21 +225,20 @@ try:
     rows = {x for (x,) in q.execute("select id from orders").fetchall()}
     ours = {(p, n): int(v) for p, n, v in q.execute("select partition, position, value from order_events").fetchall()}
     c.close()
-    total = sum(n for _, n, _, _ in state)
 
     k = Consumer({"bootstrap.servers": boot, "group.id": "check", "enable.auto.commit": False, "enable.partition.eof": False})
     k.assign([TopicPartition("order_events", p, 0) for p in range(PARTS)])
-    theirs, quiet = [], 0
-    while quiet < 5:
+    theirs, quiet, began = [], 0, time.time()
+    # A node that was just started again may keep a consumer waiting.
+    while quiet < (2 if len(theirs) >= len(ours) else 60):
         got = k.consume(5000, 1)
         quiet = 0 if got else quiet + 1
         for m in got:
             if m.error():
                 continue
             theirs.append(((m.partition(), m.offset()), int(m.value())))
-        if len(theirs) >= total and not got:
-            break
     k.close()
+    print(f"read in {time.time() - began:.0f} s")
     values = [v for _, v in theirs]
     if len(values) != len(set(values)):
         failed.append(f"{len(values) - len(set(values))} messages twice on the nodes")

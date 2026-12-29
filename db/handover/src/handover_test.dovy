@@ -428,7 +428,8 @@ test "many senders at once, some of them undone, leave the same messages on both
 
 test "what the nodes still hold after a crash is decided by the database" {
     let (streamDb, server) = node(folder("crash-node"))
-    let db = Database.open(folder("crash")).must()
+    let dir = folder("crash")
+    let db = Database.open(dir).must()
     let topic = make(db, "orders")
     let first = Handover.start(db, nodesAt(server.bootstrap))
     withRow(db, topic, 0).must()
@@ -441,13 +442,21 @@ test "what the nodes still hold after a crash is decided by the database" {
     withRow(db, topic, 1).must()
     let held = Holding("orders", 0, 1, [("x".bytes(), [PlacedRecord(1, "k1".bytes(), "1".bytes())]), ("y".bytes(), [PlacedRecord(2, "k2".bytes(), "2".bytes())])])
     assert client.hold(id, [held]) == [HandOutcome.Stored]
-    let second = Handover.start(db, nodesAt(server.bootstrap))
-    withRow(db, topic, 3).must()
-    settled(db, topic)
-    assert kept(server.bootstrap, topic, 3)[0] == [(0, "0"), (1, "1"), (3, "3")]
+    // The database starts again, and commits before it reaches the nodes:
+    // not at the positions they may hold.
+    db.close()
+    let again = Database.open(dir).must()
+    withRow(again, topic, 3, later = true).must()
+    let second = Handover.start(again, nodesAt(server.bootstrap))
+    withRow(again, topic, 4).must()
+    settled(again, topic)
+    let there = kept(server.bootstrap, topic, 4)[0]
+    assert there.map({ it.1 }) == ["0", "1", "3", "4"]
+    assert there[1].0 == 1 and there[2].0 > 2
+    same(again, topic, server.bootstrap, 4)
     second.close()
     client.close()
-    db.close()
+    again.close()
     server.close()
     streamDb.close()
 }
