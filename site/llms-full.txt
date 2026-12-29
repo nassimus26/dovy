@@ -2897,7 +2897,7 @@ orders.fold(0) { total, o -> total + o.price }
 
 - A lambda is `{ parameters -> body }`. Parameter types are inferred when the expected type is known.
 - A lambda with one parameter may omit it and use `it`.
-- `{ ... }` without `->` is a lambda where a function type is expected: an argument, a trailing lambda, a typed binding, a `return`. Anywhere else it is a block, evaluated on the spot ([7.1](https://dovy.cc/spec/07-expressions.md#71-everything-useful-is-an-expression)). `{ -> body }` is a lambda without parameters anywhere: `let tick = { -> count += 1 }`.
+- `{ ... }` without `->` is a lambda where a function type is expected: an argument, a trailing lambda, a typed binding (a variable, a field, a constant), the default of a parameter, a `return`. Anywhere else it is a block, evaluated on the spot ([7.1](https://dovy.cc/spec/07-expressions.md#71-everything-useful-is-an-expression)). `{ -> body }` is a lambda without parameters anywhere: `let tick = { -> count += 1 }`.
 - A parameter may be a pattern: `map.forEach { (key, value) -> ... }`, `points.map { Point(x, y) -> x + y }`. The pattern must always match, as in a `let` (3.1), and its type comes from the function type expected there. Status: implemented (`run/function_values.dovy`).
 - A top-level function is a value where its name is used without a call: `xs.map(twice)`, `let f = add`. It is the lambda that calls it, `{ a, b -> add(a, b) }`, of the function's type. A generic function, or one with an `inout`, lazy or variadic parameter, is used through a lambda that says how to call it; using it as a value is a compile error that shows the lambda. Status: implemented. `print` and the conversions (`f64`, `Int`, `Char`, ...) are values too, where the context gives the parameter's type: `names.forEach(print)`, `counts.map(f64)`. `require`, `fail` and `waitUntil` are used only in calls. Status: implemented (`run/function_values.dovy`).
 - The value of a lambda is its last expression.
@@ -3306,7 +3306,7 @@ let seen: Set<Order> = [a, b]   // one element
 ```
 
 - `@Derive(Eq, Hash)` on a class compares and hashes the header fields. When any field is marked `@Key`, only the `@Key` fields count. Several fields may be marked, forming a composite key.
-- `Eq` and `Hash` always use the same fields, so equal objects always have equal hashes. Deriving `Eq` derives `Hash` with it, and writing `==` by hand without writing `hash()` is a compile error.
+- `Eq` and `Hash` always use the same fields, so equal objects always have equal hashes. Deriving `Eq` derives `Hash` with it. A class with a derived `==` may write its own `hash()`, which a map or a set calls for its keys; it must give equal objects equal hashes. Writing `==` by hand without writing `hash()` is a compile error.
 - `@Key` works the same under `@Data`: `show()` and `copy` still cover every field, while `==` and `hash()` use the keys.
 - A `@Key` field should not change. A lint reports `var` on a `@Key` field.
 - Without `Eq`, `==` on a class is a compile error. `===` always compares identity.
@@ -5945,7 +5945,7 @@ ListPattern   = Pattern | "..." [ Ident ] ;
 | Situation | Rule |
 |---|---|
 | `{` after an expression | A trailing lambda when it is on the same line, except in the head of `if`, `while`, `for` and `match` and in a `requires` or `ensures` clause, where it starts the body |
-| `{ ... }` without `->` | A lambda where a function type is expected (an argument, a trailing lambda, a typed binding, a `return`); a block evaluated on the spot elsewhere. `{ -> body }` is always a lambda ([3.6](https://dovy.cc/spec/03-bindings-and-functions.md#36-lambdas)) |
+| `{ ... }` without `->` | A lambda where a function type is expected (an argument, a trailing lambda, a typed binding, the default of a parameter, a `return`); a block evaluated on the spot elsewhere. `{ -> body }` is always a lambda ([3.6](https://dovy.cc/spec/03-bindings-and-functions.md#36-lambdas)) |
 | `(`, `[` or `?` at the start of a line | Begins a new statement: a call, an index and postfix `?` stay on the line of their operand |
 | `<` after an identifier | Type arguments if the matching `>` is followed by `(`, `.`, `{`, `)` or `,`; otherwise a comparison. So `pipe(json.decodeEach<Event>)` passes a generic function with its type argument |
 | `@` | An annotation at the start of a declaration; a binary operator after an operand on the same line |

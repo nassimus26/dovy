@@ -517,7 +517,9 @@ a === b             // false: two objects
 let seen: Set&lt;Order&gt; = [a, b]   // one element</code></pre></div>
 <ul>
 <li><code>@Derive(Eq, Hash)</code> on a class compares and hashes the header fields. When any field is marked <code>@Key</code>, only the <code>@Key</code> fields count. Several fields may be marked, forming a composite key.</li>
-<li><code>Eq</code> and <code>Hash</code> always use the same fields, so equal objects always have equal hashes. Deriving <code>Eq</code> derives <code>Hash</code> with it, and writing <code>==</code> by hand without writing <code>hash()</code> is a compile error.</li>
+<li><code>Eq</code> and <code>Hash</code> always use the same fields, so equal objects always have equal hashes. Deriving <code>Eq</code> derives <code>Hash</code> with it.<details class="more"><summary>Read more</summary>
+<p>A class with a derived <code>==</code> may write its own <code>hash()</code>, which a map or a set calls for its keys; it must give equal objects equal hashes. Writing <code>==</code> by hand without writing <code>hash()</code> is a compile error.</p>
+</details></li>
 <li><code>@Key</code> works the same under <code>@Data</code>: <code>show()</code> and <code>copy</code> still cover every field, while <code>==</code> and <code>hash()</code> use the keys.</li>
 <li>A <code>@Key</code> field should not change. A lint reports <code>var</code> on a <code>@Key</code> field.</li>
 <li>Without <code>Eq</code>, <code>==</code> on a class is a compile error. <code>===</code> always compares identity.</li>

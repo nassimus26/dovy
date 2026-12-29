@@ -412,7 +412,9 @@ orders.fold(0) { total, o -&gt; total + o.price }</code></pre></div>
 <ul>
 <li>A lambda is <code>{ parameters -&gt; body }</code>. Parameter types are inferred when the expected type is known.</li>
 <li>A lambda with one parameter may omit it and use <code>it</code>.</li>
-<li><code>{ ... }</code> without <code>-&gt;</code> is a lambda where a function type is expected: an argument, a trailing lambda, a typed binding, a <code>return</code>. Anywhere else it is a block, evaluated on the spot (<a href="07-expressions.html#71-everything-useful-is-an-expression">7.1</a>). <code>{ -&gt; body }</code> is a lambda without parameters anywhere: <code>let tick = { -&gt; count += 1 }</code>.</li>
+<li><code>{ ... }</code> without <code>-&gt;</code> is a lambda where a function type is expected: an argument, a trailing lambda, a typed binding (a variable, a field, a constant), the default of a parameter, a <code>return</code>.<details class="more"><summary>Read more</summary>
+<p>Anywhere else it is a block, evaluated on the spot (<a href="07-expressions.html#71-everything-useful-is-an-expression">7.1</a>). <code>{ -&gt; body }</code> is a lambda without parameters anywhere: <code>let tick = { -&gt; count += 1 }</code>.</p>
+</details></li>
 <li>A parameter may be a pattern: <code>map.forEach { (key, value) -&gt; ... }</code>, <code>points.map { Point(x, y) -&gt; x + y }</code>. The pattern must always match, as in a <code>let</code> (3.1), and its type comes from the function type expected there.</li>
 <li>A top-level function is a value where its name is used without a call: <code>xs.map(twice)</code>, <code>let f = add</code>. It is the lambda that calls it, <code>{ a, b -&gt; add(a, b) }</code>, of the function's type.<details class="more"><summary>Read more</summary>
 <p>A generic function, or one with an <code>inout</code>, lazy or variadic parameter, is used through a lambda that says how to call it; using it as a value is a compile error that shows the lambda.</p>
