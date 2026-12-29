@@ -647,7 +647,7 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
     let triple = unit.target
     let windows = triple.contains("windows-msvc")
     let wasm = isWasm(triple)
-    if wasm {
+    if wasm and not fs.exists(fs.join(request.runtime, "libdovy_runtime_crypto.a")) {
         // The runtime there answers that they are not supported.
         crypto = false
     }
@@ -1164,8 +1164,8 @@ fun hostRuntime(runtime: String, name: String): String {
 // The runtime library to link: with AWS-LC for programs using `crypto`
 // or `net.tls`.
 fun runtimeLibrary(request: BuildRequest, crypto: Bool, windows: Bool, triple: String): Result<String, String> {
-    if crypto and triple != os.target() {
-        return Err("the `crypto` and `tls` packages are available when building for the machine dovy runs on, not yet for ${targetName(triple)}")
+    if crypto and triple != os.target() and not isWasm(triple) {
+        return Err("the `crypto` and `tls` packages are available when building for the machine dovy runs on and for WebAssembly, not yet for ${targetName(triple)}")
     }
     let flavour = if crypto then "dovy_runtime_crypto" else "dovy_runtime"
     let file = if windows then "$flavour.lib" else "lib$flavour.a"

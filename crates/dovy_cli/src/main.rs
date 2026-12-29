@@ -2823,8 +2823,9 @@ fn emit_object(
     }
     // Programs using `crypto` or `net.tls` get the runtime with AWS-LC, in a
     // file of its own: programs built in the same directory may differ.
-    // A page's runtime answers that they are not supported.
-    let crypto = !web
+    // Without it, the runtime of WebAssembly and of a microcontroller
+    // answers that they are not supported.
+    let crypto = (!web || targets::carries_crypto(target))
         && unit.files.iter().any(|f| {
             ["std.crypto", "std.net.tls"].iter().any(|p| f.package == *p || f.package.starts_with(&format!("{p}.")))
         });

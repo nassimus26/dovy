@@ -1,0 +1,46 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What `src/main.dovy` loads: a component of WASI 0.2, whose `main` tries
+// what it was granted, and which gives a function of its own.
+
+import crypto
+import fs
+import os
+
+@Export("#greet")
+pub fun greet(name: String): String = "Hello, $name"
+
+fun told<T>(r: Result<T, fs.IoError>): String = match r {
+    Ok(v)  -> "$v"
+    Err(e) -> e.message
+}
+
+fun main(args: List<String>): Result<Unit> {
+    print("$args ${os.env("NAME")} ${os.env("HOME")}")
+    printError("to the other stream")
+    print(fs.stdin().readAll()?)
+    fs.writeText("/data/a.txt", "one\ntwo\n")?
+    fs.appendText("/data/a.txt", "three\n")?
+    print(fs.readLines("/data/a.txt")?)
+    fs.createDir("/data/d/e", parents = true)?
+    fs.rename("/data/a.txt", "/data/d/b.txt")?
+    print("${fs.list("/data/d")?} ${fs.info("/data/d/b.txt")?}")
+    fs.remove("/data/d/b.txt")?
+    fs.removeDir("/data/d/e")?
+    fs.removeDir("/data/d")?
+    // Nothing is reached outside the folders, and one is only read.
+    print(told(fs.readText("/data/../secret.txt")))
+    print(told(fs.readText("/secret.txt")))
+    print(told(fs.readText("/only/x.txt")))
+    print(told(fs.writeText("/only/x.txt", "no")))
+    print(told(fs.remove("/only/x.txt")))
+    print("${crypto.random(4).count}")
+    sleep(20ms)
+    let sums = (1..4).toList().parMap { n ->
+        sleep(5ms)
+        n * n
+    }
+    print(sums)
+    return Err(fs.IoError(fs.IoErrorKind.NotFound, "the end"))
+}

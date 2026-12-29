@@ -379,7 +379,10 @@ export async function load(options = {}) {
     now: () => performance.now(),
     wall: () => performance.timeOrigin + performance.now(),
     random(at, len) {
-      crypto.getRandomValues(bytes().subarray(at, at + len));
+      // A page gives at most 65,536 at a time.
+      for (const end = at + len; at < end; at += 65536) {
+        crypto.getRandomValues(bytes().subarray(at, Math.min(at + 65536, end)));
+      }
     },
     can_park: () => +parks,
     park: parks ? new WebAssembly.Suspending(park) : () => {},

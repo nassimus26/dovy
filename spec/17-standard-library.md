@@ -30,7 +30,7 @@ Everything in this chapter is **Locked**. It lists what ships with the language 
 | `cluster` | Nodes, membership, `Remote<T>`, remote tasks and channels, placement, sharded objects, `Replicated`, leases and leaders (`cluster.consensus`), distributed datasets, the simulated cluster for tests; [chapter 29](29-distributed-execution.md) |
 | `crypto` | Hashes, HMAC, key derivation, AEAD ciphers, signatures, key exchange, post-quantum ML-KEM and ML-DSA, secure random, password hashing, X.509 parsing and validation as separate steps, the algorithm registry `crypto.algorithms`, key stores (17.11); `crypto.records.RecordCipher` seals records before they are sent to a broker or a store (a key per record by HKDF, AES-256-GCM or ChaCha20-Poly1305, named keys that rotate) |
 | `encoding` | Base64, hex, URL, Dovy's binary format (`encoding.binary`, 29.3), ASN.1 DER (`encoding.der`) |
-| `compress` | gzip, zstd, brotli: DEFLATE, gzip, zlib and Zstandard read and written in memory (Zstandard frames with their XXH64 content checksum, written and checked; `xxh64`), Brotli read and written (`compress.brotli`, `decode` and `encode`), zip archives read and written (`compress.zip`, [17.13](#1713-archives)) |
+| `compress` | gzip, zstd, brotli: DEFLATE, gzip, zlib and Zstandard read and written in memory (Zstandard frames with their XXH64 content checksum, written and checked; `xxh64`), Brotli read and written (`compress.brotli`, `decode` and `encode`), `.xz` files read (`unxz`: LZMA2, with their CRC64 or CRC32 checked), zip archives read and written (`compress.zip`, [17.13](#1713-archives)) |
 | `archive` | tar archives read, written and unpacked in memory and onto disk, with no external program ([17.13](#1713-archives)) |
 | `image`, `audio`, `video` | PNG and baseline JPEG read, PNG written, resizing; WAV and FLAC read and written, resampling, the short-time Fourier transform and mel spectrograms; video frames and sound through ffmpeg ([17.14](#1714-images-sound-and-video)) |
 | `log` | Structured logging with levels and context |
@@ -342,7 +342,7 @@ The rule: **Dovy writes its own code wherever behaviour must be identical everyw
 
 Not yet: a TLS 1.2 server, session resumption, 0-RTT, client certificates, OCSP and revocation, and name constraints.
 
-X.509 parsing is available in `crypto.x509`. Not yet in `crypto`: SHAKE and BLAKE2b, Argon2id, scrypt, `crypto.legacy`, wiping freed secrets, FIPS mode, WebAssembly, and targets other than the machine `dovy` runs on.*
+X.509 parsing is available in `crypto.x509`. Not yet in `crypto`: SHAKE and BLAKE2b, Argon2id, scrypt, `crypto.legacy`, wiping freed secrets, FIPS mode, and native targets other than the machine `dovy` runs on. On WebAssembly it works from a page and under WASI ([23.5](23-targets-and-execution.md#235-webassembly)).*
 
 ## 17.9 Stability
 
@@ -770,7 +770,7 @@ Not yet: `os.run` giving bytes instead of text, resource limits, pipes on the po
 
 `archive` reads and writes tar archives itself: no `tar` program is needed, so the same code works on every target. With `compress.gunzip` it covers `.tar.gz`.
 
-A few bytes may unpack to thousands of times as many. `compress.gunzip`, `inflate`, `unzlib`, `unzstd`, `brotli.decode`, `zip.unzip` and `zip.unpackZip` take a `limit`, the most bytes they may give: `compress.gunzip(body, limit = 10_000_000)?` is an error past it, before the memory is taken. Give it for data that comes from outside. `zip`, `parquet` and the PNG reader pass the size the file states.
+A few bytes may unpack to thousands of times as many. `compress.gunzip`, `inflate`, `unzlib`, `unzstd`, `unxz`, `brotli.decode`, `zip.unzip` and `zip.unpackZip` take a `limit`, the most bytes they may give: `compress.gunzip(body, limit = 10_000_000)?` is an error past it, before the memory is taken. Give it for data that comes from outside. `zip`, `parquet` and the PNG reader pass the size the file states.
 
 ```kotlin dovy
 import archive

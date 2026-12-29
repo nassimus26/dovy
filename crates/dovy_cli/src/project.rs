@@ -1035,11 +1035,18 @@ fn c_libraries_locked(
     c_libs.cflags.splice(0..0, built.libs.cflags);
     c_libs.link.splice(0..0, built.libs.link);
     // Entries of other kinds (Python packages) stay as they are, and so
-    // do the pins of the libraries this build leaves out.
+    // do the pins of the libraries this build leaves out, for other targets
+    // among them.
+    let elsewhere: Vec<&str> = graph
+        .packages
+        .iter()
+        .flat_map(|p| p.manifest.c_dependencies.iter().filter(|d| !d.for_target(target)).map(|d| d.key.as_str()))
+        .collect();
+    let left_out = |name: &str| left_out.iter().any(|l| l == name) || elsewhere.contains(&name);
     let mut foreign = built.lock;
     let kept: Vec<_> = dovy_pkg::lock::parse_foreign(&old)?
         .into_iter()
-        .filter(|f| f.kind != "c" || (left_out.contains(&f.name) && !foreign.iter().any(|b| b.name == f.name)))
+        .filter(|f| f.kind != "c" || (left_out(&f.name) && !foreign.iter().any(|b| b.name == f.name)))
         .collect();
     foreign.extend(kept);
     let new = dovy_pkg::lock::write_all(&dovy_pkg::lock::parse(&old)?, &foreign);

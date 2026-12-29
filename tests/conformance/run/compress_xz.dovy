@@ -1,0 +1,53 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `compress.unxz` reads what `xz` writes (chapter 17): one stream or
+// several, checked with CRC64 or CRC32, and says what it cannot read.
+
+import compress
+
+// Sixty lines, by `xz -9e`.
+const LINES: String =
+    "fd377a585a000004e6d6b446020021011c00000010cf58cce00da500ef5d00361a4a1f08a026034d069defed8ca13fc838cf" +
+    "6d852f9a68999f2ff6c0d2a30236e87a395aeb8b3e9bdbc125fb04f5c440d203c640685a4b33a3e00fcc9a45f99aedfd60ad" +
+    "2ec836d5ac93959dbf145d6ccdf1230374116a2112b85d6d08127f8f9582beade9dd6aac6bd991757789cb922b7a5c8dd0c6" +
+    "af6459531a89144c2c1456d06851366673bc02c677931851372bffdfd5c9136f28a9629094bae18673af7a1f39d3780cde2d" +
+    "1eb4d4f02f282891b84bf2ee461ef49299e1b630dfc9c93a620ea7f65003c4fe77c0c650e94b64abc02bd964372de010e0d8" +
+    "76729f5082416d4736b6d4a0aeaecf85461bd7c1000057e41b011c960ac200018b02a61b0000ee6991b5b1c467fb02000000" +
+    "0004595a"
+
+// "short", by `xz --check=crc32`, and through a filter for machine code.
+const SHORT: String =
+    "fd377a585a0000016922de360200210116000000742fe5a301000473686f727400000000a290288f00011905bce8eccb9042" +
+    "990d010000000001595a"
+
+const FILTERED: String =
+    "fd377a585a000004e6d6b44602010400210116000d86351f01000473686f7274000000005a4b7d6e66ef0ad400011d05b82d" +
+    "80af1fb6f37d010000000004595a"
+
+fun bytes(hex: String): Bytes = Bytes.fromHex(hex) ?? fail("not hex")
+
+fun main() {
+    var want = ""
+    for i in 0..<60 {
+        want += "line ${i * i} of a text that repeats itself, with some changes\n"
+    }
+    let lines = compress.unxz(bytes(LINES)).ok() ?? fail("it was not read")
+    print("${lines.count} ${lines == want.bytes()}")
+    print(compress.unxz(bytes(SHORT + "00000000" + SHORT)).ok()?.decodeUtf8())
+    print(compress.unxz(bytes(LINES), limit = lines.count).ok()?.count)
+    print(compress.unxz(bytes(LINES), limit = lines.count - 1))
+    print(compress.unxz(bytes(FILTERED)))
+    print(compress.unxz("not at all".bytes()))
+    print(compress.unxz(bytes(LINES).slice(0, 150)))
+    // A changed byte is found, wherever it is.
+    var missed = 0
+    for i in 0..<bytes(LINES).count {
+        var b = bytes(LINES).toList()
+        b[i] = b[i] ^ 1
+        if compress.unxz(Bytes.of(b)).ok() != null {
+            missed += 1
+        }
+    }
+    print("$missed changes missed")
+}

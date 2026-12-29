@@ -18,6 +18,9 @@ use std::io::BufRead;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+#[allow(dead_code)]
+mod component;
+
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap()
 }
@@ -134,6 +137,9 @@ const PLAIN: [&str; 26] = [
     "inject_fiber_main",
 ];
 
+/// Cryptography (chapter 17.8), by AWS-LC compiled for WebAssembly.
+const CRYPTO: [&str; 4] = ["crypto", "crypto_algorithms", "security_jwt", "security_passwords"];
+
 /// C code: its functions and what it calls back, structs by value and in
 /// memory, inline functions and C's library, which wasi-libc gives.
 const C: [&str; 8] =
@@ -152,6 +158,14 @@ fn conformance_programs_run_in_node() {
     let mut wrong = Vec::new();
     for name in PLAIN {
         check(&dir, name, false, &mut wrong);
+    }
+    // Where `dovy` has no cryptography for a page, the program says so.
+    let out = dir.join("crypto_algorithms.wasm");
+    let source = root().join("tests/conformance/run/crypto_algorithms.dovy");
+    let o = dovy(&["build", "--target", "wasm32-web", "-o", out.to_str().unwrap(), source.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    if component::carries_crypto(&out, "wasm32-web") {
+        CRYPTO.iter().for_each(|name| check(&dir, name, false, &mut wrong));
     }
     if parks {
         WAIT.iter().for_each(|name| check(&dir, name, true, &mut wrong));

@@ -94,6 +94,14 @@ extern "C" fn dovy_wit_enter() {
     fiber::in_c(true);
 }
 
+/// The answer is ready: until the other component has read it and
+/// `dovy_wit_leave` is called, nothing outside this one may be called, so
+/// not the clock either.
+#[unsafe(no_mangle)]
+extern "C" fn dovy_wit_after() {
+    fiber::in_c(true);
+}
+
 #[unsafe(no_mangle)]
 extern "C" fn dovy_wit_leave() {
     fiber::in_c(false);

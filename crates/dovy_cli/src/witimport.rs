@@ -34,7 +34,7 @@ fun main(args: List<String>): Int {
     }
     return match answer {
         Ok(text) -> {
-            print(text.trimEnd())
+            print(text)
             0
         }
         Err(e)   -> {

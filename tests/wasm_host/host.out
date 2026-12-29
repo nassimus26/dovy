@@ -1,0 +1,24 @@
+[greet: func(name: string) -> string, wasi:cli/run@0.2.0#run: func() -> result]
+true
+Missing
+String(value=Hello, Ada)
+true
+the component ended itself, with the status 1
+out: [one, two] Ada null
+err: to the other stream
+out: typed
+out: [one, two, three]
+out: [b.txt, e] FileInfo(isDirectory=false, size=14)
+out: /data/../secret.txt: permission denied
+out: /secret.txt: permission denied
+out: only to read
+out: /only/x.txt: permission denied
+out: /only/x.txt: permission denied
+out: 4
+out: [1, 4, 9, 16]
+err: error: the end: no such file or directory
+err:   at main  guest.dovy:45
+
+the component takes no more calls: it ended itself, with the status 1
+[]
+the component asked for more than 100000 bytes of memory

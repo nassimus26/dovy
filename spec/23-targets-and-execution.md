@@ -158,7 +158,8 @@ This lets a team write validation, models and business rules once and run them o
 - `import { start } from "./app.js"` loads the program and runs `main`, which leaves it in the page: `await program.call("add", 1n, 2n)` calls an `@Export` function, on a fiber of its own, so a call may wait while others run. An `Int` is a `bigint`. A failure prints its message, ends the program with status 70 and rejects the call.
 - `@Foreign` functions are given by the page: `start({ imports: { name: (x) => … } })`. One that is missing says so when it is called.
 - Tasks, channels, locks, `sleep`, timeouts and cancellation work where the engine has JavaScript Promise Integration (`WebAssembly.Suspending`: Chrome 137, Safari 27, Node 26, and later). A long computation gives way every 2 ms while something else waits, or every 16 ms where it holds a lock. Without it, see the table above; a Dovy-UI application whose handlers do not wait runs there too.
-- `fs`, `os.env`, sockets, processes and `crypto` answer that they are not supported.
+- `fs`, `os.env`, sockets and processes answer that they are not supported.
+- `crypto` works as in a native program (17.8): the same library, AWS-LC, compiled for WebAssembly from its portable C and linked only into programs that use it, with random bytes from the page's `crypto.getRandomValues`. It adds about 330 KB compressed, whichever part is used. An engine does not promise that a computation takes the same time for every key, which AWS-LC's code is written for: keep long-lived private keys on a server.
 - `import c`, `[c-dependencies]` built from source, C callbacks and function pointers work as in a native program ([15.2](15-interop.md#152-c)), and so do C structs, whose pointers take 4 bytes there. The C code and C's library, wasi-libc, are linked into the program. C's output goes where Dovy's does; a page gives C no files.
 - It needs LLVM's `clang` and `wasm-ld`, found on `PATH`, in Homebrew's `lld`, or in a Rust toolchain; `DOVY_WASM_LD` names another. Releases of `dovy` after 0.5.0 carry the runtime (`crates/dovy_runtime_web`); one built from source does when `DOVY_RUNTIME_TARGETS` lists `wasm32-unknown-unknown`.
 - `--prerender[=WIDTHxHEIGHT]` puts the first frame of a Dovy-UI program in its page (30.7).
@@ -323,11 +324,38 @@ fun main() {}
 - C code for WebAssembly needs wasi-libc: `apt install wasi-libc` on Debian and Ubuntu, or the `sysroot` of wasi-sdk, in `~/.dovy/toolchains/wasm32-wasi/sysroot` or where `DOVY_SYSROOT_WASM32_WASI` says. A program with no C needs none.
 - `dovy test --target wasm32-wasi` runs the tests with `wasmtime` or `wasmer` when one is installed.
 - Built from source, `dovy` carries the runtime when `DOVY_RUNTIME_TARGETS` lists `wasm32-wasip2`.
-- Not yet: `crypto`, and with it TLS; giving an interface that defines a resource; the asynchronous functions of WASI 0.3. File permissions are not in WASI.
+- `crypto` works as in a page, with random bytes from the host, and so does TLS, client and server, over the component's sockets.
+- Built from source, `dovy` carries the cryptography of both targets when a `clang` that writes WebAssembly is there at its build, with its `llvm-ar` (Apple's `clang` does not; `DOVY_CLANG` names another).
+- Not yet: giving an interface that defines a resource; the asynchronous functions of WASI 0.3. File permissions are not in WASI.
 
 ### Hosting WebAssembly from Dovy
 
-The `wasm` module runs WebAssembly components inside a native Dovy program, sandboxed, with explicit grants for memory, time and host functions. It is the supported way to load compiled code at run time: plugins, user-supplied rules and extensions, written in Dovy or any other language. Rules and extensions kept as Dovy source, changed while the program runs without any build, are scripts ([chapter 31](31-scripting.md)), which run under the same kind of grants.
+The package `wasm` runs WebAssembly components inside a native Dovy program, sandboxed, with explicit grants of memory, time and functions. It is the supported way to load compiled code at run time: plugins, user-supplied rules and extensions, written in Dovy or any other language. Rules and extensions kept as Dovy source, changed while the program runs without any build, are scripts ([chapter 31](31-scripting.md)), which run under the same kind of grants.
+
+```kotlin
+import wasm.{Component, Host, Limits, Value}
+
+let host = Host()
+host.define("demo:plugin/log", "write") { args ->
+    print("plugin: ${args[0].asString() ?? ""}")
+    null
+}
+let plugin = Component.open("plugin.wasm")?
+use p = plugin.start(host, limits = Limits(time = 50ms, memory = 16_000_000))?
+let answer = p.call("greet", [Value.String("Ada")])?
+print(answer?.asString() ?? "")
+```
+
+- **Loading.** `Component.open(path)` and `Component.load(bytes)` check a component and compile it to machine code. `imports` and `exports` list its functions, each with its interface, its name and the types of its parameters and result.
+- **Values.** `Value` has a case for each type of WIT: numbers, `String`, `List`, `Record`, `Variant`, `Option`, `Result` and the others. A value that does not have the type a function takes is an `Err` before anything runs. Resources of the host's own can't be given to a component yet.
+- **The host's functions.** `host.define(interface, name)` lends a function, which gets the arguments and gives the result. It may wait, as any Dovy function does. What a component imports and no one lends makes `start` an `Err` that names it, or, with `trapMissing = true`, stops the component when it calls it.
+- **Limits.** `Limits` holds the time of one call, a second by default, and the memory of the instance, 64 MB by default. The depth of the calls, `stack`, is given when the component is loaded, since it is part of the machine code. A component that does not come back is stopped, and gives way to other fibers meanwhile.
+- **Failures.** Whatever a component does is an `Err(WasmError)`, whose `problem` says what happened: `Time`, `Memory`, `Stack`, `Trap`, `Exit`, `Missing`, `Mismatch` or `Invalid`. The host goes on. After one of the first five, the instance takes no more calls; another is made with `start`, in less than a millisecond. A failure of the host's own function goes through to the caller.
+- **The system.** A component reaches nothing of the computer unless `start` is given `wasi = Wasi(...)`: arguments, environment, what it reads and where its output goes, and `Folder`s, each to read only or to write. Links in a folder are not followed, and `..` does not leave it. Clocks and random numbers come with `Wasi`; sockets do not.
+- **Instances** have their own memory. One runs one call at a time, and any number run in parallel.
+- **Compiled code.** `component.compiled()` gives the machine code, to keep in a file, and `Component.restore(code)` loads it in milliseconds. `restore` is `unsafe`: it runs what it is given, so the file must be one that only you can write.
+
+Wasmtime runs the components: its static library, about 30 MB in the program, is downloaded at the first build, with its checksum in the package. Only programs that use the package carry it. It is there for the native systems of tiers 1 and 2, and tested on Linux x64 and on Windows; macOS, musl and Linux on Arm are not tested yet.
 
 ### What is not available on WebAssembly
 

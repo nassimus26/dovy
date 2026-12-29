@@ -1675,9 +1675,14 @@ pub fn parse_c_dep(key: &str, value: &toml::Value) -> Result<CDep, String> {
     }
     let build = str_field(t, "build", &ctx)?.map(str::to_string);
     if let Some(b) = &build
-        && !["cmake", "meson", "make", "configure"].contains(&b.as_str())
+        && !["cmake", "meson", "make", "configure", "none"].contains(&b.as_str())
     {
-        return Err(format!("{ctx}: `build` is `cmake`, `meson`, `make` or `configure`, not `{b}`"));
+        return Err(format!("{ctx}: `build` is `cmake`, `meson`, `make`, `configure` or `none`, not `{b}`"));
+    }
+    if build.as_deref() == Some("none") && !matches!(&source, CSource::Archive { sha256: Some(_), .. }) {
+        return Err(format!(
+            "{ctx}: `build = \"none\"` is for an archive of a built library, given by `url` and its `sha256`"
+        ));
     }
     let options = match t.get("options") {
         None => Vec::new(),

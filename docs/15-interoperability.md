@@ -11,6 +11,7 @@ This guide covers choosing a bridge, calling Python, Python dependencies and thr
 | A Python library (NumPy, pandas, an SDK) | `dovy add --python pandas`, then `import py "pandas"` | A Python call: microseconds; data converted or lent |
 | A JavaScript module, in a page | `dovy add --js date-fns`, then `import js "date-fns"` | A call through the page |
 | A WebAssembly component, or an edge platform's API | Its `.wit` files in the folder `wit`, then `import wit "wasi:http/types"` | A direct call; strings and lists copied |
+| A WebAssembly plugin that you do not trust | The package `wasm`: `Component.open("plugin.wasm")` | Microseconds; every value copied |
 | A Rust crate | `dovy add --rust serde_json`, then `import rust "serde_json"` | A direct call |
 | A library Dovy has rewritten (PyTorch, scikit-learn, psycopg, `requests`, Rust's `regex`) | The same `dovy add` and `import`: the native Dovy library is used | None: it is Dovy code |
 | Python code you own and want faster or typed | `dovy migrate --from python`, function by function | None once moved |
@@ -468,7 +469,7 @@ $ dovy add --c --git https://github.com/madler/zlib --tag v1.3.1
 
 `--header` names the header when it is not called after the library, and `dovy remove --c sqlite3` takes the library out again.
 
-C libraries come from the system, vcpkg, Conan or a Git repository, for the host and for other targets, pinned in `dovy.lock`. Variadic functions (`printf`), calls from C threads into Dovy, and inline functions of headers (compiled by clang) are supported.
+C libraries come from the system, vcpkg, Conan, a Git repository or an archive (`url`; with `build = "none"`, one that is built already), for the host and for other targets, pinned in `dovy.lock`. Variadic functions (`printf`), calls from C threads into Dovy, and inline functions of headers (compiled by clang) are supported.
 
 ### C in WebAssembly
 
@@ -829,6 +830,42 @@ The interfaces of WASI 0.2 come with `dovy`: files, clocks, random numbers, sock
 - A record is a `value`, a variant an `enum`, a `result` a `Result`, a resource a class with `close()`. Names are written as in Dovy: `path-with-query` is `pathWithQuery`. The [whole table](https://dovy.cc/spec/23-targets-and-execution.html) is in the specification.
 - A program that listens on its own needs no interface: `net` and `http` work under WASI too, where the host allows it: `wasmtime run -S inherit-network,allow-ip-name-lookup app.wasm`.
 - An interface is given whole. `dovy` names the functions that are missing, and you can't yet give one that defines a resource.
+
+</details>
+
+### Running a component in your program
+
+The package `wasm` runs components that you do not trust: plugins of your users, or rules in another language. They have no files, no network and no clock unless you grant them, and a component that never ends is stopped:
+
+```kotlin
+import wasm.{Component, Host, Limits, Value}
+
+fun main(): Result<Unit> {
+    let host = Host()
+    host.define("demo:plugin/log", "write") { args ->
+        print("plugin: ${args[0].asString() ?? ""}")
+        null
+    }
+
+    let plugin = Component.open("plugin.wasm")?
+    use p = plugin.start(host, limits = Limits(time = 50ms, memory = 16_000_000))?
+    match p.call("greet", [Value.String("Ada")]) {
+        Ok(answer) -> print(answer?.asString() ?? "")
+        Err(e)     -> print("${e.problem}: ${e.message}")
+    }
+    return Ok(())
+}
+```
+
+<details><summary>Read more</summary>
+
+- `plugin.exports` and `plugin.imports` list the functions with their types: `greet: func(name: string) -> string`.
+- `e.problem` says what stopped it: `Time`, `Memory`, `Stack`, `Trap` or `Exit`. Your program goes on. The instance is finished: start another, which takes less than a millisecond.
+- To give it a folder, an environment or an output, pass `wasi = Wasi(folders = [Folder("data", "/data", writable = true)], stdout = { b -> ... })`. It reaches nothing outside the folder.
+- Loading compiles the component, about a second for one of 1.5 MB. Keep `plugin.compiled()?` in a file and load it with `unsafe { Component.restore(code) }?`, in milliseconds. It runs as it is, so nobody else may be able to write that file.
+- Instances run in parallel, each with its own memory. Your functions may wait for a database or the network.
+- The first build downloads the engine, Wasmtime, which adds about 30 MB to the program.
+- For rules written in Dovy that change while the program runs, see [scripts](26-scripting-and-hosting.md#scripts-in-your-program), which need no build.
 
 </details>
 

@@ -1,0 +1,50 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A program that runs a component written in Dovy (`guest.dovy`), with what
+// it grants and nothing else (chapter 23.5).
+
+import fs
+import wasm.{Component, Folder, Limits, Value, Wasi}
+
+fun main(args: List<String>): Result<Unit> {
+    let dir = args[1]
+    fs.createDir("$dir/data", parents = true)?
+    fs.createDir("$dir/only", parents = true)?
+    fs.writeText("$dir/only/x.txt", "only to read")?
+    fs.writeText("$dir/secret.txt", "secret")?
+
+    let c = Component.open(args[0])?
+    print(c.exports.map { f -> f.show() })
+    print(c.imports.all { f -> f.interface.startsWith("wasi:") })
+    print(c.start().err()?.problem)
+
+    var wrote = ""
+    let show = { name: String, b: Bytes ->
+        wrote += (b.decodeUtf8() ?? "").trimEnd().split("\n").map { l -> "$name $l\n" }.join("")
+    }
+    let system = Wasi(
+        args = ["guest", "one", "two"],
+        env = ["NAME": "Ada"],
+        stdin = "typed".bytes(),
+        stdout = { b -> show("out:", b) },
+        stderr = { b -> show("err:", b) },
+        folders = [Folder("$dir/data", "/data", writable = true), Folder("$dir/only", "/only")],
+    )
+    let limits = Limits(time = 20s, memory = 32_000_000)
+    use i = c.start(limits = limits, wasi = system)?
+    print(i.call("greet", [Value.String("Ada")])?)
+    var same = true
+    for _ in 0..<5000 {
+        same = same and i.call("greet", [Value.String("Ada")])? == Value.String("Hello, Ada")
+    }
+    print(same)
+    print(i.call("run").err()?.message)
+    print(wrote)
+    print(i.call("greet", [Value.String("Ada")]).err()?.message)
+    print(fs.list("$dir/data")?)
+
+    // Too little memory to start in.
+    print(c.start(limits = Limits(memory = 100_000), wasi = system).err()?.message)
+    return Ok(())
+}

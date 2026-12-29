@@ -799,9 +799,20 @@ fun buildOne(d: CDep, url: String, commit: String, cache: String, tc: Toolchain,
     removeTree(dir)
     let src = joinPath(dir, "src")
     let work = joinPath(dir, "build")
-    match fetch(src) {
+    // An archive that holds the library built, for this target.
+    let made = d.build == "none"
+    if made {
+        printError("   Unpacking C library ${d.key} (${targetNameOf(triple)})")
+    }
+    match fetch(if made { prefix } else { src }) {
         Err(e) -> return Err("C dependency `${d.key}`: $e")
         else   -> {}
+    }
+    if made {
+        return match fs.writeText(joinPath(dir, "built"), commit) {
+            Ok(_)  -> Ok(prefix)
+            Err(e) -> Err("cannot write the cache: ${e.message}")
+        }
     }
     match fs.createDir(work, parents = true) {
         Err(e) -> return Err("cannot create $work: ${e.message}")
