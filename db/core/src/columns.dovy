@@ -1457,6 +1457,20 @@ pub shared class Table(pub name: String, pub columns: List<Column>, pub storage:
         if pushed != null {
             return pushed
         }
+        // It may run where a failure would end more than this query: in the
+        // engine of the database, or for another node.
+        return match catchFailure({ self.fold(kv, query, ranges) }) {
+            Ok(r) -> r
+            Err(e) -> {
+                if e.message == "cancelled" {
+                    __raise(e)
+                }
+                Err(if e.message == "integer overflow" { DbError(DbErrorKind.Schema, "bigint out of range", "22003") } else { DbError(DbErrorKind.Schema, "internal error: ${e.message}", "XX000") })
+            }
+        }
+    }
+
+    internal fun fold(kv: any Kv, query: AggQuery, ranges: List<Range>): Result<List<AggGroup>, DbError> {
         var needed = List<Int>()
         for c in 0..<columns.count {
             if query.groupBy.contains(c) or query.specs.any({ it.kind != AggKind.CountAll and it.column == c }) {

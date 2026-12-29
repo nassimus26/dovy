@@ -666,3 +666,31 @@ test "datasource.migrate applies the pending migrations before the pool is given
     server.close()
     db.close()
 }
+
+test "a statement that fails inside answers with an error, and the connections go on" {
+    let (db, server) = serverFor("inside")
+    let c = client(server)
+    let most = 9223372036854775807
+    _ = run(c, "create table t (id int primary key, b bigint)")
+    _ = run(c, "insert into t values (1, $most), (2, $most), (3, 5)")
+    // Prepared statements.
+    assert refused(c, "delete from t where b + ? > 0", [sql.SqlValue.Integer(1)]) == "bigint out of range [22003]"
+    assert refused(c, "select sum(b) from t") == "bigint out of range [22003]"
+    assert refused(c, "update t set b = b + ?", [sql.SqlValue.Integer(1)]) == "bigint out of range [22003]"
+    assert rowsOf(c, "select b from t where id = 3") == ["i5"]
+    // Simple ones, alone, several at once, and in a block.
+    let tcp = rawClient(server)
+    assert simpleQuery(tcp, "select sum(b) from t") == "EZ"
+    assert simpleQuery(tcp, "insert into t values (4, 4); select b * 2 from t; insert into t values (5, 5)") == "CEZ"
+    assert simpleQuery(tcp, "begin; update t set b = 6 where id = 3") == "CCZ"
+    assert simpleQuery(tcp, "select $most + 1") == "EZ"
+    assert simpleQuery(tcp, "select 1") == "EZ"
+    assert simpleQuery(tcp, "commit") == "CZ"
+    // The row it held is free, nothing of it stayed.
+    assert run(c, "update t set b = 7 where id = 3") == 1
+    assert rowsOf(c, "select id from t order by id") == ["i1", "i2", "i3"]
+    assert simpleQuery(tcp, "select b from t where id = 3") == "TDCZ"
+    tcp.close()
+    server.close()
+    db.close()
+}
