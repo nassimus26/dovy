@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // Calls on a `Remote<T>` (chapter 29.5): `remote.m(a, b)` is checked
 // against `T.m` and becomes `cluster.invokeRemote<T, R>(remote, "m",
 // [cluster.encodeArg(a), cluster.encodeArg(b)])`, a

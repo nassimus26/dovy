@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // `async` blocks (chapter 11): the task a block becomes, and what it may
 // capture (`async_expr` of check.rs, `shareable` of lib.rs).
 

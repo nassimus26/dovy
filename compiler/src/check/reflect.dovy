@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // Compile-time reflection in a body (chapter 13.5): `T.name`, `T.kind`,
 // `T.fields`, `comptime for`, `comptime if`, `x.get(field)`, and the
 // expansion of a reflective function for the types of a call

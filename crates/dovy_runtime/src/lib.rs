@@ -43,9 +43,9 @@ mod record;
 mod sampler;
 mod seal;
 mod search;
+mod spread;
 #[cfg(windows)]
 mod stacks_windows;
-mod spread;
 mod stats;
 mod sys;
 mod unwind;
