@@ -41,8 +41,9 @@ fun shape<T>(seen: Seen): Schema {
     } else if T.name == "Map" {
         return Schema.MapOf(shape<T.inner>(seen))
     } else if T.kind == Enum {
-        if seen.again(T.name) {
-            return Schema.Named(T.name)
+        let name = seen.name(word<T>(), full<T>())
+        if seen.again(name) {
+            return Schema.Named(name)
         }
         var plain = true
         var symbols: List<String> = []
@@ -56,15 +57,16 @@ fun shape<T>(seen: Seen): Schema {
                     fields.add(Field(f.name, shape<f.type>(seen)))
                 }
             }
-            branches.add(Schema.Record("${T.name}.${v.name}", fields))
+            branches.add(Schema.Record("${name}_${v.name}", fields))
         }
         if plain {
-            return Schema.Enumeration(T.name, symbols, null)
+            return Schema.Enumeration(name, symbols, null)
         }
-        return Schema.Record(T.name, [Field("value", Schema.Union(branches))])
+        return Schema.Record(name, [Field("value", Schema.Union(branches))])
     } else if T.kind == Value or T.kind == Class {
-        if seen.again(T.name) {
-            return Schema.Named(T.name)
+        let name = seen.name(word<T>(), full<T>())
+        if seen.again(name) {
+            return Schema.Named(name)
         }
         var fields: List<Field> = []
         comptime for f in T.fields {
@@ -79,9 +81,35 @@ fun shape<T>(seen: Seen): Schema {
                 }
             }
         }
-        return Schema.Record(T.name, fields)
+        return Schema.Record(name, fields)
     } else {
         compileError("Avro has no type for a `${T.name}`")
+    }
+}
+
+// A name for a type: its own, then those of its arguments, `PairIntString`.
+fun word<T>(): String {
+    comptime if T.kind == Nullable {
+        return "Optional${word<T.inner>()}"
+    } else {
+        var out = T.name
+        comptime for a in T.typeArgs {
+            out += word<a.type>()
+        }
+        return out
+    }
+}
+
+// The same with the packages, which no two types share.
+fun full<T>(): String {
+    comptime if T.kind == Nullable {
+        return "Optional_${full<T.inner>()}"
+    } else {
+        var out = T.qualifiedName.replace(".", "_")
+        comptime for a in T.typeArgs {
+            out += "_${full<a.type>()}"
+        }
+        return out
     }
 }
 
@@ -576,9 +604,13 @@ pub fun fromValue<T>(v: AvroValue): Result<T, AvroError> {
         // A symbol, or the record of one field that holds the variant's
         // record.
         let inner = v.get("value") ?? v
+        var variants: List<String> = []
+        comptime for variant in T.variants {
+            variants.add(variant.name)
+        }
         let name = match inner {
             AvroValue.Symbol(s) -> s
-            AvroValue.Record(full, _) -> shortName(full)
+            AvroValue.Record(full, _) -> variantOf(full, variants)
             else -> return Err(wrong(v, "a `${T.name}`"))
         }
         let fields: List<AvroField> = match inner {
@@ -633,6 +665,24 @@ pub fun fromValue<T>(v: AvroValue): Result<T, AvroError> {
     } else {
         compileError("Avro has no type for a `${T.name}`")
     }
+}
+
+// Which of `variants` a record named `full` holds: it is named after the
+// enum and the variant, `Shape_Circle`, or `Shape.Circle` before 0.6.
+fun variantOf(full: String, variants: List<String>): String {
+    let name = shortName(full)
+    var found = name
+    var most = -1
+    for v in variants {
+        if name == v {
+            return v
+        }
+        if name.endsWith("_$v") and v.byteCount > most {
+            found = v
+            most = v.byteCount
+        }
+    }
+    return found
 }
 
 fun wrong(v: AvroValue, wanted: String): AvroError = AvroError("expected $wanted, found ${describe(v)}")
