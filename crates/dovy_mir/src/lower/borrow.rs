@@ -37,6 +37,8 @@ pub(super) struct Changes {
     calls: Vec<(hir::FuncId, Vec<Ty>)>,
     /// It runs code that is not known here.
     unknown: bool,
+    /// What letting go of its locals, and of what its calls give, may run.
+    gone: Ends,
 }
 
 /// What letting go of a value may run: the `close()` of what goes with it.
@@ -50,6 +52,17 @@ pub(super) struct Ends {
 impl Changes {
     fn end(&mut self, ends: &Ends) {
         self.calls.extend(ends.calls.iter().cloned());
+        self.unknown |= ends.unknown;
+    }
+}
+
+impl Ends {
+    fn end(&mut self, ends: &Ends) {
+        for call in &ends.calls {
+            if !self.calls.contains(call) {
+                self.calls.push(call.clone());
+            }
+        }
         self.unknown |= ends.unknown;
     }
 }
@@ -177,6 +190,10 @@ impl Lower<'_> {
                             }
                             // It runs a `close()`.
                             hir::Stmt::Use { .. } => out.unknown = true,
+                            hir::Stmt::Let { local, .. } => {
+                                let ty = self.tys.subst(body.local(*local).ty, subst);
+                                out.gone.end(&self.ends_of(ty));
+                            }
                             _ => {}
                         }
                     }
@@ -201,6 +218,8 @@ impl Lower<'_> {
                     out.calls.extend(defaults.map(|f| (f, Vec::new())));
                     let targs = targs.iter().map(|t| self.tys.subst(*t, subst)).collect();
                     out.calls.push((*func, targs));
+                    let ty = self.tys.subst(x.ty, subst);
+                    out.gone.end(&self.ends_of(ty));
                 }
                 // Another fiber may run meanwhile.
                 ExprKind::CallValue { .. } | ExprKind::CallC { .. } | ExprKind::Async(_) | ExprKind::Await(_) => {
@@ -285,23 +304,34 @@ impl Lower<'_> {
     }
 
     /// The `var` fields that code which does `first`, and all it calls,
-    /// may assign.
-    fn written_by(&mut self, first: Changes) -> Written {
+    /// may assign; with `gone`, also by a `close()` of what it lets go of
+    /// without a write.
+    fn written_by(&mut self, first: Changes, gone: bool) -> Written {
         let mut fields = HashSet::new();
         let mut seen = HashSet::new();
         let mut queue = vec![Rc::new(first)];
         while let Some(c) = queue.pop() {
-            if c.unknown || seen.len() > REACHED {
+            if c.unknown || (gone && c.gone.unknown) || seen.len() > REACHED {
                 return None;
             }
             fields.extend(c.fields.iter().copied());
-            for call in &c.calls {
+            let ends = if gone { &c.gone.calls[..] } else { &[] };
+            for call in c.calls.iter().chain(ends) {
                 if seen.insert(call.clone()) {
                     queue.push(self.changes_of(call.0, call.1.clone()));
                 }
             }
         }
         Some(Rc::new(fields))
+    }
+
+    /// Whether `field` of a class may hold a value with parts, whose own
+    /// methods change it where it is.
+    fn holds_value(&self, (adt, index): (hir::AdtId, usize)) -> bool {
+        let def = self.hir.adt(adt);
+        let simple = |t: Ty| matches!(t, Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char | Ty::Str) || self.is_class(t);
+        let plain = |t: Ty| simple(t) || self.tys.inner(t).is_some_and(simple);
+        def.kind == hir::AdtKind::Class && !def.fields.get(index).is_some_and(|f| plain(f.ty))
     }
 }
 
@@ -451,10 +481,28 @@ impl FnLower<'_, '_> {
         if self.written.is_none() {
             let subst = self.subst.clone();
             let own = self.l.changes_in(self.body, &subst);
-            self.written = Some(self.l.written_by(own));
+            self.written = Some(self.l.written_by(own, false));
         }
         let top = self.l.top_of(adt);
         self.written.iter().flatten().any(|w| !w.contains(&(top, index)))
+    }
+
+    /// Whether the value that this function changes in place, its `self` or
+    /// an `inout` parameter, may be changed by other code meanwhile: a
+    /// function it calls or a `close()` it runs may reach the class that
+    /// holds the value, and change it there. The checker counts on what
+    /// this body does itself, so nothing it proved is taken then (32.10).
+    pub(super) fn others_change(&mut self) -> bool {
+        let none = self.body.proved.is_empty() && self.body.settled.is_empty() && self.body.never_taken.is_empty();
+        if none || !self.params.iter().any(|l| self.by_ref(*l)) {
+            return false;
+        }
+        let subst = self.subst.clone();
+        let own = self.l.changes_in(self.body, &subst);
+        match self.l.written_by(own, true) {
+            Some(fields) => fields.iter().any(|f| self.l.holds_value(*f)),
+            None => true,
+        }
     }
 
     /// Whether `e` is a local that nothing reassigns, or an `inout` one, or
