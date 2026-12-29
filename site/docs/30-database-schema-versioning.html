@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Database schema versioning · Dovy documentation</title>
+<meta name="description" content="Database schema versioning keeps the changes to your tables in numbered files, beside the code that needs them. Every database, from your laptop to production, gets the same changes in the same order, and you can see which ones it has. If you know Flyway or Liquibase, this is the same idea. In Do…">
+<link rel="canonical" href="https://dovy.cc/docs/30-database-schema-versioning.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/docs/30-database-schema-versioning.md">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy documentation, Database schema versioning">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="Database schema versioning · Dovy documentation">
+<meta property="og:description" content="Database schema versioning keeps the changes to your tables in numbered files, beside the code that needs them. Every database, from your laptop to production, gets the same changes in the same order, and you can see which ones it has. If you know Flyway or Liquibase, this is the same idea. In Do…">
+<meta property="og:url" content="https://dovy.cc/docs/30-database-schema-versioning.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "Database schema versioning",
+  "description": "Database schema versioning keeps the changes to your tables in numbered files, beside the code that needs them. Every database, from your laptop to production, gets the same changes in the same order, and you can see which ones it has. If you know Flyway or Liquibase, this is the same idea. In Do…",
+  "url": "https://dovy.cc/docs/30-database-schema-versioning.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-nd/4.0/",
+  "about": {"@type": "ComputerLanguage", "name": "Dovy", "url": "https://dovy.cc/"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Documentation", "item": "https://dovy.cc/docs/index.html"}, {"@type": "ListItem", "position": 3, "name": "Database schema versioning", "item": "https://dovy.cc/docs/30-database-schema-versioning.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html" aria-current="page">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../ecosystem.html">Ecosystem</a>
+      <a href="../interop.html">Interop</a>
+      <a href="../faq.html">FAQ</a>
+      <a href="../benchmarks.html">Benchmarks</a>
+      <a href="../docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="Dovy documentation">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html" aria-current="page">Docs</a><a href="../tutorials/index.html">Tutorials</a><a href="../ecosystem.html">Products</a></nav>
+<details class="side-menu" open>
+<summary>Documentation</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="01-getting-started.html">Getting started</a></li>
+<li><a href="24-tools-and-plugins.html">Tools and plugins</a></li>
+<li><a href="25-container-images.html">Container images</a></li>
+<li><a href="20-cross-platform.html">Native cross-platform: write it once, run everywhere</a></li>
+<li><a href="08-language-guide.html">Language guide</a></li>
+<li><a href="06-the-dovy-command.html">The dovy command</a></li>
+<li><a href="07-standard-library.html">The standard library</a></li>
+<li><a href="04-collections.html">Collections</a></li>
+</ul>
+<p class="side-group">Guides</p>
+<ul>
+<li><a href="09-concurrency.html">Concurrency: fibers, threads and shared state</a></li>
+<li><a href="21-producer-consumer.html">Producers and consumers</a></li>
+<li><a href="22-thread-safe-collections.html">Thread-safe collections</a></li>
+<li><a href="10-web-services.html">Web services and HTTP</a></li>
+<li><a href="26-scripting-and-hosting.html">Scripting and shared hosting</a></li>
+<li><a href="27-moving-from-php.html">Moving from PHP</a></li>
+<li><a href="28-services.html"></a></li>
+<li><a href="11-application-services.html">Application services</a></li>
+<li><a href="12-data-and-repositories.html">Data: repositories, SQL and Dovy-DB</a></li>
+<li><a href="30-database-schema-versioning.html" aria-current="page">Database schema versioning</a></li>
+<li><a href="13-ai-and-numbers.html">AI and numerical computing</a></li>
+<li><a href="14-testing.html">Testing</a></li>
+<li><a href="15-interoperability.html">Interoperability: Python, Rust, Go and C</a></li>
+<li><a href="23-data-science-libraries.html">Data science libraries</a></li>
+<li><a href="16-distributed-systems.html">Distributed systems</a></li>
+<li><a href="17-security.html">Security and cryptography</a></li>
+<li><a href="29-memory-safety.html">Memory safety: what Dovy guarantees, and where it stops</a></li>
+<li><a href="18-performance.html">Performance</a></li>
+<li><a href="19-user-interfaces.html">User interfaces: Dovy-UI</a></li>
+</ul>
+<p class="side-group">In depth</p>
+<ul>
+<li><a href="02-memory-model.html">Memory without a garbage collector</a></li>
+<li><a href="05-dovy-for-python-developers.html">Dovy for Python developers</a></li>
+<li><a href="03-building-by-module.html">Building by module</a></li>
+</ul>
+<p class="side-group">Ecosystem products</p>
+<ul>
+<li><a href="../dovy-db/index.html">Dovy-DB documentation</a></li>
+<li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
+<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
+<li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="index.html">Documentation</a></p>
+<h1>Database schema versioning</h1>
+<p class="hero-lead">Database schema versioning keeps the changes to your tables in numbered files, beside the code that needs them. Every database, from your laptop to production, gets the same changes in the same order, and you can see which ones it has. If you know Flyway or Liquibase, this is the same idea. In Dovy it is the <code>dovy db</code> commands, and the <code>migrate</code> package to run them on your database.</p>
+</header>
+<h2 id="your-first-migration">Your first migration</h2>
+<p>A migration is one change to the schema. Describe a table as a type in <code>src/main.dovy</code>:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>shop/src/main.dovy</em></div><pre><code class="dovy">import sql
+import sql.{Crud}
+
+@Table("todos")
+value Todo(@Id(generated = true) pub id: Int, pub title: String, pub done: Bool = false)
+
+@Repository
+trait Todos : Crud&lt;Todo, Int&gt; {}
+
+fun main() {
+    print("ready")
+}</code></pre></div>
+<p><code>dovy db diff</code> compares your types with the migrations you have, and writes the next one for you to read and edit:</p>
+<div class="code-card"><div class="code-out"><span class="prompt">shop $ dovy db diff create_todos</span>
+created migrations/0001_create_todos.sql
+  create table todos (id integer primary key, title text not null, done boolean not null);
+  -- down
+  drop table todos;</div></div>
+<details class="deep"><summary>Read more</summary>
+<p>The part after <code>-- down</code> undoes the change. Name your database to get its own column types, for example <code>--dialect postgres</code>. To write the SQL yourself, start an empty file with <code>dovy db new create_todos</code>.</p>
+<p>Now check it and apply it. With no database given, Dovy only keeps a list of what is applied, so you can try the commands safely:</p>
+<div class="code-card"><div class="code-out"><span class="prompt">shop $ dovy db migrate</span>
+applied migrations/0001_create_todos.sql</div></div>
+<div class="code-card"><div class="code-out"><span class="prompt">shop $ dovy db status</span>
+ applied  migrations/0001_create_todos.sql
+
+table todos (id, title, done)</div></div>
+</details>
+<h2 id="changing-a-table">Changing a table</h2>
+<p>Never edit a migration that has been applied: add a new one. Add a field to the type, here <code>due</code>, and run <code>dovy db diff</code> again:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>shop/src/main.dovy</em></div><pre><code class="dovy">import sql
+import sql.{Crud}
+
+@Table("todos")
+value Todo(@Id(generated = true) pub id: Int, pub title: String, pub done: Bool = false, pub due: String? = null)
+
+@Repository
+trait Todos : Crud&lt;Todo, Int&gt; {}
+
+fun main() {
+    print("ready")
+}</code></pre></div>
+<div class="code-card"><div class="code-out"><span class="prompt">shop $ dovy db diff add_due_dates</span>
+created migrations/0002_add_due_dates.sql
+  alter table todos add column due text;
+  -- down
+  alter table todos drop column due;</div></div>
+<h2 id="on-your-database">On your database</h2>
+<p>Add the <code>migrate</code> package and the driver of your database:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy add migrate
+dovy add postgres    # or mysql, or sqlite</code></pre></div>
+<p>Then give the address of the database to the same commands:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy db migrate --url postgresql://ada@localhost/shop
+dovy db status --url postgresql://ada@localhost/shop</code></pre></div>
+<p>The address starts with <code>postgresql://</code>, <code>mysql://</code>, <code>sqlite:</code> or <code>dovydb://</code>. You can leave it out when <code>config/app.toml</code> has it under <code>[datasource]</code>, as <code>url</code>. The database remembers its migrations in a table named <code>dovy_migrations</code>.</p>
+<h2 id="the-commands">The commands</h2>
+<div class="table"><table>
+<tr><th>Command</th><th>What it does</th></tr>
+<tr><td><code>dovy db new NAME</code></td><td>Creates the next numbered file</td></tr>
+<tr><td><code>dovy db diff NAME</code></td><td>Writes the next migration from your <code>@Table</code> types</td></tr>
+<tr><td><code>dovy db migrate</code></td><td>Applies the migrations that are not applied yet</td></tr>
+<tr><td><code>dovy db status</code></td><td>Shows which migrations are applied and which are pending</td></tr>
+<tr><td><code>dovy db validate</code></td><td>Fails if an applied migration was edited or removed</td></tr>
+<tr><td><code>dovy db undo</code></td><td>Undoes the last migration with its <code>-- down</code> part</td></tr>
+<tr><td><code>dovy db baseline VERSION</code></td><td>Takes a database you already have as being at that version</td></tr>
+<tr><td><code>dovy db repair</code></td><td>Forgets failed runs, and accepts an edit you have reviewed</td></tr>
+</table></div>
+<h2 id="when-your-program-starts">When your program starts</h2>
+<p>Your program can apply the migrations itself. If several copies start together, one applies them and the others wait:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">import sqlite
+import migrate.{Mode, schema}
+
+fun main(): Result&lt;Unit&gt; {
+    let db = sqlite.open("shop.db")?
+    use session = db.schema(Mode.Migrate)?
+    print("the schema is up to date")
+    return Ok(())
+}</code></pre></div>
+<p>In production you may prefer <code>Mode.Validate</code>: it changes nothing, and stops the program if the schema is not the one it expects.</p>
+<h2 id="going-further">Going further</h2>
+<p><a href="12-data-and-repositories.html#migrations">Migrations</a> in the data guide has the rest: migrations written in Dovy, views applied again when they change, one file per database, conditions, and the documents of Dovy-DB.</p>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page is the author's creative work, licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">Creative Commons Attribution-NonCommercial-NoDerivatives 4.0</a> (CC BY-NC-ND 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Language models may learn from it, but no book, article or other publication may be based on it, written by a person or generated by a model, without written permission. Commercial use needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Its code examples may be used in your programs under MIT or Apache 2.0. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="12-data-and-repositories.html"><small>Previous</small>Data: repositories, SQL and Dovy-DB</a><a class="next" href="13-ai-and-numbers.html"><small>Next</small>AI and numerical computing</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#your-first-migration">Your first migration</a></li>
+<li><a href="#changing-a-table">Changing a table</a></li>
+<li><a href="#on-your-database">On your database</a></li>
+<li><a href="#the-commands">The commands</a></li>
+<li><a href="#when-your-program-starts">When your program starts</a></li>
+<li><a href="#going-further">Going further</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-nd/4.0/">CC BY-NC-ND 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../newsletter.html">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="../llms.txt">llms.txt</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

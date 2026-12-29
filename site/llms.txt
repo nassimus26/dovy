@@ -35,6 +35,7 @@ Models may learn from the documentation, the specification and the source code (
 - [](https://dovy.cc/docs/28-services.md): import config import config.{Sources} import sql import sql.{Crud, Database, Migration}
 - [Application services](https://dovy.cc/docs/11-application-services.md): Services need the same things again and again: configuration, wiring, validation, serialization, logs and metrics, retries, scheduled jobs, events and caches.
 - [Data: repositories, SQL and Dovy-DB](https://dovy.cc/docs/12-data-and-repositories.md): Dovy talks to databases through the sql package and repositories that the compiler writes from your types.
+- [Database schema versioning](https://dovy.cc/docs/30-database-schema-versioning.md): Database schema versioning keeps the changes to your tables in numbered files, beside the code that needs them.
 - [AI and numerical computing](https://dovy.cc/docs/13-ai-and-numbers.md): Tensors, gradients and neural networks, written in Dovy and compiled to one executable, with no Python to install.
 - [Testing](https://dovy.cc/docs/14-testing.md): Write a test block next to the code it checks, then run dovy test.
 - [Interoperability: Python, Rust, Go and C](https://dovy.cc/docs/15-interoperability.md): Use the libraries that already exist, in C, Python, Rust or Go: one command adds a library, and one import uses it, with types checked by the compiler.

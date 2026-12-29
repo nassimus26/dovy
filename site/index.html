@@ -68,7 +68,7 @@
   function gtag(){dataLayer.push(arguments);}
   gtag('js', new Date());
 </script>
-<link rel="stylesheet" href="ecosystem.css?v=20261218d6">
+<link rel="stylesheet" href="ecosystem.css?v=20261229pkg">
 <style>@media (min-width: 961px) { .side-tagline { font-size: .84rem; white-space: normal; text-wrap: balance; } }</style>
 </head>
 <body>
@@ -219,8 +219,21 @@ fun main() {
   <section id="proofs" class="poc-band">
     <div class="wrap">
       <h2>Building a full ecosystem in Dovy</h2>
-      <p class="section-lead">The Dovy ecosystem: a distributed database, a cache, a message broker, a deep-learning stack and a UI toolkit, each speaking the protocols you already use and benchmarked against the leader of its field.</p>
+      <p class="section-lead">The Dovy ecosystem: a distributed database, a cache, a message broker, a deep-learning stack and a UI toolkit, each speaking the protocols you already use and benchmarked against the leader of its field. Around them, ready-made packages for databases, AI agents, messages and more, each added with one command.</p>
       <div class="poc-tiles"><a class="poc-tile p-db" href="dovy-db.html"><span class="p-name">Dovy-DB</span><span class="vs">vs <b>PostgreSQL, MongoDB</b></span><p>Every data model, one transaction, any number of nodes.</p><span class="poc-meter"><span class="track"><i style="width:100%"></i></span>100%</span></a><a class="poc-tile p-cache" href="dovy-cache.html"><span class="p-name">Dovy-Cache</span><span class="vs">vs <b>Redis</b></span><p>Redis clients connect. The cluster runs itself.</p><span class="poc-meter"><span class="track"><i style="width:100%"></i></span>100%</span></a><a class="poc-tile p-stream" href="dovy-stream.html"><span class="p-name">Dovy-Stream</span><span class="vs">vs <b>Kafka</b></span><p>Kafka's protocol, without the operations burden.</p><span class="poc-meter"><span class="track"><i style="width:100%"></i></span>100%</span></a><a class="poc-tile p-ai" href="dovy-ai.html"><span class="p-name">Dovy-AI</span><span class="vs">vs <b>PyTorch</b></span><p>Our own deep-learning stack. Not a PyTorch wrapper.</p><span class="poc-meter"><span class="track"><i style="width:85%"></i></span>85%</span></a><a class="poc-tile p-ui" href="dovy-ui.html"><span class="p-name">Dovy-UI</span><span class="vs">vs <b>Flutter</b></span><p>One interface. Every screen. Drawn natively.</p><span class="poc-meter"><span class="track"><i style="width:95%"></i></span>95%</span></a></div>
+      <div class="home-pkgs">
+        <h3><a href="ecosystem.html#packages">Packages</a> <small>added with <code>dovy add</code></small></h3>
+        <dl>
+        <!-- packages: written by tools/packages_page.py -->
+        <div><dt>Databases</dt><dd><a href="ecosystem.html#pkg-migrate">Database schema versioning</a><a href="ecosystem.html#pkg-postgres">PostgreSQL</a><a href="ecosystem.html#pkg-mysql">MySQL and MariaDB</a><a href="ecosystem.html#pkg-sqlite">SQLite</a><a href="ecosystem.html#pkg-mongo">MongoDB</a></dd></div>
+        <div><dt>More kinds of data in your SQL database</dt><dd><a href="ecosystem.html#pkg-kv">Keys and values</a><a href="ecosystem.html#pkg-vector">Vector search</a><a href="ecosystem.html#pkg-geo">Places on a map</a><a href="ecosystem.html#pkg-graph">Graphs</a><a href="ecosystem.html#pkg-timeseries">Time series</a></dd></div>
+        <div><dt>Services and AI agents</dt><dd><a href="ecosystem.html#pkg-mcp">Tools for AI agents (MCP)</a><a href="ecosystem.html#pkg-validators">Validators</a><a href="ecosystem.html#pkg-keystore_java">Java key stores</a></dd></div>
+        <div><dt>Messages and background jobs</dt><dd><a href="ecosystem.html#pkg-jobs">Background jobs</a><a href="ecosystem.html#pkg-kafka">Kafka</a></dd></div>
+        <div><dt>Machine learning</dt><dd><a href="ecosystem.html#pkg-onnxruntime">ONNX Runtime</a><a href="ecosystem.html#pkg-xgboost">XGBoost</a><a href="ecosystem.html#pkg-lightgbm">LightGBM</a></dd></div>
+        <div><dt>Interfaces and 3D</dt><dd><a href="ecosystem.html#pkg-ui">Dovy-UI</a><a href="ecosystem.html#pkg-dovy3d">Dovy-3D</a><a href="ecosystem.html#pkgs-dovy-ui-for-each-system">Dovy-UI for each system</a></dd></div>
+        <!-- /packages -->
+        </dl>
+      </div>
       <div class="poc-more poc-more-docs"><a class="btn primary" href="ecosystem.html">Explore the ecosystem</a><p class="poc-chips"><span>Product docs:</span><a class="poc-chip p-db" href="dovy-db/index.html">Dovy-DB</a><a class="poc-chip p-cache" href="dovy-cache/index.html">Dovy-Cache</a><a class="poc-chip p-stream" href="dovy-stream/index.html">Dovy-Stream</a><a class="poc-chip p-ai" href="dovy-ai/index.html">Dovy-AI</a><a class="poc-chip p-ui" href="dovy-ui/index.html">Dovy-UI</a></p></div>
     </div>
   </section>

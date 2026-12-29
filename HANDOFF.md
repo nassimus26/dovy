@@ -5578,7 +5578,12 @@ migrate, kafka, xgboost, lightgbm, onnxruntime, keystore_java (`dovycache`
 waits: path dependency on dovylua). To publish a new version of one: bump its
 `dovy.toml`, merge, tag `<dir>/vX.Y.Z`, push the tag, then from its folder
 `dovy publish --index <clone of dovy-index>`, `python3 tools/index.py check`,
-commit and push the index. Checked from an empty project: `dovy search`,
+commit and push the index. Once its `pages` workflow is done, run
+`python3 tools/packages_page.py` here, commit the two pages and deploy: the
+packages on dovy.cc (`ecosystem.html#packages` and the home page) are written
+from the registry, and `python3 tools/test_packages_page.py` fails while a page
+and the registry differ. Give a new package its group, title and guide in
+`GROUPS` of that tool. Checked from an empty project: `dovy search`,
 `dovy add migrate` and `dovy add postgres` resolve and lock; building needs a
 toolchain from main (std/sql members added after 0.3.0). **Version 0.4.0 is
 bumped on main (96c700ac); `gh release create v0.4.0` was refused by the
