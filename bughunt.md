@@ -11,9 +11,9 @@ To run a program again: `cargo build --release -p dovy_cli --bin dovy`, then
 `dovyc build bughunt/NAME.dovy -o out` with `DOVY_STD`, `DOVY_PRELUDE` and
 `DOVY_RUNTIME_DIR` set as `compiler/README.md` says.
 
-Last run of the open bugs, and of the one fixed since 18:12: 2026-12-28, 19:15 Paris time, on `63beba8c1` (main at `1d5d42fcf`, still the newest on 29 December at 05:38), with both compilers; of every other program: 14:40, on `a14047768`. The commits named are those on which each bug was seen.
+Last run of the open bugs, and of the one fixed since 18:12: 2026-12-28, 19:15 Paris time, on `63beba8c1` (main at `1d5d42fcf`, still the newest on 29 December at 06:42), with both compilers; of every other program: 14:40, on `a14047768`. The commits named are those on which each bug was seen.
 
-The random programs are made by `fuzz.py`, `effects.py`, `parks.py`, `copies.py`, `live.py`, `stops.py`, `objects.py`, `handoffs.py`, `integers.py`, `transactions.py`, `predicates.py`, `rebuilds.py`, `constants.py`, `floats.py`, `replays.py` and `edits.py` in `bughunt/tools/`, and the renames and the completion of an editor are asked by `bughunt/tools/rename.py` and `bughunt/tools/complete.py`; each says at its top how to run it.
+The random programs are made by `fuzz.py`, `effects.py`, `parks.py`, `copies.py`, `live.py`, `stops.py`, `objects.py`, `handoffs.py`, `inside.py`, `integers.py`, `transactions.py`, `predicates.py`, `rebuilds.py`, `constants.py`, `floats.py`, `replays.py` and `edits.py` in `bughunt/tools/`, and the renames and the completion of an editor are asked by `bughunt/tools/rename.py` and `bughunt/tools/complete.py`; each says at its top how to run it.
 
 # Still there
 
@@ -2606,11 +2606,14 @@ fun main() {
   - 16 ways for tasks to fail, to be stopped and to be left (11.3), each as the rules of the chapter say; context values with tasks, `parMap`, limits of time and failures; channels and `select` that are full, closed or stopped.
   - The library's other waits, stopped: a load of a cache, a rate limiter, a breaker, the stages of a concurrent sequence. Each goes on well after it.
   - New seeds: 10 programs of `handoffs.py`, 15 of `fuzz.py`, 12 of `predicates.py`, 10 of `parks.py`, 10 of `stops.py`, 6 of `rebuilds.py`.
+- On 29 December at 06:42, on `63beba8c1` again:
+  - `bughunt/tools/inside.py`: random types that hold a `Port`, or a list that is never empty (`FULL=1`), inside lists, maps, tuples, classes and values, and random ways to put any value there. 136 programs, about 3,690 statements accepted: no value out of its condition was ever read, in the four builds that ran, and in the 125 programs given to both compilers they refused the same statements.
+  - 18 ways to give a lambda or a function that takes a `Port` where one that takes an `Int` is asked for: no wrong number got in; one missing error, above.
+  - New seeds: 8 programs of `handoffs.py`, 12 of `effects.py`.
 
 ## Next
 
-- Other methods that change something, then wait, and are stopped (`ObjectGate.freeze` of `std/cluster/remote.dovy`), and the packages.
-- Inferred types beside conditions: annotations, generic functions, tuples in fields.
+- `inside.py` with strings, enums and decoders; conditions on types of a package.
 - `--compatibility`, rename and completion again, once their bugs are gone.
 - The lock proof across fibers, once the open bug is gone.
 - `transactions.py` with methods stopped from outside, once the first bug is gone.
