@@ -1,4 +1,4 @@
-in process: fib, sumTo, ranged, even, odd, pick, power, nested, deep, spin, mean, root, interest, whole, share, between
+in process: fib, sumTo, ranged, even, odd, pick, power, nested, deep, spin, greet, mean, root, interest, whole, share, wrapped, between
 in the worker's host: false
 fib: 610
 sumTo: 59997

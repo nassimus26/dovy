@@ -186,15 +186,14 @@ pub fun packageCall(pkg: String, name: String, args: List<String>): String {
     let cfg = HostConfig([:], [:], Allow(), Limits(), "")
     let empty = parseProgram("script", "", []).ok() ?? fail("an empty script parses")
     let given = args.map { generic(json.parse(it).ok() ?? json.JsonValue.Null) }
-    let s = Script("script", "", 0, compileProgram(empty), cfg)
-    return match packageAnswer(s, pkg, name, given, RunState()) {
+    return match packageAnswer(compileProgram(empty), cfg, pkg, name, given, RunState()) {
         Ok(v)  -> toJsonText(v)
         Err(e) -> fail(e)
     }
 }
 
 // Answers a call of one of those functions.
-internal fun packageAnswer(script: Script, pkg: String, name: String, given: List<ScriptValue>, run: RunState): Result<ScriptValue, String> {
+internal fun packageAnswer(program: Program, cfg: HostConfig, pkg: String, name: String, given: List<ScriptValue>, run: RunState): Result<ScriptValue, String> {
     var args = given
     if pkg == "text" and (name == "format" or name == "formatNumber") {
         args = args.filter { not isNone(it) }
@@ -204,7 +203,7 @@ internal fun packageAnswer(script: Script, pkg: String, name: String, given: Lis
             }
         }
     }
-    return match callPackage(Interp(script.program, script.config, run), pkg, name, args, [], 0) {
+    return match callPackage(Interp(program, cfg, run), pkg, name, args, [], 0) {
         Ok(v)  -> Ok(v)
         Err(h) -> Err(h.failure?.text ?? "it did not finish")
     }

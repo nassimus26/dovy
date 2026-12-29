@@ -2,9 +2,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 // The in-process interpreter of the full engine (chapter 31.10, stage 2):
-// a script's functions whose code is `Int`, `Bool` and `f64` arithmetic,
-// comparisons, conversions, branches and calls of such functions run in the host's
-// process, with no round trip to the worker. Each call here runs both
+// a script's functions of plain values run in the host's process, with no
+// round trip to the worker. Each call here runs both
 // ways, in process and with `inProcess = false` in the worker, and must
 // give the same answer, failures and their frames included.
 
@@ -118,17 +117,19 @@ fun main() {
         ("between", [ScriptValue.float(0.25), ScriptValue.float(0.0), ScriptValue.float(1.0)]),
         ("between", [ScriptValue.float(1.0), ScriptValue.float(0.0), ScriptValue.float(1.0)]),
     ]
-    print("in process: ${["fib", "sumTo", "ranged", "even", "odd", "pick", "power", "nested", "deep", "spin", "greet", "mean", "root", "interest", "whole", "share", "wrapped", "between"].filter { a.runsInProcess(it) }.join(", ")}")
+    print(
+        "in process: ${["fib", "sumTo", "ranged", "even", "odd", "pick", "power", "nested", "deep", "spin", "greet", "mean", "root", "interest", "whole", "share", "wrapped", "between"].filter { a.runsInProcess(it) }.join(", ")}",
+    )
     print("in the worker's host: ${b.runsInProcess("fib")}")
     for (name, args) in calls {
         let x = a.call(name, args)
         let y = b.call(name, args)
         let shown = match x {
-            Ok(v) -> v.show()
+            Ok(v)  -> v.show()
             Err(e) -> e.message
         }
         let other = match y {
-            Ok(v) -> v.show()
+            Ok(v)  -> v.show()
             Err(e) -> e.message
         }
         print("$name: $shown${if shown == other then "" else "   (the worker: $other)"}")
@@ -137,7 +138,7 @@ fun main() {
     let brief = ScriptHost(engine = Engine.Full, limits = Limits(time = 100ms))
     let c = brief.compile("numbers.dovy", source).ok() ?? fail("loads")
     match c.call("spin", [ScriptValue.int(0)]) {
-        Ok(v) -> print("finished: ${v.show()}")
+        Ok(v)  -> print("finished: ${v.show()}")
         Err(e) -> print(e.message)
     }
 }

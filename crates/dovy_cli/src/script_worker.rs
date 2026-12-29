@@ -200,10 +200,14 @@ pub fn run(cache: Option<&Path>) -> Result<(), String> {
         let answer = match op {
             "compile" => match cached_compile(&req, &dir, next, cache.as_deref(), &build) {
                 Ok((c, functions)) => {
-                    let fast = fast_entries(&c, &functions);
                     programs.insert(next, c);
                     next += 1;
-                    json!({"id": next - 1, "functions": functions, "fast": fast})
+                    let mut answer = json!({"id": next - 1});
+                    if req["machine"].as_i64() == Some(crate::script_machine::VERSION) {
+                        answer["machine"] = machine(&programs[&(next - 1)], &functions, &req["plain"]);
+                    }
+                    answer["functions"] = functions;
+                    answer
                 }
                 Err(text) => json!({"error": text}),
             },
@@ -235,30 +239,61 @@ pub fn run(cache: Option<&Path>) -> Result<(), String> {
     Ok(())
 }
 
-/// The in-process code of the script's functions the host may call whose
-/// parameters and result are `Int`, `Bool` or `f64` (31.10).
-fn fast_entries(c: &Compiled, functions: &Value) -> Value {
+/// The whole program for the host's process, with what a call needs to
+/// read its answer (`machine.dovy`).
+fn machine(c: &Compiled, functions: &Value, plain: &Value) -> Value {
+    // The host's functions of plain values, called without their JSON.
+    let mut hosts = Vec::new();
+    let mut hosted = Vec::new();
+    for name in plain.as_array().into_iter().flatten().filter_map(Value::as_str) {
+        if let Some(i) = c.program.functions.iter().position(|f| f.name == name && f.loc.line as usize > c.lines) {
+            hosts.push(i);
+            hosted.push(name);
+        }
+    }
+    let mut v = crate::script_machine::machine_code(&c.program, &hosts);
+    v["hosted"] = hosted.into();
+    v["files"] = v["files"].as_str().unwrap_or("").replace(&c.path, &c.name).into();
+    v["marker"] = String::from_utf8_lossy(&c.marker).into();
+    v["lines"] = c.lines.into();
+    v["entries"] = entries(c, functions);
+    v
+}
+
+/// The script's functions the host may call whose parameters and result are
+/// `Int`, `Bool`, `f64` and `String`, by their number: the host's process
+/// calls them with the values themselves (31.10).
+fn entries(c: &Compiled, functions: &Value) -> Value {
+    use dovy_mir::{MTy, STRING};
     let file = safe_name(&c.name);
-    let scalar = |t: &str| t == "Int" || t == "Bool" || t == "f64";
-    let mut entries: Vec<(String, u32)> = Vec::new();
+    let kind = |t: &Value| {
+        Some(match t.as_str()? {
+            "Int" => MTy::I64,
+            "Bool" => MTy::I8,
+            "f64" => MTy::F64,
+            "String" => MTy::Agg(STRING),
+            _ => return None,
+        })
+    };
+    let mut out = serde_json::Map::new();
     for f in functions.as_array().into_iter().flatten() {
         let name = f["name"].as_str().unwrap_or("");
-        let params = f["params"].as_array().cloned().unwrap_or_default();
-        if !scalar(f["result"].as_str().unwrap_or("")) || !params.iter().all(|p| scalar(p.as_str().unwrap_or(""))) {
-            continue;
-        }
+        let params: Option<Vec<MTy>> = f["params"].as_array().into_iter().flatten().map(kind).collect();
+        let (Some(params), Some(result)) = (params, kind(&f["result"])) else { continue };
         let found = c.program.functions.iter().position(|m| {
             m.name == name
+                && m.ret == Some(result)
+                && m.params.iter().map(|l| m.locals[l.0 as usize]).eq(params.iter().copied())
                 && c.program
                     .files
                     .get(m.loc.file as usize)
                     .is_some_and(|s| Path::new(&s.display).file_name().is_some_and(|n| n.to_string_lossy() == file))
         });
         if let Some(i) = found {
-            entries.push((name.to_string(), i as u32));
+            out.insert(name.to_string(), i.into());
         }
     }
-    crate::script_fast::fast_code(&c.program, &entries)
+    out.into()
 }
 
 /// What tells this build of `dovy` from another: a program kept on disk

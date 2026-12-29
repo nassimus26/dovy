@@ -95,7 +95,9 @@ pub value ScriptApi(
     // Its `///` lines in the API file, each after `pad`.
     fun docLines(name: String, pad: String): String {
         let text = docs[name] ?? return ""
-        return text.split("\n").map { if it == "" { "$pad///\n" } else { "$pad/// $it\n" } }.join("")
+        return text.split(
+            "\n",
+        ).map { if it == "" { "$pad///\n" } else { "$pad/// $it\n" } }.join("")
     }
 
     // Declares a value type scripts may read, build and match: `Deal(...)`.
@@ -155,14 +157,14 @@ pub value ScriptApi(
         let file = "$name-v$version.dovyi"
         let path = fs.join(dir, file)
         match fs.writeText(path, declarations()) {
-            Ok(_) -> {}
+            Ok(_)  -> {}
             Err(e) -> return Err(e.message)
         }
         let manifest = fs.join(dir, "script.toml")
         if not fs.exists(manifest) {
             let packages = allow.packages.map { "\"$it\"" }.join(", ")
             match fs.writeText(manifest, "[script]\napi = \"$file\"\nallow = [$packages]\n") {
-                Ok(_) -> {}
+                Ok(_)  -> {}
                 Err(e) -> return Err(e.message)
             }
         }
@@ -240,7 +242,8 @@ pub value Script(
     // The function `name`, its signature checked against `F`, a function
     // type such as `(Deal) -> Unit`: `Err` when the script has no such
     // function or its parameters or result differ (31.4).
-    pub fun function<F>(name: String): Result<TypedFunction, ScriptError> = typedFunction(self, name, F.name)
+    pub fun function<F>(name: String): Result<TypedFunction, ScriptError> =
+        typedFunction(self, name, F.name)
 
     // Calls the script's function `name`.
     pub fun call(
@@ -250,7 +253,7 @@ pub value Script(
     ): Result<ScriptValue, ScriptFailure> {
         let f = full
         if f != null {
-            return fullCall(self, f, name, args, run)
+            return fullCall(f, name, args, run)
         }
         let it = Interp(program, config, run)
         return it.callNamed(name, args)
@@ -265,9 +268,14 @@ pub value Script(
         let f = full
         if f != null {
             if not inputs.isEmpty {
-                return Err(ScriptFailure(FailureKind.Failure, "a script of the full engine takes no inputs"))
+                return Err(
+                    ScriptFailure(
+                        FailureKind.Failure,
+                        "a script of the full engine takes no inputs",
+                    ),
+                )
             }
-            return fullCall(self, f, "", [], run)
+            return fullCall(f, "", [], run)
         }
         let it = Interp(program, config, run)
         if inputs.count != program.main.slot {
@@ -281,9 +289,14 @@ pub value Script(
         return it.runMain(inputs)
     }
 
-    // Whether a call of `name` runs in the host's process (31.10): the
-    // full engine's in-process interpreter covers it.
-    pub fun runsInProcess(name: String): Bool = full?.fast?.entries?.containsKey(name) ?? false
+    // Whether a call of `name` runs in the host's process (31.10). In the
+    // full engine it does until one needs what only the worker has, such as
+    // tasks: that call and the next ones of `name` run there.
+    pub fun runsInProcess(name: String): Bool {
+        let f = full ?? return true
+        let m = f.machine ?? return false
+        return not m.needsWorker(name)
+    }
 
     // Whether the script declares the function `name`.
     pub fun has(name: String): Bool {
@@ -334,14 +347,15 @@ pub value ScriptHost(
     // A folder the full engine keeps checked scripts in between runs, so
     // a script loaded again by a later run skips the check; "" for none.
     pub diskCache: String = "",
-    // Whether the full engine runs in the host's process the functions
-    // its in-process interpreter covers (`Int` and `Bool` arithmetic,
-    // branches and calls), instead of in the worker.
+    // Whether the full engine runs calls in the host's process, and in the
+    // worker only those that need it (`runsInProcess`), instead of all of
+    // them in the worker.
     pub inProcess: Bool = true,
     // What makes the requests of scripts granted the network.
     pub fetcher: Fetcher? = null,
     internal store: ScriptStore = ScriptStore(),
     internal worker: ScriptWorker = ScriptWorker(),
+    internal end: HostEnd = HostEnd(),
     internal token: Channel<Int> = workerToken(),
 ) {
     internal fun config(): HostConfig {
@@ -402,13 +416,15 @@ pub value ScriptHost(
     pub fun loadAs<I>(path: String): Result<I, ScriptError> = scriptAs<I>(load(path))
 
     // `loadAs` for a script given as text.
-    pub fun compileAs<I>(name: String, source: String): Result<I, ScriptError> = scriptAs<I>(compile(name, source))
+    pub fun compileAs<I>(name: String, source: String): Result<I, ScriptError> =
+        scriptAs<I>(compile(name, source))
 
     // Ends the worker process of the full engine, once the call it runs has
     // ended: for a host that is given up while the program goes on. The
     // scripts of the full engine then fail when they are called, and no
     // other can be loaded; those of the compact engine still run.
     pub fun close() {
+        end.close()
         _ = token.receive()
         worker.close()
         token.send(1)
@@ -454,13 +470,17 @@ pub value ScriptHost(
                 for d in e.problems {
                     // What stage 1 does not read, in its own words for it:
                     // the full engine has the whole language.
-                    if d.message.contains("not available in scripts") or d.message.contains("expected")
-                        or d.message.contains("not available yet") or d.message.contains("import a package whole") {
-                        refused = true
-                    }
+                    if d.message.contains(
+                        "not available in scripts",
+                    ) or d.message.contains("expected")
+                        or d.message.contains("not available yet") or d.message.contains(
+                            "import a package whole",
+                        ) {
+                            refused = true
+                        }
                 }
             }
-            Ok(_) -> {}
+            Ok(_)  -> {}
         }
         if refused and engine is Auto and inputs.isEmpty and untypedApi(cfg) == null {
             // What stage 1 refuses, the full engine may take.

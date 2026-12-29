@@ -1,0 +1,33 @@
+words: [the: 3, cat: 1, and: 2, dog: 1, bird: 1]
+report: 3 of 4: <robert>, <été>, <日本語です>
+areas: [12, 2.25, 0]
+move: [x: 13, y: -6]
+animals: cat+robot 7
+sorted: [9, 5, 3, 1]
+parse: Ok(42)
+parse: Err(`x` is not a number)
+third: c
+third: index out of range
+  at third (shop.dovy:66)
+find: 1
+find: null
+says: 2 after 2 lines
+says: the script printed more than its output limit (1000 bytes)
+echo: 
+echo: a "b" 
+ é 日本
+flip: false
+buy: TEA: 4.5
+buy: `shop.price` failed: no such thing
+  at buy (shop.dovy:89)
+basket: 2
+wrong: `shop.wrong` did not give a `Int`
+  at wrong (shop.dovy:95)
+fill: 100
+fill: the script used more than its memory limit (4194304 bytes)
+both: 45
+both (worker): 45
+missing: the script has no function `missing` the host can call
+echo: `echo` takes 1 argument, not 0
+echo: argument 1 of `echo` is not a `String`
+asked the host alike: true, 12 times
