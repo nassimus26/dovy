@@ -16,3 +16,11 @@ license = "MIT OR Apache-2.0"
 # `datasource.migrate` applies the pending migrations.
 [dependencies]
 migrate = { path = "../migrate" }
+
+# `import py "psycopg"` over this driver (chapter 15.10).
+[provides]
+python = [
+    { package = "psycopg", facade = "compat" },
+    { package = "psycopg2", facade = "compat" },
+    { package = "psycopg2-binary", module = "psycopg2", facade = "compat" },
+]

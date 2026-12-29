@@ -140,6 +140,72 @@ fn the_driver_talks_to_a_real_server() {
     assert_eq!(stdout, EXPECTED);
 }
 
+/// The names of Python's `psycopg` over the driver (15.10).
+const PSYCOPG: &str = r#"import postgres
+import postgres.compat as psycopg
+
+value Named(id: Int, name: String)
+
+fun main(): Result<Unit> {
+    let there = postgres.Config.url("URL")?
+    let info = "host=${there.host} port=${there.port} user=${there.user} password='${there.password}'"
+    use conn = psycopg.connect(info, dbname = there.database, sslmode = "prefer")?
+    conn.execute("create temporary table items (id int primary key, name text)", ())?
+    print("in a transaction: ${conn.inTransaction}")
+    let cur = conn.cursor()
+    cur.executemany("insert into items values (%s, %s)", [(1, "100%"), (2, "ink")])?
+    cur.execute("insert into items values (%(id)s, %(name)s)", Named(3, "it's ?"))?
+    print("changed ${cur.rowcount}")
+    conn.commit()?
+    cur.execute("select id, name from items where name like '%%' and id::int > %s order by id", [1])?
+    print("${cur.rowcount} ${cur.fetchall()}")
+    cur.execute("insert into items values (%s, %s) returning id", (4, "pen"))?
+    print(cur.fetchone()?.value<Int>(0))
+    // As in Python, a failure leaves the transaction to roll back.
+    print(cur.execute("insert into items values (1, 'again')", ()).err()?.kind)
+    print(cur.execute("select 1", ()).isErr())
+    conn.rollback()?
+    print((conn.execute("select count(*) from items", ())?).fetchone())
+    conn.autocommit = true
+    conn.rollback()?
+    conn.execute("delete from items where id = %s", [3])?
+    print("in a transaction: ${conn.inTransaction}")
+    print(psycopg.connect("host=localhost nothing").err()?.message)
+    print(psycopg.connect("sslmode=maybe").err()?.message)
+    return Ok(Unit)
+}
+"#;
+
+const PSYCOPG_PRINTS: &str = "in a transaction: true
+changed 1
+2 [(2, 'ink'), (3, 'it's ?')]
+Ok(4)
+NotUnique
+true
+(3,)
+in a transaction: false
+`nothing` is not `name=value`
+`maybe` is no `sslmode`
+";
+
+#[test]
+fn the_names_of_psycopg_talk_to_a_real_server() {
+    let Ok(url) = std::env::var("DOVY_POSTGRES_URL") else {
+        eprintln!("DOVY_POSTGRES_URL is not set: no PostgreSQL server to test against");
+        return;
+    };
+    let tmp = project(&PSYCOPG.replace("URL", &url));
+    let out = Command::new(env!("CARGO_BIN_EXE_dovy"))
+        .args(["run"])
+        .current_dir(tmp.path())
+        .env("NO_COLOR", "1")
+        .output()
+        .expect("dovy runs");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{}{}", stdout, String::from_utf8_lossy(&out.stderr));
+    assert_eq!(stdout, PSYCOPG_PRINTS);
+}
+
 const TYPES: &str = r#"import sql
 import postgres
 

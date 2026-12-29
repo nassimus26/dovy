@@ -1464,6 +1464,31 @@ fn dovyc_updates_and_works_offline_as_dovy_does() {
     assert!(!refused.0 && refused.1.contains("offline"), "{refused:?}");
 }
 
+/// NumPy and PyTorch as a program written against them uses them.
+const ARRAYS: &str = r#"import py "numpy" as np
+import py "torch"
+import py "torch.nn" as nn
+import py "torch.nn.functional" as F
+import py "torch.optim" as optim
+
+fun main() {
+    let a = np.array([[1, 2], [3, 4]])
+    print("${a.T.shape} ${np.linalg.det(a).round()} ${a[1].sum()}")
+    print(np.zeros_like(a[0]).toList())
+    torch.manualSeed(1)
+    let x: torch.Tensor = torch.tensor([[0.0], [1.0], [2.0]])
+    let line = nn.Linear(1, 1)
+    let optimizer = optim.Adam(line.parameters(), lr = 0.1)
+    for _ in 0..<300 {
+        let loss = F.mse_loss(line.forward(x), x * 2.0 + 1.0)
+        optimizer.zeroGrad()
+        loss.backward()
+        optimizer.step()
+    }
+    print((line.forward(torch.tensor([[3.0]])).item() - 7.0).abs() < 0.05)
+}
+"#;
+
 /// A program that takes two names from `learn` and one from scikit-learn.
 const SCIENCE: &str = r#"import py "sklearn" as sk
 import tensor.{tensor}
@@ -1650,6 +1675,35 @@ fn dovyc_runs_creates_and_describes_projects_as_dovy_does() {
     let ran = step([science.as_path(), science.as_path()], &["run"]);
     assert_eq!((ran.0, ran.1.as_str()), (Some(0), "hello-you\n"), "{ran:?}");
     assert!(!science.join("target/python").exists());
+    // NumPy and PyTorch are replaced where the project asks for it.
+    let arrays = base.join("arrays");
+    write(&arrays, "src/main.dovy", ARRAYS);
+    let of = |numpy: &str, torch: &str| {
+        let manifest = format!(
+            "[package]\nname = \"arrays\"\nversion = \"0.1.0\"\n\n[python-dependencies]\nnumpy = {numpy}\ntorch = {torch}\n"
+        );
+        write(&arrays, "dovy.toml", &manifest);
+    };
+    let at = [arrays.as_path(), arrays.as_path()];
+    of("\">=2\"", "{ native = \"ml\" }");
+    let tree = step(at, &["tree", "--native"]);
+    assert_eq!(
+        tree.1,
+        "numpy: no library of Dovy's own\ntorch: `ml`, as ml.compat.torch\n    native   Adam, Linear, Tensor, manualSeed, mse_loss, tensor\n",
+        "{tree:?}"
+    );
+    of("{ native = \"only\" }", "{ native = \"ml\" }");
+    let wrong = step(at, &["tree", "--native"]);
+    assert!(wrong.0 == Some(1) && wrong.2.contains("`native = \"tensor\"` is how Dovy's own library"), "{wrong:?}");
+    of("{ version = \">=2\", native = \"tensor\" }", "{ native = \"ml\" }");
+    let tree = step(at, &["tree", "--native"]);
+    assert!(
+        tree.1.contains("numpy: `tensor`, as tensor.compat.numpy\n    native   array, linalg, zeros_like\n"),
+        "{tree:?}"
+    );
+    let ran = step(at, &["run"]);
+    assert_eq!((ran.0, ran.1.as_str()), (Some(0), "[2, 2] -2 7\n[0, 0]\ntrue\n"), "{ran:?}");
+    assert!(!arrays.join("target/python").exists() && !arrays.join("dovy.lock").exists());
     let why = step(both, &["why", "lib"]);
     assert_eq!(why.1, "app -> lib\napp -> near -> lib\n");
     assert_eq!(step(both, &["why", "nothing"]).0, Some(1));

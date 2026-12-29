@@ -1,0 +1,52 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The names of Python's `pymysql` and `MySQLdb` over this driver (spec
+// 15.10): what `import py "pymysql"` binds in a project that says so,
+// `pymysql = { native = "mysql" }` among its `[python-dependencies]`.
+// Statements take `%s` and `%(name)s`.
+
+import mysql
+import mysql.MySqlDriver
+import sql.DbError
+import sql.compat.dbapi
+import sql.compat.dbapi.{Implicit, ParamStyle}
+
+pub type Connection = dbapi.Connection
+pub type Cursor = dbapi.Cursor
+pub type Error = DbError
+pub type MySQLError = DbError
+pub type DatabaseError = DbError
+pub type OperationalError = DbError
+pub type IntegrityError = DbError
+pub type ProgrammingError = DbError
+
+pub const paramstyle: String = "pyformat"
+
+// Connects to MySQL or MariaDB. `passwd` and `db` are the older names of
+// `password` and `database`. With `autocommit` each statement is kept by
+// itself.
+pub fun connect(
+    host: String = "localhost",
+    user: String = "root",
+    password: String = "",
+    database: String = "",
+    port: Int = 3306,
+    autocommit: Bool = false,
+    passwd: String = "",
+    db: String = "",
+): Result<dbapi.Connection, DbError> {
+    let c = mysql.Connection.open(
+        mysql.Config(
+            // MySQL's own `localhost` is the machine's socket; this driver
+            // speaks TCP.
+            if host == "localhost" { "127.0.0.1" } else { host },
+            port,
+            user,
+            if password == "" { passwd } else { password },
+            if database == "" { db } else { database },
+        ),
+    )?
+    let implicit = if autocommit { Implicit.Never } else { Implicit.Always }
+    return Ok(dbapi.Connection(MySqlDriver(c), ParamStyle.Format, implicit, { c.close() }))
+}

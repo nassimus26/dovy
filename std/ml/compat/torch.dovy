@@ -1,0 +1,776 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The names of Python's `torch` over `ml` (chapter 15.10): what
+// `import py "torch"`, or one of its modules such as `torch.nn`,
+// `torch.optim` or `torch.nn.functional`, binds in a project that says
+// `torch = { native = "ml" }`. A tensor remembers the operations that made
+// it, and `loss.backward()` adds to the gradients of what it was made from,
+// as in PyTorch:
+//
+//     let model = nn.Sequential(nn.Linear(2, 16), nn.Tanh(), nn.Linear(16, 1))
+//     let optimizer = optim.Adam(model.parameters(), lr = 0.01)
+//     for _ in 0..<200 {
+//         let loss = F.mseLoss(model.forward(x), y)
+//         optimizer.zeroGrad()
+//         loss.backward()
+//         optimizer.step()
+//     }
+//
+// Names, parameters and defaults are PyTorch's; what Python writes
+// `model(x)` is `model.forward(x)`. Elements are `f32`, class labels too.
+// `manualSeed` gives the same run each time, with numbers that are not those
+// of PyTorch's own generator. What PyTorch raises, such as shapes that do
+// not fit, stops the program. New code may as well use `ml` and
+// `@Differentiable` functions, which keep no graph.
+
+import ml
+import ml.{Layer, Loss, Parameter, Rated}
+import sync.Atomic
+import tensor as arrays
+import tensor.compat.numpy
+
+type Data = arrays.Tensor<f32>
+
+// ------------------------------------------------------------- a tensor
+
+// What a gradient does next: the tensor it is for, and how it gets there.
+value Link(to: Tensor, pull: (Data) -> Data)
+
+// A tensor and the operations it comes from. The operators work on two
+// tensors, whose shapes broadcast, and on a tensor and a number.
+pub class Tensor(
+    internal made: Data,
+    internal links: List<Link> = [],
+    internal cell: Parameter? = null,
+) : Add, Sub, Mul, Div, Neg, MatMul, Add<f64, Tensor>, Sub<f64, Tensor>, Mul<f64, Tensor>, Div<f64, Tensor> {
+    var waiting: Int = 0
+    var seen: Bool = false
+
+    // Its values, without the operations that made it.
+    pub get data: arrays.Tensor<f32> = cell?.value ?? made
+
+    pub get shape: List<Int> = data.shape
+    pub get ndim: Int = data.rank
+    pub get requiresGrad: Bool = cell != null or links.count > 0
+
+    // The gradient `backward` gave a tensor made with `requiresGrad = true`
+    // or a parameter; null for one that takes none.
+    pub get grad: Tensor? {
+        let c = cell ?? return null
+        return Tensor(c.grad)
+    }
+
+    // The same values as a tensor that takes a gradient.
+    pub fun requiresGrad_(): Tensor = leaf(data, true)
+
+    internal get parameter: Parameter? = cell
+
+    pub fun size(dim: Int): Int = data.shape[if dim < 0 { data.rank + dim } else { dim }]
+
+    pub fun numel(): Int = data.count
+
+    // The number of a tensor of one element.
+    pub fun item(): f64 = f64(data.item())
+
+    pub fun tolist(): List<f64> = data.toList().map { f64(it) }
+
+    // The same values, made by nothing.
+    pub fun detach(): Tensor = Tensor(data)
+
+    pub fun zeroGrad() {
+        cell?.zeroGrad()
+    }
+
+    // Adds to the gradient of each tensor this one was made from its own,
+    // `gradient` being that of this one, 1 for a number.
+    pub fun backward(gradient: Tensor? = null) {
+        if not requiresGrad {
+            fail("backward: the tensor was made from none that requires a gradient")
+        }
+        if gradient == null and data.count != 1 {
+            fail("backward: `gradient` is needed for a tensor of shape ${data.shape}")
+        }
+        // How many tensors wait for the gradient of each.
+        var all: List<Tensor> = [self]
+        seen = true
+        var at = 0
+        while at < all.count {
+            for l in all[at].links {
+                l.to.waiting += 1
+                if not l.to.seen {
+                    l.to.seen = true
+                    all.add(l.to)
+                }
+            }
+            at += 1
+        }
+        received = if gradient == null { data.map { _ -> f32(1) } } else { gradient.data }
+        var ready: List<Tensor> = [self]
+        while ready.count > 0 {
+            let t = ready.removeLast() ?? break
+            let g = t.received ?? continue
+            t.received = null
+            t.cell?.accumulate(g.contiguous())
+            for l in t.links {
+                l.to.receive(l.pull(g))
+                l.to.waiting -= 1
+                if l.to.waiting == 0 {
+                    ready.add(l.to)
+                }
+            }
+        }
+        for t in all {
+            t.seen = false
+            t.waiting = 0
+        }
+    }
+
+    var received: Data? = null
+
+    fun receive(g: Data) {
+        if not requiresGrad {
+            return
+        }
+        let before = received
+        received = if before == null { g } else { before + g }
+    }
+
+    // The result `y` of an operation on this tensor, with its pullback.
+    internal fun resulting(y: Data, pull: (Data) -> Data): Tensor =
+        if requiresGrad { Tensor(y, [Link(self, pull)]) } else { Tensor(y) }
+
+    fun combined(other: Tensor, y: Data, mine: (Data) -> Data, theirs: (Data) -> Data): Tensor {
+        var from: List<Link> = []
+        if requiresGrad {
+            from.add(Link(self, mine))
+        }
+        if other.requiresGrad {
+            from.add(Link(other, theirs))
+        }
+        return Tensor(y, from)
+    }
+
+    // ------------------------------------------------------- arithmetic
+
+    pub fun add(other: Tensor): Tensor {
+        let (a, b) = (data, other.data)
+        return combined(other, a + b, { g -> g.sumTo(a.shape) }, { g -> g.sumTo(b.shape) })
+    }
+
+    pub fun sub(other: Tensor): Tensor {
+        let (a, b) = (data, other.data)
+        return combined(other, a - b, { g -> g.sumTo(a.shape) }, { g -> (-g).sumTo(b.shape) })
+    }
+
+    pub fun mul(other: Tensor): Tensor {
+        let (a, b) = (data, other.data)
+        return combined(other, a * b, { g -> (g * b).sumTo(a.shape) }, { g -> (g * a).sumTo(b.shape) })
+    }
+
+    pub fun div(other: Tensor): Tensor {
+        let (a, b) = (data, other.data)
+        return combined(other, a / b, { g -> (g / b).sumTo(a.shape) }, { g -> (-(g * a / (b * b))).sumTo(b.shape) })
+    }
+
+    pub fun add(other: f64): Tensor = resulting(data + f32(other), { g -> g })
+
+    pub fun sub(other: f64): Tensor = resulting(data - f32(other), { g -> g })
+
+    pub fun mul(other: f64): Tensor = resulting(data * f32(other), { g -> g * f32(other) })
+
+    pub fun div(other: f64): Tensor = resulting(data / f32(other), { g -> g / f32(other) })
+
+    pub fun neg(): Tensor = resulting(-data, { g -> -g })
+
+    pub fun matmul(other: Tensor): Tensor {
+        let (a, b) = (data, other.data)
+        if a.rank < 2 or b.rank < 2 {
+            fail("matmul: ${a.shape} and ${b.shape} are not both matrices")
+        }
+        return combined(
+            other,
+            a.matmul(b),
+            { g -> g.matmul(b.transposed(-2, -1)).sumTo(a.shape) },
+            { g -> a.transposed(-2, -1).matmul(g).sumTo(b.shape) },
+        )
+    }
+
+    pub fun pow(exponent: f64): Tensor {
+        let a = data
+        return resulting(raised(a, exponent), { g -> g * raised(a, exponent - 1.0) * f32(exponent) })
+    }
+
+    pub fun exp(): Tensor {
+        let y = data.exp()
+        return resulting(y, { g -> g * y })
+    }
+
+    pub fun log(): Tensor {
+        let a = data
+        return resulting(a.log(), { g -> g / a })
+    }
+
+    pub fun sqrt(): Tensor {
+        let y = data.sqrt()
+        return resulting(y, { g -> g / y * f32(0.5) })
+    }
+
+    pub fun abs(): Tensor {
+        let a = data
+        return resulting(a.abs(), { g -> g * a.sign() })
+    }
+
+    pub fun sin(): Tensor {
+        let a = data
+        return resulting(a.sin(), { g -> g * a.cos() })
+    }
+
+    pub fun cos(): Tensor {
+        let a = data
+        return resulting(a.cos(), { g -> -(g * a.sin()) })
+    }
+
+    // Between `min` and `max`; a value outside takes no gradient.
+    pub fun clamp(min: f64, max: f64): Tensor {
+        let a = data
+        return resulting(a.clamp(f32(min), f32(max)), { g -> g * a.inside(f32(min), f32(max)) })
+    }
+
+    // ------------------------------------------------------ activations
+
+    pub fun relu(): Tensor = applied(ml.ReLU(), self)
+
+    pub fun sigmoid(): Tensor = applied(ml.Sigmoid(), self)
+
+    pub fun tanh(): Tensor = applied(ml.Tanh(), self)
+
+    pub fun softmax(dim: Int): Tensor = applied(ml.Softmax(dim), self)
+
+    pub fun logSoftmax(dim: Int): Tensor = applied(ml.LogSoftmax(dim), self)
+
+    // ------------------------------------------------------- reductions
+
+    pub fun sum(dim: Int? = null, keepdim: Bool = false): Tensor {
+        let shape = data.shape
+        return resulting(data.sum(dim, keepdim), { g -> if dim == null { g.spread(shape) } else { g.spreadAlong(shape, dim) } })
+    }
+
+    pub fun mean(dim: Int? = null, keepdim: Bool = false): Tensor {
+        let shape = data.shape
+        return resulting(data.mean(dim, keepdim), { g ->
+            if dim == null { g.spread(shape, true) } else { g.spreadAlong(shape, dim, true) }
+        })
+    }
+
+    // The largest of all, or `(values, indices)` in PyTorch when `dim` is
+    // given: `amax(dim)` and `argmax(dim)` here.
+    pub fun max(): Tensor = extreme(data.max(), 0, true)
+
+    pub fun min(): Tensor = extreme(data.min(), 0, true)
+
+    pub fun amax(dim: Int, keepdim: Bool = false): Tensor = extreme(data.max(dim, keepdim), dim, false)
+
+    pub fun amin(dim: Int, keepdim: Bool = false): Tensor = extreme(data.min(dim, keepdim), dim, false)
+
+    fun extreme(y: Data, dim: Int, all: Bool): Tensor {
+        let a = data
+        return resulting(y, { g -> a.extremeGrad(y, g, dim, all) })
+    }
+
+    // Where the largest along `dim` is.
+    pub fun argmax(dim: Int = -1): Tensor {
+        let at = data.argmax(dim)
+        return Tensor(arrays.tensor(at.toList().map { f32(it) }, at.shape))
+    }
+
+    // 1 where the elements are equal, 0 elsewhere.
+    pub fun eq(other: Tensor): Tensor = Tensor(data.zip(other.data, { a, b -> if a == b { f32(1) } else { f32(0) } }))
+
+    // ----------------------------------------------------------- shapes
+
+    // `x.view(8, -1)`: the size -1 is found from the others.
+    pub fun view(shape: Int...): Tensor = shaped(shape)
+
+    pub fun reshape(shape: Int...): Tensor = shaped(shape)
+
+    internal fun shaped(shape: List<Int>): Tensor {
+        let was = data.shape
+        return resulting(data.reshaped(shape), { g -> g.reshaped(was) })
+    }
+
+    // The dimensions from `startDim` on, as one.
+    pub fun flatten(startDim: Int = 0): Tensor {
+        var shape = data.shape.slice(0, startDim)
+        shape.add(-1)
+        return shaped(shape)
+    }
+
+    pub fun unsqueeze(dim: Int): Tensor {
+        var shape = data.shape
+        shape.insert(if dim < 0 { shape.count + 1 + dim } else { dim }, 1)
+        return shaped(shape)
+    }
+
+    pub fun squeeze(): Tensor = shaped(data.shape.filter { it != 1 })
+
+    pub fun transpose(dim0: Int, dim1: Int): Tensor =
+        resulting(data.transposed(dim0, dim1), { g -> g.transposed(dim0, dim1) })
+
+    pub get T: Tensor = transpose(0, 1)
+
+    // Row `i`; `x[-1]` is the last.
+    pub fun get(i: Int): Tensor {
+        let shape = data.shape
+        let at = if i < 0 and shape.count > 0 { shape[0] + i } else { i }
+        return resulting(data.row(at), { g -> g.placedRow(shape, at) })
+    }
+
+    pub fun show(): String = data.show()
+}
+
+fun raised(a: Data, exponent: f64): Data {
+    if exponent == 0.0 {
+        return a.map { _ -> f32(1) }
+    }
+    if exponent == 1.0 {
+        return a
+    }
+    if exponent == 2.0 {
+        return a * a
+    }
+    return a.map { f32(f64(it).pow(exponent)) }
+}
+
+// `layer` applied to `x`: the gradients of its parameters are gathered
+// even when `x` takes none.
+internal fun applied(layer: any Layer, x: Tensor, trained: Bool = false): Tensor {
+    let (y, back) = layer.apply(x.data)
+    return if trained { Tensor(y, [Link(x, back)]) } else { x.resulting(y, back) }
+}
+
+// ------------------------------------------------------- making tensors
+
+// A tensor of a number, or of lists of numbers nested to any depth.
+pub fun tensor<X>(data: X, requiresGrad: Bool = false): Tensor = leaf(numpy.array<X>(data).toF32(), requiresGrad)
+
+fun leaf(x: Data, requiresGrad: Bool): Tensor = if requiresGrad { Tensor(x, [], Parameter(x)) } else { Tensor(x) }
+
+pub fun zeros(size: Int...): Tensor = Tensor(arrays.zeros(size))
+
+pub fun ones(size: Int...): Tensor = Tensor(arrays.ones(size))
+
+pub fun eye(n: Int): Tensor = Tensor(arrays.eye(n))
+
+pub fun zerosLike(input: Tensor): Tensor = Tensor(arrays.zeros(input.shape))
+
+pub fun onesLike(input: Tensor): Tensor = Tensor(arrays.ones(input.shape))
+
+pub fun arange(start: f64, end: f64? = null, step: f64 = 1.0): Tensor = Tensor(numpy.arange(start, end, step).toF32())
+
+pub fun linspace(start: f64, end: f64, steps: Int): Tensor = Tensor(numpy.linspace(start, end, steps).toF32())
+
+// Samples of the normal distribution of mean 0 and deviation 1.
+pub fun randn(size: Int...): Tensor = Tensor(arrays.randn(size, nextSeed()))
+
+// Samples between 0 and 1.
+pub fun rand(size: Int...): Tensor = Tensor(arrays.uniform(size, seed = nextSeed()))
+
+// The state of the random numbers: a seed of its own for each draw.
+lazy let draws: Atomic<Int> = Atomic(0)
+
+// The draws and the layers made from here on are the same on every run that
+// gives the same seed. The state is the program's.
+pub fun manualSeed(seed: Int) {
+    draws.store((seed % 1000000007) * 1000003)
+}
+
+internal fun nextSeed(): Int = draws.update({ it + 1 })
+
+// ------------------------------------------- functions, of torch and of
+// torch.nn.functional
+
+pub fun matmul(input: Tensor, other: Tensor): Tensor = input.matmul(other)
+
+pub fun mm(input: Tensor, mat2: Tensor): Tensor = input.matmul(mat2)
+
+pub fun exp(input: Tensor): Tensor = input.exp()
+
+pub fun log(input: Tensor): Tensor = input.log()
+
+pub fun sqrt(input: Tensor): Tensor = input.sqrt()
+
+pub fun abs(input: Tensor): Tensor = input.abs()
+
+pub fun sin(input: Tensor): Tensor = input.sin()
+
+pub fun cos(input: Tensor): Tensor = input.cos()
+
+pub fun sum(input: Tensor, dim: Int? = null, keepdim: Bool = false): Tensor = input.sum(dim, keepdim)
+
+pub fun mean(input: Tensor, dim: Int? = null, keepdim: Bool = false): Tensor = input.mean(dim, keepdim)
+
+pub fun argmax(input: Tensor, dim: Int = -1): Tensor = input.argmax(dim)
+
+pub fun eq(input: Tensor, other: Tensor): Tensor = input.eq(other)
+
+pub fun allclose(input: Tensor, other: Tensor, rtol: f64 = 1e-5, atol: f64 = 1e-8): Bool =
+    numpy.allclose(input.data.toF64(), other.data.toF64(), rtol, atol)
+
+pub fun relu(input: Tensor): Tensor = input.relu()
+
+pub fun sigmoid(input: Tensor): Tensor = input.sigmoid()
+
+pub fun tanh(input: Tensor): Tensor = input.tanh()
+
+pub fun gelu(input: Tensor): Tensor = applied(ml.GELU(exact = true), input)
+
+pub fun softmax(input: Tensor, dim: Int): Tensor = input.softmax(dim)
+
+pub fun logSoftmax(input: Tensor, dim: Int): Tensor = input.logSoftmax(dim)
+
+// Of tensors of the same shape but along `dim`.
+pub fun cat(tensors: List<Tensor>, dim: Int = 0): Tensor {
+    if tensors.isEmpty {
+        fail("cat: no tensor")
+    }
+    var y = tensors[0].data
+    var from: List<Link> = []
+    var at = 0
+    for (i, t) in tensors.indexed() {
+        if i > 0 {
+            y = y.concatenated(t.data, dim)
+        }
+        let (start, size) = (at, t.size(dim))
+        at += size
+        if t.requiresGrad {
+            from.add(Link(t, { g -> g.slice(dim, start, start + size) }))
+        }
+    }
+    return Tensor(y, from)
+}
+
+pub fun stack(tensors: List<Tensor>, dim: Int = 0): Tensor = cat(tensors.map { it.unsqueeze(dim) }, dim)
+
+// --------------------------------------------------------------- losses
+
+fun lossOf(input: Tensor, l: Loss): Tensor = input.resulting(arrays.scalar(l.value), { g -> l.grad * g.item() })
+
+// The mean of the squared differences.
+pub fun mseLoss(input: Tensor, target: Tensor): Tensor {
+    let d = input - target
+    return (d * d).mean()
+}
+
+pub fun l1Loss(input: Tensor, target: Tensor): Tensor = (input - target).abs().mean()
+
+pub fun huberLoss(input: Tensor, target: Tensor, delta: f64 = 1.0): Tensor =
+    lossOf(input, ml.huber(input.data, target.data, f32(delta)))
+
+// Of scores, one row a case and one column a class, and the class of each
+// row.
+pub fun crossEntropy(input: Tensor, target: Tensor, labelSmoothing: f64 = 0.0): Tensor =
+    lossOf(input, ml.crossEntropy(input.data, labels(target), labelSmoothing = f32(labelSmoothing)))
+
+// Of log probabilities, as `logSoftmax` gives.
+pub fun nllLoss(input: Tensor, target: Tensor): Tensor = lossOf(input, ml.nll(input.data, labels(target)))
+
+pub fun binaryCrossEntropyWithLogits(input: Tensor, target: Tensor): Tensor =
+    lossOf(input, ml.binaryCrossEntropy(input.data, target.data))
+
+fun labels(target: Tensor): List<Int> = target.data.toList().map { Int(it) }
+
+// -------------------------------------------------------------- torch.nn
+
+// A part of a network. One of yours says how it computes, `forward`, and
+// what it is made of, `children`, with the names a state dict has for them:
+//
+//     class Net() : nn.Module {
+//         let fc1 = nn.Linear(2, 16)
+//         let fc2 = nn.Linear(16, 1)
+//         pub fun children(): List<(String, any nn.Module)> = [("fc1", fc1), ("fc2", fc2)]
+//         pub fun forward(input: nn.Tensor): nn.Tensor = fc2.forward(fc1.forward(input).tanh())
+//     }
+pub trait Module {
+    fun forward(input: Tensor): Tensor
+
+    fun children(): List<(String, any Module)> = []
+
+    // The parameters and the other state that is saved, of this part alone.
+    fun ownParameters(): List<(String, Tensor)> = []
+    fun ownBuffers(): List<(String, Tensor)> = []
+
+    fun namedParameters(): List<(String, Tensor)> {
+        var out = ownParameters()
+        for (name, child) in children() {
+            for (inner, p) in child.namedParameters() {
+                out.add(("$name.$inner", p))
+            }
+        }
+        return out
+    }
+
+    fun parameters(): List<Tensor> = namedParameters().map { it.1 }
+
+    // Training, or evaluation: `Dropout` and `BatchNorm2d` differ.
+    fun train(mode: Bool = true) {
+        for (_, child) in children() {
+            child.train(mode)
+        }
+    }
+
+    fun eval() {
+        train(false)
+    }
+
+    fun zeroGrad() {
+        for p in parameters() {
+            p.zeroGrad()
+        }
+    }
+
+    // The parameters and the rest of the state by name, as PyTorch names
+    // them.
+    fun stateDict(): Map<String, Tensor> {
+        var out: Map<String, Tensor> = [:]
+        for (name, t) in ownParameters() {
+            out[name] = t.detach()
+        }
+        for (name, t) in ownBuffers() {
+            out[name] = t.detach()
+        }
+        for (name, child) in children() {
+            for (inner, t) in child.stateDict() {
+                out["$name.$inner"] = t
+            }
+        }
+        return out
+    }
+
+    // Takes back what `stateDict` gave; a name that is missing, or a shape
+    // that differs, stops the program before anything changes.
+    fun loadStateDict(stateDict: Map<String, Tensor>) {
+        for (name, mine) in self.stateDict() {
+            let t = stateDict[name] ?? fail("loadStateDict: no `$name`")
+            if t.shape != mine.shape {
+                fail("loadStateDict: `$name` has shape ${t.shape}, and the model's is ${mine.shape}")
+            }
+        }
+        takeState(stateDict, "")
+    }
+
+    fun takeState(stateDict: Map<String, Tensor>, prefix: String) {
+        var own = ownParameters()
+        own.addAll(ownBuffers())
+        for (name, t) in own {
+            let given = stateDict[prefix + name] ?? continue
+            let p = t.parameter ?? continue
+            p.value = given.data.contiguous()
+        }
+        for (name, child) in children() {
+            child.takeState(stateDict, "$prefix$name.")
+        }
+    }
+}
+
+// A layer of `ml`.
+pub open class NativeLayer(layer: any Layer) : Module {
+    pub fun forward(input: Tensor): Tensor = applied(layer, input, layer.named().count > 0)
+
+    pub override fun ownParameters(): List<(String, Tensor)> = layer.named().map { (it.0, shared(it.1)) }
+
+    pub override fun ownBuffers(): List<(String, Tensor)> = layer.buffers().map { (it.0, shared(it.1)) }
+
+    pub override fun train(mode: Bool = true) {
+        layer.train(mode)
+    }
+}
+
+internal fun shared(p: Parameter): Tensor = Tensor(arrays.zeros([0]), [], p)
+
+// `x @ weight.T + bias`, both drawn as PyTorch draws them.
+pub fun Linear(inFeatures: Int, outFeatures: Int, bias: Bool = true): LinearModule = LinearModule(inFeatures, outFeatures, bias)
+
+pub class LinearModule(inFeatures: Int, outFeatures: Int, useBias: Bool) : Module {
+    let layer: ml.Linear = linear(inFeatures, outFeatures)
+
+    pub get weight: Tensor = shared(layer.weight)
+    pub get bias: Tensor? = if useBias { shared(layer.bias) } else { null }
+
+    pub fun forward(input: Tensor): Tensor =
+        if useBias { applied(layer, input, true) } else { input.matmul(weight.T) }
+
+    pub override fun ownParameters(): List<(String, Tensor)> =
+        if useBias { [("weight", weight), ("bias", shared(layer.bias))] } else { [("weight", weight)] }
+}
+
+fun linear(inputs: Int, outputs: Int): ml.Linear {
+    let l = ml.Linear(inputs, outputs)
+    drawn(l.weight, inputs)
+    drawn(l.bias, inputs)
+    return l
+}
+
+// Uniform between `-1 / sqrt(n)` and `1 / sqrt(n)`, `n` being how many
+// inputs each output reads.
+fun drawn(p: Parameter, inputs: Int) {
+    let bound = 1.0 / f64(inputs).sqrt()
+    ml.uniformInit(p, -bound, bound, nextSeed())
+}
+
+pub class Conv2d(inChannels: Int, outChannels: Int, kernelSize: Int, stride: Int = 1, padding: Int = 0) :
+NativeLayer(convolution(inChannels, outChannels, kernelSize, stride, padding)) {}
+
+fun convolution(from: Int, to: Int, kernel: Int, stride: Int, padding: Int): any Layer {
+    let l = ml.Conv2d(from, to, kernel, stride, padding)
+    drawn(l.weight, from * kernel * kernel)
+    drawn(l.bias, from * kernel * kernel)
+    return l
+}
+
+pub class Embedding(numEmbeddings: Int, embeddingDim: Int) : NativeLayer(table(numEmbeddings, embeddingDim)) {}
+
+fun table(rows: Int, size: Int): any Layer {
+    let l = ml.Embedding(rows, size)
+    ml.normalInit(l.weight, seed = nextSeed())
+    return l
+}
+
+pub class MaxPool2d(kernelSize: Int, stride: Int = 0, padding: Int = 0) : NativeLayer(ml.MaxPool2d(kernelSize, stride, padding)) {}
+
+pub class BatchNorm2d(numFeatures: Int) : NativeLayer(ml.BatchNorm2d(numFeatures)) {}
+
+pub class LayerNorm(normalizedShape: Int) : NativeLayer(ml.LayerNorm(normalizedShape)) {}
+
+pub class Dropout(p: f64 = 0.5) : NativeLayer(ml.Dropout(f32(p), nextSeed())) {}
+
+pub class ReLU() : NativeLayer(ml.ReLU()) {}
+
+pub class Tanh() : NativeLayer(ml.Tanh()) {}
+
+pub class Sigmoid() : NativeLayer(ml.Sigmoid()) {}
+
+pub class GELU() : NativeLayer(ml.GELU(exact = true)) {}
+
+pub class SiLU() : NativeLayer(ml.SiLU()) {}
+
+pub class LeakyReLU(negativeSlope: f64 = 0.01) : NativeLayer(ml.LeakyReLU(f32(negativeSlope))) {}
+
+pub class Softmax(dim: Int) : NativeLayer(ml.Softmax(dim)) {}
+
+pub class LogSoftmax(dim: Int) : NativeLayer(ml.LogSoftmax(dim)) {}
+
+pub class Flatten() : NativeLayer(ml.Flatten()) {}
+
+// One part after another.
+pub fun Sequential(modules: any Module...): SequentialModule = SequentialModule(modules)
+
+pub class SequentialModule(modules: List<any Module>) : Module {
+    pub override fun children(): List<(String, any Module)> = modules.indexed().map { ("${it.0}", it.1) }
+
+    pub fun forward(input: Tensor): Tensor {
+        var x = input
+        for m in modules {
+            x = m.forward(x)
+        }
+        return x
+    }
+}
+
+pub class MSELoss() {
+    pub fun forward(input: Tensor, target: Tensor): Tensor = mseLoss(input, target)
+}
+
+pub class L1Loss() {
+    pub fun forward(input: Tensor, target: Tensor): Tensor = l1Loss(input, target)
+}
+
+pub class HuberLoss(delta: f64 = 1.0) {
+    pub fun forward(input: Tensor, target: Tensor): Tensor = huberLoss(input, target, delta)
+}
+
+pub class CrossEntropyLoss(labelSmoothing: f64 = 0.0) {
+    pub fun forward(input: Tensor, target: Tensor): Tensor = crossEntropy(input, target, labelSmoothing)
+}
+
+pub class NLLLoss() {
+    pub fun forward(input: Tensor, target: Tensor): Tensor = nllLoss(input, target)
+}
+
+pub class BCEWithLogitsLoss() {
+    pub fun forward(input: Tensor, target: Tensor): Tensor = binaryCrossEntropyWithLogits(input, target)
+}
+
+// ----------------------------------------------------------- torch.optim
+
+// Moves the parameters it was made with by their gradients, which stay until
+// `zeroGrad`.
+pub open class Optimizer(params: List<Tensor>, make: (List<Parameter>) -> (any ParameterUpdater<arrays.Tensor<f32>>, any Rated)) {
+    let cells: List<Parameter> = params.map {
+        it.parameter ?? fail("an optimizer takes parameters, and tensors made with `requiresGrad = true`")
+    }
+    let made: (any ParameterUpdater<arrays.Tensor<f32>>, any Rated) = make(cells)
+
+    pub fun step() {
+        made.0.begin()
+        for (i, p) in cells.indexed() {
+            made.0.update(i, p.grad)
+        }
+    }
+
+    pub fun zeroGrad() {
+        for p in cells {
+            p.zeroGrad()
+        }
+    }
+
+    // The rate, which a schedule may change between steps.
+    pub fun rate(): f64 = f64(made.1.currentRate())
+
+    pub fun setRate(rate: f64) {
+        made.1.setRate(f32(rate))
+    }
+}
+
+pub class SGD(params: List<Tensor>, lr: f64 = 0.001, momentum: f64 = 0.0) :
+Optimizer(params, { cells ->
+    let o = ml.SGD(cells, f32(lr), f32(momentum))
+    (o, o)
+}) {}
+
+pub class Adam(params: List<Tensor>, lr: f64 = 0.001, betas: (f64, f64) = (0.9, 0.999), eps: f64 = 1e-8) :
+Optimizer(params, { cells ->
+    let o = ml.Adam(cells, f32(lr), f32(betas.0), f32(betas.1), f32(eps))
+    (o, o)
+}) {}
+
+pub class AdamW(
+    params: List<Tensor>,
+    lr: f64 = 0.001,
+    betas: (f64, f64) = (0.9, 0.999),
+    eps: f64 = 1e-8,
+    weightDecay: f64 = 0.01,
+) : Optimizer(params, { cells ->
+    let o = ml.AdamW(cells, f32(lr), f32(betas.0), f32(betas.1), f32(eps), f32(weightDecay))
+    (o, o)
+}) {}
+
+// ---------------------------------------------------------------- files
+
+// The tensors of a state dict in a safetensors file, which PyTorch reads
+// with `safetensors.torch.load_file`.
+pub fun save(obj: Map<String, Tensor>, f: String): Result<Unit> {
+    var tensors: List<(String, arrays.Tensor<f32>)> = []
+    for (name, t) in obj {
+        tensors.add((name, t.data))
+    }
+    return ml.saveTensors(tensors, f)
+}
+
+pub fun load(f: String): Result<Map<String, Tensor>> {
+    var out: Map<String, Tensor> = [:]
+    for (name, t) in ml.loadTensors(f)? {
+        out[name] = Tensor(t)
+    }
+    return Ok(out)
+}
