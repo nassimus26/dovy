@@ -241,9 +241,10 @@ The compiler checks a script in the worker process, and the script then runs in 
 - A call that starts tasks, or uses a package that needs the machine, moves to the worker by itself, where it is 4 to 25 times slower than CPython on loops. The host is not asked anything twice.
 - `script.runsInProcess("discount")` tells which way a call goes.
 - `ScriptHost(inProcess = false)` sends every call to the worker, so that a script never runs in the program's process.
-- `Int`, `Bool`, `f64` and `String` cross as they are; other values cross as JSON, which takes some microseconds.
+- `Int`, `Bool`, `f64` and `String` cross as they are. Lists, maps, records, enums, `Result` and `T?` cross in their parts when a script calls the host: 1,000 rows of five columns take about 6 ms. What the host gives a script's function, other than the four simple types, crosses as JSON.
+- A host function that takes a list of `Any`, as `db.query` does, takes `[id, name, null]`.
 
-Loading a script takes about a quarter of a second, because the compiler checks the prelude with it. `ScriptHost(diskCache = dir)` keeps each checked program in `dir`, keyed by the script, the host's API, its grants and the build of `dovy`, so a later run loads the same script in about 5 ms, worker start included; a script with errors is never kept, and a changed script or API is a new entry. The worker may write in that folder and its own, nowhere else.
+Loading a script takes about a quarter of a second, because the compiler checks the prelude with it. `ScriptHost(diskCache = dir)` keeps each checked program in `dir`, keyed by the script, the host's API, its grants and the build of `dovy`, so a later run loads the same script in under a millisecond, with no worker while no call needs one. A script with errors is never kept, and a changed script or API is a new entry. `diskCacheLimit` is what the folder may take (64 MB by default); past it, the scripts kept longest ago are removed. The worker may write in that folder and its own, nowhere else.
 
 ## Websites: `dovy serve`
 

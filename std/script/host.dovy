@@ -347,6 +347,8 @@ pub value ScriptHost(
     // A folder the full engine keeps checked scripts in between runs, so
     // a script loaded again by a later run skips the check; "" for none.
     pub diskCache: String = "",
+    // The bytes the scripts kept there may take: past them the oldest go.
+    pub diskCacheLimit: Int = 64_000_000,
     // Whether the full engine runs calls in the host's process, and in the
     // worker only those that need it (`runsInProcess`), instead of all of
     // them in the worker.

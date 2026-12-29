@@ -62,6 +62,10 @@ internal shared class MachineCode(
     internal entries: Map<String, Entry>,
     // The host's functions the script calls with plain values.
     internal hosted: List<Hosted>,
+    // Those of them that carry the parts of larger values, by what they
+    // do (`CARRIERS`), or -1; and the functions whose values cross so.
+    internal carriers: List<Int>,
+    internal crossed: List<Crossed>,
     // How the wrapper marks what is for the host, and the lines of the
     // script itself: what follows them is the host's.
     internal marker: String,
@@ -144,20 +148,23 @@ internal fun hostedOf(cfg: HostConfig): Map<String, Hosted> {
     var out: Map<String, Hosted> = [:]
     for (_, a) in cfg.apis {
         for (_, f) in a.functions {
-            let result = plainOf(f.result) ?? continue
-            var params: List<Plain> = []
-            for t in f.params {
-                let q = plainOf(typeOf(t)) ?? break
-                if q != Plain.None {
-                    params.add(q)
-                }
-            }
-            if params.count == f.params.count and params.count + (if result == Plain.Text { 1 } else { 0 }) <= 5 {
-                out["${a.name}.${f.name}"] = Hosted("${a.name}.${f.name}", params, result, f)
-            }
+            out["${a.name}.${f.name}"] = hostedAs("${a.name}.${f.name}", f) ?? continue
         }
     }
     return out
+}
+
+internal fun hostedAs(shown: String, f: HostFunction): Hosted? {
+    let result = plainOf(f.result) ?? return null
+    var params: List<Plain> = []
+    for t in f.params {
+        let q = plainOf(typeOf(t)) ?? return null
+        if q == Plain.None {
+            return null
+        }
+        params.add(q)
+    }
+    return if params.count + (if result == Plain.Text { 1 } else { 0 }) <= 5 { Hosted(shown, params, result, f) } else { null }
 }
 
 // What the host answered a call of the script's: a value, or the reply to
@@ -303,7 +310,7 @@ lazy let SHAPES: List<String> = [
 
 // The program of the worker's answer, or null when it has none this
 // machine runs, or one whose code does not hold together.
-internal fun machineCodeOf(v: JsonValue?, functions: Map<String, FullFunction>, hosted: Map<String, Hosted>): MachineCode? {
+internal fun machineCodeOf(v: JsonValue?, functions: Map<String, FullFunction>, hosted: Map<String, Hosted>, crossed: List<Crossed>): MachineCode? {
     let mv = v ?? return null
     if intOf(memberOf(mv, "version"), 0) != MACHINE_VERSION {
         return null
@@ -457,8 +464,12 @@ internal fun machineCodeOf(v: JsonValue?, functions: Map<String, FullFunction>, 
         }
     }
     var natives: List<Hosted> = []
+    var carriers: List<Int> = []
     for item in arrayOf(memberOf(mv, "hosted")) ?? [] {
-        natives.add(hosted[textOf(item) ?? ""] ?? return null)
+        let named = textOf(item) ?? ""
+        let k = CARRIERS.indexOf(named) ?? -1
+        carriers.add(k)
+        natives.add(if k >= 0 { Hosted(named, [], Plain.None, HostFunction(named, [], "", [], { c -> Ok(NULL) })) } else { hosted[named] ?? return null })
     }
     let globals = intOf(memberOf(mv, "globals"), 0)
     if globals < 0 or globals > 100_000_000 {
@@ -478,6 +489,8 @@ internal fun machineCodeOf(v: JsonValue?, functions: Map<String, FullFunction>, 
         intOf(memberOf(mv, "call"), -1),
         entriesOf(memberOf(mv, "entries"), funs, functions),
         natives,
+        carriers,
+        crossed,
         textOf(memberOf(mv, "marker")) ?? "",
         intOf(memberOf(mv, "lines"), 0),
     )
@@ -540,10 +553,8 @@ internal class Machine(
     outputLimit: Int,
     memoryLimit: Int,
     seeds: List<Int>,
-    // The host's part of a call: what the script sends, and the answer.
-    host: (String) -> String,
     state: RunState,
-    script: String,
+    fs: FullScript,
 ) {
     var memory: List<Int> = first.memory
     var mem: Ptr<u8> = unsafe { pointerOf(memory).cast<u8>() }
@@ -578,6 +589,11 @@ internal class Machine(
     // The host's answers, in order: a call the worker takes over is given
     // them again.
     pub(read) var given: List<Given> = []
+    // The parts a call into the host is being given, and those of its
+    // answer the script has not taken yet (`crossing.dovy`).
+    var sent: List<ScriptValue> = []
+    var answered: List<ScriptValue> = []
+    var answeredAt: Int = 0
     var input: List<String> = []
     var inputAt: Int = 0
     var context: Int = 0
@@ -2733,12 +2749,78 @@ internal class Machine(
             }
             else -> {
                 if id >= HOSTED_AT {
-                    return toHost(id - HOSTED_AT, [a, b, c, d, e])
+                    let k = id - HOSTED_AT
+                    if k < p.carriers.count and p.carriers[k] >= 0 {
+                        return carry(p.carriers[k], a, b)
+                    }
+                    return toHost(k, [a, b, c, d, e])
                 }
                 remote("the runtime's function $id")
             }
         }
         return 0
+    }
+
+    // What the functions of `CARRIERS` do.
+    fun carry(what: Int, a: Int, b: Int): Int {
+        match what {
+            0    -> return 1
+            1    -> askHost(a)
+            2    -> sent.add(ScriptValue.Integer(a))
+            3    -> sent.add(ScriptValue.Bool(a & 255 != 0))
+            4    -> {
+                // An infinity or a NaN is null, as it is in JSON.
+                let x = __f64FromBits(a)
+                sent.add(if x - x == 0.0 { ScriptValue.Number(x) } else { ScriptValue.Null })
+            }
+            5    -> sent.add(ScriptValue.Str(textOut(a) ?? ""))
+            else -> {
+                if answeredAt >= answered.count {
+                    return broken("an answer of the host")
+                }
+                let v = answered[answeredAt]
+                answeredAt += 1
+                match v {
+                    Integer(n) -> return n
+                    Bool(x)    -> return if x { 1 } else { 0 }
+                    Number(x)  -> return __f64Bits(x)
+                    Str(s)     -> newText(ptr(a), s)
+                    else       -> return broken("a part of the host's answer")
+                }
+            }
+        }
+        return 0
+    }
+
+    // Calls the function `k` of `crossed` with the parts that were sent.
+    fun askHost(k: Int) {
+        let c = if k >= 0 and k < p.crossed.count { p.crossed[k] } else {
+            _ = broken("the host's function $k")
+            return
+        }
+        var args: List<ScriptValue> = []
+        var at = 0
+        for s in c.params {
+            args.add(gathered(sent, &at, s, fs.config))
+        }
+        sent = []
+        answered = []
+        answeredAt = 0
+        let v = match hostAnswer(fs, c.api, c.name, args, state) {
+            Ok(v)    -> v
+            Err(why) -> {
+                given.add(Given.Reply("!$why"))
+                raised = failAt(why)
+                return
+            }
+        }
+        given.add(Given.Value(v))
+        var parts: List<ScriptValue> = []
+        let right = parted(v, c.result, &parts)
+        answered = parts
+        if not right {
+            raised = failAt("`${c.api}.${c.name}` did not give a `${c.result.type}`")
+        }
     }
 
     // Calls the host's function `k` with the values themselves.
@@ -2762,7 +2844,7 @@ internal class Machine(
                 None  -> ScriptValue.Null
             })
         }
-        let v = match h.function.call(HostCall(args, state, script, 0)) {
+        let v = match h.function.call(HostCall(args, state, fs.name, 0)) {
             Ok(v)  -> v
             Err(e) -> {
                 let why = "`${h.shown}` failed: $e"
@@ -2845,7 +2927,7 @@ internal class Machine(
                 if t.__byte(p.marker.byteCount) == 0x52 {
                     said = rest
                 } else {
-                    let r = host(rest)
+                    let r = replyTo(fs, rest, state)
                     given.add(Given.Reply(r))
                     input.add(r)
                 }
@@ -4077,11 +4159,10 @@ internal fun machineRun(
     p: MachineCode,
     name: String,
     args: List<ScriptValue>,
-    limits: Limits,
     run: RunState,
-    script: String,
-    host: (String) -> String,
+    fs: FullScript,
 ): MachineAnswer {
+    let limits = fs.config.limits
     let m = Machine(
         p,
         p.room(),
@@ -4092,9 +4173,8 @@ internal fun machineRun(
         limits.output,
         limits.memory + 4_194_304,
         machineSeeds(),
-        host,
         run,
-        script,
+        fs,
     )
     var value: ScriptValue? = null
     let entry = p.entries[name]

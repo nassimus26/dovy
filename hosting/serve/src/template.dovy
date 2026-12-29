@@ -299,7 +299,7 @@ const CACHE_HEAD: String = "dovy-template 2"
 
 fun cacheFile(dir: String, path: String): String = fs.join(fs.join(dir, CACHE_DIR), path.replace("%", "%25").replace("/", "%2F") + ".dovy")
 
-fun stampOf(dir: String, file: String): String = "${fs.modified(fs.join(dir, file)).ok() ?? -1}\t${fs.size(fs.join(dir, file)).ok() ?? -1}"
+internal fun stampOf(dir: String, file: String): String = "${fs.modified(fs.join(dir, file)).ok() ?? -1}\t${fs.size(fs.join(dir, file)).ok() ?? -1}"
 
 // The page script kept for the template `path` of the site `dir`, when
 // none of its files changed since.

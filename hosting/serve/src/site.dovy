@@ -18,7 +18,7 @@ import toml
 import crypto
 import os
 import script
-import script.{ScriptHost, Script, ScriptValue, ScriptError, Diagnostic, Allow, Limits, FileGrant, RunState, FailureKind, LimitKind}
+import script.{ScriptHost, Script, ScriptValue, ScriptError, Diagnostic, Allow, Limits, FileGrant, RunState, FailureKind, LimitKind, ScriptFailure, Engine}
 
 // What `site.toml` sets, with the server's defaults.
 pub value SiteConfig(
@@ -334,7 +334,7 @@ pub value SiteStats(pub pages: Int, pub running: Int, pub served: Int, pub faile
 
 // A page as checked, with the file's state when it was read.
 // A checked page, with the stamp and size of its file and of each file it imports.
-value Kept(stamp: Int, size: Int, script: Script, deps: List<(String, Int, Int)> = [], template: TemplateScript? = null)
+value Kept(stamp: Int, size: Int, script: Script, deps: List<(String, Int, Int)> = [], template: TemplateScript? = null, speed: PageSpeed = PageSpeed())
 
 // The pages a site has checked, and how many of its pages are running.
 shared class PageCache() {
@@ -344,6 +344,10 @@ shared class PageCache() {
     var failed = 0
 
     pub fun get(path: String): Kept? = pages[path]
+
+    pub fun drop(path: String) {
+        _ = pages.remove(path)
+    }
 
     pub fun put(path: String, k: Kept) {
         if pages.count >= 4096 and not pages.containsKey(path) {
@@ -392,6 +396,8 @@ pub value Site(pub dir: String, pub config: SiteConfig, internal host: ScriptHos
             limits = Limits(time = config.time, memory = config.memory, output = config.output, depth = config.depth),
             root = dir,
             cache = false,
+            diskCache = fs.join(dir, SCRIPTS_DIR),
+            diskCacheLimit = SCRIPTS_LIMIT,
         )
         return Ok(Site(dir, config, host))
     }
@@ -424,7 +430,18 @@ pub value Site(pub dir: String, pub config: SiteConfig, internal host: ScriptHos
             template = t
             code = t.code
         }
-        let s = match host.compile(path, code) {
+        var speed = keptSpeed(dir, path)
+        var fast: Script? = null
+        if speed.usesFull {
+            fast = host.copy(engine = Engine.Full).compile(path, code).ok()
+            if fast == null {
+                // The full interpreter does not take the page, or this
+                // server has none: it stays in the simple one.
+                speed = speed.copy(choice = Choice.Simple)
+                keepSpeed(dir, path, speed)
+            }
+        }
+        let s = fast ?? match host.compile(path, code) {
             Ok(s)  -> s
             Err(e) -> {
                 let t = template ?? return Err(e)
@@ -434,8 +451,38 @@ pub value Site(pub dir: String, pub config: SiteConfig, internal host: ScriptHos
         var files = s.files
         files.addAll(template?.includes ?? [])
         let deps = files.map { f -> (f, fs.modified(fs.join(dir, f)).ok() ?? -1, fs.size(fs.join(dir, f)).ok() ?? -1) }
-        cache.put(path, Kept(stamp, size, s, deps, template))
+        cache.put(path, Kept(stamp, size, s, deps, template, speed))
         return Ok(s)
+    }
+
+    // Takes note of a page's run: its next one may be the full
+    // interpreter's, or the simple one's again (speed.dovy).
+    fun timed(path: String, script: Script, nanos: Int, result: Result<ScriptValue, ScriptFailure>) {
+        let kept = cache.get(path) ?? return
+        // Not the run the choice is about: a page the simple interpreter
+        // does not take is always the full one's.
+        if kept.speed.usesFull != (script.engine == Engine.Full) {
+            return
+        }
+        let limit = match result {
+            Ok(_)  -> false
+            Err(f) -> f.kind == FailureKind.Limit(LimitKind.Time)
+        }
+        // A page that failed early says nothing of its speed.
+        if kept.speed.choice == Choice.Open and not (result is Ok) and not limit {
+            return
+        }
+        let now = kept.speed.after(nanos, result is Ok)
+        if now == kept.speed {
+            return
+        }
+        keepSpeed(dir, path, now)
+        if now.usesFull != kept.speed.usesFull {
+            // Read again by the interpreter it goes to.
+            cache.drop(path)
+        } else {
+            cache.put(path, kept.copy(speed = now))
+        }
     }
 
     // A failure's text with the lines of a template page as the template's.
@@ -664,7 +711,9 @@ pub value Site(pub dir: String, pub config: SiteConfig, internal host: ScriptHos
         if db != null {
             run.resources[DB_RESOURCE] = PageDatabase(db)
         }
+        let began = __monotonicNanos()
         let result = script.run([], run)
+        timed(path, script, __monotonicNanos() - began, result)
         run.closeResources()
         cache.leave(result is Ok)
         if uploadDir != "" {

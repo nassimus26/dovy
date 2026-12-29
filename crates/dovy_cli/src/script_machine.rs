@@ -210,23 +210,30 @@ struct Image {
 }
 
 impl Image {
-    fn new(p: &Program) -> Image {
+    /// What nothing reaches keeps its place, as zeros.
+    fn new(p: &Program, used: &crate::script_inline::Used) -> Image {
         let mut im = Image { words: Vec::new(), data: Vec::new(), vtables: Vec::new(), infos: Vec::new(), globals: 0 };
-        for bytes in &p.data {
+        for (bytes, used) in p.data.iter().zip(&used.data) {
             let at = im.next();
             im.data.push(at);
             for c in bytes.chunks(8) {
                 let mut w = [0u8; 8];
-                w[..c.len()].copy_from_slice(c);
+                if *used {
+                    w[..c.len()].copy_from_slice(c);
+                }
                 im.words.push(i64::from_le_bytes(w));
             }
             if bytes.is_empty() {
                 im.words.push(0);
             }
         }
-        for vt in &p.vtables {
+        for (vt, used) in p.vtables.iter().zip(&used.vtables) {
             let at = im.next();
             im.vtables.push(at);
+            if !used {
+                im.words.extend(std::iter::repeat_n(0, vt.funcs.len() + 2));
+                continue;
+            }
             im.words.extend([vt.type_id as i64, i64::from(vt.obj_offset)]);
             im.words.extend(vt.funcs.iter().map(|f| address(*f)));
         }
@@ -235,7 +242,11 @@ impl Image {
             im.infos.push(at);
             at += 8 * (i64::from(dovy_mir::TYPE_INFO_WORDS) + info.methods.len() as i64);
         }
-        for info in &p.type_infos {
+        for (info, used) in p.type_infos.iter().zip(&used.infos) {
+            if !used {
+                im.words.extend(std::iter::repeat_n(0, info.methods.len() + dovy_mir::TYPE_INFO_WORDS as usize));
+                continue;
+            }
             let f = |x: Option<FuncId>| x.map_or(0, address);
             let parent = info.parent.map_or(0, |t| im.infos[t.0 as usize]);
             let flags = i64::from(info.cyclic) | i64::from(info.shallow) << 1;
@@ -1326,17 +1337,35 @@ fn numbers(all: &[i64]) -> String {
 /// be entered by: `main` and `__dovyCall`.
 /// `hosts` are the functions that are the host's own and take and give plain
 /// values, by index: their code is one call of the runtime, whose number is
-/// `HOSTED` and their place in the list.
-pub fn machine_code(p: &Program, hosts: &[usize]) -> Value {
-    let im = Image::new(p);
+/// `HOSTED` and their place in the list. `entries` are the functions the
+/// host enters the program by beside `main` and, with `json`,
+/// `__dovyCall`; what none of them reaches has no code.
+pub fn machine_code(p: &Program, hosts: &[usize], entries: &[usize], json: bool) -> Value {
+    let find = |name: &str| p.functions.iter().position(|f| f.name == name || f.name.ends_with(&format!(".{name}")));
+    let call = find("__dovyCall").filter(|_| json);
+    let mut functions = crate::script_inline::inlined(p, hosts);
+    let mut from: Vec<usize> = p.entry.iter().map(|f| f.0 as usize).chain(call).collect();
+    from.extend(entries);
+    let used = crate::script_inline::used(p, &mut functions, hosts, &from);
+    let im = Image::new(p, &used);
     let mut sites: Vec<String> = Vec::new();
     let mut site_ids: HashMap<i64, i64> = HashMap::new();
     let (mut code, mut meta, mut places) = (Numbers(String::new()), Numbers(String::new()), Numbers(String::new()));
     let mut names = Vec::new();
     let (mut at, mut placed) = (0i64, 0i64);
-    let functions = crate::script_inline::inlined(p);
     let mut pool = Pool::default();
     for (i, f) in functions.iter().enumerate() {
+        if !used.functions[i] {
+            for v in [at, 1, 0, 0, -1, 0, placed, 1] {
+                meta.add(v);
+            }
+            code.add(i64::from(RET));
+            [0, 0, 0, -1, -1].into_iter().for_each(|v| places.add(v));
+            names.push(String::new());
+            at += 1;
+            placed += 1;
+            continue;
+        }
         let mut e = Emit::new(p, &im, f, &mut pool).function();
         if let Some(k) = hosts.iter().position(|h| *h == i) {
             let n = f.params.len() as i32 + i32::from(returns_through(f));
@@ -1393,12 +1422,6 @@ pub fn machine_code(p: &Program, hosts: &[usize]) -> Value {
             k += 1;
         }
     }
-    let find = |name: &str| {
-        p.functions
-            .iter()
-            .position(|f| f.name == name || f.name.ends_with(&format!(".{name}")))
-            .map_or(-1, |i| i as i64)
-    };
     let mut files = String::new();
     for (i, f) in p.files.iter().enumerate() {
         let _ = write!(files, "{}{}", if i > 0 { "\n" } else { "" }, f.display);
@@ -1417,6 +1440,6 @@ pub fn machine_code(p: &Program, hosts: &[usize]) -> Value {
         "sites": sites.join("\n"),
         "files": files,
         "main": p.entry.map_or(-1, |f| i64::from(f.0)),
-        "call": find("__dovyCall"),
+        "call": call.map_or(-1, |i| i as i64),
     })
 }

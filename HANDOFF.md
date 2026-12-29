@@ -3155,10 +3155,17 @@ that compares their dumps.
    on Linux, `sandbox_init` profile on macOS, untested there; libc dep);
    diagnostics read from a stderr file instead of spawning `dovy check`;
    `DOVY_SCRIPT_UNCONFINED` for debugging; op `confinement` for the test.
-   Disk cache: dovy_mir types derive serde, `Program::to_bytes/from_bytes`
-   (postcard); `ScriptHost(diskCache = dir)` -> `dovy script-worker --cache
-   DIR` (Landlock write grant); key = FNV-1a of build identity (version +
-   exe size + mtime), name, source, api, apis, allow; 150 ms -> 5 ms.
+   Disk cache (`ScriptHost(diskCache = dir)`): the host keeps the worker's
+   answer in `HASH.code` (full.dovy, `keptAnswer`), 0.3 ms to load and no
+   worker; the worker keeps `HASH.mir` (`dovy script-worker --cache DIR`,
+   Landlock write grant) only when a call needed it (`"keep":true`).
+   Values cross in parts, not as JSON (crossing.dovy): Dovy code written per
+   type into the API's source, whose `__dovySend*`/`__dovyTake*` functions
+   the machine has as its own (`CARRIERS`); `__dovyInside()` is false in the
+   worker, which takes the JSON path beside it. script_inline.rs `used`
+   leaves out what a script cannot reach.
+   Pages: hosting/serve/src/speed.dovy moves a page whose run takes 20 ms
+   to the full engine, and back when it is not faster.
    In-process interpreter: crates/dovy_cli/src/script_inline.rs (prelude
    functions written out, small values in registers) and script_machine.rs
    turn the whole MIR into a register code sent as `"machine"` in the
@@ -3171,7 +3178,7 @@ that compares their dumps.
    `ScriptHost(inProcess = true)` default,
    `script.runsInProcess(name)`. Bench (bench/script, `fast` column):
    loop 0.4x, while 0.3x, calls 0.6x, lists 0.7x, maps 1.9x CPython 3.13. Tests run/script_typed,
-   script_plugin, script_cache, script_fast, script_machine (each call both ways). Traits as
+   script_plugin, script_cache, script_fast, script_machine, script_crossing (each call both ways). Traits as
    handles: blocked on the language (`any Trait` is not shareable; `shared
    trait` is "not compiled yet"), noted in spec 31.3. Roadmap: Scripts 60%
    -> 70% (Phase 7 figure not recomputed, stays 21%); site/index.html not

@@ -1,0 +1,25 @@
+-- in the host's process
+lists: id=0&name=row 0 é&id=1&name=row 1 é&id=2&name=row 2 é
+nothing: null tea [1, null, 3]
+numbers: [n0: 3.5, n1: 0, n2: -0.25] [:]
+  host: Deal(id=a, amount=12, stage=Won, note=né, tags=[x, ]) to Lost(why=late, days=3)
+records: Deal(id=a, amount=12, stage=Won, note=null, tags=[]) / Deal(id=a, amount=0.5, stage=Lost(why=late, days=3), note=né, tags=[x, ]) / true / null
+results: ok [2], err by zero, Ok(()) Err(empty)
+  host: [1, a, 2.5, true, null, null, x, 0.5, [1, 2]]
+  host: []
+any: [{"none":null,"yes":true,"half":0.5,"whole":2,"of":{"n":3,"l":4},"deal":{"Lost":{"why":"é\"\n","days":1}},"all":["",[]]},{}] [1.5,2] null 9 0
+  host: [one, two]
+later: 2 1
+packages: &lt;a&gt; [12] null [a, b] 4
+stopped: failed: `shop.broken` failed: no shop 1
+  at stopped (crossing.dovy:54)
+caught: caught `shop.broken` failed: no shop 1
+wrong: failed: `shop.wrong` did not give a `List<Int>`
+  at wrong (crossing.dovy:61)
+infinite: [n0: 1000]
+-- in the worker
+  host: Deal(id=a, amount=12, stage=Won, note=né, tags=[x, ]) to Lost(why=late, days=3)
+  host: [1, a, 2.5, true, null, null, x, 0.5, [1, 2]]
+  host: []
+  host: [one, two]
+the same: true

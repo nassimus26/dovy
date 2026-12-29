@@ -46,7 +46,7 @@ Earlier, with an interpreter for functions of numbers only:
 | lists | 300,000 | 19.9 ms | 64.9 ms | 3.3x | 211.2 ms (worker) | 10.6x |
 | maps | 200,000 | 19.0 ms | 82.5 ms | 4.3x | 2905.3 ms (worker) | 153x |
 
-Load: stage 1 0.1 ms; the full engine about 150 ms, and about 5 ms with `ScriptHost(diskCache = dir)` once the script was checked by an earlier run (worker start included).
+Load: stage 1 0.1 ms; the full engine about 250 ms, and 0.3 ms with `ScriptHost(diskCache = dir)` once the script was checked by an earlier run (no worker is started).
 
 Earlier, 19 December:
 

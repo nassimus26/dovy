@@ -140,7 +140,7 @@ internal fun scriptPackages(source: String, cfg: HostConfig): Map<String, List<S
 fun allowedPackage(cfg: HostConfig, pkg: String): Bool = cfg.allow.packages.contains(pkg)
 
 // Those packages as Dovy source.
-internal fun packagesSource(packages: Map<String, List<String>>): String {
+internal fun packagesSource(packages: Map<String, List<String>>, parts: Crossings): String {
     let sb = StringBuilder()
     for (pkg, names) in packages {
         if pkg == "text" and names.contains("format") {
@@ -149,7 +149,7 @@ internal fun packagesSource(packages: Map<String, List<String>>): String {
         sb.append("class $pkg {\n")
         for n in names {
             let line = FULL_MEMBERS["$pkg.$n"] ?? continue
-            sb.append("    pub static ${withCall(line, pkg, n)}\n")
+            sb.append("    pub static ${withCall(line, pkg, n, parts)}\n")
         }
         sb.append("}\n")
     }
@@ -158,25 +158,42 @@ internal fun packagesSource(packages: Map<String, List<String>>): String {
 
 // `@String(s)` as the call into the host that gives a `String`, and
 // `@!String(s)` as the one that gives a `Result<String, String>`.
-fun withCall(line: String, pkg: String, name: String): String {
+fun withCall(line: String, pkg: String, name: String, parts: Crossings): String {
     let mark = line.indexOf("= @") ?? return line
     let head = line.__slice(0, mark.byte)
     let call = line.__slice(mark.byte + 3, line.byteCount)
     let open = call.indexOf("(") ?? return line
     let type = call.__slice(0, open.byte)
     let args = call.__slice(open.byte + 1, call.byteCount - 1)
-    let given = if args == "" { "" } else { args.split(", ").map { "json.encode($it)" }.join(", ") }
+    let all: List<String> = if args == "" { [] } else { args.split(", ") }
+    let given = all.map { "json.encode($it)" }.join(", ")
+    let gives = parseTypeText(if type.startsWith("!") { "Result<${type.drop(1)}, String>" } else { type })
+    let quick = parts.call(pkg, name, all, all.map { "json.encode($it)" }, all.map { parseTypeText(typeIn(head, it)) }, gives)
     let send = "__dovyHost(\"$pkg\", \"$name\", [$given])"
     let wrong = "fail(\"`$pkg.$name` gave another value\")"
     if type.startsWith("!") {
         let ok = type.drop(1)
         let value = if ok == "Unit" { "()" } else { "json.decode<$ok>(t.drop(6).dropLast(1)).ok() ?? $wrong" }
-        return "$head{\n        let t = $send\n        if t.startsWith(\"[\\\"Ok\\\",\") {\n            return Ok($value)\n        }\n        return Err(json.decode<String>(t.drop(7).dropLast(1)).ok() ?? $wrong)\n    }"
+        return "$head{\n$quick        let t = $send\n        if t.startsWith(\"[\\\"Ok\\\",\") {\n            return Ok($value)\n        }\n        return Err(json.decode<String>(t.drop(7).dropLast(1)).ok() ?? $wrong)\n    }"
     }
     if type.endsWith("?") {
-        return "$head{\n        let t = $send\n        return if t == \"null\" { null } else { json.decode<${type.dropLast(1)}>(t).ok() }\n    }"
+        return "$head{\n$quick        let t = $send\n        return if t == \"null\" { null } else { json.decode<${type.dropLast(1)}>(t).ok() }\n    }"
     }
-    return "${head}= json.decode<$type>($send).ok() ?? $wrong"
+    return "$head{\n$quick        return json.decode<$type>($send).ok() ?? $wrong\n    }"
+}
+
+// The type of `arg`, a parameter of the function `head` begins or a text.
+fun typeIn(head: String, arg: String): String {
+    for sign in ["($arg: ", " $arg: "] {
+        let at = head.indexOf(sign) ?? continue
+        let rest = head.__slice(at.byte + sign.byteCount, head.byteCount)
+        for i in 0..<rest.byteCount {
+            if [0x20, 0x29, 0x2C].contains(Int(rest.__byte(i))) {
+                return rest.__slice(0, i)
+            }
+        }
+    }
+    return "String"
 }
 
 // A function of `text`, `time` or `math` for a script `dovy run` and `dovy

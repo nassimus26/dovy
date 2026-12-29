@@ -203,7 +203,7 @@ pub fn run(cache: Option<&Path>) -> Result<(), String> {
                     programs.insert(next, c);
                     next += 1;
                     let mut answer = json!({"id": next - 1});
-                    if req["machine"].as_i64() == Some(crate::script_machine::VERSION) {
+                    if for_host(&req) {
                         answer["machine"] = machine(&programs[&(next - 1)], &functions, &req["plain"]);
                     }
                     answer["functions"] = functions;
@@ -251,12 +251,18 @@ fn machine(c: &Compiled, functions: &Value, plain: &Value) -> Value {
             hosted.push(name);
         }
     }
-    let mut v = crate::script_machine::machine_code(&c.program, &hosts);
+    let entries = entries(c, functions);
+    let from: Vec<usize> =
+        entries.as_object().into_iter().flatten().filter_map(|(_, i)| Some(i.as_u64()? as usize)).collect();
+    // `__dovyCall` reads arguments as JSON: only the functions the host
+    // cannot enter directly need it.
+    let json = functions.as_array().is_some_and(|all| all.len() > from.len());
+    let mut v = crate::script_machine::machine_code(&c.program, &hosts, &from, json);
     v["hosted"] = hosted.into();
     v["files"] = v["files"].as_str().unwrap_or("").replace(&c.path, &c.name).into();
     v["marker"] = String::from_utf8_lossy(&c.marker).into();
     v["lines"] = c.lines.into();
-    v["entries"] = entries(c, functions);
+    v["entries"] = entries;
     v
 }
 
@@ -318,6 +324,12 @@ fn fnv(parts: &[&[u8]]) -> u64 {
 
 const CACHE_MAGIC: &[u8] = b"dovy-script-cache 1\n";
 
+/// Whether the host's process runs the script: a request that says `keep`
+/// only loads it here, for a call that process cannot run.
+fn for_host(req: &Value) -> bool {
+    req["machine"].as_i64() == Some(crate::script_machine::VERSION) && req["keep"] != true
+}
+
 /// `compile`, reading the checked program from the cache folder when the
 /// same script, API and grants were checked by this build before, and
 /// writing it there when not. A script with errors is never kept.
@@ -343,6 +355,11 @@ fn cached_compile(
         return Ok(hit);
     }
     let (c, functions) = compile(req, dir, id)?;
+    // The host's process keeps what it runs itself; the worker's part is
+    // kept once a call has needed the worker.
+    if for_host(req) {
+        return Ok((c, functions));
+    }
     let bytes = write_entry(&c, &functions);
     let tmp = cache.join(format!("{key:016x}.{}.tmp", std::process::id()));
     if std::fs::write(&tmp, &bytes).is_ok() && std::fs::rename(&tmp, &file).is_err() {
@@ -469,7 +486,9 @@ fn compile(req: &Value, dir: &Path, id: u64) -> Result<(Compiled, Value), String
             }
             continue;
         }
-        let item = format!("{kind:?}").ends_with("_DECL") && kind != SyntaxKind::LET_DECL;
+        // `let` and `var` at the top are statements: a script may have no other.
+        let item =
+            format!("{kind:?}").ends_with("_DECL") && !matches!(kind, SyntaxKind::LET_DECL | SyntaxKind::LOCAL_DECL);
         let lazy = kind == SyntaxKind::LET_DECL && decl.text().to_string().trim_start().starts_with("lazy");
         if !item && !lazy {
             let at = usize::from(decl.text_range().start()).min(source.len());

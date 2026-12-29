@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use dovy_mir::{
     Abi, Base, Block, BlockId, Callee, Const, DbgTy, FuncId, Function, LayoutId, LocalId, MTy, Operand, PROVED, Place,
-    Program, RuntimeFn, Rvalue, Statement, Stmt, Terminator,
+    Program, RuntimeFn, Rvalue, Statement, Stmt, TableEntry, Terminator, TypeInfoId, VTableId,
 };
 
 /// The largest function written out, in statements and blocks.
@@ -24,16 +24,95 @@ const BLOCKS: usize = 9;
 /// A function that grew this large takes no other in.
 const LARGE: usize = 3000;
 
-pub fn inlined(p: &Program) -> Vec<Function> {
-    let mut all = All { p, done: vec![None; p.functions.len()], open: vec![false; p.functions.len()] };
+pub fn inlined(p: &Program, hosts: &[usize]) -> Vec<Function> {
+    let mut all = All { p, hosts, done: vec![None; p.functions.len()], open: vec![false; p.functions.len()] };
     for i in 0..p.functions.len() {
         all.visit(i);
     }
     all.done.into_iter().zip(&p.functions).map(|(d, f)| d.unwrap_or_else(|| f.clone())).collect()
 }
 
+/// What a program run from some functions may reach: of the rest, the host
+/// is sent neither the code nor the constants.
+pub struct Used {
+    pub functions: Vec<bool>,
+    pub data: Vec<bool>,
+    pub vtables: Vec<bool>,
+    pub infos: Vec<bool>,
+}
+
+/// What is reached from the functions `from`; `hosts` have no code here.
+pub fn used(p: &Program, functions: &mut [Function], hosts: &[usize], from: &[usize]) -> Used {
+    let mut u = Used {
+        functions: vec![false; functions.len()],
+        data: vec![false; p.data.len()],
+        vtables: vec![false; p.vtables.len()],
+        infos: vec![false; p.type_infos.len()],
+    };
+    let mut left: Vec<usize> = from.to_vec();
+    let (mut tables, mut infos) = (Vec::new(), Vec::new());
+    while let Some(i) = left.pop() {
+        if std::mem::replace(&mut u.functions[i], true) || hosts.contains(&i) {
+            continue;
+        }
+        let mut seen = |o: &Operand| {
+            if let Operand::Const(c) = o {
+                match c {
+                    Const::Data(d) | Const::DataAt(d, _) => u.data[d.0 as usize] = true,
+                    Const::VTable(v) => tables.push(*v),
+                    Const::FuncAddr(g) => left.push(g.0 as usize),
+                    Const::TypeInfo(t) => infos.push(*t),
+                    _ => {}
+                }
+            }
+        };
+        let mut called = Vec::new();
+        for b in &mut functions[i].blocks {
+            for s in &mut b.stmts {
+                match &mut s.kind {
+                    Stmt::Assign(_, rv) => each_operand(rv, &mut |o| seen(o)),
+                    Stmt::Copy { .. } => {}
+                    Stmt::Call { callee, args, .. } => {
+                        args.iter().for_each(&mut seen);
+                        if let Callee::Func(g) = callee {
+                            called.push(g.0 as usize);
+                        }
+                    }
+                }
+            }
+            if let Some(o) = term_operand(&mut b.term) {
+                seen(o);
+            }
+        }
+        left.extend(called);
+        while !tables.is_empty() || !infos.is_empty() {
+            if let Some(TypeInfoId(t)) = infos.pop()
+                && !std::mem::replace(&mut u.infos[t as usize], true)
+            {
+                let info = &p.type_infos[t as usize];
+                left.extend([info.drop, info.trace, info.close].into_iter().flatten().map(|f| f.0 as usize));
+                infos.extend(info.parent);
+                for m in &info.methods {
+                    match m {
+                        TableEntry::Func(f) => left.push(f.0 as usize),
+                        TableEntry::VTable(v) => tables.push(*v),
+                    }
+                }
+            }
+            if let Some(VTableId(v)) = tables.pop()
+                && !std::mem::replace(&mut u.vtables[v as usize], true)
+            {
+                left.extend(p.vtables[v as usize].funcs.iter().map(|f| f.0 as usize));
+            }
+        }
+    }
+    u
+}
+
 struct All<'p> {
     p: &'p Program,
+    /// What the host's process has as its own, never written out.
+    hosts: &'p [usize],
     done: Vec<Option<Function>>,
     open: Vec<bool>,
 }
@@ -50,8 +129,18 @@ impl All<'_> {
         while b < f.blocks.len() {
             let mut k = 0;
             while k < f.blocks[b].stmts.len() {
+                // The code is for the host's process: what the worker does
+                // instead falls away.
+                if let Stmt::Call { callee: Callee::Func(FuncId(g)), dest: Some(d), .. } = f.blocks[b].stmts[k].kind
+                    && self.p.functions[g as usize].name == "__dovyInside"
+                    && self.hosts.contains(&(g as usize))
+                {
+                    let yes = Rvalue::Use(Operand::Const(Const::Int(1, MTy::I8)));
+                    f.blocks[b].stmts[k].kind = Stmt::Assign(d, yes);
+                }
                 if let Stmt::Call { callee: Callee::Func(FuncId(g)), .. } = f.blocks[b].stmts[k].kind
                     && size < LARGE
+                    && !self.hosts.contains(&(g as usize))
                 {
                     self.visit(g as usize);
                     if let Some(g) = &self.done[g as usize]
