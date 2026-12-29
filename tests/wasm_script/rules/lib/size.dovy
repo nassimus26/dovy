@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 fun big(n: Int): Bool = n > 50
 
 fun at(list: List<Int>, i: Int): Int = list[i]

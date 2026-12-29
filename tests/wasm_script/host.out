@@ -12,7 +12,7 @@ fib: 610 |
 noted: {"n":3} | 
 squares: [1, 4, 9, 16, 25] | 
 outside: Failure index out of range
-  at at (lib/size.dovy:3)
+  at at (lib/size.dovy:6)
   at outside (deals.dovy:44) | 
 stops: Failure nothing to do
   at stops (deals.dovy:46) | 

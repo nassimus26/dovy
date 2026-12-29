@@ -866,7 +866,7 @@ hello from /abc</code></pre></div>
 
 fun main(): Result&lt;Unit&gt; {
     let host = Host()
-    host.define("demo:plugin/log", "write") { args -&gt;
+    host.define("demo:plugin/log", "write", "func(text: string)") { args -&gt;
         print("plugin: ${args[0].asString() ?? ""}")
         null
     }
@@ -884,7 +884,11 @@ fun main(): Result&lt;Unit&gt; {
 <li><code>plugin.exports</code> and <code>plugin.imports</code> list the functions with their types: <code>greet: func(name: string) -&gt; string</code>.</li>
 <li><code>e.problem</code> says what stopped it: <code>Time</code>, <code>Memory</code>, <code>Stack</code>, <code>Output</code>, <code>Trap</code> or <code>Exit</code>. Your program goes on. The instance is finished: start another, which takes less than a millisecond.</li>
 <li>To give it a folder, an environment or an output, pass <code>wasi = Wasi(folders = [Folder("data", "/data", writable = true)], stdout = { b -&gt; ... })</code>. It reaches nothing outside the folder.</li>
-<li>Loading compiles the component, about a second for one of 1.5 MB. Keep <code>plugin.compiled()?</code> in a file and load it with <code>unsafe { Component.restore(code) }?</code>, in milliseconds. It runs as it is, so nobody else may be able to write that file.</li>
+<li>Loading compiles the component, in about 0.1 s for one of 1.5 MB. A small file made to take minutes is an <code>Err</code> at once.</li>
+<li>For a component whose maker you trust, <code>Component.open("plugin.wasm", optimized = true)</code> compiles for ten times longer, and its loops run about twice as fast.<details class="more"><summary>Read more</summary>
+<p>Keep <code>plugin.compiled()?</code> in a file and load it with <code>unsafe { Component.restore(code) }?</code>, in milliseconds. It runs as it is, so nobody else may be able to write that file.</p>
+</details></li>
+<li>The type given to <code>define</code> is the one that <code>plugin.imports</code> shows. If the component needs another, <code>start</code> is an <code>Err</code> that shows both.</li>
 <li>Instances run in parallel, each with its own memory. Your functions may wait for a database or the network.</li>
 <li>The first build downloads the engine, Wasmtime, which adds about 30 MB to the program.</li>
 <li>For rules written in Dovy that change while the program runs, see <a href="26-scripting-and-hosting.html#scripts-in-your-program">scripts</a>, which need no build, or <a href="26-scripting-and-hosting.html#scripts-built-ahead">build one as a component</a>.</li>

@@ -515,7 +515,7 @@ fun main() {}</code></pre></div>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">import wasm.{Component, Host, Limits, Value}
 
 let host = Host()
-host.define("demo:plugin/log", "write") { args -&gt;
+host.define("demo:plugin/log", "write", "func(text: string)") { args -&gt;
     print("plugin: ${args[0].asString() ?? ""}")
     null
 }
@@ -524,26 +524,31 @@ use p = plugin.start(host, limits = Limits(time = 50ms, memory = 16_000_000))?
 let answer = p.call("greet", [Value.String("Ada")])?
 print(answer?.asString() ?? "")</code></pre></div>
 <ul>
-<li><strong>Loading.</strong> <code>Component.open(path)</code> and <code>Component.load(bytes)</code> check a component and compile it to machine code. <code>imports</code> and <code>exports</code> list its functions, each with its interface, its name and the types of its parameters and result.</li>
+<li><strong>Loading.</strong> <code>Component.open(path)</code>, <code>Component.load(bytes)</code> and, for one that is written as text, <code>Component.parse(text)</code> check a component and compile it to machine code, in about the time that its size takes: a file of 1.5 MB in 0.1 s.<details class="more"><summary>Read more</summary>
+<p>A small file that stands for a lot of code is an <code>Err</code> before the compiler sees it: <code>most</code> is how many steps it may take, about one for each byte and each instruction.</p>
+<p>With <code>optimized = true</code> its loops run about twice as fast, but compiling takes ten times longer, and a file made for it takes minutes and gigabytes, so it is only for a component whose maker you trust.</p>
+<p><code>imports</code> and <code>exports</code> list its functions, each with its interface, its name and the types of its parameters and result.</p>
+</details></li>
 <li><strong>Values.</strong> <code>Value</code> has a case for each type of WIT: numbers, <code>String</code>, <code>List</code>, <code>Record</code>, <code>Variant</code>, <code>Option</code>, <code>Result</code> and the others. A value that does not have the type a function takes is an <code>Err</code> before anything runs. Resources of the host's own can't be given to a component yet.</li>
 </ul>
 <details class="deep"><summary>Read more</summary>
 <ul>
-<li><strong>The host's functions.</strong> <code>host.define(interface, name)</code> lends a function, which gets the arguments and gives the result. It may wait, as any Dovy function does. What a component imports and no one lends makes <code>start</code> an <code>Err</code> that names it, or, with <code>trapMissing = true</code>, stops the component when it calls it.</li>
+<li><strong>The host's functions.</strong> <code>host.define(interface, name, type)</code> lends a function, which gets the arguments and gives the result.<details class="more"><summary>Read more</summary>
+<p>The type is written as in WIT, <code>func(text: string) -&gt; bool</code>, and a component that imports the function with another one is a <code>Mismatch</code> when it starts. It may wait, as any Dovy function does.</p>
+<p>What a component imports and no one lends makes <code>start</code> an <code>Err</code> that names it, or, with <code>trapMissing = true</code>, stops the component when it calls it.</p>
+</details></li>
 <li><strong>Limits.</strong> <code>Limits</code> holds the time of one call, a second by default, and the memory of the instance, 64 MB by default.<details class="more"><summary>Read more</summary>
-<p><code>output</code> is how many bytes it may write to its standard streams, any number by default. The depth of the calls, <code>stack</code>, is given when the component is loaded, since it is part of the machine code.</p>
-<p>A component that does not come back is stopped, and gives way to other fibers meanwhile. Loading has no limit: compiling a large component takes time and memory, so look at its size first when you don't know who made it.</p>
+<p>The depth of the calls, <code>stack</code>, is given when the component is loaded, since it is part of the machine code. A component that does not come back is stopped, whatever it does, and gives way to other fibers every millisecond meanwhile.</p>
+<p><code>output</code> is how many bytes one call may write, to its outputs and folders together, 64 MB by default. A component has 256 files and folders open at most, and 10,000 handles.</p>
 </details></li>
 <li><strong>Failures.</strong> Whatever a component does is an <code>Err(WasmError)</code>, whose <code>problem</code> says what happened: <code>Time</code>, <code>Memory</code>, <code>Stack</code>, <code>Output</code>, <code>Trap</code>, <code>Exit</code>, <code>Missing</code>, <code>Mismatch</code> or <code>Invalid</code>. The host goes on.<details class="more"><summary>Read more</summary>
 <p>After one of the first six, the instance takes no more calls; another is made with <code>start</code>, in less than a millisecond. A failure of the host's own function goes through to the caller.</p>
 </details></li>
 <li><strong>The system.</strong> A component reaches nothing of the computer unless <code>start</code> is given <code>wasi = Wasi(...)</code>: arguments, environment, what it reads and where its output goes, and <code>Folder</code>s, each to read only or to write.<details class="more"><summary>Read more</summary>
-<p>Links in a folder are not followed, and <code>..</code> does not leave it. Clocks and random numbers come with <code>Wasi</code>; sockets do not.</p>
+<p>Links in a folder are not followed, and <code>..</code> does not leave it, also when another program changes the folder at that moment. Clocks and random numbers come with <code>Wasi</code>; sockets do not.</p>
 </details></li>
 <li><strong>Instances</strong> have their own memory. One runs one call at a time, and any number run in parallel.</li>
 <li><strong>Compiled code.</strong> <code>component.compiled()</code> gives the machine code, to keep in a file, and <code>Component.restore(code)</code> loads it in milliseconds. <code>restore</code> is <code>unsafe</code>: it runs what it is given, so the file must be one that only you can write.</li>
-</ul>
-<ul>
 <li><strong>Scripts.</strong> <code>scripts()</code> runs the scripts that <code>dovy build --script FILE --target wasm32-wasi</code> built (<a href="31-scripting.html#318-faster-scripts-built-ahead-of-time">31.8</a>): <code>ScriptHost(wasm = scripts())</code>.</li>
 </ul>
 <p>Wasmtime runs the components: its static library, about 30 MB in the program, is downloaded at the first build, with its checksum in the package. Only programs that use the package carry it.</p>

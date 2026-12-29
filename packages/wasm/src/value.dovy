@@ -89,11 +89,14 @@ pub value Function(pub interface: String, pub name: String, pub params: List<Fie
     /// `demo:plugin/log@1.0.0#write`, or the name alone.
     pub get fullName: String = if interface == "" then name else "$interface#$name"
 
-    pub fun show(): String {
-        let head = "$fullName: func(${params.map { p -> p.show() }.join(", ")})"
+    /// Its type as WIT writes it: `func(text: string) -> bool`.
+    pub get type: String {
+        let head = "func(${params.map { p -> p.show() }.join(", ")})"
         let r = result ?? return head
         return "$head -> ${r.show()}"
     }
+
+    pub fun show(): String = "$fullName: $type"
 }
 
 /// A value that goes into a component or comes out of it.
@@ -144,6 +147,17 @@ pub enum Value {
     pub fun asBool(): Bool? = match self {
         Value.Bool(v) -> v
         _ -> null
+    }
+
+    // Which resource a handle is, and its number; 0 for other values.
+    internal fun handleKind(): Int = match self {
+        Value.Handle(kind, _) -> kind
+        _ -> 0
+    }
+
+    internal fun id(): Int = match self {
+        Value.Handle(_, id) -> id
+        _ -> 0
     }
 
     pub fun asBytes(): Bytes? = match self {
@@ -538,16 +552,26 @@ unsafe fun readBoxed(p: Ptr<u8>, at: Int, t: Type?): Value? {
 
 // ------------------------------------------------------- reading the types
 
+// What reading the types of a component may take. Wasmtime goes through a
+// list from its start for each of its items, and a component may have long
+// ones. Once it is used up, lists look empty, and the component is refused.
+internal class Budget(internal var left: Int = 50_000_000) {
+    internal fun counted(n: Int): Int {
+        left -= n.saturatingMul(n).saturatingAdd(20)
+        return if left < 0 then 0 else n
+    }
+}
+
 // The type at `p`, whose memory is freed.
-internal unsafe fun takeType(p: Ptr<u8>): Type {
+internal unsafe fun takeType(p: Ptr<u8>, budget: Budget): Type {
     unsafe {
-        let t = readType(Int(p.read()), p.offset(8).cast<Ptr<Unit>?>().read())
+        let t = readType(Int(p.read()), p.offset(8).cast<Ptr<Unit>?>().read(), budget)
         wasmtime_component_valtype_delete(p)
         return t
     }
 }
 
-unsafe fun readType(kind: Int, of: Ptr<Unit>?): Type {
+unsafe fun readType(kind: Int, of: Ptr<Unit>?, budget: Budget): Type {
     let plain = [Type.Bool, Type.S8, Type.S16, Type.S32, Type.S64, Type.U8, Type.U16, Type.U32, Type.U64, Type.F32, Type.F64, Type.Char, Type.String]
     if kind < plain.count {
         return plain[kind]
@@ -562,36 +586,36 @@ unsafe fun readType(kind: Int, of: Ptr<Unit>?): Type {
             match kind {
                 13 -> {
                     wasmtime_component_list_type_element(of, type)
-                    Type.List(takeType(type))
+                    Type.List(takeType(type, budget))
                 }
                 14 -> {
                     var fields: List<Field> = []
-                    for i in 0..<Int(wasmtime_component_record_type_field_count(of)) {
+                    for i in 0..<budget.counted(Int(wasmtime_component_record_type_field_count(of))) {
                         _ = wasmtime_component_record_type_field_nth(of, c.Size(i), name, size, type)
-                        fields.add(Field(textAt(name.read(), Int(size.read())), takeType(type)))
+                        fields.add(Field(textAt(name.read(), Int(size.read())), takeType(type, budget)))
                     }
                     Type.Record(fields)
                 }
                 15 -> {
                     var items: List<Type> = []
-                    for i in 0..<Int(wasmtime_component_tuple_type_types_count(of)) {
+                    for i in 0..<budget.counted(Int(wasmtime_component_tuple_type_types_count(of))) {
                         _ = wasmtime_component_tuple_type_types_nth(of, c.Size(i), type)
-                        items.add(takeType(type))
+                        items.add(takeType(type, budget))
                     }
                     Type.Tuple(items)
                 }
                 16 -> {
                     var cases: List<Case> = []
-                    for i in 0..<Int(wasmtime_component_variant_type_case_count(of)) {
+                    for i in 0..<budget.counted(Int(wasmtime_component_variant_type_case_count(of))) {
                         _ = wasmtime_component_variant_type_case_nth(of, c.Size(i), name, size, has, type)
                         let n = textAt(name.read(), Int(size.read()))
-                        cases.add(Case(n, if has.read() { takeType(type) } else { null }))
+                        cases.add(Case(n, if has.read() { takeType(type, budget) } else { null }))
                     }
                     Type.Variant(cases)
                 }
                 17 -> {
                     var names: List<String> = []
-                    for i in 0..<Int(wasmtime_component_enum_type_names_count(of)) {
+                    for i in 0..<budget.counted(Int(wasmtime_component_enum_type_names_count(of))) {
                         _ = wasmtime_component_enum_type_names_nth(of, c.Size(i), name, size)
                         names.add(textAt(name.read(), Int(size.read())))
                     }
@@ -599,16 +623,16 @@ unsafe fun readType(kind: Int, of: Ptr<Unit>?): Type {
                 }
                 18 -> {
                     wasmtime_component_option_type_ty(of, type)
-                    Type.Option(takeType(type))
+                    Type.Option(takeType(type, budget))
                 }
                 19 -> {
-                    let ok = if wasmtime_component_result_type_ok(of, type) { takeType(type) } else { null }
-                    let err = if wasmtime_component_result_type_err(of, type) { takeType(type) } else { null }
+                    let ok = if wasmtime_component_result_type_ok(of, type) { takeType(type, budget) } else { null }
+                    let err = if wasmtime_component_result_type_err(of, type) { takeType(type, budget) } else { null }
                     Type.Result(ok, err)
                 }
                 20 -> {
                     var names: List<String> = []
-                    for i in 0..<Int(wasmtime_component_flags_type_names_count(of)) {
+                    for i in 0..<budget.counted(Int(wasmtime_component_flags_type_names_count(of))) {
                         _ = wasmtime_component_flags_type_names_nth(of, c.Size(i), name, size)
                         names.add(textAt(name.read(), Int(size.read())))
                     }
@@ -626,18 +650,18 @@ unsafe fun readType(kind: Int, of: Ptr<Unit>?): Type {
 }
 
 // The function type `of`, under its interface and name.
-internal unsafe fun readFunction(interface: String, name: String, of: Ptr<Unit>?): Function =
+internal unsafe fun readFunction(interface: String, name: String, of: Ptr<Unit>?, budget: Budget): Function =
     withBlock(40) { b ->
         unsafe {
             let text = b.cast<Ptr<u8>?>()
             let size = b.offset(8).cast<u64>()
             let type = b.offset(16)
             var params: List<Field> = []
-            for i in 0..<Int(wasmtime_component_func_type_param_count(of)) {
+            for i in 0..<budget.counted(Int(wasmtime_component_func_type_param_count(of))) {
                 _ = wasmtime_component_func_type_param_nth(of, c.Size(i), text, size, type)
-                params.add(Field(textAt(text.read(), Int(size.read())), takeType(type)))
+                params.add(Field(textAt(text.read(), Int(size.read())), takeType(type, budget)))
             }
-            let result = if wasmtime_component_func_type_result(of, type) { takeType(type) } else { null }
+            let result = if wasmtime_component_func_type_result(of, type) { takeType(type, budget) } else { null }
             Function(interface, name, params, result)
         }
     }
