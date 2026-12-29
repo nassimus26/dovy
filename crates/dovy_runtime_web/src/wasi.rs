@@ -11,6 +11,7 @@
 //! looked up in the one whose name it starts with, a relative one from the
 //! root or from `.`, as in every program for WASI.
 
+use alloc::collections::VecDeque;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::Write;
@@ -112,7 +113,7 @@ pub fn write(fd: i32, mut text: &[u8]) {
 }
 
 pub fn exit(status: i32) -> ! {
-    end_c();
+    dovy_wasi_end();
     // SAFETY: ends the program.
     unsafe { proc_exit(status) }
 }
@@ -680,7 +681,11 @@ pub extern "C" fn dovy_wasi_at_end(f: extern "C" fn()) {
     unsafe { C_END = Some(f) }
 }
 
-fn end_c() {
+/// Run what C left to run as the program ends. `turns.rs` of the compiler
+/// knows by its name that nothing waits in it.
+#[inline(never)]
+#[unsafe(no_mangle)]
+extern "C" fn dovy_wasi_end() {
     // SAFETY: one thread; once, for C may end the program itself.
     if let Some(f) = unsafe { (*(&raw mut C_END)).take() } {
         f()
@@ -693,6 +698,26 @@ pub extern "C" fn _start() {
     // SAFETY: once, before any other code.
     unsafe { __wasm_call_ctors() };
     crate::dovy_web_init();
+    if dovy_wasi_turns() == 0 {
+        return program();
+    }
+    let f = crate::fiber::main_fiber();
+    dovy_wasi_resume(f);
+    // The program is over when `main` is, whatever its tasks do.
+    while crate::fiber::is_left(f) {
+        if turn() {
+            continue;
+        }
+        // SAFETY: one thread.
+        match unsafe { ALARM } {
+            Some(at) => sleep_until(at),
+            None => crate::fail::fail_plain(crate::fiber::DEADLOCK),
+        }
+    }
+}
+
+/// The whole of the program, from its `main` to its end.
+fn program() {
     // SAFETY: compiled code's own start, once.
     let status = unsafe { main(0, 0) };
     crate::fiber::release_scope();
@@ -708,7 +733,163 @@ pub extern "C" fn _start() {
     if status != 0 {
         exit(status);
     }
-    end_c();
+    dovy_wasi_end();
+}
+
+// ------------------------------------------------------------------- turns
+
+// A program that starts tasks is rewritten once it is linked (`turns.rs` of
+// the compiler): its functions can be left where they wait, and entered
+// again there. These five are written then; as they are here, no function
+// can. What they do here only keeps the compiler from making one of two, or
+// from knowing what they give.
+
+/// Whether fibers can leave the stack.
+#[inline(never)]
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_wasi_turns() -> i32 {
+    core::hint::black_box(0)
+}
+
+/// Leave the stack, down to [`dovy_wasi_resume`]; comes back when that runs
+/// the fiber again.
+#[inline(never)]
+#[unsafe(no_mangle)]
+extern "C" fn dovy_wasi_leave() {
+    core::hint::black_box(0);
+}
+
+/// Set whether a fiber leaves (1), comes back (2) or neither (0): what it
+/// was.
+#[inline(never)]
+#[unsafe(no_mangle)]
+extern "C" fn dovy_wasi_state(new: i32) -> i32 {
+    core::hint::black_box(new)
+}
+
+/// Set where the functions left keep their locals: where it was.
+#[inline(never)]
+#[unsafe(no_mangle)]
+extern "C" fn dovy_wasi_frames(new: usize) -> usize {
+    core::hint::black_box(new + 1)
+}
+
+/// Set the stack pointer: what it was.
+#[inline(never)]
+#[unsafe(no_mangle)]
+extern "C" fn dovy_wasi_stack(new: usize) -> usize {
+    core::hint::black_box(new + 2)
+}
+
+/// A function found no room for its frame: the program ends, on the part of
+/// the memory that `main` has for its stack.
+#[inline(never)]
+#[unsafe(no_mangle)]
+extern "C" fn dovy_wasi_overflow() {
+    dovy_wasi_frames(0);
+    dovy_wasi_stack(1 << 20);
+    crate::fiber::overflow();
+}
+
+/// Run the fiber `f`, from its start or from where it left, until it is
+/// done or leaves. The functions it leaves keep their locals at the low end
+/// of its stack, which grows from the high one.
+#[inline(never)]
+#[unsafe(no_mangle)]
+extern "C" fn dovy_wasi_resume(f: *mut crate::fiber::Fiber) {
+    let entry = crate::fiber::entry_of(f);
+    // SAFETY: `f` lives until it is done; nothing else runs on its stack.
+    unsafe {
+        // A fiber that could not leave may be below this one.
+        let below;
+        let own = match crate::fiber::back_at(f) {
+            Some((stack, frames)) => {
+                dovy_wasi_state(2);
+                below = dovy_wasi_frames(frames);
+                dovy_wasi_stack(stack)
+            }
+            None => {
+                let (stack, frames) = crate::fiber::fresh_at(f);
+                below = dovy_wasi_frames(frames);
+                // `main` goes on with the stack there is.
+                if stack == 0 { 0 } else { dovy_wasi_stack(stack) }
+            }
+        };
+        match entry {
+            Some(run) => run(f),
+            None => program(),
+        }
+        let left = dovy_wasi_state(0) == 1;
+        let stack = if own != 0 {
+            dovy_wasi_stack(own)
+        } else {
+            let at = dovy_wasi_stack(0);
+            dovy_wasi_stack(at);
+            at
+        };
+        let frames = dovy_wasi_frames(below);
+        if left {
+            crate::fiber::left_at(f, stack, frames);
+        }
+    }
+}
+
+/// The fibers that may go on, and the tasks to start (`true`), in turn.
+static mut TURNS: VecDeque<(*mut crate::fiber::Fiber, bool)> = VecDeque::new();
+/// When `dovy_web_tick` is to be called.
+static mut ALARM: Option<u64> = None;
+
+fn turns() -> &'static mut VecDeque<(*mut crate::fiber::Fiber, bool)> {
+    // SAFETY: one thread, never held across a call.
+    unsafe { &mut *(&raw mut TURNS) }
+}
+
+pub fn can_park() -> bool {
+    dovy_wasi_turns() != 0 && crate::fiber::may_leave()
+}
+
+pub fn park() {
+    dovy_wasi_leave();
+}
+
+pub fn wake(f: usize) {
+    if dovy_wasi_turns() != 0 {
+        turns().push_back((f as *mut _, false));
+    }
+}
+
+pub fn start(f: usize) {
+    if dovy_wasi_turns() != 0 {
+        turns().push_back((f as *mut _, true));
+    }
+}
+
+/// `f` went on without its turn.
+pub fn forget(f: usize) {
+    turns().retain(|t| t.0 as usize != f);
+}
+
+pub fn alarm(at: Option<u64>) {
+    // SAFETY: one thread.
+    unsafe { ALARM = at };
+}
+
+/// Run the next fiber whose turn it is; whether there was one.
+pub fn turn() -> bool {
+    // SAFETY: one thread; a fiber in `TURNS` lives.
+    unsafe {
+        if ALARM.is_some_and(|at| clock(MONOTONIC) >= at) {
+            ALARM = None;
+            crate::fiber::dovy_web_tick();
+        }
+        let Some((f, new)) = turns().pop_front() else { return false };
+        // A task may have run where it was waited for, and a fiber that could
+        // not leave the stack goes on there.
+        if if new { crate::fiber::dovy_web_begin(f) != 0 } else { crate::fiber::is_left(f) } {
+            dovy_wasi_resume(f);
+        }
+        true
+    }
 }
 
 // ------------------------------------------------------------ C's memory

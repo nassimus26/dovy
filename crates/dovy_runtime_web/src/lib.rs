@@ -40,6 +40,8 @@ mod heap;
 #[cfg_attr(any(target_arch = "arm", target_arch = "riscv32"), path = "board.rs")]
 mod host;
 mod rc;
+#[cfg(target_arch = "wasm32")]
+mod rust;
 #[path = "../../dovy_runtime/src/search.rs"]
 mod search;
 mod text;
@@ -112,7 +114,9 @@ pub extern "C" fn dovy_web_init() {
 pub extern "C" fn dovy_rt_main_end() {}
 
 #[unsafe(no_mangle)]
-pub extern "C" fn dovy_rt_effect_new() {}
+pub extern "C" fn dovy_rt_effect_new() {
+    rc::close_waiting();
+}
 
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_set_exit_status(code: i64) {

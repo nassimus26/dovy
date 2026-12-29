@@ -31,6 +31,10 @@ const RUNTIME: [&str; 12] = [
     "dovy_web_end",
 ];
 
+/// The module from which Rust code compiled for `wasm-bindgen` imports.
+const BINDGEN: &str = "__wbindgen_placeholder__";
+const BINDGEN_USED: &str = "a Rust crate of this program calls JavaScript through `wasm-bindgen` (`js-sys`, `web-sys`), which Dovy's page does not have: call the page from Dovy (`import js`, the packages `browser` and `dom`) and give the crate what it needs, or turn off the feature of the crate that does this";
+
 pub fn link(
     object: &Path,
     runtime: &Path,
@@ -60,6 +64,11 @@ pub fn link(
     }
     cmd.arg(runtime).arg("-o").arg(output);
     run(cmd)?;
+    let made = std::fs::read(output).map_err(|e| format!("cannot read {}: {e}", output.display()))?;
+    if !libs.is_empty() && made.windows(BINDGEN.len()).any(|w| w == BINDGEN.as_bytes()) {
+        let _ = std::fs::remove_file(output);
+        return Err(BINDGEN_USED.into());
+    }
     let file = output.file_stem().and_then(|s| s.to_str()).unwrap_or(name);
     if !unit.js.files.is_empty() {
         let to = output.with_file_name(format!("{file}.modules"));
@@ -95,6 +104,15 @@ pub fn link_wasi(
     if release {
         cmd.args(["-O2", "--strip-all"]);
     }
+    // A program with tasks is rewritten, so that they can wait for each
+    // other.
+    let tasks = {
+        let made = std::fs::read(object).map_err(|e| format!("cannot read {}: {e}", object.display()))?;
+        made.windows(START.len()).any(|w| w == START.as_bytes())
+    };
+    if tasks {
+        cmd.args(crate::turns::EXPORTS.map(|f| format!("--export={f}")));
+    }
     cmd.arg(object);
     // C's library is there for what a program declares with `@Foreign`
     // too.
@@ -103,8 +121,17 @@ pub fn link_wasi(
         c_code(&mut cmd, runtime, libs)?;
     }
     cmd.arg(runtime).arg("-o").arg(output);
-    run(cmd)
+    run(cmd)?;
+    if tasks {
+        let made = std::fs::read(output).map_err(|e| format!("cannot read {}: {e}", output.display()))?;
+        std::fs::write(output, crate::turns::rewrite(&made)?)
+            .map_err(|e| format!("cannot write {}: {e}", output.display()))?;
+    }
+    Ok(())
 }
+
+/// What starts a task, by its name in the program's object.
+const START: &str = "dovy_rt_fiber_start";
 
 /// `wasi_c.c`, compiled beside the program's `object`.
 fn at_end(object: &Path) -> Result<std::path::PathBuf, String> {

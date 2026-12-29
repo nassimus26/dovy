@@ -2335,23 +2335,24 @@ that compares their dumps.
      (release.yml, build-musl.sh; 24 Dec); 0.5.0's binaries do not.
      26 Dec: `wasm32-wasi` is the same runtime built for wasip2 but
      importing WASI preview 1 (`wasi.rs`, `host.rs` `mod system`), one
-     stack, waits nested (`nest` in `fiber.rs`); test `--test wasi`,
-     run by Node (`tests/web/wasi.mjs`); dovyc's is `--test
-     selfhost_wasm`. `std/browser` is the page's JavaScript (`page()` in
+     stack that a fiber leaves where it waits: `turns.rs` and
+     `turns.dovy`, the same pass, rewrite the linked program of one with
+     tasks, and write the five functions of `wasi.rs` whose names begin
+     with `dovy_wasi_` (a new one that must not wait inside goes in their
+     lists, as `dovy_wasi_end`). Inside a callback of C or Rust a wait is
+     nested (`nest` in `fiber.rs`). Test `--test wasi`, run by Node
+     (`tests/web/wasi.mjs`); dovyc's is `--test selfhost_wasm`. `std/browser` is the page's JavaScript (`page()` in
      `loader.js`; an operation's number is its place in the table there
      and a constant in `browser.dovy`). `--prerender` runs the native
      program with DOVY_PRERENDER. On main since 27 Dec, both rows
      tested (`--test web --test wasi --test selfhost_wasm`, `dovy test` in
-     `ui/shell-web`). On WASI a task that never ends starves the one below
-     it on the stack, and `lazy_let` (many tasks waiting for one that
-     sleeps) fails with the message about turns: neither is in the list of
-     `wasi.rs`. The same crate serves the boards: `host.rs` and `board.rs`
+     `ui/shell-web`). The same crate serves the boards: `host.rs` and `board.rs`
      must offer the same functions (`SLEEPS`, `sleep_until`, `alarm`); no
      thumb target is installed on the Mac, so CI alone builds that one. A text
      field of the page holds the program's text and caret (`told`, `sync`
      in `host.js`, `fieldState` in `web.dovy`): iOS's accents delete and
-     type again, so emptying it loses letters. Left: typed bindings, `import js`,
-     components, taking turns on WASI, traces, C libraries, workers.
+     type again, so emptying it loses letters. Left:
+     components and sockets on WASI, workers.
      Known not to pass on wasm: `catch_failure` (the trace has only the
      raise's place), `float_math` (no `lgamma`), `fs_lock` (no files). Was: one renderer interface (front: batching,
      damage, layers, atlas, caches; back end: begin frame, upload, draw

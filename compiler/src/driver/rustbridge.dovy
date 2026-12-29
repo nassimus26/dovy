@@ -320,14 +320,22 @@ internal fun rsToolchain(pinned: String?, triple: String, offline: Bool, root: S
     }
     // The installed one may lack the standard library of another target:
     // the same release from the cache has it, and the machine stays as it is.
-    if tc.cross(triple) and tc.stdDir(triple) == null {
+    // Likewise for the source of that library, which a program for
+    // WebAssembly compiles.
+    let std = tc.stdDir(triple)
+    if tc.cross(triple) and (std == null or not rsWhole(std, triple)) {
+        let what = if std != null then "source of its standard library" else "standard library"
         return match rsOwn(tc.version, locked, triple, offline, root) {
             Ok(t) -> Ok(t)
-            Err(e) -> Err("the installed Rust ${tc.version} has no standard library for `$triple`, and dovy cannot fetch it: $e")
+            Err(e) -> Err("the installed Rust ${tc.version} has no $what for `$triple`, and dovy cannot fetch it: $e")
         }
     }
     return Ok(tc)
 }
+
+// Whether the source of Rust's standard library is beside the compiled one
+// in `std`, where `triple` needs it.
+fun rsWhole(std: String, triple: String): Bool = not triple.contains("wasm") or isFile("$std/../../src/rust/library/std/Cargo.toml")
 
 fun rsOwn(release: String, locked: (String, String)?, triple: String, offline: Bool, root: String): Result<RsToolchain, String> {
     let (tc, sum) = cacheLocked { rsFetched(release, locked, triple, offline) }?
@@ -401,7 +409,7 @@ fun rsFetched(release: String, locked: (String, String)?, triple: String, offlin
     let there = joinPath(store, "$asked-$host")
     let have = (fs.readText(joinPath(there, ".index")).ok() ?? "").trim()
     let wantedSum = if locked != null then locked.1 else have
-    if have != "" and have == wantedSum and fs.isDirectory(rsStdOf(there, triple)) {
+    if have != "" and have == wantedSum and fs.isDirectory(rsStdOf(there, triple)) and rsWhole(rsStdOf(there, triple), triple) {
         return Ok((rsMade(there, host, asked), have))
     }
     if offline {
@@ -446,6 +454,9 @@ fun rsFetched(release: String, locked: (String, String)?, triple: String, offlin
     var parts: List<(String, String)> = if ready then [] else [("rustc", host), ("cargo", host), ("rust-std", host)]
     if triple != host and not fs.isDirectory(rsStdOf(root, triple)) {
         parts.add(("rust-std", triple))
+    }
+    if not rsWhole(rsStdOf(root, triple), triple) {
+        parts.add(("rust-src", "*"))
     }
     let done = rsInstall(parts, packages, version, server, cache, staging, root)
     if done.ok() == null {
@@ -872,9 +883,13 @@ internal fun addRustBindings(unit: BuildUnit): Result<Unit, String> {
     }
     let shown = shownOf(unit.files[first])
     let wrap = "$shown: `import rust`: "
-    let triple = unit.target
-    if triple.contains("wasm") or (triple.contains("apple") and not (triple.contains("darwin") and os.target().contains("darwin"))) {
-        return Err("${wrap}Rust crates are not linked into programs for `$triple` yet: this release links them for Linux, Windows, the BSDs and, on a Mac, macOS (chapter 15.4)")
+    // The target of Rust whose library fits the program: those for WASI are
+    // modules of its first version.
+    let wasm = unit.target.startsWith("wasm32")
+    let web = unit.target == "wasm32-unknown-unknown"
+    let triple = if wasm and not web then "wasm32-wasip1" else unit.target
+    if triple.contains("apple") and not (triple.contains("darwin") and os.target().contains("darwin")) {
+        return Err("${wrap}Rust crates are not linked into programs for `$triple` yet: this release links them for Linux, Windows, the BSDs, WebAssembly and, on a Mac, macOS (chapter 15.4)")
     }
 
     // The crates: the root project's entry wins over a dependency's; the
@@ -960,7 +975,7 @@ internal fun addRustBindings(unit: BuildUnit): Result<Unit, String> {
     var env = tc.env(["CARGO_TARGET_DIR": targetDir, "RUSTFLAGS": null])
     // What makes the C code of a crate's build script build for another
     // machine, as the `cc` and `cmake` crates read it (`target_c_env`).
-    let ctc = toolchainFor(triple)?
+    let ctc = toolchainFor(unit.target)?
     let cFlags = ctc.targetFlags().join(" ")
     let forTarget = triple.replace("-", "_")
     for (k, v) in ctc.buildEnv() {
@@ -974,6 +989,13 @@ internal fun addRustBindings(unit: BuildUnit): Result<Unit, String> {
         } else if k != "LDFLAGS" {
             env["${k}_$forTarget"] = v
         }
+    }
+    if wasm {
+        // Panics unwind, with the standard's exceptions, for which Rust's
+        // library is compiled too (the one Rust comes with ends the program
+        // instead), and in a page the crate `getrandom` asks the bridge.
+        let random = if web then " --cfg getrandom_backend=\"custom\"" else ""
+        env["CARGO_TARGET_${forTarget.upper()}_RUSTFLAGS"] = "-Cpanic=unwind -Cllvm-args=-wasm-use-legacy-eh=false$random"
     }
     let offlineArgs: List<String> = if unit.offline then ["--offline"] else []
 
@@ -1031,13 +1053,18 @@ internal fun addRustBindings(unit: BuildUnit): Result<Unit, String> {
         let serde = if rsUses(graph, "serde") { "serde" } else { "serde_core" }
         var ownArgs: List<String> = []
         var ownLines = ""
-        for (option, name, feature) in [("-tokio", "tokio", "rt-multi-thread"), ("-serde", serde, "std")] {
+        let threads = if wasm then "rt" else "rt-multi-thread"
+        for (option, name, feature) in [("-tokio", "tokio", threads), ("-serde", serde, "std")] {
             if rsUses(graph, name) {
                 let (key, line) = rsOwnEntry(deps, name, feature)
                 ownArgs.add(option)
                 ownArgs.add(rsCrateName(key))
                 ownLines += line
             }
+        }
+        // `getrandom` 0.2 asks the bridge when told so by a feature.
+        if web and graph.contains("{\"name\":\"getrandom\",\"version\":\"0.2.") {
+            ownLines += "dovy-getrandom = { package = \"getrandom\", version = \"0.2\", features = [\"custom\"] }\n"
         }
         if ownLines != "" {
             rsWriteIfChanged(joinPath(bridge, "Cargo.toml"), "$manifestText\n[target.'cfg(all())'.dependencies]\n$ownLines")?
@@ -1135,9 +1162,17 @@ internal fun addRustBindings(unit: BuildUnit): Result<Unit, String> {
         if cross {
             buildArgs = rsCat(buildArgs, ["--target", triple])
         }
+        var buildEnv = env
+        if wasm {
+            buildArgs = rsCat(buildArgs, ["-Z", "build-std=std,panic_unwind"])
+            buildEnv["RUSTC_BOOTSTRAP"] = "1"
+        }
         buildArgs = rsCat(buildArgs, ["--", "--print", "native-static-libs", "--emit=llvm-ir=${joinPath(dir, "bridge.ll")}"])
+        if wasm {
+            buildArgs.add("--emit=obj=${joinPath(dir, RS_OWN_OBJECT)}")
+        }
         let (prog, all) = tc.confined(buildArgs, dir)
-        var built = match os.run(prog, all, dir = bridge, env = env) {
+        var built = match os.run(prog, all, dir = bridge, env = buildEnv) {
             Ok(o) -> o
             Err(e) -> return Err("${wrap}cannot run cargo: ${e.message}")
         }
@@ -1166,7 +1201,7 @@ internal fun addRustBindings(unit: BuildUnit): Result<Unit, String> {
             }
             code = next
             rsWriteIfChanged(libRs, code)?
-            built = match os.run(prog, all, dir = bridge, env = env) {
+            built = match os.run(prog, all, dir = bridge, env = buildEnv) {
                 Ok(o) -> o
                 Err(e) -> return Err("${wrap}cannot run cargo: ${e.message}")
             }
@@ -1189,9 +1224,11 @@ internal fun addRustBindings(unit: BuildUnit): Result<Unit, String> {
             }
         }
         let libDir = if cross then joinPath(joinPath(targetDir, triple), "release") else joinPath(targetDir, "release")
-        let native = rsNativeLibs(named, built.stdout, triple)
+        // The prelinked object holds what Rust's library needs of C's.
+        let native = rsNativeLibs(if wasm then "" else named, built.stdout, triple)
         let archive = if triple.contains("msvc") then "$RS_BRIDGE.lib" else "lib$RS_BRIDGE.a"
-        match rsPrelink(joinPath(libDir, archive), object, triple, code) {
+        let prelinked = if wasm then rsPrelinkWasm(joinPath(libDir, archive), object, unit.target, tc.stdDir(triple) ?? "", genExe) else rsPrelink(joinPath(libDir, archive), object, triple, code)
+        match prelinked {
             Err(e) -> return Err("$wrap$e")
             else -> {}
         }
@@ -1510,6 +1547,30 @@ fun rsExported(code: String): List<String> {
         }
     }
     return names
+}
+
+// The object of the bridge's own code, beside the library that holds it and
+// all of Rust's.
+const RS_OWN_OBJECT: String = "bridge.o"
+
+// As `rsPrelink`, for WebAssembly: the bridge's own code and what it needs of
+// the crates, of Rust's library and, under WASI, of the C library and the
+// unwinder Rust comes with. No tool of LLVM hides a function of such an
+// object: the bridge generator does.
+fun rsPrelinkWasm(archive: String, object: String, target: String, std: String, generator: String): Result<Unit, String> {
+    let linker = wasmLinker(target)?
+    var args = rsCat(linker, [])
+    args.removeAt(0)
+    args = rsCat(args, ["-r", "--strip-debug", joinPath(dirOf(object) ?? "", RS_OWN_OBJECT), archive])
+    for n in ["libunwind.a", "libc.a"] {
+        let own = joinPath(joinPath(std, "self-contained"), n)
+        if isFile(own) {
+            args.add(own)
+        }
+    }
+    rsRun(linker[0], rsCat(args, ["-o", object]), "", [:], "linking the Rust bridge")?
+    rsRun(generator, ["-hide", object], "", [:], "hiding the Rust bridge's standard library")?
+    return Ok(Unit)
 }
 
 fun rsPrelink(archive: String, object: String, triple: String, code: String): Result<Unit, String> {

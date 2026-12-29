@@ -259,16 +259,25 @@ pub fn toolchain(pinned: Option<&str>, triple: &str, root: Option<&Path>) -> Res
     }
     // The installed one may lack the standard library of another target:
     // the same release from the cache has it, and the machine stays as it is.
-    if chosen.cross(triple) && chosen.std_dir(triple).is_none() {
+    // Likewise for the source of that library, which a program for
+    // WebAssembly compiles.
+    let whole = |t: &Toolchain| {
+        let Some(dir) = t.std_dir(triple) else { return false };
+        !crate::targets::wasm(triple) || dir.join(STD_SOURCE).is_file()
+    };
+    if chosen.cross(triple) && !whole(&chosen) {
         let version = chosen.version.clone();
+        let what = if chosen.std_dir(triple).is_some() { "source of its standard library" } else { "standard library" };
         chosen = own(&version).map_err(|e| {
-            format!(
-                "the installed Rust {version} has no standard library for `{triple}`, and dovy cannot fetch it: {e}"
-            )
+            format!("the installed Rust {version} has no {what} for `{triple}`, and dovy cannot fetch it: {e}")
         })?;
     }
     Ok(chosen)
 }
+
+/// The source of Rust's standard library, from the folder of a target's
+/// compiled one.
+const STD_SOURCE: &str = "../../src/rust/library/std/Cargo.toml";
 
 /// The release the lock file of the project at `root` holds for `pin`, and
 /// the hash of its index.
@@ -331,10 +340,12 @@ fn fetched(release: &str, locked: Option<&(String, String)>, triple: &str) -> Re
     };
     let sum_of = |dir: &Path| std::fs::read_to_string(dir.join(".index")).ok().map(|s| s.trim().to_string());
     let version = locked.map_or(release, |(v, _)| v.as_str());
+    let wasm = crate::targets::wasm(triple);
     let dir = store.join(format!("{version}-{host}"));
     if let Some(sum) = sum_of(&dir)
         && locked.is_none_or(|(_, l)| *l == sum)
         && std_of(&dir, triple).is_dir()
+        && (!wasm || std_of(&dir, triple).join(STD_SOURCE).is_file())
     {
         return Ok((made(&dir, version), sum));
     }
@@ -377,6 +388,9 @@ fn fetched(release: &str, locked: Option<&(String, String)>, triple: &str) -> Re
     }
     if triple != host && !std_of(&root, triple).is_dir() {
         parts.push(("rust-std", triple));
+    }
+    if wasm && !std_of(&root, triple).join(STD_SOURCE).is_file() {
+        parts.push(("rust-src", "*"));
     }
     let install = || -> Result<(), String> {
         for (name, target) in parts {
@@ -756,14 +770,13 @@ pub fn add_bindings(unit: &mut Unit) -> Result<(), String> {
     let Some(first) = first else { return Ok(()) };
     let shown = unit.files[first].display.clone();
     let wrap = |e: String| format!("{shown}: `import rust`: {e}");
-    let triple = crate::targets::current();
-    if triple.contains("wasm")
-        || (triple.contains("apple") && !(cfg!(target_os = "macos") && triple.contains("darwin")))
-    {
+    let triple = rust_triple(crate::targets::current());
+    if triple.contains("apple") && !(cfg!(target_os = "macos") && triple.contains("darwin")) {
         return Err(wrap(format!(
-            "Rust crates are not linked into programs for `{triple}` yet: this release links them for Linux, Windows, the BSDs and, on a Mac, macOS (chapter 15.4)"
+            "Rust crates are not linked into programs for `{triple}` yet: this release links them for Linux, Windows, the BSDs, WebAssembly and, on a Mac, macOS (chapter 15.4)"
         )));
     }
+    let wasm = crate::targets::wasm(triple);
 
     // The crates: the root project's entry wins over a dependency's; the
     // root project's `[rust] version` pins the toolchain.
@@ -819,7 +832,10 @@ pub fn add_bindings(unit: &mut Unit) -> Result<(), String> {
     let gen_dir = dir.join("gen");
     let offline = crate::OFFLINE.get().copied().unwrap_or(false);
     let cross = tc.cross(triple);
-    let c_env = target_c_env(triple).map_err(wrap)?;
+    let mut c_env = target_c_env(triple).map_err(wrap)?;
+    if wasm {
+        c_env.push(wasm_flags(triple));
+    }
     let cargo_cmd = |args: &[&str]| {
         let mut c = tc.cargo();
         c.args(args).current_dir(&bridge).env("CARGO_TARGET_DIR", &target_dir).env_remove("RUSTFLAGS");
@@ -888,14 +904,18 @@ pub fn add_bindings(unit: &mut Unit) -> Result<(), String> {
         // what they start on it, and serde, for Dovy's types.
         let serde = if used("serde") { "serde" } else { "serde_core" };
         let mut own = Vec::new();
-        for (option, name, feature) in [("-tokio", "tokio", "rt-multi-thread"), ("-serde", serde, "std")] {
+        let threads = if wasm { "rt" } else { "rt-multi-thread" };
+        for (option, name, feature) in [("-tokio", "tokio", threads), ("-serde", serde, "std")] {
             if used(name) {
                 let (key, line) = own_entry(&deps, name, feature);
                 own.push((option, crate_name(&key), line));
             }
         }
-        if !own.is_empty() {
-            let lines: String = own.iter().map(|o| o.2.as_str()).collect();
+        let mut lines: String = own.iter().map(|o| o.2.as_str()).collect();
+        if crate::targets::web(triple) && graph.contains("{\"name\":\"getrandom\",\"version\":\"0.2.") {
+            lines.push_str(OLD_RANDOM);
+        }
+        if !lines.is_empty() {
             write_if_changed(
                 &bridge.join("Cargo.toml"),
                 &format!("{manifest_text}\n[target.'cfg(all())'.dependencies]\n{lines}"),
@@ -977,8 +997,14 @@ pub fn add_bindings(unit: &mut Unit) -> Result<(), String> {
         if cross {
             c.args(["--target", triple]);
         }
+        if wasm {
+            c.args(["-Z", "build-std=std,panic_unwind"]).env("RUSTC_BOOTSTRAP", "1");
+        }
         let built = dir.join("bridge.ll");
         c.args(["--", "--print", "native-static-libs"]).arg(format!("--emit=llvm-ir={}", built.display()));
+        if wasm {
+            c.arg(format!("--emit=obj={}", dir.join(OWN_OBJECT).display()));
+        }
         let mut out = c.output().map_err(|e| wrap(format!("cannot run cargo: {e}")))?;
         // A function whose call Rust refuses is left out, and listed with
         // those not bound: one of them never costs the whole crate. The
@@ -1013,10 +1039,17 @@ pub fn add_bindings(unit: &mut Unit) -> Result<(), String> {
             .lines()
             .find_map(|l| l.split_once("native-static-libs:").map(|(_, r)| r.trim().to_string()))
             .unwrap_or_default();
-        let native = native_libs(&native, &String::from_utf8_lossy(&out.stdout), triple);
+        // The prelinked object holds what Rust's library needs of C's.
+        let native = if wasm { "" } else { &native };
+        let native = native_libs(native, &String::from_utf8_lossy(&out.stdout), triple);
         let lib_dir = if cross { target_dir.join(triple).join("release") } else { target_dir.join("release") };
         let archive = if crate::targets::msvc(triple) { format!("{BRIDGE}.lib") } else { format!("lib{BRIDGE}.a") };
-        prelink(&lib_dir.join(archive), &object, triple, &code).map_err(wrap)?;
+        if wasm {
+            let std_dir = tc.std_dir(triple).unwrap_or_default();
+            prelink_wasm(&lib_dir.join(archive), &object, &std_dir, &gen_exe).map_err(wrap)?;
+        } else {
+            prelink(&lib_dir.join(archive), &object, triple, &code).map_err(wrap)?;
+        }
         write_if_changed(&libs_file, &native.join("\n"))?;
         // Rust carries the unwinder a static musl program links; a system
         // often has none of that name.
@@ -1245,6 +1278,46 @@ pub fn bind(module: &str, name: Option<&str>, out: Option<&Path>) -> Result<Stri
         "Wrote {} from the Rust module {module} ({left} not bound, listed at the end of the package)",
         package.display()
     ))
+}
+
+/// The target of Rust whose library fits `triple`'s programs: those for
+/// WASI are modules of its first version.
+fn rust_triple(triple: &str) -> &str {
+    if crate::targets::wasi(triple) { "wasm32-wasip1" } else { triple }
+}
+
+/// How Cargo compiles for WebAssembly: panics unwind, with the standard's
+/// exceptions, for which Rust's library is compiled too (the one Rust
+/// comes with ends the program instead), and in a page the crate
+/// `getrandom` asks the bridge.
+fn wasm_flags(triple: &str) -> (String, String) {
+    let mut flags = "-Cpanic=unwind -Cllvm-args=-wasm-use-legacy-eh=false".to_string();
+    if crate::targets::web(triple) {
+        flags.push_str(" --cfg getrandom_backend=\"custom\"");
+    }
+    (format!("CARGO_TARGET_{}_RUSTFLAGS", triple.replace('-', "_").to_uppercase()), flags)
+}
+
+/// What makes `getrandom` 0.2 ask the bridge; later versions are told by a
+/// flag of the compiler.
+const OLD_RANDOM: &str = "dovy-getrandom = { package = \"getrandom\", version = \"0.2\", features = [\"custom\"] }\n";
+
+/// The object of the bridge's own code, beside the library that holds it
+/// and all of Rust's.
+const OWN_OBJECT: &str = "bridge.o";
+
+/// As [`prelink`], for WebAssembly: the bridge's own code and what it needs
+/// of the crates, of Rust's library and, under WASI, of the C library Rust
+/// comes with. No tool of LLVM hides a function of such an object: the
+/// bridge generator does.
+fn prelink_wasm(archive: &Path, object: &Path, std_dir: &Path, generator: &Path) -> Result<(), String> {
+    let mut c = crate::toolchain::wasm_ld()?;
+    c.args(["-r", "--strip-debug"]).arg(object.with_file_name(OWN_OBJECT)).arg(archive);
+    // Under WASI, the C library and the unwinder Rust comes with.
+    let own = std_dir.join("self-contained");
+    c.args(["libunwind.a", "libc.a"].map(|n| own.join(n)).iter().filter(|p| p.is_file()));
+    run(c.arg("-o").arg(object), "linking the Rust bridge")?;
+    run(Command::new(generator).arg("-hide").arg(object), "hiding the Rust bridge's standard library").map(|_| ())
 }
 
 /// The C functions the bridge's code defines, `dovyrs_*`.

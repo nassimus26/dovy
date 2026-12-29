@@ -74,6 +74,7 @@ mod testrun;
 mod timings;
 mod toolchain;
 mod toolchains;
+mod turns;
 mod watchrun;
 mod web;
 

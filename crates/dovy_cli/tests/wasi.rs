@@ -63,7 +63,7 @@ fn run(dir: &Path, program: &Path, args: &[&str], input: Option<&Path>) -> Outpu
 }
 
 /// Programs of `tests/conformance/run`, one for each part of the runtime.
-const PROGRAMS: [&str; 28] = [
+const PROGRAMS: [&str; 23] = [
     "strings",
     "string_api",
     "sort_strings",
@@ -79,12 +79,6 @@ const PROGRAMS: [&str; 28] = [
     "json",
     "regex",
     "sort_radix",
-    // What waits, on the one stack.
-    "fibers",
-    "cancellation",
-    "task_failure",
-    "unawaited_failure",
-    "deadlock",
     "read_line",
     // Files.
     "fs_files",
@@ -94,6 +88,37 @@ const PROGRAMS: [&str; 28] = [
     "fs_rename_open",
     "fs_modified",
     "fs_stdin",
+];
+
+/// What waits: each task leaves the stack to the next, by the program that
+/// `turns.rs` rewrote.
+const TURNS: [&str; 26] = [
+    "lazy_let",
+    "test_clock",
+    "fibers",
+    "channels",
+    "cancellation",
+    "wait_cancel",
+    "locked",
+    "timeout_cancelled_from_outside",
+    "task_failure",
+    "task_turns",
+    "task_drop_moves",
+    "tasks_kept_done",
+    "unawaited_failure",
+    "deadlock",
+    "par_map_race",
+    "sync_concurrent_map_growth",
+    "context_plain_values",
+    "fiber_stacks",
+    "root_scope_ends",
+    "root_scope_ends_close",
+    "root_scope_ends_events",
+    "root_scope_ends_again",
+    "root_scope_held",
+    "shared_lock_turns",
+    "lazy_scope_ends",
+    "lazy_scope_ends_first",
 ];
 
 /// C code: its functions and what it calls back, structs by value and in
@@ -119,6 +144,21 @@ fn conformance_programs_run_under_wasi() {
     if ready(&dir) {
         check(&dir, &PROGRAMS);
     }
+}
+
+#[test]
+fn tasks_take_turns_under_wasi() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("wasi-turns");
+    if !ready(&dir) {
+        return;
+    }
+    check(&dir, &TURNS);
+    // Of a release too, whose functions are inlined.
+    let out = dir.join("released.wasm");
+    build(&root().join("tests/conformance/run/channels.dovy"), &out, &["--release"]).unwrap();
+    let o = run(&dir, &out, &[], None);
+    let want = std::fs::read_to_string(root().join("tests/conformance/run/channels.out")).unwrap();
+    assert_eq!(text(&o.stdout), want, "{}", text(&o.stderr));
 }
 
 #[test]
@@ -184,22 +224,4 @@ fn a_program_gets_what_its_host_gives() {
     let want = std::fs::read_to_string(root().join("tests/web/wasi_host.out")).unwrap();
     assert_eq!(text(&o.stdout), want, "{}", text(&o.stderr));
     assert_eq!(o.status.code(), Some(3), "{}", text(&o.stderr));
-}
-
-/// Two tasks that take turns need what WASI does not have; the wait says so.
-#[test]
-fn a_wait_wasi_cannot_make_says_so() {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("wasi-turns");
-    if !ready(&dir) {
-        return;
-    }
-    let source = dir.join("turns.dovy");
-    let program = "fun main() {\n    let c = Channel<Int>()\n    let t = async {\n        for i in 1..3 {\n            c.send(i)\n        }\n    }\n    \
-                   print(\"${c.receive()}\")\n    print(\"${c.receive()}\")\n    await t\n}\n";
-    std::fs::write(&source, program).unwrap();
-    let out = dir.join("turns.wasm");
-    build(&source, &out, &[]).unwrap();
-    let o = run(&dir, &out, &[], None);
-    assert_eq!(o.status.code(), Some(70), "{}", text(&o.stdout));
-    assert!(text(&o.stderr).contains("tasks that take turns waiting for each other"), "{}", text(&o.stderr));
 }

@@ -43,10 +43,22 @@ const WEB_RUNTIME: List<String> = [
     "dovy_web_end",
 ]
 
+fun holdsText(bytes: Bytes, text: String): Bool {
+    let wanted = text.bytes()
+    var at = 0
+    while true {
+        at = bytes.indexOf(wanted[0], at) ?? return false
+        if bytes.drop(at).startsWith(wanted) {
+            return true
+        }
+        at += 1
+    }
+}
+
 // LLVM's linker for WebAssembly and the arguments it starts with:
 // `wasm-ld`, which Homebrew keeps out of `PATH` (`lld@22`), or the copy
 // that comes with a Rust toolchain (`wasm_ld`).
-fun wasmLinker(triple: String): Result<List<String>, String> {
+internal fun wasmLinker(triple: String): Result<List<String>, String> {
     let given = os.env("DOVY_WASM_LD")
     if given != null {
         return Ok([given])
@@ -105,6 +117,22 @@ pub fun linkWasm(program: Program, name: String, js: JsModules, objects: List<St
     if release {
         args.addAll(["-O2", "--strip-all"])
     }
+    // A program with tasks is rewritten, so that they can wait for each
+    // other.
+    var tasks = false
+    if wasi {
+        for o in objects {
+            let made = fs.readBytes(o).ok()
+            if made != null and holdsText(made, "dovy_rt_fiber_start") {
+                tasks = true
+            }
+        }
+    }
+    if tasks {
+        for f in turnsExports() {
+            args.add("--export=$f")
+        }
+    }
     args.addAll(objects)
     // C's library is there for what a program declares with `@Foreign` too.
     if not libs.isEmpty or wasi and not program.foreigns.isEmpty and (
@@ -123,8 +151,19 @@ pub fun linkWasm(program: Program, name: String, js: JsModules, objects: List<St
     if not out.success {
         return Err("linking failed\n  command: ${args.join(" ")}\n${out.stderr}")
     }
+    if tasks {
+        let made = fs.readBytes(output).mapErr { "cannot read $output: ${it.message}" }?
+        let new = rewriteTurns(made.toList())?
+        fs.writeBytes(output, Bytes.of(new)).mapErr { "cannot write $output: ${it.message}" }?
+    }
     if wasi {
         return Ok(())
+    }
+    // Rust code compiled for `wasm-bindgen` imports from this module.
+    let made = fs.readBytes(output).ok()
+    if made != null and libs.count > 0 and holdsText(made, "__wbindgen_placeholder__") {
+        let _ = fs.remove(output)
+        return Err("a Rust crate of this program calls JavaScript through `wasm-bindgen` (`js-sys`, `web-sys`), which Dovy's page does not have: call the page from Dovy (`import js`, the packages `browser` and `dom`) and give the crate what it needs, or turn off the feature of the crate that does this")
     }
     let base = webBase(output)
     let file = jsText(partsOf(base).last ?? name)

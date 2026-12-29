@@ -14,7 +14,8 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-const PROGRAMS: [&str; 7] = ["strings", "maps", "floats", "traits", "json", "fibers", "fs_files"];
+const PROGRAMS: [&str; 9] =
+    ["strings", "maps", "floats", "traits", "json", "fibers", "task_turns", "channels", "fs_files"];
 
 /// With C code, which needs wasi-libc.
 const C: [&str; 4] = ["c_structs", "c_pointers", "c_variadic", "c_callbacks"];

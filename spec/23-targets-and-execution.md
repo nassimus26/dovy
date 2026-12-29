@@ -123,7 +123,7 @@ WebAssembly is a first-class target, not a port. *(Locked)* No language feature 
 | Code generation | LLVM's WebAssembly backend. Cranelift does not emit WebAssembly, so dev builds for this target also use LLVM, without optimization |
 | Memory | Linear memory with Dovy's own allocator and reference counting. Value types stay flat. The WebAssembly garbage-collection extension is not used |
 | Integers | `Int` remains 64-bit. An address is 32-bit for the engine and for C, but a stored reference, a string and a list keep the layout of the 64-bit targets, 8 bytes a reference, so that a program is lowered once and shares its hashes, tables and inline strings with them |
-| Fibers | Fiber progress must follow chapter 11 on every conforming engine. **Current deviation (25.10).** Where the engine provides stack switching, the runtime uses it. Elsewhere a fiber that has to wait runs the tasks that have not started on its own stack until what it waits for is there, so tasks that take turns waiting for each other fail with a message that says so, and a task that never ends keeps the one below it from going on; transforming the functions that can park into state machines ([Q22](decisions.md#q22)) is not done |
+| Fibers | Fiber progress must follow chapter 11 on every conforming engine. In a page, the runtime uses the engine's stack switching. Under WASI, `dovy` rewrites the linked program of one that has tasks: a function that may wait can leave the stack, its locals kept in the fiber's memory, and go on from there later ([Q22](decisions.md#q22)). **Current deviation (25.10).** In an engine for pages without stack switching, and for a wait inside a function that C or Rust called, a fiber runs the tasks that have not started on its own stack until what it waits for is there: tasks that take turns waiting for each other fail there with a message that says so |
 | Parallelism | One thread by default: fibers interleave but do not run in parallel. With the threads extension, carrier threads map to workers |
 | Blocking calls | `fetch`, timers and other asynchronous host APIs park the fiber, so Dovy code stays in direct style with no callbacks and no `await` on promises |
 | Failures | Unwind with the exception-handling extension where available, otherwise by explicit return paths |
@@ -237,12 +237,12 @@ A program that uses them on another target than `wasm32-web` fails at the first 
 
 - `dovy build --target wasm32-wasi app.dovy` writes `app.wasm`, a module of WASI preview 1 that starts at `_start`: `wasmtime run --dir=. app.wasm`, or any host of preview 1. A component is not written yet.
 - A program has its arguments, the environment, the standard streams, the clocks, random numbers and `fs`, on the directories its host opens. A failure prints its message and ends with status 70.
-- There is one stack, so tasks run as the table above says for an engine without stack switching. `sleep` waits in the host.
+- Tasks, channels, locks, `sleep`, timeouts and cancellation work on any host, with nothing asked of the engine: each fiber leaves the stack to the next where it waits ("Fibers" in the table above). A program with tasks is larger for it, by about the size of its functions that may wait; one without is as it was. A task has a stack of 256 KB, and `main` one of 8 MB; a call that goes too deep ends the program with a message. When every fiber sleeps, the program waits in the host.
 - C code works as for `wasm32-web`, and a function of C's library can be declared with `@Foreign` alone. C opens the files its host allows.
 - C code for WebAssembly needs wasi-libc: `apt install wasi-libc` on Debian and Ubuntu, or the `sysroot` of wasi-sdk, in `~/.dovy/toolchains/wasm32-wasi/sysroot` or where `DOVY_SYSROOT_WASM32_WASI` says. A program with no C needs none.
 - `dovy test --target wasm32-wasi` runs the tests with `wasmtime` or `wasmer` when one is installed.
 - Built from source, `dovy` carries the runtime when `DOVY_RUNTIME_TARGETS` lists `wasm32-wasip2`.
-- Not yet: components and `import wit`, tasks that take turns, sockets and HTTP, `crypto`. File permissions are not in preview 1.
+- Not yet: components and `import wit`, sockets and HTTP, `crypto`. File permissions are not in preview 1.
 
 ### Hosting WebAssembly from Dovy
 

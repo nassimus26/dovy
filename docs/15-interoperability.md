@@ -619,6 +619,19 @@ Rust does not have to be installed. `[rust] version = "1.100"` asks for a releas
 
 `dovy build --target linux-x64-musl` builds the crates for that target too, and gives the C compiler of the target to the build scripts that compile C.
 
+### In WebAssembly
+
+The same `import rust` works with `--target wasm32-web` and `--target wasm32-wasi`, panics included: they fail the calling fiber, and the program goes on. The first build of a project takes about 20 seconds more, because Rust's own standard library is compiled with the crates.
+
+| | In a page (`wasm32-web`) | Under WASI (`wasm32-wasi`) |
+| --- | --- | --- |
+| Files, clock, environment of Rust's `std` | None: they give an error or panic | Yes |
+| Random numbers (`rand`, `uuid`) | Yes; `uuid` needs its feature `rng-getrandom` | Yes |
+| `async fn`, Tokio | Runs to its end in the call; no timers | Runs to its end in the call, with timers |
+| Threads of Rust | None | None |
+
+For the time in a page, call Dovy's own `Instant.now()` and pass it to the crate. A crate that calls the page itself, through `web-sys` or `js-sys`, cannot be linked; use [`import js`](#calling-javascript) or the package `dom` for that.
+
 ### Rust dependencies
 
 ```toml
