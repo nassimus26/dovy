@@ -122,7 +122,7 @@
           <h2><span class="p-grad">Dovy-DB</span></h2>
           <p class="tagline">Every data model, one transaction, any number of nodes.</p>
           <p class="pitch">A transactional database that is relational, document, key-value, vector, geospatial, graph and time series at once, on one node, embedded in your program, or across a self-balancing cluster. Existing PostgreSQL drivers and tools connect to it as they are.</p>
-          <p class="pitch">For messages it works together with <a href="dovy-stream.html">Dovy-Stream</a>, a product of its own that Kafka clients connect to unchanged. Each works alone, and both are built on the same storage engine.</p>
+          <p class="pitch">It works together with <a href="dovy-stream.html">Dovy-Stream</a>, a message broker that Kafka clients connect to unchanged. Each is a product of its own that works alone, and both are built on the same storage engine.</p>
         </div>
         <dl class="facts">
           <div><dt>Status</dt><dd><div class="poc-meter"><span class="track"><i style="width:100%"></i></span>Done</div></dd></div>
@@ -141,7 +141,7 @@
       </div>
       <ul class="caps">
         <li class="done"><strong>Seven data models, mixed</strong><span>Row and column tables, documents, key-value, vectors (HNSW), geo, graphs and time series, joined in one SQL statement and one transaction.</span></li>
-        <li class="wip"><strong>Messages, with Dovy-Stream</strong><span>Messages as one more kind of data: topics created and filled from SQL, and one transaction over both products. This comes with a later version; it is not in 0.5.5.</span></li>
+        <li class="wip"><strong>Messages</strong><span>Messages as one more kind of data, kept and served by the database and read with SQL. Add Dovy-Stream when many services or Kafka clients read them, or when they must stay readable while the database is down. This comes with a later version; it is not in 0.5.5.</span></li>
         <li class="done"><strong>ACID transactions, on one node and across nodes</strong><span>One transaction can read and write tables, documents, key-value, vectors, geo, graphs and time series, and commits or rolls back as a whole. On one node: three isolation levels (serializable, repeatable read, read committed), PostgreSQL's row and table lock modes, <code>skip locked</code>, deadlock detection. On a cluster: every transaction is serializable, even when it spans ranges on many nodes (two-phase commit over Raft-replicated ranges).</span></li>
         <li class="done"><strong>Distributed by default</strong><span>Ranges replicated by Raft, multi-node ACID transactions (serializable), automatic splits and rebalancing as nodes join or are lost. No shard key.</span></li>
         <li class="done"><strong>Reactive</strong><span>Live SQL queries, live documents and aggregates, change feeds and <code>LISTEN</code>/<code>NOTIFY</code>, resumable from a commit token.</span></li>
