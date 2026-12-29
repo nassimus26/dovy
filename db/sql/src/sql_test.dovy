@@ -1392,3 +1392,22 @@ test "an update that keeps its key and index entry leaves them, and one that cha
     assert (s.checkIntegrity().ok() ?? ["failed"]) == []
     db.close()
 }
+
+test "negative whole numbers in a primary key and in indexes" {
+    let db = open("negative")
+    let s = Session(db)
+    let low = "-9223372036854775807"
+    ok(s, "create table t (id bigint primary key, v int unique)")
+    ok(s, "insert into t values (-1, -10), (1, 10), (0, 0), ($low, -20)")
+    assert code(s, "insert into t values (-1, 5)") == "23505"
+    assert code(s, "insert into t values (5, -10)") == "23505"
+    assert q(s, "select v from t where id = -1") == ["-10"]
+    assert q(s, "select id from t where v in (-20, 10) order by id") == [low, "1"]
+    ok(s, "create table u (a int)")
+    ok(s, "insert into u values (-5), (6), (-7)")
+    ok(s, "create index u_a on u (a)")
+    assert q(s, "select a from u where a = -5") == ["-5"]
+    assert q(s, "select a from u where a < 0 order by a") == ["-7", "-5"]
+    assert s.checkIntegrity().ok() == []
+    db.close()
+}

@@ -118,8 +118,8 @@ internal fun indexBytes(d: Datum): Bytes {
         }
         Datum.I(v) -> {
             out.add(u8(2))
-            // Flip the sign bit, so negative numbers sort first.
-            out.addBytes(beKey(v + (-9223372036854775807 - 1)))
+            // The sign bit is turned over, so negative numbers sort first.
+            out.addBytes(beKey(v ^ (-9223372036854775807 - 1)))
         }
         Datum.F(v) -> {
             out.add(u8(3))
