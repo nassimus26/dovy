@@ -199,7 +199,7 @@ Where         = "where" Ident ":" Bound { "," Ident ":" Bound } ;
 ConstDecl     = [ "static" ] "const" Ident [ ":" Type ] "=" Expr ;
 LetDecl       = ( "comptime" | "lazy" ) "let" Pattern [ ":" Type ] "=" Expr ;   (* top level: no plain `let` *)
 TestDecl      = "test" StringLit [ "for" Pattern "in" Expr ] Block ;
-BenchDecl     = "bench" StringLit Block ;</code></pre></div>
+BenchDecl     = "bench" StringLit ( Block | "{" LambdaParam { "," LambdaParam } "-&gt;" { Statement } "}" ) ;</code></pre></div>
 <p>Type parameters always follow the function's name, in an extension function too: <code>fun max&lt;T: Ord&gt;(...)</code>, <code>fun List&lt;T&gt;.second&lt;T&gt;()</code>.</p>
 <h2 id="224-type-expressions">22.4 Type expressions</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>ebnf</em></div><pre><code class="ebnf">Type          = TypeAtom { "?" } ;

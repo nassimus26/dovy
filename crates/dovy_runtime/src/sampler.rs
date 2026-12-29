@@ -354,7 +354,8 @@ pub(crate) fn request(line: &[u8], out: &mut Text) {
         (b"cpu", b"read") => recording(out),
         (b"flight", _) => crate::flight::read(out),
         (what @ (b"waits" | b"memory"), action) => {
-            crate::watch::request(what == b"memory", action, words.next().and_then(number), out)
+            let numbers = [words.next().and_then(number), words.next().and_then(number)];
+            crate::watch::request(what == b"memory", action, numbers, out)
         }
         _ => out.push(b"?"),
     }

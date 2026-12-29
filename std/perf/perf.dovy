@@ -58,6 +58,9 @@ pub value Costs(
             fibersStarted - earlier.fibersStarted,
             fibersFinished - earlier.fibersFinished,
         )
+
+    // These costs and `more` together.
+    internal fun plus(more: Costs): Costs = since(Costs().since(more))
 }
 
 // What the program has cost so far; with `collect`, after a run of the
@@ -238,6 +241,49 @@ pub fun measure<T>(label: String = "", runs: Int = 100, warmup: Int = 10, body: 
     return measured(label, runs, nanos, minus(costsNow(false).since(before), o))
 }
 
+// Does `cleanup` when it is closed, also when what was measured failed.
+internal class Closing(cleanup: () -> Unit) : Closeable {
+    fun close() {
+        cleanup()
+    }
+}
+
+// As `measure`, for a block that uses up or changes what it works on:
+// `setup` makes a new value for each run, `body` gets it, and `cleanup` puts
+// it away, also after a run that failed. Only `body` is timed and counted.
+//
+//     measureWith({ shuffled(1000) }) { xs -> xs.sorted() }
+//
+// What all the runs share needs none of it: it is made before the call, and
+// closed with `use`.
+pub fun measureWith<S, T>(
+    setup: () -> S,
+    cleanup: (S) -> Unit = { _ -> Unit },
+    label: String = "",
+    runs: Int = 100,
+    warmup: Int = 10,
+    body: (S) -> T,
+): Measurement {
+    var nanos: List<Int> = []
+    nanos.reserve(runs)
+    var costs = Costs()
+    for i in 0..<warmup + runs {
+        let state = setup()
+        use _ = Closing({ cleanup(state) })
+        let o = overhead(false)
+        let before = costsNow(false)
+        let start = __monotonicNanos()
+        body(state)
+        let time = __monotonicNanos() - start
+        let c = minus(costsNow(false).since(before), o)
+        if i >= warmup {
+            nanos.add(time)
+            costs = costs.plus(c)
+        }
+    }
+    return measured(label, runs, nanos, costs)
+}
+
 // Runs `body` for about `time`, after `warmup`, however short one run is:
 // what takes nanoseconds is timed in batches, so that reading the clock
 // does not weigh on it. Each of the `samples` times is a batch's, for one
@@ -369,16 +415,18 @@ pub fun assertNoAllocation<T>(body: () -> T): T = assertMaxAllocations(0, body)
 
 // Runs `body` and fails if it allocated more than `n` heap blocks.
 pub fun assertMaxAllocations<T>(n: Int, body: () -> T): T {
-    let o = overhead(false)
-    let before = costsNow(false)
-    let result = body()
-    let c = minus(costsNow(false).since(before), o)
-    if c.allocatedBlocks > n {
+    let c = counted(body, { c -> c.allocatedBlocks > n })
+    if c.tooMany {
         let most = if n == 0 { "none" } else { "at most $n" }
-        let blocks = if c.allocatedBlocks == 1 { "1 heap block" } else { "${c.allocatedBlocks} heap blocks" }
-        fail("expected $most, but the block allocated $blocks (${c.allocatedBytes} bytes)")
+        fail("expected $most, but the block allocated ${allocated(c.costs)}${c.sites}")
     }
-    return result
+    return c.result
+}
+
+// `3 heap blocks (96 bytes)`.
+internal fun allocated(c: Costs): String {
+    let blocks = if c.allocatedBlocks == 1 { "1 heap block" } else { "${c.allocatedBlocks} heap blocks" }
+    return "$blocks (${c.allocatedBytes} bytes)"
 }
 
 // What `body` left behind: blocks and bytes still alive once it returned

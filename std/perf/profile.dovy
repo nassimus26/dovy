@@ -1,0 +1,238 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Profiles of a block of a test (chapter 19.14), by the profilers that
+// `dovy profile` uses (20.9), which are part of every program:
+//
+//     let p = profile { repeat(500) { parse(text) } }
+//     assert p.share("json.Lexer") > 50.0
+//
+// They record the whole program, so a test that profiles runs nothing else
+// meanwhile. Linux and macOS have them; elsewhere, and in a program built
+// without the monitor (`[profile] monitor = false`), the block runs and
+// nothing is recorded: `canProfile()` says which.
+
+import fs
+import perf.recording
+import sync.Atomic
+import perf.recording.{Event, Recording, Share, flameGraph, grouped, parseMemory, parseRecording, parseWaits, shares, weighed}
+
+// The most allocations whose places a failed check may name.
+internal const MOST_SITES: Int = 100000
+
+// Sends a request to the profilers; whether they did it.
+internal fun ask(request: String): Bool = __fs(83, request, "").startsWith("ok")
+
+// Whether this program can profile itself.
+pub fun canProfile(): Bool = ask("cpu stop")
+
+// Where a program allocated: the place in the source, with how many heap
+// blocks and bytes were allocated there.
+pub value AllocationSite(pub place: String, pub blocks: Int, pub bytes: Int)
+
+// What one place waited for: a lock, a channel, a condition, a task or a
+// call to C; how many times, and how long together.
+pub value WaitSite(pub what: String, pub place: String, pub count: Int, pub time: Duration)
+
+// What the profilers recorded while a block ran.
+pub class Profile(cpu: Recording?, cpuText: String, memoryText: String, waitsText: String) {
+    // How many times the program was looked at.
+    pub get samples: Int = cpu?.kept ?? 0
+
+    // The part of the CPU time, in percent, that passed in functions named
+    // `name`, or whose name starts with it (`json.Lexer` for all of its
+    // methods), and in what they called.
+    pub fun share(name: String): f64 {
+        let r = cpu ?? return 0.0
+        var n = 0
+        for s in r.stacks {
+            if s.frames.any({ f -> f.name == name or f.name.startsWith("$name.") }) {
+                n += s.count
+            }
+        }
+        return 100.0 * f64(n) / f64(max(r.kept, 1))
+    }
+
+    // The functions that ran the most themselves, the first the hottest: in
+    // how many samples each was the innermost, and in how many it was at all.
+    pub fun hottest(most: Int = 10): List<Share> {
+        let r = cpu ?? return []
+        return shares(r, { it.name }).take(most)
+    }
+
+    // The places that allocated, those with the most bytes first (`memory`).
+    pub get allocations: List<AllocationSite> = sitesOf(memoryText)
+
+    // The places that waited, the longest first (`waits`).
+    pub get waits: List<WaitSite> {
+        var out: List<WaitSite> = []
+        for (key, count, nanos) in grouped(parseWaits(waitsText), { "${it.what}\t${it.site}" }) {
+            let parts = key.split("\t")
+            out.add(WaitSite(parts[0], parts[1], count, Duration(nanos)))
+        }
+        return out
+    }
+
+    // Writes what was recorded beside each other: `PATH.dovyrec`, which
+    // `dovy profile report` reads, and `PATH.html`, its flame graph; those of
+    // the memory at `PATH.memory`, and of the waits at `PATH.waits`.
+    pub fun save(path: String): Result<Unit, any Error> {
+        let r = cpu
+        if r != null {
+            write(path, r, cpuText)?
+        }
+        if not memoryText.isEmpty {
+            write("$path.memory", weighed(parseMemory(memoryText).0), memoryText)?
+        }
+        if not waitsText.isEmpty {
+            write("$path.waits", weighed(parseWaits(waitsText)), waitsText)?
+        }
+        return Ok(Unit)
+    }
+
+    fun write(path: String, r: Recording, text: String): Result<Unit, any Error> {
+        recording.save("$path.dovyrec", text, max(r.hz, 1))?
+        fs.writeText("$path.html", flameGraph(r, path.split("/").last ?? path))?
+        return Ok(Unit)
+    }
+}
+
+// Runs `body` while the profilers record: with `cpu`, which code runs, looked
+// at `rate` times a second; with `memory`, where it allocates, all of it; with
+// `waits`, what it waits for.
+pub fun profile<T>(
+    cpu: Bool = true,
+    memory: Bool = false,
+    waits: Bool = false,
+    rate: Int = 997,
+    body: () -> T,
+): Profile {
+    let kinds = kindsOf(cpu, memory, waits)
+    // Stopped also when the block fails.
+    use _ = Closing({ stop(kinds) })
+    start(kinds, rate)
+    consume(body())
+    return taken(kinds, rate)
+}
+
+// Runs `body` while the profilers record, and saves the profile at `path`
+// (`Profile.save`), also when `body` fails; gives what `body` gives. The
+// tests marked `@Profile` run in it.
+pub fun profileTo<T>(
+    path: String,
+    cpu: Bool = true,
+    memory: Bool = false,
+    waits: Bool = false,
+    rate: Int = 997,
+    body: () -> T,
+): T {
+    let kinds = kindsOf(cpu, memory, waits)
+    use _ = Closing(
+        {
+            match taken(kinds, rate).save(path) {
+                Ok(_)  -> {}
+                Err(e) -> printError("cannot save the profile: ${e.message}")
+            }
+        },
+    )
+    start(kinds, rate)
+    return body()
+}
+
+// The recordings to make, by the names the profilers know.
+fun kindsOf(cpu: Bool, memory: Bool, waits: Bool): List<String> {
+    var out: List<String> = []
+    if waits {
+        out.add("waits")
+    }
+    if memory {
+        out.add("memory")
+    }
+    if cpu {
+        out.add("cpu")
+    }
+    return out
+}
+
+fun start(kinds: List<String>, rate: Int) {
+    for k in kinds {
+        _ = ask("$k start ${if k == "cpu" { rate } else { 1 }}")
+    }
+}
+
+fun stop(kinds: List<String>) {
+    for k in kinds.reversed() {
+        _ = ask("$k stop")
+    }
+}
+
+// Stops what `start` started: what was recorded.
+fun taken(kinds: List<String>, rate: Int): Profile {
+    stop(kinds)
+    let read = { k: String -> if kinds.contains(k) and canProfile() { __fs(83, "$k read", "") } else { "" } }
+    let cpu = read("cpu")
+    return Profile(parseRecording(cpu, rate).ok(), cpu, read("memory"), read("waits"))
+}
+
+// The places of a recording of the memory, without what this package itself
+// allocates.
+fun sitesOf(text: String, wanted: (Event) -> Bool = { _ -> true }): List<AllocationSite> {
+    let own = parseMemory(text).0.filter { e ->
+        not e.site.contains("(<std>/perf/") and not e.frames.any({ it.name == "costsNow" or it.name == "ask" }) and wanted(e)
+    }
+    return grouped(own, { it.site }).map { AllocationSite(it.0, it.1, it.2) }
+}
+
+// What a block gave and allocated; `sites` says where, a line for each place,
+// when it is too many.
+internal value Counted<T>(
+    internal result: T,
+    internal costs: Costs,
+    internal tooMany: Bool,
+    internal sites: String,
+)
+
+// Whether a check records: one at a time, as there is one recording.
+lazy let checking: Atomic<Bool> = Atomic(false)
+
+// Runs `body` and counts what it allocates. Where is recorded meanwhile, for
+// the message of a check that fails.
+internal fun counted<T>(body: () -> T, tooMany: (Costs) -> Bool): Counted<T> {
+    let first = not checking.swap(true)
+    use _ = Closing(
+        {
+            if first {
+                _ = ask("memory stop")
+                checking.store(false)
+            }
+        },
+    )
+    let recorded = first and ask("memory start 1 $MOST_SITES")
+    let o = overhead(false)
+    let before = costsNow(false)
+    let result = body()
+    let c = minus(costsNow(false).since(before), o)
+    let over = tooMany(c)
+    return Counted(result, c, over, if over and recorded { sitesText(c.allocatedBlocks) } else { "" })
+}
+
+// Where the block of a failed check allocated its `blocks`, a line for each
+// place.
+fun sitesText(blocks: Int): String {
+    _ = ask("memory stop")
+    // Other fibers allocate too: the block is under `counted`.
+    let sites = sitesOf(__fs(83, "memory read", ""), { e -> e.frames.any { it.name == "counted" or it.name.startsWith("counted<") } })
+    var found = 0
+    for s in sites {
+        found += s.blocks
+    }
+    // Another check ran at the same time.
+    if found > blocks {
+        return ""
+    }
+    var out = ""
+    for s in sites.take(5) {
+        out += "\n  ${s.blocks} ${if s.blocks == 1 { "block" } else { "blocks" }}, ${s.bytes} bytes: ${s.place}"
+    }
+    return if sites.count > 5 { "$out\n  and ${sites.count - 5} places more" } else { out }
+}

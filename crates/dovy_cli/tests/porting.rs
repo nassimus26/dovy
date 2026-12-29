@@ -462,3 +462,34 @@ fn the_python_analyses_find_the_facts_of_16_3() {
     assert!(text.contains("It raises `ValueError` (line 33), which the program catches"), "{text}");
     assert!(text.contains("It raises `KeyError` (line 46), which nothing catches"), "{text}");
 }
+
+/// `dovy migrate checks` (19.13): the checks of JUnit, AssertJ, Hamcrest and
+/// Truth become Dovy's, which pass against the same program in Dovy; what has
+/// no form is left as a comment, with its line.
+#[test]
+fn the_checks_of_java_tests_are_translated() {
+    let java = repo().join("tests/porting/java");
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("shop");
+    std::fs::create_dir_all(project.join("src")).unwrap();
+    std::fs::write(project.join("dovy.toml"), "[package]\nname = \"shop\"\nversion = \"0.1.0\"\n").unwrap();
+    std::fs::copy(java.join("shop.dovy"), project.join("src/main.dovy")).unwrap();
+    let dovy = |at: &Path, args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_dovy")).args(args).current_dir(at).output().unwrap();
+        let (text, errors) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        (out.status.success(), format!("{text}{errors}").replace("\r\n", "\n"))
+    };
+    let read = |p: &Path| std::fs::read_to_string(p).unwrap().replace("\r\n", "\n");
+    let tests = project.join("src/shop_test.dovy");
+    let (_, said) =
+        dovy(&java, &["migrate", "checks", "CartTest.java", "TruthTest.java", "--out", tests.to_str().unwrap()]);
+    assert_eq!(said, "48 of 48 checks translated; 0 other statements left in comments\n");
+    assert_eq!(read(&tests), read(&java.join("shop_test.dovy")));
+    let (passed, said) = dovy(&project, &["test"]);
+    assert!(passed && said.contains("6 passed, 0 failed"), "{said}");
+
+    let (_, said) = dovy(&java, &["migrate", "checks", "LeftTest.java", "OddTest.java"]);
+    let summary = "17 of 24 checks translated; 22 other statements left in comments\n";
+    assert_eq!(said, format!("{}{summary}", read(&java.join("left.expected"))));
+    assert!(!dovy(&java, &["migrate", "checks", "None.java"]).0);
+}

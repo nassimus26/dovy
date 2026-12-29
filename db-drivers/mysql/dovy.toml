@@ -15,3 +15,11 @@ license = "MIT OR Apache-2.0"
 # `datasource.migrate` applies the pending migrations.
 [dependencies]
 migrate = { path = "../migrate" }
+
+# `import py "pymysql"` and `import py "MySQLdb"` over this driver
+# (chapter 15.10).
+[provides]
+python = [
+    { package = "pymysql", facade = "compat" },
+    { package = "mysqlclient", module = "MySQLdb", facade = "compat" },
+]

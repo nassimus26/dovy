@@ -1657,6 +1657,10 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         let r = ret ?? ERROR
         let start = tree.starts[blk]
         let end = tree.ends[blk]
+        // A benchmark's parameters (19.14).
+        for p in def.params {
+            body.params.add(addLocal(p.name, p.ty, false, false))
+        }
         let inner = block(blk, DISCARD)
         if program.result < 0 {
             return

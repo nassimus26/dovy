@@ -1,0 +1,85 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Profiles of a block, and where the block of a failed check allocated
+// (19.14). Where no program can record itself, only the block runs.
+
+import fs
+import os
+import perf.{assertMaxAllocations, assertNoAllocation, canProfile, profile, profileTo}
+
+class Point(pub x: Int, pub y: Int)
+
+fun points(n: Int): List<Point> {
+    var out: List<Point> = []
+    for i in 0..<n {
+        out.add(Point(i, i))
+    }
+    return out
+}
+
+fun spin(n: Int): Int {
+    var x = 1
+    for i in 0..<n {
+        x = (x * 31 + i) % 1000003
+    }
+    return x
+}
+
+fun failure(body: () -> Unit): String = match catchFailure(body) {
+    Ok(_)  -> "none"
+    Err(f) -> f.message
+}
+
+fun main() {
+    let can = canProfile()
+
+    // The message counts the blocks, and names the place that made them all.
+    let one = failure { assertMaxAllocations(3) { points(5) } }
+    print(one.lines()[0].split(" (")[0])
+    print(
+        "the place: ${not can or one.contains("\n  7 blocks, ") and one.contains(" bytes: points (")}",
+    )
+    print("no more: ${not can or one.lines().count == 2}")
+    // A check that failed leaves nothing on: the next one is as exact.
+    let two = failure { assertNoAllocation { Point(1, 2) } }
+    print(two.lines()[0].split(" (")[0])
+    print("the place: ${not can or two.contains("\n  1 block, ")}")
+
+    // Time, memory and waits of a block.
+    let c = Channel<Int>(1)
+    var got = 0
+    let p = profile(memory = true, waits = true) {
+        while got < 3 {
+            got += 1
+            let sent = got
+            let t = async {
+                sleep(5ms)
+                c.send(sent)
+            }
+            assert c.receive() == sent
+            await t
+        }
+        assert spin(60_000_000) >= 0
+        assert points(1000).count == 1000
+    }
+    print("ran: $got")
+    print("looked at: ${not can or p.samples > 0}")
+    print("in spin: ${not can or p.share("spin") > 50.0}, elsewhere: ${p.share("points.nothing")}")
+    print("hottest: ${not can or p.hottest(1).count == 1}")
+    print("points: ${not can or p.allocations.any { it.place.startsWith("points (") and it.blocks >= 1000 }}")
+    print("channel: ${not can or p.waits.any { it.what == "channel" and it.time >= 10ms }}")
+
+    // Written also when the block fails, and what the block gives is given.
+    let dir = fs.join(os.env("TEMP") ?? os.env("TMPDIR") ?? "/tmp", "dovy-perf-profile-${__monotonicNanos()}")
+    _ = fs.createDir(dir)
+    print(profileTo(fs.join(dir, "one")) { spin(3) > 0 })
+    let failed = failure { profileTo(fs.join(dir, "two"), memory = true) { assert points(2).isEmpty } }
+    print("failed: ${failed.startsWith("assertion failed")}")
+    var there = true
+    for name in ["one.dovyrec", "one.html", "two.dovyrec", "two.html", "two.memory.dovyrec", "two.memory.html"] {
+        there = there and fs.exists(fs.join(dir, name))
+    }
+    print("files: ${not can or there}")
+    _ = fs.removeAll(dir)
+}

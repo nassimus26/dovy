@@ -221,7 +221,7 @@ To publish a package: `dovy release 1.0.0 --push` tags and pushes the version, t
 | `dovy sign` / `dovy verify` | Signs a build with ML-DSA-65 and Ed25519, and checks the signature |
 | `dovy db` | Database migrations, and the SQL of repositories |
 | `dovy cluster` | What a build lets other nodes call; compares two builds before a rolling upgrade |
-| `dovy migrate` | Moves code from another language (Python today) |
+| `dovy migrate` | Moves code from another language (Python today), and the checks of Java tests: `dovy migrate checks CartTest.java --out src/cart_test.dovy` |
 
 ## Editors
 

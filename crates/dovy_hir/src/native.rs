@@ -11,7 +11,8 @@
 //! `<package>=only` and `<package>=false`, `*` standing for every package.
 //! `native = "slugs"`, a dependency whose `[provides]` names the package,
 //! is `<package>=slugs:<module>:<facade>`, the facade as the project
-//! imports it.
+//! imports it. `native = "tensor"` on `numpy`, a package of `ASKED`, is
+//! `numpy=tensor`.
 
 /// A Python package Dovy replaces: its name on PyPI, the module it is
 /// imported as, the library that replaces it, and the facade.
@@ -63,6 +64,21 @@ pub const NATIVE: &[Native<'static>] = &[
     Native { package: "base64", module: "base64", library: "Bytes", facade: "encoding.compat.base64", provided: false },
 ];
 
+/// The packages of Python that a library of Dovy's own replaces only when
+/// the project says so, `numpy = { native = "tensor" }`: a program that
+/// uses more of them than the facade has would change where its values
+/// live.
+const ASKED: &[Native<'static>] = &[
+    Native { package: "numpy", module: "numpy", library: "tensor", facade: "tensor.compat.numpy", provided: false },
+    Native { package: "torch", module: "torch", library: "ml", facade: "ml.compat.torch", provided: false },
+];
+
+/// The library that replaces the package `name` of PyPI, given normalized,
+/// when it is asked for.
+pub fn offered(name: &str) -> Option<&'static str> {
+    ASKED.iter().find(|n| n.package == name).map(|n| n.library)
+}
+
 /// Dovy's typed bindings of Python packages (15.3): the package, the module
 /// that `import py` names, and the binding, which calls that module. A
 /// module inside it (`numpy.linalg`) is not the binding's.
@@ -108,7 +124,8 @@ pub fn of_package<'a>(name: &str, choices: &'a [String]) -> Option<Native<'a>> {
     all(choices).find(|n| n.package == name)
 }
 
-/// What the project's dependencies provide, by its choice, then Dovy's own.
+/// What the project's dependencies provide, by its choice, what it asks
+/// for of `ASKED`, then what replaces a package by itself.
 fn all(choices: &[String]) -> impl Iterator<Item = Native<'_>> {
     let provided = choices.iter().filter_map(|c| {
         let (package, how) = c.split_once('=')?;
@@ -116,12 +133,17 @@ fn all(choices: &[String]) -> impl Iterator<Item = Native<'_>> {
         let (library, module, facade) = (parts.next()?, parts.next()?, parts.next()?);
         Some(Native { package, module, library, facade, provided: true })
     });
-    provided.chain(NATIVE.iter().copied())
+    provided.chain(ASKED.iter().copied().filter(|n| asked(choices, n))).chain(NATIVE.iter().copied())
+}
+
+/// Whether the project names the library of `n` for its package.
+fn asked(choices: &[String], n: &Native) -> bool {
+    choices.iter().any(|c| c.split_once('=') == Some((n.package, n.library)))
 }
 
 /// Whether a project keeps `n`'s Python package everywhere.
 pub fn kept(choices: &[String], n: &Native) -> bool {
-    !n.provided && said(choices, n, "only").is_none() && said(choices, n, "false").is_some()
+    !n.provided && !asked(choices, n) && said(choices, n, "only").is_none() && said(choices, n, "false").is_some()
 }
 
 /// Whether a project refuses `n`'s Python package.
@@ -161,7 +183,7 @@ pub fn declared(text: &str) -> Vec<&str> {
             if kind == "shared" {
                 kind = words.next()?;
             }
-            if !["fun", "class", "value", "enum", "trait", "const"].contains(&kind) {
+            if !["fun", "class", "value", "enum", "trait", "const", "type"].contains(&kind) {
                 return None;
             }
             let name = words.next()?;
@@ -252,6 +274,12 @@ mod tests {
         assert_eq!((slugs.library, slugs.facade), ("slugs", "slugs.compat"));
         assert_eq!(of_package("python-slugify", &mine), Some(slugs));
         assert!(!kept(&mine, &slugs) && kept(&mine, &NATIVE[0]));
+        // Only when it is asked for, whatever `prefer-native` says.
+        assert!(of_module("numpy", &[]).is_none());
+        let mine = ["*=false".to_string(), "numpy=tensor".to_string()];
+        let numpy = of_module("numpy.linalg", &mine).unwrap();
+        assert_eq!((numpy.library, numpy.facade), ("tensor", "tensor.compat.numpy"));
+        assert!(!kept(&mine, &numpy) && of_module("torch", &mine).is_none());
         let says = |c: &[&str]| {
             let c: Vec<String> = c.iter().map(|s| s.to_string()).collect();
             (kept(&c, &NATIVE[0]), only(&c, &NATIVE[0]))

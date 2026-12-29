@@ -1,0 +1,103 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The Dovy side of the Avro exchange of `serialization_reference.rs`:
+// `schema` prints the schema of `Everything`, its canonical form and its
+// fingerprint; `echo` reads data written by Apache's own library, one a line
+// in hexadecimal, and writes each again; `resolve` reads data written under
+// another schema, given on the first line; `any` does what `echo` does under
+// a schema given on the first line, with no type.
+
+import avro
+enum Colour { Red, Green, Blue }
+enum Shape {
+    Dot
+    Circle(radius: f64)
+    Box(width: i32, height: i32, colour: Colour)
+}
+value Point(x: f64, y: f32)
+value Pair<A, B>(first: A, second: B)
+value Tree(name: String, children: List<Tree>)
+@Derive(Avro)
+value Everything(
+    big: Int,
+    wide: u32,
+    small: i32,
+    short: u16,
+    tiny: i8,
+    yes: Bool,
+    @Name("some_text") text: String,
+    data: Bytes,
+    real: f64,
+    half: f32,
+    at: Point,
+    shape: Shape,
+    colour: Colour,
+    ints: List<Int>,
+    reals: List<f64>,
+    flags: List<Bool>,
+    texts: List<String>,
+    points: List<Point>,
+    shapes: List<Shape>,
+    colours: List<Colour>,
+    counts: Map<String, Int>,
+    places: Map<String, Point>,
+    nested: List<List<i32>>,
+    maybeInt: Int?,
+    maybeText: String?,
+    maybePoint: Point?,
+    maybeColour: Colour?,
+    tree: Tree,
+    pair: Pair<Int, String>,
+    pairs: List<Pair<Colour, List<Bool>?>>,
+)
+
+// What a newer program reads of the data of an older one: fields in another
+// order, numbers that grew, a field that is gone and two that are new.
+@Derive(Avro)
+value Newer(name: String, count: Int, ratio: f64, note: String?, tags: List<Int>, at: Point, colour: Colour?)
+
+fun bytesOf(line: String): Bytes = Bytes.fromHex(line) ?? Bytes([])
+
+fun main() {
+    match readLine() ?? "" {
+        "schema" -> {
+            let s = avro.schemaOf<Everything>()
+            print(s.json())
+            print(s.canonical())
+            print(s.fingerprint())
+            print(avro.schemaOf<Newer>().json())
+        }
+        "resolve" -> {
+            let writer = avro.parseSchema(readLine() ?? "").orFail("the writer's schema")
+            while true {
+                let line = readLine() ?? return
+                match avro.decodeAs<Newer>(bytesOf(line), writer) {
+                    Ok(x)  -> print(avro.encode(x).hex())
+                    Err(e) -> print("error: ${e.message}")
+                }
+            }
+        }
+        "any" -> {
+            let schema = avro.parseSchema(readLine() ?? "").orFail("the schema")
+            print(schema.canonical())
+            print(schema.fingerprint())
+            while true {
+                let line = readLine() ?? return
+                match avro.decodeValue(schema, bytesOf(line)) {
+                    Ok(x)  -> print(avro.encodeValue(schema, x).orFail("written again").hex())
+                    Err(e) -> print("error: ${e.message}")
+                }
+            }
+        }
+        else -> {
+            while true {
+                let line = readLine() ?? return
+                match avro.decode<Everything>(bytesOf(line)) {
+                    Ok(x)  -> print(avro.encode(x).hex())
+                    Err(e) -> print("error: ${e.message}")
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,402 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What Python's database modules have in common (its DB-API, PEP 249), over
+// a `sql.Driver` (chapter 15.10): the facades of the drivers, `psycopg`,
+// `pymysql` and `sqlite3`, give their `connect` with it. What Python raises
+// is the `Err` of a `Result`, a `DbError`. New code may as well use
+// `sql.Database`.
+//
+//     use conn = psycopg.connect("postgresql://localhost/shop")?
+//     let cur = conn.cursor()
+//     cur.execute("insert into items (name, price) values (%s, %s)", ("pen", 3))?
+//     conn.commit()?
+//     for row in conn.execute("select id, name from items", ())? {
+//         print("${row[0]} ${row.named<String>("name")?}")
+//     }
+
+import sql
+import sql.{DbError, DbErrorKind, Driver, Rows, SqlValue}
+
+// How a statement marks its parameters: `?` and `:name`, or `%s` and
+// `%(name)s`.
+pub enum ParamStyle {
+    QuestionMark
+    Format
+}
+
+// When a transaction begins without being asked for: before each statement,
+// before those that write rows (`sqlite3`), or never (`autocommit`).
+pub enum Implicit {
+    Always
+    Writes
+    Never
+}
+
+// A row: `row[0]` as it comes from the database, `value<Int>(0)` in a type of
+// Dovy, `named<Int>("id")` by the name of the column, and `to<User>()`, each
+// field from the column of its name.
+pub value Row(pub columns: List<String>, pub values: List<SqlValue>) {
+    pub get count: Int = values.count
+
+    pub fun get(i: Int): SqlValue = values[if i < 0 { values.count + i } else { i }]
+
+    pub fun value<T>(i: Int): Result<T, DbError> {
+        if i < 0 or i >= values.count {
+            return Err(
+                DbError(
+                    DbErrorKind.Mapping,
+                    "the row has ${values.count} columns, and no column $i",
+                ),
+            )
+        }
+        return sql.fromValue<T>(values[i], columns[i])
+    }
+
+    pub fun named<T>(name: String): Result<T, DbError> {
+        let i = Rows(columns, []).column(name) ?? return Err(
+            DbError(
+                DbErrorKind.Mapping,
+                "the row has no column `$name`; it has ${columns.join(", ")}",
+            ),
+        )
+        return sql.fromValue<T>(values[i], name)
+    }
+
+    pub fun to<T>(): Result<T, DbError> = sql.decodeRow<T>(Rows(columns, [values]), 0)
+
+    // As Python prints a tuple.
+    pub fun show(): String =
+        "(${values.map { it.show() }.join(", ")}${if values.count == 1 { "," } else { "" }})"
+}
+
+// A column of a result.
+pub value ColumnInfo(pub name: String)
+
+// A connection. What it runs is one transaction until `commit` or
+// `rollback`, unless `autocommit` is set; closed before a `commit`, it keeps
+// nothing of that transaction.
+pub class Connection(
+    pub driver: any Driver,
+    style: ParamStyle,
+    implicit: Implicit,
+    closing: () -> Unit,
+) : Closeable {
+    // Whether each statement is kept by itself, with no transaction.
+    pub var autocommit: Bool = implicit == Implicit.Never
+    var open = false
+    var alive = true
+
+    // Whether a transaction is open.
+    pub get inTransaction: Bool = open
+
+    pub fun cursor(): Cursor = Cursor(self)
+
+    // Runs a statement in a new cursor, which has its rows.
+    pub fun execute<P>(query: String, params: P): Result<Cursor, DbError> =
+        cursor().execute(query, params)
+
+    // Runs the statements of `script`, one after the other.
+    pub fun executescript(script: String): Result<Cursor, DbError> = cursor().executescript(script)
+
+    // Runs a statement once for each of `rows`.
+    pub fun executemany<P>(query: String, rows: List<P>): Result<Cursor, DbError> =
+        cursor().executemany(query, rows)
+
+    pub fun commit(): Result<Unit, DbError> = end("commit")
+
+    pub fun rollback(): Result<Unit, DbError> = end("rollback")
+
+    // Runs `body` and commits what it did, or undoes it when it gives an
+    // `Err`: what Python writes `with conn:`.
+    pub fun transaction<R>(body: () -> Result<R>): Result<R> {
+        let done = body()
+        if done.isOk() {
+            commit()?
+        } else {
+            rollback()?
+        }
+        return done
+    }
+
+    // Closes the connection; what was not committed is undone.
+    pub fun close() {
+        if alive {
+            _ = rollback()
+            alive = false
+            closing()
+        }
+    }
+
+    fun end(how: String): Result<Unit, DbError> {
+        usable()?
+        if open {
+            open = false
+            driver.execute(how, [])?
+        }
+        return Ok(Unit)
+    }
+
+    fun usable(): Result<Unit, DbError> =
+        if alive { Ok(Unit) } else { Err(DbError(DbErrorKind.Driver, "the connection is closed")) }
+
+    internal fun run(query: String, params: Params): Result<Ran, DbError> {
+        usable()?
+        let (text, given) = written(query, params, style)?
+        let words = sql.leadingWords(text, 2) { driver.dialect() }.map { it.lower() }
+        let first = words.getOrNull(0) ?? ""
+        let writes =
+            first == "insert" or first == "update" or first == "delete" or first == "replace"
+        let controls = ["begin", "start", "commit", "end", "rollback", "abort"].contains(first)
+        if not open and not autocommit and not controls and (
+            implicit != Implicit.Writes or writes
+        ) {
+            _ = driver.begin(Isolation.Default)?
+            open = true
+        }
+        let done = if sql.reads(text) or (writes and hasWord(text, "returning")) {
+            driver.query(text, given).map { rows -> Ran(
+                rows,
+                if implicit == Implicit.Writes { -1 } else { rows.count },
+                null,
+            ) }
+        } else {
+            driver.execute(text, given).map { e -> Ran(Rows([], []), e.rows, e.lastId) }
+        }
+        if controls and done.isOk() {
+            open = first == "begin" or first == "start" or (open and words.getOrNull(1) == "to")
+        } else if open and not driver.transactionOpen() {
+            open = false
+        }
+        return done
+    }
+}
+
+// What a statement gave: its rows, how many it changed, the key it made.
+internal value Ran(internal rows: Rows, internal changed: Int, internal lastId: Int?)
+
+// Runs statements and holds the rows of the last one.
+pub class Cursor(pub connection: Connection) : Iterable<Row>, Closeable {
+    var rows = Rows([], [])
+    var at = 0
+
+    // How many rows the last statement gave or changed; -1 before any, and
+    // in `sqlite3` for a `select`.
+    pub var rowcount: Int = -1
+
+    // The key the last `insert` made, where the database says it.
+    pub var lastrowid: Int? = null
+
+    // How many rows `fetchmany` gives when not told.
+    pub var arraysize: Int = 1
+
+    // The columns of the rows; null after a statement that gives none.
+    pub get description: List<ColumnInfo>? =
+        if rows.columns.isEmpty { null } else { rows.columns.map { ColumnInfo(it) } }
+
+    // `params` is a list, `[7]`, a tuple when the types differ, `(7, "pen")`,
+    // `()` for none, or, for named parameters, a map or a value with a field
+    // for each.
+    pub fun execute<P>(query: String, params: P): Result<Cursor, DbError> =
+        ran(query, paramsOf(params))
+
+    pub fun executemany<P>(query: String, rows: List<P>): Result<Cursor, DbError> {
+        var changed = 0
+        for r in rows {
+            ran(query, paramsOf(r))?
+            changed += max(rowcount, 0)
+        }
+        rowcount = changed
+        return Ok(self)
+    }
+
+    pub fun executescript(script: String): Result<Cursor, DbError> {
+        for text in sql.statements(script, connection.driver.dialect()) {
+            ran(text, Params())?
+        }
+        return Ok(self)
+    }
+
+    fun ran(query: String, params: Params): Result<Cursor, DbError> {
+        rows = Rows([], [])
+        at = 0
+        let done = connection.run(query, params)?
+        rows = done.rows
+        rowcount = done.changed
+        lastrowid = done.lastId ?? lastrowid
+        return Ok(self)
+    }
+
+    // The next row, or null after the last.
+    pub fun fetchone(): Row? {
+        if at >= rows.count {
+            return null
+        }
+        at += 1
+        return Row(rows.columns, rows.rows[at - 1])
+    }
+
+    // The next `size` rows, or those left.
+    pub fun fetchmany(size: Int? = null): List<Row> {
+        var out: List<Row> = []
+        for _ in 0..<max(size ?? arraysize, 0) {
+            out.add(fetchone() ?? break)
+        }
+        return out
+    }
+
+    // The rows left.
+    pub fun fetchall(): List<Row> = fetchmany(rows.count - at)
+
+    // The rows left, one after the other: `for row in cursor`.
+    pub fun iterator(): any Iterator<Row> = fetchall().iterator()
+
+    pub fun close() {
+        rows = Rows([], [])
+        at = 0
+    }
+}
+
+// The parameters of a statement: by position, or by name.
+internal value Params(internal values: List<SqlValue> = [], internal names: List<String> = [])
+
+internal fun paramsOf<P>(params: P): Params {
+    comptime if P.name == "Unit" {
+        return Params()
+    } else if P.name == "List" {
+        return Params(params.map { sql.toValue(it) })
+    } else if P.name == "Map" {
+        var names: List<String> = []
+        var values: List<SqlValue> = []
+        for (k, v) in params {
+            names.add(k)
+            values.add(sql.toValue(v))
+        }
+        return Params(values, names)
+    } else if P.kind == Tuple {
+        var values: List<SqlValue> = []
+        comptime for f in P.fields {
+            values.add(sql.toValue(params.get(f)))
+        }
+        return Params(values)
+    } else if P.kind == Value or P.kind == Class {
+        var names: List<String> = []
+        var values: List<SqlValue> = []
+        comptime for f in P.fields {
+            names.add(f.name)
+            values.add(sql.toValue(params.get(f)))
+        }
+        return Params(values, names)
+    } else {
+        compileError(
+            "the parameters of a statement are a list, `[7]`, a tuple, `(7, \"pen\")`, `()` for none, or a map or value for named ones, not one `${P.name}`",
+        )
+    }
+}
+
+// Whether `text` has the word `word`, in any case, outside quotes.
+fun hasWord(text: String, word: String): Bool {
+    for (i, part) in text.split("'").indexed() {
+        let words = part.lower().replace("\n", " ").split(" ")
+        if i % 2 == 0 and words.contains(word) {
+            return true
+        }
+    }
+    return false
+}
+
+// `query` with each parameter as `?`, the form of Dovy's drivers, and their
+// values in that order.
+internal fun written(query: String, params: Params, style: ParamStyle): Result<(String, List<SqlValue>), DbError> {
+    if params.values.isEmpty {
+        return Ok((query, []))
+    }
+    let chars = query.chars().toList()
+    let out = StringBuilder()
+    var values: List<SqlValue> = []
+    var next = 0
+    var quote: Char? = null
+    var i = 0
+    let named = { name: String ->
+        let k = params.names.indexOf(name) ?? -1
+        if k < 0 { null } else { params.values[k] }
+    }
+    while i < chars.count {
+        let c = chars[i]
+        let after = chars.getOrNull(i + 1)
+        if style == ParamStyle.Format and c == '%' {
+            if after == '%' {
+                out.append("%")
+                i += 2
+                continue
+            }
+            if after == 's' or after == 'b' or after == 't' {
+                if next >= params.values.count {
+                    return wrong("parameters: more in the statement than the ${params.values.count} given")
+                }
+                values.add(params.values[next])
+                next += 1
+                out.append("?")
+                i += 2
+                continue
+            }
+            if after == '(' {
+                var end = i + 2
+                while end < chars.count and chars[end] != ')' {
+                    end += 1
+                }
+                let name = nameOf(chars, i + 2, end)
+                values.add(named(name) ?? return wrong("no value is given for the parameter `$name`"))
+                out.append("?")
+                // The `s` after `)`.
+                i = end + 2
+                continue
+            }
+            return wrong("a `%` in a statement with parameters is written `%%`")
+        }
+        let q = quote
+        if q != null {
+            if c == q {
+                quote = null
+            }
+        } else if c == '\'' or c == '"' {
+            quote = c
+        } else if c == '?' and style == ParamStyle.Format {
+            return wrong("the operator `?` cannot stand in a statement with parameters: call its function, such as `jsonb_exists`")
+        } else if c == '?' {
+            if next >= params.values.count or not params.names.isEmpty {
+                return wrong("parameters: more in the statement than the ${params.values.count} given")
+            }
+            values.add(params.values[next])
+            next += 1
+        } else if (c == ':' or c == '@' or c == '$') and style == ParamStyle.QuestionMark and after != null and isName(after) {
+            var end = i + 1
+            while end < chars.count and isName(chars[end]) {
+                end += 1
+            }
+            let name = nameOf(chars, i + 1, end)
+            values.add(named(name) ?? return wrong("no value is given for the parameter `$name`"))
+            out.append("?")
+            i = end
+            continue
+        }
+        out.append("$c")
+        i += 1
+    }
+    if params.names.isEmpty and next < params.values.count {
+        return wrong("parameters: $next in the statement, ${params.values.count} given")
+    }
+    return Ok((out.build(), values))
+}
+
+fun wrong(message: String): Result<(String, List<SqlValue>), DbError> = Err(DbError(DbErrorKind.Syntax, message))
+
+fun isName(c: Char): Bool = c.isAlphanumeric or c == '_'
+
+fun nameOf(chars: List<Char>, from: Int, until: Int): String {
+    let out = StringBuilder()
+    for i in from..<min(until, chars.count) {
+        out.append("${chars[i]}")
+    }
+    return out.build()
+}

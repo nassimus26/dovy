@@ -22,7 +22,7 @@ import fs
 import os
 import json
 import json.{JsonValue}
-import hir.{nativePackage, nativeKept, typedPackage}
+import hir.{nativeKept, nativeOffered, nativePackage, typedPackage}
 
 // Every target name, with the triple it builds for (targets.rs).
 internal const TARGET_NAMES: List<(String, String)> = [
@@ -164,6 +164,10 @@ internal fun pyReplaced(graph: Graph): Result<Bool, String> {
                 return Err("Python dependency `${d.name}`: `${d.native}` does not say that it replaces it, in [provides] of its dovy.toml")
             } else if own == null {
                 if d.native != "" {
+                    let library = nativeOffered(pyNormalize(d.name))
+                    if library != null {
+                        return Err("Python dependency `${d.name}`: `native = \"$library\"` is how Dovy's own library is asked for")
+                    }
                     return Err("Python dependency `${d.name}`: no library of Dovy's own replaces it yet")
                 }
                 all = false
@@ -199,16 +203,22 @@ internal fun nativeChoices(graph: Graph, i: Int): List<String> {
         }
     }
     for d in m.pythonDependencies {
+        var own = true
         for k in graph.packages[i].deps {
             if k.0 != d.native {
                 continue
             }
+            own = false
             for g in graph.packages[k.1].manifest.provides {
                 if g.package == pyNormalize(d.name) {
                     let facade = if g.facade == "" then k.0 else "${k.0}.${g.facade}"
                     out.add("${g.package}=${k.0}:${g.module}:$facade")
                 }
             }
+        }
+        // A library of Dovy's own that is chosen only when it is named.
+        if own and d.native != "" and nativeOffered(pyNormalize(d.name)) == d.native {
+            out.add("${pyNormalize(d.name)}=${d.native}")
         }
     }
     return out

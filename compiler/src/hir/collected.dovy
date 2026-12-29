@@ -2104,7 +2104,9 @@ pub class Collected(c: Collector) {
         var k = 0
         while k < c.pkgs.imports.count {
             let i = c.pkgs.imports[k]
-            if i.file == file and i.pkg == theirs and ((i.kind == IMPORT_NAME and i.name == name) or i.kind == IMPORT_STAR) {
+            // `import py "numpy"` bound to Dovy's own library (15.10) has the
+            // names Python gives the library's values.
+            if i.file == file and i.pkg == theirs and ((i.kind == IMPORT_NAME and i.name == name) or i.kind == IMPORT_STAR or (i.kind == IMPORT_PACKAGE and c.pkgs.facades["$file:${i.bind}"]?.pkg == theirs)) {
                 c.pkgs.markUsed(k)
                 return true
             }

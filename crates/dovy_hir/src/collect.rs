@@ -671,7 +671,8 @@ impl Cx {
     }
 
     /// Whether the extension `name` is seen from `file`: in its own
-    /// package as any declaration is; from another, once imported.
+    /// package as any declaration is; from another, once imported, by its
+    /// name or as part of a library that stands for a Python module.
     pub fn extension_visible(&self, e: &Extension, name: &str, file: usize) -> bool {
         let (own, theirs) = (self.pkgs.pkg_of(file), self.pkgs.pkg_of(e.file));
         if own == theirs {
@@ -688,7 +689,11 @@ impl Cx {
                 && match i.kind {
                     crate::packages::ImportKind::Name => i.name == name,
                     crate::packages::ImportKind::Star => true,
-                    crate::packages::ImportKind::Package => false,
+                    // `import py "numpy"` bound to Dovy's own library (15.10)
+                    // has the names Python gives the library's values.
+                    crate::packages::ImportKind::Package => {
+                        self.pkgs.facades.get(&(file, i.bind.clone())).is_some_and(|f| f.1 == theirs)
+                    }
                 }
         });
         if let Some(k) = found {
@@ -3750,10 +3755,15 @@ fn test_decl(cx: &mut Cx, file: usize, decl: &SyntaxNode, k: usize) {
     let err = cx.hir.dyn_(TraitRef { trait_: error, args: Vec::new() });
     let ret = cx.hir.tys.app(result, vec![Ty::Unit, err]);
     let name = crate::testing::test_fn_name(k);
+    let mut params = Vec::new();
+    for (name, _, ty) in crate::testing::bench_params(decl) {
+        let ty = ty.map_or(Ty::Error, |t| cx.resolve_type(file, &t, None));
+        params.push(Param { name, ty, default: None, inout: false, lazy: false, variadic: false });
+    }
     let def = FuncDef {
         name: name.clone(),
         kind: FuncKind::Free,
-        params: Vec::new(),
+        params,
         ret,
         body: None,
         span: Span { file, range: t.range },

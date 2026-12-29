@@ -129,7 +129,9 @@ const FILES: &[(&str, &str, &str)] = &[
     ("memory", "memory/size.dovy", include_str!("../../../std/memory/size.dovy")),
     ("runtime", "runtime/runtime.dovy", include_str!("../../../std/runtime/runtime.dovy")),
     ("perf", "perf/assertions.dovy", include_str!("../../../std/perf/assertions.dovy")),
+    ("perf", "perf/profile.dovy", include_str!("../../../std/perf/profile.dovy")),
     ("perf", "perf/perf.dovy", include_str!("../../../std/perf/perf.dovy")),
+    ("perf.recording", "perf/recording.dovy", include_str!("../../../std/perf/recording.dovy")),
     ("net.dns", "net/dns.dovy", include_str!("../../../std/net/dns.dovy")),
     ("net", "net/net.dovy", include_str!("../../../std/net/net.dovy")),
     ("objectstore", "objectstore/objectstore.dovy", include_str!("../../../std/objectstore/objectstore.dovy")),
@@ -319,6 +321,14 @@ const FILES: &[(&str, &str, &str)] = &[
         "security.settings",
         "security/settings/settings.dovy",
         include_str!("../../../std/security/settings/settings.dovy"),
+    ),
+    ("sql.compat.dbapi", "sql/compat/dbapi.dovy", include_str!("../../../std/sql/compat/dbapi.dovy")),
+    ("ml.compat.torch", "ml/compat/torch.dovy", include_str!("../../../std/ml/compat/torch.dovy")),
+    ("tensor.compat.numpy", "tensor/compat/numpy.dovy", include_str!("../../../std/tensor/compat/numpy.dovy")),
+    (
+        "tensor.compat.numpy",
+        "tensor/compat/numpy_linalg.dovy",
+        include_str!("../../../std/tensor/compat/numpy_linalg.dovy"),
     ),
     ("sql", "sql/sql.dovy", include_str!("../../../std/sql/sql.dovy")),
     ("sql", "sql/memory.dovy", include_str!("../../../std/sql/memory.dovy")),
@@ -520,6 +530,9 @@ pub fn add(unit: &mut Unit) {
                 .filter(|p| all.contains(first(p).as_str()) && !hides.is_some_and(|h| h.contains(&first(p))))
                 .filter_map(package_of),
         );
+    }
+    if unit.recorded {
+        queue.push("perf");
     }
     while let Some(p) = queue.pop() {
         if !wanted.insert(p) {
