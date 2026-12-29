@@ -18,7 +18,7 @@ The design follows the seven principles of the [design rules](../SPEC.md#design-
 | Consistency | Null checks, type tests, validation constraints, contracts, bounds checks and conversions are the same thing: a condition that must hold at a place, established by the same means |
 | Verifiability | `dovy check --facts` lists every condition, proved or checked, with the reason. A project can make an unproved condition an error |
 
-Most of this chapter is a design and is not built. Section [32.16](#3216-what-is-built) says exactly what each compiler does today; code blocks marked as designs do not compile yet.
+Section [32.16](#3216-what-is-built) says what each compiler does today; code blocks marked as designs do not compile yet.
 
 ## 32.1 Conditions
 
