@@ -731,16 +731,22 @@ func main() {
 }</code></pre></div>
 <p>The Go program's <code>go.mod</code> requires <code>example.com/mathlib</code> with a <code>replace</code> to the <code>go/mathlib</code> folder <code>dovy build</code> wrote. Calls may come from any goroutine; each runs on a fiber of Dovy's pool.</p>
 <h2 id="native-dovy-libraries-first">Native Dovy libraries first</h2>
-<p>Dovy rewrites in Dovy the libraries its users rely on most, and a program gets the rewrite without asking for it:</p>
+<p>Dovy rewrites in Dovy the libraries its users rely on most. A program gets most of them without asking, and the largest ones with a word in <code>dovy.toml</code>:</p>
 <div class="table"><table>
-<tr><th>You add</th><th>You get</th></tr>
-<tr><td><code>torch</code></td><td><code>tensor</code>, <code>ml</code> and <code>gpu</code></td></tr>
-<tr><td><code>numpy</code></td><td><code>tensor</code></td></tr>
-<tr><td><code>scikit-learn</code></td><td><code>learn</code></td></tr>
-<tr><td>psycopg, PyMySQL, the <code>postgres</code> crate</td><td>The <code>postgres</code> and <code>mysql</code> drivers</td></tr>
-<tr><td><code>requests</code>, <code>httpx</code>, <code>reqwest</code></td><td><code>http</code></td></tr>
-<tr><td><code>re</code>, Rust's <code>regex</code></td><td><code>regex</code></td></tr>
-<tr><td>H2, SQLite through <code>sql</code></td><td>Dovy-DB, embedded</td></tr>
+<tr><th>You import</th><th>You get</th><th>How</th></tr>
+<tr><td><code>sklearn</code></td><td><code>learn</code></td><td>By itself</td></tr>
+<tr><td><code>requests</code>, <code>httpx</code></td><td><code>http</code></td><td>By itself</td></tr>
+<tr><td><code>re</code>, <code>regex</code></td><td><code>Regex</code></td><td>By itself</td></tr>
+<tr><td><code>tomllib</code>, <code>hashlib</code>, <code>hmac</code>, <code>secrets</code>, <code>base64</code></td><td><code>toml</code>, <code>crypto</code>, <code>Bytes</code></td><td>By itself</td></tr>
+<tr><td><code>numpy</code></td><td><code>tensor</code></td><td><code>numpy = { native = "tensor" }</code></td></tr>
+<tr><td><code>torch</code></td><td><code>ml</code></td><td><code>torch = { native = "ml" }</code></td></tr>
+</table></div>
+<details class="deep"><summary>Read more</summary>
+<div class="table"><table>
+<tr><th>You import</th><th>You get</th><th>How</th></tr>
+<tr><td><code>psycopg</code>, <code>psycopg2</code></td><td>The <code>postgres</code> driver</td><td><code>psycopg = { native = "postgres" }</code></td></tr>
+<tr><td><code>pymysql</code>, <code>MySQLdb</code></td><td>The <code>mysql</code> driver</td><td><code>pymysql = { native = "mysql" }</code></td></tr>
+<tr><td><code>sqlite3</code></td><td>The <code>sqlite</code> driver</td><td><code>sqlite3 = { native = "sqlite" }</code></td></tr>
 </table></div>
 <p>scikit-learn is served this way. Import it as you would from Python:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import py "sklearn" as sk
@@ -754,7 +760,6 @@ fun main() {
     print(sk.r2_score(price, model.predict(size)))
 }</code></pre></div>
 <p><code>sk</code> is Dovy's own <code>learn</code> under scikit-learn's names, so this program is one executable with no Python beside it. Keyword parameters are camelCase (<code>max_iter</code> is <code>maxIter</code>), and functions work written either way.</p>
-<details class="deep"><summary>Read more</summary>
 <p>A name <code>learn</code> does not have goes to the Python package, and the compiler says so:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="out wrap">warning: Dovy's own `sklearn` has no `SVC`: it comes from the Python package</code></pre></div>
 <p>You decide how far this goes, for each package or for the whole project:</p>
@@ -814,8 +819,56 @@ fun main() {
     print(re.subWith("[a-z]+", "ab 12 cd") { it.group().upper() })
 }</code></pre></div>
 <p><code>match</code> is a keyword of Dovy, so <code>re.match</code> is <code>re.match_</code>, and <code>re.sub</code> given a function is <code>re.subWith</code>. A pattern with a back-reference (<code>\1</code> in the pattern itself) needs Python's <code>re</code>: in return, no pattern can take more than time linear in the text.</p>
-<p>The details are in <a href="../spec/15-interop.html#1510-native-dovy-libraries-first">15.10</a>.</p>
 </details>
+<h3 id="numpy-and-pytorch">NumPy and PyTorch</h3>
+<p>A program that uses all of NumPy or PyTorch keeps the Python package. One that uses the core of them can run without Python, when you say so:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="conf">[python-dependencies]
+numpy = { native = "tensor" }
+torch = { native = "ml" }</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">import py "numpy" as np
+
+fun main() {
+    let a = np.array([[4, 1], [1, 3]])
+    print(np.linalg.solve(a, np.array([1, 2])))     // Tensor[2]([0.09090909090909091, 0.6363636363636364])
+    print(a.T @ a[0])                               // Tensor[2]([17, 7])
+}</code></pre></div>
+<p>An array is a <code>Tensor&lt;f64&gt;</code>, with NumPy's members on it. PyTorch's tensors remember how they were made, so a training loop reads as it does in Python:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">import py "torch"
+import py "torch.nn" as nn
+import py "torch.nn.functional" as F
+import py "torch.optim" as optim
+
+fun main() {
+    let x = torch.tensor([[0, 0], [0, 1], [1, 0], [1, 1]])
+    let y = torch.tensor([[0], [1], [1], [0]])
+    let model = nn.Sequential(nn.Linear(2, 16), nn.Tanh(), nn.Linear(16, 1))
+    let optimizer = optim.Adam(model.parameters(), lr = 0.02)
+    for _ in 0..&lt;500 {
+        let loss = F.mse_loss(model.forward(x), y)
+        optimizer.zeroGrad()
+        loss.backward()
+        optimizer.step()
+    }
+    print(model.forward(x))
+}</code></pre></div>
+<p><code>model(x)</code> is written <code>model.forward(x)</code>, and members have Dovy's shape, <code>zeroGrad</code> for <code>zero_grad</code>. A seed gives the same run each time, with numbers other than Python's.</p>
+<h3 id="databases">Databases</h3>
+<p>The drivers have the names of Python's modules. Add the driver with <code>dovy add postgres</code>, then name it on the module's line:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="conf">[python-dependencies]
+psycopg = { native = "postgres" }</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">import py "psycopg"
+
+fun total(url: String): Result&lt;Int&gt; {
+    use conn = psycopg.connect(url)?
+    let cur = conn.cursor()
+    cur.execute("insert into orders (item, price) values (%s, %s)", ("pen", 3))?
+    conn.commit()?
+    let sum = conn.execute("select sum(price) from orders", ())?
+    let row = sum.fetchone() ?? return Ok(0)
+    return Ok(row.value&lt;Int&gt;(0)?)
+}</code></pre></div>
+<p>Each statement gives a <code>Result</code>, and takes its parameters every time, <code>()</code> when it has none.</p>
+<p>The details are in <a href="../spec/15-interop.html#1510-native-dovy-libraries-first">15.10</a>.</p>
 <h2 id="pitfalls">Pitfalls</h2>
 <ul>
 <li><strong><code>unsafe</code> stays small.</strong> Wrap each foreign call in a safe function that checks its inputs and turns error codes into <code>Result</code>s; keep <code>unsafe</code> out of application code, where review can find it with a search.</li>

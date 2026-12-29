@@ -169,6 +169,35 @@ fun testRequest(args: List<String>): Result<TestRequest, String> {
     return Ok(r)
 }
 
+// The options that a run of the same benchmarks elsewhere takes; null when
+// nothing is to run.
+fun benchArgs(args: TestRequest, request: BuildRequest): List<String>? {
+    if args.noRun {
+        return null
+    }
+    var out: List<String> = []
+    let filter = args.filter
+    if filter != null {
+        out.add(filter)
+    }
+    if not args.release {
+        out.add("--dev")
+    }
+    let forks = args.forks
+    if forks != null {
+        out.addAll(["--forks", "$forks"])
+    }
+    if request.offline {
+        out.add("--offline")
+    }
+    for (option, path) in [("--std", request.std), ("--prelude", request.prelude), ("--runtime", request.runtime)] {
+        if path != "" {
+            out.addAll([option, absolutePath(path)])
+        }
+    }
+    return out
+}
+
 // `dovyc bench` (19.11): the project's `bench` blocks, built in release
 // mode (`--dev` for a quick check) and run one after the other, so that
 // none measures another's work; each `measure` in them reports its times
@@ -505,7 +534,7 @@ fun runTests(args: TestRequest, dir: String): Result<Int, String> {
     let through = if args.noRun or not cross then [] else runnerProgram(unit)?
     let root = unit.root
     args.against.regress = args.against.regress ?? unit.benchRegress
-    let before = if args.bench { args.against.ready(root)? } else { null }
+    let before = if args.bench { args.against.ready(root, benchArgs(args, request))? } else { null }
     // The examples in the documentation of the project's own files are
     // tests too (18.6): one generated file for each file that has some,
     // with the name and the path of its source, so that a failure and an

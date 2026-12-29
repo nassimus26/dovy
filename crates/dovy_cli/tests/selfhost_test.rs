@@ -749,6 +749,28 @@ fn performance(sides: &Sides) {
     // `[bench] regress` of the manifest.
     let (want, got) = sides.command("bench", "perf_shop", &["--dev", "three", "--check"]);
     assert!(want.status.success() && got.status.success(), "{want:?}\n{got:?}");
+    // Since a commit, whose benchmarks run first.
+    for side in [&sides.rust, &sides.dovy] {
+        let at = side.join("perf_shop");
+        std::fs::write(at.join(".gitignore"), "target/\n").unwrap();
+        for args in [&["init", "-q"][..], &["add", "-A"], &["commit", "-q", "-m", "first"]] {
+            let git = Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"])
+                .args(args)
+                .current_dir(&at)
+                .status();
+            assert!(git.unwrap().success(), "git {args:?}");
+        }
+    }
+    let (want, got) = sides.command("bench", "perf_shop", &["--dev", "three", "--compare", "HEAD"]);
+    for out in [want, got] {
+        let (said, noted) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success() && said.contains("against `HEAD`"), "{said}{noted}");
+        assert!(noted.contains("Benchmarking HEAD (") && !said.contains("new"), "{said}{noted}");
+    }
+    for side in [&sides.rust, &sides.dovy] {
+        std::fs::remove_dir_all(side.join("perf_shop/.git")).unwrap();
+    }
 
     let report = sides.same("perf_shop", &[]);
     for expected in ["2 passed, 2 failed", "blocks, ", " bytes: labels (src/main.dovy:4)"] {

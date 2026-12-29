@@ -549,6 +549,7 @@ Save the results of a run and compare later ones with them:
 ```sh
 dovy bench --save baseline      # writes target/bench/baseline.tsv
 dovy bench --compare baseline   # shows what changed
+dovy bench --compare main       # runs the benchmarks of a Git branch first, then compares
 dovy bench --check              # fails when something got worse
 ```
 

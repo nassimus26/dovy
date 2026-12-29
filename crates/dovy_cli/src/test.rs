@@ -143,6 +143,22 @@ pub struct BenchArgs {
     pub against: crate::baseline::Against,
 }
 
+/// The options that a run of the same benchmarks elsewhere takes; none when
+/// nothing is to run.
+fn bench_args(args: &TestArgs, offline: bool) -> Option<Vec<String>> {
+    let mut out: Vec<String> = args.filter.iter().cloned().collect();
+    if !args.release {
+        out.push("--dev".into());
+    }
+    if let Some(n) = args.forks {
+        out.extend(["--forks".into(), n.to_string()]);
+    }
+    if offline {
+        out.push("--offline".into());
+    }
+    (!args.no_run).then_some(out)
+}
+
 /// `dovy bench` (19.11): the project's `bench` blocks, built in release
 /// mode and run one after the other, so that none measures another's work.
 /// Each `measure` in them reports its times and allocations, printed as a
@@ -408,7 +424,7 @@ fn run_in(args: &TestArgs, offline: bool, dir: Option<&Path>) -> Result<ExitCode
     let Some(root) = unit.root.clone() else { return Err("`dovy test` runs in a project".to_string().into()) };
     let mut against = args.against.clone();
     against.regress = against.regress.or(unit.bench_regress.clone());
-    let before = if args.bench { against.ready(&root)? } else { None };
+    let before = if args.bench { against.ready(&root, bench_args(args, offline).as_deref())? } else { None };
     // What runs the tests of another target, found before anything is built.
     crate::board::select(target, args.chip.as_deref(), &unit.board)?;
     let through = if args.no_run { Vec::new() } else { runner_program(&unit.runners)? };

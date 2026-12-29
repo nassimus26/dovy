@@ -221,7 +221,7 @@ assert list.isEmpty, "expected no warnings, got ${list.count}"</code></pre></div
 <div class="table"><table>
 <tr><th>Form</th><th>Checks</th></tr>
 <tr><td><code>assert cond</code></td><td>Any condition, with the values of its parts</td></tr>
-<tr><td><code>assertNear(a, b, tolerance)</code></td><td>Floats and tensors within a tolerance</td></tr>
+<tr><td><code>assertNear(a, b, tolerance)</code></td><td>Floats within a tolerance; for tensors, <code>assertThat(a).isCloseTo(b, within = tolerance)</code></td></tr>
 <tr><td><code>assertFails { ... }</code></td><td>That a block fails; returns the failure, so <code>assert assertFails { f() }.message.contains("range")</code></td></tr>
 <tr><td><code>assert r is Err(NotFound(_))</code></td><td>A specific error, with a pattern</td></tr>
 <tr><td><code>assertSnapshot(value)</code></td><td>Against a stored snapshot (19.10)</td></tr>
@@ -275,13 +275,8 @@ softly {
 </ul>
 </details>
 <details class="deep status"><summary>Implementation status</summary>
-<p><strong>Status:</strong> in progress, roadmap Phase 7 (fluent assertions).</p>
-<ul>
-<li><code>assert</code> with the values of its parts (both sides of a comparison of numbers, strings, characters, booleans and values such as a <code>Result</code> or a list; <code>run/assert_values.dovy</code>), the diffs, <code>assertFails</code> and <code>assertNear</code> for floats are done;</li>
-<li><code>assertSnapshot</code> (19.10) is done too;</li>
-<li><code>assertNear</code> for tensors is not yet.</li>
-</ul>
-<p>Done in both compilers, in the prelude's <code>assertions.dovy</code>:</p>
+<p><strong>Status:</strong> done (roadmap Phase 7, fluent assertions).</p>
+<p><code>assert</code> with the values of its parts (both sides of a comparison of numbers, strings, characters, booleans and values such as a <code>Result</code> or a list; <code>run/assert_values.dovy</code>), the diffs, <code>assertFails</code> and <code>assertNear</code> for floats are done; <code>assertSnapshot</code> (19.10) is done too. Done in both compilers, in the prelude's <code>assertions.dovy</code>:</p>
 <ul>
 <li><code>assertThat</code> and <code>Subject&lt;T&gt;</code>, its checks as extensions by type (<code>Eq</code> and <code>Ord</code> values, <code>Int</code>, <code>f64</code>, <code>Bool</code>, <code>String</code>, nullable values, <code>List</code>, <code>Map</code>, <code>Result</code>, and blocks: <code>assertThat { ... }</code> runs the block in <code>fails</code>, <code>failsWith</code> and <code>succeeds</code>), <code>extracting</code>, <code>filteredOn</code>, <code>first</code>, <code>element</code>, <code>allSatisfy</code>, <code>anySatisfy</code>, <code>noneSatisfy</code>, <code>satisfies</code>, <code>matches</code>, <code>describedAs</code>;</li>
 <li><code>usingRecursiveComparison()</code> over nested values, classes, tuples, lists, sets, maps and nullable fields, of one type or of two whose fields are matched by name…<details class="more"><summary>Read more</summary>
@@ -293,7 +288,7 @@ softly {
 <li><code>softly { }</code>, per fiber, and <code>@Softly</code> on a test;</li>
 <li>custom checks as extensions of <code>Subject&lt;T&gt;</code>, and of what a block allocates (<code>std/perf</code>, <code>run/assert_allocations.dovy</code>).</li>
 </ul>
-<p>The defaults of <code>dovy.toml</code> (<code>selfhost_test</code>). Not yet: AssertJ, Hamcrest and Truth translated in migrated tests.</p>
+<p>The defaults of <code>dovy.toml</code> (<code>selfhost_test</code>). The checks of Java's libraries are translated by <code>dovy migrate checks</code> (<a href="#1913-migrated-tests">19.13</a>).</p>
 </details>
 <h2 id="194-fallible-tests">19.4 Fallible tests</h2>
 <p>A test body may use <code>?</code>. An <code>Err</code> that reaches the end fails the test and prints the error with its cause chain.</p>
@@ -511,6 +506,7 @@ test "inserting a user" {
 <tr><td><code>dovy test --tag slow</code>, <code>--skip-tag slow</code></td><td>Select by <code>@Tag</code></td></tr>
 <tr><td><code>dovy test --format teamcity</code></td><td>Results as TeamCity service messages on standard output, as each test ends, for IDE test trees</td></tr>
 <tr><td><code>dovy test --target linux-arm64</code></td><td>The tests built for another target and run through its runner program, such as qemu</td></tr>
+<tr><td><code>dovy test --profiles</code></td><td>Record every test, one after the other, and write its flame graph (<a href="#1914-performance-and-profiling-tests">19.14</a>)</td></tr>
 <tr><td><code>dovy test --no-run</code></td><td>Build the test runner and print its path, without running it</td></tr>
 <tr><td><code>dovy test --update-snapshots</code></td><td>Write the files that <code>assertSnapshot</code> and <code>assertExpands</code> compare with, instead of comparing (19.10)</td></tr>
 <tr><td><code>dovy test --update-goldens</code></td><td>Write the golden images that <code>toMatchGolden</code> compares with, instead of comparing (<a href="30-user-interfaces.html#3012-testing-component-tests-and-application-tests">30.12</a>)</td></tr>
@@ -573,6 +569,20 @@ test "inserting a user" {
 <p>Tests that reached private members through reflection become plain accesses, since test code sees every member.</p>
 <p>The original tests, run unchanged against the migrated program, decide whether a migration is accepted (<a href="16-migration.html#161-the-promise">16.1</a>); the translated tests must agree with them, and are the project's tests from then on.</p>
 </details>
+<p>The checks need no model, since each has one form. <code>dovy migrate checks CartTest.java --out src/cart_test.dovy</code> writes the checks of JUnit 4 and 5, AssertJ, Hamcrest and Truth in Dovy, call for call:</p>
+<div class="table"><table>
+<tr><th>Java</th><th>Dovy</th></tr>
+<tr><td><code>assertEquals(150, cart.getTotal())</code></td><td><code>assert cart.total == 150</code></td></tr>
+<tr><td><code>assertThrows(NotFound.class, () -&gt; repo.find(9))</code></td><td><code>assertThat { repo.find(9) }.failsAs&lt;NotFound&gt;()</code></td></tr>
+<tr><td><code>assertThat(lines).extracting("sku", "qty").contains(tuple("A-1", 2))</code></td><td><code>assertThat(lines).extracting { (it.sku, it.qty) }.contains(("A-1", 2))</code></td></tr>
+<tr><td><code>assertThat(total, is(greaterThan(100)))</code></td><td><code>assertThat(total).isGreaterThan(100)</code></td></tr>
+<tr><td><code>assertThat(ratio).isWithin(0.01).of(0.33)</code></td><td><code>assertThat(ratio).isCloseTo(0.33, within = 0.01)</code></td></tr>
+</table></div>
+<details class="deep"><summary>Read more</summary>
+<p>Each test method becomes a <code>test</code> block, <code>@DisplayName</code> its name, <code>@Tag</code> and <code>@Disabled</code> their annotations, and a <code>SoftAssertions</code> variable <code>@Softly</code>. The variables, the calls, <code>if</code> and <code>for</code> over a collection around the checks are written in Dovy as well.</p>
+<p>An exception of Java's own library, such as <code>IllegalArgumentException</code>, is a failure in Dovy, so its check becomes <code>fails()</code> and its message.</p>
+<p>What has no plain form stays in the file as a comment with its line, and the command ends with the count: <code>48 of 48 checks translated; 0 other statements left in comments</code>.</p>
+</details>
 <h2 id="1914-performance-and-profiling-tests">19.14 Performance and profiling tests</h2>
 <p>A test can also check what the code costs: its time, and its memory.</p>
 <details class="deep"><summary>Read more</summary>
@@ -595,11 +605,19 @@ bench "map lookups" {
 <details class="deep"><summary>Read more</summary>
 <p><code>bench</code> blocks (<a href="#1911-benchmarks">19.11</a>) have what JMH has:</p>
 <ul>
-<li>Warm-up, measured time or iteration count, and forks (each benchmark in a fresh process) per benchmark or for the project in <code>dovy.toml</code>; <code>consume</code> keeps a result from being optimized away, as JMH's <code>Blackhole</code> does; <code>setup</code> and <code>cleanup</code> per trial or per iteration.</li>
+<li>Warm-up, measured time or iteration count per <code>measure</code>; <code>consume</code> keeps a result from being optimized away, as JMH's <code>Blackhole</code> does.</li>
+<li><code>measureWith(setup, cleanup, label, runs, warmup) { value -&gt; ... }</code> is for a block that uses up what it works on: <code>setup</code> makes a value for each run and <code>cleanup</code> puts it away, also after a failure, and neither is timed or counted. What all the runs share is made before the call.</li>
+<li><code>@Forks(n)</code> runs a benchmark in <code>n</code> processes of its own, one after the other, from 1 to 100, and reports them together: the runs are added up, the mean and the spread are those of all the runs, and the median is the middle one.<details class="more"><summary>Read more</summary>
+<p><code>[bench] forks</code> in <code>dovy.toml</code> says it for the project and <code>dovy bench --forks n</code> for one run. Without any of them, the benchmarks share one process.</p>
+</details></li>
 <li>Modes: mean time per operation, throughput, single-shot time (cold start), and sampled latency with percentiles.</li>
-<li><code>@Param</code> runs a benchmark once per value; several <code>measure</code> blocks in one benchmark are compared in one table.</li>
+<li><code>@Param("size", [100, 10_000])</code> runs a benchmark once per value of its parameter <code>size</code>, whose type is written: <code>bench "sorting" { size: Int -&gt; ... }</code>. The values are literals.<details class="more"><summary>Read more</summary>
+<p>With several parameters, every value of one meets every value of the others. Several <code>measure</code> blocks in one benchmark are compared in one table.</p>
+</details></li>
 <li>Each result reports time per operation with its spread, and per operation: bytes and objects allocated, cycle-collector time, peak live bytes, lock waits.</li>
-<li><code>dovy bench</code> saves a baseline per machine in <code>target/bench/</code>; <code>--compare &lt;baseline or branch&gt;</code> shows the change with its confidence interval, and <code>[bench] regress = "5%"</code> fails <code>dovy bench --check</code> in CI when a benchmark regresses by more than that, beyond noise.</li>
+<li><code>dovy bench</code> saves a baseline per machine in <code>target/bench/</code>; <code>--compare NAME</code> shows the change since the results saved as <code>NAME</code>, or since a branch, tag or commit of Git…<details class="more"><summary>Read more</summary>
+<p>…its files are checked out in a temporary directory, away from the working tree, and its benchmarks run first, on the same machine; and <code>[bench] regress = "5%"</code> fails <code>dovy bench --check</code> in CI when a benchmark regresses by more than that, beyond noise.</p>
+</details></li>
 </ul>
 </details>
 <h3 id="performance-assertions-in-tests">Performance assertions in tests</h3>
@@ -631,28 +649,36 @@ test "no lock waits under load" {
 <p>The number of allocations is exact, so it is checked in every build. Times are checked only in release builds, because they depend on the machine.</p>
 <details class="deep"><summary>Read more</summary>
 <p>A test asserts on what a block of code costs. Counts (allocations, objects, live bytes, lock waits, fibers) are exact and the same in every build, so they are checked in every run.</p>
-<p>Times depend on the machine, so time limits are checked only in release builds (<code>dovy test --release</code>, or <code>@Release</code> on the test) and are reported as skipped in dev builds.</p>
+<p>Times depend on the machine, so time limits are checked only in release builds (<code>dovy test --release</code>) and are reported as skipped in dev builds; a test that means something only there is left out of the others with <code>@When(profile = "release")</code> (<a href="12-modules-and-packages.html">12.7</a>).</p>
 <ul>
 <li><code>measure</code> returns a value with the median, mean, percentiles and spread of the time, and per run the bytes and objects allocated, the peak live bytes, the cycle-collector time and the lock waits; <code>measureFibers(n)</code> runs the block from that many fibers at once.</li>
 <li><code>assertNoAllocation</code>, <code>assertMaxAllocations(n)</code>, <code>memoryDelta</code> and <code>@NoAlloc</code> (<a href="23-targets-and-execution.html">23.8</a>) check allocation; <code>assertFasterThan(other, m, by = 10.0)</code> compares two measurements of one run rather than a time with a fixed figure, which holds across machines; saved results are compared by <code>dovy bench --check</code>.</li>
-<li>A failing performance assertion prints the measured figures and the allocation sites or the hottest functions of the block, from a profile recorded while it ran.</li>
+<li>A failing performance assertion prints the measured figures and the allocation sites or the hottest functions of the block, from a profile recorded while it ran: <code>3 blocks, 192 bytes: labels (src/main.dovy:4)</code>, the places with the most bytes first.<details class="more"><summary>Read more</summary>
+<p>One check records at a time; when two overlap, the second gives its counts without the places.</p>
+</details></li>
 </ul>
 </details>
 <h3 id="profiling-in-tests">Profiling in tests</h3>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">@Profile(cpu = true, memory = true)
 test "checkout under load" { load(1000) { app.checkout(cart) } }
 
-test "parsing time goes to the lexer, not to allocation" {
-    let rec = profile(cpu = true) { repeat(500) { Json.parse(text) } }
-    assert(rec.share("json.Lexer") &gt; 50.pct)
-    assert(rec.share("memory.alloc") &lt; 10.pct)
+@Serial
+test "parsing time goes to the lexer" {
+    let p = profile(memory = true) { for _ in 0..&lt;500 { Json.parse(text) } }
+    assert(p.share("json.Lexer") &gt; 50.0)
+    assert(p.allocations.all { not it.place.contains("lexer.dovy") })
 }</code></pre></div>
 <p><code>@Profile</code> records where the time goes during a test, and adds the picture to the report.</p>
 <details class="deep"><summary>Read more</summary>
 <ul>
-<li><code>@Profile</code> records a test with the profilers of <a href="20-debugging.html#209-profiling">20.9</a>; the recording and its flame graph are written to <code>target/test/profiles/&lt;test&gt;.dovyrec</code> and <code>.html</code>, and the test report links them.</li>
-<li><code>profile { }</code> records a block and returns the recording, whose hot functions, allocation sites and lock waits a test can assert on.</li>
-<li><code>dovy test --profile</code> records every test, and a failing test's report always links the profile of the run that failed.</li>
+<li><code>@Profile(cpu = true, memory = false, waits = false)</code> records a test with the profilers of <a href="20-debugging.html#209-profiling">20.9</a>, and the test runs alone, as with <code>@Serial</code>: what is recorded is the program.<details class="more"><summary>Read more</summary>
+<p>The recording and its flame graph are written to <code>target/test/profiles/&lt;file&gt;.&lt;test&gt;.dovyrec</code> and <code>.html</code>, those of the memory with <code>.memory</code> and of the waits with <code>.waits</code> before the extension, also when the test fails.</p>
+<p>The run names the pages at its end, and <code>junit.xml</code> has each as a property <code>profile</code> of the test.</p>
+</details></li>
+<li><code>dovy test --profiles</code> records the CPU of every test that has no <code>@Profile</code> of its own, one test after the other.</li>
+<li><code>profile(cpu, memory, waits, rate) { }</code> records a block and gives a <code>Profile</code>: <code>share(name)</code>, the percentage of the time spent in the functions named <code>name</code> or below it (<code>json.Lexer</code> for all of its methods) and in what they call; <code>hottest(n)</code>; <code>allocations</code> and <code>waits</code>, by place; <code>save(path)</code>. <code>profileTo(path) { }</code> writes the files and gives what the block gives.</li>
+<li>Memory is recorded in full, not sampled, so the counts of <code>allocations</code> are exact and a block that allocates a lot runs slower.</li>
+<li>Programs record themselves on Linux and macOS; elsewhere, or when built with <code>[profile] monitor = false</code>, the block runs, the profile is empty and <code>canProfile()</code> is false.</li>
 </ul>
 </details>
 <details class="deep status"><summary>Implementation status</summary>
@@ -666,8 +692,8 @@ test "parsing time goes to the lexer, not to allocation" {
 <li><code>assertWithin(limit, m)</code> and <code>assertFasterThan(other, m, by)</code> check times in release builds only.</li>
 </ul>
 <p><code>dovy bench --save NAME</code> writes <code>target/bench/NAME.tsv</code>, <code>--compare NAME</code> shows what changed, and <code>--check</code> fails when a median rose by more than <code>--regress</code> percent (5) with means further apart than twice their standard error, or when a run allocates more.</p>
-<p>Not yet: <code>@Param</code>, forks, <code>setup</code> and <code>cleanup</code>, peak live bytes per run, a branch as the baseline, <code>[bench] regress</code> in <code>dovy.toml</code>, a test against a saved baseline, the allocation sites of a failing assertion, and profiling in tests.</p>
-<p>The compiler's own benchmark gates (<code>dovy bench-gate</code>, <a href="27-performance.html#279-benchmark-gates">27.9</a>) are separate.</p>
+<p><code>@Param</code>, <code>@Forks</code>, <code>[bench] forks</code> and <code>regress</code>, <code>measureWith</code>, the places in the message of a failing check on allocations, <code>profile</code>, <code>@Profile</code> and <code>dovy test --profiles</code> are done in both compilers (<code>selfhost_test</code>, <code>run/perf_profile.dovy</code>).</p>
+<p><code>--compare</code> takes a branch, tag or commit too. Not yet: the peak of live bytes per run, a test against a saved baseline, and the hottest functions in the message of a failing time limit. The compiler's own benchmark gates (<code>dovy bench-gate</code>, <a href="27-performance.html#279-benchmark-gates">27.9</a>) are separate.</p>
 </details>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page is the author's creative work, licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">Creative Commons Attribution-NonCommercial-NoDerivatives 4.0</a> (CC BY-NC-ND 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Language models may learn from it, but no book, article or other publication may be based on it, written by a person or generated by a model, without written permission. Commercial use needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Its code examples may be used in your programs under MIT or Apache 2.0. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
