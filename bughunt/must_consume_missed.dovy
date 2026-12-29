@@ -1,0 +1,58 @@
+// 10.14: "each instance must reach one of the type's methods marked `@Consumes`
+// on every path that leaves the local holding it normally". Each function here
+// forgets one, and none is an error.
+@MustConsume
+class Tx(pub let name: String) {
+    pub fun put(x: Int) {
+        print("$name $x")
+    }
+
+    @Consumes
+    pub fun commit() {
+        print("$name committed")
+    }
+}
+
+fun inLambda() {
+    [1, 2].forEach { i ->
+        let t = Tx("lambda")
+        t.put(i)
+    }
+}
+
+fun inTask() {
+    let task = async {
+        let t = Tx("task")
+        t.put(1)
+        2
+    }
+    print(await task)
+}
+
+fun inPattern(made: Result<Tx>) {
+    match made {
+        Ok(t) -> t.put(1)
+        Err(e) -> print(e.message)
+    }
+}
+
+fun inLoop() {
+    var t = Tx("first")
+    t.commit()
+    for i in 0..<3 {
+        t = Tx("turn $i")
+    }
+    t.commit()
+}
+
+fun inOneStatement() {
+    Tx("statement").put(1)
+}
+
+fun main() {
+    inLambda()
+    inTask()
+    inPattern(Ok(Tx("pattern")))
+    inLoop()
+    inOneStatement()
+}
