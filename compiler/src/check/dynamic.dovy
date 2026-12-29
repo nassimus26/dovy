@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // `dyn` (chapter 2.15): the prelude's `Dynamic`, the value it holds and
 // functions that reach its fields and elements by name. Converting a
 // value to `dyn` calls the prelude's reflective `__toDyn`, expanded for

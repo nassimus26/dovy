@@ -71,6 +71,10 @@ If it does not work, the commits not yet durable are *in doubt*. Their clients g
 
 When the disk works again, the commits in doubt become visible with that flush, and work goes on without a restart.
 
+`dovy-db` waits this way only for a full disk. When the disk returns errors, the server ends with a message and exit code 1, so that a supervisor can start it again. A program of yours gets the same from `db.failure()`, which waits and then says why.
+
+When a database opens, it writes the log it found over itself and syncs it before it shows a commit: after a kill or a failed sync, what it reads may be only in memory.
+
 ## Tested
 
 `db/core/src/logsync_test.dovy`:

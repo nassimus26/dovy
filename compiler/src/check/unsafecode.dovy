@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // `unsafe` blocks and what only they may do (chapters 10.8 and 15.2):
 // call an `unsafe fun` or a C function (unsafe_code.rs).
 

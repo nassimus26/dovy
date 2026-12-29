@@ -393,7 +393,11 @@ pub(crate) fn request(memory: bool, what: &[u8], [number, most]: [Option<u64>; 2
         }
         (true, b"read") => read_heap(out),
         (_, b"stop") => {
-            if memory { stop_memory() } else { stop_waits() }
+            if memory {
+                stop_memory()
+            } else {
+                stop_waits()
+            }
             out.push(b"ok\n");
         }
         _ => out.push(b"?"),

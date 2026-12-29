@@ -385,6 +385,16 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
                 Err(e) -> return Err(io(e))
             }
         }
+        // What the segments hold is about to be shown, and later commits
+        // build on it, but it may never have reached the disk: the program
+        // ended before a sync, or a sync failed and the system calls the
+        // pages clean. So it is written again, and synced, first.
+        for n in segments {
+            match settleSegment(segmentName(dir, n)) { Ok(_) -> {}, Err(e) -> return Err(io(e)) }
+        }
+        if not segments.isEmpty {
+            match fs.syncDir(dir) { Ok(_) -> {}, Err(e) -> return Err(io(e)) }
+        }
         let wal = match Wal.create(dir, (if emptied > last { emptied } else { last }) + 1, fileRing, options.directLog) {
             Ok(w) -> w
             Err(e) -> {

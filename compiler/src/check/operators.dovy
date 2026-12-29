@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // Operators through their traits (chapter 2.14): `a + b` is `a.add(b)`
 // for a type that implements `Add` (`operator_impl`, `trait_operator`
 // and `operator_choices` of check.rs).
