@@ -546,21 +546,15 @@ fn foreign_import(
         && f.lang != "go"
         && f.lang != "rust"
         && f.lang != "js"
+        && f.lang != "java"
         && f.lang != "wit"
     {
-        let what = match f.lang.as_str() {
-            "java" => "Java",
-            _ => {
-                cx.error(
-                    file,
-                    range,
-                    format!("Dovy does not import from `{}`", f.lang),
-                    Some("the languages are `c`, `cpp`, `go`, `py`, `java`, `rust` and `js` (chapter 15), a component's interfaces are imported with `wit` (chapter 23.5), and schemas are imported with `openapi` and `proto` (chapter 18.8)".into()),
-                );
-                return;
-            }
-        };
-        cx.not_yet(file, range, &format!("importing from {what}"));
+        cx.error(
+            file,
+            range,
+            format!("Dovy does not import from `{}`", f.lang),
+            Some("the languages are `c`, `cpp`, `go`, `py`, `java`, `rust` and `js` (chapter 15), a component's interfaces are imported with `wit` (chapter 23.5), and schemas are imported with `openapi` and `proto` (chapter 18.8)".into()),
+        );
         return;
     }
     let bind = f.bind();
@@ -592,6 +586,8 @@ fn foreign_import(
                             format!("the Rust module \"{}\"", f.target)
                         } else if f.lang == "js" {
                             format!("the JavaScript module \"{}\"", f.target)
+                        } else if f.lang == "java" {
+                            format!("the Java package \"{}\"", f.target)
                         } else if f.lang == "wit" {
                             format!("the interface \"{}\"", f.target)
                         } else {
@@ -633,6 +629,12 @@ fn foreign_import(
             f.target_range,
             format!("the JavaScript module `{}` was not read", f.target),
             Some("`import js` is compiled by the `dovy` command, which reads the module with Node".into()),
+        ),
+        None if f.lang == "java" => cx.error(
+            file,
+            f.target_range,
+            format!("the Java package `{}` was not read", f.target),
+            Some("`import java` is compiled by the `dovy` command, which reads the package with a JDK".into()),
         ),
         None if f.lang == "wit" => cx.error(
             file,

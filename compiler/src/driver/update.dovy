@@ -41,6 +41,7 @@ pub fun updateProject(start: String, names: List<String>, offline: Bool): Result
     cLibraries(root, cDeps, how)?
     pyEnvironment(root, g, offline, names, hostTargetName())?
     let _ = jsInstall(root, names, offline)?
+    let _ = javaInstall(root, names, offline)?
     let after = readLockOf(root) ?? ""
     for f in parseForeign(after)? {
         var found: Foreign? = null
@@ -71,6 +72,12 @@ pub fun updateProject(start: String, names: List<String>, offline: Bool): Result
                 printError("Added JavaScript package ${f.name} ${f.version ?? ""}")
             } else if old.version != f.version {
                 printError("Updated JavaScript package ${f.name} ${old.version ?? ""} -> ${f.version ?? ""}")
+            }
+        } else if f.kind == "maven" {
+            if old == null {
+                printError("Added Java package ${f.name} ${f.version ?? ""}")
+            } else if old.version != f.version {
+                printError("Updated Java package ${f.name} ${old.version ?? ""} -> ${f.version ?? ""}")
             }
         } else if old == null {
             printError("Added C library ${f.name} ${foreignLabel(f)}")

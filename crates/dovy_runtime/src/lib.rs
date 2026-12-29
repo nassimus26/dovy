@@ -31,6 +31,7 @@ mod freed;
 mod fs;
 mod half;
 mod io;
+mod java;
 mod leaks;
 mod live;
 mod net;
@@ -592,6 +593,16 @@ pub unsafe extern "C" fn dovy_rt_retain(block: *mut u8) {
     // SAFETY: guaranteed by the caller; only this thread uses the block.
     // In use again: no longer a candidate for a garbage cycle.
     unsafe { (*h).count = (c & !COLOR) + 1 };
+}
+
+/// Whether the object of `block` is being destroyed (`dovy_rt_dying`).
+///
+/// # Safety
+/// `block` must point to a block header.
+unsafe fn is_dying(block: *mut u8) -> bool {
+    let h = block.cast::<Header>();
+    let c = load(h);
+    c & IMMORTAL == 0 && (c & STRONG == 0 || cycles::closing(block))
 }
 
 /// A dying object was retained: its `close()` or the release of its

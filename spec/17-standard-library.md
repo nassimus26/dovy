@@ -65,6 +65,7 @@ Everything in this chapter is **Locked**. It lists what ships with the language 
 | `ml` | Layers, losses, optimizers, data loading, mixed precision, distributed training, safetensors and ONNX; [27.8](27-performance.md#278-automatic-differentiation) |
 | `learn` | Classical machine learning for scikit-learn users, written in Dovy over `tensor`: `Estimator` and `Transformer`, `Pipeline`, linear, ridge and logistic regression, decision trees, random forests, k-means, scalers and encoders, metrics, train/test splits and cross-validation; [15.10](15-interop.md#1510-native-dovy-libraries-first) |
 | `ffi`, `python` | `Ptr`, C types; `python`, CPython embedded (15.3) |
+| `javabridge` | What the bindings of `import java` share: `JavaObject`, `JavaError`; [15.5](15-interop.md#using-java-libraries) |
 | `compat.java`, `compat.py`, `compat.php` | Types for migrated code |
 
 **Database drivers live outside the standard library.** The standard library holds what every program may need and what Dovy defines itself; a driver for one vendor's database is neither, and it follows that vendor's releases rather than Dovy's. The drivers are packages of the repository's `db-drivers` group, each a dependency like any other (12.4), and each implementing the neutral API of the standard library, so a program written against `sql.Database` or `data.Crud` changes database by changing a dependency:
@@ -347,7 +348,7 @@ X.509 parsing is available in `crypto.x509`. Not yet in `crypto`: SHAKE and BLAK
 
 Every public API carries a stability level: stable, `@Experimental`, or `@Deprecated`. Stable APIs change only with a new edition. An API with no mark is stable, except in the packages listed here, whose public API may still change in a minor release:
 
-**May still change:** `tensor`, `gpu`, `ml`, `learn`, `jupyter`, `cluster`, `fencing`, `data`, `video`, `audio`, `python`, `golang`, `javalib`, `rustbridge`, `cppbridge`, `board`, `browser`, `dom`, `jsbridge`, `witbridge`, `workers`.
+**May still change:** `tensor`, `gpu`, `ml`, `learn`, `jupyter`, `cluster`, `fencing`, `data`, `video`, `audio`, `python`, `golang`, `javalib`, `javabridge`, `rustbridge`, `cppbridge`, `board`, `browser`, `dom`, `jsbridge`, `witbridge`, `workers`.
 
 The API of every other package, the prelude included, is recorded declaration by declaration in `crates/dovy_cli/tests/stable-api.txt`, and a test compares the library with it: removing a declaration or changing its signature fails until the change is recorded on purpose. New APIs may be added at any time; one that is not settled is marked `@Experimental("feature")`, and using it is an error until the package that does lists the feature ([26.5](26-evolution.md#265-changing-the-language)).
 

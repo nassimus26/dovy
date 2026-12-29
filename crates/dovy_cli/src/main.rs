@@ -36,6 +36,7 @@ mod fused;
 mod gobridge;
 mod hot;
 mod java;
+mod javaimport;
 mod jsimport;
 mod jupyter;
 mod jupyter_live;
@@ -298,6 +299,9 @@ enum Command {
         /// A package of `[js-dependencies]`.
         #[arg(long, conflicts_with_all = ["go", "rust", "python", "c"])]
         js: bool,
+        /// A library of `[java-dependencies]`.
+        #[arg(long, conflicts_with_all = ["go", "rust", "python", "c", "js"])]
+        java: bool,
     },
     /// Run the project's Python in its own environment: a prompt, a script
     /// or a module, as `dovy python -m pip list` (chapter 15.3).
@@ -868,7 +872,9 @@ fn command(cli: Cli) -> ExitCode {
             Ok(status) => Ok(ExitCode::from(status.clamp(0, 255) as u8)),
             Err(e) => done(Err(e)),
         },
-        Command::Remove { name, go, rust, python, c, js } => done(if js {
+        Command::Remove { name, go, rust, python, c, js, java } => done(if java {
+            deps::remove_java(&name)
+        } else if js {
             deps::remove_js(&name)
         } else if c {
             deps::remove_c(&name)
@@ -2606,6 +2612,7 @@ fn emit(
     if let Some(dir) = exe.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     }
+    timings::time("java", || javaimport::build(unit, exe, release))?;
     let recording = matches!(extra.profile, dovy_codegen::Profile::Record(_));
     let mut libs = link_libs(unit)?;
     if targets::wasi(targets::current()) {

@@ -14,7 +14,7 @@ Using a library of another language takes one command and one import, the same w
 | Python | `dovy add --python pandas` | `import py "pandas"` | Embedded CPython, in both directions; typed from first-party bindings, the package's own types, typeshed or generated stubs | 2; one-step flow in 9 |
 | Rust | `dovy add --rust serde_json` | `import rust "serde_json"` | Cargo builds the crate; its public API is read from rustdoc and a bridge is generated for exactly the items used | 9 |
 | Go | `dovy add --go github.com/google/uuid` | `import go "github.com/google/uuid"` | Go builds one cgo archive of the packages used; their API is read from the compiler's export data and typed bindings are generated | 9 |
-| Java | `dovy add --java org.apache.pdfbox:pdfbox:3.0.3` | `import java "org.apache.pdfbox.pdmodel"` | An embedded JVM through JNI | 8 |
+| Java | `dovy add --java org.apache.pdfbox:pdfbox:3.0.3` | `import java "org.apache.pdfbox.pdmodel"` | Compiled into the release by GraalVM Native Image, or a JVM inside the program | 7 |
 | C++ | `dovy add --c fmt` | `import cpp "fmt/core.h"` | A binding generator for a practical subset | 11, in 1.0 ([Q9](decisions.md#q9)) |
 | JavaScript | `dovy add --js chart.js` | `import js "chart.js"` | Through the WebAssembly targets | 9, with `wasm32-web` |
 
@@ -314,35 +314,63 @@ fun count(text: String): Result<Int, RustError<tokenizers.Error>> {
 
 ### Using Java libraries
 
-`import java "org.apache.pdfbox.pdmodel" as pd` imports a Java package from the jars declared in `[java-dependencies]` ([12.11](12-modules-and-packages.md#1211-foreign-dependencies)), typed from the jars' own class files: classes, constructors, methods, fields and generics, with checked exceptions as `Result` errors and `AutoCloseable` objects usable with `use`. Nobody installs a JVM, and in the default mode no JVM runs at all.
+`import java "org.apache.pdfbox.pdmodel"` imports a Java package from the libraries declared in `[java-dependencies]` ([12.11](12-modules-and-packages.md#1211-foreign-dependencies)), or from Java's own library, typed from its class files. Nobody installs a JVM, and a release has none in it unless you ask for one.
 
-```kotlin dovy
-import java "org.apache.pdfbox.pdmodel" as pd
+```kotlin
+import java "org.apache.pdfbox" as pdf
+import java "org.apache.pdfbox.text" as text
 
-fun pages(path: String): Result<Int> {
-    use doc = pd.PDDocument.load(path)?
-    return Ok(doc.getNumberOfPages())
+fun words(path: String): Result<String> {
+    use doc = pdf.Loader.loadPDF(path)?
+    return text.PDFTextStripper.new().getText(doc)
 }
 ```
 
 ```toml
-[java]
-jdk = "21"                          # pinned and downloaded by dovy; "system" uses JAVA_HOME
-mode = "native"                     # the default; "jvm" for every jar, or per dependency
+[java]                                  # needed for none of these
+jdk = "25"                              # the default: dovy fetches it once; "system" uses JAVA_HOME, and a path another
+mode = "native"                         # the default; "jvm" ships a Java runtime with a release
+options = ["-Xmx512m"]                  # for the JVM; `native-options` for Native Image
+repositories = ["https://repo.example.com/maven"]    # asked before Maven Central
 
 [java-dependencies]
-pdfbox = "org.apache.pdfbox:pdfbox:3.0.3"
-groovy = { coordinates = "org.apache.groovy:groovy:4.0.24", mode = "jvm" }
+pdfbox = "org.apache.pdfbox:pdfbox:3.0.3"       # dovy add --java org.apache.pdfbox:pdfbox
+geo = { path = "libs/geo.jar" }                 # dovy add --java --path libs/geo.jar
 ```
 
-A Java library runs in one of two ways, chosen per dependency:
+- **While you develop**, `dovy run`, `dovy build` and `dovy test` run the libraries in a JVM inside the program, that of the JDK `dovy` fetched, so a build takes no longer than before.
+- **A release** (`dovy build --release`) compiles them ahead of time with GraalVM Native Image, with only the members the program names, into a native library in `lib/java/<program>/` beside the executable: no JVM, no warm-up, a garbage collector of its own. It takes a minute or two.
+- **What a library reaches by name** (reflection, resources, proxies) Native Image can't see. Run the development build once with `DOVY_JAVA_CONFIG=java-config`: it writes what the libraries reached to that folder beside `dovy.toml`, which the next release reads. Keep it with your code. A release that misses something fails with that advice.
+- **`mode = "jvm"`** is for libraries that make classes while they run: the release ships a Java runtime with only the modules they use, about 50 MB, in the same folder. The mode is the whole program's: objects of two Java heaps could not be passed to each other.
 
-- **Compiled ahead of time (`mode = "native"`, the default).** `dovy build` compiles the jars, with only the classes and methods the program reaches, into a native library with GraalVM Native Image, which `dovy` downloads and pins like the JDK. It generates the entry points for exactly the members the Dovy program uses (Native Image's `@CEntryPoint` methods, one per member), so Dovy calls the library through the C ABI as it calls C (15.2): no JVM, no class loading and no warm-up at run time, the library's own garbage collector inside it, and one executable to ship. Reflection, resources and proxies that the library needs are found by running its use under Native Image's tracing agent where the library does not ship that configuration itself (the same agent the Java migration index uses, 16.2), and are kept in `java-config/` beside `dovy.toml` for review.
-- **In a JVM inside the process (`mode = "jvm"`).** For a library Native Image cannot compile (one that generates bytecode at run time or loads classes it cannot know of), the program starts a JVM inside its own process on first use and calls it through JNI. In development it is the pinned JDK from `dovy`'s cache. A release build ships a runtime made by `jlink` with only the modules the jars use, in `lib/java/` next to the executable, so the machine that runs the program needs nothing installed. It costs the JVM's memory and start-up, and `dovy build` says which dependencies need it and why.
+How Java's members read in Dovy:
 
-Either way the program sees the same typed package, and a dependency moves from one mode to the other with no change to the code. Calls are made from a fiber like any foreign call (15.8): a long Java call holds its carrier, as a long C call does. Java objects held by Dovy are released with their last Dovy reference. A Java exception that the member declares is a `Result` error with its class, message and Java stack; any other fails the calling fiber. Migrated code keeps using the Java libraries that have no Dovy equivalent yet this way, and the migration report lists every remaining use (16.7).
+| Java | Dovy |
+|---|---|
+| `new Circle(2)` | `Circle.new(2)` |
+| `circle.area()`, `Math.max(1, 2)` | The same |
+| A static field `LIMIT`, a public field `label` | `C.LIMIT()`; `x.label()` and `x.setLabel(v)` |
+| Overloads: `append(String)`, `append(int)`, `append(int, int)` | `append`, `appendInt`, `appendInt2`: the plain name is the one with the fewest parameters, text first; the others add their types |
+| A nested class `Outer.Inner` | `OuterInner` |
+| `int`, `long`, `double`, `char`, `String`, `CharSequence` | `i32`, `Int`, `f64`, `Char`, `String` |
+| `Integer`, `Optional<T>`, a result marked `@Nullable` | `i32?`, `T?` |
+| A result that Java does not mark | Not null: a null one is a failure, and `findOrNull(...)` gives `T?` |
+| `List<T>`, `Set<T>`, arrays; `Map<K, V>`; `byte[]` | `List<T>`; `Map<K, V>`; `Bytes`: copied |
+| `File`, `Path`, `URI`, `URL`; `Duration`; an `InputStream` parameter | `String`; `Duration`; `Bytes` |
+| An enum | A Dovy enum with its methods |
+| `throws IOException` | `Result<T, JavaError>`, with the exception's `class_`, `message` and `trace`; any other exception is a failure |
+| `AutoCloseable` | `Closeable`, for `use` |
+| A functional interface (`Function`, `Comparator`, your own) | A Dovy function |
+| Any interface `Listener` | `any IsListener` as a parameter; `Listener.new(started = { n -> ... }, finished = { ... })` gives one written in Dovy |
+| A subclass | Passed where its base class is asked, and has its members; a method that returns a nearer type has a second one, `scaledAsRing` |
+| A class of a package that is not imported | `JavaObject`; `Circle.cast(x)` gives a `Circle?` |
+| Any object's `toString()`, `equals`, `hashCode` | The same; `print(x)` uses `toString()` |
 
-- Status: not implemented yet. The bridge is built with the migration demo, planned for later, which needs it to keep unmapped Java libraries working and to run a service's original tests against its migrated program; `dovy add --java` comes with the other one-step commands (Phase 7).
+A binding is a Dovy package over `javabridge`, written to `target/<profile>/java/`, where editors read it. What a generic class holds, such as the elements of a `PriorityQueue<E>`, is a `JavaObject`, or what the type parameter's bound says. A class called as a Dovy type that bindings use, such as `Result`, is `JavaResult`.
+
+A Java object is released with its last Dovy reference. Any task may call Java, and what a Java thread calls back runs on that thread. A Java call holds its carrier, as a C call does (15.8). When the program ends, so does Java, without waiting for its threads or running its shutdown hooks. Programs with Java libraries are built on the system they are for, not cross-compiled, and not for WebAssembly or a chip; a library for C, Python or Java (`[lib] type`) does not carry Java libraries.
+
+- Status: implemented, in both compilers (`tests/java_import.rs`). `[java-dependencies]` resolves with Maven's rules (parents, BOMs, exclusions, ranges, the nearest version), and `dovy.lock` pins each package with its SHA-256. The JDK of the program needs Java 24 or newer. Libraries that ask for a class loader of their own, and classes that extend a Java class in Dovy, are not supported: an interface can be written in Dovy, a subclass can't.
 
 ### Exposing Dovy to Java
 

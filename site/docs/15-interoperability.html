@@ -139,7 +139,7 @@
 </ul>
 <p>Where Dovy has its own rewrite of a library, such as its deep-learning stack for PyTorch or <code>learn</code> for scikit-learn, the program gets the native one by itself.</p>
 <p>Dovy code can also be exported: as a Python extension module, or as C functions that C, C++, Rust or Go call.</p>
-<p>This guide covers choosing a bridge, calling Python, Python dependencies and threads, writing Python modules in Dovy, moving Python code to Dovy, calling C (functions, headers, structs, callbacks, memory), calling JavaScript, calling Rust, calling Go and Go calling Dovy, native Dovy libraries, and the pitfalls of each, with complete programs.</p>
+<p>This guide covers choosing a bridge, calling Python, Python dependencies and threads, writing Python modules in Dovy, moving Python code to Dovy, calling C (functions, headers, structs, callbacks, memory), calling JavaScript, calling Java, calling Rust, calling Go and Go calling Dovy, native Dovy libraries, and the pitfalls of each, with complete programs.</p>
 <p>The C programs are part of the compiler's test suite and print what is shown. The Python programs need a Python interpreter, so they are shown with the output of a run with CPython 3.12 and are checked by the interop tests.</p>
 </details>
 <h2 id="choosing-a-bridge">Choosing a bridge</h2>
@@ -160,7 +160,7 @@
 <tr><td>Dovy code that Python programs should use</td><td>A library with <code>[lib] type = "python"</code> and <code>@Export</code></td><td>A Python call into native code</td></tr>
 <tr><td>Dovy code that C, C++ or Rust should call</td><td><code>@Export("name")</code> with C types</td><td>A direct call</td></tr>
 <tr><td>Dovy code that Go should call</td><td>A C library with <code>[lib] go = "example.com/name"</code>: a Go package is written beside it</td><td>A cgo call</td></tr>
-<tr><td>A Java library (planned)</td><td><code>[java-dependencies]</code>, then <code>import java "org.apache.pdfbox.pdmodel"</code></td><td>A native call: the jar is compiled ahead of time by GraalVM Native Image, with no JVM; a JNI call into a JVM inside the program only for libraries Native Image cannot compile</td></tr>
+<tr><td>A Java library</td><td><code>dovy add --java org.apache.pdfbox:pdfbox</code>, then <code>import java "org.apache.pdfbox"</code></td><td>A direct call; strings and lists copied</td></tr>
 <tr><td>Dovy code that Java or Kotlin should call</td><td>A library with <code>[lib] type = "java"</code> and <code>@Export</code>: a jar over Java's Foreign Function and Memory API (<a href="../spec/15-interop.html#155-java">15.5</a>)</td><td>A direct native call from the JVM</td></tr>
 </table></div>
 </details>
@@ -603,6 +603,44 @@ $ dovy build --target wasm32-web app.dovy</code></pre></div>
 </ul>
 </details>
 </details>
+<h2 id="calling-java">Calling Java</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="console">$ dovy add --java org.apache.pdfbox:pdfbox
+Added java pdfbox org.apache.pdfbox:pdfbox:3.0.3
+  use  import java "org.apache.pdfbox"</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">import java "org.apache.pdfbox" as pdf
+import java "org.apache.pdfbox.text" as text
+import java "java.time" as time
+
+fun words(path: String): Result&lt;String&gt; {
+    use doc = pdf.Loader.loadPDF(path)?
+    return text.PDFTextStripper.new().getText(doc)
+}
+
+fun main() {
+    print(time.LocalDate.now().plusMonths(1))
+    print(words("report.pdf").orFail("no text"))
+}</code></pre></div>
+<p>You need no Java on your machine: <code>dovy</code> fetches a JDK once. While you develop, the libraries run in a JVM inside your program. <code>dovy build --release</code> compiles them with GraalVM Native Image into a library beside the executable, with no JVM; ship the folder <code>lib</code> with it.</p>
+<ul>
+<li><code>Circle.new(2.0)</code> is Java's <code>new Circle(2.0)</code>; methods and static methods have their names.</li>
+<li>A method that <code>throws</code> a checked exception gives a <code>Result</code>; any other exception is a failure.</li>
+<li><code>AutoCloseable</code> objects work with <code>use</code>, enums with <code>match</code>, and a Dovy function goes where Java takes a functional interface.</li>
+</ul>
+<details class="deep"><summary>Read more</summary>
+<details class="vs-more"><summary></summary>
+<ul>
+<li>Overloads get names of their own: <code>append("a")</code>, <code>appendInt(3)</code>. The plain name is the one with the fewest parameters.</li>
+<li>A result that is null where Java says nothing is a failure; <code>findOrNull("x")</code> gives <code>T?</code>.</li>
+<li>To write an interface in Dovy: <code>Listener.new(started = { name -&gt; print(name) }, finished = { n -&gt; n &gt; 2 })</code>.</li>
+<li>A nested class <code>Outer.Inner</code> is <code>OuterInner</code>. A class of a package you didn't import is a <code>JavaObject</code>; <code>Circle.cast(x)</code> gives a <code>Circle?</code>.</li>
+<li><strong>A release says that a class is not found:</strong> the library reaches it by its name. Run the development build once with <code>DOVY_JAVA_CONFIG=java-config</code>, and build the release again. Keep the folder with your code.</li>
+<li><strong>A library that makes classes while it runs</strong> needs a JVM in the release too: <code>mode = "jvm"</code> under <code>[java]</code> in <code>dovy.toml</code> ships a small one.</li>
+<li>A jar of your own: <code>dovy add --java --path libs/geo.jar</code>. Another repository: <code>repositories = ["https://..."]</code> under <code>[java]</code>.</li>
+<li><code>jdk = "system"</code> under <code>[java]</code> uses the JDK of <code>JAVA_HOME</code>, Java 24 or newer; a release then needs GraalVM there.</li>
+</ul>
+<p>All the rules: <a href="../spec/15-interop.html#using-java-libraries">Using Java libraries</a>.</p>
+</details>
+</details>
 <h2 id="calling-rust">Calling Rust</h2>
 <p>A crate is added by name (<code>dovy add --rust serde_json</code>), and its API is used with its own types:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="conf">[rust]
@@ -981,6 +1019,7 @@ fun main() {
 <li><a href="#moving-python-code-to-dovy">Moving Python code to Dovy</a></li>
 <li><a href="#calling-c">Calling C</a></li>
 <li><a href="#calling-javascript">Calling JavaScript</a></li>
+<li><a href="#calling-java">Calling Java</a></li>
 <li><a href="#calling-rust">Calling Rust</a></li>
 <li><a href="#calling-go">Calling Go</a></li>
 <li><a href="#webassembly-components">WebAssembly components</a></li>

@@ -41,7 +41,7 @@ Six places, none of them in a normal shipped program:
 
 1. **Developer tools.** `dovy repl` and hot reload use Cranelift as a JIT. They are part of the `dovy` tool, not of your binary.
 2. **The compiler itself** interprets compile-time code ([chapter 13](13-annotations-and-comptime.md)).
-3. **The optional Java and Python bridges.** A project that imports a Java library starts a JVM inside its process ([chapter 15](15-interop.md#155-java)), and one that imports a Python package embeds CPython ([chapter 15](15-interop.md)). The migration report lists every use, and a project without `import java` or `import py` contains neither.
+3. **The optional Java and Python bridges.** A project that imports a Java library runs it in a JVM inside its process while it is developed, and compiled to native code in a release unless it asks for the JVM ([chapter 15](15-interop.md#155-java)), and one that imports a Python package embeds CPython ([chapter 15](15-interop.md)). The migration report lists every use, and a project without `import java` or `import py` contains neither.
 4. **Hosted WebAssembly.** A program that uses the `wasm` module to run components ([23.5](#hosting-webassembly-from-dovy)) loads and runs code supplied at run time, sandboxed.
 5. **Scripts.** A program that imports `script` loads Dovy source at run time and runs it in an interpreter, sandboxed ([chapter 31](31-scripting.md)). It generates no machine code.
 6. **GPU kernels.** Kernels are compiled for the device by its vendor's driver, which is how every GPU program runs, including fused kernels for tensor graphs built at run time ([27.6](27-performance.md#276-tensors)). CPU code never is.

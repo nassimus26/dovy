@@ -2,7 +2,7 @@
 
 Dovy works with the code that already exists, and a library of another language is as easy to use as a Dovy package: one command adds it, one `import` uses it, with types the compiler checks. C libraries are called directly, with no glue code; Python modules are imported like Dovy packages, with a pinned interpreter shipped with the program; Rust crates are added by name and called safely, with no C layer written by anyone; Go packages are imported by their path and compiled into the program by the Go toolchain. Where Dovy has its own rewrite of a library, such as its deep-learning stack for PyTorch or `learn` for scikit-learn, the program gets the native one by itself. Dovy code can also be exported: as a Python extension module, or as C functions that C, C++, Rust or Go call.
 
-This guide covers choosing a bridge, calling Python, Python dependencies and threads, writing Python modules in Dovy, moving Python code to Dovy, calling C (functions, headers, structs, callbacks, memory), calling JavaScript, calling Rust, calling Go and Go calling Dovy, native Dovy libraries, and the pitfalls of each, with complete programs. The C programs are part of the compiler's test suite and print what is shown. The Python programs need a Python interpreter, so they are shown with the output of a run with CPython 3.12 and are checked by the interop tests.
+This guide covers choosing a bridge, calling Python, Python dependencies and threads, writing Python modules in Dovy, moving Python code to Dovy, calling C (functions, headers, structs, callbacks, memory), calling JavaScript, calling Java, calling Rust, calling Go and Go calling Dovy, native Dovy libraries, and the pitfalls of each, with complete programs. The C programs are part of the compiler's test suite and print what is shown. The Python programs need a Python interpreter, so they are shown with the output of a run with CPython 3.12 and are checked by the interop tests.
 
 ## Choosing a bridge
 
@@ -19,7 +19,7 @@ This guide covers choosing a bridge, calling Python, Python dependencies and thr
 | Dovy code that Python programs should use | A library with `[lib] type = "python"` and `@Export` | A Python call into native code |
 | Dovy code that C, C++ or Rust should call | `@Export("name")` with C types | A direct call |
 | Dovy code that Go should call | A C library with `[lib] go = "example.com/name"`: a Go package is written beside it | A cgo call |
-| A Java library (planned) | `[java-dependencies]`, then `import java "org.apache.pdfbox.pdmodel"` | A native call: the jar is compiled ahead of time by GraalVM Native Image, with no JVM; a JNI call into a JVM inside the program only for libraries Native Image cannot compile |
+| A Java library | `dovy add --java org.apache.pdfbox:pdfbox`, then `import java "org.apache.pdfbox"` | About a microsecond; strings and lists copied |
 | Dovy code that Java or Kotlin should call | A library with `[lib] type = "java"` and `@Export`: a jar over Java's Foreign Function and Memory API ([15.5](../spec/15-interop.md#155-java)) | A direct native call from the JVM |
 
 ## Calling Python
@@ -497,7 +497,7 @@ fun main() {
 
 In a page (`--target wasm32-web`), the `dom` package is the page itself, typed:
 
-```kotlin dovy
+```kotlin dovy preview
 import dom.{document}
 
 fun main() {
@@ -534,6 +534,51 @@ The types come from TypeScript's declarations: `shapes.d.ts` beside the file, or
 - The build copies every module the program reaches into `app.modules/`, beside `app.js`. Serve the folder as it is: no bundler is needed.
 - npm resolves the packages, and `dovy.lock` pins each with its hash. Node 22 or later must be installed.
 - A package with only a CommonJS build can't be loaded by a page; `dovy` says so. Many have an ES module build under another name, such as `lodash-es`.
+
+</details>
+
+## Calling Java
+
+```console
+$ dovy add --java org.apache.pdfbox:pdfbox
+Added java pdfbox org.apache.pdfbox:pdfbox:3.0.3
+  use  import java "org.apache.pdfbox"
+```
+
+```kotlin
+import java "org.apache.pdfbox" as pdf
+import java "org.apache.pdfbox.text" as text
+import java "java.time" as time
+
+fun words(path: String): Result<String> {
+    use doc = pdf.Loader.loadPDF(path)?
+    return text.PDFTextStripper.new().getText(doc)
+}
+
+fun main() {
+    print(time.LocalDate.now().plusMonths(1))
+    print(words("report.pdf").orFail("no text"))
+}
+```
+
+You need no Java on your machine: `dovy` fetches a JDK once. While you develop, the libraries run in a JVM inside your program. `dovy build --release` compiles them with GraalVM Native Image into a library beside the executable, with no JVM; ship the folder `lib` with it.
+
+- `Circle.new(2.0)` is Java's `new Circle(2.0)`; methods and static methods have their names.
+- A method that `throws` a checked exception gives a `Result`; any other exception is a failure.
+- `AutoCloseable` objects work with `use`, enums with `match`, and a Dovy function goes where Java takes a functional interface.
+
+<details><summary>Read more</summary>
+
+- Overloads get names of their own: `append("a")`, `appendInt(3)`. The plain name is the one with the fewest parameters.
+- A result that is null where Java says nothing is a failure; `findOrNull("x")` gives `T?`.
+- To write an interface in Dovy: `Listener.new(started = { name -> print(name) }, finished = { n -> n > 2 })`.
+- A nested class `Outer.Inner` is `OuterInner`. A class of a package you didn't import is a `JavaObject`; `Circle.cast(x)` gives a `Circle?`.
+- **A release says that a class is not found:** the library reaches it by its name. Run the development build once with `DOVY_JAVA_CONFIG=java-config`, and build the release again. Keep the folder with your code.
+- **A library that makes classes while it runs** needs a JVM in the release too: `mode = "jvm"` under `[java]` in `dovy.toml` ships a small one.
+- A jar of your own: `dovy add --java --path libs/geo.jar`. Another repository: `repositories = ["https://..."]` under `[java]`.
+- `jdk = "system"` under `[java]` uses the JDK of `JAVA_HOME`, Java 24 or newer; a release then needs GraalVM there.
+
+All the rules: [Using Java libraries](../spec/15-interop.md#using-java-libraries).
 
 </details>
 

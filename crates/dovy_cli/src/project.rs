@@ -54,6 +54,8 @@ pub struct Unit {
     pub java_lib: Option<crate::java::JavaLib>,
     /// The modules `import js` names (chapter 23.5).
     pub js: crate::jsimport::Modules,
+    /// The Java libraries it runs with (15.5).
+    pub java: crate::javaimport::Java,
     /// What makes the program a component (chapter 23.5).
     pub wit: crate::witimport::Component,
     /// The interpreter `[python] version` pins for the target (12.11).
@@ -523,7 +525,7 @@ fn display(path: &Path) -> String {
 /// The absolute path, with `.` and `..` removed but symbolic links kept,
 /// so it matches the path editors and debuggers were given (on macOS,
 /// `/var/...` rather than `/private/var/...`).
-fn absolute(path: &Path) -> PathBuf {
+pub fn absolute(path: &Path) -> PathBuf {
     let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
     let mut out = PathBuf::new();
     for c in path.components() {
@@ -588,6 +590,7 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
             python_module: None,
             java_lib: None,
             js: Default::default(),
+            java: Default::default(),
             wit: Default::default(),
             python_home: None,
             packages: Vec::new(),
@@ -598,6 +601,7 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
         crate::cppbridge::add_bindings(&mut unit)?;
         crate::gobridge::add_bindings(&mut unit)?;
         crate::jsimport::add_bindings(&mut unit)?;
+        crate::javaimport::add_bindings(&mut unit)?;
         crate::witimport::add_bindings(&mut unit)?;
         crate::rustbridge::add_bindings(&mut unit)?;
         crate::openapi::add_bindings(&mut unit)?;
@@ -727,6 +731,7 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
         python_module: None,
         java_lib: None,
         js: Default::default(),
+        java: Default::default(),
         wit: Default::default(),
         python_home,
         packages: graph
@@ -760,6 +765,7 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
     crate::cppbridge::add_bindings(&mut unit)?;
     crate::gobridge::add_bindings(&mut unit)?;
     crate::jsimport::add_bindings(&mut unit)?;
+    crate::javaimport::add_bindings(&mut unit)?;
     crate::witimport::add_bindings(&mut unit)?;
     crate::rustbridge::add_bindings(&mut unit)?;
     crate::openapi::add_bindings(&mut unit)?;

@@ -186,7 +186,9 @@
 <ol>
 <li><strong>Developer tools.</strong> <code>dovy repl</code> and hot reload use Cranelift as a JIT. They are part of the <code>dovy</code> tool, not of your binary.</li>
 <li><strong>The compiler itself</strong> interprets compile-time code (<a href="13-annotations-and-comptime.html">chapter 13</a>).</li>
-<li><strong>The optional Java and Python bridges.</strong> A project that imports a Java library starts a JVM inside its process (<a href="15-interop.html#155-java">chapter 15</a>), and one that imports a Python package embeds CPython (<a href="15-interop.html">chapter 15</a>). The migration report lists every use, and a project without <code>import java</code> or <code>import py</code> contains neither.</li>
+<li><strong>The optional Java and Python bridges.</strong> A project that imports a Java library runs it in a JVM inside its process while it is developed, and compiled to native code in a release unless it asks for the JVM (<a href="15-interop.html#155-java">chapter 15</a>), and one that imports a Python package embeds CPython (<a href="15-interop.html">chapter 15</a>).<details class="more"><summary>Read more</summary>
+<p>The migration report lists every use, and a project without <code>import java</code> or <code>import py</code> contains neither.</p>
+</details></li>
 <li><strong>Hosted WebAssembly.</strong> A program that uses the <code>wasm</code> module to run components (<a href="#hosting-webassembly-from-dovy">23.5</a>) loads and runs code supplied at run time, sandboxed.</li>
 <li><strong>Scripts.</strong> A program that imports <code>script</code> loads Dovy source at run time and runs it in an interpreter, sandboxed (<a href="31-scripting.html">chapter 31</a>). It generates no machine code.</li>
 <li><strong>GPU kernels.</strong> Kernels are compiled for the device by its vendor's driver, which is how every GPU program runs, including fused kernels for tensor graphs built at run time (<a href="27-performance.html#276-tensors">27.6</a>). CPU code never is.</li>

@@ -380,6 +380,10 @@ impl ForeignImport {
             // C++ header's namespace, `geo` for `"shapes.hpp::geo"`.
             return self.target.rsplit("::").next().unwrap_or(&self.target).to_string();
         }
+        if self.lang == "java" {
+            // `pdmodel` for `"org.apache.pdfbox.pdmodel"`.
+            return self.target.rsplit('.').next().unwrap_or(&self.target).to_string();
+        }
         let file = self.target.rsplit(['/', '\\']).next().unwrap_or(&self.target);
         if self.lang == "wit" {
             // `incomingHandler` for `"wasi:http/incoming-handler@0.2.0"`.

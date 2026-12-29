@@ -309,6 +309,8 @@ pub class AddRequest {
     pub var header: String? = null
     // A package of npm, of `[js-dependencies]` (23.5).
     pub var js: Bool = false
+    // A package of Maven's, of `[java-dependencies]` (15.5).
+    pub var java: Bool = false
 }
 
 // The default key of a repository: its last path segment, as an
@@ -592,6 +594,9 @@ pub fun addDependency(start: String, a: AddRequest, offline: Bool): Result<Strin
     }
     if a.js or (a.repo ?? "").startsWith("js:") {
         return addJsDependency(start, a, offline)
+    }
+    if a.java or (a.repo ?? "").startsWith("java:") {
+        return addJavaDependency(start, a, offline)
     }
     if a.go {
         return addGoDependency(start, a, offline)

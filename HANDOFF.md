@@ -2361,6 +2361,15 @@ that compares their dumps.
      blocks compiled as the cluster's remote tasks (`check/remote.*`), run by
      `serve` in `loader.js`, whose copy for dovyc is
      `compiler/src/driver/web/loader.js`. Left: `crypto` on wasm.
+     `import java` (15.5): `compiler/src/driver/JavaBind.java` is the one
+     implementation, embedded by both compilers and compiled by the JDK into
+     `~/.dovy/tools/javabind-HASH`; it resolves Maven, reads classes, writes
+     the bindings over `std/javabridge` and the Java half of the bridge, and
+     builds what a program runs with (`lib/java/NAME/`). `javaimport.rs` and
+     `javaimport.dovy` only ask it (lines `WORD<tab>VALUE`). Runtime part:
+     `java.rs`. Tests: `java_import.rs` (JDK 24 or newer, `DOVY_JAVA_HOME`; the
+     Native Image one with `--ignored` and a GraalVM). GraalVM's and
+     Temurin's archives and checksums are at the top of both `javaimport`s.
      Known not to pass on wasm: `catch_failure` (the trace has only the
      raise's place), `float_math` (no `lgamma`), `fs_lock` (no files). Was: one renderer interface (front: batching,
      damage, layers, atlas, caches; back end: begin frame, upload, draw

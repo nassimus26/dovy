@@ -71,7 +71,7 @@ fun uvFetched(name: String, sha: String, cache: String, cachedOnly: Bool): Resul
 // Unpack uv's archive for Windows, the `.zip` at `file`, into `dir`, with
 // the `tar` that Windows carries, which reads them: not one of the `PATH`,
 // as Git's does not.
-fun unzip(url: String, file: String, dir: String): Result<Unit, String> {
+internal fun unzip(url: String, file: String, dir: String): Result<Unit, String> {
     let part = "$dir.part${__monotonicNanos()}"
     match fs.createDir(part, parents = true) {
         Err(e) -> return Err("cannot unpack $url: ${e.message}")

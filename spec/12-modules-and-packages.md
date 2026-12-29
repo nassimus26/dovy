@@ -463,8 +463,8 @@ numpy = ">=2.0"
 torch = { version = ">=2.5", index = "https://download.pytorch.org/whl/cu124" }   # served by Dovy's own `ml` where it covers the program (15.10)
 pandas = { version = ">=2.2", extras = ["parquet"] }
 
-[java]
-jdk = "21"                                          # a pinned JDK that dovy provides; "system" uses JAVA_HOME
+[java]                                              # optional
+mode = "jvm"                                        # ship a Java runtime; by default the libraries are compiled (15.5)
 
 [java-dependencies]
 pdfbox = "org.apache.pdfbox:pdfbox:3.0.3"           # Maven Central, with its own dependencies
@@ -498,7 +498,7 @@ shapes     = { path = "js/shapes" }                 # a local one
 | C and C++ | vcpkg (default), Conan, a Git repository or source archive built with CMake, Meson or Make, or the system | vcpkg and Conan run in manifest mode inside `dovy`'s cache, with their registry baseline pinned in the lock file, and build each library for the exact target. Static libraries are preferred, so the result is still one executable (F4) |
 | System libraries | Homebrew, apt, dnf, pacman, winget and other system package managers, found through pkg-config or the platform's SDK paths | `dovy` finds an installed library and checks its version. It never installs into the system and never runs `sudo`: when a library is missing, the error prints the exact command for the machine, such as `brew install libpng` or `sudo apt install libpng-dev`, from the `install` table Libraries Windows carries itself are found in its SDK under their Windows names: `system = "sqlite3"` links `winsqlite3` there |
 | Python | PyPI or any compatible index, Git, or a path | Versions, extras and markers follow the Python packaging standards. Resolved and installed by uv, which `dovy` provides, into an environment of the project's own ([15.3](15-interop.md#153-python)). Each package resolves to one wheel per target platform, recorded with its hash. Source distributions are built only with `allow-source = true` |
-| Java | Maven Central or other Maven repositories | Coordinates resolve with their transitive dependencies using Maven's own mediation rules, so a library gets the versions it was tested with. Jars are verified against the repository's checksums, and against signatures where published |
+| Java | Maven Central or other Maven repositories | Coordinates resolve with their transitive dependencies using Maven's own mediation rules, so a library gets the versions it was tested with. Jars are verified against the repository's checksums and the lock file. `[java] repositories` names others, asked first |
 | Rust | crates.io, another Cargo registry, Git or a path | Resolved by Cargo's resolver and built by Cargo with the toolchain `[rust]` pins, all crates of the program into one static library with the bridge `dovy` generates for the items the program uses ([15.4](15-interop.md#154-rust)). An entry takes Cargo's own keys: `version`, `features`, `default-features`, `git` with `tag`, `branch` or `rev`, `path`, `registry`, `package` for a renamed crate |
 | Go | The Go module proxy (`GOPROXY`, proxy.golang.org by default), a version-control host, or a path | Resolved and built by the Go toolchain with minimal version selection, all Go packages of the program into one cgo archive with the bridge `dovy` generates ([15.11](15-interop.md#1511-go)). A value is a module version (`"v1.6.0"`) or `{ version = ... }`, `{ path = ... }` for a local module. `[go] version` pins the Go release, `[go] instantiate` names the instances of generic functions and types to bind. Checksums are `[[foreign]]` entries of kind `go` in `dovy.lock`; `dovy vendor` copies the modules into `vendor/go` |
 | JavaScript | npm, or a path | For `wasm32-web`: resolved by npm, pinned with their hashes, and copied beside the generated loader ([23.5](23-targets-and-execution.md#javascript-modules)) |
@@ -506,7 +506,7 @@ shapes     = { path = "js/shapes" }                 # a local one
 - **One step.** `dovy add --<kind> <name>` adds any of these: it writes the entry, pins the interpreter or toolchain the kind needs when the manifest has none, resolves, locks, builds or installs, and makes the typed bindings, and prints the `import` to write. Editing `dovy.toml` by hand and building does the same. The kinds are `--c` (vcpkg by default; `--conan`, `--git`, `--url` and `--system` choose another source), `--python`, `--rust`, `--java` and `--js`.
 - **Native replacements.** Any foreign entry may carry `native`: the name of the Dovy package that serves it (written by `dovy add`, [15.10](15-interop.md#1510-native-dovy-libraries-first)), `"only"` to refuse the foreign library for anything the native one lacks, or `false` to keep the foreign library. The foreign library is then installed only for the names the program uses that the native package does not cover.
 - **The Rust toolchain.** `[rust] version` pins a Rust release, which `dovy` downloads with the standard library of each target into its cache (`~/.dovy/cache/rust`) and records in the lock file as a `[[foreign]]` entry of kind `toolchain`: the exact release and the SHA-256 of its index, which holds the hash of every archive, so that one entry pins it for every host and target. `RUSTUP_DIST_SERVER` names a mirror of Rust's server. Its LLVM is the major version of Dovy's release backend, so release builds optimize across the boundary. `"system"` uses the installed `cargo` and `rustc`.
-- **Interpreters and runtimes.** `[python] version` and `[java] jdk` pin a relocatable CPython and a JDK, which `dovy` downloads into its cache like any other dependency and records in the lock file. The release build ships them next to the executable (`lib/cpython/` beside the packages of `lib/python/`, and `lib/java/`), with the JDK reduced by `jlink` to the modules the jars use, so the target machine needs nothing installed. Java dependencies in the default `native` mode ship no runtime at all: GraalVM Native Image, pinned the same way, compiles them into a native library linked into the program (15.5). `"system"` uses the installed one instead.
+- **Interpreters and runtimes.** `[python] version` and `[java] jdk` pin a relocatable CPython and a JDK, which `dovy` downloads into its cache like any other dependency and records in the lock file. The release build ships them next to the executable (`lib/cpython/` beside the packages of `lib/python/`), so the target machine needs nothing installed. The JDK that `dovy` fetches is the same for every project of a `dovy` version. A release ships no JVM: GraalVM Native Image compiles the libraries into `lib/java/`; with `mode = "jvm"` that folder holds a Java runtime with only the modules the jars use (15.5). `"system"` uses the installed one instead.
 - **C libraries built from Git.** `git` names the repository, with `tag`, `branch` or `rev`; without one, the newest version tag is built. `build` is `cmake`, `meson`, `configure` or `make`, found from the files at the repository's root when not given. `options` are passed as `-D` definitions to CMake and Meson, as `--name=value` to `configure` and as variables to Make: `options = { ZSTD_LEGACY_SUPPORT = false }`. The library is built static and position-independent, installed into its own prefix in the cache, and reused for the same commit, options and target. Its headers are what `import c` reads; its static libraries are linked, all of them or those `libs` names, with the system libraries its pkg-config files ask for. Git submodules are not fetched yet.
 - **C libraries from source archives.** `url` names a `.tar.gz`, `.tgz` or `.tar` archive over HTTPS, `sha256` the checksum it must have: `lua = { url = "https://www.lua.org/ftp/lua-5.4.7.tar.gz", sha256 = "9fbf5e28...", build = "make" }`. The checksum is written to the lock file, so a changed archive fails the build even when the manifest gives none. A single directory at the top of the archive is left out, and the sources are built as a Git repository's are.
 - **C libraries from vcpkg and Conan.** `vcpkg = "port"` installs the port in manifest mode, with its `features`, at least `version` when given, for the machine's static triplet (`x64-linux`, `arm64-osx`, `x64-windows-static-md`, ...). The registry's commit is the baseline written to the lock file; `VCPKG_ROOT` chooses a vcpkg already installed, and otherwise `dovy` clones and bootstraps its own in `~/.dovy/tools/vcpkg`. `conan = "name/version"` installs the reference and its graph, static and in release, with `options` given to the package (`-o name/*:key=value`), in a Conan home of `dovy`'s own (`~/.dovy/cache/conan`); the lock file lists every reference of the graph with its recipe revision, and later builds install exactly those. Conan is the machine's Conan 2, or one that `dovy` installs with Python's `venv`. Both download sources and binaries, so they run with network access, outside the build sandbox.
@@ -534,8 +534,9 @@ version  = "1.0.133"
 sha256   = "c7fce..."
 
 [[foreign]]
-kind     = "java"
+kind     = "maven"
 name     = "org.apache.pdfbox:pdfbox"
+source   = "maven"
 version  = "3.0.3"
 sha256   = "a1f5c..."
 
@@ -569,7 +570,7 @@ Each foreign dependency is resolved for every target the build asks for, and the
 | C and C++ from vcpkg, Conan, Git or archives | Built for the target with the bundled toolchain | Built for WebAssembly with the bundled WASI sysroot, if the library builds there | Same as `wasm32-wasi`, without threads or sockets |
 | System libraries | Only for the host, or with `--sysroot` pointing at the target's files | Not available | Not available |
 | Python | Wheels for the target's platform tag | CPython for WASI with pure-Python wheels only | Not available |
-| Java | `native` mode: the targets GraalVM Native Image builds for (Linux, macOS and Windows, x86-64 and Arm); `jvm` mode: any native target the JDK supports | Not available | Not available |
+| Java | Linux, macOS and Windows, on the machine the program is for | Not available | Not available |
 | Rust | Built for the target | Built for WebAssembly | Built for WebAssembly |
 | JavaScript | Not available | Not available | Bundled |
 
@@ -587,7 +588,9 @@ Each foreign dependency is resolved for every target the build asks for, and the
   - Builds from Git and archives run without network on Linux and macOS.
   - Python: `[python] version = "3.13"` pins a relocatable CPython, downloaded once and locked with its hash per target. A release build ships it next to the executable, so the machine it runs on needs no Python. `"system"` uses the installed one.
   - `[python-dependencies]` installs wheels with uv into a private environment, each locked with its hash, one wheel per target. A package with no wheel for a target stops the build with a clear message.
-  - Not yet: `dovy audit`, Java and JavaScript dependencies, `dovy add --java` and `--js`, and `native` on entries other than those of `[python-dependencies]` (15.10).
+  - Java: `[java-dependencies]` resolves from Maven's repositories, and `dovy.lock` pins each package with its SHA-256.
+  - JavaScript, for `wasm32-web`: `[js-dependencies]`, with npm.
+  - Not yet: `dovy audit`, and `native` on entries other than those of `[python-dependencies]` (15.10).
 
 
 ---

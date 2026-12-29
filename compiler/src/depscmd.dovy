@@ -4,10 +4,10 @@
 // `dovyc add`, `remove`, `outdated`, `vendor` and `cache clean`, as the
 // commands of `dovy` (chapter 12.4): the work is in driver/deps.dovy.
 
-import driver.{addDependency, cacheClean, findRoot, goHasModules, loadUnit, removeTree, vendorGo, outdatedReport, removeCDependency, removeDependency, removeGoDependency, removeJsDependency, removePythonDependency, removeRustDependency, runProjectPython, searchRegistry, vendorProject, AddRequest, publishProject, publishMaven, releaseProject}
+import driver.{addDependency, cacheClean, findRoot, goHasModules, loadUnit, removeTree, vendorGo, outdatedReport, removeCDependency, removeDependency, removeGoDependency, removeJavaDependency, removeJsDependency, removePythonDependency, removeRustDependency, runProjectPython, searchRegistry, vendorProject, AddRequest, publishProject, publishMaven, releaseProject}
 import fs
 
-const ADD_USAGE = "usage: dovyc add [NAME[@REQ] | REPOSITORY[@REQ] | --path DIR] [--name KEY] [--branch B | --rev R | --tag T] [--dir D] [--registry R] [--dev] [--features A,B] [--optional] [--go | --rust [--git URL] [--no-default-features] | --python [--git URL] [--extras A,B] [--index URL] [--typed] [--no-native] | --c [--vcpkg | --git URL] [--header H] | --js] [--offline]"
+const ADD_USAGE = "usage: dovyc add [NAME[@REQ] | REPOSITORY[@REQ] | --path DIR] [--name KEY] [--branch B | --rev R | --tag T] [--dir D] [--registry R] [--dev] [--features A,B] [--optional] [--go | --rust [--git URL] [--no-default-features] | --python [--git URL] [--extras A,B] [--index URL] [--typed] [--no-native] | --c [--vcpkg | --git URL] [--header H] | --js | --java] [--offline]"
 
 // Say what a command did on standard error, or why it failed: the exit
 // status.
@@ -57,6 +57,8 @@ internal fun addCommand(args: List<String>): Int {
             a.c = true
         } else if name == "--js" {
             a.js = true
+        } else if name == "--java" {
+            a.java = true
         } else if name == "--vcpkg" {
             a.vcpkg = true
         } else if name == "--no-native" {
@@ -124,6 +126,9 @@ internal fun addCommand(args: List<String>): Int {
     if a.js and (a.go or a.rust or a.python or a.c or picks > 0 or a.git != null or a.dir != null or a.registry != null or a.dev or a.optional or a.name != null or a.features.count > 0) {
         return misused("--js adds a package of npm; it goes with its name and --path only", ADD_USAGE)
     }
+    if a.java and (a.js or a.go or a.rust or a.python or a.c or picks > 0 or a.git != null or a.dir != null or a.registry != null or a.dev or a.optional or a.features.count > 0) {
+        return misused("--java adds a package of Maven's; it goes with its name, --path and --name only", ADD_USAGE)
+    }
     if a.path != null and (a.repo != null or picks > 0 or a.dir != null) {
         return misused("--path names a local package; it goes with no repository, --branch, --rev, --tag or --dir", ADD_USAGE)
     }
@@ -177,6 +182,7 @@ internal fun dependencyCommand(args: List<String>): Int {
     var python = false
     var c = false
     var js = false
+    var java = false
     var names: List<String> = []
     for a in args.drop(1) {
         if a == "--offline" {
@@ -191,6 +197,8 @@ internal fun dependencyCommand(args: List<String>): Int {
             c = true
         } else if a == "--js" and what == "remove" {
             js = true
+        } else if a == "--java" and what == "remove" {
+            java = true
         } else if a.startsWith("-") {
             printError("error: unknown option `$a`")
             return 2
@@ -200,13 +208,16 @@ internal fun dependencyCommand(args: List<String>): Int {
     }
     if what == "remove" {
         if names.count != 1 {
-            return misused("name the dependency to remove", "usage: dovyc remove NAME [--go | --rust | --python | --c | --js] [--offline]")
+            return misused("name the dependency to remove", "usage: dovyc remove NAME [--go | --rust | --python | --c | --js | --java] [--offline]")
         }
         if c {
             return said(removeCDependency(".", names[0]))
         }
         if js {
             return said(removeJsDependency(".", names[0], offline))
+        }
+        if java {
+            return said(removeJavaDependency(".", names[0], offline))
         }
         if go {
             return said(removeGoDependency(".", names[0]))
