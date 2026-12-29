@@ -319,7 +319,7 @@ fun main(args: List<String>): Result<Unit> {
         stop(server, db, drainSecs, served, tasks)
         return Ok(())
     }
-    let on = match cluster.join(ClusterConfig(name = "dovy-stream-$nodeId", host = clusterHost, port = clusterPort, seeds = seeds, labels = streamLabels(nodeId))) {
+    let on = match cluster.join(ClusterConfig(name = "dovy-stream-$nodeId", host = clusterHost, port = clusterPort, seeds = seeds, labels = streamLabels(nodeId), startAlone = true)) {
         Ok(c) -> c
         Err(e) -> return Err(UsageError("could not join the cluster: ${e.message}"))
     }
@@ -338,6 +338,11 @@ fun main(args: List<String>): Result<Unit> {
             }
         }
         if peers.count < expected {
+            if os.shutdownAsked() != null {
+                on.close()
+                db.close()
+                return Ok(())
+            }
             sleep(200ms)
         }
     }
