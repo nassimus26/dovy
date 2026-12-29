@@ -2695,8 +2695,11 @@ pub value Map<K: Hash, V>(
     // is hashed and its place looked for once: the empty slot the search
     // ends at is the one the new entry takes.
     internal mut fun put(key: K, value: V, replace: Bool): Bool {
+        // Removed entries, let go when the map is whole again: the `close()`
+        // of a key may use this map.
+        var dropped: List<(K, V)> = []
         if slots.count == 0 {
-            rebuild()
+            rebuild(&dropped)
         }
         let liveTag = mapTag(key.hash())
         var i = mapStart(liveTag)
@@ -2724,7 +2727,7 @@ pub value Map<K: Hash, V>(
             fail("NaN cannot be a key of a Map or Set")
         }
         if (pairs.count + 1) * 4 > slots.count * 3 {
-            rebuild()
+            rebuild(&dropped)
             freed = -1
             i = mapStart(liveTag)
             while slots.__masked(i) < 0 {
@@ -2750,8 +2753,11 @@ pub value Map<K: Hash, V>(
     /// in its place: `var l = m[k] ?? []`, `m[k] = []`, `l.add(x)`,
     /// `m[k] = l`.
     pub mut fun update(key: K, change: (V?) -> V) {
+        // Removed entries, let go when the map is whole again: the `close()`
+        // of a key may use this map.
+        var dropped: List<(K, V)> = []
         if slots.count == 0 {
-            rebuild()
+            rebuild(&dropped)
         }
         let liveTag = mapTag(key.hash())
         var i = mapStart(liveTag)
@@ -2775,7 +2781,7 @@ pub value Map<K: Hash, V>(
         // Room is looked at only when an entry is added: a key that is
         // found pays nothing for it.
         if (pairs.count + 1) * 4 > slots.count * 3 {
-            rebuild()
+            rebuild(&dropped)
             i = mapStart(liveTag)
             while slots.__masked(i) < 0 {
                 i = (i + 1) & 4611686018427387903
@@ -2820,17 +2826,22 @@ pub value Map<K: Hash, V>(
         // is the caller's alone, and goes when the caller lets it go.
         let removed = if __countsNothing<V>() { pairs[at].1 } else { __secondOf<K, V>(&pairs, at) }
         if live * 2 < pairs.count and pairs.count > 8 {
-            rebuild()
+            // Let go when the map is whole again: the `close()` of a key
+            // may use this map.
+            var dropped: List<(K, V)> = []
+            rebuild(&dropped)
         }
         return removed
     }
 
     /// Removes every element.
     pub mut fun clear() {
-        pairs = []
+        // The entries last: the `close()` of one may use this map, which
+        // is by then an empty one.
         entryLive = []
         slots = []
         live = 0
+        pairs = []
     }
 
     /// The keys, in insertion order.
@@ -2892,11 +2903,12 @@ pub value Map<K: Hash, V>(
         }
     }
 
-    // Drops the removed entries and makes an index with room to grow.
-    mut fun rebuild() {
+    // Moves the removed entries to `dropped` and makes an index with room to
+    // grow.
+    mut fun rebuild(dropped: inout List<(K, V)>) {
         let holes = live < pairs.count
         if holes {
-            compact()
+            compact(&dropped)
         }
         var size = 8
         while size < (live + 1) * 2 {
@@ -2922,9 +2934,9 @@ pub value Map<K: Hash, V>(
         slots = table
     }
 
-    // Drops the removed entries. The others are exchanged into place, so
-    // that none is copied.
-    mut fun compact() {
+    // Moves the removed entries to `dropped`. The others are exchanged into
+    // place, so that none is copied.
+    mut fun compact(dropped: inout List<(K, V)>) {
         var kept = 0
         for i in 0..<pairs.count {
             if isLive(i) {
@@ -2935,7 +2947,7 @@ pub value Map<K: Hash, V>(
             }
         }
         while pairs.count > kept {
-            _ = pairs.removeLast()
+            dropped.add(pairs.removeLast() ?? return)
         }
         entryLive = []
     }

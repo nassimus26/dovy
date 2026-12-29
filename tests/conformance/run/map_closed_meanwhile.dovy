@@ -1,0 +1,83 @@
+// The `close()` of a map's key or value uses the same map, also while the
+// map lets removed entries go or is emptied: it finds a whole map.
+class Shelf {
+    pub var books: Map<Book, Book> = Map()
+    pub var seen: Int = 0
+    pub var busy: Bool = false
+
+    // Reads every entry and the index.
+    pub fun look(): Int {
+        var total = 0
+        for (k, v) in books {
+            total += k.number
+            let found = books[k] ?? fail("an entry is not in the index")
+            if found.number != v.number {
+                fail("another entry's value")
+            }
+        }
+        return total
+    }
+}
+
+class Book(shelf: Shelf, pub number: Int, adds: Bool = false) : Closeable, Hash {
+    override fun hash(): Int = number.hash()
+
+    fun close() {
+        if shelf.busy {
+            return
+        }
+        shelf.busy = true
+        shelf.seen += 1
+        _ = shelf.look()
+        if adds {
+            shelf.books[Book(shelf, number + 1000)] = Book(shelf, number)
+        }
+        shelf.busy = false
+    }
+}
+
+fun fill(shelf: Shelf, from: Int, count: Int, adds: Bool) {
+    for i in from..<from + count {
+        shelf.books[Book(shelf, i, adds)] = Book(shelf, i)
+    }
+}
+
+// Removes entries until the map tidies itself up, then adds some more.
+fun removed(adds: Bool) {
+    let shelf = Shelf()
+    fill(shelf, 0, 24, adds)
+    for k in shelf.books.keys {
+        if k.number % 4 != 0 {
+            _ = shelf.books.remove(k)
+        }
+    }
+    fill(shelf, 100, 40, false)
+    var low = 0
+    for k in shelf.books.keys {
+        if k.number < 1000 {
+            low += 1
+        }
+    }
+    print("$low kept, whole: ${shelf.look() > 0}, closed: ${shelf.seen > 0}")
+    shelf.busy = true
+    shelf.books = Map()
+}
+
+fun cleared(adds: Bool) {
+    let shelf = Shelf()
+    fill(shelf, 0, 12, adds)
+    shelf.books.clear()
+    let after = shelf.books.count
+    _ = shelf.look()
+    fill(shelf, 100, 12, false)
+    print("$after after `clear`, then ${shelf.books.count}")
+    shelf.busy = true
+    shelf.books = Map()
+}
+
+fun main() {
+    removed(false)
+    removed(true)
+    cleared(false)
+    cleared(true)
+}

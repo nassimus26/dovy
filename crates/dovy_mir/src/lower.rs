@@ -1737,6 +1737,8 @@ struct FnLower<'l, 'a> {
     /// The `var` fields this function, or one it calls, may assign, once
     /// asked for (`keeps_field`): `None` inside when it may be any.
     written: Option<borrow::Written>,
+    /// What the checker proved of this body is not taken (`others_change`).
+    doubted: bool,
     /// Temporaries that hold a string literal, which is never counted.
     literals: HashSet<LocalId>,
     /// The expression each place was the value of, with `names_kept`.
@@ -1945,6 +1947,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             cells: body.locals.iter().map(|x| x.boxed).collect(),
             borrowed: Vec::new(),
             written: None,
+            doubted: false,
             literals: HashSet::new(),
             origins: Vec::new(),
             lent: Vec::new(),

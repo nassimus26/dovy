@@ -266,6 +266,12 @@ pub(super) struct Flow<'c, 'a> {
     /// Whether the calls of the function may prove its checks, and the
     /// checks that wait for that.
     asks_callers: bool,
+    /// The function changes a value where it is: other code that runs
+    /// meanwhile may change it too, which only lowering can tell
+    /// (`others_change`). What is proved gets its check then, marked as
+    /// proved, and `sure` says that the clause just settled was.
+    in_place: bool,
+    sure: bool,
     /// Whether the calls of such functions are noted.
     reads_calls: bool,
     waiting: callers::Waiting,
@@ -427,7 +433,8 @@ fn begin<'c, 'a>(
     }
     let floats = keeps_floats(&ck.cx.hir);
     let flags = tests.near.is_none() && keeps_flags(&ck.cx.hir);
-    let asks_callers = callers::asks_callers(ck.cx, ck.func);
+    let in_place = callers::changes_in_place(&ck.cx.hir, ck.func);
+    let asks_callers = !in_place && callers::asks_callers(ck.cx, ck.func);
     let kinds = if flags { kinds::tested_for(&ck.cx.hir) } else { Vec::new() };
     let parts = parts::Parts::of(ck, flags);
     let known = (facts_report::keeps_known() && !ck.cx.hir.std_files.contains(&ck.file)).then(Vec::new);
@@ -461,6 +468,8 @@ fn begin<'c, 'a>(
         elements: false,
         turns,
         asks_callers,
+        in_place,
+        sure: false,
         reads_calls: !narrow,
         waiting: callers::Waiting::new(),
         listed: Listed::default(),
@@ -2291,6 +2300,10 @@ impl Flow<'_, '_> {
                 let from = self.ck.body.exprs.len();
                 self.ck.check_here(ask);
                 self.wait_all(from, vec![(left, self.listed)]);
+            } else if self.in_place && self.st.live {
+                let from = self.ck.body.exprs.len();
+                self.ck.check_here(ask);
+                self.proved_from(from);
             }
         }
         // Checked once, it holds from here on.
@@ -2560,7 +2573,7 @@ impl Flow<'_, '_> {
     /// The statement `at`, before a call whose arguments are computed: the
     /// clauses the callee requires are proved, refused or checked here.
     fn pledged(&mut self, at: ExprId, pledge: &Pledge) {
-        let (mut unproved, mut left) = (Vec::new(), Vec::new());
+        let (mut unproved, mut left, mut sure) = (Vec::new(), Vec::new(), true);
         for c in self.ck.clauses(pledge.func, pledge.ensures()) {
             let mut each = Vec::new();
             for n in &c.named {
@@ -2598,12 +2611,16 @@ impl Flow<'_, '_> {
             if !self.settled(&c, pledge.func, goal, &each.unwrap_or_default(), pledge.call, &label) {
                 unproved.push(c);
                 left.push((open, self.listed));
+                sure &= self.sure;
             }
         }
         if self.trying == 0 && !unproved.is_empty() {
             let from = self.ck.body.exprs.len();
             self.ck.check_pledge(at, &unproved, pledge);
             self.wait_all(from, left);
+            if sure {
+                self.proved_from(from);
+            }
         }
         if self.trying == 0 {
             self.ck.pledges.remove(&at);
@@ -2620,7 +2637,11 @@ impl Flow<'_, '_> {
         let reached = self.st.live || tmp.is_some();
         let unproved = if reached { self.unproved(what.as_ref(), Some(e), self.ck.end_range(e)) } else { Vec::new() };
         if self.trying == 0 && !unproved.is_empty() {
+            let from = self.ck.body.exprs.len();
             self.ck.check_ensured(e, tmp, &unproved);
+            if self.sure {
+                self.proved_from(from);
+            }
         }
         if self.trying == 0 {
             self.ck.ends.remove(&e);
@@ -2629,10 +2650,11 @@ impl Flow<'_, '_> {
     }
 
     /// The clauses the function ensures that need a check where it ends at
-    /// `range`, giving `result`, the value of `e`.
+    /// `range`, giving `result`, the value of `e`; `sure` when all of them
+    /// are proved.
     fn unproved(&mut self, result: Option<&Linear>, e: Option<ExprId>, range: dovy_syntax::TextRange) -> Vec<Clause> {
         let given = e.and_then(|e| self.opaque.given.get(&e).copied());
-        let mut out = Vec::new();
+        let (mut out, mut sure) = (Vec::new(), true);
         for c in self.ck.clauses(self.ck.func, true) {
             let each = self.parameters(&c, result, e);
             let calls = self.calls_of(&c, |f, i| i.map_or(given, |i| f.own_value(i)));
@@ -2640,8 +2662,10 @@ impl Flow<'_, '_> {
             let label = format!("ensures {}", c.text);
             if !self.settled(&c, self.ck.func, goal, &each.unwrap_or_default(), range, &label) {
                 out.push(c);
+                sure &= self.sure;
             }
         }
+        self.sure = sure;
         out
     }
 
@@ -2653,7 +2677,11 @@ impl Flow<'_, '_> {
         self.go_to(after);
         if self.trying == 0 {
             if !unproved.is_empty() {
+                let from = self.ck.body.exprs.len();
                 self.ck.check_early(e, &unproved);
+                if self.sure {
+                    self.proved_from(from);
+                }
             }
             self.ck.tries.remove(&e);
         }
@@ -2668,6 +2696,7 @@ impl Flow<'_, '_> {
 
     /// Whether the clause `c`, which says `goal` here, needs no check: it
     /// is proved, or it cannot hold and that is said. It is a fact after.
+    /// One proved of a value changed in place gets a check (`in_place`).
     fn settled(
         &mut self,
         c: &Clause,
@@ -2691,8 +2720,9 @@ impl Flow<'_, '_> {
             let entry = self.ck.entry(kind, range, "", c.text.clone(), proved, facts);
             self.listed = self.ck.tell(facts_report::Entry { label: label.to_string(), limit, ..entry });
         }
+        self.sure = proved;
         if proved {
-            return true;
+            return dead || !self.in_place;
         }
         if goal.as_ref().is_some_and(|g| self.st.refutes(g)) && self.may_run() {
             if self.trying == 0 {
