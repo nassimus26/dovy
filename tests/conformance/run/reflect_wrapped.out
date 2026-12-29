@@ -1,0 +1,14 @@
+first: hello/1 -> String
+before hello
+hello ana
+second: note/1 -> Result
+Err(not ana)
+both: kept/1 -> Result
+before kept
+Ok(1)
+third: plain/1 -> Int
+3
+all: hello/1 -> String
+before hello
+hello ana
+1

@@ -223,7 +223,9 @@ impl BodyCk<'_> {
 
     /// The methods and static functions written in the body of `t`'s
     /// type, in the order they are written, that reflection sees: not
-    /// those the compiler generates, such as `show`.
+    /// those the compiler generates, such as `show`. One that an
+    /// annotation wraps, or that runs in a transaction, is the method
+    /// its callers call, with what is around its body.
     fn reflected_methods(&mut self, t: Ty) -> Vec<Meta> {
         let Some((adt, _)) = self.cx.hir.adt_of(t) else { return Vec::new() };
         let site = self.reflect_site();
@@ -237,15 +239,16 @@ impl BodyCk<'_> {
             })
             .filter(|(f, name)| {
                 !name.starts_with("__")
-                    && matches!(self.cx.sources[f.0 as usize], crate::collect::Source::Fun { .. })
+                    && (matches!(self.cx.sources[self.cx.reflect.written(*f).0 as usize], crate::collect::Source::Fun { .. })
+                        || self.cx.wrap_bodies.contains(&self.cx.reflect.written(*f)))
                     && matches!(
                         self.cx.hir.funcs[f.0 as usize].kind,
                         crate::FuncKind::Method { adt: a, .. } | crate::FuncKind::Static { adt: a } if a == adt || inherited
                     )
             })
             .collect();
+        found.sort_by_key(|(f, _)| self.cx.reflect.written(*f).0);
         found.retain(|(_, name)| self.reflection_sees(site, adt, name));
-        found.sort_by_key(|(f, _)| f.0);
         found.into_iter().map(|(func, _)| Meta::Method { owner: t, func }).collect()
     }
 
@@ -461,8 +464,8 @@ impl BodyCk<'_> {
             Meta::Field { adt, index, .. } => crate::Annotated::Field(self.cx.hir.declaring(adt, index), index),
             Meta::Place { .. } => self.place_owner(meta)?,
             Meta::Variant { adt, index, .. } => crate::Annotated::Variant(adt, index),
-            Meta::Method { func, .. } => crate::Annotated::Func(func),
-            Meta::Param { func, index, .. } => crate::Annotated::Param(func, index),
+            Meta::Method { func, .. } => crate::Annotated::Func(self.cx.reflect.written(func)),
+            Meta::Param { func, index, .. } => crate::Annotated::Param(self.cx.reflect.written(func), index),
             Meta::Trait { tr } => crate::Annotated::Trait(tr),
             Meta::VariantField { .. } | Meta::Constant { .. } | Meta::Rule { .. } | Meta::Annotation { .. } => {
                 return None;
