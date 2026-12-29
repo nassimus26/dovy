@@ -1,0 +1,20 @@
+// 32.2: "A `let` without a type keeps the type of its value, condition
+// included". It does in a function; for a `lazy let`, a field and the result of
+// a function, the condition is forgotten, and the value is refused.
+type Port = Int where it in 1..65535
+
+lazy let ports = Channel<Port>(1)
+
+class Server {
+    let waiting = Channel<Port>(1)
+}
+
+fun queue() = Channel<Port>(1)
+
+fun main() {
+    let local = Channel<Port>(1)
+    local.send(80)
+    ports.send(80)
+    queue().send(80)
+    print("fine")
+}
