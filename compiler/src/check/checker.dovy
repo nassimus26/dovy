@@ -6754,7 +6754,15 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                         let cal = expr(callee, INFER)
                         return callValue(cal, args, start, end)
                     }
-                    if lt.kind != TypeKind.Error {
+                    if isFn(inner) {
+                        // Checked against null before, it is a function.
+                        let read = expr(callee, INFER)
+                        if isFn(ty(read)) {
+                            return callValue(read, args, start, end)
+                        }
+                        let help = if body.locals[l].mutable then "copy it to a `let` and check that against null" else "check it first, as in `if $name != null`"
+                        error(nameAt, "`$name` may be null, so it cannot be called", nameAt + name.byteCount, help)
+                    } else if lt.kind != TypeKind.Error {
                         error(nameAt, "`$name` is not a function", nameAt + name.byteCount)
                     }
                     extraArg = -1

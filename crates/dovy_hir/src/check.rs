@@ -7887,7 +7887,19 @@ impl<'a> BodyCk<'a> {
                             let callee = self.expr(callee, Expect::Infer);
                             return self.call_value(callee, &args, range);
                         }
-                        if ty != Ty::Error {
+                        if self.cx.hir.fn_of(inner).is_some() {
+                            // Checked against null before, it is a function.
+                            let read = self.expr(callee, Expect::Infer);
+                            if self.cx.hir.fn_of(self.ty(read)).is_some() {
+                                return self.call_value(read, &args, range);
+                            }
+                            let help = if self.body.locals[l.0 as usize].mutable {
+                                "copy it to a `let` and check that against null".to_string()
+                            } else {
+                                format!("check it first, as in `if {name} != null`")
+                            };
+                            self.error_help(name_range, format!("`{name}` may be null, so it cannot be called"), help);
+                        } else if ty != Ty::Error {
                             self.error(name_range, format!("`{name}` is not a function"));
                         }
                         self.extra_arg = None;

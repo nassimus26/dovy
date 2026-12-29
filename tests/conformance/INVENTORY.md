@@ -19,7 +19,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 2.4 Value types *(Locked)* | none |
 | 2.5 Classes *(Locked)* | run/map_key_by_identity.dovy |
 | 2.6 Enums | run/enum_backing.dovy, run/enum_payload_word_or_reference.dovy, run/recursive_enum.dovy, errors/enum_backing.dovy, errors/report_ranges.dovy |
-| 2.7 Tuples | run/method_type_arguments.dovy, run/tuples.dovy, errors/call_mistakes.dovy, errors/report_ranges.dovy, errors/tuples.dovy |
+| 2.7 Tuples | run/method_type_arguments.dovy, run/nullable_function_called.dovy, run/tuples.dovy, errors/call_mistakes.dovy, errors/nullable_function.dovy, errors/report_ranges.dovy, errors/tuples.dovy |
 | 2.8 Arrays | run/arrays.dovy, errors/arrays.dovy |
 | 2.9 Nullable types *(Locked)* | errors/type_condition_exits.dovy |
 | 2.10 Function types | none |
@@ -79,7 +79,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 7.14 String interpolation | run/format_specs.dovy, errors/format_specs.dovy |
 | 7.15 Evaluation order | none |
 | 8.1 `if` | run/block_value_outlives_scope.dovy, run/empty_branch_literals.dovy |
-| 8.2 `match` | run/block_value_outlives_scope.dovy, run/class_patterns.dovy, run/const_patterns.dovy, run/empty_branch_literals.dovy, run/match_u64.dovy, run/type_tests.dovy, errors/class_patterns.dovy, errors/const_patterns.dovy, errors/match_u64.dovy, errors/report_ranges.dovy |
+| 8.2 `match` | run/block_value_outlives_scope.dovy, run/class_patterns.dovy, run/const_patterns.dovy, run/empty_branch_literals.dovy, run/match_u64.dovy, run/nullable_function_called.dovy, run/type_tests.dovy, errors/class_patterns.dovy, errors/const_patterns.dovy, errors/match_u64.dovy, errors/nullable_function.dovy, errors/report_ranges.dovy |
 | 8.3 Loops | run/labelled_loops.dovy, run/tuples.dovy, errors/labelled_loops.dovy |
 | 8.4 `return` | none |
 | 8.5 Scoped cleanup with `use` | none |
