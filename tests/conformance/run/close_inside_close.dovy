@@ -1,0 +1,92 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What ends in the body of a `close()` is closed there (10.12), as in any
+// other function, not once the outer `close()` returned: an account's
+// rows below are written while its ledger is open.
+
+shared class Ledger() {
+    var lines: List<String> = []
+    var open: Bool = false
+    pub fun begin() {
+        open = true
+    }
+    pub fun write(line: String) {
+        lines.add(if open then line else "$line (late)")
+    }
+    pub fun end(): String {
+        open = false
+        let all = lines.join(" ")
+        lines = []
+        return all
+    }
+}
+
+lazy let ledger: Ledger = Ledger()
+
+class Row(name: String) : Closeable {
+    pub fun close() {
+        ledger.write(name)
+    }
+}
+
+class Account(name: String, rows: List<Row>) : Closeable {
+    pub fun close() {
+        ledger.write("[$name")
+        work(name)
+        ledger.write("]")
+    }
+}
+
+fun work(name: String) {
+    let kept = Row("$name.kept")
+    var list = [Row("$name.0"), Row("$name.1")]
+    list.clear()
+    var map = [1: Row("$name.old")]
+    map[1] = Row("$name.new")
+    _ = map.remove(1)
+    ledger.write("done")
+}
+
+fun closing(make: () -> Unit) {
+    ledger.begin()
+    make()
+    print(ledger.end())
+}
+
+// Each `close()` lets go of the next link: a long chain takes no stack.
+class Link(var next: Link?) : Closeable {
+    pub fun close() {
+        next = null
+        closed.add(1)
+    }
+}
+
+shared class Total(var n: Int = 0) {
+    pub fun add(k: Int) {
+        n += k
+    }
+    pub fun get(): Int = n
+}
+
+lazy let closed: Total = Total()
+
+fun chain(n: Int) {
+    var first: Link? = null
+    for _ in 0..<n {
+        first = Link(first)
+    }
+}
+
+fun main() {
+    closing { work("plain") }
+    closing {
+        let a = Account("a", [Row("a.field")])
+    }
+    // One inside the other, and a sibling that waits for its turn.
+    closing {
+        let both = [Account("b", [Row("b.field")]), Account("c", [])]
+    }
+    chain(200000)
+    print(closed.get())
+}

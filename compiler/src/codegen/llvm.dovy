@@ -460,6 +460,13 @@ internal class Module(pub program: Program, pub triple: String, pub dot: DotFeat
 
     // Declare a C function with the parameters C declares for it.
     pub fun foreign(c: Foreign): Result<Unit, String> {
+        // The program may export the function itself (15.2): the module has it
+        // already, and LLVM takes one line for a name.
+        for e in program.exports {
+            if program.functions[e.func].symbol == c.symbol {
+                return Ok(())
+            }
+        }
         let fixed = fixedParams(c)
         let made = match cPlan(fixed, c.ret) {
             Ok(p)  -> p

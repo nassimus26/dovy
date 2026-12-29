@@ -399,6 +399,8 @@ struct Machine<'p> {
     /// Blocks whose last reference went, destroyed as a work list.
     dying: Vec<u64>,
     dying_busy: bool,
+    /// How many `close()` calls of dying objects run, one inside the other.
+    closing: u32,
     sched: fibers::Sched,
 }
 
@@ -464,6 +466,7 @@ impl<'p> Machine<'p> {
             owned_failures: Default::default(),
             dying: Vec::new(),
             dying_busy: false,
+            closing: 0,
             sched: fibers::Sched::new(options.schedule_seed),
         };
         for bytes in &p.data {
@@ -759,15 +762,19 @@ impl<'p> Machine<'p> {
 
     /// Destroy a block whose last strong reference went: close, release
     /// its contents, then give up the weak reference that kept it. Done
-    /// depth first as a work list, like the runtime's.
+    /// depth first as a work list, like the runtime's; what dies in the body
+    /// of a `close()` is destroyed there, by a list of its own.
     fn destroy(&mut self, b: u64) -> Result<(), Raise> {
+        let from = self.dying.len();
         self.dying.push(b);
         if self.dying_busy {
             return Ok(());
         }
         self.dying_busy = true;
         let result = (|| {
-            while let Some(b) = self.dying.pop() {
+            while self.dying.len() > from
+                && let Some(b) = self.dying.pop()
+            {
                 self.destroy_one(b)?;
             }
             Ok(())
@@ -784,7 +791,17 @@ impl<'p> Machine<'p> {
                 // What `close()` itself lets go of does not fail with it.
                 let failing = self.tasks_failing(false);
                 self.shield(true)?;
-                self.call_addr_c(close, &[b])?;
+                // As in the runtime: past 64, what dies there waits.
+                if self.closing < 64 {
+                    self.dying_busy = false;
+                    self.closing += 1;
+                    let closed = self.call_addr_c(close, &[b]);
+                    self.closing -= 1;
+                    self.dying_busy = true;
+                    closed?;
+                } else {
+                    self.call_addr_c(close, &[b])?;
+                }
                 self.shield(false)?;
                 self.tasks_failing(failing);
             }

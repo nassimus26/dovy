@@ -23,7 +23,7 @@ fn summary(hir: &Hir, diags: &[Diagnostic]) -> String {
         let fields: Vec<_> = a.fields.iter().map(|f| (&f.name, f.ty)).collect();
         out += &format!("type {} {:?}\n", a.name, fields);
     }
-    let mut ds: Vec<String> = diags.iter().map(|d| format!("{d:?}")).collect();
+    let mut ds: Vec<String> = diags.iter().chain(&hir.warnings).map(|d| format!("{d:?}")).collect();
     ds.sort();
     out + &ds.join("\n")
 }
@@ -776,5 +776,35 @@ fn a_call_left_without_a_function_is_made_again() {
         let got = summary(&hir, &diags);
         let (hir, diags) = s.check_from_scratch(&[text]);
         assert!(got == summary(&hir, &diags), "step {n}: the incremental check differs");
+    }
+}
+
+/// An import that only a body uses is used still when that body is taken
+/// from the last check, wherever the import moved; and no longer once the
+/// body that used it does not.
+#[test]
+fn the_imports_of_a_body_not_checked_again_are_used() {
+    let library = "pub fun one(): Int = 1\n\npub fun two(): Int = 2\n";
+    let program = |import: &str, body: &str, k: u32| {
+        format!("{import}\n\nfun kept(): Int {{\n    return {body}\n}}\n\nfun main() {{\n    print(kept() + {k})\n}}\n")
+    };
+    let steps = [
+        (program("import lib.{one, two}", "one()", 1), 1),
+        (program("import lib.{one, two}", "one()", 2), 1),
+        (program("import lib.{two, one}", "one()", 2), 1),
+        (program("import lib.{two, one}", "two()", 2), 1),
+        (program("import lib.{two, one}", "two()", 3), 1),
+        (program("import lib.*", "two()", 3), 0),
+        (program("import lib.*", "two()", 4), 0),
+        (program("import lib.*", "2", 4), 1),
+        (program("import lib as l", "l.two()", 4), 0),
+        (program("import lib as l", "l.two()", 5), 0),
+    ];
+    let mut s = Session::new();
+    s.set_packages(&["", "lib"]);
+    for (n, (text, unused)) in steps.iter().enumerate() {
+        let (hir, diags) = s.check(&[text, library]);
+        assert!(diags.is_empty(), "step {n}: {diags:?}");
+        assert_eq!(hir.warnings.len(), *unused, "step {n}: {:?}", hir.warnings);
     }
 }

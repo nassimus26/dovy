@@ -84,6 +84,7 @@ pub struct Fiber {
     /// Blocks being destroyed (chapter 10.12).
     pub dying: Vec<W>,
     pub destroying: bool,
+    pub closing: u32,
     context: W,
     scope: W,
     /// The cancellation it fails with at its next parking point, one that
@@ -136,6 +137,7 @@ impl Fiber {
             waiter: null_mut(),
             dying: Vec::new(),
             destroying: false,
+            closing: 0,
             context: 0,
             scope: 0,
             cancel: 0,

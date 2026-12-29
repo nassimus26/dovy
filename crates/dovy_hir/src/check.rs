@@ -258,6 +258,7 @@ fn check_body(cx: &mut Cx, id: FuncId) {
     // This body's diagnostics, apart from those of bodies it makes check.
     let outer_diags = std::mem::take(&mut cx.diags);
     let made = cx.incr.made.len();
+    let (made_warnings, warned) = (cx.incr.made_warnings.len(), cx.hir.warnings.len());
     cx.incr.reading.push(Vec::new());
     // An expansion is checked with its template's type parameters bound
     // to its type arguments (chapter 13.5).
@@ -268,7 +269,9 @@ fn check_body(cx: &mut Cx, id: FuncId) {
     let scope = std::mem::replace(&mut cx.scope, generics);
     let bindings = std::mem::replace(&mut cx.reflect.bindings, bindings);
     let dyn_before = cx.pending_dyn.len();
+    let outer_used = cx.pkgs.used.take();
     let body = BodyCk::run(cx, id);
+    let used = cx.pkgs.used.replace(outer_used);
     let dyn_uses = cx.pending_dyn[dyn_before.min(cx.pending_dyn.len())..].to_vec();
     cx.scope = scope;
     cx.reflect.bindings = bindings;
@@ -283,6 +286,13 @@ fn check_body(cx: &mut Cx, id: FuncId) {
         }
     }
     cx.incr.made.extend(diags.iter().cloned());
+    let mut warnings = cx.hir.warnings.get(warned..).unwrap_or_default().to_vec();
+    for d in &cx.incr.made_warnings[made_warnings..] {
+        if let Some(at) = warnings.iter().position(|x| x == d) {
+            warnings.remove(at);
+        }
+    }
+    cx.incr.made_warnings.extend(warnings.iter().cloned());
     cx.incr.stats.checked += 1;
     cx.ret_state[i] = RetState::Known;
     cx.checked[i] = Progress::Done;
@@ -325,9 +335,12 @@ fn check_body(cx: &mut Cx, id: FuncId) {
                 if cx.lambda_classes.contains(&adt));
         let dyn_inside = dyn_uses.iter().all(|u| u.1 == file && extent.contains_range(u.2));
         let kept = if of_prelude {
-            diags.is_empty() && dyn_uses.is_empty()
+            diags.is_empty() && warnings.is_empty() && dyn_uses.is_empty()
         } else {
-            !synthetic && dyn_inside && incremental::self_contained(&body, &diags, file, extent)
+            !synthetic
+                && dyn_inside
+                && incremental::self_contained(&body, &diags, file, extent)
+                && warnings.iter().all(|d| d.file == file && extent.contains_range(d.range))
         };
         if settled && !expands && kept {
             let cached = incremental::Cached {
@@ -340,10 +353,18 @@ fn check_body(cx: &mut Cx, id: FuncId) {
                 words: words.iter().map(|g| (*g, cx.hir.inferred.get(g).cloned())).collect(),
                 left: cx.callers.get(&id).cloned(),
                 diags,
+                warnings,
                 reads: reads.iter().map(|g| (*g, exports(cx, *g))).collect(),
                 // A default value is checked against its function's
                 // header, which its own text does not name.
                 dyn_uses: dyn_uses.clone(),
+                imports: used
+                    .iter()
+                    .map(|&(file, k)| {
+                        let import = &cx.pkgs.imports[file][k];
+                        (file, import.kind, import.name.clone(), import.bind.clone())
+                    })
+                    .collect(),
                 // Every part of its own name: a default value
                 // (`Cell.wrap.label$default`) reads its function's header.
                 idents: {
@@ -355,6 +376,7 @@ fn check_body(cx: &mut Cx, id: FuncId) {
             cx.incr.produced.insert(id, cached);
         }
     }
+    cx.pkgs.used_in_bodies.get_mut().extend(used);
     cx.hir.funcs[i].body = Some(body);
 }
 
@@ -467,6 +489,14 @@ fn reuse_body(cx: &mut Cx, id: FuncId) -> bool {
         u.2 = incremental::move_range(u.2, delta);
     }
     cx.pending_dyn.extend(c.dyn_uses.iter().copied());
+    for (file, kind, name, bind) in &c.imports {
+        let at = cx
+            .pkgs
+            .imports
+            .get(*file)
+            .and_then(|all| all.iter().position(|i| i.kind == *kind && i.name == *name && i.bind == *bind));
+        cx.pkgs.used_in_bodies.get_mut().extend(at.map(|k| (*file, k)));
+    }
     c.start = extent.start();
     let (ret, inside) = c.exports[0].clone();
     cx.hir.funcs[i].ret = ret;
@@ -488,6 +518,13 @@ fn reuse_body(cx: &mut Cx, id: FuncId) -> bool {
     cx.hir.funcs[i].body = Some(c.body.clone());
     cx.diags.extend(c.diags.iter().cloned());
     cx.incr.made.extend(c.diags.iter().cloned());
+    for d in &mut c.warnings {
+        d.range = incremental::move_range(d.range, delta);
+        if !cx.hir.warnings.contains(d) {
+            cx.hir.warnings.push(d.clone());
+        }
+    }
+    cx.incr.made_warnings.extend(c.warnings.iter().cloned());
     cx.incr.stats.reused += 1;
     cx.incr.reused.insert(id);
     cx.incr.produced.insert(id, c);

@@ -8,8 +8,10 @@
 //! N` stops at an operation; timeouts fire where they fired; atomics and
 //! lock-free collections replay step by step.
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 /// A program may hang: none runs without a limit.
@@ -17,17 +19,32 @@ const LIMIT: Duration = Duration::from_secs(600);
 
 fn finish(mut command: Command) -> Output {
     let mut child = command.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().expect("dovy starts");
+    // Read while it runs: a pipe that is full stops a program that prints.
+    let reading = [
+        read_all(child.stdout.take().expect("its output is a pipe")),
+        read_all(child.stderr.take().expect("its errors are a pipe")),
+    ];
     let started = Instant::now();
-    loop {
-        if child.try_wait().expect("the program can be waited for").is_some() {
-            return child.wait_with_output().unwrap();
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("the program can be waited for") {
+            break status;
         }
         if started.elapsed() > LIMIT {
             let _ = child.kill();
             panic!("still running after {LIMIT:?}");
         }
         std::thread::sleep(Duration::from_millis(20));
-    }
+    };
+    let [stdout, stderr] = reading.map(|r| r.join().expect("the output can be read"));
+    Output { status, stdout, stderr }
+}
+
+fn read_all(mut from: impl Read + Send + 'static) -> JoinHandle<Vec<u8>> {
+    std::thread::spawn(move || {
+        let mut all = Vec::new();
+        from.read_to_end(&mut all).expect("the output can be read");
+        all
+    })
 }
 
 fn dovy(dir: &Path, words: &[&str]) -> Output {
