@@ -830,6 +830,11 @@ pub shared class ClusterDatabase(
         return Ok(binary.encode(WaitReply(id, true, due.ok() ?? false)))
     }
 
+    // Sessions on this node share what they cache: two that each kept a
+    // table's next row id gave two rows the same one, and the later commit
+    // overwrote the earlier's row.
+    override fun storeKey(): String = "cluster ${local.storeKey()}"
+
     // Ask the leader of each range that holds a part of the queue, and
     // take the first that has a job. Each is asked for a second at most,
     // so that a leader lost while a worker waits is noticed.
