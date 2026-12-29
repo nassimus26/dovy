@@ -10,8 +10,9 @@
 //! system's unwinder reads the tables that every image has.
 
 use crate::diag::DEPTH;
-use core::ffi::c_void;
+use core::ffi::{c_char, c_void};
 use core::ptr::null_mut;
+use core::sync::atomic::{AtomicUsize, Ordering};
 
 type Handle = *mut c_void;
 
@@ -22,6 +23,8 @@ unsafe extern "system" {
     fn ResumeThread(h: Handle) -> u32;
     fn GetThreadContext(h: Handle, context: *mut u8) -> i32;
     fn CloseHandle(h: Handle) -> i32;
+    fn GetModuleHandleA(name: *const c_char) -> Handle;
+    fn GetProcAddress(module: Handle, name: *const c_char) -> *mut c_void;
     fn RtlLookupFunctionEntry(pc: u64, base: *mut u64, history: *mut c_void) -> *mut u32;
     fn RtlVirtualUnwind(
         kind: u32,
@@ -35,9 +38,21 @@ unsafe extern "system" {
     ) -> *mut c_void;
 }
 
-#[link(name = "ntdll")]
-unsafe extern "system" {
-    fn NtQueryInformationThread(h: Handle, what: u32, to: *mut usize, len: u32, wrote: *mut u32) -> i32;
+type QueryThread = unsafe extern "system" fn(Handle, u32, *mut usize, u32, *mut u32) -> i32;
+
+/// `NtQueryInformationThread` of `ntdll`, which is in every process; no
+/// import library that programs are linked with has it.
+fn query_thread() -> Option<QueryThread> {
+    static FOUND: AtomicUsize = AtomicUsize::new(0);
+    let mut f = FOUND.load(Ordering::Relaxed);
+    if f == 0 {
+        // SAFETY: two names that end in a zero.
+        f = unsafe { GetProcAddress(GetModuleHandleA(c"ntdll.dll".as_ptr()), c"NtQueryInformationThread".as_ptr()) }
+            as usize;
+        FOUND.store(f, Ordering::Relaxed);
+    }
+    // SAFETY: null, or the function of that name.
+    unsafe { core::mem::transmute::<usize, Option<QueryThread>>(f) }
 }
 
 /// `CONTEXT`, and where it holds the general registers, the stack pointer
@@ -179,6 +194,8 @@ impl Stopped {
         // SAFETY: a handle that is closed when this is dropped; the context
         // is writable, aligned as asked, and says what is wanted.
         unsafe {
+            // Found first: the thread may hold the loader's lock as it stands.
+            let query = query_thread();
             // THREAD_SUSPEND_RESUME, _GET_CONTEXT and _QUERY_INFORMATION.
             let h = OpenThread(0x4A, 0, id as u32);
             if h.is_null() {
@@ -199,7 +216,10 @@ impl Stopped {
             // THREAD_BASIC_INFORMATION: its second word is the thread's
             // information block, whose second one is the end of its stack.
             let mut about = [0usize; 6];
-            if NtQueryInformationThread(h, 0, about.as_mut_ptr(), 48, null_mut()) >= 0 && about[1] != 0 {
+            if let Some(query) = query
+                && query(h, 0, about.as_mut_ptr(), 48, null_mut()) >= 0
+                && about[1] != 0
+            {
                 r.high = (about[1] as *const usize).add(1).read_volatile();
             }
             if !r.fits() {

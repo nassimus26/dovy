@@ -11,6 +11,7 @@ use std::env::consts::EXE_SUFFIX;
 use std::io::{BufRead as _, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::OnceLock;
 
 const PROGRAM: &str = r#"class Item(let name: String, let n: Int)
 
@@ -82,6 +83,14 @@ fn build(source: &Path, name: &str) -> PathBuf {
     out
 }
 
+/// `dovy-monitor`, built once: the tests run side by side, and two builds of
+/// one project write the same object file.
+fn tool() -> PathBuf {
+    static TOOL: OnceLock<PathBuf> = OnceLock::new();
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/monitor");
+    TOOL.get_or_init(|| build(&source, "dovy-monitor")).clone()
+}
+
 /// A program of the test, ended with it.
 struct Running(Child);
 
@@ -110,7 +119,7 @@ fn a_running_program_is_watched_and_profiled() {
     let source = tmp.join("watched.dovy");
     std::fs::write(&source, PROGRAM).unwrap();
     let program = build(&source, "watched");
-    let tool = build(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/monitor"), "dovy-monitor");
+    let tool = tool();
     let run = |args: &[&str]| {
         let out = dovy().args(args).env("DOVY_MONITOR", &tool).output().unwrap();
         (out.status.success(), String::from_utf8(out.stdout).unwrap() + &String::from_utf8_lossy(&out.stderr))
@@ -324,7 +333,7 @@ fun main(args: List<String>) {
     )
     .unwrap();
     let program = build(&source, "remote/served");
-    let tool = build(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/monitor"), "dovy-monitor-remote");
+    let tool = tool();
     // Two ports that are free now.
     let free = || std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port().to_string();
     let (plain, mutual) = (free(), free());
@@ -388,7 +397,7 @@ fn the_flight_recorder_follows_the_manifest() {
             .replace("fun main", "import time.Instant\n\nfun main"),
     )
     .unwrap();
-    let tool = build(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/monitor"), "dovy-monitor-settings");
+    let tool = tool();
     // The looks of the first 1.5 seconds or more, or what refused them.
     let dump = |setting: &str, env: Option<&str>| {
         std::fs::write(
@@ -450,7 +459,7 @@ fn a_program_is_built_without_the_monitor_when_asked() {
     let _ = std::fs::remove_dir_all(&app);
     std::fs::create_dir_all(app.join("src")).unwrap();
     std::fs::write(app.join("src/main.dovy"), "fun main() {\n    print(\"started\")\n    sleep(60s)\n}\n").unwrap();
-    let tool = build(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/monitor"), "dovy-monitor-setting");
+    let tool = tool();
     // The size of the program built with `setting`, and what
     // `dovy monitor` says of it while it runs.
     let watched = |setting: &str| {
