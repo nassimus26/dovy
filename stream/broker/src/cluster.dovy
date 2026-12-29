@@ -78,7 +78,10 @@ internal enum MetaCommand {
 // naming its node id.
 pub const STREAM_LABEL: String = "dovy-stream"
 
-pub fun streamLabels(id: Int): List<String> = [STREAM_LABEL, "dovy-stream-node=$id"]
+// A node that knows the commands of held.dovy.
+const HOLDS_LABEL: String = "dovy-stream-holds"
+
+pub fun streamLabels(id: Int): List<String> = [STREAM_LABEL, "dovy-stream-node=$id", HOLDS_LABEL]
 
 internal fun streamNodeId(n: Node): Int? {
     for l in n.labels {
@@ -322,6 +325,13 @@ internal shared class Replication(
     internal fun liveBrokers(): List<BrokerAddress> = state.brokerList().filter { not book.gone(it.node) }
 
     internal fun knows(node: Int): Bool = book.all().any { it.id == node }
+
+    // Whether each of `nodes` can hold batches. One of an older version
+    // would pass over the command, and its copy would miss the records.
+    internal fun canHold(nodes: List<Int>): Bool {
+        let peers = book.all()
+        return nodes.all { n -> n == id or peers.any { it.id == n and it.node.labels.contains(HOLDS_LABEL) } }
+    }
 
     internal fun leavingNodes(): List<Int> = book.leavingNodes()
 

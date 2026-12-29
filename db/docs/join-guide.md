@@ -93,7 +93,7 @@ select * from join_transaction('stream', '{"topic": "orders", "key": "42", "valu
 
 The work can also name a `partition` and `headers`. Without a partition, a key goes where Kafka's Java client puts it.
 
-Between `ready` and the decision, consumers of that partition wait behind the message.
+Between `ready` and the decision, consumers of that partition wait behind the message. If Dovy-DB is down at that moment, they wait until it is back. Deleting a topic also deletes what is prepared in it.
 
 ## Write a participant
 

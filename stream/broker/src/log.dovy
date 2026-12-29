@@ -259,6 +259,17 @@ internal shared class Partition(internal db: Database, internal topic: String, i
         producers = ps
     }
 
+    // Whether `batch` is held at its own offset for `txn`, byte for byte.
+    @ParksLocked
+    fun holdsAlready(h: BatchHeader, batch: Bytes, txn: Bytes): Bool {
+        let one = Held(h.baseOffset, h.baseOffset + h.lastOffsetDelta, txn)
+        if not held.contains(one) {
+            return false
+        }
+        let have = readKey(db, batchKey(topic, index, h.baseOffset)).ok() ?? return false
+        return have == placed(batch, h.baseOffset, 0)
+    }
+
     // Store `batches`, in order, as one write of the database. The lock is
     // held while the write is made, so the batches of a partition are
     // stored, and given their offsets, one request after another.
@@ -277,6 +288,18 @@ internal shared class Partition(internal db: Database, internal topic: String, i
         var ended = List<AbortedTxn>()
         var holding = List<Held>()
         for (i, (h, batch)) in batches.indexed() {
+            // The very batch held here already is not stored twice. The
+            // sequences don't tell it from another at the same offsets,
+            // which a sender that lost its memory may send.
+            if not failed and not holds.isEmpty and h.baseOffset < offset {
+                if holdsAlready(h, batch, holds[i]) {
+                    out.add(Appended(ERR_NONE, h.baseOffset, start))
+                } else {
+                    out.add(Appended(ERR_OUT_OF_ORDER_SEQUENCE_NUMBER))
+                    failed = true
+                }
+                continue
+            }
             if failed {
                 out.add(Appended(ERR_INVALID_RECORD))
                 continue
@@ -382,6 +405,11 @@ internal shared class Partition(internal db: Database, internal topic: String, i
             out.add(Appended(ERR_NONE, offset, start))
             added.add(e)
             offset = e.last + 1
+        }
+        // Batches to hold are stored together or not at all.
+        if failed and not holds.isEmpty {
+            writes = []
+            out = batches.map { Appended(ERR_OUT_OF_ORDER_SEQUENCE_NUMBER) }
         }
         if writes.isEmpty {
             if not extra.isEmpty {
@@ -541,8 +569,10 @@ internal shared class Partition(internal db: Database, internal topic: String, i
             total += entries[end].size
             end += 1
         }
-        let high = if end < entries.count { batchKey(topic, index, entries[end].base) } else { prefixEnd(partitionPrefix("b", topic, index).toBytes()) }
-        let upTo = if end < entries.count { entries[end].base } else { next }
+        // Not past the batches planned: one stored before the read is made
+        // may be held, or belong to an open transaction.
+        let upTo = if end < entries.count { entries[end].base } else { self.next }
+        let high = batchKey(topic, index, upTo)
         let ab = if committed { abortedIn(offset, upTo) } else { [] }
         return ReadPlan(ERR_NONE, next, start, lso, batchKey(topic, index, entries[first].base), high, ab)
     }
@@ -553,6 +583,9 @@ internal shared class Partition(internal db: Database, internal topic: String, i
     // `timestamp`, or -1.
     internal fun batchForTime(timestamp: Int): Int {
         for e in entries {
+            if e.base >= readEnd {
+                break
+            }
             if e.maxTimestamp >= timestamp {
                 return e.base
             }
@@ -562,6 +595,9 @@ internal shared class Partition(internal db: Database, internal topic: String, i
 
     internal fun offsetForTime(timestamp: Int): (Int, Int) {
         for e in entries {
+            if e.base >= readEnd {
+                break
+            }
             if e.maxTimestamp >= timestamp {
                 return (if e.base < start { start } else { e.base }, e.maxTimestamp)
             }
@@ -575,6 +611,9 @@ internal shared class Partition(internal db: Database, internal topic: String, i
         var best = -1
         var at = -1
         for e in entries {
+            if e.base >= readEnd {
+                break
+            }
             if e.maxTimestamp > best {
                 best = e.maxTimestamp
                 at = e.last
