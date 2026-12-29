@@ -111,6 +111,40 @@ fn a_script_runs_and_is_tested_with_stubs_of_the_host() {
     }
 }
 
+/// A trait the functions of an API file name is a handle (31.3): scripts call
+/// it, and `stubs.dovy` answers with a class of its own.
+#[test]
+fn a_folder_of_scripts_has_the_handles_of_its_host() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let write = |name: &str, text: &str| std::fs::write(dir.join(name), text).unwrap();
+    write(
+        "drive.dovyi",
+        "// script: drive 1\n\npub trait drive {\n    fun root(): Folder\n    fun open(path: String): Result<Folder, String>\n}\n\n/// A folder.\npub trait Folder {\n    fun name(): String\n    fun child(name: String): Folder?\n    fun sizes(): List<Int>\n    fun moveInto(other: Folder)\n}\n",
+    );
+    write("script.toml", "[script]\napi = \"drive.dovyi\"\n");
+    write(
+        "a.dovy",
+        "import drive\n\nfun shown(f: Folder): String = \"${f.name()} ${f.sizes()}\"\n\nfun go(): String {\n    let docs = drive.root().child(\"docs\") ?? return \"none\"\n    docs.moveInto(drive.root())\n    return shown(docs)\n}\n\ntest \"goes\" {\n    assert go() == \"docs []\"\n}\n\nprint(go())\n",
+    );
+    let (ok, out, err) = check(dir);
+    assert!(ok, "{out}{err}");
+    write(
+        "stubs.dovy",
+        "class Made(let label: String) : Folder {\n    var all: List<Int> = [1, 2]\n    fun name(): String = label\n    fun child(name: String): Folder? = Folder(Made(name))\n    fun sizes(): List<Int> = all\n    fun moveInto(other: Folder) {\n        print(\"into ${other.name()}\")\n        all = []\n    }\n}\n\nshared class Stubs() : drive {\n    fun root(): Folder = Folder(Made(\"root\"))\n    fun open(path: String): Result<Folder, String> = Err(\"no $path\")\n}\n",
+    );
+    let (ok, out) = dovy(dir, &["run", "a.dovy"]);
+    assert!(ok, "{out}");
+    assert_eq!(out, "into root\ndocs []\n");
+    let (ok, out) = dovy(dir, &["test"]);
+    assert!(ok && out.contains("1 passed, 0 failed"), "{out}");
+    let (ok, out) = dovy(dir, &["build", "--script", "a.dovy"]);
+    assert!(ok && dir.join("a.built").exists(), "{out}");
+    write("a.dovy", "import drive\n\nfun go(): Int = drive.root().size()\n");
+    let (ok, _, err) = check(dir);
+    assert!(!ok && err.contains("a.dovy:3"), "{err}");
+}
+
 /// The worker gives up what scripts never need (31.5): on Linux, starting
 /// programs and opening sockets are refused by seccomp, and where the
 /// kernel has Landlock, writing outside the worker's folder too.

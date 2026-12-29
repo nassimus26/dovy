@@ -1,0 +1,50 @@
+Compact
+root 2 files 0 [File(name=plan.md, size=120), File(name=todo.md, size=30)] null
+docs: [120]
+no folder nowhere
+120
+[true, false]
+Folder Err(a has no size)
+docs: [120]
+`drive.Folder.name` failed: the `Folder` was held by a run that is over
+  at sizes (folders.dovy:22)
+`drive.Folder.name` failed: the `Folder` was held by a run that is over
+  at sizes (folders.dovy:22)
+Full
+root 2 files 0 [File(name=plan.md, size=120), File(name=todo.md, size=30)] null
+docs: [120]
+no folder nowhere
+120
+[true, false]
+Folder Err(a has no size)
+docs: [120]
+`drive.Folder.name` failed: the `Folder` was held by a run that is over
+  at sizes (folders.dovy:22)
+`drive.Folder.name` failed: the `Folder` was held by a run that is over
+  at sizes (folders.dovy:22)
+bad.dovy:2: error: a `Folder` is given by the host: a script cannot make one
+bad.dovy:2: error: `drive` has no function `name`: did you mean `same`?
+[add(name: String, size: Int): Result<Int, String>, child(name: String): Folder?, files(): List<File>, moveInto(other: Folder): Unit, name(): String]
+// The `drive` API, version 3, for scripts (chapter 31.7).
+// script: drive 3
+
+pub value File(pub name: String, pub size: Int)
+
+pub trait drive {
+    fun root(): Folder
+    fun open(path: String): Result<Folder, String>
+    fun all(): List<Folder>
+    fun total(of: List<Folder>): Int
+    fun same(a: Folder, b: Folder?): Bool
+}
+
+/// A folder of the host.
+pub trait Folder {
+    /// Its name.
+    fun name(): String
+    fun files(): List<File>
+    fun add(name: String, size: Int): Result<Int, String>
+    fun child(name: String): Folder?
+    fun moveInto(other: Folder)
+}
+

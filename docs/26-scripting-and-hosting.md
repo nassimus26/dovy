@@ -126,6 +126,39 @@ shared class Stubs(): crm {
 
 Then `dovy run big-deals.dovy` runs a script, and `dovy test` runs the `test` blocks of every script in the folder.
 
+### Objects of the host that scripts hold
+
+A method may give or take another `@ScriptApi` trait. The script then holds the object itself, not a copy: it calls its functions, and the object stays in the host.
+
+```kotlin dovy
+@ScriptApi
+pub trait Folder {
+    fun name(): String
+    fun files(): List<String>
+    fun child(name: String): any Folder?
+}
+
+@ScriptApi(name = "drive")
+pub trait Drive {
+    fun root(): any Folder
+}
+```
+
+```kotlin dovy
+// a script
+import drive
+
+fun report(): String {
+    let docs = drive.root().child("docs") ?? return "no such folder"
+    return "${docs.name()}: ${docs.files().count} files"
+}
+```
+
+- In a script the type is written `Folder`, so its functions can take one: `fun sizes(f: Folder): Int`.
+- A script cannot make a `Folder`, and one kept after the call that gave it no longer works.
+- To give one to a script's function, use the `folderHandle` the compiler writes, with the run the script is called with: `script.call("sizes", [folderHandle(run, folder)], run)`.
+- In `stubs.dovy`, a class implements `Folder` and is given as `Folder(MyFolder())`.
+
 ### Keeping scripts written for an earlier version
 
 When the API changes in a way old scripts would not survive, give it a new version and keep the old one beside it. The old version is an API of its own, whose functions you write over what the application has today:

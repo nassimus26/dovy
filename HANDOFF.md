@@ -3184,9 +3184,12 @@ that compares their dumps.
    keeps its key in place: the short ways to a map's entry must look at
    `holes` first. std/script/digests.dovy: md5, sha1, sha256 and the
    secure bytes, so that no program with scripts links aws-lc. Tests run/script_typed,
-   script_plugin, script_cache, script_fast, script_machine, script_crossing (each call both ways). Traits as
-   handles: blocked on the language (`any Trait` is not shareable; `shared
-   trait` is "not compiled yet"), noted in spec 31.3. Roadmap: Scripts 60%
+   script_plugin, script_cache, script_fast, script_machine, script_crossing (each call both ways). Handles
+   (31.3): an `@ScriptApi` trait another one names. The objects are in
+   `RunState.handles`, which one fiber uses, so no `shared trait` is needed;
+   a handle is a record with the field `__handle`, its functions are the
+   API's `Folder.files` (`Folder__files` in the full engine's source).
+   Roadmap: Scripts 60%
    -> 70% (Phase 7 figure not recomputed, stays 21%); site/index.html not
    touched.
    The Dovy-written front end in the host was measured and left out:
@@ -3194,9 +3197,7 @@ that compares their dumps.
    declarations take most of it; checking again in a kept `Session` still
    takes 250 ms, and leaving out what a script does not name keeps half the
    prelude). It would take a prelude checked ahead of time.
-   Left, in order: traits as handles
-   once `shared trait` exists, `@Adapts`, editor support for script
-   folders, the WebAssembly component of `dovy build --script` (waits for
+   Left: the WebAssembly component of `dovy build --script` (waits for
    the `wasm` module of 23.5). Built scripts: std/script/built.dovy holds the
    worker's answer with hashes of the API; `dovy build --script`
    (script_folder.rs `build`) runs a small generated program that calls

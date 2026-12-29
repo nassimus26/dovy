@@ -112,9 +112,25 @@ fn name_of(node: &SyntaxNode) -> Option<String> {
     Some(name.text().to_string().trim().to_string())
 }
 
-/// The names of the traits an API file declares: what scripts import.
+/// The names of the traits an API file declares that scripts import: all but
+/// its handles.
 fn traits(decls: &str) -> Vec<String> {
     let parse = dovy_syntax::parse(decls);
+    let handles = handles(&parse);
+    trait_names(&parse).into_iter().filter(|n| !handles.contains(n)).collect()
+}
+
+/// The traits of an API file that are handles on objects of the host (31.3):
+/// those a function takes or gives.
+fn handles(parse: &dovy_syntax::Parse) -> Vec<String> {
+    let mut named = Vec::new();
+    for d in parse.syntax().descendants().filter(|n| n.kind() == SyntaxKind::PATH_TYPE) {
+        named.extend(d.text().to_string().split(|c: char| !c.is_alphanumeric() && c != '_').map(str::to_string));
+    }
+    trait_names(parse).into_iter().filter(|t| named.contains(t)).collect()
+}
+
+fn trait_names(parse: &dovy_syntax::Parse) -> Vec<String> {
     parse.tree().decls().filter(|d| d.kind() == SyntaxKind::TRAIT_DECL).filter_map(|d| name_of(&d)).collect()
 }
 
@@ -414,8 +430,17 @@ fn served(decls: &str, runs: bool) -> (String, Vec<(usize, usize)>) {
     let mut edits: Vec<(usize, usize, String)> = Vec::new();
     // The parameters that take any value, written below.
     let mut any: Vec<TextRange> = Vec::new();
+    let handles = handles(&parse);
     for decl in parse.tree().decls().filter(|d| d.kind() == SyntaxKind::TRAIT_DECL) {
         let Some(name) = name_of(&decl) else { continue };
+        // A handle is a class with the object that answers for it, which
+        // `stubs.dovy` gives: `Folder(MyFolder())`.
+        let handle = handles.contains(&name);
+        if handle && let Some(n) = decl.children().find(|n| n.kind() == SyntaxKind::NAME) {
+            let at = usize::from(n.text_range().end());
+            let held = if runs { format!("(let __its: any {name}Api)") } else { "(let __its: Int)".to_string() };
+            edits.push((at, at, held));
+        }
         for t in decl.children_with_tokens().filter_map(|e| e.into_token()) {
             if t.text() == "trait" {
                 let r = t.text_range();
@@ -431,7 +456,7 @@ fn served(decls: &str, runs: bool) -> (String, Vec<(usize, usize)>) {
                 continue;
             };
             let start: usize = first.text_range().start().into();
-            edits.push((start, start, "pub static ".into()));
+            edits.push((start, start, if handle { "pub " } else { "pub static " }.into()));
             let method = f.name().map(|n| n.text().to_string()).unwrap_or_default();
             let mut args: Vec<String> = Vec::new();
             let mut generics: Vec<String> = Vec::new();
@@ -467,7 +492,9 @@ fn served(decls: &str, runs: bool) -> (String, Vec<(usize, usize)>) {
                 edits.push((at, at, format!("<{}>", generics.join(", "))));
             }
             let end = usize::from(fun.text_range().start()) + fun.text().to_string().trim_end().len();
-            let call = if runs {
+            let call = if runs && handle {
+                format!("__its.{method}({})", args.join(", "))
+            } else if runs {
                 format!("__{name}Stub().{method}({})", args.join(", "))
             } else {
                 format!("fail(\"`{name}` is answered by the host\")")
@@ -529,6 +556,23 @@ fn add_stubs(unit: &mut Unit, folder: &Folder) {
                 unanswered(&decls, api)
             ),
         });
+    }
+    // A class that answers for a handle implements the trait too.
+    let handles = handles(&dovy_syntax::parse(&folder.decls));
+    for decl in parse.tree().decls().filter(|d| d.kind() == SyntaxKind::CLASS_DECL) {
+        let (mut depth, mut supers) = (0, false);
+        for t in decl.descendants_with_tokens().filter_map(|e| e.into_token()) {
+            match t.text() {
+                "{" => break,
+                "(" | "<" => depth += 1,
+                ")" | ">" => depth -= 1,
+                ":" if depth == 0 => supers = true,
+                name if supers && depth == 0 && handles.iter().any(|h| h == name) => {
+                    edits.push(t.text_range().end().into());
+                }
+                _ => {}
+            }
+        }
     }
     edits.sort_unstable();
     let mut text = stubs.clone();
@@ -719,24 +763,38 @@ fn api_values(decls: &str) -> Vec<String> {
             types.push_str(&format!("\n        .enumType({}, {})", literal(&name), list(&cases)));
         }
     }
-    let mut out = Vec::new();
-    for d in parse.tree().decls().filter(|d| d.kind() == SyntaxKind::TRAIT_DECL) {
-        let Some(name) = name_of(&d) else { continue };
-        let head = format!("// script: {name} ");
-        let version = decls.lines().find_map(|l| l.trim().strip_prefix(&head)?.trim().parse::<u32>().ok()).unwrap_or(1);
-        let mut api = format!("script.ScriptApi({}, version = {version}){types}", literal(&name));
+    let handles = handles(&parse);
+    let functions = |d: &SyntaxNode, start: &dyn Fn(&str) -> String| -> String {
+        let mut out = String::new();
         let body = d.children().find(|n| n.kind() == SyntaxKind::BODY);
         for f in body.iter().flat_map(|b| b.children()).filter_map(ast::FunDecl::cast) {
             let Some(name) = f.name() else { continue };
             let result = f.ret_type().map(|r| plain(&r.syntax().text().to_string())).unwrap_or_default();
             let result = result.trim_start_matches(':').trim();
-            api.push_str(&format!(
-                "\n        .function({}, {}, {}) {{ c -> Err(\"no host answers\") }}",
-                literal(&name.text()),
+            out.push_str(&format!(
+                "\n        .{}, {}, {}) {{ c -> Err(\"no host answers\") }}",
+                start(&literal(&name.text())),
                 list(&params(f.syntax())),
                 literal(if result.is_empty() { "Unit" } else { result })
             ));
         }
+        out
+    };
+    let mut held = String::new();
+    for d in parse.tree().decls().filter(|d| d.kind() == SyntaxKind::TRAIT_DECL) {
+        if let Some(name) = name_of(&d).filter(|n| handles.contains(n)) {
+            let own = functions(&d, &|f| format!("method({}, {f}", literal(&name)));
+            held.push_str(&format!("\n        .handle({}){own}", literal(&name)));
+        }
+    }
+    let mut out = Vec::new();
+    for d in parse.tree().decls().filter(|d| d.kind() == SyntaxKind::TRAIT_DECL) {
+        let Some(name) = name_of(&d).filter(|n| !handles.contains(n)) else { continue };
+        let head = format!("// script: {name} ");
+        let version = decls.lines().find_map(|l| l.trim().strip_prefix(&head)?.trim().parse::<u32>().ok()).unwrap_or(1);
+        let mut api = format!("script.ScriptApi({}, version = {version}){types}", literal(&name));
+        api.push_str(&functions(&d, &|f| format!("function({f}")));
+        api.push_str(&held);
         out.push(api);
     }
     out

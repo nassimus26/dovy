@@ -216,9 +216,14 @@ pub fun onDealChanged(deal: Deal) {
 <ul>
 <li><strong>Built so far.</strong> The compiler writes, for each <code>@ScriptApi</code> trait, a function <code>&lt;name&gt;ScriptApi&lt;T: Trait&gt;(impl: T): script.ScriptApi</code> at the end of the trait's file (both compilers write the same text, as for <code>@HttpClient</code>)…<details class="more"><summary>Read more</summary>
 <p>…the records and enums of the value and enum types the methods name, followed through their fields, and one host function per method that decodes its arguments (<code>script.argument&lt;T&gt;</code>) and encodes its result (<code>ScriptApi.encode</code>), an <code>Err</code> as its text.</p>
-<p>Enums whose cases carry fields are declared with them (<code>enumType("Shape", ["Dot", "Circle(r: f64)"])</code>).</p>
-<p>Not yet: traits as handles, which wait for <code>shared trait</code> (the host's table of handles is read from every fiber, and <code>any Trait</code> is not shareable until the compiler builds shared traits), and <code>@Adapts</code>. The <code>.dovyi</code> file is 31.7's.</p>
-<p>Test: <code>tests/conformance/run/script_api.dovy</code>.</p>
+<p>Enums whose cases carry fields are declared with them (<code>enumType("Shape", ["Dot", "Circle(r: f64)"])</code>). <code>@Adapts</code> has no use here (see <em>Serving an earlier version</em>). The <code>.dovyi</code> file is 31.7's. Test: <code>tests/conformance/run/script_api.dovy</code>.</p>
+</details></li>
+<li><strong>Handles.</strong> A method may take or give another <code>@ScriptApi</code> trait of the same file: <code>any Folder</code>, <code>any Folder?</code>, <code>List&lt;any Folder&gt;</code>, and a <code>Result</code> of one of them.<details class="more"><summary>Read more</summary>
+<p>The script sees the type <code>Folder</code>, holds a value of it and calls its functions (<code>folder.files()</code>); it cannot make one or see into it.</p>
+<p>The object stays in the host, a plain class included: the run (<code>RunState</code>) keeps it under a number that is used once, so a handle ends with the run that gave it, and calling one kept after that fails with "the <code>Folder</code> was held by a run that is over".</p>
+<p>A run holds at most 100,000. A host gives a script's function a handle with the function the compiler writes for the trait, <code>folderHandle(run, folder)</code>, and calls the script with the same <code>run</code>.</p>
+<p>Without the annotation, <code>ScriptApi.handle("Folder")</code> declares the type, <code>method("Folder", "files", params, result) { call -&gt; ... }</code> its functions, and <code>call.run.hold</code> and <code>call.run.held</code> give and find the object.</p>
+<p>The <code>.dovyi</code> file writes a handle as a trait of its own; in <code>stubs.dovy</code>, a class implements it and is given as <code>Folder(MyFolder())</code>. Both engines have them. Test: <code>tests/conformance/run/script_handles.dovy</code>.</p>
 </details></li>
 <li><strong>Versions.</strong> The rules of plugin interfaces hold: adding a member with a default keeps the version, any other change takes a new one, and a host may keep serving older versions.<details class="more"><summary>Read more</summary>
 <p>A script names the version it was written for in its first lines (<code>// script: crm 2</code>) or in its folder's <code>script.toml</code>; a script without one is checked against the host's current version.</p>

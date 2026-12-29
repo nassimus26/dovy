@@ -236,6 +236,32 @@ shared class Stubs(): crm {
 }</code></pre></div>
 <p>Then <code>dovy run big-deals.dovy</code> runs a script, and <code>dovy test</code> runs the <code>test</code> blocks of every script in the folder.</p>
 </details>
+<h3 id="objects-of-the-host-that-scripts-hold">Objects of the host that scripts hold</h3>
+<p>A method may give or take another <code>@ScriptApi</code> trait. The script then holds the object itself, not a copy: it calls its functions, and the object stays in the host.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">@ScriptApi
+pub trait Folder {
+    fun name(): String
+    fun files(): List&lt;String&gt;
+    fun child(name: String): any Folder?
+}
+
+@ScriptApi(name = "drive")
+pub trait Drive {
+    fun root(): any Folder
+}</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">// a script
+import drive
+
+fun report(): String {
+    let docs = drive.root().child("docs") ?? return "no such folder"
+    return "${docs.name()}: ${docs.files().count} files"
+}</code></pre></div>
+<ul>
+<li>In a script the type is written <code>Folder</code>, so its functions can take one: <code>fun sizes(f: Folder): Int</code>.</li>
+<li>A script cannot make a <code>Folder</code>, and one kept after the call that gave it no longer works.</li>
+<li>To give one to a script's function, use the <code>folderHandle</code> the compiler writes, with the run the script is called with: <code>script.call("sizes", [folderHandle(run, folder)], run)</code>.</li>
+<li>In <code>stubs.dovy</code>, a class implements <code>Folder</code> and is given as <code>Folder(MyFolder())</code>.</li>
+</ul>
 <h3 id="keeping-scripts-written-for-an-earlier-version">Keeping scripts written for an earlier version</h3>
 <p>When the API changes in a way old scripts would not survive, give it a new version and keep the old one beside it. The old version is an API of its own, whose functions you write over what the application has today:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let v1 = ScriptApi("crm", version = 1)

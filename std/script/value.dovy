@@ -285,6 +285,9 @@ fun sameList(a: List<ScriptValue>, b: List<ScriptValue>): Bool {
 
 // How Dovy prints a value: strings bare, lists as `[1, 2]`, maps as
 // `[a: 1]`, records and cases as `Point(x=1, y=2)`.
+// The one field of a handle on an object of the host (31.3).
+internal const HANDLE_FIELD: String = "__handle"
+
 internal fun showValue(v: ScriptValue, nested: Bool): String = match v {
     Null                  -> "null"
     Bool(b)               -> if b { "true" } else { "false" }
@@ -327,6 +330,8 @@ internal fun showValue(v: ScriptValue, nested: Bool): String = match v {
     }
     Record(t, fs, vs)     -> if t == "Duration" and fs == ["nanos"] {
         Duration(vs[0].asInt() ?? 0).iso()
+    } else if fs == [HANDLE_FIELD] {
+        t
     } else {
         let sb = StringBuilder()
         sb.append(t)

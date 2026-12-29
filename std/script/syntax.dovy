@@ -136,6 +136,9 @@ internal value TypeDecl(
     internal isEnum: Bool,
     internal fields: List<String>,
     internal cases: List<CaseDecl>,
+    // A handle on an object of the host (31.3): its one field is the
+    // number the run holds the object under.
+    internal handle: Bool = false,
 )
 
 // A case of an enum: its fields' names and, for the host's, their types.
@@ -160,6 +163,10 @@ internal value CaseDecl(
 internal value ImportDecl(internal name: String, internal line: Int)
 
 // A global name used by the script, checked once the whole file is read.
+// `args` of a `GlobalUse` for a method that changes the list or the map in
+// a variable that is not a `var`.
+internal const CHANGES: Int = -3
+
 internal value GlobalUse(
     internal name: String,
     internal line: Int,
@@ -1585,7 +1592,9 @@ internal class Parser(internal let script: String, internal var toks: List<Token
                     if e.kind == E_PKG {
                         uses.add(GlobalUse(e.name, dotTok.line, args.count, name))
                     } else if e.kind == E_LOCAL and e.ival == 0 and MUTATORS.contains(name) {
-                        problem(dotTok.line, "`$name` changes `${e.name}`, which is not a `var`")
+                        // Unless a handle of the host has a function of that
+                        // name, which the check knows.
+                        uses.add(GlobalUse(e.name, dotTok.line, CHANGES, name))
                     }
                     e = Node(E_METHOD, dotTok.line, prepend(e, args), name, names = names, ival = if safe { 1 } else { 0 })
                 } else if e.kind == E_PKG {
