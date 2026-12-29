@@ -46,7 +46,7 @@ internal enum ServiceCommand {
     Open(group: Int, voters: List<Int>)
     Drop(group: Int, erase: Bool)
     Compact(group: Int, index: Int, data: Bytes)
-    CompactKeeping(group: Int, index: Int, keepBytes: Int)
+    CompactKeeping(group: Int, index: Int, keepBytes: Int, last: Int?)
     Transfer(group: Int, to: Int)
     // Sync every group's log (`syncEvery`).
     SyncAll
@@ -293,10 +293,10 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
                             _ = raft.compact(index, data)
                         }
                     }
-                    ServiceCommand.CompactKeeping(group, index, keepBytes) -> {
+                    ServiceCommand.CompactKeeping(group, index, keepBytes, last) -> {
                         let raft = host.group(group)
                         if raft != null {
-                            _ = raft.compactKeeping(index, keepBytes, Bytes.empty())
+                            _ = raft.compactKeeping(index, keepBytes, Bytes.empty(), last)
                         }
                     }
                     ServiceCommand.SyncAll -> {
@@ -694,9 +694,10 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
 
     // Drop group `group`'s log up to `index`, and further, up to what it
     // applied, until the applied entries it keeps hold no more than
-    // `keepBytes` of data.
-    pub fun compactKeeping(group: Int, index: Int, keepBytes: Int) {
-        _ = post(inbox, ServiceCommand.CompactKeeping(group, index, keepBytes))
+    // `keepBytes` of data; nothing after `last`, the entry the program has
+    // applied and would find again after a power cut.
+    pub fun compactKeeping(group: Int, index: Int, keepBytes: Int, last: Int? = null) {
+        _ = post(inbox, ServiceCommand.CompactKeeping(group, index, keepBytes, last))
     }
 
     // Hand the leadership of `group`, which this node leads, to the voter
