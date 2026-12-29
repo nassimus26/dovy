@@ -70,7 +70,7 @@ enum Cond {
 }
 
 fun condOf(test: GuardTest): Cond = match test {
-    GuardTest.Eq(k) -> Cond.In([k])
+    GuardTest.Eq(k)   -> Cond.In([k])
     GuardTest.NonZero -> Cond.NonZero
 }
 
@@ -79,10 +79,10 @@ fun sameCond(a: Cond, b: Cond): Bool {
         Cond.NonZero -> {
             match b {
                 Cond.NonZero -> return true
-                else -> return false
+                else         -> return false
             }
         }
-        Cond.In(x) -> {
+        Cond.In(x)   -> {
             match b {
                 Cond.In(y) -> {
                     if x.count != y.count {
@@ -97,7 +97,7 @@ fun sameCond(a: Cond, b: Cond): Bool {
                     }
                     return true
                 }
-                else -> return false
+                else       -> return false
             }
         }
     }
@@ -162,10 +162,10 @@ fun either(a: List<Guarded>, b: List<Guarded>): List<Guarded>? {
                             out.add(Guarded(a[n - 1].v, Cond.In(ks)))
                             return out
                         }
-                        else -> {}
+                        else       -> {}
                     }
                 }
-                else -> {}
+                else       -> {}
             }
         }
     }
@@ -258,19 +258,19 @@ value Cell(pub off: Int, pub ty: MTy, pub v: Av)
 
 // The place of a type in the order of the cells at one offset.
 fun tyRank(ty: MTy): Int = match ty {
-    MTy.I8 -> 0
-    MTy.I16 -> 1
-    MTy.I32 -> 2
-    MTy.I64 -> 3
-    MTy.F32 -> 4
-    MTy.F64 -> 5
-    MTy.Ptr -> 6
-    MTy.Agg(l) -> 1000 + l
+    MTy.I8           -> 0
+    MTy.I16          -> 1
+    MTy.I32          -> 2
+    MTy.I64          -> 3
+    MTy.F32          -> 4
+    MTy.F64          -> 5
+    MTy.Ptr          -> 6
+    MTy.Agg(l)       -> 1000 + l
     MTy.Vec(lane, n) -> 10000000000 + laneRank(lane) * 1000 + n
 }
 
 fun laneRank(lane: Lane): Int = match lane {
-    Lane.I8 -> 0
+    Lane.I8  -> 0
     Lane.I16 -> 1
     Lane.I32 -> 2
     Lane.I64 -> 3
@@ -406,65 +406,65 @@ class Next(pub block: Int, pub state: State)
 class Work(pub block: Int, pub state: State, pub path: List<Int>)
 
 fun placeOf(callee: Callee): Place? = match callee {
-    Callee.Indirect(p) -> p
-    Callee.IndirectC(p) -> p
+    Callee.Indirect(p)      -> p
+    Callee.IndirectC(p)     -> p
     Callee.ForeignPtr(_, p) -> p
-    else -> null
+    else                    -> null
 }
 
 internal fun operandPlace(o: Operand): Place? = match o {
-    Operand.Copy(p) -> p
-    Operand.Addr(p) -> p
+    Operand.Copy(p)  -> p
+    Operand.Addr(p)  -> p
     Operand.Const(_) -> null
 }
 
 fun symOf(v: Av): Int? = match v {
     Av.Sym(s) -> s
-    else -> null
+    else      -> null
 }
 
 fun intOf(v: Av): Int? = match v {
     Av.Int(x) -> x
-    else -> null
+    else      -> null
 }
 
 // The symbol a value names: itself, the one it compares, or the block it
 // points into.
 fun named(v: Av): Int? = match v {
-    Av.Sym(s) -> s
+    Av.Sym(s)       -> s
     Av.Cmp(a, _, _) -> a
-    Av.Ptr(r, _) -> if r.obj then r.id else null
-    Av.Int(_) -> null
+    Av.Ptr(r, _)    -> if r.obj then r.id else null
+    Av.Int(_)       -> null
 }
 
 // A pointer into a block (a boxed value's data) counts the block.
 fun blockOf(v: Av): Av = match v {
     Av.Ptr(r, _) -> if r.obj then Av.Sym(r.id) else v
-    else -> v
+    else         -> v
 }
 
 fun isRuntimeCall(s: Stmt, rt: RuntimeFn): Bool = match s {
     Stmt.Call(_, callee, _) -> match callee {
         Callee.Runtime(symbol) -> symbol == runtimeSymbol(rt)
-        else -> false
+        else                   -> false
     }
-    else -> false
+    else                    -> false
 }
 
 fun isCall(s: Stmt): Bool = match s {
     Stmt.Call(_, _, _) -> true
-    else -> false
+    else               -> false
 }
 
 // ------------------------------------------------------------------ vectors
 
 fun laneOf(p: Place, i: Int): Place = match p.ty {
     MTy.Vec(lane, _) -> p.field(i * laneSize(lane), laneMachine(lane))
-    else -> p
+    else             -> p
 }
 
 fun laneMachine(lane: Lane): MTy = match lane {
-    Lane.I8 -> MTy.I8
+    Lane.I8  -> MTy.I8
     Lane.I16 -> MTy.I16
     Lane.I32 -> MTy.I32
     Lane.I64 -> MTy.I64
@@ -475,9 +475,9 @@ fun laneMachine(lane: Lane): MTy = match lane {
 fun laneOp(o: Operand, i: Int): Operand = match o {
     Operand.Copy(p) -> match p.ty {
         MTy.Vec(_, _) -> Operand.Copy(laneOf(p, i))
-        else -> o
+        else          -> o
     }
-    else -> o
+    else            -> o
 }
 
 // A vector assignment as one scalar assignment per lane, in lane order
@@ -491,31 +491,52 @@ pub fun lanes(s: Stmt): List<Stmt>? {
                     var i = 0
                     while i < n {
                         let lane = match rv {
-                            Rvalue.Use(o) -> Rvalue.Use(laneOp(o, i))
-                            Rvalue.Splat(o) -> Rvalue.Use(laneOp(o, i))
-                            Rvalue.Bin(op, num, a, b, site) -> Rvalue.Bin(op, num, laneOp(a, i), laneOp(b, i), site)
-                            Rvalue.Un(op, num, a, site) -> Rvalue.Un(op, num, laneOp(a, i), site)
-                            Rvalue.Fma(num, a, b, c) -> Rvalue.Fma(num, laneOp(a, i), laneOp(b, i), laneOp(c, i))
-                            Rvalue.Select(num, a, b, c) -> Rvalue.Select(num, laneOp(a, i), laneOp(b, i), laneOp(c, i))
-                            else -> rv
+                            Rvalue.Use(o)                   -> Rvalue.Use(laneOp(o, i))
+                            Rvalue.Splat(o)                 -> Rvalue.Use(laneOp(o, i))
+                            Rvalue.Bin(op, num, a, b, site) -> Rvalue.Bin(
+                                op,
+                                num,
+                                laneOp(a, i),
+                                laneOp(b, i),
+                                site,
+                            )
+                            Rvalue.Un(op, num, a, site)     -> Rvalue.Un(
+                                op,
+                                num,
+                                laneOp(a, i),
+                                site,
+                            )
+                            Rvalue.Fma(num, a, b, c)        -> Rvalue.Fma(
+                                num,
+                                laneOp(a, i),
+                                laneOp(b, i),
+                                laneOp(c, i),
+                            )
+                            Rvalue.Select(num, a, b, c)     -> Rvalue.Select(
+                                num,
+                                laneOp(a, i),
+                                laneOp(b, i),
+                                laneOp(c, i),
+                            )
+                            else                            -> rv
                         }
                         out.add(Stmt.Assign(laneOf(dst, i), lane))
                         i += 1
                     }
                     return out
                 }
-                else -> return null
+                else          -> return null
             }
         }
-        else -> return null
+        else                 -> return null
     }
 }
 
 // ----------------------------------------------------------------- liveness
 
-fun useOperand(o: Operand, uses: inout Set<Int>, kills: Set<Int>) {
+fun useOperand(o: Operand, uses: inout Set<Int>, kills: Map<Int, Int>) {
     let p = operandPlace(o)
-    if p != null and not kills.contains(p.local) {
+    if p != null and kills[p.local] == null {
         uses.add(p.local)
     }
 }
@@ -535,12 +556,12 @@ fun sameSet(a: Set<Int>, b: Set<Int>): Bool {
 fun successors(b: Block): List<Int> {
     var out: List<Int> = []
     match b.term {
-        Terminator.Goto(t) -> out.add(t)
+        Terminator.Goto(t)            -> out.add(t)
         Terminator.Branch(_, yes, no) -> {
             out.add(yes)
             out.add(no)
         }
-        else -> {}
+        else                          -> {}
     }
     for s in b.stmts {
         let h = s.unwind
@@ -555,35 +576,247 @@ fun successors(b: Block): List<Int> {
     return out
 }
 
+// Whether the parts written, from and to a byte, make up `size` bytes.
+fun writeWhole(parts: List<(Int, Int)>, size: Int): Bool {
+    var end = 0
+    for (from, to) in parts.sortedBy({ it.0 }) {
+        if from > end {
+            return false
+        }
+        end = max(end, to)
+    }
+    return end >= size
+}
+
+// Whether `p` is the tag of the enum the local holds, or the flag of its
+// `T?`: writing it starts a new value, since every reference the local
+// holds is there only for some tags.
+fun isTag(program: Program, func: Function, p: Place): Bool {
+    if p.deref or p.offset != 0 {
+        return false
+    }
+    return match func.locals[p.local] {
+        MTy.Agg(l) -> {
+            let refs = program.layouts[l].refs
+            not refs.isEmpty and refs.all { r -> r.guards.any { it.offset == 0 and it.ty == p.ty } }
+        }
+        else       -> false
+    }
+}
+
+fun writtenPlace(s: Stmt): Place? = match s {
+    Stmt.Assign(dst, _)   -> dst
+    Stmt.Copy(dst, _)     -> dst
+    Stmt.Call(dest, _, _) -> dest
+}
+
+// What a statement does to the locals whose tag starts a new value.
+enum TagStep {
+    Tag(local: Int)
+    Part(local: Int)
+    Read(local: Int)
+}
+
+fun isWhole(program: Program, func: Function, p: Place): Bool =
+    not p.deref and p.offset == 0 and program.sizeOf(p.ty) == program.sizeOf(func.locals[p.local])
+
+fun readWhole(program: Program, func: Function, o: Operand, steps: inout List<TagStep>) {
+    let p = operandPlace(o)
+    if p != null and isWhole(program, func, p) {
+        steps.add(TagStep.Read(p.local))
+    }
+}
+
+fun tagSteps(program: Program, func: Function, b: Block, all: inout Set<Int>): List<TagStep> {
+    var steps: List<TagStep> = []
+    for s in b.stmts {
+        match s.kind {
+            Stmt.Assign(_, rv)    -> {
+                match rv {
+                    Rvalue.Use(o) -> readWhole(program, func, o, &steps)
+                    else          -> {}
+                }
+            }
+            Stmt.Copy(_, src)     -> readWhole(program, func, Operand.Copy(src), &steps)
+            Stmt.Call(_, _, args) -> {
+                for a in args {
+                    readWhole(program, func, a, &steps)
+                }
+            }
+        }
+        let d = writtenPlace(s.kind) ?? continue
+        if d.deref {
+            continue
+        }
+        let tag = isTag(program, func, d)
+        if tag {
+            all.add(d.local)
+        }
+        steps.add(
+            if tag or isWhole(
+                program,
+                func,
+                d,
+            ) then TagStep.Tag(d.local) else TagStep.Part(d.local),
+        )
+    }
+    return steps
+}
+
+// Keeps in the set of `t` only what `known` holds too, and has `t` looked
+// at again when that took something away.
+fun meet(t: Int, known: Set<Int>, tagged: inout List<Set<Int>?>, todo: inout List<Int>) {
+    let old = tagged[t]
+    var next = known
+    if old != null {
+        next = Set()
+        for l in old {
+            if known.contains(l) {
+                next.add(l)
+            }
+        }
+    }
+    if old == null or not sameSet(old, next) {
+        tagged[t] = next
+        todo.add(t)
+    }
+}
+
+// The locals that some path writes in part before it writes their tag, or
+// after the value was passed on: there a tag may complete a value rather
+// than start one.
+fun taggedLate(program: Program, func: Function): Set<Int> {
+    var all: Set<Int> = Set()
+    var steps: List<List<TagStep>> = []
+    var tagged: List<Set<Int>?> = []
+    for b in func.blocks {
+        steps.add(tagSteps(program, func, b, &all))
+        tagged.add(null)
+    }
+    var late: Set<Int> = Set()
+    if all.isEmpty {
+        return late
+    }
+    // Per block, the locals whose tag every path to it has written.
+    tagged[0] = Set<Int>()
+    var todo = [0]
+    while not todo.isEmpty {
+        let b = todo.removeLast() ?? break
+        var known = tagged[b] ?? continue
+        // What a handler knows: what held all through the block.
+        var least = known
+        for s in steps[b] {
+            match s {
+                TagStep.Tag(l)  -> {
+                    if all.contains(l) {
+                        known.add(l)
+                    }
+                }
+                TagStep.Read(l) -> {
+                    known.remove(l)
+                    least.remove(l)
+                }
+                TagStep.Part(l) -> {
+                    if not known.contains(l) {
+                        late.add(l)
+                    }
+                }
+            }
+        }
+        let block = func.blocks[b]
+        match block.term {
+            Terminator.Goto(t)            -> meet(t, known, &tagged, &todo)
+            Terminator.Branch(_, yes, no) -> {
+                meet(yes, known, &tagged, &todo)
+                meet(no, known, &tagged, &todo)
+            }
+            else                          -> {}
+        }
+        for s in block.stmts {
+            let h = s.unwind ?? continue
+            meet(h, least, &tagged, &todo)
+        }
+        let h = block.unwind
+        if h != null {
+            meet(h, least, &tagged, &todo)
+        }
+    }
+    return late
+}
+
+const TEXT_MAKERS: List<String> = [
+    "dovy_rt_concat",
+    "dovy_rt_concat3",
+    "dovy_rt_concat4",
+    "dovy_rt_fmt_i64",
+    "dovy_rt_fmt_u64",
+    "dovy_rt_fmt_hex",
+    "dovy_rt_fmt_f64",
+    "dovy_rt_fmt_f32",
+    "dovy_rt_fmt_f16",
+    "dovy_rt_fmt_bf16",
+    "dovy_rt_fmt_bool",
+    "dovy_rt_fmt_char",
+    "dovy_rt_fmt_i64_in",
+    "dovy_rt_fmt_u64_in",
+]
+
+// The whole local a runtime function that makes a string writes it to,
+// without a look at what was there: its first argument.
+fun textOut(program: Program, func: Function, callee: Callee, args: List<Operand>): Place? {
+    let made = match callee {
+        Callee.Runtime(symbol) -> TEXT_MAKERS.contains(symbol)
+        else                   -> false
+    }
+    if not made {
+        return null
+    }
+    let p = match args[0] {
+        Operand.Addr(p) -> p
+        else            -> return null
+    }
+    let whole = not p.deref and p.offset == 0 and program.sizeOf(p.ty) == program.sizeOf(
+        func.locals[p.local],
+    )
+    return if whole then p else null
+}
+
 // Per block, the locals live at its start. A local is used by any read
-// of it or through it, and killed only by a write of all of it. Handlers
-// count as successors of every block whose statements unwind to them.
+// of it or through it, and killed only by a write of all of it,
+// in one statement or in parts. Handlers count as successors of every block
+// whose statements unwind to them.
 fun liveness(program: Program, func: Function): List<Set<Int>> {
     let n = func.blocks.count
-    // Per block: upward-exposed uses and kills, in order.
+    // Per block: the locals read before being written, and the statement
+    // that first wrote all of each of the others.
     var allUses: List<Set<Int>> = []
-    var allKills: List<Set<Int>> = []
+    var allKills: List<Map<Int, Int>> = []
+    let late = taggedLate(program, func)
     for b in func.blocks {
         var uses: Set<Int> = Set()
-        var kills: Set<Int> = Set()
-        for s in b.stmts {
+        var kills: Map<Int, Int> = [:]
+        // Per local not read yet: the bytes the block has written. A
+        // string is written as an address and a length: once all of it is
+        // written, what it held before the block is gone.
+        var parts: Map<Int, List<(Int, Int)>> = [:]
+        for (at, s) in b.stmts.indexed() {
             var written: Place? = null
             match s.kind {
-                Stmt.Assign(dst, rv) -> {
+                Stmt.Assign(dst, rv)          -> {
                     match rv {
-                        Rvalue.Use(o) -> useOperand(o, &uses, kills)
-                        Rvalue.Splat(o) -> useOperand(o, &uses, kills)
-                        Rvalue.Un(_, _, o, _) -> useOperand(o, &uses, kills)
-                        Rvalue.Cast(_, _, o, _) -> useOperand(o, &uses, kills)
-                        Rvalue.Bin(_, _, a, c, _) -> {
+                        Rvalue.Use(o)              -> useOperand(o, &uses, kills)
+                        Rvalue.Splat(o)            -> useOperand(o, &uses, kills)
+                        Rvalue.Un(_, _, o, _)      -> useOperand(o, &uses, kills)
+                        Rvalue.Cast(_, _, o, _)    -> useOperand(o, &uses, kills)
+                        Rvalue.Bin(_, _, a, c, _)  -> {
                             useOperand(a, &uses, kills)
                             useOperand(c, &uses, kills)
                         }
-                        Rvalue.Offset(a, c, _) -> {
+                        Rvalue.Offset(a, c, _)     -> {
                             useOperand(a, &uses, kills)
                             useOperand(c, &uses, kills)
                         }
-                        Rvalue.Fma(_, a, b2, c) -> {
+                        Rvalue.Fma(_, a, b2, c)    -> {
                             useOperand(a, &uses, kills)
                             useOperand(b2, &uses, kills)
                             useOperand(c, &uses, kills)
@@ -596,36 +829,60 @@ fun liveness(program: Program, func: Function): List<Set<Int>> {
                     }
                     written = dst
                 }
-                Stmt.Copy(dst, src) -> {
+                Stmt.Copy(dst, src)           -> {
                     useOperand(Operand.Copy(src), &uses, kills)
                     written = dst
                 }
                 Stmt.Call(dest, callee, args) -> {
-                    for a in args {
-                        useOperand(a, &uses, kills)
+                    let text = textOut(program, func, callee, args)
+                    for (i, a) in args.indexed() {
+                        if i > 0 or text == null {
+                            useOperand(a, &uses, kills)
+                        }
                     }
                     let p = placeOf(callee)
                     if p != null {
                         useOperand(Operand.Copy(p), &uses, kills)
                     }
-                    written = dest
+                    written = dest ?? text
                 }
             }
             let d = written
             if d != null {
-                if not d.deref and d.offset == 0 and program.sizeOf(d.ty) == program.sizeOf(func.locals[d.local]) {
-                    kills.add(d.local)
-                } else if not kills.contains(d.local) {
+                let size = program.sizeOf(func.locals[d.local])
+                if not d.deref and d.offset == 0 and program.sizeOf(d.ty) == size {
+                    kills[d.local] ??= at
+                    parts.remove(d.local)
+                } else if kills[d.local] == null and not uses.contains(d.local) {
                     // A partial write, or one through a pointer, reads
                     // the rest (and the pointer).
-                    uses.add(d.local)
+                    if d.deref {
+                        uses.add(d.local)
+                    } else {
+                        var wrote = parts[d.local] ?? []
+                        wrote.add((d.offset, d.offset + program.sizeOf(d.ty)))
+                        let anew = wrote.count == 1 and isTag(
+                            program,
+                            func,
+                            d,
+                        ) and not late.contains(d.local)
+                        if anew or writeWhole(wrote, size) {
+                            kills[d.local] ??= at
+                            parts.remove(d.local)
+                        } else {
+                            parts[d.local] = wrote
+                        }
+                    }
                 }
             }
         }
         match b.term {
             Terminator.Branch(cond, _, _) -> useOperand(cond, &uses, kills)
-            Terminator.Fail(message, _) -> useOperand(message, &uses, kills)
-            else -> {}
+            Terminator.Fail(message, _)   -> useOperand(message, &uses, kills)
+            else                          -> {}
+        }
+        for (l, _) in parts {
+            uses.add(l)
         }
         allUses.add(uses)
         allKills.add(kills)
@@ -649,7 +906,7 @@ fun liveness(program: Program, func: Function): List<Set<Int>> {
             var inn: Set<Int> = Set()
             for t in succs[b] {
                 for l in live[t] {
-                    if not allKills[b].contains(l) {
+                    if allKills[b][l] == null {
                         inn.add(l)
                     }
                 }
@@ -658,12 +915,14 @@ fun liveness(program: Program, func: Function): List<Set<Int>> {
                 inn.add(l)
             }
             // A handler's uses are live before the statement that unwinds
-            // to it, even one after a kill.
-            for s in func.blocks[b].stmts {
+            // to it, unless one before that wrote the local anew.
+            for (at, s) in func.blocks[b].stmts.indexed() {
                 let h = s.unwind
                 if h != null {
                     for l in live[h] {
-                        inn.add(l)
+                        if (allKills[b][l] ?? at) >= at {
+                            inn.add(l)
+                        }
                     }
                 }
             }
@@ -706,7 +965,7 @@ internal fun doomed(func: Function): List<Bool> {
                     // After a call it may stand for "this call never
                     // returns", as after a rethrow: only a block of plain
                     // moves counts.
-                    Terminator.Unreachable -> {
+                    Terminator.Unreachable        -> {
                         now = true
                         for s in blk.stmts {
                             if isCall(s.kind) {
@@ -714,13 +973,13 @@ internal fun doomed(func: Function): List<Bool> {
                             }
                         }
                     }
-                    Terminator.Goto(t) -> {
+                    Terminator.Goto(t)            -> {
                         now = out[t]
                     }
                     Terminator.Branch(_, yes, no) -> {
                         now = out[yes] and out[no]
                     }
-                    else -> {}
+                    else                          -> {}
                 }
                 if now {
                     out[b] = true
@@ -736,7 +995,7 @@ internal fun doomed(func: Function): List<Bool> {
 fun noteAddress(o: Operand, addressed: inout Set<Int>) {
     match o {
         Operand.Addr(p) -> addressed.add(p.local)
-        else -> {}
+        else            -> {}
     }
 }
 
@@ -755,20 +1014,20 @@ fun deadAfter(func: Function, liveIn: List<Set<Int>>): List<List<List<Int>>> {
     for b in func.blocks {
         for s in b.stmts {
             match s.kind {
-                Stmt.Assign(_, rv) -> match rv {
-                    Rvalue.Use(o) -> noteAddress(o, &addressed)
-                    Rvalue.Splat(o) -> noteAddress(o, &addressed)
-                    Rvalue.Un(_, _, o, _) -> noteAddress(o, &addressed)
-                    Rvalue.Cast(_, _, o, _) -> noteAddress(o, &addressed)
-                    Rvalue.Bin(_, _, a, c, _) -> {
+                Stmt.Assign(_, rv)    -> match rv {
+                    Rvalue.Use(o)              -> noteAddress(o, &addressed)
+                    Rvalue.Splat(o)            -> noteAddress(o, &addressed)
+                    Rvalue.Un(_, _, o, _)      -> noteAddress(o, &addressed)
+                    Rvalue.Cast(_, _, o, _)    -> noteAddress(o, &addressed)
+                    Rvalue.Bin(_, _, a, c, _)  -> {
                         noteAddress(a, &addressed)
                         noteAddress(c, &addressed)
                     }
-                    Rvalue.Offset(a, c, _) -> {
+                    Rvalue.Offset(a, c, _)     -> {
                         noteAddress(a, &addressed)
                         noteAddress(c, &addressed)
                     }
-                    Rvalue.Fma(_, a, b2, c) -> {
+                    Rvalue.Fma(_, a, b2, c)    -> {
                         noteAddress(a, &addressed)
                         noteAddress(b2, &addressed)
                         noteAddress(c, &addressed)
@@ -784,7 +1043,7 @@ fun deadAfter(func: Function, liveIn: List<Set<Int>>): List<List<List<Int>>> {
                         noteAddress(a, &addressed)
                     }
                 }
-                Stmt.Copy(_, _) -> {}
+                Stmt.Copy(_, _)       -> {}
             }
         }
     }
@@ -804,7 +1063,7 @@ fun deadAfter(func: Function, liveIn: List<Set<Int>>): List<List<List<Int>>> {
     for b in func.blocks {
         var out: Set<Int> = Set()
         match b.term {
-            Terminator.Goto(t) -> {
+            Terminator.Goto(t)            -> {
                 for l in liveIn[t] {
                     out.add(l)
                 }
@@ -817,7 +1076,7 @@ fun deadAfter(func: Function, liveIn: List<Set<Int>>): List<List<List<Int>>> {
                     out.add(l)
                 }
             }
-            else -> {}
+            else                          -> {}
         }
         let bh = b.unwind
         if bh != null {
@@ -831,22 +1090,22 @@ fun deadAfter(func: Function, liveIn: List<Set<Int>>): List<List<List<Int>>> {
         while i < n {
             let s = b.stmts[i]
             match s.kind {
-                Stmt.Assign(d, rv) -> {
+                Stmt.Assign(d, rv)            -> {
                     last[d.local] = i
                     match rv {
-                        Rvalue.Use(o) -> seeOperand(o, i, &last)
-                        Rvalue.Splat(o) -> seeOperand(o, i, &last)
-                        Rvalue.Un(_, _, o, _) -> seeOperand(o, i, &last)
-                        Rvalue.Cast(_, _, o, _) -> seeOperand(o, i, &last)
-                        Rvalue.Bin(_, _, a, c, _) -> {
+                        Rvalue.Use(o)              -> seeOperand(o, i, &last)
+                        Rvalue.Splat(o)            -> seeOperand(o, i, &last)
+                        Rvalue.Un(_, _, o, _)      -> seeOperand(o, i, &last)
+                        Rvalue.Cast(_, _, o, _)    -> seeOperand(o, i, &last)
+                        Rvalue.Bin(_, _, a, c, _)  -> {
                             seeOperand(a, i, &last)
                             seeOperand(c, i, &last)
                         }
-                        Rvalue.Offset(a, c, _) -> {
+                        Rvalue.Offset(a, c, _)     -> {
                             seeOperand(a, i, &last)
                             seeOperand(c, i, &last)
                         }
-                        Rvalue.Fma(_, a, b2, c) -> {
+                        Rvalue.Fma(_, a, b2, c)    -> {
                             seeOperand(a, i, &last)
                             seeOperand(b2, i, &last)
                             seeOperand(c, i, &last)
@@ -858,7 +1117,7 @@ fun deadAfter(func: Function, liveIn: List<Set<Int>>): List<List<List<Int>>> {
                         }
                     }
                 }
-                Stmt.Copy(dst, src) -> {
+                Stmt.Copy(dst, src)           -> {
                     last[dst.local] = i
                     last[src.local] = i
                 }
@@ -886,8 +1145,8 @@ fun deadAfter(func: Function, liveIn: List<Set<Int>>): List<List<List<Int>>> {
         // The terminator's own uses stay to the end.
         match b.term {
             Terminator.Branch(cond, _, _) -> seeOperand(cond, n, &last)
-            Terminator.Fail(message, _) -> seeOperand(message, n, &last)
-            else -> {}
+            Terminator.Fail(message, _)   -> seeOperand(message, n, &last)
+            else                          -> {}
         }
         var dead: List<List<Int>> = []
         i = 0
@@ -957,10 +1216,10 @@ class Prover(program: Program, func: Function, pass: String) {
                 MTy.Agg(l) -> {
                     slots += program.layouts[l].refs.count
                 }
-                MTy.Ptr -> {
+                MTy.Ptr    -> {
                     slots += 1
                 }
-                else -> {}
+                else       -> {}
             }
         }
         ownedLimit = OWNED_LIMIT + slots
@@ -1061,12 +1320,12 @@ class Prover(program: Program, func: Function, pass: String) {
         }
         let what = match i.origin {
             Origin.Static -> "a constant"
-            Origin.Param -> "a value borrowed from a parameter"
-            Origin.Heap -> "a value read from a block"
-            Origin.Owned -> "a reference made"
+            Origin.Param  -> "a value borrowed from a parameter"
+            Origin.Heap   -> "a value read from a block"
+            Origin.Owned  -> "a reference made"
             Origin.Uninit -> "memory nothing wrote"
-            Origin.Plain -> "a computed value"
-            Origin.Data -> "a number read from a block"
+            Origin.Plain  -> "a computed value"
+            Origin.Data   -> "a number read from a block"
         }
         if i.origin == Origin.Param {
             return what
@@ -1157,7 +1416,7 @@ class Prover(program: Program, func: Function, pass: String) {
     fun guardParam(st: State, s: Int, l: Int, off: Int, born: Born) {
         let layout = match func.locals[l] {
             MTy.Agg(id) -> id
-            else -> return
+            else        -> return
         }
         var slots: List<RefSlot> = []
         for slot in program.layouts[layout].refs {
@@ -1212,12 +1471,12 @@ class Prover(program: Program, func: Function, pass: String) {
             return Spot(localRegion(p.local), p.offset)
         }
         match read(st, localRegion(p.local), 0, MTy.Ptr, born) {
-            Av.Sym(s) -> {
+            Av.Sym(s)    -> {
                 useCheck(st, s, pos)
                 return Spot(objRegion(s), p.offset)
             }
             Av.Ptr(r, o) -> return Spot(r, o + p.offset)
-            else -> {
+            else         -> {
                 // A null or computed address: memory the proof does not follow.
                 let s = newSym(st, Origin.Plain, born)
                 return Spot(objRegion(s), p.offset)
@@ -1227,20 +1486,20 @@ class Prover(program: Program, func: Function, pass: String) {
 
     fun operand(st: State, o: Operand, pos: Pos, born: Born): Av {
         match o {
-            Operand.Copy(p) -> {
+            Operand.Copy(p)  -> {
                 let at = resolve(st, p, pos, born)
                 return read(st, at.r, at.off, p.ty, born)
             }
-            Operand.Addr(p) -> {
+            Operand.Addr(p)  -> {
                 let at = resolve(st, p, pos, born)
                 return Av.Ptr(at.r, at.off)
             }
             Operand.Const(c) -> {
                 match c {
                     Const.Int(v, _) -> return Av.Int(v)
-                    Const.F32(_) -> return Av.Sym(newSym(st, Origin.Plain, born))
-                    Const.F64(_) -> return Av.Sym(newSym(st, Origin.Plain, born))
-                    else -> return Av.Sym(newSym(st, Origin.Static, born))
+                    Const.F32(_)    -> return Av.Sym(newSym(st, Origin.Plain, born))
+                    Const.F64(_)    -> return Av.Sym(newSym(st, Origin.Plain, born))
+                    else            -> return Av.Sym(newSym(st, Origin.Static, born))
                 }
             }
         }
@@ -1276,7 +1535,7 @@ class Prover(program: Program, func: Function, pass: String) {
     // ------------------------------------------------------------- facts
 
     fun holds(test: Cond, x: Int): Bool = match test {
-        Cond.In(ks) -> ks.contains(x)
+        Cond.In(ks)  -> ks.contains(x)
         Cond.NonZero -> x != 0
     }
 
@@ -1293,7 +1552,7 @@ class Prover(program: Program, func: Function, pass: String) {
                     return if holds(test, x) then Truth.Yes else Truth.No
                 }
                 match test {
-                    Cond.In(ks) -> {
+                    Cond.In(ks)  -> {
                         for k in ks {
                             if not f.ne.contains(k) {
                                 return Truth.Unknown
@@ -1304,7 +1563,7 @@ class Prover(program: Program, func: Function, pass: String) {
                     Cond.NonZero -> return if f.ne.contains(0) then Truth.Yes else Truth.Unknown
                 }
             }
-            else -> return Truth.Unknown
+            else      -> return Truth.Unknown
         }
     }
 
@@ -1382,18 +1641,18 @@ class Prover(program: Program, func: Function, pass: String) {
     fun variantsOf(o: Operand): Int {
         let p = match o {
             Operand.Copy(p) -> p
-            else -> return 0
+            else            -> return 0
         }
         if p.deref or p.offset != 0 {
             return 0
         }
         let layout = match func.locals[p.local] {
             MTy.Agg(id) -> program.layouts[id]
-            else -> return 0
+            else        -> return 0
         }
         let whole = match p.ty {
             MTy.Agg(_) -> true
-            else -> false
+            else       -> false
         }
         if whole or layout.refs.isEmpty or layout.fields.isEmpty or layout.fields[0].offset != 0 {
             return 0
@@ -1706,9 +1965,9 @@ class Prover(program: Program, func: Function, pass: String) {
         for (_, cells) in st.mem {
             for c in cells {
                 let s = match c.v {
-                    Av.Sym(x) -> x
+                    Av.Sym(x)    -> x
                     Av.Ptr(r, _) -> if r.obj then r.id else -1
-                    else -> -1
+                    else         -> -1
                 }
                 if s >= 0 {
                     let i = at[s]
@@ -1808,12 +2067,12 @@ class Prover(program: Program, func: Function, pass: String) {
         pos.stmt = null
         let born = Born(b, blk.stmts.count)
         match blk.term {
-            Terminator.Goto(t) -> out.add(Next(t, st))
+            Terminator.Goto(t)               -> out.add(Next(t, st))
             Terminator.Branch(cond, yes, no) -> {
                 match operand(st, cond, pos, born) {
-                    Av.Int(x) -> out.add(Next(if x != 0 then yes else no, st))
-                    Av.Ptr(_, _) -> out.add(Next(yes, st))
-                    Av.Sym(s) -> {
+                    Av.Int(x)        -> out.add(Next(if x != 0 then yes else no, st))
+                    Av.Ptr(_, _)     -> out.add(Next(yes, st))
+                    Av.Sym(s)        -> {
                         let taken = st.clone()
                         if learn(taken, s, 0, false) {
                             out.add(Next(yes, taken))
@@ -1833,7 +2092,7 @@ class Prover(program: Program, func: Function, pass: String) {
                     }
                 }
             }
-            Terminator.Return -> {
+            Terminator.Return                -> {
                 let r = func.retLocal
                 if r != null {
                     if isAgg(func.locals[r]) {
@@ -1843,15 +2102,15 @@ class Prover(program: Program, func: Function, pass: String) {
                 }
                 exit(st, pos, "returns")
             }
-            Terminator.Fail(message, _) -> {
+            Terminator.Fail(message, _)      -> {
                 operand(st, message, pos, born)
                 raise(st, blk.unwind, pos, &out)
             }
-            Terminator.Trap(_, _) -> raise(st, blk.unwind, pos, &out)
+            Terminator.Trap(_, _)            -> raise(st, blk.unwind, pos, &out)
             // Lowering's claim that no path gets here; a path the proof
             // cannot rule out (a `match` whose arms cover every variant)
             // ends here.
-            Terminator.Unreachable -> {}
+            Terminator.Unreachable           -> {}
         }
         return out
     }
@@ -1887,7 +2146,7 @@ class Prover(program: Program, func: Function, pass: String) {
             return true
         }
         match s {
-            Stmt.Assign(dst, rv) -> {
+            Stmt.Assign(dst, rv)          -> {
                 let v = rvalue(st, rv, pos, born)
                 let at = resolve(st, dst, pos, born)
                 if at.r.obj {
@@ -1906,7 +2165,7 @@ class Prover(program: Program, func: Function, pass: String) {
                 }
                 write(st, at.r, at.off, dst.ty, v)
             }
-            Stmt.Copy(dst, src) -> {
+            Stmt.Copy(dst, src)           -> {
                 let from = resolve(st, src, pos, born)
                 let to = resolve(st, dst, pos, born)
                 var refs: List<RefSlot> = []
@@ -1914,7 +2173,7 @@ class Prover(program: Program, func: Function, pass: String) {
                     MTy.Agg(l) -> {
                         refs = program.layouts[l].refs
                     }
-                    else -> fail("checked by the contract")
+                    else       -> fail("checked by the contract")
                 }
                 materialize(st, from.r, from.off, refs, born)
                 if to.r.obj {
@@ -1944,15 +2203,15 @@ class Prover(program: Program, func: Function, pass: String) {
                     forgetHeap(st)
                 }
                 match callee {
-                    Callee.Func(id) -> callFunc(st, id, args, vals, dest, pos, born)
+                    Callee.Func(id)        -> callFunc(st, id, args, vals, dest, pos, born)
                     Callee.Runtime(symbol) -> {
                         let rt = runtimeNamed(symbol) ?? fail("MIR verifier: `$symbol` is not a runtime function")
                         return callRuntime(st, rt, vals, dest, unwind, pos, born, &out)
                     }
-                    Callee.Indirect(_) -> indirectResult(st, dest, pos, born)
-                    Callee.IndirectC(_) -> indirectResult(st, dest, pos, born)
+                    Callee.Indirect(_)     -> indirectResult(st, dest, pos, born)
+                    Callee.IndirectC(_)    -> indirectResult(st, dest, pos, born)
                     // C sees no counted reference: it gets and gives plain data.
-                    else -> {
+                    else                   -> {
                         if dest != null {
                             let none: List<RefSlot> = []
                             result(st, dest, none, pos, born)
@@ -1973,7 +2232,7 @@ class Prover(program: Program, func: Function, pass: String) {
             MTy.Agg(l) -> {
                 refs = program.layouts[l].refs
             }
-            else -> {
+            else       -> {
                 if not dest.deref and dest.offset == 0 {
                     let kind = counted[dest.local]
                     if kind != null {
@@ -1993,7 +2252,7 @@ class Prover(program: Program, func: Function, pass: String) {
                 let rt = runtimeNamed(symbol) ?? RuntimeFn.Print
                 return rt == RuntimeFn.FiberStart or rt == RuntimeFn.FiberWait or rt == RuntimeFn.TaskWait or rt == RuntimeFn.TaskFailed or rt == RuntimeFn.CatchEnter or rt == RuntimeFn.CatchLeave or rt == RuntimeFn.FiberJoin or rt == RuntimeFn.Sleep or rt == RuntimeFn.MonitorEnter or rt == RuntimeFn.MonitorExit or rt == RuntimeFn.MonitorWait or rt == RuntimeFn.MonitorRewait or rt == RuntimeFn.MonitorEnterPair or rt == RuntimeFn.MonitorEnterOrder or rt == RuntimeFn.MonitorExitPair or rt == RuntimeFn.TaskFailure or rt == RuntimeFn.TaskDropFailure or rt == RuntimeFn.TaskCancel or rt == RuntimeFn.CheckCancelled or rt == RuntimeFn.Poll
             }
-            else -> return true
+            else                   -> return true
         }
     }
 
@@ -2041,7 +2300,7 @@ class Prover(program: Program, func: Function, pass: String) {
             MTy.Agg(l) -> {
                 return program.layouts[l].refs
             }
-            else -> {}
+            else       -> {}
         }
         for r in f.localRefs {
             if r.local == p {
@@ -2078,7 +2337,7 @@ class Prover(program: Program, func: Function, pass: String) {
                 giveArgs(left, callee, args, vals, pos, born)
                 return left
             }
-            else -> {
+            else                                -> {
                 return st
             }
         }
@@ -2101,17 +2360,17 @@ class Prover(program: Program, func: Function, pass: String) {
                                 materialize(st, r, off, refs, born)
                                 replaceOwned(st, r, off, refs, size(place.ty), pos, born)
                             }
-                            else -> {
+                            else                -> {
                                 if r.obj {
                                     whole = r
                                 }
                             }
                         }
                     }
-                    Av.Sym(s) -> {
+                    Av.Sym(s)      -> {
                         whole = objRegion(s)
                     }
-                    else -> {}
+                    else           -> {}
                 }
                 let all = whole
                 if all != null {
@@ -2134,7 +2393,7 @@ class Prover(program: Program, func: Function, pass: String) {
                 clobber(st, r, off, size(MTy.Agg(STRING_LAYOUT)))
                 makeOwned(st, r, off, program.layouts[STRING_LAYOUT].refs, born)
             }
-            else -> {}
+            else           -> {}
         }
     }
 
@@ -2163,7 +2422,7 @@ class Prover(program: Program, func: Function, pass: String) {
             // Text in the caller's own memory: a string nothing owns.
             match vals[0] {
                 Av.Ptr(r, off) -> clobber(st, r, off, size(MTy.Agg(STRING_LAYOUT)))
-                else -> {}
+                else           -> {}
             }
         } else if rt == RuntimeFn.FailureText {
             stringOut(st, vals[2], born)
@@ -2191,18 +2450,18 @@ class Prover(program: Program, func: Function, pass: String) {
                         i.alts = none
                     }
                 }
-                else -> {}
+                else             -> {}
             }
             return true
         } else if rt == RuntimeFn.ListReserve {
             match vals[0] {
-                Av.Sym(b) -> clobber(st, objRegion(b), 0, program.ptrBytes)
+                Av.Sym(b)      -> clobber(st, objRegion(b), 0, program.ptrBytes)
                 Av.Ptr(r, off) -> {
                     let one = [RefSlot(0, RcKind.Strong)]
                     materialize(st, r, off, one, born)
                     replaceOwned(st, r, off, one, program.ptrBytes, pos, born)
                 }
-                else -> refuse(pos, "makes a list unique without the address of its slot")
+                else           -> refuse(pos, "makes a list unique without the address of its slot")
             }
         } else if rt == RuntimeFn.WeakPeek {
             // Borrowed, as what is read from a block is.
@@ -2263,7 +2522,7 @@ class Prover(program: Program, func: Function, pass: String) {
 
     fun rvalue(st: State, rv: Rvalue, pos: Pos, born: Born): Av {
         match rv {
-            Rvalue.Use(o) -> return operand(st, o, pos, born)
+            Rvalue.Use(o)                -> return operand(st, o, pos, born)
             Rvalue.Bin(op, num, x, y, _) -> {
                 let a = operand(st, x, pos, born)
                 let b = operand(st, y, pos, born)
@@ -2307,13 +2566,13 @@ class Prover(program: Program, func: Function, pass: String) {
                     if (bi ?? 0) == 1 {
                         match a {
                             Av.Cmp(s, k, eq) -> return Av.Cmp(s, k, not eq)
-                            else -> {}
+                            else             -> {}
                         }
                     }
                     if (ai ?? 0) == 1 {
                         match b {
                             Av.Cmp(s, k, eq) -> return Av.Cmp(s, k, not eq)
-                            else -> {}
+                            else             -> {}
                         }
                     }
                 }
@@ -2328,7 +2587,7 @@ class Prover(program: Program, func: Function, pass: String) {
                                     return Av.Ptr(r, o + bi % 4294967296)
                                 }
                             }
-                            else -> {}
+                            else         -> {}
                         }
                     }
                     if ai != null and ai >= 0 {
@@ -2338,39 +2597,39 @@ class Prover(program: Program, func: Function, pass: String) {
                                     return Av.Ptr(r, o + ai % 4294967296)
                                 }
                             }
-                            else -> {}
+                            else         -> {}
                         }
                     }
                 }
                 return plain(st, born)
             }
-            Rvalue.Un(_, _, a, _) -> {
+            Rvalue.Un(_, _, a, _)        -> {
                 operand(st, a, pos, born)
                 return plain(st, born)
             }
-            Rvalue.Splat(a) -> {
+            Rvalue.Splat(a)              -> {
                 operand(st, a, pos, born)
                 return plain(st, born)
             }
-            Rvalue.Fma(_, a, b, c) -> {
+            Rvalue.Fma(_, a, b, c)       -> {
                 operand(st, a, pos, born)
                 operand(st, b, pos, born)
                 operand(st, c, pos, born)
                 return plain(st, born)
             }
-            Rvalue.Select(_, a, b, c) -> {
+            Rvalue.Select(_, a, b, c)    -> {
                 operand(st, a, pos, born)
                 operand(st, b, pos, born)
                 operand(st, c, pos, born)
                 return plain(st, born)
             }
             // An element of a block: any address, as for `Add` above.
-            Rvalue.Offset(a, b, _) -> {
+            Rvalue.Offset(a, b, _)       -> {
                 operand(st, a, pos, born)
                 operand(st, b, pos, born)
                 return plain(st, born)
             }
-            Rvalue.Cast(_, _, value, _) -> {
+            Rvalue.Cast(_, _, value, _)  -> {
                 let v = operand(st, value, pos, born)
                 let x = intOf(v)
                 if x != null {
@@ -2439,6 +2698,34 @@ class Prover(program: Program, func: Function, pass: String) {
         keepSyms(st, keep)
     }
 
+    // A pointer a test found null is the null a program writes, or each local
+    // that may hold either doubles the states. A trait value whose table is
+    // not null keeps its own: see `RetainDyn`.
+    fun writeNulls(st: State) {
+        for (key, cells) in st.mem {
+            var next = cells
+            var changed = false
+            for (i, c) in cells.indexed() {
+                if c.ty == MTy.Ptr and foundNull(st, c.v) {
+                    let table = cells.find { it.off == c.off + program.ptrBytes and it.ty == MTy.Ptr }
+                    if table == null or table.v is Av.Int {
+                        next[i] = c.copy(v = Av.Int(0))
+                        changed = true
+                    }
+                }
+            }
+            if changed {
+                st.mem[key] = next
+            }
+        }
+    }
+
+    // Whether a test found the pointer null.
+    fun foundNull(st: State, v: Av): Bool = match v {
+        Av.Sym(s) -> st.facts[s]?.eq == 0
+        else      -> false
+    }
+
     // Forget what no longer matters: symbols nothing refers to, and what
     // is known of blocks the locals do not point to directly. Knowing one
     // level of the heap is enough for the proof (fields are read through a
@@ -2453,6 +2740,7 @@ class Prover(program: Program, func: Function, pass: String) {
                 i.weakOwned = 0
             }
         }
+        writeNulls(st)
         var roots: Set<Int> = Set()
         var blocks: List<Int> = []
         for (key, cells) in st.mem {
@@ -2481,11 +2769,11 @@ class Prover(program: Program, func: Function, pass: String) {
             if roots.contains(b) {
                 for c in before {
                     let keep = match c.v {
-                        Av.Sym(s) -> roots.contains(s) or st.facts.containsKey(s)
+                        Av.Sym(s)    -> roots.contains(s) or st.facts.containsKey(s)
                         Av.Ptr(r, _) -> r.obj and roots.contains(r.id)
                         // Tags and flags of values held in blocks.
-                        Av.Int(_) -> c.ty == MTy.I8 or c.ty == MTy.I16
-                        else -> false
+                        Av.Int(_)    -> c.ty == MTy.I8 or c.ty == MTy.I16
+                        else         -> false
                     }
                     if keep {
                         kept.add(c)
@@ -2549,12 +2837,12 @@ class Prover(program: Program, func: Function, pass: String) {
     // A value with its symbols renamed, as three numbers after its kind.
     fun renamed(v: Av, out: inout List<Int>, names: inout Map<Int, Int>, order: inout List<Int>) {
         match v {
-            Av.Int(x) -> {
+            Av.Int(x)        -> {
                 out.add(0)
                 out.add(x)
                 out.add(0)
             }
-            Av.Sym(s) -> {
+            Av.Sym(s)        -> {
                 out.add(1)
                 out.add(nameOf(s, &names, &order))
                 out.add(0)
@@ -2564,7 +2852,7 @@ class Prover(program: Program, func: Function, pass: String) {
                 out.add(nameOf(a, &names, &order))
                 out.add(k)
             }
-            Av.Ptr(r, o) -> {
+            Av.Ptr(r, o)     -> {
                 if r.obj {
                     out.add(4)
                     out.add(nameOf(r.id, &names, &order))
@@ -2583,7 +2871,7 @@ class Prover(program: Program, func: Function, pass: String) {
             renamed(g.v, &out, &names, &order)
             match g.test {
                 Cond.NonZero -> out.add(-1)
-                Cond.In(ks) -> {
+                Cond.In(ks)  -> {
                     out.add(ks.count)
                     for k in ks {
                         out.add(k)
@@ -2706,12 +2994,12 @@ class Prover(program: Program, func: Function, pass: String) {
 
 fun originRank(origin: Origin): Int = match origin {
     Origin.Static -> 0
-    Origin.Param -> 1
-    Origin.Heap -> 2
-    Origin.Owned -> 3
+    Origin.Param  -> 1
+    Origin.Heap   -> 2
+    Origin.Owned  -> 3
     Origin.Uninit -> 4
-    Origin.Plain -> 5
-    Origin.Data -> 6
+    Origin.Plain  -> 5
+    Origin.Data   -> 6
 }
 
 // Prove the ownership of one function, which the contract check found
@@ -2732,6 +3020,6 @@ pub fun proveFunction(program: Program, func: Function, pass: String, report: Re
                 report.incomplete.add(Incomplete(textOf(func.name), prover.explored))
             }
         }
-        Err(e) -> fail("the MIR verifier failed on `${textOf(func.name)}`: ${e.message}")
+        Err(e)       -> fail("the MIR verifier failed on `${textOf(func.name)}`: ${e.message}")
     }
 }
