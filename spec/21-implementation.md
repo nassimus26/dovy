@@ -218,6 +218,7 @@ Every backend implements one Rust trait in `dovy_codegen`. It receives MIR after
 - Stack traces match dev builds, inlined functions included.
 - Both backends share one calling convention, so mixed builds call across directly.
 - Large release builds are split into parts compiled at once, one per core (at most eight). `DOVY_UNITS` sets the limit. The regular-expression benchmark builds in 0.6 s instead of 1.8 s.
+- For x86-64, each function starts on a multiple of 64 bytes, so its speed does not change when the functions before it do. It costs 1% more machine code.
 - The whole conformance suite runs in both modes and must print the same bytes, stack traces included.
 
 Not yet: the runtime split into components, and the WebAssembly and embedded targets.

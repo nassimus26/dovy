@@ -139,6 +139,23 @@ pub extern "C" fn dovy_rt_callback_enter() -> u8 {
     u8::from(fiber::callback_enter())
 }
 
+/// For a library that keeps a stack of its own per thread, such as the
+/// autorelease pools of Objective-C: until `dovy_rt_stay_leave` the fiber
+/// stays on this thread and is not preempted, so what it opens there and
+/// what other fibers open there nest. It should not wait meanwhile: another
+/// fiber then runs on the thread. Returns 0 on a thread Dovy did not start,
+/// where there is nothing to leave.
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_stay_enter() -> u8 {
+    u8::from(fiber::stay_enter())
+}
+
+/// Ends what `dovy_rt_stay_enter` began.
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_stay_leave() {
+    fiber::stay_leave();
+}
+
 /// Run `entry(slots)` on a temporary fiber while this thread, which Dovy
 /// did not start, waits; the first call sets up the runtime of a C
 /// library.

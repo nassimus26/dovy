@@ -5588,13 +5588,18 @@ review, and two of its findings were withdrawn). State:
       first leaves its stack for the worker's idle fiber. When a worker slept
       on the parked fiber's own stack, whoever woke it could not take it
       along, and one run in fifteen of a channel ping-pong was ten times
-      slower. The epochs' `membarrier` is asked for before the second thread
-      starts (`epoch::prepare`): asked for later, it stops the thread for
-      milliseconds.
+      slower. The epochs' `membarrier` is asked for before `main`
+      (`dovy_rt_epoch_prepare`, a constructor beside `dovy.epoch.enter`):
+      asked for later, it stops the thread for 10 to 30 ms. Only programs
+      that use the lock-free collections ask, since after it each thread
+      that wakes costs more (5% of `tls-handshake`).
     - `bench/gate.sh BEFORE AFTER` times two compilers on one machine, which
       need not be quiet or the same each time. What looks slower is timed
       again, then once more built in one part (`DOVY_UNITS=1`): the place of
-      the code in the program alone changes a time by up to 13%; `.github/workflows/gates.yml`
+      the code in the program alone changed a time by up to 13%. Since then
+      release builds for x86-64 start each function on a multiple of 64
+      bytes, which removes most of that;
+      `.github/workflows/gates.yml`
       runs it for each push to `main` that touches the compiler, the runtime
       or `std`. Machines kept only for the gates need the owner's hardware.
     - A build does not keep the MIR of each function: 21 says what was

@@ -74,6 +74,21 @@ fun metalHere(): Bool = true
 @When(not (os == "macos" and arch == "arm64"))
 fun metalHere(): Bool = false
 
+// Dovy's runtime: the task keeps its thread to itself between the two.
+@When(os == "macos" and arch == "arm64")
+@Foreign
+unsafe fun dovy_rt_stay_enter(): u8
+
+@When(os == "macos" and arch == "arm64")
+@Foreign
+unsafe fun dovy_rt_stay_leave()
+
+@When(not (os == "macos" and arch == "arm64"))
+unsafe fun dovy_rt_stay_enter(): u8 = 0
+
+@When(not (os == "macos" and arch == "arm64"))
+unsafe fun dovy_rt_stay_leave() {}
+
 /// The default Metal device: its queue, its buffers and the kernels'
 /// pipelines.
 internal class Metal(table: Ptr<u8>) {
@@ -239,14 +254,20 @@ internal class Metal(table: Ptr<u8>) {
         return why
     }
 
+    // A pool of the thread, which the task keeps to itself until `pop`: the
+    // pools of a thread nest.
     internal fun push(): MtId {
+        _ = unsafe { dovy_rt_stay_enter() }
         let f = unsafe { table.cast<MtCreate>().offset(3).read() }
         return unsafe { f() }
     }
 
     internal fun pop(pool: MtId) {
         let f = unsafe { table.cast<MtPoolPop>().offset(4).read() }
-        unsafe { f(pool) }
+        unsafe {
+            f(pool)
+            dovy_rt_stay_leave()
+        }
     }
 
     internal fun sel(name: String): MtId {

@@ -40,6 +40,13 @@ internal unsafe fun free(p: Ptr<u8>?)
 @Foreign
 internal unsafe fun memcpy(to: Ptr<u8>?, from: Ptr<u8>?, n: c.Size): Ptr<u8>?
 
+// Dovy's runtime: the task keeps its thread to itself between the two.
+@Foreign
+internal unsafe fun dovy_rt_stay_enter(): u8
+
+@Foreign
+internal unsafe fun dovy_rt_stay_leave()
+
 @When(os != "windows")
 @Foreign("usleep")
 internal unsafe fun usleep(us: u32): c.Int
@@ -187,14 +194,28 @@ pub class Objc(
     pub fun describe(err: Id): String = if err == null then "no reason given" else self.text(self.send(err, "localizedDescription"))
 
     /// Runs `body` inside an autorelease pool, so what the frame's calls
-    /// autoreleased goes when it ends.
+    /// autoreleased goes when it ends, also when `body` fails. The pools
+    /// of a thread nest, so the task keeps its thread to itself meanwhile:
+    /// `body` should not wait (for a file, a lock or another task), or
+    /// another task may open a pool above this one.
     pub fun pool<T>(body: () -> T): T {
-        let p = unsafe { push() }
-        let r = body()
+        use open = OpenPool(self)
+        return body()
+    }
+}
+
+// An autorelease pool of the thread, until it is closed.
+internal class OpenPool(rt: Objc) : Closeable {
+    let stays: Bool = unsafe { dovy_rt_stay_enter() } == 1
+    let at: Ptr<Unit>? = unsafe { rt.push() }
+
+    pub fun close() {
         unsafe {
-            pop(p)
+            rt.pop(at)
+            if stays {
+                dovy_rt_stay_leave()
+            }
         }
-        return r
     }
 }
 

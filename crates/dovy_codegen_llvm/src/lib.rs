@@ -380,6 +380,13 @@ impl<'p> Module<'p> {
                     "dovy_rt_epoch_barrier",
                     "@\"dovy_rt_epoch_barrier\" = external hidden global i8".to_string(),
                 );
+                // The barrier is asked for before the program has a second
+                // thread, and only by a program that uses it.
+                self.runtime("dovy_rt_epoch_prepare", &[], None, false);
+                self.declare(
+                    "llvm.global_ctors",
+                    "@llvm.global_ctors = appending global [1 x { i32, ptr, ptr }] [{ i32, ptr, ptr } { i32 65535, ptr @\"dovy_rt_epoch_prepare\", ptr null }]".to_string(),
+                );
                 (
                     "@\"dovy.epoch.enter\"",
                     format!(
@@ -1534,6 +1541,17 @@ impl<'m, 'p> FnGen<'m, 'p> {
         Some(body)
     }
 
+    /// Whether the function starts on a cache line of its own. An x86-64
+    /// processor reads instructions by aligned blocks, and the same loop
+    /// takes up to 13% more or less time by where it falls in them: placed
+    /// so, a function keeps its speed when others before it change.
+    fn aligned(&self, cold: bool) -> bool {
+        !cold
+            && self.func.inline != dovy_mir::Inline::Cold
+            && !self.m.small
+            && self.m.triple.architecture == target_lexicon::Architecture::X86_64
+    }
+
     fn body(&mut self) -> Result<(), Error> {
         let func = self.func;
         let program = self.m.program;
@@ -1611,7 +1629,7 @@ impl<'m, 'p> FnGen<'m, 'p> {
         };
         let _ = writeln!(
             self.out,
-            "define {linkage}{ret_text} {}({}) #{} !dbg !{} {{",
+            "define {linkage}{ret_text} {}({}) #{}{} !dbg !{} {{",
             sym(&symbol),
             params.join(", "),
             match (func.inline, own_way.is_some()) {
@@ -1621,6 +1639,7 @@ impl<'m, 'p> FnGen<'m, 'p> {
                 (dovy_mir::Inline::Never, _) => 5,
                 (dovy_mir::Inline::Cold, _) => 6,
             },
+            if self.aligned(own_way.is_some()) { " align 64" } else { "" },
             self.sp
         );
         self.start("entry");
