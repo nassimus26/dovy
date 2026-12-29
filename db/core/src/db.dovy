@@ -2013,6 +2013,37 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         lock?.close()
         lock = null
     }
+
+    // Let go of the directory after a failure of the engine, which may have
+    // left anything in memory: nothing more is written, and whoever opens it
+    // next reads what the log holds.
+    internal fun abandon() {
+        closed = true
+        if syncing != 0 {
+            // The write and the sync that are under way.
+            _ = syncer?.done?.receive()
+            syncing = 0
+        }
+        syncer?.close()
+        syncer = null
+        mergeScope.close()
+        let job = merge
+        if job != null {
+            _ = fs.remove(job.path)
+            merge = null
+        }
+        for f in feeds {
+            f.close()
+        }
+        feeds = List()
+        wal.close()
+        for t in tables {
+            t.close()
+        }
+        // Nothing writes there any more.
+        lock?.close()
+        lock = null
+    }
 }
 
 // The lock of the database directory `dir`, on its file `LOCK`: one open

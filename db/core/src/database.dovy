@@ -137,6 +137,10 @@ pub shared class Database(internal calls: Channel<Call>, pub locks: Locks, inter
                             // Nothing serves the database any more: every
                             // call is refused, and none waits.
                             db.ids.close()
+                            calls.close()
+                            // First, so that who is refused can open the
+                            // directory again.
+                            _ = catchFailure({ engine.abandon() })
                             now.refuse(calls)
                             __raise(e)
                         }
@@ -510,7 +514,6 @@ internal class Serving() {
     internal var parked = List<Parked>()
 
     internal fun refuse(calls: Channel<Call>) {
-        calls.close()
         let no = Answer(error = DbError(DbErrorKind.Closed, "the engine failed"))
         for p in parked {
             _ = p.call.reply.trySend(no)
