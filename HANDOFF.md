@@ -54,6 +54,32 @@ These come from Nassim MOUALEK (GitHub `nassimus26`), and they hold for every se
   detailed roadmap are not pages of the site (`work_page` in
   `crates/dovy_cli/tests/tutorials.rs`).
 
+## Release 0.5.5 (29 December 2026)
+
+- Released from `main` ec70b7761, with 23 downloads. No language package got a new number. `postgres` and `mysql` 0.2.1 wait for the
+  owner's yes.
+- **Create a release with `--latest=false`.** As "latest" without files it breaks the default install command: that happened for
+  4 minutes. Once all 23 files are there and `SHA256SUMS` names the 22 others: `gh release edit vX.Y.Z --latest`. Not a draft: a draft
+  does not start `release.yml`. Then `bump.yml` and `publish.yml`, since both read "latest".
+- In zsh, write `"${SHA}:release/notes.md"`: without the braces `:r` is a modifier, and the file comes out empty.
+- A push to `main` that touches `hosting/serve/`, `std/script/` or `site/run-snippets-full.json` starts `pilot-serve.yml`, which uploads
+  to dovy.cc. `[skip ci]` in the head commit prevents it.
+
+Left for 0.6.0:
+
+- `dovyc` orders the local slots of `Simd.loadPtr` otherwise than `dovy` (15 variants in `db/bench`, seen with `DOVY_SELFHOST_ALL=1`).
+- The tests of Dovy-Stream and Dovy-Cache are in no part of CI, and the Kafka tests are skipped where librdkafka is missing.
+- `std/cluster/cluster.dovy`: `merge` never takes a node back that it once called lost (Dovy-Stream's simulation, seed 6).
+- `simChaos(7) == one` failed once: the simulation may not be fully repeatable.
+- Dovy-DB: after network cuts, nodes can refuse new connections for a minute, rarely longer. A stopped task can wait for ever on
+  `syncer.done` in `abandon()` and `joinSync` (seen in the code only).
+- Windows: `File.append` can't be locked (`crates/dovy_runtime/src/fs.rs`). It also concerns `compiler/src/driver/cachelock.dovy` and
+  `compiler/src/dbcmd.dovy`.
+- Scripts: `contains` and `distinct` are slower than in 0.5.4; the interpreter's time check should call `checkCancelled()`; on a web page
+  the stack is 1 MB.
+- Weak tests: `db` `logsync_test.dovy` (`assert seen > 0` depends on timing); `stream/broker/src/admin_test.dovy` names its folders by the
+  clock alone, and two tests can share one on a Mac.
+
 ## Release 0.5.4 (29 December 2026)
 
 - Released from `main` 6424a095, with 23 downloads. Packages in dovy-index: `migrate`, `postgres`, `mysql`, `sqlite` 0.2.0;
@@ -5678,7 +5704,8 @@ together and re-bless the site pages.
    `editors/vscode/package.json` and `package-lock.json`,
    `editors/intellij/gradle.properties`; `cargo update -w`; merge to main.
 2. On the Mac (cloud sessions cannot create releases: the API refuses):
-   `gh release create vX.Y.Z --repo nassimus26/dovy --target <main sha> --title "Dovy X.Y.Z" --notes-file NOTES --latest`.
+   `gh release create vX.Y.Z --repo nassimus26/dovy --target <main sha> --title "Dovy X.Y.Z" --notes-file NOTES --latest=false`,
+   and `gh release edit vX.Y.Z --latest` only when all its files are there (see Release 0.5.5).
    Never mark it as a pre-release: `releases/latest` skips those, and so does
    every channel.
    Then change the version, and its link, under "Install" in `site/index.html`
