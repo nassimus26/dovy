@@ -747,7 +747,7 @@ job 4</div></div>
 <tr><th>Operation</th><th>Behaviour</th></tr>
 <tr><td><code>send(x)</code></td><td>Parks while the channel is full</td></tr>
 <tr><td><code>receive()</code></td><td><code>T?</code>; parks while empty; null once closed and empty</td></tr>
-<tr><td><code>trySend(x)</code> / <code>tryReceive()</code></td><td>Never park</td></tr>
+<tr><td><code>trySend(x)</code> / <code>tryReceive()</code></td><td>Never park; without capacity there is no room, so <code>trySend</code> gives <code>false</code></td></tr>
 <tr><td><code>close()</code></td><td>No more sends; pending items can still be received</td></tr>
 <tr><td><code>capacity</code></td><td>How many items it holds before <code>send</code> parks; 0 for a rendezvous</td></tr>
 </table></div>

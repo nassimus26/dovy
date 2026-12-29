@@ -402,7 +402,7 @@ The producer is started as a statement, so the block around these lines holds it
 |---|---|
 | `send(x)` | Parks while the channel is full |
 | `receive()` | `T?`; parks while empty; null once closed and empty |
-| `trySend(x)` / `tryReceive()` | Never park |
+| `trySend(x)` / `tryReceive()` | Never park; without capacity there is no room, so `trySend` gives `false` |
 | `close()` | No more sends; pending items can still be received |
 | `capacity` | How many items it holds before `send` parks; 0 for a rendezvous |
 
