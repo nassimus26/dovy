@@ -30,6 +30,7 @@ mod flight;
 mod freed;
 mod fs;
 mod half;
+mod heap;
 mod io;
 mod leaks;
 mod live;

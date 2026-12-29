@@ -1377,8 +1377,12 @@ let server = Server(port = 8080, metrics = true).bind()?
 server.serve(router)</code></pre></div>
 <ul>
 <li><strong>Watching a running program</strong>: <code>dovy monitor</code> lists the Dovy programs of this machine and <code>dovy monitor &lt;pid&gt;</code> shows one live: processor time, memory, allocations, fibers, the scheduler, waits.<details class="more"><summary>Read more</summary>
-<p><code>--stacks</code> prints the stack of every fiber, as <code>kill -QUIT &lt;pid&gt;</code> makes the program do itself, and <code>--web</code> opens the same as a page.</p>
-<p><code>dovy profile cpu</code>, <code>locks</code> and <code>memory &lt;pid&gt;</code> record where the time goes, what fibers wait for, and what allocates and stays live, with a flame graph; <code>dovy profile diff</code> compares two recordings and <code>dovy profile export</code> writes pprof or folded stacks.</p>
+<p><code>--stacks</code> prints the stack of every fiber, as <code>kill -QUIT &lt;pid&gt;</code> makes the program do itself, <code>--tasks</code> shows which task started which, and <code>--web</code> opens the same as a page.</p>
+<ul>
+<li><code>dovy profile cpu</code>, <code>locks</code> and <code>memory &lt;pid&gt;</code> record where the time goes, what fibers wait for, and what allocates and stays live, with a flame graph;</li>
+<li><code>dovy profile heap &lt;pid&gt;</code> lists every live object and what keeps it in memory;</li>
+<li><code>dovy profile diff</code> compares two recordings and <code>dovy profile export</code> writes pprof or folded stacks.</li>
+</ul>
 <p>A flight recorder keeps the last stretch of every program: <code>dovy profile dump &lt;pid&gt;</code> reads it, and a program that ran ten seconds or more and then fails leaves it in a file, named after the failure.</p>
 <p>No flag, restart or agent is needed, in dev and release builds, on macOS and Linux; <code>DOVY_DIAGNOSTICS=off</code> closes all of it, <code>DOVY_FLIGHT_RECORDER=off</code> the recorder (<a href="../spec/20-debugging.html#209-profiling">spec 20.9</a>).</p>
 </details></li>

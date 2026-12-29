@@ -13,7 +13,7 @@
 
 use crate::diag::{DEPTH, Text, walk};
 use crate::{fiber, sys};
-use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 /// A carrier's place for one interrupted stack.
 pub(crate) struct Sample {
@@ -23,8 +23,32 @@ pub(crate) struct Sample {
     count: AtomicUsize,
     /// The number of the fiber; 0 for `main`.
     fiber: AtomicUsize,
+    /// Its stack pointer and frame pointer.
+    sp: AtomicUsize,
+    fp: AtomicUsize,
+    /// Its general registers, when it is to stand still.
+    registers: [AtomicUsize; REGISTERS],
     /// The interrupted address, then the return addresses.
     stack: [AtomicUsize; DEPTH],
+}
+
+/// The most general registers a processor has.
+const REGISTERS: usize = 31;
+/// Whether the carriers are to stand still ([`still`]): 0, or the number of
+/// the attempt from bit 32 on and how many stand below it.
+static STILL: AtomicU64 = AtomicU64::new(0);
+/// Whether a carrier went on before it was told to.
+static WENT_ON: AtomicBool = AtomicBool::new(false);
+
+/// Where a running fiber is.
+#[derive(Clone, Copy)]
+pub(crate) struct Place {
+    pub fiber: usize,
+    pub sp: usize,
+    pub fp: usize,
+    /// The place of its code, as a return address.
+    pub pc: usize,
+    pub registers: [usize; REGISTERS],
 }
 
 const FREE: u32 = 0;
@@ -37,6 +61,9 @@ impl Sample {
             state: AtomicU32::new(FREE),
             count: AtomicUsize::new(0),
             fiber: AtomicUsize::new(0),
+            sp: AtomicUsize::new(0),
+            fp: AtomicUsize::new(0),
+            registers: [const { AtomicUsize::new(0) }; REGISTERS],
             stack: [const { AtomicUsize::new(0) }; DEPTH],
         }
     }
@@ -46,7 +73,7 @@ impl Sample {
     ///
     /// # Safety
     /// The words from `sp` to `high` can be read.
-    pub(crate) unsafe fn take(&self, pc: usize, sp: usize, fp: usize, high: usize, fiber: u64) {
+    pub(crate) unsafe fn take(&self, pc: usize, sp: usize, fp: usize, high: usize, fiber: u64, registers: &[usize]) {
         if self.state.load(Ordering::Acquire) != ASKED {
             return;
         }
@@ -60,6 +87,13 @@ impl Sample {
         }
         self.count.store(n, Ordering::Relaxed);
         self.fiber.store(fiber as usize, Ordering::Relaxed);
+        self.sp.store(sp, Ordering::Relaxed);
+        self.fp.store(fp, Ordering::Relaxed);
+        if STILL.load(Ordering::Relaxed) != 0 {
+            for (to, from) in self.registers.iter().zip(registers) {
+                to.store(*from, Ordering::Relaxed);
+            }
+        }
         self.state.store(TAKEN, Ordering::Release);
     }
 
@@ -84,7 +118,24 @@ impl Sample {
         self.read_with_fiber(out).map(|(n, _)| n)
     }
 
-    /// The same, and its fiber.
+    /// Where the interrupted fiber was.
+    fn read_place(&self) -> Option<Place> {
+        if self.state.load(Ordering::Acquire) != TAKEN {
+            return None;
+        }
+        let word = |a: &AtomicUsize| a.load(Ordering::Relaxed);
+        let place = Place {
+            fiber: word(&self.fiber),
+            sp: word(&self.sp),
+            fp: word(&self.fp),
+            pc: word(&self.stack[0]),
+            registers: core::array::from_fn(|i| word(&self.registers[i])),
+        };
+        self.state.store(FREE, Ordering::Release);
+        Some(place)
+    }
+
+    /// The same as [`Sample::read`], and its fiber.
     fn read_with_fiber(&self, out: &mut [usize; DEPTH]) -> Option<(usize, usize)> {
         if self.state.load(Ordering::Acquire) != TAKEN {
             return None;
@@ -328,6 +379,7 @@ pub(crate) fn request(line: &[u8], out: &mut Text) {
     match (words.next().unwrap_or(b""), words.next().unwrap_or(b"")) {
         (b"stats", _) => crate::fs::stats_text(&mut |b| out.push(b)),
         (b"stacks", _) => stacks(out),
+        (b"tasks", _) => tasks(out),
         (b"cpu", b"start") => {
             let hz = words.next().and_then(number).unwrap_or(99).clamp(1, 10_000);
             if !sys::handle_profile(fiber::on_profile) {
@@ -406,7 +458,7 @@ pub(crate) fn frames_of(stack: &[usize], out: &mut Text) {
 
 /// Write the frames at the return address `pc`, the inlined ones first;
 /// false when it is not in Dovy code.
-fn frames(pc: usize, out: &mut Text) -> bool {
+pub(crate) fn frames(pc: usize, out: &mut Text) -> bool {
     crate::trace::frames_at(pc, &mut |name, file, line| {
         if name.is_empty() {
             return;
@@ -427,10 +479,128 @@ fn place(file: &[u8], line: u64, out: &mut Text) {
     }
 }
 
+/// `tasks MORE`, how many fibers were left out, then a line for each live
+/// fiber: its number, that of the fiber that started it, `task` when a call
+/// of that one waits for its end or `scope` when it may outlive the call,
+/// how many nanoseconds ago it was last ready to run, and its state.
+fn tasks(out: &mut Text) {
+    let mut lines = Text::new();
+    let more = fiber::each_task(&mut |t| {
+        lines.int(t.id);
+        lines.push(b" ");
+        lines.int(t.started_by);
+        lines.push(if t.owned { b" task " } else { b" scope " });
+        lines.int(t.since);
+        lines.push(b" ");
+        lines.push(t.state);
+        lines.push(b"\n");
+    });
+    out.push(b"tasks ");
+    out.int(more as u64);
+    out.push(b"\n");
+    out.push(lines.bytes());
+}
+
 /// How long the stacks of running fibers are waited for at most, in
 /// nanoseconds: a carrier answers its signal once the system runs it, which
 /// a busy machine may do hundreds of milliseconds later.
 const PATIENCE: u64 = 5_000_000_000;
+/// How long a carrier stands still at most, in nanoseconds. On Linux only the
+/// thread that asked can wait for one of them, and it does not. On macOS
+/// `fork` waits for the C library's locks, which one of them may hold.
+const STANDS: u64 = if cfg!(target_os = "macos") { 1_000_000_000 } else { 60_000_000_000 };
+/// How long the carriers are waited for in one attempt, those that came
+/// standing still meanwhile, and the number of attempts. A carrier answers
+/// its signal once the system runs it, which a busy machine may do hundreds
+/// of milliseconds later.
+const GATHER: u64 = 100_000_000;
+const ATTEMPTS: u64 = 20;
+
+/// Called by the handler, on the carrier: stand still when [`still`] asks.
+pub(crate) fn stand() {
+    let mut now = STILL.load(Ordering::Acquire);
+    let attempt = now >> 32;
+    loop {
+        if now == 0 || now >> 32 != attempt {
+            return;
+        }
+        match STILL.compare_exchange_weak(now, now + 1, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => break,
+            Err(other) => now = other,
+        }
+    }
+    let until = sys::now() + STANDS;
+    while STILL.load(Ordering::Acquire) >> 32 == attempt {
+        if sys::now() > until {
+            WENT_ON.store(true, Ordering::SeqCst);
+            return;
+        }
+        sys::pause(20_000);
+    }
+}
+
+/// Whether a carrier went on since the last [`still`] began.
+pub(crate) fn went_on() -> bool {
+    WENT_ON.load(Ordering::SeqCst)
+}
+
+/// How long an end of the collections of cycles is waited for.
+const COLLECTIONS: u64 = 3_000_000_000;
+
+/// Call `f` while the carriers stand still, none of them collecting cycles
+/// if that can be, with where each of them is in
+/// `places`: its fiber's stack and registers, and since when they stand. The last attempt goes on
+/// without those that did not answer. `f` takes no lock and uses no memory of
+/// the C library: a carrier may hold what they need.
+pub(crate) fn still<R>(places: &mut [Place], f: impl FnOnce(&[Place], u64) -> R) -> R {
+    let mut carriers = [core::ptr::null(); 256];
+    let count = if sys::handle_profile(fiber::on_profile) { fiber::carrier_list(&mut carriers) } else { 0 };
+    let carriers = &carriers[..count];
+    WENT_ON.store(false, Ordering::SeqCst);
+    let (mut attempt, mut tries) = (0u64, 0);
+    let since = sys::now();
+    let mut stopped;
+    let collects = || crate::cycles::at_work() && sys::now() - since < COLLECTIONS;
+    let n = loop {
+        while collects() {
+            sys::pause(200_000);
+        }
+        attempt += 1;
+        // SAFETY: workers live as long as the program.
+        let each = || carriers.iter().map(|w| unsafe { &**w });
+        for w in each() {
+            w.look().read_place();
+        }
+        stopped = sys::now();
+        STILL.store(attempt << 32, Ordering::SeqCst);
+        let asked = each().filter(|w| fiber::interrupt(w)).count() as u64;
+        let until = sys::now() + GATHER;
+        let stand = || STILL.load(Ordering::Acquire) & 0xffff_ffff;
+        while stand() < asked && sys::now() < until {
+            sys::pause(20_000);
+        }
+        let late = stand() < asked;
+        tries += u64::from(late);
+        if (!late || tries == ATTEMPTS) && !collects() {
+            let mut n = 0;
+            for w in each() {
+                if let Some(at) = w.look().read_place()
+                    && n < places.len()
+                {
+                    places[n] = at;
+                    n += 1;
+                }
+            }
+            break n;
+        }
+        STILL.store(0, Ordering::SeqCst);
+        // Those that come late find no attempt, and go on.
+        sys::pause(if late { 5_000_000 } else { 200_000 });
+    };
+    let r = f(&places[..n], stopped);
+    STILL.store(0, Ordering::SeqCst);
+    r
+}
 
 /// The stack of every fiber, as a failure prints one.
 pub(crate) fn stacks(out: &mut Text) {

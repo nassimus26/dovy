@@ -16,18 +16,26 @@ usage:
   dovy monitor PID                  what one does, refreshed every second
   dovy monitor PID --once           the same, once
   dovy monitor PID --stacks         the stack of every fiber
+  dovy monitor PID --tasks          the tree of tasks: who started whom, who waits
   dovy monitor PID --web [--port N] the same as a page, for this machine only
   dovy profile cpu PID [--for 30s] [--hz 99] [-o NAME.dovyrec]
                                     record where the processor's time goes
   dovy profile wall PID [--for 30s] [--hz 10] [-o NAME.dovyrec]
                                     record where every fiber is, waiting ones too
+  dovy profile tasks PID [--for 30s] [--hz 10] [-o NAME.dovyrec]
+                                    record what each task does, under the one
+                                    that started it
   dovy profile locks PID [--for 30s] [-o NAME.html]
                                     record what fibers wait for, and where
   dovy profile memory PID [--for 30s] [--all] [-o NAME.html]
                                     record what allocates, and what stays live
+  dovy profile heap PID [-o NAME.dovyrec]
+                                    every live block by type, and what holds it
   dovy profile dump PID [-o NAME.dovyrec]
                                     write down what the flight recorder kept
   dovy profile show FILE [--top N]  the functions and lines of a recording
+  dovy profile annotate FILE [SOURCE] [--source DIR]
+                                    the source, each line with its share
   dovy profile diff BEFORE AFTER    what changed between two of one kind
   dovy profile export FILE --format html|folded|pprof [-o FILE]
 """
@@ -96,7 +104,7 @@ fun main(args: List<String>): Int {
 }
 
 fun monitor(args: List<String>): Result<Unit, any Error> {
-    let a = parseArgs(args, ["--once", "--stacks", "--web"], ["--port"])?
+    let a = parseArgs(args, ["--once", "--stacks", "--tasks", "--web"], ["--port"])?
     if a.words.isEmpty {
         for p in running() {
             print("${"${p.pid}".padStart(7)}  ${p.program}")
@@ -108,6 +116,11 @@ fun monitor(args: List<String>): Result<Unit, any Error> {
     if a.has("--stacks") {
         let text = program.ask("stacks")?
         print(text.trimEnd())
+        return Ok(Unit)
+    }
+    if a.has("--tasks") {
+        let tasks = lookAtTasks(program)?
+        print("${tasks.count} fibers: ${states(tasks)}\n\n${treeText(tasks).trimEnd()}")
         return Ok(Unit)
     }
     if a.has("--web") {
@@ -131,6 +144,11 @@ fun monitor(args: List<String>): Result<Unit, any Error> {
     }
 }
 
+fun lookAtTasks(program: Attached): Result<List<Task>, any Error> {
+    let tree = program.ask("tasks")?
+    return parseTasks(tree, program.ask("stacks")?)
+}
+
 // `500ms`, `30s`, `5min`, `1h`.
 fun timeOf(text: String): Result<Duration, any Error> {
     for (unit, nanos) in [
@@ -149,7 +167,7 @@ fun timeOf(text: String): Result<Duration, any Error> {
     return Err(ToolError("--for takes a time such as 500ms, 30s or 5min, not `$text`"))
 }
 
-fun brief(nanos: Int): String {
+internal fun brief(nanos: Int): String {
     if nanos < 1000 {
         return "$nanos ns"
     }
@@ -195,7 +213,7 @@ fun overview(pid: Int, a: RuntimeStats, b: RuntimeStats, passed: Duration): Stri
 }
 
 fun profile(args: List<String>): Result<Unit, any Error> {
-    let a = parseArgs(args, ["--all"], ["--for", "--hz", "-o", "--top", "--format"])?
+    let a = parseArgs(args, ["--all"], ["--for", "--hz", "-o", "--top", "--format", "--source"])?
     let what = if a.words.isEmpty { "" } else { a.words[0] }
     if what == "cpu" and a.words.count == 2 {
         let pid = pidOf(a.words[1])?
@@ -244,6 +262,37 @@ fun profile(args: List<String>): Result<Unit, any Error> {
         print("\nrecording: $path\nflame graph: $page")
         return Ok(Unit)
     }
+    if what == "tasks" and a.words.count == 2 {
+        let pid = pidOf(a.words[1])?
+        let hz = numberOf(a, "--hz", 10, 100)?
+        let time = timeOf(a.options.get("--for") ?? "30s")?
+        let program = attach(pid)?
+        print("recording process $pid for ${brief(time.nanos)}")
+        let start = Instant.now()
+        var looks: List<List<Task>> = []
+        while Instant.now() - start < time {
+            looks.add(lookAtTasks(program)?)
+            let next = Duration(looks.count * 1000000000 / hz) - (Instant.now() - start)
+            if next.nanos > 0 {
+                sleep(next)
+            }
+        }
+        program.close()
+        let r = taskStacks(looks, (Instant.now() - start).nanos, hz)
+        let path = a.options.get("-o") ?? "tasks-$pid.dovyrec"
+        save(path, recordingText(r), hz)?
+        let page = pageOf(path)
+        fs.writeText(page, flameGraph(r, "Tasks of process $pid, ${looks.count} looks in ${brief(time.nanos)}"))?
+        var rows: List<List<String>> = []
+        for u in taskUses(looks).take(numberOf(a, "--top", 15, 100000)?) {
+            let waits = u.waits.keys.sorted().sortedBy { -(u.waits.get(it) ?? 0) }.map { "${percent(u.waits.get(it) ?? 0, u.seen)} $it" }
+            rows.add([tenth(f64(u.seen) / f64(looks.count)), "${u.fibers}", percent(u.running, u.seen), waits.join(", "), u.name])
+        }
+        print(term.table(rows, header = ["at a time", "seen", "ran", "waited", "task"], border = term.Border.None))
+        print("\nthe tree at the end:\n${treeText(looks[looks.count - 1]).trimEnd()}")
+        print("\nrecording: $path\nflame graph: $page")
+        return Ok(Unit)
+    }
     if (what == "locks" or what == "memory") and a.words.count == 2 {
         let pid = pidOf(a.words[1])?
         let time = timeOf(a.options.get("--for") ?? "30s")?
@@ -276,6 +325,20 @@ fun profile(args: List<String>): Result<Unit, any Error> {
         print("flame graph: $page")
         return Ok(Unit)
     }
+    if what == "heap" and a.words.count == 2 {
+        let pid = pidOf(a.words[1])?
+        let program = attach(pid)?
+        let text = program.ask("heap")?
+        program.close()
+        let h = parseHeap(text)?
+        let path = a.options.get("-o") ?? "heap-$pid.dovyrec"
+        fs.writeText(path, text)?
+        let page = pageOf(path)
+        fs.writeText(page, flameGraph(heapStacks(h), "The heap of process $pid by what holds it, in bytes"))?
+        heap(h, numberOf(a, "--top", 15, 100000)?)
+        print("\nsnapshot: $path\ngraph: $page")
+        return Ok(Unit)
+    }
     if what == "dump" and a.words.count == 2 {
         let pid = pidOf(a.words[1])?
         let program = attach(pid)?
@@ -293,6 +356,10 @@ fun profile(args: List<String>): Result<Unit, any Error> {
             flight(parseFlight(text)?, numberOf(a, "--top", 15, 100000)?)
             return Ok(Unit)
         }
+        if isHeap(text) {
+            heap(parseHeap(text)?, numberOf(a, "--top", 15, 100000)?)
+            return Ok(Unit)
+        }
         if isMemory(text) {
             let (made, live) = parseMemory(text)
             memory(made, live, numberOf(a, "--top", 15, 100000)?)
@@ -301,8 +368,31 @@ fun profile(args: List<String>): Result<Unit, any Error> {
         report(load(a.words[1])?, numberOf(a, "--top", 30, 100000)?)
         return Ok(Unit)
     }
+    if what == "annotate" and (a.words.count == 2 or a.words.count == 3) {
+        let r = load(a.words[1])?
+        let only = if a.words.count == 3 { a.words[2] } else { "" }
+        let dir = a.options.get("--source") ?? "."
+        let text = annotated(r, only, 5) { file -> sourceOf(dir, file) }
+        if text.isEmpty {
+            return Err(ToolError(
+                if only.isEmpty { "the recording names no line of a program" } else { "the recording names no line of $only" },
+            ))
+        }
+        print(text.trimEnd())
+        return Ok(Unit)
+    }
     if what == "diff" and a.words.count == 3 {
         let (before, after) = (fs.readText(a.words[1])?, fs.readText(a.words[2])?)
+        if isHeap(before) != isHeap(after) {
+            return Err(ToolError("a snapshot of the heap compares only with another"))
+        }
+        if isHeap(before) {
+            let top = numberOf(a, "--top", 15, 100000)?
+            let (x, y) = (heldIn(before)?, heldIn(after)?)
+            changes(x, y, "live, by type", { it.what }, top)
+            changes(x, y, "live, by what holds it", heldBy, top)
+            return Ok(Unit)
+        }
         if isMemory(before) != isMemory(after) {
             return Err(ToolError("a recording of the memory compares only with another"))
         }
@@ -338,8 +428,46 @@ fun profile(args: List<String>): Result<Unit, any Error> {
     return Err(ToolError(USAGE))
 }
 
+// The text of the file a recording names, looked for as it is named, then
+// in `dir` by as much of the end of its path as is found there.
+fun sourceOf(dir: String, file: String): String? {
+    if file.startsWith("<") {
+        return null
+    }
+    let named = fs.readText(file).ok()
+    if named != null {
+        return named
+    }
+    let parts = file.split("/")
+    for from in 0..<parts.count {
+        let end = parts.drop(from).join("/")
+        for path in ["$dir/$end", "$dir/src/$end"] {
+            let text = fs.readText(path).ok()
+            if text != null {
+                return text
+            }
+        }
+    }
+    return null
+}
+
 // The page beside a recording.
 fun pageOf(path: String): String = "${if path.endsWith(".dovyrec") { path.dropLast(8) } else { path }}.html"
+
+fun heldIn(text: String): Result<List<Event>, any Error> {
+    let h = parseHeap(text)?
+    return Ok(h.held)
+}
+
+fun heap(h: Heap, top: Int) {
+    print("${h.blocks} live blocks, ${size(h.bytes)}; the program stood still for ${brief(h.pause)}\n")
+    if not h.whole {
+        print("not the whole heap: there was too little memory to look at the rest\n")
+    }
+    events(h.held, "type", { it.what }, top) { n -> size(n) }
+    events(h.held, "held from", rootOf, top) { n -> size(n) }
+    events(h.held, "path, from the block to what holds it", heldBy, top) { n -> size(n) }
+}
 
 fun memory(made: List<Event>, live: List<Event>, top: Int) {
     events(made, "allocated at", { it.site }, top) { n -> size(n) }

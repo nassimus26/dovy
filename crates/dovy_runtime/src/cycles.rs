@@ -301,6 +301,14 @@ pub(crate) fn close_waiting() {
     }
 }
 
+/// How many fibers collect now. Meanwhile the counts of what they look at
+/// say nothing, which a heap snapshot waits to be over.
+static AT_WORK: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+pub(crate) fn at_work() -> bool {
+    AT_WORK.load(core::sync::atomic::Ordering::SeqCst) > 0
+}
+
 /// What `COLLECT` holds.
 fn work(what: Run) {
     match what {
@@ -325,6 +333,7 @@ fn collect(closes: bool) {
             return;
         }
         state().collecting = true;
+        AT_WORK.fetch_add(1, core::sync::atomic::Ordering::SeqCst);
         let since = crate::sys::now();
         let mut roots = core::mem::replace(&mut state().roots, Blocks::new());
         let mut candidates = Blocks::new();
@@ -384,6 +393,7 @@ fn collect(closes: bool) {
         let st = state();
         st.limit = if st.waiting { THRESHOLD.max(2 * st.roots.len) } else { THRESHOLD };
         st.collecting = false;
+        AT_WORK.fetch_sub(1, core::sync::atomic::Ordering::SeqCst);
         crate::counters::cycle_run(candidates.len as u64, freed, crate::sys::now().saturating_sub(since));
     }
     // Releases while freeing may have found new candidates.

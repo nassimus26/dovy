@@ -217,6 +217,9 @@ mod imp {
     }
 
     pub fn alloc(size: usize) -> *mut u8 {
+        if let Some(p) = crate::heap::own_memory(size) {
+            return p;
+        }
         // SAFETY: `malloc` accepts any size. Its result is aligned for any
         // fundamental type, which covers every Dovy layout.
         unsafe { malloc(size.max(1)).cast() }
@@ -247,6 +250,9 @@ mod imp {
     /// # Safety
     /// `p` must come from `alloc` and not be freed yet.
     pub unsafe fn dealloc(p: *mut u8) {
+        if crate::heap::is_copy() {
+            return;
+        }
         // SAFETY: guaranteed by the caller.
         unsafe { free(p.cast()) }
     }
@@ -263,6 +269,10 @@ mod imp {
     /// # Safety
     /// `p` must come from `alloc` and not be freed yet.
     pub unsafe fn realloc(p: *mut u8, size: usize) -> *mut u8 {
+        // SAFETY: guaranteed by the caller.
+        if let Some(new) = unsafe { crate::heap::own_memory_grown(p, size) } {
+            return new;
+        }
         // SAFETY: guaranteed by the caller.
         unsafe { c_realloc(p.cast(), size.max(1)).cast() }
     }
@@ -865,6 +875,21 @@ mod imp {
                     return (at(184 + 32 * 8), at(184 + 31 * 8), at(184 + 29 * 8));
                 }
             }
+
+            /// Where the general registers are among those, and how many.
+            #[cfg(target_arch = "x86_64")]
+            pub const GENERAL: (usize, usize) = (40, 16);
+            #[cfg(target_arch = "aarch64")]
+            pub const GENERAL: (usize, usize) = (184, 31);
+
+            /// The general registers of the interrupted code.
+            ///
+            /// # Safety
+            /// `ctx` is the third argument of a signal handler.
+            pub unsafe fn general(ctx: *const u8) -> *const usize {
+                // SAFETY: as in `registers`.
+                unsafe { ctx.add(GENERAL.0).cast() }
+            }
         }
 
         #[cfg(any(target_os = "macos", target_os = "ios"))]
@@ -909,6 +934,21 @@ mod imp {
                     #[cfg(target_arch = "aarch64")]
                     return (at(16 + 32 * 8), at(16 + 31 * 8), at(16 + 29 * 8));
                 }
+            }
+
+            /// Where the general registers are among those, and how many.
+            #[cfg(target_arch = "x86_64")]
+            pub const GENERAL: (usize, usize) = (16, 16);
+            #[cfg(target_arch = "aarch64")]
+            pub const GENERAL: (usize, usize) = (16, 31);
+
+            /// The general registers of the interrupted code.
+            ///
+            /// # Safety
+            /// `ctx` is the third argument of a signal handler.
+            pub unsafe fn general(ctx: *const u8) -> *const usize {
+                // SAFETY: as in `registers`.
+                unsafe { ctx.add(48).cast::<*const u8>().read_unaligned().add(GENERAL.0).cast() }
             }
         }
 
@@ -1007,6 +1047,16 @@ mod imp {
 
         pub use os::registers;
 
+        /// The general registers of the code a signal interrupted.
+        ///
+        /// # Safety
+        /// `ctx` is the third argument of a signal handler, which has not
+        /// returned.
+        pub unsafe fn general_registers<'a>(ctx: *const u8) -> &'a [usize] {
+            // SAFETY: guaranteed by the caller.
+            unsafe { core::slice::from_raw_parts(os::general(ctx), os::GENERAL.1) }
+        }
+
         /// Give `sig` its default action back and send it to the program
         /// again: it arrives when the handler that called returns.
         pub fn again(sig: c_int) {
@@ -1080,6 +1130,12 @@ mod imp {
         /// None: there is nothing to read here.
         pub unsafe fn registers(_: *const u8) -> (usize, usize, usize) {
             (0, 0, 0)
+        }
+
+        /// # Safety
+        /// None: there is nothing to read here.
+        pub unsafe fn general_registers<'a>(_: *const u8) -> &'a [usize] {
+            &[]
         }
 
         /// Run `handler` when `sig` arrives.
@@ -1247,7 +1303,7 @@ mod imp {
         ASKED.load(Ordering::SeqCst) as i64
     }
 
-    pub use fault::{handle_free, registers};
+    pub use fault::{general_registers, handle_free, registers};
 
     /// The signal a carrier is interrupted with, for a look at its stack.
     const SIGPROF: c_int = 27;
@@ -1387,6 +1443,12 @@ mod imp {
     /// None: there is nothing to read here.
     pub unsafe fn registers(_: *const u8) -> (usize, usize, usize) {
         (0, 0, 0)
+    }
+
+    /// # Safety
+    /// None: there is nothing to read here.
+    pub unsafe fn general_registers<'a>(_: *const u8) -> &'a [usize] {
+        &[]
     }
 
     pub fn thread_id() -> usize {

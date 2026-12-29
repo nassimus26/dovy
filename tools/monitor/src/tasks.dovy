@@ -1,0 +1,218 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The tree of tasks (chapter 20.6): every live fiber under the one that
+// started it, from what the runtime answers to `tasks` and `stacks`.
+
+// A live fiber: `state` is what it does or waits for, `since` how many
+// nanoseconds ago it was last ready to run, 0 when that is not known, and
+// `frames` its stack, innermost first.
+pub value Task(
+    pub id: Int,
+    pub startedBy: Int,
+    pub owned: Bool,
+    pub since: Int,
+    pub state: String,
+    pub frames: List<Frame>,
+) {
+    // What it runs: the function it started with.
+    pub get name: String = if id == 0 { "main" } else if frames.isEmpty { "(starting)" } else { frames[frames.count - 1].name }
+
+    // Where it is now, in the program and not in the library.
+    pub get place: String {
+        for f in frames {
+            if not f.place.isEmpty and not f.place.startsWith("<") {
+                return f.place
+            }
+        }
+        return ""
+    }
+
+    pub get waits: Bool = state != "running" and state != "not started"
+}
+
+// The stacks of the answer to `stacks`, by the fiber's number.
+fun stacksOf(text: String): Map<Int, List<Frame>> {
+    var out: Map<Int, List<Frame>> = [:]
+    var id = -1
+    var frames: List<Frame> = []
+    for line in text.split("\n") {
+        if line.startsWith("  at ") {
+            let cut = line.lastIndexOf("  ")?.byte ?? 0
+            if cut > 5 {
+                let place = line.__slice(cut + 2, line.byteCount)
+                frames.add(Frame(line.__slice(5, cut), if place.endsWith(":") { place.dropLast(1) } else { place }))
+            }
+            continue
+        }
+        if id >= 0 {
+            out[id] = frames
+        }
+        frames = []
+        let words = line.split(" ")
+        id = if words[0] == "main" { 0 } else if words[0] == "fiber" and words.count > 1 { words[1].toInt() ?? -1 } else { -1 }
+    }
+    if id >= 0 {
+        out[id] = frames
+    }
+    return out
+}
+
+// Reads the answers to `tasks` and `stacks`, asked for one after the other:
+// a fiber that ended in between has no stack.
+pub fun parseTasks(text: String, stacks: String): Result<List<Task>, any Error> {
+    let lines = text.split("\n")
+    if not lines[0].startsWith("tasks ") {
+        return Err(ToolError("not a tree of tasks"))
+    }
+    let known = stacksOf(stacks)
+    var out: List<Task> = []
+    for line in lines.drop(1) {
+        let words = line.split(" ")
+        if words.count < 5 {
+            continue
+        }
+        let id = words[0].toInt() ?? continue
+        out.add(
+            Task(
+                id,
+                words[1].toInt() ?? 0,
+                words[2] == "task",
+                words[3].toInt() ?? 0,
+                words.drop(4).join(" "),
+                known.get(id) ?? [],
+            ),
+        )
+    }
+    // The oldest first, as they were started.
+    return Ok(out.sortedBy { it.id })
+}
+
+// How many fibers do what, the most first.
+pub fun states(tasks: List<Task>): String {
+    var counts: Map<String, Int> = [:]
+    for t in tasks {
+        counts[t.state] = (counts.get(t.state) ?? 0) + 1
+    }
+    let names = counts.keys.sorted().sortedBy { -(counts.get(it) ?? 0) }
+    return names.map { "${counts.get(it) ?? 0} $it" }.join(", ")
+}
+
+// The tasks by the number of the one that started them; under -1 those
+// whose starter has ended, and `main`.
+fun byStarter(tasks: List<Task>): Map<Int, List<Task>> {
+    var alive: Map<Int, Bool> = [:]
+    for t in tasks {
+        alive[t.id] = true
+    }
+    var out: Map<Int, List<Task>> = [:]
+    for t in tasks {
+        let under = if t.id != 0 and alive.containsKey(t.startedBy) { t.startedBy } else { -1 }
+        var there = out.get(under) ?? []
+        there.add(t)
+        out[under] = there
+    }
+    return out
+}
+
+// The tree as text. Tasks beside each other that run the same function,
+// wait for the same thing at the same place and started nothing are one
+// line with their count.
+pub fun treeText(tasks: List<Task>): String {
+    let out = StringBuilder()
+    treeLines(byStarter(tasks), -1, "", out)
+    return out.build()
+}
+
+fun treeLines(children: Map<Int, List<Task>>, under: Int, indent: String, out: StringBuilder) {
+    var groups: Map<String, List<Task>> = [:]
+    for t in children.get(under) ?? [] {
+        let key = if children.containsKey(t.id) { "${t.id}" } else { "${t.name}|${t.state}|${t.place}|${t.startedBy}" }
+        var there = groups.get(key) ?? []
+        there.add(t)
+        groups[key] = there
+    }
+    var left = groups.count
+    for (_, group) in groups {
+        left -= 1
+        let t = group[0]
+        let top = under < 0
+        let arm = if top { "" } else if left == 0 { "└─ " } else { "├─ " }
+        let who = if group.count > 1 { "${group.count} × ${t.name}" } else if t.id == 0 { "main" } else { "${t.name} #${t.id}" }
+        var longest = 0
+        for g in group {
+            longest = max(longest, g.since)
+        }
+        let since = if t.waits and longest > 0 { " ${brief(longest)}" } else { "" }
+        let place = if t.place.isEmpty { "" } else { "  ${t.place}" }
+        let orphan = if top and t.id != 0 { ", started by #${t.startedBy}, which has ended" } else { "" }
+        let kind = if t.id == 0 or t.owned { "" } else { ", may outlive the call that started it" }
+        out.append("$indent$arm$who (${t.state}$since$kind$orphan)$place\n")
+        if group.count == 1 {
+            treeLines(children, t.id, if top { "" } else { "$indent${if left == 0 { "   " } else { "│  " }}" }, out)
+        }
+    }
+}
+
+// The looks of the task profiler as a recording: each fiber's stack above
+// those of the tasks that led to it, what it waits for innermost, so that
+// the time of a task counts for the task that started it.
+pub fun taskStacks(looks: List<List<Task>>, nanos: Int, hz: Int): Recording {
+    var stacks: List<Stack> = []
+    var samples = 0
+    for tasks in looks {
+        var known: Map<Int, Task> = [:]
+        for t in tasks {
+            known[t.id] = t
+        }
+        for t in tasks {
+            var frames: List<Frame> = []
+            if t.waits {
+                frames.add(Frame("(${t.state})", ""))
+            }
+            frames.addAll(t.frames)
+            var id = t.id
+            var up = t.startedBy
+            while id != 0 {
+                let at = known.get(up) ?? break
+                frames.add(Frame(at.name, ""))
+                (id, up) = (at.id, at.startedBy)
+            }
+            stacks.add(Stack(1, frames))
+            samples += 1
+        }
+    }
+    return Recording(nanos, samples, 0, hz, stacks)
+}
+
+// What the tasks of one function did over the looks: how many were alive
+// at a time, and the share of their time they ran and waited, by what for.
+pub value TaskUse(pub name: String, pub seen: Int, pub fibers: Int, pub running: Int, pub waits: Map<String, Int>)
+
+pub fun taskUses(looks: List<List<Task>>): List<TaskUse> {
+    var seen: Map<String, Int> = [:]
+    var ids: Map<String, Map<Int, Bool>> = [:]
+    var running: Map<String, Int> = [:]
+    var waits: Map<String, Map<String, Int>> = [:]
+    for tasks in looks {
+        for t in tasks {
+            let k = t.name
+            seen[k] = (seen.get(k) ?? 0) + 1
+            var mine = ids.get(k) ?? [:]
+            mine[t.id] = true
+            ids[k] = mine
+            if t.waits {
+                var w = waits.get(k) ?? [:]
+                w[t.state] = (w.get(t.state) ?? 0) + 1
+                waits[k] = w
+            } else {
+                running[k] = (running.get(k) ?? 0) + 1
+            }
+        }
+    }
+    var out: List<TaskUse> = []
+    for (k, n) in seen {
+        out.add(TaskUse(k, n, (ids.get(k) ?? [:]).count, running.get(k) ?? 0, waits.get(k) ?? [:]))
+    }
+    return out.sortedBy { it.name }.sortedBy { -it.seen }
+}

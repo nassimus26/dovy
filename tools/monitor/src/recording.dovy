@@ -26,6 +26,25 @@ pub value Recording(
     pub get kept: Int = samples - lost
 }
 
+// A recording as the runtime writes one: equal stacks once.
+pub fun recordingText(r: Recording): String {
+    var counts: Map<String, Int> = [:]
+    for s in r.stacks {
+        let line = StringBuilder()
+        for f in s.frames {
+            line.append("\t${f.name}${if f.place.isEmpty { "" } else { " ${f.place}${if f.place.contains(":") { "" } else { ":" }}" }}")
+        }
+        let key = line.build()
+        counts[key] = (counts.get(key) ?? 0) + s.count
+    }
+    let out = StringBuilder()
+    out.append("cpu ${r.nanos} ${r.samples} ${r.lost}\n")
+    for (stack, n) in counts {
+        out.append("$n$stack\n")
+    }
+    return out.build()
+}
+
 const HEAD: String = "dovyrec 1"
 
 // Reads what the runtime answers to `cpu read`.
@@ -162,6 +181,72 @@ pub fun parseMemory(text: String): (List<Event>, List<Event>) {
     return (made, live)
 }
 
+// A look at the whole heap: how long the program stood still for it, what
+// is live, and each way it is held: the type of the blocks as the event's
+// `what`, and as its frames what holds them, up to a function's frame or the
+// global values.
+pub value Heap(pub pause: Int, pub blocks: Int, pub bytes: Int, pub whole: Bool, pub held: List<Event>)
+
+pub fun isHeap(text: String): Bool = text.startsWith("heap ")
+
+// Reads what the runtime answers to `heap`.
+pub fun parseHeap(text: String): Result<Heap, any Error> {
+    let lines = text.split("\n")
+    let head = lines[0].split(" ")
+    if head.count < 5 or head[0] != "heap" {
+        return Err(ToolError("not a snapshot of the heap"))
+    }
+    var held: List<Event> = []
+    for line in lines.drop(1) {
+        let parts = line.split("\t")
+        let words = parts[0].split(" ")
+        if words.count == 3 and words[0] == "held" and parts.count > 1 {
+            let frames = framesOf(parts)
+            held.add(Event(parts[1], words[1].toInt() ?? 0, words[2].toInt() ?? 0, frames.drop(1)))
+        }
+    }
+    return Ok(
+        Heap(head[1].toInt() ?? 0, head[2].toInt() ?? 0, head[3].toInt() ?? 0, head[4] == "0", held),
+    )
+}
+
+// What holds the blocks of an event, the nearest first: a path of types up
+// to where the program keeps the first of them.
+pub fun heldBy(e: Event): String {
+    var steps: List<String> = [e.what]
+    for f in e.frames {
+        steps.add(if f.place.isEmpty { f.name } else { "${f.name} (${f.place})" })
+    }
+    return steps.join(" < ")
+}
+
+// The step a path starts from.
+pub fun rootOf(e: Event): String {
+    // The nearest function that is the program's own.
+    for own in [true, false] {
+        for f in e.frames {
+            if not f.place.isEmpty and not (own and f.place.startsWith("<")) {
+                return "${f.name} (${f.place})"
+            }
+        }
+    }
+    return if e.frames.isEmpty { e.what } else { e.frames[e.frames.count - 1].name }
+}
+
+// The snapshot as a flame graph's recording: the roots below, what they
+// hold above.
+pub fun heapStacks(h: Heap): Recording {
+    var stacks: List<Stack> = []
+    var total = 0
+    for e in h.held {
+        var frames = [Frame(e.what, "")]
+        frames.addAll(e.frames)
+        stacks.add(Stack(e.amount, frames))
+        total += e.amount
+    }
+    return Recording(0, total, 0, 1, stacks)
+}
+
 // The counts and amounts of `events` added up by `key`, the largest
 // amount first.
 pub fun grouped(events: List<Event>, key: (Event) -> String): List<(String, Int, Int)> {
@@ -245,6 +330,84 @@ pub fun shares(r: Recording, key: (Frame) -> String): List<Share> {
         out.add(Share(name, own.get(name) ?? 0, n))
     }
     return out.sortedBy { it.name }.sortedBy { -it.total }.sortedBy { -it.own }
+}
+
+// The source of the files a recording names, each line with its share of
+// the samples: those that ran in it or in C it called, and those that were anywhere below it.
+// Only the lines around those with `least` tenths of a percent or more are
+// shown, `...` for the ones left out. `read` gives a file's text, or null;
+// `only`, unless empty, is the end of the one file wanted.
+pub fun annotated(r: Recording, only: String, least: Int, read: (String) -> String?): String {
+    var lines: Map<String, Map<Int, Share>> = [:]
+    var weight: Map<String, Int> = [:]
+    // The time in C and in the runtime is that of the line that called them.
+    var known: List<Stack> = []
+    for s in r.stacks {
+        known.add(Stack(s.count, s.frames.filter { not it.place.isEmpty }))
+    }
+    for s in shares(Recording(r.nanos, r.samples, r.lost, r.hz, known), { f -> f.place }) {
+        let colon = s.name.lastIndexOf(":")?.byte ?? continue
+        let file = s.name.__slice(0, colon)
+        let line = s.name.__slice(colon + 1, s.name.byteCount).toInt() ?? continue
+        if not only.isEmpty and file != only and not file.endsWith("/$only") {
+            continue
+        }
+        var there = lines.get(file) ?? [:]
+        there[line] = s
+        lines[file] = there
+        weight[file] = (weight.get(file) ?? 0) + s.own
+    }
+    let out = StringBuilder()
+    var missing: List<String> = []
+    let files = lines.keys.sorted().sortedBy { -(weight.get(it) ?? 0) }
+    for file in files {
+        let there = lines.get(file) ?? continue
+        var shown: Map<Int, Bool> = [:]
+        for (line, s) in there {
+            if s.total * 1000 >= least * max(r.kept, 1) {
+                for near in (line - 2)..(line + 2) {
+                    shown[near] = true
+                }
+            }
+        }
+        if shown.isEmpty {
+            continue
+        }
+        let text = read(file)
+        if text == null {
+            // The library's own code is in no file here.
+            if not file.startsWith("<") {
+                missing.add(file)
+            }
+            continue
+        }
+        out.append("$file\n${"own".padStart(7)}${"total".padStart(8)}\n")
+        var number = 0
+        var skipped = false
+        for source in text.trimEnd().split("\n") {
+            number += 1
+            if not shown.containsKey(number) {
+                skipped = true
+                continue
+            }
+            if skipped {
+                out.append("${"...".padStart(21)}\n")
+                skipped = false
+            }
+            let s = there.get(number)
+            let own = if s != null and s.own > 0 { percent(s.own, r.kept) } else { "" }
+            let total = if s != null { percent(s.total, r.kept) } else { "" }
+            out.append("${own.padStart(7)}${total.padStart(8)}${"$number".padStart(6)}  $source\n")
+        }
+        if skipped {
+            out.append("${"...".padStart(21)}\n")
+        }
+        out.append("\n")
+    }
+    if not missing.isEmpty {
+        out.append("not found here: ${missing.join(", ")} (--source DIR names the folder of the sources)\n")
+    }
+    return out.build()
 }
 
 pub fun percent(n: Int, of: Int): String {

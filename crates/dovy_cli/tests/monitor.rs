@@ -128,6 +128,18 @@ fn a_running_program_is_watched_and_profiled() {
     ok(&["monitor"], &[&pid, "watched"]);
     ok(&["monitor", &pid, "--once"], &["Processor", "3 live", "3 carriers"]);
     ok(&["monitor", &pid, "--stacks"], &["main (", "(sleeping)", "watched.dovy:"]);
+    // Each fiber under the one that started it, and what it does.
+    let text = ok(&["monitor", &pid, "--tasks"], &["4 fibers: ", "1 sleeping", "\nmain (running)"]);
+    let arms: Vec<&str> =
+        text.lines().filter(|l| l.starts_with("├─ main.<lambda:") || l.starts_with("└─ main.<lambda:")).collect();
+    assert_eq!(arms.len(), 3, "the tasks of `main` are not under it: {text}");
+    let recording = tmp.join("tasks.dovyrec");
+    let recording = recording.to_str().unwrap();
+    ok(&["profile", "tasks", &pid, "--for", "1s", "-o", recording], &["at a time", "sleeping", "└─ main.<lambda:"]);
+    let folded = tmp.join("tasks.folded");
+    ok(&["profile", "export", recording, "--format", "folded", "-o", folded.to_str().unwrap()], &[]);
+    let folded = std::fs::read_to_string(folded).unwrap();
+    assert!(folded.lines().any(|l| l.starts_with("main;main.<lambda:") && l.contains("compete;Box.")), "{folded}");
     let recording = tmp.join("watched.dovyrec");
     let recording = recording.to_str().unwrap();
     let text = ok(&["profile", "cpu", &pid, "--for", "1s", "-o", recording], &["hot", "Box.slow", "samples"]);
@@ -135,6 +147,23 @@ fn a_running_program_is_watched_and_profiled() {
     assert!(first.iter().any(|l| l.ends_with(" hot")), "`hot` is not among the first two: {text}");
     assert!(first.iter().any(|l| l.ends_with(" Box.slow")), "`Box.slow` is not among the first two: {text}");
     ok(&["profile", "show", recording], &["hot"]);
+    // The source with the share of each line: the loop of `hot` has most.
+    let text = ok(&["profile", "annotate", recording, "watched.dovy"], &["watched.dovy\n", "own   total", "..."]);
+    let hot = PROGRAM.lines().position(|l| l.contains("1103515245")).unwrap() + 1;
+    let line = text.lines().find(|l| l.contains(&format!(" {hot}  "))).unwrap_or_else(|| panic!("{text}"));
+    assert!(line.contains("1103515245") && line.contains('%'), "{line}");
+    ok(&["profile", "annotate", recording, "--source", "/nowhere"], &["watched.dovy"]);
+    assert!(!run(&["profile", "annotate", recording, "other.dovy"]).0);
+    // Every live block by its type, and what holds it.
+    let heap = tmp.join("heap.dovyrec");
+    let heap = heap.to_str().unwrap();
+    ok(&["profile", "heap", &pid, "-o", heap], &[" live blocks, ", "  Item\n", "Item < List<Item> < "]);
+    ok(&["profile", "show", heap], &["Item < List<Item> < "]);
+    let later = tmp.join("later.dovyrec");
+    let later = later.to_str().unwrap();
+    ok(&["profile", "heap", &pid, "-o", later], &[]);
+    ok(&["profile", "diff", heap, later], &[]);
+    assert!(!run(&["profile", "diff", recording, heap]).0, "a heap was compared with a recording of the processor");
     let folded = tmp.join("watched.folded");
     ok(&["profile", "export", recording, "--format", "folded", "-o", folded.to_str().unwrap()], &[]);
     assert!(std::fs::read_to_string(folded).unwrap().contains("main;hot "));

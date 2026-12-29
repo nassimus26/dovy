@@ -35,6 +35,7 @@ impl Text {
         Text { ptr: core::ptr::null_mut(), len: 0, cap: 0, fd: -1 }
     }
 
+    #[inline(never)]
     pub(crate) fn push(&mut self, bytes: &[u8]) {
         if self.fd >= 0 {
             for part in bytes.chunks(self.cap) {
@@ -85,6 +86,7 @@ impl Text {
         self.len = 0;
     }
 
+    #[inline(never)]
     pub(crate) fn int(&mut self, v: u64) {
         let mut digits = [0u8; 20];
         let mut i = digits.len();
@@ -528,11 +530,17 @@ mod os {
                 }
             }
             for i in 0..CLIENTS {
-                if fds[i + 2].fd >= 0 && fds[i + 2].revents != 0 && !lines[i].answer(fds[i + 2].fd) {
+                if fds[i + 2].fd < 0 || fds[i + 2].revents == 0 {
+                    continue;
+                }
+                let next = lines[i].answer(fds[i + 2].fd);
+                if next != Next::Stays {
                     // SAFETY: a client's descriptor, used no more.
                     unsafe { close(fds[i + 2].fd) };
                     fds[i + 2].fd = -1;
                     fds[i + 2].revents = 0;
+                }
+                if next == Next::Left {
                     crate::sampler::left();
                 }
             }
@@ -579,6 +587,16 @@ mod os {
         true
     }
 
+    /// What becomes of a tool's connection.
+    #[derive(PartialEq)]
+    enum Next {
+        Stays,
+        /// It left, or sent a line too long.
+        Left,
+        /// Another process answers it.
+        HandedOn,
+    }
+
     /// What a tool sent of its next request.
     struct Line {
         bytes: [u8; 256],
@@ -586,30 +604,56 @@ mod os {
     }
 
     impl Line {
-        /// Read what came and answer each whole line; false when the tool
-        /// left or sent a line too long.
-        fn answer(&mut self, fd: c_int) -> bool {
+        /// Read what came and answer each whole line.
+        fn answer(&mut self, fd: c_int) -> Next {
             // SAFETY: the rest of `bytes` is writable.
             let n = unsafe { read(fd, self.bytes.as_mut_ptr().add(self.len).cast(), self.bytes.len() - self.len) };
             if n <= 0 {
                 // SAFETY: errno is thread-local and always readable.
-                return n < 0 && unsafe { *sys::errno_location() } == 4;
+                return if n < 0 && unsafe { *sys::errno_location() } == 4 { Next::Stays } else { Next::Left };
             }
             self.len += n as usize;
             while let Some(end) = self.bytes[..self.len].iter().position(|b| *b == b'\n') {
                 let mut out = Text::new();
-                crate::sampler::request(&self.bytes[..end], &mut out);
-                let mut head = Text::new();
-                head.int(out.bytes().len() as u64);
-                head.push(b"\n");
-                if !send(fd, head.bytes()) || !send(fd, out.bytes()) {
-                    return false;
+                if &self.bytes[..end] == b"heap" {
+                    if crate::heap::answer(fd, &mut out) {
+                        // The copy of the process answers, and has the
+                        // connection.
+                        return Next::HandedOn;
+                    }
+                } else {
+                    crate::sampler::request(&self.bytes[..end], &mut out);
+                }
+                if !send_answer(fd, &out) {
+                    return Next::Left;
                 }
                 self.bytes.copy_within(end + 1..self.len, 0);
                 self.len -= end + 1;
             }
-            self.len < self.bytes.len()
+            if self.len < self.bytes.len() { Next::Stays } else { Next::Left }
         }
+    }
+
+    /// Send a tool its answer, the length first; false when it left.
+    pub fn send_answer(fd: c_int, out: &Text) -> bool {
+        let mut head = Text::new();
+        head.int(out.bytes().len() as u64);
+        head.push(b"\n");
+        send(fd, head.bytes()) && send(fd, out.bytes())
+    }
+
+    /// This process is a copy made to look at the heap, with no file of the
+    /// program's: [`word_at`] gets a pipe of its own.
+    pub fn alone() {
+        let mut fds: [c_int; 2] = [-1, -1];
+        // SAFETY: `fds` holds two descriptors; F_SETFL.
+        unsafe {
+            pipe(fds.as_mut_ptr());
+            fcntl(fds[0], 4, NONBLOCK);
+            fcntl(fds[1], 4, NONBLOCK);
+        }
+        WAKE[0].store(fds[0], Ordering::SeqCst);
+        WAKE[1].store(fds[1], Ordering::SeqCst);
     }
 
     /// The word at `a`, or none when the system cannot read that address:

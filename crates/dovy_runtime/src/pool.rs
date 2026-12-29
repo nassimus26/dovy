@@ -167,6 +167,149 @@ pub(crate) fn stats(out: &mut impl FnMut(&[u8], i64)) {
     }
 }
 
+/// The number of pages of a chunk, the first of which holds its head.
+pub(crate) const CHUNK_PAGES: usize = PAGES;
+pub(crate) const CHUNK_BYTES: usize = CHUNK;
+pub(crate) const PAGE_BYTES: usize = PAGE;
+pub(crate) const BLOCK_STEP: usize = STEP;
+
+/// Call `f` with the address of each chunk and the size class of each of its
+/// pages (0 for one not handed out yet), for a look at the whole heap.
+pub(crate) fn each_chunk(f: &mut dyn FnMut(usize, &'static [u8; CHUNK_PAGES])) {
+    for (root, leaf) in MAP.iter().enumerate() {
+        let leaf = leaf.load(Ordering::Acquire);
+        if leaf.is_null() {
+            continue;
+        }
+        for at in 0..LEAF_BITS / 64 {
+            // SAFETY: a leaf holds `LEAF_BITS` bits.
+            let mut bits = unsafe { (*leaf.add(at)).load(Ordering::Acquire) };
+            while bits != 0 {
+                let bit = bits.trailing_zeros() as usize;
+                bits &= bits - 1;
+                let chunk = (root << LEAF_SHIFT | (at * 64 + bit)) << CHUNK_SHIFT;
+                // SAFETY: a chunk starts with its head, written before it
+                // was mapped, and is never given back.
+                f(chunk, unsafe { &(*(chunk as *const ChunkHead)).classes });
+            }
+        }
+    }
+}
+
+/// Call `f` with each small block that is free and its size class. `f`
+/// answers false for one that is none or that it had before: a list that
+/// was being changed ends there. No thread of the program may run.
+///
+/// A thread that stopped between the write to a block it takes or gives back
+/// and the write to its list has the rest of that list in a register:
+/// `registers` holds the words of theirs.
+pub(crate) fn each_free(registers: &[usize], f: &mut dyn FnMut(usize, usize) -> bool) {
+    // SAFETY: only a block `f` took for a free one is read, and it holds
+    // the next one in its first word.
+    let list = |mut p: *mut u8, class: usize, f: &mut dyn FnMut(usize, usize) -> bool| unsafe {
+        let mut n = 0;
+        while !p.is_null() && f(p as usize, class) {
+            p = p.cast::<*mut u8>().read();
+            n += 1;
+        }
+        n
+    };
+    // Whether about `blocks` blocks of `class` are linked from `p`.
+    let linked = |mut p: *mut u8, class: usize, blocks: u64| {
+        let mut n = 0;
+        while !p.is_null() && n < blocks + 8 {
+            if class_of(p) != Some(class) || !(p as usize & (PAGE - 1)).is_multiple_of(class * STEP) {
+                return false;
+            }
+            // SAFETY: a block of a chunk can be read.
+            p = unsafe { p.cast::<*mut u8>().read() };
+            n += 1;
+        }
+        n.abs_diff(blocks) < 8
+    };
+    let pool = |p: *mut Pool, f: &mut dyn FnMut(usize, usize) -> bool| {
+        for class in 1..CLASSES {
+            // SAFETY: the pools live as long as the program.
+            let (head, aside, next, end) =
+                unsafe { ((*p).heads[class], (*p).aside[class], (*p).next[class], (*p).end[class]) };
+            // SAFETY: no thread changes the pool.
+            let blocks = unsafe { listed(p, class) };
+            let found = list(head, class, f);
+            if found + 8 < blocks
+                && let Some(rest) = registers.iter().find(|r| linked(**r as *mut u8, class, blocks))
+            {
+                list(*rest as *mut u8, class, f);
+            }
+            list(aside, class, f);
+            let mut at = next as usize;
+            while at < end as usize && f(at, class) {
+                at += class * STEP;
+            }
+        }
+    };
+    crate::fiber::each_pool(|p| pool(p.cast_mut(), f));
+    pool(&raw mut SHARED, f);
+    for (class, all) in BATCHES.iter().enumerate() {
+        let mut batch = all.first.load(Ordering::Relaxed);
+        while !batch.is_null() && f(batch as usize, class) {
+            // SAFETY: as above; the second word is the next batch (`give`).
+            unsafe {
+                let next = batch.cast::<*mut u8>().add(1).read();
+                list(batch.cast::<*mut u8>().read(), class, f);
+                batch = next;
+            }
+        }
+    }
+    if crate::counts_live() {
+        crate::freed::each_kept(|b| {
+            if let Some(class) = class_of(b) {
+                f(b as usize, class);
+            }
+        });
+    }
+}
+
+/// Call `f` with each large block that is free and kept for the next request
+/// of its size. As for [`each_free`].
+pub(crate) fn each_large_free(f: &mut dyn FnMut(usize)) {
+    // SAFETY: no thread changes them; a block of a list holds the next one
+    // in its first word.
+    unsafe {
+        for (p, _) in (*(&raw const KEPT)).blocks {
+            if !p.is_null() {
+                f(p as usize);
+            }
+        }
+        for mut p in (*(&raw const HUGE)).heads {
+            while !p.is_null() {
+                f(p as usize);
+                p = p.cast::<*mut u8>().read();
+            }
+        }
+    }
+}
+
+/// The bytes of the large block at `p`, or `None` when none can be there:
+/// `word` reads a word where there is memory. The two words before a large
+/// block say that it is one (see `mark_large`).
+pub(crate) fn large_at(p: usize, word: &mut dyn FnMut(usize) -> Option<usize>) -> Option<usize> {
+    if !p.is_multiple_of(16) || p < 1 << 16 || p as u64 >> ADDRESS_BITS != 0 {
+        return None;
+    }
+    let before = word(p - 8)?;
+    let raw = before & !1;
+    if before & 1 == 1 {
+        let len = (raw + MAPPED_LEAD == p).then(|| word(p - 16)).flatten()?;
+        return (len > MAPPED_LEAD && len.is_multiple_of(1 << 16)).then(|| len - MAPPED_LEAD);
+    }
+    if word(p - 16)? != p ^ LARGE_MARK || raw >= p || p - raw > 64 + BIG_PHASE {
+        return None;
+    }
+    // SAFETY: the mark says that `malloc` gave the memory from `raw` on, and
+    // that it is not freed.
+    unsafe { sys::usable_size(raw as *mut u8) }.checked_sub(p - raw)
+}
+
 /// The first page of a chunk: the size class of each of its pages.
 #[repr(C)]
 struct ChunkHead {
@@ -446,6 +589,25 @@ pub(crate) fn alloc(size: usize) -> *mut u8 {
 /// over them never read across two.
 const BIG_PHASE: usize = 32;
 
+/// Mixed with the address of a large block it is the word 16 bytes before
+/// the block. A heap snapshot meets words that only look like the address of
+/// a block, and the C library may crash when asked about one it never gave.
+const LARGE_MARK: usize = 0x9e37_79b9_7f4a_7c15u64 as usize;
+
+/// Write the two words before the large block at `p`, whose memory starts at
+/// `raw`: the mark, and `raw`. A block of `grow_mapped` has the length of its
+/// mapping in the first and the lowest bit of the second set.
+///
+/// # Safety
+/// `p` is at least 16 bytes past `raw`, in the same memory.
+unsafe fn mark_large(p: *mut u8, raw: *mut u8) {
+    // SAFETY: guaranteed by the caller.
+    unsafe {
+        p.cast::<usize>().sub(2).write(p as usize ^ LARGE_MARK);
+        p.cast::<*mut u8>().sub(1).write(raw);
+    }
+}
+
 /// The size of a large page, from which blocks ask for them.
 const LARGE_PAGE: usize = 2 << 20;
 
@@ -479,14 +641,14 @@ fn big_alloc(size: usize) -> *mut u8 {
     if size >= LARGE_PAGE && large_pages() {
         sys::advise_large(raw, size + 64 + BIG_PHASE);
     }
-    let at = raw as usize + core::mem::size_of::<usize>();
+    let at = raw as usize + 2 * core::mem::size_of::<usize>();
     let p = (at + 63 - BIG_PHASE).next_multiple_of(64) + BIG_PHASE - 64;
     let p = if p < at { p + 64 } else { p };
-    // SAFETY: `p` is at least a word past `raw` and at most 64 +
+    // SAFETY: `p` is at least two words past `raw` and at most 64 +
     // `BIG_PHASE` bytes past it, inside the block.
     unsafe {
         let p = raw.add(p - raw as usize);
-        p.cast::<*mut u8>().sub(1).write(raw);
+        mark_large(p, raw);
         p
     }
 }
@@ -523,6 +685,7 @@ unsafe fn big_release(p: *mut u8) {
             sys::unmap(start, len);
             counters::add(C::ReturnedBytes, len as u64);
         } else {
+            p.cast::<usize>().sub(2).write(0);
             sys::dealloc(big_extent(p).0);
         }
     }
@@ -1169,8 +1332,10 @@ unsafe fn resize(p: *mut u8, size: usize) -> *mut u8 {
                     return q;
                 }
             }
+            p.cast::<usize>().sub(2).write(0);
             let moved = sys::realloc(raw, size + lead);
             if moved.is_null() {
+                mark_large(p, raw);
                 return moved;
             }
             counters::count(C::LargeFrees);
@@ -1178,7 +1343,7 @@ unsafe fn resize(p: *mut u8, size: usize) -> *mut u8 {
             counters::count(C::LargeAllocs);
             counters::add(C::LargeAllocBytes, sys::usable_size(moved) as u64);
             let q = moved.add(lead);
-            q.cast::<*mut u8>().sub(1).write(moved);
+            mark_large(q, moved);
             q
         };
     };

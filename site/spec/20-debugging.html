@@ -236,10 +236,10 @@
 </details>
 <details class="deep status"><summary>Implementation status</summary>
 <p><strong>Status:</strong> done on macOS and Linux (x86-64 and Arm64), for both compilers, without a flag: the endpoint does not exist until a tool attaches.</p>
-<p><code>dovy monitor PID</code> leaves the file <code>/tmp/dovy-UID/PID.attach</code> and sends <code>SIGURG</code>, which a program that does not expect it ignores; the runtime then listens on <code>/tmp/dovy-UID/PID.sock</code>, in a directory only the user can open, and answers the counters, the stack of every fiber (running ones included) and the profilers of 20.9.</p>
+<p><code>dovy monitor PID</code> leaves the file <code>/tmp/dovy-UID/PID.attach</code> and sends <code>SIGURG</code>, which a program that does not expect it ignores; the runtime then listens on <code>/tmp/dovy-UID/PID.sock</code>, in a directory only the user can open, and answers the counters, the stack of every fiber (running ones included), the tree of tasks (<code>dovy monitor PID --tasks</code>: each fiber under the one that started it, its state and how long it has waited), every live block with what holds it, and the profilers of 20.9.</p>
 <p><code>SIGQUIT</code> prints the stacks on standard error, unless the program or a library handles that signal; <code>DOVY_DIAGNOSTICS=off</code> leaves both signals alone.</p>
 <p><code>[profile] monitor = false</code> in <code>dovy.toml</code> builds the program without the endpoint, the profilers and the flight recorder of 20.9, which makes it 55 to 75 KB smaller: it runs as with <code>DOVY_DIAGNOSTICS=off</code>, <code>dovy monitor</code> and <code>dovy profile</code> say that it does not answer, and the counters of 20.10 stay.</p>
-<p>Left: Windows, the remote endpoint with mutual TLS or a token, the task tree.</p>
+<p>Left: Windows, the remote endpoint with mutual TLS or a token.</p>
 </details>
 <h2 id="207-post-mortem">20.7 Post-mortem</h2>
 <p>After a crash, open the core file with <code>dovy debug core FILE</code>, and look at the fibers and the variables as in a live program.</p>
@@ -255,6 +255,8 @@
 <tr><td><code>dovy profile cpu</code></td><td>The functions that take the most time</td></tr>
 <tr><td><code>dovy profile memory</code></td><td>Who allocates, and what stays in memory</td></tr>
 <tr><td><code>dovy profile locks</code></td><td>Which locks make fibers wait</td></tr>
+<tr><td><code>dovy profile heap</code></td><td>Every live object, and what keeps it in memory</td></tr>
+<tr><td><code>dovy profile tasks</code></td><td>What each task does, under the task that started it</td></tr>
 </table></div>
 <details class="deep status"><summary>Implementation status</summary>
 <p><strong>Status:</strong> in progress, roadmap step 7.3. Done on macOS and Linux, for both compilers, attached to a running dev or release program by its process id (<code>dovy_cli</code>'s <code>monitor</code> test):</p>
@@ -268,6 +270,13 @@
 <li><code>dovy profile memory PID [--all]</code>: allocations by site, one for each 512 KiB or every one, and what of them is still live, by type and by site.<details class="more"><summary>Read more</summary>
 <p>Its recording is kept beside the page; <code>dovy profile diff</code> compares two, by type and by site: what one recording saw allocated and not freed, not the whole heap.</p>
 </details></li>
+<li><code>dovy profile heap PID</code>: every live block of the program by type, by what holds it and by path (<code>Item &lt; List&lt;Item&gt; &lt; main (shop.dovy:12)</code>), and a graph of the paths.<details class="more"><summary>Read more</summary>
+<p>The process copies itself, as <code>fork</code> does, and the copy looks at the heap; the program stands still while the copy is made, 3 to 20 ms with 2 million blocks.</p>
+<p>A block counts once, for a shortest path to a global value or to the stack of a fiber; one that only a cycle holds is listed so.</p>
+<p>A stack is read conservatively: a word that is the address of a block counts as a reference, so a value no longer used can show as held by a function that still runs. <code>dovy profile diff</code> compares two snapshots.</p>
+</details></li>
+<li><code>dovy profile tasks PID</code>: what each task does, waiting included, in a flame graph where a task is under the one that started it.</li>
+<li><code>dovy profile annotate FILE [SOURCE]</code>: the source of a recording, each line with its own share of the samples and with what it calls.</li>
 <li>The flight recorder, on in every program that waits or has other fibers…<details class="more"><summary>Read more</summary>
 <p>…stacks at 20 Hz while the program runs, and less and less often, down to once a second, while it only waits; waits of 1 ms or more (at most 1,000 a second), the stack of one allocation for each 512 KiB or more allocated between two looks (it finds the places that allocate; their shares also follow the time spent there, so <code>dovy profile memory</code> is what measures them), runs of the cycle collector, live memory and fibers each second, in a ring of 2 MiB.</p>
 <p><code>dovy profile dump PID</code> reads it, and a program that ran for 10 seconds or more writes it to <code>/tmp/dovy-UID/PID.dovyrec</code> when it ends with an uncaught failure, a stack overflow or a memory fault. <code>DOVY_FLIGHT_RECORDER=off</code> turns it off.</p>
@@ -277,9 +286,9 @@
 <p>Left:</p>
 <ul>
 <li>Windows;</li>
-<li>off-CPU time in the CPU profile (<code>--wall</code>), hardware counters, the kind of code and the logical stack of the parent task;</li>
+<li>off-CPU time in the CPU profile (<code>--wall</code>), hardware counters, the kind of code;</li>
 <li>the holder's stack of a lock and the delay between ready and running;</li>
-<li>heap snapshots and their comparison, retaining paths, retain cycles;</li>
+<li>the cycles the collector frees, by type;</li>
 <li><code>runtime.profile</code>, remote profiling, <code>--pgo</code> from a recording, the editors, <code>--profile</code> for tests and benchmarks.</li>
 </ul>
 <p>Profiling is part of the runtime, not an add-on. Every build, release builds included, carries what the profilers need: frame pointers, the function and line table of 20.4, and the runtime's event hooks.</p>
