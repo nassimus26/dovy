@@ -547,7 +547,8 @@ fun main() {
 ```kotlin
 // 32.2: "A `let` without a type keeps the type of its value, condition
 // included". It does in a function; for a `lazy let`, a field and the result of
-// a function, the condition is forgotten, and the value is refused.
+// a function, the condition is forgotten, and the value is refused. In a
+// function too, when the value stands in the literal of a map.
 type Port = Int where it in 1..65535
 
 lazy let ports = Channel<Port>(1)
@@ -563,15 +564,16 @@ fun main() {
     local.send(80)
     ports.send(80)
     queue().send(80)
-    print("fine")
+    let named = ["web": local]
+    print(named.count)
 }
 ```
 
 **Command:** `dovy run bughunt/facts_inferred_type.dovy`
 
-**Expected:** `fine`. 32.2: "A `let` without a type keeps the type of its value, condition included".
+**Expected:** `1`. 32.2: "A `let` without a type keeps the type of its value, condition included".
 
-**Real:** three errors like ``expected `Channel<Int>`, found `Channel<Port>` ``, one for each of `ports`, `waiting` and `queue`, with the advice to "write `Channel<Port>` here too", where it is written already. `local` is accepted. The same with `ContextKey<Port>` and with a class of the program, `Box<Port>`; a list is accepted there and refused where it is used: after `lazy let ps = List<Port>()`, `let b: List<Port> = ps` is ``expected `List<Port>`, found `List<Int>` ``. The error of a field is placed on the line of its class.
+**Real:** four errors like ``expected `Channel<Int>`, found `Channel<Port>` ``, one for each of `ports`, `waiting`, `queue` and `named`, with the advice to "write `Channel<Port>` here too", where it is written already. `local` is accepted, and so is `[local]`. The same with `ContextKey<Port>` and with a class of the program, `Box<Port>`; a list is accepted there and refused where it is used: after `lazy let ps = List<Port>()`, `let b: List<Port> = ps` is ``expected `List<Port>`, found `List<Int>` ``. The error of a field is placed on the line of its class.
 
 **Where:** the type found for what has no written one is the base type, taken inside the arguments of a class too, and the value is then checked against it.
 
@@ -2489,6 +2491,8 @@ fun main() {
 - `assert(login.word == "x")` prints the value of a `@Hidden` field, as `assert` prints both sides. 19.3 says that `assertThat` never does; nothing is said of `assert`.
 - An annotation of a program that prints `call.args` prints a `@Hidden` argument too. `@Traced` leaves it out.
 - With an effect error in the file, `dovyc` leaves out the warning on an unused import that `dovy` gives beside it.
+- 32.2 says that a place of type `Port` is never handed out as an `inout Int`. For an element, `zero(&ports[0])` is accepted and checked when the call returns, as the test `run/type_condition_elements.dovy` asks: the sentence is what is too wide.
+- Read, not run: `moveOut` of `std/cluster/consensus/shards.dovy` holds the calls of an object (`gate.freeze()`), then calls its `snapshot()`. If that fails, nothing lets them go on.
 
 ## Tried, with no bug found
 
