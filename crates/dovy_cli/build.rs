@@ -12,6 +12,9 @@
 use std::path::PathBuf;
 use std::process::Command;
 
+#[path = "build/wasm.rs"]
+mod wasm;
+
 fn main() {
     let manifest_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
     let runtime = manifest_dir.join("../dovy_runtime");
@@ -39,6 +42,11 @@ fn main() {
     }
     let target_dir = out.join("runtime");
     let mut table = String::from("&[\n");
+    let mut crypto = String::from("&[\n");
+    println!("cargo:rerun-if-env-changed=DOVY_CLANG");
+    println!("cargo:rerun-if-changed={}", manifest_dir.join("../dovy_runtime_web/crypto").display());
+    let aws_lc =
+        if targets.iter().any(|t| t.starts_with("wasm32")) { wasm::aws_lc(&cargo, &manifest_dir, &out) } else { None };
     // The other targets' standard libraries may live in another toolchain
     // than the one building the tool (Homebrew's Rust has only the host's;
     // rustup's has what `rustup target add` added): DOVY_RUNTIME_CARGO
@@ -56,9 +64,18 @@ fn main() {
         if *t == target {
             println!("cargo:rustc-env=DOVY_RUNTIME_LIB={}", lib.display());
         }
+        if let Some(aws_lc) = aws_lc.as_ref().filter(|_| t.starts_with("wasm32")) {
+            let lib = build_runtime_with(with, source, &out.join("runtime-crypto"), t, &["--features", "crypto"]);
+            let both = out.join(format!("libdovy_runtime_crypto-{t}.a"));
+            if aws_lc.add_to(&lib, &both) {
+                crypto.push_str(&format!("    ({t:?}, include_bytes!({:?}) as &[u8]),\n", both.display().to_string()));
+            }
+        }
     }
     table.push_str("]\n");
     std::fs::write(out.join("runtimes.rs"), table).unwrap();
+    crypto.push_str("]\n");
+    std::fs::write(out.join("crypto_runtimes.rs"), crypto).unwrap();
     crypto_runtime(&cargo, &runtime, &out, &target);
     components(&runtime.join("src"), &out);
     println!("cargo:rustc-env=DOVY_HOST_TARGET={target}");
@@ -66,7 +83,8 @@ fn main() {
 
 /// The host's runtime with the `crypto` package's operations, and AWS-LC's
 /// `libcrypto` in the same archive, for programs that use `crypto` or
-/// `tls` (chapter 17.8). Other targets do not have it yet.
+/// `tls` (chapter 17.8). WebAssembly's are made by `wasm`; other targets do
+/// not have it yet.
 fn crypto_runtime(cargo: &str, runtime: &std::path::Path, out: &std::path::Path, target: &str) {
     let lib = build_runtime_with(cargo, runtime, &out.join("runtime-crypto"), target, &["--features", "crypto"]);
     let combined = out.join("libdovy_runtime_crypto.a");

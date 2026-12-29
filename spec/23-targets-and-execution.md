@@ -158,7 +158,8 @@ This lets a team write validation, models and business rules once and run them o
 - `import { start } from "./app.js"` loads the program and runs `main`, which leaves it in the page: `await program.call("add", 1n, 2n)` calls an `@Export` function, on a fiber of its own, so a call may wait while others run. An `Int` is a `bigint`. A failure prints its message, ends the program with status 70 and rejects the call.
 - `@Foreign` functions are given by the page: `start({ imports: { name: (x) => … } })`. One that is missing says so when it is called.
 - Tasks, channels, locks, `sleep`, timeouts and cancellation work where the engine has JavaScript Promise Integration (`WebAssembly.Suspending`: Chrome 137, Safari 27, Node 26, and later). A long computation gives way every 2 ms while something else waits, or every 16 ms where it holds a lock. Without it, see the table above; a Dovy-UI application whose handlers do not wait runs there too.
-- `fs`, `os.env`, sockets, processes and `crypto` answer that they are not supported.
+- `fs`, `os.env`, sockets and processes answer that they are not supported.
+- `crypto` works as in a native program (17.8): the same library, AWS-LC, compiled for WebAssembly from its portable C and linked only into programs that use it, with random bytes from the page's `crypto.getRandomValues`. It adds about 330 KB compressed, whichever part is used. An engine does not promise that a computation takes the same time for every key, which AWS-LC's code is written for: keep long-lived private keys on a server.
 - `import c`, `[c-dependencies]` built from source, C callbacks and function pointers work as in a native program ([15.2](15-interop.md#152-c)), and so do C structs, whose pointers take 4 bytes there. The C code and C's library, wasi-libc, are linked into the program. C's output goes where Dovy's does; a page gives C no files.
 - It needs LLVM's `clang` and `wasm-ld`, found on `PATH`, in Homebrew's `lld`, or in a Rust toolchain; `DOVY_WASM_LD` names another. Releases of `dovy` after 0.5.0 carry the runtime (`crates/dovy_runtime_web`); one built from source does when `DOVY_RUNTIME_TARGETS` lists `wasm32-unknown-unknown`.
 - `--prerender[=WIDTHxHEIGHT]` puts the first frame of a Dovy-UI program in its page (30.7).
@@ -323,7 +324,9 @@ fun main() {}
 - C code for WebAssembly needs wasi-libc: `apt install wasi-libc` on Debian and Ubuntu, or the `sysroot` of wasi-sdk, in `~/.dovy/toolchains/wasm32-wasi/sysroot` or where `DOVY_SYSROOT_WASM32_WASI` says. A program with no C needs none.
 - `dovy test --target wasm32-wasi` runs the tests with `wasmtime` or `wasmer` when one is installed.
 - Built from source, `dovy` carries the runtime when `DOVY_RUNTIME_TARGETS` lists `wasm32-wasip2`.
-- Not yet: `crypto`, and with it TLS; giving an interface that defines a resource; the asynchronous functions of WASI 0.3. File permissions are not in WASI.
+- `crypto` works as in a page, with random bytes from the host, and so does TLS, client and server, over the component's sockets.
+- Built from source, `dovy` carries the cryptography of both targets when a `clang` that writes WebAssembly is there at its build, with its `llvm-ar` (Apple's `clang` does not; `DOVY_CLANG` names another).
+- Not yet: giving an interface that defines a resource; the asynchronous functions of WASI 0.3. File permissions are not in WASI.
 
 ### Hosting WebAssembly from Dovy
 

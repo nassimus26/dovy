@@ -45,6 +45,32 @@ fn copy(from: &Path, to: &Path) {
     }
 }
 
+/// Whether the `dovy` that built the program `out` has the cryptography of
+/// its target; it uses `crypto`.
+pub fn carries_crypto(out: &Path, target: &str) -> bool {
+    let at = out.with_file_name(".dovy-build").join(target).join("libdovy_runtime_crypto.a");
+    let there = at.is_file();
+    assert!(
+        there || std::env::var_os("DOVY_WEB_REQUIRED").is_none(),
+        "DOVY_WEB_REQUIRED is set, but there is no {at:?}"
+    );
+    if !there {
+        eprintln!("skipped: this dovy has no cryptography for WebAssembly (no clang for it was there at its build)");
+    }
+    there
+}
+
+/// Run `out`, which prints the file `want`, by Wasmtime with sockets.
+pub fn secured(out: &Path, want: &Path) {
+    if !has("wasmtime") {
+        return;
+    }
+    let args = ["run", "-S", "inherit-network", "--env", "DOVY_CHECK_LEAKS=1", out.to_str().unwrap()];
+    let o = wasmtime(out.parent().unwrap(), &args);
+    assert_eq!(text(&o.stdout), std::fs::read_to_string(want).unwrap(), "{out:?}: {}", text(&o.stderr));
+    assert!(o.status.success(), "{out:?}: {}", text(&o.stderr));
+}
+
 /// Build each program into `dir` with `build`, which is given the source and
 /// the file to write, and check what it does.
 pub fn check(dir: &Path, build: &dyn Fn(&Path, &Path)) {

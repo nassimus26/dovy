@@ -342,7 +342,7 @@ The rule: **Dovy writes its own code wherever behaviour must be identical everyw
 
 Not yet: a TLS 1.2 server, session resumption, 0-RTT, client certificates, OCSP and revocation, and name constraints.
 
-X.509 parsing is available in `crypto.x509`. Not yet in `crypto`: SHAKE and BLAKE2b, Argon2id, scrypt, `crypto.legacy`, wiping freed secrets, FIPS mode, WebAssembly, and targets other than the machine `dovy` runs on.*
+X.509 parsing is available in `crypto.x509`. Not yet in `crypto`: SHAKE and BLAKE2b, Argon2id, scrypt, `crypto.legacy`, wiping freed secrets, FIPS mode, and native targets other than the machine `dovy` runs on. On WebAssembly it works from a page and under WASI ([23.5](23-targets-and-execution.md#235-webassembly)).*
 
 ## 17.9 Stability
 

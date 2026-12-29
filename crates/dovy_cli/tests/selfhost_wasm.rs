@@ -121,6 +121,26 @@ fn dovyc_builds_webassembly_as_dovy_does() {
         assert!(std::env::var_os("DOVY_WEB_REQUIRED").is_none(), "{}", text(&o.stderr));
         eprintln!("skipped: programs with C code: {}", text(&o.stderr));
     }
+    // With cryptography: each target's other runtime, and TLS.
+    let source = suite.join("security_jwt.dovy");
+    let mut crypto = true;
+    for (i, target) in ["wasm32-web", "wasm32-wasi"].iter().enumerate() {
+        let made = dir.join("dovy/security_jwt.wasm");
+        let o = dovy(&["--target", target], &source, &made);
+        assert!(o.status.success(), "{}", text(&o.stderr));
+        crypto &= component::carries_crypto(&made, target);
+        dovyc(i, &[], &source, &dir.join(format!("dovyc/security_jwt{i}.wasm")));
+    }
+    if crypto {
+        component::secured(&dir.join("dovyc/security_jwt1.wasm"), &suite.join("security_jwt.out"));
+        let o = Command::new("node")
+            .arg(root().join("tests/web/run.mjs"))
+            .arg(dir.join("dovyc/security_jwt0.js"))
+            .output()
+            .expect("node runs");
+        let want = std::fs::read_to_string(suite.join("security_jwt.out")).unwrap();
+        assert_eq!(text(&o.stdout), want, "{}", text(&o.stderr));
+    }
     for (i, name) in PROGRAMS.iter().chain(C.iter().filter(|_| c)).enumerate() {
         let out = dir.join(format!("dovyc/{name}.wasm"));
         dovyc(1, if i % 2 == 0 { &[] } else { &["--release"] }, &suite.join(format!("{name}.dovy")), &out);

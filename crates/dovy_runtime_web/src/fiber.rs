@@ -779,7 +779,7 @@ fn alarm() {
     host::alarm(next_due());
 }
 
-fn stack(size: usize) -> usize {
+pub fn stack(size: usize) -> usize {
     // SAFETY: one thread.
     let spare = unsafe { &mut *(&raw mut SPARE) };
     let s = match spare.iter_mut().find(|s| **s != 0 && heap::room(**s) == size) {
@@ -934,7 +934,7 @@ unsafe fn free(f: *mut Fiber) {
 }
 
 /// Keep a stack no fiber uses any more for the next task, or free it.
-fn put_back(stack: usize) {
+pub fn put_back(stack: usize) {
     if stack != 0 {
         // SAFETY: one thread.
         match unsafe { &mut *(&raw mut SPARE) }.iter_mut().find(|s| **s == 0) {

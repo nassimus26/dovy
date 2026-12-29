@@ -2360,7 +2360,12 @@ that compares their dumps.
      new `dovy`. The tests need `wasmtime` and `wasm-tools` in `PATH`. `std/workers`:
      blocks compiled as the cluster's remote tasks (`check/remote.*`), run by
      `serve` in `loader.js`, whose copy for dovyc is
-     `compiler/src/driver/web/loader.js`. Left: `crypto` on wasm.
+     `compiler/src/driver/web/loader.js`. `crypto` on wasm:
+     `crates/dovy_cli/build/wasm.rs` compiles AWS-LC's portable C with the
+     headers and the shim of `crates/dovy_runtime_web/crypto`, so a release
+     needs a clang that writes WebAssembly on the machine that builds
+     `dovy` (Apple's does not: Homebrew's `llvm`); without one the build
+     warns, and that `dovy` has no `crypto` on wasm.
      `import java` (15.5): `compiler/src/driver/JavaBind.java` is the one
      implementation, embedded by both compilers and compiled by the JDK into
      `~/.dovy/tools/javabind-HASH`; it resolves Maven, reads classes, writes

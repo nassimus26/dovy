@@ -141,6 +141,31 @@ const C: [&str; 12] = [
     "c_callback_lock",
 ];
 
+/// Cryptography (chapter 17.8), by AWS-LC compiled for WebAssembly.
+const CRYPTO: [&str; 5] = ["crypto", "crypto_algorithms", "crypto_bcrypt", "security_passwords", "x509_describe"];
+/// With sockets, so components: tokens and TLS between two tasks.
+const SECURED: [&str; 2] = ["security_jwt", "tls"];
+
+#[test]
+fn cryptography_runs_under_wasi() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("wasi-crypto");
+    let suite = root().join("tests/conformance/run");
+    let first = dir.join("crypto.wasm");
+    if !ready(&dir) {
+        return;
+    }
+    build(&suite.join("crypto.dovy"), &first, &[]).unwrap();
+    if !component::carries_crypto(&first, "wasm32-wasi") {
+        return;
+    }
+    check(&dir, &CRYPTO);
+    for name in SECURED {
+        let out = dir.join(format!("{name}.wasm"));
+        build(&suite.join(format!("{name}.dovy")), &out, &[]).unwrap();
+        component::secured(&out, &suite.join(format!("{name}.out")));
+    }
+}
+
 #[test]
 fn conformance_programs_run_under_wasi() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("wasi");

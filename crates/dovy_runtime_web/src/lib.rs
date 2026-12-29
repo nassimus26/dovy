@@ -34,8 +34,14 @@ mod blocks;
 mod brief;
 #[cfg(target_os = "wasi")]
 mod component;
+#[cfg(all(target_arch = "wasm32", feature = "crypto"))]
+#[path = "../../dovy_runtime/src/crypto.rs"]
+#[allow(dead_code)]
+mod crypto;
 mod fail;
 mod fiber;
+#[cfg(all(target_arch = "wasm32", feature = "crypto"))]
+mod fs;
 #[path = "../../dovy_runtime/src/half.rs"]
 mod half;
 mod heap;
@@ -1173,6 +1179,12 @@ pub extern "C" fn dovy_rt_fs(out: W, op: i64, a: W, b: W) {
             let mut bytes = [0u8; 8];
             host::random(&mut bytes);
             return number(out, u64::from_le_bytes(bytes) >> 1, false);
+        }
+        #[cfg(all(target_arch = "wasm32", feature = "crypto"))]
+        short if crypto::owns(short) => {
+            let done = fs::run(short, Str::at(a).bytes(), Str::at(b).bytes());
+            f.fs_status = done.status;
+            return new_str(out, done.len(), |to| to.copy_from_slice(done.bytes()));
         }
         #[cfg(target_os = "wasi")]
         short => match wasi::run(short, Str::at(a).bytes(), Str::at(b).bytes(), op / 1000 & 1 == 0) {

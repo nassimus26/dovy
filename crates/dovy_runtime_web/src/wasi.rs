@@ -120,7 +120,10 @@ pub fn exit(status: i32) -> ! {
 
 pub fn random(to: &mut [u8]) {
     // SAFETY: writes within `to`.
-    unsafe { random_get(to.as_mut_ptr(), to.len()) };
+    if unsafe { random_get(to.as_mut_ptr(), to.len()) } != 0 {
+        // Keys are made of them: never go on with none.
+        crate::fail::fail_plain(b"the system gives no random bytes");
+    }
 }
 
 /// Stop the whole program until the monotonic clock shows `at`.
@@ -786,7 +789,7 @@ extern "C" fn dovy_wasi_state(new: i32) -> i32 {
 /// Set where the functions left keep their locals: where it was.
 #[inline(never)]
 #[unsafe(no_mangle)]
-extern "C" fn dovy_wasi_frames(new: usize) -> usize {
+pub extern "C" fn dovy_wasi_frames(new: usize) -> usize {
     core::hint::black_box(new + 1)
 }
 
