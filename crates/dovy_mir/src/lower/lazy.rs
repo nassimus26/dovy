@@ -10,6 +10,10 @@ use super::closure::Slot;
 use super::rc::at;
 use super::*;
 
+/// What the name of a `lazy let` starts with, for the runtime, when its
+/// value may hold a task.
+const HOLDS_TASKS: u8 = 1;
+
 impl FnLower<'_, '_> {
     /// The body of the getter of a `lazy let` whose initializer is `init`.
     pub(super) fn lazy_getter(&mut self, init: hir::FuncId) {
@@ -41,10 +45,13 @@ impl FnLower<'_, '_> {
                 Operand::Copy(cell)
             }
         };
-        let mut text = name.into_bytes();
+        let ty = self.ret_ty;
+        // The end of the program releases first what may hold tasks, which
+        // read the others while they run: the name says it.
+        let mut text = if self.l.holds_task(ty) { vec![HOLDS_TASKS] } else { Vec::new() };
+        text.extend(name.into_bytes());
         text.push(0);
         let name = Operand::Const(Const::Data(self.l.program.add_data(text)));
-        let ty = self.ret_ty;
         let mty = self.l.mty(ty);
 
         let (compute, check, ready) = (self.new_block(), self.new_block(), self.new_block());

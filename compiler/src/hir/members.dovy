@@ -395,7 +395,12 @@ extend Collector {
                 continue
             }
             addMember(a.id, a.file, "__eq", "fun __eq(other: ${ownType(a.id)}): Bool = intrinsic()\n", false)
-            if not members[a.id].containsKey("hash") {
+            // One written by hand is what a key calls; `__hash` then stands
+            // for the fields `==` compares, where the object is a part of
+            // another value, as the generated one does for a value.
+            if members[a.id].containsKey("hash") {
+                addMember(a.id, a.file, "__hash", "fun __hash(): Int = intrinsic()\n", false)
+            } else {
                 addMember(a.id, a.file, "hash", "pub fun hash(): Int = intrinsic()\n", false)
             }
         }

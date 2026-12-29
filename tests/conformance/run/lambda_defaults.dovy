@@ -1,0 +1,64 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `{ ... }` without `->` is a lambda where a function type is written: the
+// default of a parameter, a field and a `lazy let` (chapter 3.6).
+
+class Steps(pub let first: (Int) -> Int = { it + 1 }) {
+    pub var second: (Int) -> Int = { it + 2 }
+    pub lazy let third: (Int) -> Int = { it + 3 }
+
+    pub fun run(f: (Int) -> Int = { it + 4 }): Int = f(0)
+
+    pub static fun both(f: (Int, Int) -> Int = { a, b -> a + b }, g: () -> Int = { 9 }): Int =
+        f(1, 2) + g()
+}
+
+trait Runs {
+    fun once(f: (Int) -> Int = { it + 6 }): Int = f(0)
+}
+
+class Plain() : Runs
+
+value Rule(pub test: (Int) -> Bool = { it > 0 })
+
+lazy let shared: shared (Int) -> Int = { it + 12 }
+
+fun apply(n: Int, f: (Int) -> Int = { it + 1 }): Int = f(n)
+
+fun near(n: Int, f: (Int) -> Int = { it + n }): Int = f(1)
+
+fun maybe(f: ((Int) -> Int)? = { it * 5 }): Int {
+    let g = f ?? return -1
+    return g(3)
+}
+
+fun act(f: () -> Unit = { print("act") }) {
+    f()
+}
+
+fun nothing(f: () -> Unit = {}) {
+    f()
+}
+
+fun counted(n: Int = {
+    let a = 3
+    a * 2
+}): Int = n
+
+fun mapped<T>(xs: List<T>, keep: (T) -> Bool = { true }): Int = xs.filter(keep).count
+
+fun main() {
+    let s = Steps()
+    let (first, second, third) = (s.first, s.second, s.third)
+    print("${first(0)} ${second(0)} ${third(0)} ${s.run()} ${Steps.both()}")
+    print(Plain().once())
+    let test = Rule().test
+    print("${test(1)} ${test(0)}")
+    let far = shared
+    print(far(0))
+    print("${apply(3)} ${apply(3) { it * 7 }} ${near(5)} ${maybe()} ${maybe(null)}")
+    act()
+    nothing()
+    print("${counted()} ${mapped(["a", "b"])}")
+}

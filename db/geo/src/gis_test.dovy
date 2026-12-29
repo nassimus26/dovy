@@ -131,6 +131,15 @@ test "text, bytes and GeoJSON, in and out" {
     for bad in ["POINT(1)", "LINESTRING(0 0)", "POLYGON((0 0,1 1,2 2))", "POLYGON((0 0,1 0,1 1,0 1))", "CIRCLE(0 0)", "POINT(1 2) x", "0101", "010700000001000000FFFFFFFFFF", "{\"type\":\"Point\"}"] {
         assert s.rows("select '$bad'::geometry").startsWith("XX000"), bad
     }
+    for (n, want) in [(30, false), (33, true), (50000, true)] {
+        var open = StringBuilder()
+        var shut = StringBuilder()
+        for _ in 0..<n {
+            open.append("GEOMETRYCOLLECTION(")
+            shut.append(")")
+        }
+        assert s.rows("select st_astext('${open.build()}POINT(1 1)${shut.build()}'::geometry)").startsWith("XX000") == want
+    }
     assert s.rows("select 'POINT Z (1 2 3)'::geometry").startsWith("0A000")
     assert s.rows("select 'POINT(1 2 3)'::geometry").startsWith("0A000")
     db.close()

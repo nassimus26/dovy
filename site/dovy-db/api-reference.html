@@ -97,6 +97,7 @@
 <li><a href="history.html">History</a></li>
 <li><a href="backup-and-restore.html">Backup and restore</a></li>
 <li><a href="security.html">Security: encryption at rest</a></li>
+<li><a href="user-rights.html">Users and their rights</a></li>
 <li><a href="replication.html">Replication and distribution</a></li>
 <li><a href="sharing-tables-between-services.html">Sharing a table between services</a></li>
 <li><a href="cross-database-replication.html">Replicating between databases</a></li>
@@ -159,7 +160,7 @@
 <h2 id="dovydbsql-dbsql-sql">dovydb_sql (db/sql): SQL</h2>
 <div class="table"><table>
 <tr><th>Declaration</th><th>What it does</th></tr>
-<tr><td><code>Session(db)</code></td><td>A SQL session over any <code>Store</code>: a <code>Database</code>, a <code>ReplicatedDatabase</code> or a <code>ClusterDatabase</code>. Its default isolation is <code>ReadCommitted</code>, as in PostgreSQL; <code>begin isolation level serializable</code> changes it for a block</td></tr>
+<tr><td><code>Session(db)</code></td><td>A SQL session over any <code>Store</code>: a <code>Database</code>, a <code>ReplicatedDatabase</code> or a <code>ClusterDatabase</code>.<details class="more"><summary>Read more</summary><ul><li>Its default isolation is <code>ReadCommitted</code>, as in PostgreSQL; <code>begin isolation level serializable</code> changes it for a block.</li><li><code>Session(db, role = "ana")</code> holds it to the rights of a role (<a href="user-rights.html">Users and their rights</a>)</li></ul></details></td></tr>
 <tr><td><code>s.execute(sql, params = [])</code></td><td>Runs one statement and returns a <code>ResultSet</code> (<code>columns</code>, <code>types</code>, <code>rows</code>, <code>tag</code>) or a <code>SqlError</code> with its SQLSTATE (<a href="sql-reference.html">SQL reference</a>)</td></tr>
 <tr><td><code>s.live(sql, params)</code></td><td>A live query: its result, then each change as <code>Added</code>, <code>Changed</code> or <code>Removed</code> (<a href="reactive.html">Reactive API</a>)</td></tr>
 <tr><td><code>s.liveAggregate(sql, params)</code></td><td>A live grouped aggregate</td></tr>

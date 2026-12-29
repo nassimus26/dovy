@@ -195,7 +195,7 @@ extend BodyCk {
 
     // `Ptr<T>` reads and writes only what has the same layout in C and in
     // Dovy (chapter 25.8).
-    internal fun checkPtrElem(f: Int, targs: List<Type>, at: Int) {
+    internal fun checkPtrElem(f: Int, targs: List<Type>, at: Int, end: Int) {
         let def = program.funcs[f]
         if (def.kind != FuncKind.Method and def.kind != FuncKind.MutMethod) or def.owner != self.preludeAdt("Ptr") {
             return
@@ -221,7 +221,7 @@ extend BodyCk {
             }
         }
         let shown = self.show(t)
-        self.error(at, "a `Ptr<$shown>` cannot be read or written: ${articled(shown)} has no C layout", help = "point to numbers, `Bool`, `Char`, other pointers or `@Layout(C)` values")
+        self.error(at, "a `Ptr<$shown>` cannot be read or written: ${articled(shown)} has no C layout", end, help = "point to numbers, `Bool`, `Char`, other pointers or `@Layout(C)` values")
     }
 }
 
@@ -302,7 +302,7 @@ extend BodyCk {
 
     // Whether the value `e` can be one of C's variable arguments: a number,
     // a `Bool`, a pointer or a `@Layout(C)` enum.
-    internal fun cVararg(e: Int, at: Int): Bool {
+    internal fun cVararg(e: Int, at: Int, end: Int): Bool {
         let t = self.ty(e)
         if t.kind == TypeKind.Error {
             return false
@@ -320,7 +320,7 @@ extend BodyCk {
         if not ok {
             let sadt = self.types.adtOf(t)
             let help = if t == STR then "pass `text.toC()`, a `c.Str`, for a `%s`" else if sadt >= 0 and self.ck.cx.layoutC(sadt) and self.program.adts[sadt].kind == AdtKind.Value then "pass its address, `Ptr<T>`, or its fields one by one" else "C's variable arguments are numbers, `Bool`, pointers, `c.Str` and `@Layout(C)` enums"
-            self.error(at, "a value of the type `${self.show(t)}` cannot be one of C's variable arguments", help = help)
+            self.error(at, "a value of the type `${self.show(t)}` cannot be one of C's variable arguments", end, help = help)
         }
         return ok
     }

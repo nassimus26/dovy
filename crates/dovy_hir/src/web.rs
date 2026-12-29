@@ -108,7 +108,8 @@ fn controller(cx: &mut Cx, id: AdtId, file: usize, at: TextRange) -> Result<(), 
         } else {
             None
         };
-        let text = match route(cx, &web, &name, f, &pattern, file, guard.as_ref(), &checks)? {
+        let asks = crate::web_clauses::add(cx, id, file, at, &name, f);
+        let text = match route(cx, &web, &name, f, &pattern, file, guard.as_ref(), (&checks, asks))? {
             Ok(text) => text,
             Err((range, message)) => {
                 cx.error(file, range, message, None);
@@ -394,7 +395,7 @@ fn route(
     pattern: &str,
     file: usize,
     guard: Option<&crate::security::Guard>,
-    checks: &[Ty],
+    (checks, asks): (&[Ty], Option<(String, String)>),
 ) -> Result<Result<String, (TextRange, String)>, String> {
     if let Some(e) = unproduced(cx, f) {
         return Ok(Err(e));
@@ -474,7 +475,8 @@ fn route(
             args[*i] = format!("__given.{}", def.params[*i].name);
         }
     }
-    let call = format!("{name}({})", args.join(", "));
+    let called = asks.as_ref().map_or(name, |(_, through)| through);
+    let call = format!("{called}({})", args.join(", "));
     let shown = cx.hir.show(cx.hir.result_of(def.ret).map_or(def.ret, |(ok, _)| ok));
     let produced = produced(cx, f);
     // The result `x`, in the format of `@Produces` or the one asked for.
@@ -499,6 +501,13 @@ fn route(
     let broken = signed.as_ref().map(|(call, _)| call.as_str());
     let mut checked: Vec<String> = given.iter().map(|g| g.line(web, &read, broken)).collect();
     checked.extend(signed.map(|s| s.1));
+    // Then its `requires`, which count on both.
+    if let Some((asks, _)) = &asks {
+        checked.push(format!(
+            "    let __asked = {asks}({})\n    if __asked.count > 0 {{\n        return {web}.invalid(__asked, request)\n    }}",
+            args.join(", ")
+        ));
+    }
     // Then what the `Check` components say of the body.
     for (i, p) in def.params.iter().enumerate() {
         if cx.hir.has_builtin(Annotated::Param(f, i), "Body")

@@ -1,0 +1,26 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A `pub lazy let` of a `shared class` (chapters 4.1 and 11.6): read from
+// anywhere, and computed once, under the lock of the object.
+shared class Index(words: List<String>) {
+    var computed: Int = 0
+
+    pub lazy let longest: Int = measure()
+
+    fun measure(): Int {
+        computed += 1
+        return words.map({ it.byteCount }).max() ?? 0
+    }
+
+    pub get times: Int = computed
+}
+
+fun main() {
+    let index = Index(["pear", "apricot", "fig"])
+    let a = async { index.longest }
+    let b = async { index.longest }
+    print(await a + await b)
+    print(index.longest)
+    print(index.times)
+}

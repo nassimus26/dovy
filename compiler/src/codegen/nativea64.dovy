@@ -388,7 +388,7 @@ fun entryPointsA64(program: Program, out: A64Output): List<(Int, Int)> {
     start = asm.size
     asm.enter()
     asm.leaSymbol(X2, ENTRY_SYMBOL, 0)
-    asm.call(if closed then "dovy_rt_main_closed" else "dovy_rt_main")
+    asm.call(runtimeMain(program, closed))
     asm.leave()
     out.functions.add(DefinedFunction("main", start, asm.size - start, true, false))
     if out.win {

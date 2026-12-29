@@ -1,0 +1,104 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Without a capacity each `send` waits for a `receive` (11.7): one that a
+// `timeout` or a cancellation stops has sent nothing, so a sender that
+// tries again sends once. A `receive`, a loop or a `select` that is stopped
+// takes nothing either.
+
+fun main() {
+    timedOut()
+    cancelled()
+    nextSender()
+    stoppedReceivers()
+    closedMeanwhile()
+    everyOne()
+}
+
+fun timedOut() {
+    let jobs = Channel<String>()
+    let sent = timeout(5ms) {
+        jobs.send("pay")
+        true
+    }
+    print("sent: ${sent ?? false}, waiting: ${jobs.tryReceive()}")
+    let again = async { jobs.send("pay") }
+    print(jobs.receive())
+    print(timeout(20ms) { jobs.receive() })
+    await again
+}
+
+fun cancelled() {
+    let jobs = Channel<Int>()
+    let task = async { jobs.send(1) }
+    sleep(5ms)
+    task.cancel()
+    print(catchFailure { await task }.ok() == null)
+    print(jobs.tryReceive())
+}
+
+// Another `send` waits behind the one that is stopped, and goes on.
+fun nextSender() {
+    let jobs = Channel<Int>()
+    let first = async { timeout(10ms) { jobs.send(1) } }
+    sleep(3ms)
+    let second = async { jobs.send(2) }
+    await first
+    print(jobs.receive())
+    await second
+}
+
+fun stoppedReceivers() {
+    let jobs = Channel<Int>()
+    print(timeout(3ms) { jobs.receive() })
+    print(timeout(3ms) {
+        for job in jobs {
+            print("a job $job")
+        }
+        1
+    })
+    print(timeout(3ms) {
+        select {
+            job from jobs -> job
+        }
+    })
+    let sender = async { jobs.send(3) }
+    print(jobs.receive())
+    await sender
+}
+
+// An item that waits when the channel closes can still be received.
+fun closedMeanwhile() {
+    let jobs = Channel<Int>()
+    let sender = async { jobs.send(4) }
+    sleep(3ms)
+    jobs.close()
+    await sender
+    print("${jobs.receive()} ${jobs.receive()}")
+}
+
+// Limits of time that end as the item is taken: what a sender was told is
+// what the receiver has.
+fun everyOne() {
+    let jobs = Channel<Int>()
+    let receiver = async {
+        var n = 0
+        for _ in jobs {
+            n += 1
+        }
+        n
+    }
+    var told = 0
+    for i in 0..<2000 {
+        let sent = timeout(Duration(i * 20)) {
+            jobs.send(i)
+            true
+        }
+        if sent ?? false {
+            told += 1
+        }
+    }
+    jobs.close()
+    let got = await receiver
+    print(if got == told then "told as received" else "told $told, received $got")
+}

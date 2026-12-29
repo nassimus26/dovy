@@ -71,6 +71,12 @@ pub(crate) struct Reflect {
 }
 
 impl Reflect {
+    /// The function written that `f` runs in a transaction (24.6), whose
+    /// annotations it has; `f` itself for any other.
+    pub fn written(&self, f: FuncId) -> FuncId {
+        self.carried.iter().find(|(made, _)| *made == f).map_or(f, |(_, body)| *body)
+    }
+
     pub fn is_expansion(&self, f: FuncId) -> bool {
         self.expansions.contains_key(&f)
     }

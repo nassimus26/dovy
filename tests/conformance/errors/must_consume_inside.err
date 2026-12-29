@@ -1,0 +1,92 @@
+error: `t` holds a `Tx`, which is `@MustConsume`, and reaches the end of its block without being consumed
+  --> must_consume_inside.dovy:32:17
+   |
+32 |         let t = Tx("each")
+   |                 ^^^^^^^^^^
+   |
+help: call `commit` on every path, or hand it on
+error: `t` holds a `Tx`, which is `@MustConsume`, and reaches the end of its block without being consumed
+  --> must_consume_inside.dovy:36:17
+   |
+36 |         let t = Tx("task")
+   |                 ^^^^^^^^^^
+   |
+help: call `commit` on every path, or hand it on
+error: `t` holds a `Tx`, which is `@MustConsume`, and is left by `return` without being consumed
+  --> must_consume_inside.dovy:42:17
+   |
+42 |         let t = Tx("kept")
+   |                 ^^^^^^^^^^
+   |
+help: call `commit` on every path, or hand it on
+error: this `Tx` is `@MustConsume`, and is dropped here without being consumed
+  --> must_consume_inside.dovy:50:24
+   |
+50 |     [1].forEach { _ -> Tx("dropped") }
+   |                        ^^^^^^^^^^^^^
+   |
+help: keep it in a local and call `commit`
+error: `t` holds a `Tx`, which is `@MustConsume`, and reaches the end of its block without being consumed
+  --> must_consume_inside.dovy:52:17
+   |
+52 |         let t = Tx("local")
+   |                 ^^^^^^^^^^^
+   |
+help: call `commit` on every path, or hand it on
+error: `t` holds a `Tx`, which is `@MustConsume`, and reaches the end of its block without being consumed
+  --> must_consume_inside.dovy:59:11
+   |
+59 |     match begin("made") {
+   |           ^^^^^^^^^^^^^
+   |
+help: call `commit` on every path, or hand it on
+error: `t` holds a `Tx`, which is `@MustConsume`, and reaches the end of its block without being consumed
+  --> must_consume_inside.dovy:64:11
+   |
+64 |     match made {
+   |           ^^^^
+   |
+help: call `commit` on every path, or hand it on
+error: `t` holds a `Tx`, which is `@MustConsume`, and leaves its loop's turn by `continue` without being consumed
+  --> must_consume_inside.dovy:69:14
+   |
+69 |     for t in several() {
+   |              ^^^^^^^^^
+   |
+help: call `commit` on every path, or hand it on
+error: `t` holds a `Tx`, which is `@MustConsume`, and is assigned again without being consumed
+  --> must_consume_inside.dovy:81:13
+   |
+81 |         t = Tx("turn $i")
+   |             ^^^^^^^^^^^^^
+   |
+help: call `commit` on every path, or hand it on
+error: `u` holds a `Tx`, which is `@MustConsume`, and is assigned again without being consumed
+  --> must_consume_inside.dovy:87:13
+   |
+87 |         u = Tx("again $i")
+   |             ^^^^^^^^^^^^^^
+   |
+help: call `commit` on every path, or hand it on
+error: `v` holds a `Tx`, which is `@MustConsume`, and leaves its loop by `break` without being consumed
+  --> must_consume_inside.dovy:94:17
+   |
+94 |         let v = Tx("outer")
+   |                 ^^^^^^^^^^^
+   |
+help: call `commit` on every path, or hand it on
+error: this `Tx` is `@MustConsume`, and is dropped here without being consumed
+   --> must_consume_inside.dovy:105:5
+    |
+105 |     Tx("statement").put(1)
+    |     ^^^^^^^^^^^^^^^
+    |
+help: keep it in a local and call `commit`
+error: this `Tx` is `@MustConsume`, and is dropped here without being consumed
+   --> must_consume_inside.dovy:106:11
+    |
+106 |     print(Tx("field").name)
+    |           ^^^^^^^^^^^
+    |
+help: keep it in a local and call `commit`
+error: could not compile `must_consume_inside`: 13 errors

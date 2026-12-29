@@ -3,6 +3,7 @@
 
 //! `match` and patterns (chapter 8.2).
 
+use super::paths::{names_of, path_names};
 use super::*;
 use crate::conds::{LEAST, MOST};
 use crate::{Arm, Pat, PatId, PatKind};
@@ -325,6 +326,7 @@ impl BodyCk<'_> {
                 // only when it is not null.
                 BIND_PAT if token(node, IS_KW).is_some() || self.names_type(node, inner) => true,
                 TYPE_PAT => true,
+                PATH_PAT if matches!(self.path_item(&path_names(node)), Some(Item::Adt(_))) => true,
                 BIND_PAT => !self.names_variant(node, inner),
                 // `(p)` only groups: `p` decides.
                 TUPLE_PAT => {
@@ -417,66 +419,8 @@ impl BodyCk<'_> {
                         }
                     }
                     _ => {
-                        match self.cx.lookup(self.file, &name) {
-                            Some(Item::Const(f)) => {
-                                if let Some(lit) = self.const_pattern(f, &name, ty, nrange) {
-                                    return self.alloc_pat(PatKind::Lit(lit), ty, range);
-                                }
-                            }
-                            Some(Item::Adt(id)) => {
-                                let to = self.named_type(id, nrange);
-                                if to != Ty::Error && self.testable(ty, to, nrange) {
-                                    return self.alloc_pat(PatKind::Type { target: to, bind: None }, ty, range);
-                                }
-                            }
-                            None if let Some(to) = Ty::primitive(&name) => {
-                                if self.testable(ty, to, nrange) {
-                                    return self.alloc_pat(PatKind::Type { target: to, bind: None }, ty, range);
-                                }
-                            }
-                            Some(Item::Alias(id))
-                                if {
-                                    self.cx.alias_type(id);
-                                    self.cx.aliases[id].cond.is_some()
-                                } =>
-                            {
-                                if !self.cx.aliases[id].generics.is_empty() {
-                                    self.error_help(
-                                        nrange,
-                                        format!("`{name}` takes type arguments, so the test names them"),
-                                        format!("in a `match` arm: `is {name}<...>`"),
-                                    );
-                                    return self.alloc_pat(PatKind::Wild, ty, range);
-                                }
-                                let to = self.cx.alias_type(id);
-                                if let Some(c) = self.cx.aliases[id].cond {
-                                    let kind = match self.condition_pattern((ty, to, c), nrange) {
-                                        Some(kind) => Some(kind),
-                                        None => self.arm_condition((ty, to, c), None, nrange),
-                                    };
-                                    if let Some(kind) = kind {
-                                        return self.alloc_pat(kind, ty, range);
-                                    }
-                                }
-                                self.error_help(
-                                    nrange,
-                                    format!("`{name}` has a condition, which is not checked here yet"),
-                                    crate::conds::UNCHECKED,
-                                )
-                            }
-                            Some(Item::Trait(_)) => self.error_help(
-                                nrange,
-                                format!("`{name}` is a trait: a value is tested for a type, not for a trait"),
-                                "test for the types that implement it",
-                            ),
-                            _ if ty == Ty::Error => {}
-                            _ => self.error_help(
-                                nrange,
-                                format!("`{name}` is not a variant, constant or type of `{}`", self.show(ty)),
-                                "a name that binds the value starts with a lowercase letter",
-                            ),
-                        }
-                        PatKind::Wild
+                        let found = self.cx.lookup(self.file, &name);
+                        return self.item_pattern(found, &name, ty, (nrange, range));
                     }
                 }
             }
@@ -542,6 +486,11 @@ impl BodyCk<'_> {
                     _ => PatKind::Wild,
                 }
             }
+            PATH_PAT if let Some(item) = self.path_item(&path_names(node)) => {
+                let segs = path_names(node);
+                self.path_seen(&segs);
+                return self.item_pattern(Some(item), &names_of(&segs), ty, (range, range));
+            }
             PATH_PAT | CTOR_PAT => return self.ctor_pattern(node, ty, binds),
             TUPLE_PAT => {
                 let inner: Vec<SyntaxNode> = node.children().filter(|n| is_pattern(n.kind())).collect();
@@ -601,7 +550,7 @@ impl BodyCk<'_> {
     }
 
     /// `Port ->` in a `match` of an integer: the ranges of its condition.
-    fn condition_pattern(&mut self, (ty, to, c): (Ty, Ty, u32), range: TextRange) -> Option<PatKind> {
+    pub(super) fn condition_pattern(&mut self, (ty, to, c): (Ty, Ty, u32), range: TextRange) -> Option<PatKind> {
         let cond = self.cx.hir.conds[c as usize].clone();
         let Ty::Int(t) = to else { return None };
         if !cond.opaque.is_empty() || !cond.sums.is_empty() {
@@ -818,11 +767,7 @@ impl BodyCk<'_> {
     /// `Circle(r)`, `Shape.Empty`, `Point(0, y)`.
     fn ctor_pattern(&mut self, node: &SyntaxNode, ty: Ty, binds: &mut Binds) -> PatId {
         let range = node.text_range();
-        let segs: Vec<(String, TextRange)> = child(node, PATH)
-            .map(|p| {
-                p.children().filter(|n| n.kind() == NAME_REF).map(|n| (n.text().to_string(), n.text_range())).collect()
-            })
-            .unwrap_or_default();
+        let segs = path_names(node);
         let field_nodes: Vec<SyntaxNode> = node.children().filter(|n| n.kind() == FIELD_PAT).collect();
         let target = self.resolve_ctor(&segs, ty);
         let Some((adt, variant)) = target else {
@@ -936,6 +881,9 @@ impl BodyCk<'_> {
     /// What `segs` names in a pattern matching a `ty`: a variant, or (with
     /// `None`) the value type itself.
     fn resolve_ctor(&mut self, segs: &[(String, TextRange)], ty: Ty) -> Option<(AdtId, Option<usize>)> {
+        if let Some(item) = self.path_item(segs) {
+            return self.path_taken_apart(item, segs, ty);
+        }
         match segs {
             [(name, range)] => {
                 if let Some(adt) = self.enum_of(ty)
@@ -989,6 +937,13 @@ impl BodyCk<'_> {
                 let (tname, trange) = &segs[segs.len() - 2];
                 self.variant_of(ty, id, (tname, orange.cover(*trange)), (vname, *vrange))
             }
+            [(pname, _), (tname, trange)]
+                if self.cx.lookup_scoped(self.file, pname, self.self_adt).is_none()
+                    && let Some(pkg) = self.cx.pkgs.alias(self.file, pname) =>
+            {
+                self.cx.qualified_item(self.file, pkg, tname, *trange);
+                None
+            }
             [(tname, trange), (vname, vrange)] => {
                 let Some(Item::Adt(id)) = self.cx.lookup_scoped(self.file, tname, self.self_adt) else {
                     self.error(*trange, format!("cannot find the type `{tname}`"));
@@ -997,9 +952,14 @@ impl BodyCk<'_> {
                 self.variant_of(ty, id, (tname, *trange), (vname, *vrange))
             }
             [] => None,
-            [.., (_, last)] => {
-                self.not_yet(*last, "a path to a type in another module");
-                None
+            [outer @ .., (vname, vrange)] => {
+                let Some(Item::Adt(id)) = self.path_item(outer) else {
+                    self.not_yet(*vrange, "a path to a type in another module");
+                    return None;
+                };
+                self.path_seen(outer);
+                let tname = names_of(outer);
+                self.variant_of(ty, id, (&tname, outer[0].1.cover(outer[outer.len() - 1].1)), (vname, *vrange))
             }
         }
     }
@@ -1028,7 +988,7 @@ impl BodyCk<'_> {
         Some((id, Some(v)))
     }
 
-    fn pattern_mismatch(&mut self, ty: Ty, found: AdtId, range: TextRange) {
+    pub(super) fn pattern_mismatch(&mut self, ty: Ty, found: AdtId, range: TextRange) {
         if ty != Ty::Error {
             let (g, w) = (self.show(Ty::Adt(found)), self.show(ty));
             self.error(range, format!("this pattern is {}, but the value matched is {}", a(g.as_str()), a(w.as_str())));

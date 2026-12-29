@@ -1,0 +1,158 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The words of `create role`, `grant`, `revoke` and `owner to`, as
+// PostgreSQL writes them (db/docs/user-rights.md). What they do is in
+// rights.dovy.
+
+// `alter table name owner to role`, from `owner`.
+internal fun ownerTo(p: Parser, name: String): Result<Statement, SqlError> {
+    p.expectWord("owner")?
+    p.expectWord("to")?
+    return Ok(Statement.AlterOwner(name, p.name()?))
+}
+
+// `[with] option ...` of `create role` and `alter role`.
+internal fun roleOptions(p: Parser, creating: Bool): Result<RoleOptions, SqlError> {
+    var o = RoleOptions()
+    _ = p.eatWord("with")
+    while true {
+        let word = match p.peek() {
+            Tok.Word(w) -> w
+            else        -> break
+        }
+        _ = p.next()
+        match word {
+            "superuser" | "nosuperuser" -> {
+                o = o.copy(superuser = word == "superuser")
+            }
+            "login" | "nologin" -> {
+                o = o.copy(login = word == "login")
+            }
+            "replication" | "noreplication" -> {
+                o = o.copy(replication = word == "replication")
+            }
+            // How every role is.
+            "inherit" | "nocreaterole" | "nocreatedb" | "nobypassrls" -> {}
+            "encrypted" -> {
+                if not p.isWord("password") {
+                    p.expectWord("password")?
+                }
+            }
+            "password" -> match p.next() {
+                Tok.Str(s) -> {
+                    if s == "" {
+                        return Err(SqlError("a password has at least one character", "22023"))
+                    }
+                    o = o.copy(password = s)
+                }
+                Tok.Word("null") -> {
+                    o = o.copy(password = "")
+                }
+                other -> return Err(SqlError("syntax error: expected the password, in quotes, or NULL at ${describe(other)}"))
+            }
+            "in" -> {
+                if not creating {
+                    return Err(SqlError("syntax error: use GRANT to add a role to a group"))
+                }
+                if not p.eatWord("group") {
+                    p.expectWord("role")?
+                }
+                o = o.copy(groups = roleList(p)?)
+            }
+            "createrole" | "createdb" | "noinherit" | "bypassrls" | "valid" | "connection" | "set" | "rename" ->
+                return Err(SqlError("${word.upper()} is not supported for a role", "0A000"))
+            else -> return Err(SqlError("syntax error: unknown option of a role: `$word`"))
+        }
+    }
+    return Ok(o)
+}
+
+// What follows `grant` or `revoke`: rights on objects, or groups.
+internal fun grantRights(p: Parser, grant: Bool): Result<Statement, SqlError> {
+    if not grant and wordAt(p.toks, p.at + 1) == "option" {
+        return Err(noGrantOption())
+    }
+    var words = List<String>()
+    while true {
+        let w = p.name()?
+        if w == "all" {
+            _ = p.eatWord("privileges")
+        }
+        if p.isSym("(") {
+            return Err(SqlError("rights on single columns are not supported: grant select on a view of the columns", "0A000"))
+        }
+        words.add(w)
+        if not p.eatSym(",") {
+            break
+        }
+    }
+    let to = if grant { "to" } else { "from" }
+    if p.eatWord(to) {
+        let roles = roleList(p)?
+        grantEnd(p)?
+        return Ok(Statement.GrantRole(grant, words, roles))
+    }
+    p.expectWord("on")?
+    var kind = "table"
+    var objects = List<String>()
+    if p.eatWord("all") {
+        let what = p.name()?
+        if what != "tables" and what != "sequences" and what != "queues" and what != "counters" {
+            return Err(SqlError("syntax error: expected TABLES, SEQUENCES, QUEUES or COUNTERS at `$what`"))
+        }
+        kind = "all $what"
+        if p.eatWord("in") {
+            p.expectWord("schema")?
+            let schema = p.name()?
+            if schema != "public" {
+                return Err(SqlError("schema \"$schema\" does not exist", "3F000"))
+            }
+        }
+    } else {
+        // A table can be called `queue`: the word is a kind only before a
+        // name.
+        let next = match p.peekAt(1) {
+            Tok.Word(w) -> w != to
+            Tok.Quoted(_) | Tok.Str(_) -> true
+            else -> false
+        }
+        if next {
+            for k in ["table", "sequence", "queue", "counter", "schema", "database"] {
+                if p.eatWord(k) {
+                    kind = k
+                    break
+                }
+            }
+        }
+        while true {
+            objects.add(match p.peek() {
+                Tok.Str(s) -> if kind == "queue" or kind == "counter" {
+                    _ = p.next()
+                    s
+                } else {
+                    p.name()?
+                }
+                else -> p.name()?
+            })
+            if not p.eatSym(",") {
+                break
+            }
+        }
+    }
+    p.expectWord(to)?
+    let roles = roleList(p)?
+    grantEnd(p)?
+    return Ok(Statement.Grant(grant, words, kind, objects, roles))
+}
+
+internal fun grantEnd(p: Parser): Result<Unit, SqlError> {
+    if p.eatWord("with") {
+        return Err(noGrantOption())
+    }
+    _ = p.eatWord("cascade") or p.eatWord("restrict")
+    return Ok(Unit)
+}
+
+internal fun noGrantOption(): SqlError =
+    SqlError("the GRANT and ADMIN options are not supported: the owner of an object and superusers grant its rights", "0A000")

@@ -204,7 +204,7 @@
 <tr><td><code>Channel&lt;T&gt;(capacity = n)</code></td><td>A bounded channel of <code>n</code> slots; <code>Channel&lt;T&gt;()</code> is a rendezvous</td></tr>
 <tr><td><code>send(x)</code></td><td>Parks while the channel is full; fails with "send on a closed channel" after <code>close()</code></td></tr>
 <tr><td><code>receive()</code></td><td><code>T?</code></td><td>Parks while the channel is empty; <code>null</code> once it is closed and drained</td></tr>
-<tr><td><code>trySend(x)</code></td><td><code>Bool</code></td><td><code>true</code> if the item went in, <code>false</code> if full or closed; never parks</td></tr>
+<tr><td><code>trySend(x)</code></td><td><code>Bool</code></td><td><code>true</code> if the item went in, <code>false</code> if full or closed; never parks. A channel without capacity has no room to put it in, so it is always <code>false</code> there</td></tr>
 <tr><td><code>tryReceive()</code></td><td><code>T?</code></td><td>An item if one is waiting, else <code>null</code>; never parks</td></tr>
 <tr><td><code>close()</code></td><td>No more sends; items already in the channel can still be received; parked receivers wake up</td></tr>
 </table></div>

@@ -9,8 +9,9 @@
 import dovydb.{Database}
 import fs
 import cluster
-import cluster.{Cluster, ClusterConfig, Node}
-import cluster.consensus.{RaftPeer, RaftConfig}
+import cluster.{Cluster, ClusterConfig, Node, MemberChange}
+import cluster.consensus.{RaftPeer, RaftConfig, Committed}
+import encoding.binary
 import kafka.{Producer, Consumer, Admin, Outgoing, KafkaError}
 
 internal fun soon(ready: () -> Bool, tries: Int = 600): Bool {
@@ -619,4 +620,301 @@ test "partitions that stop getting writes are snapshotted once the node is past 
     for i in 0..<3 {
         stopNode(r, i)
     }
+}
+
+// A topic of one partition kept by `replicas` nodes, whose snapshots list
+// their batches instead of carrying them, with 300 records in it.
+internal fun largeTopic(r: Ring, topic: String, replicas: Int) {
+    let admin = mustOk(Admin.open(base(r)))
+    mustOk(admin.createTopic(topic, 1, replication = replicas))
+    admin.close()
+    assert soon({ r.servers.any({ it.leads(topic, 0) }) })
+    var settings = base(r)
+    settings["linger.ms"] = "0"
+    settings["batch.num.messages"] = "25"
+    let producer = mustOk(Producer.open(settings))
+    var out = List<Outgoing>()
+    for i in 0..<300 {
+        out.add(Outgoing(topic, "rec $i".bytes(), partition = 0))
+    }
+    assert mustOk(producer.sendAll(out)).count == 300
+    producer.close()
+}
+
+// Snapshots list their batches, and nothing else moves meanwhile.
+internal fun largeOptions(): StreamOptions = StreamOptions(retentionCheck = 1h, cleanerBackoff = 1h, snapshotEvery = 5, snapshotMaxBytes = 0, reassignAfter = 600s)
+
+// How the node `i` answers others' requests for batches: after a while, as
+// for a large partition, or not at all while `open` is false.
+internal shared class Tap() {
+    var on = true
+    internal get open: Bool = on
+    internal fun set(v: Bool) {
+        on = v
+    }
+}
+
+internal fun tapped(r: Ring, i: Int, slow: Duration = 0s): Tap {
+    let tap = Tap()
+    let source = r.servers[i].broker
+    r.nodes[i].handle("stream.batches") { q ->
+        sleep(slow)
+        if tap.open { Ok(serveBatches(source, q.payload)) } else { Err("not now") }
+    }
+    return tap
+}
+
+internal fun addTo(r: Ring, topic: String, count: Int) {
+    let producer = mustOk(Producer.open(base(r)))
+    var out = List<Outgoing>()
+    for i in 0..<count {
+        out.add(Outgoing(topic, "more $i".bytes(), partition = 0))
+    }
+    assert mustOk(producer.sendAll(out)).count == count
+    producer.close()
+}
+
+internal fun stopAll(r: Ring) {
+    for i in 0..<r.servers.count {
+        stopNode(r, i)
+    }
+}
+
+test "the only copy of a partition stays until the new one holds every record" {
+    let r = ring("only", options = largeOptions())
+    largeTopic(r, "single", 1)
+    let from = r.servers[0].replicas("single", 0)[0]
+    let to = from % 3 + 1
+    _ = tapped(r, from - 1, 2s)
+    assert r.servers[from - 1].moveReplica("single", 0, from, to).ok() == true
+    assert r.servers[to - 1].logEnd("single", 0) == 300
+    assert soon({ r.servers.all({ it.replicas("single", 0) == [to] }) })
+    assert consumeAll(r, "after-move", "single", 300) == 300
+    stopAll(r)
+}
+
+test "a node that joins takes the only copy of a large partition whole" {
+    let r0 = ring("only-join", options = largeOptions())
+    let names = ["first", "second", "third", "fourth"]
+    for n in names {
+        largeTopic(r0, n, 1)
+    }
+    for i in 0..<3 {
+        _ = tapped(r0, i, 2s)
+    }
+    let r = grow(r0, "only-join", largeOptions())
+    // Four copies over four nodes.
+    assert soon({
+        var held = Set<Int>()
+        for n in names {
+            for x in r.servers[0].replicas(n, 0) {
+                held.add(x)
+            }
+        }
+        held.count == 4 and names.all({ r.servers[0].replicas(it, 0).count == 1 })
+    }, tries = 4000)
+    for n in names {
+        assert consumeAll(r, "after-$n", n, 300) == 300
+    }
+    stopAll(r)
+}
+
+test "two quick moves of both copies of a partition lose nothing" {
+    let r = grow(ring("both", options = largeOptions()), "both", largeOptions())
+    largeTopic(r, "pair", 2)
+    let held = r.servers[0].replicas("pair", 0)
+    let free = [1, 2, 3, 4].filter { not held.contains(it) }
+    for i in held {
+        _ = tapped(r, i - 1, 2s)
+    }
+    // Refused while a new leader is not known here yet.
+    assert soon({ r.servers[0].moveReplica("pair", 0, held[0], free[0]).ok() != null })
+    // Refused while a new leader is not known here yet.
+    assert soon({ r.servers[0].moveReplica("pair", 0, held[1], free[1]).ok() != null })
+    for i in free {
+        assert soon({ r.servers[i - 1].logEnd("pair", 0) == 300 }, tries = 2400)
+        assert r.servers[i - 1].localStart("pair", 0) == 0
+    }
+    assert consumeAll(r, "after-both", "pair", 300) == 300
+    stopAll(r)
+}
+
+test "a copy that stays unfinished keeps the old one, and holds up nothing else" {
+    let r = ring("stuck", options = largeOptions())
+    largeTopic(r, "stuck", 1)
+    let from = r.servers[0].replicas("stuck", 0)[0]
+    let to = from % 3 + 1
+    let tap = tapped(r, from - 1)
+    tap.set(false)
+    let refused = match r.servers[from - 1].moveReplica("stuck", 0, from, to, limit = 2s) {
+        Ok(_) -> fail("the move ended without its records")
+        Err(e) -> e.detail
+    }
+    assert refused.contains("still copying") and refused.contains("node $to")
+    assert r.servers[from - 1].replicas("stuck", 0) == [from, to]
+    // The partition is written and read, and the node that waits takes
+    // part in other partitions.
+    addTo(r, "stuck", 20)
+    assert consumeAll(r, "while-stuck", "stuck", 320) == 320
+    largeTopic(r, "other", 3)
+    assert soon({ r.servers[to - 1].logEnd("other", 0) == 300 })
+    assert r.servers[to - 1].logEnd("stuck", 0) == 0
+    // Once the batches come, the move ends by itself.
+    tap.set(true)
+    assert soon({ r.servers.all({ it.replicas("stuck", 0) == [to] }) }, tries = 2400)
+    assert r.servers[to - 1].logEnd("stuck", 0) == 320
+    assert consumeAll(r, "after-stuck", "stuck", 320) == 320
+    stopAll(r)
+}
+
+test "a node stopped in the middle of a copy finishes it when it is back" {
+    let r = ring("cut", options = largeOptions())
+    largeTopic(r, "cut", 1)
+    let from = r.servers[0].replicas("cut", 0)[0]
+    let to = from % 3 + 1
+    let tap = tapped(r, from - 1)
+    tap.set(false)
+    assert r.servers[from - 1].moveReplica("cut", 0, from, to, limit = 1s).ok() == null
+    // The new node stops: the old copy is there, and only reads on.
+    let dir = (r.servers[to - 1].broker.link() ?? fail("a cluster")).raftDir
+    r.servers[to - 1].close()
+    sleep(500ms)
+    var peers = List<RaftPeer>()
+    for i in 0..<3 {
+        peers.add(RaftPeer(i + 1, r.nodes[i].node))
+    }
+    let back = match StreamServer.startCluster(r.dbs[to - 1], r.nodes[to - 1], to, peers, dir.dropLast(5), largeOptions(), config = RaftConfig(seed = to)) {
+        Ok(s) -> s
+        Err(e) -> fail(e.detail)
+    }
+    sleep(500ms)
+    assert back.logEnd("cut", 0) == 0
+    tap.set(true)
+    assert soon({ back.logEnd("cut", 0) == 300 }, tries = 2400)
+    var servers = r.servers
+    servers[to - 1] = back
+    let r2 = Ring(r.nodes, r.dbs, servers)
+    assert soon({ r2.servers.all({ it.replicas("cut", 0) == [to] }) }, tries = 2400)
+    assert consumeAll(r2, "after-cut", "cut", 300) == 300
+    stopAll(r2)
+}
+
+test "a node lost in the middle of a copy leaves the old one serving" {
+    let r = ring("lost-copy", options = largeOptions())
+    largeTopic(r, "kept", 1)
+    let from = r.servers[0].replicas("kept", 0)[0]
+    let to = from % 3 + 1
+    let tap = tapped(r, from - 1)
+    tap.set(false)
+    assert r.servers[from - 1].moveReplica("kept", 0, from, to, limit = 1s).ok() == null
+    let p = r.servers[from - 1].broker.topics.get("kept")?.partitions?.first ?? fail("the partition")
+    assert p.logEnd == 300 and p.localStart == 0
+    // Two voters, one lost: nothing is written until it is back or taken
+    // out, but no record goes.
+    stopNode(r, to - 1)
+    sleep(6s)
+    assert p.logEnd == 300 and p.localStart == 0
+    assert r.servers[from - 1].replicas("kept", 0).contains(from)
+    for i in 0..<3 {
+        if i != to - 1 {
+            stopNode(r, i)
+        }
+    }
+}
+
+test "a snapshot's batches are not taken for deleted because a replica lacks them too" {
+    let r = ring("gap", options = largeOptions())
+    largeTopic(r, "gap", 3)
+    assert soon({ r.servers.all({ it.logEnd("gap", 0) == 300 }) })
+    var leader = 0
+    for i in 0..<3 {
+        if r.servers[i].leads("gap", 0) {
+            leader = i
+        }
+    }
+    let (one, two) = ((leader + 1) % 3, (leader + 2) % 3)
+    let tap = tapped(r, leader)
+    tap.set(false)
+    let whole = partOf(r, leader)
+    let view = whole.snapshotView()
+    let snap = PartSnapshot(view.start, view.next, [], [], [], view.entries, [])
+    // Two copies with nothing in them, and the only one that has the
+    // batches does not answer for a while.
+    for i in [one, two] {
+        let b = r.servers[i].broker
+        _ = b.db.applyWrites(keysOf(b.db, "gap", 0))
+        partOf(r, i).forgetAll()
+        (b.link() ?? fail("a cluster")).state.forget(whole.group)
+    }
+    let b = r.servers[one].broker
+    let link = b.link() ?? fail("a cluster")
+    let index = (r.servers[leader].broker.link() ?? fail("a cluster")).state.appliedOf(whole.group)
+    let done = Channel<Bool>(capacity = 1)
+    let job = link.installs.begin(whole.group)
+    let c = Committed(whole.group, index, binary.encode(snap), snapshot = true)
+    let scope = TaskScope()
+    scope.spawn { done.send(installSnapshot(b, link, c, job)) }
+    sleep(1500ms)
+    assert done.tryReceive() == null
+    tap.set(true)
+    assert done.receive() == true
+    assert partOf(r, one).logEnd == 300 and partOf(r, one).localStart == 0
+    assert partOf(r, one).batchCount == whole.batchCount
+    stopAll(r)
+}
+
+internal fun partOf(r: Ring, i: Int): Partition = r.servers[i].broker.topics.get("gap")?.partitions?.first ?? fail("the partition")
+
+test "a replica that moves keeps the records in tiered storage readable" {
+    let store = ".dovy-build/stream-moved-tier-${__wallNanos()}"
+    _ = fs.createDir(store, parents = true)
+    // Every snapshot lists its batches, and no local copy goes by itself.
+    let r = ring("moved-tier", options = StreamOptions(retentionCheck = 1h, cleanerBackoff = 1h, tier = TierStore.directory(store), snapshotEvery = 5, snapshotMaxBytes = 0, defaultReplicas = 1, reassignAfter = 600s))
+    var configs: Map<String, String> = Map()
+    configs["remote.storage.enable"] = "true"
+    configs["segment.bytes"] = "4096"
+    let admin = mustOk(Admin.open(base(r)))
+    mustOk(admin.createTopic("moved", 1, configs = configs))
+    admin.close()
+    assert soon({ r.servers.any({ it.leads("moved", 0) }) })
+    let from = r.servers[0].replicas("moved", 0)[0]
+    let to = from % 3 + 1
+    var settings = base(r)
+    settings["linger.ms"] = "0"
+    settings["batch.num.messages"] = "25"
+    let producer = mustOk(Producer.open(settings))
+    var out = List<Outgoing>()
+    for i in 0..<300 {
+        out.add(Outgoing("moved", "rec $i".bytes(), partition = 0))
+    }
+    assert mustOk(producer.sendAll(out)).count == 300
+    assert r.servers[from - 1].tierNow().uploaded > 0
+    for i in 300..<310 {
+        _ = mustOk(producer.send("moved", "rec $i", partition = 0))
+    }
+    producer.close()
+    assert r.servers[from - 1].moveReplica("moved", 0, from, to).ok() == true
+    assert soon({ r.servers[to - 1].leads("moved", 0) })
+    let p = r.servers[to - 1].broker.topics.get("moved")?.partitions?.first ?? fail("the partition")
+    assert p.logStart == 0 and p.logEnd == 310
+    // Its local batches begin after the ones in the store.
+    assert p.localStart > 0
+    assert consumeAll(r, "moved-readers", "moved", 310) == 310
+    stopAll(r)
+}
+
+test "a node that starts again is neither missing nor lost" {
+    let w = MemberWatch()
+    let one = Node("a", "h", 1, streamLabels(1))
+    let before = Node("b", "h", 2, streamLabels(2))
+    let after = Node("c", "h", 2, streamLabels(2))
+    w.start([one, before])
+    assert w.changes([one], 0, 10).isEmpty
+    assert w.missingNodes() == [2]
+    assert w.changes([one, after], 5, 10) == [MemberChange.Joined(after)]
+    assert w.missingNodes().isEmpty
+    assert w.changes([one, after], 100, 10).isEmpty
+    // One that stays away is lost after the grace.
+    assert w.changes([one], 101, 10).isEmpty
+    assert w.changes([one], 120, 10) == [MemberChange.Lost(after)]
 }

@@ -1,0 +1,16 @@
+Aland [[[1000, 1001], [1010]], []]
+Aland [[[1000, 1001], [1010]], []]
+Aland [[[1000, 1001], [1010]], []]
+Beland [[[2000]]]
+[[null, 1], []]
+Aland [[[1000, 1001], [1010]], []]
+2
+`Country` has no relation ``
+`Country` has no relation `.`
+`Country` has no relation `towns.`
+`Country` has no relation `streets`
+`Country` has no relation `towns.houses`
+`Country` has no relation `towns.streets.houses.lamp`
+`Country` has no relation `towns.streets.houses.`
+`Country` has no relation `Country`
+`House` has no relation `street`

@@ -1660,6 +1660,13 @@ impl<'a> Lower<'a> {
     }
 }
 
+/// What a handler releases first: a variable, or a temporary.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Owner {
+    Var(LocalId, Ty),
+    Temp(Place, Ty),
+}
+
 /// A loop being lowered: where `continue` and `break` go, and the depths
 /// of the ownership scopes they leave.
 #[derive(Debug, Clone, Copy)]
@@ -1751,7 +1758,7 @@ struct FnLower<'l, 'a> {
     cell_locals: HashSet<LocalId>,
     /// The failure handlers made so far, by the ownership state they
     /// release (see `unwind`).
-    handlers: HashMap<String, BlockId>,
+    handlers: crate::fast::HashMap<Option<(BlockId, Owner)>, BlockId>,
     /// Lowering a handler, whose own code raises nothing.
     in_handler: bool,
     /// The `use` variables, with the `close()` call each runs.
@@ -1907,7 +1914,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             marks: {
                 let marks = l.marks_of(id);
                 let locked = l.locked_of(id, &subst).or(marks.object);
-                crate::effects::Marks { both: l.both_of(id, &subst), locked, ..marks }
+                crate::effects::Marks { both: l.both_of(id, &subst), locked, ends: l.moves_of(id, &subst), ..marks }
             },
             fields: Default::default(),
             vcalls: Default::default(),
@@ -1947,7 +1954,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             reading: false,
             holding: None,
             cell_locals: HashSet::new(),
-            handlers: HashMap::new(),
+            handlers: Default::default(),
             in_handler: false,
             uses: HashMap::new(),
             forced_unwind: None,
@@ -2040,6 +2047,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 FuncKind::Free if def.name == "__hex" => f.hex_intrinsic(),
                 FuncKind::Free if def.name == "__sameType" => f.same_type_intrinsic(),
                 FuncKind::Free if def.name == "__shareable" => f.shareable_intrinsic(),
+                FuncKind::Free if def.name == "__mayClose" => f.may_close_intrinsic(),
                 FuncKind::Free if def.name == "__as" => f.as_intrinsic(),
                 FuncKind::Free if def.name == "__typeKey" => f.type_key_intrinsic(),
                 FuncKind::Free | FuncKind::Extension { .. }
@@ -4565,6 +4573,18 @@ impl<'l, 'a> FnLower<'l, 'a> {
         self.term(Terminator::Return);
     }
 
+    /// The prelude's `__mayClose<T>()`: whether letting go of a value of the
+    /// type argument of this instance may run code of the program, a constant
+    /// of the instance.
+    fn may_close_intrinsic(&mut self) {
+        let may = self.l.hir.may_close(&mut self.l.tys, self.targs[0]);
+        if let Some(ret) = self.func.ret_local {
+            let v = self.int(i64::from(may), MTy::I8);
+            self.assign(Place::local(ret, MTy::I8), Rvalue::Use(v));
+        }
+        self.term(Terminator::Return);
+    }
+
     /// The prelude's `__typeKey<T>()`: a text naming the type argument of
     /// this instance, the same for one type and different for two.
     fn type_key_intrinsic(&mut self) {
@@ -4926,6 +4946,14 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 let a = self.l.tys.subst(a, &self.subst);
                 let b = self.l.tys.subst(b, &self.subst);
                 Some(a == b)
+            }
+            ExprKind::Call { func, receiver: None, args, targs, .. } if args.is_empty() && targs.len() == 1 => {
+                let def = self.l.hir.func(*func);
+                if !matches!(def.kind, FuncKind::Free) || def.name != "__mayClose" {
+                    return None;
+                }
+                let of = self.l.tys.subst(targs[0], &self.subst);
+                Some(self.l.hir.may_close(&mut self.l.tys, of))
             }
             // A constant, which the compiler worked out: its body is its
             // value.

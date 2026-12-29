@@ -1,0 +1,136 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// 18.5: the rename of an editor, at each mark.
+value Span(pub /*@*/lo: Int, pub hi: Int) {
+    init {
+        require(lo <= hi)
+    }
+
+    pub get /*@*/width: Int = hi - lo
+
+    pub fun inside( /*@*/n: Int): Bool requires lo <= hi = n in lo..hi
+}
+
+type /*@*/Ordered = Span where it.lo <= it.hi
+
+type /*@*/Port = Int where it in 1..65535
+
+type Door = /*@*/Port
+
+enum /*@*/Color {
+    /*@*/Red
+    Green
+}
+
+class Counter(pub var /*@*/count: Int, let /*@*/step: Int = 1) {
+    pub fun add( /*@*/times: Int = 1) {
+        count += step * times
+    }
+}
+
+fun /*@*/even(n: Int): Bool = n % 2 == 0
+
+fun half( /*@*/n: Int): Int requires even(n) and n in 0..100 ensures result <= n {
+    let /*@*/m = n / 2
+    return m
+}
+
+fun longest( /*@*/xs: List<Int>, /*@*/from: Int = 0): Int requires xs.count > 0 and from >= 0 {
+    var /*@*/best = from
+    for /*@*/x in xs {
+        if x > best {
+            best = x
+        }
+    }
+    return best
+}
+
+fun apply( /*@*/f: (Int) -> Int, value: Int): Int = f(value)
+
+fun width( /*@*/span: Ordered): Int requires span.lo >= 0 = span.hi - span.lo
+
+fun open( /*@*/port: Port, name: String = "x"): String = "$name:$port"
+
+fun shade( /*@*/c: Color): Int = match c {
+    Color.Red   -> 1
+    Color.Green -> 2
+}
+
+fun first<T>( /*@*/items: List<T>): T? = if items.isEmpty then null else items[0]
+
+annotation Logged on Function {
+    comptime fun apply(target: FunctionDecl) = target.wrap { call -> call.proceed() }
+}
+
+@Logged
+fun /*@*/larger( /*@*/a: Int, b: Int): Int = if /*@*/a > b then a else b
+
+fun /*@*/fieldsOf<T>( /*@*/old: T): String {
+    var out = ""
+    comptime for f in T.fields {
+        out = "$out${f.name}:${/*@*/old.get(f)};"
+    }
+    return out
+}
+
+trait Shape {
+    fun /*@*/area(): Int
+    fun /*@*/twice(): Int = area() * 2
+}
+
+class Square(side: Int) : Shape {
+    pub fun /*@*/area(): Int = side * side
+}
+
+class Line(pub length: Int) : Shape {
+    pub fun area(): Int = 0
+    pub override fun /*@*/twice(): Int = 1
+}
+
+extend Int : Shape {
+    pub fun area(): Int = self
+}
+
+open class User(pub /*@*/name: String) {
+    pub open fun /*@*/greet(): String = "hello $name"
+}
+
+class Admin( /*@*/name: String, pub level: Int) : User(name) {
+    pub override fun /*@*/greet(): String = "${super.greet()} $level"
+}
+
+const /*@*/LIMIT: Int = 9
+
+fun kindOf(n: Int): String = match n {
+    LIMIT   -> "limit"
+    is Port -> "port"
+    _       -> "other"
+}
+
+fun main() {
+    let admin = Admin(name = "Ana", level = 2)
+    print("${admin.greet()} ${admin.name} ${User(name = "Bo").name}")
+    print( /*@*/larger(a = 1, b = 2))
+    print(fieldsOf(old = Counter(1, 2)))
+    print(Square(2). /*@*/area() + Line(3).twice() + 4.area())
+    print("${kindOf(9)} ${kindOf(80)} ${kindOf(0)}")
+    let s = Span(lo = 1, hi = 9)
+    let t = s.copy(lo = 2)
+    print(t.lo + s.width)
+    print(s.inside(n = 4))
+    let c = Counter(count = 3, step = 2)
+    c.add(times = 2)
+    print(c.count)
+    if even(8) {
+        print(half(n = 8))
+    }
+    print(longest(xs = [1, 5, 2], from = 1))
+    print(apply(f = { /*@*/v -> v * 2 }, value = 4))
+    if s is Ordered {
+        print(width(span = s))
+    }
+    print(open(port = 80, name = "web"))
+    print(shade(c = Color.Red))
+    print(first(items = [7, 8]) ?? 0)
+}

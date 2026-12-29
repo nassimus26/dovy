@@ -52,7 +52,8 @@ pub value MultiMap<K: Hash, V>(
 
     /// Adds `value` under `key`, after the values already there.
     pub mut fun put(key: K, value: V) {
-        let at = slotFor(key)
+        var dropped: List<(K, Int)> = []
+        let at = slotFor(key, &dropped)
         var l = lists[at]
         lists[at] = []
         l.add(value)
@@ -65,7 +66,8 @@ pub value MultiMap<K: Hash, V>(
         if values.isEmpty {
             return
         }
-        let at = slotFor(key)
+        var dropped: List<(K, Int)> = []
+        let at = slotFor(key, &dropped)
         var l = lists[at]
         lists[at] = []
         l.addAll(values)
@@ -75,30 +77,42 @@ pub value MultiMap<K: Hash, V>(
 
     /// Removes `key` and returns its values, empty when it had none.
     pub mut fun removeAll(key: K): List<V> {
-        let at = index.remove(key) ?? return []
+        let at = index.__take(key) ?? return []
+        // What goes is held until the end: its `close()` may use this
+        // collection, which is whole by then.
+        var dropped: List<(K, Int)> = []
         let l = lists[at]
         lists[at] = []
         free.add(at)
         total -= l.count
+        index.__tidy(&dropped)
         return l
     }
 
     /// Removes the values under `key` that `remove` accepts and returns
-    /// how many; the key goes when none is left.
+    /// how many; the key goes when none is left. It fails when `remove`
+    /// itself changes the values of `key`.
     pub mut fun removeWhere(key: K, remove: (V) -> Bool): Int {
         let at = index[key] ?? return 0
-        var l = lists[at]
-        lists[at] = []
-        let before = l.count
-        l.removeWhere(remove)
-        total -= before - l.count
-        if l.isEmpty {
-            index.remove(key)
-            free.add(at)
-        } else {
-            lists[at] = l
+        // Held until the end: the `close()` of what goes may use this map.
+        let before = lists[at]
+        // A new list: `remove` may fail, be cancelled or read this map.
+        let kept = before.filter { not remove(it) }
+        // As `before` holds the values, a change is made to another block.
+        require(
+            index[key] == at and __address(lists[at]) == __address(before),
+            "the values of a key were changed while `removeWhere` read them",
+        )
+        if kept.count == before.count {
+            return 0
         }
-        return before - l.count
+        if kept.isEmpty {
+            _ = removeAll(key)
+            return before.count
+        }
+        lists[at] = kept
+        total += kept.count - before.count
+        return before.count - kept.count
     }
 
     /// Replaces the values of `key`; an empty list removes it.
@@ -109,6 +123,9 @@ pub value MultiMap<K: Hash, V>(
 
     /// Removes every element.
     pub mut fun clear() {
+        // Held until the end: the `close()` of an element may use this
+        // collection, which is empty by then.
+        let before = self
         index = Map()
         lists = []
         free = []
@@ -156,11 +173,13 @@ pub value MultiMap<K: Hash, V>(
     pub fun show(): String = asMap().show()
 
     // The slot of the list for `key`, made empty when the key is new.
-    mut fun slotFor(key: K): Int {
+    // `dropped` goes when the caller ends: a `close()` may use this map.
+    mut fun slotFor(key: K, dropped: inout List<(K, Int)>): Int {
         let found = index[key]
         if found != null {
             return found
         }
+        index.__room(&dropped)
         let at = free.removeLast() ?? lists.count
         if at == lists.count {
             lists.add([])
@@ -215,6 +234,8 @@ pub value MultiSet<T: Hash>(counts: Map<T, Int> = Map(), total: Int = 0) : Mutab
         require(n >= 0, "cannot add $n of an element")
         let before = counts[element] ?? 0
         if n > 0 {
+            var dropped: List<(T, Int)> = []
+            counts.__room(&dropped)
             counts[element] = before + n
             total += n
         }
@@ -226,8 +247,8 @@ pub value MultiSet<T: Hash>(counts: Map<T, Int> = Map(), total: Int = 0) : Mutab
         require(n >= 0, "cannot remove $n of an element")
         let before = counts[element] ?? return 0
         if n >= before {
-            counts.remove(element)
             total -= before
+            counts.remove(element)
         } else {
             counts[element] = before - n
             total -= n
@@ -240,17 +261,23 @@ pub value MultiSet<T: Hash>(counts: Map<T, Int> = Map(), total: Int = 0) : Mutab
     pub mut fun setCount(element: T, n: Int): Int {
         require(n >= 0, "a count cannot be negative: $n")
         let before = counts[element] ?? 0
+        var dropped: List<(T, Int)> = []
         if n == 0 {
-            counts.remove(element)
+            _ = counts.__take(element)
         } else {
+            counts.__room(&dropped)
             counts[element] = n
         }
         total += n - before
+        counts.__tidy(&dropped)
         return before
     }
 
     /// Removes every element.
     pub mut fun clear() {
+        // Held until the end: the `close()` of an element may use this
+        // collection, which is empty by then.
+        let before = self
         counts = Map()
         total = 0
     }
@@ -339,14 +366,19 @@ pub value BiMap<K: Hash, V: Hash>(forward: Map<K, V> = Map(), backward: Map<V, K
 
     /// As `put`, removing `value` from the key that had it first.
     pub mut fun forcePut(key: K, value: V): V? {
-        let owner = backward.remove(value)
-        if owner != null {
-            forward.remove(owner)
-        }
-        let old = forward[key]
+        // What goes is held until the end: its `close()` may use this
+        // collection, which is whole by then.
+        var droppedKeys: List<(K, V)> = []
+        var droppedValues: List<(V, K)> = []
+        let owner = backward.__take(value)
+        let its = if owner == null { null } else { forward.__take(owner) }
+        // `key` may have had `value` already.
+        let old = if owner != null and owner == key { its } else { forward[key] }
         if old != null {
-            backward.remove(old)
+            _ = backward.__take(old)
         }
+        forward.__room(&droppedKeys)
+        backward.__room(&droppedValues)
         forward[key] = value
         backward[value] = key
         return old
@@ -362,20 +394,35 @@ pub value BiMap<K: Hash, V: Hash>(forward: Map<K, V> = Map(), backward: Map<V, K
 
     /// Removes `key` and returns its value, or null.
     pub mut fun remove(key: K): V? {
-        let value = forward.remove(key) ?? return null
-        backward.remove(value)
+        let value = forward.__take(key) ?? return null
+        // What goes is held until the end: its `close()` may use this
+        // collection, which is whole by then.
+        var droppedKeys: List<(K, V)> = []
+        var droppedValues: List<(V, K)> = []
+        let its = backward.__take(value)
+        forward.__tidy(&droppedKeys)
+        backward.__tidy(&droppedValues)
         return value
     }
 
     /// Removes the key that has `value` and returns it, or null.
     pub mut fun removeValue(value: V): K? {
-        let key = backward.remove(value) ?? return null
-        forward.remove(key)
+        let key = backward.__take(value) ?? return null
+        // What goes is held until the end: its `close()` may use this
+        // collection, which is whole by then.
+        var droppedKeys: List<(K, V)> = []
+        var droppedValues: List<(V, K)> = []
+        let its = forward.__take(key)
+        forward.__tidy(&droppedKeys)
+        backward.__tidy(&droppedValues)
         return key
     }
 
     /// Removes every element.
     pub mut fun clear() {
+        // Held until the end: the `close()` of an element may use this
+        // collection, which is empty by then.
+        let before = self
         forward = Map()
         backward = Map()
     }
@@ -448,15 +495,23 @@ pub value Table<R: Hash, C: Hash, V>(
     /// Puts `value` at `row` and `column` and returns the value it
     /// replaces, or null.
     pub mut fun put(row: R, column: C, value: V): V? {
-        let r = rowSlot(row)
+        // What goes is held until the end: its `close()` may use this
+        // table, which is whole by then.
+        var droppedRows: List<(R, Int)> = []
+        var droppedColumns: List<(C, Int)> = []
+        var droppedCells: List<(C, V)> = []
+        var droppedInverse: List<(R, V)> = []
+        let r = rowSlot(row, &droppedRows)
         var m = rowMaps[r]
         rowMaps[r] = Map()
+        m.__room(&droppedCells)
         let old = m[column]
         m[column] = value
         rowMaps[r] = m
-        let c = columnSlot(column)
+        let c = columnSlot(column, &droppedColumns)
         var n = columnMaps[c]
         columnMaps[c] = Map()
+        n.__room(&droppedInverse)
         n[row] = value
         columnMaps[c] = n
         if old == null {
@@ -469,20 +524,30 @@ pub value Table<R: Hash, C: Hash, V>(
     pub mut fun remove(row: R, column: C): V? {
         let r = rowIndex[row] ?? return null
         let c = columnIndex[column] ?? return null
+        // What goes is held until the end: its `close()` may use this
+        // table, which is whole by then.
+        var droppedRows: List<(R, Int)> = []
+        var droppedColumns: List<(C, Int)> = []
+        var droppedCells: List<(C, V)> = []
+        var droppedInverse: List<(R, V)> = []
         var m = rowMaps[r]
         rowMaps[r] = Map()
-        let old = m.remove(column)
+        let old = m.__take(column)
+        m.__tidy(&droppedCells)
         if m.isEmpty {
-            rowIndex.remove(row)
+            _ = rowIndex.__take(row)
+            rowIndex.__tidy(&droppedRows)
             rowFree.add(r)
         } else {
             rowMaps[r] = m
         }
         var n = columnMaps[c]
         columnMaps[c] = Map()
-        n.remove(row)
+        _ = n.__take(row)
+        n.__tidy(&droppedInverse)
         if n.isEmpty {
-            columnIndex.remove(column)
+            _ = columnIndex.__take(column)
+            columnIndex.__tidy(&droppedColumns)
             columnFree.add(c)
         } else {
             columnMaps[c] = n
@@ -529,6 +594,9 @@ pub value Table<R: Hash, C: Hash, V>(
 
     /// Removes every element.
     pub mut fun clear() {
+        // Held until the end: the `close()` of an element may use this
+        // collection, which is empty by then.
+        let before = self
         rowIndex = Map()
         rowMaps = []
         rowFree = []
@@ -580,11 +648,12 @@ pub value Table<R: Hash, C: Hash, V>(
         return out.show()
     }
 
-    mut fun rowSlot(row: R): Int {
+    mut fun rowSlot(row: R, dropped: inout List<(R, Int)>): Int {
         let found = rowIndex[row]
         if found != null {
             return found
         }
+        rowIndex.__room(&dropped)
         let at = rowFree.removeLast() ?? rowMaps.count
         if at == rowMaps.count {
             rowMaps.add(Map())
@@ -593,11 +662,12 @@ pub value Table<R: Hash, C: Hash, V>(
         return at
     }
 
-    mut fun columnSlot(column: C): Int {
+    mut fun columnSlot(column: C, dropped: inout List<(C, Int)>): Int {
         let found = columnIndex[column]
         if found != null {
             return found
         }
+        columnIndex.__room(&dropped)
         let at = columnFree.removeLast() ?? columnMaps.count
         if at == columnMaps.count {
             columnMaps.add(Map())

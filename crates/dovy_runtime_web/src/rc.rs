@@ -86,25 +86,42 @@ fn gone(b: W) {
 }
 
 /// Destroy a block whose last strong reference went. A cascade is a work
-/// list of the current fiber, not a recursion.
+/// list of the current fiber, not a recursion; what dies in the body of a
+/// `close()` is destroyed there, by a list of its own.
 fn destroy(b: W) {
     let f = fiber::current();
+    let from = f.dying.len();
     f.dying.push(b);
     if f.destroying {
         return;
     }
     f.destroying = true;
-    while let Some(b) = f.dying.pop() {
+    while f.dying.len() > from
+        && let Some(b) = f.dying.pop()
+    {
         destroy_one(b);
     }
     f.destroying = false;
 }
 
+/// How many `close()` calls of dying objects run one inside the other; what
+/// dies in the body of the last waits until it returned.
+const CLOSES_INSIDE: u32 = 64;
+
 fn destroy_one(b: W) {
     if let Some(info) = info(b) {
         if let Some(close) = info.close {
             fiber::shield(true);
-            close(b);
+            let f = fiber::current();
+            if f.closing < CLOSES_INSIDE {
+                f.destroying = false;
+                f.closing += 1;
+                close(b);
+                f.closing -= 1;
+                f.destroying = true;
+            } else {
+                close(b);
+            }
             fiber::shield(false);
         }
         if let Some(drop) = info.drop {
@@ -355,6 +372,15 @@ pub extern "C" fn dovy_rt_use_cycles() {
     unsafe { COLLECT = Some(core::hint::black_box(collect as fn())) };
 }
 
+/// How many times the end of the program collects, at most, while each
+/// collection leaves new candidates.
+pub const LAST_ROUNDS: usize = 100;
+
+/// Whether candidates wait for a collection.
+pub fn left() -> bool {
+    !roots().is_empty()
+}
+
 pub fn collect_if_linked() {
     // SAFETY: one thread.
     if let Some(f) = unsafe { COLLECT } {
@@ -468,7 +494,9 @@ fn free_white(white: &[W], kids: &mut Vec<W>) {
     }
     for &b in white {
         if let Some(close) = info(b).and_then(|i| i.close) {
+            fiber::shield(true);
             close(b);
+            fiber::shield(false);
         }
     }
     for &b in white {

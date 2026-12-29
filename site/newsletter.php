@@ -176,16 +176,16 @@ try {
         foreach (['day', 'os', 'country', 'asset', 'version', 'arch', 'source'] as $column) {
             $stats[$column] = downloadTotals($column, $since);
         }
-        $byCountry = [];
-        foreach ($stats['country'] as $code => $total) $byCountry[countryName($code)] = $total;
-        $stats['country'] = array_slice($byCountry, 0, 25, true);
+        $stats['country'] = namedCountries($stats['country']);
         $named = fn(array $totals, array $names): array => array_combine(
             array_map(fn($k) => $names[$k] ?? ($k === '' ? 'Unknown' : $k), array_keys($totals)), $totals);
         $stats['os'] = $named($stats['os'], ['linux'=>'Linux', 'macos'=>'macOS', 'windows'=>'Windows', 'android'=>'Android', 'ios'=>'iOS']);
         $stats['arch'] = $named($stats['arch'], ['x64'=>'x64 (Intel, AMD)', 'arm64'=>'Arm64']);
         $stats['source'] = $named($stats['source'], ['installer'=>'Install script', 'site'=>'Link on dovy.cc']);
         $total = array_sum($stats['day']);
-        [$geoLoaded, $geoRanges] = countriesState();
+        [$plays, $playCountries, $playDays] = playTotals($since);
+        $playsBegan = playsBegan();
+        [$geoLoaded, $geoSize] = countriesState();
         $github = githubCounts();
     } elseif ($signedIn) {
         $find = is_string($_GET['find'] ?? null) ? substr(trim($_GET['find']),0,254) : '';
@@ -214,25 +214,35 @@ try {
 <?php else: ?>
 <?php if ($signedIn && $key === null && isset($stats)): ?>
 <p><a class="btn" href="/DvAdmin/">Newsletter subscribers</a> <a class="btn" href="/community/?admin">Forum administration</a></p>
-<h2>Downloads</h2>
-<p><?php foreach ([7=>'7 days', 30=>'30 days', 90=>'90 days', 365=>'1 year', 0=>'All'] as $d => $label): ?>
+<p>Period: <?php foreach ([7=>'7 days', 30=>'30 days', 90=>'90 days', 365=>'1 year', 0=>'All'] as $d => $label): ?>
 <?php if ($d === $days): ?><strong><?= $label ?></strong><?php else: ?><a href="/DvAdmin/?downloads&amp;days=<?= $d ?>"><?= $label ?></a><?php endif ?> ·
-<?php endforeach ?> <?= number_format($total) ?> downloads counted through dovy.cc<?= $days ? '' : ' since counting began' ?> (days in UTC).</p>
+<?php endforeach ?> days in UTC.</p>
+<h2>Video plays</h2>
+<p><?= number_format(array_sum($plays)) ?> plays on dovy.cc<?= $playsBegan === '' ? '. None has been counted yet' : ', counted since ' . e($playsBegan) ?>.
+A play is counted once per visit to a page, when the video starts. No address is stored, and plays on YouTube or elsewhere are not included.</p>
+<h3>By video</h3>
+<?= barChart($plays, 'Plays by video') ?>
+<h3>By country (first 25)</h3>
+<?= barChart(namedCountries($playCountries), 'Plays by country', 'No plays counted in this period.') ?>
+<h3>By day</h3>
+<?= barChart($playDays, 'Plays by day', 'No plays counted in this period.') ?>
+<h2>Downloads</h2>
+<p><?= number_format($total) ?> downloads counted through dovy.cc<?= $days ? '' : ' since counting began' ?>.</p>
 <?php foreach (['os'=>'By operating system', 'country'=>'By country (first 25)', 'day'=>'By day', 'asset'=>'By file',
     'version'=>'By version asked for', 'arch'=>'By processor', 'source'=>'By source'] as $column => $heading): ?>
 <h3><?= $heading ?></h3>
 <?= barChart($stats[$column], $heading) ?>
 <?php endforeach ?>
 <h3>Countries</h3>
-<?php if ($geoRanges > 0): ?>
-<p>Country list loaded on <?= e($geoLoaded) ?> (<?= number_format($geoRanges) ?> address ranges). Addresses move between countries, so load it again every month or two.
+<?php if ($geoSize > 0): ?>
+<p>Country list loaded on <?= e($geoLoaded) ?> (<?= number_format($geoSize / 1048576, 1) ?> MB). Addresses move between countries, so load it again every month or two.
 <a href="https://db-ip.com" rel="noopener">IP Geolocation by DB-IP</a>.</p>
 <?php else: ?>
-<p><strong>No country list is loaded yet, so every download is counted as “Unknown”.</strong> Load it once with the button below.
-It downloads the free country list of <a href="https://db-ip.com" rel="noopener">DB-IP</a> (about 8 MB) to this server; no visitor address is sent anywhere.</p>
+<p><strong>No country list is loaded yet, so every download and video play is counted as “Unknown”.</strong> Load it once with the button below.
+It downloads the free country list of <a href="https://db-ip.com" rel="noopener">DB-IP</a> (about 5 MB, kept as about 3) to this server; no visitor address is sent anywhere.</p>
 <?php endif ?>
 <form method="post" action="/DvAdmin/?downloads"><input type="hidden" name="csrf" value="<?= e($_SESSION['csrf']) ?>">
-<button class="btn" name="countries" value="1"><?= $geoRanges > 0 ? 'Update the country list' : 'Load the country list' ?></button></form>
+<button class="btn" name="countries" value="1"><?= $geoSize > 0 ? 'Update the country list' : 'Load the country list' ?></button></form>
 <h3>What is counted</h3>
 <p>One is added to a counter each time someone follows a download link on dovy.cc or runs the install script. The counter is
 per day, file, version, operating system, processor and country: no address and no single download is stored.
@@ -246,7 +256,7 @@ Downloads that never touch dovy.cc (Homebrew, apt, dnf, or a link straight to Gi
 <?php endforeach ?>
 <?php endif ?>
 <?php elseif ($signedIn && $key === null): ?>
-<p><a class="btn" href="/DvAdmin/?downloads">Download statistics</a> <a class="btn" href="/community/?admin">Forum administration</a></p>
+<p><a class="btn" href="/DvAdmin/?downloads">Video plays and downloads</a> <a class="btn" href="/community/?admin">Forum administration</a></p>
 <form class="news-row" method="get"><input type="hidden" name="admin" value="1">
 <input type="search" aria-label="Find email" name="find" placeholder="Find email" value="<?= e($find) ?>"><button class="btn">Search</button></form>
 <p><?= $count ?> confirmed <?= $find === '' ? 'subscribers' : 'matches' ?></p>

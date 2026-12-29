@@ -1,0 +1,46 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A function that may be null is called like any other once a check against
+// null narrowed it (2.7, 8.2).
+
+class Button(let tap: (() -> String)?, let key: ((Int) -> Int)? = null) {
+    pub fun press(): String {
+        let tap = tap
+        let key = key
+        if tap != null and key != null {
+            return "${tap()} ${key(20)}"
+        }
+        return if tap != null { tap() } else { "nothing" }
+    }
+}
+
+fun twice(f: ((Int) -> Int)?, n: Int): Int? {
+    if f == null {
+        return null
+    }
+    return f(f(n))
+}
+
+fun first(fs: List<((Int) -> Int)?>): Int {
+    for f in fs {
+        if f != null {
+            return f(1)
+        }
+    }
+    return 0
+}
+
+fun main() {
+    print(twice({ it + 3 }, 1))
+    print(twice(null, 1))
+    print(Button({ "tap" }).press())
+    print(Button({ "tap" }, { it * 2 }).press())
+    print(Button(null).press())
+    print(first([null, { it + 41 }]))
+    let none: ((Int) -> Int)? = null
+    print(match none {
+        null -> "none"
+        f    -> "${f(1)}"
+    })
+}

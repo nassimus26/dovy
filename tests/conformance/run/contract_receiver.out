@@ -36,6 +36,7 @@ oven 0.5
 5
 `second` requires `self.count >= 2`: self.count is 1
 `third` requires `count >= 3`: self.count is 1
+`second` requires `self.count >= 2`: self.count is 1
 4
 `half` requires `self >= 0 and self % 2 == 0`: self is 3
 -1

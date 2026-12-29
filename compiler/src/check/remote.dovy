@@ -277,7 +277,7 @@ extend BodyCk {
         let textAt = tree.starts[written]
         let wanted = if mapped then 1 else 0
         if bx.items.count != wanted {
-            error(textAt, if mapped then "a `parMap` block takes one parameter, the item" else "a remote task's block takes no parameters")
+            error(textAt, if mapped then "a `parMap` block takes one parameter, the item" else "a remote task's block takes no parameters", tree.ends[written])
             return errorExpr(start, end)
         }
         // `spawn` starts the task and lets its value go.
@@ -312,7 +312,7 @@ extend BodyCk {
             return errorExpr(start, end)
         }
         var ok = true
-        let sent = self.taskCaptures(textAt, bx.places)
+        let sent = self.taskCaptures(textAt, tree.ends[written], bx.places)
         if taskFailed {
             ok = false
         }
@@ -404,19 +404,19 @@ extend BodyCk {
     // The values a remote block captures that can be sent: each local
     // once. Reports, setting `taskFailed`, captures that cannot cross
     // machines or are `var`s.
-    internal fun taskCaptures(textAt: Int, captures: List<Int>): List<Int> {
+    internal fun taskCaptures(textAt: Int, textEnd: Int, captures: List<Int>): List<Int> {
         taskFailed = false
         var sent: List<Int> = []
         for c in captures {
             let local = body.locals[c]
             if local.isSelf or not ck.cx.transferable(local.ty) {
                 let what = if local.isSelf then "`self`" else "`${local.name}`"
-                error(textAt, "a remote task cannot capture $what: its type cannot cross machines", help = "a remote task copies what it captures to the other node: capture values of the types of 29.3")
+                error(textAt, "a remote task cannot capture $what: its type cannot cross machines", textEnd, help = "a remote task copies what it captures to the other node: capture values of the types of 29.3")
                 taskFailed = true
                 continue
             }
             if local.mutable {
-                error(textAt, "a remote task cannot capture `${local.name}`, a `var`", help = "the task gets a copy, which the `var` would not follow: `let copy = ${local.name}` first")
+                error(textAt, "a remote task cannot capture `${local.name}`, a `var`", textEnd, help = "the task gets a copy, which the `var` would not follow: `let copy = ${local.name}` first")
                 taskFailed = true
                 continue
             }
@@ -714,7 +714,7 @@ extend BodyCk {
             return errorExpr(start, end)
         }
         let textAt = tree.starts[written]
-        var sent = self.taskCaptures(textAt, bx.places)
+        var sent = self.taskCaptures(textAt, tree.ends[written], bx.places)
         var ok = not taskFailed
         var decls = taskDecls(sent, bind)
         // What crosses machines: the elements, and what the block gives.

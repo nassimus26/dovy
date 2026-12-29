@@ -1,0 +1,91 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// With replicas, a method that runs outside a `readOnly` transaction never
+// uses the connection that transaction is open on (24.6, 24.10): it reads
+// from another replica, or, when each has a transaction that waits, from its
+// second connection to the primary.
+
+import sql
+import sql.{Database, Driver, SqlValue, Exec, Rows, DbError, DbErrorKind}
+import sync.{CopyOnWriteList}
+
+lazy let said: CopyOnWriteList<String> = CopyOnWriteList<String>()
+
+// A connection that says what it is sent, and refuses a `begin` inside a
+// transaction.
+class Line(name: String) : Driver {
+    var open = false
+
+    pub fun execute(text: String, params: List<SqlValue>): Result<Exec, DbError> {
+        said.add("$name: $text")
+        if text == "begin" {
+            if open {
+                return Err(DbError(DbErrorKind.Driver, "$name: `begin` inside a transaction"))
+            }
+            open = true
+        }
+        if text == "commit" or text == "rollback" {
+            open = false
+        }
+        return Ok(Exec(1, 0))
+    }
+
+    pub fun query(text: String, params: List<SqlValue>): Result<Rows, DbError> {
+        said.add("$name: $text${if open then ", in a transaction" else ""}")
+        return Ok(Rows([], []))
+    }
+
+    pub fun returnsKeys(): Bool = false
+
+    override fun transactionOpen(): Bool = open
+
+    override fun another(): Result<any Driver, DbError> = Ok(Line("$name again"))
+}
+
+class Reports(db: Database) {
+    @Transactional(propagation = Propagation.RequiresNew, readOnly = true)
+    pub fun apart(): Result<Int> {
+        db.query("select apart", [])?
+        return Ok(1)
+    }
+
+    @Transactional(propagation = Propagation.NotSupported)
+    pub fun outside(): Result<Int> {
+        db.query("select outside", [])?
+        return Ok(2)
+    }
+
+    // Inside a transaction that itself waits for this one.
+    @Transactional(propagation = Propagation.RequiresNew, readOnly = true)
+    pub fun deeper(): Result<Int> {
+        db.query("select deeper", [])?
+        return Ok(apart()? + outside()?)
+    }
+
+    @Transactional(readOnly = true)
+    pub fun report(how: String): Result<Int> {
+        db.query("select before", [])?
+        let n = match how {
+            "apart"   -> apart()?
+            "outside" -> outside()?
+            else      -> deeper()?
+        }
+        db.query("select after", [])?
+        return Ok(n)
+    }
+}
+
+fun main() {
+    for replicas in [1, 2] {
+        for how in ["apart", "outside", "deeper"] {
+            let lines: List<any Driver> = List.generate(replicas) { i -> Line("replica ${i + 1}") }
+            let r = Reports(sql.routed(Line("primary"), lines)).report(how)
+            print("$how, $replicas: $r")
+            for s in said.snapshot() {
+                print("  $s")
+            }
+            said.clear()
+        }
+    }
+}

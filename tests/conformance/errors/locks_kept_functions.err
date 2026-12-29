@@ -1,0 +1,8 @@
+error: `Bus.fire` holds the lock of `Bus` and a function value may park (a lambda in main → `sleep`)
+  --> locks_kept_functions.dovy:16:13
+   |
+16 |             f()
+   |             ^^^
+   |
+help: do the slow work outside the lock and call a short locked method to store the result; or mark the method `@ParksLocked` if waiting under the lock is intended
+error: could not compile `locks_kept_functions`: 1 error

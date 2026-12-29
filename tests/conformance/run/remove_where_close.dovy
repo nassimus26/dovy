@@ -1,0 +1,52 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A `close()` that uses the list its object is removed from finds it as
+// `removeWhere` leaves it, and what it adds stays (10.12, 17.4).
+
+class Team {
+    pub var all: List<Member> = []
+    pub var open: Bool = true
+    pub fun show(): String = all.map { it.name }.join(", ")
+}
+
+class Member(pub let name: String, pub let team: Team, pub let heir: String? = null) : Closeable {
+    pub fun close() {
+        if not team.open {
+            return
+        }
+        print("  $name leaves [${team.show()}]")
+        let next = heir ?? return
+        if next == "nobody" {
+            team.all.removeWhere { it.name == "Ada" }
+        } else if next == "first" {
+            team.all.insert(0, Member("New", team))
+        } else {
+            team.all.add(Member(next, team))
+        }
+    }
+}
+
+fun main() {
+    let a = Team()
+    a.all = [Member("Ada", a), Member("Bob", a, "Cleo"), Member("Dan", a)]
+    a.all.removeWhere { it.name == "Bob" }
+    print(a.show())
+    let b = Team()
+    b.all = [
+        Member("Bob", b, "Cleo"),
+        Member("Ada", b),
+        Member("Bob", b, "nobody"),
+        Member("Eve", b),
+        Member("Bob", b, "first"),
+    ]
+    b.all.removeWhere { it.name == "Bob" }
+    print(b.show())
+    let c = Team()
+    c.all = [Member("Bob", c, "Cleo"), Member("Bob", c, "Dan")]
+    c.all.removeWhere { true }
+    print(c.show())
+    for t in [a, b, c] {
+        t.open = false
+    }
+}

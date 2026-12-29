@@ -1,0 +1,9 @@
+before: inside before
+before: two second inside before
+caught outside before
+during: inside during
+during: two second inside during
+caught outside during
+ok
+caught outside after
+end

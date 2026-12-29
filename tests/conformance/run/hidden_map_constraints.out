@@ -1,0 +1,13 @@
+made: Vault: secrets.keys[0]: length must be at most 5
+secrets.keys[0]: length must be at most 5; secrets[1]: must be greater than 0; nested[0][0]: must be greater than 0; list[1]: must be greater than 0
+secrets.keys[0] [length must be at most 5]
+secrets[1] [must be greater than 0]
+nested[0][0] [must be greater than 0]
+list[1] [must be greater than 0]
+json: $.secrets.keys[0]: length must be at most 5
+json: $.secrets[0]: must be greater than 0
+json: $.secrets: the value cannot be read
+json: $.nested[0][0]: must be greater than 0
+json: $.list[1]: must be greater than 0
+json: $.inner[0].pins.keys[0]: length must be at most 5
+json: $.shown["open"].pins.keys[0]: length must be at most 5

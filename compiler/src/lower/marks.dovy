@@ -13,7 +13,12 @@ import mir.{Function, INSTANCE, LAZY, Known, ListOp, ObjectAt, Place, Release, V
 import types.{Bind, Type, TypeKind, NO_ALLOC, NO_FAIL, NO_SUSPEND}
 
 lazy let CONTEXT_CELL: String = hexOf("ContextCell.")
-lazy let LIST_MOVES: Set<String> = ["add", "addAll", "insert", "reserve"]
+lazy let LIST_PARTS: Set<String> = ["take", "drop", "filter", "reversed", "sortedBy", "sortedWith", "copy"]
+// Those of the prelude that put the elements of a list in another order or
+// another place, by themselves or for the methods of `List` after them.
+lazy let ORDERS: Set<String> = ["__mergeSort", "__mergeSortOrd", "__mergeSortCompare", "__mergePass", "__mergePassOrd", "__radixBy", "__radixPlace", "__gather", "List<T>.min", "List<T>.max"]
+lazy let LIST_ORDERS: Set<String> = ["insert", "removeAt", "__sortedInto", "__sortNumbers", "sort", "sortWith", "sortDescending", "sortBy"]
+lazy let LIST_KEYS: Set<String> = ["sortedBy", "minBy", "maxBy"]
 lazy let LIST_SORTS: Set<String> = ["swap", "sort", "sortBy", "sortDescending", "sortWith"]
 
 extend Lower {
@@ -53,21 +58,96 @@ extend Lower {
     // What `f` does with the elements, when it is an operation of `List`.
     fun listOp(f: Int): ListOp {
         let def = hir.funcs[f]
-        if def.owner < 0 or cx.source(f).file != preludeFile or hir.adts[def.owner].name != "List" {
+        if cx.source(f).file != preludeFile {
             return ListOp.Other
         }
+        if def.name == "List<T>.sorted" or def.name == "List<T>.sortedDescending" {
+            return ListOp.Part
+        }
+        let owner = if def.owner < 0 then "" else hir.adts[def.owner].name
         let name = def.name.split(".").last ?? ""
+        if owner == "Map" and (name == "values" or name == "keys") {
+            return ListOp.Part
+        }
+        if owner != "List" {
+            return ListOp.Other
+        }
         return if name == "get" or name == "getUnchecked" {
             ListOp.Get
         } else if name == "set" or name == "__setUnchecked" {
             ListOp.Set
-        } else if LIST_MOVES.contains(name) {
+        } else if name == "add" or name == "insert" {
+            ListOp.Adds
+        } else if name == "addAll" {
+            ListOp.AddsAll
+        } else if name == "removeAt" {
+            ListOp.Takes
+        } else if LIST_PARTS.contains(name) {
+            ListOp.Part
+        } else if name == "reserve" {
             ListOp.Moves
         } else if LIST_SORTS.contains(name) {
             ListOp.Sorts
         } else {
             ListOp.Other
         }
+    }
+
+    // For a function of the prelude that puts the elements of a list in
+    // another order or another place: what it lets go of for good all the
+    // same, by the numbers of `Program.letGo`; null when that is not known
+    // here.
+    //
+    // A sort writes each element over another, but the list and its sorted
+    // copy hold all of them. With a `key`, the keys are its own. A `Map`
+    // that closes its gaps has given back the values of the entries it drops
+    // when they were removed, but still holds their keys.
+    internal fun movesOf(f: Int, subst: List<Bind>): List<Int>? {
+        let def = hir.funcs[f]
+        if cx.source(f).file != preludeFile {
+            return null
+        }
+        let owner = if def.owner < 0 then "" else hir.adts[def.owner].name
+        let name = def.name.split(".").last ?? ""
+        if (owner == "" and ORDERS.contains(def.name)) or (owner == "List" and LIST_ORDERS.contains(name)) {
+            return []
+        }
+        let ofList = owner == "List" and LIST_KEYS.contains(name)
+        if not ofList and not (owner == "Map" and name == "compact") {
+            return null
+        }
+        let key = (if ofList then def.generics.first else hir.adts[def.owner].generics.first) ?? return null
+        let ty = (subst.find { it.param == key } ?? return null).ty
+        let k = ty.kind
+        if k == TypeKind.Bool or k == TypeKind.Char or k == TypeKind.Str or k == TypeKind.Int or k == TypeKind.Float {
+            return []
+        }
+        if k != TypeKind.Dyn {
+            let adt = adtOf(ty)
+            if adt < 0 or hir.adts[adt].kind != AdtKind.Class {
+                return null
+            }
+        }
+        var ends = [letGoId(ty, false)]
+        // The list of the keys.
+        if ofList {
+            ends.add(letGoId(tys.app(def.owner, [ty]), false))
+        }
+        return ends
+    }
+
+    // The number in `Program.letGo` of a value of the type `t`, or of the
+    // cell of a captured `var` of it.
+    fun letGoId(t: Type, cell: Bool): Int {
+        let key = if cell then "cell ${tkey(t)}" else tkey(t)
+        let known = letGoIds[key]
+        if known != null {
+            return known
+        }
+        let id = letGo.count
+        letGoIds[key] = id
+        letGo.add((t, cell))
+        return id
     }
 
     // The number of the class `adt` with a lock, for the order of the locks:
@@ -132,14 +212,7 @@ extend Lower {
             func.values.add(ValueAt(p.deref, p.local, p.offset))
             return
         }
-        let key = if cell then "cell ${tkey(t)}" else tkey(t)
-        var id = letGoIds[key] ?? -1
-        if id < 0 {
-            id = letGo.count
-            letGoIds[key] = id
-            letGo.add((t, cell))
-        }
-        let one = Release(p.deref, p.local, p.offset, id)
+        let one = Release(p.deref, p.local, p.offset, letGoId(t, cell))
         if not func.releases.contains(one) {
             func.releases.add(one)
         }

@@ -291,19 +291,28 @@ shared class Places(most: Int, queue: Int) {
     var active = 0
     var waiting = 0
 
-    internal fun enter(): Bool {
+    // Takes a place (true), or joins those that wait (false); null when too
+    // many wait.
+    internal fun start(): Bool? {
         if active < most {
             active += 1
             return true
         }
         if waiting >= queue {
-            return false
+            return null
         }
         waiting += 1
+        return false
+    }
+
+    internal fun takeQueued() {
         waitUntil { active < most }
         waiting -= 1
         active += 1
-        return true
+    }
+
+    internal fun leaveQueue() {
+        waiting -= 1
     }
 
     internal fun leave() {
@@ -313,6 +322,29 @@ shared class Places(most: Int, queue: Int) {
     internal fun busy(): Int = active
 
     internal fun queued(): Int = waiting
+}
+
+// Takes a place, or waits for one; false when too many wait. A wait that a
+// `timeout` or a cancellation stops is counted out.
+fun enter(places: Places): Bool {
+    if places.start() ?? return false {
+        return true
+    }
+    use queued = Queued(places)
+    places.takeQueued()
+    queued.served = true
+    return true
+}
+
+// A call that waits for a place, counted out when the wait is stopped.
+class Queued(places: Places) : Closeable {
+    internal var served: Bool = false
+
+    pub fun close() {
+        if not served {
+            places.leaveQueue()
+        }
+    }
 }
 
 // A place taken in a bulkhead, given back when the call ends however it
@@ -330,7 +362,7 @@ pub shared class Bulkhead(pub maxConcurrent: Int, pub maxWaiting: Int = 0) {
     let places = Places(maxConcurrent, maxWaiting)
 
     pub fun call<T>(body: () -> Result<T>): Result<T> {
-        if not places.enter() {
+        if not enter(places) {
             return Err(ResilienceError(ResilienceErrorKind.BulkheadFull, "$maxConcurrent running"))
         }
         use _place = Place(places)

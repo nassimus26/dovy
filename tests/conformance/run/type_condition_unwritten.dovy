@@ -1,0 +1,84 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A type that is not written is that of the value, with the conditions
+// inside it (32.2): `lazy let ports = Channel<Port>(1)` is a channel of
+// ports, and so for a field, a `static`, a getter and a function.
+
+type Port = Int where it in 1..65535
+
+class Holder<T>(pub var one: T)
+
+class S {
+    internal let a = List<Port>()
+    internal static lazy let b = Channel<Port>(1)
+    internal lazy let c = Channel<Port>(1)
+    internal get d = Holder<Port>(4)
+    internal fun e() = Holder<Port>(5)
+    internal static fun f() = Holder<Port>(6)
+}
+
+fun Int.g() = Holder<Port>(self)
+
+fun pair() = (Holder<Port>(7), 1)
+
+fun maybe(on: Bool) = if on then Holder<Port>(8) else null
+
+lazy let key = ContextKey<Port>()
+
+lazy let ports = List<Port>()
+
+fun again() = pair()
+
+fun of<T>(x: T) = Holder<T>(x)
+
+// The fields a subclass has from its superclass are the same there.
+open class Base<T>(first: T) {
+    internal let kept = Holder<T>(first)
+    internal let port = Holder<Port>(15)
+    internal lazy let slow = Holder<Port>(16)
+    internal lazy let written: Holder<Port> = Holder<Port>(17)
+}
+
+class Sub : Base<Int>(0) {
+    internal let more = Holder<Port>(18)
+}
+
+fun ask(h: Holder<Port>) { print(h.one) }
+
+fun main() {
+    let s = S()
+    let l: List<Port> = s.a
+    print(l.count)
+    S.b.send(80)
+    s.c.send(81)
+    ask(s.d)
+    ask(s.e())
+    ask(S.f())
+    ask(9.g())
+    ask(pair().0)
+    ask(again().0)
+    ask(maybe(true) ?? fail("none"))
+    let made: () -> Holder<Port> = { Holder<Port>(10) }
+    ask(made())
+    key.with(8080) { print(key.get()) }
+    let b: List<Port> = ports
+    print(b.count)
+    let t = async { Holder<Port>(11).one }
+    print(await t)
+    ask([Holder<Port>(12)].map { it }[0])
+    fun local() = Holder<Port>(13)
+    ask(local())
+    ask(of<Port>(14))
+    let sub = Sub()
+    ask(sub.port)
+    ask(sub.slow)
+    ask(sub.written)
+    ask(sub.more)
+    sub.kept.one = 0
+    // A value that breaks the condition is stopped, wherever it goes.
+    let n = pair().1 + 70000
+    print(catchFailure { sub.port.one = n }.ok() == null)
+    print(catchFailure { S.b.send(n) }.ok() == null)
+    print(sub.port.one)
+}

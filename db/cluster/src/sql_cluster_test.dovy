@@ -430,24 +430,56 @@ test "a column added on one node is read on every node, by rows written before i
     stop(r)
 }
 
-test "sessions on one node that insert at once lose no row" {
+test "sessions of one node that insert at once lose no row" {
     let r = ring("sql-ids")
-    ok(Session(r.dbs[0]), "create table sent (id int primary key)")
+    let a = Session(r.dbs[0])
+    ok(a, "create table bare (n int)")
+    ok(a, "create table keyed (n int primary key)")
+    ok(a, "create table numbered (id bigint generated always as identity primary key, n int)")
     let scope = TaskScope()
     let dbs = r.dbs
-    for n in 0..<6 {
+    // Two sessions on each node.
+    for who in 0..<6 {
         scope.spawn {
-            let s = Session(dbs[n % 3])
+            let s = Session(dbs[who % 3])
             for i in 0..<20 {
-                let id = n * 100 + i
-                _ = committed(s) {
-                    s.execute("insert into sent values ($id)")?
-                    Ok(List<Int>())
+                let n = who * 100 + i
+                for sql in ["insert into bare values ($n)", "insert into keyed values ($n)", "insert into numbered (n) values ($n)"] {
+                    var tries = 0
+                    while code(s, sql) != "ok" {
+                        tries += 1
+                        assert tries < 400
+                        sleep(Duration(1000000 * (1 + (who * 7 + tries) % 20)))
+                    }
                 }
             }
         }
     }
     scope.join()
-    assert q(Session(r.dbs[1]), "select count(*) from sent") == ["120"]
+    let b = Session(r.dbs[1])
+    for table in ["bare", "keyed", "numbered"] {
+        assert q(b, "select count(*) from $table") == ["120"]
+        assert q(b, "select distinct n from $table").count == 120
+    }
+    stop(r)
+}
+
+test "a number out of range on any node is an error of its statement alone" {
+    let r = ring("range")
+    let a = Session(r.dbs[0])
+    ok(a, "create table t (id int primary key, b bigint)")
+    ok(a, "insert into t values (-1, 9223372036854775807), (2, 9223372036854775807), (3, 5)")
+    for d in r.dbs {
+        let s = Session(d)
+        assert code(s, "select sum(b) from t") == "22003"
+        assert code(s, "update t set b = b + 1") == "22003"
+        ok(s, "begin")
+        ok(s, "update t set b = b + 1 where id = 3")
+        assert code(s, "select sum(b) from t") == "22003"
+        ok(s, "rollback")
+        assert q(s, "select b from t where id = 3") == ["5"]
+        ok(s, "update t set b = b + 0")
+    }
+    assert q(a, "select id from t order by id") == ["-1", "2", "3"]
     stop(r)
 }

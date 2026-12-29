@@ -58,7 +58,7 @@ internal fun totalOf(db: ClusterDatabase, accounts: List<String>): Int {
 
 internal fun cnum(v: Bytes?): Int = (v?.decodeUtf8() ?? "0").toInt() ?? 0
 
-internal value Ring(nodes: List<Cluster>, dbs: List<ClusterDatabase>)
+internal value Ring(nodes: List<Cluster>, dbs: List<ClusterDatabase>, dirs: List<String> = [])
 
 internal fun ring(name: String, factor: Int = 2, keepRecords: Duration = Duration(3600000000000), pruneEvery: Duration = Duration(60000000000), archive: String? = null, expireEvery: Duration = Duration(60000000000)): Ring {
     let a = cluster.join(ClusterConfig(name = "$name-a")).ok() ?? fail("a")
@@ -70,16 +70,18 @@ internal fun ring(name: String, factor: Int = 2, keepRecords: Duration = Duratio
     let peers = [RaftPeer(1, a.node), RaftPeer(2, b.node), RaftPeer(3, c.node)]
     let layout = Layout.spread([ck("g"), ck("n"), ck("t")], [1, 2, 3], factor)
     var dbs = List<ClusterDatabase>()
+    var dirs = List<String>()
     for i in 0..2 {
         let dir = ".dovy-build/cluster-test-$name-$i-${__wallNanos()}"
         _ = fs.createDir(dir, parents = true)
+        dirs.add(dir)
         let archiveDir: String? = if archive != null { "$archive/node-${i + 1}" } else { null }
         dbs.add(ClusterDatabase.start(dir, nodes[i], i + 1, peers, layout, config = RaftConfig(seed = i + 1), keepRecords = keepRecords, pruneEvery = pruneEvery, expireEvery = expireEvery, archive = archiveDir).must())
     }
     for r in layout.ranges {
         assert soon { dbs.any({ it.leads(r.id) }) }
     }
-    return Ring(nodes, dbs)
+    return Ring(nodes, dbs, dirs)
 }
 
 internal fun stop(r: Ring) {
@@ -409,9 +411,7 @@ test "a range moves to another node with its rows, and the node it left drops th
     }.must()
     assert cv(r.dbs[2], "apple") == "moved"
     // Node 1 no longer keeps range 1's rows.
-    let local = db0.local.begin(Isolation.ReadCommitted)
-    assert (local.get(dataKey(ck("apple"))).ok() ?? null) == null
-    local.rollback()
+    assert soon { db0.localValue(ck("apple")) == null }
     // Its leader can move too: it steps down once the group leaves it.
     let leader = r.dbs.find({ it.leads(2) }) ?? fail("no leader of range 2")
     let def = leader.layout().range(2) ?? fail("no range 2")

@@ -125,6 +125,7 @@ dovy build stream/server --release -o dovy-stream
 <tr><td><code>--listen HOST:PORT</code></td><td>Where it listens (<code>127.0.0.1:9092</code> by default)</td></tr>
 <tr><td><code>--advertise HOST</code></td><td>The host clients are told to connect to, when it differs from the one it listens on</td></tr>
 <tr><td><code>--partitions N</code></td><td>Partitions of a topic made on first use (1)</td></tr>
+<tr><td><code>--user NAME:FILE</code></td><td>Clients sign in, and <code>NAME</code>, with the password in <code>FILE</code>, is the administrator who gives the others their rights (<a href="operations.html#users-and-rights-works-today">Users and rights</a>). Without it, whoever reaches the broker may read and write everything</td></tr>
 <tr><td><code>--no-auto-create</code></td><td>Refuse topics no one created, as <code>auto.create.topics.enable=false</code> does</td></tr>
 <tr><td><code>--no-sync</code></td><td>Acknowledge a produce before the log is synced (in a cluster, durability then comes from the replicas, as with Kafka; see <a href="operations.html">Operations</a>)</td></tr>
 </table></div>

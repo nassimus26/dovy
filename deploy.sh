@@ -56,10 +56,12 @@
 #     DOVY_VIDEO_DIR       the remote folder it goes into
 #     DOVY_VIDEO_PORT      SFTP port (default: 22)
 #
-# It is sent only when its size is not that of the copy there or it is newer,
-# after the site and whatever became of it. Nothing else on that host is read, changed
-# or removed, a host whose key ssh does not know is refused, and a failure is
-# only a warning: the site's own deployment keeps its result.
+# When this folder has no such file, or only an older version of main's own,
+# main's is sent. It goes only when its size is not that of the copy there or
+# it is newer, after the site and whatever became of it. Nothing else on that
+# host is read, changed or removed, a host whose key ssh does not know is
+# refused, and a failure is only a warning: the site's own deployment keeps
+# its result.
 set -euo pipefail
 
 root="${DOVY_DEPLOY_ROOT:-$(cd "$(dirname "$0")" && pwd)}"
@@ -72,19 +74,26 @@ send_video() (
     [ -f "$root/.deploy.env" ] && . "$root/.deploy.env"
     [ -n "$DOVY_VIDEO_FILE" ] || exit 0
     not_sent() { echo "warning: $DOVY_VIDEO_FILE was not sent to its host: $1" >&2; exit 0; }
-    [ -f "$root/$DOVY_VIDEO_FILE" ] || not_sent "it is not in this folder"
+    from="$root"
+    same_date=""
+    # main's copy has the date of its checkout, which says nothing: its size decides.
+    if [ -f "$tree/$DOVY_VIDEO_FILE" ] && { [ ! -f "$root/$DOVY_VIDEO_FILE" ] || older_copy "$DOVY_VIDEO_FILE"; }; then
+        from="$tree"
+        same_date="--ignore-time"
+    fi
+    [ -f "$from/$DOVY_VIDEO_FILE" ] || not_sent "it is not in this folder, nor on main"
     for v in DOVY_VIDEO_HOST DOVY_VIDEO_USER DOVY_VIDEO_PASSWORD DOVY_VIDEO_DIR; do
         [ -n "${!v}" ] || not_sent "$v has no value (.deploy.env)"
     done
     command -v lftp >/dev/null 2>&1 || not_sent "lftp is not installed"
-    cd "$root/$(dirname "$DOVY_VIDEO_FILE")" || not_sent "its folder cannot be read"
+    cd "$from/$(dirname "$DOVY_VIDEO_FILE")" || not_sent "its folder cannot be read"
     LFTP_PASSWORD="$DOVY_VIDEO_PASSWORD" lftp --env-password -u "$DOVY_VIDEO_USER" \
         -p "${DOVY_VIDEO_PORT:-22}" "sftp://$DOVY_VIDEO_HOST" -e "
         set cmd:fail-exit yes; set net:timeout 30; set net:max-retries 3;
         set sftp:auto-confirm no;
         set sftp:connect-program 'ssh -a -x -oStrictHostKeyChecking=yes';
         set xfer:use-temp-file yes; set xfer:temp-file-name .in.*;
-        mirror --reverse --overwrite --verbose --file='$(basename "$DOVY_VIDEO_FILE")' --target-directory='$DOVY_VIDEO_DIR';
+        mirror --reverse --overwrite --verbose $same_date --file='$(basename "$DOVY_VIDEO_FILE")' --target-directory='$DOVY_VIDEO_DIR';
         bye" </dev/null || not_sent "the upload failed"
     echo "$DOVY_VIDEO_FILE is up to date on its host."
 )

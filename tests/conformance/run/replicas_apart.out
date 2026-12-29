@@ -1,0 +1,52 @@
+apart, 1: Ok(1)
+  replica 1: begin
+  replica 1: select before, in a transaction
+  primary again: begin
+  primary again: select apart, in a transaction
+  primary again: commit
+  replica 1: select after, in a transaction
+  replica 1: commit
+outside, 1: Ok(2)
+  replica 1: begin
+  replica 1: select before, in a transaction
+  primary again: select outside
+  replica 1: select after, in a transaction
+  replica 1: commit
+deeper, 1: Ok(3)
+  replica 1: begin
+  replica 1: select before, in a transaction
+  primary again: begin
+  primary again: select deeper, in a transaction
+  primary again again: begin
+  primary again again: select apart, in a transaction
+  primary again again: commit
+  primary again again: select outside
+  primary again: commit
+  replica 1: select after, in a transaction
+  replica 1: commit
+apart, 2: Ok(1)
+  replica 1: begin
+  replica 1: select before, in a transaction
+  replica 2: begin
+  replica 2: select apart, in a transaction
+  replica 2: commit
+  replica 1: select after, in a transaction
+  replica 1: commit
+outside, 2: Ok(2)
+  replica 1: begin
+  replica 1: select before, in a transaction
+  replica 2: select outside
+  replica 1: select after, in a transaction
+  replica 1: commit
+deeper, 2: Ok(3)
+  replica 1: begin
+  replica 1: select before, in a transaction
+  replica 2: begin
+  replica 2: select deeper, in a transaction
+  primary again again: begin
+  primary again again: select apart, in a transaction
+  primary again again: commit
+  primary again again: select outside
+  replica 2: commit
+  replica 1: select after, in a transaction
+  replica 1: commit

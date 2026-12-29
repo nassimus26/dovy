@@ -228,7 +228,7 @@ fun main() {
 `T` never holds null. `T?` may.
 
 - `Point?` is stored inline with a tag and costs no allocation. A nullable class reference uses the null pointer and costs nothing.
-- After a null check the compiler narrows the type, so there is no `!!` operator.
+- After a null check the compiler narrows the type, so there is no `!!` operator. A function that may be null is called like any other after the check: `if done != null { done() }`.
 - Narrowing applies to `let` bindings and parameters. A `var`, and a field of any kind, is copied to a `let` first: a `var` field can change between the check and the use. Narrowing is one kind of fact about a value; [chapter 32](32-facts.md) gives the rules for all of them, and extends them to `var` locals and to fields that cannot change.
 - Testing again a name that an earlier test made a `T` is a warning and not an error: the answer is known (`known-condition`, [32.13](32-facts.md#3213-messages)). `x != null` on a name declared as a `T` is an error, since its type leaves nothing to test.
 - `T?` is a real sum type, so `T??` is representable. `?.` flattens: a call through `?.` to a method returning `U?` gives `U?`.

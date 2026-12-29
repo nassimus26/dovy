@@ -86,6 +86,10 @@ impl Flow<'_, '_> {
         if !self.flags || !matches!(op, BinOp::Eq | BinOp::Ne) {
             return None;
         }
+        if self.tests.more() && self.ck.ty(a) == Ty::Bool {
+            let (a, b) = (self.asked_or_new(a, Asks::Flag), self.asked_or_new(b, Asks::Flag));
+            return compared(op, &a, &b);
+        }
         let alone = |f: &Self, e: ExprId| match *f.ck.kind(e) {
             ExprKind::Variant { adt, variant, .. } => {
                 let alone = f.ck.cx.hir.adt(adt).variants[variant].fields.is_empty() && !own_eq(&f.ck.cx.hir, adt);

@@ -58,6 +58,12 @@ pub value KnownTest(
 internal class TestsSeen {
     // Whether they are noted.
     internal var wanted = false
+    // They ask twice of a part of a value, or of what a `Bool` keeps: the
+    // whole body is followed, with what is known of these.
+    internal var parts = false
+    // Nothing else is asked of the body: what is learned beside the facts
+    // of 32.4 can settle a test, and proves nothing.
+    internal var more = false
     internal var found: List<KnownTest> = []
     // What each condition, and each pattern of an arm, was found to give
     // wherever it was read.
@@ -146,6 +152,8 @@ extend FactFlow {
         tests.vague = false
         let outerNeeded = tests.needed
         tests.needed = false
+        // What a comparison left while a loop was tried is not of this test.
+        tests.told = null
         let t = split(e)
         // Of a float that may be NaN, only what holds is concluded.
         let isFloatTest = x.kind == E_BINARY and body.exprs[x.a].ty.kind == TypeKind.Float
@@ -217,6 +225,21 @@ extend FactFlow {
         for (p, v) in tests.arms {
             if v == NEVER_SO {
                 body.neverTaken.add(p)
+            }
+        }
+    }
+
+    // Adds the answers of this reading to those of one before it.
+    internal fun joinAnswers() {
+        keepAnswers()
+        for i in 0..<body.tested.count {
+            let was = body.tested[i]
+            if was.verdict != OPEN {
+                continue
+            }
+            let same = tests.found.filter { t -> t.start == was.start and t.end == was.end }
+            if not same.isEmpty and same.all({ t -> t.verdict == same[0].verdict }) {
+                body.tested[i] = same[0]
             }
         }
     }
@@ -342,7 +365,7 @@ extend FactFlow {
     internal fun mayBeNumber(e: Int): Bool {
         let x = body.exprs[e]
         let k = x.kind
-        return k == E_LIT or k == E_UNARY or k == E_BINARY or k == E_LIST_LIT or (k == E_BUILTIN and (x.a == BI_CONVERT or x.a == BI_BYTE_COUNT)) or (
+        return k == E_LIT or k == E_UNARY or k == E_BINARY or k == E_LIST_LIT or k == E_INTERP or (k == E_BUILTIN and (x.a == BI_CONVERT or x.a == BI_BYTE_COUNT)) or (
             k == E_BLOCK and x.stmts.isEmpty
         ) or (k == E_CALL and ck.isTelling(x.a))
     }
@@ -432,11 +455,64 @@ extend FactFlow {
     }
 
     // The place that says whether the local `l` is null, or true.
-    fun yesOrNoOf(l: Int, kind: Int): Linear? {
+    fun yesOrNoOf(l: Int, kind: Int): Linear? = yesOrNoAt(PlaceKey(kind, l))
+
+    internal fun yesOrNoAt(key: PlaceKey): Linear? {
+        let l = key.local
         if not self.isNear(l) or isTemp(l) or ck.lazyLocals.contains(l) or captured.contains(l) or (body.locals[l].mutable and l < lambda) {
             return null
         }
-        return sumOf(place(PlaceKey(kind, l), exact(0), exact(1)))
+        return sumOf(place(key, exact(0), exact(1)))
+    }
+
+    // Evaluates `e`, a test like `m.containsKey(k)`: its answer stays the
+    // same while `m` does, and a yes says that `m` is not empty. Only where
+    // the facts are read for the tests alone.
+    internal fun heldTest(e: Int, held: HeldTest): TestSplit {
+        let x = body.exprs[e]
+        valueOf(e)
+        let count = valueOf(held.receiver)
+        let filled = if count == null or held.least == 0 then null else constantSum(exact(held.least)).atMost(count, 0)
+        let arg = held.arg
+        if arg == null {
+            here(x.start)
+            let now = leave()
+            return TestSplit(now.knowing(filled), now, null, null)
+        }
+        let at = yesOrNoAt(PlaceKey(K_SAID, held.of, by = held.func, arg = arg))
+        if at != null and places[at.places[0]].named == "" {
+            places[at.places[0]].named = textBetween(x.start, x.end)
+        }
+        here(x.start)
+        let yes = if at == null then null else constantSum(exact(1)).atMost(at, 0)
+        let holds = if yes == null or filled == null then yes else Form.All([yes, filled])
+        let fails = if yes == null then null else contraryOf(yes)
+        let now = leave()
+        return TestSplit(now.knowing(holds), now.knowing(fails), holds, fails)
+    }
+
+    // The list that the call `x` gives at `e`, of some of the elements of
+    // another: no more than it had, and no more than `take` asks for.
+    internal fun keptSome(e: Int, x: Expr, kept: List<Linear?>): Linear? {
+        let had = kept[0]
+        let most = if self.memberName(x.a) == "take" then kept[1] else null
+        if had == null and most == null {
+            return null
+        }
+        let result = self.unnamed(e, x.ty)
+        here(x.start)
+        if had != null {
+            learn(result.atMost(had, 0))
+        }
+        if most != null {
+            let within = result.atMost(most, 0)
+            let none = result.atMost(constantSum(exact(0)), 0)
+            if within != null and none != null {
+                // Of a number below 0 it takes none.
+                learn(if most.places.isEmpty and exact(0).atMost(most.k) then within else Form.Any([within, none]))
+            }
+        }
+        return result
     }
 
     // What the condition `e` says when it is a null test of a local, or a
@@ -463,6 +539,37 @@ extend FactFlow {
             return constantSum(exact(1)).atMost(at, 0)
         }
         return null
+    }
+
+    // `"a$b"`, written at `e`: as long as its texts together, or longer
+    // where another value is written in it.
+    internal fun interpolated(e: Int, x: Expr): Linear? {
+        var said = 0
+        for t in x.texts {
+            said += t.byteCount
+        }
+        let each = x.items.filter { it >= 0 }
+        let v = self.values(each)
+        var least = constantSum(exact(said))
+        var isWhole = true
+        for i in 0..<each.count {
+            let n = v[i]
+            if n != null and body.exprs[each[i]].ty == STR {
+                least = least.plus(n) ?? return null
+            } else {
+                isWhole = false
+            }
+        }
+        if isWhole {
+            return least
+        }
+        if said == 0 and least.places.isEmpty {
+            return null
+        }
+        let result = self.unnamed(e, STR)
+        here(x.start)
+        learn(least.atMost(result, 0))
+        return result
     }
 
     // Whether `e` is made of comparisons.

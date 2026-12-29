@@ -382,6 +382,13 @@ pub class Collected(c: Collector) {
     // The value type holding the fields of class `adt` for a subclass.
     pub fun parentParts(adt: Int): Int = partsOf[adt] ?? -1
 
+    // Whether `f` implements a member of a trait or replaces a method, or
+    // another function does so for `f`.
+    pub fun standsForAnother(f: Int): Bool {
+        let of = c.statedBy().of
+        return (of[f] ?? []).count > 0 or of.values.any { all -> all.contains(f) }
+    }
+
     // The class whose fields `state` holds while a subclass is being
     // constructed; `state` itself when it is another type.
     pub fun partsOwner(state: Int): Int {
@@ -436,6 +443,15 @@ pub class Collected(c: Collector) {
                     sources[w.func] = FuncSource(SOURCE_GENERATED, w.file, g, decl)
                     wrapAts[w.func] = w.at
                     wrapEnds[w.func] = w.end
+                    return true
+                }
+            }
+            return false
+        }
+        if name.startsWith("__entry_") {
+            for (gate, file) in c.gateFiles {
+                if c.program.funcs[gate].name == name and sources[gate].kind == SOURCE_NONE {
+                    sources[gate] = FuncSource(SOURCE_GENERATED, file, g, decl)
                     return true
                 }
             }
@@ -653,8 +669,19 @@ pub class Collected(c: Collector) {
 
     pub fun fileText(file: Int): String = c.files[file].text
 
+    // The text of a file as it was written, where the report of costs asks
+    // for it: a `@Fused` body is written again before the check.
+    pub fun writtenText(file: Int): String =
+        if file < c.layout.asWritten.count then c.layout.asWritten[file] else c.files[file].text
+
+    // Whether the code of `f` is in the tree of its file.
+    pub fun inItsFile(f: Int): Bool {
+        let src = source(f)
+        return src.tree === c.files[src.file]
+    }
+
     // Where the trait is written that the type `adt` was made for by an
-    // annotation, whose code stands after the text of the file, or -1.
+    // annotation, whose code stands after the text of the file.
     fun madeFor(adt: Int, file: Int): Int {
         for imp in c.program.adts[adt].impls {
             for t in c.traitSyntax {
@@ -664,6 +691,41 @@ pub class Collected(c: Collector) {
                     if at < c.written[file] {
                         return at
                     }
+                }
+            }
+        }
+        // The builder of a type is where its `@Builder` is.
+        let name = c.program.adts[adt].name
+        if name.endsWith("Builder") {
+            let of = name.take(name.charCount() - 7)
+            for a in c.syntax {
+                let spot = if a.file == file and c.program.adts[a.id].name == of then c.builtinSpot(ON_ADT, a.id, 0, "Builder") else null
+                if spot != null {
+                    return spot.tree.starts[spot.node]
+                }
+            }
+        }
+        // Nothing says what asked for it: the end of the file.
+        return c.written[file]
+    }
+
+    // Where the function is named that `f` is a derivative of, whose code
+    // stands after the text of the file, or -1.
+    fun derivedFrom(f: Int, src: FuncSource): Int {
+        if src.tree !== c.files[src.file] or src.tree.starts[src.node] < c.written[src.file] {
+            return -1
+        }
+        let parts = c.program.funcs[f].name.split("__")
+        let of = parts.take(parts.count - 1).join("__")
+        if of == "" {
+            return -1
+        }
+        for g in 0..<c.program.funcs.count {
+            if c.program.funcs[g].name == of {
+                let s = source(g)
+                if s.node >= 0 and s.file == src.file and s.tree === src.tree and s.tree.starts[s.node] < c.written[s.file] {
+                    let n = s.tree.child(s.node, Kind.NAME)
+                    return s.tree.starts[if n >= 0 then n else s.node]
                 }
             }
         }
@@ -680,7 +742,19 @@ pub class Collected(c: Collector) {
         if asked != null and wrapNames[f] != null and src.kind == SOURCE_GENERATED {
             return asked
         }
-        if owner < 0 or src.node < 0 {
+        if src.node < 0 {
+            return -1
+        }
+        // What is written apart from the file is where it was asked for.
+        let from = asked ?? c.genAt[f]
+        if from != null and src.tree !== c.files[src.file] and self.placedOf(f) < 0 {
+            return from
+        }
+        let of = self.derivedFrom(f, src)
+        if of >= 0 {
+            return of
+        }
+        if owner < 0 {
             return -1
         }
         // What `@Transactional` runs around a method is where that method
@@ -690,15 +764,33 @@ pub class Collected(c: Collector) {
             return around
         }
         if src.tree === c.files[src.file] {
-            return if src.tree.starts[src.node] < c.written[src.file] then -1 else self.madeFor(owner, src.file)
+            if src.tree.starts[src.node] < c.written[src.file] {
+                return -1
+            }
+            return self.madeFor(owner, src.file)
+        }
+        let quoted = c.quotedAt[f]
+        if quoted != null and quoted.asked >= 0 {
+            return quoted.asked
         }
         for a in c.syntax {
             if a.id == owner and a.file == src.file and a.tree === c.files[a.file] {
+                if a.tree.starts[a.node] >= c.written[a.file] {
+                    return self.madeFor(owner, a.file)
+                }
+                // What an annotation asked for is where the annotation is.
+                let name = c.program.funcs[f].name
+                let of = if name.endsWith(".builder") then "Builder" else if name.endsWith(".__eq") or name.endsWith(".hash") or name.endsWith(".show") then "Data" else ""
+                let spot = if of == "" then null else c.builtinSpot(ON_ADT, owner, 0, of)
+                if spot != null {
+                    return spot.tree.starts[spot.node]
+                }
                 let n = a.tree.child(a.node, Kind.NAME)
                 return a.tree.starts[if n >= 0 then n else a.node]
             }
         }
-        return -1
+        // A type made apart from the file, such as a builder.
+        return if self.placedOf(f) >= 0 then -1 else self.madeFor(owner, src.file)
     }
 
     // Where the annotation that wrapped `f` is written, or -1.
@@ -713,6 +805,12 @@ pub class Collected(c: Collector) {
         if named != null {
             return named
         }
+        return placedOf(f)
+    }
+
+    // The annotation whose `wraps` block is the code of `f`, or -1. The
+    // places in that code are those of the file it is written in.
+    pub fun placedOf(f: Int): Int {
         if c.placedTrees.count == 0 {
             return -1
         }
@@ -1440,6 +1538,14 @@ pub class Collected(c: Collector) {
         return all[name]
     }
 
+    // Whether `f` is the method made to run a `@Transactional` body of
+    // `adt`: it reads the class's database also when a superclass keeps it
+    // private.
+    pub fun runsTransaction(adt: Int, f: Int): Bool {
+        let name = c.program.funcs[f].name.split(".").last ?? return false
+        return inGenerated and member(adt, "__tx_$name") != null
+    }
+
     // Whether the member `name` of `adt` comes from its superclass.
     pub fun inheritedMember(adt: Int, name: String): Bool {
         let found = member(adt, name) ?? return false
@@ -1591,6 +1697,9 @@ pub class Collected(c: Collector) {
         let from = if root < c.pkgs.names.count then root else 0
         return not name.startsWith("std.") and not name.contains(".std.") and oneProject(from, pkg)
     }
+
+    // The types that derive `Config`.
+    pub fun configTypes(): List<Int> = c.deriveFormats.filter { it.name == "Config" }.map { it.adt }
 
     // Whether `adt` derives a format, such as `@Json`, which reads every
     // field.
@@ -1845,6 +1954,11 @@ pub class Collected(c: Collector) {
     // The `@Export` functions, which C may call.
     pub fun exports(): List<Int> = c.exports
 
+    // The function that C calls for the export `f`, or `f`.
+    pub fun gateOf(f: Int): Int = c.gates[f] ?? f
+
+    pub fun hasGate(f: Int): Bool = c.gates.containsKey(f)
+
     // The `@Interrupt` functions, in the order of their lines.
     pub fun interrupts(): List<Int> {
         var out: List<Int> = []
@@ -1915,11 +2029,10 @@ pub class Collected(c: Collector) {
     // The lines that the places of `f` are in, as they were written.
     pub fun linesOf(f: Int): List<String> {
         let src = source(f)
-        if self.writtenFor(f) < 0 and src.tree !== c.files[src.file] {
+        if self.writtenFor(f) < 0 and src.tree !== c.files[src.file] and self.placedOf(f) < 0 {
             return src.tree.text.split("\n")
         }
-        let written = c.layout.asWritten
-        return (if src.file < written.count then written[src.file] else c.files[src.file].text).split("\n")
+        return self.writtenText(src.file).split("\n")
     }
 
     pub get factsOf: String? = c.layout.factsOf

@@ -1,0 +1,43 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A parameter stored in an object, then moved out of its field into another
+// one at the object's last use: each count is given back once.
+class Leaf(pub let n: Int) : Closeable {
+    pub fun close() {
+        print("close $n")
+    }
+}
+class Box(pub var l: Leaf, pub var o: Leaf? = null)
+
+fun again(p: Leaf): Int {
+    let first = Box(p)
+    let second = Box(first.l)
+    return second.l.n
+}
+
+fun listed(p: Leaf): Int {
+    let box = Box(p)
+    let all = [p, p, box.l]
+    return all.count
+}
+
+fun both(p: Leaf): Int {
+    let box = Box(p, p)
+    let a = Box(box.l)
+    let b = Box(p, box.o)
+    return a.l.n + (b.o?.n ?? 0)
+}
+
+fun given(p: Leaf): Leaf {
+    let box = Box(p, p)
+    let other = Box(box.l)
+    return other.l
+}
+
+fun main() {
+    print(again(Leaf(1)))
+    print(listed(Leaf(2)))
+    print(both(Leaf(3)))
+    print(given(Leaf(4)).n)
+}

@@ -67,12 +67,28 @@ pub value SortedTree<K, V>(
             return null
         }
         let value = vs[at]
-        removeNode(order, key)
+        removeNode(order, key, at)
         return value
+    }
+
+    internal mut fun take(order: (K, K) -> Int, key: K): (K, V)? {
+        let at = find(order, key)
+        let gone = entryOf(at) ?? return null
+        removeNode(order, key, at)
+        return gone
+    }
+
+    internal mut fun exchange(at: Int, value: V): V {
+        let old = vs[at]
+        vs[at] = value
+        return old
     }
 
     /// Removes every element.
     pub mut fun clear() {
+        // Held until the end: the `close()` of an element may use this
+        // collection, which is empty by then.
+        let before = self
         ks = []
         vs = []
         lt = []
@@ -120,15 +136,17 @@ pub value SortedTree<K, V>(
 
     /// Removes the smallest entry and returns it, or null when empty.
     pub mut fun pollFirst(order: (K, K) -> Int): (K, V)? {
-        let e = entryOf(extreme(true)) ?? return null
-        removeNode(order, e.0)
+        let at = extreme(true)
+        let e = entryOf(at) ?? return null
+        removeNode(order, e.0, at)
         return e
     }
 
     /// Removes the largest entry and returns it, or null when empty.
     pub mut fun pollLast(order: (K, K) -> Int): (K, V)? {
-        let e = entryOf(extreme(false)) ?? return null
-        removeNode(order, e.0)
+        let at = extreme(false)
+        let e = entryOf(at) ?? return null
+        removeNode(order, e.0, at)
         return e
     }
 
@@ -186,7 +204,7 @@ pub value SortedTree<K, V>(
             keys.add(ks[n])
         }
         for k in keys {
-            removeNode(order, k)
+            removeNode(order, k, find(order, k))
         }
         return keys.count
     }
@@ -492,13 +510,22 @@ pub value SortedTree<K, V>(
         return balance(n)
     }
 
-    // Takes the node of `key`, which is in the tree, out of it, then
+    // Takes `gone`, the node of `key`, out of the tree, then
     // moves the last node into its place in the lists.
-    mut fun removeNode(order: (K, K) -> Int, key: K) {
-        let gone = find(order, key)
-        let r = detach(order, root, key)
-        root = r
+    //
+    // `order` is asked first, so that the tree is whole wherever it stops.
+    // What goes is held until the end: its `close()` may use this map.
+    mut fun removeNode(order: (K, K) -> Int, key: K, gone: Int) {
+        let rank = rankOf(order, key)
         let last = ks.count - 1
+        var lastRank = if gone == last { 0 } else { rankOf(order, ks[last]) }
+        if lastRank > rank {
+            lastRank -= 1
+        }
+        let goneKey = ks[gone]
+        let goneValue = vs[gone]
+        let r = detach(root, rank)
+        root = r
         if gone != last {
             ks[gone] = ks[last]
             vs[gone] = vs[last]
@@ -509,16 +536,17 @@ pub value SortedTree<K, V>(
             if root == last {
                 root = gone
             } else {
-                let moved = ks[gone]
                 var p = root
                 while true {
-                    if order(moved, ks[p]) < 0 {
+                    let before = sizeOf(lt[p])
+                    if lastRank < before {
                         if lt[p] == last {
                             lt[p] = gone
                             break
                         }
                         p = lt[p]
                     } else {
+                        lastRank -= before + 1
                         if rt[p] == last {
                             rt[p] = gone
                             break
@@ -536,14 +564,34 @@ pub value SortedTree<K, V>(
         sz.removeLast()
     }
 
-    // The subtree under `n` without the node of `key`; its new root.
-    mut fun detach(order: (K, K) -> Int, n: Int, key: K): Int {
-        let c = order(key, ks[n])
-        if c < 0 {
-            let l = detach(order, lt[n], key)
+    // The number of keys before `key`, which is in the tree.
+    fun rankOf(order: (K, K) -> Int, key: K): Int {
+        var rank = 0
+        var n = root
+        while n >= 0 {
+            let c = order(key, ks[n])
+            if c < 0 {
+                n = lt[n]
+            } else {
+                rank += sizeOf(lt[n])
+                if c == 0 {
+                    return rank
+                }
+                rank += 1
+                n = rt[n]
+            }
+        }
+        return rank
+    }
+
+    // The subtree under `n` without its node number `rank`; its new root.
+    mut fun detach(n: Int, rank: Int): Int {
+        let before = sizeOf(lt[n])
+        if rank < before {
+            let l = detach(lt[n], rank)
             lt[n] = l
-        } else if c > 0 {
-            let r = detach(order, rt[n], key)
+        } else if rank > before {
+            let r = detach(rt[n], rank - before - 1)
             rt[n] = r
         } else {
             if lt[n] < 0 {
@@ -665,6 +713,15 @@ pub value SortedMap<K, V>(
 
     /// Removes `key` and returns its value, or null.
     pub mut fun remove(key: K): V? = if within(key) { tree.remove(compare(), key) } else { null }
+
+    // Where `key` is, until the next change of the map, or -1.
+    internal fun indexOf(key: K): Int = if within(key) { tree.find(compare(), key) } else { -1 }
+
+    // Puts `value` at `at`, found by `indexOf`, and returns what was there.
+    internal mut fun exchange(at: Int, value: V): V = tree.exchange(at, value)
+
+    // Removes the entry of `key` and returns it.
+    internal mut fun take(key: K): (K, V)? = if within(key) { tree.take(compare(), key) } else { null }
 
     /// Removes every element.
     pub mut fun clear() {
@@ -1121,7 +1178,7 @@ pub value SortedMultiSet<T>(counts: SortedMap<T, Int> = SortedMap(), total: Int 
         require(n >= 0, "cannot remove $n of an element")
         let before = counts[element] ?? return 0
         if n >= before {
-            counts.remove(element)
+            let gone = counts.take(element)
             total -= before
         } else {
             counts[element] = before - n
@@ -1132,8 +1189,8 @@ pub value SortedMultiSet<T>(counts: SortedMap<T, Int> = SortedMap(), total: Int 
 
     /// Removes every element.
     pub mut fun clear() {
-        counts.clear()
         total = 0
+        counts.clear()
     }
 
     /// The first element, or `null` when empty.
@@ -1219,9 +1276,14 @@ pub value SortedMultiMap<K, V>(map: SortedMap<K, List<V>> = SortedMap(), total: 
 
     /// Adds `value` under `key`.
     pub mut fun put(key: K, value: V) {
-        var l = map.remove(key) ?? []
-        l.add(value)
-        map[key] = l
+        let at = map.indexOf(key)
+        if at < 0 {
+            map[key] = [value]
+        } else {
+            var l = map.exchange(at, [])
+            l.add(value)
+            _ = map.exchange(at, l)
+        }
         total += 1
     }
 
@@ -1230,36 +1292,58 @@ pub value SortedMultiMap<K, V>(map: SortedMap<K, List<V>> = SortedMap(), total: 
         if values.isEmpty {
             return
         }
-        var l = map.remove(key) ?? []
-        l.addAll(values)
-        map[key] = l
+        let at = map.indexOf(key)
+        if at < 0 {
+            map[key] = values
+        } else {
+            var l = map.exchange(at, [])
+            l.addAll(values)
+            _ = map.exchange(at, l)
+        }
         total += values.count
     }
 
     /// Removes `key` and returns its values.
     pub mut fun removeAll(key: K): List<V> {
-        let l = map.remove(key) ?? return []
-        total -= l.count
-        return l
+        // The key is held until `total` is right: its `close()` may ask.
+        let gone = map.take(key) ?? return []
+        total -= gone.1.count
+        return gone.1
     }
 
     /// Removes the values under `key` that `remove` accepts and returns
-    /// how many; the key goes when none is left.
+    /// how many; the key goes when none is left. It fails when `remove`
+    /// itself changes the values of `key`.
     pub mut fun removeWhere(key: K, remove: (V) -> Bool): Int {
-        var l = map.remove(key) ?? return 0
-        let before = l.count
-        l.removeWhere(remove)
-        total -= before - l.count
-        if not l.isEmpty {
-            map[key] = l
+        let before = map[key] ?? return 0
+        // A new list: `remove` may fail, be cancelled or read this map.
+        let kept = before.filter { not remove(it) }
+        // As `before` holds the values, a change is made to another block.
+        let now = map[key]
+        require(
+            now != null and __address(now) == __address(before),
+            "the values of a key were changed while `removeWhere` read them",
+        )
+        if kept.count == before.count {
+            return 0
         }
-        return before - l.count
+        if kept.isEmpty {
+            _ = removeAll(key)
+            return before.count
+        }
+        let at = map.indexOf(key)
+        if at >= 0 {
+            // `before` holds what goes until the end.
+            map.exchange(at, kept)
+            total += kept.count - before.count
+        }
+        return before.count - kept.count
     }
 
     /// Removes every element.
     pub mut fun clear() {
-        map.clear()
         total = 0
+        map.clear()
     }
 
     /// The smallest key, or `null` when empty.

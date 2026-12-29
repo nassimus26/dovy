@@ -1,0 +1,15 @@
+error: `f` may be null, so it cannot be called
+ --> nullable_function.dovy:6:37
+  |
+6 | fun call(f: ((Int) -> Int)?): Int = f(1)
+  |                                     ^
+  |
+help: check it first, as in `if f != null`
+error: `g` may be null, so it cannot be called
+  --> nullable_function.dovy:11:15
+   |
+11 |         print(g(1))
+   |               ^
+   |
+help: copy it to a `let` and check that against null
+error: could not compile `nullable_function`: 2 errors

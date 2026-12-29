@@ -33,7 +33,9 @@
 //! The compiler written in Dovy has the same (`compiler/src/mir/lockorder.dovy`).
 
 use std::collections::btree_map::Entry;
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+use crate::fast::HashMap;
 
 use crate::effects::{Breach, Effect, Found, From, Froms, Step, Steps};
 use crate::{Callee, FuncId, Function, Loc, Program, RuntimeFn, Stmt};

@@ -1,0 +1,40 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A trait that writes a member of the trait it extends again (chapter
+// 5.2): it is the same member, whichever of the two a value is held as, and
+// a class that forwards the trait to a part forwards it once.
+
+trait Shelf<T> {
+    fun first(): T
+    fun size(): Int
+}
+
+trait Books : Shelf<String> {
+    fun title(): String
+    fun size(): Int
+    fun first(): String
+}
+
+class Two() : Books {
+    pub fun title(): String = "two books"
+    pub fun size(): Int = 2
+    pub fun first(): String = "Emma"
+}
+
+class Kept(under: any Books) : Books by under {
+    pub override fun title(): String = "kept: ${under.title()}"
+}
+
+fun size<T>(s: any Shelf<T>): Int = s.size()
+fun told<S : Shelf<String>>(s: S): String = "${s.first()} ${s.size()}"
+fun shown(b: any Books): String = "${b.title()}, ${b.first()} ${b.size()}"
+
+fun main() {
+    let two: any Books = Two()
+    let kept = Kept(two)
+    print("${shown(two)}; ${shown(kept)}")
+    print("${size<String>(two)} ${size<String>(kept)} ${told(Two())} ${told(kept)}")
+    let shelf: any Shelf<String> = kept
+    print("${shelf.first()} ${shelf.size()}")
+}

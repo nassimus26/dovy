@@ -322,9 +322,10 @@ root</div></div>
 <ul>
 <li>The runtime uses per-thread free lists with size classes; freeing on the allocating thread takes no lock. *Status: implemented for small blocks.<details class="more"><summary>Read more</summary>
 <p>Each worker carves blocks of up to 256 bytes from 4 MiB chunks of its own, split into 64 KiB pages of one size class each, 16 bytes apart: a block costs exactly its class, with no allocator header, and its class is found from its address.</p>
-<p>Freed blocks go on the worker's list for their class and are reused first; a block freed on another worker joins that worker's lists, and one freed on a thread with no worker joins a shared list, so no free takes a lock.</p>
-<p>A worker that frees more than it allocates (fibers on other workers build what its fibers drop, as a server's readers and writers do) keeps 256 KiB of free blocks of each class and hands the rest to the shared lists, which a worker short of blocks takes first: it looks when it has nothing to run, and every 4,096 frees or fiber switches, at most every 2 ms, and less often (up to every 256 ms) while it finds nothing to hand over: each look walks 256 KiB of blocks of each class, and idle carriers of a Dovy-Stream node that looked every 2 ms spent 40% of the node's processor time walking.</p>
-<p>Without that, such a worker's lists grew without end while the others took new pages (a Dovy-DB cluster under restarts took 296 MB of pages for about 40 MB of live blocks in 60 rounds; 64 MB with it; <code>run/memory_freed_elsewhere</code>).</p>
+<p>Freed blocks go on the worker's list for their class and are reused first; a block freed on another worker joins that worker's lists, and one freed on a thread with no worker joins lists that such threads share, under a lock; a worker's free takes none.</p>
+<p>A worker that frees more than it allocates (fibers on other workers build what its fibers drop, as a server's readers and writers do) hands its free blocks on: when it has nothing to run, and every 4,096 frees or fiber switches, a list of a class that holds more than 256 KiB leaves it as one batch, and a worker short of blocks takes one batch before it takes a new page.</p>
+<p>A busy worker keeps its last batch aside, up to 1 MiB, for itself. A batch is handed on without going through its blocks: the counts of blocks handed out and freed say how many it holds, so a look costs the same whatever the lists hold.</p>
+<p>Without that, such a worker's lists grew without end while the others took new pages (a Dovy-DB cluster under restarts took 296 MB of pages for about 40 MB of live blocks in 60 rounds; 64 MB with it; <code>run/memory_freed_elsewhere</code>, <code>run/memory_freed_in_bursts</code>).</p>
 <p>Chunk memory is kept for reuse for the life of the program. Binary trees went from 1.45x to about 1.2x its C reference's time with per-worker lists, and to about 1x with pages.*</p>
 </details></li>
 <li><code>List.withCapacity(n)</code> and <code>StringBuilder(capacity = n)</code> reserve storage in advance.</li>
@@ -414,6 +415,10 @@ root</div></div>
 <p>Release builds take a shortcut that changes none of this: when a field's type is one class exactly (not <code>open</code>, with no superclass) and that class has no <code>close()</code>, the object's drop code destroys the field's instance in place if it holds its only reference, calling that class's drop code directly, up to 48 levels deep; deeper instances, shared ones, and those with weak references or a place in the cycle collector's buffer go to the work list as before.</p>
 <p>Every <code>close()</code> still runs through the work list in the same order. A block that holds nothing to close or release, such as a string, is freed at its last release without entering the work list.</p>
 </details></li>
+<li><strong>The body of a <code>close()</code> is code like any other.</strong> An object whose last reference goes there, a local of a function it calls or an element it takes off a list, is destroyed at that point, before the next step, and not when the outer <code>close()</code> returns.<details class="more"><summary>Read more</summary>
+<p>The siblings of the object being closed, which the same cascade destroys, still wait for their turn. Only in a <code>close()</code> that runs inside 64 others, as when each lets go of the next object of a long chain, does what ends there wait until it returned.</p>
+<p><em>Status: implemented.</em></p>
+</details></li>
 <li><strong>Garbage cycles close first, then free.</strong> For a cycle the collector found, every member's <code>close()</code> runs before any member's fields are released, so a <code>close()</code> may still read the other members. The order of the <code>close()</code> calls within one cycle is unspecified.</li>
 <li><strong>A cycle to close waits for a safe point.</strong> A release may start the collector in the middle of any function, and a <code>close()</code> run there could replace what the function is reading.<details class="more"><summary>Read more</summary>
 <p>So a collection started by a release frees only the garbage that reaches no object to close. The rest is closed and freed where the program makes its next object to close, takes the result of a task, or ends.</p>
@@ -472,14 +477,17 @@ fun transfer(flag: Bool) {
 <details class="deep"><summary>Read more</summary>
 <p>Some objects are wrong to forget: a transaction never committed or rolled back, a builder never finished, a reply never sent. Destruction would free them, silently.</p>
 <p>A type marked <code>@MustConsume</code> makes forgetting one a compile error: each instance must reach one of the type's methods marked <code>@Consumes</code> on every path that leaves the local holding it normally.</p>
-<p>The rules, which the compiler checks over each function body:</p>
+<p>The rules, which the compiler checks over each function body, and over the body of each lambda in it as if it were one:</p>
 <ul>
 <li>A call of a <code>@Consumes</code> method on the local consumes the instance. Calling its other methods and reading its fields keep it to consume.</li>
 <li>Any other use of the local as a value hands the obligation on, and the local is done: passing it as an argument, storing it in a field, a list or another local, returning it, making it the value of a block, or capturing it in a lambda.<details class="more"><summary>Read more</summary>
 <p>The receiver of the obligation is checked where it is a local; a parameter or a field is not checked, so a function that takes one is trusted to consume or hand it on.</p>
 </details></li>
-<li>Where branches join, an instance not consumed on one of them is still to consume. A <code>for</code> or <code>while</code> loop may run no time, so consuming inside one does not count after it, except in <code>while true</code>, which is left only by <code>break</code>.</li>
-<li>A local still holding an instance to consume where its block ends, at a <code>return</code>, at a <code>break</code> or <code>continue</code> that leaves its loop, or when it is assigned another instance, is an error. So is an instance made and dropped in one statement, <code>begin()</code> or <code>let _ = begin()</code>.</li>
+<li>A name that a pattern gives, <code>Ok(tx) -&gt;</code>, or that a <code>for</code> gives, holds the instance when nothing else does: what it is taken from is made there, or is a local that is not read after.<details class="more"><summary>Read more</summary>
+<p>Taken from a parameter, from a field, from what a method gives in a <code>for</code>, or from a local that is read again, it is lent, and is not checked.</p>
+</details></li>
+<li>Where branches join, an instance not consumed on one of them is still to consume. A <code>for</code> or <code>while</code> loop may run no time, so consuming inside one does not count after it, except in <code>while true</code>, which is left only by <code>break</code>. What a turn leaves to consume, the next turn finds.</li>
+<li>A local still holding an instance to consume where its block ends, at a <code>return</code>, at a <code>break</code> or <code>continue</code> that leaves its loop, or when it is assigned another instance, is an error. So is an instance made and dropped in one statement, <code>begin()</code>, <code>let _ = begin()</code> or <code>Tx().put(1)</code>.</li>
 <li>Paths that leave by a failure or by <code>?</code> with an error are exempt.<details class="more"><summary>Read more</summary>
 <p>Cleanup on those paths is what <code>use</code> and <code>close</code> are for (<a href="09-errors.html#97-deterministic-cleanup">9.7</a>): a type can be both <code>@MustConsume</code> and <code>Closeable</code>, the second covering the failure paths.</p>
 <p>A local bound by <code>use</code> is held as one bound by <code>let</code> is: its implicit <code>close</code> at the end of the block does not consume it, unless the type's <code>close</code> is itself <code>@Consumes</code>.</p>

@@ -16,14 +16,13 @@
 import check.{Body, Expr}
 import check.{E_LAMBDA}
 import hir.{FuncKind}
-import types.{Type, TypeKind, Bind, UNIT, BOOL}
 import mir.{Abi, Block, Callee, Const, Function, Loc, MTy, Operand, Place, Rvalue, RuntimeFn, Statement, Stmt, Terminator, TypeInfo}
 import mir.{localPlace, runtimeSymbol, hexOf, OBJECT_HEADER}
+import types.{Type, TypeKind, Bind, UNIT, BOOL}
 
 internal const WORK_LAMBDA: Int = 6
 internal const WORK_ENV_DROP: Int = 7
 internal const WORK_ENV_TRACE: Int = 8
-
 
 // What one capture takes in an environment: a copy of the value, owning
 // its references, or with `cell` the address of a captured `var`'s cell,
@@ -512,8 +511,11 @@ extend FnLower {
         if session == null {
             l.program.globals += 1
         }
-        let name = Operand.Const(Const.Data(l.addData(hexOf(l.hir.funcs[owner].name) + "00")))
         let t = retTy
+        // The end of the program releases first what may hold tasks, which
+        // read the others while they run: the name then starts with a 1.
+        let holds = if l.holdsTask(t) then "\u{1}" else ""
+        let name = Operand.Const(Const.Data(l.addData(hexOf(holds + l.hir.funcs[owner].name) + "00")))
         let m = l.mty(t)
 
         let computeB = newBlock()

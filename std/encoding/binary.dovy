@@ -225,6 +225,13 @@ fun takeShaped(r: BinaryReader, shape: codec.Shape): Result<codec.Datum, BinaryE
     }
 }
 
+// What was read of a field. The reason of an error may quote the value,
+// which that of a `@Hidden` one does not show.
+fun readOf<T>(r: Result<T, BinaryError>, of: String, name: String, hidden: Bool): Result<T, BinaryError> = match r {
+    Ok(x)  -> Ok(x)
+    Err(e) -> Err(if hidden then BinaryError("`$of.$name` cannot be read") else e)
+}
+
 fun coded<T>(r: Result<T, codec.CodecError>): Result<T, BinaryError> = match r {
     Ok(x)  -> Ok(x)
     Err(e) -> Err(BinaryError(e.reason))
@@ -528,13 +535,16 @@ fun take<T>(r: BinaryReader): Result<T, BinaryError> {
             } else if f.skips(Format.Binary, Direction.Decode) {
                 // It is in the bytes, and passed over.
                 comptime if f.hasCodec(Format.Binary) {
-                    _ = takeShaped(r, f.codecShape(Format.Binary))?
+                    _ = readOf(takeShaped(r, f.codecShape(Format.Binary)), T.name, f.name, f.annotation<Hidden>() != null)?
                 } else {
-                    _ = take<f.type>(r)?
+                    _ = readOf(take<f.type>(r), T.name, f.name, f.annotation<Hidden>() != null)?
                 }
                 f.default
             } else if f.hasCodec(Format.Binary) {
-                coded(f.readWith(Format.Binary, codec.Reader(Format.Binary, takeShaped(r, f.codecShape(Format.Binary))?)))?
+                let raw = readOf(takeShaped(r, f.codecShape(Format.Binary)), T.name, f.name, f.annotation<Hidden>() != null)?
+                readOf(coded(f.readWith(Format.Binary, codec.Reader(Format.Binary, raw))), T.name, f.name, f.annotation<Hidden>() != null)?
+            } else if f.annotation<Hidden>() != null {
+                readOf(take(r), T.name, f.name, true)?
             } else {
                 take(r)?
             }
@@ -817,15 +827,18 @@ fun takeWire<T>(r: BinaryReader): Result<T, BinaryError> {
             } else if f.hasCodec(Format.Binary) {
                 match fields[fieldId(f.name, f.annotation<Id>()?.value)] {
                     null -> comptime if f.hasDefault { f.default } else { return Err(BinaryError("a `${T.name}` comes without its field `${f.name}`")) }
-                    raw  -> coded(f.readWith(Format.Binary, codec.Reader(Format.Binary, takeShaped(BinaryReader(raw), f.codecShape(Format.Binary))?)))?
+                    raw  -> {
+                        let given = readOf(takeShaped(BinaryReader(raw), f.codecShape(Format.Binary)), T.name, f.name, f.annotation<Hidden>() != null)?
+                        readOf(coded(f.readWith(Format.Binary, codec.Reader(Format.Binary, given))), T.name, f.name, f.annotation<Hidden>() != null)?
+                    }
                 }
             } else if f.hasDefault {
                 match fields[fieldId(f.name, f.annotation<Id>()?.value)] {
                     null -> f.default
-                    raw  -> takeNested(raw, r)?
+                    raw  -> readOf(takeNested(raw, r), T.name, f.name, f.annotation<Hidden>() != null)?
                 }
             } else {
-                takeNested(fields[fieldId(f.name, f.annotation<Id>()?.value)] ?? Bytes.empty(), r)?
+                readOf(takeNested(fields[fieldId(f.name, f.annotation<Id>()?.value)] ?? Bytes.empty(), r), T.name, f.name, f.annotation<Hidden>() != null)?
             }
         })
     } else {

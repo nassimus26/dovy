@@ -1,0 +1,68 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Scopes that close, and timeouts that fire, at every moment of a `use`:
+// what was opened is closed to its end (11.4).
+
+import sync.{Atomic, add}
+
+const ROUNDS = 150
+
+lazy let opened: Atomic<Int> = Atomic(0)
+lazy let ended: Atomic<Int> = Atomic(0)
+lazy let spent: Atomic<Int> = Atomic(0)
+
+class Res(k: Int) : Closeable {
+    pub fun close() {
+        if k % 3 == 0 {
+            sleep(1us)
+        }
+        if k % 5 == 0 {
+            let next = k + 1
+            let task = async { next }
+            spent.add(await task)
+        }
+        ended.add(1)
+    }
+}
+
+fun spin(n: Int) {
+    var x = 0
+    for i in 0..<n {
+        x = (x * 31 + i) % 1003
+    }
+    spent.add(x)
+}
+
+fun work(k: Int) {
+    for i in 0..<40 {
+        opened.add(1)
+        use r = Res(k + i)
+        spin((k * 7 + i * 13) % 97)
+    }
+}
+
+fun main() {
+    for round in 0..<ROUNDS {
+        let scope = TaskScope()
+        for t in 0..<4 {
+            scope.spawn {
+                work(round * 5 + t)
+                sleep(1h)
+            }
+        }
+        if round % 2 == 0 {
+            spin(round * 37 % 6000)
+        } else {
+            sleep(1us)
+        }
+        scope.close()
+    }
+    for round in 0..<ROUNDS {
+        _ = timeout(1us * (round % 60)) {
+            work(round)
+            sleep(1h)
+        }
+    }
+    print("all closed: ${opened.load() == ended.load()}")
+}

@@ -33,7 +33,7 @@ error: `Pool.keep` holds the lock of `Pool` and `Slow.close`, which letting go o
    |         ^
    |
 help: do the slow work outside the lock and call a short locked method to store the result; or mark the method `@ParksLocked` if waiting under the lock is intended
-error: `Pool.remove` holds the lock of `Pool` and `Map.remove<Int, Slow>` may park (Map.remove<Int, Slow> → Map.rebuild<Int, Slow> → Slow.close → `sleep`)
+error: `Pool.remove` holds the lock of `Pool` and `Slow.close`, which letting go of an object runs, may park (Slow.close → `sleep`)
   --> hidden_calls_locks.dovy:49:13
    |
 49 |         _ = idle.remove(n)

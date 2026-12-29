@@ -18,26 +18,27 @@ fun timed(at: List<Int>): Seq<Int> = Seq.produce { out ->
     }
 }
 
+// Two elements with no wait between them, two periods of quiet, then two
+// more: whenever the periods start and however late a machine wakes the
+// fibers, both of a pair are in the same period.
+fun pairs(): Seq<Int> = Seq.produce { out ->
+    sleep(ms(100))
+    out.emit(1)
+    out.emit(2)
+    sleep(ms(400))
+    out.emit(3)
+    out.emit(4)
+}
+
 fun check(n: Int): Result<Int, String> = if n % 3 == 0 { Err("bad $n") } else { Ok(n * 10) }
 
 fun even(x: Int): Result<Bool, String> = if x > 4 { Err("big $x") } else { Ok(x % 2 == 0) }
 
 fun main() {
-    print(timed([0, 10, 20, 300, 310, 700]).windowed(ms(150)).toList())
-    print(timed([0, 10, 20, 300, 310, 700]).throttle(ms(150)).toList())
-    print(timed([0, 10, 20, 300, 310, 700]).debounce(ms(150)).toList())
-    // Two elements with no wait between them, two periods of quiet, then
-    // two more: whenever the periods start and however late a machine
-    // wakes the fibers, each look finds the second of a pair.
-    let pairs = Seq<Int>.produce { out ->
-        sleep(ms(100))
-        out.emit(1)
-        out.emit(2)
-        sleep(ms(400))
-        out.emit(3)
-        out.emit(4)
-    }
-    print(pairs.sample(ms(200)).toList())
+    print(pairs().windowed(ms(200)).toList())
+    print(pairs().throttle(ms(200)).toList())
+    print(pairs().debounce(ms(200)).toList())
+    print(pairs().sample(ms(200)).toList())
 
     let letters = Seq<String>.produce { out ->
         sleep(ms(100))

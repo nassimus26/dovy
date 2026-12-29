@@ -64,6 +64,8 @@ let server = PgServer.start(db, host = "0.0.0.0", port = 5432,
 
 With no users, any user name is let in without a password. That suits tests on the loopback interface. With users, each must authenticate with SCRAM-SHA-256. The server keeps only each password's salted keys, and an unknown user goes through the same exchange as a known one, so nobody can learn which user names exist. With `requireTls`, a connection that does not ask for TLS is refused.
 
+These users have every right. For one that may only read some tables, or change some, create it in SQL: [Users and their rights](user-rights.md).
+
 ## The `dovy-db` command
 
 `db/node` is that server as a command, and from 0.3.0 an image (on ghcr.io, quay.io and docker.io, for amd64 and arm64):

@@ -296,8 +296,10 @@ extend Session {
         }
         let view = viewQuery(t, name)?
         if view != null {
-            let (bound, types) = extendedSelect(t, view, [])?
-            let shape = describeIn(t, Statement.Query(bound))?
+            let (shape, types) = self.asOwner(t, name, { ->
+                let (bound, types) = extendedSelect(t, view, [])?
+                Ok((describeIn(t, Statement.Query(bound))?, types))
+            })?
             var out = List<((String, String), String)>()
             for (i, c) in shape.columns.indexed() {
                 out.add(((alias, c), if i < types.count and types[i] != "" { types[i] } else { columnTypeName(shape.types[i]) }))
@@ -309,7 +311,7 @@ extend Session {
             Special.Documents(_) -> return typed(documentColumns(), alias, null)
             Special.Messages(_) -> return typed(topicColumns(), alias, null)
         }
-        let builtIn = (name == "dovy_replications" or name == "dovy_publications") and lift(catalog.find(t, name))? == null
+        let builtIn = isSystemView(name) and lift(catalog.find(t, name))? == null
         if builtIn {
             return typed((function(name)?).functionColumns(), alias, null)
         }
@@ -739,14 +741,13 @@ extend Session {
                         scores.add(s[i])
                     }
                 }
-                var rest: Expr? = null
+                var others = List<Expr>()
                 for (i, o) in conjuncts.indexed() {
-                    if i == at and found.exact {
-                        continue
+                    if i != at or not found.exact {
+                        others.add(o)
                     }
-                    let before = rest
-                    rest = if before == null { o } else { Expr.Op("and", [before, o]) }
                 }
+                let rest: Expr? = if others.isEmpty { null } else { joined("and", others) }
                 return Ok(Indexed(rows, if found.scores == null { null } else { scores }, rest))
             }
         }

@@ -15,9 +15,27 @@ import types.{Type, TypeKind, UNIT, INT}
 value RuntimeCall(name: String, takes: Int, gives: Bool, shape: String, why: String)
 
 const RUNTIME_CALLS: List<RuntimeCall> = [
-    RuntimeCall("PanicHandler", 0, false, "no parameter and no result", "it runs when the program can no longer go on"),
-    RuntimeCall("Allocate", 1, true, "an `Int` as parameter and as result", "it runs each time the program allocates"),
-    RuntimeCall("Deallocate", 2, false, "two `Int`s as parameters and no result", "it runs each time the program frees memory"),
+    RuntimeCall(
+        "PanicHandler",
+        0,
+        false,
+        "no parameter and no result",
+        "it runs when the program can no longer go on",
+    ),
+    RuntimeCall(
+        "Allocate",
+        1,
+        true,
+        "an `Int` as parameter and as result",
+        "it runs each time the program allocates",
+    ),
+    RuntimeCall(
+        "Deallocate",
+        2,
+        false,
+        "two `Int`s as parameters and no result",
+        "it runs each time the program frees memory",
+    ),
 ]
 
 // `name` with its article: "a `Ptr`", "an `Int`".
@@ -285,6 +303,7 @@ extend Collector {
         }
         if ok {
             exports.add(f)
+            self.addGate(f, spot, at)
         }
     }
 }

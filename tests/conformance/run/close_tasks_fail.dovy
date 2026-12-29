@@ -1,0 +1,116 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The tasks that a `close()` starts are its own: when one fails, the
+// `close()` fails with it, also while a failure from outside it is on its
+// way, which the block around it then has (11.3, 11.4).
+
+import sync.{Atomic}
+
+shared class Boss(name: String, inside: Atomic<Bool>) : Closeable {
+    pub fun close() {
+        inside.store(true)
+        let r = catchFailure {
+            async { sleep(5ms) }
+            async {
+                sleep(20ms)
+                fail("inside $name")
+            }
+            sleep(200ms)
+            print("$name: not reached")
+        }
+        match r {
+            Ok(_)  -> print("$name: ok")
+            Err(e) -> print("$name: ${e.message}")
+        }
+        two(name)
+    }
+}
+
+// Without a `catchFailure` around the tasks themselves.
+fun two(name: String) {
+    let r = catchFailure { both(name) }
+    match r {
+        Ok(n)  -> print("$name: two $n")
+        Err(e) -> print("$name: two ${e.message}")
+    }
+}
+
+fun both(name: String): Int {
+    let a = async {
+        sleep(5ms)
+        fail("second inside $name")
+    }
+    sleep(100ms)
+    await a
+    return 1
+}
+
+// The failure outside comes first, and the block closes `b` because of it.
+fun before() {
+    let r = catchFailure {
+        use b = Boss("before", Atomic(false))
+        async { fail("outside before") }
+        sleep(1s)
+    }
+    match r {
+        Ok(_)  -> print("ok")
+        Err(e) -> print("caught ${e.message}")
+    }
+}
+
+// The failure outside comes while `b` closes.
+fun during() {
+    let r = catchFailure {
+        let inside = Atomic(false)
+        async {
+            while not inside.load() {
+                sleep(1ms)
+            }
+            fail("outside during")
+        }
+        if true {
+            use b = Boss("during", inside)
+        }
+        sleep(1s)
+        print("not reached")
+    }
+    match r {
+        Ok(_)  -> print("ok")
+        Err(e) -> print("caught ${e.message}")
+    }
+}
+
+shared class Breaks() : Closeable {
+    pub fun close() {
+        async { fail("a task of close") }
+        sleep(1s)
+    }
+}
+
+// The failure of a `close()` that is over is not the one of what follows.
+fun after() {
+    let r = catchFailure {
+        let c = catchFailure {
+            use b = Breaks()
+        }
+        match c {
+            Ok(_)  -> print("ok")
+            Err(e) -> print("closing ${e.message}")
+        }
+        async { fail("outside after") }
+        sleep(1s)
+        print("not reached")
+    }
+    match r {
+        Ok(_)  -> print("ok")
+        Err(e) -> print("caught ${e.message}")
+    }
+}
+
+fun main() {
+    before()
+    during()
+    after()
+    print("end")
+}

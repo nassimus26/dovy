@@ -46,6 +46,8 @@ const SAME_ADD_WRAP: Int = 3
 const SAME_SUB: Int = 4
 const SAME_SUB_WRAP: Int = 5
 const SAME_MUL: Int = 6
+// The address of a function.
+const SAME_CODE: Int = 7
 
 class HeldState(let program: Program, let cached: List<(Int, Place)>, let shown: Set<Int>) {
     internal var next = 0
@@ -60,6 +62,10 @@ class HeldState(let program: Program, let cached: List<(Int, Place)>, let shown:
     // Those that lose a reference once what was replaced is let go of.
     internal var late: List<Int> = []
     internal var owners: Set<Int> = Set()
+    // The lists whose elements another list has too, and that list.
+    internal var within: Map<Int, Int> = [:]
+    // The numbers that are the address of a function.
+    internal var code: Map<Int, Int> = [:]
 
     internal fun again(): HeldState {
         let out = HeldState(program, cached, shown)
@@ -71,6 +77,8 @@ class HeldState(let program: Program, let cached: List<(Int, Place)>, let shown:
         out.elements = elements
         out.late = late
         out.owners = owners
+        out.within = within
+        out.code = code
         return out
     }
 
@@ -95,6 +103,8 @@ class HeldState(let program: Program, let cached: List<(Int, Place)>, let shown:
             ints.add(n)
         } else if kind == SAME_ELEMENT {
             elements[n] = (a, b, c)
+        } else if kind == SAME_CODE {
+            code[n] = a
         }
         same[key] = n
         return n
@@ -121,9 +131,10 @@ class HeldState(let program: Program, let cached: List<(Int, Place)>, let shown:
     }
 
     internal fun operand(o: Operand): Int = match o {
-        Operand.Copy(p)                -> read(address(p, p.offset))
-        Operand.Const(Const.Int(n, _)) -> numbered(SAME_INT, n, 0, 0)
-        else                           -> fresh()
+        Operand.Copy(p)                  -> read(address(p, p.offset))
+        Operand.Const(Const.Int(n, _))   -> numbered(SAME_INT, n, 0, 0)
+        Operand.Const(Const.FuncAddr(g)) -> numbered(SAME_CODE, g, 0, 0)
+        else                             -> fresh()
     }
 
     // Whether two slots in memory may be the same one.
@@ -237,12 +248,25 @@ class HeldState(let program: Program, let cached: List<(Int, Place)>, let shown:
                 }
                 let at = address(to, to.offset)
                 cover(to, program.sizeOf(to.ty))
+                // An element, or the number of them.
+                if inMemory(at) and not within.isEmpty {
+                    let a = slotBase(at)
+                    if oneReference(
+                        program,
+                        to.ty,
+                    ) >= 0 or elements[a] != null or within.values.contains(a) {
+                        within = [:]
+                    }
+                }
                 write(at, n)
                 return false
             }
             Stmt.Copy(dst, src)           -> {
                 settle()
                 let size = program.sizeOf(dst.ty)
+                if dst.deref {
+                    within = [:]
+                }
                 // What is in a larger value is not followed.
                 let words =
                     if size > 64 then 0 else (size + program.ptrBytes - 1) / program.ptrBytes
@@ -346,16 +370,89 @@ class HeldState(let program: Program, let cached: List<(Int, Place)>, let shown:
                 return (safe, -1)
             }
         }
-        ran()
-        for a in args {
-            let p = addressed(a) ?? continue
-            // What was given the address of a local may have written to it.
-            if not p.deref {
-                forget(slotOf(false, p.local, 0), slotOf(true, p.local, 0))
+        // The list holds the element now.
+        if list == ListOp.Adds and target != null {
+            let xs = addressed(args[0])
+            let v = copiedPlace(args.last ?? args[0])
+            if xs != null and v != null and oneReference(program, v.ty) >= 0 {
+                let n = read(address(v, v.offset))
+                ran()
+                show(xs)
+                if not target.given.contains(target.params.last ?? -1) {
+                    more(n, 1)
+                }
+                slots[slotOf(true, fresh(), ELEMS_AT)] = n
+                return (true, -1)
             }
         }
+        if list == ListOp.AddsAll {
+            let xs = addressed(args[0])
+            let v = copiedPlace(args[1])
+            if xs != null and v != null {
+                let n = read(address(v, v.offset))
+                ran()
+                show(xs)
+                within[n] = read(address(xs, xs.offset))
+                return (true, -1)
+            }
+        }
+        // What the new list holds, the other one does.
+        if list == ListOp.Part and target != null and not args.isEmpty {
+            // A map has its entries first.
+            let from = copiedPlace(args[0]) ?? addressed(args[0])
+            if from != null {
+                let all = read(address(from, from.offset))
+                if target.given.contains(target.params[0]) {
+                    more(all, -1)
+                }
+                for a in args.drop(1) {
+                    let p = addressed(a) ?? continue
+                    // A function it is given may change anything.
+                    let g = code[read(address(p, p.offset))]
+                    if g == null or not isQuiet(program, program.functions[g], 3) {
+                        ran()
+                    }
+                }
+                let part = fresh()
+                within[part] = all
+                return (false, part)
+            }
+        }
+        if target != null and list != ListOp.Moves and list != ListOp.Sorts and list != ListOp.Adds and list != ListOp.AddsAll {
+            var i = 0
+            for a in args {
+                if copiedPlace(a) != null and i < target.params.count and target.given.contains(target.params[i]) {
+                    more(operand(a), -1)
+                }
+                i += 1
+            }
+            if within.isEmpty or not isQuiet(program, target, 3) {
+                ran()
+            }
+        } else {
+            ran()
+        }
+        for a in args {
+            let p = addressed(a) ?? continue
+            show(p)
+        }
         // What the list held is in it still.
-        return (list == ListOp.Moves or list == ListOp.Sorts, -1)
+        return (list == ListOp.Adds or list == ListOp.AddsAll or list == ListOp.Moves or list == ListOp.Sorts, -1)
+    }
+
+    // What was given the address of a local may have written to it.
+    fun show(p: Place) {
+        if p.deref {
+            return
+        }
+        let first = slotOf(false, p.local, 0)
+        let end = slotOf(true, p.local, 0)
+        for (at, n) in slots {
+            if at >= first and at < end {
+                more(n, -1)
+            }
+        }
+        forget(first, end)
     }
 
     // The list at `place` may have a block of its own now, no longer
@@ -375,8 +472,21 @@ class HeldState(let program: Program, let cached: List<(Int, Place)>, let shown:
 
     // A reference to `n` is let go of: whether another one is left.
     fun letsGo(n: Int): Bool {
+        // Null.
+        if same[(SAME_INT, 0, 0, 0)] == n {
+            return true
+        }
         more(n, -1)
         if (counts[n] ?? 0) < 1 {
+            // A list ends, and all it has is in one that is held.
+            var part = n
+            for _ in 0..<within.count {
+                let all = within[part] ?? break
+                if (counts[all] ?? 0) > 0 and slots.values.contains(all) {
+                    return true
+                }
+                part = all
+            }
             ran()
             return false
         }
@@ -388,6 +498,29 @@ class HeldState(let program: Program, let cached: List<(Int, Place)>, let shown:
         return true
     }
 }
+
+// Whether `g` changes nothing that its caller can see, by what it does and
+// what it calls, `deep` calls down.
+fun isQuiet(program: Program, g: Function, deep: Int): Bool = g.blocks.all { block ->
+    block.stmts.all { s ->
+        match s.kind {
+            Stmt.Assign(to, _)         -> not to.deref
+            Stmt.Copy(dst, _)          -> not dst.deref
+            Stmt.Call(dest, callee, _) -> {
+                if dest != null and dest.deref {
+                    return false
+                }
+                match callee {
+                    Callee.Func(h)         -> deep > 0 and isQuiet(program, program.functions[h], deep - 1)
+                    Callee.Runtime(symbol) -> CHANGES_NOTHING.contains(symbol)
+                    else                   -> false
+                }
+            }
+        }
+    }
+}
+
+lazy let CHANGES_NOTHING: Set<String> = [runtimeSymbol(RuntimeFn.MonitorEnter), runtimeSymbol(RuntimeFn.MonitorExit), runtimeSymbol(RuntimeFn.Poll), runtimeSymbol(RuntimeFn.Retain), runtimeSymbol(RuntimeFn.RetainDyn), runtimeSymbol(RuntimeFn.RetainStr), runtimeSymbol(RuntimeFn.StrCmp), runtimeSymbol(RuntimeFn.StrEq)]
 
 fun inMemory(slot: Int): Bool = slot / SLOT_BASE % 2 == 1
 

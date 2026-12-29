@@ -243,3 +243,4 @@ a.poc-tile:hover { text-decoration: none; transform: translateY(-3px); border-co
 .video-switch { margin-bottom: 10px; }
 .video-switch[hidden] { display: none; }
 .video-switch button { padding: 6px 16px; }
+.video-note, .product-video p.video-note { margin: 8px 0 0; color: var(--ink-2); font-size: .85rem; }

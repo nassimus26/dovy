@@ -12,4 +12,15 @@ document.querySelectorAll("[data-video-switch]").forEach((group) => {
     }
   }));
   group.hidden = false;
+  // An address that names a video (/#video-dovy-db, which dovy-db-video.html leads to) opens it.
+  const open = () => {
+    const button = buttons.find((b) => location.hash === "#" + b.dataset.shows);
+    if (!button) return;
+    button.click();
+    const show = () => group.parentElement.scrollIntoView({ behavior: "instant" });
+    show();
+    if (document.readyState !== "complete") window.addEventListener("load", show, { once: true });
+  };
+  open();
+  window.addEventListener("hashchange", open);
 });

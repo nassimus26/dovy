@@ -396,20 +396,42 @@ pub value List<T>() : Growable<T>, Buildable<T> {
     }
 
     /// Removes the elements `predicate` holds for, keeping the order of the
-    /// others.
+    /// others. When `predicate` fails or is cancelled, no element is
+    /// removed, but some may have changed places. It fails when `predicate`
+    /// adds elements to this list or removes some.
     pub mut fun removeWhere(predicate: (T) -> Bool) {
+        let size = count
         var kept = 0
         var i = 0
-        while i < count {
+        while i < size {
             let e = get(i)
-            if not predicate(e) {
-                set(kept, e)
+            let remove = predicate(e)
+            require(count == size, "the list was changed while `removeWhere` read it")
+            if not remove {
+                // Exchanged, so that each element is in the list once
+                // wherever `predicate` stops.
+                if __countsNothing<T>() {
+                    set(i, get(kept))
+                    set(kept, e)
+                } else if kept < i {
+                    swap(kept, i)
+                }
                 kept += 1
             }
             i += 1
         }
-        while count > kept {
-            removeLast()
+        if __mayClose<T>() {
+            // Held until the list is as it will be: the `close()` of one
+            // may use the list.
+            var gone: List<T> = []
+            while count > kept {
+                gone.add(get(count - 1))
+                removeLast()
+            }
+        } else {
+            while count > kept {
+                removeLast()
+            }
         }
     }
 
@@ -628,16 +650,24 @@ pub value List<T>() : Growable<T>, Buildable<T> {
         return out
     }
 
+    // The end of a sort in place: `sorted` has the elements of `before`,
+    // which the list was when the sort started. It is so still, unless what
+    // compared them changed it: as `before` holds the elements, a change is
+    // made to another block. Its elements would end here, under the lock
+    // that the caller may hold (chapter 11.6).
+    mut fun __sortedInto(before: List<T>, sorted: List<T>) {
+        require(__address(self) == __address(before), "the list was changed while it was being sorted")
+        self = sorted
+    }
+
     /// Sorts in place by `compare`, which is negative, zero or positive as
     /// its first argument comes before, with or after its second. Stable:
-    /// equal elements keep their order (chapter 17.3).
+    /// equal elements keep their order (chapter 17.3). Fails when `compare`
+    /// changes the list.
     pub mut fun sortWith(compare: (T, T) -> Int) {
+        let before = self
         let sorted = __mergeSort(self, compare)
-        var i = 0
-        while i < sorted.count {
-            set(i, sorted[i])
-            i += 1
-        }
+        __sortedInto(before, sorted)
     }
 
     /// Sorts in place, in the order of the elements' `Ord`, stable; an
@@ -654,32 +684,51 @@ pub value List<T>() : Growable<T>, Buildable<T> {
             }
             return
         }
+        if __countsNothing<T>() and count <= 16 {
+            __sortNumbers(1)
+            return
+        }
+        let before = self
         let sorted = __mergeSortCompare(self, 1)
-        var i = 0
-        while i < sorted.count {
-            set(i, sorted[i])
+        __sortedInto(before, sorted)
+    }
+
+    // `sort` and `sortDescending` of a few numbers, which nothing of the
+    // program compares: no comparison can change the list, so it is sorted
+    // where it is, with no other list and without being held once more.
+    mut fun __sortNumbers(sign: Int) {
+        let n = count
+        var i = 1
+        while i < n {
+            let item = get(i)
+            var j = i - 1
+            while j >= 0 and __compare(get(j), item) * sign > 0 {
+                set(j + 1, get(j))
+                j -= 1
+            }
+            if j + 1 != i {
+                set(j + 1, item)
+            }
             i += 1
         }
     }
 
     /// Sorts in place from the largest to the smallest, stable.
     pub mut fun sortDescending() {
-        let sorted = __mergeSortCompare(self, -1)
-        var i = 0
-        while i < sorted.count {
-            set(i, sorted[i])
-            i += 1
+        if __countsNothing<T>() and count <= 16 {
+            __sortNumbers(-1)
+            return
         }
+        let before = self
+        let sorted = __mergeSortCompare(self, -1)
+        __sortedInto(before, sorted)
     }
 
-    /// Sorts in place by a key, stable.
+    /// Sorts in place by a key, stable. Fails when `key` changes the list.
     pub mut fun sortBy<K: Ord>(key: (T) -> K) {
+        let before = self
         let sorted = sortedBy(key)
-        var i = 0
-        while i < sorted.count {
-            set(i, sorted[i])
-            i += 1
-        }
+        __sortedInto(before, sorted)
     }
 
     /// In a list sorted by its elements' `Ord`: the first index whose
@@ -889,12 +938,12 @@ fun __mergeSortOrd<T: Ord>(list: List<T>): List<T> {
     }
     // Strings change places in the list's block: no string is counted.
     if __sameType<T, String>() {
-        var strings = __as<List<T>, List<String>>(list)
+        var strings = __as<List<T>, List<String>>(list).copy()
         strings.__sortStrings()
         return __as<List<String>, List<T>>(strings)
     }
     let n = list.count
-    var src = list
+    var src = list.copy()
     if n < 2 {
         return src
     }
@@ -915,53 +964,68 @@ fun __mergeSortOrd<T: Ord>(list: List<T>): List<T> {
         }
         lo = hi
     }
-    var dst = src
+    if n <= run {
+        return src
+    }
+    var dst = src.copy()
     var width = run
-    while width < n {
-        var start = 0
-        while start < n {
-            let mid = if start + width < n { start + width } else { n }
-            let end = if start + 2 * width < n { start + 2 * width } else { n }
-            var a = start
-            var b = mid
-            var k = start
-            // Already in order across the seam: one copy, no comparisons.
-            if mid < end and not (src[mid - 1] > src[mid]) {
-                while k < end {
-                    dst[k] = src[k]
-                    k += 1
-                }
-                start = end
-                continue
-            }
-            while a < mid and b < end {
-                if src[b] < src[a] {
-                    dst[k] = src[b]
-                    b += 1
-                } else {
-                    dst[k] = src[a]
-                    a += 1
-                }
-                k += 1
-            }
-            while a < mid {
-                dst[k] = src[a]
-                a += 1
-                k += 1
-            }
-            while b < end {
-                dst[k] = src[b]
-                b += 1
+    while true {
+        __mergePassOrd(src, &dst, width)
+        width *= 2
+        if width >= n {
+            return dst
+        }
+        __mergePassOrd(dst, &src, width)
+        width *= 2
+        if width >= n {
+            return src
+        }
+    }
+}
+
+// One pass of `__mergeSortOrd`: the runs of `width` in `from`, merged two by two
+// into `to`. The two lists change places by turns, so neither is ever held
+// twice and nothing is copied behind them (chapter 33.1).
+fun __mergePassOrd<T: Ord>(from: List<T>, to: inout List<T>, width: Int) {
+    let n = from.count
+    var start = 0
+    while start < n {
+        let mid = if start + width < n { start + width } else { n }
+        let end = if start + 2 * width < n { start + 2 * width } else { n }
+        var a = start
+        var b = mid
+        var k = start
+        // Already in order across the seam: one copy, no comparisons.
+        if mid < end and not (from[mid - 1] > from[mid]) {
+            while k < end {
+                to[k] = from[k]
                 k += 1
             }
             start = end
+            continue
         }
-        let t = src
-        src = dst
-        dst = t
-        width *= 2
+        while a < mid and b < end {
+            if from[b] < from[a] {
+                to[k] = from[b]
+                b += 1
+            } else {
+                to[k] = from[a]
+                a += 1
+            }
+            k += 1
+        }
+        while a < mid {
+            to[k] = from[a]
+            a += 1
+            k += 1
+        }
+        while b < end {
+            to[k] = from[b]
+            b += 1
+            k += 1
+        }
+        start = end
     }
-    return src
 }
 
 // The positions of `keys` in sorted order, stable: `sortedBy` computes
@@ -995,53 +1059,65 @@ fun __orderOf<K: Ord>(keys: List<K>): List<Int> {
         }
         lo = hi
     }
-    var dst = src
-    var width = run
-    while width < n {
-        var start = 0
-        while start < n {
-            let mid = if start + width < n { start + width } else { n }
-            let end = if start + 2 * width < n { start + 2 * width } else { n }
-            var a = start
-            var b = mid
-            var k = start
-            while a < mid and b < end {
-                if keys[src[b]] < keys[src[a]] {
-                    dst[k] = src[b]
-                    b += 1
-                } else {
-                    dst[k] = src[a]
-                    a += 1
-                }
-                k += 1
-            }
-            while a < mid {
-                dst[k] = src[a]
-                a += 1
-                k += 1
-            }
-            while b < end {
-                dst[k] = src[b]
-                b += 1
-                k += 1
-            }
-            start = end
-        }
-        let t = src
-        src = dst
-        dst = t
-        width *= 2
+    if n <= run {
+        return src
     }
-    return src
+    var dst = src.copy()
+    var width = run
+    while true {
+        __orderPass(src, &dst, width, keys)
+        width *= 2
+        if width >= n {
+            return dst
+        }
+        __orderPass(dst, &src, width, keys)
+        width *= 2
+        if width >= n {
+            return src
+        }
+    }
+}
+
+// One pass of `__orderOf`: the runs of `width` in `from`, merged two by two
+// into `to`. The two lists change places by turns, so neither is ever held
+// twice and nothing is copied behind them (chapter 33.1).
+fun __orderPass<K: Ord>(from: List<Int>, to: inout List<Int>, width: Int, keys: List<K>) {
+    let n = from.count
+    var start = 0
+    while start < n {
+        let mid = if start + width < n { start + width } else { n }
+        let end = if start + 2 * width < n { start + 2 * width } else { n }
+        var a = start
+        var b = mid
+        var k = start
+        while a < mid and b < end {
+            if keys[from[b]] < keys[from[a]] {
+                to[k] = from[b]
+                b += 1
+            } else {
+                to[k] = from[a]
+                a += 1
+            }
+            k += 1
+        }
+        while a < mid {
+            to[k] = from[a]
+            a += 1
+            k += 1
+        }
+        while b < end {
+            to[k] = from[b]
+            b += 1
+            k += 1
+        }
+        start = end
+    }
 }
 
 /// Whether a `T` is a number or a `Bool`, held by no reference count: there
 /// is then nothing to gain from moving one out of where it is.
 fun __countsNothing<T>(): Bool =
     __sameType<T, Int>() or __sameType<T, f64>() or __sameType<T, Bool>() or __sameType<T, i32>() or __sameType<T, u8>() or __sameType<T, f32>() or __sameType<T, u64>() or __sameType<T, u32>()
-
-// Whether letting go of a key runs no code of the program, for sure.
-fun __keyIsPlain<K>(): Bool = __countsNothing<K>() or __sameType<K, String>()
 
 fun __secondOf<K, V>(pairs: inout List<(K, V)>, at: Int): V = pairs.__takeSecond(at)
 
@@ -1130,31 +1206,41 @@ fun __radixSort(list: List<Int>): List<Int> {
     let low = plan[0]
     let width = plan[1]
     let passes = plan[2]
+    var src = list.copy()
     if passes == 0 {
-        return list
+        return src
     }
     var offsets = __radixOffsets(list, low, width, passes)
+    var dst = list.copy()
+    var pass = 0
+    while true {
+        __radixPass(src, &dst, &offsets, low, width, pass)
+        pass += 1
+        if pass == passes {
+            return dst
+        }
+        __radixPass(dst, &src, &offsets, low, width, pass)
+        pass += 1
+        if pass == passes {
+            return src
+        }
+    }
+}
+
+// One pass of `__radixSort`: `from` in the order of the digit `pass`, into
+// `to`.
+fun __radixPass(from: List<Int>, to: inout List<Int>, offsets: inout List<Int>, low: Int, width: Int, pass: Int) {
     let size = 1 << width
     let mask = size - 1
     let sign = -9223372036854775807 - 1
-    var src = list
-    var dst = list
-    var pass = 0
-    while pass < passes {
-        let base = pass * size
-        let shift = low + pass * width
-        for v in src {
-            let d = base + (((v ^ sign) >> shift) & mask)
-            let at = offsets[d]
-            dst[at] = v
-            offsets[d] = at + 1
-        }
-        let t = src
-        src = dst
-        dst = t
-        pass += 1
+    let base = pass * size
+    let shift = low + pass * width
+    for v in from {
+        let d = base + (((v ^ sign) >> shift) & mask)
+        let at = offsets[d]
+        to[at] = v
+        offsets[d] = at + 1
     }
-    return src
 }
 
 // `list` in the order of `keys`, the key of each element, stable. Every
@@ -1166,15 +1252,14 @@ fun __radixBy<T>(list: List<T>, keys: List<Int>): List<T> {
     let low = plan[0]
     let width = plan[1]
     let passes = plan[2]
+    var out = list.copy()
     if passes == 0 {
-        return list
+        return out
     }
     var offsets = __radixOffsets(keys, low, width, passes)
-    let size = 1 << width
-    let mask = size - 1
-    let sign = -9223372036854775807 - 1
-    var out = list
     if passes == 1 {
+        let mask = (1 << width) - 1
+        let sign = -9223372036854775807 - 1
         var i = 0
         while i < n {
             let d = ((keys[i] ^ sign) >> low) & mask
@@ -1185,8 +1270,8 @@ fun __radixBy<T>(list: List<T>, keys: List<Int>): List<T> {
         }
         return out
     }
-    var ks = keys
-    var kd = keys
+    var ks = keys.copy()
+    var kd = keys.copy()
     var src = List<Int>()
     src.reserve(n)
     var p = 0
@@ -1194,40 +1279,62 @@ fun __radixBy<T>(list: List<T>, keys: List<Int>): List<T> {
         src.add(p)
         p += 1
     }
-    var dst = src
+    var dst = src.copy()
     var pass = 0
-    while pass < passes - 1 {
-        let base = pass * size
-        let shift = low + pass * width
-        var i = 0
-        while i < n {
-            let v = ks[i]
-            let d = base + (((v ^ sign) >> shift) & mask)
-            let at = offsets[d]
-            kd[at] = v
-            dst[at] = src[i]
-            offsets[d] = at + 1
-            i += 1
+    while true {
+        if pass == passes - 1 {
+            __radixPlace(list, &out, ks, src, &offsets, low, width, pass)
+            return out
         }
-        let tk = ks
-        ks = kd
-        kd = tk
-        let t = src
-        src = dst
-        dst = t
+        __radixPassBy(ks, &kd, src, &dst, &offsets, low, width, pass)
+        pass += 1
+        if pass == passes - 1 {
+            __radixPlace(list, &out, kd, dst, &offsets, low, width, pass)
+            return out
+        }
+        __radixPassBy(kd, &ks, dst, &src, &offsets, low, width, pass)
         pass += 1
     }
+}
+
+// One pass of `__radixBy`: the keys and their positions in the order of the
+// digit `pass`, into `keysTo` and `to`.
+fun __radixPassBy(keys: List<Int>, keysTo: inout List<Int>, from: List<Int>, to: inout List<Int>, offsets: inout List<Int>, low: Int, width: Int, pass: Int) {
+    let n = keys.count
+    let size = 1 << width
+    let mask = size - 1
+    let sign = -9223372036854775807 - 1
     let base = pass * size
     let shift = low + pass * width
     var i = 0
     while i < n {
-        let d = base + (((ks[i] ^ sign) >> shift) & mask)
+        let v = keys[i]
+        let d = base + (((v ^ sign) >> shift) & mask)
         let at = offsets[d]
-        out[at] = list[src[i]]
+        keysTo[at] = v
+        to[at] = from[i]
         offsets[d] = at + 1
         i += 1
     }
-    return out
+}
+
+// The last pass of `__radixBy`: each element of `list` in its place in
+// `out`, `keys` and `order` being as the passes before left them.
+fun __radixPlace<T>(list: List<T>, out: inout List<T>, keys: List<Int>, order: List<Int>, offsets: inout List<Int>, low: Int, width: Int, pass: Int) {
+    let n = keys.count
+    let size = 1 << width
+    let mask = size - 1
+    let sign = -9223372036854775807 - 1
+    let base = pass * size
+    let shift = low + pass * width
+    var i = 0
+    while i < n {
+        let d = base + (((keys[i] ^ sign) >> shift) & mask)
+        let at = offsets[d]
+        out[at] = list[order[i]]
+        offsets[d] = at + 1
+        i += 1
+    }
 }
 
 // The elements of `list` at `order`, in that order.
@@ -1244,7 +1351,7 @@ fun __gather<T>(list: List<T>, order: List<Int>): List<T> {
 // passes of doubling width between two buffers.
 fun __mergeSort<T>(list: List<T>, compare: (T, T) -> Int): List<T> {
     let n = list.count
-    var src = list
+    var src = list.copy()
     if n < 2 {
         return src
     }
@@ -1265,44 +1372,59 @@ fun __mergeSort<T>(list: List<T>, compare: (T, T) -> Int): List<T> {
         }
         lo = hi
     }
-    var dst = src
-    var width = run
-    while width < n {
-        var start = 0
-        while start < n {
-            let mid = if start + width < n { start + width } else { n }
-            let end = if start + 2 * width < n { start + 2 * width } else { n }
-            var a = start
-            var b = mid
-            var k = start
-            while a < mid and b < end {
-                if compare(src[b], src[a]) < 0 {
-                    dst[k] = src[b]
-                    b += 1
-                } else {
-                    dst[k] = src[a]
-                    a += 1
-                }
-                k += 1
-            }
-            while a < mid {
-                dst[k] = src[a]
-                a += 1
-                k += 1
-            }
-            while b < end {
-                dst[k] = src[b]
-                b += 1
-                k += 1
-            }
-            start = end
-        }
-        let t = src
-        src = dst
-        dst = t
-        width *= 2
+    if n <= run {
+        return src
     }
-    return src
+    var dst = src.copy()
+    var width = run
+    while true {
+        __mergePass(src, &dst, width, compare)
+        width *= 2
+        if width >= n {
+            return dst
+        }
+        __mergePass(dst, &src, width, compare)
+        width *= 2
+        if width >= n {
+            return src
+        }
+    }
+}
+
+// One pass of `__mergeSort`: the runs of `width` in `from`, merged two by two
+// into `to`. The two lists change places by turns, so neither is ever held
+// twice and nothing is copied behind them (chapter 33.1).
+fun __mergePass<T>(from: List<T>, to: inout List<T>, width: Int, compare: (T, T) -> Int) {
+    let n = from.count
+    var start = 0
+    while start < n {
+        let mid = if start + width < n { start + width } else { n }
+        let end = if start + 2 * width < n { start + 2 * width } else { n }
+        var a = start
+        var b = mid
+        var k = start
+        while a < mid and b < end {
+            if compare(from[b], from[a]) < 0 {
+                to[k] = from[b]
+                b += 1
+            } else {
+                to[k] = from[a]
+                a += 1
+            }
+            k += 1
+        }
+        while a < mid {
+            to[k] = from[a]
+            a += 1
+            k += 1
+        }
+        while b < end {
+            to[k] = from[b]
+            b += 1
+            k += 1
+        }
+        start = end
+    }
 }
 
 /// A sorted copy, in the order of `Ord` (chapter 25: floats by totalOrder).
@@ -1473,10 +1595,34 @@ pub fun Map<K, V>.mapValues<K: Hash, V, U>(transform: (V) -> U): Map<K, U> {
 pub fun List<T>.sortedDescending<T: Ord>(): List<T> = __mergeSort(self) { a, b -> b.compare(a) }
 
 /// The smallest element, the first of them; null when the list is empty.
-pub fun List<T>.min<T: Ord>(): T? = minBy { it }
+pub fun List<T>.min<T: Ord>(): T? {
+    if count == 0 {
+        return null
+    }
+    var best = self[0]
+    for i in 1..<count {
+        let item = self[i]
+        if item.compare(best) < 0 {
+            best = item
+        }
+    }
+    return best
+}
 
 /// The largest element, the first of them; null when the list is empty.
-pub fun List<T>.max<T: Ord>(): T? = maxBy { it }
+pub fun List<T>.max<T: Ord>(): T? {
+    if count == 0 {
+        return null
+    }
+    var best = self[0]
+    for i in 1..<count {
+        let item = self[i]
+        if item.compare(best) > 0 {
+            best = item
+        }
+    }
+    return best
+}
 
 /// The smaller of `a` and `b`; `a` when they are equal. On numbers it is
 /// one compare and a conditional move, with no branch. Several values:
@@ -2656,7 +2802,8 @@ pub value Map<K: Hash, V>(
     /// The map holds the value while `change` runs, so a list changed
     /// there is copied first. To add to a list a map holds, leave another
     /// in its place: `var l = m[k] ?? []`, `m[k] = []`, `l.add(x)`,
-    /// `m[k] = l`.
+    /// `m[k] = l`. When `change` changes this map itself, through the
+    /// object that holds it, the result is stored in the map as it is then.
     pub mut fun update(key: K, change: (V?) -> V) {
         if slots.count == 0 {
             _ = rebuild()
@@ -2668,7 +2815,14 @@ pub value Map<K: Hash, V>(
             if slotValue >> 32 == liveTag {
                 let at = slotValue & 4294967295
                 if pairs[at].0 == key {
-                    pairs.__setSecond(at, change(pairs[at].1))
+                    let value = change(pairs[at].1)
+                    // A `change` that changed this map may have moved the
+                    // entry or removed it: it is looked for again.
+                    if slots.count > 0 and slots.__masked(i) == slotValue and pairs[at].0 == key {
+                        pairs.__setSecond(at, value)
+                    } else {
+                        set(key, value)
+                    }
                     return
                 }
             } else if slotValue == 0 {
@@ -2676,9 +2830,23 @@ pub value Map<K: Hash, V>(
             }
             i = (i + 1) & 4611686018427387903
         }
+        let before = pairs.count
+        let size = slots.count
         let value = change(null)
+        // As above: the key may be there now.
+        if pairs.count != before or slots.count != size or slots.__masked(i) != 0 {
+            set(key, value)
+            return
+        }
         if key != key {
             fail("NaN cannot be a key of a Map or Set")
+        }
+        // `change` may have changed this map, even added the key: the slots
+        // from the key's first one are empty from `i` on, as they were, or
+        // its place is looked for again.
+        if slots.count == 0 or not isAbsent(key, liveTag, i) {
+            _ = put(key, value, true)
+            return
         }
         // Room is looked at only when an entry is added: a key that is
         // found pays nothing for it.
@@ -2700,8 +2868,48 @@ pub value Map<K: Hash, V>(
         live += 1
     }
 
+    // Whether the search for `key`, which has no entry, ends at slot `end`.
+    fun isAbsent(key: K, liveTag: Int, end: Int): Bool {
+        var i = mapStart(liveTag)
+        while true {
+            let slotValue = slots.__masked(i)
+            if slotValue == 0 {
+                return i == end
+            }
+            if slotValue >> 32 == liveTag and pairs[slotValue & 4294967295].0 == key {
+                return false
+            }
+            i = (i + 1) & 4611686018427387903
+        }
+    }
+
     /// Removes the entry for `key` and returns its value, or null.
     pub mut fun remove(key: K): V? {
+        let removed = __take(key)
+        if live * 2 < pairs.count and pairs.count > 8 {
+            _ = rebuild()
+        }
+        return removed
+    }
+
+    // Three steps for a collection that keeps several maps and lists, whose
+    // elements may use it in their `close()`: it changes all of them, then
+    // lets go of `dropped`. After `__room`, adding an entry lets go of
+    // nothing; `__take` is `remove` before its `__tidy`.
+    pub mut fun __room(dropped: inout List<(K, V)>) {
+        if (pairs.count + 1) * 4 > slots.count * 3 {
+            rebuildInto(&dropped)
+        }
+    }
+
+    pub mut fun __tidy(dropped: inout List<(K, V)>) {
+        if live * 2 < pairs.count and pairs.count > 8 {
+            rebuildInto(&dropped)
+        }
+    }
+
+    @Inline
+    pub mut fun __take(key: K): V? {
         if slots.count == 0 {
             return null
         }
@@ -2730,9 +2938,6 @@ pub value Map<K: Hash, V>(
         // Out of its entry, which stays until the next `rebuild`: the value
         // is the caller's alone, and goes when the caller lets it go.
         let removed = if __countsNothing<V>() { pairs[at].1 } else { __secondOf<K, V>(&pairs, at) }
-        if live * 2 < pairs.count and pairs.count > 8 {
-            _ = rebuild()
-        }
         return removed
     }
 
@@ -2809,15 +3014,12 @@ pub value Map<K: Hash, V>(
     // Answers whether a `close()` of the program may have run meanwhile.
     mut fun rebuild(): Bool {
         if live < pairs.count {
-            if not __keyIsPlain<K>() {
+            if __mayClose<K>() {
                 rebuildHolding()
                 return true
             }
-            compact()
-            while pairs.count > live {
-                _ = pairs.removeLast()
-            }
             makeIndex(true)
+            compact()
             return false
         }
         makeIndex(false)
@@ -2828,15 +3030,31 @@ pub value Map<K: Hash, V>(
     // are let go when the map is whole again.
     mut fun rebuildHolding() {
         var dropped: List<(K, V)> = []
-        dropped.reserve(pairs.count - live)
-        compact()
-        while pairs.count > live {
-            dropped.add(pairs.removeLast() ?? return)
-        }
-        makeIndex(true)
+        rebuildInto(&dropped)
     }
 
-    // An index with room to grow, of entries that `moved` or not.
+    // `rebuild` that gives the removed entries to `dropped`, unless letting
+    // go of their keys runs no code of the program.
+    mut fun rebuildInto(dropped: inout List<(K, V)>) {
+        if live == pairs.count {
+            makeIndex(false)
+            return
+        }
+        makeIndex(true)
+        if __mayClose<K>() {
+            dropped.reserve(pairs.count - live)
+            gather()
+            while pairs.count > live {
+                dropped.add(pairs.removeLast() ?? return)
+            }
+        } else {
+            compact()
+        }
+    }
+
+    // An index with room to grow, of the entries where they are or, when
+    // some were removed, where `gather` puts them: made before they move,
+    // so that a `hash()` that fails leaves the map as it was.
     mut fun makeIndex(moved: Bool) {
         var size = 8
         while size < (live + 1) * 2 {
@@ -2845,14 +3063,18 @@ pub value Map<K: Hash, V>(
         var table: List<Int> = []
         table.appendCopies(0, size)
         if moved {
-            // The entries moved: each key is hashed again.
-            for e in 0..<pairs.count {
-                let liveTag = mapTag(pairs[e].0.hash())
-                var i = mapStart(liveTag)
-                while table.__masked(i) != 0 {
-                    i = (i + 1) & 4611686018427387903
+            // Each key is hashed again.
+            var e = 0
+            for at in 0..<pairs.count {
+                if isLive(at) {
+                    let liveTag = mapTag(pairs[at].0.hash())
+                    var i = mapStart(liveTag)
+                    while table.__masked(i) != 0 {
+                        i = (i + 1) & 4611686018427387903
+                    }
+                    table.__setMasked(i, (liveTag << 32) | e)
+                    e = (e + 1) & 4611686018427387903
                 }
-                table.__setMasked(i, (liveTag << 32) | e)
             }
         } else {
             // A slot holds where its probing starts: the table grows
@@ -2862,9 +3084,17 @@ pub value Map<K: Hash, V>(
         slots = table
     }
 
+    // Drops the removed entries.
+    mut fun compact() {
+        gather()
+        while pairs.count > live {
+            _ = pairs.removeLast()
+        }
+    }
+
     // Moves the removed entries behind the others. They are exchanged, so
     // that none is copied.
-    mut fun compact() {
+    mut fun gather() {
         var kept = 0
         for i in 0..<pairs.count {
             if isLive(i) {
@@ -5591,6 +5821,15 @@ pub fun __fsNow(op: Int, a: String, b: String): String = intrinsic()
 /// The status of this fiber's last `__fs`: 0, or kind * 10000 + errno.
 pub fun __fsStatus(): Int = intrinsic()
 
+// A channel is about to clear `items`, all received. The last one is still
+// held by the `receive` that returns it; the program may have let go of the
+// others.
+fun __emptied<T>(items: List<T>) {
+    if items.count > 1 {
+        __letGo(items)
+    }
+}
+
 pub shared class Channel<T>(pub let capacity: Int = 0) {
     var items: List<T> = []
     // Items before `head` have been received.
@@ -5616,7 +5855,15 @@ pub shared class Channel<T>(pub let capacity: Int = 0) {
         }
         if capacity == 0 {
             let ticket = sent
-            waitUntil { received >= ticket or closed }
+            let stopped = runCaught { waitUntil { received >= ticket or closed } }
+            // Stopped before a `receive` took the item, the only one here:
+            // it is not sent. After one took it, it is.
+            if stopped != null and received < ticket {
+                items.clear()
+                head = 0
+                sent -= 1
+                raise(stopped)
+            }
         }
     }
 
@@ -5642,9 +5889,11 @@ pub shared class Channel<T>(pub let capacity: Int = 0) {
         head += 1
         received += 1
         if head == items.count {
+            __emptied(items)
             items.clear()
             head = 0
         } else if head >= 32 and head * 2 >= items.count {
+            __letGo(items)
             items = items.drop(head)
             head = 0
         }
@@ -5661,9 +5910,11 @@ pub shared class Channel<T>(pub let capacity: Int = 0) {
         received += 1
         if head == items.count {
             // Empty: start again at the front, keeping the buffer.
+            __emptied(items)
             items.clear()
             head = 0
         } else if head >= 32 and head * 2 >= items.count {
+            __letGo(items)
             items = items.drop(head)
             head = 0
         }
@@ -5706,9 +5957,11 @@ pub shared class Channel<T>(pub let capacity: Int = 0) {
         head += 1
         received += 1
         if head == items.count {
+            __emptied(items)
             items.clear()
             head = 0
         } else if head >= 32 and head * 2 >= items.count {
+            __letGo(items)
             items = items.drop(head)
             head = 0
         }
@@ -12366,8 +12619,10 @@ pub fun __f32FromBits(bits: Int): f32 = intrinsic()
 /// retains an object and gives its address, `__wordRef` retains the object
 /// a word names, inside `__epochEnter()` / `__epochLeave()`, and a word
 /// unlinked from the collection is given up by `__wordRetire`, which waits
-/// until no operation can still hold it. `__wordRelease` of a negated
-/// word also counts a retry of an `Atomic`'s loop.
+/// until no operation can still hold it, and until the fiber holds no
+/// lock; of a negated word, which no operation can hold, it waits only for
+/// the locks. `__wordRelease` of a negated word also counts a retry of an
+/// `Atomic`'s loop.
 pub fun __atomicLoad(list: Int, index: Int): Int = intrinsic()
 pub fun __atomicStore(list: Int, index: Int, value: Int): Unit = intrinsic()
 pub fun __atomicSwap(list: Int, index: Int, value: Int): Int = intrinsic()
@@ -12377,6 +12632,20 @@ pub fun __wordOf<T>(object: T): Int = intrinsic()
 pub fun __wordRef<T>(word: Int): T = intrinsic()
 pub fun __wordRelease(word: Int): Unit = intrinsic()
 pub fun __wordRetire(word: Int): Unit = intrinsic()
+/// Whether letting go of a `T` may run code of the program, such as a
+/// `close()`: a constant of each instance.
+pub fun __mayClose<T>(): Bool = intrinsic()
+
+/// Keeps `x` until the fiber holds no lock. A collection with a lock calls
+/// it before it lets go of what it was given: a `close()` may take any lock,
+/// also one whose holder waits for the collection.
+pub fun __letGo<T>(x: T) {
+    if __mayClose<T>() {
+        let kept = [x]
+        __wordRetire(-__wordOf(kept))
+    }
+}
+
 pub fun __epochEnter(): Unit = intrinsic()
 pub fun __epochLeave(): Unit = intrinsic()
 pub fun __stripe(): Int = intrinsic()

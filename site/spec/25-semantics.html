@@ -209,7 +209,11 @@
 </details></li>
 <li>Within a body, types flow in two directions: from initializers to bindings, and from an expected type into expressions such as lambdas, empty collection literals, <code>null</code>, numeric literals and generic calls.</li>
 <li>A numeric literal with no expected type is <code>Int</code> or <code>f64</code>. An expected type fixes it, and a literal that does not fit that type is a compile error. An integer literal is accepted where a float type is expected, so <code>let x: f64 = 1</code> is valid; this is the type of the literal, not a conversion (<a href="01-lexical.html#15-literals">1.5</a>).</li>
-<li>Type arguments of a generic call are solved from the arguments and the expected result type together. When a solution is not unique, or a parameter is not constrained at all, the call needs explicit type arguments.</li>
+<li>Type arguments of a generic call are solved from the arguments and the expected result type together.<details class="more"><summary>Read more</summary>
+<p>When a solution is not unique, or a parameter is not constrained at all, the call needs explicit type arguments.</p>
+<p>An argument written before the one that tells its type is converted and checked once that type is known, so <code>keep(Same(), 1)</code> makes the <code>Same</code> an <code>any Keep&lt;Int&gt;</code> in <code>fun keep&lt;T&gt;(r: any Keep&lt;T&gt;, x: T)</code>.</p>
+<p>Status: implemented.</p>
+</details></li>
 <li>Inference never chooses <code>dyn</code> and never inserts a conversion.<details class="more"><summary>Read more</summary>
 <p>It reads nothing of another function but its signature: a body is checked against the written or already inferred signatures of what it calls, never against their bodies.</p>
 <p>The proofs that run after type checking may read an inferred summary of a callee; which ones exist is listed in <a href="21-implementation.html#inferred-summaries">21.3</a>.</p>

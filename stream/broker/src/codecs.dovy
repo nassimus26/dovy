@@ -183,6 +183,9 @@ internal fun unsnappy(data: Bytes, from: Int, until: Int): Result<Bytes, CodecEr
         if b < 128 {
             break
         }
+        if shift > 28 {
+            return Err(CodecError("a Snappy length is too long"))
+        }
     }
     var out = List<u8>()
     while at < until {

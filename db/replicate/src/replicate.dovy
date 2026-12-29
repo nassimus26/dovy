@@ -213,7 +213,7 @@ pub class Replication(
     // Plan the definition's query: its select and the expression of each
     // key column.
     internal fun plan(d: ReplicationDef): Result<Unit, ReplicateError> {
-        let s = match parseSelect(d.select) {
+        let s = match parseSelect(d.select, kept = true) {
             Ok(v) -> v
             Err(e) -> return Err(ReplicateError(e.detail, e.code, retry = false))
         }

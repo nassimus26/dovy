@@ -12,21 +12,28 @@ use std::collections::{HashMap, HashSet};
 use dovy_syntax::{TextRange, TextSize};
 use smallvec::smallvec;
 
-use super::near::Near;
+use super::near::{self, Near};
 use super::parts::question;
-use super::{BodyCk, Flow, Key, Linear, Place, State, Test, Unnamed, inferred, is_temp, stated};
+use super::{BodyCk, Flow, Key, Linear, Place, Stamps, State, Test, Unnamed, inferred, is_temp, stated};
 use crate::check::opaque::{is_opaque, shown_text};
 use crate::check::prove::{BY_TYPE, Exact, Form, Ineq};
 use crate::contracts::Asks;
+use crate::facts_report;
 use crate::tested::{Kind, Tested, Verdict};
-use crate::{Arm, BinOp, Builtin, ExprId, ExprKind, Lit, LocalId, PatId, PatKind, Ty, UnOp};
+use crate::{Arm, BinOp, Builtin, ExprId, ExprKind, FuncId, InterpPart, Lit, LocalId, PatId, PatKind, Ty, UnOp};
 
 /// The tests of a body, as they are read.
 #[derive(Default)]
 pub(super) struct Tests {
     /// Whether they are noted.
     pub wanted: bool,
-    pub found: Vec<Tested>,
+    /// They ask twice of a part of a value, or of what a `Bool` keeps: the
+    /// whole body is followed, with what is known of these.
+    pub parts: bool,
+    /// Nothing else is asked of the body: what is learned beside the facts
+    /// of 32.4 can settle a test, and proves nothing.
+    alone: bool,
+    found: Vec<Tested>,
     /// What each condition, and each pattern of an arm, was found to give
     /// wherever it was read.
     answers: HashMap<ExprId, Verdict>,
@@ -59,7 +66,52 @@ pub(super) struct Found {
     arms: HashMap<PatId, Verdict>,
 }
 
+/// What the tests of a body give: the conditions with one answer, and the
+/// patterns that never match.
+#[derive(Default)]
+pub(super) struct Answers {
+    pub found: Vec<Tested>,
+    pub settled: Vec<(ExprId, bool)>,
+    pub never_taken: Vec<PatId>,
+}
+
+impl Answers {
+    /// Adds the answers of a second reading of the same body.
+    pub fn join(&mut self, other: Answers) {
+        for t in self.found.iter_mut().filter(|t| t.verdict == Verdict::Open) {
+            let mut same = other.found.iter().filter(|o| o.range == t.range);
+            if let Some(first) = same.next()
+                && same.all(|o| o.verdict == first.verdict)
+            {
+                *t = first.clone();
+            }
+        }
+        self.settled.extend(other.settled);
+        self.settled.sort_unstable_by_key(|t| t.0.0);
+        self.settled.dedup_by_key(|t| t.0);
+        self.never_taken.extend(other.never_taken);
+        self.never_taken.sort_unstable_by_key(|p| p.0);
+        self.never_taken.dedup();
+    }
+}
+
 impl Tests {
+    /// The body has nothing but its tests to be read for: only what one
+    /// could be settled by is followed.
+    pub fn alone(&mut self, ck: &BodyCk) {
+        self.alone = true;
+        self.parts = self.wanted && near::asks_parts(ck);
+        if self.wanted && !self.parts {
+            self.near = Near::of(ck);
+            self.wanted = self.near.as_ref().is_none_or(Near::has_any);
+        }
+    }
+
+    /// Whether what is learned beside the facts of 32.4 is of use.
+    pub fn more(&self) -> bool {
+        self.wanted && self.alone
+    }
+
     /// Gives what was found so far, and starts again without it.
     pub fn set_aside(&mut self) -> Found {
         Found {
@@ -104,14 +156,14 @@ impl Tests {
         Tests { wanted, ..Tests::default() }
     }
 
-    /// The conditions with one answer, and the patterns that never match.
-    pub fn settled(&self) -> (Vec<(ExprId, bool)>, Vec<PatId>) {
+    /// What was found, once the body is read.
+    pub fn tested(&mut self) -> Answers {
         let of = |(e, v): (&ExprId, &Verdict)| (*v != Verdict::Open).then_some((*e, *v == Verdict::Always));
         let mut tests: Vec<(ExprId, bool)> = self.answers.iter().filter_map(of).collect();
         tests.sort_unstable_by_key(|t| t.0.0);
         let mut arms: Vec<PatId> = self.arms.iter().filter(|a| *a.1 == Verdict::Never).map(|a| *a.0).collect();
         arms.sort_unstable_by_key(|p| p.0);
-        (tests, arms)
+        Answers { found: std::mem::take(&mut self.found), settled: tests, never_taken: arms }
     }
 
     /// Whether what `l` holds is of use here.
@@ -151,6 +203,8 @@ impl Flow<'_, '_> {
         let mut before = self.st.clone();
         let outer = (self.tests.whole.replace(range), std::mem::take(&mut self.tests.vague));
         let needed = std::mem::take(&mut self.tests.needed);
+        // What a comparison left while a loop was tried is not of this test.
+        self.tests.told = None;
         let mut t = self.split(e);
         let vague = std::mem::replace(&mut self.tests.vague, outer.1);
         self.tests.whole = outer.0;
@@ -318,6 +372,7 @@ impl Flow<'_, '_> {
             | ExprKind::Unary(..)
             | ExprKind::Binary(..)
             | ExprKind::ListLit(_)
+            | ExprKind::Interp(_)
             | ExprKind::Builtin(Builtin::Convert | Builtin::ByteCount, _) => true,
             _ => false,
         }
@@ -326,7 +381,7 @@ impl Flow<'_, '_> {
     // ------------------------------------------------------- null and Bool
 
     /// The place that says whether `key`'s local is null, or true.
-    fn yes_or_no_of(&mut self, l: LocalId, key: Key) -> Option<Linear> {
+    pub(super) fn yes_or_no_of(&mut self, l: LocalId, key: Key) -> Option<Linear> {
         let mutable = self.ck.body.locals[l.0 as usize].mutable;
         if !self.is_followed(l)
             || is_temp(self.ck, l)
@@ -364,6 +419,101 @@ impl Flow<'_, '_> {
             self.tests.needed |= self.narrows(l, self.ck.range(e).start());
         }
         if yes { Linear::constant(1).at_most(&at, 0) } else { at.at_most(&Linear::default(), 0) }
+    }
+
+    /// Evaluates `e`, a test like `m.containsKey(k)`: its answer stays the
+    /// same while `m` does, and a yes says that `m` is not empty. Only
+    /// where the facts are read for the tests alone.
+    pub(super) fn held_test(&mut self, e: ExprId, held: near::Held) -> Test {
+        self.value(e);
+        let count = self.computed(held.receiver);
+        let filled = count.filter(|_| held.least > 0).and_then(|c| Linear::constant(held.least).at_most(&c, 0));
+        let Some(arg) = held.arg else {
+            self.here(self.ck.body.expr(e).span);
+            let st = std::mem::take(&mut self.st);
+            return Test { yes: st.clone().with(&filled), no: st, holds: None, fails: None };
+        };
+        let at = self.yes_or_no_of(held.of, Key::Said(held.of, held.func, arg));
+        if let Some([(p, _)]) = at.as_ref().map(|at| at.terms.as_slice())
+            && self.places[*p].named.is_empty()
+        {
+            self.places[*p].named = facts_report::text_at(self.ck.range(e));
+        }
+        self.here(self.ck.body.expr(e).span);
+        let yes = at.and_then(|at| Linear::constant(1).at_most(&at, 0));
+        let holds = yes.clone().map(|yes| match filled {
+            Some(f) => Form::All(vec![yes, f]),
+            None => yes,
+        });
+        let fails = yes.as_ref().map(Form::contrary);
+        let st = std::mem::take(&mut self.st);
+        Test { yes: st.clone().with(&holds), no: st.with(&fails), holds, fails }
+    }
+
+    /// The list that `func` gives at `e`, of some of the elements of
+    /// another: no more than it had, and no more than `take` asks for.
+    pub(super) fn kept_some(
+        &mut self,
+        e: ExprId,
+        func: FuncId,
+        v: &[Option<Linear>],
+        stamps: &[Option<Stamps>],
+    ) -> Option<Linear> {
+        let still = |f: &Self, i: usize| -> Option<Linear> {
+            v[i].clone().filter(|v| stamps[i].as_ref().is_some_and(|s| f.still(v, s)))
+        };
+        let had = still(self, 0);
+        let most = if self.member(func) == "take" { still(self, 1) } else { None };
+        if had.is_none() && most.is_none() {
+            return None;
+        }
+        let result = self.unnamed(e, self.ck.ty(e));
+        self.here(self.ck.body.expr(e).span);
+        if let Some(f) = had.and_then(|had| result.at_most(&had, 0)) {
+            self.st.facts.add(&f);
+        }
+        if let Some(n) = most
+            && let Some((within, none)) = result.at_most(&n, 0).zip(result.at_most(&Linear::default(), 0))
+        {
+            // Of a number below 0 it takes none.
+            let f = if n.terms.is_empty() && n.k >= 0 { within } else { Form::Any(vec![within, none]) };
+            self.st.facts.add(&f);
+        }
+        Some(result)
+    }
+
+    /// `"a$b"`, written at `e`: as long as its texts together, or longer
+    /// where another value is written in it.
+    pub(super) fn interpolated(&mut self, e: ExprId, parts: &[InterpPart]) -> Option<Linear> {
+        let mut said = 0;
+        let mut each = Vec::new();
+        for p in parts {
+            match p {
+                InterpPart::Text(s) => said += s.len() as i128,
+                InterpPart::Expr(x) => each.push(*x),
+            }
+        }
+        let v = self.values(&each);
+        let mut least = Linear::constant(said);
+        let mut whole = true;
+        for (x, v) in each.iter().zip(v) {
+            match v.filter(|_| self.ck.ty(*x) == Ty::Str) {
+                Some(v) => least = least.plus(&v)?,
+                None => whole = false,
+            }
+        }
+        if whole {
+            return Some(least);
+        }
+        if said == 0 && least.terms.is_empty() {
+            return None;
+        }
+        let result = self.unnamed(e, Ty::Str);
+        self.here(self.ck.body.expr(e).span);
+        if let Some(f) = least.at_most(&result, 0) {
+            self.st.facts.add(&f);
+        }
+        Some(result)
     }
 
     /// Whether `e` is made of comparisons.
@@ -475,8 +625,11 @@ impl Flow<'_, '_> {
     /// `l` holds another value: what a test said of it is gone.
     pub(super) fn forget(&mut self, l: LocalId) {
         for p in 0..self.places.len() {
-            if matches!(self.places[p].key, Key::Null(x, _) | Key::Flag(x, _) | Key::Variant(x, _) | Key::Is(x, ..) if x == l)
-            {
+            let of = match self.places[p].key {
+                Key::Null(x, _) | Key::Flag(x, _) | Key::Variant(x, _) | Key::Is(x, ..) | Key::Said(x, ..) => Some(x),
+                _ => None,
+            };
+            if of == Some(l) {
                 self.change(p, None);
             }
         }

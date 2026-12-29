@@ -1,0 +1,22 @@
+error: a class takes no condition, and `Covered` gives one to a class
+  --> type_condition_classes.dovy:11:30
+   |
+11 | type Covered = Account where it.least <= it.held
+   |                              ^^^^^^^^^^^^^^^^^^^
+   |
+help: a condition says something of a value, and a class can change while another name points at it: give the condition to the type of a field, `pub var port: Port`, or write `requires` on the function that needs it (32.2)
+error: a class takes no condition, and `Rising` gives one to a class
+  --> type_condition_classes.dovy:12:29
+   |
+12 | type Rising = Counter where it.step > 0
+   |                             ^^^^^^^^^^^
+   |
+help: a condition says something of a value, and a class can change while another name points at it: give the condition to the type of a field, `pub var port: Port`, or write `requires` on the function that needs it (32.2)
+error: a class takes no condition, and `Full` gives one to a class
+  --> type_condition_classes.dovy:13:28
+   |
+13 | type Full = Box<Int> where it.v > 0
+   |                            ^^^^^^^^
+   |
+help: a condition says something of a value, and a class can change while another name points at it: give the condition to the type of a field, `pub var port: Port`, or write `requires` on the function that needs it (32.2)
+error: could not compile `type_condition_classes`: 3 errors

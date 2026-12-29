@@ -1,0 +1,58 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Where a type is not written, the conditions inside that of the value are
+// kept (32.2), so what breaks one is refused as where it is written. What
+// takes the place of another function gives what that one says.
+
+type Port = Int where it in 1..65535
+
+class Holder<T>(pub var one: T)
+
+lazy let ports = Channel<Port>(1)
+
+trait Source {
+    fun made(): Holder<Int>
+}
+
+class Wide : Source {
+    fun made() = Holder<Port>(1)
+}
+
+open class Above {
+    internal open fun given() = Holder<Port>(1)
+}
+
+class Below : Above() {
+    internal override fun given(): Holder<Int> = Holder<Int>(0)
+}
+
+open class Base<T>(first: T) {
+    internal let kept = Holder<T>(first)
+    internal let port = Holder<Port>(3)
+    internal lazy let slow = Holder<Port>(4)
+    internal var list = List<Port>()
+}
+
+class Sub : Base<Int>(1) {
+}
+
+fun wide(h: Holder<Int>) {
+    h.one = 0
+}
+
+fun main() {
+    ports.send(0)
+    let s = Sub()
+    s.port.one = 0
+    s.slow.one = 0
+    s.kept.one = 0
+    s.list = [0]
+    wide(s.port)
+    wide(s.slow)
+    wide(s.kept)
+    let n = 70000
+    s.port.one = n
+}
+
+fun either(on: Bool) = if on then Holder<Port>(1) else Holder<Int>(0)

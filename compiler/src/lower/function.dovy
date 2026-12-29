@@ -902,12 +902,12 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         let exn = self.exnLocal()
         let exnPlace = localPlace(exn, MTy.Ptr)
         var saved = -1
+        // A `close()` is not interrupted: a cancellation from outside waits
+        // until it returns (10.12, 11.4).
+        shield(1)
         if inHandler {
             saved = newLocal(MTy.Ptr)
             assign(localPlace(saved, MTy.Ptr), Rvalue.Use(Operand.Copy(exnPlace)))
-            // The cleanup of a failing block is not interrupted: a
-            // cancellation from outside waits until it returns (11.4).
-            shield(1)
         }
         let report = newBlock()
         let after = newBlock()
@@ -926,9 +926,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
             push(Stmt.Call(null, rt(RuntimeFn.CloseFailed), [Operand.Copy(exnPlace)]))
         }
         termTo(Terminator.Goto(after), after)
-        if saved >= 0 {
-            shield(-1)
-        }
+        shield(-1)
     }
 
     fun shield(by: Int) {
@@ -2603,6 +2601,12 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
                 let a = l.tys.subst(x.tys[0], subst)
                 let b = l.tys.subst(x.tys[1], subst)
                 return if a == b then 1 else 0
+            }
+            if x.tys.count == 1 {
+                if def.kind != FuncKind.Free or def.name != "__mayClose" {
+                    return -1
+                }
+                return if l.mayClose(l.tys.subst(x.tys[0], subst)) then 1 else 0
             }
             if x.tys.count == 0 {
                 // A constant, which the compiler worked out: its body is

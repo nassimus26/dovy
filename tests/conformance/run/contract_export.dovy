@@ -1,0 +1,42 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The clauses of an `@Export` function (15.2, 32.6): C calls it as it is
+// written, and a call that breaks a `requires` fails before the body.
+// A clause that calls a predicate is asked on entry too.
+
+fun isEven(n: c.Int): Bool = n % 2 == 0
+
+@Export
+fun half(n: c.Int): c.Int
+    requires n > 0
+    ensures result < n
+{
+    return n / 2
+}
+
+@Export("told_twice")
+fun told(n: c.Int, p: Ptr<Unit>?)
+    requires isEven(n)
+    requires n > 2 or p != null
+{
+    print("told $n")
+}
+
+@Foreign("told_twice")
+unsafe fun cTold(n: c.Int, p: Ptr<Unit>?)
+
+fun main() {
+    // A call from Dovy is checked as any other.
+    print(half(12))
+    let n: c.Int = 8
+    if isEven(n) {
+        told(n, null)
+    }
+    let h: (@Convention(C) (c.Int) -> c.Int)? = half
+    if h != null {
+        print(unsafe { h(10) })
+        unsafe { cTold(4, null) }
+        unsafe { cTold(5, null) }
+    }
+}

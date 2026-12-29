@@ -63,6 +63,9 @@ enum Key {
     /// type (`kinds.rs`).
     Variant(LocalId, Vec<usize>),
     Is(LocalId, Vec<usize>, Ty),
+    /// Whether a member of what a local holds said yes of an argument that
+    /// does not change, as `near::Held` writes it: `m.containsKey(k)`.
+    Said(LocalId, FuncId, String),
     /// A field of a local, or of a field of it, by the numbers of the
     /// fields; or the count of the list it holds.
     Field(LocalId, Vec<usize>),
@@ -118,7 +121,7 @@ impl Key {
     /// it.
     fn path(&self) -> Option<(LocalId, &[usize])> {
         match self {
-            Key::Local(l) | Key::Count(l) => Some((*l, &[])),
+            Key::Local(l) | Key::Count(l) | Key::Said(l, ..) => Some((*l, &[])),
             Key::Field(l, path)
             | Key::FieldCount(l, path)
             | Key::Low(l, path)
@@ -249,6 +252,9 @@ pub(super) struct Flow<'c, 'a> {
     /// How many loops are being read for their candidates only, when
     /// nothing is reported or changed.
     pub trying: usize,
+    /// An error was found in a value that is known never to meet what it is
+    /// for: facts that contradict each other after it may come from it.
+    refused: bool,
     pub opaque: Opaque,
     /// The tests of the body are noted, with what is known of them.
     tests: tested::Tests,
@@ -292,17 +298,29 @@ pub(super) fn settle(ck: &mut BodyCk) {
         || ck.reports()
         || !turns.is_empty()
         || (facts_report::of_checks() && can_fail(ck));
-    // With nothing else to prove, only what a test could be settled by is
-    // followed.
-    if tests.wanted && !asked && !ck.has_clause(ck.func, false) && !ck.has_clause(ck.func, true) {
-        tests.near = near::Near::of(ck);
-        tests.wanted = tests.near.as_ref().is_none_or(near::Near::has_any);
+    let clauses = ck.has_clause(ck.func, false) || ck.has_clause(ck.func, true);
+    // What a function says of its result is made of the facts of 32.4 alone:
+    // its tests are read once more, with all that settles one.
+    let again = tests.wanted
+        && !ck.gives.is_empty()
+        && ck.asks.is_empty()
+        && ck.pledges.is_empty()
+        && ck.ends.is_empty()
+        && ck.tries.is_empty()
+        && turns.is_empty()
+        && !ck.reports()
+        && !facts_report::of_checks()
+        && !clauses
+        && near::asks_more(ck);
+    if !asked && !clauses {
+        tests.alone(ck);
     }
     let quiet = !ck.reports() && !facts_report::keeps_known();
     // The groups also tell what a loop that is tried has to read. Every
     // value to hold to a condition says something of what it names, and
     // they say nothing of what is kept of a `Bool` or of null.
-    let grouped = tests.near.is_none() && only_operations && !keeps_flags(&ck.cx.hir) && (quiet || has_loop(ck));
+    let grouped =
+        tests.near.is_none() && only_operations && !tests.parts && !keeps_flags(&ck.cx.hir) && (quiet || has_loop(ck));
     let near = if grouped { near::Near::of(ck) } else { None };
     let plain = quiet && only_operations && !ck.has_clause(ck.func, false) && !ck.has_clause(ck.func, true);
     let narrow = plain && near.is_some();
@@ -333,15 +351,17 @@ pub(super) fn settle(ck: &mut BodyCk) {
     }
     flow.whole(root);
     flow.keep_word();
-    let tested = std::mem::take(&mut flow.tests.found);
-    let (settled, never_taken) = flow.tests.settled();
+    let mut tested = flow.tests.tested();
     flow.ask_callers();
     let mut proofs = std::mem::take(&mut flow.proofs);
     let known = flow.known.take().unwrap_or_default();
     let mut unread: Vec<(ExprId, u32)> = flow.turns.into_iter().collect();
     unread.sort_unstable_by_key(|t| t.0.0);
-    // Code kept beside the body, which was not read, is checked as it runs.
     let mut left = flow.asks;
+    if again {
+        tested.join(read_tests(ck, root));
+    }
+    // Code kept beside the body, which was not read, is checked as it runs.
     for value in order {
         for a in left.remove(&value).unwrap_or_default() {
             if ck.reports() {
@@ -375,10 +395,29 @@ pub(super) fn settle(ck: &mut BodyCk) {
     let mut proved: Vec<ExprId> = proofs.into_iter().filter(|i| i.1).map(|i| i.0).collect();
     proved.sort_unstable_by_key(|e| e.0);
     ck.body.proved = proved;
-    ck.body.tested = tested;
-    ck.body.settled = settled;
-    ck.body.never_taken = never_taken;
+    ck.body.tested = tested.found;
+    ck.body.settled = tested.settled;
+    ck.body.never_taken = tested.never_taken;
     ck.body.known = known;
+}
+
+/// Reads the body `root`, which has nothing left to prove, for its tests
+/// alone: nothing else is kept of this reading.
+fn read_tests(ck: &mut BodyCk, root: ExprId) -> tested::Answers {
+    let gives = std::mem::take(&mut ck.gives);
+    let mut tests = tested::Tests::of(ck);
+    tests.alone(ck);
+    let mut found = tested::Answers::default();
+    if tests.wanted {
+        let mut flow = begin(ck, root, tests, None, false, HashMap::new());
+        flow.plain = !facts_report::keeps_known();
+        flow.reads_calls = false;
+        flow.known = None;
+        flow.whole(root);
+        found = flow.tests.tested();
+    }
+    ck.gives = gives;
+    found
 }
 
 /// Reads what is known at the calls of the functions `asking`, and nothing
@@ -429,7 +468,7 @@ fn begin<'c, 'a>(
         tests.matters = groups.matters(ck, root);
     }
     let floats = keeps_floats(&ck.cx.hir);
-    let flags = tests.near.is_none() && keeps_flags(&ck.cx.hir);
+    let flags = tests.near.is_none() && (tests.parts || keeps_flags(&ck.cx.hir));
     let in_place = callers::changes_in_place(&ck.cx.hir, ck.func);
     let asks_callers = !in_place && callers::asks_callers(ck.cx, ck.func);
     let kinds = if flags { kinds::tested_for(&ck.cx.hir) } else { Vec::new() };
@@ -458,6 +497,7 @@ fn begin<'c, 'a>(
         results: None,
         plain: false,
         trying: 0,
+        refused: false,
         opaque,
         tests,
         proofs: HashMap::new(),
@@ -869,7 +909,7 @@ impl Flow<'_, '_> {
         let fixed = match &key {
             Key::Null(l, _) | Key::Flag(l, _) | Key::Variant(l, _) | Key::Is(l, ..) => !mutable(l),
             Key::Local(l) | Key::Count(l) | Key::Field(l, _) | Key::FieldCount(l, _) | Key::Low(l, _) => !mutable(l),
-            Key::Element(l, ..) => !mutable(l),
+            Key::Element(l, ..) | Key::Said(l, ..) => !mutable(l),
             Key::Quotient(a, ..) | Key::Remainder(a, ..) => a.terms.iter().all(|t| self.places[t.0].fixed),
             Key::Value(_) | Key::Old(..) => true,
         };
@@ -902,7 +942,7 @@ impl Flow<'_, '_> {
         }
         let asks = match key {
             Key::Null(..) => Asks::Null,
-            Key::Flag(..) => Asks::Flag,
+            Key::Flag(..) | Key::Said(..) => Asks::Flag,
             Key::Variant(..) => Asks::Variant,
             Key::Is(_, _, t) => Asks::Is(t),
             _ => Asks::Itself,
@@ -1274,6 +1314,11 @@ impl Flow<'_, '_> {
                 };
                 if op == BinOp::Eq { t } else { Test { yes: t.no, no: t.yes, holds: t.fails, fails: t.holds } }
             }
+            _ if self.tests.more()
+                && let Some(held) = near::held(self.ck, e) =>
+            {
+                self.held_test(e, held)
+            }
             _ => {
                 let holds = self.comparison(e);
                 self.tests.told = (self.tests.wanted && near::tells(self.ck, e)).then(|| self.st.clone());
@@ -1479,6 +1524,7 @@ impl Flow<'_, '_> {
                 }
                 self.arithmetic(e, op, a, b, ty)
             }
+            ExprKind::Interp(parts) if self.tests.more() => self.interpolated(e, &parts),
             ExprKind::ListLit(items) => {
                 self.values(&items);
                 self.is_list(ty).then(|| Linear::constant(items.len() as i128))
@@ -1506,7 +1552,17 @@ impl Flow<'_, '_> {
             }
             ExprKind::Elvis { value: a, default: b } | ExprKind::SafeAccess { base: a, access: b, .. } => {
                 self.value(a);
-                let without = self.st.clone();
+                let mut without = self.st.clone();
+                // The other value of `n ?? other` is computed for a null `n`.
+                if let ExprKind::Local(l) = *self.ck.kind(a)
+                    && self.tests.more()
+                    && matches!(self.ck.kind(e), ExprKind::Elvis { .. })
+                    && let Some(at) = self.yes_or_no_of(l, Key::Null(l, Vec::new()))
+                {
+                    self.here(self.ck.body.expr(e).span);
+                    without = self.st.clone().with(&at.at_most(&Linear::default(), 0));
+                    self.st = std::mem::take(&mut self.st).with(&Linear::constant(1).at_most(&at, 0));
+                }
                 self.value(b);
                 let with = std::mem::take(&mut self.st);
                 self.st = self.meet(without, with);
@@ -1528,9 +1584,18 @@ impl Flow<'_, '_> {
                 None
             }
             ExprKind::ForEach { var, list, body } => {
-                self.value(list);
+                let over = self.value(list).filter(|_| self.tests.more());
+                let stamps = over.as_ref().map(|v| self.stamps_of(v));
+                let from = self.ck.body.expr(list).span;
                 let exit = self.turns(&[body], |f| {
                     let none = f.st.clone();
+                    // Its body runs for an element that the list has.
+                    if let Some(v) = over.as_ref().filter(|v| f.still(v, stamps.as_ref().unwrap())) {
+                        f.here(from);
+                        if let Some(some) = Linear::constant(1).at_most(v, 0) {
+                            f.st.facts.add(&some);
+                        }
+                    }
                     f.declare(var, None);
                     // An element of a list of a type is one of that type.
                     f.begun(var);
@@ -1665,6 +1730,9 @@ impl Flow<'_, '_> {
         if on_list && stated::keeps_count(self.ck, func) {
             let at = stamps[0].as_ref();
             return v.swap_remove(0).filter(|v| at.is_some_and(|s| self.still(v, s)));
+        }
+        if on_list && self.tests.more() && stated::keeps_some(self.ck, func) {
+            return self.kept_some(e, func, &v, &stamps);
         }
         let counted = receiver.is_some_and(|r| self.is_counted(self.ck.ty(r)));
         (counted && args.is_empty() && self.member(func) == "count").then(|| v.swap_remove(0))?
@@ -1984,6 +2052,14 @@ impl Flow<'_, '_> {
             self.st = here.with(&says);
             if let Some(p) = a.pat {
                 self.bind(p, v);
+                // A name for the whole subject holds the subject's value:
+                // what the predicates of its type say is said of both.
+                if let (Some(s), PatKind::Bind(l) | PatKind::Type { bind: Some(l), .. }) =
+                    (scrutinee, self.ck.body.pats[p.0 as usize].kind.clone())
+                {
+                    self.holds_value((l, Vec::new()), Some(s));
+                    self.begun(l);
+                }
             }
             if let Some(g) = a.guard {
                 let t = self.test(g);
@@ -2273,8 +2349,9 @@ impl Flow<'_, '_> {
         if self.trying == 0 && self.ck.reports() {
             self.listed = self.list(ask, goal.as_ref().filter(|_| numeric && self.st.live), &said, proved);
         }
-        let never = !decided && goal.as_ref().is_some_and(|g| self.st.facts.refutes(g));
+        let never = !decided && goal.as_ref().is_some_and(|g| self.st.facts.refutes(g)) && self.may_run();
         if self.trying == 0 {
+            self.refused |= never;
             if never {
                 let rules = || "what is known here about its fields rules it out".to_string();
                 let why = what.as_ref().map_or_else(rules, |what| self.known_of(ty, what, ask.cond));
@@ -2674,6 +2751,13 @@ impl Flow<'_, '_> {
         }
     }
 
+    /// Whether the code here may run, for all that is known: nothing is
+    /// disproved where facts contradict each other, also those that say
+    /// nothing of it (32.8).
+    fn may_run(&self) -> bool {
+        self.refused || !self.st.facts.contradict()
+    }
+
     /// Whether the clause `c`, which says `goal` here, needs no check: it
     /// is proved, or it cannot hold and that is said. It is a fact after.
     /// One proved of a value changed in place gets a check (`in_place`).
@@ -2704,8 +2788,9 @@ impl Flow<'_, '_> {
         if proved {
             return dead || !self.in_place;
         }
-        if goal.as_ref().is_some_and(|g| self.st.refutes(g)) {
+        if goal.as_ref().is_some_and(|g| self.st.refutes(g)) && self.may_run() {
             if self.trying == 0 {
+                self.refused = true;
                 self.never_holds(c, func, each, range);
             }
             return true;
@@ -3033,7 +3118,9 @@ impl Flow<'_, '_> {
             {
                 self.ck.body.locals[l.0 as usize].name.clone()
             }
-            Key::Null(..) | Key::Flag(..) | Key::Variant(..) | Key::Is(..) => self.places[p].named.clone(),
+            Key::Null(..) | Key::Flag(..) | Key::Variant(..) | Key::Is(..) | Key::Said(..) => {
+                self.places[p].named.clone()
+            }
             Key::Low(..) => self.shown_place(p - 1),
             Key::Count(l) => {
                 let local = &self.ck.body.locals[l.0 as usize];

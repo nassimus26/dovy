@@ -1,0 +1,66 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// An error of the binary, Avro and Protocol Buffers decoders, of a route's
+// parameter and of a map says nothing of what a `@Hidden` field held, the
+// keys of its map included (24.3).
+import avro
+import encoding.binary
+import encoding.codec.{Codec, CodecError, Reader, Writer}
+import json
+import proto
+import web
+
+value PinCodec() : Codec<Int> {
+    fun encode(x: Int, out: Writer) = out.text("pin-$x")
+    fun decode(input: Reader): Result<Int, CodecError> {
+        let t = input.text()?
+        return Ok(t.toInt() ?? return Err(input.error("`$t` is not a pin")))
+    }
+}
+
+value Coded(id: i8, @Hidden @Codec(PinCodec) pin: Int)
+value Wide(name: String, @Hidden pin: Int)
+value Narrow(name: String, @Hidden pin: i8)
+value Open(name: String, pin: i8)
+
+value Owner(user: String, pin: Int)
+enum Tree {
+    Leaf(n: Int)
+    Node(l: Tree, r: Tree)
+}
+value Keys(name: String, @Hidden keys: Map<String, Int>)
+value Owners(name: String, @Hidden owners: Map<String, Owner>)
+value Card(name: String, @Hidden owner: Owner)
+value Forest(name: String, @Hidden tree: Tree)
+
+value Pin(@Hidden n: Int)
+value Page(n: Int)
+
+fun answer<T>(r: Result<T, web.Response>): String = match r {
+    Ok(_)  -> "read"
+    Err(a) -> a.bodyText().ok() ?? ""
+}
+
+fun main() {
+    let coded = Coded(1, 5)
+    print(binary.decode<Coded>(binary.encode(coded)))
+    print(avro.decode<Coded>(avro.encode(coded)))
+    print(proto.decode<Coded>(proto.encode(coded)))
+    let wide = Wide("a", 777)
+    print(avro.decode<Narrow>(avro.encode(wide)))
+    print(proto.decode<Narrow>(proto.encode(wide)))
+    // A field that is not hidden says what it held.
+    print(avro.decode<Open>(avro.encode(wide)))
+    print(proto.decode<Open>(proto.encode(wide)))
+
+    print(json.decode<Keys>("""{"name": "a", "keys": {"sesame": "x"}}"""))
+    print(json.decode<Owners>("""{"name": "a", "owners": {"sesame": {"user": "u"}}}"""))
+    // The names of fields are the program's own.
+    print(json.decode<Card>("""{"name": "a", "owner": {"user": "u"}}"""))
+    print(json.decode<Card>("""{"name": "a", "owner": {"user": "u", "pin": "sesame"}}"""))
+    print(json.decode<Forest>("""{"name": "a", "tree": {"Leaf": {"n": "sesame"}}}"""))
+
+    print(answer(web.param<Pin>("sesame", "pin")))
+    print(answer(web.param<Page>("sesame", "page")))
+}

@@ -79,6 +79,9 @@ pub value PersistentList<T>(size: Int = 0, shift: Int = 5, root: VectorNode<T>? 
         require(index >= 0 and index < size, "index $index is out of range for a list of $size")
         let offset = tailOffset()
         if index >= offset {
+            // Held until the end: a `close()` may use this collection, which is
+            // whole by then.
+            let old = tail[index - offset]
             var t = tail
             tail = []
             t[index - offset] = element
@@ -218,6 +221,9 @@ pub value PersistentList<T>(size: Int = 0, shift: Int = 5, root: VectorNode<T>? 
 
     /// Removes every element.
     pub mut fun clear() {
+        // Held until the end: the `close()` of an element may use this
+        // collection, which is empty by then.
+        let before = self
         size = 0
         shift = 5
         root = null
@@ -583,7 +589,10 @@ pub value PersistentMap<K: Hash, V>(root: HashNode<K, V> = HashNode(0, 0, [], []
 
     /// Puts `value` under `key` and returns the value it replaces, or null.
     pub mut fun put(key: K, value: V): V? {
+        // Held until the end: a `close()` may use this collection, which is
+        // whole by then.
         let old = get(key)
+        let before = root
         root = putIn(root, key, key.hash(), value, 0)
         if old == null {
             size += 1
@@ -594,6 +603,9 @@ pub value PersistentMap<K: Hash, V>(root: HashNode<K, V> = HashNode(0, 0, [], []
     /// Removes `key` and returns its value, or null.
     pub mut fun remove(key: K): V? {
         let old = get(key) ?? return null
+        // Held until the end: a `close()` may use this collection, which is
+        // whole by then.
+        let before = root
         root = removeIn(root, key, key.hash(), 0)
         size -= 1
         return old
@@ -601,6 +613,9 @@ pub value PersistentMap<K: Hash, V>(root: HashNode<K, V> = HashNode(0, 0, [], []
 
     /// Removes every element.
     pub mut fun clear() {
+        // Held until the end: the `close()` of an element may use this
+        // collection, which is empty by then.
+        let before = self
         root = HashNode(0, 0, [], [])
         size = 0
     }

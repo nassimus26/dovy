@@ -335,6 +335,7 @@ value Login(
     wrapped: Wrapped,
     pools: List<Pool>,
     port: Int = 80,
+    @Renamed("login.past.limit") limit: Int = 1,
 )
 
 fun main(args: List<String>) {
@@ -370,7 +371,7 @@ fn a_recording_holds_no_hidden_option() {
         "--other.password=secret-nine",
     ];
     let secrets = ["secret-", "7700123", "secret=four"];
-    let plain = ["--login.user=ana", "--login.port", "8080", "file.txt"];
+    let plain = ["--login.user=ana", "--login.port", "8080", "--login.past.limit=4", "file.txt"];
     let file: String = given
         .iter()
         .filter(|a| **a != "--Login.Pin_Code" && **a != "--login.api-key")
@@ -414,5 +415,36 @@ fn a_recording_holds_no_hidden_option() {
     assert!(!said.contains("secret-ten"), "{said}");
     let bytes = std::fs::read(dir.join("t.dovytrace")).unwrap();
     assert!(!bytes.windows(10).any(|w| w == b"secret-ten"), "the recording holds `secret-ten`");
+
+    // Options that the configuration refuses: a misspelled key, an index,
+    // a map's key, the root itself, and a value after a space too many.
+    let refused = [
+        "--login.pasword=secret-a",
+        "--login.pasword",
+        "secret-b",
+        r#"--login.pools.0={"url":"u","password":"secret-c"}"#,
+        r#"--login.byName.main={"url":"u","password":"secret-d"}"#,
+        r#"--login={"password":"secret-e"}"#,
+        "--login.password=",
+        "secret-f",
+    ];
+    let mine = "--login.pasword=secret-a\n--login.pasword=secret-b\n--login.password=secret-f\n".to_string()
+        + &refused[3..6].join("\n");
+    std::fs::write(dir.join("mine"), mine).unwrap();
+    for mode in [&["run"][..], &["run", "--release"]] {
+        let words = [mode, &["--record", "t.dovytrace", "t.dovy", "--"], &plain, &refused, &["--", "last"]].concat();
+        let run = dovy(&dir, &words, &[]);
+        let out = text(&run.stdout);
+        assert!(out.contains("--login.pasword: no setting has this name"), "{out}{}", text(&run.stderr));
+        let bytes = std::fs::read(dir.join("t.dovytrace")).unwrap();
+        let holds = |s: &str| bytes.windows(s.len()).any(|w| w == s.as_bytes());
+        assert!(!holds("secret-"), "the recording holds a refused option's value");
+        for s in plain.iter().chain(&["last"]) {
+            assert!(holds(s), "the recording does not hold `{s}`");
+        }
+        let again = dovy(&dir, &["replay", "t.dovytrace", "--secrets", "mine"], &[]);
+        assert!(again.status.success(), "{}", text(&again.stderr));
+        assert_eq!(text(&again.stdout), out);
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }

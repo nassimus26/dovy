@@ -122,7 +122,8 @@ fun callsMain(source: String): Bool {
 pub fun admit(dir: String, visitor: String, cfg: PlaygroundConfig): Bool {
     let folder = fs.join(dir, ".playground")
     _ = fs.createDir(folder, parents = true)
-    use lock = fs.File.append(fs.join(folder, "lock")).ok() ?? return false
+    // `update` and not `append`: Windows locks no file opened only to append.
+    use lock = fs.File.update(fs.join(folder, "lock")).ok() ?? return false
     if lock.lock().ok() == null {
         return false
     }

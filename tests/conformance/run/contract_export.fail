@@ -1,0 +1,3 @@
+a Dovy function called from C failed, and a failure cannot return into C
+failure: requirement failed
+  at __entry_told  contract_export.dovy:19

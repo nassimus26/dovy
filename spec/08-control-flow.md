@@ -97,6 +97,8 @@ match value {
 - A guard `if cond` may use the names the pattern binds.
 - The value of a `match` joins the types of its arms. An arm that is an empty `[]` or `[:]` takes the type of the other arms, so `match n { 0 -> [], _ -> [n, n] }` needs no written type (`run/empty_branch_literals.dovy`).
 
+A path may name a type of another package, or one declared inside another type: `e is sql.DbError`, the arm `ports.Port ->`, `geo.Point(x, y) ->`.
+
 Patterns are also used in `let`, in `for` and after `is`:
 
 ```kotlin dovy

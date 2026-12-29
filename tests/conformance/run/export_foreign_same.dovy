@@ -1,0 +1,19 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A program calls through C a function it exports itself (15.2): both
+// declarations name one symbol, in a release build too.
+
+@Export("told_twice")
+fun told(n: c.Int, by: f64): c.Int {
+    print("told $n $by")
+    return n * 2
+}
+
+@Foreign("told_twice")
+unsafe fun cTold(n: c.Int, by: f64): c.Int
+
+fun main() {
+    print(unsafe { cTold(8, 0.5) })
+    print(told(3, 1.5))
+}

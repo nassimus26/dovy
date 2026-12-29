@@ -18,11 +18,21 @@ import syntax.{Tree, Kind}
 // value.
 // `sealed` is how an `@Encrypted` field is sealed: "deterministic",
 // "random", or "" when it is not encrypted.
-internal value Field(name: String, ty: String, id: Bool, generated: Bool, version: Bool, path: String, role: String, sealed: String)
+internal value Field(
+    name: String,
+    ty: String,
+    id: Bool,
+    generated: Bool,
+    version: Bool,
+    path: String,
+    role: String,
+    sealed: String,
+)
 
 // The annotations that give a field its role: what the repository writes
 // into it (24.6).
-internal const ROLES: List<String> = ["CreatedAt", "UpdatedAt", "CreatedBy", "UpdatedBy", "DeletedAt", "TenantId", "NaturalId"]
+internal const ROLES: List<String> =
+    ["CreatedAt", "UpdatedAt", "CreatedBy", "UpdatedBy", "DeletedAt", "TenantId", "NaturalId"]
 
 // A lifecycle hook of a row type: a method marked `@BeforeInsert`,
 // `@BeforeUpdate` or `@BeforeWrite`, and whether it returns a `Result`.
@@ -30,7 +40,15 @@ internal value Hook(kind: String, name: String, result: Bool)
 
 // A relation of a row type: `@HasMany`, `@HasOne`, `@BelongsTo` or
 // `@ManyToMany`.
-internal value Relation(field: String, kind: String, by: String, through: String, to: String, ty: String, owned: Bool)
+internal value Relation(
+    field: String,
+    kind: String,
+    by: String,
+    through: String,
+    to: String,
+    ty: String,
+    owned: Bool,
+)
 
 // The columns a relation's `by` names on `rt`, with their paths: one for
 // a plain field, one per field of an `@Embedded` value (which holds a
@@ -82,7 +100,20 @@ internal fun relTarget(r: Relation): String {
 // `history` is `@History` on the type, and `cached` the arguments of its
 // `@CachedRows` as written, or null.
 // `composite`: the field holding a composite key, `@Id @Embedded key: LineKey`.
-internal value RowType(table: String?, fields: List<Field>, rels: List<Relation>, order: List<String>, soft: Bool, hooks: List<Hook>, history: Bool, cached: String?, filterArgs: String? = null, filterCondition: String = "", composite: String? = null, owner: String? = null)
+internal value RowType(
+    table: String?,
+    fields: List<Field>,
+    rels: List<Relation>,
+    order: List<String>,
+    soft: Bool,
+    hooks: List<Hook>,
+    history: Bool,
+    cached: String?,
+    filterArgs: String? = null,
+    filterCondition: String = "",
+    composite: String? = null,
+    owner: String? = null,
+)
 
 // The key of a row type as generated code writes it: plain (one column) or
 // composite (the fields of an `@Embedded` value marked `@Id`). `inner` is
@@ -98,7 +129,8 @@ internal value Key(idx: List<Int>, cols: List<String>, inner: List<String>, fiel
     internal fun order(): String = cols.join(", ")
 
     // The parameters of `cond` from a key held in the variable `v`.
-    internal fun params(v: String): String = inner.map { p -> if p == "" then "sql.toValue($v)" else "sql.toValue($v.$p)" }.join(", ")
+    internal fun params(v: String): String =
+        inner.map { p -> if p == "" then "sql.toValue($v)" else "sql.toValue($v.$p)" }.join(", ")
 
     // The parameters of `cond` from the row's values `v`.
     internal fun values(): String = idx.map { i -> "v[$i]" }.join(", ")
@@ -154,11 +186,38 @@ internal const SHAPE_UNIT: Int = 8
 internal value ResultShape(kind: Int, elem: String)
 
 // The operators of a derived query, longest first; "" is equality.
-internal const OPERATORS: List<String> = ["GreaterThanEqual", "LessThanEqual", "NotContaining", "StartingWith", "GreaterThan", "EndingWith", "Containing", "IsNotNull", "LessThan", "NotNull", "Between", "NotLike", "Equals", "IsNull", "Before", "After", "NotIn", "False", "True", "Like", "Not", "Is", "In", ""]
+internal const OPERATORS: List<String> = [
+    "GreaterThanEqual",
+    "LessThanEqual",
+    "NotContaining",
+    "StartingWith",
+    "GreaterThan",
+    "EndingWith",
+    "Containing",
+    "IsNotNull",
+    "LessThan",
+    "NotNull",
+    "Between",
+    "NotLike",
+    "Equals",
+    "IsNull",
+    "Before",
+    "After",
+    "NotIn",
+    "False",
+    "True",
+    "Like",
+    "Not",
+    "Is",
+    "In",
+    "",
+]
 
 // The verbs a query's name starts with, and the operation each stands for.
-const QUERY_PREFIXES: List<String> = ["find", "stream", "get", "read", "query", "count", "exists", "delete", "remove"]
-const QUERY_VERBS: List<String> = ["find", "stream", "get", "find", "find", "count", "exists", "delete", "delete"]
+const QUERY_PREFIXES: List<String> =
+    ["find", "stream", "get", "read", "query", "count", "exists", "delete", "remove"]
+const QUERY_VERBS: List<String> =
+    ["find", "stream", "get", "find", "find", "count", "exists", "delete", "delete"]
 
 internal const JOIN_NONE: Int = 0
 internal const JOIN_AND: Int = 1
@@ -185,7 +244,13 @@ internal class NameQuery {
 }
 
 // The SQL and parameters derived from a method's name.
-internal value DerivedQuery(sql: String, count: String, params: List<String>, first: Bool, verb: String)
+internal value DerivedQuery(
+    sql: String,
+    count: String,
+    params: List<String>,
+    first: Bool,
+    verb: String,
+)
 
 // The functions that load relations, written once each.
 // A problem found in a `@Repository` trait, between two byte offsets of
@@ -246,9 +311,11 @@ internal fun nameOf(tree: Tree, node: Int): String? {
     return if at >= 0 then tree.textOf(at) else null
 }
 
-internal fun upperFirst(s: String): String = if s.byteCount == 0 then "" else s.take(1).upper() + s.drop(1)
+internal fun upperFirst(s: String): String =
+    if s.byteCount == 0 then "" else s.take(1).upper() + s.drop(1)
 
-internal fun lowerFirst(s: String): String = if s.byteCount == 0 then "" else s.take(1).lower() + s.drop(1)
+internal fun lowerFirst(s: String): String =
+    if s.byteCount == 0 then "" else s.take(1).lower() + s.drop(1)
 
 // The string given to an annotation for `name`, or its first string when
 // the argument is not named.
@@ -318,7 +385,9 @@ fun rowTypeIn(files: List<Tree>, name: String, prefix: String, path: String, dep
     for tree in files {
         for decl in tree.nodes(0) {
             let k = tree.kinds[decl]
-            if (k != Kind.VALUE_DECL and k != Kind.CLASS_DECL) or (nameOf(tree, decl) ?? "") != name {
+            if (
+                k != Kind.VALUE_DECL and k != Kind.CLASS_DECL
+            ) or (nameOf(tree, decl) ?? "") != name {
                 continue
             }
             let tableAt = annotationNamed(tree, decl, "Table")
@@ -393,7 +462,8 @@ fun rowTypeIn(files: List<Tree>, name: String, prefix: String, path: String, dep
                     }
                 }
                 let encAt = annotationNamed(tree, f, "Encrypted")
-                let sealed = if encAt < 0 then "" else if noSpaces(tree.textOf(encAt)).contains("deterministic=true") then "deterministic" else "random"
+                let sealed =
+                    if encAt < 0 then "" else if noSpaces(tree.textOf(encAt)).contains("deterministic=true") then "deterministic" else "random"
                 fields.add(Field(column, ty, idAt >= 0, generated, version, at, role, sealed))
             }
             let soft = annotationNamed(tree, decl, "SoftDelete") >= 0
@@ -582,7 +652,6 @@ internal fun paramsOf(tree: Tree, member: Int): List<MethodParam> {
 
 fun isUpperByte(b: Int): Bool = b >= 0x41 and b <= 0x5A
 internal fun isDigitByte(b: Int): Bool = b >= 0x30 and b <= 0x39
-
 
 // Read `name` as a query over fields named by `words` (in camel case,
 // `authorName` for `author.name`).
@@ -1108,8 +1177,10 @@ internal fun repositoryClasses(tree: Tree, files: List<Tree>, schema: Schema): G
                 g.inheritedNames.add(name)
                 g.inheritedTexts.add(sigs)
             } else {
+                // A row type that no file declares is reported below, once.
+                let title = if rowType(files, p.row) != null then "Inherited" else "Unknown"
                 g.inheritedNames.add(name)
-                g.inheritedTexts.add("trait Inherited {\n}\n")
+                g.inheritedTexts.add("trait $title {\n}\n")
             }
         }
         let w = RepoWriter()
@@ -1315,30 +1386,16 @@ fun repository(loaders: RepoWriter, tree: Tree, decl: Int, name: String, files: 
             let idc = keyOf(rt).order()
             methods.add("    pub fun page(page: sql.Page): Result<sql.PageOf<$row>> {\n        return Ok(sql.pageOf<$row>(db, \"select $cols from $table$whr order by $idc\", \"select count(*) from $table$whr\", [$plist], page)?)\n    }\n\n    pub fun pageSorted(page: sql.Page, sort: sql.Sort): Result<sql.PageOf<$row>> {\n        let text = sql.sorted<$row>(\"select $cols from $table$whr order by $idc\", sort)?\n        return Ok(sql.pageOf<$row>(db, text, \"select count(*) from $table$whr\", [$plist], page)?)\n    }\n\n    pub fun allSorted(sort: sql.Sort): Result<List<$row>> {\n        let text = sql.sorted<$row>(\"select $cols from $table$whr order by $idc\", sort)?\n        return Ok(sql.list<$row>(db, text, [$plist])?)\n    }\n")
         }
-        // `load(x, path)`: each relation, and each of theirs.
-        var arms = StringBuilder()
-        var allArms = StringBuilder()
-        var paths: List<String> = []
-        for r in rt.rels {
-            paths.add(r.field)
-            let t = rowType(files, relTarget(r))
-            if t != null {
-                for r2 in t.rels {
-                    paths.add("${r.field}.${r2.field}")
-                }
-            }
+        // `load(x, path)`: each relation, and theirs, however deep.
+        let known = loaderPaths(loaders, row, rt, files)
+        if known.error != "" {
+            return repoError(known.error)
         }
-        for path in paths {
-            let made = loaderNode(loaders, row, [path], files)
-            if made.error != "" {
-                return repoError(made.error)
-            }
-            let f = made.text
-            arms.append("        if path == \"$path\" {\n            let all = $f([x])?\n            return Ok(all[0])\n        }\n")
-            allArms.append("        if path == \"$path\" {\n            return Ok($f(xs)?)\n        }\n")
-        }
-        methods.add("    pub fun load(x: $row, path: String): Result<$row> {\n${arms.build()}        return Err(sql.DbError(sql.DbErrorKind.Mapping, \"`$row` has no relation `\$path`\"))\n    }\n")
-        methods.add("    fun __loadAll(xs: List<$row>, path: String): Result<List<$row>> {\n${allArms.build()}        return Err(sql.DbError(sql.DbErrorKind.Mapping, \"`$row` has no relation `\$path`\"))\n    }\n\n    pub fun query(): sql.Query<$row> = sql.Query(db, \"$table\", \"$cols\", { rows -> sql.decodeAll<$row>(rows) }, { xs, path -> __loadAll(xs, path) }${queryArgs(rt)})\n")
+        let f = known.text
+        let one = if f == "" then "" else "        if __knows(path) {\n            let all = $f([x], path.split(\".\"), 0)?\n            return Ok(all[0])\n        }\n"
+        let all = if f == "" then "" else "        if __knows(path) {\n            return Ok($f(xs, path.split(\".\"), 0)?)\n        }\n"
+        methods.add("    pub fun load(x: $row, path: String): Result<$row> {\n$one        return Err(sql.DbError(sql.DbErrorKind.Mapping, \"`$row` has no relation `\$path`\"))\n    }\n")
+        methods.add("    fun __loadAll(xs: List<$row>, path: String): Result<List<$row>> {\n$all        return Err(sql.DbError(sql.DbErrorKind.Mapping, \"`$row` has no relation `\$path`\"))\n    }\n\n    pub fun query(): sql.Query<$row> = sql.Query(db, \"$table\", \"$cols\", { rows -> sql.decodeAll<$row>(rows) }, { xs, path -> __loadAll(xs, path) }${queryArgs(rt)})\n")
     }
     let body = tree.child(decl, Kind.BODY)
     let members = if body >= 0 then tree.nodes(body) else []
@@ -2350,7 +2407,15 @@ fun loaderNode(l: RepoWriter, row: String, paths: List<String>, files: List<Tree
             }
             return repoError(if names.count == 0 then "`$row` has no relation `$head`" else "`$row` has no relation `$head`; its relations are ${names.join(", ")}")
         }
-        let made = loaderRelation(l, row, rt, rt.rels[found], subs[i], files)
+        var deeper = ""
+        if subs[i].count > 0 {
+            let d = loaderNode(l, relTarget(rt.rels[found]), subs[i], files)
+            if d.error != "" {
+                return d
+            }
+            deeper = "        found = ${d.text}(found)?\n"
+        }
+        let made = loaderRelation(l, row, rt, rt.rels[found], "", deeper, files)
         if made.error != "" {
             return made
         }
@@ -2363,7 +2428,77 @@ fun loaderNode(l: RepoWriter, row: String, paths: List<String>, files: List<Tree
     return RepoText(name, "")
 }
 
-fun loaderRelation(l: RepoWriter, row: String, rt: RowType, r: Relation, subs: List<String>, files: List<Tree>): RepoText {
+// A type that the paths of `load` reach, its relations to types of the
+// program, and how many steps away it is.
+value Reached(name: String, of: RowType, rels: List<Relation>, depth: Int)
+
+// The function loading a path known when the program runs, and those it
+// calls, one for each type and relation the paths of `row` reach; no text
+// when it has no relation. `__knows` says which paths there are.
+fun loaderPaths(l: RepoWriter, row: String, rt: RowType, files: List<Tree>): RepoText {
+    if rt.rels.isEmpty {
+        return RepoText("", "")
+    }
+    // Each type reached, with its relations; those of `row`, and of what
+    // they name, lead to a type of the program.
+    var types = [Reached(row, rt, rt.rels, 0)]
+    let steps = StringBuilder()
+    var i = 0
+    while i < types.count {
+        let from = types[i]
+        var rels: List<Relation> = []
+        for r in from.rels {
+            let target = relTarget(r)
+            let to = rowType(files, target)
+            if to != null {
+                steps.append("                \"${from.name}.${r.field}\" -> \"$target\"\n")
+                if not types.any({ it.name == target }) {
+                    types.add(Reached(target, to, to.rels, from.depth + 1))
+                }
+                rels.add(r)
+            } else if from.depth < 2 {
+                return repoError("`$target` is not a value or class of this program")
+            }
+        }
+        types[i] = from.copy(rels = rels)
+        i += 1
+    }
+    l.functions.add("    fun __knows(path: String): Bool {\n        var at = \"$row\"\n        for step in path.split(\".\") {\n            at = match \"\$at.\$step\" {\n${steps.build()}                _ -> return false\n            }\n        }\n        return true\n    }\n")
+    for (n, t) in types.indexed() {
+        if t.rels.isEmpty {
+            continue
+        }
+        let calls = StringBuilder()
+        for r in t.rels {
+            let target = relTarget(r)
+            var deeper = ""
+            for (to, next) in types.indexed() {
+                if next.name == target and not next.rels.isEmpty {
+                    deeper = "        found = __path$to(found, steps, at)?\n"
+                }
+            }
+            let made = loaderRelation(l, t.name, t.of, r, ", steps: List<String>, at: Int", deeper, files)
+            if made.error != "" {
+                return made
+            }
+            calls.append("        if steps[at] == \"${r.field}\" {\n            return Ok(${made.text}(xs, steps, at + 1)?)\n        }\n")
+        }
+        l.functions.add("    fun __path$n(xs: List<${t.name}>, steps: List<String>, at: Int): Result<List<${t.name}>> {\n        if at == steps.count {\n            return Ok(xs)\n        }\n${calls.build()}        return Ok(xs)\n    }\n")
+    }
+    return RepoText("__path0", "")
+}
+
+// The function loading the relation `r`: `deeper` loads what is below the
+// rows `found`, from what the parameters `more` say.
+fun loaderRelation(
+    l: RepoWriter,
+    row: String,
+    rt: RowType,
+    r: Relation,
+    more: String,
+    deeper: String,
+    files: List<Tree>,
+): RepoText {
     let target = relTarget(r)
     let t = rowType(files, target) ?? return repoError("`$target` is not a value or class of this program")
     let table = t.table ?? ""
@@ -2372,14 +2507,6 @@ fun loaderRelation(l: RepoWriter, row: String, rt: RowType, r: Relation, subs: L
         colList.add(f.name)
     }
     let cols = colList.join(", ")
-    var deeper = ""
-    if subs.count > 0 {
-        let d = loaderNode(l, target, subs, files)
-        if d.error != "" {
-            return d
-        }
-        deeper = "        found = ${d.text}(found)?\n"
-    }
     let rk = rowKey(rt)
     let tk = rowKey(t)
     // A relation to many or to one child skips the soft-deleted ones;
@@ -2398,7 +2525,7 @@ fun loaderRelation(l: RepoWriter, row: String, rt: RowType, r: Relation, subs: L
             args.add(if f == r.field then "$f = sql.loaded(mine)" else "$f = x.$f")
         }
         let name = "__load${l.functions.count}"
-        l.functions.add("    fun $name(xs: List<$row>): Result<List<$row>> {\n        if xs.count == 0 {\n            return Ok(xs)\n        }\n        var keys: List<sql.SqlValue> = []\n        for x in xs {\n            keys.add(sql.toValue(x.$id))\n        }\n        let links = db.query(\"select ${r.by}, ${r.to} from ${r.through} where ${r.by} in (?)\", [sql.SqlValue.Many(keys)])?\n        var others: List<sql.SqlValue> = []\n        for link in links.rows {\n            others.add(link[1])\n        }\n        var found: List<$target> = []\n        if others.count > 0 {\n            found = sql.list<$target>(db, \"select $cols from $table where $tid in (?)$live\", [sql.SqlValue.Many(others)$mineToo])?\n        }\n$deeper        var out: List<$row> = []\n        for x in xs {\n            let mineKey = sql.toValue(x.$id)\n            var mine: List<$target> = []\n            for link in links.rows {\n                if link[0] == mineKey {\n                    for c in found {\n                        if sql.toValue(c.$tpath) == link[1] {\n                            mine.add(c)\n                        }\n                    }\n                }\n            }\n            out.add($row(${args.join(", ")}))\n        }\n        return Ok(out)\n    }\n")
+        l.functions.add("    fun $name(xs: List<$row>$more): Result<List<$row>> {\n        if xs.count == 0 {\n            return Ok(xs)\n        }\n        var keys: List<sql.SqlValue> = []\n        for x in xs {\n            keys.add(sql.toValue(x.$id))\n        }\n        let links = db.query(\"select ${r.by}, ${r.to} from ${r.through} where ${r.by} in (?)\", [sql.SqlValue.Many(keys)])?\n        var others: List<sql.SqlValue> = []\n        for link in links.rows {\n            others.add(link[1])\n        }\n        var found: List<$target> = []\n        if others.count > 0 {\n            found = sql.list<$target>(db, \"select $cols from $table where $tid in (?)$live\", [sql.SqlValue.Many(others)$mineToo])?\n        }\n$deeper        var out: List<$row> = []\n        for x in xs {\n            let mineKey = sql.toValue(x.$id)\n            var mine: List<$target> = []\n            for link in links.rows {\n                if link[0] == mineKey {\n                    for c in found {\n                        if sql.toValue(c.$tpath) == link[1] {\n                            mine.add(c)\n                        }\n                    }\n                }\n            }\n            out.add($row(${args.join(", ")}))\n        }\n        return Ok(out)\n    }\n")
         return RepoText(name, "")
     }
     // A composite key on the side the relation reads by: one condition
@@ -2442,7 +2569,7 @@ fun loaderRelation(l: RepoWriter, row: String, rt: RowType, r: Relation, subs: L
             last = "$last        keys.add($a)\n"
         }
         let nameMany = "__load${l.functions.count}"
-        l.functions.add("    fun $nameMany(xs: List<$row>): Result<List<$row>> {\n        if xs.count == 0 {\n            return Ok(xs)\n        }\n        var conds: List<String> = []\n        var keys: List<sql.SqlValue> = []\n        for x in xs {\n            conds.add(\"($cond)\")\n${adds.build()}        }\n$last        var found = sql.list<$target>(db, \"select $cols from $table where (\" + conds.join(\" or \") + \")$live\", keys)?\n$deeper        var out: List<$row> = []\n        for x in xs {\n            $initMany\n            for c in found {\n                if $same {\n                    $addMany\n                }\n            }\n$check            out.add($row(${argsMany.join(", ")}))\n        }\n        return Ok(out)\n    }\n")
+        l.functions.add("    fun $nameMany(xs: List<$row>$more): Result<List<$row>> {\n        if xs.count == 0 {\n            return Ok(xs)\n        }\n        var conds: List<String> = []\n        var keys: List<sql.SqlValue> = []\n        for x in xs {\n            conds.add(\"($cond)\")\n${adds.build()}        }\n$last        var found = sql.list<$target>(db, \"select $cols from $table where (\" + conds.join(\" or \") + \")$live\", keys)?\n$deeper        var out: List<$row> = []\n        for x in xs {\n            $initMany\n            for c in found {\n                if $same {\n                    $addMany\n                }\n            }\n$check            out.add($row(${argsMany.join(", ")}))\n        }\n        return Ok(out)\n    }\n")
         return RepoText(nameMany, "")
     }
     var keyOfRow = ""
@@ -2474,7 +2601,7 @@ fun loaderRelation(l: RepoWriter, row: String, rt: RowType, r: Relation, subs: L
         args.add(if f == r.field then "$f = sql.loaded($value)" else "$f = x.$f")
     }
     let name = "__load${l.functions.count}"
-    l.functions.add("    fun $name(xs: List<$row>): Result<List<$row>> {\n        if xs.count == 0 {\n            return Ok(xs)\n        }\n        var keys: List<sql.SqlValue> = []\n        for x in xs {\n            keys.add(sql.toValue(x.$keyOfRow))\n        }\n        var found = sql.list<$target>(db, \"select $cols from $table where $column in (?)$live\", [sql.SqlValue.Many(keys)$mineToo])?\n$deeper        var out: List<$row> = []\n        for x in xs {\n            $initText\n            for c in found {\n                if c.$keyOfFound == x.$keyOfRow {\n                    $add\n                }\n            }\n$foundCheck            out.add($row(${args.join(", ")}))\n        }\n        return Ok(out)\n    }\n")
+    l.functions.add("    fun $name(xs: List<$row>$more): Result<List<$row>> {\n        if xs.count == 0 {\n            return Ok(xs)\n        }\n        var keys: List<sql.SqlValue> = []\n        for x in xs {\n            keys.add(sql.toValue(x.$keyOfRow))\n        }\n        var found = sql.list<$target>(db, \"select $cols from $table where $column in (?)$live\", [sql.SqlValue.Many(keys)$mineToo])?\n$deeper        var out: List<$row> = []\n        for x in xs {\n            $initText\n            for c in found {\n                if c.$keyOfFound == x.$keyOfRow {\n                    $add\n                }\n            }\n$foundCheck            out.add($row(${args.join(", ")}))\n        }\n        return Ok(out)\n    }\n")
     return RepoText(name, "")
 }
 

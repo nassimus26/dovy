@@ -117,7 +117,7 @@ extend Collector {
             return noKind("`$name` is not a variant of `${def.name}`")
         }
         if words.count > 1 {
-            let at = self.itemAt(u, words.take(words.count - 1), true)
+            let at = self.itemAt(u, words.take(words.count - 1))
             if at == null or at != Item(ADT, adt) {
                 let outer = words.take(words.count - 1).join(".")
                 return noKind("`$outer` is not the enum `${def.name}`", "write `${def.name}.$name`")
@@ -126,11 +126,12 @@ extend Collector {
         return KindFound(m.id, adtType(adt))
     }
 
-    // The declaration that `words` name, `with` a package first or not.
-    fun itemAt(u: UnreadClauses, words: List<String>, with: Bool): Item? {
+    // The declaration that `words` reach, from a type in scope or from a
+    // package.
+    fun itemAt(u: UnreadClauses, words: List<String>): Item? {
         var at = self.lookupScoped(u.file, words[0], u.within)
         var next = 1
-        if at == null and with {
+        if at == null {
             let pkg = pkgs.alias(u.file, words[0])
             if pkg >= 0 {
                 at = if words.count > 1 then pkgs.exported(pkg, words[1]) else null
@@ -158,11 +159,11 @@ extend Collector {
         if words.isEmpty {
             return none
         }
-        let first = words[0]
-        let at = itemAt(u, words, false)
+        let first = words.join(".")
+        let at = itemAt(u, words)
         if at == null {
             let t = primitive(first)
-            return if t == null or words.count > 1 then none else NamedType(t)
+            return if t == null then none else NamedType(t)
         }
         if at.kind != ALIAS and at.kind != ADT {
             return noType("`$first` is not a type a value can be tested for")
@@ -253,6 +254,8 @@ extend ClauseReader {
             return null
         }
         let of = reached(node, node) ?? return null
+        // Null with no reason where the condition was refused where it is
+        // written, which is said once.
         var all: ClauseSaid? = null
         for p in found.parts {
             let part = readerFor(p) ?? return null

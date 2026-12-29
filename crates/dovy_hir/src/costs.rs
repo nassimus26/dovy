@@ -1878,6 +1878,10 @@ impl<'a> Build<'a, '_> {
             }
             return Given::new(Fresh::No);
         }
+        // `List<Int>()`, empty: nothing else holds any of it.
+        if fields.is_empty() {
+            return Given::new(Fresh::All);
+        }
         let mut out = Given::new(Fresh::No);
         let mut fresh = Vec::new();
         for (i, v) in fields {
@@ -1923,6 +1927,13 @@ impl<'a> Build<'a, '_> {
                 }
             }
             return self.built(adt, fields, span);
+        }
+        // The same value under another type.
+        if def.name == "__as"
+            && def.span.file + 1 == self.hir.file_packages.len()
+            && let [(_, a)] = args[..]
+        {
+            return self.expr(a);
         }
         let direct = self.body.direct.contains(&e);
         let targets = self.c.targets(*func, receiver.map(|r| self.body.expr(r).ty), direct);

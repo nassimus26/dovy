@@ -2233,6 +2233,81 @@ compared: signatures, annotations, contracts, and which functions park, take a l
         "{refused:?}"
     );
 
+    // What a caller has of types that are not public.
+    let v3 = format!(
+        "{v1}{}",
+        r#"
+class Socket : Closeable {
+    pub fun close() {}
+}
+
+pub class Session(pub let user: Int) {
+    let socket: Socket = Socket()
+}
+
+class Quiet : Show {
+    override fun show(): String = "q"
+}
+
+pub value Card(n: Int, q: Quiet)
+
+value Part(n: Int)
+
+pub value Label(part: Part)
+
+open class Base {
+    pub fun walk() {}
+
+    pub fun gone() {}
+}
+
+pub class Leaf : Base() {}
+
+class Cursor(var n: Int) : Iterator<Int> {
+    pub fun next(): Int? = null
+}
+
+pub class Rows(pub let n: Int) {
+    pub fun iterator(): Cursor = Cursor(1)
+}
+
+pub trait Named {
+    fun name(): String
+}
+"#
+    );
+    write(&pkg, "src/shop.dovy", &v3);
+    git(&["commit", "-q", "-a", "-m", "private types"]);
+    git(&["tag", "shop/v1.4.1"]);
+    assert_eq!(both(&["check", "--compatibility", "1.4.1"]).1, same.replace("1.4.0", "1.4.1"));
+    let v4 = v3
+        .replace("fun close() {}", "fun close() {\n        sleep(1ms)\n    }")
+        .replace("fun show(): String = \"q\"", "fun show(): String {\n        sleep(1ms)\n        return \"q\"\n    }")
+        .replace("value Part(n: Int)", "value Part(n: Int, f: () -> Int)")
+        .replace("\n    pub fun gone() {}\n", "")
+        .replace("next(): Int? = null", "next(): Int? {\n        sleep(1ms)\n        return null\n    }")
+        .replace("fun name(): String\n", "fun name(): String = \"\"\n");
+    write(&pkg, "src/shop.dovy", &v4);
+    let (_, told) = both(&["check", "--compatibility", "1.4.1"]);
+    let broken: Vec<&str> = told.lines().filter(|l| l.starts_with("breaking ")).collect();
+    let want = "\
+breaking     Base.gone: removed
+breaking     Card: showing one may now park: Card.show → Quiet.show → `sleep`
+breaking     Cursor.next: may now park: Cursor.next → `sleep`
+breaking     Label: can no longer be a key of a map
+breaking     Label: can no longer be compared with `==`
+breaking     Label: can no longer be given to another task
+breaking     Named.name: now has a body
+breaking     Part: can no longer be a key of a map
+breaking     Part: can no longer be compared with `==`
+breaking     Part: can no longer be given to another task
+breaking     Quiet: showing one may now park: Quiet.show → `sleep`
+breaking     Rows: a `for` over one may now park: Cursor.next → `sleep`
+breaking     Session: letting go of one may now park: Socket.close → `sleep`";
+    assert_eq!(broken.join("\n"), want, "{told}");
+    assert!(told.contains("removed\n             callers have it through `Leaf`\n"), "{told}");
+    git(&["tag", "-d", "shop/v1.4.1"]);
+
     // A note goes into the tag's message, and refuses nothing.
     write(&pkg, "src/shop.dovy", &v1.replace("Closed }", "Closed, Lost }"));
     git(&["commit", "-q", "-a", "-m", "three"]);
@@ -4113,6 +4188,15 @@ fn dovyc_explains_effects_and_watches_as_dovy_does() {
         }
         assert_eq!(same(&[file, "--costs", name]).0, Some(0), "{file}");
     }
+    for (file, text, name) in [
+        ("made.dovy", include_str!("costs/made.dovy"), "all"),
+        ("fused.dovy", include_str!("../../../tests/conformance/run/fused_kernels.dovy"), "main"),
+    ] {
+        for who in ["rust", "dovyc"] {
+            write(&base.join(format!("by-{who}")), file, text);
+        }
+        assert_eq!(same(&[file, "--costs", name, "--deep"]).0, Some(0), "{file}");
+    }
     // And which conditions are proved, and by what (32.12).
     let listing = include_str!("facts/listing.dovy");
     for who in ["rust", "dovyc"] {
@@ -4129,6 +4213,7 @@ fn dovyc_explains_effects_and_watches_as_dovy_does() {
         write(&base.join(format!("by-{who}")), "limits.dovy", include_str!("facts/limits.dovy"));
         write(&base.join(format!("by-{who}")), "callers.dovy", include_str!("facts/callers.dovy"));
         write(&base.join(format!("by-{who}")), "given.dovy", include_str!("facts/given.dovy"));
+        write(&base.join(format!("by-{who}")), "assigned.dovy", include_str!("facts/assigned.dovy"));
     }
     for args in [
         &["data.dovy", "--facts", "--json"][..],
@@ -4137,6 +4222,7 @@ fn dovyc_explains_effects_and_watches_as_dovy_does() {
         &["callers.dovy", "--facts"],
         &["given.dovy", "--facts"],
         &["given.dovy", "--facts", "--json"],
+        &["assigned.dovy", "--facts"],
     ] {
         assert_eq!(same(args).0, Some(0), "{args:?}");
     }

@@ -1,0 +1,50 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// 32.2: a literal without a written type holds what its elements hold, and
+// a function with a condition keeps the type that is written (32.6).
+type Port = Int where it in 1..65535
+
+class Holder<T>(pub var one: T)
+
+fun first<T>(xs: List<T>): T = xs[0]
+
+fun named<T>(xs: Map<String, T>, name: String): T = xs[name] ?? fail("no $name")
+
+fun made<T>(f: () -> List<T>): T = f()[0]
+
+fun apply(f: (Int) -> Int, n: Int): Int = f(n)
+
+fun strict(f: (Port) -> Int): Int = f(80)
+
+fun set(h: Holder<Port>, p: Port) {
+    h.one = p
+}
+
+fun main() {
+    let web = ["web": Holder<Port>(80), "mail": Holder<Port>(25)]
+    for (name, h) in web {
+        set(h, 443)
+        print("$name ${h.one}")
+    }
+    let written: Map<String, Holder<Port>> = ["web": Holder<Port>(8080)]
+    print(named(written, "web").one)
+    set(named(["a": Holder<Port>(1)], "a"), 2)
+    set(first([Holder<Port>(1)]), 2)
+    set(made({ [Holder<Port>(1)] }), 2)
+    let nested = ["all": [Holder<Port>(3)]]
+    for h in nested["all"] ?? [] {
+        set(h, 4)
+        print(h.one)
+    }
+    let plain = ["a": 5, "b": 70000]
+    print(plain)
+    let empty: Map<String, Holder<Port>> = [:]
+    print(empty.count)
+    let wide: (Int) -> Int = { n -> n + 1 }
+    print(apply(wide, 0))
+    let narrow: (Port) -> Int = { p: Port -> 100 / p }
+    print(strict(narrow))
+    let wider: (Port) -> Int = { n: Int -> n + 1 }
+    print(strict(wider))
+}

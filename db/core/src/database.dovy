@@ -145,7 +145,21 @@ pub shared class Database(internal calls: Channel<Call>, pub locks: Locks, inter
             match Db.open(dir, options) {
                 Ok(engine) -> {
                     ready.send(Answer())
-                    serve(engine, calls, db.commits, db.catalog, db.locks, db.wakes, db.gate, db.openedAt)
+                    let now = Serving()
+                    match catchFailure({ serve(engine, calls, db.commits, db.catalog, db.locks, db.wakes, db.gate, db.openedAt, now) }) {
+                        Ok(_) -> {}
+                        Err(e) -> {
+                            // Nothing serves the database any more: every
+                            // call is refused, and none waits.
+                            db.ids.close()
+                            calls.close()
+                            // First, so that who is refused can open the
+                            // directory again.
+                            _ = catchFailure({ engine.abandon() })
+                            now.refuse(calls)
+                            __raise(e)
+                        }
+                    }
                 }
                 Err(e) -> ready.send(Answer(error = e))
             }
@@ -180,6 +194,11 @@ pub shared class Database(internal calls: Channel<Call>, pub locks: Locks, inter
 
     // This open of the database, apart from every other in the process.
     override fun storeKey(): String = "$directory@$openedAt"
+
+    override fun catalogNow(): CatalogView? {
+        let at = catalog.at
+        return if at < 0 { null } else { CatalogView(catalog, at) }
+    }
 
     pub fun begin(isolation: Isolation = Isolation.Serializable): Transaction {
         let id = ids.take()
@@ -553,8 +572,27 @@ class StepKv(internal t: Txn, internal locks: Locks) : Kv {
     override fun kvTryLock(key: Bytes): Result<Bool, DbError> = Ok(not locks.rowIsLocked("", key))
 }
 
+// What the engine works on: the call it serves, and the answers that wait
+// for a sync. When the engine fails, these are the ones to refuse.
+internal class Serving() {
+    internal var call: Call? = null
+    internal var parked = List<Parked>()
+
+    internal fun refuse(calls: Channel<Call>) {
+        let no = Answer(error = DbError(DbErrorKind.Closed, "the engine failed"))
+        for p in parked {
+            _ = p.call.reply.trySend(no)
+        }
+        _ = call?.reply?.trySend(no)
+        while true {
+            let left = calls.tryReceive() ?? break
+            _ = left.reply.trySend(no)
+        }
+    }
+}
+
 // The engine's fiber: one call at a time.
-internal fun serve(db: Db, calls: Channel<Call>, commits: Commits, catalog: CatalogCache, locks: Locks, wakes: Wakes, gate: SendGate, boot: Int) {
+internal fun serve(db: Db, calls: Channel<Call>, commits: Commits, catalog: CatalogCache, locks: Locks, wakes: Wakes, gate: SendGate, boot: Int, now: Serving) {
     db.gate = gate
     db.boot = boot
     var txns = Map<Int, Txn>()
@@ -563,8 +601,6 @@ internal fun serve(db: Db, calls: Channel<Call>, commits: Commits, catalog: Cata
     // Answers the reads of the transactions not started here.
     let reader = Txn(db, 0, Isolation.ReadCommitted)
     var carried: Call? = null
-    // The answers that wait for a sync.
-    var parked = List<Parked>()
     // The calls served (`Database.engineCalls`).
     var served = 0
     var shown = db.visible
@@ -591,7 +627,7 @@ internal fun serve(db: Db, calls: Channel<Call>, commits: Commits, catalog: Cata
             db.startSync()
             grouped = false
         }
-        if db.visible != shown or db.durable != saved or (db.doubt != null and not parked.isEmpty) {
+        if db.visible != shown or db.durable != saved or (db.doubt != null and not now.parked.isEmpty) {
             // What the log may have lost, or not, is held by nobody.
             catalog.changed(if db.doubt == null { db.catalogAt } else { -1 })
             if db.visible != shown {
@@ -599,7 +635,7 @@ internal fun serve(db: Db, calls: Channel<Call>, commits: Commits, catalog: Cata
             }
             shown = db.visible
             saved = db.durable
-            parked = release(db, parked, db.doubt)
+            now.parked = release(db, now.parked, db.doubt)
             if not db.woken.isEmpty {
                 wakes.ring(db.takeWoken())
             }
@@ -609,6 +645,7 @@ internal fun serve(db: Db, calls: Channel<Call>, commits: Commits, catalog: Cata
         if call.op == Op.Synced {
             continue
         }
+        now.call = call
         if not call.commits {
             served += 1
         }
@@ -626,6 +663,7 @@ internal fun serve(db: Db, calls: Channel<Call>, commits: Commits, catalog: Cata
                     carried = c
                     break
                 }
+                now.call = c
                 served += 1
                 db.lazily = c.lazy
                 db.lockless = c.op != Op.Commit
@@ -663,7 +701,7 @@ internal fun serve(db: Db, calls: Channel<Call>, commits: Commits, catalog: Cata
                     if at <= (if durable { db.durable } else { db.visible }) and db.visible == shown {
                         c.reply.send(a)
                     } else {
-                        parked.add(Parked(at, durable, c, a))
+                        now.parked.add(Parked(at, durable, c, a))
                         if durable {
                             db.wanted = true
                         }
@@ -680,7 +718,7 @@ internal fun serve(db: Db, calls: Channel<Call>, commits: Commits, catalog: Cata
                 commits.bump(db.visible)
                 shown = db.visible
                 saved = db.durable
-                parked = release(db, parked, null)
+                now.parked = release(db, now.parked, null)
                 if not db.woken.isEmpty {
                     wakes.ring(db.takeWoken())
                 }
@@ -691,10 +729,10 @@ internal fun serve(db: Db, calls: Channel<Call>, commits: Commits, catalog: Cata
             for (_, t) in txns {
                 t.rollback()
             }
-            if not parked.isEmpty {
+            if not now.parked.isEmpty {
                 _ = db.syncLog()
                 let last = db.doubt ?? DbError(DbErrorKind.Closed, "the database is closed")
-                parked = release(db, parked, last)
+                now.parked = release(db, now.parked, last)
             }
             db.close()
             call.reply.send(Answer())
@@ -840,9 +878,10 @@ internal fun serve(db: Db, calls: Channel<Call>, commits: Commits, catalog: Cata
             }
             Op.TableScan -> {
                 let req = call.tableScan ?? fail("a table scan call without its scan")
-                match req.table.scan(t, req.select, req.ranges) {
-                    Ok((rows, stats)) -> Answer(scanned = rows, stats = stats)
-                    Err(e) -> Answer(error = e)
+                match catchFailure({ req.table.scan(t, req.select, req.ranges) }) {
+                    Ok(Ok((rows, stats))) -> Answer(scanned = rows, stats = stats)
+                    Ok(Err(e)) -> Answer(error = e)
+                    Err(e) -> Answer(error = DbError(DbErrorKind.Schema, "internal error: ${e.message}", "XX000"))
                 }
             }
             Op.PutMany -> {
@@ -927,7 +966,7 @@ internal fun serve(db: Db, calls: Channel<Call>, commits: Commits, catalog: Cata
             call.reply.send(reply)
         } else {
             // It read a hidden commit.
-            parked.add(Parked(db.owed, false, call, reply))
+            now.parked.add(Parked(db.owed, false, call, reply))
         }
     }
 }
@@ -1048,6 +1087,10 @@ pub trait Store {
     // so that sessions on it share what they cache (a table's row ids
     // above all); "" when nothing is shared.
     fun storeKey(): String = ""
+
+    // The catalog as it is committed now, held in memory, without a
+    // transaction; null when this store holds none.
+    fun catalogNow(): CatalogView? = null
 
     // Keep the keys from `start` to `end` on one group of a cluster's
     // nodes. One database refuses.

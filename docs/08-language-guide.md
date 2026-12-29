@@ -624,6 +624,8 @@ fun main() {
 open 8080
 ```
 
+A type of another package is named by its path: `n is ports.Port`, and the arm `ports.Port ->`. On a route of a controller, a request that breaks a `requires` is answered with a 400 that says what it broke, and the route is not called.
+
 After `requires name != null`, the body uses `name` as a `String`. `greet(null)` does not compile.
 
 Or which case of an enum a value is, and of which type an object is:

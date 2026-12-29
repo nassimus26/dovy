@@ -107,6 +107,15 @@ internal fun lift<T>(r: Result<T, DbError>): Result<T, SqlError> = match r {
     Err(e) -> Err(sqlErr(e))
 }
 
+// What a client is told of a failure inside a statement. A task that is
+// cancelled is no failure of the statement, and goes on ending.
+pub fun ofFailure(e: Failure): SqlError {
+    if e.message == "cancelled" {
+        __raise(e)
+    }
+    return if e.message.endsWith("integer overflow") { SqlError("bigint out of range", "22003") } else { SqlError("internal error: ${e.message}", "XX000") }
+}
+
 // Order-preserving bytes of a value, for index keys.
 internal fun indexBytes(d: Datum): Bytes {
     let out = ByteBuffer()
@@ -118,8 +127,8 @@ internal fun indexBytes(d: Datum): Bytes {
         }
         Datum.I(v) -> {
             out.add(u8(2))
-            // Flip the sign bit, so negative numbers sort first.
-            out.addBytes(beKey(v + (-9223372036854775807 - 1)))
+            // The sign bit is turned over, so negative numbers sort first.
+            out.addBytes(beKey(v ^ (-9223372036854775807 - 1)))
         }
         Datum.F(v) -> {
             out.add(u8(3))
@@ -160,7 +169,7 @@ internal value Scope(names: List<(String, String)>) {
 internal const SCORE: String = "_score"
 
 internal fun modelsOf(extensions: List<any SqlExtension>): List<any DataModel> {
-    var out: List<any DataModel> = [Tables(), Buckets(), Topics(), Indexes(), Documents(), Constraints(), Sequences(), Views(), ReplicationDefs()]
+    var out: List<any DataModel> = [Tables(), Buckets(), Topics(), Indexes(), Documents(), Constraints(), Sequences(), Views(), ReplicationDefs(), RoleDefs(), RightsDefs()]
     for x in extensions {
         out.addAll(x.models())
     }
@@ -550,7 +559,7 @@ internal fun call(name: String, v: List<Datum>): Result<Datum, SqlError> {
             "version" -> return Ok(Datum.S("PostgreSQL 16.0 (Dovy-DB)"))
             "current_database" | "current_catalog" -> return Ok(Datum.S("dovy"))
             "current_schema" -> return Ok(Datum.S("public"))
-            "current_user" | "session_user" | "user" -> return Ok(Datum.S("dovy"))
+            "current_user" | "session_user" | "user" | "current_role" -> return Ok(Datum.S("dovy"))
             else -> {}
         }
     }
@@ -799,7 +808,13 @@ fun spanOf(value: String): Duration? {
 }
 
 // One connection's session.
-pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: Isolation = Isolation.ReadCommitted, pub functions: List<any TableFunction> = [], pub extensions: List<any SqlExtension> = []) {
+//
+// `role` is the one its client proved it is, whose rights every statement
+// is checked against (rights.dovy); a program that opens the database
+// itself has none, and every right. `users` are the names its server was
+// started with, which have every right until the database says otherwise;
+// `trusted`, that the server lets anyone in, so `role` needs no entry.
+pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: Isolation = Isolation.ReadCommitted, pub functions: List<any TableFunction> = [], pub extensions: List<any SqlExtension> = [], pub role: String = "", pub users: List<String> = [], pub trusted: Bool = false) {
     // Shared by every session on the same database unless one is given.
     pub let schema: Schema = given ?? Schema.of(db)
     internal var txn: (any StoreTxn)? = null
@@ -821,6 +836,12 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
     internal var deferNames = Map<String, Bool>()
     // Foreign key checks waiting for the end of the transaction.
     internal var pending = List<DeferredCheck>()
+    // The rows whose change is going on to the rows that point at them, how
+    // many of those changes are inside each other, and the ones left for
+    // when these end.
+    internal var cascading = Set<String>()
+    internal var cascades = 0
+    internal var cascadesLeft = List<Cascade>()
     // The run-time parameters `set` changed, by lower-case name.
     internal var parameters = Map<String, String>()
     // Whether the open block has run no statement yet, so `set
@@ -828,6 +849,28 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
     internal var fresh = false
     // The open block's isolation level.
     internal var level = Isolation.ReadCommitted
+    // The role the session acts as (`set role`), and the one it goes back to
+    // when a transaction with `set local role` ends.
+    internal var roleNow = role
+    internal var roleAfter: String? = null
+    // What `roleNow` may do while a statement runs, null for everything;
+    // and what it was permitted, by object: who, which rights, and at which
+    // commit of the catalog.
+    internal var acting: Standing? = null
+    // Whether the role had every right when the statement started.
+    internal var everything = false
+    // How many views the statement is reading through now.
+    internal var opened = 0
+    internal var passed = Map<String, List<(Standing, Int, Int)>>()
+    // `acting` as last worked out, and the commit of the catalog it holds
+    // for (-1 for none, -2 for a cluster, where it holds for a second).
+    internal var standingKept: Standing? = null
+    internal var standingAt = -1
+    internal var standingTime = 0
+    internal var rolesTouched = false
+    internal let rightsHeld = RightsCache()
+    // The live query last found readable, and at which commit of the catalog.
+    internal var liveRead = ("", -1)
 
     // A run-time parameter's value, as `show` gives it.
     pub fun parameter(name: String): String? {
@@ -854,7 +897,8 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
             "extra_float_digits" -> "1"
             "transaction_read_only" -> "off"
             "default_transaction_read_only" -> "off"
-            "is_superuser" -> "on"
+            "is_superuser" -> if (self.standingNow().ok() ?? null) == null { "on" } else { "off" }
+            "role" -> if roleNow == role { "none" } else { roleNow }
             "lock_timeout" -> "0"
             "dovydb.delivery" -> "default"
             "default_text_search_config" -> "pg_catalog.english"
@@ -904,7 +948,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
 
     // Run one statement with its parameters.
     pub fun execute(sql: String, params: List<Datum> = []): Result<ResultSet, SqlError> {
-        let statement = match parse(sql) {
+        let statement = match self.guarded({ parse(sql) }) {
             Ok(s) -> s
             Err(e) -> {
                 if txn != null {
@@ -916,12 +960,33 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
         return run(statement, params)
     }
 
+    // Run `body`. A failure inside it (a whole number out of range, or a
+    // fault of the database itself) is the statement's error: the open block
+    // is failed by it, and nothing of the statement stays in the session.
+    internal fun guarded<T>(body: () -> Result<T, SqlError>): Result<T, SqlError> {
+        let (was, all, views) = (acting, everything, opened)
+        return match catchFailure(body) {
+            Ok(r) -> r
+            Err(e) -> {
+                acting = was
+                everything = all
+                opened = views
+                alone = false
+                cascading = Set()
+                cascades = 0
+                cascadesLeft = []
+                abortBlock()
+                Err(ofFailure(e))
+            }
+        }
+    }
+
     // The types of `statement`'s parameters and result columns, before it
     // runs (the wire protocol's `Describe`).
     pub fun describe(statement: Statement): Result<Description, SqlError> {
         let open = txn
         let t = open ?? db.beginTxn(isolation)
-        let r = describeIn(t, statement)
+        let r = self.guarded({ self.identify(t).andThen({ _ -> describeIn(t, statement) }) })
         if open == null {
             t.txnRollback()
         }
@@ -933,12 +998,13 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
         let statement = (self.throughViews(t, given)?).statement
         match statement {
             Statement.Query(given) -> {
+                self.mayRead(t, given)?
                 let (s, _) = self.extendedSelect(t, given, null)?
                 var names = List<(String, String)>()
                 var types = List<ColumnType>()
                 let from = s.from
                 if from != null {
-                    let builtIn = (from == "dovy_replications" or from == "dovy_publications") and lift(catalog.find(t, from))? == null
+                    let builtIn = isSystemView(from) and lift(catalog.find(t, from))? == null
                     let cols = if from == "dovy_history" or from == "dovy_as_of" { self.versionColumns(t, from, s.fromArgs ?? [])? } else if s.fromArgs != null or builtIn { (function(from)?).functionColumns() } else { relationColumns(t, from)? }
                     for c in cols {
                         names.add((s.alias, c.name))
@@ -1061,11 +1127,14 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
         }
     }
 
-    pub fun run(statement: Statement, params: List<Datum> = []): Result<ResultSet, SqlError> {
+    pub fun run(statement: Statement, params: List<Datum> = []): Result<ResultSet, SqlError> = self.guarded({ runNow(statement, params) })
+
+    internal fun runNow(statement: Statement, params: List<Datum>): Result<ResultSet, SqlError> {
         match statement {
             Statement.SetParameter(name, value, local) -> {
                 let n = name.lower()
                 if n == "all" {
+                    // As in PostgreSQL, the role stays.
                     parameters = Map()
                     return Ok(ResultSet([], [], [], "RESET"))
                 }
@@ -1087,6 +1156,15 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                         isolation = isolationNamed(value) ?? return Err(SqlError("invalid value for parameter \"default_transaction_isolation\": \"$value\"", "22023"))
                     }
                     return Ok(ResultSet([], [], [], "SET"))
+                }
+                if n == "role" {
+                    return self.setRole(value, false)
+                }
+                if n == "local role" {
+                    return self.setRole(value, true)
+                }
+                if n == "session_authorization" {
+                    return Err(SqlError("SET SESSION AUTHORIZATION is not supported: use SET ROLE", "0A000"))
                 }
                 if n == "lock_timeout" and value != "default" and spanOf(value) == null {
                     return Err(SqlError("invalid value for parameter \"lock_timeout\": \"$value\"", "22023"))
@@ -1141,12 +1219,13 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
             Statement.Commit -> {
                 let t = txn ?? return Ok(ResultSet([], [], [], "COMMIT"))
                 txn = null
+                self.endLocalRole()
                 if failed {
                     t.txnRollback()
                     failed = false
                     return Ok(ResultSet([], [], [], "ROLLBACK"))
                 }
-                match settle(t) {
+                match self.guarded({ settle(t) }) {
                     Ok(_) -> {}
                     Err(e) -> {
                         t.txnRollback()
@@ -1164,6 +1243,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                     t.txnRollback()
                 }
                 endDeferred()
+                self.endLocalRole()
                 txn = null
                 failed = false
                 return Ok(ResultSet([], [], [], "ROLLBACK"))
@@ -1207,18 +1287,27 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                 return Err(SqlError("current transaction is aborted, commands ignored until end of transaction block", "25P02"))
             }
             fresh = false
-            let r = inTxn(open, statement, params)
+            let r = self.guarded({ inTxn(open, statement, params) })
             if r.ok() == null {
                 failed = true
             }
             return r
         }
         match statement {
-            Statement.AlterReplicas(name, factor) -> return replicas(name, factor, params)
-            Statement.AlterNodeGroup(name, group) -> return nodeGroup(name, group, params)
+            Statement.AlterReplicas(name, factor) -> {
+                self.mustBeSuperNow("place the rows of a table")?
+                return replicas(name, factor, params)
+            }
+            Statement.AlterNodeGroup(name, group) -> {
+                self.mustBeSuperNow("place the rows of a table")?
+                return nodeGroup(name, group, params)
+            }
             Statement.Maintenance(tag) -> {
                 if tag == "VACUUM" {
                     _ = lift(cleanTopics(db))?
+                }
+                // As PostgreSQL, which passes over what is not the user's.
+                if tag == "VACUUM" and self.standingNow()? == null {
                     self.foldIndexes()?
                 }
             }
@@ -1238,9 +1327,9 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
             tries += 1
             let t = begun(isolation)
             endDeferred()
-            var r = inTxn(t, statement, params)
+            var r = self.guarded({ inTxn(t, statement, params) })
             if r.ok() != null {
-                match settle(t) {
+                match self.guarded({ settle(t) }) {
                     Ok(_) -> {}
                     Err(e) -> {
                         r = Err(e)
@@ -1299,6 +1388,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                 for a in args {
                     values.add(eval(a, [], nothing, params)?)
                 }
+                self.mayCountNow(name, values)?
                 row.add(if name == "counter_add" { addToCounter(values)? } else {
                     lift(argCount(name, values, 1, 1))?
                     Datum.I(lift(db.counters().value(lift(argText(name, values, 0))?))?)
@@ -1339,6 +1429,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
             gathered.add(eval(a, [], nothing, params)?)
         }
         let values = gathered
+        self.mayCallNow(from, values)?
         let step = f.step
         let out = Found<List<List<Datum>>>([])
         lift(db.runStep({ kv ->
@@ -1425,6 +1516,12 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
         if name == "dovy_publications" {
             return Ok(PublicationsView())
         }
+        if name == "dovy_roles" {
+            return Ok(RolesView(if trusted and role != "" and not users.contains(role) { [role] } else { users }))
+        }
+        if name == "dovy_grants" {
+            return Ok(GrantsView())
+        }
         let q = queueFunction(name)
         if q != null {
             return Ok(q)
@@ -1462,6 +1559,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
         for a in args {
             values.add(eval(a, [], Scope([]), params)?)
         }
+        self.mayCall(t, name, values)?
         if name == "dovy_history" or name == "dovy_as_of" {
             return self.versionRows(t, name, values)
         }
@@ -1473,7 +1571,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
             return Ok((f.functionColumns(), [[Datum.B(self.waitForMessage(t, values)?)]]))
         }
         let rows = lift(f.functionRows(catalog, t, values))?
-        return Ok((f.functionColumns(), rows))
+        return Ok((f.functionColumns(), if name == "counters" { self.readable(t, rows)? } else { rows }))
     }
 
     // The collection of documents named `name`, or null when it names
@@ -1524,7 +1622,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
         }
         let view = viewQuery(t, name)?
         if view != null {
-            let (cols, _) = viewRows(t, view)?
+            let (cols, _) = self.asOwner(t, name, { -> viewRows(t, view) })?
             return Ok(cols)
         }
         return Ok((tableNamed(t, name)?).columns)
@@ -1554,6 +1652,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
     // with 40001 instead.
     internal fun tableFor(t: any StoreTxn, name: String, mode: TableLock): Result<Table, SqlError> {
         _ = lift(t.txnLockTable(name, mode, LockWait.Block, null))?
+        self.permitAgain(t, name)?
         let tbl = tableNamed(t, name)?
         let current = if txn != null { level } else { isolation }
         if current != Isolation.ReadCommitted and mode != TableLock.AccessShare {
@@ -1600,6 +1699,27 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
     }
 
     internal fun inTxn(t: any StoreTxn, statement: Statement, params: List<Datum>): Result<ResultSet, SqlError> {
+        let done = permitted(t, statement, params)?
+        match statement {
+            // A role may take its own rights away, which is checked there.
+            Statement.Query(_) | Statement.AlterRole(_, _) | Statement.Guarded(_, _, _) -> {}
+            // It may have waited, for a row or an entry, while the role lost
+            // the right to do it.
+            else -> self.stillEverything(t)?
+        }
+        return Ok(done)
+    }
+
+    internal fun permitted(t: any StoreTxn, statement: Statement, params: List<Datum>): Result<ResultSet, SqlError> {
+        match statement {
+            // Checked where its relations are known.
+            Statement.Query(_) -> {
+                if roleNow != "" or acting != null or not passed.isEmpty {
+                    self.identify(t)?
+                }
+            }
+            else -> self.authorize(t, statement)?
+        }
         match statement {
             Statement.CreateTable(name, columns, storage, encrypted, meta, expiry) -> return createTable(t, name, columns, storage, encrypted, meta, expiry)
             Statement.DropTable(name) -> return dropTable(t, name)
@@ -1625,9 +1745,12 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
             Statement.CopyFrom(_, _, _, _, _, _) -> return Err(SqlError("COPY FROM STDIN needs a client on the wire protocol", "0A000"))
             Statement.CreateSequence(name, start, step) -> {
                 createSequence(t, name, start, step)?
+                self.own(t, name)?
                 return Ok(ResultSet([], [], [], "CREATE SEQUENCE"))
             }
             Statement.DropSequence(name) -> {
+                _ = lift(t.txnLockTable(name, TableLock.AccessExclusive, LockWait.Block, null))?
+                self.permitAgain(t, name)?
                 _ = sequenceOf(t, name)?
                 lift(catalog.drop(t, name))?
                 return Ok(ResultSet([], [], [], "DROP SEQUENCE"))
@@ -1660,6 +1783,12 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                 }
                 return inTxn(t, parse(text)?, params)
             }
+            Statement.CreateRole(name, options) -> return self.createRoleIn(t, name, options)
+            Statement.AlterRole(name, options) -> return self.alterRoleIn(t, name, options)
+            Statement.DropRole(names, ifExists) -> return self.dropRolesIn(t, names, ifExists)
+            Statement.Grant(give, rights, kind, objects, roles) -> return self.grantIn(t, give, rights, kind, objects, roles)
+            Statement.GrantRole(give, groups, roles) -> return self.memberIn(t, give, groups, roles)
+            Statement.AlterOwner(name, owner) -> return self.alterOwnerIn(t, name, owner)
             Statement.SetConstraints(names, deferred) -> {
                 if names.isEmpty {
                     deferAll = if deferred { 1 } else { 2 }
@@ -1777,7 +1906,10 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                     }
                 }
                 let entry = lift(catalog.find(t, name))?
-                if entry != null and entry.model == "index" {
+                if entry != null {
+                    if entry.model != "index" {
+                        return Err(notIndex(name))
+                    }
                     let table = (entry.definition.decodeUtf8() ?? "").split("\n")[0]
                     _ = tableFor(t, table, TableLock.AccessExclusive)?
                 }
@@ -1786,6 +1918,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
             }
             Statement.LockTable(name, mode, wait) -> {
                 _ = lift(t.txnLockTable(name, mode, wait, null))?
+                self.permitAgain(t, name)?
                 _ = tableNamed(t, name)?
                 return Ok(ResultSet([], [], [], "LOCK TABLE"))
             }
@@ -1959,7 +2092,11 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
             }
             for (at, e) in checked.defaults {
                 if not positions.contains(at) {
-                    values[at] = stored(checked, tbl.columns[at], evalPacked(bind(t, e, params)?, [], empty, params)?)?
+                    // The sequence of a serial column is used as the
+                    // table's owner, so who may insert needs no right of
+                    // its own on it.
+                    let given = self.asOwner(t, name, { -> bind(t, e, params) })?
+                    values[at] = stored(checked, tbl.columns[at], evalPacked(given, [], empty, params)?)?
                 }
             }
             values = generate(checked, tbl, rowScope, values)?
@@ -2046,7 +2183,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
             // key is in place for them to point at.
             let refs = referencing(t, name)?
             if not refs.isEmpty {
-                referencedChange(t, name, tbl, refs, current, values)?
+                referencedChange(t, name, tbl, refs, newId, current, values)?
             }
         }
         return Ok(newId)
@@ -2221,7 +2358,10 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                 continue
             }
             if not refs.isEmpty {
-                referencedChange(t, name, tbl, refs, current, null)?
+                if cascading.contains("d$id/$name") {
+                    continue
+                }
+                referencedChange(t, name, tbl, refs, id, current, null)?
             }
             if lift(tbl.delete(t, id))? {
                 for ix in indexes {
@@ -2298,7 +2438,13 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
     }
 
     internal fun query(t: any StoreTxn, s: Select, params: List<Datum>): Result<ResultSet, SqlError> {
-        if (s.from == "dovy_replications" or s.from == "dovy_publications") and s.fromArgs == null and lift(catalog.find(t, s.from ?? ""))? == null {
+        self.mayRead(t, s)?
+        // Without a copy of `s`, which shows on a read of one row.
+        return if self.asksName(s) { queryNamed(t, self.namedSelect(s), params) } else { queryNamed(t, s, params) }
+    }
+
+    internal fun queryNamed(t: any StoreTxn, s: Select, params: List<Datum>): Result<ResultSet, SqlError> {
+        if isSystemView(s.from ?? "") and s.fromArgs == null and lift(catalog.find(t, s.from ?? ""))? == null {
             return query(t, s.copy(fromArgs = []), params)
         }
         if extended.none {
@@ -2393,10 +2539,11 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
             rows.add([])
             ids.add(0)
         } else if view != null {
+            let of = from
             if s.lock != null {
                 return Err(SqlError("row locks are not supported on a view", "0A000"))
             }
-            let (cols, vrows) = viewRows(t, view)?
+            let (cols, vrows) = self.asOwner(t, of, { -> viewRows(t, view) })?
             for c in cols {
                 names.add((s.alias, c.name))
                 types.add(c.type)
@@ -2518,7 +2665,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                 rightColumns = cols
                 rightRows = frows
             } else if jview != null {
-                let (cols, vrows) = viewRows(t, jview)?
+                let (cols, vrows) = self.asOwner(t, j.table, { -> viewRows(t, jview) })?
                 rightColumns = cols
                 rightRows = vrows
             } else if self.topicAt(t, j.table)? != null {
@@ -3071,7 +3218,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
     internal fun checkedFor(t: any StoreTxn, table: String, tbl: Table): Result<Checked?, SqlError> {
         let e = lift(catalog.find(t, constraintsName(table)))? ?? return Ok(null)
         let text = e.definition.decodeUtf8() ?? ""
-        let cacheKey = "$table\n${tbl.name}\n$text"
+        let cacheKey = if roleNow == "" { "$table\n${tbl.name}\n$text" } else { "$roleNow\n\n$table\n${tbl.name}\n$text" }
         let cached = metaCache[cacheKey]
         if cached != null {
             // The keys of the tokens are read each time: constraints written
@@ -3081,7 +3228,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
         let meta = decodeMeta(text)
         let blind = blindKeys(t, table, tbl, meta)?
         let plain = checkedOf(table, meta, tbl.columns, blind)?
-        let made = if extended.none { plain } else { self.boundChecks(plain, tbl)? }
+        let made = self.namedChecks(if extended.none { plain } else { self.boundChecks(plain, tbl)? })
         metaCache[cacheKey] = made
         return Ok(made)
     }
@@ -3101,6 +3248,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                     for a in bound {
                         values.add(eval(a, [], Scope([]), params)?)
                     }
+                    self.mayCount(t, name, values)?
                     return Ok(Expr.Lit(counterCall(t, name, values)?))
                 }
                 if name == "nextval" or name == "currval" or name == "setval" {
@@ -3112,6 +3260,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                         return Err(SqlError("function $name needs a sequence name", "42883"))
                     }
                     let seq = text(values[0])
+                    self.mayUseSequence(t, name, seq)?
                     if name == "nextval" {
                         return Ok(Expr.Lit(Datum.I(nextval(t, seq)?)))
                     }
@@ -3309,8 +3458,9 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
         if expiry != null and meta.foreignKeys.any({ it.table == name }) {
             return Err(SqlError("rows of \"$name\" expire, so no foreign key can point at them", "0A000"))
         }
+        self.holdReferences(t, name, meta)?
         let resolved = resolveMeta(t, name, columns, meta)?
-        let tbl = lift(catalog.createTable(t, name, columns, storage, encrypted, expiry))?
+        let tbl = lift(catalog.createTable(t, name, columns, storage, encrypted, expiry, self.freshPhysical(t, name)?))?
         for s in resolved.sequences {
             createSequence(t, s, 1, 1)?
         }
@@ -3318,6 +3468,8 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
         // Fail on a bad expression now, not at the first row.
         _ = checkedFor(t, name, tbl)?
         markParts(t, name, tbl)?
+        self.own(t, name)?
+        self.ownAs(t, name, resolved.sequences)?
         return Ok(ResultSet([], [], [], "CREATE TABLE"))
     }
 
@@ -3392,6 +3544,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
             for s in own.sequences {
                 createSequence(t, s, 1, 1)?
             }
+            self.ownAs(t, name, own.sequences)?
             for x in own.types {
                 if not extended.owns(x.text) {
                     return Err(noType(x.text))
@@ -3446,6 +3599,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
     internal fun alterConstraints(t: any StoreTxn, name: String, add: TableMeta, drop: List<String>, perRow: List<(Int, Expr)> = [], opened: Table? = null): Result<ResultSet, SqlError> {
         writable(t, name)?
         let tbl = opened ?? tableFor(t, name, TableLock.AccessExclusive)?
+        self.holdReferences(t, name, add)?
         _ = lift(t.txnLockTable(tbl.name, TableLock.AccessExclusive, LockWait.Block, null))?
         let old = checkedFor(t, name, tbl)?
         let current = if old == null { TableMeta() } else { old.meta }
@@ -3595,6 +3749,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
     // `drop table`: refused while a foreign key of another table or a view
     // depends on it; its constraints and owned sequences go with it.
     internal fun dropTable(t: any StoreTxn, name: String): Result<ResultSet, SqlError> {
+        self.mustOwn(t, name)?
         let tbl = tableFor(t, name, TableLock.AccessExclusive)?
         if lift(catalog.find(t, matviewName(name)))? != null {
             return Err(SqlError("\"$name\" is a materialized view: use DROP MATERIALIZED VIEW", "42809"))
@@ -3612,6 +3767,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
             }
         }
         lift(catalog.drop(t, name))?
+        lift(t.kvPut(droppedKey(name), Bytes.empty()))?
         lift(t.kvDelete(keptMarker(tbl)))?
         if checked != null {
             lift(catalog.drop(t, constraintsName(name)))?
@@ -3645,22 +3801,40 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
         for e in lift(catalog.list(t))? {
             if e.model == "view" {
                 let def = e.definition.decodeUtf8() ?? ""
-                let s = parseSelect(def.__slice(2, def.byteCount))?
-                var names = List<String>()
-                let from = s.from
-                if from != null {
-                    names.add(from)
-                }
-                for j in s.joins {
-                    names.add(j.table)
-                }
-                if names.contains(relation) and e.name != matviewName(relation) {
+                let s = parseSelect(def.__slice(2, def.byteCount), kept = true)?
+                // One that `relation` itself reads makes a circle, which
+                // could never be dropped.
+                if relationsOf(s).contains(relation) and e.name != matviewName(relation) and not readsThrough(t, relation, e.name)? {
                     let view = if e.name.startsWith("matview:") { e.name.__slice(8, e.name.byteCount) } else { e.name }
                     return Err(SqlError("cannot drop $relation because view $view depends on it", "2BP01"))
                 }
             }
         }
         return Ok(Unit)
+    }
+
+    // Whether the view `name` reads `other`, itself or through other views.
+    internal fun readsThrough(t: any StoreTxn, name: String, other: String): Result<Bool, SqlError> {
+        var seen = Set<String>()
+        var left = [name]
+        while not left.isEmpty {
+            let at = left[left.count - 1]
+            left = left.take(left.count - 1)
+            if seen.contains(at) {
+                continue
+            }
+            seen.add(at)
+            let e = lift(catalog.find(t, at))?
+            if e != null and e.model == "view" {
+                let def = e.definition.decodeUtf8() ?? ""
+                let of = relationsOf(parseSelect(def.__slice(2, def.byteCount), kept = true)?)
+                if of.contains(other) {
+                    return Ok(true)
+                }
+                left.addAll(of)
+            }
+        }
+        return Ok(false)
     }
 
     // NOT NULL, CHECK and the foreign keys of a row about to be written.
@@ -3745,7 +3919,52 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
 
     // What the foreign keys pointing at a row do when it is deleted
     // (`deleting`) or its key changes to `after`.
-    internal fun referencedChange(t: any StoreTxn, name: String, tbl: Table, refs: List<(String, ForeignKey)>, before: List<Datum>, after: List<Datum>?): Result<Unit, SqlError> {
+    internal fun referencedChange(t: any StoreTxn, name: String, tbl: Table, refs: List<(String, ForeignKey)>, id: Int, before: List<Datum>, after: List<Datum>?): Result<Unit, SqlError> {
+        // A circle of rows comes back to one whose change has begun.
+        let row = "${if after == null { "d" } else { "u" }}$id/$name"
+        if cascading.contains(row) {
+            return Ok(Unit)
+        }
+        cascading.add(row)
+        cascades += 1
+        var r = referencedNow(t, name, tbl, refs, before, after)
+        cascades -= 1
+        cascading.remove(row)
+        if cascades == 0 {
+            var at = 0
+            while r is Ok and at < cascadesLeft.count {
+                let c = cascadesLeft[at]
+                at += 1
+                cascades = 1
+                r = changeReferencing(t, c)
+                cascades = 0
+            }
+            cascadesLeft = List()
+        }
+        return r
+    }
+
+    // Now, or once the changes that led to it have ended when there are many:
+    // a chain of rows may be longer than the stack is deep.
+    internal fun cascade(t: any StoreTxn, c: Cascade): Result<Unit, SqlError> {
+        if cascades > MAX_CASCADES {
+            cascadesLeft.add(c)
+            return Ok(Unit)
+        }
+        return changeReferencing(t, c)
+    }
+
+    internal fun changeReferencing(t: any StoreTxn, c: Cascade): Result<Unit, SqlError> {
+        let sets = c.sets
+        if sets == null {
+            _ = delete(t, c.table, c.filter, [], [])?
+        } else {
+            _ = update(t, c.table, sets, c.filter, [], [])?
+        }
+        return Ok(Unit)
+    }
+
+    internal fun referencedNow(t: any StoreTxn, name: String, tbl: Table, refs: List<(String, ForeignKey)>, before: List<Datum>, after: List<Datum>?): Result<Unit, SqlError> {
         for (child, fk) in refs {
             var old = List<Datum>()
             var new = List<Datum>()
@@ -3782,13 +4001,13 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                 }
             } else if action == "cascade" {
                 if after == null {
-                    _ = delete(t, child, filter, [], [])?
+                    cascade(t, Cascade(child, null, filter))?
                 } else {
                     var sets = List<(String, Expr)>()
                     for i in 0..<fk.columns.count {
                         sets.add((fk.columns[i], Expr.Lit(new[i])))
                     }
-                    _ = update(t, child, sets, filter, [], [])?
+                    cascade(t, Cascade(child, sets, filter))?
                 }
             } else {
                 var sets = List<(String, Expr)>()
@@ -3805,7 +4024,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                     }
                     sets.add((c, value))
                 }
-                _ = update(t, child, sets, filter, [], [])?
+                cascade(t, Cascade(child, sets, filter))?
             }
         }
         return Ok(Unit)
@@ -3899,7 +4118,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
             return Ok(null)
         }
         let def = e.definition.decodeUtf8() ?? ""
-        return Ok(parseSelect(def.__slice(2, def.byteCount))?)
+        return Ok(parseSelect(def.__slice(2, def.byteCount), kept = true)?)
     }
 
     // A view's rows, as a relation.
@@ -3913,8 +4132,18 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
     }
 
     internal fun createView(t: any StoreTxn, name: String, s: Select, text: String, materialized: Bool, option: String): Result<ResultSet, SqlError> {
+        // What it reads is not dropped, nor made again to read this view,
+        // before this transaction ends.
+        for of in relationsOf(s) {
+            _ = lift(t.txnLockTable(of, TableLock.AccessShare, LockWait.Block, null))?
+        }
+        self.identifyAgain(t)?
         // The query runs once now, so a missing relation or column fails here.
-        let (cols, rows) = viewRows(t, s)?
+        // It is one more to read through itself.
+        opened += 1
+        let shown = viewRows(t, s)
+        opened -= 1
+        let (cols, rows) = shown?
         var seen = Set<String>()
         for c in cols {
             if seen.contains(c.name) {
@@ -3928,17 +4157,22 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
             if option != "" and self.viewShape(t, name).isErr() {
                 return Err(SqlError("WITH CHECK OPTION is supported only on views that can be written", "0A000"))
             }
+            self.own(t, name)?
             return Ok(ResultSet([], [], [], "CREATE VIEW"))
         }
-        let tbl = lift(catalog.createTable(t, name, cols))?
+        let tbl = lift(catalog.createTable(t, name, cols, physical = self.freshPhysical(t, name)?))?
         _ = lift(catalog.create(t, matviewName(name), "view", "m\n$text".bytes()))?
         for r in rows {
             _ = lift(tbl.insert(t, r))?
         }
+        self.own(t, name)?
         return Ok(ResultSet([], [], [], "SELECT ${rows.count}"))
     }
 
     internal fun dropView(t: any StoreTxn, name: String, materialized: Bool): Result<ResultSet, SqlError> {
+        _ = lift(t.txnLockTable(name, TableLock.AccessExclusive, LockWait.Block, null))?
+        self.identifyAgain(t)?
+        self.mustOwn(t, name)?
         if materialized {
             if lift(catalog.find(t, matviewName(name)))? == null {
                 return Err(SqlError("materialized view \"$name\" does not exist", "42P01"))
@@ -3946,6 +4180,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
             dependentViews(t, name)?
             lift(catalog.drop(t, matviewName(name)))?
             lift(catalog.drop(t, name))?
+            lift(t.kvPut(droppedKey(name), Bytes.empty()))?
             return Ok(ResultSet([], [], [], "DROP MATERIALIZED VIEW"))
         }
         let e = lift(catalog.find(t, name))? ?? return Err(SqlError("view \"$name\" does not exist", "42P01"))
@@ -3958,12 +4193,15 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
     }
 
     // `refresh materialized view`: its rows replaced by its query's, in
-    // the statement's transaction, under an exclusive lock.
+    // the statement's transaction, under an exclusive lock. The owner's
+    // rights count, whoever refreshes: they may read what it holds.
     internal fun refresh(t: any StoreTxn, name: String): Result<ResultSet, SqlError> {
+        _ = lift(t.txnLockTable(name, TableLock.Exclusive, LockWait.Block, null))?
+        self.permitAgain(t, name)?
         let e = lift(catalog.find(t, matviewName(name)))? ?? return Err(SqlError("\"$name\" is not a materialized view", "42809"))
         let def = e.definition.decodeUtf8() ?? ""
-        let s = parseSelect(def.__slice(2, def.byteCount))?
-        let (found, rows) = viewRows(t, s)?
+        let s = parseSelect(def.__slice(2, def.byteCount), kept = true)?
+        let (found, rows) = self.asOwner(t, name, { -> viewRows(t, s) }, always = true)?
         let tbl = tableNamed(t, name)?
         // `select *` gives the columns its tables have gained since the
         // view was created too: the view keeps its own.
@@ -4279,6 +4517,22 @@ internal fun joinKeys(on: Expr, left: Scope, alias: String, right: List<Column>)
     }
 }
 
+// The rows of `table` that `filter` keeps, to delete, or to change as `sets`
+// says, because the row they point at was.
+internal value Cascade(internal table: String, internal sets: List<(String, Expr)>?, internal filter: Expr)
+
+internal const MAX_CASCADES = 32
+
+// The relations `s` reads.
+internal fun relationsOf(s: Select): List<String> {
+    let from = s.from
+    var names = if from == null { List<String>() } else { [from] }
+    for j in s.joins {
+        names.add(j.table)
+    }
+    return names
+}
+
 // The key whose presence keeps every version of a row table's rows.
 internal fun keptMarker(tbl: Table): Bytes = "Y/R/${tbl.name}/".bytes()
 
@@ -4309,6 +4563,10 @@ extend Session {
                 }
                 else -> ""
             }
+        }
+        let who = acting
+        if who != null {
+            self.permit(t, who, tableName, SELECT)?
         }
         var columns = (tableNamed(t, tableName)?).columns
         if name == "dovy_history" {

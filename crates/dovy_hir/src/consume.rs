@@ -13,14 +13,17 @@
 //! on, and the local is done with too. Calling its other methods and
 //! reading its fields keep it pending. Where branches join, a local
 //! pending on one of them stays pending; a loop's body may run no time,
-//! unless the loop is `while true`, which leaves only by `break`. A local
+//! unless the loop is `while true`, which leaves only by `break`, and what
+//! a turn leaves pending arrives at the next. The body of a lambda is
+//! walked as a function is. A name that a pattern or a `for` gives holds
+//! the instance when nothing else does (`Walk::sole`). A local
 //! still pending where its block ends, at a `return`, or at a `break` or
 //! `continue` that leaves its loop is an error, and so is an instance made
 //! and dropped in one statement. Paths that leave by a failure or by `?`
 //! with an error are exempt: cleanup on those paths is what `use` and
 //! `close` are for.
 
-use crate::{Annotated, Body, Diagnostic, ExprId, ExprKind, FuncId, Hir, LocalId, Stmt, Ty};
+use crate::{Annotated, Body, Diagnostic, ExprId, ExprKind, FuncId, Hir, LocalId, PatId, PatKind, Stmt, Ty};
 
 pub(crate) fn check(hir: &Hir, diags: &mut Vec<Diagnostic>) {
     if !hir.annotations.iter().any(|u| hir.builtin_name_of(u.ann) == Some("MustConsume")) {
@@ -35,6 +38,8 @@ pub(crate) fn check(hir: &Hir, diags: &mut Vec<Diagnostic>) {
             func: FuncId(i as u32),
             scope: Vec::new(),
             loops: Vec::new(),
+            declared: Vec::new(),
+            quiet: 0,
             reported: Vec::new(),
             origin: Vec::new(),
             diags: Vec::new(),
@@ -50,19 +55,35 @@ pub(crate) fn check(hir: &Hir, diags: &mut Vec<Diagnostic>) {
 /// has left (a `return`, a `break`, a failure).
 type State = Vec<LocalId>;
 
+/// An open loop: the lengths of `scope` and of `declared` at its start, and
+/// what its `break`s and its `continue`s leave with.
+struct Loop {
+    scope: usize,
+    declared: usize,
+    breaks: Option<State>,
+    turns: Option<State>,
+}
+
 struct Walk<'a> {
     hir: &'a Hir,
     body: &'a Body,
     func: FuncId,
     /// The tracked locals of the blocks open, in order.
     scope: Vec<LocalId>,
-    /// Each open loop: the length of `scope` at its start, whether it is
-    /// `while true`, and the states its `break`s leave with.
-    loops: Vec<(usize, bool, Vec<State>)>,
+    loops: Vec<Loop>,
+    /// The locals declared so far in the function or lambda walked.
+    declared: Vec<LocalId>,
+    /// Walking a turn for what it leaves to the next: nothing is reported.
+    quiet: u32,
     reported: Vec<LocalId>,
     /// Where each tracked local was last given its instance.
     origin: Vec<(LocalId, ExprId)>,
     diags: Vec<Diagnostic>,
+}
+
+/// Whether nothing of an instance can be in a value of the type `ty`.
+fn plain(ty: Ty) -> bool {
+    matches!(ty, Ty::Unit | Ty::Bool | Ty::Char | Ty::Str | Ty::Int(_) | Ty::Float(_))
 }
 
 impl Walk<'_> {
@@ -102,7 +123,7 @@ impl Walk<'_> {
     }
 
     fn report(&mut self, l: LocalId, how: &str) {
-        if self.reported.contains(&l) {
+        if self.quiet > 0 || self.reported.contains(&l) {
             return;
         }
         self.reported.push(l);
@@ -121,6 +142,114 @@ impl Walk<'_> {
             ),
             help: Some(format!("{} on every path, or hand it on", self.consumers(local.ty))),
         });
+    }
+
+    /// Reports the instance that `e` makes and nothing holds.
+    fn dropped(&mut self, e: ExprId) {
+        let x = self.body.expr(e);
+        let Some(name) = self.must(x.ty).filter(|_| self.quiet == 0) else { return };
+        self.diags.push(Diagnostic {
+            file: x.span.file,
+            range: x.span.range,
+            message: format!("this `{name}` is `@MustConsume`, and is dropped here without being consumed"),
+            help: Some(format!("keep it in a local and {}", self.consumers(x.ty))),
+        });
+    }
+
+    /// Whether `e` makes an instance of a `@MustConsume` type by calling its
+    /// constructor.
+    fn made(&self, e: ExprId) -> bool {
+        let x = self.body.expr(e);
+        self.must(x.ty).is_some()
+            && matches!(x.kind, ExprKind::Call { func, .. }
+                if matches!(self.hir.funcs[func.0 as usize].kind, crate::FuncKind::Ctor { .. }))
+    }
+
+    /// Whether what `from` gives is held by nothing else, so that the name
+    /// a pattern or a `for` (`each`) takes from it holds the instance: it
+    /// is made there, or in a local of this turn that is not read after. A
+    /// parameter, a field and what an object lends out in a `for` are not.
+    fn sole(&self, from: ExprId, each: bool) -> bool {
+        let x = self.body.expr(from);
+        match &x.kind {
+            ExprKind::Local(l) => {
+                let since = self.loops.last().map_or(0, |l| l.declared);
+                self.declared[since..].contains(l)
+                    && !self.body.exprs.iter().any(|o| match &o.kind {
+                        ExprKind::Local(m) => m == l && o.span.range.start() > x.span.range.start(),
+                        ExprKind::Lambda { captures, .. } => captures.contains(l),
+                        _ => false,
+                    })
+            }
+            ExprKind::Call { receiver, .. } => !each || receiver.is_none(),
+            ExprKind::Field { .. } => false,
+            _ => !each || matches!(x.kind, ExprKind::ListLit(_)),
+        }
+    }
+
+    /// Walks what `f` does with `names`, each given its instance by `from`,
+    /// to the end of it.
+    fn holding(
+        &mut self,
+        names: Vec<LocalId>,
+        from: ExprId,
+        mut st: State,
+        f: impl FnOnce(&mut Self, State) -> Option<State>,
+    ) -> Option<State> {
+        let mark = self.scope.len();
+        for l in names {
+            self.scope.push(l);
+            self.origin.push((l, from));
+            st.push(l);
+        }
+        let end = f(self, st);
+        self.close(mark, end)
+    }
+
+    /// The end of what holds the locals of `scope[mark..]`.
+    fn close(&mut self, mark: usize, st: Option<State>) -> Option<State> {
+        if let Some(cur) = &st {
+            self.leave(cur, mark, "reaches the end of its block");
+        }
+        let inner: Vec<LocalId> = self.scope.drain(mark..).collect();
+        st.map(|mut s| {
+            s.retain(|l| !inner.contains(l));
+            s
+        })
+    }
+
+    /// The names that `p` binds to a `@MustConsume` instance.
+    fn bound(&self, p: PatId, out: &mut Vec<LocalId>) {
+        match &self.body.pats[p.0 as usize].kind {
+            PatKind::Bind(l) | PatKind::Type { bind: Some(l), .. } => {
+                if self.must(self.body.local(*l).ty).is_some() && !out.contains(l) {
+                    out.push(*l);
+                }
+            }
+            PatKind::List { before, after, .. } => before.iter().chain(after).for_each(|p| self.bound(*p, out)),
+            PatKind::Variant { fields, .. } | PatKind::Fields { fields, .. } => {
+                fields.iter().for_each(|(_, p)| self.bound(*p, out));
+            }
+            PatKind::Or(ps) => ps.iter().for_each(|p| self.bound(*p, out)),
+            PatKind::Some(p) => self.bound(*p, out),
+            PatKind::Wild | PatKind::Lit(_) | PatKind::Range { .. } | PatKind::Null | PatKind::Type { .. } => {}
+        }
+    }
+
+    /// The body of a lambda: it runs apart from what is around it.
+    fn lambda(&mut self, e: ExprId, body: ExprId) {
+        let scope = std::mem::take(&mut self.scope);
+        let loops = std::mem::take(&mut self.loops);
+        let declared = std::mem::take(&mut self.declared);
+        self.expr(body, Vec::new());
+        // A lambda that gives nothing drops what its body gives.
+        if let Some((_, ret)) = self.hir.fn_of(self.body.expr(e).ty)
+            && ret == Ty::Unit
+            && self.made(body)
+        {
+            self.dropped(body);
+        }
+        (self.scope, self.loops, self.declared) = (scope, loops, declared);
     }
 
     /// Reports the locals of `scope[from..]` still pending in `st`.
@@ -156,7 +285,8 @@ impl Walk<'_> {
                 Self::drop_local(&mut st, *l);
                 Some(st)
             }
-            ExprKind::Lambda { captures, .. } => {
+            ExprKind::Lambda { captures, body, .. } => {
+                self.lambda(e, *body);
                 for c in captures {
                     Self::drop_local(&mut st, *c);
                 }
@@ -164,7 +294,12 @@ impl Walk<'_> {
             }
             ExprKind::Field { base, .. } => match self.body.expr(*base).kind {
                 ExprKind::Local(_) => Some(st),
-                _ => self.expr(*base, st),
+                _ => {
+                    if self.made(*base) && plain(x.ty) {
+                        self.dropped(*base);
+                    }
+                    self.expr(*base, st)
+                }
             },
             ExprKind::Call { func, receiver, args, .. } => {
                 let mut st = Some(st);
@@ -176,7 +311,13 @@ impl Walk<'_> {
                             }
                             Some(s)
                         }
-                        (_, Some(s)) => self.expr(*r, s),
+                        (_, Some(s)) => {
+                            let consumes = self.hir.has_builtin(Annotated::Func(*func), "Consumes");
+                            if !consumes && self.made(*r) && plain(x.ty) {
+                                self.dropped(*r);
+                            }
+                            self.expr(*r, s)
+                        }
                         (_, None) => None,
                     };
                 }
@@ -202,44 +343,62 @@ impl Walk<'_> {
                 };
                 let mut out = None;
                 for arm in arms {
+                    let mut names = Vec::new();
+                    if let (Some(p), Some(from)) = (arm.pat, *scrutinee)
+                        && self.sole(from, false)
+                    {
+                        self.bound(p, &mut names);
+                    }
                     let mut s = Some(st.clone());
                     if let Some(g) = arm.guard {
                         s = self.expr(g, s.unwrap());
                     }
                     if let Some(s) = s {
-                        out = Self::join(out, self.expr(arm.body, s));
+                        let from = scrutinee.unwrap_or(arm.body);
+                        let end = self.holding(names, from, s, |w, s| w.expr(arm.body, s));
+                        out = Self::join(out, end);
                     }
                 }
                 out
             }
             ExprKind::While { cond, body } => {
                 let forever = matches!(self.body.expr(*cond).kind, ExprKind::Lit(crate::Lit::Bool(true)));
-                let st = self.expr(*cond, st)?;
-                self.looped(*body, st, forever)
+                self.looped(st, forever, |w, st| {
+                    let st = w.expr(*cond, st);
+                    let end = st.clone().and_then(|s| w.expr(*body, s));
+                    (st, end)
+                })
             }
-            ExprKind::ForEach { list, body, .. } => {
+            ExprKind::ForEach { var, list, body } => {
+                let held = self.must(self.body.local(*var).ty).is_some() && self.sole(*list, true);
+                let names = if held { vec![*var] } else { Vec::new() };
                 let st = self.expr(*list, st)?;
-                self.looped(*body, st, false)
+                self.looped(st, false, |w, st| {
+                    let end = w.holding(names.clone(), *list, st.clone(), |w, s| w.expr(*body, s));
+                    (Some(st), end)
+                })
             }
             ExprKind::ForRange { start, end, body, .. } => {
                 let st = self.expr(*start, st)?;
                 let st = self.expr(*end, st)?;
-                self.looped(*body, st, false)
+                self.looped(st, false, |w, st| {
+                    let end = w.expr(*body, st.clone());
+                    (Some(st), end)
+                })
             }
-            ExprKind::Break(_) | ExprKind::Continue(_) => {
+            ExprKind::Break(out) | ExprKind::Continue(out) => {
                 let leaving = matches!(x.kind, ExprKind::Break(_));
-                if let Some((from, _, _)) = self.loops.last() {
-                    let from = *from;
+                if let Some(at) = self.loops.len().checked_sub(1 + *out as usize) {
+                    let from = self.loops[at].scope;
                     self.leave(
                         &st,
                         from,
                         if leaving { "leaves its loop by `break`" } else { "leaves its loop's turn by `continue`" },
                     );
-                    let inner: Vec<LocalId> = self.scope[from..].to_vec();
-                    st.retain(|l| !inner.contains(l));
-                    if leaving && let Some(l) = self.loops.last_mut() {
-                        l.2.push(st);
-                    }
+                    st.retain(|l| !self.scope[from..].contains(l));
+                    let l = &mut self.loops[at];
+                    let to = if leaving { &mut l.breaks } else { &mut l.turns };
+                    *to = Self::join(to.take(), Some(st));
                 }
                 None
             }
@@ -272,15 +431,37 @@ impl Walk<'_> {
         if x.ty == Ty::Never { None } else { out }
     }
 
-    fn looped(&mut self, body: ExprId, st: State, forever: bool) -> Option<State> {
-        self.loops.push((self.scope.len(), forever, Vec::new()));
-        let end = self.expr(body, st.clone());
-        let (_, _, breaks) = self.loops.pop().unwrap();
-        let mut out = if forever { None } else { Self::join(Some(st), end) };
-        for b in breaks {
-            out = Self::join(out, Some(b));
-        }
-        out
+    /// A loop entered with `st`. `turn` walks one turn and gives the state
+    /// the loop ends with when it takes no other, and the one it leaves the
+    /// turn with, which arrives at the top of the next. A turn consumes a
+    /// local, gives it another instance or leaves it as it was, whatever
+    /// the others do, so two walks find all there is.
+    fn looped(
+        &mut self,
+        st: State,
+        forever: bool,
+        turn: impl Fn(&mut Self, State) -> (Option<State>, Option<State>),
+    ) -> Option<State> {
+        self.quiet += 1;
+        let (_, end, _) = self.turn(st.clone(), &turn);
+        self.quiet -= 1;
+        let top = Self::join(Some(st), end)?;
+        let (done, _, breaks) = self.turn(top, &turn);
+        Self::join(if forever { None } else { done }, breaks)
+    }
+
+    /// One turn: the state the loop ends with before it, the one it leaves
+    /// to the next, and that of its `break`s.
+    fn turn(
+        &mut self,
+        st: State,
+        turn: &impl Fn(&mut Self, State) -> (Option<State>, Option<State>),
+    ) -> (Option<State>, Option<State>, Option<State>) {
+        self.loops.push(Loop { scope: self.scope.len(), declared: self.declared.len(), breaks: None, turns: None });
+        let (done, end) = turn(self, st);
+        let l = self.loops.pop().unwrap();
+        self.declared.truncate(l.declared);
+        (done, Self::join(end, l.turns), l.breaks)
     }
 
     fn block(&mut self, stmts: &[Stmt], tail: Option<ExprId>, st: State) -> Option<State> {
@@ -294,6 +475,7 @@ impl Walk<'_> {
                         Some(i) => self.expr(*i, cur),
                         None => Some(cur),
                     };
+                    self.declared.push(*local);
                     if self.must(self.body.local(*local).ty).is_some() {
                         self.scope.push(*local);
                         if let Some(i) = init
@@ -331,16 +513,8 @@ impl Walk<'_> {
                             ex.kind,
                             ExprKind::Local(_) | ExprKind::Block { .. } | ExprKind::If { .. } | ExprKind::Match { .. }
                         )
-                        && let Some(name) = self.must(ex.ty)
                     {
-                        self.diags.push(Diagnostic {
-                            file: ex.span.file,
-                            range: ex.span.range,
-                            message: format!(
-                                "this `{name}` is `@MustConsume`, and is dropped here without being consumed"
-                            ),
-                            help: Some(format!("keep it in a local and {}", self.consumers(ex.ty))),
-                        });
+                        self.dropped(*x);
                     }
                     next
                 }
@@ -371,13 +545,6 @@ impl Walk<'_> {
         if let (Some(t), Some(cur)) = (tail, st.clone()) {
             st = self.expr(t, cur);
         }
-        if let Some(cur) = &st {
-            self.leave(cur, mark, "reaches the end of its block");
-        }
-        let inner: Vec<LocalId> = self.scope.drain(mark..).collect();
-        st.map(|mut s| {
-            s.retain(|l| !inner.contains(l));
-            s
-        })
+        self.close(mark, st)
     }
 }
