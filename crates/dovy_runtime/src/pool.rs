@@ -15,21 +15,23 @@
 //! memory of the chunks is kept for the life of the program.
 //!
 //! A block can be freed by any thread: it joins that thread's lists, or,
-//! on a thread that is not a worker, a shared list per class that the
-//! next worker short of blocks of that class takes over. A worker that
-//! frees more than it allocates (one fiber builds values that fibers on
-//! other workers drop, as a server's reading and writing fibers do) would
-//! keep growing its lists while the others take new pages: when it has
-//! nothing to run, it keeps `KEEP_BYTES` of each class and moves the rest
-//! to the shared lists (`spill`), and so does a busy one every few
-//! hundred fiber switches, at most every `SPILL_EVERY`: freed memory is
+//! on a thread that is not a worker, those of a pool such threads share.
+//! A worker that frees more than it allocates (one fiber builds values that
+//! fibers on other workers drop, as a server's reading and writing fibers
+//! do) would keep growing its lists while the others take new pages. So
+//! every few thousand frees or switches, and when it has nothing to run, a
+//! worker whose list of a class holds more than `KEEP_BYTES` hands it on as
+//! one batch (`spill`), and a worker short of blocks takes one batch before
+//! it takes a new page. Neither walks the list, however long: the first two
+//! blocks of a batch hold what is to be known of it (`give`), and the counts
+//! of blocks handed out and freed say how many a list holds. Freed memory is
 //! reused wherever it was freed. Larger blocks,
 //! and blocks allocated before the workers start, come from `malloc` and
 //! go back to `free`.
 
 use crate::counters::{self, C};
 use crate::sys;
-use core::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
 
 /// Blocks of up to this many bytes are carved from pages.
 const LARGEST: usize = 256;
@@ -50,19 +52,21 @@ const LEAF_BITS: usize = 1 << LEAF_SHIFT;
 const ROOTS: usize = 1 << (ADDRESS_BITS - CHUNK_SHIFT - LEAF_SHIFT);
 static MAP: [AtomicPtr<AtomicU64>; ROOTS] = [const { AtomicPtr::new(core::ptr::null_mut()) }; ROOTS];
 
-/// Blocks freed on threads with no pool, per class, taken whole by a
-/// worker.
-static ORPHANS: [AtomicPtr<u8>; CLASSES] = [const { AtomicPtr::new(core::ptr::null_mut()) }; CLASSES];
+/// The batches of free blocks of one class that any pool may take, the last
+/// one given first. `busy` guards the list for the few steps that change it.
+struct Batches {
+    first: AtomicPtr<u8>,
+    busy: AtomicBool,
+}
+
+static BATCHES: [Batches; CLASSES] =
+    [const { Batches { first: AtomicPtr::new(core::ptr::null_mut()), busy: AtomicBool::new(false) } }; CLASSES];
 
 /// Pages handed to each size class, and chunks taken, over the program's
 /// life: counted when a page or chunk is taken, never per block, for
 /// `memory.stats()` (chapter 17.10).
 static PAGES_OF: [AtomicU64; CLASSES] = [const { AtomicU64::new(0) }; CLASSES];
 static CHUNKS: AtomicU64 = AtomicU64::new(0);
-
-/// Blocks of a class freed on threads with no pool, and blocks from
-/// `malloc` (larger than `LARGEST`): rarer paths, counted atomically.
-static ORPHAN_FREES: [AtomicU64; CLASSES] = [const { AtomicU64::new(0) }; CLASSES];
 
 /// Add one to a counter only this thread writes: a load and a store, no
 /// locked instruction, which readers on other threads sum.
@@ -123,9 +127,6 @@ pub(crate) fn totals() -> Totals {
     });
     // SAFETY: the shared pool is a static; its counters are atomics.
     unsafe { add_pool(&mut t, &raw const SHARED) };
-    for c in 1..CLASSES {
-        t.frees[c] += ORPHAN_FREES[c].load(Ordering::Relaxed);
-    }
     let n = crate::counters::totals();
     t.allocs[0] = n[C::LargeAllocs as usize];
     t.frees[0] = n[C::LargeFrees as usize];
@@ -192,13 +193,26 @@ pub(crate) struct Pool {
     /// The chunk pages are taken from, and its next free page.
     chunk: *mut u8,
     page: usize,
-    /// When `spill` last looked at the lists (`sys::now`), and how long
-    /// it waits before it looks again.
-    spilled_at: u64,
-    spill_every: u64,
+    /// Per size class, what the length of the list is counted from
+    /// (`listed`).
+    from: [Count; CLASSES],
+    /// Per size class, a batch this worker keeps aside, or null, and how
+    /// many blocks it holds.
+    aside: [*mut u8; CLASSES],
+    aside_count: [u64; CLASSES],
     /// Fiber switches and blocks freed by the runtime, counted to call
     /// `spill` now and then (`spill_sometimes`).
     ticks: u32,
+}
+
+/// The number of blocks on a list at some moment, with the counts of blocks
+/// handed out and freed and the unused part of the page at that moment.
+#[derive(Clone, Copy)]
+struct Count {
+    blocks: u64,
+    allocs: u64,
+    frees: u64,
+    next: *mut u8,
 }
 
 // The layout generated code relies on.
@@ -219,8 +233,9 @@ impl Pool {
             frees: [const { AtomicU64::new(0) }; CLASSES],
             chunk: core::ptr::null_mut(),
             page: PAGES,
-            spilled_at: 0,
-            spill_every: SPILL_EVERY,
+            from: [const { Count { blocks: 0, allocs: 0, frees: 0, next: core::ptr::null_mut() } }; CLASSES],
+            aside: [core::ptr::null_mut(); CLASSES],
+            aside_count: [0; CLASSES],
             ticks: 0,
         }
     }
@@ -290,10 +305,12 @@ fn register(chunk: *mut u8) -> bool {
 unsafe fn refill(pool: *mut Pool, class: usize) -> *mut u8 {
     // SAFETY: guaranteed by the caller.
     unsafe {
-        let orphans = ORPHANS[class].swap(core::ptr::null_mut(), Ordering::Acquire);
-        if !orphans.is_null() {
-            (*pool).heads[class] = orphans.cast::<*mut u8>().read();
-            return orphans;
+        let aside = core::mem::replace(&mut (*pool).aside[class], core::ptr::null_mut());
+        let (batch, blocks) = if aside.is_null() { accept(class) } else { (aside, (*pool).aside_count[class]) };
+        if !batch.is_null() {
+            count_from(pool, class, blocks);
+            (*pool).heads[class] = batch.cast::<*mut u8>().read();
+            return batch;
         }
         if (*pool).page == PAGES {
             let chunk = sys::alloc_aligned(CHUNK, CHUNK);
@@ -316,6 +333,9 @@ unsafe fn refill(pool: *mut Pool, class: usize) -> *mut u8 {
         PAGES_OF[class].fetch_add(1, Ordering::Relaxed);
         crate::fiber::charge(PAGE);
         let size = class * STEP;
+        // The block given back here is counted as handed out by the caller.
+        (*pool).next[class] = page;
+        count_from(pool, class, 0);
         (*pool).next[class] = page.add(size);
         (*pool).end[class] = page.add(PAGE - PAGE % size);
         page
@@ -325,7 +345,7 @@ unsafe fn refill(pool: *mut Pool, class: usize) -> *mut u8 {
 /// The pool of the threads that have none: threads that are not workers,
 /// and every thread before the runtime is set up. `SHARED_BUSY` guards it.
 static mut SHARED: Pool = Pool::new();
-static SHARED_BUSY: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+static SHARED_BUSY: AtomicBool = AtomicBool::new(false);
 
 /// A block of `class` from `pool`, null if no memory could be had.
 ///
@@ -569,27 +589,29 @@ pub(crate) unsafe fn dealloc_class(p: *mut u8, class: usize) {
             bump(&(*pool).frees[class]);
             return;
         }
-        ORPHAN_FREES[class].fetch_add(1, Ordering::Relaxed);
-        orphan(p, class);
+        free_shared(p, class);
     }
 }
 
-/// Put a free block of `class` on the list any pool refills from.
+/// Free `p`, a block of `class`, on a thread without a pool.
 ///
 /// # Safety
 /// `p` is a free block of `class`.
 #[cold]
-unsafe fn orphan(p: *mut u8, class: usize) {
-    let list = &ORPHANS[class];
-    let mut head = list.load(Ordering::Relaxed);
-    loop {
-        // SAFETY: guaranteed by the caller.
-        unsafe { p.cast::<*mut u8>().write(head) };
-        match list.compare_exchange_weak(head, p, Ordering::Release, Ordering::Relaxed) {
-            Ok(_) => return,
-            Err(now) => head = now,
-        }
+unsafe fn free_shared(p: *mut u8, class: usize) {
+    while SHARED_BUSY.swap(true, Ordering::Acquire) {
+        core::hint::spin_loop();
     }
+    // SAFETY: guaranteed by the caller; `SHARED_BUSY` is held, so only this
+    // thread uses `SHARED`.
+    unsafe {
+        let pool = &raw mut SHARED;
+        p.cast::<*mut u8>().write((*pool).heads[class]);
+        (*pool).heads[class] = p;
+        bump(&(*pool).frees[class]);
+        spill_class(pool, class, true);
+    }
+    SHARED_BUSY.store(false, Ordering::Release);
 }
 
 /// Give back a block that `alloc` made.
@@ -620,8 +642,7 @@ pub(crate) unsafe fn dealloc(p: *mut u8) {
             spill_sometimes(pool);
             return;
         }
-        ORPHAN_FREES[class].fetch_add(1, Ordering::Relaxed);
-        orphan(p, class);
+        free_shared(p, class);
     }
 }
 
@@ -1176,84 +1197,152 @@ unsafe fn resize(p: *mut u8, size: usize) -> *mut u8 {
     new
 }
 
-/// Free bytes of each class a worker keeps on its own lists when it
-/// spills the rest (`spill`).
+/// A worker whose list of a class holds more free bytes than this hands it
+/// on (`spill`).
 const KEEP_BYTES: usize = 256 * 1024;
-/// The most blocks of a class one `spill` moves: it walks them, so this
-/// bounds its time; what is left moves at the next one.
-const SPILL_AT_ONCE: usize = 64 * 1024;
-/// How often a worker may spill, in nanoseconds.
-const SPILL_EVERY: u64 = 2_000_000;
-/// How long a worker waits between spills at most: a spill that moved
-/// nothing doubles the wait up to this, one that moved blocks sets it back
-/// to `SPILL_EVERY`. Finding nothing to move still walks `KEEP_BYTES` of
-/// each class through memory that is no longer in the cache (some 55,000
-/// blocks when the lists are full), and idle carriers of a server that
-/// spilled every 2 ms spent most of their time there (40% of a
-/// Dovy-Stream node's processor time).
-const SPILL_EVERY_MAX: u64 = 256_000_000;
+/// A list with more bytes than this is not kept aside.
+const ASIDE_BYTES: usize = 1024 * 1024;
 
-/// Move the free blocks this worker holds past `KEEP_BYTES` of each class
-/// to the shared lists, where a worker short of blocks takes them. Called
-/// by a worker that has nothing to run, at most every `SPILL_EVERY`, and
-/// less often while it finds nothing to move (`SPILL_EVERY_MAX`).
+/// Count the list of `class` from here, where it holds `blocks`.
+///
+/// # Safety
+/// `pool` is a pool only this thread uses now.
+#[inline]
+unsafe fn count_from(pool: *mut Pool, class: usize, blocks: u64) {
+    // SAFETY: guaranteed by the caller.
+    unsafe {
+        (*pool).from[class] = Count {
+            blocks,
+            allocs: (*(&raw const (*pool).allocs[class])).load(Ordering::Relaxed),
+            frees: (*(&raw const (*pool).frees[class])).load(Ordering::Relaxed),
+            next: (*pool).next[class],
+        };
+    }
+}
+
+/// How many blocks the list of `class` holds: those it held, and those freed
+/// since, less those handed out since that did not come from the page. A page
+/// is only changed where the count starts anew (`refill`).
+///
+/// # Safety
+/// As for `count_from`.
+#[inline]
+unsafe fn listed(pool: *mut Pool, class: usize) -> u64 {
+    // SAFETY: guaranteed by the caller.
+    unsafe {
+        let from = (*pool).from[class];
+        let allocs = (*(&raw const (*pool).allocs[class])).load(Ordering::Relaxed).wrapping_sub(from.allocs);
+        let frees = (*(&raw const (*pool).frees[class])).load(Ordering::Relaxed).wrapping_sub(from.frees);
+        let carved = ((*pool).next[class] as usize - from.next as usize) / (class * STEP);
+        (from.blocks + frees + carved as u64).wrapping_sub(allocs)
+    }
+}
+
+/// Run `f` on the first batch of `class`, which no other thread changes
+/// meanwhile.
+#[inline]
+fn batches<R>(class: usize, f: impl FnOnce(&AtomicPtr<u8>) -> R) -> R {
+    let all = &BATCHES[class];
+    while all.busy.swap(true, Ordering::Acquire) {
+        core::hint::spin_loop();
+    }
+    let r = f(&all.first);
+    all.busy.store(false, Ordering::Release);
+    r
+}
+
+/// Hand on `batch`, a list of `blocks` free blocks of `class`, to any pool.
+/// Every block has room for two words. The first of each links the list; the
+/// second is the next batch in the first block, and the number of blocks in
+/// the second one.
+///
+/// # Safety
+/// `batch` is a list of `blocks` free blocks of `class`, two or more, that
+/// nothing else holds.
+unsafe fn give(batch: *mut u8, blocks: u64, class: usize) {
+    // SAFETY: guaranteed by the caller.
+    unsafe {
+        let second = batch.cast::<*mut u8>().read();
+        second.cast::<u64>().add(1).write(blocks);
+        batches(class, |first| {
+            batch.cast::<*mut u8>().add(1).write(first.load(Ordering::Relaxed));
+            first.store(batch, Ordering::Relaxed);
+        });
+    }
+}
+
+/// Take one batch of `class` and the number of its blocks; null when there
+/// is none.
+fn accept(class: usize) -> (*mut u8, u64) {
+    if BATCHES[class].first.load(Ordering::Relaxed).is_null() {
+        return (core::ptr::null_mut(), 0);
+    }
+    // SAFETY: a batch in the list was made by `give`, and is this thread's
+    // once taken off.
+    unsafe {
+        let batch = batches(class, |first| {
+            let batch = first.load(Ordering::Relaxed);
+            if !batch.is_null() {
+                first.store(batch.cast::<*mut u8>().add(1).read(), Ordering::Relaxed);
+            }
+            batch
+        });
+        if batch.is_null() {
+            return (batch, 0);
+        }
+        let second = batch.cast::<*mut u8>().read();
+        (batch, second.cast::<u64>().add(1).read())
+    }
+}
+
+/// Hand on the free blocks of `class` past what the worker keeps. The last
+/// batch is kept aside, so that a worker that uses its own blocks again does
+/// not pass them round, unless it is large, or the worker is `idle`.
+///
+/// # Safety
+/// As for `count_from`.
+unsafe fn spill_class(pool: *mut Pool, class: usize, idle: bool) {
+    let size = (class * STEP) as u64;
+    // SAFETY: guaranteed by the caller: the pool and its lists are this
+    // thread's, and every block on them is free and of its class.
+    unsafe {
+        let blocks = listed(pool, class);
+        let long = blocks * size > KEEP_BYTES as u64;
+        if !long && !idle {
+            return;
+        }
+        let aside = core::mem::replace(&mut (*pool).aside[class], core::ptr::null_mut());
+        if !aside.is_null() {
+            give(aside, (*pool).aside_count[class], class);
+        }
+        if !long {
+            return;
+        }
+        let list = core::mem::replace(&mut (*pool).heads[class], core::ptr::null_mut());
+        count_from(pool, class, 0);
+        if idle || blocks * size > ASIDE_BYTES as u64 {
+            give(list, blocks, class);
+        } else {
+            (*pool).aside[class] = list;
+            (*pool).aside_count[class] = blocks;
+        }
+    }
+}
+
+/// Hand on the free blocks this worker holds past what it keeps of each
+/// class, as batches, where a worker short of blocks takes them. Called by a
+/// worker that has nothing to run (`idle`), and now and then by a busy one.
 ///
 /// # Safety
 /// `pool` is null or this thread's own pool, and no other code of this
 /// thread uses it during the call.
-pub(crate) unsafe fn spill(pool: *mut Pool) {
+pub(crate) unsafe fn spill(pool: *mut Pool, idle: bool) {
     if pool.is_null() {
         return;
     }
-    let now = sys::now();
-    // SAFETY: guaranteed by the caller: the pool and its lists are this
-    // thread's, and every block on them is free and of its class.
-    unsafe {
-        if now.saturating_sub((*pool).spilled_at) < (*pool).spill_every {
-            return;
-        }
-        (*pool).spilled_at = now;
-        let mut moved_any = false;
-        for class in 1..CLASSES {
-            let keep = KEEP_BYTES / (class * STEP);
-            // The last block kept.
-            let mut last = (*pool).heads[class];
-            let mut n = 1;
-            while !last.is_null() && n < keep {
-                last = last.cast::<*mut u8>().read();
-                n += 1;
-            }
-            if last.is_null() {
-                continue;
-            }
-            let first = last.cast::<*mut u8>().read();
-            if first.is_null() {
-                continue;
-            }
-            // `first..=tail`, at most `SPILL_AT_ONCE` blocks, leave.
-            let mut tail = first;
-            let mut moved = 1;
-            loop {
-                let next = tail.cast::<*mut u8>().read();
-                if next.is_null() || moved >= SPILL_AT_ONCE {
-                    break;
-                }
-                tail = next;
-                moved += 1;
-            }
-            last.cast::<*mut u8>().write(tail.cast::<*mut u8>().read());
-            moved_any = true;
-            let list = &ORPHANS[class];
-            let mut head = list.load(Ordering::Relaxed);
-            loop {
-                tail.cast::<*mut u8>().write(head);
-                match list.compare_exchange_weak(head, first, Ordering::Release, Ordering::Relaxed) {
-                    Ok(_) => break,
-                    Err(h) => head = h,
-                }
-            }
-        }
-        (*pool).spill_every = if moved_any { SPILL_EVERY } else { ((*pool).spill_every * 2).min(SPILL_EVERY_MAX) };
+    for class in 1..CLASSES {
+        // SAFETY: guaranteed by the caller.
+        unsafe { spill_class(pool, class, idle) };
     }
 }
 
@@ -1271,7 +1360,7 @@ pub(crate) unsafe fn spill_sometimes(pool: *mut Pool) {
         }
         (*pool).ticks = (*pool).ticks.wrapping_add(1);
         if (*pool).ticks & 4095 == 0 {
-            spill(pool);
+            spill(pool, false);
         }
     }
 }

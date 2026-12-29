@@ -152,8 +152,12 @@ impl BodyCk<'_> {
             let (to, cond) = self.cx.resolve_with_cond(self.file, &target, self.self_adt);
             return Some((to, cond?));
         }
-        let (name, _) = name_of(node).filter(|_| node.kind() == BIND_PAT && token(node, IS_KW).is_none())?;
-        let Some(Item::Alias(id)) = self.cx.lookup(self.file, &name) else { return None };
+        let found = match node.kind() {
+            PATH_PAT => self.path_item(&paths::path_names(node)),
+            BIND_PAT if token(node, IS_KW).is_none() => self.cx.lookup(self.file, &name_of(node)?.0),
+            _ => None,
+        };
+        let Some(Item::Alias(id)) = found else { return None };
         let to = self.cx.alias_type(id);
         Some((to, self.cx.aliases[id].cond.filter(|_| self.cx.aliases[id].generics.is_empty())?))
     }

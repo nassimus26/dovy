@@ -1,0 +1,36 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A UDP port has one socket (chapter 17.2): a second one is refused while
+// the first is open, and gets the port once it is closed. The system never
+// picks a port that another socket has.
+
+import net.{UdpSocket, NetError}
+
+fun portOf(s: UdpSocket): Result<Int, NetError> = Ok((s.localAddress()?).port)
+
+fun main(): Result<Unit, NetError> {
+    let first = UdpSocket.bind("127.0.0.1")?
+    let port = portOf(first)?
+    match UdpSocket.bind("127.0.0.1", port) {
+        Ok(_) -> print("a second socket has the port")
+        Err(e) -> print("${e.kind}")
+    }
+    first.close()
+    let second = UdpSocket.bind("127.0.0.1", port)?
+    print("free again: ${portOf(second)? == port}")
+    second.close()
+
+    var open: List<UdpSocket> = []
+    var ports: Set<Int> = Set()
+    for _ in 0..<200 {
+        let s = UdpSocket.bind("127.0.0.1")?
+        ports.add(portOf(s)?)
+        open.add(s)
+    }
+    print("${open.count} sockets, ${ports.count} ports")
+    for s in open {
+        s.close()
+    }
+    return Ok(Unit)
+}

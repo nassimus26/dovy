@@ -1,0 +1,97 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The collections with a lock of their own let go of a value once no lock is
+// held (chapter 11.6): its `close()` may take a lock whose holder is waiting
+// for the collection. Caches, a channel and the handlers of a topic.
+import cache
+import collections
+import events.Topic
+
+shared class Pool {
+    var made: Int = 0
+    var closed: Int = 0
+
+    pub fun open(): Conn {
+        made += 1
+        return Conn(self)
+    }
+
+    pub fun back() {
+        closed += 1
+    }
+
+    // Each `use` holds the lock of the pool while it takes the collection's.
+    pub fun useCache(c: collections.Cache<Int, Conn>): Int = c.count + made * 0
+
+    pub fun useStore(c: cache.Cache<Int, Conn>): Int = c.count + made * 0
+
+    pub fun useChannel(c: Channel<Conn>): Bool = c.isDrained and made < 0
+
+    pub fun useTopic(t: Topic<Int>): Int = t.subscribers + made * 0
+
+    pub get left: Int = made - closed
+}
+
+shared class Conn(pool: Pool) : Closeable {
+    pub fun look() {}
+
+    pub fun close() {
+        pool.back()
+    }
+}
+
+fun together(first: shared () -> Unit, second: shared () -> Unit) {
+    let a = async {
+        for _ in 0..<5000 { first() }
+    }
+    let b = async {
+        for _ in 0..<5000 { second() }
+    }
+    await a
+    await b
+}
+
+fun main() {
+    let pool = Pool()
+    caches(pool)
+    print("caches: ${pool.left} left")
+    channel(pool)
+    print("channel: ${pool.left} left")
+    topic(pool)
+    print("topic: ${pool.left} left")
+}
+
+fun caches(pool: Pool) {
+    let small: collections.Cache<Int, Conn> = collections.Cache(128)
+    together({
+        for i in 0..<4 { small.set(i, pool.open()) }
+        small.set(3, pool.open())
+        _ = small.remove(3)
+        small.clear()
+    }, { _ = pool.useCache(small) })
+    let store: cache.Cache<Int, Conn> = cache.Cache(size = 2)
+    together({
+        for i in 0..<4 { store.set(i, pool.open()) }
+        store.set(3, pool.open())
+        _ = store.invalidate(3)
+        store.invalidateAll()
+    }, { _ = pool.useStore(store) })
+}
+
+fun channel(pool: Pool) {
+    let c: Channel<Conn> = Channel(100)
+    together({
+        for _ in 0..<8 { c.send(pool.open()) }
+        for _ in 0..<8 { _ = c.receive() }
+    }, { _ = pool.useChannel(c) })
+}
+
+fun topic(pool: Pool) {
+    let t: Topic<Int> = Topic()
+    together({
+        let c = pool.open()
+        let s = t.subscribe({ x -> c.look() })
+        _ = s.cancel()
+    }, { _ = pool.useTopic(t) })
+}

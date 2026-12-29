@@ -119,8 +119,9 @@ internal fun makeApiMetrics(registry: Registry): Map<Int, ApiMetrics> {
 // A label value with `\`, `"` and newlines escaped.
 internal fun labelValue(s: String): String = s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n")
 
-// Every metric of `b`, read now.
-internal fun brokerMetricsText(b: Broker): String {
+// Every metric of `b`, read now; without `names`, not those that name
+// consumer groups and topics.
+internal fun brokerMetricsText(b: Broker, names: Bool = true): String {
     let m = b.metrics
     var out = m.requestsText()
     let gauge = { name: String, help: String, value: Int ->
@@ -155,7 +156,7 @@ internal fun brokerMetricsText(b: Broker): String {
     out += gauge("dovystream_partitions_offline", "Partitions with no known leader", offline)
     out += gauge("dovystream_raft_log_bytes", "Bytes of Raft log entries this node's partitions hold until their snapshots", b.raftLogBytes.load())
     out += gauge("dovystream_metadata_leader", "1 when this node leads the metadata and coordinates the groups", if b.coordinates() { 1 } else { 0 })
-    if b.coordinates() {
+    if names and b.coordinates() {
         out += "# HELP dovystream_consumer_group_lag Records between a group's committed offset and the end of the partition\n# TYPE dovystream_consumer_group_lag gauge\n"
         for group in b.offsets.groupNames() {
             for (topic, index, c) in b.offsets.ofGroup(group) {

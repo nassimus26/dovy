@@ -62,7 +62,7 @@ The rule of thumb: start with a bounded `Channel`. Reach for a `sync` queue only
 | `Channel<T>(capacity = n)` | | A bounded channel of `n` slots; `Channel<T>()` is a rendezvous |
 | `send(x)` | | Parks while the channel is full; fails with "send on a closed channel" after `close()` |
 | `receive()` | `T?` | Parks while the channel is empty; `null` once it is closed and drained |
-| `trySend(x)` | `Bool` | `true` if the item went in, `false` if full or closed; never parks |
+| `trySend(x)` | `Bool` | `true` if the item went in, `false` if full or closed; never parks. A channel without capacity has no room to put it in, so it is always `false` there |
 | `tryReceive()` | `T?` | An item if one is waiting, else `null`; never parks |
 | `close()` | | No more sends; items already in the channel can still be received; parked receivers wake up |
 | `isDrained` | `Bool` | Closed and empty |

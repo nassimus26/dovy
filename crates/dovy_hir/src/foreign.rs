@@ -525,6 +525,7 @@ fn export(cx: &mut Cx, f: crate::FuncId, file: usize, node: &SyntaxNode) {
     }
     if ok {
         cx.hir.exports.push(f);
+        crate::gates::add(cx, f, file, node, name_range);
     }
 }
 

@@ -478,7 +478,9 @@ extend BodyCk {
 
     // The methods and static functions written in the body of `t`'s
     // type, in the order they are written, that reflection sees: not
-    // those the compiler generates, such as `show`.
+    // those the compiler generates, such as `show`. One that an
+    // annotation wraps, or that runs in a transaction, is the method its
+    // callers call, with what is around its body.
     internal fun reflectedMethods(t: Type): List<Meta> {
         var out: List<Meta> = []
         let adt = types.adtOf(t)
@@ -488,7 +490,8 @@ extend BodyCk {
         let site = self.reflectSite()
         // A value met while the program runs has those of its superclasses.
         let inherited = self.atRunTime()
-        var found: List<Int> = []
+        // Each with the function written, which another may stand in for.
+        var found: List<(Int, Int)> = []
         for name in ck.cx.memberNames(adt) {
             let m = ck.cx.member(adt, name) ?? continue
             if m.kind != MEMBER_METHOD and m.kind != MEMBER_STATIC {
@@ -496,18 +499,29 @@ extend BodyCk {
             }
             let fd = program.funcs[m.id]
             let own = (fd.owner == adt or inherited) and (fd.kind == FuncKind.Method or fd.kind == FuncKind.MutMethod or fd.kind == FuncKind.Static)
-            if name.startsWith("__") or not own or ck.cx.source(m.id).kind != SOURCE_FUN {
+            let written = self.writtenOf(m.id)
+            if name.startsWith("__") or not own or (not program.wrapBodies.contains(written) and ck.cx.source(written).kind != SOURCE_FUN) {
                 continue
             }
             if self.reflectionSees(site, adt, name) {
-                found.add(m.id)
+                found.add((written, m.id))
             }
         }
-        found.sort()
-        for f in found {
+        for (_, f) in found.sortedBy({ it.0 }) {
             out.add(Meta(META_METHOD, t, f, 0, 0))
         }
         return out
+    }
+
+    // The function written that `f` runs in a transaction (24.6), whose
+    // annotations it has; `f` itself for any other.
+    internal fun writtenOf(f: Int): Int {
+        for (made, body) in program.carried {
+            if made == f {
+                return body
+            }
+        }
+        return f
     }
 
     // A method's own name, without its type's.
@@ -1268,10 +1282,10 @@ extend BodyCk {
             annIndex = meta.index
         } else if meta.kind == META_METHOD {
             annOn = ON_FUNC
-            annOwner = meta.adt
+            annOwner = self.writtenOf(meta.adt)
         } else if meta.kind == META_PARAM {
             annOn = ON_PARAM
-            annOwner = meta.adt
+            annOwner = self.writtenOf(meta.adt)
             annIndex = meta.index
         } else if meta.kind == META_TRAIT {
             annOn = ON_TRAIT
@@ -2603,6 +2617,9 @@ extend BodyCk {
         if not e.failed {
             return x
         }
+        // The call may be left without a word of it, and another edit may
+        // repair the expansion: this body is checked again next time.
+        ck.unsettled.add(func)
         let refused = e.refused
         if refused != null and not ck.cx.isPrelude(file) {
             error(start, refused.message, end, refused.help)

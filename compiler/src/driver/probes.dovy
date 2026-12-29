@@ -1,0 +1,205 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What `dovy check --compatibility` asks the checker about the values a
+// caller holds (chapter 33.5). The language does things with a value that
+// no signature says: it runs the `close()` of what the value holds, writes
+// its `show()`, compares it field by field. So each version is checked with
+// a few functions more, a line each after the text of the file that
+// declares the type: one lets go of a value, one shows it, one uses it as a
+// key. What such a function does is what a caller's would, and one that
+// does not compile is something a caller cannot do. As
+// crates/dovy_cli/src/probes.rs.
+
+import fs
+import os
+
+// The variable naming the directory of the lines to add, a file for each
+// file of `src/` that has some.
+internal const PROBES_PLACE = "DOVY_PROBES"
+
+// What a caller does with a value.
+internal enum ProbeKind { LetGo, Show, Equal, Less, Key, Share, Each }
+
+const PROBE_KINDS = [ProbeKind.LetGo, ProbeKind.Show, ProbeKind.Equal, ProbeKind.Less, ProbeKind.Key, ProbeKind.Share, ProbeKind.Each]
+
+// The function that asks, `n` being its number and `t` the type.
+fun probeText(kind: ProbeKind, n: Int, t: String): String {
+    let f = "fun __probe$n"
+    return match kind {
+        ProbeKind.LetGo -> "$f(f: () -> $t) { let _x = f() }"
+        ProbeKind.Show  -> "$f(x: $t): String = \"\$x\""
+        ProbeKind.Equal -> "$f(a: $t, b: $t): Bool = a == b"
+        ProbeKind.Less  -> "$f(a: $t, b: $t): Bool = a < b"
+        ProbeKind.Key   -> "$f(m: Map<$t, Int>, x: $t): Int? = m[x]"
+        ProbeKind.Share -> "$f(x: $t) { let _f: shared () -> Unit = { let _y = x } }"
+        ProbeKind.Each  -> "$f(x: $t) { for _ in x {} }"
+    }
+}
+
+// One question: the declaration it asks about, as the surface names it, and
+// whether the type is what that gives, not the declaration itself.
+internal value Probe(
+    internal name: String,
+    internal kind: ProbeKind,
+    internal given: Bool,
+    internal file: String,
+    internal ty: String,
+) {
+    internal fun does(): String =
+        if given then "letting go of what it gives" else match kind {
+            ProbeKind.LetGo -> "letting go of one"
+            ProbeKind.Show  -> "showing one"
+            ProbeKind.Equal -> "`==` on two"
+            ProbeKind.Less  -> "`<` on two"
+            ProbeKind.Key   -> "using one as a key"
+            ProbeKind.Share -> "giving one to another task"
+            ProbeKind.Each  -> "a `for` over one"
+        }
+
+    // What is said of a type that no longer can.
+    internal fun refused(): String = match kind {
+        ProbeKind.LetGo -> "can no longer be held"
+        ProbeKind.Show  -> "can no longer be shown"
+        ProbeKind.Equal -> "can no longer be compared with `==`"
+        ProbeKind.Less  -> "can no longer be compared with `<`"
+        ProbeKind.Key   -> "can no longer be a key of a map"
+        ProbeKind.Share -> "can no longer be given to another task"
+        ProbeKind.Each  -> "can no longer be gone over with `for`"
+    }
+}
+
+// The probes of two versions, the same ones for each: of the types that
+// both have, then of what their functions and properties give. One whose
+// signature changed was told already.
+internal fun probesOf(old: Surface, new: Surface): (List<Probe>, List<Probe>) {
+    var first: List<Probe> = []
+    var last: List<Probe> = []
+    var asked: Set<String> = []
+    for given in [false, true] {
+        for i in 0..<old.paths.count {
+            let path = old.paths[i]
+            let now = new.of(path) ?? continue
+            if old.decls[i].count != 1 or now.count != 1 {
+                continue
+            }
+            let a = old.decls[i][0]
+            let b = now[0]
+            let isType = a.contract.ret == "" and not a.signature.split(" ").contains("get")
+            if a.signature != b.signature or isType == given or a.held == "" or b.held == "" {
+                continue
+            }
+            // The same type in one file is asked about once.
+            let key = "${a.file}\t${a.held}"
+            if asked.contains(key) {
+                continue
+            }
+            asked.add(key)
+            if given and isPlain(a.held) {
+                continue
+            }
+            for kind in if given then [ProbeKind.LetGo] else PROBE_KINDS {
+                first.add(Probe(path, kind, given, a.file, a.held))
+                last.add(Probe(path, kind, given, b.file, b.held))
+            }
+        }
+    }
+    return (first, last)
+}
+
+// Whether letting go of a value of the type `t` runs nothing.
+fun isPlain(t: String): Bool {
+    var one = t
+    while one.endsWith(" ?") {
+        one = one.__slice(0, one.byteCount - 2)
+    }
+    return ["Int", "Bool", "String", "Char", "f64", "f32", "Unit", "( )"].contains(one)
+}
+
+// A line that was added: its file, its number and its probe's.
+internal value ProbeLine(internal file: String, internal line: Int, internal probe: Int)
+
+// Writes the probes `asked` to the directory `dir`, for `PROBES_PLACE`.
+internal fun writeProbes(
+    dir: String,
+    files: List<(String, String)>,
+    probes: List<Probe>,
+    asked: List<Int>,
+): Result<List<ProbeLine>, String> {
+    var lines: List<ProbeLine> = []
+    for (file, text) in files {
+        let mine = asked.filter { probes[it].file == file }
+        if mine.isEmpty {
+            continue
+        }
+        let first = text.split("\n").count + 1
+        var added = StringBuilder()
+        added.append("\n")
+        for i in 0..<mine.count {
+            let p = probes[mine[i]]
+            added.append("${probeText(p.kind, mine[i], p.ty)}\n")
+            lines.add(ProbeLine(file, first + i, mine[i]))
+        }
+        let to = joinPath(dir, file)
+        let written = match fs.createDir(parentOf(to) ?? dir, parents = true) {
+            Ok(_)  -> fs.writeText(to, added.build())
+            Err(e) -> Err(e)
+        }
+        match written {
+            Ok(_)  -> {}
+            Err(e) -> return Err("cannot write a temporary file: ${e.message}")
+        }
+    }
+    return Ok(lines)
+}
+
+// The probes that the errors `said` are in.
+internal fun refusedProbes(said: String, lines: List<ProbeLine>): Set<Int> {
+    var out: Set<Int> = []
+    var isError = false
+    for l in said.split("\n") {
+        isError = (isError or l.startsWith("error: ")) and not l.startsWith("warning: ")
+        let place = l.trimStart()
+        if not isError or not place.startsWith("--> ") {
+            continue
+        }
+        let column = rsplitOnce(place.__slice(4, place.byteCount), ":") ?? continue
+        let row = rsplitOnce(column.0, ":") ?? continue
+        let line = row.1.toInt(10) ?? continue
+        let path = row.0.replace("\\", "/")
+        for one in lines {
+            if one.line == line and path.endsWith("src/${one.file}") {
+                out.add(one.probe)
+            }
+        }
+    }
+    return out
+}
+
+// How many errors are shown: all of them when there are probes, each being
+// an answer.
+pub fun shownErrors(most: Int): Int = if os.env(PROBES_PLACE) != null then 9223372036854775807 else most
+
+// Adds the lines `writeProbes` wrote to the files of the project being
+// checked.
+pub fun addProbes(unit: BuildUnit) {
+    let dir = os.env(PROBES_PLACE) ?? return
+    let src = "${joinPath(unit.root, "src")}/"
+    if unit.root == "" {
+        return
+    }
+    for i in 0..<unit.files.count {
+        let f = unit.files[i]
+        if not f.path.startsWith(src) {
+            continue
+        }
+        let at = joinPath(dir, f.path.__slice(src.byteCount, f.path.byteCount))
+        let added = fs.readText(at).ok() ?? continue
+        let one = SourceFile(f.path, "${f.text}$added", f.package)
+        one.generated = f.generated
+        one.script = f.script
+        one.display = f.display
+        one.testCode = f.testCode
+        unit.files[i] = one
+    }
+}

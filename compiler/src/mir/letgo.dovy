@@ -186,7 +186,8 @@ internal class LetGo(program: Program) {
             bodies = program.functions.map { _ -> null }
             settled = program.functions.map { _ -> false }
             // Taken to be so until one of what it returns is not.
-            gives = program.functions.map { _ -> true }
+            // What a list has no more is its caller's.
+            gives = program.functions.map { it.list != ListOp.Takes }
         }
         for i in 0..<of.count {
             if of[i] {

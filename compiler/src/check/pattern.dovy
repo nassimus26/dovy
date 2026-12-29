@@ -7,7 +7,7 @@
 import syntax.{Kind}
 import types.{Type, TypeKind, adtType, primitive, intBits, intSigned, ERROR, UNIT, NEVER, BOOL, INT}
 import hir.{AdtKind, isTypeNode, closestName}
-import hir.{FieldDef, ITEM_TRAIT, ITEM_ADT, ITEM_CONST, ITEM_ALIAS, MEMBER_VARIANT, UNCHECKED, LEAST, MOST, leastOf, mostOf}
+import hir.{FieldDef, ITEM_TRAIT, ITEM_ADT, ITEM_CONST, ITEM_ALIAS, ItemRef, MEMBER_VARIANT, LEAST, MOST, leastOf, mostOf}
 
 // The names a pattern binds. Inside the second and later alternatives of
 // `a | b`, `first` holds what the first alternative bound, and each name
@@ -455,6 +455,9 @@ extend BodyCk {
             var plain = false
             if k == Kind.WILDCARD_PAT or k == Kind.OR_PAT or k == Kind.TYPE_PAT {
                 plain = true
+            } else if k == Kind.PATH_PAT {
+                let named = self.pathItem(self.pathNames(node))
+                plain = named != null and named.kind == ITEM_ADT
             } else if k == Kind.BIND_PAT {
                 plain = tree.token(node, Kind.IS_KW) >= 0 or namesType(node, inner) or not namesVariant(node, inner)
             } else if k == Kind.TUPLE_PAT {
@@ -533,6 +536,14 @@ extend BodyCk {
         }
         if k == Kind.RANGE_PAT {
             return rangePattern(node, t)
+        }
+        if k == Kind.PATH_PAT {
+            let segs = self.pathNames(node)
+            let named = self.pathItem(segs)
+            if named != null {
+                self.pathSeen(segs)
+                return self.itemPattern(node, named, self.namesOf(segs), t, start, end)
+            }
         }
         if k == Kind.PATH_PAT or k == Kind.CTOR_PAT {
             return ctorPattern(node, t, binds)
@@ -620,50 +631,7 @@ extend BodyCk {
             unknownVariant(adt, name, nameAt, nameEnd)
             return simplePat(P_WILD, t, node)
         }
-        let found = ck.cx.lookup(file, name)
-        if found != null and found.kind == ITEM_CONST {
-            let lit = self.constPattern(found.id, name, t, nameAt, nameAt + name.byteCount)
-            if lit != null {
-                let p = allocPat(P_LIT, t, start, end)
-                p.lit = lit
-                return patId()
-            }
-        } else if found != null and found.kind == ITEM_ADT {
-            let to = namedType(found.id, nameAt, nameEnd)
-            if to.kind != TypeKind.Error and testable(t, to, nameAt, nameEnd) {
-                let p = allocPat(P_TYPE, t, start, end)
-                p.target = to
-                return patId()
-            }
-        } else if found == null and primitive(name) != null {
-            let to = primitive(name) ?? ERROR
-            if testable(t, to, nameAt, nameEnd) {
-                let p = allocPat(P_TYPE, t, start, end)
-                p.target = to
-                return patId()
-            }
-        } else if found != null and found.kind == ITEM_ALIAS and ck.cx.aliasCond(found.id) >= 0 {
-            if ck.cx.aliasIsGeneric(found.id) {
-                error(nameAt, "`$name` takes type arguments, so the test names them", nameEnd, "in a `match` arm: `is $name<...>`")
-                return simplePat(P_WILD, t, node)
-            }
-            let c = ck.cx.aliasCond(found.id)
-            let to = ck.cx.aliasType(found.id)
-            var p = conditionPattern(c, to, t, node, nameAt, nameEnd)
-            if p < 0 {
-                p = self.armCondition(node, t, to, c, -1, nameAt, nameEnd)
-            }
-            if p >= 0 {
-                return p
-            }
-            error(nameAt, "`$name` has a condition, which is not checked here yet", nameEnd, UNCHECKED)
-        } else if found != null and found.kind == ITEM_TRAIT {
-            error(nameAt, "`$name` is a trait: a value is tested for a type, not for a trait", nameEnd, "test for the types that implement it")
-        } else if t.kind == TypeKind.Error {
-        } else {
-            error(nameAt, "`$name` is not a variant, constant or type of `${show(t)}`", nameEnd, "a name that binds the value starts with a lowercase letter")
-        }
-        return simplePat(P_WILD, t, node)
+        return self.itemPattern(node, ck.cx.lookup(file, name), name, t, nameAt, nameEnd)
     }
 
     // `Port ->` in a `match` of an integer: the ranges of the condition `c`
@@ -721,11 +689,13 @@ extend BodyCk {
             }
             return (ERROR, -1)
         }
-        if tree.kinds[node] != Kind.BIND_PAT or tree.token(node, Kind.IS_KW) >= 0 {
-            return (ERROR, -1)
+        var named: ItemRef? = null
+        if tree.kinds[node] == Kind.PATH_PAT {
+            named = self.pathItem(self.pathNames(node))
+        } else if tree.kinds[node] == Kind.BIND_PAT and tree.token(node, Kind.IS_KW) < 0 {
+            named = ck.cx.lookup(file, nameOf(node) ?? return (ERROR, -1))
         }
-        let name = nameOf(node) ?? return (ERROR, -1)
-        let found = ck.cx.lookup(file, name) ?? return (ERROR, -1)
+        let found = named ?? return (ERROR, -1)
         if found.kind != ITEM_ALIAS {
             return (ERROR, -1)
         }
@@ -1196,15 +1166,7 @@ extend BodyCk {
     internal fun ctorPattern(node: Int, t: Type, binds: Binds): Int {
         let start = tree.starts[node]
         let end = tree.ends[node]
-        var segs: List<Int> = []
-        let path = tree.child(node, Kind.PATH)
-        if path >= 0 {
-            for n in tree.nodes(path) {
-                if tree.kinds[n] == Kind.NAME_REF {
-                    segs.add(n)
-                }
-            }
-        }
+        let segs = self.pathNames(node)
         var fieldNodes: List<Int> = []
         for n in tree.nodes(node) {
             if tree.kinds[n] == Kind.FIELD_PAT {
@@ -1343,6 +1305,10 @@ extend BodyCk {
     // What `segs` names in a pattern matching a `t`: [type, variant], the
     // variant -1 for the value type itself.
     internal fun resolveCtor(segs: List<Int>, t: Type): List<Int>? {
+        let item = self.pathItem(segs)
+        if item != null {
+            return self.pathTakenApart(item, segs, t)
+        }
         if segs.count == 1 {
             let name = tree.textOf(segs[0])
             let at = tree.starts[segs[0]]
@@ -1412,6 +1378,13 @@ extend BodyCk {
             let tname = tree.textOf(segs[0])
             let tat = tree.starts[segs[0]]
             let found = ck.cx.lookupScoped(file, tname, selfAdt)
+            let pkg = if found == null then ck.cx.alias(file, tname) else -1
+            if pkg >= 0 {
+                if ck.cx.qualifiedItem(file, pkg, tree.textOf(segs[1])) == null and ck.cx.qualifiedWhy != "" {
+                    errorAt(segs[1], ck.cx.qualifiedWhy, ck.cx.qualifiedHelp)
+                }
+                return null
+            }
             if found == null or found.kind != ITEM_ADT {
                 error(tat, "cannot find the type `$tname`", tree.ends[segs[0]])
                 return null
@@ -1421,7 +1394,13 @@ extend BodyCk {
         if segs.count == 0 {
             return null
         }
-        notYet(tree.starts[segs[segs.count - 1]], "a path to a type in another module")
+        let last = segs.count - 1
+        let around = self.pathItem(segs.take(last))
+        if around != null and around.kind == ITEM_ADT {
+            self.pathSeen(segs.take(last))
+            return variantOf(t, around.id, self.namesOf(segs.take(last)), tree.starts[segs[0]], tree.textOf(segs[last]), tree.starts[segs[last]])
+        }
+        notYet(tree.starts[segs[last]], "a path to a type in another module")
         return null
     }
 
@@ -1444,9 +1423,9 @@ extend BodyCk {
         return [id, m.id]
     }
 
-    internal fun patternMismatch(t: Type, found: Int, at: Int) {
+    internal fun patternMismatch(t: Type, found: Int, at: Int, atEnd: Int = -1) {
         if t.kind != TypeKind.Error {
-            error(at, "this pattern is ${articled(show(adtType(found)))}, but the value matched is ${articled(show(t))}")
+            error(at, "this pattern is ${articled(show(adtType(found)))}, but the value matched is ${articled(show(t))}", atEnd)
         }
     }
 

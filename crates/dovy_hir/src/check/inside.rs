@@ -93,6 +93,15 @@ pub(super) fn follow(ck: &mut BodyCk) {
     let ret = ck.cx.hir.ret_parts.get(&ck.func).cloned().unwrap_or_default();
     let mut walk = Walk { ck, locals, around: Vec::new(), ret: ret.clone(), copies: HashMap::new() };
     let want = if walk.ck.ty(root) == def.ret { ret } else { Within::open() };
+    if walk.ck.gives_unwritten() {
+        let got = walk.infer(root).closed();
+        let ty = walk.ty(root);
+        let func = walk.ck.func;
+        if !super::unwritten::keep_result(walk.ck.cx, func, &got) && !fits(&walk.ck.cx.hir, ty, &got, &want) {
+            walk.mismatch(root, ty, &got, &want);
+        }
+        return;
+    }
     walk.visit(root, &want);
 }
 
@@ -146,6 +155,11 @@ impl Walk<'_, '_> {
             }
             ExprKind::Block { stmts, tail } => {
                 let made = tail.and_then(|t| self.built(stmts, t));
+                if let Some(l) = made.filter(|_| want.has_open())
+                    && let Some(got) = self.entries(stmts, l, ty, want)
+                {
+                    return self.settle(e, ty, got, want);
+                }
                 if let Some(l) = made.filter(|_| !want.open) {
                     self.locals.insert(l, want.without_own());
                 }
@@ -179,6 +193,46 @@ impl Walk<'_, '_> {
         let named = self.ck.body.locals[l.0 as usize].name.starts_with('<');
         let calls = stmts.iter().skip(1).all(|s| matches!(s, Stmt::Expr(_)));
         (first && named && calls).then_some(l)
+    }
+
+    /// What the map that the literal `stmts` makes in `l` has, where all of
+    /// it is not asked yet: what is common to its keys, and to its values.
+    fn entries(&mut self, stmts: &[Stmt], l: LocalId, ty: Ty, want: &Within) -> Option<Within> {
+        let hir = &self.ck.cx.hir;
+        let generics = &hir.adts[hir.adt_of(ty)?.0.0 as usize].generics;
+        let mut each: Vec<Vec<ExprId>> = vec![Vec::new(); generics.len()];
+        for s in &stmts[1..] {
+            let Stmt::Expr(call) = s else { return None };
+            let ExprKind::Call { func, receiver: Some(on), args, .. } = self.ck.kind(*call) else { return None };
+            if !matches!(self.ck.kind(*on), ExprKind::Local(o) if *o == l) {
+                return None;
+            }
+            for (i, a) in args {
+                let Ty::Param(p) = hir.funcs[func.0 as usize].params.get(*i)?.ty else { return None };
+                each[generics.iter().position(|g| *g == p)?].push(*a);
+            }
+        }
+        if let Stmt::Let { init: Some(init), .. } = &stmts[0] {
+            self.infer(*init);
+        }
+        self.locals.insert(l, Within::default());
+        let parts = each.iter().enumerate().map(|(i, all)| self.alike(all, &want.part(i))).collect();
+        Some(filled(&want.without_own(), &Within::of(None, parts)))
+    }
+
+    /// What is common to `items`, the elements of a literal, of which `ask`
+    /// is asked.
+    fn alike(&mut self, items: &[ExprId], ask: &Within) -> Within {
+        let gives: Vec<Within> = items.iter().map(|x| self.visit(*x, ask)).collect();
+        let Some(first) = items.first() else { return Within::open() };
+        let elem = self.ty(*first);
+        let all = gives.iter().fold(Within::open(), |a, g| a.common(g)).closed();
+        for (x, g) in items.iter().zip(&gives) {
+            if !fits(&self.ck.cx.hir, elem, g, &all) {
+                self.mismatch(*x, elem, g, &all);
+            }
+        }
+        all.without_own()
     }
 
     /// What `e` has, where `want` is asked: it is, or it is an error.
@@ -316,13 +370,14 @@ impl Walk<'_, '_> {
         match *s {
             Stmt::Let { local, init: Some(init) } => {
                 // A local function may call itself.
-                if let Some(w) = self.signature(init) {
+                let typed = self.ck.written.iter().any(|(l, _)| *l == local);
+                if let Some(w) = self.signature(init).filter(|_| !typed) {
                     self.locals.insert(local, w);
                 }
                 let written = self.locals.get(&local).cloned();
                 let written =
                     written.filter(|_| !matches!(self.ck.kind(init), ExprKind::Lambda { .. }) || made.is_none());
-                let known = self.ck.written.iter().any(|(l, _)| *l == local) || made == Some(local);
+                let known = typed || made == Some(local);
                 let want = written.filter(|_| known).unwrap_or_else(Within::open);
                 let got = self.visit(init, &want.without_own()).closed();
                 if known {
@@ -346,6 +401,7 @@ impl Walk<'_, '_> {
                     self.locals.insert(local, plain);
                     return;
                 }
+                self.ck.keep_unwritten(local, &got);
                 if let Some(c) = got.own.filter(|_| !mutable) {
                     self.holds(local, c);
                 }
@@ -359,6 +415,10 @@ impl Walk<'_, '_> {
                 let got = self.infer(init).closed();
                 self.locals.insert(local, got.without_own());
                 self.infer(close);
+            }
+            Stmt::Assign { target, value } if self.ck.is_unwritten_slot(target) => {
+                let got = self.infer(value).closed();
+                self.ck.keep_slot(&got);
             }
             Stmt::Assign { target, value } => {
                 self.changes_part(target);
@@ -548,19 +608,15 @@ impl Walk<'_, '_> {
                 if items.is_empty() {
                     return Within { own: None, parts: vec![Within::open()], open: false };
                 }
-                let ask = want.part(0);
-                let gives: Vec<Within> = items.iter().map(|x| self.visit(*x, &ask)).collect();
-                if !want.open {
+                if !want.has_open() {
+                    let ask = want.part(0);
+                    items.iter().for_each(|x| {
+                        self.visit(*x, &ask);
+                    });
                     return want.without_own();
                 }
-                let elem = self.ty(items[0]);
-                let all = gives.iter().fold(Within::open(), |a, g| a.common(g)).closed();
-                for (x, g) in items.iter().zip(&gives) {
-                    if !fits(&self.ck.cx.hir, elem, g, &all) {
-                        self.mismatch(*x, elem, g, &all);
-                    }
-                }
-                Within::of(None, vec![all.without_own()])
+                let all = self.alike(items, &want.part(0));
+                filled(&want.without_own(), &Within::of(None, vec![all]))
             }
             ExprKind::CallValue { callee, args } => {
                 let got = self.infer(*callee).closed();
@@ -693,7 +749,7 @@ impl Walk<'_, '_> {
         self.around.push((e, must.clone()));
         let got = self.visit(body, &must);
         self.around.pop();
-        parts.push(if must.open { got.closed() } else { must });
+        parts.push(if must.open { got.closed() } else { filled(&must, &got) });
         if ret == Some(Ty::Unit) {
             parts.pop();
         }

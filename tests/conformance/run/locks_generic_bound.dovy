@@ -1,0 +1,42 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Which method `x.strike()` runs on a type parameter depends on the type it
+// stands for (chapter 11.6): `High.over` holds its lock and calls `go` with a
+// `Low`, and `go` with a `High` runs where no lock is held. A generic class
+// is the same.
+trait Hit {
+    fun strike(): Int
+}
+
+shared class Low(var n: Int = 0) : Hit {
+    pub fun strike(): Int {
+        n += 1
+        return n
+    }
+}
+
+shared class High(var n: Int = 0) : Hit {
+    pub fun strike(): Int {
+        n += 10
+        return n
+    }
+
+    pub fun over(low: Low): Int {
+        n += 10
+        return n + go(low) + Box(low).go()
+    }
+}
+
+class Box<T: Hit>(x: T) {
+    pub fun go(): Int = x.strike()
+}
+
+fun go<T: Hit>(x: T): Int = x.strike()
+
+fun main() {
+    let high = High()
+    print(high.over(Low()))
+    print(go(high))
+    print(Box(high).go())
+}

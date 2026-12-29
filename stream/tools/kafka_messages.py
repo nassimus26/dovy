@@ -178,9 +178,9 @@ class Gen:
         if t.startswith("[]"):
             base = t[2:]
             item = self.struct_name(base) if self.is_struct(base) else self.prim(base)
-            L.append(f"{ind}let n{sfx} = if flex {{ r.uvarint() - 1 }} else {{ r.int32() }}")
+            L.append(f"{ind}let n{sfx} = r.arrayCount(flex)")
             L.append(f"{ind}var items{sfx} = List<{item}>()")
-            L.append(f"{ind}for i in 0..<(if n{sfx} > r.left {{ 0 }} else {{ n{sfx} }}) {{")
+            L.append(f"{ind}for i in 0..<n{sfx} {{")
             L.append(f"{ind}    items{sfx}.add({self.read_scalar(base)})")
             L.append(f"{ind}}}")
             if not nv.empty():
@@ -243,8 +243,7 @@ class Gen:
         L.append("        let count = r.uvarint()")
         L.append("        for i in 0..<count {")
         L.append("            let tag = r.uvarint()")
-        L.append("            let size = r.uvarint()")
-        L.append("            let end = r.at + size")
+        L.append("            let end = r.tagEnd(r.uvarint())")
         if tagged:
             L.append("            match tag {")
             for f in tagged:
@@ -261,10 +260,8 @@ class Gen:
                 L.append("                }")
             L.append("                else -> {}")
             L.append("            }")
-        L.append("            r.at = end")
-        L.append("            if r.at > r.body.count {")
-        L.append("                r.bad = true")
-        L.append("                r.at = r.body.count")
+        L.append("            if not r.tagDone(end) {")
+        L.append("                break")
         L.append("            }")
         L.append("        }")
         L.append("    }")

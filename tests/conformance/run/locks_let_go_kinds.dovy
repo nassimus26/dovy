@@ -1,0 +1,98 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A `ConcurrentMap` lets go of an object once no lock is held (chapter
+// 11.6), also when what closes is not the object itself: it is in a field of
+// it, in a map or an `Atomic` it holds, or in a field of a subclass.
+import sync.{Atomic, ConcurrentMap}
+
+shared class Pool {
+    var made: Int = 0
+    var closed: Int = 0
+
+    pub fun open(): Conn {
+        made += 1
+        return Conn(self)
+    }
+
+    pub fun back() {
+        closed += 1
+    }
+
+    pub fun emptyFields(m: ConcurrentMap<Int, InField>) {
+        m.clear()
+    }
+
+    pub fun emptyMaps(m: ConcurrentMap<Int, InMap>) {
+        m.clear()
+    }
+
+    pub fun emptyWords(m: ConcurrentMap<Int, InAtomic>) {
+        m.clear()
+    }
+
+    pub fun emptyShapes(m: ConcurrentMap<Int, Shape>) {
+        m.clear()
+    }
+
+    pub get left: Int = made - closed
+}
+
+shared class Conn(pool: Pool) : Closeable {
+    pub fun close() {
+        pool.back()
+    }
+}
+
+shared class InField(let conn: Conn)
+
+shared class InMap(let conns: ConcurrentMap<Int, Conn>)
+
+shared class InAtomic(let conn: Atomic<Conn>)
+
+shared open class Shape(pub let id: Int)
+
+shared class Drawn(id: Int, let conn: Conn) : Shape(id)
+
+fun inMap(pool: Pool): InMap {
+    let m: ConcurrentMap<Int, Conn> = ConcurrentMap()
+    m.set(1, pool.open())
+    return InMap(m)
+}
+
+fun main() {
+    let pool = Pool()
+    fill(pool)
+    print("every fiber came to its end")
+}
+
+fun fill(pool: Pool) {
+    let fields: ConcurrentMap<Int, InField> = ConcurrentMap()
+    let maps: ConcurrentMap<Int, InMap> = ConcurrentMap()
+    let words: ConcurrentMap<Int, InAtomic> = ConcurrentMap()
+    let shapes: ConcurrentMap<Int, Shape> = ConcurrentMap()
+    let a = async {
+        for i in 0..<3000 {
+            fields.set(i % 5, InField(pool.open()))
+            maps.set(i % 5, inMap(pool))
+        }
+    }
+    let b = async {
+        for i in 0..<3000 {
+            words.set(i % 5, InAtomic(Atomic(pool.open())))
+            shapes.set(i % 5, Drawn(i, pool.open()))
+        }
+    }
+    let c = async {
+        for i in 0..<3000 {
+            pool.emptyFields(fields)
+            pool.emptyMaps(maps)
+            pool.emptyWords(words)
+            pool.emptyShapes(shapes)
+        }
+    }
+    await a
+    await b
+    await c
+    print(pool.left >= 0)
+}

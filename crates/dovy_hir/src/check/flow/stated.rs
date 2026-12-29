@@ -95,6 +95,14 @@ pub(super) fn keeps_count(ck: &BodyCk, func: FuncId) -> bool {
         && matches!(member, "map" | "indexed" | "reversed" | "sorted" | "sortedDescending" | "sortedWith" | "sortedBy")
 }
 
+/// Whether the member `func` of a list gives a list of some of its elements.
+pub(super) fn keeps_some(ck: &BodyCk, func: FuncId) -> bool {
+    let def = &ck.cx.hir.funcs[func.0 as usize];
+    let member = def.name.rsplit('.').next().unwrap_or(&def.name);
+    def.span.file == ck.cx.hir.prelude_file
+        && matches!(member, "filter" | "filterNot" | "take" | "drop" | "takeWhile" | "dropWhile")
+}
+
 /// Whether `func` is `min`, `max` or `clamp` of the prelude.
 pub(super) fn is_bound(ck: &BodyCk, func: FuncId) -> bool {
     let def = &ck.cx.hir.funcs[func.0 as usize];

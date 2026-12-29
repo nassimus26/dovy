@@ -12,7 +12,8 @@
 // incremental answer lists only the partitions with records, an error,
 // or one of those three changed. Sessions live in the broker's memory: a
 // lost one is answered FETCH_SESSION_ID_NOT_FOUND, and the client starts
-// a new one, as with Kafka.
+// a new one, as with Kafka. A session belongs to the user who opened it: to
+// anyone else it does not exist.
 
 internal const ERR_FETCH_SESSION_ID_NOT_FOUND: Int = 70
 internal const ERR_INVALID_FETCH_SESSION_EPOCH: Int = 71
@@ -30,16 +31,21 @@ internal value SessionPart(
     internal logStart: Int = -1,
 )
 
-internal value FetchSession(internal id: Int, internal epoch: Int, internal parts: List<SessionPart>, internal used: Int)
+internal value FetchSession(internal id: Int, internal epoch: Int, internal parts: List<SessionPart>, internal used: Int, internal owner: String)
 
 internal shared class FetchSessions() {
     var all: Map<Int, FetchSession> = Map()
     var next = 1
 
-    internal fun get(id: Int): FetchSession? = all[id]
+    // `owner`'s session `id`.
+    internal fun get(id: Int, owner: String): FetchSession? {
+        let s = all[id] ?? return null
+        return if s.owner == owner { s } else { null }
+    }
 
-    // A new session with no partitions yet, under an id not in use.
-    internal fun open(now: Int): FetchSession {
+    // A new session of `owner` with no partitions yet, under an id not in
+    // use.
+    internal fun open(now: Int, owner: String): FetchSession {
         if all.count >= MAX_FETCH_SESSIONS {
             var oldest = -1
             var when = 0
@@ -54,7 +60,7 @@ internal shared class FetchSessions() {
         while next == 0 or all.containsKey(next) {
             next = if next >= 2147483647 { 1 } else { next + 1 }
         }
-        let s = FetchSession(next, 1, [], now)
+        let s = FetchSession(next, 1, [], now, owner)
         all[next] = s
         next = if next >= 2147483647 { 1 } else { next + 1 }
         return s
@@ -64,8 +70,10 @@ internal shared class FetchSessions() {
         all[s.id] = s
     }
 
-    internal fun close(id: Int) {
-        all.remove(id)
+    internal fun close(id: Int, owner: String) {
+        if all[id]?.owner == owner {
+            all.remove(id)
+        }
     }
 }
 
@@ -90,7 +98,7 @@ internal fun fetch(b: Broker, h: Header, r: Reader): Bytes {
     var wanted = asked
     if v >= 7 {
         if req.sessionId != 0 and req.sessionEpoch > 0 {
-            let s = b.sessions.get(req.sessionId)
+            let s = b.sessions.get(req.sessionId, h.principal)
             if s == null {
                 return fetchError(v, ERR_FETCH_SESSION_ID_NOT_FOUND)
             }
@@ -130,10 +138,10 @@ internal fun fetch(b: Broker, h: Header, r: Reader): Bytes {
             wanted = parts.map { it.part }
         } else {
             if req.sessionId != 0 {
-                b.sessions.close(req.sessionId)
+                b.sessions.close(req.sessionId, h.principal)
             }
             if req.sessionEpoch == 0 {
-                let fresh = b.sessions.open(now)
+                let fresh = b.sessions.open(now, h.principal)
                 session = fresh.copy(parts = asked.map { SessionPart(it) })
             }
         }

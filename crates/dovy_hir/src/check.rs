@@ -11,6 +11,7 @@ mod compiles;
 mod contract;
 mod dynamic;
 mod each;
+mod given;
 mod guard;
 mod guard_count;
 pub use dynamic::{PythonUsed, request_python_used, take_python_used};
@@ -23,6 +24,7 @@ mod lanes;
 mod late;
 mod named;
 pub(crate) mod opaque;
+mod paths;
 mod pattern;
 pub(crate) mod prove;
 mod reflect;
@@ -36,6 +38,7 @@ mod tuple;
 pub(crate) mod typetest;
 mod unmet;
 mod unsafe_code;
+mod unwritten;
 
 pub(crate) use enforce::Constrained;
 use infer::Infer;
@@ -255,6 +258,7 @@ fn check_body(cx: &mut Cx, id: FuncId) {
     // This body's diagnostics, apart from those of bodies it makes check.
     let outer_diags = std::mem::take(&mut cx.diags);
     let made = cx.incr.made.len();
+    let (made_warnings, warned) = (cx.incr.made_warnings.len(), cx.hir.warnings.len());
     cx.incr.reading.push(Vec::new());
     // An expansion is checked with its template's type parameters bound
     // to its type arguments (chapter 13.5).
@@ -265,7 +269,9 @@ fn check_body(cx: &mut Cx, id: FuncId) {
     let scope = std::mem::replace(&mut cx.scope, generics);
     let bindings = std::mem::replace(&mut cx.reflect.bindings, bindings);
     let dyn_before = cx.pending_dyn.len();
+    let outer_used = cx.pkgs.used.take();
     let body = BodyCk::run(cx, id);
+    let used = cx.pkgs.used.replace(outer_used);
     let dyn_uses = cx.pending_dyn[dyn_before.min(cx.pending_dyn.len())..].to_vec();
     cx.scope = scope;
     cx.reflect.bindings = bindings;
@@ -280,6 +286,13 @@ fn check_body(cx: &mut Cx, id: FuncId) {
         }
     }
     cx.incr.made.extend(diags.iter().cloned());
+    let mut warnings = cx.hir.warnings.get(warned..).unwrap_or_default().to_vec();
+    for d in &cx.incr.made_warnings[made_warnings..] {
+        if let Some(at) = warnings.iter().position(|x| x == d) {
+            warnings.remove(at);
+        }
+    }
+    cx.incr.made_warnings.extend(warnings.iter().cloned());
     cx.incr.stats.checked += 1;
     cx.ret_state[i] = RetState::Known;
     cx.checked[i] = Progress::Done;
@@ -322,9 +335,12 @@ fn check_body(cx: &mut Cx, id: FuncId) {
                 if cx.lambda_classes.contains(&adt));
         let dyn_inside = dyn_uses.iter().all(|u| u.1 == file && extent.contains_range(u.2));
         let kept = if of_prelude {
-            diags.is_empty() && dyn_uses.is_empty()
+            diags.is_empty() && warnings.is_empty() && dyn_uses.is_empty()
         } else {
-            !synthetic && dyn_inside && incremental::self_contained(&body, &diags, file, extent)
+            !synthetic
+                && dyn_inside
+                && incremental::self_contained(&body, &diags, file, extent)
+                && warnings.iter().all(|d| d.file == file && extent.contains_range(d.range))
         };
         if settled && !expands && kept {
             let cached = incremental::Cached {
@@ -337,10 +353,18 @@ fn check_body(cx: &mut Cx, id: FuncId) {
                 words: words.iter().map(|g| (*g, cx.hir.inferred.get(g).cloned())).collect(),
                 left: cx.callers.get(&id).cloned(),
                 diags,
+                warnings,
                 reads: reads.iter().map(|g| (*g, exports(cx, *g))).collect(),
                 // A default value is checked against its function's
                 // header, which its own text does not name.
                 dyn_uses: dyn_uses.clone(),
+                imports: used
+                    .iter()
+                    .map(|&(file, k)| {
+                        let import = &cx.pkgs.imports[file][k];
+                        (file, import.kind, import.name.clone(), import.bind.clone())
+                    })
+                    .collect(),
                 // Every part of its own name: a default value
                 // (`Cell.wrap.label$default`) reads its function's header.
                 idents: {
@@ -352,6 +376,7 @@ fn check_body(cx: &mut Cx, id: FuncId) {
             cx.incr.produced.insert(id, cached);
         }
     }
+    cx.pkgs.used_in_bodies.get_mut().extend(used);
     cx.hir.funcs[i].body = Some(body);
 }
 
@@ -369,16 +394,16 @@ fn inferring(cx: &Cx, id: FuncId) -> bool {
 
 /// What other bodies may learn from checking `f`: its result type, and for
 /// a constructor the types of its type's fields.
-fn exports(cx: &Cx, f: FuncId) -> Vec<Ty> {
+fn exports(cx: &Cx, f: FuncId) -> Vec<(Ty, Within)> {
     let def = &cx.hir.funcs[f.0 as usize];
-    let mut out = vec![def.ret];
+    let mut out = vec![(def.ret, cx.hir.ret_parts.get(&f).cloned().unwrap_or_default())];
     if let FuncKind::Ctor { adt } = def.kind {
-        out.extend(cx.hir.adts[adt.0 as usize].fields.iter().map(|x| x.ty));
+        out.extend(cx.hir.adts[adt.0 as usize].fields.iter().map(|x| (x.ty, x.parts.clone())));
     }
     // A body edit can make a generic function reflective (21.3), and its
     // callers then expand it rather than call it.
     if cx.reflect.is_template(f) {
-        out.push(Ty::Error);
+        out.push((Ty::Error, Within::default()));
     }
     out
 }
@@ -464,20 +489,42 @@ fn reuse_body(cx: &mut Cx, id: FuncId) -> bool {
         u.2 = incremental::move_range(u.2, delta);
     }
     cx.pending_dyn.extend(c.dyn_uses.iter().copied());
+    for (file, kind, name, bind) in &c.imports {
+        let at = cx
+            .pkgs
+            .imports
+            .get(*file)
+            .and_then(|all| all.iter().position(|i| i.kind == *kind && i.name == *name && i.bind == *bind));
+        cx.pkgs.used_in_bodies.get_mut().extend(at.map(|k| (*file, k)));
+    }
     c.start = extent.start();
-    cx.hir.funcs[i].ret = c.exports[0];
+    let (ret, inside) = c.exports[0].clone();
+    cx.hir.funcs[i].ret = ret;
+    if !inside.is_none() {
+        cx.hir.parts = true;
+        cx.hir.ret_parts.insert(id, inside);
+    }
     match &c.word {
         Some(f) => cx.hir.inferred.insert(id, f.clone()),
         None => cx.hir.inferred.remove(&id),
     };
     if let FuncKind::Ctor { adt } = cx.hir.funcs[i].kind {
-        for (f, t) in cx.hir.adts[adt.0 as usize].fields.iter_mut().zip(&c.exports[1..]) {
-            f.ty = *t;
+        let fields = cx.hir.adts[adt.0 as usize].fields.len();
+        for (i, (ty, inside)) in c.exports[1..].iter().enumerate().take(fields) {
+            cx.hir.adts[adt.0 as usize].fields[i].ty = *ty;
+            unwritten::set_field(cx, adt, i, inside.clone());
         }
     }
     cx.hir.funcs[i].body = Some(c.body.clone());
     cx.diags.extend(c.diags.iter().cloned());
     cx.incr.made.extend(c.diags.iter().cloned());
+    for d in &mut c.warnings {
+        d.range = incremental::move_range(d.range, delta);
+        if !cx.hir.warnings.contains(d) {
+            cx.hir.warnings.push(d.clone());
+        }
+    }
+    cx.incr.made_warnings.extend(c.warnings.iter().cloned());
     cx.incr.stats.reused += 1;
     cx.incr.reused.insert(id);
     cx.incr.produced.insert(id, c);
@@ -676,6 +723,9 @@ struct BodyCk<'a> {
     /// parameters of lambdas, those of the results of local functions, and
     /// what `inside.rs` finds that a value meets (32.2).
     written: Vec<(LocalId, Within)>,
+    /// The variables of a constructor that become fields without a written
+    /// type, each with its field.
+    unwritten: Vec<(LocalId, AdtId, usize)>,
     gives_written: std::collections::HashMap<ExprId, Within>,
     known_of: std::collections::HashMap<ExprId, u32>,
     /// The conditions of the type arguments written at a call,
@@ -774,6 +824,9 @@ struct BodyCk<'a> {
     /// While a call's arguments are matched: for each parameter, whether
     /// it is `lazy` and whether it is variadic.
     arg_modes: Vec<(bool, bool)>,
+    /// The arguments that the last `match_args` left as they are, with the
+    /// types they are for, which nothing in the call told yet.
+    late_args: Vec<(ExprId, Ty)>,
     /// While a call's arguments are matched: how many of the last
     /// parameters, before a wrapped function's site, are those a
     /// component takes without declaring them (30.2).
@@ -866,6 +919,7 @@ impl<'a> BodyCk<'a> {
             pledged: std::collections::HashSet::new(),
             met: Vec::new(),
             written: Vec::new(),
+            unwritten: Vec::new(),
             gives_written: Default::default(),
             known_of: Default::default(),
             targs_written: Default::default(),
@@ -894,6 +948,7 @@ impl<'a> BodyCk<'a> {
             for_name: None,
             c_varargs: false,
             arg_modes: Vec::new(),
+            late_args: Vec::new(),
             call_sites: 0,
             decl: None,
             site_counts: None,
@@ -1010,6 +1065,7 @@ impl<'a> BodyCk<'a> {
                     ty
                 };
                 ck.cx.hir.funcs[func.0 as usize].ret = ty;
+                unwritten::keep_as(ck.cx, func, init);
                 if ty != Ty::Error && !ck.cx.hir.shareable(ty) {
                     let name = ck.cx.hir.funcs[func.0 as usize].name.clone();
                     let shown = ck.show(ty);
@@ -1870,6 +1926,10 @@ impl<'a> BodyCk<'a> {
                     | MAP_ENTRY
                     | BIN_EXPR
                     | FIELD
+                    | PARAM
+                    | BODY_FIELD
+                    | LET_DECL
+                    | CONST_DECL
             )
         });
         in_expr
@@ -2399,6 +2459,7 @@ impl<'a> BodyCk<'a> {
 
     fn field_ty(&mut self, adt: AdtId, index: usize) -> Ty {
         note_fields(self.cx, adt);
+        unwritten::note_early(self.cx, self.func, adt, index);
         let ty = self.cx.hir.adts[adt.0 as usize].fields[index].ty;
         let def = &self.cx.hir.adts[adt.0 as usize];
         if ty == Ty::Error
@@ -2410,6 +2471,9 @@ impl<'a> BodyCk<'a> {
             let s: Vec<(ParamId, Ty)> = self.cx.hir.adts[padt.0 as usize].generics.iter().copied().zip(pargs).collect();
             let t = self.cx.hir.subst(raw, &s);
             self.cx.hir.adts[adt.0 as usize].fields[index].ty = t;
+            if let Some(parent) = self.cx.hir.adts[adt.0 as usize].parent {
+                unwritten::inherit_field(self.cx, adt, parent, index);
+            }
             return t;
         }
         if ty == Ty::Error {
@@ -2447,8 +2511,9 @@ impl<'a> BodyCk<'a> {
     }
 
     fn coerce(&mut self, e: ExprId, want: Ty) {
-        let got = self.ty(e);
         let target = self.strip(want);
+        self.never_returns(e, target);
+        let got = self.ty(e);
         // A `shared` or marked function where a plain one is expected; a
         // named function, which captures nothing, where a `shared` one is,
         // and any lambda where a marked one is: the pass over the call graph
@@ -2564,6 +2629,21 @@ impl<'a> BodyCk<'a> {
                 Some(h) => self.error_help(range, format!("expected `{w}`, found `{g}`"), h),
                 None => self.error(range, format!("expected `{w}`, found `{g}`")),
             }
+        }
+    }
+
+    /// A lambda or a named function that never returns gives a value of any
+    /// type: `e` gets the result of the function type `target`.
+    fn never_returns(&mut self, e: ExprId, target: Ty) {
+        let got = self.ty(e);
+        if let (Some((ps, Ty::Never)), Some((want, ret))) = (self.cx.hir.fn_of(got), self.cx.hir.fn_of(target))
+            && ps == want
+            && ret != Ty::Never
+            && matches!(self.kind(e), ExprKind::Lambda { .. })
+        {
+            let (ps, marks) = (ps.to_vec(), self.cx.hir.fn_marks(got));
+            let plain = self.cx.hir.fn_(ps, ret);
+            self.body.exprs[e.0 as usize].ty = self.cx.hir.fn_with_marks(plain, marks);
         }
     }
 
@@ -2845,6 +2925,9 @@ impl<'a> BodyCk<'a> {
                         let whole = self.cx.hir.adts[adt.0 as usize].fields[next_field].whole();
                         if typed && !whole.is_none() {
                             self.written.push((l, whole));
+                        }
+                        if !typed {
+                            self.unwritten.push((l, adt, next_field));
                         }
                         if let Some(c) = self.cx.hir.adts[adt.0 as usize].fields[next_field].cond {
                             self.meets(l, c);
@@ -3162,6 +3245,12 @@ impl<'a> BodyCk<'a> {
         }
         let init = self.alloc(ExprKind::ListLit(Vec::new()), slot, range);
         let l = self.add_local(format!("{name}$lazy"), slot, true, false);
+        // Empty until the first read, it is a list of whatever is kept there.
+        let whole = self.cx.hir.adts[adt.0 as usize].fields[index].whole();
+        if !whole.is_none() {
+            unwritten::set_field(self.cx, adt, index, whole.clone());
+            self.written.push((l, whole));
+        }
         (l, init)
     }
 
@@ -4932,24 +5021,8 @@ impl<'a> BodyCk<'a> {
         let range = node.text_range();
         let h = expect.hint()?;
         let h = self.cx.hir.inner(h).unwrap_or(h);
-        let (a, args) = self.cx.hir.adt_of(h)?;
-        let args = args.to_vec();
-        let hir = &self.cx.hir;
-        if [hir.list, hir.array, hir.map].contains(&Some(a)) {
-            return None;
-        }
-        let Some(Member::Static(f)) = self.cx.members[a.0 as usize].get("of").copied() else { return None };
-        let def = &self.cx.hir.funcs[f.0 as usize];
-        let adt_generics = self.cx.hir.adts[a.0 as usize].generics.clone();
-        if def.params.is_empty()
-            || def.params[1..].iter().any(|p| p.default.is_none())
-            || def.generics.iter().any(|g| !adt_generics.contains(g))
-        {
-            return None;
-        }
-        let (first, nparams) = (def.params[0].ty, def.params.len());
-        let subst = self.cx.hir.adt_subst(h);
-        let want = self.cx.hir.subst(first, &subst);
+        let args = self.cx.hir.adt_of(h)?.1.to_vec();
+        let (f, want, nparams) = self.builds(h)?;
         let lit = if map && let Some(lit) = self.entries_lit(node, want) {
             lit
         } else {
@@ -6379,7 +6452,7 @@ impl<'a> BodyCk<'a> {
                     return self.error_expr(range);
                 }
                 if let Some(e) = self.c_callback(f, expect, range) {
-                    if self.has_clause(f, false) {
+                    if self.has_clause(f, false) && !self.cx.hir.gates.contains_key(&f) {
                         self.error_help(
                             range,
                             format!("`{name}` has a `requires`, which nothing checks when C calls it"),
@@ -7881,7 +7954,19 @@ impl<'a> BodyCk<'a> {
                             let callee = self.expr(callee, Expect::Infer);
                             return self.call_value(callee, &args, range);
                         }
-                        if ty != Ty::Error {
+                        if self.cx.hir.fn_of(inner).is_some() {
+                            // Checked against null before, it is a function.
+                            let read = self.expr(callee, Expect::Infer);
+                            if self.cx.hir.fn_of(self.ty(read)).is_some() {
+                                return self.call_value(read, &args, range);
+                            }
+                            let help = if self.body.locals[l.0 as usize].mutable {
+                                "copy it to a `let` and check that against null".to_string()
+                            } else {
+                                format!("check it first, as in `if {name} != null`")
+                            };
+                            self.error_help(name_range, format!("`{name}` may be null, so it cannot be called"), help);
+                        } else if ty != Ty::Error {
                             self.error(name_range, format!("`{name}` is not a function"));
                         }
                         self.extra_arg = None;
@@ -8974,8 +9059,8 @@ impl<'a> BodyCk<'a> {
         }
         let Some(v) = self.cx.member_vis[adt.0 as usize].get(name).copied() else { return };
         let adt = owner;
-        if v == Vis::Protected
-            && let Some(me) = self.self_adt
+        if let Some(me) = self.self_adt
+            && (v == Vis::Protected || v == Vis::Private && crate::tx::runs_transaction(self.cx, me, self.func))
         {
             let me = self.cx.hir.self_ty(me);
             if self.cx.hir.ancestor(me, owner).is_some() {
@@ -9215,6 +9300,7 @@ impl<'a> BodyCk<'a> {
             .count();
         self.calling = Some((func, receiver));
         let written = self.match_args(&fname, &params, args, range, &mut inf, &inout);
+        let late = std::mem::take(&mut self.late_args);
         self.calling = None;
         self.arg_modes.clear();
         self.c_varargs = false;
@@ -9249,6 +9335,9 @@ impl<'a> BodyCk<'a> {
                 format!("give it: `{fname}<Type>(...)`, or write the type of the result"),
             );
             return self.error_expr(range);
+        }
+        for (e, t) in late {
+            self.coerce_known(e, t, &inf);
         }
         let ty = inf.apply(&mut self.cx.hir, ret);
         let targs = inf.solution();
@@ -9764,6 +9853,8 @@ impl<'a> BodyCk<'a> {
         // lists, and where in `written` the list goes.
         let mut spread: Vec<(ExprId, bool)> = Vec::new();
         let mut spread_at = None;
+        // The arguments given before the type they are for was known.
+        let mut late: Vec<(ExprId, Ty)> = Vec::new();
         let mut list: Vec<(Option<ast::Name>, SyntaxNode, SyntaxNode, bool)> = Vec::new();
         // The collections whose elements are passed `inout`, by text.
         let mut elements: Vec<String> = Vec::new();
@@ -9856,10 +9947,7 @@ impl<'a> BodyCk<'a> {
                         let e = if inf.open(&self.cx.hir, want) {
                             let e = self.expr(&expr, Expect::Infer);
                             inf.unify(&self.cx.hir, want, self.ty(e));
-                            let want = inf.apply(&mut self.cx.hir, want);
-                            if !inf.open(&self.cx.hir, want) {
-                                self.coerce(e, want);
-                            }
+                            late.extend(self.coerce_known(e, want, inf));
                             e
                         } else {
                             self.expr(&expr, Expect::Ty(want))
@@ -9969,10 +10057,7 @@ impl<'a> BodyCk<'a> {
             let e = if inf.open(&self.cx.hir, pt) {
                 let e = self.expr(&expr, Expect::Infer);
                 inf.unify(&self.cx.hir, pt, self.ty(e));
-                let pt = inf.apply(&mut self.cx.hir, pt);
-                if !inf.open(&self.cx.hir, pt) {
-                    self.coerce(e, pt);
-                }
+                late.extend(self.coerce_known(e, pt, inf));
                 e
             } else {
                 if expr.kind() == LAMBDA
@@ -10007,10 +10092,7 @@ impl<'a> BodyCk<'a> {
             };
             self.open_inf = None;
             inf.unify(&self.cx.hir, pt, self.ty(e));
-            let pt = inf.apply(&mut self.cx.hir, pt);
-            if !inf.open(&self.cx.hir, pt) {
-                self.coerce(e, pt);
-            }
+            late.extend(self.coerce_known(e, pt, inf));
             if given[index].is_some() {
                 self.error(a.text_range(), format!("`{}` is given twice", params[index].0));
                 ok = false;
@@ -10019,6 +10101,8 @@ impl<'a> BodyCk<'a> {
             given[index] = Some(e);
             written.push((index, e));
         }
+        // What came after them may have told their types.
+        let left = late.into_iter().filter_map(|(e, t)| self.coerce_known(e, t, inf)).collect();
         if let Some(v) = variadic {
             if given[v].is_some() && !spread.is_empty() {
                 self.error(range, format!("`{}` is given both by name and by position", params[v].0));
@@ -10037,7 +10121,19 @@ impl<'a> BodyCk<'a> {
             self.error(range, format!("missing argument{s} {list} for `{fname}`"));
             ok = false;
         }
+        self.late_args = left;
         ok.then_some(written)
+    }
+
+    /// Makes the argument `e` a `want`, unless nothing in the call tells yet
+    /// which type that is: gives both back then, for later.
+    fn coerce_known(&mut self, e: ExprId, want: Ty, inf: &Infer) -> Option<(ExprId, Ty)> {
+        let ty = inf.apply(&mut self.cx.hir, want);
+        if inf.open(&self.cx.hir, ty) {
+            return Some((e, want));
+        }
+        self.give_type(e, ty);
+        None
     }
 
     /// The argument of a `lazy` parameter of type `pt`, `Lazy<T>`: the

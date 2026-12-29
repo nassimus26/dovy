@@ -78,7 +78,9 @@ fun writtenSignature(tree: Tree, node: Int, inferred: String): WrittenSignature 
     if clause >= 0 {
         for p in tree.nodes(clause) {
             let nameAt = tree.child(p, Kind.NAME)
-            if tree.kinds[p] == Kind.WHERE_PRED and nameAt >= 0 and names.contains(tree.textOf(nameAt)) {
+            if tree.kinds[p] == Kind.WHERE_PRED and nameAt >= 0 and names.contains(
+                tree.textOf(nameAt),
+            ) {
                 bounds.add(tree.textOf(p).trim())
             }
         }
@@ -267,11 +269,22 @@ extend Collector {
     fun transaction(id: Int, name: String, f: Int): String {
         let def = program.adts[id]
         var db = ""
-        for field in def.fields {
+        // One that a superclass keeps to itself comes last: its methods run
+        // on it, but the class would not know it.
+        var hidden = ""
+        let restricted = memberVis[id] ?? [:]
+        for (i, field) in def.fields.indexed() {
             let shown = program.types.show(field.ty, program.names())
-            if db == "" and (shown == "Database" or shown.endsWith(".Database")) {
-                db = field.name
+            if shown == "Database" or shown.endsWith(".Database") {
+                if i < def.inherited and restricted[field.name] == Vis.Private {
+                    hidden = if hidden == "" then field.name else hidden
+                } else if db == "" {
+                    db = field.name
+                }
             }
+        }
+        if db == "" {
+            db = hidden
         }
         if db == "" {
             return "`${def.name}` has no `sql.Database` field to run the transaction on"
@@ -363,6 +376,13 @@ extend Collector {
         let made = self.addMember(id, spot.file, name, text, false)
         if made >= 0 {
             program.carried.add((made, f))
+            // What its callers meet and are given (32.6): a broken
+            // `requires` is found before the transaction begins, and a
+            // broken `ensures` in the body, where it undoes it.
+            let clauses = program.contracts[f]
+            if clauses != null {
+                program.contracts[made] = clauses
+            }
             standIn(id, name, f, made)
             // The method made is at the name of the one it runs.
             let n = spot.tree.child(spot.node, Kind.NAME)

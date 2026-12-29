@@ -1,0 +1,61 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `readOnly` holds for a method and for those it calls, except the ones that
+// stand apart, `RequiresNew` and `NotSupported` (24.6). The answer is the
+// same whether the `readOnly` method has a transaction or none.
+import sql.{Database, MemoryDriver}
+
+class Reports(db: Database) {
+    fun write(who: String): Result<Unit> {
+        db.execute("insert into t (v) values ('$who')")?
+        return Ok(())
+    }
+
+    @Transactional(propagation = Propagation.RequiresNew)
+    pub fun audit(): Result<Unit> = write("audit")
+
+    @Transactional(propagation = Propagation.NotSupported)
+    pub fun note(): Result<Unit> = write("note")
+
+    @Transactional(propagation = Propagation.RequiresNew, readOnly = true)
+    pub fun look(): Result<Unit> = write("look")
+
+    @Transactional
+    pub fun join(): Result<Unit> = write("join")
+
+    @Transactional(propagation = Propagation.Nested)
+    pub fun nest(): Result<Unit> = write("nest")
+
+    fun each(): Result<Unit> {
+        print("  RequiresNew: ${audit()}")
+        print("  NotSupported: ${note()}")
+        print("  RequiresNew, readOnly: ${look()}")
+        print("  Required: ${join()}")
+        print("  Nested: ${nest()}")
+        // The method itself reads only, also after those that wrote.
+        print("  itself: ${write("itself")}")
+        return Ok(())
+    }
+
+    @Transactional(readOnly = true)
+    pub fun inside(): Result<Unit> = each()
+
+    @Transactional(propagation = Propagation.Supports, readOnly = true)
+    pub fun without(): Result<Unit> = each()
+}
+
+fun main() {
+    let db = Database(MemoryDriver())
+    _ = db.execute("create table t (v text)")
+    let reports = Reports(db)
+    print("in a transaction")
+    _ = reports.inside()
+    print("without one")
+    _ = reports.without()
+    print("after: ${reports.join()}")
+    match db.query("select v from t") {
+        Ok(r)  -> print(r.rows.map { it[0].show() })
+        Err(e) -> print(e.detail)
+    }
+}

@@ -28,7 +28,7 @@ The broker answers these APIs, in the versions listed (`ApiVersions` tells clien
 | `CreateAcls`, `DescribeAcls`, `DeleteAcls` | 1 to 3 each | Literal and prefixed ACLs on topics, groups, the cluster and transactional ids, enforced as Kafka's StandardAuthorizer does ([Operations](operations.md)) |
 | `DescribeUserScramCredentials`, `AlterUserScramCredentials` | 0, 0 | SCRAM-SHA-256 and SCRAM-SHA-512 credentials kept per user, the ones SASL checks |
 | `SaslHandshake`, `SaslAuthenticate` | 0 to 1, 0 to 2 | SASL authentication with `--sasl`: SCRAM-SHA-256, SCRAM-SHA-512 and PLAIN; version 0 of the handshake with bare frames for older clients ([Operations](operations.md#security-works-today)) |
-| `DescribeCluster` | 0 to 1 | The brokers, the cluster id and the controller (the metadata group's leader) |
+| `DescribeCluster` | 0 to 1 | The brokers, the cluster id and the controller (the metadata group's leader), to every client that has signed in |
 | `ListTransactions`, `DescribeTransactions` | 0 to 2, 0 | What `kafka-transactions.sh list` and `describe` show: filters by state, producer id, duration and transactional id pattern; only the coordinator lists, so each transaction is listed once |
 | `DescribeProducers` | 0 | The producers that wrote to a partition, their epoch, last sequence and open transaction's first offset (`kafka-transactions.sh describe-producers`, `find-hanging`) |
 

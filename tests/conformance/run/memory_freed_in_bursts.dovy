@@ -1,0 +1,72 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Blocks that one worker frees in large bursts, while it goes on making and
+// freeing as many of the same size, are reused by the worker that makes
+// them: the pages taken stay bounded however many bursts come (10.4).
+
+import memory
+import sync.Atomic
+
+shared class Record(pub let a: Int, pub let b: Int)
+
+shared class Hand() {
+    var items: List<Record> = []
+
+    pub fun give(all: List<Record>) {
+        items = all
+    }
+
+    pub fun clear() {
+        items = []
+    }
+}
+
+lazy let turn: Atomic<Int> = Atomic(0)
+lazy let hand: Hand = Hand()
+
+fun make(n: Int): List<Record> {
+    var out: List<Record> = []
+    out.reserve(n)
+    for i in 0..<n {
+        out.add(Record(i, i))
+    }
+    return out
+}
+
+fun serve(requests: Int): Int {
+    var total = 0
+    for r in 0..<requests {
+        total += make(50)[r % 50].a
+    }
+    return total
+}
+
+fun waitFor(value: Int) {
+    while turn.load() != value {
+        checkCancelled()
+    }
+}
+
+fun main() {
+    let rounds = 40
+    let consumer = async {
+        for r in 0..<rounds {
+            waitFor(2 * r + 1)
+            hand.clear()
+            _ = serve(500)
+            turn.store(2 * r + 2)
+        }
+    }
+    for r in 0..<rounds {
+        waitFor(2 * r)
+        hand.give(make(300000))
+        turn.store(2 * r + 1)
+    }
+    await consumer
+    let mb = memory.stats().chunkBytes / 1048576
+    // One list is 10 to 14 MB; the forty that went through are 370 to 550.
+    print(
+        if mb <= 64 { "small-block pages stayed bounded" } else { "small-block pages grew to $mb MB" },
+    )
+}

@@ -12,10 +12,13 @@
 //! - [`Function::ret_refs`]: the references a result gives its caller;
 //! - [`Function::local_refs`]: which scalar locals hold counted references.
 //!
-//! There are two parts. The *contract check* makes sure every function is
+//! There are three parts. The *contract check* makes sure every function is
 //! well formed for any backend: places inside their locals, operands of
 //! the type their operation reads, calls that match their callee, branch
 //! targets that exist, results where results are declared.
+//!
+//! The second part finds a read of a local that nothing has set
+//! ([`crate::unset`]).
 //!
 //! The *ownership proof* executes each function symbolically, on every
 //! path, including every unwinding edge and every failure that leaves the
@@ -120,6 +123,24 @@ pub fn verify_function(program: &Program, func: &Function, pass: &str, report: &
     Contract { program, func, pass, errors: &mut report.errors }.check();
     if report.errors.len() > before {
         // The proof assumes a well-formed function.
+        return;
+    }
+    let never_runs = doomed(func);
+    for u in crate::unset::reads(program, func) {
+        if never_runs[u.block] {
+            continue;
+        }
+        let name = func.vars.iter().find(|v| v.local.0 == u.local).map(|v| format!(" (`{}`)", v.name));
+        report.errors.push(VerifyError {
+            pass: pass.into(),
+            func: func.name.clone(),
+            block: u.block as u32,
+            stmt: u.stmt,
+            path: Vec::new(),
+            message: format!("reads _{}{}, which nothing has set", u.local, name.unwrap_or_default()),
+        });
+    }
+    if report.errors.len() > before {
         return;
     }
     let mut prover = Prover::new(program, func, pass);
@@ -698,9 +719,9 @@ struct Info {
     stored: bool,
     /// The frame released its last reference to a block it made.
     dropped: bool,
-    /// Read from a block whose memory was then overwritten: the block's
-    /// reference was moved out, to the frame.
-    detached: bool,
+    /// References of `held` that were read from a block whose memory was
+    /// then overwritten: they were moved out, to the frame.
+    detached: i32,
     /// An allocation whose memory nothing wrote yet.
     fresh: bool,
     /// The conditions for the owned references to exist.
@@ -729,7 +750,7 @@ impl Info {
             held_weak: i32::from(origin == Origin::Heap),
             stored: false,
             dropped: false,
-            detached: false,
+            detached: 0,
             fresh: false,
             guard: Vec::new(),
             alts: Vec::new(),
@@ -1318,6 +1339,9 @@ impl<'a> Prover<'a> {
             *own -= 1;
         } else if *held > 0 {
             *held -= 1;
+            if !weak {
+                i.detached = i.detached.min(i.held);
+            }
         } else {
             let kind = if weak { "weak reference" } else { "reference" };
             return self.fail(
@@ -1372,9 +1396,13 @@ impl<'a> Prover<'a> {
             // Moved from one block to another, as lists shift elements.
             return Ok(());
         }
-        if !to_heap && i.detached && i.held > 0 {
-            // Moved out of a field the function then overwrote.
-            i.held -= 1;
+        if i.detached > 0 && i.held > 0 {
+            // Moved out of a field the function then overwrote: into another
+            // block, which holds it from now on, or to the caller.
+            i.detached -= 1;
+            if !to_heap {
+                i.held -= 1;
+            }
             return Ok(());
         }
         if to_heap && (i.origin != Origin::Param || !i.counted) {
@@ -1399,7 +1427,7 @@ impl<'a> Prover<'a> {
                 && let Some(i) = st.syms.get_mut(&s)
                 && i.held > 0
             {
-                i.detached = true;
+                i.detached = (i.detached + 1).min(i.held);
             }
         }
     }
@@ -1714,6 +1742,13 @@ impl<'a> Prover<'a> {
         Ok(out)
     }
 
+    /// Whether the statement after `pos` sets `p` to null.
+    fn clears_next(&self, p: &Place, pos: &Pos) -> bool {
+        pos.stmt.and_then(|n| self.func.blocks[pos.block as usize].stmts.get(n + 1)).is_some_and(
+            |s| matches!(&s.kind, Stmt::Assign(d, Rvalue::Use(Operand::Const(Const::Int(0, _)))) if d == p),
+        )
+    }
+
     /// Execute a statement. False when the path ends in it.
     fn stmt(
         &self,
@@ -1738,6 +1773,16 @@ impl<'a> Prover<'a> {
                 let v = self.rvalue(st, rv, pos, born)?;
                 let (r, off) = self.resolve(st, dst, pos, born)?;
                 if let Region::Obj(_) = r {
+                    // Moved out of a field that the next statement clears:
+                    // cleared first, its reference is the frame's to store.
+                    if let Rvalue::Use(Operand::Copy(src)) = rv
+                        && src.ty == MTy::Ptr
+                        && self.clears_next(src, pos)
+                        && let (sr @ Region::Obj(_), soff) = self.resolve(st, src, pos, born)?
+                    {
+                        self.unhold(st, sr, soff, self.size(src.ty));
+                        self.write(st, sr, soff, src.ty, Av::Int(0));
+                    }
                     self.give(st, v, RcKind::Strong, true, pos)?;
                     self.unhold(st, r, off, self.size(dst.ty));
                 }
@@ -2677,6 +2722,22 @@ mod tests {
         let r = verify(&p, "test");
         assert!(r.is_ok(), "{:?}", r.errors);
         assert!(r.incomplete.is_empty(), "{:?}", r.incomplete);
+    }
+
+    #[test]
+    fn a_read_of_what_nothing_has_set_is_reported() {
+        let p = lower(
+            "fun twice(n: Int): Int {\n    let m = n + 1\n    return m * 2\n}\nfun main() {\n    print(twice(3))\n}\n",
+        );
+        let mut f = func(&p, "twice").clone();
+        assert!(check(&p, &f).is_ok());
+        let m = f.vars.iter().find(|v| v.name == "m").expect("the variable").local;
+        for b in &mut f.blocks {
+            b.stmts.retain(|s| !matches!(&s.kind, Stmt::Assign(d, _) if d.base == Base::Local(m)));
+        }
+        let r = check(&p, &f);
+        let e = r.errors.first().expect("a read of `m`");
+        assert!(e.message.contains("(`m`), which nothing has set"), "{e}");
     }
 
     #[test]

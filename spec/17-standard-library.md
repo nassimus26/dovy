@@ -123,7 +123,7 @@ Methods that return an element return `T?` when the collection may be empty: `li
 
 Properties are O(1) and have no effects; anything else is a method ([4.4](04-type-members.md#44-properties)). So `count` is a property of every `Collection` (28.2), and a `Seq` has none, because counting it runs it to the end and consumes it: `seq.countAll()` says so. `countWhere { ... }` counts matching elements on any `Iterable`.
 
-In-place operations on a `var` collection: `add`, `addAll`, `insert`, `remove`, `removeAt`, `removeWhere`, `clear`, `sort`, `sortBy`, `reverse`.
+In-place operations on a `var` collection: `add`, `addAll`, `insert`, `remove`, `removeAt`, `removeWhere`, `clear`, `sort`, `sortBy`, `reverse`. A sort whose comparison or key changes the list being sorted fails, and the list stays as it was changed (`run/sort_changed.dovy`).
 
 **Comparing two values.** `min(a, b)` and `max(a, b)` take any `Ord` and return `a` when the two are equal; `clamp(x, low, high)` brings `x` into `low...high` and fails when `low > high`. On numbers each is a compare and a conditional move, with no branch, so they cost nothing in a hot loop. More than two values: `min(a, min(b, c))`; a collection: `list.min()`. Taken from Zig's `@min`, Rust's `Ord::min` and Kotlin's `minOf` and `coerceIn` (survey in `docs/research/language-survey.md`).
 
@@ -204,7 +204,7 @@ fun main(): Result<Unit> {
 Server:
 
 - `Router` matches methods and paths with `{name}` and `{name...}` segments, answers `HEAD` from `GET`, and gives 404 and 405.
-- `Server(host, port, workers).bind().serve(router)` serves each connection on a worker fiber, with keep-alive, chunked bodies and a body limit. `close()` lets the requests in flight finish. A client has `requestTimeout` (60 s unless told otherwise) to send a request, with a second more for each KiB of its body, and the same time to read each part of its answer; on a route that streams its body, to send each piece of it. A request whose body could end in two places (two lengths, a length beside `Transfer-Encoding`, a length that is not plain digits, a space before a header's colon) is answered with 400. HTTP/2 allows 100 streams at once and 256 KiB of decoded headers. Of the bodies that arrive together on one connection it keeps about twice `maxBody`: the client waits to send the others. It prepares about 16 MB of large answers ahead of a client that has yet to take them. Tested by `run/http_framing.dovy`, `run/http2_limits.dovy`, `run/http2_many_bodies.dovy`, `run/http2_large_answers.dovy` and `run/http_slow_client.dovy`.
+- `Server(host, port, workers).bind().serve(router)` serves each connection on a worker fiber, with keep-alive, chunked bodies and a body limit. `close()` lets the requests in flight finish. A client has `requestTimeout` (60 s unless told otherwise) to send a request, with a second more for each KiB of its body, and the same time to read each part of its answer; on a route that streams its body, to send each piece of it. A request whose body could end in two places (two lengths, a length beside `Transfer-Encoding`, a length that is not plain digits, a space before a header's colon) is answered with 400. HTTP/2 allows 100 streams at once and 256 KiB of decoded headers. Of the bodies that arrive together on one connection it keeps about twice `maxBody`: the client waits to send the others. It prepares about 16 MB of large answers ahead of a client that has yet to take them. Of a route that has not answered yet it prepares 8 answers at a time, until one shows how large they are. Tested by `run/http_framing.dovy`, `run/http2_limits.dovy`, `run/http2_many_bodies.dovy`, `run/http2_large_answers.dovy`, `run/http2_first_answers.dovy` and `run/http_slow_client.dovy`.
 - `Router.use(m)` adds middleware, which runs for every route, before the upgrade of a WebSocket and the first byte of an event stream or a streamed response: one that answers without calling `next` refuses it. `Router.websocket` upgrades to a WebSocket. `Router.events` streams server-sent events. `Router.stream` streams request and response bodies, over HTTP/2 and HTTP/1.1; `Exchange.abort` breaks a response off.
 - `Server(tls = ...)` serves HTTPS. HTTP/2 is offered by default over TLS. `http.serveHttp3(router, tls)` serves HTTP/3 over QUIC, with bodies of `maxBody` bytes at most.
 
@@ -412,7 +412,7 @@ fun rebuilt(out: String): Result<Unit, fs.IoError> {
 import fs
 
 fun rewrite(state: String): Result<Unit, fs.IoError> {
-    use lock = fs.File.append("state.lock")?
+    use lock = fs.File.update("state.lock")?
     lock.lock()?                         // parks until no other program holds it
     fs.writeText("state.json", state)?
     return Ok(Unit)                      // closing the file gives the lock back

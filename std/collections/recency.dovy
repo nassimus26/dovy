@@ -7,7 +7,8 @@
 /// without moving. With a `capacity`, putting a new key into a full map
 /// evicts the least recently used entry and passes it to `onEvict`: an LRU
 /// cache with no class to write. `onEvict` is a `shared` function so that
-/// a map holding one can still be kept in a `shared class`.
+/// a map holding one can still be kept in a `shared class`. A put fails
+/// when `onEvict` puts another entry in the room made for it.
 ///
 /// Entries live in parallel lists linked into a doubly linked list by
 /// position; a `Map` finds a key's position. A removed entry's place is
@@ -82,11 +83,24 @@ pub value RecencyMap<K: Hash, V>(
             return old
         }
         if capacity > 0 and ks.count >= capacity {
-            let k = ks[oldest]
-            let v = vs[oldest]
-            removeAt(oldest)
-            evicted(k, v)
+            while ks.count >= capacity {
+                let k = ks[oldest]
+                let v = vs[oldest]
+                removeAt(oldest)
+                evicted(k, v)
+                // `onEvict` may have changed this map, even put the key.
+                if index.containsKey(key) {
+                    return put(key, value)
+                }
+                require(ks.count < capacity, "`onEvict` filled the map that made room")
+            }
+            // The `close()` of an entry may have put it.
+            if index.containsKey(key) {
+                return put(key, value)
+            }
         }
+        var dropped: List<(K, Int)> = []
+        index.__room(&dropped)
         let at = ks.count
         ks.add(key)
         vs.add(value)
@@ -123,8 +137,17 @@ pub value RecencyMap<K: Hash, V>(
         return value
     }
 
+    // The key kept for `key` and its value, without changing the order.
+    pub fun __entry(key: K): (K, V)? {
+        let at = index[key] ?? return null
+        return (ks[at], vs[at])
+    }
+
     /// Removes every element.
     pub mut fun clear() {
+        // Held until the end: the `close()` of an element may use this
+        // collection, which is empty by then.
+        let before = self
         index = Map()
         ks = []
         vs = []
@@ -233,8 +256,14 @@ pub value RecencyMap<K: Hash, V>(
 
     // Removes the entry at `at` and moves the last entry into its place.
     mut fun removeAt(at: Int) {
+        // What goes is held until the end: its `close()` may use this map,
+        // which is whole by then.
+        var dropped: List<(K, Int)> = []
+        let goneKey = ks[at]
+        let gone = vs[at]
         unlink(at)
-        index.remove(ks[at])
+        _ = index.__take(goneKey)
+        index.__tidy(&dropped)
         let last = ks.count - 1
         if at != last {
             ks[at] = ks[last]

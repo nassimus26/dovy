@@ -182,7 +182,7 @@ extend BodyCk {
             return false
         }
         let def = program.adts[id]
-        if def.kind == AdtKind.Class and (generatedMethod(id, "__eq") < 0 or generatedMethod(id, "hash") < 0) {
+        if def.kind == AdtKind.Class and (generatedMethod(id, "__eq") < 0 or generatedMethod(id, "__hash") < 0 and generatedMethod(id, "hash") < 0) {
             return false
         }
         var more: List<Type> = []

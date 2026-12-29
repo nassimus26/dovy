@@ -28,7 +28,7 @@ extend Lower {
     // For a class that derives `Eq` (chapter 4.8): its generated members.
     internal fun eqMethods(adt: Int): ClassEq? {
         let eq = cx.member(adt, "__eq") ?? return null
-        let h = cx.member(adt, "hash") ?? return null
+        let h = cx.member(adt, "__hash") ?? cx.member(adt, "hash") ?? return null
         if cx.source(h.id).kind != SOURCE_GENERATED or cx.source(eq.id).kind != SOURCE_GENERATED {
             return null
         }

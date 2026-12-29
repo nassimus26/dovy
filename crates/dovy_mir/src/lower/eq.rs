@@ -157,7 +157,7 @@ impl<'a> Lower<'a> {
             reading: false,
             holding: None,
             cell_locals: Default::default(),
-            handlers: HashMap::new(),
+            handlers: Default::default(),
             in_handler: false,
             uses: HashMap::new(),
             forced_unwind: None,

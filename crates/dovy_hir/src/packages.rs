@@ -60,6 +60,9 @@ pub(crate) struct Packages {
     pub imports: Vec<Vec<Import>>,
     /// The imports used, by file and index.
     pub used: RefCell<HashSet<(usize, usize)>>,
+    /// Those the bodies checked so far use, while `used` holds those of the
+    /// body being checked.
+    pub used_in_bodies: RefCell<HashSet<(usize, usize)>>,
     /// The project of each file, which import paths are relative to; all
     /// files are in the one project when empty.
     pub file_scope: Vec<usize>,
@@ -831,11 +834,15 @@ pub(crate) fn check_imports(cx: &mut Cx) {
 
 /// An import nothing uses is a warning (chapter 12.2).
 pub(crate) fn unused_imports(cx: &Cx) -> Vec<Diagnostic> {
-    let used = cx.pkgs.used.borrow();
+    let (used, in_bodies) = (cx.pkgs.used.borrow(), cx.pkgs.used_in_bodies.borrow());
     let mut out = Vec::new();
     for (file, imports) in cx.pkgs.imports.iter().enumerate() {
         for (k, i) in imports.iter().enumerate() {
-            if i.public || used.contains(&(file, k)) || i.bind == crate::kernel::GPU_ALIAS {
+            if i.public
+                || used.contains(&(file, k))
+                || in_bodies.contains(&(file, k))
+                || i.bind == crate::kernel::GPU_ALIAS
+            {
                 continue;
             }
             // Calls of these name a `@Differentiable` function and were

@@ -20,6 +20,7 @@ use dovy_hir::conds::{Set, Subject, ranks};
 use dovy_hir::contracts::compat::{Answer, Question, Shape, Whole, implied, predicates};
 
 use crate::api::{Decl, Fun, Surface};
+use crate::probes::Probe;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Verdict {
@@ -107,6 +108,9 @@ fn has_word(signature: &str, word: &str) -> bool {
 /// Whether the declaration `path` belongs to is a `kind` in `of`.
 fn inside(of: &Surface, path: &str, kind: &str) -> bool {
     let Some((owner, _)) = path.rsplit_once('.') else { return false };
+    if of.sealed.contains(owner) && kind == "trait" {
+        return false;
+    }
     of.get(owner).is_some_and(|d| d.iter().any(|d| has_word(&d.signature, kind)))
 }
 
@@ -491,8 +495,119 @@ fn behind(old: &Surface, new: &Surface) -> Vec<Change> {
     out
 }
 
+/// A type that is not public, found from a declaration that names it.
+struct Behind {
+    /// Its key in [`Surface::types`].
+    key: (String, String),
+    /// The public declaration it is reached through.
+    through: String,
+    /// A trait that types of other packages implement: a public trait
+    /// extends it.
+    implemented: bool,
+}
+
+/// The types that are not public and whose values a caller can hold: what a
+/// public function gives, a public field holds or a public type extends,
+/// and what those give in turn. By their paths.
+fn hidden(of: &Surface) -> BTreeMap<String, Behind> {
+    let mut out: BTreeMap<String, Behind> = BTreeMap::new();
+    let mut left: Vec<(String, &Decl, String, bool)> = Vec::new();
+    for (path, d) in of.iter().flat_map(|(path, all)| all.iter().map(move |d| (path, d))) {
+        left.push((path.clone(), d, path.clone(), has_word(&d.signature, "trait")));
+    }
+    left.reverse();
+    while let Some((path, d, through, extends)) = left.pop() {
+        for (i, w) in d.given.iter().enumerate().filter(|(i, _)| *i == 0 || d.given[i - 1] != ".") {
+            // `json/Outer.Inner.f` sees the types of `Inner`, of `Outer` and
+            // of the package.
+            let mut scope = path.as_str();
+            let key = loop {
+                let (outer, dot) = match scope.rfind(['.', '/']) {
+                    Some(at) => (&scope[..at], &scope[at..=at]),
+                    None => ("", ""),
+                };
+                let name = format!("{outer}{dot}{w}");
+                let own = (name.clone(), d.file.clone());
+                let other = || of.types.keys().find(|(p, _)| *p == name).cloned();
+                if let Some(key) = of.types.contains_key(&own).then_some(own).or_else(other) {
+                    break Some(key);
+                }
+                if dot != "." {
+                    break None;
+                }
+                scope = outer;
+            };
+            let Some(key) = key.filter(|(p, _)| !of.contains_key(p)) else { continue };
+            // The first word of an alias is `type`, and its name the second.
+            if key.0 == path && i < 3 {
+                continue;
+            }
+            let known = out.get(&key.0);
+            if known.is_some_and(|k| k.implemented || !extends) {
+                continue;
+            }
+            let all = &of.types[&key];
+            for (p, d) in all {
+                left.push((p.clone(), d, through.clone(), extends && *p == key.0));
+            }
+            out.insert(key.0.clone(), Behind { key, through: through.clone(), implemented: extends });
+        }
+    }
+    out
+}
+
+/// The two surfaces with, in each, the types that are not public and that a
+/// caller of the old one holds, and what each of those is reached through.
+pub fn whole_surfaces(old: &Surface, new: &Surface) -> (Surface, Surface, BTreeMap<String, String>) {
+    let (mut a, mut b, mut through) = (old.clone(), new.clone(), BTreeMap::new());
+    let now = hidden(new);
+    for (path, found) in hidden(old) {
+        // One that is no longer reached was told where it was named.
+        let key = match now.get(&path) {
+            Some(b) => b.key.clone(),
+            None if new.contains_key(&path) => match new.types.keys().find(|(p, _)| *p == path) {
+                Some(key) => key.clone(),
+                None => continue,
+            },
+            None => continue,
+        };
+        let open = found.implemented && now.get(&path).is_none_or(|n| n.implemented);
+        for (surface, all) in [(&mut a, &old.types[&found.key]), (&mut b, &new.types[&key])] {
+            surface.retain(|p, _| *p != path && !p.strip_prefix(&path).is_some_and(|rest| rest.starts_with('.')));
+            for (p, d) in all {
+                let is_trait = has_word(&all[0].1.signature, "trait");
+                let required = d.required && open;
+                surface.entry(p.clone()).or_default().push(Decl { required, ..d.clone() });
+                if is_trait && !open {
+                    surface.sealed.insert(path.clone());
+                }
+            }
+        }
+        through.insert(path, found.through);
+    }
+    for all in a.values_mut().chain(b.values_mut()) {
+        all.sort();
+    }
+    (a, b, through)
+}
+
 /// The differences of the signatures.
 pub fn signatures(old: &Surface, new: &Surface) -> Vec<Change> {
+    let (a, b, through) = whole_surfaces(old, new);
+    let mut out = declared(&a, &b);
+    for c in out.iter_mut().filter(|c| c.effect.is_empty() && c.verdict != Verdict::Compatible) {
+        let mut at = c.name.as_str();
+        while let Some((owner, _)) = at.rsplit_once('.').filter(|_| !through.contains_key(at)) {
+            at = owner;
+        }
+        if let Some(from) = through.get(at) {
+            c.effect = format!("callers have it through `{from}`");
+        }
+    }
+    out
+}
+
+fn declared(old: &Surface, new: &Surface) -> Vec<Change> {
     use Verdict::{Breaking, Compatible, Note};
     let mut out = behind(old, new);
     let gone = |o: &str, of: &Surface, from: &Surface| from.contains_key(o) && !of.contains_key(o);
@@ -539,6 +654,14 @@ pub fn signatures(old: &Surface, new: &Surface) -> Vec<Change> {
             out.extend(found.unwrap_or_else(|| vec![changed()]));
             if is.required && !was.required {
                 out.push(change(Breaking, path, "no longer has a body", "what implements the trait must now have it"));
+            }
+            if was.required && !is.required {
+                out.push(change(
+                    Breaking,
+                    path,
+                    "now has a body",
+                    "what implements the trait must now write `override`",
+                ));
             }
             out.extend(contracts(old, new, path, was, is));
         }
@@ -596,6 +719,10 @@ const DOES: [(&str, [&str; 3]); 3] = [
 #[derive(Debug, Default)]
 pub struct Summaries {
     funcs: BTreeMap<(String, usize), Summary>,
+    /// What each probe that compiled does, by its number.
+    probes: BTreeMap<usize, Summary>,
+    /// The probes could not be asked.
+    unasked: bool,
     orders: BTreeMap<(String, String), String>,
 }
 
@@ -605,11 +732,16 @@ impl Summaries {
         let mut out = Summaries::default();
         let mut at = Summary::default();
         let mut key = None;
+        let mut probe = None;
         for line in text.lines() {
             let words: Vec<&str> = line.split('\t').collect();
             match words[..] {
+                ["probe", n] => {
+                    out.keep(key.take(), probe.take(), std::mem::take(&mut at));
+                    probe = n.parse().ok();
+                }
                 ["fun", file, start] => {
-                    out.keep(key.take(), std::mem::take(&mut at));
+                    out.keep(key.take(), probe.take(), std::mem::take(&mut at));
                     key = Some((file.to_string(), start.parse().unwrap_or(0)));
                 }
                 ["parks", path] => at.parks = Some(path.to_string()),
@@ -632,14 +764,17 @@ impl Summaries {
                 _ => {}
             }
         }
-        out.keep(key, at);
+        out.keep(key, probe, at);
         out
     }
 
     /// Several functions start at one name: a class and what is made for it.
-    fn keep(&mut self, key: Option<(String, usize)>, one: Summary) {
-        let Some(key) = key else { return };
-        let all = self.funcs.entry(key).or_default();
+    fn keep(&mut self, key: Option<(String, usize)>, probe: Option<usize>, one: Summary) {
+        let all = match (key, probe) {
+            (Some(key), _) => self.funcs.entry(key).or_default(),
+            (None, Some(n)) => self.probes.entry(n).or_default(),
+            (None, None) => return,
+        };
         all.parks = all.parks.take().or(one.parks);
         all.params.extend(one.params);
         for (class, path) in one.locks {
@@ -740,6 +875,9 @@ pub fn with_paths(text: &str, unit: &crate::project::Unit) -> String {
             if let Some(path) = path {
                 out += &format!("fun\t{path}\t{start}\n");
             }
+        } else if words[0] == "probe" {
+            kept = true;
+            out += &format!("{line}\n");
         } else if kept || words[0] == "order" {
             out += &format!("{line}\n");
         }
@@ -747,21 +885,91 @@ pub fn with_paths(text: &str, unit: &crate::project::Unit) -> String {
     out
 }
 
-/// The summaries of the project at `root`, from a `dovy` that checks it.
-fn summaries(root: &Path) -> Result<Summaries, String> {
+/// The summaries of the project at `root`, from a `dovy` that checks it
+/// with `probes`: those that do not compile are left out, then tried again
+/// without them.
+fn summaries(root: &Path, files: &[(String, String)], probes: &[Probe]) -> Result<Summaries, String> {
+    let mut left: Vec<usize> = (0..probes.len()).collect();
+    // The checker finds what is wrong in rounds, the types first.
+    for _ in 0..8 {
+        if left.is_empty() {
+            break;
+        }
+        let (dir, lines) = crate::probes::write(files, probes, &left)?;
+        let refused = match checked(root, Some(dir.path()))? {
+            Ok(found) => return Ok(found),
+            Err(said) => crate::probes::refused(&said, &lines),
+        };
+        if refused.is_empty() {
+            break;
+        }
+        left.retain(|n| !refused.contains(n));
+    }
+    let unasked = !left.is_empty();
+    checked(root, None)?.map(|found| Summaries { unasked, ..found }).map_err(|said| {
+        said.lines().find_map(|l| l.strip_prefix("error: ")).unwrap_or("`dovy check` failed").to_string()
+    })
+}
+
+/// What `dovy check --summaries` says, or its errors.
+fn checked(root: &Path, probes: Option<&Path>) -> Result<Result<Summaries, String>, String> {
     let exe = std::env::current_exe().map_err(|e| format!("cannot find the running `dovy`: {e}"))?;
     let mut run = Command::new(exe);
     if crate::OFFLINE.get() == Some(&true) {
         run.arg("--offline");
     }
-    let out = run.args(["check", "--summaries"]).current_dir(root).output();
+    match probes {
+        Some(dir) => run.env(crate::probes::PLACE, dir),
+        None => run.env_remove(crate::probes::PLACE),
+    };
+    let out = run.args(["check", "--summaries"]).env("NO_COLOR", "1").current_dir(root).output();
     let out = out.map_err(|e| format!("cannot run `dovy check`: {e}"))?;
-    if !out.status.success() {
-        let said = String::from_utf8_lossy(&out.stderr).to_string();
-        let first = said.lines().find_map(|l| l.strip_prefix("error: ")).unwrap_or("`dovy check` failed");
-        return Err(first.to_string());
+    Ok(if out.status.success() {
+        Ok(Summaries::read(&String::from_utf8_lossy(&out.stdout)))
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).to_string())
+    })
+}
+
+/// The differences of what a caller can do with the values it holds, and of
+/// what each of these does where no call is written: letting go of one,
+/// showing one, comparing two.
+fn holding(probes: &[Probe], old: &Summaries, new: &Summaries) -> Vec<Change> {
+    use Verdict::{Breaking, Note};
+    let mut out: Vec<Change> = Vec::new();
+    // What letting go of a type runs is told once, at the type.
+    let mut told: BTreeSet<String> = BTreeSet::new();
+    let tail = |by: &str| by.split_once(" → ").map_or(by, |(_, rest)| rest).to_string();
+    for (n, p) in probes.iter().enumerate() {
+        let Some(was) = old.probes.get(&n) else { continue };
+        let Some(is) = new.probes.get(&n) else {
+            out.push(change(Breaking, &p.name, p.kind.refused(), "a caller that does it stops compiling"));
+            continue;
+        };
+        let does = p.does();
+        let held = "a caller that holds a lock, or is marked `@NoSuspend`, stops compiling";
+        if let (None, Some(by)) = (&was.parks, &is.parks)
+            && told.insert(tail(by))
+        {
+            out.push(change(Breaking, &p.name, format!("{does} may now park: {}", tail(by)), held));
+        }
+        for (class, by) in is.locks.iter().filter(|(c, _)| !was.locks.contains_key(*c)) {
+            let what = format!("{does} now takes the lock of `{class}`: {}", tail(by));
+            out.push(change(Breaking, &p.name, what, "a caller's own locks can now form a cycle with it"));
+        }
+        // Whether it copies is known of what is written alone.
+        for (((mark, _), before), after) in DOES.iter().zip(&was.does).zip(&is.does).take(2) {
+            let may = |s: &Option<String>| s.as_ref().and_then(|s| s.strip_prefix("may ").map(str::to_string));
+            if let (false, Some(what)) = (may(before).is_some(), may(after)) {
+                let (verb, by) = what.split_once(": ").unwrap_or((&what, ""));
+                if told.insert(format!("{verb}: {}", tail(by))) {
+                    let what = format!("{does} may now {verb}: {}", tail(by));
+                    out.push(change(Note, &p.name, what, format!("a caller marked `@{mark}` stops compiling")));
+                }
+            }
+        }
     }
-    Ok(Summaries::read(&String::from_utf8_lossy(&out.stdout)))
+    out
 }
 
 /// The differences between the package at `root`, named `name`, and its
@@ -775,16 +983,27 @@ pub fn compare(root: &Path, work: &Path, dir: &str, tag: &str, name: &str) -> Re
         return Err(format!("`{tag}` has no dovy.toml{place}"));
     }
     let sources = |root: &Path| crate::publish::local_sources(&root.join("src"));
-    let (old, new) = (crate::api::surface(&sources(&before)?), crate::api::surface(&sources(root)?));
+    let (first, last) = (sources(&before)?, sources(root)?);
+    let (old, new) = (crate::api::surface(&first), crate::api::surface(&last));
     let mut out = signatures(&old, &new);
+    let (old, new, _) = whole_surfaces(&old, &new);
+    let (a, b) = crate::probes::of(&old, &new);
     let (was, is) = std::thread::scope(|s| {
-        let was = s.spawn(|| summaries(&before));
-        let is = summaries(root);
+        let was = s.spawn(|| summaries(&before, &first, &a));
+        let is = summaries(root, &last, &b);
         (was.join().unwrap_or_else(|_| Err("the check stopped".into())), is)
     });
     let is = is.map_err(|e| format!("the project does not compile, so what it does cannot be compared: {e}"))?;
     match was {
-        Ok(was) => out.extend(inferred((&old, &was), (&new, &is))),
+        Ok(was) => {
+            out.extend(inferred((&old, &was), (&new, &is)));
+            if was.unasked || is.unasked {
+                let what = "whether what a caller does with its values changed: this could not be asked";
+                out.push(change(Verdict::NotDecided, name, what, ""));
+            } else {
+                out.extend(holding(&a, &was, &is));
+            }
+        }
         Err(e) => out.push(change(
             Verdict::NotDecided,
             name,
@@ -976,6 +1195,53 @@ mod tests {
         );
     }
 
+    /// Types that are not public, which a caller holds all the same.
+    #[test]
+    fn a_private_type_counts_where_a_caller_has_it() {
+        let shape = |body: &str, rest: &str| format!("open class Shape {{\n{body}}}\n{rest}\n");
+        let sides = "    pub fun sides(): Int = 0\n    fun own() {}\n";
+        let gone = ["breaking json/Shape.sides: removed"];
+        for with in [
+            "pub class Circle : Shape() {}",
+            "pub fun make(): List<Shape> = []",
+            "pub fun each(f: (Shape) -> Unit) {}",
+            "pub class Page(pub let first: Shape)",
+            "pub class Page {\n    pub var first: Shape? = null\n}",
+            "pub value Page(first: Shape)",
+            "class Near : Shape() {}\npub fun near(): Near = Near()",
+            "type Shapes = List<Shape>\npub fun all(): Shapes = []",
+        ] {
+            assert_eq!(told(&shape(sides, with), &shape("", with)), gone, "{with}");
+        }
+        // What no caller is given is the package's own affair.
+        for without in [
+            "pub fun draw(s: Shape) {}",
+            "pub class Page(let first: Shape)",
+            "pub class Page {\n    var first: Shape? = null\n}",
+            "fun make(): Shape = Shape()",
+        ] {
+            assert!(told(&shape(sides, without), &shape("", without)).is_empty(), "{without}");
+        }
+        // Its constructor is out of reach, and its other fields too.
+        let row = |head: &str| format!("class Row({head})\npub fun row(): Row = made()\n");
+        assert!(told(&row("pub let n: Int"), &row("pub let n: Int, let m: Int")).is_empty());
+        assert_eq!(told(&row("pub let n: Int"), &row("let n: Int")), ["breaking json/Row.n: removed"]);
+        // The parent of a public trait is implemented elsewhere, and a
+        // trait that is only given is not.
+        let sized = |body: &str, rest: &str| format!("trait Sized {{\n    fun size(): Int{body}\n}}\n{rest}\n");
+        let parent = "pub trait Shape : Sized {}";
+        assert_eq!(
+            told(&sized(" = 1", parent), &sized("", parent)),
+            ["breaking json/Sized.size: no longer has a body"]
+        );
+        let given = "pub fun one(): any Sized = made()";
+        assert!(told(&sized(" = 1", given), &sized("", given)).is_empty());
+        // Where a caller has it from is said.
+        let old = shape(sides, "pub class Circle : Shape() {}");
+        let all = signatures(&of(&old), &of(&shape("", "pub class Circle : Shape() {}")));
+        assert_eq!(all[0].effect, "callers have it through `json/Circle`");
+    }
+
     #[test]
     fn what_is_added_or_removed() {
         let old = "pub trait T { fun a(): Int }\npub enum E { A }\npub class C { pub fun m() {} }\n";
@@ -995,8 +1261,16 @@ mod tests {
         // A body gone from a trait's member, and one it gains.
         let with = "pub trait T {\n    fun a(): Int = 4\n    fun b(): Int\n}\n";
         let without = "pub trait T {\n    fun a(): Int\n    fun b(): Int = 4\n}\n";
-        assert_eq!(told(with, without), ["breaking json/T.a: no longer has a body"]);
-        assert_eq!(told(without, with), ["breaking json/T.b: no longer has a body"]);
+        let both = |gone: &str, come: &str| {
+            let mut all = [
+                format!("breaking json/T.{gone}: no longer has a body"),
+                format!("breaking json/T.{come}: now has a body"),
+            ];
+            all.sort();
+            all
+        };
+        assert_eq!(told(with, without), both("a", "b"));
+        assert_eq!(told(without, with), both("b", "a"));
         // An overload more, and one that changes.
         let one = "pub fun f(n: Int) {}\n";
         let two = "pub fun f(n: Int) {}\npub fun f(s: String) {}\n";

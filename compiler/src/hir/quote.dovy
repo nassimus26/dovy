@@ -150,9 +150,15 @@ internal fun qType(kind: Int, on: TypeText?): QVal {
 }
 
 // A type the annotation is written on, as written.
-internal class TypeText(pub name: String, pub generics: List<String>, pub tree: Tree, pub node: Int) {
+internal class TypeText(
+    pub name: String,
+    pub generics: List<String>,
+    pub tree: Tree,
+    pub node: Int,
+) {
     // The type with its own parameters: `Box<T>`.
-    internal fun whole(): String = if generics.count == 0 then name else "$name<${generics.join(", ")}>"
+    internal fun whole(): String =
+        if generics.count == 0 then name else "$name<${generics.join(", ")}>"
 }
 
 // The type `node` of `tree` declares, called `name`.
@@ -171,7 +177,13 @@ internal fun typeTextOf(name: String, tree: Tree, node: Int): TypeText {
 
 // Code an annotation gives to `target.method(quote { ... })`: where the
 // call is, and where each byte of the code is written.
-internal class MadeCode(pub method: String, pub text: String, pub origin: List<Int>, pub start: Int, pub end: Int)
+internal class MadeCode(
+    pub method: String,
+    pub text: String,
+    pub origin: List<Int>,
+    pub start: Int,
+    pub end: Int,
+)
 
 // What is said of generated code that is not Dovy.
 internal fun quoteUnparsed(t: Tree, text: String): String {
@@ -248,9 +260,21 @@ internal class QuoteFiller() {
                 let code = if x >= 0 then eval(tree, x) else null
                 if code != null {
                     if code.kind == Q_CODE {
-                        out.add(MadeCode(method, code.text, code.origin, tree.starts[call], tree.ends[call]))
+                        out.add(
+                            MadeCode(
+                                method,
+                                code.text,
+                                code.origin,
+                                tree.starts[call],
+                                tree.ends[call],
+                            ),
+                        )
                     } else {
-                        fail(tree.starts[call], tree.ends[call], "`$method` takes code: `quote { ... }`")
+                        fail(
+                            tree.starts[call],
+                            tree.ends[call],
+                            "`$method` takes code: `quote { ... }`",
+                        )
                     }
                 }
             }
@@ -495,7 +519,9 @@ internal class QuoteFiller() {
     // Whether `call` is `emitResource(path, text)`, which it then runs.
     fun emits(tree: Tree, call: Int): Bool {
         let callee = tree.firstNode(call)
-        if callee < 0 or tree.kinds[callee] != Kind.PATH_EXPR or tree.textOf(callee) != "emitResource" {
+        if callee < 0 or tree.kinds[
+            callee
+        ] != Kind.PATH_EXPR or tree.textOf(callee) != "emitResource" {
             return false
         }
         let args = arguments(tree, call)
@@ -679,7 +705,7 @@ internal class QuoteFiller() {
                 let kind = match on.tree.kinds[on.node] {
                     Kind.VALUE_DECL -> "Value"
                     Kind.CLASS_DECL -> "Class"
-                    _ -> "Enum"
+                    _               -> "Enum"
                 }
                 return qText(Q_RAW, kind)
             }
@@ -749,7 +775,11 @@ internal class QuoteFiller() {
     fun call(tree: Tree, e: Int): QVal? {
         let callee = tree.firstNode(e)
         if callee < 0 or tree.kinds[callee] != Kind.FIELD_EXPR {
-            failAt(tree, e, "only `map`, `filter` and `join` are called while the annotation generates code")
+            failAt(
+                tree,
+                e,
+                "only `map`, `filter` and `join` are called while the annotation generates code",
+            )
             return null
         }
         let nr = tree.child(callee, Kind.NAME_REF)
@@ -773,11 +803,15 @@ internal class QuoteFiller() {
             }
             return qList(pairs)
         }
-        if (name == "startsWith" or name == "endsWith" or name == "contains") and (base.kind == Q_STR or base.kind == Q_RAW) {
+        if (
+            name == "startsWith" or name == "endsWith" or name == "contains"
+        ) and (base.kind == Q_STR or base.kind == Q_RAW) {
             let args = arguments(tree, e)
             let x = (if args.count == 1 then args[0] else null) ?? return null
             let part = rawText(x)
-            return qBool(if name == "startsWith" then base.text.startsWith(part) else if name == "endsWith" then base.text.endsWith(part) else base.text.contains(part))
+            return qBool(
+                if name == "startsWith" then base.text.startsWith(part) else if name == "endsWith" then base.text.endsWith(part) else base.text.contains(part),
+            )
         }
         var items: List<QVal> = []
         if base.kind == Q_LIST {
@@ -1331,7 +1365,7 @@ extend Collector {
             i += 1
         }
         for m in f.run(tree, a.lambda, a.target, ["addMethod", "addStaticMethod"]) {
-            addQuoted(f, a.file, adt, u, d, m)
+            addQuoted(f, a.file, adt, u, spot, d, m)
         }
         self.emitted(a.file, a.tree, f)
         if f.failed {
@@ -1456,7 +1490,7 @@ extend Collector {
     // Declare the generated member `m` of `adt`, for the use `u` of the
     // annotation of `file` on the type declared at `d`, unless a member of
     // its name is written by hand.
-    fun addQuoted(f: QuoteFiller, file: Int, adt: Int, u: AnnotationUse, d: AdtSyntax, m: MadeCode) {
+    fun addQuoted(f: QuoteFiller, file: Int, adt: Int, u: AnnotationUse, spot: Spot, d: AdtSyntax, m: MadeCode) {
         let text = m.text
         let isStatic = m.method == "addStaticMethod"
         let t = parse(text)
@@ -1499,7 +1533,7 @@ extend Collector {
                 }
                 places.add(last)
             }
-            quotedAt[made] = QuotedAt(file, places)
+            quotedAt[made] = QuotedAt(file, places, spot.tree.starts[spot.node])
         }
     }
 

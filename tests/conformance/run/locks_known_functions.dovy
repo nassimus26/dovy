@@ -1,0 +1,57 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Which function a value is, for the order of the locks (chapter 11.6): one
+// that a call gives back is one of those the function is seen to give back,
+// a list made here and gone through by a loop holds what was put in it, and
+// so do a tuple and a `value` made here, or by a function that is called.
+// `Store.all` takes no lock of a `Log`: it never calls the function it is
+// given. So there is no cycle here.
+shared class Store(var n: Int = 0) {
+    pub fun add(): Unit {
+        n += 1
+    }
+
+    pub fun all(later: () -> Unit) {
+        n += 1
+        let steps: List<() -> Unit> = [quiet(), same(quiet())]
+        for f in steps {
+            f()
+        }
+        let (first, second) = both(quiet(), quiet())
+        first()
+        second()
+        let two = Two(quiet(), later)
+        two.one()
+    }
+}
+
+value Two(pub let one: () -> Unit, pub let two: () -> Unit)
+
+shared class Log(var n: Int = 0) {
+    pub fun add(): Unit {
+        n += 1
+    }
+
+    pub fun with(f: () -> Unit) {
+        n += 1
+        f()
+    }
+}
+
+fun quiet(): () -> Unit {
+    return { print("quiet") }
+}
+
+fun same(f: () -> Unit): () -> Unit = f
+
+fun both(f: () -> Unit, g: () -> Unit): (() -> Unit, () -> Unit) = (f, g)
+
+fun main() {
+    let (store, log) = (Store(), Log())
+    let later: () -> Unit = { log.add() }
+    store.all(later)
+    later()
+    log.with { store.add() }
+    print("done")
+}

@@ -115,6 +115,15 @@ pub(crate) fn on() -> bool {
     MODE.load(Ordering::Relaxed) != OFF
 }
 
+/// Whether a recorded run or a replay holds the program's end: what other
+/// fibers print from then on, until the process is gone, is not of the run.
+static OVER: AtomicBool = AtomicBool::new(false);
+
+/// Whether a recorded run or a replay is over.
+pub(crate) fn over() -> bool {
+    OVER.load(Ordering::Relaxed)
+}
+
 const MAGIC: &[u8] = b"DOVYTRACE\n";
 const FORMAT: u32 = 2;
 /// An encrypted recording: what it starts with, its format, the size of
@@ -188,6 +197,13 @@ pub(crate) const PAIR: u8 = 0x52;
 /// it.
 pub(crate) const ONCE_BEGIN: u8 = 0x58;
 pub(crate) const ONCE_DONE: u8 = 0x59;
+/// A fiber reads a computed `lazy let` whose value may hold tasks: the end
+/// of the program releases it while these run, and they may read it.
+pub(crate) const ONCE_READ: u8 = 0x5A;
+/// The end of the program looks whether tasks still run, or takes a
+/// `lazy let`, the object, to release it: the value is 1 when they do, or
+/// when there is one.
+pub(crate) const LET_GO: u8 = 0x5B;
 /// A timeout is armed, with its number as the value, and disarmed; and
 /// it fires on the fiber that is the object, which is no fiber's step:
 /// the scheduler does it when its time has come.
@@ -246,7 +262,7 @@ const REACHED: i32 = 73;
 
 /// Any object, where [`turn`] is asked for an operation whose object the
 /// recording tells.
-const ANY: u64 = u64::MAX;
+pub(crate) const ANY: u64 = u64::MAX;
 
 /// The clocks, as [`clock`] is told.
 pub(crate) const MONOTONIC: u8 = 0;
@@ -952,10 +968,12 @@ fn start(path: &[u8], build: &[u8]) {
         }
         let end = arg.iter().position(|b| *b == b'=').unwrap_or(arg.len());
         let option = &arg[..end];
-        let secret = i > 0 && may_be_hidden(&option[2..]);
-        hidden = (secret && end == arg.len()).then_some(option);
-        if secret && end < arg.len() {
-            put_secret_arg(b'=', option, &arg[end + 1..]);
+        let secret = i > 0 && option.len() > 2 && may_be_hidden(&option[2..]);
+        let value = arg.get(end + 1..).unwrap_or(&[]);
+        // `--password= VALUE`: the space is a slip, and what follows is one.
+        hidden = (secret && value.is_empty()).then_some(option);
+        if secret && !value.is_empty() {
+            put_secret_arg(b'=', option, value);
         } else {
             put_text(arg);
         }
@@ -982,9 +1000,22 @@ fn may_be_hidden(path: &[u8]) -> bool {
     fn plain(key: &[u8]) -> impl Iterator<Item = u8> + '_ {
         key.iter().filter(|b| b.is_ascii_alphanumeric()).map(u8::to_ascii_lowercase)
     }
+    let same = |a: &[u8], b: &[u8]| plain(a).eq(plain(b));
     crate::trace::any_hidden(&mut |name| match name.split_first() {
-        Some((b'=', name)) => path.split(|b| *b == b'.').any(|key| plain(key).eq(plain(name))),
-        Some((b'~', name)) => path.rsplit(|b| *b == b'.').next().is_some_and(|key| plain(key).eq(plain(name))),
+        Some((b'=', name)) => path.split(|b| *b == b'.').any(|key| same(key, name)),
+        Some((b'~', name)) => path.rsplit(|b| *b == b'.').next().is_some_and(|key| same(key, name)),
+        Some((b'+', _)) => false,
+        // Under the root of a configuration type: is it one of its settings?
+        Some((b'@', root)) => {
+            let mut keys = path.split(|b| *b == b'.');
+            let mut root = root.split(|b| *b == b'.').filter(|key| !key.is_empty());
+            if !root.all(|r| keys.next().is_some_and(|key| same(key, r))) {
+                return false;
+            }
+            let known = |key| crate::trace::any_hidden(&mut |n| n.strip_prefix(b"+").is_some_and(|n| same(key, n)));
+            let mut keys = keys.peekable();
+            keys.peek().is_none() || !keys.all(known)
+        }
         _ => true,
     })
 }
@@ -1167,6 +1198,8 @@ fn kind_name(kind: u8) -> &'static [u8] {
         PAIR => b"the order `locked(a, b)` takes its locks in",
         ONCE_BEGIN => b"the start of a `lazy let`",
         ONCE_DONE => b"the end of a `lazy let`",
+        ONCE_READ => b"the reading of a `lazy let` that holds tasks",
+        LET_GO => b"the release of a `lazy let` at the end of the program",
         OUTPUT => b"a line printed",
         DEADLOCK => b"a deadlock",
         ATOM => b"an atomic step",
@@ -1597,9 +1630,9 @@ pub(crate) fn reclaimed(number: u64, depth: u32, first: bool) {
 
 /// Replaying: whether the running fiber's next operation in the recording
 /// is the release of a retired block at `depth`, the first of a round or
-/// not as `first` says (either when `None`); then the fiber waits for its
-/// turn, takes it and gets the block's number. Called with no lock held.
-pub(crate) fn reclaim_turn(depth: u32, first: Option<bool>) -> Option<u64> {
+/// not as `first` says; then the fiber waits for its turn, takes it and
+/// gets the block's number. Called with no lock held.
+pub(crate) fn reclaim_turn(depth: u32, first: bool) -> Option<u64> {
     loop {
         let waits = fiber::can_wait();
         if waits {
@@ -1630,7 +1663,7 @@ pub(crate) fn reclaim_turn(depth: u32, first: Option<bool>) -> Option<u64> {
         let Some(mine) = mine else { return done(None) };
         let fits = mine.kind == RECLAIM
             && mine.value >> 1 & 127 == u64::from(depth.min(127))
-            && first.is_none_or(|first| mine.value & 1 == u64::from(first));
+            && mine.value & 1 == u64::from(first);
         if !fits {
             return done(None);
         }
@@ -1678,9 +1711,8 @@ pub(crate) fn result_on(kind: u8, obj: *mut u8, value: u64, want: u64) {
     }
 }
 
-/// A fiber starts another, itself cancelled already or not as `late`
-/// says: the number of the new one, and `late` as the recording has it.
-pub(crate) fn started(late: bool) -> (u64, bool) {
+/// A fiber starts another: the number of the new one.
+pub(crate) fn started() -> u64 {
     SHARED.store(true, Ordering::Relaxed);
     match MODE.load(Ordering::Relaxed) {
         RECORDING => {
@@ -1688,23 +1720,29 @@ pub(crate) fn started(late: bool) -> (u64, bool) {
             let n = state().fibers;
             state().fibers += 1;
             if MODE.load(Ordering::Relaxed) == RECORDING {
-                ordered(START, n, u64::from(late));
+                ordered(START, n, 0);
             }
             unlock();
-            (n, late)
+            n
         }
         REPLAYING => {
-            let Some(op) = take(START, ANY, 0) else { return (0, late) };
+            let Some(op) = take(START, ANY, 0) else { return 0 };
             let n = state().fibers;
             state().fibers += 1;
             if op.object != n {
                 state().count -= 1;
                 diverged(kind_name(START), b"started another fiber");
             }
-            (n, op.value != 0)
+            n
         }
-        _ => (0, late),
+        _ => 0,
     }
+}
+
+/// Whether the run is recorded or replayed, and started a fiber: what the
+/// end of the program releases may then be read by other fibers.
+pub(crate) fn crowd() -> bool {
+    on() && SHARED.load(Ordering::Relaxed)
 }
 
 /// The running fiber's function has returned.
@@ -1893,6 +1931,39 @@ pub(crate) fn once_turn(cell: *mut u8, state: &AtomicU64) -> bool {
     true
 }
 
+/// Replaying: whether the running fiber begins to compute the `lazy let` at
+/// `cell`, whose value may hold tasks, or reads it, as the recording says;
+/// it waits for its turn first. `None` when the replay is over.
+pub(crate) fn once_look(cell: *mut u8) -> Option<bool> {
+    loop {
+        fiber::turn_lock();
+        lock();
+        if MODE.load(Ordering::Relaxed) != REPLAYING {
+            unlock();
+            fiber::turn_unlock();
+            return None;
+        }
+        let op = match upcoming() {
+            None => stopped(CUT),
+            Some(op) if op.kind == LIMIT => stopped(FULL),
+            Some(op) => op,
+        };
+        if op.fiber != fiber::number() || op.kind == DEADLOCK {
+            wait_turn(&op);
+            continue;
+        }
+        if op.kind != ONCE_BEGIN && op.kind != ONCE_READ {
+            diverged(kind_name(op.kind), b"read a `lazy let` that holds tasks");
+        }
+        if op.object != number(cell as usize) {
+            diverged(kind_name(op.kind), b"read another `lazy let`");
+        }
+        consume(&op);
+        fiber::turn_unlock();
+        return Some(op.kind == ONCE_BEGIN);
+    }
+}
+
 /// Replaying: the running fiber waits for a `lazy let` that another fiber
 /// computes, until [`wake_all`] or its turn, unless it is computed by now, as
 /// `state` says. Called with no lock held.
@@ -1936,9 +2007,27 @@ pub(crate) fn wake_all() {
     fiber::turn_unlock();
 }
 
-/// The digest of a line printed, as [`OUTPUT`] holds it.
-pub(crate) fn line(text: &[u8]) -> u64 {
-    digest_of(|d| d.text(text))
+/// The running fiber prints the line `text` to `stream`, as [`result`]
+/// says; whether it is to be written, which it is unless the run is over.
+pub(crate) fn line(stream: u64, text: &[u8], want: u64) -> bool {
+    let digest = digest_of(|d| d.text(text));
+    match MODE.load(Ordering::Relaxed) {
+        RECORDING => {
+            lock();
+            let recorded = MODE.load(Ordering::Relaxed) == RECORDING;
+            if recorded {
+                ordered(OUTPUT, stream, digest);
+            }
+            let written = recorded || !over();
+            unlock();
+            written
+        }
+        REPLAYING => {
+            result(OUTPUT, stream, digest, want);
+            true
+        }
+        _ => !over(),
+    }
 }
 
 // ------------------------------------------------------------- inputs
@@ -2147,9 +2236,12 @@ pub(crate) fn ended(status: i32, now: bool) {
         RECORDING => {
             lock();
             if MODE.load(Ordering::Relaxed) == RECORDING {
+                OVER.store(true, Ordering::Relaxed);
                 last(ENDED, 0, &i64::from(status).to_le_bytes());
             }
             unlock();
+            // A line the recording holds is written before the process ends.
+            crate::printed();
         }
         REPLAYING => loop {
             let waits = !now && fiber::can_wait();
@@ -2158,6 +2250,7 @@ pub(crate) fn ended(status: i32, now: bool) {
             }
             lock();
             let over = || {
+                OVER.store(true, Ordering::Relaxed);
                 MODE.store(OFF, Ordering::Relaxed);
                 unlock();
                 if waits {

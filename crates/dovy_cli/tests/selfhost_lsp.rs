@@ -654,6 +654,47 @@ fn completion_fits_the_place() {
     c.finish();
 }
 
+const CONDITIONS: &str = r#"type Port = Int where it in 1..65535
+
+value Span(pub low: Int, pub high: Int)
+type Up = Span where it.
+
+fun wide(s: Span): Int ensures res {
+    return 1
+}
+
+fun open(n: Int): Bool {
+    return n is Po
+}
+
+fun moved(s: Span): Span requires s.low < 9 ensures result. {
+    return s
+}
+"#;
+
+#[test]
+fn completion_in_a_condition() {
+    let (_dir, root) = project(MAIN);
+    let doc = uri(&root.join("src/main.dovy"));
+    let mut c = Pair::start(&root, "completion in a condition");
+    c.initialize(&root, json!({}));
+    c.open(&doc, CONDITIONS);
+    c.diagnostics("diagnostics of unfinished conditions", &doc);
+    for (needle, skip) in [
+        ("where it.", 9),
+        ("result. {", 7),
+        ("ensures res", 11),
+        ("where it in", 6),
+        ("requires s.low", 9),
+        ("s.low <", 2),
+        ("is Po", 5),
+    ] {
+        let place = json!({ "textDocument": { "uri": doc }, "position": at(CONDITIONS, needle, 0, skip) });
+        c.request(&format!("completion after `{needle}`"), "textDocument/completion", place);
+    }
+    c.finish();
+}
+
 const AMBIENT: &str = r#"annotation AmbientRead on Function
 annotation AmbientProvide on Function
 annotation AmbientRoot on Parameter
@@ -1308,6 +1349,38 @@ fn fix_and_check_json_as_the_rust_compiler_gives_them() {
         serde_json::from_slice::<Value>(&out.stdout).expect("JSON")
     };
     assert_eq!(json(false), json(true));
+    // Where each problem starts and ends, for problems of many kinds.
+    for name in [
+        "arrays",
+        "build_facts",
+        "c_calls",
+        "c_variadic",
+        "call_mistakes",
+        "composed_routes",
+        "cpp_callbacks",
+        "distributed",
+        "generics",
+        "inout",
+        "lambdas",
+        "locks",
+        "locks_subclass",
+        "must_consume",
+        "range_values",
+        "reflection_construct",
+        "remote_tasks",
+        "shared",
+        "simd",
+        "type_condition_computed_constant",
+        "wrapping",
+        "wrapping_refused",
+    ] {
+        let of = |rust| {
+            let out =
+                run(rust, &root().join("tests/conformance/errors"), &["check", "--json", &format!("{name}.dovy")]);
+            serde_json::from_slice::<Value>(&out.stdout).expect("JSON")
+        };
+        assert_eq!(of(false), of(true), "{name}");
+    }
     for args in [&["fix", "--dry-run", "main.dovy"][..], &["fix", "main.dovy"], &["fix", "--compiles", "main.dovy"]] {
         let rust = run(true, dirs[0].path(), args);
         let dovy = run(false, dirs[1].path(), args);
@@ -1466,4 +1539,58 @@ fn configuration_files_are_checked_and_completed() {
         c.diagnostics("problems of a file created on disk", &uri(&other));
         c.finish();
     }
+}
+
+/// The renames, the usages and the hovers at each mark of
+/// `lsp/renames.dovy`.
+#[test]
+fn a_rename_reaches_every_place_of_the_name() {
+    let text = include_str!("lsp/renames.dovy");
+    let (_dir, root) = project(text);
+    let doc = uri(&root.join("src/main.dovy"));
+    let mut c = Pair::start(&root, "renames");
+    c.initialize(&root, json!({}));
+    c.open(&doc, text);
+    c.diagnostics("the program", &doc);
+    const MARK: &str = "/*@*/";
+    for nth in 0..text.matches(MARK).count() {
+        let place = json!({ "textDocument": { "uri": doc }, "position": at(text, MARK, nth, MARK.len() as u32) });
+        c.request("hover at a mark", "textDocument/hover", place.clone());
+        c.request("usages at a mark", "textDocument/references", place.clone());
+        c.request("prepare at a mark", "textDocument/prepareRename", place.clone());
+        let mut rename = place;
+        rename["newName"] = json!("Other");
+        c.request("rename at a mark", "textDocument/rename", rename);
+    }
+    c.finish();
+}
+
+/// Renames that are refused, with and without an error in the program, and
+/// the hover on a type parameter, which has none.
+#[test]
+fn a_rename_that_breaks_the_program_is_refused() {
+    let text = include_str!("lsp/refused.dovy");
+    let (_dir, root) = project(text);
+    let doc = uri(&root.join("src/main.dovy"));
+    let mut c = Pair::start(&root, "refused renames");
+    c.initialize(&root, json!({}));
+    c.open(&doc, text);
+    c.diagnostics("the program", &doc);
+    let ask = |c: &mut Pair| {
+        for (needle, new) in [("fun fibonacci", "fib"), ("fun twice", "double"), ("fun twice", "main")] {
+            let place = at(text, needle, 0, 4);
+            let params = json!({ "textDocument": { "uri": doc }, "position": place, "newName": new });
+            c.request("a rename tried", "textDocument/rename", params);
+        }
+    };
+    ask(&mut c);
+    c.change(&doc, 2, &format!("{text}\nfun wrong(): Int = twice(\"a\")\n"));
+    c.diagnostics("the program with an error", &doc);
+    ask(&mut c);
+    let generic = include_str!("lsp/renames.dovy");
+    c.change(&doc, 3, generic);
+    c.diagnostics("the generic program", &doc);
+    let place = json!({ "textDocument": { "uri": doc }, "position": at(generic, "first<T>", 0, 6) });
+    assert_eq!(c.request("hover on a type parameter", "textDocument/hover", place), Value::Null);
+    c.finish();
 }

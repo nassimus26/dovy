@@ -42,6 +42,7 @@ mod finished;
 pub mod foreign;
 mod formats;
 pub mod fused;
+mod gates;
 mod gohandles;
 mod graphql;
 pub mod half;
@@ -80,6 +81,7 @@ pub mod ty;
 pub mod uses;
 mod views;
 mod web;
+mod web_clauses;
 pub mod when;
 pub mod within;
 mod wrap;
@@ -497,6 +499,9 @@ pub struct Hir {
     pub cfn: Option<AdtId>,
     /// `@Export` functions (chapter 15.2).
     pub exports: Vec<FuncId>,
+    /// The function that C calls in the place of an `@Export` one with a
+    /// `requires`: see `gates.rs`.
+    pub gates: std::collections::BTreeMap<FuncId, FuncId>,
     /// `@Interrupt(line)` functions, by line (chapter 23.8).
     pub interrupts: std::collections::BTreeMap<u32, FuncId>,
     /// The functions a microcontroller's runtime calls, `@PanicHandler`,
@@ -1078,6 +1083,55 @@ impl Hir {
             }
             _ => true,
         }
+    }
+
+    /// Whether letting go of a value of `ty`, a type in `tys`, may run code of
+    /// the program: a `close()`, of the value or of something it may hold. A
+    /// function, an `any Trait` and an object of an `open class` may hold
+    /// anything.
+    pub fn may_close(&self, tys: &mut TyTable, ty: Ty) -> bool {
+        self.may_close_in(tys, ty, &mut Vec::new())
+    }
+
+    fn may_close_in(&self, tys: &mut TyTable, ty: Ty, seen: &mut Vec<Ty>) -> bool {
+        match ty {
+            Ty::Nullable(_) => {
+                let inner = tys.inner(ty).unwrap();
+                self.may_close_in(tys, inner, seen)
+            }
+            Ty::Dyn(_) | Ty::Fn(_) => true,
+            Ty::Adt(_) | Ty::App(_) => {
+                if seen.contains(&ty) {
+                    return false;
+                }
+                seen.push(ty);
+                let (id, args) = tys.adt_of(ty).unwrap();
+                let args = args.to_vec();
+                let def = self.adt(id);
+                if def.open
+                    || def.trusted
+                    || [self.task, self.provider, self.cfn].contains(&Some(id))
+                    || self.closes(id)
+                {
+                    return true;
+                }
+                // The type arguments too: a class may keep what it is given
+                // in words of its own, as a `ConcurrentMap` does.
+                let subst: Vec<(ParamId, Ty)> = def.generics.iter().copied().zip(args.iter().copied()).collect();
+                let fields = def.fields.iter().chain(def.variants.iter().flat_map(|v| v.fields.iter()));
+                let mut parts = args;
+                parts.extend(fields.map(|f| tys.subst(f.ty, &subst)));
+                parts.into_iter().any(|t| self.may_close_in(tys, t, seen))
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether the type or an ancestor of it is `Closeable`.
+    fn closes(&self, id: AdtId) -> bool {
+        let def = self.adt(id);
+        def.impls.iter().any(|i| Some(i.trait_ref.trait_) == self.closeable)
+            || def.parent.and_then(|p| self.tys.adt_of(p)).is_some_and(|(p, _)| self.closes(p))
     }
 
     /// The types that decide whether the generic type `ty` is safe to share:

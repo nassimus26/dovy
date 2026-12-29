@@ -1,0 +1,3 @@
+a Dovy function called from C failed, and a failure cannot return into C
+failure: `half` requires `n > 0`: n is `@Hidden`
+  at __entry_half  contract_entry_hidden.dovy:12

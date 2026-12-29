@@ -185,7 +185,7 @@ extend BodyCk {
 
     // The storage of an `inout` argument is passed to no other `inout`
     // parameter of the call, and no argument evaluated after it reads it.
-    internal fun checkExclusive(starts: List<Int>, roots: List<Int>, paths: List<List<Int>>, ats: List<Int>) {
+    internal fun checkExclusive(starts: List<Int>, roots: List<Int>, paths: List<List<Int>>, args: List<Int>) {
         var i = 0
         while i < roots.count {
             let root = roots[i]
@@ -211,7 +211,7 @@ extend BodyCk {
                 }
                 if clash {
                     let help = if roots[j] >= 0 then "pass each storage `inout` at most once; to exchange two elements use `list.swap(i, j)`" else "copy it into a `let` before the call"
-                    self.error(ats[j], "`$name` is passed `inout` to this call, so no other argument of it can use `$name`", help = help)
+                    self.error(tree.starts[args[j]], "`$name` is passed `inout` to this call, so no other argument of it can use `$name`", tree.ends[args[j]], help = help)
                     return
                 }
                 j += 1

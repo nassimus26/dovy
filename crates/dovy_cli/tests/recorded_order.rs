@@ -8,8 +8,10 @@
 //! N` stops at an operation; timeouts fire where they fired; atomics and
 //! lock-free collections replay step by step.
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 /// A program may hang: none runs without a limit.
@@ -17,17 +19,32 @@ const LIMIT: Duration = Duration::from_secs(600);
 
 fn finish(mut command: Command) -> Output {
     let mut child = command.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().expect("dovy starts");
+    // Read while it runs: a pipe that is full stops a program that prints.
+    let reading = [
+        read_all(child.stdout.take().expect("its output is a pipe")),
+        read_all(child.stderr.take().expect("its errors are a pipe")),
+    ];
     let started = Instant::now();
-    loop {
-        if child.try_wait().expect("the program can be waited for").is_some() {
-            return child.wait_with_output().unwrap();
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("the program can be waited for") {
+            break status;
         }
         if started.elapsed() > LIMIT {
             let _ = child.kill();
             panic!("still running after {LIMIT:?}");
         }
         std::thread::sleep(Duration::from_millis(20));
-    }
+    };
+    let [stdout, stderr] = reading.map(|r| r.join().expect("the output can be read"));
+    Output { status, stdout, stderr }
+}
+
+fn read_all(mut from: impl Read + Send + 'static) -> JoinHandle<Vec<u8>> {
+    std::thread::spawn(move || {
+        let mut all = Vec::new();
+        from.read_to_end(&mut all).expect("the output can be read");
+        all
+    })
 }
 
 fn dovy(dir: &Path, words: &[&str]) -> Output {
@@ -805,4 +822,120 @@ fn the_end_of_a_program_replays() {
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
+}
+
+/// What a `close()` at the end removes from a collection is released in a
+/// round of its own, after the values of `lazy let`.
+const ROUNDS: &str = "import sync.{ConcurrentMap}
+
+lazy let kept: ConcurrentMap<Int, Item> = ConcurrentMap()
+lazy let first: Last = Last(\"first\")
+lazy let last: Last = Last(\"last\")
+
+shared class Item(left: Int) : Closeable {
+    pub fun close() {
+        print(\"closed $left\")
+        if left > 0 {
+            let next = left - 1
+            await async { swap(next) }
+        }
+    }
+}
+
+fun swap(left: Int) {
+    let items = ConcurrentMap<Int, Item>()
+    items[0] = Item(left)
+    _ = items.remove(0)
+}
+
+shared class Last(name: String) : Closeable {
+    pub fun hello(): String = \"hello from $name\"
+
+    pub fun close() {
+        print(\"$name closed\")
+    }
+}
+
+fun main() {
+    print(first.hello())
+    print(last.hello())
+    kept[0] = Item(3)
+    _ = kept.remove(0)
+    print(\"end\")
+}
+";
+
+#[test]
+fn each_round_of_releases_at_the_end_replays_in_its_place() {
+    let dir = project("rounds", ROUNDS);
+    let lines = replays(&dir, 0);
+    let at = |line: &str| lines.lines().position(|l| l == line).unwrap_or_else(|| panic!("no `{line}`: {lines}"));
+    assert!(at("closed 3") < at("first closed") && at("first closed") < at("closed 2"), "{lines}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Tasks that a `lazy let` holds and that still run as `main` returns: the
+/// end of the program lets go of the `lazy let`s while they read them and
+/// compute them again.
+const HELD_TASKS: &str = r#"import sync.{Atomic}
+
+shared class Crew(pub name: String) : Closeable {
+    let scope: TaskScope = TaskScope()
+    pub get tasks: TaskScope = scope
+    pub fun close() {
+        print("crew $name closed, ${words.count} words")
+    }
+}
+
+lazy let words: List<String> = List.generate(40) { "a word that is long enough for the heap $it" }
+lazy let total: Atomic<Int> = Atomic(0)
+lazy let first: TaskScope = TaskScope()
+lazy let second: Crew = Crew("second")
+
+fun work(who: Int, told: Channel<Int>) {
+    told.send(who)
+    for i in 0..<60 {
+        _ = total.update { it + words[i % 40].byteCount }
+        if i % 20 == who {
+            second.tasks.spawn { _ = total.update { it + who } }
+        }
+        sleep(100us)
+    }
+    print("$who done, $total")
+}
+
+fun main() {
+    let told = Channel<Int>(0)
+    first.spawn { work(0, told) }
+    first.spawn { work(1, told) }
+    second.tasks.spawn { work(2, told) }
+    second.tasks.spawn { work(3, told) }
+    for _ in 0..<4 {
+        print("started ${told.receive()}")
+    }
+    print("end")
+}
+"#;
+
+#[test]
+fn tasks_held_by_a_lazy_let_replay_at_the_end_of_the_program() {
+    let dir = project("held", HELD_TASKS);
+    for carriers in ["1", "2", "4", "4"] {
+        let out = replays_with(&dir, 0, &[("DOVY_THREADS", carriers)]);
+        assert!(out.contains("end\n") && out.contains("crew second closed, 40 words\n"), "{out}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn what_a_task_prints_as_the_program_fails_replays() {
+    let program = "lazy let crew: TaskScope = TaskScope()\n\n\
+        fun main() {\n    let told = Channel<Int>()\n    for who in 0..<4 {\n        crew.spawn {\n            \
+        told.send(who)\n            for i in 0..<100000 {\n                print(\"$who $i\")\n            }\n        }\n    }\n    \
+        for _ in 0..<4 {\n        _ = told.receive()\n    }\n    fail(\"main stops\")\n}\n";
+    let dir = project("printing", program);
+    for _ in 0..5 {
+        replays_with(&dir, 70, &[("DOVY_THREADS", "4")]);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }

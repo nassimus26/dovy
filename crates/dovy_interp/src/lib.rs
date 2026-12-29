@@ -180,12 +180,21 @@ fn run_main(m: &mut Machine<'_>, options: &Options<'_>) -> Result<(), Error> {
         m.release(scope)?;
         // The tasks that still run read what is released below.
         while m.release_once(true)? {}
-        m.epoch_depth = 0;
-        m.adopt_ended();
+        let mut rounds = 0;
         loop {
+            // Those of a `TaskScope` that a `lazy let` holds run until it is
+            // released: what they leave is freed on the next round.
+            let running = m.sched.tasks_live();
+            if !running {
+                m.epoch_depth = 0;
+            }
+            m.adopt_ended();
             m.flush_retired()?;
             m.collect(true)?;
-            if !m.release_onces()? {
+            let onces = m.release_onces()?;
+            rounds += 1;
+            // As the runtime's `LAST_ROUNDS`.
+            if !onces && running == m.sched.tasks_live() && (m.cycles.roots.is_empty() || rounds >= 100) {
                 break;
             }
         }
@@ -352,7 +361,8 @@ struct Machine<'p> {
     stdin: Vec<u8>,
     stdin_at: usize,
     /// Operations of lock-free collections under way, over all fibers,
-    /// and the words retired meanwhile: released once none is (28.4).
+    /// and the words retired meanwhile: released once none is, and the
+    /// fiber holds no lock (28.4).
     epoch_depth: usize,
     retired: Vec<u64>,
     /// Read the process's standard input as the program asks.
@@ -370,6 +380,13 @@ struct Machine<'p> {
     found: Vec<u64>,
     /// The `lazy let` cells used, to release their values at the end.
     onces: Vec<u64>,
+    /// Those left of a pass of the end of the program over them, while
+    /// tasks still run, and how many times later ones joined it: as the
+    /// runtime's `next_once`.
+    once_pass: Vec<u64>,
+    once_joins: u32,
+    /// The cells whose value may hold a task.
+    once_tasks: std::collections::HashSet<u64>,
     /// The one that holds the program's root scope, once it is computed.
     root_scope: Option<u64>,
     /// The root scopes closed in a row at the end of the program.
@@ -382,6 +399,8 @@ struct Machine<'p> {
     /// Blocks whose last reference went, destroyed as a work list.
     dying: Vec<u64>,
     dying_busy: bool,
+    /// How many `close()` calls of dying objects run, one inside the other.
+    closing: u32,
     sched: fibers::Sched,
 }
 
@@ -438,12 +457,16 @@ impl<'p> Machine<'p> {
             cycles: Cycles::default(),
             found: Vec::new(),
             onces: Vec::new(),
+            once_pass: Vec::new(),
+            once_joins: 0,
+            once_tasks: std::collections::HashSet::new(),
             root_scope: None,
             root_ends: 0,
             failure_texts: HashMap::new(),
             owned_failures: Default::default(),
             dying: Vec::new(),
             dying_busy: false,
+            closing: 0,
             sched: fibers::Sched::new(options.schedule_seed),
         };
         for bytes in &p.data {
@@ -696,10 +719,12 @@ impl<'p> Machine<'p> {
         self.set_count(b, c)
     }
 
-    /// Release the retired words: no operation of a lock-free collection
-    /// is under way.
-    fn flush_retired(&mut self) -> Result<(), Raise> {
-        while let Some(b) = self.retired.pop() {
+    /// Release the retired words, once no operation of a lock-free
+    /// collection is under way and the fiber holds no lock: what they hold
+    /// may take any in its `close()`.
+    pub(crate) fn flush_retired(&mut self) -> Result<(), Raise> {
+        while self.epoch_depth == 0 && self.sched.fibers[self.sched.cur].locks == 0 {
+            let Some(b) = self.retired.pop() else { break };
             self.release(b)?;
         }
         Ok(())
@@ -737,15 +762,19 @@ impl<'p> Machine<'p> {
 
     /// Destroy a block whose last strong reference went: close, release
     /// its contents, then give up the weak reference that kept it. Done
-    /// depth first as a work list, like the runtime's.
+    /// depth first as a work list, like the runtime's; what dies in the body
+    /// of a `close()` is destroyed there, by a list of its own.
     fn destroy(&mut self, b: u64) -> Result<(), Raise> {
+        let from = self.dying.len();
         self.dying.push(b);
         if self.dying_busy {
             return Ok(());
         }
         self.dying_busy = true;
         let result = (|| {
-            while let Some(b) = self.dying.pop() {
+            while self.dying.len() > from
+                && let Some(b) = self.dying.pop()
+            {
                 self.destroy_one(b)?;
             }
             Ok(())
@@ -761,9 +790,19 @@ impl<'p> Machine<'p> {
             if close != 0 {
                 // What `close()` itself lets go of does not fail with it.
                 let failing = self.tasks_failing(false);
-                self.shield(true);
-                self.call_addr_c(close, &[b])?;
-                self.shield(false);
+                self.shield(true)?;
+                // As in the runtime: past 64, what dies there waits.
+                if self.closing < 64 {
+                    self.dying_busy = false;
+                    self.closing += 1;
+                    let closed = self.call_addr_c(close, &[b]);
+                    self.closing -= 1;
+                    self.dying_busy = true;
+                    closed?;
+                } else {
+                    self.call_addr_c(close, &[b])?;
+                }
+                self.shield(false)?;
                 self.tasks_failing(failing);
             }
             let drop = self.load(info, MTy::Ptr)?;
@@ -1050,7 +1089,9 @@ impl<'p> Machine<'p> {
             if info != 0 {
                 let close = self.load(info + 24, MTy::Ptr)?;
                 if close != 0 {
+                    self.shield(true)?;
                     self.call_addr_c(close, &[b])?;
+                    self.shield(false)?;
                 }
             }
         }
@@ -2243,10 +2284,13 @@ impl<'p> Machine<'p> {
                 None
             }
             R::WordRetire => {
-                if self.epoch_depth == 0 {
-                    self.release(arg(0)?)?;
+                let w = (arg(0)? as i64).unsigned_abs();
+                let f = &mut self.sched.fibers[self.sched.cur];
+                if f.locks > 0 {
+                    f.later.push(w);
                 } else {
-                    self.retired.push(arg(0)?);
+                    self.retired.push(w);
+                    self.flush_retired()?;
                 }
                 None
             }
@@ -2256,9 +2300,7 @@ impl<'p> Machine<'p> {
             }
             R::EpochLeave => {
                 self.epoch_depth -= 1;
-                if self.epoch_depth == 0 {
-                    self.flush_retired()?;
-                }
+                self.flush_retired()?;
                 None
             }
             R::Stripe => Some(0),
@@ -2332,7 +2374,7 @@ impl<'p> Machine<'p> {
             R::CatchEnter => Some(self.catch_enter()),
             R::TasksFailing => Some(self.tasks_failing(arg(0)? != 0).into()),
             R::Shield => {
-                self.shield(arg(0)? as i64 > 0);
+                self.shield(arg(0)? as i64 > 0)?;
                 None
             }
             R::CatchLeave => {
@@ -2405,14 +2447,14 @@ impl<'p> Machine<'p> {
                 let (cell, v) = (arg(0)?, arg(1)?);
                 self.store(cell, MTy::I64, 2)?;
                 self.store(cell + 8, MTy::Ptr, v)?;
-                self.once_finish(cell);
+                self.once_finish(cell)?;
                 None
             }
             R::OnceFail => {
                 let (cell, v) = (arg(0)?, arg(1)?);
                 self.store(cell, MTy::I64, 3)?;
                 self.store(cell + 8, MTy::Ptr, v)?;
-                self.once_finish(cell);
+                self.once_finish(cell)?;
                 None
             }
             R::OnceFailed => Some(u64::from(self.load(arg(0)?, MTy::I64)? == 3)),
@@ -2510,6 +2552,25 @@ impl<'p> Machine<'p> {
         Ok(any)
     }
 
+    /// The next cell to release: the most recent, but while tasks still run
+    /// those that may hold tasks go first, and each cell once before those
+    /// computed meanwhile. As the runtime's `next_once`.
+    fn next_once(&mut self) -> Option<u64> {
+        let shared = self.sched.tasks_live();
+        let tasks = &self.once_tasks;
+        let holding = |cells: &[u64]| cells.iter().rposition(|c| tasks.contains(c));
+        let more = self.once_pass.is_empty() || self.once_joins < ROOT_SCOPES && holding(&self.onces).is_some();
+        if !shared || holding(&self.once_pass).is_none() && more {
+            self.once_joins += u32::from(shared && !self.once_pass.is_empty());
+            self.once_pass.append(&mut self.onces);
+        }
+        let first = holding(&self.once_pass).filter(|_| shared);
+        match first {
+            Some(at) => Some(self.once_pass.remove(at)),
+            None => self.once_pass.pop(),
+        }
+    }
+
     /// Give up the root scope, whose tasks read the other `lazy let`s, or
     /// else, unless it is asked for alone, the most recent value; whether
     /// there was one.
@@ -2526,7 +2587,7 @@ impl<'p> Machine<'p> {
             None if root_alone => None,
             None => {
                 self.root_ends = 0;
-                self.onces.pop()
+                self.next_once()
             }
         };
         let Some(cell) = next else { return Ok(false) };

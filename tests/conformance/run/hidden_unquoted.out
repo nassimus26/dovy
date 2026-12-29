@@ -1,0 +1,16 @@
+line 1: expected a value; a text goes in quotes
+line 1: expected a value; a text goes in quotes
+line 1: this is not a number
+line 1: this is not a number
+line 1: this is not a number
+line 1: this number is too large for an integer
+line 1: expected a value; a text goes in quotes
+line 1: a string on one line is not closed
+line 1: a string on one line is not closed
+line 1: expected the end of the line
+line 1: expected a value; a text goes in quotes
+line 1: expected `=` in an inline table
+line 1: expected a value; a text goes in quotes
+line 1: unknown escape in a string
+line 1: expected a value; a text goes in quotes
+$.password: the value cannot be read

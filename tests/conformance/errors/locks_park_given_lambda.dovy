@@ -1,0 +1,49 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What runs under a lock where another function wrote the lambda, and in a
+// call that is not written inside `locked(a, b)` (chapters 11.6 and 34).
+shared class Store(var n: Int = 0) {
+    pub fun change(f: () -> Unit) {
+        f()
+        n += 1
+    }
+}
+
+class Slow : Show {
+    override fun show(): String {
+        nap()
+        return "slow"
+    }
+}
+
+fun nap() {
+    sleep(1ms)
+}
+
+fun inside(s: Store, f: () -> Unit) {
+    s.change({ f() })
+}
+
+fun both(a: Store, b: Store, f: () -> Unit) {
+    locked(a, b) { f() }
+}
+
+fun first(a: Store) {
+    inside(a, nap)
+}
+
+fun second(a: Store, b: Store) {
+    both(a, b, nap)
+}
+
+fun third(a: Store, b: Store, slow: Slow) {
+    locked(a, b) { print("$slow") }
+}
+
+fun main() {
+    let (a, b) = (Store(), Store())
+    first(a)
+    second(a, b)
+    third(a, b, Slow())
+}

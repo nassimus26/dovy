@@ -1,0 +1,10 @@
+  Bob leaves [Ada, Dan]
+Ada, Dan, Cleo
+  Bob leaves [Ada, Eve]
+  Bob leaves [New, Ada, Eve]
+  Bob leaves [New, Ada, Eve, Cleo]
+  Ada leaves [New, Eve, Cleo]
+New, Eve, Cleo
+  Bob leaves []
+  Bob leaves [Dan]
+Dan, Cleo

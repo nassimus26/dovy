@@ -49,6 +49,13 @@ pub fun param<T>(text: String?, name: String, request: Request? = null): Result<
     }
 }
 
+// What was read of a parameter. The answer may quote its text, which that
+// of a `@Hidden` one does not show.
+fun readOf<T>(r: Result<T, Response>, name: String, hidden: Bool): Result<T, Response> = match r {
+    Ok(x)  -> Ok(x)
+    Err(e) -> Err(if hidden then Response.badRequest("`$name`: the value cannot be read") else e)
+}
+
 fun scalar<T>(text: String, name: String, request: Request?): Result<T, Response> {
     comptime if T.name == "String" {
         return Ok(text)
@@ -81,7 +88,7 @@ fun scalar<T>(text: String, name: String, request: Request?): Result<T, Response
     } else if T.kind == Value and T.fields.count == 1 {
         return validation.decode<T, Response>({ found ->
             invalid(found.map { Violation(name, it.message, it.code, it.args, it.rejected, it.key) }, request)
-        }) { Ok(T.construct { f -> scalar(text, name, request)? }) }
+        }) { Ok(T.construct { f -> readOf(scalar(text, name, request), name, f.annotation<Hidden>() != null)? }) }
     } else {
         compileError("a parameter read from text is a number, `Bool`, `String` or an enum, not a `${T.name}`")
     }

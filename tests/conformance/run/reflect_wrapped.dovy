@@ -1,0 +1,72 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Compile-time reflection lists the methods annotations wrap and those that
+// run in a transaction, in the order they are written, and a call runs what
+// is around them (chapters 13.5, 13.6 and 24.6).
+
+import sql
+import sql.{SqlValue, Migration}
+
+annotation Command(name: String) on Function
+
+annotation Logged on Function {
+    comptime fun apply(target: FunctionDecl) = target.wrap { call ->
+        print("before ${target.name}")
+        call.proceed()
+    }
+}
+
+class Desk(db: sql.Database) {
+    @Command("first") @Logged
+    pub fun hello(name: String = "you"): String = "hello $name"
+
+    @Command("second")
+    @Transactional
+    pub fun note(what: String): Result<Unit> {
+        db.execute("insert into notes (what) values (?)", [SqlValue.Text(what)])?
+        return Err(Refused("not $what"))
+    }
+
+    @Logged
+    @Command("both")
+    @Transactional
+    pub fun kept(what: String): Result<Int> {
+        db.execute("insert into notes (what) values (?)", [SqlValue.Text(what)])?
+        return Ok(1)
+    }
+
+    @Command("third")
+    pub fun plain(what: String): Int = what.byteCount
+
+    @Logged
+    fun hidden(): Int = 1
+}
+
+@Logged
+class Whole() {
+    @Command("all")
+    pub fun hello(name: String): String = "hello $name"
+}
+
+value Refused(message: String) : Error
+
+fun run<T>(x: T) {
+    comptime for m in T.methods {
+        comptime if m.annotation<Command>() != null {
+            print(
+                "${m.annotation<Command>()?.name}: ${m.name}/${m.params.count} -> ${m.returnType.name}",
+            )
+            print(x.call(m) { p -> "ana" })
+        }
+    }
+}
+
+fun main(): Result<Unit> {
+    let db = sql.memory()
+    db.apply([Migration("0001.sql", "create table notes (id integer primary key, what text not null)")])?
+    run(Desk(db))
+    run(Whole())
+    print((db.query("select what from notes")?).rows.count)
+    return Ok(())
+}

@@ -1,0 +1,12 @@
+MultiMap: ok
+MultiSet: ok
+BiMap: ok
+Table: ok
+SortedMap: ok
+SortedMultiMap: ok
+SortedMultiSet: ok
+RecencyMap: ok
+PersistentMap: ok
+PersistentList: ok
+LinkedList: ok
+PriorityQueue: ok

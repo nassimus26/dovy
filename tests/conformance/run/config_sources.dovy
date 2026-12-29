@@ -5,7 +5,8 @@
 // profile groups and includes, several profiles in order, imports,
 // relaxed keys, renamed keys, placeholders, the secrets directory, lists
 // by index, durations, a configuration root, overrides, two formats of
-// one name, and reloading with fixed settings.
+// one name, and reloading with fixed settings. The old key of a renamed
+// setting is read from every source.
 
 import config
 import config.{Sources}
@@ -79,6 +80,24 @@ fun main() {
     write("$dir/loop.toml", "url = \"\${greeting}\"\ngreeting = \"\${url}\"\n")
     show(config.load<Shop>(Sources(dir = dir, profile = "dev", env = [:], args = [], files = ["$dir/loop.toml"])), dir)
     show(config.load<Shop>(Sources(dir = dir, profile = "dev", env = [:], args = ["--pool.idle-timeout", "soon"])), dir)
+    // The old key in a variable, in `.env` and in the secrets directory; the
+    // new key wins over it in the same source.
+    write("$dir/env", "SHOP_POOL_MAX_IDLE=5\n")
+    write("$dir/secrets/pool.max-idle", "6\n")
+    let old = ["SHOP_POOL_MAX_IDLE": "7"]
+    let both = ["SHOP_POOL_MAX_IDLE": "7", "SHOP_POOL_MIN_IDLE": "8"]
+    for s in [
+        Sources(dir = dir, profile = "dev", env = [:], args = [], dotEnv = "$dir/env"),
+        Sources(dir = dir, profile = "dev", env = [:], args = [], dotEnv = "$dir/env", secrets = "$dir/secrets"),
+        Sources(dir = dir, profile = "dev", env = old, args = [], dotEnv = "$dir/env", secrets = "$dir/secrets"),
+        Sources(dir = dir, profile = "dev", env = both, args = []),
+    ] {
+        for line in (config.explain<Shop>(s).ok() ?? "refused").split("\n") {
+            if line.contains("dle ") or line.contains("was renamed") {
+                print(line.replace(dir, "<dir>"))
+            }
+        }
+    }
     // Reloading: a fixed setting keeps its value, the others change.
     let live = config.watch<Shop>(Sources(dir = dir, profile = "dev", env = [:], args = [])).ok() ?? return
     live.onChange { old, new -> print("changed: ${old.pool.maxSize} -> ${new.pool.maxSize}") }
@@ -92,7 +111,7 @@ fun main() {
     // One name in two formats.
     write("$dir/app.toml", "port = 1\n")
     show(config.load<Shop>(Sources(dir = dir, profile = "dev", env = [:], args = [])), dir)
-    for f in ["app.yaml", "app.toml", "app.dev.toml", "shared.properties", "app.eu.json", "app.metrics.toml", "extra.toml", "bad.toml", "loop.toml", "secrets/password"] {
+    for f in ["app.yaml", "app.toml", "app.dev.toml", "shared.properties", "app.eu.json", "app.metrics.toml", "extra.toml", "bad.toml", "loop.toml", "env", "secrets/password", "secrets/pool.max-idle"] {
         let _ = fs.remove("$dir/$f")
     }
     let _ = fs.removeDir("$dir/secrets")

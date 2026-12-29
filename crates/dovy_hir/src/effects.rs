@@ -269,6 +269,7 @@ pub(crate) fn check(hir: &Hir, incr: &mut Incr, own: &dyn Fn(usize) -> bool, dia
             }
         }
     }
+    pass.drop_unused_lambdas();
     let facts = incremental::hash(&(&pass.facts, &pass.lambdas, &pass.shapes.values));
     match incr.prior_solved.take().filter(|s| s.facts == facts) {
         Some(s) => {
@@ -279,6 +280,7 @@ pub(crate) fn check(hir: &Hir, incr: &mut Incr, own: &dyn Fn(usize) -> bool, dia
         }
         None => {
             pass.solve();
+            pass.solve_takes(false);
             incr.stats.lock_order_solved = true;
             if incr.enabled {
                 incr.solved = Some(Solved {
@@ -400,6 +402,10 @@ pub(crate) fn check(hir: &Hir, incr: &mut Incr, own: &dyn Fn(usize) -> bool, dia
     }
     // An `@Interrupt` function (23.8) runs in the middle of any other code,
     // which may hold the lock it asks for.
+    let takes = std::mem::take(&mut pass.takes);
+    if !hir.interrupts.is_empty() {
+        pass.solve_takes(true);
+    }
     for f in hir.interrupts.values() {
         let n = Node::Func(*f);
         if pass.any.contains_key(&n) {
@@ -422,6 +428,7 @@ pub(crate) fn check(hir: &Hir, incr: &mut Incr, own: &dyn Fn(usize) -> bool, dia
             });
         }
     }
+    pass.takes = takes;
     let mut locks = locks_found(&pass, &edges);
     locks.kin = kin.into_iter().map(|(a, all)| (a.0, all.into_iter().map(|b| b.0).collect())).collect();
     Parking { facts: pass.facts, any: pass.any.into_keys().collect(), wide: std::cell::OnceCell::new(), locks }
@@ -502,7 +509,7 @@ pub(crate) struct Parking {
 }
 
 impl Facts {
-    /// The calls, each with the callees whose parking counts here.
+    /// The calls, each with the callees whose parking and locks count here.
     fn parking_calls(&self) -> impl Iterator<Item = (&[FuncId], &Recv)> {
         self.calls.iter().enumerate().map(|(i, (to, recv))| match self.bound.get(&i) {
             Some(f) => (std::slice::from_ref(f), recv),
@@ -720,12 +727,19 @@ fn report(hir: &Hir, pass: &Pass<'_>, name: &str) -> Report {
     Report { project: false, of, summaries: None }
 }
 
+/// The number of a function that `--compatibility` added to the project, to
+/// ask what a caller's would do (`probes.rs` of `dovy_cli`): `__probe4`.
+fn probe(name: &str) -> Option<&str> {
+    name.rsplit('.').next()?.strip_prefix("__probe").filter(|n| n.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// Each function of the project with a body, and after it what it may do:
 /// `fun FILE START`, where START is that of its name, then `parks PATH`,
 /// `as PARAM` and `lock CLASS PATH`; and `order A B HOW` for a lock taken
 /// while another is held. Then, for each function, `fun FILE START` again
 /// and, as `does LINE`, what `--effects` says of allocating and failing,
-/// where the program holds code of it, and whether it copies a buffer. The words are separated by tabs.
+/// where the program holds code of it, and whether it copies a buffer. A
+/// function added to ask something is `probe NUMBER` in place of `fun`. The words are separated by tabs.
 fn summaries(hir: &Hir, pass: &Pass<'_>, edges: &[Edge], own: &dyn Fn(usize) -> bool) -> Report {
     let types: std::collections::HashSet<(usize, u32)> = hir
         .adts
@@ -742,7 +756,7 @@ fn summaries(hir: &Hir, pass: &Pass<'_>, edges: &[Edge], own: &dyn Fn(usize) -> 
             && !derived
             && def.body.is_some()
             && !def.name.contains(['<', '$'])
-            && !def.name.contains("__")
+            && (!def.name.contains("__") || probe(&def.name).is_some())
     };
     let marks = crate::marks::Marks::of(pass, asked);
     let class = |a: AdtId| hir.adts[a.0 as usize].name.as_str();
@@ -756,7 +770,10 @@ fn summaries(hir: &Hir, pass: &Pass<'_>, edges: &[Edge], own: &dyn Fn(usize) -> 
             continue;
         }
         let n = Node::Func(f);
-        let name = format!("fun\t{}\t{}", def.span.file, u32::from(def.span.range.start()));
+        let name = match probe(&def.name) {
+            Some(n) => format!("probe\t{n}"),
+            None => format!("fun\t{}\t{}", def.span.file, u32::from(def.span.range.start())),
+        };
         out += &format!("{name}\n");
         of.push(Listed {
             func: f,
@@ -934,6 +951,29 @@ impl Pass<'_> {
             ExprKind::Upcast(x) => self.recv(func, body, Some(x)),
             _ => Recv::Other,
         }
+    }
+
+    /// A function value of the program is no lambda of a prelude function
+    /// that the program never calls, such as the one `raceAll` starts its
+    /// tasks with. What only a call that is not written reaches is counted
+    /// in the lowered program.
+    fn drop_unused_lambdas(&mut self) {
+        let mut calls: HashMap<FuncId, BTreeSet<FuncId>> = HashMap::new();
+        let mut next: Vec<FuncId> = Vec::new();
+        for (n, f) in &self.facts {
+            let func = node_func(*n);
+            calls.entry(func).or_default().extend(f.calls.iter().flat_map(|(to, _)| to));
+            if self.hir.funcs[func.0 as usize].span.file != self.hir.prelude_file {
+                next.push(func);
+            }
+        }
+        let mut reached: HashSet<FuncId> = HashSet::new();
+        while let Some(f) = next.pop() {
+            if reached.insert(f) {
+                next.extend(calls.get(&f).into_iter().flatten());
+            }
+        }
+        self.lambdas.retain(|(n, _)| reached.contains(&node_func(*n)));
     }
 
     /// Records the type arguments `ty` gives to the parameters of generic
@@ -1134,13 +1174,29 @@ impl Pass<'_> {
                         changed = true;
                     }
                 }
-                // Locks taken.
+            }
+            if !changed {
+                break;
+            }
+        }
+    }
+
+    /// The locks each node may take, to a fixed point. Which method a call
+    /// on a type parameter runs is known in the lowered program, where the
+    /// order of the locks is proved for it: it counts here only when `wide`.
+    fn solve_takes(&mut self, wide: bool) {
+        let nodes: Vec<Node> = self.facts.keys().copied().collect();
+        loop {
+            let mut changed = false;
+            for &n in &nodes {
                 let f = &self.facts[&n];
                 let mut found: Vec<(AdtId, Why)> = Vec::new();
                 for adt in &f.takes {
                     found.push((*adt, Why::Here(String::new())));
                 }
-                for (callees, recv) in &f.calls {
+                let calls = f.calls.iter().zip(f.parking_calls());
+                for ((all, recv), (known, _)) in calls {
+                    let callees = if wide { all } else { known };
                     for c in callees {
                         if let Some(adt) = lock_of(self.hir, *c)
                             && *recv != Recv::SelfObj
@@ -1392,7 +1448,7 @@ impl Walk<'_, '_> {
                 let on = receiver.map(|r| self.body.expr(r).ty);
                 let to = self.pass.targets(f, on, direct);
                 let bound = self.pass.bound(f, on, direct);
-                for g in to.iter().copied() {
+                for g in to.iter().copied().filter(|g| !bound || *g == f) {
                     let gname = self.hir().funcs[g.0 as usize].name.clone();
                     if let Some(adt) = lock_of(self.hir(), g)
                         && !held_here
@@ -1419,7 +1475,7 @@ impl Walk<'_, '_> {
                     // `sleep` is reported as itself below, not through the
                     // test clock it consults.
                     let leaf = gname == "sleep" && self.hir().funcs[g.0 as usize].span.file == self.hir().prelude_file;
-                    if table.contains_key(&Node::Func(g)) && !leaf && (!bound || g == f) {
+                    if table.contains_key(&Node::Func(g)) && !leaf {
                         let path = self.pass.park_path(Node::Func(g), only_reentered);
                         self.park(held, span, format!("`{gname}`"), Some(path));
                     }

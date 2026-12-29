@@ -648,7 +648,7 @@ internal fun at<T>(c: Column, r: Int): Result<T, ParquetError> {
                     }
                 }
             }
-            return Err(ParquetError("row $r of `${c.field.name}`: `$text` is not a `${T.name}`"))
+            return Err(ParquetError("row $r of `${c.field.name}` is not a `${T.name}`"))
         } else if T.kind == Value and T.fields.count == 1 {
             return Ok(T.construct { f -> at(c, r)? })
         } else if T.name == "Int" {

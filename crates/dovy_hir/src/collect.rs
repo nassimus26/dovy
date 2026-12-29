@@ -735,17 +735,19 @@ impl Cx {
         self.pkgs.items[pkg].insert(name, item);
     }
 
+    /// The item `name` of the package `pkg` that `file` may name.
+    pub(crate) fn seen_item(&self, file: usize, pkg: usize, name: &str) -> Option<Item> {
+        self.pkgs.facade_item(pkg, name).or_else(|| {
+            let own = self.test_access(file) && self.pkgs.same_project(file, pkg);
+            self.pkgs.items[pkg].get(name).copied().filter(|_| own)
+        })
+    }
+
     /// `pkg.name`, written in `file` with `pkg` an imported package,
     /// reporting it when the package has no such public declaration.
     pub fn qualified_item(&mut self, file: usize, pkg: usize, name: &str, range: TextRange) -> Option<Item> {
-        if let Some(item) = self.pkgs.facade_item(pkg, name) {
+        if let Some(item) = self.seen_item(file, pkg, name) {
             return Some(item);
-        }
-        if self.test_access(file)
-            && self.pkgs.same_project(file, pkg)
-            && let Some(item) = self.pkgs.items[pkg].get(name)
-        {
-            return Some(*item);
         }
         let shown = self.pkgs.shown(pkg);
         match self.pkgs.vis[pkg].get(name) {
@@ -1013,6 +1015,11 @@ impl Cx {
             return self.opaque_cond(name, file, &expr, t, inherited);
         }
         let is_counted = self.hir.adt_of(t).is_some_and(|(a, _)| self.counted().contains(&Some(a)));
+        if !is_counted && self.hir.adt_of(t).is_some_and(|(a, _)| self.hir.adt(a).kind == AdtKind::Class) {
+            let what = format!("a class takes no condition, and `{name}` gives one to a class");
+            self.error(file, expr.text_range(), what, Some(crate::conds::ON_CLASS.into()));
+            return inherited;
+        }
         if !is_counted && self.hir.adt_of(t).is_some_and(|(a, _)| self.hir.adt(a).kind == AdtKind::Value) {
             return Some(self.fields_cond(name, file, &expr, t, inherited));
         }
@@ -2935,7 +2942,8 @@ fn check_shared(cx: &mut Cx, adts: &[AdtSyntax]) {
                     not_shareable(cx, a.file, range, &name, ty);
                 }
             }
-            if mutable && matches!(vis_of(&node), Vis::Pub | Vis::Internal | Vis::Protected) {
+            // A `lazy let` is changed by its getter only, a method.
+            if mutable && lazy.is_none() && matches!(vis_of(&node), Vis::Pub | Vis::Internal | Vis::Protected) {
                 cx.error(
                     a.file,
                     range,
@@ -5226,7 +5234,7 @@ fn lazy_field(
         mutable: true,
         weak: false,
         cond: None,
-        parts: Within::default(),
+        parts: Within::of(None, vec![cond.without_own()]),
     });
     let def = FuncDef {
         name: format!("{adt_name}.{fname}"),
@@ -5561,9 +5569,8 @@ fn trait_members(cx: &mut Cx, id: TraitId, file: usize, node: &SyntaxNode) {
     cx.in_trait = Some(id);
     // The traits it extends: a type implementing it implements them too,
     // and their members are its members (chapter 5.2).
-    if !cx.inherited.contains_key(&(file, tname.clone()))
-        && let Some(ps) = child(node, PARENTS)
-    {
+    let unknown = cx.inherited.get(&(file, tname.clone())).is_some_and(|p| p.text().starts_with("trait Unknown"));
+    if !unknown && let Some(ps) = child(node, PARENTS) {
         let mut supers: Vec<TraitRef> = Vec::new();
         let mut super_conds = Vec::new();
         for parent in ps.children().filter(|n| n.kind() == PARENT) {
@@ -6362,7 +6369,12 @@ fn adt_impls(
                         continue;
                     }
                     Some(None) => {
-                        if let Some(other) = defaults.get(&mname) {
+                        // Written again by a trait that extends this one:
+                        // the same member, forwarded already.
+                        let again = defaults.get(&mname).is_some_and(|d| extends(cx, *d, tr.trait_));
+                        if again && let Some(Member::Method(f) | Member::Getter(f)) = names.get(&mname).copied() {
+                            funcs.push(f);
+                        } else if let Some(other) = defaults.get(&mname) {
                             let oname = cx.hir.traits[other.0 as usize].name.clone();
                             let (_, range) = name_of(node).unwrap();
                             cx.error(
@@ -6546,6 +6558,11 @@ fn adt_impls(
 /// implement several times with different right operands (4.7).
 pub(crate) const OPERATOR_METHODS: &[&str] =
     &["add", "sub", "mul", "div", "rem", "pow", "bitAnd", "bitOr", "bitXor", "shl", "shr", "matmul"];
+
+/// Whether the trait `sub` extends `above`, itself or through others.
+fn extends(cx: &Cx, sub: crate::TraitId, above: crate::TraitId) -> bool {
+    cx.hir.traits[sub.0 as usize].supers.iter().any(|s| s.trait_ == above || extends(cx, s.trait_, above))
+}
 
 fn implements_member(cx: &Cx, imp: &Impl, name: &str) -> bool {
     cx.hir.traits[imp.trait_ref.trait_.0 as usize].members.iter().any(|m| m.name == name)

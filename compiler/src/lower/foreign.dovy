@@ -193,7 +193,7 @@ extend Lower {
     // while the thread waits. A failure of `f` cannot unwind through C
     // frames, so it ends the program (chapter 15.9).
     internal fun callbackWrapper(f: Int): Function {
-        let target = funcId(f, [])
+        let target = funcId(cx.gateOf(f), [])
         let entry = self.callbackEntryId(f)
         let def = hir.funcs[f]
         let pos = loc(funcFile(f), funcStart(f))
@@ -265,7 +265,7 @@ extend Lower {
     // run by a temporary fiber; it calls `f` with the arguments in the
     // slots and writes the result into the last one.
     internal fun callbackEntry(f: Int): Function {
-        let target = funcId(f, [])
+        let target = funcId(cx.gateOf(f), [])
         let def = hir.funcs[f]
         let pos = loc(funcFile(f), funcStart(f))
         let func = Function(hexOf("C calls ${def.name} from another thread"), hexOf(mangle(package, "visit\$\$${def.name}")))

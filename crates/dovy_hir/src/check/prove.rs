@@ -882,6 +882,12 @@ impl Facts {
         !(self.prove(&one).proved && self.prove(&one.contrary()).proved)
     }
 
+    /// Whether the facts contradict each other: one of them can hold nowhere
+    /// the others do.
+    pub(crate) fn contradict(&self) -> bool {
+        self.list.iter().any(|f| self.prove(&f.form.contrary()).proved)
+    }
+
     /// With `quick`, one that is not proved does not say which limit
     /// stopped it.
     fn prove_part(&self, g: &Form, quick: bool) -> Proof {

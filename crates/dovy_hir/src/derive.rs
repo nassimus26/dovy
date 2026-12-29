@@ -261,7 +261,7 @@ pub(crate) fn add_member(
         // set on that line.
         let asked = match member {
             "builder" => Some("Builder"),
-            "__eq" | "hash" | "show" => Some("Data"),
+            "__eq" | "hash" | "__hash" | "show" => Some("Data"),
             _ => None,
         };
         if let Some(entry) = asked.and_then(|a| cx.generated_entry(id, a)) {
@@ -330,8 +330,11 @@ pub(crate) fn equality(cx: &mut Cx, adts: &[(AdtId, usize, TextRange)]) {
         }
         let ty = self_type(cx, id);
         let eq = add_method(cx, id, file, at, "__eq", &format!("fun __eq(other: {ty}): Bool = intrinsic()\n"));
+        // One written by hand is what a key calls; `__hash` then stands for
+        // the fields `==` compares, where the object is a part of another
+        // value, as the generated one does for a value.
         let hash = match cx.members[id.0 as usize].get("hash") {
-            Some(_) => None,
+            Some(_) => add_method(cx, id, file, at, "__hash", "fun __hash(): Int = intrinsic()\n"),
             None => add_method(cx, id, file, at, "hash", "pub fun hash(): Int = intrinsic()\n"),
         };
         if let (Some(eq), Some(hash)) = (eq, hash) {

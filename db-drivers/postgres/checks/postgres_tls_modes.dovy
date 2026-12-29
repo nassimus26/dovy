@@ -1,0 +1,59 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What the `sslmode` of an address asks of the server: under `require`,
+// `verify-ca` and `verify-full` a server without TLS, or whose
+// certificate no trusted root signed, gets neither the user's name nor
+// the password.
+
+import crypto.{SigningKey, SignatureAlgorithm}
+import net.{TcpListener, TcpStream}
+import net.tls.{TlsStream, TlsServerConfig}
+import postgres
+import postgres.{Config}
+import sql.{DbError, DbErrorKind}
+
+// A certificate for 127.0.0.1 of a root that no machine trusts.
+const LEAF = "308201653082010ba0030201020214547451ef44cc9faa338bcfd7d7e42c24aa547c91300a06082a8648ce3d04030230173115301306035504030c0c446f767920546573742043413020170d3236313230393138333235365a180f32313236313131353138333235365a30143112301006035504030c096c6f63616c686f73743059301306072a8648ce3d020106082a8648ce3d030107034200044cc9c3b5f74c22fa01d429240199522dcfd4a04fc00c46d42bdec058ffe3b106870369166f23b11ece75836c2e1a8406ed100395e626a49767c0ea5130209321a336303430090603551d130402300030270603551d110420301e82096c6f63616c686f7374820b2a2e646f76792e7465737487047f000001300a06082a8648ce3d04030203480030450221008f133f73925d2caf94730249107e99878269392c3c40b235218e8dc005df5103022020f9608b8525f4b553c07a434ebac8fbc0fa0b9d4418d11d24095dc9c715eef5"
+const LEAF_KEY = "308187020100301306072a8648ce3d020106082a8648ce3d030107046d306b020101042081533b2526444487bb208372178aa458b9984c47fe576041cb23970f5d4f645ea144034200044cc9c3b5f74c22fa01d429240199522dcfd4a04fc00c46d42bdec058ffe3b106870369166f23b11ece75836c2e1a8406ed100395e626a49767c0ea5130209321"
+
+fun hex(text: String): Bytes = Bytes.fromHex(text) ?? Bytes.empty()
+
+// Answers the question whether there is TLS, and says whether the client
+// went on without it.
+fun answered(stream: TcpStream, secure: TlsServerConfig?): Bool {
+    let _ = stream.read(8)
+    if secure != null {
+        let _ = stream.write("S".bytes())
+        let over = TlsStream.accept(stream, secure).ok() ?? return false
+        return (over.read(64).ok()?.count ?? 0) > 0
+    }
+    let _ = stream.write("N".bytes())
+    return (stream.read(64).ok()?.count ?? 0) > 0
+}
+
+fun main(): Result<Unit> {
+    let listener = TcpListener.bind("127.0.0.1", 0).ok() ?? return Err(DbError(DbErrorKind.Driver, "no port"))
+    let port = (listener.localAddress().ok()?.port) ?? 0
+    let key = SigningKey.fromDer(SignatureAlgorithm.EcdsaSha256, hex(LEAF_KEY)).ok() ?? return Err(DbError(DbErrorKind.Driver, "no key"))
+    let untrusted = TlsServerConfig([hex(LEAF)], key)
+    let servers: List<TlsServerConfig?> = [null, untrusted]
+    for secure in servers {
+        print(if secure == null then "a server without TLS" else "a server nobody vouches for")
+        for mode in ["", "?sslmode=prefer", "?sslmode=require", "?sslmode=verify-ca", "?sslmode=verify-full", "?application_name=x&sslmode=verify-ca"] {
+            let server = async {
+                let stream = listener.accept().ok() ?? return false
+                let wentOn = answered(stream, secure)
+                stream.close()
+                wentOn
+            }
+            let config = Config.url("postgres://ana:s3cret@127.0.0.1:$port/shop$mode")?
+            let refused = match postgres.Connection.open(config) {
+                Ok(_)  -> "connected"
+                Err(e) -> if e.message.contains("does not offer TLS") then "refused, no TLS" else "failed"
+            }
+            print("  '$mode': $refused; the server was told who connects: ${await server}")
+        }
+    }
+    return Ok(())
+}

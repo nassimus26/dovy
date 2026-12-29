@@ -597,6 +597,7 @@ fun main() {
     print(door)
 }</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
 open 8080</div></div>
+<p>A type of another package is named by its path: <code>n is ports.Port</code>, and the arm <code>ports.Port -&gt;</code>. On a route of a controller, a request that breaks a <code>requires</code> is answered with a 400 that says what it broke, and the route is not called.</p>
 <p>After <code>requires name != null</code>, the body uses <code>name</code> as a <code>String</code>. <code>greet(null)</code> does not compile.</p>
 <p>Or which case of an enum a value is, and of which type an object is:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">enum Order {

@@ -1,0 +1,26 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The end of the program closes the objects left in a cycle; a value that
+// such a `close()` replaces in an `Atomic` is closed too (11.4, 28.4).
+
+import sync.Atomic
+
+class Item(let n: Int) : Closeable {
+    pub fun close() {
+        print("closed an item")
+    }
+}
+
+class Node(pub var other: Node? = null) : Closeable {
+    pub fun close() {
+        let a = Atomic(Item(1))
+        a.store(Item(2))
+    }
+}
+
+fun main() {
+    let a = Node()
+    a.other = Node(a)
+    print("end of main")
+}

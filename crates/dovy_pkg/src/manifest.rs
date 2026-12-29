@@ -95,7 +95,8 @@ pub struct Manifest {
     /// `[profile] flight-recorder` (chapter 20.9), as every object of the
     /// program carries it: bit 0 when it is off, then in 7 bits the looks a
     /// second, then in 3 bits the size, 1 for 1 MB, 2 for 2 MB, 3 for 4 MB
-    /// up to 7 for 64 MB; 0 for what is not given.
+    /// up to 7 for 64 MB; 0 for what is not given. Then
+    /// [`MONITOR_OFF`], for `[profile] monitor = false`.
     pub recorder: u32,
     /// `[package] runtime = ["embedded", "hosted"]` (chapter 23.8): what
     /// the package can run on; not given, it says nothing.
@@ -261,6 +262,11 @@ fn runtime_named(ctx: &str, v: &toml::Value) -> Result<String, String> {
         )),
     }
 }
+
+/// In [`Manifest::recorder`], `[profile] monitor = false` (chapter 20.6):
+/// the program is built without what answers `dovy monitor` and `dovy
+/// profile`, and without the flight recorder.
+pub const MONITOR_OFF: u32 = 1 << 11;
 
 /// `[profile] flight-recorder`: `false`, or a table with `rate` and `size`;
 /// packed as [`Manifest::recorder`] says.
@@ -1292,7 +1298,12 @@ pub fn parse(text: &str, dir: &Path) -> Result<Manifest, String> {
             if let Some(v) = t.get("flight-recorder") {
                 recorder = recorder_of(v)?;
             }
-            let known = ["dev", "release", "runtime", "flight-recorder"];
+            match t.get("monitor") {
+                None | Some(toml::Value::Boolean(true)) => {}
+                Some(toml::Value::Boolean(false)) => recorder |= MONITOR_OFF,
+                Some(v) => return Err(format!("[profile] monitor = {v}: write true or false")),
+            }
+            let known = ["dev", "release", "runtime", "flight-recorder", "monitor"];
             if let Some(k) = t.keys().find(|k| !known.contains(&k.as_str())) {
                 return Err(format!("[profile.{k}]: unknown profile; the profiles are `dev` and `release`"));
             }
@@ -1887,6 +1898,9 @@ mod tests {
         assert_eq!(m(""), Ok(0));
         assert_eq!(m("[profile]\nflight-recorder = true"), Ok(0));
         assert_eq!(m("[profile]\nflight-recorder = false"), Ok(1));
+        assert_eq!(m("[profile]\nmonitor = true"), Ok(0));
+        assert_eq!(m("[profile]\nmonitor = false\nflight-recorder = { rate = 5 }"), Ok(5 << 1 | MONITOR_OFF));
+        assert!(m("[profile]\nmonitor = 0").unwrap_err().contains("monitor = 0: write true or false"));
         assert_eq!(m("[profile.flight-recorder]\nrate = 50"), Ok(50 << 1));
         assert_eq!(m("[profile]\nflight-recorder = { rate = 5, size = \"8 MB\" }"), Ok(5 << 1 | 4 << 8));
         for (bad, says) in [

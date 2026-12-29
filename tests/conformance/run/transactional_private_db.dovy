@@ -1,0 +1,65 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `@Transactional` in a subclass (24.6): the method runs on the database of
+// its superclass, also when the superclass keeps it private. The first one that
+// the class can name comes before it.
+import sql
+
+open class Orders(db: sql.Database) {
+    @Transactional
+    pub open fun place(n: Int): Result<Int> {
+        db.execute("insert into orders values (?)", [sql.toValue(n)])?
+        return Ok(n)
+    }
+
+    pub fun placed(): Result<Int> {
+        let rows = db.query("select id from orders")?
+        return Ok(rows.count)
+    }
+}
+
+class Paid(d: sql.Database, fails: Bool) : Orders(d) {
+    @Transactional
+    pub override fun place(n: Int): Result<Int> {
+        let first = super.place(n)?
+        let second = super.place(n + 1)?
+        if fails {
+            return Err(sql.DbError(sql.DbErrorKind.Constraint, "refused"))
+        }
+        return Ok(first + second)
+    }
+
+    @Transactional
+    pub fun twice<T: Show>(n: Int, what: T): Result<String> {
+        _ = place(n)?
+        _ = place(n + 10)?
+        return Ok("$what twice")
+    }
+}
+
+// The transaction is on `own`, not on the one of `Orders`.
+class Logged(own: sql.Database, d: sql.Database) : Orders(d) {
+    @Transactional
+    pub fun log(n: Int): Result<Bool> {
+        own.execute("insert into log values (?)", [sql.toValue(n)])?
+        return Ok(own.inTransaction)
+    }
+}
+
+fun main(): Result<Unit> {
+    let db = sql.memory()
+    db.execute("create table orders (id integer primary key)")?
+    let good = Paid(db, false)
+    print(good.place(1))
+    print(good.placed()?)
+    print(good.twice(5, "five"))
+    print(good.placed()?)
+    let bad = Paid(db, true)
+    print(bad.place(100).ok())
+    print(bad.placed()?)
+    let other = sql.memory()
+    other.execute("create table log (id integer primary key)")?
+    print(Logged(other, db).log(1)?)
+    return Ok(())
+}

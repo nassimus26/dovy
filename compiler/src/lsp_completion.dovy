@@ -25,11 +25,40 @@ fun inserting(label: String, kind: Int, detail: String, text: String): Item {
     return i
 }
 
-const KEYWORDS: List<String> = ["fun", "let", "var", "if", "else", "match", "for", "in", "while", "return", "break", "continue", "value", "class", "enum", "trait", "import", "pub", "true", "false", "null", "self", "async", "await", "is", "as", "use"]
+const KEYWORDS: List<String> = [
+    "fun",
+    "let",
+    "var",
+    "if",
+    "else",
+    "match",
+    "for",
+    "in",
+    "while",
+    "return",
+    "break",
+    "continue",
+    "value",
+    "class",
+    "enum",
+    "trait",
+    "import",
+    "pub",
+    "true",
+    "false",
+    "null",
+    "self",
+    "async",
+    "await",
+    "is",
+    "as",
+    "use",
+]
 
 // Whether byte `b` may be part of a name: ASCII letters and digits, `_`,
 // and every byte of a character past ASCII.
-fun namePart(b: Int): Bool = (b >= 48 and b <= 57) or (b >= 65 and b <= 90) or (b >= 97 and b <= 122) or b == 95 or b >= 128
+fun namePart(b: Int): Bool =
+    (b >= 48 and b <= 57) or (b >= 65 and b <= 90) or (b >= 97 and b <= 122) or b == 95 or b >= 128
 
 // Where the name ending at `end` of `text` starts.
 fun nameStartBefore(text: String, end: Int): Int {
@@ -74,7 +103,8 @@ internal fun complete(a: Analysis, file: Int, offset: Int): List<Item> {
         if receiver.endsWith("?") {
             receiver = receiver.__slice(0, receiver.byteCount - 1)
         }
-        var ty = a.receiverType(file, receiver.byteCount)
+        var ty =
+            a.receiverType(file, receiver.byteCount) ?? typeInCondition(a, file, receiver.byteCount)
         let ns = nameStartBefore(receiver, receiver.byteCount)
         let name = receiver.__slice(ns, receiver.byteCount)
         if ty == null {
@@ -120,7 +150,10 @@ internal fun complete(a: Analysis, file: Int, offset: Int): List<Item> {
         // Arguments given by position fill the first parameters.
         var positional = 0
         for arg in tree.nodes(c.1) {
-            if tree.kinds[arg] == Kind.ARG and tree.ends[arg] <= offset and tree.child(arg, Kind.NAME) < 0 {
+            if tree.kinds[arg] == Kind.ARG and tree.ends[arg] <= offset and tree.child(
+                arg,
+                Kind.NAME,
+            ) < 0 {
                 positional += 1
             }
         }
@@ -137,6 +170,10 @@ internal fun complete(a: Analysis, file: Int, offset: Int): List<Item> {
                 out.add(inserting("${p.name} =", M_LOCAL, a.show(p.ty), "${p.name} = "))
             }
         }
+    }
+    let own = nameOfCondition(a, file, before.byteCount)
+    if own != null {
+        out.add(item(own.0, M_LOCAL, own.1))
     }
     for n in a.namesAt(file, offset) {
         out.add(item(n.name, n.kind, n.detail))
@@ -239,7 +276,8 @@ fun imports(a: Analysis, rest: String): List<Item> {
                     if d.parent >= 0 {
                         continue
                     }
-                    let kind = if d.kind == Kind.FUN_DECL then M_FUNCTION else if d.kind == Kind.TRAIT_DECL then M_TRAIT else if d.kind == Kind.CONST_DECL or d.kind == Kind.LET_DECL then M_LOCAL else M_TYPE
+                    let kind =
+                        if d.kind == Kind.FUN_DECL then M_FUNCTION else if d.kind == Kind.TRAIT_DECL then M_TRAIT else if d.kind == Kind.CONST_DECL or d.kind == Kind.LET_DECL then M_LOCAL else M_TYPE
                     if not d.name.startsWith("test ") and not d.name.startsWith("extend ") and not seen.containsKey(d.name) {
                         seen[d.name] = true
                         out.add(item(d.name, kind, ""))

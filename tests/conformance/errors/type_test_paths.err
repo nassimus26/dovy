@@ -1,0 +1,37 @@
+error: package `std.compress` has no `Missing`
+  --> type_test_paths.dovy:14:25
+   |
+14 |     print(e is compress.Missing)
+   |                         ^^^^^^^
+error: `compress.gzip` is not a variant, constant or type of `any Error`
+  --> type_test_paths.dovy:15:16
+   |
+15 |     print(e is compress.gzip)
+   |                ^^^^^^^^^^^^^
+   |
+help: a name that binds the value starts with a lowercase letter
+error: an `Int` is always an `Int`, never a `CompressError`
+  --> type_test_paths.dovy:16:16
+   |
+16 |     print(3 is compress.CompressError)
+   |                ^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: types are tested on classes that have subclasses, on `any` values and on nullable values
+error: `Shape.Hidden` is private to `Shape`
+  --> type_test_paths.dovy:17:28
+   |
+17 |     print(Shape() is Shape.Hidden)
+   |                            ^^^^^^
+   |
+help: mark it `pub` to use it outside `Shape`
+error: this pattern is a `CompressError`, but the value matched is an `Int`
+  --> type_test_paths.dovy:19:9
+   |
+19 |         compress.CompressError(d) -> print(d)
+   |         ^^^^^^^^^^^^^^^^^^^^^^
+error: cannot find the type `nowhere`
+  --> type_test_paths.dovy:20:9
+   |
+20 |         nowhere.Thing             -> print("no")
+   |         ^^^^^^^
+error: could not compile `type_test_paths`: 6 errors

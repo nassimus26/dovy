@@ -173,7 +173,7 @@ pub fun attach(pid: Int): Result<Attached, any Error> {
     let _ = fs.remove("$dir/$pid.attach")
     return Err(
         ToolError(
-            "process $pid does not answer: it is not a Dovy program, was built before Dovy had a diagnostics socket, runs with DOVY_DIAGNOSTICS=off, is in a long call to C, or computes without ever waiting or starting a task",
+            "process $pid does not answer: it is not a Dovy program, was built before Dovy had a diagnostics socket, runs with DOVY_DIAGNOSTICS=off or was built with `[profile] monitor = false`, is in a long call to C, or computes without ever waiting or starting a task",
         ),
     )
 }

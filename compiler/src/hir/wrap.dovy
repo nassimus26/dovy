@@ -17,7 +17,20 @@ import types.{INT, TraitRef}
 // What an annotation's `apply` does: wrap the function (`lambda` is the
 // block, `call` its parameter), add an entry to `registry`, or check a
 // type (`isCheck`, `lambda` is `apply`'s block, 13.9).
-internal value Apply(ann: Int, file: Int, tree: Tree, target: String, paramNames: List<String>, paramTypes: List<String>, isWrap: Bool, call: String, lambda: Int, registry: String, entry: Int, isCheck: Bool = false)
+internal value Apply(
+    ann: Int,
+    file: Int,
+    tree: Tree,
+    target: String,
+    paramNames: List<String>,
+    paramTypes: List<String>,
+    isWrap: Bool,
+    call: String,
+    lambda: Int,
+    registry: String,
+    entry: Int,
+    isCheck: Bool = false,
+)
 
 // `comptime fun finish(uses: List<Use<A, FunctionDecl>>) { ... }` of an
 // annotation (13.9): the name of its parameter, and its block.
@@ -27,11 +40,28 @@ internal value Finish(ann: Int, file: Int, tree: Tree, uses: String, block: Int)
 // `lazy let` at its start, with its name.
 // `sites`: the block reads `call.site`, so the wrapped function takes its
 // call's site as a hidden last parameter (13.2).
-internal value Made(template: Int, stateNames: List<String>, stateFuncs: List<Int>, shows: Bool, sites: Bool, typed: Bool)
+internal value Made(
+    template: Int,
+    stateNames: List<String>,
+    stateFuncs: List<Int>,
+    shows: Bool,
+    sites: Bool,
+    typed: Bool,
+)
 
 // Where a wrap is generated: the function, its file, how far from the
 // outermost, and the texts of its types and of its `WrapTarget`.
-internal value WrapLevel(func: Int, file: Int, level: Int, args: String, ret: String, declaring: String, onSelf: Bool, target: String, spot: Spot)
+internal value WrapLevel(
+    func: Int,
+    file: Int,
+    level: Int,
+    args: String,
+    ret: String,
+    declaring: String,
+    onSelf: Bool,
+    target: String,
+    spot: Spot,
+)
 
 // The arguments of an annotation's use that a check reads: the
 // annotation's parameters, and the function computing each argument.
@@ -62,7 +92,14 @@ internal fun viewParamText(name: String): String = match name {
 }
 
 // `comptime let name = Registry<E>()`.
-internal value RegistryDecl(file: Int, tree: Tree, node: Int, name: String, elem: String, public: Bool)
+internal value RegistryDecl(
+    file: Int,
+    tree: Tree,
+    node: Int,
+    name: String,
+    elem: String,
+    public: Bool,
+)
 
 // What a wrapped or registered function looks like to generated code.
 // `mutates`: a `mut fun` of a value, whose wrapper works on a copy of
@@ -118,7 +155,9 @@ internal class Wrapped(internal func: Int) {
 // Whether a byte belongs to a word: a letter, a digit, `_`, or part of a
 // letter beyond ASCII.
 internal fun wordByte(b: Int): Bool =
-    (b >= 0x30 and b <= 0x39) or (b >= 0x41 and b <= 0x5A) or (b >= 0x61 and b <= 0x7A) or b == 0x5F or b >= 0x80
+    (
+        b >= 0x30 and b <= 0x39
+    ) or (b >= 0x41 and b <= 0x5A) or (b >= 0x61 and b <= 0x7A) or b == 0x5F or b >= 0x80
 
 // Replace `target.argsType` and `target.returnType` by the type
 // parameters of the generated function, `target_argsType` and
@@ -248,7 +287,12 @@ extend Collector {
                 block = if fb >= 0 then tree.child(fb, Kind.BLOCK) else -1
             }
             if uses == "" or block < 0 {
-                problem(file, tree, finishFun, "`finish` takes every use, and has a block: `comptime fun finish(uses: List<Use<A, FunctionDecl>>) { ... }`")
+                problem(
+                    file,
+                    tree,
+                    finishFun,
+                    "`finish` takes every use, and has a block: `comptime fun finish(uses: List<Use<A, FunctionDecl>>) { ... }`",
+                )
                 return
             }
             finishes.add(Finish(ann, file, tree, uses, block))
@@ -481,8 +525,8 @@ extend Collector {
         let whole = tree.textOf(lambda)
         let typed = whole.contains("${a.target}.declaringType") or renamed(whole, a.call, "receiver") != whole
         let tparams = if typed
-            then "<${a.target}_argsType, ${a.target}_returnType, ${a.target}_declaringType, ${a.target}_receiverType>"
-            else "<${a.target}_argsType, ${a.target}_returnType>"
+        then "<${a.target}_argsType, ${a.target}_returnType, ${a.target}_declaringType, ${a.target}_receiverType>"
+        else "<${a.target}_argsType, ${a.target}_returnType>"
         var params = StringBuilder()
         var i = 0
         while i < a.paramNames.count {
@@ -1042,7 +1086,7 @@ extend Collector {
     }
 
     // A copy of a function's signature under another name.
-    fun copied(def: FuncDef, name: String): Int {
+    internal fun copied(def: FuncDef, name: String): Int {
         let d = FuncDef(name, def.kind, def.params, def.ret, def.generics)
         d.owner = def.owner
         d.index = def.index
@@ -1304,8 +1348,8 @@ extend Collector {
                 after = "$after    $n = __dovy_p_$n\n"
             }
             let text = if before != ""
-                then "fun ${s.name}(${heads.join(", ")}): ${s.ret} {\n$before    let __dovy_result = $call\n$after    return __dovy_result\n}\n"
-                else "fun ${s.name}(${heads.join(", ")}): ${s.ret} = $call\n"
+            then "fun ${s.name}(${heads.join(", ")}): ${s.ret} {\n$before    let __dovy_result = $call\n$after    return __dovy_result\n}\n"
+            else "fun ${s.name}(${heads.join(", ")}): ${s.ret} = $call\n"
             let written = parse(text)
             if written.errors.count > 0 {
                 noteAt(f, "the code generated for this annotation is not compiled yet")
@@ -1406,7 +1450,7 @@ extend Collector {
                 continue
             }
             let s = shaped
-            let reference = bindName(a.file, "__dovy_ref$f", f)
+            let reference = bindName(a.file, "__dovy_ref$f", registered(f))
             var text = a.tree.textOf(a.entry)
             // The function as a value: a lambda calling it.
             let lambda = if s.paramNames.count == 0 then "{ -> $reference() }" else "{ ${s.paramNames.join(", ")} -> $reference(${s.paramNames.join(", ")}) }"

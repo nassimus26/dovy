@@ -1,0 +1,27 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The clauses of an `@On` handler (24.9, 32.6): an event that breaks a
+// `requires` fails that handler, as a `require` in its body would, and the
+// next event is handled.
+
+import events.{On, publishAndWait, topic}
+
+value Paid(cents: Int)
+
+fun isRound(p: Paid): Bool = p.cents % 100 == 0
+
+@On
+fun told(p: Paid)
+    requires p.cents > 0
+    requires isRound(p)
+{
+    print("paid ${p.cents}")
+}
+
+fun main() {
+    for cents in [300, 0, 350] {
+        print(publishAndWait(Paid(cents)).ok() != null)
+    }
+    print("failed ${topic<Paid>().failed} of ${topic<Paid>().delivered}")
+}

@@ -13,7 +13,9 @@ use super::BodyCk;
 use crate::collect::Cx;
 use crate::effects::children;
 use crate::within::Within;
-use crate::{AdtId, Annotated, ExprId, ExprKind, FuncId, FuncKind, Hir, Lit, LocalId, PatId, PatKind, Stmt, Ty};
+use crate::{
+    AdtId, AdtKind, Annotated, ExprId, ExprKind, FuncId, FuncKind, Hir, Lit, LocalId, PatId, PatKind, Stmt, Ty,
+};
 
 /// What `@Hidden` is written on in the program.
 #[derive(Default)]
@@ -77,9 +79,15 @@ fn asks(w: &Within, out: &mut HashSet<u32>) {
 
 /// The names under which the command line of a recorded run may give a
 /// secret (33.4), for the runtime, which leaves those values out: after `=`,
-/// a key that is one or holds only them, wherever it is in the option's
-/// path; after `~`, one whose value may hold a secret, given whole. `*` is
-/// any option, for a key that no literal gives.
+/// a key that is one or holds only them, or whose value is a list, a map or
+/// the like that may hold one, wherever it is in the option's path; after
+/// `~`, a group of settings that may hold one, given whole. `*` is any
+/// option, for a key that no literal gives.
+///
+/// An option that the configuration refuses may be a secret under a wrong
+/// name. After `@` comes the root of each configuration type that holds a
+/// secret, and after `+` each key of its settings: under such a root, a
+/// path with another key names no setting.
 pub fn hidden_options(hir: &Hir) -> Vec<String> {
     let fields = || {
         hir.adts.iter().enumerate().flat_map(|(a, def)| {
@@ -97,11 +105,7 @@ pub fn hidden_options(hir: &Hir) -> Vec<String> {
         match hir.builtin_name(u.ann) {
             Some("Hidden" | "Skip") => drop(secret.insert(at)),
             Some("Name" | "Renamed") => {
-                let body = u.args.first().and_then(|f| hir.funcs[f.0 as usize].body.as_ref());
-                let key = body.and_then(|b| match &b.exprs[b.root?.0 as usize].kind {
-                    ExprKind::Lit(Lit::Str(s)) => s.rsplit('.').next().map(str::to_string),
-                    _ => None,
-                });
+                let key = u.args.first().and_then(|f| literal(hir, *f));
                 keys.entry(at).or_default().push(key.unwrap_or_else(|| "*".to_string()));
             }
             _ => {}
@@ -126,18 +130,65 @@ pub fn hidden_options(hir: &Hir) -> Vec<String> {
         let mark = if at.is_some_and(|at| secret.contains(&at)) {
             '='
         } else if reaches(hir, f.ty, &holds) {
-            '~'
+            if group(hir, f.ty) { '~' } else { '=' }
         } else {
             continue;
         };
         let others = at.and_then(|at| keys.get(&at)).into_iter().flatten();
         for key in std::iter::once(&f.name).chain(others) {
-            out.push(if key == "*" { key.clone() } else { format!("{mark}{key}") });
+            let last = key.rsplit('.').next().unwrap_or(key);
+            out.push(if key == "*" { key.clone() } else { format!("{mark}{last}") });
+        }
+    }
+    // The configuration types, and all that is inside them.
+    let (mut todo, mut inside) = (Vec::new(), HashSet::new());
+    for (adt, _) in hir.derive_formats.iter().filter(|(a, f)| f == "Config" && holds.contains(&(a.0 as usize))) {
+        let root = hir.builtin_on(Annotated::Adt(*adt), "ConfigRoot");
+        let root = root.and_then(|u| u.args.first()).and_then(|f| literal(hir, *f));
+        out.push(format!("@{}", root.unwrap_or_default()));
+        todo.push(Ty::Adt(*adt));
+    }
+    if !todo.is_empty() {
+        out.extend(["+config", "+configExplain", "+profile"].map(str::to_string));
+    }
+    while let Some(ty) = todo.pop() {
+        if let Some(inner) = hir.inner(ty) {
+            todo.push(inner);
+            continue;
+        }
+        let Some((adt, args)) = hir.adt_of(ty) else { continue };
+        todo.extend(args);
+        if inside.insert(adt) {
+            for (i, f) in hir.adts[adt.0 as usize].fields.iter().enumerate() {
+                let others = keys.get(&(adt.0 as usize, i)).into_iter().flatten();
+                let all = std::iter::once(&f.name).chain(others).flat_map(|key| key.split('.'));
+                out.extend(all.map(|key| format!("+{key}")));
+                todo.push(f.ty);
+            }
         }
     }
     out.sort();
     out.dedup();
     out
+}
+
+/// The text a function of an annotation's argument gives, when a literal
+/// does.
+fn literal(hir: &Hir, f: FuncId) -> Option<String> {
+    let body = hir.funcs[f.0 as usize].body.as_ref()?;
+    match &body.exprs[body.root?.0 as usize].kind {
+        ExprKind::Lit(Lit::Str(s)) => Some(s.clone()),
+        _ => None,
+    }
+}
+
+/// Whether the settings in a value of type `ty` have options of their own:
+/// a value or an object, and no list, map or enum.
+fn group(hir: &Hir, ty: Ty) -> bool {
+    let of = hir.adt_of(hir.inner(ty).unwrap_or(ty));
+    of.is_some_and(|(a, args)| {
+        args.is_empty() && matches!(hir.adts[a.0 as usize].kind, AdtKind::Value | AdtKind::Class)
+    })
 }
 
 /// Whether a value of type `ty` may hold one of the types `holds`.

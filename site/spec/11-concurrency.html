@@ -488,6 +488,7 @@ too late</div></div>
 </details></li>
 <li>A cancelled fiber unwinds like a failure, running <code>use</code> cleanups.<details class="more"><summary>Read more</summary>
 <p><strong>Cleanup is not interrupted</strong>: a <code>close()</code> that runs while its fiber unwinds holds a cancellation from outside back until it returns, so a cleanup that waits (for its tasks, a connection's goodbye) finishes.</p>
+<p>The same holds for every <code>close()</code> that the language runs, also at the normal end of a block with a <code>use</code> and when a last reference goes: the cancellation is seen at the fiber's next cancellation point after it.</p>
 <p>A timeout armed inside the cleanup still asks it to stop, and cleanup code that must answer follows the same cooperative rule as any other.</p>
 </details></li>
 <li><code>task.cancel()</code> asks one task to stop.<details class="more"><summary>Read more</summary>
@@ -607,6 +608,9 @@ urls.parMap { url -&gt;
 <ul>
 <li><strong>It belongs to the fiber, not to the OS thread.</strong> A fiber that holds a lock and is preempted or moved to another carrier still holds it.</li>
 <li><strong>Re-entry is by fiber.</strong> A method that calls another method of the same object, directly or through a callback, from the same fiber, re-enters the lock. A task started inside the method is another fiber, so it does not.</li>
+<li><strong>Every waiter gets its turn.</strong> A lock given back goes to the first fiber that asks, which may be the one that just had it: this keeps a busy object fast, and the fibers that wait are not served strictly in order.<details class="more"><summary>Read more</summary>
+<p>But a fiber that was woken for the lock and found it taken again a few times is handed it directly, so others that call the object in a loop cannot keep it waiting for ever.</p>
+</details></li>
 <li><strong>Waiting releases it.</strong> <code>waitUntil { }</code> releases the lock while it waits and takes it back before it returns (<a href="#waiting-for-a-condition">11.8</a>). Nothing else releases it early.</li>
 <li><strong>Failure and cancellation.</strong> A failure or a cancellation inside a method unwinds through it and releases the lock, leaving the fields as they were when it happened: nothing is rolled back.<details class="more"><summary>Read more</summary>
 <p>A fiber waiting for the lock is not cancelled there: waiting for a lock is not a cancellation point (<a href="#114-cancellation-and-timeouts">11.4</a>), so a cancelled fiber takes the lock and unwinds at its next cancellation point.</p>
@@ -635,8 +639,8 @@ urls.parMap { url -&gt;
 <p><strong>1. No parking while holding a lock.</strong></p>
 <p>The compiler infers, for every function, whether it may park: whether it can reach I/O, <code>sleep</code>, <code>await</code>, the end of a block that started a task, a channel, a <code>waitUntil</code> made while another object's lock is held, or a foreign call marked as blocking.</p>
 <p>Taking another object's lock is not parking in this sense: the wait is short, and the second proof below is what covers it.</p>
-<p>Nothing is annotated; the fact is computed from the call graph, through trait implementations and closures (a call through <code>any Trait</code> may park if any implementation may; a call through a function value, made here or by a function the value is given to, may park if a lambda of a type it may hold may, where a type parameter of a generic body stands for each type the program gives it, and <code>any Event</code> only for itself; a lambda written in the call of a method runs under the lock of that method when the method may call it, and not when it only keeps it).</p>
-<p>One case is not followed: a function value that a locked method puts in a collection and whose elements it gives to another function value, as in <code>[f].forEach(h)</code>.</p>
+<p>Nothing is annotated; the fact is computed from the call graph, through trait implementations and closures (a call through <code>any Trait</code> may park if any implementation may; a call through a function value, made here or by a function the value is given to, may park if a lambda of a type it may hold may, where a type parameter of a generic body stands for each type the program gives it, and <code>any Event</code> only for itself, and a lambda of a prelude function that the program never calls is none of them, <code>run/locks_kept_functions.dovy</code>; a lambda written in the call of a method runs under the lock of that method when the method may call it, and not when it only keeps it; a function that another function hands on to such a method, or calls in a lambda it gives it, runs under that lock too, <code>errors/locks_park_given_through.dovy</code>).</p>
+<p>Two cases are not followed: a function value that a locked method puts in a collection and whose elements it gives to another function value, as in <code>[f].forEach(h)</code>, and a nullable function that another function hands on once it has checked it.</p>
 <p>If it parks there, the object's lock stays held until it is done, and the other fibers that need the lock wait. A method or a property of a <code>shared class</code> that holds the object's lock and may park is a compile error, with the call path that parks:</p>
 <p>The fix is to keep the slow work outside the lock, which a <code>shared class</code> makes natural: an unlocked method that reads, works and then calls a short locked method to store.</p>
 <p>A method that must wait while holding the lock, for a reason the author has weighed, says so with <code>@ParksLocked</code>, which also appears in its documentation. <code>waitUntil</code> is not parking in this sense, since it releases the lock.</p>
@@ -650,9 +654,12 @@ urls.parMap { url -&gt;
 <p>A lock taken by a call that is not written, such as <code>show()</code> in a string, reading a <code>lazy let</code> or <code>close()</code> when an object is let go of, is in the graph too: <code>"paid to $to"</code> in a method of <code>Account</code> that holds its lock, where <code>to</code> is another <code>Account</code>, is a cycle, and <code>"${self}"</code> is not, since a fiber that takes again the lock it holds waits for nothing.</p>
 <p>A lambda runs under the lock of what calls it, also when a function in between hands it on, under <code>locked(a, b)</code>, and when its type is marked <code>@NoSuspend</code>: taking a lock is not parking.</p>
 <p>The same holds for one given to a collection that runs it as one step under a lock of its own, such as <code>getOrPut</code>, <code>compute</code>, <code>merge</code> and <code>removeIf</code> of a <code>ConcurrentMap</code>: it may read any map, and does not change the one it runs in.</p>
+<p>What a <code>ConcurrentMap</code>, a <code>Cache</code>, a <code>Channel</code> or a <code>Topic</code> lets go of, a value replaced, removed or never received, is closed once the fiber holds no lock, so its <code>close()</code> may take any lock.</p>
 <p>One case is not reported between two objects of one class: a lambda read from an object that keeps it, when nothing the locked method calls made it.</p>
 <p><strong>What is sure and what is possible.</strong> A generic function or class counts apart for each set of type arguments: what <code>seeG(low)</code> does says nothing of <code>seeG(high)</code>, and a <code>ConcurrentMap&lt;Int, String&gt;</code> is no <code>ConcurrentMap&lt;String, Int&gt;</code>.</p>
-<p>Sometimes the compiler does not know what is called: a function value that comes back from a call may be any function of its type, a method of an <code>any Trait</code> that of any type behind it, and two maps of one type may be one map.</p>
+<p>A function that a call gives back is one of those that the called function is seen to give back, and a list that is made in a function, goes nowhere else and is gone through by a <code>for</code> holds what was put in it.</p>
+<p>So does a tuple or a <code>value</code> made there, or by a function it calls.</p>
+<p>Sometimes the compiler does not know what is called: a function value read from a map or a field, or from a list by an index, may be any function of its type, a method of an <code>any Trait</code> that of any type behind it, and two maps of one type may be one map.</p>
 <p>A cycle that needs such a guess, in a call that is not written or through a function value, a <code>lazy let</code> or a collection, is a warning that names it, <code>possible lock-order cycle</code>, and the program compiles.</p>
 <p>A cycle of what is known is an error.</p>
 <p><strong>Hidden calls count.</strong> The call graph the proofs read includes every call the language makes for the program, not only those written:</p>
@@ -675,6 +682,10 @@ urls.parMap { url -&gt;
         return all
     }
 }</code></pre></div>
+<p>The operations of a collection follow from this.</p>
+<p>Those that keep every element are allowed under a lock, whatever <code>close()</code> does: the sorts and <code>swap</code>, <code>add</code>, <code>addAll</code> and <code>insert</code>, reading, a new list of some of them (<code>take</code>, <code>drop</code>, <code>filter</code>, <code>sorted</code>, the <code>keys</code> and <code>values</code> of a map), and <code>removeAt</code>, <code>removeLast</code> or <code>remove</code> of a map when the method gives back what it took out.</p>
+<p>Those that let go of one are not: <code>list[i] = v</code> and <code>map[k] = v</code>, which replace what was there, <code>clear</code>, a new value for the whole collection, and a removal whose result is dropped.</p>
+<p>A comparison or a key that changes the list being sorted fails the sort, and the list stays as it made it. A set or a map whose keys are objects keeps a removed key until it closes its gaps, so adding or removing one may close it.</p>
 <p>Closing a socket or a listener never waits, so it does not count as parking.</p>
 <p><strong>Code the build cannot see.</strong></p>
 <p>The proofs are compositional: each function's summary (whether it may park, which classes' locks it may take, in what order) is part of its package's metadata, beside its signature, and a library built separately ships the summaries of its public functions.</p>
@@ -736,7 +747,7 @@ job 4</div></div>
 <tr><th>Operation</th><th>Behaviour</th></tr>
 <tr><td><code>send(x)</code></td><td>Parks while the channel is full</td></tr>
 <tr><td><code>receive()</code></td><td><code>T?</code>; parks while empty; null once closed and empty</td></tr>
-<tr><td><code>trySend(x)</code> / <code>tryReceive()</code></td><td>Never park</td></tr>
+<tr><td><code>trySend(x)</code> / <code>tryReceive()</code></td><td>Never park; without capacity there is no room, so <code>trySend</code> gives <code>false</code></td></tr>
 <tr><td><code>close()</code></td><td>No more sends; pending items can still be received</td></tr>
 <tr><td><code>capacity</code></td><td>How many items it holds before <code>send</code> parks; 0 for a rendezvous</td></tr>
 </table></div>
@@ -752,7 +763,7 @@ for job in jobs {              // ends when the channel is closed and empty
     run(job)
 }</code></pre></div>
 <p>The producer is started as a statement, so the block around these lines holds it (<a href="#113-structured-concurrency">11.3</a>): it fills the channel while the loop below empties it, and is awaited where that block ends.</p>
-<p><code>Channel&lt;T&gt;(capacity = 0)</code> is a rendezvous: each <code>send</code> waits for a <code>receive</code>.</p>
+<p><code>Channel&lt;T&gt;(capacity = 0)</code> is a rendezvous: each <code>send</code> waits for a <code>receive</code>. A <code>send</code> stopped while it waits, by a <code>timeout</code> or a cancellation, has sent nothing; one whose item was already received returns as usual.</p>
 <p>Waiting on several channels at once:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">select {
     msg from inbox     -&gt; handle(msg)

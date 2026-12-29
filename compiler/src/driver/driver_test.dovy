@@ -400,6 +400,40 @@ test "the public surface holds signatures, and says what a version breaks" {
     assert(githubNewFile("https://gitlab.com/a/b", "p/x.toml", "") == null)
 }
 
+test "a private type counts where a caller has it" {
+    let shape = { body: String, rest: String -> "open class Shape {\n$body}\n$rest\n" }
+    let sides = "    pub fun sides(): Int = 0\n    fun own() {}\n"
+    for with in [
+        "pub class Circle : Shape() {}",
+        "pub fun make(): List<Shape> = []",
+        "pub fun each(f: (Shape) -> Unit) {}",
+        "pub class Page(pub let first: Shape)",
+        "pub class Page {\n    pub var first: Shape? = null\n}",
+        "pub value Page(first: Shape)",
+        "class Near : Shape() {}\npub fun near(): Near = Near()",
+        "type Shapes = List<Shape>\npub fun all(): Shapes = []",
+    ] {
+        assert told(shape(sides, with), shape("", with)) == ["breaking json/Shape.sides: removed"]
+    }
+    for without in [
+        "pub fun draw(s: Shape) {}",
+        "pub class Page(let first: Shape)",
+        "pub class Page {\n    var first: Shape? = null\n}",
+        "fun make(): Shape = Shape()",
+    ] {
+        assert told(shape(sides, without), shape("", without)) == []
+    }
+    let row = { head: String -> "class Row($head)\npub fun row(): Row = made()\n" }
+    assert told(row("pub let n: Int"), row("pub let n: Int, let m: Int")) == []
+    assert told(row("pub let n: Int"), row("let n: Int")) == ["breaking json/Row.n: removed"]
+    let sized = { body: String, rest: String -> "trait Sized {\n    fun size(): Int$body\n}\n$rest\n" }
+    let parent = "pub trait Shape : Sized {}"
+    assert told(sized(" = 1", parent), sized("", parent)) == ["breaking json/Sized.size: no longer has a body"]
+    assert told(sized("", parent), sized(" = 1", parent)) == ["breaking json/Sized.size: now has a body"]
+    let given = "pub fun one(): any Sized = made()"
+    assert told(sized(" = 1", given), sized("", given)) == []
+}
+
 // The differences between two versions of one file, the worst first.
 fun told(old: String, new: String): List<String> {
     let changes = signatureChanges(apiSurface([("json/lib.dovy", old)]), apiSurface([("json/lib.dovy", new)]))
@@ -440,11 +474,11 @@ test "a changed contract names the call that shows it" {
     assert count > 40
 }
 
-test "a body gone from a trait's member breaks" {
+test "a body gone from a trait's member breaks, and one it gains" {
     let with = "pub trait T {\n    fun a(): Int = 4\n    fun b(): Int\n}\n"
     let without = "pub trait T {\n    fun a(): Int\n    fun b(): Int = 4\n}\n"
-    assert(told(with, without) == ["breaking json/T.a: no longer has a body"])
-    assert(told(without, with) == ["breaking json/T.b: no longer has a body"])
+    assert(told(with, without) == ["breaking json/T.a: no longer has a body", "breaking json/T.b: now has a body"])
+    assert(told(without, with) == ["breaking json/T.a: now has a body", "breaking json/T.b: no longer has a body"])
 }
 
 test "an implementation that is gone breaks" {

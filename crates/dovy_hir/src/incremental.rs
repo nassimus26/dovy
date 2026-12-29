@@ -35,6 +35,8 @@ use dovy_syntax::SyntaxKind::*;
 use dovy_syntax::{NodeOrToken, Parse, SyntaxNode, TextRange, TextSize, WalkEvent};
 
 use crate::collect::Source;
+use crate::packages::ImportKind;
+use crate::within::Within;
 use crate::{Body, Diagnostic, FuncId, Hir, TraitId, Ty, TyData, TyTable, effects};
 
 /// What checking one function produced, and what it read to produce it.
@@ -48,7 +50,7 @@ pub(crate) struct Cached {
     /// Whether it was reflective, so its body was left unchecked.
     pub template: bool,
     /// What other bodies may read of this one: see [`exports`].
-    pub exports: Vec<Ty>,
+    pub exports: Vec<(Ty, Within)>,
     /// What its body says of its result (32.6), and what those of the
     /// functions it calls said to it.
     pub word: Option<Form>,
@@ -57,14 +59,19 @@ pub(crate) struct Cached {
     /// at those it makes (32.6).
     pub left: Option<Left>,
     pub diags: Vec<Diagnostic>,
+    pub warnings: Vec<Diagnostic>,
     /// The functions whose exports it read, and what they were.
-    pub reads: Vec<(FuncId, Vec<Ty>)>,
+    pub reads: Vec<(FuncId, Vec<(Ty, Within)>)>,
     /// The names its text mentions (hashed): the free functions whose
     /// signature it may have read (`signature(item)`).
     pub idents: Vec<u64>,
     /// The traits its body uses as types, checked once all bodies are
     /// (`check_dyn`): replayed when the body is reused.
     pub dyn_uses: Vec<(crate::TraitId, usize, TextRange)>,
+    /// The imports its body uses, each as its file, its kind, and its name
+    /// in the package and in the file: what the warning of an unused one
+    /// needs when the body is reused.
+    pub imports: Vec<(usize, ImportKind, String, String)>,
 }
 
 /// The incremental state the checker sees during one check.
@@ -84,6 +91,7 @@ pub(crate) struct Incr {
     /// done: those of a body checked while another was being checked are
     /// not the other's.
     pub made: Vec<Diagnostic>,
+    pub made_warnings: Vec<Diagnostic>,
     /// The functions that call themselves, by others or not, each with the
     /// first of its cycle to be checked: they say nothing of their results.
     pub cycles: std::collections::HashMap<FuncId, FuncId>,
@@ -94,6 +102,9 @@ pub(crate) struct Incr {
     pub inferred: Vec<bool>,
     /// The types with a field whose type the constructor infers.
     pub inferred_fields: Vec<usize>,
+    /// The fields of those types that a body read while the constructor was
+    /// still being checked.
+    pub read_early: HashSet<(crate::AdtId, usize)>,
     /// The bodies taken from the previous check.
     pub reused: HashSet<FuncId>,
     /// `effects(fn)` and the walk of each body, from the previous check
@@ -859,7 +870,10 @@ fn split_pass(files: &[Parse], skip_free: bool) -> (u64, Vec<Head>) {
                     });
                     walk.skip_subtree();
                 }
-                NodeOrToken::Node(n) => n.kind().hash(&mut shape),
+                NodeOrToken::Node(n) => {
+                    n.kind().hash(&mut shape);
+                    said_text(&n).hash(&mut shape);
+                }
                 NodeOrToken::Token(t) if t.kind().is_trivia() => {}
                 NodeOrToken::Token(t) => {
                     t.kind().hash(&mut shape);
@@ -872,12 +886,20 @@ fn split_pass(files: &[Parse], skip_free: bool) -> (u64, Vec<Head>) {
     (shape.finish(), headers)
 }
 
-/// What the first pass reads of a body: whether there is one, and whether
-/// its result type is inferred.
-fn body_shape(n: &SyntaxNode) -> (bool, Option<bool>) {
+/// What the first pass reads of a body: whether there is one, whether its
+/// result type is inferred, and what an `expose { }` block at its top
+/// declares, which are members of a type (30.2).
+fn body_shape(n: &SyntaxNode) -> (bool, Option<bool>, Option<String>) {
     let eq = n.children_with_tokens().any(|t| t.kind() == EQ);
     let first = n.children().next().map(|c| c.kind() == BLOCK);
-    (eq, first)
+    let exposed = n.parent().and_then(|f| crate::collect::exposed_of(&f)).map(|e| format!("{:?}", e.members));
+    (eq, first, exposed)
+}
+
+/// The text of a clause as the messages of its callers show it, spaces
+/// included: a call that is held to it follows more than its tokens.
+fn said_text(n: &SyntaxNode) -> Option<String> {
+    (n.kind() == CONTRACT).then(|| crate::conds::one_line(&n.text().to_string()))
 }
 
 /// Hash a free function's header: everything into `head`, and into
@@ -898,6 +920,7 @@ fn header(n: &SyntaxNode, in_type: bool, shape: &mut impl Hasher, head: &mut imp
                 let typed = in_type || (is_type(c.kind()) && matches!(n.kind(), PARAM | RET_TYPE | FIELD | BODY_FIELD));
                 c.kind().hash(shape);
                 c.kind().hash(head);
+                said_text(&c).hash(head);
                 header(&c, typed, shape, head);
             }
             NodeOrToken::Token(t) if t.kind().is_trivia() => {}
@@ -968,16 +991,15 @@ fn items_fingerprint(files: &[Parse]) -> u64 {
                     walk.skip_subtree();
                 }
                 NodeOrToken::Node(n) if is_body(&n) => {
-                    // What the first pass reads of a body: whether there is
-                    // one, and whether its result type is inferred.
-                    let eq = n.children_with_tokens().any(|t| t.kind() == EQ);
-                    let first = n.children().next().map(|c| c.kind() == BLOCK);
-                    (eq, first).hash(&mut h);
+                    body_shape(&n).hash(&mut h);
                     walk.skip_subtree();
                 }
                 // The tree's shape too: the same tokens can parse into other
                 // declarations when a line break between them goes.
-                NodeOrToken::Node(n) => n.kind().hash(&mut h),
+                NodeOrToken::Node(n) => {
+                    n.kind().hash(&mut h);
+                    said_text(&n).hash(&mut h);
+                }
                 NodeOrToken::Token(t) if t.kind().is_trivia() => {}
                 NodeOrToken::Token(t) => {
                     t.kind().hash(&mut h);

@@ -185,7 +185,7 @@ ListPattern   = Pattern | "..." [ Ident ] ;
 | Situation | Rule |
 |---|---|
 | `{` after an expression | A trailing lambda when it is on the same line, except in the head of `if`, `while`, `for` and `match` and in a `requires` or `ensures` clause, where it starts the body |
-| `{ ... }` without `->` | A lambda where a function type is expected (an argument, a trailing lambda, a typed binding, a `return`); a block evaluated on the spot elsewhere. `{ -> body }` is always a lambda ([3.6](03-bindings-and-functions.md#36-lambdas)) |
+| `{ ... }` without `->` | A lambda where a function type is expected (an argument, a trailing lambda, a typed binding, the default of a parameter, a `return`); a block evaluated on the spot elsewhere. `{ -> body }` is always a lambda ([3.6](03-bindings-and-functions.md#36-lambdas)) |
 | `(`, `[` or `?` at the start of a line | Begins a new statement: a call, an index and postfix `?` stay on the line of their operand |
 | `<` after an identifier | Type arguments if the matching `>` is followed by `(`, `.`, `{`, `)` or `,`; otherwise a comparison. So `pipe(json.decodeEach<Event>)` passes a generic function with its type argument |
 | `@` | An annotation at the start of a declaration; a binary operator after an operand on the same line |

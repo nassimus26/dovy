@@ -1,0 +1,76 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `requires` and `ensures` beside `@Transactional` (24.6, 32.6): a broken
+// `requires` is found before the transaction begins, and a broken `ensures`
+// undoes what it wrote.
+
+import sql
+import sql.{Migration}
+
+fun isSmall(n: Int): Bool = n < 1000
+
+class Accounts(db: sql.Database) {
+    @Transactional
+    pub fun pay(cents: Int, note: String?): Result<Int>
+        requires cents > 0
+        requires note != null
+    {
+        db.execute("insert into t values ($cents)")?
+        return Ok(note.byteCount)
+    }
+
+    @Transactional
+    pub fun add(cents: Int): Result<Unit>
+        requires isSmall(cents)
+    {
+        db.execute("insert into t values ($cents)")?
+        return Ok(())
+    }
+
+    @Transactional
+    pub fun both(first: Int, second: Int): Result<Int>
+        requires 0 <= first and first < second
+    {
+        // From inside the class too.
+        let a = pay(first + 1, "a")?
+        return Ok(a + pay(second, "bc")?)
+    }
+
+    // It writes, then may break what it promises.
+    @Transactional
+    pub fun put(cents: Int): Result<Int>
+        ensures isSmall(cents)
+    {
+        db.execute("insert into t values ($cents)")?
+        return Ok(cents)
+    }
+}
+
+fun tried(run: () -> Result<Int>) {
+    let got = catchFailure { run() }
+    print(match got {
+        Ok(r)  -> "$r"
+        Err(e) -> e.message
+    })
+}
+
+fun main(): Result<Unit> {
+    let db = sql.memory()
+    db.apply([Migration("0001.sql", "create table t (id integer primary key)")])?
+    let s = Accounts(db)
+    tried { s.pay(5, "five") }
+    let zero = "0".toInt() ?? 1
+    tried { s.pay(zero, "none") }
+    tried { s.both(6, 8) }
+    tried { s.both(9, zero) }
+    if isSmall(zero) {
+        s.add(zero)?
+    }
+    print(sql.number(db, "select count(*) from t", [])?)
+    tried { s.put(20) }
+    tried { s.put(5000) }
+    print(sql.number(db, "select count(*) from t", [])?)
+    print(db.inTransaction)
+    return Ok(())
+}

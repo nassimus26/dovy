@@ -341,7 +341,7 @@ fun showUser(id: Int) {
 </details></li>
 <li><code>@Foreign</code> functions are given by the page: <code>start({ imports: { name: (x) =&gt; … } })</code>. One that is missing says so when it is called.</li>
 <li>Tasks, channels, locks, <code>sleep</code>, timeouts and cancellation work where the engine has JavaScript Promise Integration (<code>WebAssembly.Suspending</code>: Chrome 137, Safari 27, Node 26, and later).<details class="more"><summary>Read more</summary>
-<p>A long computation gives way every 2 ms while something else waits. Without it, see the table above; a Dovy-UI application whose handlers do not wait runs there too.</p>
+<p>A long computation gives way every 2 ms while something else waits, or every 16 ms where it holds a lock. Without it, see the table above; a Dovy-UI application whose handlers do not wait runs there too.</p>
 </details></li>
 <li><code>fs</code>, <code>os.env</code>, sockets, processes and <code>crypto</code> answer that they are not supported.</li>
 <li>It needs LLVM's <code>clang</code> and <code>wasm-ld</code>, found on <code>PATH</code>, in Homebrew's <code>lld</code>, or in a Rust toolchain; <code>DOVY_WASM_LD</code> names another. Releases of <code>dovy</code> after 0.5.0 carry the runtime (<code>crates/dovy_runtime_web</code>); one built from source does when <code>DOVY_RUNTIME_TARGETS</code> lists <code>wasm32-unknown-unknown</code>.</li>
