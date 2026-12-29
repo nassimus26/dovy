@@ -302,7 +302,8 @@ pub fun outcomeOf(kv: any Kv, id: String): Result<Outcome, DbError> {
     return Ok(if r.aborted { Outcome.Aborted } else { Outcome.Committed })
 }
 
-// Keep what the participants of `id` answered: done, or what is wrong.
+// Keep what the participants of `id` answered: done, or what is wrong. Not
+// synced by itself: when it is lost, they are told of the commit once more.
 pub fun keepAnswers(store: any Store, id: String, answers: List<(String, String?)>): Result<Unit, DbError> =
     store.runStep({ kv ->
         let r = joinRecord(kv, id)? ?? return Ok(Unit)
@@ -319,7 +320,7 @@ pub fun keepAnswers(store: any Store, id: String, answers: List<(String, String?
             }
         }
         Ok(Unit)
-    })
+    }, sync = false)
 
 // Keep that `names` have prepared the work of `id` that was left for later.
 // To be written before they are told of the commit.
