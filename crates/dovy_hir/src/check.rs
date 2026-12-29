@@ -1926,6 +1926,10 @@ impl<'a> BodyCk<'a> {
                     | MAP_ENTRY
                     | BIN_EXPR
                     | FIELD
+                    | PARAM
+                    | BODY_FIELD
+                    | LET_DECL
+                    | CONST_DECL
             )
         });
         in_expr

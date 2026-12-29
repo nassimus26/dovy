@@ -416,8 +416,18 @@ pub value List<T>() : Growable<T>, Buildable<T> {
             }
             i += 1
         }
-        while count > kept {
-            removeLast()
+        if __mayClose<T>() {
+            // Held until the list is as it will be: the `close()` of one
+            // may use the list.
+            var gone: List<T> = []
+            while count > kept {
+                gone.add(get(count - 1))
+                removeLast()
+            }
+        } else {
+            while count > kept {
+                removeLast()
+            }
         }
     }
 

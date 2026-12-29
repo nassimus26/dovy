@@ -325,7 +325,7 @@ let seen: Set<Order> = [a, b]   // one element
 ```
 
 - `@Derive(Eq, Hash)` on a class compares and hashes the header fields. When any field is marked `@Key`, only the `@Key` fields count. Several fields may be marked, forming a composite key.
-- `Eq` and `Hash` always use the same fields, so equal objects always have equal hashes. Deriving `Eq` derives `Hash` with it, and writing `==` by hand without writing `hash()` is a compile error.
+- `Eq` and `Hash` always use the same fields, so equal objects always have equal hashes. Deriving `Eq` derives `Hash` with it. A class with a derived `==` may write its own `hash()`, which a map or a set calls for its keys; it must give equal objects equal hashes. Writing `==` by hand without writing `hash()` is a compile error.
 - `@Key` works the same under `@Data`: `show()` and `copy` still cover every field, while `==` and `hash()` use the keys.
 - A `@Key` field should not change. A lint reports `var` on a `@Key` field.
 - Without `Eq`, `==` on a class is a compile error. `===` always compares identity.

@@ -3555,7 +3555,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             return false
         }
         let pk = tree.kinds[parent]
-        let inExpr = pk == Kind.ARG or pk == Kind.CALL_EXPR or pk == Kind.RETURN_EXPR or pk == Kind.LOCAL_DECL or pk == Kind.ASSIGN_STMT or pk == Kind.PAREN_EXPR or pk == Kind.LIST_EXPR or pk == Kind.MAP_ENTRY or pk == Kind.BIN_EXPR or pk == Kind.FIELD
+        let inExpr = pk == Kind.ARG or pk == Kind.CALL_EXPR or pk == Kind.RETURN_EXPR or pk == Kind.LOCAL_DECL or pk == Kind.ASSIGN_STMT or pk == Kind.PAREN_EXPR or pk == Kind.LIST_EXPR or pk == Kind.MAP_ENTRY or pk == Kind.BIN_EXPR or pk == Kind.FIELD or pk == Kind.PARAM or pk == Kind.BODY_FIELD or pk == Kind.LET_DECL or pk == Kind.CONST_DECL
         if not inExpr {
             return false
         }

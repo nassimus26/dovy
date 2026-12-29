@@ -491,7 +491,7 @@ internal class Reader(text: String) {
         if plain.startsWith("0x") or plain.startsWith("0o") or plain.startsWith("0b") {
             let base = if plain.startsWith("0x") { 16 } else if plain.startsWith("0o") { 8 } else { 2 }
             if plain.byteCount == 2 {
-                return Err(fail("`$word` is not a number"))
+                return Err(fail("this is not a number"))
             }
             var n = 0
             for ch in plain.drop(2).chars() {
@@ -505,10 +505,10 @@ internal class Reader(text: String) {
                     99
                 }
                 if d >= base {
-                    return Err(fail("`$word` is not a number"))
+                    return Err(fail("this is not a number"))
                 }
                 if n > (9223372036854775807 - d) / base {
-                    return Err(fail("`$word` is too large for an integer"))
+                    return Err(fail("this number is too large for an integer"))
                 }
                 n = n * base + d
             }
@@ -526,7 +526,8 @@ internal class Reader(text: String) {
         if word.byteCount >= 8 and (word.contains("-") or word.contains(":")) {
             return Ok(JsonValue.Str(word))
         }
-        return Err(fail("expected a value, found `$word`"))
+        // Without the word: it may be a `@Hidden` setting (24.3).
+        return Err(fail("expected a value; a text goes in quotes"))
     }
 
     // A literal string: no escapes.
