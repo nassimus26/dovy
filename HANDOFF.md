@@ -5934,7 +5934,11 @@ project, under 90 forks, 90 watchers or 225 stars. Revisit then.
   answer for an abort and stopped. Seen in a C program with librdkafka 2.0.2 on
   one busy core; the code is the same up to 2.10. Each call is now made once,
   with all its time. To confirm: repeat `dovy test -p dovydb_replicate_stream`
-  on Linux.
+  on Linux. Read in the source too (`rd_kafka_txn_endtxn_complete` tells a
+  commit from an abort by the name of the call under way, which a first step
+  that runs out of time clears); the newest librdkafka does the same. A commit
+  that runs out of time in one call keeps its name, so its late answer is
+  harmless. `packages/kafka` tests both with `MockCluster.delay`.
 - `the_dovy_compiler_checks_incrementally_as_from_scratch`, a memory fault with
   no message, once, on x86-64: the flight recorder's look at the stack
   (`crates/dovy_runtime/src/walk.rs`) read outside it when the frame register
