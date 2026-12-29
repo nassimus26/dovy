@@ -42,8 +42,15 @@ pub value Config(
         let q = rest.indexOf("?")
         if q != null {
             for pair in rest.slice(StrIndex(q.byte + 1)).split("&") {
-                if pair == "tls=true" or pair == "ssl=true" {
-                    useTls = true
+                let name = pair.split("=")[0].lower()
+                if name == "tls" or name == "ssl" {
+                    useTls = match pair.drop(4) {
+                        "true"  -> true
+                        "false" -> false
+                        // Taken for `false`, the password would go out in
+                        // the clear.
+                        else    -> return Err(driverError("`$pair`: write `tls=true` or `tls=false`"))
+                    }
                 } else if pair.startsWith("authSource=") {
                     source = pair.slice(StrIndex(11))
                 }
@@ -79,7 +86,7 @@ pub value Config(
         if colon != null {
             host = rest.slice(StrIndex(0), colon)
             port = rest.slice(StrIndex(colon.byte + 1)).toInt() ?? return Err(
-                driverError("`$text` has no valid port"),
+                driverError("the address has no valid port"),
             )
         }
         return Ok(

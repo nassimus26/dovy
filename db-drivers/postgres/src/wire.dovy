@@ -28,6 +28,11 @@ internal class Transport(internal tcp: TcpStream) {
 
     // Start TLS over the TCP connection.
     internal fun startTls(serverName: String, config: TlsConfig): Result<Unit, DbError> {
+        // What came before the encryption was not from the server's holder.
+        if buffer.count > at {
+            broken = true
+            return Err(driverError("the server sent data before TLS began"))
+        }
         match TlsStream.over(tcp, serverName, config) {
             Ok(s)  -> {
                 secure = s

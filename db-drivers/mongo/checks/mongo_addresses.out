@@ -1,0 +1,10 @@
+'': TLS false
+'?tls=true': TLS true
+'?ssl=true': TLS true
+'?tls=false': TLS false
+'?TLS=true': TLS true
+'?tls=True': `tls=True`: write `tls=true` or `tls=false`
+'?tls=yes': `tls=yes`: write `tls=true` or `tls=false`
+'?ssl': `ssl`: write `tls=true` or `tls=false`
+'?authSource=shop&tls=1': `tls=1`: write `tls=true` or `tls=false`
+the address has no valid port

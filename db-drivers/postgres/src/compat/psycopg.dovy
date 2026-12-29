@@ -46,20 +46,11 @@ pub fun connect(
             password = password ?? said.password,
             // As libpq: the user's own database when none is named.
             database = dbname ?? if said.database == "" { who } else { said.database },
-            tls = if sslmode != null { tlsOf(sslmode)? } else { said.tls },
+            tls = if sslmode != null { postgres.TlsMode.named(sslmode)? } else { said.tls },
         ),
     )?
     let implicit = if autocommit { Implicit.Never } else { Implicit.Always }
     return Ok(dbapi.Connection(PgDriver(c), ParamStyle.Format, implicit, { c.close() }))
-}
-
-fun tlsOf(mode: String): Result<postgres.TlsMode, DbError> = match mode {
-    "disable"                               -> Ok(postgres.TlsMode.Disable)
-    "allow" | "prefer"                      -> Ok(postgres.TlsMode.Prefer)
-    "require" | "verify-ca" | "verify-full" -> Ok(postgres.TlsMode.Require)
-    else                                    -> Err(
-        DbError(DbErrorKind.Driver, "`$mode` is no `sslmode`"),
-    )
 }
 
 // `host=localhost password='two words'`.
@@ -106,7 +97,7 @@ fun paired(text: String): Result<postgres.Config, DbError> {
             "dbname"            -> { config = config.copy(database = value) }
             "user"              -> { config = config.copy(user = value) }
             "password"          -> { config = config.copy(password = value) }
-            "sslmode"           -> { config = config.copy(tls = tlsOf(value)?) }
+            "sslmode"           -> { config = config.copy(tls = postgres.TlsMode.named(value)?) }
             "application_name"  -> { config = config.copy(applicationName = value) }
             else                -> return Err(
                 DbError(
