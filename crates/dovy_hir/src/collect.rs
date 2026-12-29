@@ -2413,9 +2413,10 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
             let Some(id) = declare_adt(&mut cx, file, &decl, kind) else { continue };
             crate::foreign::read_repr(&mut cx, file, &decl, id, kind);
             // `@Builder` (chapter 4.8): a value type declared next to it.
-            let builder = (kind != AdtKind::Enum).then(|| crate::derive::builder_decl(&mut cx, file, &decl)).flatten();
+            let named = name_of(&decl).map(|(n, _)| n).unwrap_or_default();
+            let builder = made.beside.iter().find(|b| b.file == file && b.on == named);
             adts.push(AdtSyntax { id, file, node: decl.clone() });
-            if let Some(node) = builder
+            if let Some((node, used)) = builder.map(|b| (b.node.clone(), b.used))
                 && let Some(b) = declare_adt(&mut cx, file, &node, AdtKind::Value)
             {
                 let at = name_of(&decl).map_or(decl.text_range(), |(_, r)| r);
@@ -2424,9 +2425,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
                 let whole = node.ancestors().last().map_or_else(|| node.text().to_string(), |r| r.text().to_string());
                 if let Some(base) = cx.write_generated(file, id, "@Builder", &whole) {
                     cx.gen_types.insert(b, base);
-                    if let Some(entry) = annotation_range(&decl, "Builder") {
-                        cx.gen_entries.insert(b, entry);
-                    }
+                    cx.gen_entries.insert(b, used);
                 }
                 adts.push(AdtSyntax { id: b, file, node });
             }
@@ -2901,7 +2900,6 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
     crate::derive::equality(&mut cx, &shown);
     crate::derive::orders(&mut cx, &shown);
     crate::derive::defaults(&mut cx, &shown);
-    crate::derive::builders(&mut cx);
     crate::derive::shows(&mut cx, &shown);
     crate::inherit::open_shows(&mut cx, &adts);
     crate::derive::enum_members(&mut cx, &shown);

@@ -348,6 +348,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
     internal var backings: Map<Int, Backing> = [:]
     // Each builder with the type it builds.
     internal var builders: List<BuilderOf> = []
+    internal var beside: List<Beside> = []
     // Whether the members of a generated type are being declared: it
     // repeats the types of the fields of the type that asked for it, and a
     // condition where none is kept says nothing there (32.2).
@@ -1366,18 +1367,9 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
     // `@Builder` on the type `id` declared at `decl`: its builder, a value
     // type declared next to it.
     fun declareBuilder(file: Int, tree: Tree, decl: Int, id: Int) {
-        let builder = builderOf(tree, decl) ?? return
-        if builder.refused != "" {
-            problem(file, tree, builder.at, "${builder.refused} is not compiled yet")
-        }
-        if builder.text == "" {
-            return
-        }
+        let name = nameOf(tree, decl) ?? return
+        let builder = beside.filter({ b -> b.file == file and b.on == name }).first ?? return
         let written = parse(builder.text)
-        if written.errors.count > 0 {
-            problem(file, tree, builder.at, "`@Builder` on this type is not compiled yet")
-            return
-        }
         for node in written.nodes(0) {
             if written.kinds[node] == Kind.VALUE_DECL {
                 let b = declareAdt(file, written, node, AdtKind.Value)
@@ -4836,6 +4828,7 @@ pub fun collectProject(files: List<Tree>, layout: Layout): Program {
     c.prelude = c.pkgs.declared[c.pkgs.prelude]
     c.inheritedKeys = g.inheritedKeys
     g.tell(c.program)
+    c.beside = g.beside
     c.inheritedTrees = g.inheritedTrees
     addWhenProblems(c, kept)
     // The problems found in `@Repository` traits come first.

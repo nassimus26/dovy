@@ -19,7 +19,7 @@ internal const READ: List<String> = [
     "Embedded", "Renamed", "Version", "CreatedAt", "UpdatedAt", "CreatedBy", "UpdatedBy", "DeletedAt",
     "TenantId", "AsJson", "Separated", "Encrypted", "NaturalId", "HttpClient", "Get", "Post", "Put", "Patch",
     "Delete", "Body", "GraphQLClient", "Operation", "Mapper", "Map", "Ignore", "IgnoreSource", "InverseOf",
-    "Target", "Loaded", "Owned", "Builder", "Soa",
+    "Target", "Loaded", "Owned", "Soa",
 ]
 
 // How the constants are named: this, then where the use starts and ends.

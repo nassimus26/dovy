@@ -58,6 +58,18 @@ pub(crate) struct Made {
     pub warnings: Vec<Problem>,
     pub declared: Vec<Declared>,
     pub places: Vec<Place>,
+    /// What the prelude's annotations declare beside a type, which has a
+    /// text of its own: `@Builder`.
+    pub beside: Vec<Beside>,
+}
+
+/// The type an annotation of the prelude declares beside the type `on` of
+/// `file`, for its use at `used`.
+pub(crate) struct Beside {
+    pub file: usize,
+    pub on: String,
+    pub used: TextRange,
+    pub node: SyntaxNode,
 }
 
 /// Where a generated declaration is written in the text of `file`, and the
@@ -96,8 +108,16 @@ const TRAIT_DECL_TYPE: &str = "TraitDecl";
 /// after them.
 pub(crate) fn with_declared(files: &[Parse]) -> Made {
     let mut made = Made::default();
-    let named = |t: &str| t.contains(TRAIT_DECL_TYPE) || ACTIONS.iter().any(|a| t.contains(a));
-    if !files.iter().any(|p| named(p.text())) {
+    // The prelude is the last file, and `@Builder` its one annotation that
+    // declares.
+    let Some((prelude, own)) = files.split_last() else { return made };
+    let named = |t: &str| {
+        t.contains(TRAIT_DECL_TYPE)
+            || ACTIONS.iter().any(|a| t.contains(a))
+            || t.contains("@Builder")
+            || t.contains("annotation ") && t.contains("Builder")
+    };
+    if !own.iter().any(|p| named(p.text())) && !prelude.text().contains("\n@Builder") {
         return made;
     }
     let makers = makers(files);
@@ -122,7 +142,8 @@ pub(crate) fn with_declared(files: &[Parse]) -> Made {
                         Act::OnTrait(target, block) => (target, block, true),
                         Act::Composed(_) => continue,
                     };
-                    if of_trait != (decl.kind() == TRAIT_DECL) {
+                    let of_enum = m.file == own.len() && decl.kind() == ENUM_DECL;
+                    if of_trait != (decl.kind() == TRAIT_DECL) || of_enum {
                         continue;
                     }
                     let mut vars = vec![(target.clone(), Val::Type(on.clone()))];
@@ -157,6 +178,14 @@ pub(crate) fn with_declared(files: &[Parse]) -> Made {
                             continue;
                         }
                         let named: Vec<SyntaxNode> = parsed.tree().decls().collect();
+                        if m.file == own.len() {
+                            if let Some(node) = named.into_iter().next() {
+                                let used = a.text_range();
+                                made.beside.push(Beside { file, on: on.name.clone(), used, node });
+                                made.declared.push((file, m.name.clone(), format!("{}\n", c.text), on.name.clone()));
+                            }
+                            continue;
+                        }
                         let types = |k| matches!(k, VALUE_DECL | CLASS_DECL | ENUM_DECL);
                         if nested && !named.iter().all(|d| types(d.kind())) {
                             made.problems.push((

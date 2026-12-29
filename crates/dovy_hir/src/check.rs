@@ -8097,7 +8097,9 @@ impl<'a> BodyCk<'a> {
                 self.error_expr(range)
             }
             Some(Item::Adt(id)) => {
-                if self.cx.read_only.contains(&id) && self.self_adt != Some(id) && !self.tests_see(id) {
+                // Its builder calls the constructor for it (4.8).
+                let builds = self.self_adt.is_some_and(|b| self.cx.builders.iter().any(|x| (x.0, x.1) == (b, id)));
+                if self.cx.read_only.contains(&id) && self.self_adt != Some(id) && !builds && !self.tests_see(id) {
                     self.error_help(
                         name_range,
                         format!("`{name}` is `pub(read)`, so only `{name}` itself can make one"),

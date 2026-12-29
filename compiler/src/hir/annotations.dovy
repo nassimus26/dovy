@@ -41,7 +41,7 @@ const PASSIVE: List<String> = [
 // The built-in annotations, besides constraints and those of
 // serialization, that a composed one can list: the compiler finds them by
 // the declaration they are on, never by the text written there.
-const BROUGHT: List<String> = ["Data", "Key", "RequestHeader", "Component", "Controller", "Named", "Order", "Primary", "Init", "Destroy", "Provides", "Get", "Post", "Put", "Patch", "Delete", "Produces", "GraphQL", "Mutation", "Subscription", "Field", "Batch", "Transactional", "Deprecated", "Experimental", "MustUse", "MustConsume", "NoAlloc", "NoCopy", "NoCount", "NoFail", "NoSuspend", "Inline", "NoInline", "Cold", "Hot"]
+const BROUGHT: List<String> = ["Data", "Builder", "Key", "RequestHeader", "Component", "Controller", "Named", "Order", "Primary", "Init", "Destroy", "Provides", "Get", "Post", "Put", "Patch", "Delete", "Produces", "GraphQL", "Mutation", "Subscription", "Field", "Batch", "Transactional", "Deprecated", "Experimental", "MustUse", "MustConsume", "NoAlloc", "NoCopy", "NoCount", "NoFail", "NoSuspend", "Inline", "NoInline", "Cold", "Hot"]
 
 // Names the compiler reads after `@` before any annotation is known, only
 // where they are written.

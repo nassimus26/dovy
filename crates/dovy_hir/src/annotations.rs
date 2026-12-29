@@ -365,6 +365,7 @@ fn is_serial(cx: &Cx, ann: AnnId) -> bool {
 /// the declaration they are on, never by the text written there.
 const BROUGHT: &[&str] = &[
     "Data",
+    "Builder",
     "Key",
     "RequestHeader",
     "Component",

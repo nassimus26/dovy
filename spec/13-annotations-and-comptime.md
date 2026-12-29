@@ -353,7 +353,6 @@ An annotation cannot rewrite the body of a function that has one, add fields to 
   - Errors point into the block and say for which types it failed.
   - Facts, in both compilers: `fact`, `T[f]` in receivers, parameters, results and bounds, `@Gives`, `@Requires(Paid)`, `target.gives(...)`, `@WhenMissing`, `dovy audit`, and the rules above. Loaded relations (24.6) are the fact `Loaded` of the `sql` package.
   - `target.implement { method -> ... }` implements a trait, in both compilers (`run/annotation_implement`, `errors/annotation_implement`).
-  - Not yet: wrapping static functions of generic types.
 
 ### Aspects: wrapping a whole type, and composed annotations
 
@@ -451,7 +450,7 @@ Status: `@Unwrapped`, `only`, `except` and composed annotations are implemented 
 
 `@Derive(Json)` asks the package that declares `Json` to implement it for the type. That package provides the implementation once, generically, using compile-time reflection as in 13.5. Derivable traits in the standard library: `Eq`, `Hash`, `Ord`, `Show`, `Default`, `Json`, `Binary`, `Row` (database row mapping), `Args` (command-line parsing) and `Reflect` (runtime reflection, 13.5).
 
-`@Data` and `@Builder` are written the same way, with compile-time reflection, in the standard library. They are built in only in the sense that they need no import.
+`@Builder` is an annotation like yours: its `apply`, in the standard library, writes the builder with `quote` (13.9), and it is built in only in the sense that it needs no import. The compiler writes the members of `@Data` itself.
 
 ## 13.8 Migration mapping
 
@@ -482,7 +481,7 @@ Status: `@Unwrapped`, `only`, `except` and composed annotations are implemented 
 
 ## 13.9 Writing your own annotations
 
-Every annotation that acts in the standard library (`@Timed`, `@Transactional`, `@Repository`, `@Controller`, `@Derive(Json)`, `@Builder`) is written with the API of this section, and nothing in it is reserved: a package can define annotations of the same power, and its users import them like any other declaration. There is no processor to register and no build plugin. The annotation's `apply` is ordinary Dovy run by the compiler, so the same code serves `dovy build`, both compilers, the language server and the debugger.
+The API of this section is the one `@Timed`, `@Retry`, `@Cached` and `@Builder` of the standard library are written with, and nothing in it is reserved: a package can define annotations of the same power, and its users import them like any other declaration. There is no processor to register and no build plugin. The annotation's `apply` is ordinary Dovy run by the compiler, so the same code serves `dovy build`, both compilers, the language server and the debugger.
 
 ### The declarations an annotation sees
 
@@ -541,17 +540,16 @@ Besides the six actions of 13.6, `apply` may generate code beside its target, wi
 | Write a resource file into the build's output | An OpenAPI document from `@Controller`s, a SQL schema from `@Entity` types, a JSON schema |
 
 ```kotlin dovy
-annotation Builder on Type {
+annotation Draft on Type {
     comptime fun apply(target: TypeDecl) {
         let fields = target.constructor.params
-        target.addNestedType(quote {
-            pub class Builder {
-                $(fields.map { p -> quote { var ${p.name}: ${p.type}? = null } })
-                pub fun build(): ${target.asType} =
-                    ${target.asType}($(fields.map { p -> quote { ${p.name} ?? fail("${p.name} is required") } }))
+        target.addDeclaration(quote {
+            ${target.constructor.visibility} class ${target.name}Draft${target.typeParams} {
+                $(fields.map { f -> quote { pub var ${f.name}: ${f.type.orNull} = null } })
+                pub fun finish(): ${target.asType} =
+                    ${target.name}($(fields.map { f -> quote { ${f.name} ?? fail("${f.name} is required") } }))
             }
         })
-        target.addStaticMethod(quote { pub fun builder(): Builder = Builder() })
     }
 }
 ```
@@ -637,7 +635,7 @@ annotation Entity(table: String) on Type {
 }
 ```
 
-**Generated methods, as compiled today.** In the same `apply`, `target.addMethod(quote { ... })` and `target.addStaticMethod(quote { ... })` add a method to the type, seen by every body of the program like one written by hand; a method of the same name written in the type replaces the generated one (4.8). The quote is filled in from the declaration as written, before any body is checked: `$name` and `${expr}` put in a value (a name or a type as written, a string as a literal, code as it is), `$(list)` puts in each element, separated by commas inside brackets and by line breaks elsewhere, and inside a string of the quote `$name` and `${expr}` put in the text itself. The expressions are `target.name`, `target.asType`, `target.kind`, `target.fields`, `target.constructor.params`, `target.methods`, each field's or parameter's `name`, `type`, `hasDefault`, `default` and `isVar`, `map`, `filter`, `join`, `count` and `isEmpty` on lists, `==`, `!=`, `and`, `or`, `not`, a nested `quote { }`, `let` names written before the call and the annotation's parameters. A splice that cannot be filled in, or generated code that does not parse, is an error at the annotation's code.
+**Generated methods, as compiled today.** In the same `apply`, `target.addMethod(quote { ... })` and `target.addStaticMethod(quote { ... })` add a method to the type, seen by every body of the program like one written by hand; a method of the same name written in the type replaces the generated one (4.8). The quote is filled in from the declaration as written, before any body is checked: `$name` and `${expr}` put in a value (a name or a type as written, a string as a literal, code as it is), `$(list)` puts in each element, separated by commas inside brackets and by line breaks elsewhere, and inside a string of the quote `$name` and `${expr}` put in the text itself. The expressions are `target.name`, `target.asType`, `target.kind`, `target.fields`, `target.constructor.params`, `target.methods`, `target.typeParams` (`<T: Ord>`, nothing when there are none), `target.typeArgs`, `target.constructor.visibility`, each field's or parameter's `name`, `type`, `hasDefault`, `default` and `isVar`, a type's `isNullable`, `inner` and `orNull` (the type itself when it is nullable, `T?` otherwise), `map`, `filter`, `join`, `count` and `isEmpty` on lists, `==`, `!=`, `and`, `or`, `not`, a nested `quote { }`, `let` names written before the call and the annotation's parameters. A splice that cannot be filled in, or generated code that does not parse, is an error at the annotation's code.
 
 ```kotlin
 annotation Describe(prefix: String = "a") on Type {
@@ -672,7 +670,7 @@ annotation Table(name: String) on Type {
 
 **Debugging generated methods, as compiled today.** The code of a method made with `quote` has the positions of the quote's own lines, in the file that declares the annotation: each statement is at the line of the quote it is written on, and what a splice puts in is at the splice. So a debugger shows the quote as the method's source: a breakpoint set on a line of the quote stops in the generated method of each type the annotation is written on, stepping goes through the quote's statements one line at a time and back to the caller, and the method's locals are shown with their values (20.2). A panic or a stack trace inside the method names that line too. The method itself is still declared at the annotation's use, where its errors are reported. The members the compiler writes itself for `@Data`, `@Builder`, `@Derive` and `@Soa` have a source too: a build writes their Dovy text in one file beside its output, `generated/NAME.generated.dovy`, and their code has its positions there (20.2). A breakpoint on the line of `@Builder` or `@Data` stops in each member written for it, in that file; stepping goes through its statements one line at a time, with its locals, and back to the caller in the program's own file. `==` and `hash` of `@Data` are made by the compiler without Dovy code: they stop at the annotation and are stepped over as one line. So are wrappers and what the standard annotations generate. Only the Rust compiler does this today; the one written in Dovy keeps these members at the line of the annotation's use.
 
-**Status:** declaring annotations, `apply` with checks on functions and types, registries, `wrap`, `@Derive`, the reflection of 13.5, `quote` with generated methods, static methods, nested types and package declarations (`run/quote_methods`, `run/quote_types`), `finish` over every use (`run/annotation_finish`, `errors/annotation_finish`), `emitResource`, `assertCompiles`, `assertCompileError`, `assertCompileWarning`, `assertExpands` and `dovy expand` are done in both compilers. Checks on generic and nested types (`run/annotation_generic`, `errors/annotation_generic`), and on functions, their bodies and their package (`errors/annotation_reads`), are done too. Checks on a type nested in a generic one, and generated code in the editor (completion and navigation of generated members, the generated code opened read only, hovering an annotation) are planned: roadmap Phase 7, *Your own annotations*.
+**Status:** declaring annotations, `apply` with checks on functions and types, registries, `wrap`, `@Derive`, the reflection of 13.5, `quote` with generated methods, static methods, nested types and package declarations (`run/quote_methods`, `run/quote_types`), `finish` over every use (`run/annotation_finish`, `errors/annotation_finish`), `emitResource`, `assertCompiles`, `assertCompileError`, `assertCompileWarning`, `assertExpands` and `dovy expand` are done in both compilers. Checks on generic and nested types (`run/annotation_generic`, `errors/annotation_generic`), and on functions, their bodies and their package (`errors/annotation_reads`), are done too, as are generated members and declarations in the editor.
 
 ---
 

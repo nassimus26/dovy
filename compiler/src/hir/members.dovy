@@ -616,26 +616,16 @@ extend Collector {
         }
     }
 
-    // `T.builder()` on each type marked `@Builder`.
-    fun builderMembers() {
-        for b in builders {
-            let target = b.target
-            if members[target].containsKey("builder") {
-                continue
-            }
-            let name = program.adts[b.builder].name
-            var own: List<String> = []
-            for p in program.adts[target].generics {
-                own.add(program.params[p].name)
-            }
-            let ret = if own.count == 0 then name else "$name<${own.join(", ")}>"
-            addMember(target, b.file, "builder", "pub static fun builder(): $ret = $name()\n", true)
-        }
-    }
-
     // The text of a part of `show()` reading `expr`, of type `ty`.
     fun part(expr: String, ty: Type): String =
-        if program.types.isFunction(ty) then "<function>" else "\${$expr}"
+        if program.types.isFunction(ty) {
+            "<function>"
+        } else if program.types.isFunction(program.types.inner(ty) ?? ty) {
+            // Absent or there: a function has no text.
+            "\${if $expr == null then \"null\" else \"<function>\"}"
+        } else {
+            "\${$expr}"
+        }
 
     // `print` and `"${x}"` call a type's own `show()`, in safe code too.
     internal fun safeShow(id: Int) {
@@ -1144,7 +1134,6 @@ extend Collector {
         equality(all)
         orders(all)
         defaults(all)
-        builderMembers()
         shows(all)
         openShows()
         enumMembers(all)

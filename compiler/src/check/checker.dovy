@@ -6885,7 +6885,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 error(nameAt, "`$name` is an enum", nameAt + name.byteCount, enumHelp(item.id))
                 return errorExpr(start, end)
             }
-            if ck.cx.isReadOnly(item.id) and selfAdt != item.id and not ck.cx.testsSee(file, item.id) {
+            if ck.cx.isReadOnly(item.id) and selfAdt != item.id and not ck.cx.buildsAdt(selfAdt, item.id) and not ck.cx.testsSee(file, item.id) {
                 error(nameAt, "`$name` is `pub(read)`, so only `$name` itself can make one", nameAt + name.byteCount, "use one of its static functions")
             }
             return finishCall(adef.ctor, -1, args, start, end, expect)

@@ -2516,7 +2516,11 @@ pub fn expansion(text: &str, hir: &Hir, at: usize, quoted: &[(AdtId, String, boo
             .lines()
             .enumerate()
             .map(|(i, l)| {
-                let l = if i == 0 && *is_static { format!("static {l}") } else { l.to_string() };
+                let l = match l.strip_prefix("pub ") {
+                    _ if i > 0 || !*is_static => l.to_string(),
+                    Some(l) => format!("pub static {l}"),
+                    None => format!("static {l}"),
+                };
                 if l.is_empty() { l } else { format!("    {l}") }
             })
             .collect();

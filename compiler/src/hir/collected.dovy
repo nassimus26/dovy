@@ -262,6 +262,11 @@ pub class Collected(c: Collector) {
         // The members the first pass wrote, in the order it wrote them.
         var next = 0
         for g in c.program.generated {
+            // A builder or columns: a whole type, whose syntax holds its
+            // tree. A method of it may be named like a member written here.
+            if g.nodes(0).any({ n -> g.kinds[n] == Kind.VALUE_DECL }) {
+                continue
+            }
             var decl = -1
             var at = 0
             while at < g.count {
@@ -1563,6 +1568,9 @@ pub class Collected(c: Collector) {
     }
 
     // Whether `adt` is declared `pub(read)`.
+    // Whether `builder` is the builder `@Builder` wrote for `adt`.
+    pub fun buildsAdt(builder: Int, adt: Int): Bool = builder >= 0 and c.builders.any { b -> b.builder == builder and b.target == adt }
+
     pub fun isReadOnly(adt: Int): Bool = c.readOnly.contains(adt)
 
     // The fields `==` and `hash()` read: the `@Key` fields if any;
@@ -2386,6 +2394,7 @@ pub fun collected(files: List<Tree>): Collected {
     c.prelude = c.pkgs.declared[c.pkgs.prelude]
     c.inheritedKeys = g.inheritedKeys
     g.tell(c.program)
+    c.beside = g.beside
     c.inheritedTrees = g.inheritedTrees
     addWhenProblems(c, kept)
     c.run()
@@ -2409,6 +2418,7 @@ pub fun collectedWith(files: List<Tree>, layout: Layout, types: TypeTable?): Col
     c.prelude = c.pkgs.declared[c.pkgs.prelude]
     c.inheritedKeys = g.inheritedKeys
     g.tell(c.program)
+    c.beside = g.beside
     c.inheritedTrees = g.inheritedTrees
     addWhenProblems(c, kept)
     var i = 0

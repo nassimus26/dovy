@@ -544,87 +544,6 @@ pub(crate) fn defaults(cx: &mut Cx, adts: &[(AdtId, usize, TextRange)]) {
     }
 }
 
-/// The builder of a type marked `@Builder`, as a declaration to parse
-/// (chapter 4.8): a value holding each header field, required ones as
-/// `T?` until set, with one method per field and `build()`.
-pub(crate) fn builder_decl(cx: &mut Cx, file: usize, decl: &SyntaxNode) -> Option<SyntaxNode> {
-    let marked = crate::web::annotation_named(decl, "Builder")?;
-    let name = decl.children().find(|n| n.kind() == NAME)?.text().to_string();
-    if crate::collect::vis_of(decl) == crate::collect::Vis::PubRead {
-        cx.not_yet(file, marked.text_range(), "`@Builder` on a `pub(read)` type");
-        return None;
-    }
-    let builder = format!("{name}Builder");
-    let params = decl.children().find(|n| n.kind() == TYPE_PARAMS);
-    let generic_names: Vec<String> = params
-        .iter()
-        .flat_map(|p| p.children().filter(|n| n.kind() == TYPE_PARAM))
-        .filter_map(|tp| tp.children().find(|n| n.kind() == NAME).map(|n| n.text().to_string()))
-        .collect();
-    let args = if generic_names.is_empty() { String::new() } else { format!("<{}>", generic_names.join(", ")) };
-    let params_text = params.map(|p| p.text().to_string()).unwrap_or_default();
-    let mut fields = Vec::new();
-    let mut methods = String::new();
-    let mut checks = String::new();
-    let mut ctor_args = Vec::new();
-    for f in decl.children().find(|n| n.kind() == HEADER)?.children().filter(|n| n.kind() == FIELD) {
-        let fname = f.children().find(|n| n.kind() == NAME)?.text().to_string();
-        let ty = f.children().find(|n| crate::collect::is_type_node(n.kind()))?.text().to_string();
-        let nullable = ty.trim_end().ends_with('?');
-        if ty.contains("->") {
-            cx.not_yet(file, marked.text_range(), "`@Builder` with a field of function type");
-            return None;
-        }
-        let slot = format!("__{fname}");
-        match crate::collect::initializer(&f) {
-            Some(init) => {
-                fields.push(format!("    {slot}: {ty} = {},", init.text()));
-                ctor_args.push(format!("{fname} = {slot}"));
-                methods.push_str(&format!(
-                    "    pub fun {fname}(value: {ty}): {builder}{args} = self.copy({slot} = value)\n"
-                ));
-            }
-            None if nullable => {
-                fields.push(format!("    {slot}: {ty} = null,"));
-                fields.push(format!("    __has_{fname}: Bool = false,"));
-                ctor_args.push(format!("{fname} = {slot}"));
-                methods.push_str(&format!(
-                    "    pub fun {fname}(value: {ty}): {builder}{args} = self.copy({slot} = value, __has_{fname} = true)\n"
-                ));
-                checks.push_str(&format!(
-                    "        if not __has_{fname} {{\n            return Err(BuildError.MissingField(\"{fname}\"))\n        }}\n"
-                ));
-            }
-            None => {
-                fields.push(format!("    {slot}: {ty}? = null,"));
-                ctor_args.push(format!("{fname} = __v_{fname}"));
-                methods.push_str(&format!(
-                    "    pub fun {fname}(value: {ty}): {builder}{args} = self.copy({slot} = value)\n"
-                ));
-                checks.push_str(&format!(
-                    "        let __v_{fname} = {slot}\n        if __v_{fname} == null {{\n            return Err(BuildError.MissingField(\"{fname}\"))\n        }}\n"
-                ));
-            }
-        }
-    }
-    let vis = match crate::collect::vis_of(decl) {
-        crate::collect::Vis::Pub | crate::collect::Vis::PubRead => "pub ",
-        crate::collect::Vis::Internal => "internal ",
-        _ => "",
-    };
-    let text = format!(
-        "{vis}value {builder}{params_text}(\n{}\n) {{\n{methods}    pub fun build(): Result<{name}{args}, BuildError> {{\n{checks}        return Ok({name}({}))\n    }}\n}}\n",
-        fields.join("\n"),
-        ctor_args.join(", ")
-    );
-    let parse = dovy_syntax::parse(&text);
-    if !parse.errors().is_empty() {
-        cx.not_yet(file, marked.text_range(), "`@Builder` on this type");
-        return None;
-    }
-    parse.tree().decls().find(|d| d.kind() == VALUE_DECL)
-}
-
 /// The columns of a value type marked `@Soa`, as a declaration to parse
 /// (chapter 4.8): `NameSoa`, a growable list of `Name` kept as one list
 /// per field, each a public column, read and written as a list of `Name`
@@ -700,27 +619,14 @@ pub(crate) fn soa_decl(
     parse.tree().decls().find(|d| d.kind() == VALUE_DECL).map(Ok)
 }
 
-/// `T.builder()` on each type marked `@Builder`.
-pub(crate) fn builders(cx: &mut Cx) {
-    for (builder, target, at) in cx.builders.clone() {
-        if cx.members[target.0 as usize].contains_key("builder") {
-            continue;
-        }
-        let file = cx.hir.funcs[cx.hir.adts[builder.0 as usize].ctor.0 as usize].span.file;
-        let generics = cx.hir.adts[target.0 as usize].generics.clone();
-        let bname = cx.hir.adts[builder.0 as usize].name.clone();
-        // The builder's type arguments are the target's.
-        let own: Vec<String> = generics.iter().map(|p| cx.hir.params[p.0 as usize].name.clone()).collect();
-        let ret = if own.is_empty() { bname.clone() } else { format!("{bname}<{}>", own.join(", ")) };
-        let text = format!("pub static fun builder(): {ret} = {bname}()\n");
-        add_member(cx, target, file, at, "builder", &text, true);
-    }
-}
-
 /// The text of a part of `show()` reading `expr`, of type `ty`.
 fn part(cx: &Cx, expr: &str, ty: Ty) -> String {
     match cx.hir.fn_of(ty) {
         Some(_) => "<function>".to_string(),
+        // Absent or there: a function has no text.
+        None if cx.hir.inner(ty).is_some_and(|t| cx.hir.fn_of(t).is_some()) => {
+            format!("${{if {expr} == null then \"null\" else \"<function>\"}}")
+        }
         None => format!("${{{expr}}}"),
     }
 }

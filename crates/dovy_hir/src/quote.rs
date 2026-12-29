@@ -195,6 +195,10 @@ pub(crate) fn generate(
     u: &AnnotationUse,
 ) {
     let Some((own, node)) = cx.adt_nodes.get(&adt).cloned() else { return };
+    // The prelude's build a value or a class.
+    if file == cx.hir.prelude_file && node.kind() == ENUM_DECL {
+        return;
+    }
     let on = TypeText::new(cx.hir.adts[adt.0 as usize].name.clone(), &node);
     let mut vars: Vec<(String, Val)> = vec![(target.to_string(), Val::Type(on))];
     for ((p, _), arg) in params.iter().zip(&u.args) {
@@ -939,9 +943,20 @@ impl Filler {
                 let params = child(&m.node, PARAM_LIST).map(|l| l.children().collect::<Vec<_>>()).unwrap_or_default();
                 Val::List(params.iter().filter(|p| p.kind() == PARAM).filter_map(param_of).map(Val::Member).collect())
             }
-            (Val::Raw(t), "isNullable") => Val::Bool(t.ends_with('?')),
+            (Val::Type(t), "typeArgs") => Val::List(t.generics.iter().cloned().map(Val::Raw).collect()),
+            // The constructor of a `pub(read)` type is its file's.
+            (Val::Ctor(t), "visibility") => {
+                let read = crate::collect::vis_of(&t.node) == crate::collect::Vis::PubRead;
+                Val::Raw(if read { String::new() } else { visibility_of(&t.node).trim().to_string() })
+            }
+            (Val::Raw(t), "isNullable") => Val::Bool(is_nullable(t)),
+            (Val::Raw(t), "orNull") => Val::Raw(match t {
+                _ if is_nullable(t) => t.clone(),
+                _ if t.contains("->") => format!("({t})?"),
+                _ => format!("{t}?"),
+            }),
             (Val::Raw(t), "isResult") => Val::Bool(t == "Result" || t.starts_with("Result<") && t.ends_with('>')),
-            (Val::Raw(t), "inner") if t.ends_with('?') => Val::Raw(t[..t.len() - 1].trim().to_string()),
+            (Val::Raw(t), "inner") if is_nullable(t) => Val::Raw(t[..t.len() - 1].trim().to_string()),
             (Val::Raw(t), "typeArgs") => Val::List(type_args(t).into_iter().map(Val::Raw).collect()),
             (Val::Type(t), "fields") => Val::List(self.members_of(t, "fields")),
             (Val::Type(t), "methods") => Val::List(self.members_of(t, "methods")),
@@ -1049,7 +1064,10 @@ impl Filler {
             }
             return Some(Val::Code(joined, origin));
         }
-        let lambda = e.descendants().find(|n| n.kind() == LAMBDA)?;
+        // Its own, not one of the calls before it: `xs.filter { }.map { }`.
+        let within =
+            child(e, ARG_LIST).and_then(|l| l.children().filter(|a| a.kind() == ARG).find_map(|a| child(&a, LAMBDA)));
+        let lambda = child(e, LAMBDA).or(within)?;
         let param = lambda_param(&lambda);
         let body: Vec<SyntaxNode> = lambda.children().filter(|c| c.kind() != LAMBDA_PARAMS).collect();
         if body.is_empty() {
@@ -1205,6 +1223,7 @@ impl Filler {
                     let j = next?;
                     let v = self.splice(tokens[j].text(), t.text_range(), start_of(&tokens, j))?;
                     let (text, at) = self.code_text(&v, "\n")?;
+                    let (text, at) = indented(&out, text, at);
                     out.push_str(&text);
                     origin.extend(at.iter().map(|&o| if o == NOWHERE { here } else { o }));
                     i = j;
@@ -1219,6 +1238,7 @@ impl Filler {
                         _ => "\n",
                     };
                     let (text, at) = self.code_text(&v, sep)?;
+                    let (text, at) = indented(&out, text, at);
                     out.push_str(&text);
                     origin.extend(at.iter().map(|&o| if o == NOWHERE { here } else { o }));
                     i = end;
@@ -1302,6 +1322,23 @@ fn visibility_named(name: &str) -> Option<&'static str> {
     })
 }
 
+/// Whether the type written `t` may be null: `T?`, and not a function
+/// that gives one, `(A) -> T?`.
+fn is_nullable(t: &str) -> bool {
+    let (mut depth, mut before) = (0, ' ');
+    for c in t.chars() {
+        match c {
+            '>' if before == '-' && depth == 0 => return false,
+            '>' if before == '-' => {}
+            '<' | '(' | '[' => depth += 1,
+            '>' | ')' | ']' => depth -= 1,
+            _ => {}
+        }
+        before = c;
+    }
+    t.ends_with('?')
+}
+
 /// The type arguments of the type written `t`: `A` and `B` of `Map<A, B>`.
 fn type_args(t: &str) -> Vec<String> {
     let t = t.strip_suffix('?').unwrap_or(t);
@@ -1364,7 +1401,10 @@ fn add(cx: &mut Cx, f: &mut Filler, files: (usize, usize), adt: AdtId, u: &Annot
     cx.hir.quoted.push((adt, ann, is_static, m.text.clone()));
     let made = crate::derive::add_member(cx, adt, files.1, u.span.range, &name, &m.text, is_static);
     // Its code is written in the annotation's quote: a debugger steps
-    // through those lines (13.9, 20.2).
+    // through those lines (13.9, 20.2), but for the prelude's.
+    if files.0 == cx.hir.prelude_file {
+        return;
+    }
     if let (Some(made), Some(first)) = (made, m.origin.iter().copied().find(|&o| o != NOWHERE)) {
         // A byte without a place takes the one before it.
         let mut last = first;
@@ -1413,6 +1453,27 @@ fn until_close(
         i += 1;
     }
     (text, i)
+}
+
+/// `text`, put after `out`, with its other lines indented as the one it
+/// starts, when it starts one.
+fn indented(out: &str, text: String, at: Vec<u32>) -> (String, Vec<u32>) {
+    let line = &out[out.rfind('\n').map_or(0, |i| i + 1)..];
+    if line.is_empty() || !line.trim().is_empty() || !text.contains('\n') {
+        return (text, at);
+    }
+    let (mut made, mut places) = (String::new(), Vec::new());
+    let mut from = 0;
+    for l in text.split_inclusive('\n') {
+        if from > 0 && l != "\n" {
+            made.push_str(line);
+            places.resize(made.len(), NOWHERE);
+        }
+        made.push_str(l);
+        places.extend(&at[from..from + l.len()]);
+        from += l.len();
+    }
+    (made, places)
 }
 
 /// Text put inside a string literal of the generated code.

@@ -24,12 +24,17 @@ pub value MadeDecl(pub file: Int, pub ann: String, pub text: String, pub on: Str
 pub value DeclPlace(pub file: Int, pub start: Int, pub end: Int, pub usedStart: Int, pub usedEnd: Int, pub from: String)
 
 // The files with what their annotations generate written after them.
+// What the prelude's annotations declare beside a type, which has a text
+// of its own: `@Builder` on the type `on` of `file`.
+internal class Beside(internal file: Int, internal on: String, internal text: String)
+
 internal class DeclaredFiles(internal var files: List<Tree>) {
     internal var errors: List<GenError> = []
     internal var errorFiles: List<Int> = []
     internal var declared: List<MadeDecl> = []
     internal var warnings: List<Problem> = []
     internal var places: List<DeclPlace> = []
+    internal var beside: List<Beside> = []
 
     internal fun fail(file: Int, start: Int, end: Int, message: String) {
         errors.add(GenError(start, end, message))
@@ -58,7 +63,17 @@ internal fun isTypeDecl(k: Kind): Bool = k == Kind.VALUE_DECL or k == Kind.CLASS
 
 internal fun withDeclared(files: List<Tree>): DeclaredFiles {
     let out = DeclaredFiles(files)
-    if not files.any({ t -> generatesDecls(t.text) or t.text.contains("TraitDecl") }) {
+    // The prelude is the last file, and `@Builder` its one annotation that
+    // declares.
+    let own = files.count - 1
+    var any = false
+    for (i, t) in files.indexed() {
+        if i < own {
+            let builds = t.text.contains("@Builder") or (t.text.contains("annotation ") and t.text.contains("Builder"))
+            any = any or builds or generatesDecls(t.text) or t.text.contains("TraitDecl")
+        }
+    }
+    if not any {
         return out
     }
     let makers = declMakers(files)
@@ -84,7 +99,8 @@ internal fun withDeclared(files: List<Tree>): DeclaredFiles {
                 var reached: List<MakerUse> = []
                 makerUses(makers, file, tree, a, [], [], 0, &reached)
                 for u in reached {
-                    if u.maker.onTrait == onTrait {
+                    let ofEnum = u.maker.file == own and tree.kinds[decl] == Kind.ENUM_DECL
+                    if u.maker.onTrait == onTrait and not ofEnum {
                         generateDecls(out, file, on, a, u, annotations, &extra)
                     }
                 }
@@ -146,6 +162,11 @@ fun generateDecls(out: DeclaredFiles, file: Int, on: TypeText, at: Int, u: Maker
         let parsed = parse(c.text)
         if parsed.errors.count > 0 {
             out.fail(m.file, c.start, c.end, quoteUnparsed(parsed, c.text))
+            continue
+        }
+        if m.file == out.files.count - 1 {
+            out.beside.add(Beside(file, on.name, c.text))
+            out.declared.add(MadeDecl(file, m.name, "${c.text}\n", on.name))
             continue
         }
         var allTypes = true

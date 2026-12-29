@@ -350,6 +350,7 @@ internal class GeneratedFiles {
     internal var declared: List<MadeDecl> = []
     internal var declaredAt: List<DeclPlace> = []
     internal var warnings: List<Problem> = []
+    internal var beside: List<Beside> = []
 
     // Keep in `program` what the annotations declared and what they warn of.
     internal fun tell(program: Program) {
@@ -374,6 +375,7 @@ internal fun withGeneratedFor(written: List<Tree>, schema: Schema, packages: Lis
     out.declared = made.declared
     out.declaredAt = made.places
     out.warnings = made.warnings
+    out.beside = made.beside
     for e in made.errors {
         out.errors.add(e)
     }
