@@ -10,7 +10,8 @@
 import syntax.{Kind}
 
 // The text of `c`, inside a string of the code that is written.
-fun quotedClause(c: Clause): String = c.text.replace("\\", "\\\\").replace("\"", "\\\"").replace("\$", "\\\$")
+fun quotedClause(c: Clause): String =
+    c.text.replace("\\", "\\\\").replace("\"", "\\\"").replace("\$", "\\\$")
 
 extend Collector {
     // The `requires` that `f` writes.

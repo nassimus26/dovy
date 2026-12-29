@@ -12,7 +12,8 @@ import syntax.{Tree, Kind}
 
 // What a derivative is named after its function and `__`, before the
 // parameters it is by.
-const DERIVATIVES: List<String> = ["vjpSized", "vjp", "jvp", "grad", "valueAndGrad", "valueAndStep", "jacobian"]
+const DERIVATIVES: List<String> =
+    ["vjpSized", "vjp", "jvp", "grad", "valueAndGrad", "valueAndStep", "jacobian"]
 
 // Whether `name` is `sq__grad`, `sq__vjp_0` and so on for `sq`.
 fun isDerivative(name: String, of: String): Bool {
@@ -97,9 +98,11 @@ extend Collector {
                 all.add(c)
                 continue
             }
-            let named = c.named.map { n -> if n.param < 0 then n else n.copy(param = n.param - skipped) }
+            let named =
+                c.named.map { n -> if n.param < 0 then n else n.copy(param = n.param - skipped) }
             let calls = c.calls.map { k ->
-                let args = k.args.map { a -> if a.param < 0 then a else a.copy(param = a.param - skipped) }
+                let args =
+                    k.args.map { a -> if a.param < 0 then a else a.copy(param = a.param - skipped) }
                 let moved = ClauseCall(k.name, k.node, k.start, k.end, args)
                 moved.file = k.file
                 moved.func = k.func
@@ -116,9 +119,19 @@ extend Collector {
     // `Thread`.
     fun launched(f: Int, g: Int, at: Spot) {
         for c in program.contracts[f] ?? [] {
-            if not c.ensures and (c.named.any({ n -> n.param == 0 }) or c.calls.any({ k -> k.args.any { a -> a.param == 0 } })) {
+            if not c.ensures and (
+                c.named.any({ n -> n.param == 0 }) or c.calls.any(
+                    { k -> k.args.any { a -> a.param == 0 } },
+                )
+            ) {
                 program.problems.add(
-                    Problem(at.file, c.start, c.end, "the `requires` of a kernel is met by its launch, which knows no `Thread`", "test what one thread needs in the body"),
+                    Problem(
+                        at.file,
+                        c.start,
+                        c.end,
+                        "the `requires` of a kernel is met by its launch, which knows no `Thread`",
+                        "test what one thread needs in the body",
+                    ),
                 )
                 program.contracts.remove(f)
                 return
@@ -140,7 +153,13 @@ extend Collector {
         for c in all {
             if not c.ensures {
                 program.problems.add(
-                    Problem(spot.file, c.start, c.end, "`${program.funcs[f].name}` takes the `requires` of `$base`, and cannot write one", "write it on `$base`, so that every caller meets it"),
+                    Problem(
+                        spot.file,
+                        c.start,
+                        c.end,
+                        "`${program.funcs[f].name}` takes the `requires` of `$base`, and cannot write one",
+                        "write it on `$base`, so that every caller meets it",
+                    ),
                 )
                 break
             }
