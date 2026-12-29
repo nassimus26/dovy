@@ -111,7 +111,12 @@ pub unsafe extern "C" fn dovy_rt_ffi_recorded(thunk: extern "C" fn(*mut u8), dat
 unsafe fn call(thunk: extern "C" fn(*mut u8), data: *mut u8) {
     match fiber::ffi_enter(FFI_STACK) {
         // SAFETY: `top` is the top of a stack no one else uses now.
+        #[cfg(not(windows))]
         Some(top) => unsafe { arch::call_on_stack(thunk, data, top) },
+        // SAFETY: the same, and `top` is the frame of its thread's own
+        // fiber, which says what the stack is.
+        #[cfg(windows)]
+        Some(top) => unsafe { windows_call::call_on_thread(thunk, data, top, fiber::saved_limits(top)) },
         None => thunk(data),
     }
     fiber::ffi_leave();
@@ -337,14 +342,127 @@ mod arch {
     }
 }
 
-/// On Windows the thread environment block records the stack's bounds,
-/// which C code and the system check; until the switch keeps them, a C
-/// call runs on the fiber's stack.
+/// Elsewhere the runtime's own code, which `on_stack` runs, stays on the
+/// fiber's stack; C calls on Windows go to the thread's (`windows_call`).
 #[cfg(any(windows, not(any(target_arch = "x86_64", target_arch = "aarch64"))))]
 mod arch {
     pub unsafe fn call_on_stack(f: extern "C" fn(*mut u8), arg: *mut u8, _top: *mut u8) {
         f(arg)
     }
+}
+
+/// A C call on Windows runs on what is left of its carrier's own stack. A
+/// library may measure its thread's stack once, from the bounds in the
+/// thread environment block, and check every later call against them: a
+/// Java virtual machine does, and takes a call from the stack of another
+/// fiber for an overflow.
+///
+/// `limits` are the three words of the block a switch keeps for that stack:
+/// its lowest address, its limit and its base. The call moves the limit as
+/// the system gives the stack more memory, and leaves it there for the
+/// next. The unwind information lets a stack trace of a callback go on into
+/// the Dovy code that called C.
+#[cfg(windows)]
+mod windows_call {
+    unsafe extern "C" {
+        #[link_name = "dovy_rt_call_on_thread"]
+        pub fn call_on_thread(f: extern "C" fn(*mut u8), arg: *mut u8, top: *mut u8, limits: *mut usize);
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    core::arch::global_asm!(
+        ".text",
+        ".globl dovy_rt_call_on_thread",
+        ".def dovy_rt_call_on_thread",
+        ".scl 2",
+        ".type 32",
+        ".endef",
+        ".p2align 4",
+        "dovy_rt_call_on_thread:",
+        ".seh_proc dovy_rt_call_on_thread",
+        "push rbp",
+        ".seh_pushreg rbp",
+        "mov rbp, rsp",
+        ".seh_setframe rbp, 0",
+        ".seh_endprologue",
+        "push qword ptr gs:[0x08]",
+        "push qword ptr gs:[0x10]",
+        "push qword ptr gs:[0x1478]",
+        "push r9",
+        "mov rax, rcx",
+        "mov rcx, rdx",
+        "and r8, -16",
+        "mov r10, [r9]",
+        "mov r11, [r9 + 8]",
+        "mov rdx, [r9 + 16]",
+        "mov rsp, r8",
+        "mov gs:[0x1478], r10",
+        "mov gs:[0x10], r11",
+        "mov gs:[0x08], rdx",
+        "sub rsp, 32",
+        "call rax",
+        "mov r9, [rbp - 32]",
+        "mov r11, gs:[0x10]",
+        "mov [r9 + 8], r11",
+        "mov r10, [rbp - 24]",
+        "mov r11, [rbp - 16]",
+        "mov rdx, [rbp - 8]",
+        "mov rsp, rbp",
+        "mov gs:[0x1478], r10",
+        "mov gs:[0x10], r11",
+        "mov gs:[0x08], rdx",
+        "pop rbp",
+        "ret",
+        ".seh_endproc",
+    );
+
+    #[cfg(target_arch = "aarch64")]
+    core::arch::global_asm!(
+        ".text",
+        ".globl dovy_rt_call_on_thread",
+        ".def dovy_rt_call_on_thread",
+        ".scl 2",
+        ".type 32",
+        ".endef",
+        ".p2align 2",
+        "dovy_rt_call_on_thread:",
+        ".seh_proc dovy_rt_call_on_thread",
+        "stp x29, x30, [sp, #-48]!",
+        ".seh_save_fplr_x 48",
+        "mov x29, sp",
+        ".seh_set_fp",
+        ".seh_endprologue",
+        "ldr x9, [x18, #0x1478]",
+        "ldr x10, [x18, #0x10]",
+        "stp x9, x10, [x29, #16]",
+        "ldr x9, [x18, #0x08]",
+        "stp x9, x3, [x29, #32]",
+        "mov x12, x0",
+        "mov x0, x1",
+        "and x2, x2, #-16",
+        "ldp x9, x10, [x3]",
+        "ldr x11, [x3, #16]",
+        "mov sp, x2",
+        "str x9, [x18, #0x1478]",
+        "str x10, [x18, #0x10]",
+        "str x11, [x18, #0x08]",
+        "blr x12",
+        "ldp x11, x3, [x29, #32]",
+        "ldr x10, [x18, #0x10]",
+        "str x10, [x3, #8]",
+        "ldp x9, x10, [x29, #16]",
+        "mov sp, x29",
+        "str x9, [x18, #0x1478]",
+        "str x10, [x18, #0x10]",
+        "str x11, [x18, #0x08]",
+        ".seh_startepilogue",
+        "ldp x29, x30, [sp], #48",
+        ".seh_save_fplr_x 48",
+        ".seh_endepilogue",
+        "ret",
+        ".seh_endfunclet",
+        ".seh_endproc",
+    );
 }
 
 /// `fabsf` for Microsoft's C library, which has it as an inline function of
