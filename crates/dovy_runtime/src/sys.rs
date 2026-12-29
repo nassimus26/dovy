@@ -1511,52 +1511,26 @@ mod imp {
     /// The stack a thread keeps back for the handler of its overflow.
     const GUARANTEE: u32 = 64 * 1024;
 
-    static REPORT: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
-
-    /// The program counter and the frame the trace starts from, as the
-    /// trace walks them: the stack pointer on x64, whose unwinder finds
-    /// the frames, the frame pointer on ARM64.
-    ///
-    /// # Safety
-    /// `ctx` must be the `CONTEXT` of an exception on this architecture.
-    unsafe fn interrupted(ctx: *const u8) -> (usize, usize) {
-        // SAFETY: the offsets of `CONTEXT`'s fields in the system headers.
-        unsafe {
-            let at = |off: usize| ctx.add(off).cast::<usize>().read_unaligned();
-            #[cfg(target_arch = "x86_64")]
-            return (at(0xF8), at(0x98));
-            // ContextFlags, Cpsr, X0..X28, Fp, Lr, Sp, Pc.
-            #[cfg(target_arch = "aarch64")]
-            return (at(264), at(240));
-        }
-    }
-
-    /// A fault nothing handled: a stack overflow is the program's failure
-    /// (chapter 9.6); any other crash says what it was and where before
-    /// the system ends the program with the exception's code.
+    /// A fault nothing handled ([`crate::crashed`]).
     unsafe extern "system" fn unhandled(e: *const Exception) -> i32 {
         // SAFETY: the system passes a valid record and context.
-        let (code, (pc, fp)) = unsafe { (*(*e).record, interrupted((*e).context)) };
-        if code == STACK_OVERFLOW {
-            let report = REPORT.load(core::sync::atomic::Ordering::Relaxed);
-            if report != 0 {
-                // SAFETY: `REPORT` holds the `fn` `fault_init` was given.
-                let report: fn(usize, usize) -> ! = unsafe { core::mem::transmute(report) };
-                report(pc, fp);
-            }
-        }
-        crate::crashed(code, pc, fp);
+        unsafe { crate::crashed(*(*e).record, (*e).context) };
         0 // EXCEPTION_CONTINUE_SEARCH: the system ends the program.
     }
 
-    /// The overflow of a fiber's stack. The system calls `unhandled` from
-    /// the first frame of a thread, which a fiber's stack does not have, so
-    /// this handler, called before any frame is looked at, passes it on.
-    /// Overflows of a thread's own stack are left to the frames.
-    unsafe extern "system" fn fiber_overflow(e: *const Exception) -> i32 {
+    /// The system calls `unhandled` from the first frame of a thread, which
+    /// it does not reach from a fiber's stack, nor through the functions of a
+    /// dev build, which have no unwind information. This handler, called
+    /// before any frame is looked at, passes such a fault on; one that the
+    /// system can carry further is left to the frames.
+    unsafe extern "system" fn before_frames(e: *const Exception) -> i32 {
         // SAFETY: the system passes a valid record and context.
         unsafe {
-            if *(*e).record == STACK_OVERFLOW && crate::fiber::memory_of_current().1 != 0 {
+            let code = *(*e).record;
+            let overflow = code == STACK_OVERFLOW && crate::fiber::memory_of_current().1 != 0;
+            // An error, as the two highest bits say, and not a message such
+            // as the name of a thread.
+            if overflow || (code >> 30 == 3 && crate::trace::search_ends((*e).context)) {
                 return unhandled(e);
             }
         }
@@ -1578,14 +1552,13 @@ mod imp {
     /// At the start of the program, timers are made to fire to the
     /// millisecond, not Windows' default 15.6 ms tick, so that `sleep`,
     /// deadlines and timeouts keep the time they ask for, as elsewhere.
-    pub fn fault_init(report: fn(usize, usize) -> !) {
-        REPORT.store(report as usize, core::sync::atomic::Ordering::Relaxed);
+    pub fn fault_init(_: fn(usize, usize) -> !) {
         fault_thread();
         // SAFETY: `unhandled` lives as long as the program; no
         // preconditions otherwise. The period lasts as long as the process.
         unsafe {
             SetUnhandledExceptionFilter(Some(unhandled));
-            AddVectoredExceptionHandler(0, fiber_overflow);
+            AddVectoredExceptionHandler(0, before_frames);
             timeBeginPeriod(1);
         }
     }
