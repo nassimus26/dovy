@@ -31,6 +31,7 @@ internal value PartSnapshot(
     internal segments: List<Segment>,
     internal entries: List<Entry>,
     internal batches: List<Bytes>,
+    internal held: List<Held> = [],
 )
 
 // After entry `c` of a partition's group: a snapshot when one is due and
@@ -62,7 +63,7 @@ internal fun maybeSnapshot(b: Broker, link: Replication, c: Committed) {
             batches.add(v ?? return)
         }
     }
-    let snap = PartSnapshot(view.start, view.next, view.producers.map { SnapProducer(it.0, it.1) }, view.aborted, view.segments, view.entries, batches)
+    let snap = PartSnapshot(view.start, view.next, view.producers.map { SnapProducer(it.0, it.1) }, view.aborted, view.segments, view.entries, batches, view.held)
     // Entries are applied without a sync of their own (the Raft log keeps
     // them): before the log drops them, the database must keep them.
     if b.db.applyWrites([], sync = true).ok() == null {
@@ -105,7 +106,7 @@ internal shared class Install(internal group: Int) {
         if cancelled or db.applyWrites(changes).ok() == null {
             return false
         }
-        part.restore(entries, bounds, producers, snap.aborted, snap.segments)
+        part.restore(entries, bounds, producers, snap.aborted, snap.segments, snap.held)
         state.reached(group, index)
         return true
     }
@@ -233,6 +234,12 @@ internal fun installSnapshot(b: Broker, link: Replication, c: Committed, job: In
     }
     for s in snap.segments {
         writes.add(Change(segmentKey(topic, index, s.base), encodeSegment(s)))
+    }
+    for h in part.heldList() {
+        writes.add(Change(heldKey(topic, index, h.base), null))
+    }
+    for h in snap.held {
+        writes.add(Change(heldKey(topic, index, h.base), encodeHeld(h)))
     }
     writes.add(applied)
     if not job.finish(b.db, link.state, c.index, part, writes, entries, (start, snap.next), producers, snap) {

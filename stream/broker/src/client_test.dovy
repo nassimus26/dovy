@@ -1,0 +1,93 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The client that hands records over at offsets their sender gave them.
+
+import dovydb.{Database}
+import kafka.{Consumer}
+
+internal fun Result<T, StreamFault>.given<T>(): T = match self {
+    Ok(v)  -> v
+    Err(e) -> fail(e.text)
+}
+
+fun records(from: Int, n: Int): List<PlacedRecord> {
+    var out = List<PlacedRecord>()
+    for i in from..<(from + n) {
+        out.add(PlacedRecord(i, "k$i".bytes(), "v$i".bytes(), [("n", "$i".bytes())], 1000 + i))
+    }
+    return out
+}
+
+test "records handed over keep their offsets, and a repeated or misplaced batch changes nothing" {
+    let (db, server) = startOn(freshDir("hand"), StreamOptions(autoCreateTopics = false))
+    let client = StreamClient(StreamNodes([server.bootstrap], patience = 5s))
+    assert client.partitions("orders").given() == 0
+    client.createTopic("orders", 2, ["retention.ms": "-1"]).given()
+    client.createTopic("orders", 2).given()
+    assert client.partitions("orders").given() == 2
+    let id = client.newProducer().given()
+    let first = Handing("orders", 0, 0, records(0, 3))
+    assert client.hand(
+        id,
+        [first, Handing("orders", 1, 0, records(0, 1))],
+    ) == [HandOutcome.Stored, HandOutcome.Stored]
+    // Sent again, as after a crash before the answer.
+    assert client.hand(id, [first]) == [HandOutcome.Stored]
+    assert client.end("orders", 0).given() == 3
+    // Offsets 3 to 5 were removed by the sender.
+    assert client.hand(id, [Handing("orders", 0, 3, records(6, 2))]) == [HandOutcome.Stored]
+    assert client.end("orders", 0).given() == 8
+    // A sender that is behind, or ahead.
+    assert client.hand(id, [Handing("orders", 0, 2, records(2, 2))]) == [HandOutcome.Elsewhere]
+    assert client.hand(id, [Handing("orders", 0, 9, records(9, 1))]) == [HandOutcome.Elsewhere]
+    assert client.end("orders", 0).given() == 8
+    let kept = client.record("orders", 0, 7).given()
+    assert kept?.value == "v7".bytes() and kept?.sentAt == 1007
+    assert client.record("orders", 0, 4).given() == null
+    client.addPartitions("orders", 3).given()
+    assert client.partitions("orders").given() == 3
+    // An ordinary client reads them, the headers with them.
+    match Consumer.open(
+        [
+            "bootstrap.servers": server.bootstrap,
+            "group.id": "g",
+            "auto.offset.reset": "earliest",
+            "broker.address.family": "v4",
+        ],
+    ) {
+        Ok(c)  -> {
+            assert c.assign([("orders", 0, -2)]).ok() != null
+            var seen = List<Int>()
+            while seen.count < 5 {
+                let got = c.poll(5s).ok() ?? null
+                let r = got ?? fail("only $seen")
+                seen.add(r.offset)
+            }
+            assert seen == [0, 1, 2, 6, 7]
+            c.close()
+        }
+        Err(e) -> fail(e.detail)
+    }
+    client.close()
+    server.close()
+    db.close()
+}
+
+test "a client signs in, and says why it cannot" {
+    let (db, server) =
+        startOn(freshDir("hand-sasl"), StreamOptions(sasl = true, superUsers = ["User:db"]))
+    assert server.addScramUser("db", "secret").ok() == true
+    let good = StreamClient(StreamNodes([server.bootstrap], "db", "secret", patience = 5s))
+    good.createTopic("t", 1).given()
+    good.close()
+    let bad = StreamClient(StreamNodes([server.bootstrap], "db", "wrong", patience = 5s))
+    let refused = bad.partitions("t")
+    assert (refused.err()?.text ?? "").contains("the user or the password is refused")
+    bad.close()
+    server.close()
+    db.close()
+    let gone = StreamClient(StreamNodes([server.bootstrap], patience = 1s))
+    assert (gone.partitions("t").err()?.text ?? "").contains("cannot reach")
+    gone.close()
+}

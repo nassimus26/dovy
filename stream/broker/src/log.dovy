@@ -16,6 +16,8 @@
 //   "o" group 0 topic 0 partition(4)             a group's committed offset
 //   "m" name                                     the broker's counters
 //   "R" topic 0 partition(4) offset(8)           a segment in tiered storage
+//   "h" topic 0 partition(4) offset(8)           a batch held for a sender
+//                                                that decides later (held.dovy)
 //
 // Offsets are big-endian, so a scan returns a partition's batches in
 // order. The index entries are small and loaded when the broker starts;
@@ -200,6 +202,9 @@ internal shared class Partition(internal db: Database, internal topic: String, i
     var bytes = 0
     var producers: Map<Int, ProducerState> = Map()
     var aborted = List<AbortedTxn>()
+    // The batches held until their sender says what becomes of them, by
+    // offset. Nobody reads from the first of them on.
+    var held = List<Held>()
     var waiters = List<Channel<Int>>()
     // The log cleaner has cleaned below this offset since the start.
     var cleanedTo = 0
@@ -215,6 +220,8 @@ internal shared class Partition(internal db: Database, internal topic: String, i
     var sinceSnapshotBytes = 0
 
     internal get logEnd: Int = next
+    // Where readers find the end: before the first batch held.
+    internal get readEnd: Int = if held.isEmpty { next } else { held[0].base }
     internal get logStart: Int = start
     internal get size: Int = bytes + tieredBytes
     // The first offset kept on local disk.
@@ -224,8 +231,9 @@ internal shared class Partition(internal db: Database, internal topic: String, i
     internal get batchCount: Int = entries.count
 
     // Restore what `load` read.
-    internal fun restore(es: List<Entry>, bounds: (Int, Int)?, ps: Map<Int, ProducerState>, ab: List<AbortedTxn> = [], segs: List<Segment> = []) {
+    internal fun restore(es: List<Entry>, bounds: (Int, Int)?, ps: Map<Int, ProducerState>, ab: List<AbortedTxn> = [], segs: List<Segment> = [], hs: List<Held> = []) {
         aborted = ab
+        held = hs
         entries = es
         bytes = 0
         for e in es {
@@ -256,8 +264,9 @@ internal shared class Partition(internal db: Database, internal topic: String, i
     // stored, and given their offsets, one request after another.
     @ParksLocked
     // `serial`, for a transaction marker the coordinator wrote: its
-    // transaction's serial (-1 unchecked).
-    internal fun append(batches: List<(BatchHeader, Bytes)>, now: Int, sync: Bool, extra: List<Change> = [], serial: Int = -1): List<Appended> {
+    // transaction's serial (-1 unchecked). `holds`, for batches to hold:
+    // the transaction of each; one must start where the log ends.
+    internal fun append(batches: List<(BatchHeader, Bytes)>, now: Int, sync: Bool, extra: List<Change> = [], serial: Int = -1, holds: List<Bytes> = []): List<Appended> {
         var out = List<Appended>()
         var writes = List<Change>()
         var offset = next
@@ -266,7 +275,8 @@ internal shared class Partition(internal db: Database, internal topic: String, i
         var changed: Map<Int, ProducerState> = Map()
         var failed = false
         var ended = List<AbortedTxn>()
-        for (h, batch) in batches {
+        var holding = List<Held>()
+        for (i, (h, batch)) in batches.indexed() {
             if failed {
                 out.add(Appended(ERR_INVALID_RECORD))
                 continue
@@ -340,6 +350,16 @@ internal shared class Partition(internal db: Database, internal topic: String, i
                     }
                 }
             }
+            if not holds.isEmpty {
+                if h.baseOffset != offset {
+                    out.add(Appended(ERR_OUT_OF_ORDER_SEQUENCE_NUMBER))
+                    failed = true
+                    continue
+                }
+                let one = Held(offset, offset + h.lastOffsetDelta, holds[i])
+                holding.add(one)
+                writes.add(Change(heldKey(topic, index, offset), encodeHeld(one)))
+            }
             let stored = placed(batch, offset, 0)
             let e = Entry(offset, offset + h.lastOffsetDelta, if h.maxTimestamp < 0 { now } else { h.maxTimestamp }, h.size)
             writes.add(Change(batchKey(topic, index, offset), stored))
@@ -388,13 +408,61 @@ internal shared class Partition(internal db: Database, internal topic: String, i
         for a in ended {
             aborted.add(a)
         }
+        held.addAll(holding)
         wake()
         return out
     }
 
+    // End the holding of the batches at the offsets of `done`: one kept is
+    // read from now on, one that is not leaves its offsets empty. A batch
+    // that is not held is passed over, so an order may come twice.
+    @ParksLocked
+    internal fun release(done: List<Released>, sync: Bool, extra: List<Change> = []): Bool {
+        var writes = extra
+        var left = held
+        var changed = Map<Int, Entry>()
+        for d in done {
+            let h = left.find({ it.base == d.base }) ?? continue
+            if not d.keep {
+                let batch = readKey(db, batchKey(topic, index, h.base)).ok() ?? return false
+                if batch != null {
+                    let empty = rebuilt(batch, [])
+                    let e = Entry(h.base, h.last, empty.readI64(35, true), empty.count)
+                    changed[h.base] = e
+                    writes.add(Change(batchKey(topic, index, h.base), empty))
+                    writes.add(Change(indexKey(topic, index, h.base), encodeEntry(e)))
+                }
+            }
+            writes.add(Change(heldKey(topic, index, h.base), null))
+            left = left.filter({ it.base != d.base })
+        }
+        if writes.isEmpty {
+            return true
+        }
+        if db.applyWrites(writes, sync).ok() == null {
+            return false
+        }
+        if not changed.isEmpty {
+            var next = List<Entry>()
+            var size = 0
+            for e in entries {
+                let n = changed[e.base] ?? e
+                size += n.size
+                next.add(n)
+            }
+            entries = next
+            bytes = size
+        }
+        held = left
+        wake()
+        return true
+    }
+
+    internal fun heldList(): List<Held> = held
+
     // The last stable offset: below it, every transaction has ended.
     internal fun lastStable(): Int {
-        var lso = next
+        var lso = readEnd
         for (_, s) in producers {
             if s.txnFirst >= 0 and s.txnFirst < lso {
                 lso = s.txnFirst
@@ -429,6 +497,7 @@ internal shared class Partition(internal db: Database, internal topic: String, i
     // least); with `committed`, only below the last stable offset.
     internal fun plan(offset: Int, maxBytes: Int, committed: Bool = false): ReadPlan {
         let lso = lastStable()
+        let next = readEnd
         if offset < start or offset > next {
             return ReadPlan(ERR_OFFSET_OUT_OF_RANGE, next, start, lso)
         }
@@ -553,7 +622,9 @@ internal shared class Partition(internal db: Database, internal topic: String, i
 
     // Move the start to `newStart`, dropping every batch that ends before
     // it; the keys to delete and the new bounds, to write.
-    internal fun trimTo(newStart: Int): List<Change> {
+    internal fun trimTo(to: Int): List<Change> {
+        // A batch that is held stays, whatever its age.
+        let newStart = if to > readEnd and to <= next { readEnd } else { to }
         if newStart <= start or newStart > next {
             return []
         }
@@ -634,7 +705,7 @@ internal shared class Partition(internal db: Database, internal topic: String, i
                 size += e.size
             }
         }
-        return SnapshotView(start, next, ps, aborted, tiered, local, size)
+        return SnapshotView(start, next, ps, aborted, tiered, local, size, held)
     }
 
     // The segments retention removed since the last call.
@@ -805,7 +876,7 @@ internal shared class Partition(internal db: Database, internal topic: String, i
 // Every key a partition keeps in `db`.
 internal fun keysOf(db: Database, topic: String, partition: Int): List<Change> {
     var writes = List<Change>()
-    for kind in ["b", "i", "p", "s", "A", "R"] {
+    for kind in ["b", "i", "p", "s", "A", "R", "h"] {
         let low = partitionPrefix(kind, topic, partition).toBytes()
         let kvs = scanKeys(db, low, prefixEnd(low)).ok() ?? continue
         for (k, _) in kvs {
@@ -823,6 +894,7 @@ internal value SnapshotView(
     internal segments: List<Segment>,
     internal entries: List<Entry>,
     internal bytes: Int,
+    internal held: List<Held> = [],
 )
 
 // What the log cleaner reads of a partition.
