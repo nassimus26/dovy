@@ -10,8 +10,8 @@
 //     }
 //
 //     let agents = McpServer("shop").offer(Stock())
-//     Server(port = 8080).serve(agents)          // at /mcp
-//     agents.serveStdio()                        // or started by the agent
+//     Server(host = "127.0.0.1", port = 8080).serve(agents)    // at /mcp
+//     agents.serveStdio()    // or started by the agent
 //
 // It speaks the revision 2026-07-28, where each request stands alone, and
 // the two before it, which begin with `initialize`. No session is kept for
@@ -53,7 +53,7 @@ pub value McpServer(
     // `@Auth` or `@Transactional`, needs a compiler later than 0.5.4.
     pub fun offer<T>(service: T): McpServer {
         var all = tools
-        let more = offeredBy(service)
+        let more: List<Offered> = offeredBy(service)
         if more.isEmpty {
             fail("`${T.name}` has no tool: mark a `pub` method with `@Tool`")
         }
