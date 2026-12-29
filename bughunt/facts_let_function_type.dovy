@@ -1,0 +1,11 @@
+// 32.6: a `(Port) -> Int` "is not accepted where an `(Int) -> Int` is expected".
+// It is, by a `let` with that type: the `let` then has another type than the one
+// written, and the error comes at `call`, which is right.
+type Port = Int where it in 1..65535
+
+fun call(f: (Int) -> Int): Int = f(3)
+
+fun main() {
+    let f: (Int) -> Int = { p: Port -> 100 / p }
+    print(call(f))
+}
