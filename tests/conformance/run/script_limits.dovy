@@ -1,0 +1,95 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Whatever a script does, it ends with an error of its own, inside its
+// limits (chapter 31.5): no script stops the program that runs it.
+
+import script.{ScriptHost, ScriptApi, ScriptValue, Engine, Allow, Limits}
+
+const MAX: String = "9223372036854775807"
+
+fun host(time: Duration): ScriptHost = ScriptHost(
+    api = ScriptApi("app", version = 1)
+        .function("take", ["v: Any?"], "Int") { c -> Ok(ScriptValue.int(1)) }
+        .function("broken", [], "Int") { c -> fail("the host's own failure") },
+    engine = Engine.Compact,
+    allow = Allow(packages = ["math", "text", "json", "time"]),
+    limits = Limits(time = time, memory = 4000000, depth = 25),
+)
+
+// What `body` ends with, the body of a function of a script.
+fun ending(h: ScriptHost, body: String): String {
+    var imports = ""
+    for p in ["app", "math", "text", "json", "time"] {
+        if body.contains("$p.") {
+            imports += "import $p\n"
+        }
+    }
+    let s =
+        match h.compile("s.dovy", "$imports\nfun f(): Any? {\n${body.replace("MAX", MAX)}\n}\n") {
+            Ok(s)  -> s
+            Err(e) -> return "refused"
+        }
+    return match s.call("f", []) {
+        Ok(v)  -> "gives ${v.show().take(60)}"
+        Err(e) -> e.text.take(90)
+    }
+}
+
+fun main() {
+    let h = host(20s)
+    let bodies = [
+        "return \"abc\".repeat(MAX)",
+        "return (-MAX - 1) / -1",
+        "return 1 ** MAX",
+        "return 2 ** 62",
+        "return (1..MAX).count",
+        "return (-MAX..<MAX).count",
+        "return (MAX - 3 ..< MAX).toList()",
+        "return (0..<100).step(MAX).toList()",
+        "return -MAX in (-MAX..<MAX).step(2)",
+        "return MAX - 1 in (-MAX..<MAX).step(2)",
+        "return math.randomInt(-MAX, MAX) != 0",
+        "sleep(1h * 2562047)\nreturn 1",
+        "return 5.coerceIn()",
+        "return [1, 2].take()",
+        "return [1, 2].get()",
+        "return text.format(\"%99999999999999999999d\", 5)",
+        "return text.format(\"%d\", 1.0e300)",
+        "return time.format(MAX, \"yyyy\")",
+        "return \"a\".repeat(100000).replace(\"a\", \"b\".repeat(100000))",
+        "return text.replacePattern(\"a\".repeat(100000), \"a\", \"b\".repeat(100000))",
+        "return (0..<100000).toList().join(\"b\".repeat(100000))",
+        "var x: Any? = 1\nfor i in 0..<60 {\n x = [x, x]\n}\nreturn \"\$x\"",
+        "var x: Any? = 1\nfor i in 0..<60 {\n x = [x, x]\n}\nreturn x",
+        "var x: Any? = 1\nfor i in 0..<60 {\n x = [x, x]\n}\nreturn json.encode(x)",
+        "var x: Any? = 1\nvar y: Any? = 1\nfor i in 0..<60 {\n x = [x, x]\n y = [y, y]\n}\nreturn x == y",
+        "var x: Any? = 1\nfor i in 0..<60 {\n x = [x, x]\n}\nreturn app.take(x)",
+        "var x: Any? = 1\nfor i in 0..<20000 {\n x = [x]\n}\nreturn \"\$x\"",
+        "var keep: List<Any> = []\nlet xs = (0..<100000).toList()\nwhile true {\n keep.add(xs.reversed())\n}\nreturn 1",
+        "return f()",
+        "return \"\${f()}\"",
+        "return [1].map({ x -> [f()] })",
+        "return app.take([1, [2, 3]])",
+    ]
+    for b in bodies {
+        print("${b.replace("\n", "; ").take(70)} -> ${ending(h, b)}")
+    }
+    // A failure of a function of the host stays the host's.
+    let own = catchFailure { ending(h, "return app.broken()") }
+    match own {
+        Ok(t)  -> print("wrong: $t")
+        Err(f) -> print("the host fails: ${f.message}")
+    }
+    print(ending(h, "return app.take(2)"))
+    // So does the end of a `timeout` of the host's around the call.
+    let late = timeout(20ms) { ending(h, "sleep(3s)\nreturn 1") }
+    print("the host's timeout: $late")
+    // What is only given back counts against the whole limit.
+    print(ending(h, "let s = \"a\".repeat(2500000)\nreturn [s, s.byteCount] == [s, 1]"))
+    // The clock is read inside one step that takes long, too.
+    let brief = host(50ms)
+    for b in ["while true {\n xs.contains(-1)\n}", "return xs.map { [it] }.distinct().count"] {
+        print(ending(brief, "let xs = (0..<20000).toList()\n$b\nreturn 1"))
+    }
+}

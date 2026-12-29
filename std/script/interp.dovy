@@ -160,6 +160,14 @@ internal class Interp(
     internal var names: List<String> = []
     internal var lines: List<Int> = []
     internal var seed = 0
+    // A function of the host is running: a failure there is the host's own.
+    internal var inHost = false
+    // The stack the calls and expressions running may take, in bytes. The
+    // system's stack ends the program when it is full, so the script is
+    // stopped before.
+    internal var stack = 0
+    // Why a built-in was stopped in its middle, where no `Err` can leave it.
+    internal var stopped: Halt? = null
 
     // The next of a run's random numbers, 0 or more: drawn from the clock,
     // or the same on every run when the host withholds the clock.
@@ -179,6 +187,9 @@ internal class Interp(
         steps = 0
         allocated = 0
         depth = 0
+        inHost = false
+        stack = 0
+        stopped = null
         names = []
         lines = []
         deadline = __monotonicNanos() + cfg.limits.time.nanos
@@ -201,36 +212,147 @@ internal class Interp(
 
     internal fun limit(k: LimitKind, text: String): Halt = failure(FailureKind.Limit(k), text)
 
+    fun tooDeep(): Halt = limit(
+        LimitKind.Depth,
+        "the script's calls and expressions nest deeper than the stack allows",
+    )
+
     internal fun tick(line: Int): Result<Unit, Halt> {
         steps += 1
         if not lines.isEmpty {
             lines[lines.count - 1] = line
         }
         if steps & 255 == 0 {
-            if __monotonicNanos() > deadline {
-                return Err(
-                    limit(
-                        LimitKind.Time,
-                        "the script ran past its time limit (${showDuration(cfg.limits.time)})",
-                    ),
-                )
-            }
+            return onTime()
         }
         return Ok(())
     }
 
-    // Counts `bytes` against the call's memory budget.
-    internal fun charge(bytes: Int): Result<Unit, Halt> {
-        allocated += bytes
-        if allocated > cfg.limits.memory {
+    internal fun onTime(): Result<Unit, Halt> {
+        // A `timeout` or a cancelled task of the host's around the call ends
+        // it here, though the script never waits.
+        checkCancelled()
+        if __monotonicNanos() > deadline {
             return Err(
                 limit(
-                    LimitKind.Memory,
-                    "the script used more than its memory limit (${cfg.limits.memory} bytes)",
+                    LimitKind.Time,
+                    "the script ran past its time limit (${showDuration(cfg.limits.time)})",
                 ),
             )
         }
         return Ok(())
+    }
+
+    // Counts `n` steps that a built-in is about to make in one go.
+    internal fun work(n: Int): Result<Unit, Halt> {
+        let before = steps >> 8
+        steps += n
+        return if steps >> 8 != before { onTime() } else { Ok(()) }
+    }
+
+    // As `work`, from inside a lambda or a walk no `Err` can leave.
+    internal fun workOrStop(n: Int) {
+        match work(n) {
+            Ok(_)  -> {}
+            Err(h) -> {
+                stopped = h
+                fail("the script was stopped")
+            }
+        }
+    }
+
+    // Counts `bytes` against the call's memory budget.
+    internal fun charge(bytes: Int): Result<Unit, Halt> {
+        room(bytes)?
+        allocated += bytes
+        return Ok(())
+    }
+
+    fun outOfMemory(): Halt = limit(
+        LimitKind.Memory,
+        "the script used more than its memory limit (${cfg.limits.memory} bytes)",
+    )
+
+    // `Err` when `bytes` more would pass the memory limit.
+    internal fun room(bytes: Int): Result<Unit, Halt> {
+        if bytes > cfg.limits.memory - allocated {
+            return Err(outOfMemory())
+        }
+        return Ok(())
+    }
+
+    // Checks that all of `v` may be walked: a list may hold another many
+    // times over, so that a few steps of a script make a value no memory
+    // could hold written out.
+    internal fun walkable(v: ScriptValue): Result<Unit, Halt> {
+        if isScalar(v) {
+            return Ok(())
+        }
+        return weigh(v, 0, 0).map { _ -> () }
+    }
+
+    // `so` and what `v` takes written out, at `depth` values deep.
+    internal fun weigh(v: ScriptValue, so: Int, depth: Int): Result<Int, Halt> {
+        if depth > MAX_NESTED or stack + depth * WALK_STACK > MAX_STACK {
+            return Err(
+                bug("the value is nested too deep to be written, compared or given to the host"),
+            )
+        }
+        var n = so + 16
+        match v {
+            Str(s)               -> {
+                n += s.byteCount
+            }
+            ListOf(l)            -> {
+                for x in l.items {
+                    n = weigh(x, n, depth + 1)?
+                }
+            }
+            MapOf(m)             -> {
+                for (k, x) in m.entries {
+                    n = weigh(x, n + 8 + k.s.byteCount, depth + 1)?
+                }
+            }
+            Record(_, _, vs)     -> {
+                for x in vs {
+                    n = weigh(x, n, depth + 1)?
+                }
+            }
+            Variant(_, _, _, vs) -> {
+                for x in vs {
+                    n = weigh(x, n, depth + 1)?
+                }
+            }
+            else                 -> {}
+        }
+        // What is only read counts against the whole limit; `text` looks
+        // at what is left of it.
+        if n > cfg.limits.memory {
+            return Err(outOfMemory())
+        }
+        work(1)?
+        return Ok(n)
+    }
+
+    // `v` as text, when the text fits in the memory left.
+    internal fun text(v: ScriptValue): Result<String, Halt> {
+        match v {
+            Str(s) -> return Ok(s)
+            else   -> {}
+        }
+        if not isScalar(v) {
+            room(weigh(v, 0, 0)?)?
+        }
+        return Ok(showValue(v, false))
+    }
+
+    // Whether two values are the same, as `sameValue`.
+    internal fun same(a: ScriptValue, b: ScriptValue): Result<Bool, Halt> {
+        if not isScalar(a) and not isScalar(b) {
+            walkable(a)?
+            walkable(b)?
+        }
+        return Ok(sameValue(a, b))
     }
 
     internal fun output(text: String): Result<Unit, Halt> {
@@ -245,7 +367,7 @@ internal class Interp(
     // Runs the script's top level with the host's inputs in its first slots.
     internal fun runMain(inputs: List<ScriptValue>): Result<ScriptValue, ScriptFailure> {
         start()
-        return finish(callDecl(prog.main, inputs, [], [], []))
+        return guarded { callDecl(prog.main, inputs, [], [], []) }
     }
 
     internal fun callNamed(
@@ -256,7 +378,7 @@ internal class Interp(
         let f = prog.funcs[name] ?? return Err(
             ScriptFailure(FailureKind.Failure, "the script has no function `$name`"),
         )
-        return finish(callDecl(f, args, [], [], []))
+        return guarded { callDecl(f, args, [], [], []) }
     }
 
     internal fun callValue0(
@@ -264,7 +386,36 @@ internal class Interp(
         args: List<ScriptValue>,
     ): Result<ScriptValue, ScriptFailure> {
         start()
-        return finish(callFunction(f, args, []))
+        return guarded { callFunction(f, args, []) }
+    }
+
+    // Runs the script with `body`. A failure inside the interpreter ends
+    // the script, never the program that runs it; one of a function of the
+    // host goes on to the host.
+    internal fun guarded(
+        body: () -> Result<ScriptValue, Halt>,
+    ): Result<ScriptValue, ScriptFailure> {
+        match catchFailure<Result<ScriptValue, Halt>>(body) {
+            Ok(r)  -> {
+                let out = finish(r)
+                match out {
+                    Ok(v)  -> match walkable(v) {
+                        Ok(_)  -> {}
+                        Err(h) -> return finish(Err(h))
+                    }
+                    Err(_) -> {}
+                }
+                return out
+            }
+            Err(f) -> {
+                // So does the end of a `timeout` or a cancelled task of the
+                // host's around the call.
+                if inHost or f.message == "cancelled" or f.message == "timed out" {
+                    __raise(f)
+                }
+                return finish(Err(stopped ?? bug(f.message)))
+            }
+        }
     }
 
     internal fun finish(r: Result<ScriptValue, Halt>): Result<ScriptValue, ScriptFailure> =
@@ -307,6 +458,9 @@ internal class Interp(
                     "the script's calls nested deeper than its limit (${cfg.limits.depth})",
                 ),
             )
+        }
+        if stack > MAX_STACK {
+            return Err(tooDeep())
         }
         let nparams = decl.slot
         let isLambda = decl.text == "lambda"
@@ -395,6 +549,7 @@ internal class Interp(
     // Runs a function's body over its parameters' cells, and checks its result.
     internal fun runDecl(decl: Node, cells: List<Cell?>, envs: List<List<Cell?>>, isLambda: Bool): Result<ScriptValue, Halt> {
         depth += 1
+        stack += CALL_STACK
         names.add(decl.name)
         lines.add(decl.line)
         let frame = Frame(cells, envs)
@@ -402,6 +557,7 @@ internal class Interp(
         _ = names.removeLast()
         _ = lines.removeLast()
         depth -= 1
+        stack -= CALL_STACK
         var result = match r {
             Ok(v)  -> if isLambda or decl.up > 0 { v } else { NULL }
             Err(h) -> {
@@ -433,13 +589,18 @@ internal class Interp(
                 ),
             )
         }
+        if stack > MAX_STACK {
+            return Err(tooDeep())
+        }
         depth += 1
+        stack += CALL_STACK
         names.add(callee.name)
         lines.add(callee.line)
         let r = runCode(callee, Frame(cells, envs))
         _ = names.removeLast()
         _ = lines.removeLast()
         depth -= 1
+        stack -= CALL_STACK
         let result = match r {
             Ok(v)  -> v
             Err(h) -> {
@@ -883,6 +1044,7 @@ internal class Interp(
                         MapOf(m)       -> {
                             var flat: List<ScriptValue> = List()
                             flat.reserve(m.entries.count * 2)
+                            room(32 * m.entries.count)?
                             for (k, x) in m.entries {
                                 if two {
                                     flat.add(keyValue(k))
@@ -898,6 +1060,7 @@ internal class Interp(
                             regs[r + 3] = if two { 3 } else { 1 }
                         }
                         Str(text)      -> {
+                            room(text.charCount().saturatingMul(32))?
                             var cs: List<ScriptValue> = []
                             for c in text.chars() {
                                 cs.add(ScriptValue.Str("$c"))
@@ -985,6 +1148,16 @@ internal class Interp(
     // ---- Statements ----
 
     internal fun exec(n: Node, f: Frame): Result<ScriptValue, Halt> {
+        if stack > MAX_STACK {
+            return Err(tooDeep())
+        }
+        stack += EXEC_STACK
+        let r = execNode(n, f)
+        stack -= EXEC_STACK
+        return r
+    }
+
+    fun execNode(n: Node, f: Frame): Result<ScriptValue, Halt> {
         tick(n.line)?
         match n.kind {
             S_LET      -> {
@@ -1091,7 +1264,7 @@ internal class Interp(
                     if not loopTurn(body, f)? {
                         break
                     }
-                    i += st
+                    i = i.checkedAdd(st) ?? break
                 }
             }
             ListOf(l)      -> {
@@ -1273,6 +1446,16 @@ internal class Interp(
     // ---- Expressions ----
 
     internal fun eval(n: Node, f: Frame): Result<ScriptValue, Halt> {
+        if stack > MAX_STACK {
+            return Err(tooDeep())
+        }
+        stack += EVAL_STACK
+        let r = evalNode(n, f)
+        stack -= EVAL_STACK
+        return r
+    }
+
+    fun evalNode(n: Node, f: Frame): Result<ScriptValue, Halt> {
         match n.kind {
             E_INT    -> return Ok(ScriptValue.Integer(n.ival))
             E_FLOAT  -> return Ok(ScriptValue.Number(n.fval))
@@ -1288,7 +1471,9 @@ internal class Interp(
                 let sb = StringBuilder()
                 for k in n.kids {
                     let v = eval(k, f)?
-                    sb.append(showValue(v, false))
+                    let t = text(v)?
+                    room(sb.byteCount + t.byteCount)?
+                    sb.append(t)
                 }
                 let s = sb.build()
                 charge(s.byteCount)?
@@ -1417,7 +1602,8 @@ internal class Interp(
                 }
                 let b = eval(n.kids[1], f)?
                 let hi = b.asInt() ?? return Err(bug("a range needs Ints, not ${describeValue(b)}"))
-                return Ok(ScriptValue.Span(lo, if n.ival == 1 { hi + 1 } else { hi }, 1))
+                let end = if n.ival == 1 { hi.checkedAdd(1) } else { hi }
+                return Ok(ScriptValue.Span(lo, end ?? return Err(bug("integer overflow: the range $lo..$hi")), 1))
             }
             E_IS     -> {
                 let v = eval(n.kids[0], f)?
@@ -1656,7 +1842,7 @@ internal class Interp(
             }
             P_EXPR  -> {
                 let w = eval(pat.kids[0], f)?
-                return Ok(sameValue(v, w))
+                return same(v, w)
             }
             P_RANGE -> {
                 let lo = eval(pat.kids[0], f)?
@@ -1705,7 +1891,7 @@ internal class Interp(
                         // An upper-case constant compared by value.
                         if pat.kids.isEmpty and pat.text == "" and prog.consts[pat.name] != null {
                             let w = global(Node(E_GLOBAL, pat.line, name = pat.name))?
-                            return Ok(sameValue(v, w))
+                            return same(v, w)
                         }
                         return Ok(false)
                     }
@@ -1719,10 +1905,10 @@ internal class Interp(
 
     internal fun binary(op: Int, a: ScriptValue, b: ScriptValue, line: Int): Result<ScriptValue, Halt> {
         if op == OP_EQ {
-            return Ok(ScriptValue.Bool(sameValue(a, b)))
+            return Ok(ScriptValue.Bool(same(a, b)?))
         }
         if op == OP_NE {
-            return Ok(ScriptValue.Bool(not sameValue(a, b)))
+            return Ok(ScriptValue.Bool(not same(a, b)?))
         }
         if op >= OP_LT {
             let c = compare(a, b, line)?
@@ -1758,7 +1944,7 @@ internal class Interp(
                         if y == 0 {
                             return Err(bug("division by zero"))
                         }
-                        x / y
+                        if y == -1 { (0).checkedSub(x) } else { x / y }
                     }
                     OP_MOD -> {
                         if y == 0 {
@@ -1770,14 +1956,7 @@ internal class Interp(
                         if y < 0 {
                             return Err(bug("a negative power of an Int: write `f64(x) ** y`"))
                         }
-                        var acc: Int? = 1
-                        for _ in 0..<y {
-                            acc = acc?.checkedMul(x)
-                            if acc == null {
-                                break
-                            }
-                        }
-                        acc
+                        checkedPower(x, y)
                     }
                 }
                 return Ok(ScriptValue.Integer(r ?? return Err(bug("integer overflow: $x ${opName(op)} $y"))))
@@ -1837,7 +2016,11 @@ internal class Interp(
                 else       -> null
             }
             OP_DIV -> match b {
-                Integer(k) -> if k == 0 { return Err(bug("division by zero")) } else { x / k }
+                Integer(k) -> match {
+                    k == 0  -> return Err(bug("division by zero"))
+                    k == -1 -> (0).checkedSub(x)
+                    else    -> x / k
+                }
                 else       -> null
             }
             else   -> null
@@ -1925,8 +2108,9 @@ internal class Interp(
     internal fun contains(c: ScriptValue, v: ScriptValue, line: Int): Result<Bool, Halt> {
         match c {
             ListOf(l)      -> {
+                work(l.items.count)?
                 for x in l.items {
-                    if sameValue(x, v) {
+                    if same(x, v)? {
                         return Ok(true)
                     }
                 }
@@ -1938,7 +2122,10 @@ internal class Interp(
             }
             Span(s, e, st) -> {
                 let x = v.asInt() ?? return Ok(false)
-                return Ok(x >= s and x < e and (x - s) % st == 0)
+                if x < s or x >= e {
+                    return Ok(false)
+                }
+                return Ok(st == 1 or (x.checkedSub(s) ?? return Err(bug("integer overflow: $x - $s"))) % st == 0)
             }
             Str(s)         -> {
                 let x = v.asString() ?? return Err(bug("`in` on a String needs a String"))
@@ -1951,7 +2138,12 @@ internal class Interp(
     // Calls a function value from a built-in method (`map`, `filter`...).
     internal fun callValue(fv: ScriptValue, args: List<ScriptValue>): Result<ScriptValue, Halt> {
         match fv {
-            Function(fn) -> return callFunction(fn, args, [])
+            Function(fn) -> {
+                stack += METHOD_STACK
+                let r = callFunction(fn, args, [])
+                stack -= METHOD_STACK
+                return r
+            }
             else         -> return Err(bug("expected a function, not ${describeValue(fv)}"))
         }
     }
@@ -2073,14 +2265,83 @@ internal fun shareValue(v: ScriptValue): ScriptValue {
             m.shared = true
         }
         Record(_, _, vs)     -> {
-            _ = markNested(vs)
+            shareParts(vs)
         }
         Variant(_, _, _, vs) -> {
-            _ = markNested(vs)
+            shareParts(vs)
         }
         else                 -> {}
     }
     return v
+}
+
+// Marks the lists and maps in a record or a case. A record may hold
+// another many times over, so the walk is counted.
+fun shareParts(vs: List<ScriptValue>) {
+    var inner = List<List<ScriptValue>>()
+    shareFlat(vs, &inner)
+    var left = MAX_SHARED
+    while true {
+        let next = inner.removeLast() ?? return
+        left -= next.count + 1
+        if left < 0 {
+            fail("a record holds more than $MAX_SHARED values")
+        }
+        shareFlat(next, &inner)
+    }
+}
+
+fun shareFlat(vs: List<ScriptValue>, inner: inout List<List<ScriptValue>>) {
+    for x in vs {
+        match x {
+            ListOf(l)              -> {
+                l.shared = true
+            }
+            MapOf(m)               -> {
+                m.shared = true
+            }
+            Record(_, _, more)     -> inner.add(more)
+            Variant(_, _, _, more) -> inner.add(more)
+            else                   -> {}
+        }
+    }
+}
+
+const MAX_SHARED: Int = 100000
+
+// Whether `v` holds no other value.
+internal fun isScalar(v: ScriptValue): Bool = match v {
+    Null | Bool(_) | Integer(_) | Number(_) | Str(_) | Span(_, _, _) | Function(_) -> true
+    else                                                                           -> false
+}
+
+// What a step takes of the stack, in the two kinds of build, and how
+// much of a stack of 8 MB a script may take.
+const EVAL_STACK: Int = if OPTIMIZED { 16000 } else { 27000 }
+const EXEC_STACK: Int = if OPTIMIZED { 8000 } else { 14000 }
+const CALL_STACK: Int = if OPTIMIZED { 19000 } else { 34000 }
+const METHOD_STACK: Int = if OPTIMIZED { 24000 } else { 42000 }
+const MAX_STACK: Int = 6900000
+
+@When(profile = "release")
+const OPTIMIZED: Bool = true
+@When(profile != "release")
+const OPTIMIZED: Bool = false
+
+// How deep a value may nest to be written, compared or given to the host.
+internal const MAX_NESTED: Int = 1000
+const WALK_STACK: Int = 4000
+
+// `x ** y` for `y` of 0 or more, or null when it overflows.
+internal fun checkedPower(x: Int, y: Int): Int? {
+    if x == 0 or x == 1 or x == -1 {
+        return if y == 0 or x == 1 or (x == -1 and y % 2 == 0) then 1 else x
+    }
+    var acc = 1
+    for _ in 0..<y {
+        acc = acc.checkedMul(x) ?? return null
+    }
+    return acc
 }
 
 internal fun markNested(items: List<ScriptValue>): List<ScriptValue> {

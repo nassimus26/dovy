@@ -220,9 +220,12 @@ internal fun packageAnswer(program: Program, cfg: HostConfig, pkg: String, name:
             }
         }
     }
-    return match callPackage(Interp(program, cfg, run), pkg, name, args, [], 0) {
+    let it = Interp(program, cfg, run)
+    it.start()
+    let answer = it.guarded { callPackage(it, pkg, name, args, [], 0) }
+    return match answer {
         Ok(v)  -> Ok(v)
-        Err(h) -> Err(h.failure?.text ?? "it did not finish")
+        Err(f) -> Err(f.text)
     }
 }
 

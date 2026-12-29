@@ -396,6 +396,7 @@ internal class Lexer(
                 let n = amount * f64(nanos)
                 if n > 9.0e18 {
                     fail("$text$unit does not fit a Duration")
+                    return
                 }
                 pos = end
                 tokens.add(Token(T_DUR, "$text$unit", Int(n.round()), 0.0, line, [], [], []))
@@ -712,6 +713,11 @@ internal class Parser(internal let script: String, internal var toks: List<Token
     internal var skipNl: List<Bool> = [false]
     internal var noLambda = false
     internal var nesting = 0
+    // Links of the chains (`a + b + c`, `x.f().g()`) of the expression being
+    // read, and the most that any had: each link is one more level of the
+    // tree, without being one of the parser's own.
+    internal var links = 0
+    internal var mostLinks = 0
     internal var funcs: Map<String, Node> = [:]
     internal var consts: Map<String, Node> = [:]
     internal var types: Map<String, TypeDecl> = [:]
@@ -981,6 +987,15 @@ internal class Parser(internal let script: String, internal var toks: List<Token
     }
 
     internal fun parseType(): TypeRef {
+        if not deeper() {
+            return NO_TYPE
+        }
+        let r = parseTypeInner()
+        nesting -= 1
+        return r
+    }
+
+    fun parseTypeInner(): TypeRef {
         if atOp("(") {
             _ = next()
             skipNl.add(true)
@@ -1086,6 +1101,15 @@ internal class Parser(internal let script: String, internal var toks: List<Token
 
     // `{ statements }`, in a block scope of its own.
     internal fun parseBlock(): Node {
+        if not deeper() {
+            return Node(E_BLOCK, peek().line)
+        }
+        let r = parseBlockInner()
+        nesting -= 1
+        return r
+    }
+
+    fun parseBlockInner(): Node {
         let line = peek().line
         if not expectOp("{") {
             return Node(E_BLOCK, line)
@@ -1200,15 +1224,17 @@ internal class Parser(internal let script: String, internal var toks: List<Token
     }
 
     // Only a variable declared `var`, an element or a field of one may be assigned.
-    internal fun checkTarget(e: Node) {
+    internal fun checkTarget(target: Node) {
+        var e = target
+        while e.kind == E_INDEX or e.kind == E_MEMBER {
+            e = e.kids[0]
+        }
         match e.kind {
             E_LOCAL  -> {
                 if e.ival == 0 {
                     problem(e.line, "`${e.name}` is not a `var`, so it cannot be assigned")
                 }
             }
-            E_INDEX  -> checkTarget(e.kids[0])
-            E_MEMBER -> checkTarget(e.kids[0])
             E_GLOBAL -> problem(e.line, "`${e.name}` cannot be assigned")
             else     -> problem(e.line, "this cannot be assigned")
         }
@@ -1295,15 +1321,37 @@ internal class Parser(internal let script: String, internal var toks: List<Token
     // ---- Expressions, from the loosest operator to the tightest ----
 
     internal fun parseExpr(): Node {
+        // An expression takes about twice the stack of the other levels.
         nesting += 1
-        if nesting > 200 {
-            error(peek().line, "this expression nests too deeply")
+        if not deeper() {
             nesting -= 1
             return Node(E_NONE, peek().line)
         }
+        if nesting == 2 {
+            links = 0
+        }
         let e = parseOr()
-        nesting -= 1
+        nesting -= 2
         return e
+    }
+
+    // One level deeper into the source, or an error past the deepest: the
+    // parser calls itself once or more for each level. The caller takes the
+    // level back (`nesting -= 1`) when this is true.
+    internal fun deeper(): Bool {
+        if nesting >= 400 {
+            error(peek().line, "this expression nests too deeply")
+            return false
+        }
+        nesting += 1
+        return true
+    }
+
+    internal fun link() {
+        links += 1
+        if links > mostLinks {
+            mostLinks = links
+        }
     }
 
     // A binary operator may start the next line, continuing this one.
@@ -1335,6 +1383,7 @@ internal class Parser(internal let script: String, internal var toks: List<Token
         var l = parseAnd()
         while opAhead(["or"]) != null {
             let t = next()
+            link()
             l = Node(E_OR, t.line, [l, parseAnd()])
         }
         return l
@@ -1344,6 +1393,7 @@ internal class Parser(internal let script: String, internal var toks: List<Token
         var l = parseNot()
         while opAhead(["and"]) != null {
             let t = next()
+            link()
             l = Node(E_AND, t.line, [l, parseNot()])
         }
         return l
@@ -1352,7 +1402,12 @@ internal class Parser(internal let script: String, internal var toks: List<Token
     internal fun parseNot(): Node {
         if atWord("not") {
             let t = next()
-            return Node(E_NOT, t.line, [parseNot()])
+            if not deeper() {
+                return Node(E_NONE, t.line)
+            }
+            let e = parseNot()
+            nesting -= 1
+            return Node(E_NOT, t.line, [e])
         }
         return parseCompare()
     }
@@ -1362,6 +1417,7 @@ internal class Parser(internal let script: String, internal var toks: List<Token
         while true {
             let op = opAhead(["==", "!=", "<", "<=", ">", ">=", "is", "in", "===", "!=="]) ?? break
             let t = next()
+            link()
             if op == "is" {
                 let ty = parseType()
                 l = Node(E_IS, t.line, [l], types = [ty])
@@ -1404,6 +1460,7 @@ internal class Parser(internal let script: String, internal var toks: List<Token
         while true {
             let op = opAhead(["+", "-"]) ?? break
             let t = next()
+            link()
             l = Node(E_BIN, t.line, [l, parseMul()], ival = if op == "+" { OP_ADD } else { OP_SUB })
         }
         return l
@@ -1414,6 +1471,7 @@ internal class Parser(internal let script: String, internal var toks: List<Token
         while true {
             let op = opAhead(["*", "/", "%"]) ?? break
             let t = next()
+            link()
             let code = match op {
                 "*"  -> OP_MUL
                 "/"  -> OP_DIV
@@ -1429,6 +1487,7 @@ internal class Parser(internal let script: String, internal var toks: List<Token
         var l = parsePow()
         while opAhead(["??"]) != null {
             let t = next()
+            link()
             if atWord("return") {
                 let rt = next()
                 let r = peekRaw()
@@ -1451,7 +1510,12 @@ internal class Parser(internal let script: String, internal var toks: List<Token
         let l = parseUnary()
         if opAhead(["**"]) != null {
             let t = next()
-            return Node(E_BIN, t.line, [l, parsePow()], ival = OP_POW)
+            if not deeper() {
+                return Node(E_NONE, t.line)
+            }
+            let r = parsePow()
+            nesting -= 1
+            return Node(E_BIN, t.line, [l, r], ival = OP_POW)
         }
         return l
     }
@@ -1459,7 +1523,11 @@ internal class Parser(internal let script: String, internal var toks: List<Token
     internal fun parseUnary(): Node {
         if atOp("-") {
             let t = next()
+            if not deeper() {
+                return Node(E_NONE, t.line)
+            }
             let e = parseUnary()
+            nesting -= 1
             if e.kind == E_INT {
                 return Node(E_INT, t.line, ival = -e.ival)
             }
@@ -1479,7 +1547,12 @@ internal class Parser(internal let script: String, internal var toks: List<Token
         }
         if w.kind == T_IDENT and w.text == "await" {
             _ = next()
-            return parseUnary()
+            if not deeper() {
+                return Node(E_NONE, w.line)
+            }
+            let e = parseUnary()
+            nesting -= 1
+            return e
         }
         return parsePostfix(parsePrimary())
     }
@@ -1487,6 +1560,7 @@ internal class Parser(internal let script: String, internal var toks: List<Token
     internal fun parsePostfix(start: Node): Node {
         var e = start
         while not stopped {
+            link()
             let t = peekRaw()
             // `.` and `?.` may start the next line.
             var dotTok = t
@@ -1838,7 +1912,11 @@ internal class Parser(internal let script: String, internal var toks: List<Token
             p = i + 1
             let elsePart: Node
             if atWord("if") {
+                if not deeper() {
+                    return Node(E_NONE, t.line)
+                }
                 let inner = parseIf()
+                nesting -= 1
                 elsePart = Node(E_BLOCK, inner.line, [Node(S_EXPR, inner.line, [inner])])
             } else if isOp(peek(), "{") {
                 elsePart = parseBlock()
@@ -1924,6 +2002,15 @@ internal class Parser(internal let script: String, internal var toks: List<Token
     }
 
     internal fun parsePattern(): Node {
+        if not deeper() {
+            return Node(E_NONE, peek().line)
+        }
+        let r = parsePatternInner()
+        nesting -= 1
+        return r
+    }
+
+    fun parsePatternInner(): Node {
         let t = peek()
         if isWord(t, "else") or (t.kind == T_IDENT and t.text == "_") {
             _ = next()
@@ -2016,5 +2103,45 @@ internal fun parseProgram(name: String, src: String, inputs: List<String>): Resu
     if not ps.diags.isEmpty {
         return Err(ps.diags)
     }
+    // The tree is compiled and run by functions that call themselves for
+    // each level: a long chain is refused here, before any of them. Only a
+    // script with a long chain is walked.
+    if ps.mostLinks > MOST_LEVELS / 2 {
+        var roots: List<Node> = [prog.main]
+        for (_, d) in prog.funcs {
+            roots.add(d)
+        }
+        for (_, d) in prog.consts {
+            roots.add(d)
+        }
+        for d in roots {
+            let line = tooDeep(d)
+            if line != null {
+                return Err([Diagnostic(name, line, "this expression is a chain of more than $MOST_LEVELS steps: put a part of it in a `let`")])
+            }
+        }
+    }
     return Ok(prog)
+}
+
+// The most levels a function's tree may have.
+const MOST_LEVELS: Int = 1000
+
+// The line of the first node past the deepest level, or null. The levels
+// are kept in a list, not on the stack, which they could fill.
+fun tooDeep(root: Node): Int? {
+    var level = [root]
+    var depth = 0
+    while not level.isEmpty {
+        depth += 1
+        var below: List<Node> = []
+        for n in level {
+            if depth > MOST_LEVELS {
+                return n.line
+            }
+            below.addAll(n.kids)
+        }
+        level = below
+    }
+    return null
 }

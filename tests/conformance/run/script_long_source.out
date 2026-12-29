@@ -1,0 +1,33 @@
+parentheses: this expression nests too deeply
+lists: this expression nests too deeply
+not: this expression nests too deeply
+minus: this expression nests too deeply
+powers: this expression nests too deeply
+await: this expression nests too deeply
+a type: this expression nests too deeply
+a function type: this expression nests too deeply
+patterns: this expression nests too deeply
+else if: this expression nests too deeply
+for: this expression nests too deeply
+while: this expression nests too deeply
+sum: this expression is a chain of more than 1000 steps: put a part of it in a `let`
+product: this expression is a chain of more than 1000 steps: put a part of it in a `let`
+or: this expression is a chain of more than 1000 steps: put a part of it in a `let`
+??: this expression is a chain of more than 1000 steps: put a part of it in a `let`
+calls: this expression is a chain of more than 1000 steps: put a part of it in a `let`
+elements: this expression is a chain of more than 1000 steps: put a part of it in a `let`
+an assignment: this expression is a chain of more than 1000 steps: put a part of it in a `let`
+chains inside: this expression is a chain of more than 1000 steps: put a part of it in a `let`
+a duration: 9223372036854775807min does not fit a Duration
+150 parentheses: 1
+300 else if: 1
+a sum of 300: 300
+3000 elements: 3000
+groups: a pattern has at most 20000 bytes, not 40000
+  at go (s:2)
+alternatives: a pattern has at most 20000 bytes, not 2000000
+  at go (s:2)
+500 groups: false
+5000 alternatives: true
+tags: 2000
+scripts: abcd

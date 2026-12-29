@@ -1440,7 +1440,7 @@ internal class Machine(
         }
         let kept = raised
         raised = 0
-        _ = enter(f - FUNCS_AT, [a, b])
+        _ = enter(f.wrappingSub(FUNCS_AT), [a, b])
         if raised != 0 {
             exits(failureText(raised))
         }

@@ -336,7 +336,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 31.2 Scripts, plugins and WebAssembly components | none |
 | 31.3 The host API | run/script_api.dovy, run/script_host.dovy, run/script_versions.dovy, errors/script_api_shared.dovy |
 | 31.4 Loading and calling | run/script_host.dovy, run/script_plugin.dovy, run/script_typed.dovy |
-| 31.5 The sandbox | run/script_host.dovy, run/script_net.dovy |
+| 31.5 The sandbox | run/script_host.dovy, run/script_limits.dovy, run/script_net.dovy |
 | 31.6 Hot reload | run/script_host.dovy |
 | 31.7 Tools for script writers | run/script_complete.dovy |
 | 31.8 Faster scripts built ahead of time | run/script_built.dovy |
@@ -386,4 +386,4 @@ with no program is a gap of the suite (chapter 25.10).
 | 7.2 Database schema versioning (24.6): 100% | none |
 | 7.3 Monitoring and profiling (20.6, 20.9, 20.10): 97% | run/compound_fields.dovy, run/float_math.dovy, run/generic_pow.dovy |
 
-201 of 379 sections named; 211 programs name no section.
+201 of 379 sections named; 212 programs name no section.
