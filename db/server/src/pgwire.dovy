@@ -360,7 +360,7 @@ internal fun withParams(text: String, params: List<Datum>): String {
             Datum.Null -> "null"
             Datum.B(v) -> if v { "true" } else { "false" }
             Datum.I(v) -> "'$v'"
-            Datum.F(v) -> "'$v'"
+            Datum.F(v) -> "'${floatText(v)}'"
             Datum.S(v) -> "'${v.replace("'", "''")}'"
             Datum.P(v) -> "'${packedText(v).replace("'", "''")}'"
         }
@@ -422,7 +422,7 @@ internal fun formatOf(formats: List<Int>, i: Int): Int {
 // A value as text: PostgreSQL's spelling of booleans and reals.
 internal fun textOf(d: Datum): String = match d {
     Datum.I(v) -> "$v"
-    Datum.F(v) -> "$v"
+    Datum.F(v) -> floatText(v)
     Datum.B(v) -> if v { "t" } else { "f" }
     Datum.S(v) -> v
     Datum.P(v) -> packedText(v)
@@ -440,7 +440,7 @@ internal fun asInt(d: Datum): Int? = match d {
 internal fun asReal(d: Datum): f64? = match d {
     Datum.I(v) -> f64(v)
     Datum.F(v) -> v
-    Datum.S(v) -> v.trim().toFloat()
+    Datum.S(v) -> floatOf(v)
     else -> null
 }
 

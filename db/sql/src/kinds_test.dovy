@@ -142,3 +142,17 @@ test "not-a-number equals itself and no other number" {
     }
     db.close()
 }
+
+test "the text of a float may be NaN or Infinity" {
+    let s = Session(open("float-names"))
+    ok(s, "create table m (id integer primary key, f float)")
+    ok(s, "insert into m values (1, 'NaN'), (2, 'infinity'), (3, '-Inf'), (4, '.5'), (5, null)")
+    assert q(s, "select f::text from m order by f") == ["-Infinity", "0.5", "Infinity", "NaN", "null"]
+    assert q(s, "select id from m where f = 'NaN'::float8") == ["1"]
+    assert q(s, "select id from m where f = 'Infinity'") == ["2"]
+    assert q(s, "select id from m where f < '-1e300' order by id") == ["3"]
+    assert code(s, "insert into m values (6, 'many')") == "22P02"
+    assert code(s, "insert into m values (6, '1_000')") == "22P02"
+    assert code(s, "insert into m values (6, '1e400')") == "22003"
+    assert code(s, "select '1e-400'::float8") == "22003"
+}
