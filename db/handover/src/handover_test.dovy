@@ -9,12 +9,12 @@ import dovystream.{StreamServer, StreamOptions, StreamNodes, StreamClient, Handi
 import kafka.{Consumer}
 import fs
 
-fun Result<T, DbError>.must<T>(): T = match self {
+internal fun Result<T, DbError>.must<T>(): T = match self {
     Ok(v)  -> v
     Err(e) -> fail("${e.code}: ${e.message}")
 }
 
-fun folder(name: String): String {
+internal fun folder(name: String): String {
     let dir = ".dovy-build/handover-$name-${__wallNanos()}"
     _ = fs.createDir(dir, parents = true)
     return dir
@@ -22,7 +22,7 @@ fun folder(name: String): String {
 
 // A stream node on `dir`, listening where one did before when `port` is
 // given.
-fun node(dir: String, port: Int = 0): (Database, StreamServer) {
+internal fun node(dir: String, port: Int = 0): (Database, StreamServer) {
     let db = Database.open(dir).must()
     var tries = 0
     while true {
@@ -40,9 +40,9 @@ fun node(dir: String, port: Int = 0): (Database, StreamServer) {
     fail("unreachable")
 }
 
-fun portOf(s: StreamServer): Int = s.bootstrap.split(":")[1].toInt() ?? 0
+internal fun portOf(s: StreamServer): Int = s.bootstrap.split(":")[1].toInt() ?? 0
 
-fun nodesAt(address: String): StreamNodes = StreamNodes([address], patience = 3s)
+internal fun nodesAt(address: String): StreamNodes = StreamNodes([address], patience = 3s)
 
 fun make(db: Database, name: String, options: TopicOptions = TopicOptions()): Topic {
     var made: Topic? = null
@@ -114,7 +114,7 @@ fun problemOf(db: Database, topic: Topic): String {
 
 // What a client of the nodes reads: the text at each offset of each
 // partition.
-fun kept(address: String, topic: Topic, count: Int): List<List<(Int, String)>> {
+internal fun kept(address: String, topic: Topic, count: Int): List<List<(Int, String)>> {
     let c = match Consumer.open(["bootstrap.servers": address, "group.id": "check", "auto.offset.reset": "earliest", "broker.address.family": "v4"]) {
         Ok(v)  -> v
         Err(e) -> fail(e.detail)

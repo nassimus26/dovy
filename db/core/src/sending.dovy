@@ -88,6 +88,32 @@ pub value Committing(txn: Transaction, reply: Channel<Answer>) {
     }
 }
 
+// What a cluster asks before it commits a transaction with messages
+// (`Store.holdThrough`).
+pub shared class Holds() {
+    var ask: (shared (List<Outgoing>) -> Result<Placing, DbError>)? = null
+
+    // Gives back the one before, let go of outside the lock.
+    pub fun set(c: (shared (List<Outgoing>) -> Result<Placing, DbError>)?): (shared (List<Outgoing>) -> Result<Placing, DbError>)? {
+        let before = ask
+        ask = c
+        return before
+    }
+
+    pub fun get(): (shared (List<Outgoing>) -> Result<Placing, DbError>)? = ask
+}
+
+// On a cluster: where the messages of a transaction go, held by the stream
+// nodes already. It commits them there itself, provided `owner` still has
+// their partitions (`takenKey`), gives the outcome to `made`, and ends
+// with what `reply` says.
+pub value Placing(
+    pub places: List<(Bytes, Int)>,
+    pub owner: Bytes,
+    pub made: Channel<Result<Int, DbError>>,
+    pub reply: Channel<Result<Int, DbError>>,
+)
+
 // A message a transaction is about to commit: the topic's `physical` name,
 // and the message, whose position is not given yet (0).
 pub value Outgoing(pub next: Bytes, pub physical: String, pub message: Message)

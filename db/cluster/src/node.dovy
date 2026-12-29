@@ -406,6 +406,7 @@ pub shared class ClusterDatabase(
     let load = RangeLoad()
     internal let archiving = ArchiveDir()
     let counting = CountersHome()
+    internal let holding = Holds()
     // How far this node's wall clock is from the true time: what it
     // stamps on intents and compares their age with (`setClockSkew`,
     // for tests of clocks that disagree).
@@ -643,6 +644,11 @@ pub shared class ClusterDatabase(
     override fun liveRows(table: Table, select: List<Int>?, ranges: List<Range>, capacity: Int): Result<any LiveRows, DbError> {
         let q = self.openLive(table, select, ranges, capacity)?
         return Ok(q)
+    }
+
+    // The holding of messages by stream nodes (`Store.holdThrough`).
+    override fun holdThrough(c: (shared (List<Outgoing>) -> Result<Placing, DbError>)?) {
+        let _ = holding.set(c)
     }
 
     // Start a transaction, run from this node over every range.
@@ -2841,7 +2847,11 @@ internal fun messagesLast(writes: List<Change>): List<Change> {
 // range's log, the same on every replica.
 internal fun putChange(t: Transaction, w: Change, index: Int): Result<List<Change>, DbError> {
     let message = onItsWay(w.key)
-    if message == null {
+    if message == null or w.value == null {
+        let left = leaving(w.key, w.value)
+        if left != null {
+            return putLeaving(t, w.key, left, index)
+        }
         putStored(t, w.key, w.value, index)?
         return Ok([w])
     }
@@ -2850,12 +2860,50 @@ internal fun putChange(t: Transaction, w: Change, index: Int): Result<List<Chang
         // The topic was dropped since the vote.
         return Ok([])
     }
+    if decodeStored(t.get(dataKey(takenKey(message.next)))?).present {
+        // A server gives positions of the partition: this message gets its
+        // own when that server leaves it.
+        putStored(t, w.key, w.value, index)?
+        return Ok([w])
+    }
     let position = fixed8At(next.value, 0)
     let out = ByteBuffer()
     putFixed8(out, position + message.count)
     let made = [Change(message.placed(position), w.value), Change(message.next, out.toBytes())]
     for c in made {
         putStored(t, c.key, c.value, index)?
+    }
+    return Ok(made)
+}
+
+// A server leaves the partition whose positions it gave: the messages that
+// waited get theirs, in the order they were sent, the same on every
+// replica.
+internal fun putLeaving(t: Transaction, key: Bytes, left: Leaving, index: Int): Result<List<Change>, DbError> {
+    let next = decodeStored(t.get(dataKey(left.next))?)
+    var made = List<Change>()
+    if next.present and next.value.count == 8 {
+        var position = max(fixed8At(next.value, 0), left.end)
+        for (k, v) in t.scan(dataKey(left.low), dataKey(left.high))? {
+            let waiting = decodeStored(v)
+            let at = k.drop(2)
+            t.delete(k)?
+            let message = onItsWay(at) ?? continue
+            if waiting.present {
+                made.add(Change(message.placed(position), waiting.value))
+                position += message.count
+            }
+            made.add(Change(at, null))
+        }
+        let out = ByteBuffer()
+        putFixed8(out, position)
+        made.add(Change(left.next, out.toBytes()))
+    }
+    made.add(Change(key, null))
+    for c in made {
+        if onItsWay(c.key) == null {
+            putStored(t, c.key, c.value, index)?
+        }
     }
     return Ok(made)
 }

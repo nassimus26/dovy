@@ -999,6 +999,11 @@ pub trait Store {
         return Ok(false)
     }
 
+    // A cluster: have every transaction with messages that must be on the
+    // stream nodes first ask `c`, which answers once they are.
+    fun holdThrough(c: (shared (List<Outgoing>) -> Result<Placing, DbError>)?) {
+    }
+
     // Wait until a message of `topic` waits for `group`, for `most` at the
     // longest; whether one does.
     fun awaitTopic(topic: Topic, group: String, most: Duration): Result<Bool, DbError> {
@@ -1051,6 +1056,7 @@ fun retried(store: any Store, isolation: Isolation, body: shared (any Kv) -> Res
     var tries = 0
     while true {
         let txn = store.beginTxn(isolation)
+        txn.txnSendLater(true)
         let failed = match body(txn) {
             Ok(_) -> match txn.txnCommit() {
                 Ok(_) -> return Ok(Unit)

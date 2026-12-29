@@ -16,6 +16,7 @@
 //     m<partition(4)> F3               how far old values were removed
 //     m<partition(4)> F4               how far stream nodes were given them
 //     m<partition(4)> F5               the positions given before their commits
+//     m<partition(4)> F6               on a cluster, the server giving them now
 //     g<group> 00 <partition(4)>       the position a group reads next
 //
 // A message has no position until its transaction commits. The engine
@@ -36,6 +37,7 @@ const START_MARK: Int = 0xF2
 const CLEAN_MARK: Int = 0xF3
 const HANDED_MARK: Int = 0xF4
 const GIVEN_MARK: Int = 0xF5
+const TAKEN_MARK: Int = 0xF6
 
 // How far ahead positions are given at once: a server that starts again
 // leaves at most this many without a message.
@@ -90,10 +92,34 @@ pub fun cutNear(key: Bytes, start: Bytes, end: Bytes?): Bytes? {
 // A message on its way becomes one with a position, for whoever applies a
 // commit: how many messages the entry holds and the key of the partition's
 // next position; null for any other key.
-pub value OnItsWay(pub count: Int, pub next: Bytes, internal partition: Bytes) {
+pub value OnItsWay(pub count: Int, pub next: Bytes, pub partition: Bytes) {
     // The key of the entry whose first message gets `position`: that of its
     // last one, so that a scan from any position finds the entry it is in.
     pub fun placed(position: Int): Bytes = partition + beKey(position + count - 1)
+}
+
+// On a cluster, a server that has stream nodes hold messages takes their
+// partitions first (`Topic.take`), as any server may be sending. The
+// commits that fill the positions it gives read this mark, so none is made
+// once the partition was left; meanwhile messages of others are committed
+// without a position, and get theirs when it is left.
+pub fun takenKey(next: Bytes): Bytes = next.slice(0, next.count - 1) + beKey(TAKEN_MARK, 1)
+
+// Whether `value`, under `takenKey`, is `owner`'s.
+pub fun takenBy(value: Bytes, owner: Bytes): Bool = value.count > 17 and Int(value[0]) == 0 and value.drop(17) == owner
+
+// The write that leaves a partition, for whoever applies a commit: `next`
+// is the key of its next position, which becomes `end` at least, and the
+// messages from `low` to `high` get the positions after it.
+pub value Leaving(pub next: Bytes, pub low: Bytes, pub high: Bytes, pub end: Int)
+
+pub fun leaving(key: Bytes, value: Bytes?): Leaving? {
+    let p = partitionKey(key) ?? return null
+    if p.tag != TAKEN_MARK or key.count != p.body + 1 or value == null or value.count != 9 or Int(value[0]) != 1 {
+        return null
+    }
+    let partition = key.slice(0, p.body)
+    return Leaving(partition + beKey(NEXT_MARK, 1), partition + beKey(ON_ITS_WAY, 1), partition + beKey(NEXT_MARK, 1), fixedAt(value, 1, 8))
 }
 
 pub fun onItsWay(key: Bytes): OnItsWay? {
@@ -117,7 +143,8 @@ internal fun givenKey(next: Bytes): Bytes = next.slice(0, next.count - 1) + beKe
 internal fun topicOf(key: Bytes): String? {
     let at = if key.count > 2 and Int(key[0]) == 85 and Int(key[1]) == 47 { 2 } else { 0 }
     let p = partitionKey(key, at) ?? return null
-    if key.count != p.body + 8 or p.tag >= ON_ITS_WAY {
+    // A new message, or a next position that moved.
+    if (key.count != p.body + 8 or p.tag >= ON_ITS_WAY) and (key.count != p.body + 1 or p.tag != NEXT_MARK) {
         return null
     }
     return key.slice(at, p.body - 6).decodeUtf8()
@@ -412,6 +439,9 @@ pub value GroupPlace(pub group: String, pub partition: Int, pub position: Int, p
     pub get lag: Int = end - position
 }
 
+// A server that gives positions of a partition (`Topic.take`).
+pub value Taken(pub owner: Bytes, pub until: Int, pub count: Int)
+
 // A partition's bounds: the first position kept and the next one given.
 pub value PartitionBounds(pub partition: Int, pub start: Int, pub end: Int)
 
@@ -555,8 +585,58 @@ pub value Topic(pub name: String, pub physical: String, pub options: TopicOption
     pub fun read(kv: any Kv, partition: Int, from: Int, limit: Int = 100): Result<List<Message>, DbError> {
         checkPartition(partition)?
         let low = part(partition)
-        return messages(partition, kv.kvPeek(low + beKey(if from < 0 { 0 } else { from }), low + beKey(ON_ITS_WAY, 1), limit)?)
+        return placed(kv, partition, messages(partition, kv.kvPeek(low + beKey(if from < 0 { 0 } else { from }), low + beKey(ON_ITS_WAY, 1), limit)?)?)
     }
+
+    // Those before the partition's next position: on a cluster, a message
+    // whose position was given may be committed before one ahead of it.
+    fun placed(kv: any Kv, partition: Int, all: List<Message>): Result<List<Message>, DbError> {
+        if kv.kvNode() == 0 or all.isEmpty {
+            return Ok(all)
+        }
+        let end = numberAt(kv, mark(partition, NEXT_MARK))?
+        return Ok(if all[all.count - 1].position < end { all } else { all.filter({ it.position < end }) })
+    }
+
+    // The position the next message of `partition` gets, as a look; null
+    // when the topic is gone.
+    pub fun nextNow(kv: any Kv, partition: Int): Result<Int?, DbError> {
+        let found = kv.kvPeek(mark(partition, NEXT_MARK), mark(partition, START_MARK), 1)?
+        return Ok(if found.isEmpty { null } else { fixedAt(found[0].1, 0, 8) })
+    }
+
+    // Who gives positions of `partition` now, until when (wall-clock
+    // nanoseconds) and how many at most; null for nobody.
+    pub fun taken(kv: any Kv, partition: Int): Result<Taken?, DbError> {
+        let b = kv.kvGet(mark(partition, TAKEN_MARK))? ?? return Ok(null)
+        return Ok(if b.count < 17 { null } else { Taken(b.drop(17), fixedAt(b, 1, 8), fixedAt(b, 9, 8)) })
+    }
+
+    // Take `partition`, which nobody has.
+    pub fun take(kv: any Kv, partition: Int, by: Taken): Result<Unit, DbError> =
+        kv.kvPut(mark(partition, TAKEN_MARK), beKey(0, 1) + beKey(by.until) + beKey(by.count) + by.owner)
+
+    // Leave `partition` for a server that took it and did not in its time:
+    // it stopped, or lost its majority. Whether nobody has it now.
+    pub fun leaveOver(store: any Store, partition: Int): Result<Bool, DbError> {
+        let look = store.beginTxn(Isolation.ReadCommitted)
+        let seen = taken(look, partition)
+        look.txnRollback()
+        let by = seen? ?? return Ok(true)
+        if by.until > __wallNanos() {
+            return Ok(false)
+        }
+        store.runStep({ kv ->
+            if taken(kv, partition)? == by {
+                leave(kv, partition, (nextIn(kv, partition)? ?? 0) + by.count)?
+            }
+            Ok(Unit)
+        })?
+        return Ok(true)
+    }
+
+    // Leave it: no position before `end` is given again.
+    pub fun leave(kv: any Kv, partition: Int, end: Int): Result<Unit, DbError> = kv.kvPut(mark(partition, TAKEN_MARK), beKey(1, 1) + beKey(end))
 
     fun messages(partition: Int, rows: List<(Bytes, Bytes)>): Result<List<Message>, DbError> {
         var out = List<Message>()
@@ -575,7 +655,7 @@ pub value Topic(pub name: String, pub physical: String, pub options: TopicOption
         if from > to {
             return Ok([])
         }
-        return messages(partition, kv.kvScan(low + beKey(if from < 0 { 0 } else { from }), if to == NEVER { low + beKey(ON_ITS_WAY, 1) } else { low + beKey(to + 1) })?)
+        return placed(kv, partition, messages(partition, kv.kvScan(low + beKey(if from < 0 { 0 } else { from }), if to == NEVER { low + beKey(ON_ITS_WAY, 1) } else { low + beKey(to + 1) })?)?)
     }
 
     // A partition's mark as committed now: a look, so that messages sent
@@ -794,6 +874,7 @@ pub value Topic(pub name: String, pub physical: String, pub options: TopicOption
     pub fun clean(store: any Store): Result<Int, DbError> {
         var gone = 0
         for p in 0..<options.partitions {
+            leaveOver(store, p)?
             if options.retention != null or options.keep != null {
                 while true {
                     let n = Found<Int>(0)

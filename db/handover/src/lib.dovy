@@ -30,7 +30,7 @@
 // forget in a crash would leave its position to another.
 
 import crypto
-import dovydb.{Store, Kv, DbError, DbErrorKind, Topic, Message, HandedOver, Isolation, Catalog, Transaction, Committing, Outgoing, outgoing, topicIn}
+import dovydb.{Store, Kv, DbError, DbErrorKind, Topic, Message, HandedOver, Isolation, Catalog, Transaction, Committing, Outgoing, Placing, Taken, outgoing, topicIn}
 import dovystream.{StreamNodes, StreamClient, StreamFault, Handing, Holding, HandOutcome, PlacedRecord}
 import sync.{Atomic}
 
@@ -48,6 +48,11 @@ const PATIENCE: Int = 4
 
 // The transactions whose messages the nodes hold in one go.
 const HELD_AT_ONCE: Int = 256
+
+// In a cluster: how long a server has partitions to itself while the nodes
+// hold messages for them, and how long another waits for them.
+const TAKEN_FOR: Duration = 15s
+const TAKEN_WAIT: Duration = 20s
 
 const LEASE_KEY: String = "L/!handover"
 const LEASE: Duration = 10s
@@ -71,6 +76,8 @@ class Lane(internal let topic: Topic, internal let partition: Int) {
     // The last failure, and whether the nodes can hold messages back.
     internal var why = ""
     internal var holds = false
+    // In a cluster: another server has messages held there now.
+    internal var busy = false
     // Where the positions given to transactions under way end, -1 for none.
     internal var given = -1
 
@@ -96,27 +103,37 @@ class Line(internal var topic: Topic) {
 // A transaction whose commit waits for the nodes.
 value Order(txn: Transaction, reply: Channel<Result<Int, DbError>>)
 
+// In a cluster, one that commits itself once the nodes hold its messages.
+value Ask(messages: List<Outgoing>, reply: Channel<Result<Placing, DbError>>)
+
 // One under way: its messages, and where they go in each partition.
-class Going(internal let order: Order, internal let messages: List<Outgoing>) {
+class Going(internal let messages: List<Outgoing>) {
     internal let name: Bytes = crypto.random(16)
     internal var places = List<(Bytes, Int)>()
     internal var problem: DbError? = null
     internal var made = false
     // The commit may be in the log, or not.
     internal var unknown = false
+
+    internal fun ended(r: Result<Int, DbError>) {
+        made = r.ok() != null
+        let e = r.err()
+        unknown = e != null and (e.kind == DbErrorKind.Io or e.kind == DbErrorKind.Closed)
+    }
 }
 
 fun refused(why: String): DbError = DbError(DbErrorKind.Schema, "the transaction was not committed: $why", "57P03")
 
 // The handover of every topic of `store`, until it is closed.
-pub class Handover(let store: shared () -> any Store, let orders: Channel<Order>) {
+pub class Handover(let store: shared () -> any Store, let orders: Channel<Order>, let asks: Channel<Ask>) {
     let ended = Atomic(0)
     let scope = TaskScope()
 
     pub static fun start<S: Store>(db: S, nodes: StreamNodes): Handover {
         let store: shared () -> any Store = { db }
         let orders = Channel<Order>(capacity = HELD_AT_ONCE)
-        let h = Handover(store, orders)
+        let asks = Channel<Ask>(capacity = HELD_AT_ONCE)
+        let h = Handover(store, orders, asks)
         let ended = h.ended
         h.scope.spawn { Relay(store(), StreamClient(nodes), ended, orders).run() }
         db.oneDatabase()?.sendThrough({ t ->
@@ -129,13 +146,27 @@ pub class Handover(let store: shared () -> any Store, let orders: Channel<Order>
                 reply.receive() ?? Err(refused("the server is stopping"))
             }
         })
+        if db.oneDatabase() == null {
+            // Every server of a cluster commits its own transactions.
+            h.scope.spawn { Relay(store(), StreamClient(nodes), ended, orders).serve(asks) }
+            db.holdThrough({ messages ->
+                let reply = Channel<Result<Placing, DbError>>(capacity = 1)
+                if catchFailure({ asks.send(Ask(messages, reply)) }).ok() == null {
+                    Err(refused("the server is stopping"))
+                } else {
+                    reply.receive() ?? Err(refused("the server is stopping"))
+                }
+            })
+        }
         return h
     }
 
     // Stop, once the batches under way are answered.
     pub fun close() {
         store().oneDatabase()?.sendThrough(null)
+        store().holdThrough(null)
         orders.close()
+        asks.close()
         ended.store(1)
         scope.join()
     }
@@ -151,6 +182,7 @@ class Relay(store: any Store, client: StreamClient, ended: Atomic<Int>, orders: 
     var listedAt = 0
     var leaseUntil = 0
     var settledAt = 0
+    var leftAt = 0
 
     internal fun run() {
         while ended.load() == 0 {
@@ -209,9 +241,9 @@ class Relay(store: any Store, client: StreamClient, ended: Atomic<Int>, orders: 
                 Err(e)     -> Err(e)
             }
             match read {
-                Ok(messages) -> going.add(Going(o, messages))
+                Ok(messages) -> going.add(Going(messages))
                 Err(e)       -> {
-                    let g = Going(o, [])
+                    let g = Going([])
                     g.problem = e
                     going.add(g)
                 }
@@ -228,38 +260,185 @@ class Relay(store: any Store, client: StreamClient, ended: Atomic<Int>, orders: 
         }
         // In the order of their positions, which the engine keeps.
         var commits = List<(Going, Committing)>()
-        for g in going {
+        for (i, g) in going.indexed() {
+            let o = waiting[i]
             if g.problem == null {
-                commits.add((g, g.order.txn.commitAt(g.places)))
+                commits.add((g, o.txn.commitAt(g.places)))
             } else {
-                g.order.txn.rollback()
+                o.txn.rollback()
             }
         }
-        var answers = List<(Going, Result<Int, DbError>)>()
+        var answers = Map<Bytes, Result<Int, DbError>>()
         for (g, c) in commits {
             let r = c.wait()
-            g.made = r.ok() != null
-            let e = r.err()
-            g.unknown = e != null and (e.kind == DbErrorKind.Io or e.kind == DbErrorKind.Closed)
-            answers.add((g, r))
+            g.ended(r)
+            answers[g.name] = r
         }
-        for g in going {
-            let e = g.problem ?? continue
-            answers.add((g, Err(e)))
+        for (i, g) in going.indexed() {
+            let e = g.problem ?? refused("the server is stopping")
+            waiting[i].reply.send(answers[g.name] ?? Err(e))
         }
-        for (g, r) in answers {
-            g.order.reply.send(r)
-        }
-        release(closed, going)
+        release(closed, going, leave(closed))
         store.oneDatabase()?.gate?.open()
     }
 
-    // Have the nodes hold the messages of `going`, those a failure touches
-    // marked with it: the lanes held on, whose partitions nobody else sends
-    // to until `SendGate.open`.
-    fun hold(going: List<Going>): Result<List<Lane>, DbError> {
-        // The lanes, and that the nodes answer for them, before anybody is
-        // kept waiting.
+    // A server of a cluster: have the nodes hold the messages of its own
+    // transactions, which commit themselves, until `asks` is closed.
+    internal fun serve(asks: Channel<Ask>) {
+        while true {
+            var some = [asks.receive() ?? break]
+            while some.count < HELD_AT_ONCE {
+                some.add(asks.tryReceive() ?? break)
+            }
+            if ended.load() != 0 {
+                for a in some {
+                    a.reply.send(Err(refused("the server is stopping")))
+                }
+                continue
+            }
+            shareOut(some)
+        }
+        client.close()
+    }
+
+    // `gate`, for a server of a cluster.
+    fun shareOut(asks: List<Ask>) {
+        let going = asks.map({ Going(it.messages) })
+        let lanes = match holdTaken(going) {
+            Ok(lanes) -> lanes
+            Err(e)    -> {
+                for g in going {
+                    g.problem = g.problem ?? e
+                }
+                List<Lane>()
+            }
+        }
+        var under = List<(Going, Placing)>()
+        for (i, g) in going.indexed() {
+            let e = g.problem
+            if e != null {
+                asks[i].reply.send(Err(e))
+                continue
+            }
+            let p = Placing(g.places, me, Channel<Result<Int, DbError>>(capacity = 1), Channel<Result<Int, DbError>>(capacity = 1))
+            under.add((g, p))
+            asks[i].reply.send(Ok(p))
+        }
+        var answers = List<Result<Int, DbError>>()
+        for (g, p) in under {
+            let r = timeout(TAKEN_FOR) { p.made.receive() } ?? null
+            let answer: Result<Int, DbError> = r ?? Err(DbError(DbErrorKind.Io, "the commit did not end in time; the outcome is unknown", "08007"))
+            g.ended(answer)
+            answers.add(answer)
+        }
+        // From here on none of these commits can be made any more, and
+        // everybody reads those that were.
+        let left = leave(lanes)
+        for (i, (_, p)) in under.indexed() {
+            p.reply.send(answers[i])
+        }
+        release(lanes, going, left)
+    }
+
+    // `hold` in a cluster: other servers send to the same partitions, so
+    // this one takes them first.
+    fun holdTaken(going: List<Going>): Result<List<Lane>, DbError> {
+        let lanes = lanesOf(going)?
+        if lanes.isEmpty {
+            return Ok([])
+        }
+        let used = lanes.values
+        let counts = countsOf(going)
+        let topics = used.map({ (it.topic, it.partition, it.producer, counts[it.topic.nextKey(it.partition)] ?? 0) })
+        let me = me
+        let free = Atomic(0)
+        let gone = Gone()
+        let end = __monotonicNanos() + TAKEN_WAIT.nanos
+        while true {
+            let until = __wallNanos() + TAKEN_FOR.nanos
+            store.runStep({ kv ->
+                free.store(1)
+                gone.clear()
+                for (i, (topic, partition, producer, _)) in topics.indexed() {
+                    let by = topic.taken(kv, partition)?
+                    if (topic.handedOver(kv, partition)?)?.producer != producer {
+                        gone.add(i)
+                    } else if by != null and by.owner != me {
+                        free.store(0)
+                    }
+                }
+                if free.load() == 1 {
+                    for (i, (topic, partition, _, count)) in topics.indexed() {
+                        if not gone.has(i) {
+                            topic.take(kv, partition, Taken(me, until, count))?
+                        }
+                    }
+                }
+                Ok(Unit)
+            })?
+            if free.load() == 1 {
+                break
+            }
+            if __monotonicNanos() > end {
+                return Err(refused("other servers keep sending to its topics"))
+            }
+            for (topic, partition, _, _) in topics {
+                topic.leaveOver(store, partition)?
+            }
+            sleep(Duration(1000000 * (1 + Int(crypto.random(1)[0]) % 8)))
+        }
+        // Nobody else moves them now: where each goes on.
+        let ends = Ends()
+        let next = store.runStep({ kv ->
+            ends.clear()
+            for (i, (topic, partition, _, _)) in topics.indexed() {
+                ends.add(if gone.has(i) { -1 } else { topic.nextIn(kv, partition)? ?? -1 })
+            }
+            Ok(Unit)
+        })
+        let at = ends.all()
+        let ready = match next {
+            Ok(_)  -> madeReady(used, at)
+            Err(e) -> Err(e)
+        }
+        return match ready {
+            Ok(_)  -> {
+                holdAt(lanes, going, at)
+                Ok(used)
+            }
+            Err(e) -> {
+                _ = leave(used)
+                Err(e)
+            }
+        }
+    }
+
+    // Have the nodes at `at` in each lane, which this server took.
+    fun madeReady(lanes: List<Lane>, at: List<Int>): Result<Unit, DbError> {
+        for (i, lane) in lanes.indexed() {
+            if at[i] < 0 {
+                again(lane)
+            } else if lane.at != at[i] {
+                // Messages sent later, or left held by a server that
+                // stopped.
+                _ = resume(lane, lane.topic)?
+            }
+        }
+        return flushTo(lanes, at)
+    }
+
+    // The topic of `lane` was dropped, or dropped and made again: the next
+    // transaction finds out.
+    fun again(lane: Lane) {
+        lane.failed("the topic was made again, try again")
+        lane.producer = -1
+        lane.kept = null
+    }
+
+    // The lanes of the messages of `going`, and that the nodes answer for
+    // them, before anybody is kept waiting; what cannot go is marked.
+    fun lanesOf(going: List<Going>): Result<Map<Bytes, Lane>, DbError> {
+        let shared = store.oneDatabase() == null
         var known = false
         var slow = false
         var lanes = Map<Bytes, Lane>()
@@ -283,7 +462,8 @@ class Relay(store: any Store, client: StreamClient, ended: Atomic<Int>, orders: 
                     continue
                 }
                 let from = __monotonicNanos()
-                if lane.at < 0 and not resume(lane, lane.topic)? {
+                let there = not shared or look(lane)
+                if not there or lane.at < 0 and not resume(lane, lane.topic)? and not lane.busy {
                     // One wait for all of them.
                     slow = __monotonicNanos() - from > 1000000000
                     g.problem = refused("the stream nodes do not take messages of topic ${lane.topic.name}: ${lane.why}")
@@ -296,6 +476,25 @@ class Relay(store: any Store, client: StreamClient, ended: Atomic<Int>, orders: 
                 lanes[m.next] = lane
             }
         }
+        return Ok(lanes)
+    }
+
+    // How many messages of `going` each partition gets.
+    fun countsOf(going: List<Going>): Map<Bytes, Int> {
+        var counts = Map<Bytes, Int>()
+        for g in going {
+            for m in g.messages {
+                counts[m.next] = (counts[m.next] ?? 0) + 1
+            }
+        }
+        return counts
+    }
+
+    // Have the nodes hold the messages of `going`, those a failure touches
+    // marked with it: the lanes held on, whose partitions nobody else sends
+    // to until `SendGate.open`.
+    fun hold(going: List<Going>): Result<List<Lane>, DbError> {
+        let lanes = lanesOf(going)?
         if lanes.isEmpty {
             return Ok([])
         }
@@ -315,12 +514,7 @@ class Relay(store: any Store, client: StreamClient, ended: Atomic<Int>, orders: 
         store.oneDatabase()?.gate?.close(parts)
         // Every commit so far is durable after this step.
         let ends = Ends()
-        var counts = Map<Bytes, Int>()
-        for g in going {
-            for m in g.messages {
-                counts[m.next] = (counts[m.next] ?? 0) + 1
-            }
-        }
+        let counts = countsOf(going)
         let topics = used.indexed().map({ (i, lane) -> (lane.topic, lane.partition, lane.producer, counts[parts[i]] ?? 0) })
         let boot = store.oneDatabase()?.openedAt ?? 0
         store.runStep({ kv ->
@@ -334,17 +528,21 @@ class Relay(store: any Store, client: StreamClient, ended: Atomic<Int>, orders: 
         let at = ends.all()
         for (i, lane) in used.indexed() {
             if at[i] < 0 {
-                // Dropped, or dropped and made again: the next transaction
-                // finds out.
-                lane.failed("the topic was made again, try again")
-                lane.producer = -1
-                lane.kept = null
+                again(lane)
             }
         }
         flushTo(used, at)?
+        holdAt(lanes, going, at)
+        return Ok(used)
+    }
+
+    // Have the nodes hold the messages of `going` from `at` on in each of
+    // `lanes`.
+    fun holdAt(lanes: Map<Bytes, Lane>, going: List<Going>, at: List<Int>) {
+        let used = lanes.values
         var next = Map<Bytes, Int>()
         var parts2 = Map<Bytes, List<(Bytes, List<PlacedRecord>)>>()
-        for (i, k) in parts.indexed() {
+        for (i, k) in lanes.keys.indexed() {
             next[k] = at[i]
         }
         for g in going {
@@ -408,7 +606,25 @@ class Relay(store: any Store, client: StreamClient, ended: Atomic<Int>, orders: 
                 }
             }
         }
-        return Ok(used)
+    }
+
+    // In a cluster: where the partition ends on the nodes now, as every
+    // server gives them messages. Whether they answer.
+    fun look(lane: Lane): Bool {
+        if lane.producer < 0 or not lane.holds {
+            lane.at = -1
+            return true
+        }
+        return match client.held(lane.topic.name, lane.partition) {
+            Ok(now)    -> {
+                lane.at = if now.held.isEmpty { now.end } else { -1 }
+                true
+            }
+            Err(fault) -> {
+                lane.failed(fault.text)
+                false
+            }
+        }
     }
 
     // Hand over what is committed of `lanes` up to `ends`; a lane that did
@@ -445,21 +661,32 @@ class Relay(store: any Store, client: StreamClient, ended: Atomic<Int>, orders: 
         return Ok(Unit)
     }
 
-    // Tell the nodes what became of the messages they hold.
-    fun release(lanes: List<Lane>, going: List<Going>) {
+    // Never give the positions given in `lanes` again; whether that is
+    // kept. In a cluster, others may send to them from then on.
+    fun leave(lanes: List<Lane>): Bool {
         if lanes.isEmpty {
-            return
+            return true
         }
-        // First here: these positions are never given again.
         let ends = lanes.map({ (it.topic, it.partition, it.given) })
-        let kept = store.runStep({ kv ->
+        let shared = store.oneDatabase() == null
+        let me = me
+        return store.runStep({ kv ->
             for (topic, partition, end) in ends {
-                if end >= 0 {
+                if shared {
+                    if (topic.taken(kv, partition)?)?.owner == me {
+                        topic.leave(kv, partition, max(end, 0))?
+                    }
+                } else if end >= 0 {
                     topic.pass(kv, partition, end)?
                 }
             }
             Ok(Unit)
-        })
+        }).ok() != null
+    }
+
+    // Tell the nodes what became of the messages they hold, once the
+    // positions were left (`kept`).
+    fun release(lanes: List<Lane>, going: List<Going>, kept: Bool) {
         var some = List<Lane>()
         var orders = List<(String, Int, List<(Int, Bool)>)>()
         for lane in lanes {
@@ -467,7 +694,7 @@ class Relay(store: any Store, client: StreamClient, ended: Atomic<Int>, orders: 
                 continue
             }
             let key = lane.topic.nextKey(lane.partition)
-            if kept.ok() == null or going.any({ g -> g.unknown and g.places.any({ it.0 == key }) }) {
+            if not kept or going.any({ g -> g.unknown and g.places.any({ it.0 == key }) }) {
                 // Looked up in the database before anything else is sent
                 // (`undecided`).
                 lane.at = -1
@@ -511,6 +738,14 @@ class Relay(store: any Store, client: StreamClient, ended: Atomic<Int>, orders: 
             return Ok(false)
         }
         list()?
+        if store.oneDatabase() == null and __monotonicNanos() - leftAt > 1000000000 {
+            leftAt = __monotonicNanos()
+            for (_, line) in lines {
+                for lane in line.lanes {
+                    _ = line.topic.leaveOver(store, lane.partition)?
+                }
+            }
+        }
         if __monotonicNanos() - settledAt > 1000000000 {
             settle()?
         }
@@ -554,7 +789,13 @@ class Relay(store: any Store, client: StreamClient, ended: Atomic<Int>, orders: 
                         lane.failures = 0
                         lane.problem = ""
                     }
-                    HandOutcome.Elsewhere     -> lane.failed("something else writes to this topic on the stream nodes")
+                    HandOutcome.Elsewhere     -> if store.oneDatabase() == null {
+                        // Another server of the cluster; `resume` sees
+                        // whether it is something else.
+                        lane.at = -1
+                    } else {
+                        lane.failed("something else writes to this topic on the stream nodes")
+                    }
                     HandOutcome.Failed(fault) -> lane.failed(fault.text)
                 }
             }
@@ -630,6 +871,7 @@ class Relay(store: any Store, client: StreamClient, ended: Atomic<Int>, orders: 
         var handings = List<Handing>()
         var bytes = 0
         let now = __monotonicNanos()
+        let shared = store.oneDatabase() == null
         for (_, line) in lines {
             let mark = store.topicMark(line.topic)
             if not line.busy and mark != null and mark == line.seen {
@@ -650,6 +892,14 @@ class Relay(store: any Store, client: StreamClient, ended: Atomic<Int>, orders: 
                     // Dropped, and made again.
                     lane.empty = -1
                     lane.at = -1
+                }
+                if shared and lane.at >= 0 and end > lane.at {
+                    // Its own transactions' messages, or another server's,
+                    // may be there already.
+                    if not look(lane) {
+                        left = true
+                        continue
+                    }
                 }
                 if lane.at < 0 and not resume(lane, line.topic)? {
                     left = true
@@ -819,10 +1069,14 @@ class Relay(store: any Store, client: StreamClient, ended: Atomic<Int>, orders: 
             }
         }
         lane.holds = client.canHold()?
+        lane.busy = false
         if lane.holds {
             match undecided(lane, topic)? {
                 Ok(_)  -> {}
                 Err(e) -> return Ok(Err(e))
+            }
+            if lane.busy {
+                return Ok(Ok(Unit))
             }
         }
         let end = client.end(name, p)?
@@ -865,9 +1119,22 @@ class Relay(store: any Store, client: StreamClient, ended: Atomic<Int>, orders: 
         }
         let sent = Ends()
         let known = Ends()
+        let busy = Atomic(0)
+        let me = me
         match store.runStep({ kv ->
             sent.clear()
             known.clear()
+            busy.store(0)
+            let by = topic.taken(kv, p)?
+            if by != null and by.owner != me {
+                // Another server decides them, or did not in its time: then
+                // the next look does.
+                if by.until <= __wallNanos() {
+                    topic.leave(kv, p, (topic.nextIn(kv, p)? ?? 0) + by.count)?
+                }
+                busy.store(1)
+                return Ok(Unit)
+            }
             let next = topic.nextIn(kv, p)? ?? -1
             if held[0].first > next {
                 // Not after anything of this database: `place` says so.
@@ -884,6 +1151,7 @@ class Relay(store: any Store, client: StreamClient, ended: Atomic<Int>, orders: 
             Ok(_)  -> {}
             Err(e) -> return Ok(Err(e))
         }
+        lane.busy = busy.load() == 1
         if not known.all().isEmpty {
             let kept = sent.all()
             client.release([(topic.name, p, held.indexed().map({ (i, h) -> (h.first, kept[i] == 1) }))])[0]?

@@ -1,0 +1,209 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Topics of a cluster of database servers, handed over to stream nodes:
+// every server commits its own transactions with the nodes, and the
+// positions are the same everywhere.
+
+import cluster
+import cluster.{Cluster, ClusterConfig}
+import cluster.consensus.{RaftPeer, RaftConfig}
+import dovydb.*
+import dovydb_cluster.{ClusterDatabase, Layout}
+import dovystream.{StreamClient, Holding, HandOutcome, PlacedRecord}
+
+value Three(nodes: List<Cluster>, dbs: List<ClusterDatabase>) {
+    fun stop() {
+        for i in 0..<3 {
+            dbs[i].close()
+            nodes[i].close()
+        }
+    }
+}
+
+fun three(name: String): Three {
+    let a = cluster.join(ClusterConfig(name = "$name-a")).ok() ?? fail("a")
+    let seed = "127.0.0.1:${a.node.port}"
+    let b = cluster.join(ClusterConfig(name = "$name-b", seeds = [seed])).ok() ?? fail("b")
+    let c = cluster.join(ClusterConfig(name = "$name-c", seeds = [seed])).ok() ?? fail("c")
+    let nodes = [a, b, c]
+    until { nodes.all({ it.nodes().count == 3 }) }
+    let peers = [RaftPeer(1, a.node), RaftPeer(2, b.node), RaftPeer(3, c.node)]
+    let layout = Layout.spread(["M".bytes()], [1, 2, 3], 3)
+    var dbs = List<ClusterDatabase>()
+    for i in 0..<3 {
+        dbs.add(ClusterDatabase.start(folder("$name-$i"), nodes[i], i + 1, peers, layout, config = RaftConfig(seed = i + 1)).must())
+    }
+    for r in layout.ranges {
+        until { dbs.any({ it.leads(r.id) }) }
+    }
+    return Three(nodes, dbs)
+}
+
+fun until(ready: () -> Bool) {
+    for _ in 0..<1200 {
+        if ready() {
+            return
+        }
+        sleep(25ms)
+    }
+    fail("not in 30 s")
+}
+
+fun makeOn(db: ClusterDatabase, name: String, options: TopicOptions = TopicOptions()): Topic {
+    var made: Topic? = null
+    db.transact { t ->
+        made = createTopic(Catalog(), t, name, options)?
+        Ok(Unit)
+    }.must()
+    return made ?? fail("no topic")
+}
+
+// Commit a row and a message with the same text, once.
+fun rowOn(db: ClusterDatabase, topic: Topic, text: String, later: Bool? = null): Result<Unit, DbError> {
+    let t = db.begin()
+    t.put("R$text".bytes(), text.bytes())
+    t.txnSendLater(later)
+    _ = topic.send(t, text.bytes(), "k${text.byteCount % 3}".bytes())?
+    return t.commit()
+}
+
+fun rowsOn(db: ClusterDatabase): List<String> {
+    var out = List<String>()
+    db.transact { t ->
+        out = (t.kvScan("R".bytes(), "S".bytes())?).map({ it.1.decodeUtf8() ?? "" })
+        Ok(Unit)
+    }.must()
+    return out
+}
+
+fun messagesOn(db: ClusterDatabase, topic: Topic): List<List<(Int, String)>> {
+    var out = List<List<(Int, String)>>()
+    db.transact { t ->
+        out = []
+        for p in 0..<topic.options.partitions {
+            out.add((topic.scan(t, p)?).map({ (it.position, it.value?.decodeUtf8() ?? "") }))
+        }
+        Ok(Unit)
+    }.must()
+    return out
+}
+
+// The nodes have the messages of the database, at their positions, and
+// these are those of the rows.
+fun agree(db: ClusterDatabase, topic: Topic, address: String) {
+    let here = messagesOn(db, topic)
+    let count = here.map({ it.count }).sum()
+    until {
+        var all = true
+        db.transact { t ->
+            all = true
+            for (p, b) in (topic.bounds(t)?).indexed() {
+                all = all and (topic.handedOver(t, p)?)?.position == b.end
+            }
+            Ok(Unit)
+        }.must()
+        all
+    }
+    assert kept(address, topic, count) == here
+    assert here.flatMap({ it }).map({ it.1 }).sorted() == rowsOn(db).sorted()
+}
+
+test "every server of a cluster commits with the stream nodes, beside messages sent later" {
+    let nodeDir = folder("three-node")
+    var (streamDb, server) = node(nodeDir)
+    let port = portOf(server)
+    let address = server.bootstrap
+    let r = three("both")
+    let topic = makeOn(r.dbs[0], "orders", TopicOptions(partitions = 2))
+    let handovers = r.dbs.map({ Handover.start(it, nodesAt(address)) })
+    let dbs = r.dbs
+    var work = List<Task<Int>>()
+    for w in 0..<6 {
+        work.add(async {
+            var made = 0
+            for i in 0..<20 {
+                match rowOn(dbs[w % 3], topic, "$w-$i", if (w + i) % 3 == 0 { true } else { null }) {
+                    Ok(_)  -> {
+                        made += 1
+                    }
+                    Err(e) -> print("$w-$i: ${e.sqlState} ${e.message}")
+                }
+            }
+            made
+        })
+    }
+    var made = 0
+    for t in work {
+        made += await t
+    }
+    print("$made of 120 committed")
+    assert made > 60
+    agree(r.dbs[1], topic, address)
+
+    // The nodes are gone.
+    server.close()
+    streamDb.close()
+    let e = rowOn(r.dbs[2], topic, "gone").err() ?? fail("it was committed")
+    assert e.sqlState == "57P03"
+    rowOn(r.dbs[1], topic, "later", true).must()
+    let rows = rowsOn(r.dbs[0])
+    assert rows.contains("later") and not rows.contains("gone")
+    assert messagesOn(r.dbs[0], topic).flatMap({ it }).any({ it.1 == "later" })
+
+    (streamDb, server) = node(nodeDir, port)
+    rowOn(r.dbs[2], topic, "back").must()
+    agree(r.dbs[0], topic, address)
+    for h in handovers {
+        h.close()
+    }
+    r.stop()
+    server.close()
+    streamDb.close()
+}
+
+test "a partition left by a server that stopped goes on, and what it had held is decided" {
+    let (streamDb, server) = node(folder("left-node"))
+    let r = three("left")
+    let topic = makeOn(r.dbs[0], "orders")
+    let first = Handover.start(r.dbs[0], nodesAt(server.bootstrap))
+    rowOn(r.dbs[0], topic, "0").must()
+    first.close()
+    // A server took the partition for three transactions, had the nodes
+    // hold two of them, made the first, and stopped.
+    let me = "someone".bytes()
+    let end = __wallNanos() + 3000000000
+    r.dbs[1].transact { t -> topic.take(t, 0, Taken(me, end, 3)) }.must()
+    var id = -1
+    r.dbs[0].transact { t ->
+        id = (topic.handedOver(t, 0)?)?.producer ?? -1
+        Ok(Unit)
+    }.must()
+    let client = StreamClient(nodesAt(server.bootstrap))
+    let held = Holding("orders", 0, 1, [("x".bytes(), [PlacedRecord(1, null, "1".bytes())]), ("y".bytes(), [PlacedRecord(2, null, "2".bytes())])])
+    assert client.hold(id, [held]) == [HandOutcome.Stored]
+    let t = r.dbs[1].begin()
+    t.put("R1".bytes(), "1".bytes())
+    t.txnSendLater(true)
+    _ = topic.send(t, "1".bytes(), "k".bytes()).must()
+    // Written as such a server does, at the position given.
+    t.commitPlaced(Placing([(topic.nextKey(0), 1)], me, Channel(capacity = 1), Channel(capacity = 1))).must()
+    // Nobody reads it before the partition is left, nor what is sent
+    // meanwhile.
+    rowOn(r.dbs[2], topic, "later", true).must()
+    assert messagesOn(r.dbs[2], topic) == [[(0, "0")]]
+    let second = Handover.start(r.dbs[2], nodesAt(server.bootstrap))
+    rowOn(r.dbs[2], topic, "3").must()
+    assert messagesOn(r.dbs[0], topic) == [[(0, "0"), (1, "1"), (4, "later"), (5, "3")]]
+    agree(r.dbs[1], topic, server.bootstrap)
+    // The server that had stopped commits nothing more there.
+    let late = r.dbs[1].begin()
+    late.put("Rx".bytes(), "x".bytes())
+    _ = topic.send(late, "x".bytes(), "k".bytes()).must()
+    assert (late.commitPlaced(Placing([(topic.nextKey(0), 2)], me, Channel(capacity = 1), Channel(capacity = 1))).err())?.sqlState == "40001"
+    second.close()
+    client.close()
+    r.stop()
+    server.close()
+    streamDb.close()
+}
