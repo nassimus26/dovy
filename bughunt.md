@@ -11,7 +11,7 @@ To run a program again: `cargo build --release -p dovy_cli --bin dovy`, then
 `dovyc build bughunt/NAME.dovy -o out` with `DOVY_STD`, `DOVY_PRELUDE` and
 `DOVY_RUNTIME_DIR` set as `compiler/README.md` says.
 
-Last run of the open bugs, and of the one fixed since 18:12: 2026-12-28, 19:15 Paris time, on `63beba8c1` (main at `1d5d42fcf`, still the newest on 29 December at 03:39), with both compilers; of every other program: 14:40, on `a14047768`. The commits named are those on which each bug was seen.
+Last run of the open bugs, and of the one fixed since 18:12: 2026-12-28, 19:15 Paris time, on `63beba8c1` (main at `1d5d42fcf`, still the newest on 29 December at 04:45), with both compilers; of every other program: 14:40, on `a14047768`. The commits named are those on which each bug was seen.
 
 The random programs are made by `fuzz.py`, `effects.py`, `parks.py`, `copies.py`, `live.py`, `stops.py`, `objects.py`, `handoffs.py`, `integers.py`, `transactions.py`, `predicates.py`, `rebuilds.py`, `constants.py`, `floats.py`, `replays.py` and `edits.py` in `bughunt/tools/`, and the renames and the completion of an editor are asked by `bughunt/tools/rename.py` and `bughunt/tools/complete.py`; each says at its top how to run it.
 
@@ -2459,9 +2459,14 @@ fun main() {
   - Fields and elements with a condition whose change stops halfway, by a failure or a `timeout` (`inout`, a list, the `init` of a value): each kept a valid value.
   - `sql.routed` with every way for a `readOnly` method to call another; the bug found is above.
   - New seeds: 10 programs of `transactions.py` on PostgreSQL, 12 of `handoffs.py`, 12 of `objects.py`, 15 of `effects.py`, 12 of `parks.py`, 15 of `integers.py`.
+- On 29 December at 04:45, on `63beba8c1` again:
+  - `transactions.py` with `readOnly` methods (`READS=1`), with and without a replica (`ROUTED=1`), and with levels and timeouts: 36 programs on Dovy-DB, each as the model says, apart from the ways that lead to the two bugs above.
+  - Limits of time inside one another, a `Nested` method that catches its own end, `@Retry` on a time limit: as 24.6 says.
+  - What is known of a value across `use`, a lambda, `catchFailure` and `timeout`: no false proof.
+  - New seeds: 12 programs of `floats.py`, 8 of `constants.py`, 10 of `replays.py`, 12 of `copies.py`, 10 of `edits.py`, 10 of `live.py`.
 
 ## Next
 
-- Random `readOnly` methods with replicas; the servers of the library when a request is stopped.
 - `--compatibility`, rename and completion again, once their bugs are gone.
 - The lock proof across fibers, once the open bug is gone.
+- `transactions.py` with methods stopped from outside, once the first bug is gone.
