@@ -181,6 +181,8 @@ internal fun encodeAborted(a: AbortedTxn): Bytes {
     return w.toBytes()
 }
 
+const REMEMBER_RELEASED: Duration = 60s
+
 // What an append did with one batch.
 internal value Appended(internal error: Int, internal baseOffset: Int = -1, internal logStart: Int = 0)
 
@@ -205,6 +207,12 @@ internal shared class Partition(internal db: Database, internal topic: String, i
     // The batches held until their sender says what becomes of them, by
     // offset. Nobody reads from the first of them on.
     var held = List<Held>()
+    // The transactions whose batches were released to be read, for one to
+    // two times `REMEMBER_RELEASED`: a hold of them that arrives late, over
+    // a connection its sender gave up, must not store them a second time.
+    var releasedNow = Set<Bytes>()
+    var releasedBefore = Set<Bytes>()
+    var releasedSince = 0
     var waiters = List<Channel<Int>>()
     // The log cleaner has cleaned below this offset since the start.
     var cleanedTo = 0
@@ -276,7 +284,8 @@ internal shared class Partition(internal db: Database, internal topic: String, i
     @ParksLocked
     // `serial`, for a transaction marker the coordinator wrote: its
     // transaction's serial (-1 unchecked). `holds`, for batches to hold:
-    // the transaction of each; one must start where the log ends.
+    // the transaction of each; one must start where the log ends, or has the
+    // offset -1 for wherever that is.
     internal fun append(batches: List<(BatchHeader, Bytes)>, now: Int, sync: Bool, extra: List<Change> = [], serial: Int = -1, holds: List<Bytes> = []): List<Appended> {
         var out = List<Appended>()
         var writes = List<Change>()
@@ -291,7 +300,15 @@ internal shared class Partition(internal db: Database, internal topic: String, i
             // The very batch held here already is not stored twice. The
             // sequences don't tell it from another at the same offsets,
             // which a sender that lost its memory may send.
-            if not failed and not holds.isEmpty and h.baseOffset < offset {
+            let anywhere = not holds.isEmpty and h.baseOffset < 0
+            if not failed and anywhere {
+                let there = held.find({ it.txn == holds[i] })
+                if there != null {
+                    out.add(Appended(ERR_NONE, there.base, start))
+                    continue
+                }
+            }
+            if not failed and not anywhere and not holds.isEmpty and h.baseOffset < offset {
                 if holdsAlready(h, batch, holds[i]) {
                     out.add(Appended(ERR_NONE, h.baseOffset, start))
                 } else {
@@ -374,7 +391,7 @@ internal shared class Partition(internal db: Database, internal topic: String, i
                 }
             }
             if not holds.isEmpty {
-                if h.baseOffset != offset {
+                if h.baseOffset != offset and not anywhere {
                     out.add(Appended(ERR_OUT_OF_ORDER_SEQUENCE_NUMBER))
                     failed = true
                     continue
@@ -450,7 +467,7 @@ internal shared class Partition(internal db: Database, internal topic: String, i
         var left = held
         var changed = Map<Int, Entry>()
         for d in done {
-            let h = left.find({ it.base == d.base }) ?? continue
+            let h = left.find({ it.base == d.base and (d.txn.isEmpty or it.txn == d.txn) }) ?? continue
             if not d.keep {
                 let batch = readKey(db, batchKey(topic, index, h.base)).ok() ?? return false
                 if batch != null {
@@ -481,10 +498,29 @@ internal shared class Partition(internal db: Database, internal topic: String, i
             entries = next
             bytes = size
         }
+        for d in done {
+            if d.keep and not d.txn.isEmpty {
+                remember(d.txn)
+            }
+        }
         held = left
         wake()
         return true
     }
+
+    fun remember(txn: Bytes) {
+        let now = __monotonicNanos()
+        if now - releasedSince > REMEMBER_RELEASED.nanos {
+            releasedBefore = releasedNow
+            releasedNow = Set()
+            releasedSince = now
+        }
+        releasedNow.add(txn)
+    }
+
+    // Whether `txn` was released here not long ago. Only for the leader's
+    // check before it holds: the replicas do not agree on it.
+    internal fun wasReleased(txn: Bytes): Bool = releasedNow.contains(txn) or releasedBefore.contains(txn)
 
     internal fun heldList(): List<Held> = held
 

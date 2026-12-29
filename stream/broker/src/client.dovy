@@ -85,6 +85,12 @@ pub value HeldState(pub end: Int, pub held: List<HeldRecords>)
 
 const SEQUENCES: Int = 2147483648
 
+// An error code, and an offset.
+fun placeIn(r: Reader): (Int, Int) {
+    let code = r.int16()
+    return (code, r.int64())
+}
+
 fun faultText(code: Int): String = match code {
     ERR_UNKNOWN_TOPIC_OR_PARTITION -> "there is no such topic or partition"
     ERR_LEADER_NOT_AVAILABLE       -> "the partition has no leader now"
@@ -839,7 +845,7 @@ pub class StreamClient(pub let nodes: StreamNodes) : Closeable {
                     w.bytes(handingBatch(Handing(all[i].topic, all[i].partition, from, records), producer))
                 }
             },
-            { r, _ -> r.int16() },
+            { r, _ -> placeIn(r).0 },
         )
         var out = List<HandOutcome>()
         for (i, code) in codes.indexed() {
@@ -850,6 +856,51 @@ pub class StreamClient(pub let nodes: StreamNodes) : Closeable {
         }
         return out
     }
+
+    // Hold the records of the transaction `txn` where each partition ends,
+    // whoever else writes there; the first offset of each, by which
+    // `releaseAt` finds them. What `txn` holds there already stays as it is.
+    pub fun holdAtEnd(txn: Bytes, all: List<(String, Int, List<PlacedRecord>)>): List<Result<Int, StreamFault>> {
+        let got = atLeaders(
+            API_HOLD,
+            all.map({ (it.0, it.1) }),
+            { w, i ->
+                let (topic, partition, given) = all[i]
+                let records = given.indexed().map({ (j, r) -> r.copy(offset = j) })
+                w.arrayCount(1)
+                w.bytes(txn)
+                w.bytes(placed(handingBatch(Handing(topic, partition, 0, records), -1), -1, 0))
+            },
+            { r, _ -> placeIn(r) },
+        )
+        return placesOf(all.map({ (it.0, it.1) }), got)
+    }
+
+    // Say what becomes of what `txn` holds: topic, partition and first
+    // offset of each part. What is not held any more changes nothing.
+    pub fun releaseAt(txn: Bytes, all: List<(String, Int, Int)>, keep: Bool): List<Result<Int, StreamFault>> {
+        let got = atLeaders(
+            API_RELEASE,
+            all.map({ (it.0, it.1) }),
+            { w, i ->
+                w.arrayCount(1)
+                w.int64(all[i].2)
+                w.bool(keep)
+                w.bytes(txn)
+            },
+            { r, _ -> placeIn(r) },
+        )
+        return placesOf(all.map({ (it.0, it.1) }), got)
+    }
+
+    fun placesOf(parts: List<(String, Int)>, got: List<Result<(Int, Int), StreamFault>>): List<Result<Int, StreamFault>> =
+        got.indexed().map({ (i, one) -> match one {
+            Ok((code, at)) -> if code == ERR_NONE { Ok(at) } else {
+                known.forget(parts[i].0)
+                Err(fault("partition ${parts[i].1} of topic ${parts[i].0}", code))
+            }
+            Err(e)         -> Err(e)
+        } })
 
     // Say what becomes of records held: each partition with the first
     // offset of some transactions' records, and whether they are kept.
@@ -862,9 +913,10 @@ pub class StreamClient(pub let nodes: StreamNodes) : Closeable {
                 for (base, keep) in all[i].2 {
                     w.int64(base)
                     w.bool(keep)
+                    w.bytes(Bytes.empty())
                 }
             },
-            { r, _ -> r.int16() },
+            { r, _ -> placeIn(r).0 },
         )
         var out = List<Result<Unit, StreamFault>>()
         for (i, code) in codes.indexed() {

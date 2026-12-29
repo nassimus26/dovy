@@ -330,6 +330,17 @@ def rows(sql, ask):
         c.close()
 
 
+# What the servers of Dovy-DB do now, for one that hangs.
+def stacks():
+    if shutil.which("gdb"):
+        for q in dbs:
+            with open(f"{root}/{q.name}.stacks", "w") as out:
+                subprocess.run(["gdb", "-p", str(q.p.pid), "-batch", "-ex", "thread apply all bt 40"], stdout=out, stderr=subprocess.DEVNULL)
+
+
+failed = []
+
+
 def when(what, ask, limit=90):
     end = time.time() + limit
     while True:
@@ -337,8 +348,14 @@ def when(what, ask, limit=90):
             return ask()
         except Exception as e:
             if time.time() > end:
+                stacks()
+                failed.append(f"{what} does not answer: {str(e)[:200]}")
                 raise SystemExit(f"FAIL: {what} does not answer: {str(e)[:200]}; logs in {root}")
             time.sleep(0.2)
+            # A server that found its port taken, for one.
+            for q in procs.values():
+                if q.p is not None:
+                    q.start()
 
 
 stop = threading.Event()
@@ -532,7 +549,6 @@ def left():
     return out
 
 
-failed = []
 began = time.time()
 try:
     start_all()
@@ -609,6 +625,7 @@ try:
         time.sleep(0.3)
     settled = time.time() - began_settling
     if rest:
+        stacks()
         failed.append(f"{len(rest)} parts are left after {a.settle} s: {rest[:4]}")
     here = {x: (h, set(ps.split())) for x, h, ps in when("Dovy-DB", lambda: rows("select id, hot, parts from orders", dovy))}
     there = {}

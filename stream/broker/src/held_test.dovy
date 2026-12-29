@@ -192,6 +192,21 @@ test "a sender that is not the only one holds where the partition ends" {
     assert state.held.map({ it.txn }) == [x, x, y]
     client.release([("t", 0, [(0, false), (1, true), (2, true)])])[0].given()
     assert shown(server, false) == ["c", "b"]
+    // Or it does not name an end at all, and gets its place. Held twice is
+    // held once, and only its own name releases it.
+    let z = "z".bytes()
+    assert client.holdAtEnd(x, [("t", 0, one(0, "d"))])[0].given() == 3
+    assert client.holdAtEnd(z, [("t", 0, one(0, "e"))])[0].given() == 4
+    assert client.holdAtEnd(x, [("t", 0, one(0, "d"))])[0].given() == 3
+    client.releaseAt(z, [("t", 0, 3)], true)[0].given()
+    assert client.held("t", 0).given().held.map({ it.txn }) == [x, z]
+    client.releaseAt(z, [("t", 0, 4)], true)[0].given()
+    client.releaseAt(x, [("t", 0, 3)], true)[0].given()
+    client.releaseAt(x, [("t", 0, 3)], false)[0].given()
+    // A hold that comes after its release, late, changes nothing.
+    assert client.holdAtEnd(x, [("t", 0, one(0, "d"))])[0].given() == -1
+    assert client.held("t", 0).given().held.isEmpty
+    assert shown(server, false) == ["c", "b", "d", "e"]
     client.close()
     server.close()
     db.close()

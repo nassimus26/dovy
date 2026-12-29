@@ -165,7 +165,8 @@ try:
         sp = port()
         start("stream", [f"{a.bin}/dovy-stream", "--data", f"{root}/s", "--listen", f"127.0.0.1:{sp}", "--no-auto-create"])
         time.sleep(1)
-        for f in AdminClient({"bootstrap.servers": f"127.0.0.1:{sp}", "log_level": 0}).create_topics([NewTopic("sold", 6, 1)]).values():
+        admin = AdminClient({"bootstrap.servers": f"127.0.0.1:{sp}", "log_level": 0})
+        for f in admin.create_topics([NewTopic("sold", 6, 1)]).values():
             f.result()
         at["stream"] = adapter("stream-adapter", [f"{a.bin}/dovy-join-stream", "--nodes", f"127.0.0.1:{sp}"], dp)
     start("db", [f"{a.bin}/dovy-db", "--data", f"{root}/d", "--listen", f"127.0.0.1:{dp}"])

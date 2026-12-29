@@ -29,8 +29,9 @@ internal const API_HELD: Int = 10003
 // A batch held: its offsets, and the sender's name for the transaction.
 internal value Held(internal base: Int, internal last: Int, internal txn: Bytes)
 
-// What becomes of the batch held at `base`.
-internal value Released(internal base: Int, internal keep: Bool)
+// What becomes of the batch held at `base`, by the transaction `txn` (by any
+// when it is empty).
+internal value Released(internal base: Int, internal keep: Bool, internal txn: Bytes = Bytes.empty())
 
 internal fun heldKey(topic: String, partition: Int, offset: Int): Bytes {
     let b = partitionPrefix("h", topic, partition)
@@ -60,39 +61,40 @@ fun heldPart(b: Broker, h: Header, topic: String, index: Int, right: Int): Resul
 }
 
 // Runs the changes of a request's partitions at the same time, each in its
-// own Raft group; an error code for each.
-fun heldAnswers(work: List<Result<Task<Int>, Int>>): Bytes {
+// own Raft group; an error code and the first offset for each.
+fun heldAnswers(work: List<Result<Task<Appended>, Int>>): Bytes {
     let w = Writer()
     w.arrayCount(work.count)
     for one in work {
-        w.int16(match one {
+        let a = match one {
             Ok(t)  -> await t
-            Err(e) -> e
-        })
+            Err(e) -> Appended(e)
+        }
+        w.int16(a.error)
+        w.int64(a.baseOffset)
     }
     return w.toBytes()
 }
 
-fun changePart(b: Broker, part: Partition, cmd: PartCommand, here: shared () -> Int): Int {
+// The first error of `all`, or the first batch's place.
+fun firstOf(all: List<Appended>): Appended =
+    all.find({ it.error != ERR_NONE }) ?? all.getOrNull(0) ?? Appended(ERR_NONE)
+
+fun changePart(b: Broker, part: Partition, cmd: PartCommand, here: shared () -> Appended): Appended {
     let link = b.link() ?? return here()
     let answer = link.proposeHere(
         part.group,
         binary.encode(cmd),
         10s,
-    ).ok() ?? return ERR_NOT_LEADER_OR_FOLLOWER
-    for a in decodeAppended(answer) ?? [Appended(ERR_UNKNOWN_SERVER_ERROR)] {
-        if a.error != ERR_NONE {
-            return a.error
-        }
-    }
-    return ERR_NONE
+    ).ok() ?? return Appended(ERR_NOT_LEADER_OR_FOLLOWER)
+    return firstOf(decodeAppended(answer) ?? [Appended(ERR_UNKNOWN_SERVER_ERROR)])
 }
 
 // Hold (10001): for each partition named, batches with the transaction of
 // each. They are stored together or not at all.
 internal fun holdBatches(b: Broker, h: Header, r: Reader): Bytes {
     let now = __clockWallNanos() / 1000000
-    var work = List<Result<Task<Int>, Int>>()
+    var work = List<Result<Task<Appended>, Int>>()
     for _ in 0..<r.arrayCount() {
         let topic = r.string()
         let index = r.int32()
@@ -143,16 +145,13 @@ internal fun holdBatches(b: Broker, h: Header, r: Reader): Bytes {
                 let sync = b.options.syncWrites
                 let some = batches
                 let names = txns
+                let late = batches.all({ it.0.baseOffset < 0 }) and names.all({ part.wasReleased(it) })
                 work.add(Ok(async {
-                    changePart(b, part, PartCommand.Hold(raws, now, names), {
-                        var error = ERR_NONE
-                        for a in part.append(some, now, sync, holds = names) {
-                            if a.error != ERR_NONE and error == ERR_NONE {
-                                error = a.error
-                            }
-                        }
-                        error
-                    })
+                    if late { Appended(ERR_NONE) } else {
+                        changePart(b, part, PartCommand.Hold(raws, now, names), {
+                            firstOf(part.append(some, now, sync, holds = names))
+                        })
+                    }
                 }))
             }
             Err(e)   -> work.add(Err(e))
@@ -165,13 +164,13 @@ internal fun holdBatches(b: Broker, h: Header, r: Reader): Bytes {
 // held at some offsets. One that is not held changes nothing, so the same
 // order may come twice.
 internal fun releaseBatches(b: Broker, h: Header, r: Reader): Bytes {
-    var work = List<Result<Task<Int>, Int>>()
+    var work = List<Result<Task<Appended>, Int>>()
     for _ in 0..<r.arrayCount() {
         let topic = r.string()
         let index = r.int32()
         var done = List<Released>()
         for _ in 0..<r.arrayCount() {
-            done.add(Released(r.int64(), r.bool()))
+            done.add(Released(r.int64(), r.bool(), r.bytes()))
             if r.bad {
                 return Bytes.empty()
             }
@@ -188,10 +187,7 @@ internal fun releaseBatches(b: Broker, h: Header, r: Reader): Bytes {
                         b,
                         part,
                         PartCommand.Release(all),
-                        { if part.release(
-                            all,
-                            sync,
-                        ) { ERR_NONE } else { ERR_KAFKA_STORAGE_ERROR } },
+                        { Appended(if part.release(all, sync) { ERR_NONE } else { ERR_KAFKA_STORAGE_ERROR }) },
                     )
                 }))
             }
