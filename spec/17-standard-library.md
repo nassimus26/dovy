@@ -412,7 +412,7 @@ fun rebuilt(out: String): Result<Unit, fs.IoError> {
 import fs
 
 fun rewrite(state: String): Result<Unit, fs.IoError> {
-    use lock = fs.File.append("state.lock")?
+    use lock = fs.File.update("state.lock")?
     lock.lock()?                         // parks until no other program holds it
     fs.writeText("state.json", state)?
     return Ok(Unit)                      // closing the file gives the lock back
