@@ -897,6 +897,12 @@ impl<'p> Module<'p> {
 
     /// Declare a C function with the parameters C declares for it.
     fn foreign(&mut self, c: &dovy_mir::Foreign) -> Result<(), Error> {
+        // The program may export the function itself (15.2): the module has it
+        // already, and LLVM takes one line for a name.
+        let own = |e: &dovy_mir::Export| self.program.functions[e.func.0 as usize].symbol == c.symbol;
+        if self.program.exports.iter().any(own) {
+            return Ok(());
+        }
         let fixed = match c.variadic {
             Some(n) => dovy_mir::Foreign { params: c.params[..n].to_vec(), variadic: None, ..c.clone() },
             None => c.clone(),
