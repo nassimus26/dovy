@@ -1237,7 +1237,6 @@ Server(host = "127.0.0.1", port = 8080).serve(stock.router().include(agents.rout
 <details class="deep status"><summary>Implementation status</summary>
 <p>Status: written in Dovy, in <code>packages/mcp</code>.</p>
 <p>With Dovy 0.5.4, a method that another annotation wraps (<code>@Auth</code>, <code>@Transactional</code>, <code>@Retry</code>...) is not offered, and nothing says so but <code>agents.toolNames</code>, which a test should compare with the list expected, and the log: put <code>@Tool</code> on a method that calls it.</p>
-<p>Later versions offer it, with what is around it (13.5, <code>run/reflect_wrapped.dovy</code>).</p>
 </details>
 <h3 id="what-a-service-speaks">What a service speaks</h3>
 <p>One program can offer REST, GraphQL, gRPC and WebSocket at the same time, from the same components.</p>
