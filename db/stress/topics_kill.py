@@ -26,6 +26,7 @@ ap.add_argument("stream")
 ap.add_argument("--rounds", type=int, default=12)
 ap.add_argument("--seed", type=int, default=1)
 ap.add_argument("--clients", type=int, default=8)
+ap.add_argument("--freeze", type=float, default=6, help="the longest freeze, in seconds")
 ap.add_argument("--db-nodes", type=int, default=1)
 a = ap.parse_args()
 rng = random.Random(a.seed)
@@ -184,9 +185,9 @@ try:
         if what in ("stream", "both"):
             s.kill()
         if what == "freeze stream":
-            s.freeze(rng.uniform(1, 6))
+            s.freeze(rng.uniform(0.2, a.freeze))
         elif what == "freeze db":
-            d.freeze(rng.uniform(1, 4))
+            d.freeze(rng.uniform(0.2, a.freeze))
         else:
             time.sleep(rng.uniform(0.2, 3))
         if what in ("db", "both"):
