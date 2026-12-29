@@ -17,8 +17,8 @@
 // intents that make any later conflicting prepare vote no until the
 // decision, so committed transactions are ordered by their prepares.
 
-import dovydb.*
 import encoding.binary
+import dovydb.*
 
 pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) : StoreTxn {
     internal var reads = Map<String, ReadMark>()
@@ -53,11 +53,8 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) : 
             return Ok(shownNow(own.value))
         }
         let range = node.layout().rangeOf(key)
-        let bytes =
-            node.callLeader(range.id, "dovydb.get", binary.encode(GetRequest(range.id, key)))?
-        let reply = binary.decode<GetReply>(bytes).ok() ?? return Err(
-            DbError(DbErrorKind.Io, "a reply that does not decode"),
-        )
+        let bytes = node.callLeader(range.id, "dovydb.get", binary.encode(GetRequest(range.id, key)))?
+        let reply = binary.decode<GetReply>(bytes).ok() ?? return Err(DbError(DbErrorKind.Io, "a reply that does not decode"))
         if reply.error == PENDING {
             return Err(conflict())
         }
@@ -93,13 +90,11 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) : 
     // for no end), in key order, with this transaction's own writes. The
     // span is read: a commit fails with 40001 when another transaction
     // wrote, inserted or deleted a key in it since.
-    pub fun scan(start: Bytes, end: Bytes? = null): Result<List<KeyValue>, DbError> =
-        scanAs(start, end, false)
+    pub fun scan(start: Bytes, end: Bytes? = null): Result<List<KeyValue>, DbError> = scanAs(start, end, false)
 
     // The same with each value as it is stored, the time it expires
     // included: for a copy that keeps it.
-    pub fun scanStored(start: Bytes, end: Bytes? = null): Result<List<KeyValue>, DbError> =
-        scanAs(start, end, true)
+    pub fun scanStored(start: Bytes, end: Bytes? = null): Result<List<KeyValue>, DbError> = scanAs(start, end, true)
 
     internal fun scanAs(start: Bytes, end: Bytes?, stored: Bool): Result<List<KeyValue>, DbError> {
         var out = List<KeyValue>()
@@ -107,14 +102,7 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) : 
         var asks = List<ScanRequest>()
         for r in node.rangesCovering(start, end)? {
             if overlaps(r, start, end) {
-                asks.add(
-                    ScanRequest(
-                        r.id,
-                        if compareKeys(start, r.start) > 0 { start } else { r.start },
-                        upper(end, r.end),
-                        stored,
-                    ),
-                )
+                asks.add(ScanRequest(r.id, if compareKeys(start, r.start) > 0 { start } else { r.start }, upper(end, r.end), stored))
             }
         }
         let answers = Channel<ScanPart>(capacity = asks.count + 1)
@@ -123,12 +111,10 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) : 
         for i in 0..<asks.count {
             let ask = asks[i]
             scope.spawn {
-                answers.send(
-                    match cluster.callLeader(ask.range, "dovydb.scan", binary.encode(ask)) {
-                        Ok(bytes) -> ScanPart(i, bytes, null)
-                        Err(e)    -> ScanPart(i, Bytes.empty(), e)
-                    },
-                )
+                answers.send(match cluster.callLeader(ask.range, "dovydb.scan", binary.encode(ask)) {
+                    Ok(bytes) -> ScanPart(i, bytes, null)
+                    Err(e) -> ScanPart(i, Bytes.empty(), e)
+                })
             }
         }
         var parts = List<Bytes?>()
@@ -151,11 +137,8 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) : 
         }
         for i in 0..<asks.count {
             let ask = asks[i]
-            let bytes =
-                parts[i] ?? return Err(DbError(DbErrorKind.Io, "range ${ask.range} did not answer"))
-            let reply = binary.decode<ScanReply>(bytes).ok() ?? return Err(
-                DbError(DbErrorKind.Io, "a reply that does not decode"),
-            )
+            let bytes = parts[i] ?? return Err(DbError(DbErrorKind.Io, "range ${ask.range} did not answer"))
+            let reply = binary.decode<ScanReply>(bytes).ok() ?? return Err(DbError(DbErrorKind.Io, "a reply that does not decode"))
             if reply.error == PENDING {
                 return Err(conflict())
             }
@@ -173,8 +156,7 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) : 
             }
         }
         for (_, w) in writes {
-            let inside =
-                compareKeys(w.key, start) >= 0 and (end == null or compareKeys(w.key, end) < 0)
+            let inside = compareKeys(w.key, start) >= 0 and (end == null or compareKeys(w.key, end) < 0)
             let v = if stored { w.value } else { shownNow(w.value) }
             if inside and v != null {
                 out.add(KeyValue(w.key, v))
@@ -249,11 +231,7 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) : 
     }
 
     // The ranges one after the other, since the first usually has enough.
-    override fun kvPeek(
-        low: Bytes,
-        high: Bytes?,
-        limit: Int,
-    ): Result<List<(Bytes, Bytes)>, DbError> {
+    override fun kvPeek(low: Bytes, high: Bytes?, limit: Int): Result<List<(Bytes, Bytes)>, DbError> {
         // Each own write hides at most one of the ranges' rows.
         var own = List<Change>()
         for (_, w) in writes {
@@ -270,16 +248,9 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) : 
             if not overlaps(r, low, high) {
                 continue
             }
-            let ask = PeekRequest(
-                r.id,
-                if compareKeys(low, r.start) > 0 { low } else { r.start },
-                upper(high, r.end),
-                want - out.count,
-            )
+            let ask = PeekRequest(r.id, if compareKeys(low, r.start) > 0 { low } else { r.start }, upper(high, r.end), want - out.count)
             let bytes = node.callLeader(r.id, "dovydb.peek", binary.encode(ask))?
-            let reply = binary.decode<ScanReply>(bytes).ok() ?? return Err(
-                DbError(DbErrorKind.Io, "a reply that does not decode"),
-            )
+            let reply = binary.decode<ScanReply>(bytes).ok() ?? return Err(DbError(DbErrorKind.Io, "a reply that does not decode"))
             if reply.error != "" {
                 return Err(DbError(DbErrorKind.Io, reply.error))
             }
@@ -309,14 +280,10 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) : 
     // A table scan runs on the leader of each range the table's keys are
     // in, at once, and only the rows that pass `ranges` come back. With
     // writes of its own to the table, it runs here instead.
-    override fun kvTableScan(
-        table: Table,
-        select: List<Int>?,
-        ranges: List<Range>,
-    ): Result<(List<Row>, ScanStats), DbError>? {
+    override fun kvTableScan(table: Table, select: List<Int>?, ranges: List<Range>): Result<(List<Row>, ScanStats), DbError>? {
         let got = onLeaders(table, select, ranges, null) ?? return null
         let replies = match got {
-            Ok(r)  -> r
+            Ok(r) -> r
             Err(e) -> return Err(e)
         }
         var rows = List<Row>()
@@ -334,14 +301,10 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) : 
 
     // An aggregate is folded on each range's leader as it scans, and the
     // partial groups are merged here, in range order.
-    override fun kvTableAggregate(
-        table: Table,
-        query: AggQuery,
-        ranges: List<Range>,
-    ): Result<List<AggGroup>, DbError>? {
+    override fun kvTableAggregate(table: Table, query: AggQuery, ranges: List<Range>): Result<List<AggGroup>, DbError>? {
         let got = onLeaders(table, null, ranges, query) ?? return null
         let replies = match got {
-            Ok(r)  -> r
+            Ok(r) -> r
             Err(e) -> return Err(e)
         }
         let folder = AggFolder(query)
@@ -357,17 +320,12 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) : 
     // part, or fold it by `aggregate`; the replies in range order. Each
     // range's whole span is marked read. Null when this transaction wrote
     // to the table, so the scan must see its own writes.
-    internal fun onLeaders(
-        table: Table,
-        select: List<Int>?,
-        ranges: List<Range>,
-        aggregate: AggQuery?,
-    ): Result<List<TableScanReply>, DbError>? {
+    internal fun onLeaders(table: Table, select: List<Int>?, ranges: List<Range>, aggregate: AggQuery?): Result<List<TableScanReply>, DbError>? {
         if wroteTo(table) {
             return null
         }
         let got = match node.onLeaders(table, select, ranges, aggregate) {
-            Ok(v)  -> v
+            Ok(v) -> v
             Err(e) -> return Err(e)
         }
         var replies = List<TableScanReply>()
@@ -400,13 +358,7 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) : 
     // the rows of both tables whose join value hashes to its share, from
     // every range's leader, and joins them, so neither table comes whole
     // to this node. Every span the shares read is marked read here.
-    override fun kvTableJoin(
-        left: Table,
-        right: Table,
-        leftColumn: Int,
-        rightColumn: Int,
-        outer: Bool,
-    ): Result<List<JoinedRow>, DbError>? {
+    override fun kvTableJoin(left: Table, right: Table, leftColumn: Int, rightColumn: Int, outer: Bool): Result<List<JoinedRow>, DbError>? {
         if wroteTo(left) or wroteTo(right) {
             return null
         }
@@ -418,24 +370,12 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) : 
         let scope = TaskScope()
         let cluster = node
         for i in 0..<targets.count {
-            let ask = JoinPartRequest(
-                left.name,
-                left.columns,
-                left.storage,
-                right.name,
-                right.columns,
-                right.storage,
-                leftColumn,
-                rightColumn,
-                outer,
-                i,
-                targets.count,
-            )
+            let ask = JoinPartRequest(left.name, left.columns, left.storage, right.name, right.columns, right.storage, leftColumn, rightColumn, outer, i, targets.count)
             let target = targets[i]
             scope.spawn {
                 answers.send(match cluster.callNode(target, "dovydb.joinpart", binary.encode(ask)) {
                     Ok(bytes) -> ScanPart(i, bytes, null)
-                    Err(e)    -> ScanPart(i, Bytes.empty(), e)
+                    Err(e) -> ScanPart(i, Bytes.empty(), e)
                 })
             }
         }
@@ -459,12 +399,8 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) : 
         }
         var joined = List<JoinedRow>()
         for i in 0..<targets.count {
-            let bytes = parts[i] ?? return Err(
-                DbError(DbErrorKind.Io, "node ${targets[i]} did not answer its share of the join"),
-            )
-            let reply = binary.decode<JoinPartReply>(bytes).ok() ?? return Err(
-                DbError(DbErrorKind.Io, "a reply that does not decode"),
-            )
+            let bytes = parts[i] ?? return Err(DbError(DbErrorKind.Io, "node ${targets[i]} did not answer its share of the join"))
+            let reply = binary.decode<JoinPartReply>(bytes).ok() ?? return Err(DbError(DbErrorKind.Io, "a reply that does not decode"))
             if reply.error == PENDING {
                 return Err(conflict())
             }
@@ -475,12 +411,7 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) : 
                 markRead(sp.range, sp.start, sp.end, sp.at)
             }
             for k in 0..<reply.lefts.count {
-                joined.add(
-                    JoinedRow(
-                        reply.lefts[k],
-                        if reply.matched[k] { reply.rights[k].values } else { null },
-                    ),
-                )
+                joined.add(JoinedRow(reply.lefts[k], if reply.matched[k] { reply.rights[k].values } else { null }))
             }
         }
         return Ok(joined)
@@ -488,11 +419,7 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) : 
 
     // Each span whose keys are all in one range, and that this transaction
     // did not write to, is worked on by that range's leader.
-    override fun kvRunThere(
-        name: String,
-        spans: List<(Bytes, Bytes)>,
-        inputs: List<Bytes>,
-    ): Result<List<Bytes?>, DbError>? {
+    override fun kvRunThere(name: String, spans: List<(Bytes, Bytes)>, inputs: List<Bytes>): Result<List<Bytes?>, DbError>? {
         var out = List<Bytes?>()
         var asks = List<TaskRequest>()
         var places = List<Int>()
@@ -510,7 +437,7 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) : 
                 continue
             }
             let ranges = match node.rangesCovering(low, high) {
-                Ok(r)  -> r.filter({ overlaps(it, low, high) })
+                Ok(r) -> r.filter({ overlaps(it, low, high) })
                 Err(e) -> return Err(e)
             }
             if ranges.count == 1 {
@@ -524,12 +451,10 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) : 
         for i in 0..<asks.count {
             let ask = asks[i]
             scope.spawn {
-                answers.send(
-                    match cluster.callLeader(ask.range, "dovydb.task", binary.encode(ask)) {
-                        Ok(bytes) -> ScanPart(i, bytes, null)
-                        Err(e)    -> ScanPart(i, Bytes.empty(), e)
-                    },
-                )
+                answers.send(match cluster.callLeader(ask.range, "dovydb.task", binary.encode(ask)) {
+                    Ok(bytes) -> ScanPart(i, bytes, null)
+                    Err(e) -> ScanPart(i, Bytes.empty(), e)
+                })
             }
         }
         var failure: DbError? = null
@@ -567,23 +492,11 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) : 
     // ranges is serializable and takes no locks: the rows a statement
     // locks are rows it read, so a concurrent write to them makes one of
     // the two commits fail with 40001 instead of waiting.
-    fun txnLockRow(
-        table: String,
-        key: Bytes,
-        mode: RowLock,
-        wait: LockWait,
-        limit: Duration?,
-    ): Result<Bool, DbError> {
+    fun txnLockRow(table: String, key: Bytes, mode: RowLock, wait: LockWait, limit: Duration?): Result<Bool, DbError> {
         return Ok(true)
     }
 
-    fun txnLockTable(
-        table: String,
-        mode: TableLock,
-        wait: LockWait,
-        limit: Duration?,
-    ): Result<Bool, DbError> =
-        Ok(true)
+    fun txnLockTable(table: String, mode: TableLock, wait: LockWait, limit: Duration?): Result<Bool, DbError> = Ok(true)
 
     fun txnSavepoint(): Mark {
         marks.add((writes, order))
@@ -725,8 +638,7 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) : 
         for k in order {
             let w = writes[k]
             let r = reads[k]
-            let key =
-                if w != null { w.key } else { (r ?? fail("a key neither read nor written")).key }
+            let key = if w != null { w.key } else { (r ?? fail("a key neither read nor written")).key }
             let id = node.layout().rangeOf(key).id
             if not ranges.contains(id) {
                 ranges.add(id)
@@ -752,14 +664,7 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) : 
         }
         if ranges.count == 1 and whilePrepared == null {
             let id = ranges[0]
-            let p = PrepareEntry(
-                txn,
-                false,
-                rangeReads[id] ?? [],
-                rangeWrites[id] ?? [],
-                wall = node.wall(),
-                spans = spans[id] ?? [],
-            )
+            let p = PrepareEntry(txn, false, rangeReads[id] ?? [], rangeWrites[id] ?? [], wall = node.wall(), spans = spans[id] ?? [])
             let v = vote(id, RangeEntry(3, prepare = p))?
             return if v { Ok(Unit) } else { Err(conflict()) }
         }
@@ -777,17 +682,9 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) : 
         var yes = true
         var failure: DbError? = null
         for id in prepareOrder {
-            let p = PrepareEntry(
-                txn,
-                id == anchor,
-                rangeReads[id] ?? [],
-                rangeWrites[id] ?? [],
-                anchor,
-                wall,
-                spans[id] ?? [],
-            )
+            let p = PrepareEntry(txn, id == anchor, rangeReads[id] ?? [], rangeWrites[id] ?? [], anchor, wall, spans[id] ?? [])
             match vote(id, RangeEntry(1, prepare = p)) {
-                Ok(v)  -> {
+                Ok(v) -> {
                     if v {
                         prepared.add(id)
                     } else {
@@ -808,7 +705,7 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) : 
         }
         if yes and whilePrepared != null {
             match runWhilePrepared() {
-                Ok(_)  -> {}
+                Ok(_) -> {}
                 Err(e) -> {
                     yes = false
                     failure = e
@@ -825,14 +722,7 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) : 
         }
         decisionOrder.addAll(prepared.filter({ it != anchor }))
         for id in decisionOrder {
-            let d = DecideEntry(
-                txn,
-                yes,
-                id == anchor,
-                keysOf(rangeReads[id] ?? []),
-                changedKeys(rangeWrites[id] ?? []),
-                wall,
-            )
+            let d = DecideEntry(txn, yes, id == anchor, keysOf(rangeReads[id] ?? []), changedKeys(rangeWrites[id] ?? []), wall)
             var answer = vote(id, RangeEntry(2, decide = d))
             if id == anchor and answer.ok() == null {
                 // The anchor's leader could not tell (it changed, or no
@@ -846,25 +736,13 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) : 
                         yes = false
                     }
                     if crashAfter == 2 {
-                        return Err(
-                            DbError(
-                                DbErrorKind.Io,
-                                "lost after the anchor's decision (test)",
-                                "08006",
-                            ),
-                        )
+                        return Err(DbError(DbErrorKind.Io, "lost after the anchor's decision (test)", "08006"))
                     }
                 }
-                Err(e)     -> {
+                Err(e) -> {
                     if yes and id == anchor {
                         // The outcome is not recorded anywhere yet.
-                        return Err(
-                            DbError(
-                                DbErrorKind.Io,
-                                "the commit decision was not recorded: ${e.message}",
-                                "08007",
-                            ),
-                        )
+                        return Err(DbError(DbErrorKind.Io, "the commit decision was not recorded: ${e.message}", "08007"))
                     }
                     // A later range keeps the intents until a resolver
                     // looks the outcome up on the anchor.
@@ -900,26 +778,16 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) : 
     }
 
     internal fun vote(range: Int, entry: RangeEntry): Result<Bool, DbError> {
-        let bytes =
-            node.callLeader(range, "dovydb.propose", binary.encode(ProposeRequest(range, entry)))?
-        let reply = binary.decode<VoteReply>(bytes).ok() ?? return Err(
-            DbError(DbErrorKind.Io, "a reply that does not decode"),
-        )
+        let bytes = node.callLeader(range, "dovydb.propose", binary.encode(ProposeRequest(range, entry)))?
+        let reply = binary.decode<VoteReply>(bytes).ok() ?? return Err(DbError(DbErrorKind.Io, "a reply that does not decode"))
         if reply.unknown {
-            return Err(
-                DbError(
-                    DbErrorKind.Io,
-                    "no majority agreed in time; the outcome is unknown",
-                    "08007",
-                ),
-            )
+            return Err(DbError(DbErrorKind.Io, "no majority agreed in time; the outcome is unknown", "08007"))
         }
         return Ok(reply.vote)
     }
 }
 
-internal fun conflict(): DbError =
-    DbError(DbErrorKind.Conflict, "a concurrent transaction changed or holds a key this one used")
+internal fun conflict(): DbError = DbError(DbErrorKind.Conflict, "a concurrent transaction changed or holds a key this one used")
 
 internal fun keysOf(marks: List<ReadMark>): List<Bytes> = marks.map { it.key }
 
@@ -948,5 +816,4 @@ internal fun upper(a: Bytes?, b: Bytes?): Bytes? {
 internal value ScanPart(index: Int, bytes: Bytes, error: DbError?)
 
 // A write of the transaction as its own reads see it.
-internal fun shownNow(v: Bytes?): Bytes? =
-    if v == null { null } else { visibleAt(v, __wallNanos()) }
+internal fun shownNow(v: Bytes?): Bytes? = if v == null { null } else { visibleAt(v, __wallNanos()) }
