@@ -111,11 +111,12 @@ internal shared class Install(internal group: Int) {
     }
 
     // The group's copy starts anew: nothing of it counts as applied.
-    internal fun restart(state: ClusterState): Bool {
+    internal fun restart(state: ClusterState, index: Int): Bool {
         if cancelled {
             return false
         }
         state.forget(group)
+        state.replacing(group, index)
         return true
     }
 
@@ -194,7 +195,7 @@ internal fun installSnapshot(b: Broker, link: Replication, c: Committed, job: In
     var start = snap.start
     // Until it is installed the copy is not one others may count on, even
     // if the node stops in between (`holdsUpTo`).
-    if not job.restart(link.state) {
+    if not job.restart(link.state, c.index) {
         return false
     }
     if pull {

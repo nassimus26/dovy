@@ -167,10 +167,56 @@ internal shared class ClusterState() {
 
     internal fun reached(group: Int, index: Int) {
         applied[group] = index
+        if not left.isEmpty {
+            left.remove(group)
+        }
     }
 
     internal fun forget(group: Int) {
         applied.remove(group)
+    }
+
+    // The groups an entry is being applied to.
+    var busy = Set<Int>()
+    // The groups whose copy starts anew, and what it had applied before.
+    var left: Map<Int, Int> = Map()
+
+    // Whether the entry `index` is the next one of the group's copy; then
+    // no `leave` passes until `done`. Entries of an earlier stay may still
+    // be on their way when the node gives a group up, or gets it back. They
+    // all come after what that stay had applied, while the new stay starts
+    // with a snapshot, or with an entry the earlier one had applied.
+    internal fun begin(group: Int, index: Int): Bool {
+        if index <= (applied[group] ?? 0) {
+            return false
+        }
+        if not left.isEmpty and index > (left[group] ?? index) {
+            return false
+        }
+        busy.add(group)
+        return true
+    }
+
+    internal fun done(group: Int) {
+        busy.remove(group)
+    }
+
+    // The snapshot up to `index` is about to replace the group's copy.
+    internal fun replacing(group: Int, index: Int) {
+        left[group] = index
+    }
+
+    // The node's stay in the group ends; false while an entry is being
+    // applied to it.
+    internal fun leave(group: Int): Bool {
+        if busy.contains(group) {
+            return false
+        }
+        let had = applied.remove(group) ?? 0
+        if had > 0 and not left.containsKey(group) {
+            left[group] = had
+        }
+        return true
     }
 
     internal fun setBroker(b: BrokerAddress) {
@@ -565,6 +611,7 @@ internal fun applyLane(b: Broker, link: Replication, state: ClusterState, lane: 
 }
 
 internal fun startInstall(b: Broker, link: Replication, state: ClusterState, c: Committed, scope: TaskScope) {
+    state.replacing(c.group, c.index)
     let job = link.installs.begin(c.group)
     scope.spawn { runInstall(b, link, state, c, job) }
 }
@@ -598,7 +645,7 @@ internal fun runInstall(b: Broker, link: Replication, state: ClusterState, first
 }
 
 internal fun applyEntry(b: Broker, link: Replication, state: ClusterState, c: Committed) {
-    if c.index <= state.appliedOf(c.group) or c.snapshot {
+    if c.snapshot or not state.begin(c.group, c.index) {
         return
     }
     let result = if c.group == META_GROUP { applyMeta(b, link, c) } else { applyPart(b, link, c) }
@@ -607,6 +654,7 @@ internal fun applyEntry(b: Broker, link: Replication, state: ClusterState, c: Co
     if c.group != META_GROUP {
         maybeSnapshot(b, link, c)
     }
+    state.done(c.group)
 }
 
 internal fun code(error: Int): Bytes {
@@ -786,12 +834,14 @@ internal fun applyMeta(b: Broker, link: Replication, c: Committed): Bytes {
                 // log (in the node's shared log file too), in order with
                 // the open below.
                 link.service.drop(p.group, erase = true)
+                while not link.state.leave(p.group) {
+                    sleep(1ms)
+                }
                 // What an earlier stay left behind goes: a new replica
                 // starts empty and replays the group's whole log.
                 writes.addAll(keysOf(b.db, topic, partition))
                 writes.add(Change(appliedKey(p.group), null))
                 p.forgetAll()
-                link.state.forget(p.group)
             }
             _ = b.db.applyWrites(writes)
             if gained {
