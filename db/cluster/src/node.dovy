@@ -206,6 +206,8 @@ internal value VoteReply(leader: Int, served: Bool, vote: Bool, error: String = 
 // Each range's last applied entry, and the votes of recent entries.
 shared class RangeState() {
     var applied = Map<Int, Int>()
+    // The last entry that went by without being applied (`skipped`).
+    var passed = Map<Int, Int>()
     // Each vote with the fingerprint of the entry that cast it: after a
     // change of leader another entry can take the index a proposal was
     // given, and its vote must not answer for the lost proposal.
@@ -234,13 +236,28 @@ shared class RangeState() {
         }
     }
 
+    // The rows here are those of entry `index`: 0 when none are.
     internal fun setApplied(range: Int, index: Int) {
         applied[range] = index
+        passed.remove(range)
+    }
+
+    // Entry `index` was not applied: a copy already holds it, or the range
+    // left this node, whose rows are those of entry `rows`.
+    internal fun skipped(range: Int, index: Int, rows: Int) {
+        applied[range] = rows
+        passed[range] = max(passed[range] ?? 0, index)
     }
 
     @ParksLocked
     internal fun waitFor(range: Int, index: Int) {
         waitUntil { (applied[range] ?? 0) >= index }
+    }
+
+    // Wait until entry `index` was applied here or never will be.
+    @ParksLocked
+    internal fun waitPast(range: Int, index: Int) {
+        waitUntil { max(applied[range] ?? 0, passed[range] ?? 0) >= index }
     }
 
     // The vote of entry `index` of `range`, null when this node never
@@ -493,7 +510,10 @@ pub shared class ClusterDatabase(
             state.setApplied(r.id, appliedIn(db, r.id)?)
         }
         let feed = Channel<Committed>(capacity = 256)
-        let service = match RaftService.start(on, id, peers, mine.map { it.id }, feed, config, logs = "$dir/raft", layout = voters) {
+        // A log that starts at a snapshot says so first: the node may have
+        // stopped before the rows of that snapshot were copied, and copies
+        // them then (as it does for a snapshot that arrives later).
+        let service = match RaftService.start(on, id, peers, mine.map { it.id }, feed, config.copy(replaySnapshot = true), logs = "$dir/raft", layout = voters) {
             Ok(s) -> s
             Err(e) -> {
                 db.close()
@@ -547,17 +567,10 @@ pub shared class ClusterDatabase(
                     }
                 }
                 if batch.count > 1 {
-                    let fresh = batch.filter { it.index > state.appliedOf(it.group) }
-                    let votes = applyBatch(db, fresh)
+                    let votes = applyBatch(db, batch)
                     if votes != null {
-                        var i = 0
-                        while i < fresh.count {
-                            let e = fresh[i]
-                            if votes[i] ?? false {
-                                node.afterSplit(e.group, e.data)
-                            }
-                            state.reached(e.group, e.index, votes[i], e.data)
-                            i += 1
+                        for (i, e) in batch.indexed() {
+                            node.wentBy(e, votes[i])
                         }
                         node.settleHeld()
                         continue
@@ -568,13 +581,13 @@ pub shared class ClusterDatabase(
                         // The leader compacted the entries this node lacks:
                         // copy the range from it instead.
                         var tries = 0
-                        while c.index > state.appliedOf(c.group) and tries < 20 {
+                        while c.index > node.rowsAt(c.group) and tries < 20 {
                             if node.copyFromLeader(c.group) != "" {
                                 sleep(Duration(50000000))
                             }
                             tries += 1
                         }
-                        if c.index > state.appliedOf(c.group) {
+                        if c.index > node.rowsAt(c.group) {
                             // No copy yet (no leader, or it cannot be
                             // reached): the range's state here is behind
                             // the entries that follow. It stops serving and
@@ -585,13 +598,7 @@ pub shared class ClusterDatabase(
                         }
                         continue
                     }
-                    if c.index > state.appliedOf(c.group) {
-                        let vote = applyRangeEntry(db, c.group, c.index, c.data)
-                        if vote ?? false {
-                            node.afterSplit(c.group, c.data)
-                        }
-                        state.reached(c.group, c.index, vote, c.data)
-                    }
+                    node.wentBy(c, applyRangeEntry(db, c.group, c.index, c.data))
                 }
                 node.settleHeld()
             }
@@ -784,6 +791,9 @@ pub shared class ClusterDatabase(
             Ok(v) -> v
             Err(e) -> return Ok(binary.encode(GetReply(id, false, false, Bytes.empty(), 0, e.message)))
         }
+        if raw == null and not holdsBounds(local, req.range) {
+            return Ok(binary.encode(GetReply(0, false, false, Bytes.empty(), 0)))
+        }
         let s = decodeNow(raw)
         let at = if s.present { expiryOf(decodeStored(raw).value) } else { 0 }
         return Ok(binary.encode(GetReply(id, true, s.present, s.value, s.version, expires = at)))
@@ -802,9 +812,13 @@ pub shared class ClusterDatabase(
         if not (layout().range(req.range)?.covers(req.start, req.end) ?? false) {
             return Ok(binary.encode(ScanReply(id, true, [], [], 0, MOVED)))
         }
-        let t = local.begin(Isolation.ReadCommitted)
+        let t = local.begin(Isolation.RepeatableRead)
         let reply = peekIn(t, req)
+        let here = heldIn(t, req.range)
         t.rollback()
+        if not here {
+            return Ok(binary.encode(ScanReply(0, false, [], [], 0)))
+        }
         return Ok(binary.encode(match reply {
             Ok(v) -> v
             Err(e) -> ScanReply(id, false, [], [], 0, e.message)
@@ -900,9 +914,13 @@ pub shared class ClusterDatabase(
         if not settleSpan(req.range, req.start, req.end) {
             return Ok(binary.encode(ScanReply(id, true, [], [], 0, PENDING)))
         }
-        let t = local.begin(Isolation.ReadCommitted)
+        let t = local.begin(Isolation.RepeatableRead)
         let reply = scanIn(t, req)
+        let here = heldIn(t, req.range)
         t.rollback()
+        if not here {
+            return Ok(binary.encode(ScanReply(0, false, [], [], 0)))
+        }
         return Ok(binary.encode(match reply {
             Ok(v) -> v
             Err(e) -> ScanReply(id, false, [], [], 0, e.message)
@@ -925,6 +943,10 @@ pub shared class ClusterDatabase(
             return Ok(binary.encode(TableScanReply(id, true, [], none, 0, PENDING)))
         }
         let t = local.begin(Isolation.RepeatableRead)
+        if not heldIn(t, req.range) {
+            t.rollback()
+            return Ok(binary.encode(TableScanReply(0, false, [], none, 0)))
+        }
         let raw = t.get(appliedKey(req.range)).ok() ?? null
         let applied = raw ?? Bytes.empty()
         let base = baseOf(t, req.range).ok() ?? 0
@@ -968,6 +990,10 @@ pub shared class ClusterDatabase(
             return Ok(binary.encode(TaskReply(id, true, null, 0, PENDING)))
         }
         let t = local.begin(Isolation.RepeatableRead)
+        if not heldIn(t, req.range) {
+            t.rollback()
+            return Ok(binary.encode(TaskReply(0, false, null, 0)))
+        }
         let raw = t.get(appliedKey(req.range)).ok() ?? null
         let applied = raw ?? Bytes.empty()
         let base = baseOf(t, req.range).ok() ?? 0
@@ -1116,7 +1142,7 @@ pub shared class ClusterDatabase(
         }
         // A node taken out of the range never applies the entry: no wait
         // without end.
-        if timeout(limit, { state.waitFor(req.range, p.index) }) == null {
+        if timeout(limit, { state.waitPast(req.range, p.index) }) == null {
             return Ok(binary.encode(VoteReply(id, true, false, "the entry was not applied here in time", unknown = true)))
         }
         // This node may have copied the range past the entry instead of
@@ -1137,6 +1163,9 @@ pub shared class ClusterDatabase(
         let t = local.begin(Isolation.ReadCommitted)
         let got = t.get(stateKey(req.range, req.txn))
         t.rollback()
+        if (got.ok() ?? null) == null and not holdsBounds(local, req.range) {
+            return Ok(binary.encode(StatusReply(0, false, "")))
+        }
         let state = match got {
             Ok(v) -> stateIn(v) ?? ""
             Err(_) -> return Ok(binary.encode(StatusReply(id, false, "")))
@@ -1364,8 +1393,12 @@ pub shared class ClusterDatabase(
         }
         let abort = DecideEntry(txn, false, true, [], [], wall())
         _ = callLeader(anchor, "dovydb.propose", binary.encode(ProposeRequest(anchor, RangeEntry(2, decide = abort)))).ok() ?? return null
-        let after = statusOf(txn, anchor) ?? return null
-        return after == "C"
+        // Anything but a record says nothing: never taken for an abort.
+        return match statusOf(txn, anchor) ?? "" {
+            "C" -> true
+            "A" -> false
+            else -> null
+        }
     }
 
     internal fun statusOf(txn: String, anchor: Int): String? {
@@ -1513,16 +1546,25 @@ pub shared class ClusterDatabase(
                 held.markReady(group)
             }
             for c in held.take(group) {
-                if c.index > state.appliedOf(c.group) {
-                    let vote = applyRangeEntry(local, c.group, c.index, c.data)
-                    if vote ?? false {
-                        afterSplit(c.group, c.data)
-                    }
-                    state.reached(c.group, c.index, vote, c.data)
-                }
+                wentBy(c, applyRangeEntry(local, c.group, c.index, c.data))
             }
         }
     }
+
+    // Entry `c` was applied with `vote`, or not at all (null).
+    internal fun wentBy(c: Committed, vote: Bool?) {
+        if vote == null {
+            state.skipped(c.group, c.index, rowsAt(c.group))
+            return
+        }
+        if vote {
+            afterSplit(c.group, c.data)
+        }
+        state.reached(c.group, c.index, vote, c.data)
+    }
+
+    // The entry whose rows this node's database holds for range `group`.
+    internal fun rowsAt(group: Int): Int = appliedIn(local, group).ok() ?? 0
 
     // Whether a range this node holds covers keys of `def`.
     internal fun coveredHere(def: RangeDef): Bool {
@@ -2280,10 +2322,30 @@ pub shared class ClusterDatabase(
     internal fun copyFromLeader(range: Int): String {
         let bytes = callLeader(range, "dovydb.snapshot", binary.encode(SnapshotRequest(range))).ok() ?? return "no leader"
         let snap = binary.decode<SnapshotReply>(bytes).ok() ?? return "a snapshot that does not decode"
+        return installCopy(range, snap)
+    }
+
+    // Make `snap`, the answer of the leader of range `range`, this node's
+    // copy of it.
+    internal fun installCopy(range: Int, snap: SnapshotReply): String {
         if snap.error != "" {
             return snap.error
         }
         let t = local.begin(Isolation.ReadCommitted)
+        // Another copy, or entries of the log, may have come first: an
+        // older copy put in place over them would lose what they wrote.
+        let at = match lockedAt(t, range) {
+            Ok(n) -> n
+            Err(e) -> {
+                t.rollback()
+                return e.message
+            }
+        }
+        if at >= snap.index and (t.get(boundsKey(range)).ok() ?? null) != null {
+            t.rollback()
+            state.setApplied(range, at)
+            return ""
+        }
         // What this node held of the range goes first.
         // Both what the local bounds and the copied bounds cover: keys a
         // dropped copy left behind must not outlive the new one.
@@ -2344,13 +2406,18 @@ pub shared class ClusterDatabase(
     // Keep at most `keep` applied entries in each local range's log.
     internal fun compactLogs(keep: Int, keepBytes: Int) {
         // Applies are made durable lazily: sync them before any log entry
-        // they came from is dropped.
+        // they came from is dropped, and drop none applied since, or still
+        // to be applied: after a power cut the log alone holds them.
+        var rows = Map<Int, Int>()
+        for r in layout().rangesOf(id) {
+            rows[r.id] = state.appliedOf(r.id)
+        }
         let t = local.begin(Isolation.ReadCommitted)
         if t.put("Q/synced".bytes(), Bytes.empty()).ok() == null or t.commit().ok() == null {
             return
         }
         for r in layout().rangesOf(id) {
-            let a = state.appliedOf(r.id)
+            let a = rows[r.id] ?? 0
             if a > 0 {
                 service.compactKeeping(r.id, a - keep, keepBytes)
             }
@@ -2366,8 +2433,13 @@ pub shared class ClusterDatabase(
         service.drop(req.range, erase = true)
         held.forget(req.range)
         let t = local.begin(Isolation.ReadCommitted)
+        _ = lockedAt(t, req.range)
         let raw = t.get(boundsKey(req.range)).ok() ?? null
-        let def = readRange(raw ?? return Ok(Bytes.empty()))
+        if raw == null {
+            t.rollback()
+            return Ok(Bytes.empty())
+        }
+        let def = readRange(raw)
         if def != null {
             for span in rangeSpans(def) {
                 for (k, _) in t.scan(span.0, span.1).ok() ?? [] {
@@ -2377,6 +2449,9 @@ pub shared class ClusterDatabase(
         }
         _ = t.delete(appliedKey(req.range))
         _ = t.commit()
+        // Once more: a look at it before the commit found it still here.
+        held.forget(req.range)
+        state.setApplied(req.range, 0)
         return Ok(Bytes.empty())
     }
 
@@ -2710,10 +2785,14 @@ internal fun baseOf(t: Transaction, range: Int): Result<Int, DbError> {
 // the range's state.
 internal fun holdsBounds(db: Database, range: Int): Bool {
     let t = db.begin(Isolation.ReadCommitted)
-    let raw = t.get(boundsKey(range))
+    let here = heldIn(t, range)
     t.rollback()
-    return (raw.ok() ?? null) != null
+    return here
 }
+
+// The same as `t` sees it. A range can leave this node while a read of it
+// is served: its rows are gone then, which must not read as "no rows".
+internal fun heldIn(t: Transaction, range: Int): Bool = (t.get(boundsKey(range)).ok() ?? null) != null
 
 // Whether this node stores the bounds of any range: whether it ran before.
 internal fun holdsAnyBounds(db: Database): Bool {
@@ -2920,7 +2999,10 @@ internal fun applyEntryIn(t: Transaction, range: Int, index: Int, data: Bytes, a
     // A range dropped from this node: entries its group still delivered
     // must not leave intents behind for a later copy to keep, and their
     // outcome is unknown here (null), never a vote.
-    if t.get(boundsKey(range))? == null {
+    // Nor is an entry a copy of the range already holds applied again: the
+    // rows would go back to it. The lock, taken first, keeps a copy or a
+    // drop from coming between.
+    if index <= lockedAt(t, range)? or t.get(boundsKey(range))? == null {
         return Ok(null)
     }
     // Versions go on from the range this one was split from.
@@ -2930,6 +3012,15 @@ internal fun applyEntryIn(t: Transaction, range: Int, index: Int, data: Bytes, a
     putFixed8(mark, index)
     t.put(appliedKey(range), mark.toBytes())?
     return Ok(vote)
+}
+
+// The entry whose rows of `range` the database holds, which no one else
+// changes until `t` ends: entries applied and copies put in place each take
+// this lock, so the rows never go back to an older entry.
+internal fun lockedAt(t: Transaction, range: Int): Result<Int, DbError> {
+    _ = t.lockRow("", appliedKey(range), RowLock.Update)?
+    let raw = t.get(appliedKey(range))? ?? return Ok(0)
+    return Ok(if raw.count == 8 { fixed8At(raw, 0) } else { 0 })
 }
 
 internal fun must(r: Result<Unit, DbError>) {

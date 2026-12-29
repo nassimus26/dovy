@@ -1,0 +1,147 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Copies of a range between nodes, against the entries of its log.
+
+import cluster.consensus.{RaftConfig, RaftPeer}
+import dovydb.*
+
+internal fun write(db: ClusterDatabase, key: String, value: String) {
+    _ = db.transact<Unit> { t ->
+        t.put(ck(key), ck(value))
+        Ok(Unit)
+    }.must()
+}
+
+internal fun kept(db: ClusterDatabase, key: String): String = db.localValue(ck(key))?.decodeUtf8() ?? "-"
+
+test "a copy that arrives after a newer one, or after newer entries, changes nothing" {
+    let r = ring("late-copy", factor = 3)
+    let leader = r.dbs.find({ it.leads(1) }) ?? fail("no leader")
+    let other = r.dbs.find({ not it.leads(1) }) ?? fail("no follower")
+    write(leader, "a", "1")
+    assert soon { kept(other, "a") == "1" }
+    // A copy fetched now, whose node is slow to put it in place.
+    let t = leader.local.begin(Isolation.RepeatableRead)
+    let late = leader.snapshotIn(t, 1).must()
+    t.rollback()
+    write(leader, "b", "2")
+    assert soon { kept(other, "b") == "2" }
+    let at = other.applied(1)
+    assert late.index < at
+    assert other.installCopy(1, late) == ""
+    assert kept(other, "b") == "2"
+    assert other.applied(1) == at
+    // Every write is there when that node leads.
+    write(leader, "c", "3")
+    assert soon { kept(other, "c") == "3" }
+    leader.service.transferLeader(1, other.id)
+    assert soon { other.leads(1) }
+    for (k, v) in [("a", "1"), ("b", "2"), ("c", "3")] {
+        assert soon { cv(other, k) == v }
+    }
+    stop(r)
+}
+
+test "a node that stops before a copy it needs is in place fetches it when it starts again" {
+    let r = ring("cut-copy", factor = 3)
+    let leader = r.dbs.find({ it.leads(1) }) ?? fail("no leader")
+    var at = 0
+    for i in 0..2 {
+        if not r.dbs[i].leads(1) {
+            at = i
+        }
+    }
+    let node = r.dbs[at]
+    write(leader, "a", "1")
+    assert soon { kept(node, "a") == "1" }
+    let before = node.applied(1)
+    write(leader, "b", "2")
+    write(leader, "c", "3")
+    assert soon { kept(node, "c") == "3" }
+    let after = node.applied(1)
+    // The log's start is past "b" and "c", as a snapshot of the leader
+    // leaves it, and the rows are from before them, as when the node
+    // stopped before it had copied them.
+    node.service.compact(1, after)
+    assert soon { node.service.status(1)?.applied ?? 0 >= after }
+    let dir = r.dirs[at]
+    node.close()
+    let db = Database.open(dir).must()
+    let t = db.begin(Isolation.ReadCommitted)
+    t.delete(dataKey(ck("b"))).must()
+    t.delete(dataKey(ck("c"))).must()
+    let mark = ByteBuffer()
+    putFixed8(mark, before)
+    t.put(appliedKey(1), mark.toBytes()).must()
+    t.commit().must()
+    db.close()
+    var peers = List<RaftPeer>()
+    for i in 0..2 {
+        peers.add(RaftPeer(i + 1, r.nodes[i].node))
+    }
+    let again = ClusterDatabase.start(dir, r.nodes[at], at + 1, peers, leader.layout(), config = RaftConfig(seed = at + 1)).must()
+    write(leader, "d", "4")
+    assert soon { kept(again, "d") == "4" }
+    assert kept(again, "b") == "2"
+    assert kept(again, "c") == "3"
+    again.close()
+    for i in 0..2 {
+        if i != at {
+            r.dbs[i].close()
+        }
+        r.nodes[i].close()
+    }
+}
+
+test "a leader that a range leaves during a read does not answer that its keys are gone" {
+    let r = ring("left", factor = 3)
+    let leader = r.dbs.find({ it.leads(1) }) ?? fail("no leader")
+    let db = r.dbs.find({ not it.leads(1) }) ?? fail("no follower")
+    write(db, "a", "1")
+    let t = db.begin()
+    assert (t.get(ck("a")).must())?.decodeUtf8() == "1"
+    // The range moves away once the leader has let the next read in.
+    let l = leader.local.begin(Isolation.ReadCommitted)
+    l.delete(dataKey(ck("a"))).must()
+    l.delete(boundsKey(1)).must()
+    l.commit().must()
+    let away = Channel<Bool>(capacity = 1)
+    let scope = TaskScope()
+    scope.spawn {
+        sleep(200ms)
+        leader.service.transferLeader(1, db.id)
+        away.send(true)
+    }
+    // Appends to the list under the key, as it reads it now.
+    let done = match t.get(ck("a")) {
+        Ok(v) -> {
+            let list = v?.decodeUtf8()
+            t.put(ck("a"), ck(if list == null { "2" } else { "$list,2" }))
+            _ = away.receive()
+            assert soon { db.leads(1) }
+            t.commit().ok() != null
+        }
+        Err(_) -> false
+    }
+    scope.close()
+    assert soon { cv(db, "a") == (if done { "1,2" } else { "1" }) }
+    stop(r)
+}
+
+test "a key that changed since a transaction read it is a conflict when it reads it again" {
+    let r = ring("reread")
+    let db = r.dbs[0]
+    write(db, "a", "1")
+    let t = db.begin()
+    assert (t.get(ck("a")).must())?.decodeUtf8() == "1"
+    write(r.dbs[1], "a", "2")
+    match t.get(ck("a")) {
+        Ok(_) -> fail("read twice, two values")
+        Err(e) -> {
+            assert e.kind == DbErrorKind.Conflict
+        }
+    }
+    t.rollback()
+    stop(r)
+}

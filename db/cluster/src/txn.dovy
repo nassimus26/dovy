@@ -56,9 +56,14 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) : 
         if reply.error != "" {
             return Err(DbError(DbErrorKind.Io, reply.error))
         }
-        if not reads.containsKey(k) {
+        let before = reads[k]
+        if before == null {
             reads[k] = ReadMark(key, reply.version)
             note(k)
+        } else if before.version != reply.version {
+            // Changed since this transaction read it: the commit checks the
+            // first version only, so what follows from this one is refused.
+            return Err(conflict())
         }
         expiries[k] = reply.expires
         return Ok(if reply.present { reply.value } else { null })
