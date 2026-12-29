@@ -7010,8 +7010,8 @@ unsafe fn stands_at(p: *mut Fiber) -> Option<crate::stacks_windows::Registers> {
         if w.is_null() || (&raw const (*w).current).read_volatile() != p {
             return None;
         }
-        let at = (*w).idle_sp.load(Ordering::Acquire) as *const Registers;
-        (!at.is_null()).then(|| at.read_volatile())
+        let at = (*w).idle_sp.load(Ordering::Acquire);
+        if at == 0 { None } else { Registers::kept(at) }
     }
 }
 

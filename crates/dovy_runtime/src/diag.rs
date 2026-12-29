@@ -556,7 +556,7 @@ mod os {
                         unsafe { fcntl(c, 2, 1 as c_int) };
                         no_sigpipe(c);
                         fds[i + 2] = PollFd { fd: c, events: POLLIN, revents: 0 };
-                        lines[i] = Line::new();
+                        lines[i] = Line::opened();
                     }
                     _ => {
                         if c >= 0 {
@@ -578,7 +578,7 @@ mod os {
                     fds[i + 2].revents = 0;
                 }
                 if next == Next::Left {
-                    crate::sampler::left();
+                    lines[i].left();
                 }
             }
         }
@@ -708,6 +708,12 @@ mod os {
 mod line {
     use super::Text;
     use super::os::{Client, receive, send};
+    use core::sync::atomic::{AtomicU64, Ordering};
+
+    /// The number of the last connection, and of the one that started the
+    /// recording that runs; 0 when that one is another process's now.
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    static RECORDS: AtomicU64 = AtomicU64::new(0);
 
     /// What becomes of a tool's connection.
     #[derive(PartialEq)]
@@ -724,11 +730,28 @@ mod line {
     pub struct Line {
         bytes: [u8; 256],
         len: usize,
+        /// The connection's number.
+        number: u64,
     }
 
     impl Line {
+        /// Of no connection.
         pub const fn new() -> Line {
-            Line { bytes: [0; 256], len: 0 }
+            Line { bytes: [0; 256], len: 0, number: 0 }
+        }
+
+        /// Of a new connection.
+        pub fn opened() -> Line {
+            Line { number: LAST.fetch_add(1, Ordering::Relaxed) + 1, ..Line::new() }
+        }
+
+        /// The tool left: the recording that it started, if any, ends, and
+        /// not one of another tool.
+        pub fn left(&self) {
+            let by = RECORDS.load(Ordering::Relaxed);
+            if by == 0 || by == self.number {
+                crate::sampler::left();
+            }
         }
 
         /// Read what came and answer each whole line.
@@ -745,11 +768,15 @@ mod line {
                     if crate::heap::answer(tool, &mut out) {
                         // The copy of the process answers, and has the
                         // connection.
+                        let _ = RECORDS.compare_exchange(self.number, 0, Ordering::Relaxed, Ordering::Relaxed);
                         return Next::HandedOn;
                     }
                     #[cfg(windows)]
                     crate::heap::answer(&mut out);
                 } else {
+                    if self.bytes[..end].windows(6).any(|w| w == b" start") {
+                        RECORDS.store(self.number, Ordering::Relaxed);
+                    }
                     crate::sampler::request(&self.bytes[..end], &mut out);
                 }
                 if !send_answer(tool, &out) {

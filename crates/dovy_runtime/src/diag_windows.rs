@@ -383,7 +383,7 @@ extern "system" fn serve(_: *mut c_void) -> u32 {
                 match (0..CLIENTS).find(|i| fds[i + 1].fd == NONE) {
                     Some(i) => {
                         fds[i + 1] = PollFd { fd: c, events: POLLIN, revents: 0 };
-                        lines[i] = Line::new();
+                        lines[i] = Line::opened();
                     }
                     // SAFETY: as above.
                     None => {
@@ -401,7 +401,7 @@ extern "system" fn serve(_: *mut c_void) -> u32 {
                 unsafe { closesocket(fds[i + 1].fd) };
                 fds[i + 1].fd = NONE;
                 fds[i + 1].revents = 0;
-                crate::sampler::left();
+                lines[i].left();
             }
         }
     }

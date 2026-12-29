@@ -25,6 +25,7 @@ unsafe extern "system" {
     fn CloseHandle(h: Handle) -> i32;
     fn GetModuleHandleA(name: *const c_char) -> Handle;
     fn GetProcAddress(module: Handle, name: *const c_char) -> *mut c_void;
+    #[cfg(target_arch = "x86_64")]
     fn RtlLookupFunctionEntry(pc: u64, base: *mut u64, history: *mut c_void) -> *mut u32;
     fn RtlVirtualUnwind(
         kind: u32,
@@ -140,6 +141,14 @@ impl Registers {
         }
         r.high = word(22);
         Some(r)
+    }
+
+    /// Those that a carrier with nothing to do keeps at `at`, on the stack it
+    /// waits on. None when they are not there any more.
+    pub fn kept(at: usize) -> Option<Registers> {
+        let mut r = Registers::new();
+        // SAFETY: `r` is as long as said, and any words are its fields.
+        unsafe { crate::diag::copy_from(at, (&raw mut r).cast(), core::mem::size_of::<Registers>()) }.then_some(r)
     }
 
     /// Whether the stack pointer is in a stack that ends at `high`.
@@ -293,6 +302,67 @@ pub(crate) fn copied_frames(r: &Registers, n: usize, out: &mut [usize; DEPTH], f
     k
 }
 
+/// How many bytes above its stack pointer the frame of the function with the
+/// unwind information at `info` has, its return address included: what the
+/// unwinder reads is among them. A frame may be larger than all that was
+/// copied of a stack.
+///
+/// # Safety
+/// `info` is `UNWIND_INFO` of the image at `base`.
+#[cfg(target_arch = "x86_64")]
+unsafe fn frame_bytes(base: usize, mut info: usize) -> usize {
+    let mut bytes = 8;
+    loop {
+        // SAFETY: guaranteed by the caller: the first byte has the flags in
+        // its high part, the third counts the codes of two bytes that follow
+        // the fourth. A code's second byte is the step (low) and what it says.
+        unsafe {
+            let byte = |i: usize| (info as *const u8).add(i).read();
+            let half = |i: usize| (info as *const u16).add(i).read_unaligned() as usize;
+            let count = usize::from(byte(2));
+            let mut i = 0;
+            while i < count {
+                let step = byte(4 + i * 2 + 1);
+                let says = usize::from(step >> 4);
+                let (more, codes) = match step & 15 {
+                    0 => (8, 1),
+                    1 if says == 0 => (half(2 + i + 1) * 8, 2),
+                    1 => (half(2 + i + 1) | half(2 + i + 2) << 16, 3),
+                    2 => (says * 8 + 8, 1),
+                    4 | 8 => (0, 2),
+                    5 | 9 => (0, 3),
+                    10 => (48, 1),
+                    _ => (0, 1),
+                };
+                bytes += more;
+                i += codes;
+            }
+            // UNW_FLAG_CHAININFO: more steps in the information of another
+            // entry, whose third word says where that is.
+            if byte(0) >> 3 & 4 == 0 {
+                return bytes;
+            }
+            info = base + ((info + 4 + count.next_multiple_of(2) * 2 + 8) as *const u32).read() as usize;
+        }
+    }
+}
+
+/// The unwind information of the function at `pc`, and the image it is in;
+/// null without any.
+#[cfg(target_arch = "x86_64")]
+fn tables(pc: usize) -> (*mut u32, u64) {
+    let mut base = 0u64;
+    // SAFETY: a lookup in the loaded images' tables.
+    let entry = unsafe { RtlLookupFunctionEntry(pc as u64, &mut base, null_mut()) };
+    (entry, base)
+}
+
+/// On Arm all code keeps a chain of frame records, which needs no tables.
+#[cfg(target_arch = "aarch64")]
+fn tables(_: usize) -> (*mut u32, u64) {
+    (null_mut(), 0)
+}
+
 /// Call `f` with each return address in Dovy code on the stack from `r.sp` to
 /// `end`, whose words are at `at`, innermost first, and where it was: 16
 /// bytes below its caller's stack pointer, as a frame record is. `f` says
@@ -318,18 +388,19 @@ pub(crate) unsafe fn unwind(r: &Registers, end: usize, at: usize, f: &mut dyn Fn
     let inside = |a: usize, bytes: usize| a >= at && a.is_multiple_of(8) && a <= top && top - a >= bytes;
     for step in 0..STEPS {
         let (pc, sp, fp) = (ctx.get(PC), ctx.get(SP), ctx.get(GENERAL + FP * 8));
-        let mut base = 0u64;
-        // SAFETY: a lookup in the loaded images' tables.
-        let entry = unsafe { RtlLookupFunctionEntry(pc as u64, &mut base, null_mut()) };
+        let (entry, base) = tables(pc);
         if entry.is_null() {
             // A Dovy function without unwind information keeps a frame record
             // at its frame pointer. Other code without any calls nothing, and
             // is only found where the stack was interrupted.
-            let (sp, ret) = if crate::trace::is_dovy(pc + usize::from(step == 0)) && inside(fp, 16) && fp >= sp {
+            let chained = cfg!(target_arch = "aarch64") || crate::trace::is_dovy(pc + usize::from(step == 0));
+            let (sp, ret) = if chained && inside(fp, 16) && fp >= sp {
                 // SAFETY: two words of the copy.
                 let (up, ret) = unsafe { ((fp as *const usize).read(), (fp as *const usize).add(1).read()) };
                 ctx.set(GENERAL + FP * 8, moved(up));
-                (fp + 16, ret)
+                // The system's code on Arm signs what it saves, above the
+                // bits of an address.
+                (fp + 16, if cfg!(target_arch = "aarch64") { ret & ((1 << 47) - 1) } else { ret })
             } else if step == 0 && inside(sp, 8) {
                 // SAFETY: a word of the copy.
                 #[cfg(target_arch = "x86_64")]
@@ -343,29 +414,26 @@ pub(crate) unsafe fn unwind(r: &Registers, end: usize, at: usize, f: &mut dyn Fn
             ctx.set(SP, sp);
             ctx.set(PC, ret);
         } else {
-            // Where the function keeps its stack pointer in another register,
-            // that one is looked at first: the unwinder believes it.
+            // Its frame must be in the copy, from its stack pointer or, past
+            // its prologue, from the register that keeps where it was: the
+            // unwinder believes both.
             #[cfg(target_arch = "x86_64")]
             {
-                // SAFETY: the entry's third word is where its unwind
-                // information is: its second byte is the length of the prologue,
-                // which sets the register, and its fourth names it.
-                let (prologue, register) = unsafe {
-                    let info = (base as usize + entry.add(2).read() as usize) as *const u8;
-                    (info.add(1).read(), info.add(3).read() & 15)
+                // SAFETY: the entry's first word is where the function starts
+                // and its third where its unwind information is, whose second
+                // byte is the length of the prologue and whose fourth names
+                // the register, and says how far above the frame it points.
+                let (start, bytes, prologue, register) = unsafe {
+                    let info = base as usize + entry.add(2).read() as usize;
+                    let byte = |i: usize| (info as *const u8).add(i).read();
+                    (base as usize + entry.read() as usize, frame_bytes(base as usize, info), byte(1), byte(3))
                 };
-                // SAFETY: its first word is where the function starts.
-                let start = base as usize + unsafe { entry.read() } as usize;
-                if register != 0
-                    && pc >= start + usize::from(prologue)
-                    && !inside(ctx.get(GENERAL + register as usize * 8), 8)
-                {
+                let set = register & 15 != 0 && pc >= start + usize::from(prologue);
+                let kept =
+                    ctx.get(GENERAL + usize::from(register & 15) * 8).wrapping_sub(usize::from(register >> 4) * 16);
+                if !inside(if set { kept } else { sp }, bytes) {
                     return;
                 }
-            }
-            #[cfg(target_arch = "aarch64")]
-            if fp != 0 && !inside(fp, 0) && step != 0 {
-                return;
             }
             let (mut data, mut establisher) = (null_mut(), 0u64);
             // SAFETY: `entry` is that of the function at `pc`, whose registers

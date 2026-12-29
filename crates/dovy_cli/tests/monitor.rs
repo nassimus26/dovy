@@ -158,6 +158,19 @@ fn a_running_program_is_watched_and_profiled() {
     assert!(first.iter().any(|l| l.ends_with(" hot")), "`hot` is not among the first two: {text}");
     assert!(first.iter().any(|l| l.ends_with(" Box.slow")), "`Box.slow` is not among the first two: {text}");
     ok(&["profile", "show", recording], &["hot"]);
+    // Another tool that looks and leaves does not end the recording.
+    let both = tmp.join("both.dovyrec");
+    let mut cpu = dovy();
+    cpu.env("DOVY_MONITOR", &tool).args(["profile", "cpu", &pid, "--for", "1s", "-o"]).arg(&both);
+    let cpu = cpu.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    for _ in 0..3 {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        ok(&["monitor", &pid, "--stacks"], &["main ("]);
+    }
+    let out = cpu.wait_with_output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    let ran = text.lines().find(|l| l.contains(" samples in ")).unwrap_or_else(|| panic!("{text}"));
+    assert!(ran.ends_with(" s") && !ran.ends_with(" ms"), "the recording ended with another tool: {text}");
     // The source with the share of each line: the loop of `hot` has most.
     let text = ok(&["profile", "annotate", recording, "watched.dovy"], &["watched.dovy\n", "own   total", "..."]);
     let hot = PROGRAM.lines().position(|l| l.contains("1103515245")).unwrap() + 1;
