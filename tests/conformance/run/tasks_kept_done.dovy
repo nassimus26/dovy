@@ -1,0 +1,30 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Many tasks that are done and still kept for their results (chapter 11.3):
+// a task's stack is given back when the task ends, not when the program lets
+// go of it. In a page 20,000 stacks would not fit in the memory (23.5).
+
+shared class Tally(var total: Int = 0) {
+    pub fun add(n: Int) {
+        total += n
+    }
+
+    pub get sum: Int = total
+}
+
+fun main() {
+    let tally = Tally()
+    var tasks: List<Task<Int>> = []
+    for i in 0..<20000 {
+        tasks.add(async {
+            tally.add(1)
+            i % 7
+        })
+    }
+    var sum = 0
+    for t in tasks {
+        sum += await t
+    }
+    print("${tasks.count} tasks, ${tally.sum} ran, sum $sum")
+}

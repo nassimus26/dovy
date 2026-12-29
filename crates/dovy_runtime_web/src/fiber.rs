@@ -304,6 +304,10 @@ const SETTLE_NANOS: u64 = 10_000_000_000;
 
 /// How long a fiber runs while others wait.
 const TURN: u64 = 2_000_000;
+/// And one that holds a lock, about the time of a frame: every task that
+/// starts meanwhile and wants the lock waits with a stack of its own, and
+/// thousands may.
+const LOCKED_TURN: u64 = 8 * TURN;
 
 fn others_wait() {
     // SAFETY: one thread.
@@ -366,7 +370,7 @@ pub extern "C" fn dovy_rt_preempt_poll() {
         if !POLLS.is_multiple_of(1024) || HELD > 0 || CURRENT.is_null() {
             return;
         }
-        if !host::can_park() || host::now() < SINCE + TURN {
+        if !host::can_park() || host::now() < SINCE + if (*CURRENT).locks > 0 { LOCKED_TURN } else { TURN } {
             return;
         }
         // While a task runs the page waits as well: its events may call the
@@ -694,6 +698,10 @@ pub extern "C" fn dovy_web_run(f: *mut Fiber) {
             entry((*f).arg);
         }
         finish(f);
+        // Its stack is over with this call, and nothing takes it before: the
+        // program may keep the task much longer, for its result.
+        #[cfg(target_arch = "wasm32")]
+        put_back(core::mem::take(&mut (*f).stack));
     }
 }
 
