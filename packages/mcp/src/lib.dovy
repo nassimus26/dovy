@@ -1,0 +1,334 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The methods of a service as tools for AI agents, over the Model Context
+// Protocol (chapter 24.5).
+//
+//     shared class Stock() {
+//         @Tool("Units of an item in stock", readOnly = true)
+//         pub fun units(@About("The item's name") item: String): Int = ...
+//     }
+//
+//     let agents = McpServer("shop").offer(Stock())
+//     Server(port = 8080).serve(agents)          // at /mcp
+//     agents.serveStdio()                        // or started by the agent
+//
+// It speaks the revision 2026-07-28, where each request stands alone, and
+// the two before it, which begin with `initialize`. No session is kept for
+// either. Tools only: the protocol's prompts and resources are not offered.
+
+import http.{Request, Response, Router}
+import json
+import json.{JsonValue, JsonMember}
+import log
+
+const LATEST: String = "2026-07-28"
+const EARLIER: List<String> = ["2025-11-25", "2025-06-18"]
+const META: String = "io.modelcontextprotocol/"
+
+const PARSE: Int = -32700
+const INVALID_REQUEST: Int = -32600
+const NO_METHOD: Int = -32601
+const INVALID_PARAMS: Int = -32602
+const HEADER_MISMATCH: Int = -32020
+const UNSUPPORTED_VERSION: Int = -32022
+
+// A server of tools: what agents see of it, and the tools of the services
+// it offers.
+pub value McpServer(
+    pub name: String,
+    pub version: String = "1.0.0",
+    // How to use the tools together, for the agent.
+    pub instructions: String = "",
+    // Where `router()` answers.
+    pub path: String = "/mcp",
+    // The web pages that may call it, as `https://app.example.com`: none
+    // unless given. An agent that is not a page names no origin.
+    pub origins: List<String> = [],
+    internal tools: List<Offered> = [],
+) {
+    // This server and the `pub` methods of `service` marked `@Tool`. It
+    // stops the program when there are none, or a name is taken. The log
+    // says which are offered: one that another annotation wraps, such as
+    // `@Auth` or `@Transactional`, needs a compiler later than 0.5.4.
+    pub fun offer<T>(service: T): McpServer {
+        var all = tools
+        let more = offeredBy(service)
+        if more.isEmpty {
+            fail("`${T.name}` has no tool: mark a `pub` method with `@Tool`")
+        }
+        for t in more {
+            if not isToolName(t.name) {
+                fail(
+                    "`${t.name}` is not a tool's name: letters, digits, `_`, `-` and `.`, at most 128",
+                )
+            }
+            if all.any({ it.name == t.name }) {
+                fail("two tools are named `${t.name}`: give one another name, `@Tool(..., name = \"...\")`")
+            }
+            all.add(t)
+        }
+        log.logger("mcp").info("tools offered", [log.field("service", T.name), log.field("tools", more.map({ it.name }).join(", "))])
+        return self.copy(tools = all)
+    }
+
+    // The names of the tools offered, in order.
+    pub get toolNames: List<String> = tools.map { it.name }
+
+    // Its one route, `POST` on `path`. Behind `Security`, give it a rule:
+    // `Routes().with(agents, Rule.signedIn())`.
+    pub fun router(): Router {
+        let me = self
+        return Router().post(path, { request -> me.answer(request) })
+    }
+
+    // The response to one request over HTTP.
+    pub fun answer(request: Request): Response {
+        let origin = request.header("Origin")
+        if origin != null and not origins.contains(origin) {
+            return Response.text("pages of $origin may not call this server", 403)
+        }
+        let text = request.body.decodeUtf8() ?? return refused(JsonValue.Null, PARSE, "the body is not UTF-8")
+        let message = match json.parse(text) {
+            Ok(m)  -> m
+            Err(e) -> return refused(JsonValue.Null, PARSE, "the body is not JSON: ${e.message}")
+        }
+        let version = request.header("MCP-Protocol-Version")
+        let modern = metaOf(message, "protocolVersion") != null or (version != null and not EARLIER.contains(version))
+        if modern {
+            let wrong = mismatch(request, message)
+            if wrong != "" {
+                return refused(message.get("id") ?? JsonValue.Null, HEADER_MISMATCH, "Header mismatch: $wrong")
+            }
+        }
+        let reply = answerTo(message, modern) ?? return Response(202)
+        return Response.jsonText(json.encode(reply.message), reply.status)
+    }
+
+    // Answer the program that started this one, on the standard input and
+    // output, one message a line and one call at a time, until it closes
+    // the input. Nothing else may be printed meanwhile: write to the log.
+    pub fun serveStdio() {
+        while true {
+            let line = readLine() ?? return
+            if line.trim() == "" {
+                continue
+            }
+            let reply = match json.parse(line) {
+                Ok(m)  -> answerTo(m, metaOf(m, "protocolVersion") != null) ?? continue
+                Err(e) -> failure(JsonValue.Null, PARSE, "the line is not JSON: ${e.message}", 400)
+            }
+            print(json.encode(reply.message))
+        }
+    }
+
+    // The reply to one message, null for a notification.
+    fun answerTo(message: JsonValue, modern: Bool): Reply? {
+        let method = textOf(message.get("method"))
+        let id = message.get("id")
+        if method == null or textOf(message.get("jsonrpc")) != "2.0" {
+            return failure(id ?? JsonValue.Null, INVALID_REQUEST, "not a JSON-RPC 2.0 request", 400)
+        }
+        if id == null {
+            return null
+        }
+        let isId = match id {
+            JsonValue.Str(_)     -> true
+            JsonValue.Integer(_) -> true
+            _                    -> false
+        }
+        if not isId {
+            return failure(JsonValue.Null, INVALID_REQUEST, "the `id` is a text or a whole number", 400)
+        }
+        let params = message.get("params") ?? JsonValue.Object([])
+        return if modern then current(id, method, params, message) else earlier(id, method, params)
+    }
+
+    // The revision 2026-07-28: each request says its version.
+    fun current(id: JsonValue, method: String, params: JsonValue, message: JsonValue): Reply {
+        let version = textOf(metaOf(message, "protocolVersion"))
+        if version == null or metaOf(message, "clientCapabilities") == null {
+            return failure(id, INVALID_PARAMS, "`_meta` lacks `${META}protocolVersion` or `${META}clientCapabilities`", 400)
+        }
+        if version != LATEST {
+            let data = JsonValue.Object([
+                JsonMember("supported", versions()),
+                JsonMember("requested", JsonValue.Str(version)),
+            ])
+            return failure(id, UNSUPPORTED_VERSION, "Unsupported protocol version", 400, data)
+        }
+        // How long a client may keep what the program cannot change while it
+        // runs; by itself, since who may read it is up to the route.
+        let kept = [JsonMember("ttlMs", JsonValue.Integer(300_000)), JsonMember("cacheScope", JsonValue.Str("private"))]
+        return match method {
+            "server/discover" -> complete(id, joined(identity("supportedVersions", versions()), kept))
+            "tools/list"      -> if params.get("cursor") == null then complete(id, joined([JsonMember("tools", listed(true))], kept)) else failure(id, INVALID_PARAMS, "the list has one page", 200)
+            "tools/call"      -> match call(params, true) {
+                Ok(result) -> complete(id, result)
+                Err(wrong) -> failure(id, INVALID_PARAMS, wrong, 200)
+            }
+            _                 -> failure(id, NO_METHOD, "Method not found: $method", 404)
+        }
+    }
+
+    // The revisions that begin with `initialize`. The version agreed there
+    // changes nothing in what follows, so it is not kept.
+    fun earlier(id: JsonValue, method: String, params: JsonValue): Reply = match method {
+        "initialize" -> {
+            let asked = textOf(params.get("protocolVersion")) ?? ""
+            let agreed = if EARLIER.contains(asked) then asked else EARLIER[0]
+            var members = identity("protocolVersion", JsonValue.Str(agreed))
+            members.add(JsonMember("serverInfo", serverInfo()))
+            success(id, members)
+        }
+        "ping"       -> success(id, [])
+        "tools/list" -> if params.get("cursor") == null then success(id, [JsonMember("tools", listed(false))]) else failure(id, INVALID_PARAMS, "the list has one page", 200)
+        "tools/call" -> match call(params, false) {
+            Ok(result) -> success(id, result)
+            Err(wrong) -> failure(id, INVALID_PARAMS, wrong, 200)
+        }
+        _            -> failure(id, NO_METHOD, "Method not found: $method", 200)
+    }
+
+    fun identity(first: String, versions: JsonValue): List<JsonMember> {
+        var out = [
+            JsonMember(first, versions),
+            JsonMember("capabilities", JsonValue.Object([JsonMember("tools", JsonValue.Object([]))])),
+        ]
+        if instructions != "" {
+            out.add(JsonMember("instructions", JsonValue.Str(instructions)))
+        }
+        return out
+    }
+
+    fun serverInfo(): JsonValue = JsonValue.Object([JsonMember("name", JsonValue.Str(name)), JsonMember("version", JsonValue.Str(version))])
+
+    fun complete(id: JsonValue, members: List<JsonMember>): Reply {
+        var out = [JsonMember("resultType", JsonValue.Str("complete"))]
+        out.addAll(members)
+        out.add(JsonMember("_meta", JsonValue.Object([JsonMember("${META}serverInfo", serverInfo())])))
+        return success(id, out)
+    }
+
+    // The tools as agents read them. Before 2026-07-28 a result with a
+    // schema was an object, so the others are given as text alone.
+    fun listed(modern: Bool): JsonValue = JsonValue.Array(tools.map { t ->
+        var out = [
+            JsonMember("name", JsonValue.Str(t.name)),
+            JsonMember("description", JsonValue.Str(t.description)),
+            JsonMember("inputSchema", t.input),
+        ]
+        let output = t.output
+        if output != null and (modern or isObject(output)) {
+            out.add(JsonMember("outputSchema", output))
+        }
+        out.add(JsonMember("annotations", JsonValue.Object([
+            JsonMember("readOnlyHint", JsonValue.Bool(t.readOnly)),
+            JsonMember("destructiveHint", JsonValue.Bool(t.destructive and not t.readOnly)),
+            JsonMember("idempotentHint", JsonValue.Bool(t.idempotent or t.readOnly)),
+        ])))
+        JsonValue.Object(out)
+    })
+
+    // What the tool named in `params` gave, or why it was not called.
+    fun call(params: JsonValue, modern: Bool): Result<List<JsonMember>, String> {
+        let asked = textOf(params.get("name")) ?? return Err("`params.name` is missing")
+        let tool = tools.find({ it.name == asked }) ?? return Err("Unknown tool: $asked")
+        let run = tool.call
+        let answer = run(params.get("arguments") ?? JsonValue.Object([]))
+        let block = JsonValue.Object([JsonMember("type", JsonValue.Str("text")), JsonMember("text", JsonValue.Str(answer.text))])
+        var out = [JsonMember("content", JsonValue.Array([block]))]
+        let output = tool.output
+        let result = answer.result
+        if result != null and output != null and (modern or isObject(output)) {
+            out.add(JsonMember("structuredContent", result))
+        }
+        out.add(JsonMember("isError", JsonValue.Bool(answer.failed)))
+        return Ok(out)
+    }
+}
+
+value Reply(message: JsonValue, status: Int)
+
+fun success(id: JsonValue, members: List<JsonMember>): Reply = Reply(
+    JsonValue.Object([JsonMember("jsonrpc", JsonValue.Str("2.0")), JsonMember("id", id), JsonMember("result", JsonValue.Object(members))]),
+    200,
+)
+
+// An error of the protocol. One with no `id` it could read has none.
+fun failure(id: JsonValue, code: Int, message: String, status: Int, data: JsonValue? = null): Reply {
+    var error = [JsonMember("code", JsonValue.Integer(code)), JsonMember("message", JsonValue.Str(message))]
+    if data != null {
+        error.add(JsonMember("data", data))
+    }
+    var out = [JsonMember("jsonrpc", JsonValue.Str("2.0"))]
+    if id != JsonValue.Null {
+        out.add(JsonMember("id", id))
+    }
+    out.add(JsonMember("error", JsonValue.Object(error)))
+    return Reply(JsonValue.Object(out), status)
+}
+
+fun refused(id: JsonValue, code: Int, message: String): Response = Response.jsonText(json.encode(failure(id, code, message, 400).message), 400)
+
+fun versions(): JsonValue {
+    var out = [JsonValue.Str(LATEST)]
+    for v in EARLIER {
+        out.add(JsonValue.Str(v))
+    }
+    return JsonValue.Array(out)
+}
+
+fun joined(a: List<JsonMember>, b: List<JsonMember>): List<JsonMember> {
+    var out = a
+    out.addAll(b)
+    return out
+}
+
+fun textOf(v: JsonValue?): String? = match v ?? JsonValue.Null {
+    JsonValue.Str(text) -> text
+    _                   -> null
+}
+
+fun metaOf(message: JsonValue, key: String): JsonValue? = message.get("params")?.get("_meta")?.get("$META$key")
+
+fun isObject(schema: JsonValue): Bool = textOf(schema.get("type")) == "object"
+
+lazy let TOOL_NAME = Regex(r"[A-Za-z0-9_.-]{1,128}")
+
+fun isToolName(name: String): Bool = TOOL_NAME.matches(name)
+
+// What the headers of `request` say that its body does not: what stands
+// between the agent and the server reads the headers alone.
+fun mismatch(request: Request, message: JsonValue): String {
+    let method = textOf(message.get("method")) ?? return ""
+    if message.get("id") == null {
+        return ""
+    }
+    let version = request.header("MCP-Protocol-Version") ?? return "`MCP-Protocol-Version` is missing"
+    let told = textOf(metaOf(message, "protocolVersion"))
+    if told != null and told != version {
+        return "`MCP-Protocol-Version` is `$version`, and the body says `$told`"
+    }
+    let named = request.header("Mcp-Method") ?? return "`Mcp-Method` is missing"
+    if named != method {
+        return "`Mcp-Method` is `$named`, and the body says `$method`"
+    }
+    if method == "tools/call" {
+        let tool = plain(request.header("Mcp-Name") ?? return "`Mcp-Name` is missing")
+        let asked = textOf(message.get("params")?.get("name")) ?? ""
+        if tool != asked {
+            return "`Mcp-Name` is `$tool`, and the body says `$asked`"
+        }
+    }
+    return ""
+}
+
+// A header's value, which is in Base64 when it is not plain ASCII.
+fun plain(value: String): String {
+    if not value.startsWith("=?base64?") or not value.endsWith("?=") or value.byteCount < 11 {
+        return value
+    }
+    let inside = value.replace("=?base64?", "")
+    return Bytes.fromBase64(inside.take(inside.byteCount - 2))?.decodeUtf8() ?? value
+}

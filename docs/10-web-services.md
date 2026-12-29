@@ -1012,6 +1012,50 @@ fun page(orders: List<Order>, n: Int, total: Int): Response =
 
 The body is HAL: the order's own fields, and its links in `_links`. To keep the body as it is, put `hypermedia.linkHeader(links)` in a `Link` header.
 
+## Tools for AI agents
+
+The `mcp` package (`packages/mcp`) lets AI agents call the methods of a service. Mark a method with `@Tool` and say what it does; the same method can also be a route:
+
+```kotlin dovy preview
+import http.{Server}
+import mcp.{About, McpServer, Tool, ToolError}
+import web
+
+@Controller("/items")
+shared class Stock() {
+    var units: Map<String, Int> = ["plumbus": 5]
+
+    @Get("/{item}/stock")
+    @Tool("Get the number of units of an item in stock", readOnly = true)
+    pub fun unitsOf(@About("The item's name") item: String): Int = units[item] ?? 0
+
+    @Tool("Take units of an item out of the stock")
+    pub fun reserve(item: String, @Positive count: Int): Result<Int> {
+        let left = units[item] ?? return Err(ToolError("there is no `$item`"))
+        if left < count {
+            return Err(ToolError("only $left left"))
+        }
+        units[item] = left - count
+        return Ok(left - count)
+    }
+}
+
+fun main(): Result<Unit> {
+    let stock = Stock()
+    let agents = McpServer("shop").offer(stock)
+    Server(port = 8080).serve(stock.router().include(agents.router()))?
+    return Ok(())
+}
+```
+
+`GET /items/plumbus/stock` answers a browser, and agents find both tools at `/mcp`. The names, the parameters and the result are described from the types. An agent reads the message of a `ToolError`; any other error is only "the tool failed", and the details go to your log.
+
+For an agent that starts your program itself, call `agents.serveStdio()` instead of serving, and print nothing else.
+
+To ask for a sign-in, serve `Security([bearer(tokens)]).protect(Routes().add(stock).with(agents, Rule.signedIn()))`. `@Auth` on a method that a tool calls is then checked for that caller. `@Allow` is checked on routes only, so a tool must not call a method that relies on it.
+
+With Dovy 0.5.4, a method that has both `@Tool` and an annotation such as `@Auth` or `@Transactional` is not offered. `agents.toolNames` lists the tools that are; put `@Tool` on a method that calls the other one.
+
 ## Pitfalls
 
 - **Blocking calls in handlers.** There are none to worry about: I/O parks the fiber. But CPU-heavy work in a handler holds its core; split it with `parMap` or move it to a worker pool ([Producers and consumers](21-producer-consumer.md#a-pool-of-workers)).
