@@ -1442,6 +1442,11 @@ internal fun onMemberChange(b: Broker, link: Replication, change: MemberChange, 
         }
         MemberChange.Lost(n) -> {
             let lost = streamNodeId(n) ?? return
+            // A node that restarted is a new member under the same id: the
+            // loss of its earlier self is no loss.
+            if link.on.nodes(STREAM_LABEL).any({ streamNodeId(it) == lost }) {
+                return
+            }
             link.leave(lost)
             if coordinating {
                 _ = drainNode(b, link, lost)
@@ -1558,11 +1563,14 @@ internal fun watchMembers(b: Broker, link: Replication, grace: Duration) {
     var apart: Map<Int, List<Int>> = Map()
     while true {
         sleep(500ms)
+        cluster.settlePlaces(on, STREAM_LABEL, { streamNodeId(it) })
         let coordinating = cluster.coordinates(on, STREAM_LABEL)
         for change in view.changes(on.nodes(STREAM_LABEL), __monotonicNanos(), grace.nanos) {
             onMemberChange(b, link, change, coordinating)
         }
-        link.setAbsent(view.missingNodes())
+        // (An earlier self of a node that restarted is not missed.)
+        let here = on.nodes(STREAM_LABEL).map { streamNodeId(it) ?? 0 }
+        link.setAbsent(view.missingNodes().filter { not here.contains(it) })
         // Every 5 s the coordinating node finishes what a change left
         // undone (a move that failed halfway, a lost node not drained), and
         // each leader brings its groups' voters in line with the metadata.

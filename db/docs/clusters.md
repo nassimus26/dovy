@@ -35,6 +35,8 @@ let db = ClusterDatabase.start("/var/lib/dovydb", on, 1, peers, layout)?
 
 SQL runs on a cluster unchanged: `Session(db)` takes any `Store`, and `PgServer.start(db, ...)` serves the PostgreSQL wire protocol from any node. Aggregates are folded on the range leaders where the rows are, and joins run where the rows are. A statement with one join of two tables on equal columns of one type is repartitioned: every node that holds ranges takes a share of the join values (a CRC-32C of the value's encoding, modulo the number of nodes), asks each range's leader of both tables for the rows of its share only, and joins them by hash; the node that asked gets back only the joined rows, and every span the shares read counts for the transaction's serializable check. Joins of other shapes push the key set of one side down to the other's ranges, then join by hash on the node that asked.
 
+A sequence, and so a `serial` or identity column, gives its numbers apart from the transaction that asks, as PostgreSQL does: inserts from every node never wait for each other or fail over a number, and a transaction that rolls back leaves a gap.
+
 ## Growing, shrinking and balancing
 
 | Call | What it does |
@@ -66,6 +68,7 @@ A node told about a split or a move after a client used the old layout answers `
 - **A coordinator is lost between prepare and decision.** The prepared ranges keep its intents. After `resolveAfter`, each range's leader looks up the outcome on the anchor. If the anchor has no decision yet, the leader aborts the transaction there first, so the outcome is decided exactly once.
 - **No majority answers in time.** A commit fails with `08007`: its outcome is unknown, and it may still apply. A leader cut off from the others stops answering reads when its lease ends.
 - **A replica falls behind the trimmed log.** The leader sends a snapshot marker, and the replica copies the range from it.
+- **A node freezes or is cut off, then answers again.** It comes back by itself and catches up from its log, whether it was away for a moment or lost for long enough to be drained; in that case it is given ranges again. A node you drained stays drained, and one whose id another node took meanwhile stays out.
 - **A node restarts.** It reopens its Raft logs and its engine, skips the entries it had applied, and catches up. A node that comes back under a new address joins as a new member.
 
 These cases are tested on real clusters over loopback, with partitions and crashes injected, and over the simulated network and disks of chapter 29.11 ([What is guaranteed and tested](replication.md#what-is-guaranteed-and-tested)).

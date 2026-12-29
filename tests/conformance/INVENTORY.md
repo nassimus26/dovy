@@ -305,10 +305,10 @@ with no program is a gap of the suite (chapter 25.10).
 | 28.10 I/O streams | run/io_streams.dovy, run/io_streams_socket.dovy |
 | 28.11 Performance requirements | none |
 | 29.1 Principles | none |
-| 29.2 Nodes and the cluster | run/cluster_membership.dovy, run/cluster_same_seeds.dovy |
+| 29.2 Nodes and the cluster | run/cluster_membership.dovy, run/cluster_return.dovy, run/cluster_same_seeds.dovy |
 | 29.3 What may cross machines | run/binary_format.dovy, run/binary_skip.dovy, run/binary_unknown_fields.dovy, run/binary_wire.dovy, run/written_and_read_back.dovy, errors/binary_transfer.dovy, errors/distributed.dovy, errors/remote_objects.dovy, errors/remote_tasks.dovy |
 | 29.4 Remote tasks | run/cluster_clock_drift.dovy, run/cluster_context_travel.dovy, run/cluster_fencing.dovy, run/cluster_par_map_race.dovy, run/cluster_placement.dovy, run/cluster_remote_settle.dovy, run/cluster_remote_spawn.dovy, run/cluster_remote_tasks.dovy, run/cluster_remote_traces.dovy, run/cluster_spawn_placed.dovy, run/cluster_task_state.dovy, run/sql_fencing.dovy, errors/remote_tasks.dovy |
-| 29.5 Remote objects | run/cluster_remote_objects.dovy, run/cluster_shard_moves.dovy, run/cluster_sharded.dovy, run/gate_freeze_stopped.dovy, errors/remote_objects.dovy |
+| 29.5 Remote objects | run/cluster_remote_objects.dovy, run/cluster_return.dovy, run/cluster_shard_moves.dovy, run/cluster_sharded.dovy, run/gate_freeze_stopped.dovy, errors/remote_objects.dovy |
 | 29.6 Failure | run/cluster_rebalancing.dovy |
 | 29.7 Channels across machines | run/cluster_channels.dovy |
 | 29.8 Code identity and rolling upgrades | none |
