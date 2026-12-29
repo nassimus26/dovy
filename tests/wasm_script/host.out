@@ -1,0 +1,69 @@
+deals.dovy Full 2 true true true
+top level: null | top: 70/
+onDeal: very-big true Won | deal a"b, é/
+onDeal: none | 
+lines: [x: 4, y: 2] | 
+lost: Lost(why=price, days=3) | 
+halves: Ok(4) | 
+halves: Err(7 is odd) | 
+closes: closed 1 | 
+closes: not closed: no such deal | 
+fib: 610 | 
+noted: {"n":3} | 
+squares: [1, 4, 9, 16, 25] | 
+outside: Failure index out of range
+  at at (lib/size.dovy:3)
+  at outside (deals.dovy:44) | 
+stops: Failure nothing to do
+  at stops (deals.dovy:46) | 
+hostFails: Failure `crm.broken` failed: the database is away
+  at hostFails (deals.dovy:48) | 
+waits: Limit(kind=Time) the script ran past its time limit (1s) | 
+endless: Limit(kind=Time) the script ran past its time limit (1s) | 
+greedy: Limit(kind=Memory) the script used more than its memory limit (8000000 bytes) | 
+deep: Limit(kind=Depth) the script's calls nested deeper than its limit (200) | 
+talks: Limit(kind=Output) the script printed more than its output limit (100000 bytes) | 
+fib: Failure `fib` takes 1 argument, not 0 | 
+fib: Failure argument 1 of `fib` is not a `Int` | 
+nothing: Failure the script has no function `nothing` the host can call | 
+onDeal: !there is no API `fs`
+!there is no API `time`
+!there is no API `os`
+!the call into the host was not understood
+!the call into the host was not understood
+!the call into the host was not understood
+!there is no API ``
+!`crm` has no function `nothing`
+!`crm.deal` takes 1 argument, not 0
+!`crm.deal` takes `id: String`, not `5`
+!`crm.deal` takes `id: String`, not `[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[`
+!the call into the host was not understood | 
+onDeal: !there is no API `fs`
+!there is no API `time`
+!there is no API `os`
+!the call into the host was not understood
+!the call into the host was not understood
+!the call into the host was not understood
+!there is no API ``
+!`crm` has no function `nothing`
+!`crm.deal` takes 1 argument, not 0
+!`crm.deal` takes `id: String`, not `5`
+!`crm.deal` takes `id: String`, not `[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[`
+!the call into the host was not understood | 
+lines: Failure `lines` did not give a `Map<String, Int>` | 
+lost: Failure `lost` did not give a `Stage` | 
+halves: Failure `halves` did not give a `Result<Int, String>` | 
+halves: Failure `halves` did not give a `Result<Int, String>` | 
+closes: Failure `closes` did not give a `String` | 
+closes: Failure `closes` did not give a `String` | 
+fib: Limit(kind=Output) the script printed more than its output limit (100000 bytes) | 
+fib: Failure `fib` takes 1 argument, not 0 | 
+fib: Limit(kind=Output) the script printed more than its output limit (100000 bytes) | 
+deals.wasm: error: a script built as a WebAssembly component needs `ScriptHost(wasm = scripts())`, from the package `wasm`
+deals.wasm: error: the script is built for `crm` version 2; this host serves version 3
+deals.wasm: error: the script was built for another API than this host's: build it again with the host's API file
+deals.wasm: error: the script uses the API `crm`, which this host does not have
+deals.wasm: error: package `text` is not available to this script
+deals.wasm: error: the component is not a script: `dovy build --script` makes one
+deals.wasm: error: the file is not a WebAssembly component
+loaded

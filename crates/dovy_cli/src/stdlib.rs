@@ -191,6 +191,8 @@ const FILES: &[(&str, &str, &str)] = &[
     ("script", "script/full.dovy", include_str!("../../../std/script/full.dovy")),
     ("script", "script/packages.dovy", include_str!("../../../std/script/packages.dovy")),
     ("script", "script/built.dovy", include_str!("../../../std/script/built.dovy")),
+    ("script.component", "script/engine.dovy", include_str!("../../../std/script/engine.dovy")),
+    ("script", "script/component.dovy", include_str!("../../../std/script/component.dovy")),
     ("script", "script/crossing.dovy", include_str!("../../../std/script/crossing.dovy")),
     ("script", "script/digests.dovy", include_str!("../../../std/script/digests.dovy")),
     ("script", "script/machine.dovy", include_str!("../../../std/script/machine.dovy")),

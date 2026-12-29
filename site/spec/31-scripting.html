@@ -178,7 +178,7 @@
 <tr><td>Written in</td><td>Dovy</td><td>Dovy or any language that targets components</td><td>Dovy</td></tr>
 <tr><td>Change takes effect</td><td>When the plugin is rebuilt and loaded again</td><td>When the component is rebuilt and loaded again</td><td>When the file is saved</td></tr>
 <tr><td>Sandboxed</td><td>No: the host's process and permissions</td><td>Yes</td><td>Yes</td></tr>
-<tr><td>Speed</td><td>Native</td><td>Near native</td><td>Interpreted (targets in <a href="#319-performance-and-size-targets">31.9</a>)</td></tr>
+<tr><td>Speed</td><td>Native</td><td>Near native</td><td>Interpreted (targets in <a href="#319-performance-and-size-targets">31.9</a>), or built as a component (<a href="#318-faster-scripts-built-ahead-of-time">31.8</a>)</td></tr>
 <tr><td>Fits</td><td>Trusted extensions, features shipped separately</td><td>Untrusted code that must be fast</td><td>Rules, formulas, automations, user customization</td></tr>
 </table></div>
 </details>
@@ -378,14 +378,33 @@ for script in rules.all() {
 <h2 id="318-faster-scripts-built-ahead-of-time">31.8 Faster scripts built ahead of time</h2>
 <p>A script that is used a lot can be built ahead of time into a WebAssembly file, with no change to its code.</p>
 <details class="deep"><summary>Read more</summary>
-<p>A script that turns out to be hot can be built, unchanged, into a WebAssembly component with <code>dovy build --script rules/big-deals.dovy --api crm-v2.dovyi</code>.</p>
-<p>The host loads the <code>.wasm</code> file with <code>host.load</code> as it loads source, with the same API, grants and limits; the component runs at near native speed, and the source stays the reference. Hosts that accept only built scripts set <code>ScriptHost(sources = false)</code>.</p>
+<p>A script that turns out to be hot can be built, unchanged, into a WebAssembly component with <code>dovy build --script rules/big-deals.dovy --target wasm32-wasi</code>.</p>
+<p>The host loads the <code>.wasm</code> file with <code>host.load</code> as it loads source, with the same API, grants and limits; the component is compiled to machine code when it is loaded, and the source stays the reference.</p>
+<p>Hosts that accept only built scripts set <code>ScriptHost(sources = false)</code>.</p>
 <p><strong>Built so far: scripts without a compiler beside them.</strong></p>
 <p><code>dovy build --script rules/big-deals.dovy</code> checks the script against the API file of its folder's <code>script.toml</code> (or the one <code>--api FILE</code> names; with neither, against no host's API) and writes <code>rules/big-deals.built</code>, or the file <code>-o</code> names, the same file each time for the same script: the code the host's process runs (<a href="#3110-how-it-is-built">31.10</a>), with what it was checked against.</p>
 <p><code>host.load</code> and <code>host.compile</code> read it as they read source, and <code>host.build(name, source)</code> gives the same text from a program. Loading it takes under a millisecond and no <code>dovy</code> on the machine; it runs at the speed of the in-process interpreter.</p>
 <p>The host's grants and limits hold. A file built for another version of the API, for functions or types this host has otherwise, for a package it does not allow, or by another version of Dovy is refused with the reason; other APIs of the host do not matter.</p>
 <p>The file holds no source, so a call that only the script worker runs (one that starts tasks) fails and says so. <code>ScriptHost(sources = false)</code> takes built scripts only. Tests: <code>tests/conformance/run/script_built.dovy</code>, <code>crates/dovy_cli/tests/script_check.rs</code>.</p>
-<p>Left: the WebAssembly component, which waits for the <code>wasm</code> module that hosts one (<a href="23-targets-and-execution.html#hosting-webassembly-from-dovy">23.5</a>).</p>
+<p><strong>Scripts as components.</strong> The same command with <code>--target wasm32-wasi</code> writes <code>rules/big-deals.wasm</code>:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">import script.{ScriptHost, ScriptValue}
+import wasm
+
+let host = ScriptHost(api = crmScriptApi(app), sources = false, wasm = wasm.scripts())
+let rules = host.load("rules/big-deals.wasm")?
+rules.call("onDeal", [ScriptValue.text("a")])?</code></pre></div>
+<ul>
+<li><code>wasm.scripts()</code>, of the package <code>wasm</code> (<a href="23-targets-and-execution.html#hosting-webassembly-from-dovy">23.5</a>), runs the component. The engine adds about 30 MB to the program, so it is there only for the hosts that ask for it. <code>host.compiled(name, bytes)</code> loads a component that is not in a file.</li>
+<li>It is checked as the other built scripts are: another version of the API, other functions or types, or a package the host does not allow is refused with the reason, before anything runs.</li>
+<li>Each call has an instance and a memory of its own, so nothing is kept between calls. It has the whole language, tasks included, which run one at a time. A call into the host crosses as JSON.</li>
+<li>The limits hold as for the source, with two differences: <code>depth</code> is counted as stack, 2 KB for each level, so small functions go deeper than the number; and <code>tasks</code> is not counted, their memory is. A call that waits for the host past its time ends there, and not when the host answers.</li>
+<li>A component gets nothing but the host's API: no file, no network, no environment. What it asks of the host is checked against the API's types, since a component may come from anyone.</li>
+<li>Loading compiles it: 0.3 s for a script of a few functions, 0.5 MB. <code>wasm.scripts(cache = "folder")</code> keeps the machine code, and the next start loads it in 5 ms. That code runs outside the sandbox, so only the program may be able to write to the folder.</li>
+<li>Starting a call takes about 0.25 ms, where one of the in-process interpreter takes a microsecond.<details class="more"><summary>Read more</summary>
+<p>The code itself runs 2 to 4 times as fast as there: recursive calls 2 times, a list built and sorted 3.4 times, maps 2.2 times. So a component is for scripts whose calls compute for a millisecond or more, or that start tasks.</p>
+</details></li>
+</ul>
+<p>Test: <code>crates/dovy_cli/tests/wasm_script.rs</code>, which runs <code>tests/wasm_script</code> with both compilers, from source and as a component, and a component that pretends to be the script.</p>
 </details>
 <h2 id="319-performance-and-size-targets">31.9 Performance and size targets</h2>
 <p>Goals: load a script of 200 lines in less than 20 ms, and call it in less than 1 µs.</p>
@@ -407,7 +426,7 @@ for script in rules.all() {
 <p>What is left is mostly reading the declarations of the prelude, for every script again. The 20 ms are a goal of version 0.7: they need a prelude that is checked when Dovy is built and loaded as it is.</p>
 <p>A script checked before loads from the disk cache or built ahead of time (31.8) in 0.3 ms when it is small, and in 1.5 ms when it has 200 lines and types that read JSON.</p>
 </details></li>
-<li>The size added is 6.5 MB, for the two interpreters and their packages, without the compiler's front end.</li>
+<li>The size added is 7.1 MB, for the two interpreters and their packages, without the compiler's front end.</li>
 </ul>
 <p>The front end written in Dovy does not reach these two targets from inside the host's process: it is about 16 MB of code, and checks the same script in 190 ms.</p>
 </details>
@@ -497,7 +516,7 @@ for script in rules.all() {
 <p><code>ScriptHost(inProcess = false)</code> keeps every call in the worker, <code>script.runsInProcess(name)</code> tells which way a call goes.</p>
 <p>Measured on 29 December 2026 against CPython 3.13 (<code>bench/script</code>): <code>loop</code> and <code>while</code> 0.1x its time, <code>calls</code> 0.5x, <code>lists</code> 0.6x, <code>maps</code> 1.0x (31.9 has the other targets).</p>
 <p>Tests: <code>tests/conformance/run/script_fast.dovy</code> <code>script_machine.dovy</code> and <code>script_crossing.dovy</code>, which run each call both ways.</p>
-<p>Left of stage 2: the <code>Isolation</code> type and <code>ScriptHost(isolation = ...)</code>, so a host picks in-process or confined-process runs itself; loading in under 20 ms the first time, a goal of version 0.7 (31.9); and the WebAssembly component of <code>dovy build --script</code>.</p>
+<p>Left of stage 2: the <code>Isolation</code> type and <code>ScriptHost(isolation = ...)</code>, so a host picks in-process or confined-process runs itself; and loading in under 20 ms the first time, a goal of version 0.7 (31.9).</p>
 <p><code>@ScriptApi</code> traits (31.3) and network grants (31.5) work in both engines. Test: <code>tests/conformance/run/script_full.dovy</code>.</p>
 <ul>
 <li><strong>Targets.</strong> Scripting works on every native tier-1 target and on <code>wasm32-wasi</code> and <code>wasm32-web</code>. It is not available in the <code>embedded</code> and <code>freestanding</code> profiles (<a href="23-targets-and-execution.html#238-embedded-and-freestanding-programs">23.8</a>).</li>

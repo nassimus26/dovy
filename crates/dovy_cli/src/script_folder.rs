@@ -804,8 +804,9 @@ fn api_values(decls: &str) -> Vec<String> {
 }
 
 /// `dovy build --script FILE`: the script checked, and built into a file a
-/// host with the same API loads with no compiler beside it (31.8).
-pub fn build(file: &Path, out: Option<&Path>) -> Result<PathBuf, crate::Failure> {
+/// host with the same API loads with no compiler beside it (31.8): for the
+/// interpreter in the host's process, or a WebAssembly `component`.
+pub fn build(file: &Path, out: Option<&Path>, component: bool) -> Result<PathBuf, crate::Failure> {
     let text = std::fs::read_to_string(file).map_err(|e| format!("cannot read {}: {e}", file.display()))?;
     let scratch = tempfile::tempdir().map_err(|e| format!("cannot make a folder: {e}"))?;
     BUILDS.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -823,16 +824,17 @@ pub fn build(file: &Path, out: Option<&Path>) -> Result<PathBuf, crate::Failure>
     let root = std::fs::canonicalize(if folder.dir.as_os_str().is_empty() { Path::new(".") } else { &folder.dir })
         .map_err(|e| format!("cannot read {}: {e}", folder.dir.display()))?;
     let name = full.strip_prefix(&root).unwrap_or(&full).to_string_lossy().replace('\\', "/");
-    let target = out.map_or_else(|| file.with_extension("built"), Path::to_path_buf);
+    let target = out.map_or_else(|| file.with_extension(if component { "wasm" } else { "built" }), Path::to_path_buf);
     let source = scratch.path().join("script.txt");
     let made = scratch.path().join("built.txt");
     std::fs::write(&source, text).map_err(|e| format!("cannot write {}: {e}", source.display()))?;
     let program = format!(
-        "import fs\nimport script\n\nfun main(): Int {{\n    let host = script.ScriptHost(apis = [{}], allow = script.Allow(packages = {}), root = {})\n    let text = fs.readText({}).ok() ?? fail(\"no source\")\n    match host.build({}, text) {{\n        Ok(t)  -> {{\n            _ = fs.writeText({}, t)\n        }}\n        Err(e) -> {{\n            printError(e.message)\n            return 1\n        }}\n    }}\n    host.close()\n    return 0\n}}\n",
+        "import fs\nimport script\n\nfun main(): Int {{\n    let host = script.ScriptHost(apis = [{}], allow = script.Allow(packages = {}), root = {})\n    let text = fs.readText({}).ok() ?? fail(\"no source\")\n    match host.{}({}, text) {{\n        Ok(t)  -> {{\n            _ = fs.writeText({}, t)\n        }}\n        Err(e) -> {{\n            printError(e.message)\n            return 1\n        }}\n    }}\n    host.close()\n    return 0\n}}\n",
         api_values(&folder.decls).join(",\n    "),
         list(&folder.allow),
         literal(&root.to_string_lossy()),
         literal(&source.to_string_lossy()),
+        if component { "componentSource" } else { "build" },
         literal(&name),
         literal(&made.to_string_lossy()),
     );
@@ -848,8 +850,62 @@ pub fn build(file: &Path, out: Option<&Path>) -> Result<PathBuf, crate::Failure>
     if !ran.status.success() || !made.is_file() {
         return Err(String::from_utf8_lossy(&ran.stderr).trim_end().to_string().into());
     }
+    if component {
+        let text = std::fs::read_to_string(&made).map_err(|e| format!("cannot read {}: {e}", made.display()))?;
+        write_component(&dovy, &text, scratch.path(), &target)?;
+        return Ok(target);
+    }
     std::fs::copy(&made, &target).map_err(|e| format!("cannot write {}: {e}", target.display()))?;
     Ok(target)
+}
+
+/// What a script's component asks of its host (std/script/component.dovy).
+const HOST_WIT: &str = "package dovy:script;\n\ninterface host {\n    call: func(request: string) -> string;\n}\n";
+const SECTION: &[u8] = b"dovy-script";
+
+/// Compiles the program that `ScriptHost.componentSource` gave, and writes
+/// it to `target` with what its script was checked against in a section.
+fn write_component(dovy: &Path, made: &str, scratch: &Path, target: &Path) -> Result<(), crate::Failure> {
+    let mut about: serde_json::Value = serde_json::from_str(made).map_err(|e| format!("the script was lost: {e}"))?;
+    let program = about["program"].take();
+    about.as_object_mut().map(|m| m.remove("program"));
+    let dir = scratch.join("component");
+    let main = dir.join(about["file"].as_str().unwrap_or("script.dovy"));
+    let wasm = scratch.join("component.wasm");
+    let write = |path: &Path, bytes: &[u8]| {
+        std::fs::write(path, bytes).map_err(|e| format!("cannot write {}: {e}", path.display()))
+    };
+    std::fs::create_dir_all(dir.join("wit")).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
+    write(&dir.join("wit/host.wit"), HOST_WIT.as_bytes())?;
+    write(&main, program.as_str().unwrap_or("").as_bytes())?;
+    let ran = std::process::Command::new(dovy)
+        .args(["build", "--release", "--target", "wasm32-wasi", "-o"])
+        .arg(&wasm)
+        .arg(main.file_name().unwrap_or_default())
+        .current_dir(&dir)
+        .output()
+        .map_err(|e| format!("cannot start {}: {e}", dovy.display()))?;
+    if !ran.status.success() {
+        return Err(String::from_utf8_lossy(&ran.stderr).trim_end().to_string().into());
+    }
+    let mut bytes = std::fs::read(&wasm).map_err(|e| format!("cannot read {}: {e}", wasm.display()))?;
+    let about = about.to_string();
+    let size = 1 + SECTION.len() + about.len();
+    bytes.push(0);
+    let mut n = size;
+    loop {
+        let more = n > 127;
+        bytes.push((n & 127) as u8 | if more { 128 } else { 0 });
+        n >>= 7;
+        if !more {
+            break;
+        }
+    }
+    bytes.push(SECTION.len() as u8);
+    bytes.extend_from_slice(SECTION);
+    bytes.extend_from_slice(about.as_bytes());
+    write(target, &bytes)?;
+    Ok(())
 }
 
 /// Values of any type as JSON: how the API of a folder of scripts takes a

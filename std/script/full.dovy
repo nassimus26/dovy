@@ -210,6 +210,8 @@ internal shared class FullScript(
     internal config: HostConfig,
     // The whole program as this process runs it (`machine.dovy`).
     internal machine: MachineCode? = null,
+    // The component it was built as (`component.dovy`).
+    internal component: ComponentScript? = null,
 ) {
     // Its number in the worker, or -1 while the worker has not loaded it:
     // its code came from the disk cache.
@@ -661,6 +663,58 @@ internal fun valueOfJsonRef(v: JsonValue, t: TypeRef, cfg: HostConfig): ScriptVa
     return generic(v)
 }
 
+// Whether `v` is the JSON of a value of type `t`: null and lists of it, a
+// text, the fields of a record, a known case of an enum.
+internal fun jsonFits(v: JsonValue, t: TypeRef, cfg: HostConfig): Bool {
+    if v is Null and t.nullable {
+        return true
+    }
+    let decl = cfg.types[t.name]
+    if decl != null {
+        return declaredFits(v, decl, cfg)
+    }
+    return match t.name {
+        "String"      -> v is Str
+        "Bool"        -> v is Bool
+        "Int"         -> v is Integer
+        // An infinity or a NaN is null.
+        "f64" | "f32" -> v is Integer or v is Number or v is Null
+        "List"        -> {
+            let items = arrayOf(v) ?? return false
+            t.args.count != 1 or items.all { jsonFits(it, t.args[0], cfg) }
+        }
+        "Map"         -> match v {
+            Object(ms) -> t.args.count != 2 or ms.all { jsonFits(it.value, t.args[1], cfg) }
+            else       -> false
+        }
+        else          -> true
+    }
+}
+
+fun declaredFits(v: JsonValue, decl: TypeDecl, cfg: HostConfig): Bool {
+    if not decl.isEnum {
+        let alone = decl.fields.count == 1 and memberOf(v, nameOf(decl.fields[0])) == null
+        return decl.fields.all { f ->
+            let part = if alone { v } else { memberOf(v, nameOf(f)) ?? JsonValue.Null }
+            jsonFits(part, parseTypeText(typeOf(f)), cfg)
+        }
+    }
+    return match v {
+        Str(s)     -> decl.cases.any { it.name == s and it.fields.isEmpty }
+        Object(ms) -> {
+            let c = if ms.count == 1 { decl.cases.find { it.name == ms[0].key } } else { null }
+            if c == null {
+                false
+            } else {
+                (0..<c.fields.count).toList().all { i ->
+                    i >= c.types.count or jsonFits(memberOf(ms[0].value, c.fields[i]) ?? JsonValue.Null, parseTypeText(c.types[i]), cfg)
+                }
+            }
+        }
+        else       -> false
+    }
+}
+
 // A JSON value whose type the host does not know.
 internal fun generic(v: JsonValue): ScriptValue = match v {
     Null         -> ScriptValue.Null
@@ -740,7 +794,7 @@ internal fun fullCompile(
 // Has the worker check a script.
 // With `built`, for a file: the answer is the same for the same script,
 // and holds nothing of this process.
-internal fun fullCheck(host: ScriptHost, cfg: HostConfig, name: String, source: String, built: Bool = false): Result<Checked, ScriptError> {
+internal fun fullCheck(host: ScriptHost, cfg: HostConfig, name: String, source: String, built: Bool = false, component: Bool = false): Result<Checked, ScriptError> {
     let why = untypedApi(cfg)
     if why != null {
         return Err(ScriptError(name, [Diagnostic(name, 0, "the full engine needs the types of the host's API: $why")]))
@@ -770,7 +824,7 @@ internal fun fullCheck(host: ScriptHost, cfg: HostConfig, name: String, source: 
     if not parts.all.isEmpty {
         direct.addAll(CARRIERS)
     }
-    let request = "{\"op\":\"compile\",\"plain\":[${direct.map { quoted(it) }.join(",")}],\"machine\":${if host.inProcess { MACHINE_VERSION } else { 0 }},${if built { "\"built\":true," } else { "" }}\"name\":${quoted(name)},\"alone\":$alone,\"source\":${quoted(if whole.parts.isEmpty then source else text)},\"api\":${quoted(api)},\"apis\":[${served.map { quoted(it) }.join(",")}],\"allow\":[${cfg.allow.packages.map { quoted(it) }.join(",")}]}"
+    let request = "{\"op\":\"compile\",\"plain\":[${direct.map { quoted(it) }.join(",")}],\"machine\":${if host.inProcess { MACHINE_VERSION } else { 0 }},${if built { "\"built\":true," } else { "" }}${if component { "\"component\":true," } else { "" }}\"name\":${quoted(name)},\"alone\":$alone,\"source\":${quoted(if whole.parts.isEmpty then source else text)},\"api\":${quoted(api)},\"apis\":[${served.map { quoted(it) }.join(",")}],\"allow\":[${cfg.allow.packages.map { quoted(it) }.join(",")}]}"
     let kept = if host.inProcess and host.diskCache != "" { keptAnswer(host.diskCache, host.dovy, request) } else { null }
     let answer: Result<JsonValue, String> = if kept != null { Ok(kept) } else {
         _ = host.token.receive()
@@ -796,7 +850,7 @@ internal fun fullCheck(host: ScriptHost, cfg: HostConfig, name: String, source: 
 }
 
 // The script of the worker's answer `c`.
-internal fun scriptOf(host: ScriptHost, cfg: HostConfig, name: String, hash: String, c: Checked): Script {
+internal fun scriptOf(host: ScriptHost, cfg: HostConfig, name: String, hash: String, c: Checked, component: ComponentScript? = null): Script {
     let reply = c.reply
     var version = 0
     for (_, a) in cfg.apis {
@@ -818,7 +872,7 @@ internal fun scriptOf(host: ScriptHost, cfg: HostConfig, name: String, hash: Str
     let empty = parseProgram(name, "", []).ok() ?? fail("an empty script parses")
     let none = compileProgram(empty)
     let machine = if host.inProcess { machineCodeOf(memberOf(reply, "machine"), fns, hostedOf(cfg), c.crossings.all) } else { null }
-    return Script(name, hash, version, none, cfg, c.whole.files, FullScript(id, c.request, fns, host.worker, host.end, host.token, host.dovy, host.diskCache, host.diskCacheLimit, c.whole.parts, name, none, cfg, machine))
+    return Script(name, hash, version, none, cfg, c.whole.files, FullScript(id, c.request, fns, host.worker, host.end, host.token, host.dovy, host.diskCache, host.diskCacheLimit, c.whole.parts, name, none, cfg, machine, component))
 }
 
 // Where the worker's answer to `request` is kept, and what makes it good:
@@ -902,6 +956,13 @@ internal fun fullCall(
     args: List<ScriptValue>,
     run: RunState,
 ): Result<ScriptValue, ScriptFailure> {
+    let built = fs.component
+    if built != null {
+        if fs.end.closed() {
+            return Err(ScriptFailure(FailureKind.Failure, "the script's host is closed"))
+        }
+        return componentCall(fs, built, name, args, run)
+    }
     // What the host answered a call this process began and the worker
     // takes over: given again, so that nothing is asked twice.
     var given: List<String> = []
@@ -935,12 +996,7 @@ internal fun fullCall(
     }
     var resultType = "Unit"
     if name != "" {
-        let f = fs.functions[name] ?? return Err(ScriptFailure(FailureKind.Failure, "the script has no function `$name` the host can call"))
-        if f.params.count != args.count {
-            let word = if f.params.count == 1 then "argument" else "arguments"
-            return Err(ScriptFailure(FailureKind.Failure, "`$name` takes ${f.params.count} $word, not ${args.count}"))
-        }
-        resultType = f.result
+        resultType = (callable(fs, name, args)?).result
     }
     let lim = fs.config.limits
     let limits = "{\"timeMs\":${lim.time.nanos / 1000000},\"depth\":${lim.depth},\"output\":${lim.output},\"memory\":${lim.memory},\"tasks\":${lim.tasks}}"
@@ -987,9 +1043,19 @@ internal fun fullCall(
     return outcome(fs, resultType, textOf(memberOf(reply, "out")) ?? "", kind, failure ?? "", null, textOf(memberOf(reply, "result")), run)
 }
 
+// The function `name`, when `args` are as many as it takes.
+internal fun callable(fs: FullScript, name: String, args: List<ScriptValue>): Result<FullFunction, ScriptFailure> {
+    let f = fs.functions[name] ?? return Err(ScriptFailure(FailureKind.Failure, "the script has no function `$name` the host can call"))
+    if f.params.count != args.count {
+        let word = if f.params.count == 1 then "argument" else "arguments"
+        return Err(ScriptFailure(FailureKind.Failure, "`$name` takes ${f.params.count} $word, not ${args.count}"))
+    }
+    return Ok(f)
+}
+
 // What a call gives the host: what it printed goes to the host's writer,
 // then its failure (`kind`, `failure`) or its result: a value, or JSON.
-fun outcome(
+internal fun outcome(
     fs: FullScript,
     resultType: String,
     out: String,
@@ -1093,7 +1159,7 @@ internal fun hostReply(fs: FullScript, call: JsonValue, run: RunState): Result<S
     let fname = textOf(items[1]) ?? ""
     let cfg = fs.config
     let api = cfg.apis[apiName] ?? {
-        if not PACKAGE_MEMBERS.containsKey(apiName) {
+        if not PACKAGE_MEMBERS.containsKey(apiName) or not allowedPackage(cfg, apiName) {
             return Err("there is no API `$apiName`")
         }
         var given: List<ScriptValue> = []
@@ -1103,12 +1169,19 @@ internal fun hostReply(fs: FullScript, call: JsonValue, run: RunState): Result<S
         return hostAnswer(fs, apiName, fname, given, run).map { toJsonText(it) }
     }
     let f = api.functions[fname] ?? return Err("`$apiName` has no function `$fname`")
+    if items.count - 2 != f.params.count {
+        return Err("`$apiName.$fname` takes ${plural(f.params.count, "argument")}, not ${items.count - 2}")
+    }
     var args: List<ScriptValue> = []
     for i in 2..<items.count {
         let text = textOf(items[i]) ?? "null"
         let v = json.parse(text).ok() ?? JsonValue.Null
-        let p = if i - 2 < f.params.count then typeOf(f.params[i - 2]) else ""
-        args.add(valueOfJson(v, p, cfg))
+        let p = parseTypeText(typeOf(f.params[i - 2]))
+        // A component may send anything: the checked script does not.
+        if not jsonFits(v, p, cfg) {
+            return Err("`$apiName.$fname` takes `${f.params[i - 2]}`, not `${text.take(40)}`")
+        }
+        args.add(valueOfJsonRef(v, p, cfg))
     }
     return hostAnswer(fs, apiName, fname, args, run).map { toJsonText(it) }
 }

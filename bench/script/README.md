@@ -47,6 +47,6 @@ With every call in the worker (`inProcess = false`), the full engine takes 3 to 
 | Load, from the disk cache | 1.5 ms (0.3 ms for a small script) | 1 ms |
 | A host's call into a script | 0.7 µs | 1 µs |
 | A script's call into the host, over a direct call | 0.17 to 0.19 µs | 0.2 µs |
-| Size added to a program | 6.5 MB | 4 MB |
+| Size added to a program | 7.1 MB | 4 MB |
 
 What is left: the compiler reads the declarations of the prelude with every script it loads for the first time, which a prelude checked when Dovy is built will save; a map in Lua whose keys are 0, 1, 2 and on is an array.

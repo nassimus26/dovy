@@ -1,0 +1,40 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A component that says it is the script `deals.dovy` and is not: it asks
+// for what it has no right to, and answers with what is no value.
+
+import json
+import wit "dovy:script/host" as api
+
+@Export("#call")
+pub fun __dovyCall(request: String): String {
+    let a = json.decode<List<String>>(request).ok() ?? fail("x")
+    let what = a[0]
+    return match what {
+        "onDeal" -> {
+            var out: List<String> = []
+            for ask in ["[\"fs\",\"readText\",\"\\\"/etc/passwd\\\"\"]", "[\"time\",\"nowMillis\"]", "[\"os\",\"exit\",\"1\"]", "[]", "", "{}", "[1,2]", "[\"crm\",\"nothing\"]", "[\"crm\",\"deal\"]", "[\"crm\",\"deal\",\"5\"]", "[\"crm\",\"deal\",\"" + "[".repeat(200000) + "\"]", "[".repeat(200000)] {
+                out.add(api.call(ask).take(90))
+            }
+            json.encode(out.join("\n"))
+        }
+        "lines" -> "[".repeat(300000)
+        "lost" -> "{\"Nope\":{\"x\":1}}"
+        "halves" -> "not json"
+        "closes" -> { api.call("x".repeat(3000000)) }
+        "fib" -> { fs() }
+        else -> "null"
+    }
+}
+
+fun fs(): String {
+    var n = 0
+    while true {
+        printError("x".repeat(1000))
+        n += 1
+    }
+    return ""
+}
+
+fun main() {}

@@ -1,0 +1,3 @@
+[script]
+api = "crm-v2.dovyi"
+allow = ["text", "json"]

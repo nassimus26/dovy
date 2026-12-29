@@ -34,6 +34,8 @@ pub enum Problem {
     Memory
     /// Its calls went deeper than the `stack` that it was loaded with.
     Stack
+    /// It wrote more than `Limits.output`.
+    Output
     /// It ended itself, with WASI's `exit`.
     Exit
 }
@@ -52,6 +54,9 @@ pub value Limits(
     pub time: Duration? = 1s,
     /// The bytes that all memories of the component have together.
     pub memory: Int = 64 * 1024 * 1024,
+    /// The bytes that it may write to its standard streams, those of all
+    /// its calls together; null for no limit.
+    pub output: Int? = null,
 )
 
 // A function lent to components.
@@ -524,7 +529,7 @@ pub class Instance(let component: Component, let served: List<Served>, let limit
     let place: Block = Block(16)
 
     internal static fun of(component: Component, host: Host, limits: Limits, wasi: Wasi?, trapMissing: Bool): Result<Instance, WasmError> {
-        let system = if wasi == null { null } else { System(wasi) }
+        let system = if wasi == null { null } else { System(wasi, limits.output) }
         var served: List<Served> = []
         for f in component.imports {
             let run = host.find(f)
@@ -649,7 +654,16 @@ pub class Instance(let component: Component, let served: List<Served>, let limit
             ended = "it $over"
             return Err(WasmError(Problem.Time, "the component $over"))
         }
+        if account.system?.flooded == true {
+            ended = "it wrote more than ${limits.output ?? 0} bytes"
+            return Err(WasmError(Problem.Output, "the component wrote more than ${limits.output ?? 0} bytes"))
+        }
         let status = account.system?.exited
+        if status != null and status != 0 and account.refused {
+            // It ended because it got no more memory.
+            ended = "it asked for more than ${limits.memory} bytes of memory"
+            return Err(WasmError(Problem.Memory, "the component asked for more than ${limits.memory} bytes of memory"))
+        }
         if status != null {
             ended = "it ended itself, with the status $status"
             return Err(WasmError(Problem.Exit, "the component ended itself, with the status $status"))
@@ -688,7 +702,7 @@ pub class Instance(let component: Component, let served: List<Served>, let limit
                     account.asked = null
                     answer(s)
                     account.answered = true
-                    if account.system?.exited != null or account.system?.stopped != null {
+                    if account.system?.exited != null or account.system?.stopped != null or account.system?.flooded == true {
                         return
                     }
                     // A guest that only calls the host takes few steps.

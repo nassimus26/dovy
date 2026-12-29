@@ -290,8 +290,34 @@ $ dovy build --script rules/big-deals.dovy     # writes rules/big-deals.built
 The script is checked against the API file its folder's `script.toml` names, or the one given with `--api`. The program loads the file as it loads source, `host.load("rules/big-deals.built")`, in under a millisecond, with its own grants and limits. `host.build(name, source)` gives the same text from inside a program, and `ScriptHost(sources = false)` refuses everything else.
 
 - When the host's API changes, the script is built again: a file built for another API is refused, and the message says so.
-- A built script holds no source, and it cannot start tasks.
+- A `.built` file holds no source, and it cannot start tasks.
 - The same script gives the same file each time, so a changed file means a changed script.
+
+A script whose calls compute for long can be built as a WebAssembly component instead, which runs 2 to 4 times as fast and can start tasks:
+
+```text
+$ dovy build --script rules/big-deals.dovy --target wasm32-wasi     # writes rules/big-deals.wasm
+```
+
+```kotlin
+import script.{ScriptHost}
+import wasm
+
+let host = ScriptHost(api = crmScriptApi(app), wasm = wasm.scripts())
+let rules = host.load("rules/big-deals.wasm")?
+```
+
+The API, the grants and the limits are the same as for the source.
+
+<details><summary>Read more</summary>
+
+- The package `wasm` holds the engine, about 30 MB in your program: `dovy add wasm`.
+- Starting a call takes about 0.25 ms, and a microsecond for a script that is not a component. Choose a component when a call computes for a millisecond or more.
+- Loading compiles the component, in about 0.3 s. `wasm.scripts(cache = "folder")` keeps the machine code there, and the next start takes 5 ms. The code runs as it is, so nobody else may be able to write to that folder.
+- Each call has a memory of its own, and reaches nothing but your API.
+- `Limits.depth` is counted as stack, 2 KB for each level. `Limits.tasks` is not counted; the memory of the tasks is.
+
+</details>
 
 ## Websites: `dovy serve`
 
