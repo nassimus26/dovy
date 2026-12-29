@@ -196,6 +196,9 @@ pub(crate) struct Pool {
     /// it waits before it looks again.
     spilled_at: u64,
     spill_every: u64,
+    /// Per size class, `allocs` and `frees` when `spill` last looked.
+    seen_allocs: [u64; CLASSES],
+    seen_frees: [u64; CLASSES],
     /// Fiber switches and blocks freed by the runtime, counted to call
     /// `spill` now and then (`spill_sometimes`).
     ticks: u32,
@@ -221,6 +224,8 @@ impl Pool {
             page: PAGES,
             spilled_at: 0,
             spill_every: SPILL_EVERY,
+            seen_allocs: [0; CLASSES],
+            seen_frees: [0; CLASSES],
             ticks: 0,
         }
     }
@@ -1192,6 +1197,10 @@ const SPILL_EVERY: u64 = 2_000_000;
 /// spilled every 2 ms spent most of their time there (40% of a
 /// Dovy-Stream node's processor time).
 const SPILL_EVERY_MAX: u64 = 256_000_000;
+/// A worker that handed out this many blocks of a class since the last
+/// look, and no fewer than were freed into it, keeps its free blocks of
+/// that class.
+const SPILL_BUSY: u64 = 1024;
 
 /// Move the free blocks this worker holds past `KEEP_BYTES` of each class
 /// to the shared lists, where a worker short of blocks takes them. Called
@@ -1216,6 +1225,22 @@ pub(crate) unsafe fn spill(pool: *mut Pool) {
         let mut moved_any = false;
         for class in 1..CLASSES {
             let keep = KEEP_BYTES / (class * STEP);
+            // A worker that hands out blocks of this class as fast as they
+            // come back uses its free ones itself: moving them would only
+            // have it take them all back at its next request. And the walk
+            // below goes through the blocks in the order they were freed,
+            // which for a large collection is no order of memory: 64,000
+            // of them take 6 ms. A worker that filled a map after it freed
+            // another spent three quarters of its time here.
+            let allocs = (*pool).allocs[class].load(Ordering::Relaxed);
+            let frees = (*pool).frees[class].load(Ordering::Relaxed);
+            let made = allocs.wrapping_sub((*pool).seen_allocs[class]);
+            let freed = frees.wrapping_sub((*pool).seen_frees[class]);
+            (*pool).seen_allocs[class] = allocs;
+            (*pool).seen_frees[class] = frees;
+            if made >= SPILL_BUSY && made >= freed {
+                continue;
+            }
             // The last block kept.
             let mut last = (*pool).heads[class];
             let mut n = 1;
