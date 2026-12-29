@@ -1,0 +1,15 @@
+ok 8
+ok 8
+`notSeat` requires `not (n is Seat)`: n is 8
+`even` requires `n is Even`: n is 7
+`seat` requires `n is Seat`: n is 7
+ok 7
+ok 50
+`seat` requires `n is Seat`: n is 50
+ok 50
+`even` requires `n is Even`: n is -4
+`seat` requires `n is Seat`: n is -4
+ok -4
+`even` requires `n is Even`: n is 120
+`seat` requires `n is Seat`: n is 120
+ok 120

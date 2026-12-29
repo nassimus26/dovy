@@ -1,0 +1,44 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A clause that asks for a type whose condition is on a type with a
+// condition, and so on, asks for each of them (32.8).
+
+type Positive = Int where it > 0
+type Short = Positive where it < 100
+type Even = Short where it % 2 == 0
+type Seat = Even where it != 50
+
+fun even(n: Int): Int
+    requires n is Even
+{
+    return n
+}
+
+fun seat(n: Int): Int
+    requires n is Seat
+{
+    return n
+}
+
+fun notSeat(n: Int): Int
+    requires not (n is Seat)
+{
+    return n
+}
+
+fun tried(f: () -> Int) {
+    match catchFailure({ f() }) {
+        Ok(n)  -> print("ok $n")
+        Err(e) -> print(e.message)
+    }
+}
+
+fun main() {
+    for text in ["8", "7", "50", "-4", "120"] {
+        let n = text.toInt() ?? 0
+        tried({ even(n) })
+        tried({ seat(n) })
+        tried({ notSeat(n) })
+    }
+}
