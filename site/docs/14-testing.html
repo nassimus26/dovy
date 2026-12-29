@@ -627,6 +627,7 @@ test "parsing spends its time in the lexer" {
 <ul>
 <li><code>p.waits</code> lists what the block waited for, and <code>p.save("target/parse")</code> writes the recording and its flame graph.</li>
 <li>With <code>memory = true</code> every allocation is recorded, which slows down a block that allocates a lot: look at its time without it.</li>
+<li>Each profiler makes one recording at a time: a <code>profile</code> inside another one runs its block and records nothing.</li>
 <li>Programs record themselves on Linux and macOS. Elsewhere, or with <code>monitor = false</code> under <code>[profile]</code>, the block runs and nothing is recorded; <code>canProfile()</code> says which.</li>
 </ul>
 </details>

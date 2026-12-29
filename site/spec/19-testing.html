@@ -685,6 +685,7 @@ test "parsing time goes to the lexer" {
 <li><code>dovy test --profiles</code> records the CPU of every test that has no <code>@Profile</code> of its own, one test after the other.</li>
 <li><code>profile(cpu, memory, waits, rate) { }</code> records a block and gives a <code>Profile</code>: <code>share(name)</code>, the percentage of the time spent in the functions named <code>name</code> or below it (<code>json.Lexer</code> for all of its methods) and in what they call; <code>hottest(n)</code>; <code>allocations</code> and <code>waits</code>, by place; <code>save(path)</code>. <code>profileTo(path) { }</code> writes the files and gives what the block gives.</li>
 <li>Memory is recorded in full, not sampled, so the counts of <code>allocations</code> are exact and a block that allocates a lot runs slower.</li>
+<li>Each profiler makes one recording at a time, and the first keeps it: a <code>profile</code> inside another, or while <code>dovy profile</code> records the program, runs its block and records nothing, and a tool is told that the program is recording itself.</li>
 <li>Programs record themselves on Linux and macOS; elsewhere, or when built with <code>[profile] monitor = false</code>, the block runs, the profile is empty and <code>canProfile()</code> is false.</li>
 </ul>
 </details>

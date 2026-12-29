@@ -159,7 +159,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 15.7 WebAssembly and JavaScript | none |
 | 15.8 Foreign calls and fibers | run/c_callback_lock.dovy, run/c_callbacks.dovy, run/c_calls.dovy |
 | 15.9 Safety at the boundary | run/c_callback_failure.dovy |
-| 15.10 Native Dovy libraries first | none |
+| 15.10 Native Dovy libraries first | run/native_numpy.dovy, run/native_torch.dovy |
 | 15.11 Go | none |
 | 16.1 The promise | none |
 | 16.2 Pipeline | none |
@@ -384,6 +384,6 @@ with no program is a gap of the suite (chapter 25.10).
 | 5.5 User interfaces: Dovy-UI: 96% | run/delegation.dovy, errors/delegation.dovy |
 | 5.6 Jobs, expiry and counters: 100% | run/dynamic_show.dovy, run/inheritance.dovy, run/inherited_fields.dovy, errors/declaration_mistakes.dovy, errors/inherited_fields.dovy |
 | 7.2 Database schema versioning (24.6): 100% | none |
-| 7.3 Monitoring and profiling (20.6, 20.9, 20.10): 92% | run/compound_fields.dovy, run/float_math.dovy, run/generic_pow.dovy |
+| 7.3 Monitoring and profiling (20.6, 20.9, 20.10): 97% | run/compound_fields.dovy, run/float_math.dovy, run/generic_pow.dovy |
 
-199 of 379 sections named; 211 programs name no section.
+200 of 379 sections named; 209 programs name no section.
