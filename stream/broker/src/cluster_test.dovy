@@ -19,8 +19,8 @@ import streamclient.*
 
 // The storage of a real broker, node `i` of its ring, with a flush every few
 // batches. Every other node writes each batch once.
-internal fun testStorage(dir: String, i: Int): Options {
-    let real = streamStorage("$dir/raft", writeOnce = i % 2 == 0)
+internal fun testStorage(dir: String, i: Int, odd: Bool = false): Options {
+    let real = streamStorage("$dir/raft", writeOnce = (i % 2 == 1) == odd)
     return real.copy(memtableBytes = 20000, maxTables = 3, logValues = if real.logValues > 0 { 80 } else { 0 })
 }
 

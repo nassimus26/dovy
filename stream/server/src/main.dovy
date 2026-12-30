@@ -14,8 +14,9 @@
 //                          from the replicas, as with Kafka)
 //   --write-once           write each message to disk once instead of
 //                          several times. A node that has used it can't go back
-//                          to Dovy-Stream 0.5 with its data: in a cluster,
-//                          set it only when every node runs 0.6.0
+//                          to a version before 0.6.0 with its data: in a
+//                          cluster, set it only when every node runs 0.6.0
+//                          or newer. Tested on Linux only so far
 //   --tier-dir DIR         keep tiered segments in DIR (a shared disk)
 //   --tier-s3 URL          keep them in S3: s3://BUCKET/PREFIX, with the
 //                          credentials and endpoint of the AWS_* variables
@@ -77,8 +78,9 @@ Serve the topics kept in DIR to Kafka clients until the process is stopped.
                          from the replicas, as with Kafka)
   --write-once           write each message to disk once instead of
                          several times. A node that has used it can't go back
-                         to Dovy-Stream 0.5 with its data: in a cluster,
-                         set it only when every node runs 0.6.0
+                         to a version before 0.6.0 with its data: in a
+                         cluster, set it only when every node runs 0.6.0
+                         or newer. Tested on Linux only so far
   --tier-dir DIR         keep tiered segments in DIR (a shared disk)
   --tier-s3 URL          keep them in S3: s3://BUCKET/PREFIX, with the
                          credentials and endpoint of the AWS_* variables

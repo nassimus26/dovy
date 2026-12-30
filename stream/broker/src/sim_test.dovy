@@ -21,9 +21,9 @@ import streamclient.*
 
 fun simOptions(): StreamOptions = StreamOptions(listen = false, retentionCheck = 1h, cleanerBackoff = 1h, reassignAfter = Duration(2000000000), snapshotEvery = 20)
 
-fun simBroker(sim: Simulation, index: Int, id: Int, on: Cluster, peers: List<RaftPeer>, join: Bool): StreamServer = sim.run(index) {
+fun simBroker(sim: Simulation, index: Int, id: Int, on: Cluster, peers: List<RaftPeer>, join: Bool, odd: Bool = false): StreamServer = sim.run(index) {
     _ = fs.createDir("/stream-$id", parents = true)
-    let db = Database.open("/stream-$id/db", testStorage("/stream-$id", id)).ok() ?? fail("db of node $id")
+    let db = Database.open("/stream-$id/db", testStorage("/stream-$id", id, odd)).ok() ?? fail("db of node $id")
     match StreamServer.startCluster(db, on, id, peers, "/stream-$id", simOptions().copy(join = join), config = RaftConfig(seed = id)) {
         Ok(s) -> s
         Err(e) -> fail(e.detail)
@@ -88,7 +88,7 @@ fun simLeader(servers: List<StreamServer?>, topic: String, partition: Int): Stre
     return null
 }
 
-fun simChaos(seed: Int, restart: Bool = false, away: Int = 400): String {
+fun simChaos(seed: Int, restart: Bool = false, away: Int = 400, odd: Bool = false): String {
     return deterministic<String>(seed = seed, explore = true) {
         let start = __monotonicNanos()
         var log = List<String>()
@@ -102,7 +102,7 @@ fun simChaos(seed: Int, restart: Bool = false, away: Int = 400): String {
         let peers = [RaftPeer(1, nodes[0].node), RaftPeer(2, nodes[1].node), RaftPeer(3, nodes[2].node)]
         var servers = List<StreamServer?>()
         for i in 0..2 {
-            servers.add(simBroker(sim, i, i + 1, nodes[i], peers, false))
+            servers.add(simBroker(sim, i, i + 1, nodes[i], peers, false, odd))
         }
         assert soon({ servers.any({ it?.coordinates ?? false }) })
         var made = false
@@ -161,7 +161,7 @@ fun simChaos(seed: Int, restart: Bool = false, away: Int = 400): String {
         sleep(Duration(200000000))
         let back = sim.restart(2, labels = streamLabels(4)).ok() ?? fail("restart")
         assert soon({ back.nodes().count == 3 })
-        put(live, 2, simBroker(sim, 2, 4, back, [peers[0], peers[1], peers[2], RaftPeer(4, back.node)], true))
+        put(live, 2, simBroker(sim, 2, 4, back, [peers[0], peers[1], peers[2], RaftPeer(4, back.node)], true, odd))
         if restart {
             // Node 1 restarts while node 3's replicas are being moved: it
             // knows nothing of node 3, and the others hear of its new address
@@ -173,7 +173,7 @@ fun simChaos(seed: Int, restart: Bool = false, away: Int = 400): String {
             sleep(Duration(100000000))
             let again = sim.restart(0, labels = streamLabels(1)).ok() ?? fail("restart node 1")
             assert soon({ again.nodes().count == 3 })
-            put(live, 0, simBroker(sim, 0, 1, again, [RaftPeer(1, again.node), peers[1], RaftPeer(4, back.node)], false))
+            put(live, 0, simBroker(sim, 0, 1, again, [RaftPeer(1, again.node), peers[1], RaftPeer(4, back.node)], false, odd))
         }
         scope.join()
         scope.close()
@@ -290,7 +290,10 @@ test "simulated clusters keep every acknowledged record under other seeds" {
 @Serial
 test "a node that restarts while a lost one is replaced leaves no replica and no vote with the lost one" {
     for seed in [1, 4, 14] {
-        assert simChaos(seed, restart = true).contains("acknowledged") or fail("seed $seed")
+        // Nodes 2 and 4 write each message once, then nodes 1 and 3.
+        for odd in [false, true] {
+            assert simChaos(seed, restart = true, odd = odd).contains("acknowledged") or fail("seed $seed, odd = $odd")
+        }
     }
 }
 
