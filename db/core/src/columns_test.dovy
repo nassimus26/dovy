@@ -429,3 +429,19 @@ test "a chunk that says only not-a-number of its values is read" {
     assert not ChunkMeta(2, 1, 2, [Datum.F(6.0)], [nan]).mayHold(five, Datum.Null)
     assert not ChunkMeta(2, 1, 2, [Datum.Null], [Datum.Null]).mayHold(five, Datum.Null)
 }
+
+test "a scan in a transaction with many writes reads only its own part of them" {
+    let db = Database.open(place("many-writes")).must()
+    let t = db.begin()
+    for i in 0..<20000 {
+        _ = t.put(k("k/${100000 + i}"), k("$i"))
+    }
+    let from = __monotonicNanos()
+    for i in 0..<2000 {
+        assert t.scan(k("k/${100000 + i}"), k("k/${100001 + i}")).must().count == 1
+    }
+    // A tenth of a second; a minute when each scan goes through them all.
+    assert __monotonicNanos() - from < 5000000000
+    t.rollback()
+    db.close()
+}
