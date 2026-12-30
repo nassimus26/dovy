@@ -71,7 +71,7 @@ extend FnLower {
 
     // The variable that the path `e` starts at, when it goes through values
     // only and no lambda shares the variable; -1 otherwise.
-    fun valueRoot(e: Int): Int {
+    internal fun valueRoot(e: Int): Int {
         let x = body.exprs[e]
         if x.kind == E_LOCAL {
             return if body.locals[x.a].boxed or cells[x.a] or viewed == x.a then -1 else x.a
@@ -138,8 +138,8 @@ extend FnLower {
                 let member = reads and def.owner == l.list and l.funcFile(x.a) == l.preludeFile
                 if not (member and self.onePath(x.b, path))
                     and ((not reads and goesThrough(x.b, path)) or not leaves(x.b, path, root)) {
-                    return false
-                }
+                        return false
+                    }
             }
             return x.items.all { leaves(it, path, root) }
         }

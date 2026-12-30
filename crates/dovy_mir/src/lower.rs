@@ -21,6 +21,7 @@ mod closure;
 mod counter;
 mod element;
 mod eq;
+mod filled;
 mod foreign;
 mod fuse;
 mod half;
@@ -5173,6 +5174,9 @@ impl<'l, 'a> FnLower<'l, 'a> {
 
     fn for_range(&mut self, var: hir::LocalId, start: ExprId, end: ExprId, inclusive: bool, body: ExprId) {
         if !inclusive && self.int_sum_range(var, start, end, body) {
+            return;
+        }
+        if !inclusive && self.fill_loop(var, filled::Turns::Range(start, end), body) {
             return;
         }
         let ty = self.ty(start);

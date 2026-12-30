@@ -186,7 +186,7 @@ impl FnLower<'_, '_> {
     /// started. The loop holds a reference to the block, so a change to
     /// the list inside the loop copies it.
     pub(super) fn for_each(&mut self, var: hir::LocalId, list: ExprId, body: ExprId) {
-        if self.int_sum_loop(var, list, body) {
+        if self.int_sum_loop(var, list, body) || self.fill_loop(var, super::filled::Turns::List(list), body) {
             return;
         }
         let lt = self.ty(list);

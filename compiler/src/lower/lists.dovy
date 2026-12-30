@@ -807,7 +807,7 @@ extend FnLower {
     // started. The loop holds a reference to the block, so a change to
     // the list inside the loop copies it.
     internal fun forEach(v: Int, list: Int, loopE: Int) {
-        if self.intSumLoop(v, list, loopE) {
+        if self.intSumLoop(v, list, loopE) or self.fillLoop(v, -1, -1, list, loopE) {
             return
         }
         let lt = ty(list)

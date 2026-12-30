@@ -19,6 +19,9 @@ extend FnLower {
         if not inclusive and self.intSumRange(v, start, end, loopBody0) {
             return
         }
+        if not inclusive and self.fillLoop(v, start, end, -1, loopBody0) {
+            return
+        }
         let num = l.num(ty(start))
         let m = numTy(num)
         let i = if locals[v] >= 0 then localPlace(locals[v], m) else temp(m)

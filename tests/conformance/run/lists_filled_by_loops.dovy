@@ -1,0 +1,123 @@
+// A loop that only adds numbers to lists makes room once and writes them
+// side by side (chapter 27.4): the lists are the same as added one by one.
+value Point(x: f64, y: f64)
+
+value Columns(xs: List<f64> = [], ids: List<Int> = [], flags: List<Bool> = [], start: Int = 7) {
+    pub mut fun fill(count: Int, p: Point) {
+        for i in 0..<count {
+            xs.add(p.x * 2.0 + p.y)
+            ids.add(i)
+            flags.add(true)
+        }
+        for _ in 0..<count {
+            ids.add(start)
+        }
+    }
+
+    pub mut fun double() {
+        for x in xs {
+            xs.add(x)
+        }
+        for id in ids {
+            xs.add(0.5)
+            ids.add(id)
+        }
+    }
+}
+
+fun fill(xs: inout List<Int>, count: Int, x: Int) {
+    xs.clear()
+    for _ in 0..<count {
+        xs.add(x)
+    }
+}
+
+fun copied(from: List<i32>): List<i32> {
+    var out: List<i32> = []
+    for x in from {
+        out.add(x)
+    }
+    return out
+}
+
+fun ranges(from: Int, to: Int): List<Int> {
+    var out: List<Int> = [100]
+    for i in from..<to {
+        out.add(i)
+    }
+    for i in from..to {
+        out.add(i)
+    }
+    return out
+}
+
+fun main() {
+    var a: List<Int> = []
+    fill(&a, 5, 3)
+    let kept = a
+    fill(&a, 3, 4)
+    print("$a $kept")
+    fill(&a, 0, 9)
+    fill(&a, -4, 9)
+    print("$a $kept")
+
+    // The other holder of the list keeps what it had.
+    var b = kept
+    for i in 0..<4 {
+        b.add(i)
+    }
+    print("$b $kept")
+
+    print(ranges(3, 6))
+    print(ranges(-2, 1))
+    print(ranges(5, 5))
+    print(ranges(6, 5))
+    print(ranges(9223372036854775806, 9223372036854775807))
+    print(ranges(-9223372036854775807 - 1, -9223372036854775807))
+
+    let small: List<i32> = [1, -2, 3]
+    var again = copied(small)
+    again.add(9)
+    print("$small $again ${copied([]).count}")
+
+    var c = Columns()
+    c.fill(3, Point(1.5, 0.25))
+    let before = c
+    c.fill(2, Point(-1.0, 0.0))
+    print("${c.xs} ${c.ids} ${c.flags}")
+    c.double()
+    print("${c.xs} ${c.ids}")
+    print("${before.xs} ${before.ids} ${before.flags}")
+
+    // Long lists, added to twice, and the bound read once.
+    var long: List<Int> = []
+    for i in 0..<100_000 {
+        long.add(i)
+    }
+    for i in 0..<long.count {
+        long.add(i)
+    }
+    var sum = 0
+    for (i, x) in long.indexed() {
+        sum += if x == i % 100_000 then 1 else 0
+    }
+    print("${long.count} $sum")
+
+    var chars: List<Char> = ['x']
+    var halves: List<f32> = []
+    for _ in 0..<3 {
+        chars.add('é')
+        halves.add(0.5)
+    }
+    print("$chars $halves")
+
+    // Not numbers alone: these add one by one.
+    var names: List<String> = []
+    var squares: List<Int> = []
+    for i in 0..<3 {
+        names.add("n$i")
+        squares.add(i * i)
+        squares.add(squares.count)
+    }
+    print("$names $squares")
+}

@@ -65,7 +65,7 @@ impl FnLower<'_, '_> {
 
     /// The variable that the path `e` starts at, when it goes through values
     /// only and no lambda shares the variable.
-    fn value_root(&mut self, e: ExprId) -> Option<hir::LocalId> {
+    pub(super) fn value_root(&mut self, e: ExprId) -> Option<hir::LocalId> {
         match self.body.expr(e).kind {
             ExprKind::Local(l) => {
                 let d = self.body.local(l);
