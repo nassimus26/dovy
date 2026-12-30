@@ -670,6 +670,15 @@ struct Loop {
 /// `inout` (root local and field path), and its range.
 type ArgPlace = (usize, u32, Option<(LocalId, Vec<usize>)>, TextRange);
 
+/// A `return` or `?` that leaves a lambda whose result type is not known
+/// yet, by the value it gives and its place: the expression itself may be
+/// wrapped, to `T?` say, before the lambda ends.
+#[derive(Clone, Copy)]
+enum Exit {
+    Return(Option<ExprId>, TextRange),
+    Try(ExprId, TextRange),
+}
+
 /// A lambda being checked.
 struct LambdaFrame {
     /// Locals numbered from here are its own.
@@ -786,7 +795,7 @@ struct BodyCk<'a> {
     /// In a lambda whose result type is not known until its body is
     /// checked: the `return`s and `?`s that leave it, checked against that
     /// type by `leave_lambda`. `None` where the result type is known.
-    exits: Option<Vec<ExprId>>,
+    exits: Option<Vec<Exit>>,
     /// The block about to be checked is that of a `seq { ... }` of a
     /// `Seq<T, E>`: when it ends without a value, its value is `Ok(())`.
     ok_tail: bool,
@@ -2682,6 +2691,15 @@ impl<'a> BodyCk<'a> {
         let moved = ExprId(self.body.exprs.len() as u32);
         let old = std::mem::replace(&mut self.body.exprs[e.0 as usize], Expr { kind: kind(moved), ty, span });
         self.body.exprs.push(old);
+        self.wrapped(e, moved);
+    }
+
+    /// The expression `e` is now inside what stands in its place, as
+    /// `moved`: a `?` noted for the function's `ensures` is there.
+    fn wrapped(&mut self, e: ExprId, moved: ExprId) {
+        if self.tries.remove(&e) {
+            self.tries.insert(moved);
+        }
     }
 
     /// The type both `a` and `b` fit: the least upper bound (chapter 25.3).
@@ -7732,7 +7750,7 @@ impl<'a> BodyCk<'a> {
             self.tries.insert(e);
         }
         if let Some(exits) = self.exits.as_mut() {
-            exits.push(e);
+            exits.push(Exit::Try(value, range));
         }
         e
     }
@@ -7740,13 +7758,13 @@ impl<'a> BodyCk<'a> {
     /// The result type of a lambda written without one, once its body is
     /// checked: the type the body's value and the `return`ed ones all fit.
     /// `what` names it in messages.
-    fn leave_lambda(&mut self, body: ExprId, exits: Vec<ExprId>, what: &str) -> Ty {
+    fn leave_lambda(&mut self, body: ExprId, exits: Vec<Exit>, what: &str) -> Ty {
         let mut ret = self.ty(body);
         if ret == Ty::Error || exits.is_empty() {
             return ret;
         }
-        for &e in &exits {
-            let ExprKind::Return(value) = *self.kind(e) else { continue };
+        for exit in &exits {
+            let Exit::Return(value, _) = *exit else { continue };
             let t = value.map_or(Ty::Unit, |v| self.ty(v));
             ret = match (ret, t) {
                 (_, Ty::Error | Ty::Never) => ret,
@@ -7763,27 +7781,25 @@ impl<'a> BodyCk<'a> {
 
     /// Check the `return`s and `?`s that leave a lambda whose result type,
     /// `ret`, was learned from its body.
-    fn check_exits(&mut self, ret: Ty, exits: Vec<ExprId>, what: &str) {
+    fn check_exits(&mut self, ret: Ty, exits: Vec<Exit>, what: &str) {
         if ret == Ty::Error {
             return;
         }
-        for e in exits {
-            let range = self.range(e);
-            let value = match *self.kind(e) {
-                ExprKind::Return(Some(v)) => {
+        for exit in exits {
+            let (value, range) = match exit {
+                Exit::Return(Some(v), _) => {
                     if !matches!(self.ty(v), Ty::Error | Ty::Never) {
                         self.coerce(v, ret);
                     }
                     continue;
                 }
-                ExprKind::Return(None) => {
+                Exit::Return(None, range) => {
                     if ret != Ty::Unit {
                         self.error(range, format!("this {what} returns `{}`; give `return` a value", self.show(ret)));
                     }
                     continue;
                 }
-                ExprKind::Try(v) => v,
-                _ => continue,
+                Exit::Try(v, range) => (v, range),
             };
             let vt = self.ty(value);
             let shown = self.show(ret);
@@ -7816,7 +7832,12 @@ impl<'a> BodyCk<'a> {
                 continue;
             }
             if let Some(conv) = self.err_from(value, t, err, f, range) {
-                self.body.exprs[e.0 as usize].kind = ExprKind::Try(conv);
+                // The conversion takes the operand's place, since the `?`
+                // itself may have been wrapped since.
+                self.body.exprs.swap(value.0 as usize, conv.0 as usize);
+                if let ExprKind::Call { args, .. } = &mut self.body.exprs[value.0 as usize].kind {
+                    args[0].1 = conv;
+                }
                 continue;
             }
             let (err, f) = (self.show(err), self.show(f));
@@ -7909,7 +7930,7 @@ impl<'a> BodyCk<'a> {
             self.returns.push(e);
         }
         if let Some(exits) = self.exits.as_mut() {
-            exits.push(e);
+            exits.push(Exit::Return(value, range));
         }
         e
     }
@@ -10244,12 +10265,12 @@ impl<'a> BodyCk<'a> {
         self.ret = outer_ret;
         let exits = std::mem::replace(&mut self.exits, outer_exits).unwrap_or_default();
         self.scopes.pop();
-        self.check_exits(self.ty(body), exits, "argument");
         let inner = inf.apply(&mut self.cx.hir, inner);
         let inner = if inf.open(&self.cx.hir, inner) { self.ty(body) } else { inner };
         if open && !inf.open(&self.cx.hir, inner) {
             self.coerce(body, inner);
         }
+        self.check_exits(inner, exits, "argument");
         let fty = self.cx.hir.fn_(Vec::new(), inner);
         let end = self.body.locals.len() as u32;
         let thunk = self.alloc(

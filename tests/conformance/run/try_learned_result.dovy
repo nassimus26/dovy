@@ -1,0 +1,136 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `?` in a lambda whose result type is learned from its body, where its
+// value is then given a wider type.
+trait Named {
+    get title: String
+}
+
+class Topic(pub name: String) : Named {
+    get title: String = "topic $name"
+}
+
+open class Animal(pub name: String)
+
+class Dog(name: String) : Animal(name)
+
+value Small(n: Int) : Error {
+    get message = "small $n"
+}
+
+value Big(text: String, more: List<Int>) : Error, From<Small> {
+    get message = "big $text $more"
+    pub static fun from(e: Small): Big = Big("from ${e.n}", [e.n, e.n])
+}
+
+fun topic(name: String): Result<Topic, Small> =
+    if name == "" then Err(Small(7)) else Ok(Topic(name))
+
+fun dog(name: String): Result<Dog, Small> = if name == "" then Err(Small(8)) else Ok(Dog(name))
+
+fun number(n: Int): Result<Int, Small> = if n < 0 then Err(Small(n)) else Ok(n)
+
+fun other(name: String): Result<Unit, Big> = if name == "no" then Err(Big("no", [1])) else Ok(())
+
+fun run<T>(body: (Int) -> T): T = body(1)
+
+fun transact<T>(body: (Int) -> Result<T, Small>): Result<T, Small> = body(1)
+
+fun first(name: String): Result<Int, Small> {
+    var made: Topic? = null
+    let r = transact { t ->
+        made = topic(name)?
+        Ok(t)
+    }
+    return if made == null then r else Ok(made?.name?.byteCount ?? 0)
+}
+
+// The error is converted where the value is lifted.
+fun converted(name: String, n: Int): Result<Unit, Big> {
+    var made: Topic? = null
+    var seen: any Named = Topic("none")
+    var pet = Animal("none")
+    var all: dyn = 1
+    var twice: Int? = null
+    let r = run { _ ->
+        made = topic(name)?
+        seen = topic(name)?
+        pet = dog(name)?
+        all = number(n)?
+        twice = number(n)?
+        other(name)
+    }
+    print("${made?.name} ${seen.title} ${pet.name} $all $twice")
+    return r
+}
+
+fun missing(name: String?, n: Int): Int? {
+    var last: String? = null
+    let r = run { _ ->
+        last = name?
+        if n > 3 {
+            return n
+        }
+        name?.byteCount
+    }
+    print(last)
+    return r
+}
+
+fun nested(name: String): Result<Topic?, Small> = run { _ ->
+    var made: Topic? = null
+    let inner = run { _ ->
+        var again: Topic? = null
+        again = topic(name)?
+        made = again
+        other("yes")
+    }
+    print("inner $inner")
+    made = topic(name + "x")?
+    let last: Result<Topic?, Small> = Ok(made)
+    last
+}
+
+fun waited(name: String): Result<Int, Big> {
+    let t = async {
+        let made: Topic? = topic(name)?
+        let r = other(name)
+        r
+    }
+    return match await t {
+        Ok(_)  -> Ok(1)
+        Err(e) -> Err(e)
+    }
+}
+
+fun counted(limit: Int): Seq<Int, Small> = seq {
+    for i in 0..<9 {
+        let n: Int? = number(limit - i)?
+        yield(n ?? 0)
+    }
+}
+
+fun widest(n: Int): Int? = run { _ ->
+    if n == 0 {
+        return null
+    }
+    if n == 1 {
+        return n
+    }
+    number(n).ok()?
+}
+
+fun main() {
+    print("${first("ab")} ${first("")}")
+    print(converted("ab", 3))
+    print(converted("", 3))
+    print(converted("ab", -3))
+    print(converted("no", 3))
+    print("${missing("ab", 1)} ${missing("abc", 5)} ${missing(null, 5)}")
+    print((nested("ab").ok() ?? null)?.name ?? "none")
+    print((nested("").ok() ?? null)?.name ?? "none")
+    print("${waited("ab")} ${waited("")} ${waited("no")}")
+    print("${widest(0)} ${widest(1)} ${widest(2)} ${widest(-2)}")
+    print("${counted(9).toList()} ${counted(2).toList()}")
+}

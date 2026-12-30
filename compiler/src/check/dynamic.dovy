@@ -52,6 +52,7 @@ extend BodyCk {
         c.places = [0]
         body.exprs[e] = c
         body.exprs.add(old)
+        self.wrapped(e, moved)
         ck.cx.noteDyn(file, old.start, old.end)
     }
 
