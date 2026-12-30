@@ -12,6 +12,7 @@ import join
 import join.{Joins, Refused, Waiting}
 import json.{JsonValue}
 import net
+import sync.{Atomic}
 
 const SECRET: String = "a secret of the tests"
 
@@ -73,7 +74,9 @@ shared class Stock() : Joins {
 }
 
 class Shop(on: http.Listening, scope: TaskScope, let stock: Stock) {
-    static fun open(port: Int = 0, stock: Stock = Stock()): Shop {
+    // `old`: one that never heard of calls shared by several transactions,
+    // and counts them.
+    static fun open(port: Int = 0, stock: Stock = Stock(), old: Atomic<Int>? = null): Shop {
         var on: http.Listening? = null
         for _ in 0..<100 {
             on = http.Server(host = "127.0.0.1", port = port).bind().ok()
@@ -84,8 +87,22 @@ class Shop(on: http.Listening, scope: TaskScope, let stock: Stock) {
         }
         let there = on ?? fail("no port")
         let scope = TaskScope()
-        let app = join.participant(stock, "stock", SECRET)
-        scope.spawn { _ = there.serve(app) }
+        var app = join.participant(stock, "stock", SECRET, [join.NEVER_WAITS])
+        let shared = old
+        if shared != null {
+            app = app.use({ r, next ->
+                if r.path.endsWith("/hello") {
+                    join.reply(r, SECRET, join.HelloReply("stock", 1, ["work", join.NEVER_WAITS]))
+                } else if r.path.endsWith("/batch") {
+                    shared.update({ it + 1 })
+                    http.Response.text("no such page", 404)
+                } else {
+                    next(r)
+                }
+            })
+        }
+        let serving = app
+        scope.spawn { _ = there.serve(serving) }
         return Shop(there, scope, stock)
     }
 
@@ -394,6 +411,34 @@ test "a participant that is down holds up no other" {
     joining.close()
     deaf.close()
     a.close()
+    db.close()
+}
+
+test "a participant replaced by an older one is asked again what it is" {
+    let db = Database.open(folder("older")).ok() ?? fail("no database")
+    let joining = Joining.start(db)
+    let a = Shop.open()
+    ok(Session(db), "create table orders (id int primary key)")
+    ok(Session(db), "create participant a with (url = 'http://127.0.0.1:${a.port}', secret = '$SECRET')")
+    // 16 clients at once; how many of their transactions were made.
+    let sellAll = { from: Int ->
+        (0..<16).toList().map({ c -> async {
+            let s = Session(db)
+            (0..<10).toList().filter({ sell(s, from + c * 10 + it, ["a"]) == "ok" }).count
+        } }).map({ await it }).sum()
+    }
+    assert sellAll(0) == 160
+    let port = a.port
+    a.close()
+    let shared = Atomic(0)
+    let b = Shop.open(port, a.stock, old = shared)
+    // The first of them still meet what was known before.
+    _ = sellAll(1000)
+    let before = shared.load()
+    assert sellAll(2000) == 160
+    assert shared.load() == before
+    joining.close()
+    b.close()
     db.close()
 }
 

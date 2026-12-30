@@ -215,7 +215,9 @@ shared class Lines() {
         return (null, true)
     }
 
-    // Null for no answer: the next one asks again.
+    // Null when a call got no answer: another program may stand there soon,
+    // that knows less. The next one asks again, and calls are not shared
+    // until it has said what it is.
     internal fun said(p: Participant, all: List<String>?) {
         if all == null {
             options.remove(p.name)
@@ -344,29 +346,32 @@ shared class Desk(store: shared () -> any Store, leftAfter: Duration, warn: shar
         while true {
             let e = line.receive() ?? break
             if not sharesCalls(p, e) {
-                alone(caller, e)
+                alone(p, caller, e)
                 continue
             }
             var some = flights.start(e)
             while true {
                 let all = some ?? break
                 if all.count == 1 {
-                    alone(caller, all[0])
+                    alone(p, caller, all[0])
                 } else {
-                    together(caller, all)
+                    together(p, caller, all)
                 }
                 some = flights.next()
             }
         }
     }
 
-    fun alone(caller: Caller, e: Errand) {
+    fun alone(p: Participant, caller: Caller, e: Errand) {
         let answer: Result<join.Answer, Refused>? = timeout(ANSWER_IN) {
             if e.name == "prepare" {
                 caller.call<join.Prepare, join.Answer>("prepare", join.Prepare(e.id, e.work))
             } else {
                 caller.call<join.Finish, join.Answer>("finish", join.Finish(e.id, e.name))
             }
+        }
+        if answer?.ok() == null {
+            lines.said(p, null)
         }
         e.reply.send(match answer {
             null    -> SILENT
@@ -383,7 +388,7 @@ shared class Desk(store: shared () -> any Store, leftAfter: Duration, warn: shar
         return all.contains(join.BATCH) and (e.name != "prepare" or all.contains(join.NEVER_WAITS))
     }
 
-    fun together(caller: Caller, all: List<Errand>) {
+    fun together(p: Participant, caller: Caller, all: List<Errand>) {
         let prepares = all.filter({ it.name == "prepare" })
         let finishes = all.filter({ it.name != "prepare" })
         let got: Result<join.BatchReply, Refused>? = timeout(ANSWER_IN) {
@@ -405,6 +410,7 @@ shared class Desk(store: shared () -> any Store, leftAfter: Duration, warn: shar
             }
             Err(no) -> Said(no.reason, reached = false)
         }
+        lines.said(p, null)
         for e in all {
             e.reply.send(problem)
         }

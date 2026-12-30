@@ -27,6 +27,10 @@ const TOGETHER: Int = 64
 // comes late does not bring one back.
 const REMEMBERED: Int = 20000
 
+// What stays wrong however often it is tried: no such topic, a message that
+// is too large or no message at all, no right, a request that makes no sense.
+const FINAL: List<Int> = [3, 10, 29, 31, 42, 87]
+
 // Dovy-DB does not wait longer for the answer to a prepare.
 const PREPARE_IN: Duration = 4s
 
@@ -157,6 +161,11 @@ class Done {
 // rest is.
 class Preparing(internal let errand: Errand, internal let id: String, internal var left: Map<Part, List<PlacedRecord>>) {
     internal var places = List<(String, Int, Int)>()
+    // What went wrong last, and whether that will stay so.
+    internal var why = "the stream nodes do not answer"
+    internal var final = false
+
+    internal get isOpen: Bool = not left.isEmpty and not final
 }
 
 fun prepareAll(client: StreamClient, done: Done, now: List<Errand>) {
@@ -178,29 +187,70 @@ fun prepareAll(client: StreamClient, done: Done, now: List<Errand>) {
         return
     }
     let until = __monotonicNanos() + PREPARE_IN.nanos
-    var why = hold(client, going)
-    // What one of them did wrong is not the fault of the others: again,
-    // each by itself.
-    for g in going {
-        while not g.left.isEmpty and __monotonicNanos() < until {
-            why = hold(client, [g])
-            if not g.left.isEmpty {
-                sleep(5ms)
-            }
+    hold(client, going)
+    // What one of them did wrong is not the fault of the others: those of
+    // one partition are tried by themselves, in turns.
+    var open = going.filter({ it.isOpen })
+    while not open.isEmpty and __monotonicNanos() < until {
+        open = inTurns(client, open, until)
+        if not open.isEmpty {
+            sleep(5ms)
+            hold(client, open)
+            open = open.filter({ it.isOpen })
         }
+    }
+    for g in going {
         // What is held of it already is dropped by the abort that follows.
         g.errand.reply.send(if g.left.isEmpty {
             done.places[g.id] = g.places
             Ok([])
         } else {
-            Err(Refused(why, again = true))
+            Err(Refused(g.why, again = not g.final))
         })
     }
 }
 
-// Have the nodes hold what is left of `going`; what went wrong.
-fun hold(client: StreamClient, going: List<Preparing>): String {
-    var why = "the stream nodes do not answer"
+// Try each of `open` once, never two for one partition in the same request.
+// A partition that is not there now is left alone until the next round, and
+// the ones that failed are the last then. Gives those still to do.
+fun inTurns(client: StreamClient, open: List<Preparing>, until: Int): List<Preparing> {
+    var waits = open
+    var failed = List<Preparing>()
+    var skipped = List<Preparing>()
+    var broken = Set<Part>()
+    while not waits.isEmpty and __monotonicNanos() < until {
+        var taken = Set<Part>()
+        var now = List<Preparing>()
+        var next = List<Preparing>()
+        for g in waits {
+            let parts = g.left.keys
+            if parts.any({ broken.contains(it) }) {
+                skipped.add(g)
+            } else if parts.any({ taken.contains(it) }) {
+                next.add(g)
+            } else {
+                now.add(g)
+                for p in parts {
+                    taken.add(p)
+                }
+            }
+        }
+        waits = next
+        for part in hold(client, now, alone = true) {
+            broken.add(part)
+        }
+        failed.addAll(now.filter({ it.isOpen }))
+    }
+    waits.addAll(skipped)
+    waits.addAll(failed)
+    return waits
+}
+
+// Have the nodes hold what is left of `going`; the partitions where that
+// failed and may work later. With `alone`, each partition is named by one
+// transaction only, so what is wrong there is its own.
+fun hold(client: StreamClient, going: List<Preparing>, alone: Bool = false): List<Part> {
+    var broken = List<Part>()
     var of = List<(Preparing, Part)>()
     var all = List<HoldAtEnd>()
     for g in going {
@@ -217,11 +267,16 @@ fun hold(client: StreamClient, going: List<Preparing>): String {
                 g.left.remove(part)
             }
             Err(f) -> {
-                why = f.text
+                g.why = f.text
+                if alone and FINAL.contains(f.code) {
+                    g.final = true
+                } else {
+                    broken.add(part)
+                }
             }
         }
     }
-    return why
+    return broken
 }
 
 fun finishAll(client: StreamClient, done: Done, now: List<Errand>) {

@@ -1,6 +1,49 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+import dovydb.{Database}
+import dovystream.{StreamClient, StreamNodes, StreamOptions, StreamServer}
+import fs
+import json
+import json.{JsonValue}
+
+fun message(topic: String, value: String): List<JsonValue> =
+    [json.parse("{\"topic\": \"$topic\", \"value\": \"$value\"}").ok() ?? JsonValue.Null]
+
+test "a message the nodes refuse holds up no other" {
+    let dir = ".dovy-build/join-stream-${__wallNanos()}"
+    _ = fs.createDir(dir, parents = true)
+    let db = Database.open(dir).ok() ?? fail("no database")
+    let server = StreamServer.start(db, StreamOptions(autoCreateTopics = false)).ok() ?? fail("no server")
+    let nodes = StreamNodes([server.bootstrap])
+    use client = StreamClient(nodes)
+    assert client.createTopic("t", 1, ["max.message.bytes": "1000"]).ok() != null
+    let streams = Streams.open(nodes).ok() ?? fail("no adapter")
+    let large = "x".repeat(5000)
+    let from = __monotonicNanos()
+    // Several rounds, so that good ones and refused ones share requests.
+    for round in 0..<5 {
+        let all = (0..<44).toList().map({ i -> async {
+            let id = "dovy-1-$round$i"
+            streams.prepare(id, message("t", if i % 11 == 10 { large } else { "m$i" }))
+        } }).map({ await it })
+        for (i, r) in all.indexed() {
+            if i % 11 == 10 {
+                assert r.err()?.again == false
+                assert (r.err()?.reason ?? "").contains("larger")
+            } else {
+                assert r.ok() != null
+            }
+            assert streams.finish("dovy-1-$round$i", i % 11 != 10).ok() != null
+        }
+    }
+    assert __monotonicNanos() - from < 5000000000
+    assert streams.waiting().isEmpty
+    streams.close()
+    server.close()
+    db.close()
+}
+
 test "a key goes to the partition of Kafka's Java client" {
     // Its own test's figures (UtilsTest.testMurmur2).
     assert murmur2("21".bytes()) == (-973932308 & 0x7fffffff)
