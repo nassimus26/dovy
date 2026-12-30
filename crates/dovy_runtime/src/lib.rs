@@ -1603,15 +1603,22 @@ impl Str {
     #[inline(always)]
     fn piece(from: &[u8], start: usize, len: usize) -> Str {
         debug_assert!(start + len <= from.len());
-        // SAFETY: the bytes read are within `from`, for a piece of a few
-        // bytes with eight of them after its start too: these are read at
-        // once, and what is not the piece's is cleared.
+        // SAFETY: the bytes read are within `from`: for a piece of a few
+        // bytes, eight of it from its start or up to its end, of which
+        // those that are not the piece's are cleared.
         unsafe {
             let at = from.as_ptr().add(start);
             #[cfg(all(target_pointer_width = "64", target_endian = "little"))]
-            if len.wrapping_sub(1) < INLINE && from.len() - start >= 8 {
-                let word = at.cast::<u64>().read_unaligned() << (8 * (INLINE - len)) >> (8 * (INLINE - len)) << 8;
-                return Str { ptr: (word | 1) as usize as *const u8, len };
+            if len.wrapping_sub(1) < INLINE {
+                let word = if from.len() - start >= 8 {
+                    let over = 8 * (8 - len);
+                    at.cast::<u64>().read_unaligned() << over >> over
+                } else if start + len >= 8 {
+                    at.add(len).sub(8).cast::<u64>().read_unaligned() >> (8 * (8 - len))
+                } else {
+                    few_bytes(at, len)
+                };
+                return Str { ptr: (word << 8 | 1) as usize as *const u8, len };
             }
             new_str(len, |buf| copy_short(buf.as_mut_ptr(), at, len))
         }
@@ -1873,6 +1880,28 @@ fn joined(parts: &[&[u8]]) -> Str {
             at += p.len();
         }
     })
+}
+
+/// The `n` bytes at `p`, one to seven, as the lowest of a word, read by
+/// their halves, which may overlap.
+///
+/// # Safety
+/// `p` has `n` readable bytes.
+#[cfg(all(target_pointer_width = "64", target_endian = "little"))]
+#[inline(always)]
+unsafe fn few_bytes(p: *const u8, n: usize) -> u64 {
+    // SAFETY: each read stays within the `n` bytes.
+    unsafe {
+        if n >= 4 {
+            let (a, b) = (p.cast::<u32>().read_unaligned(), p.add(n - 4).cast::<u32>().read_unaligned());
+            u64::from(a) | u64::from(b) << ((n - 4) * 8)
+        } else if n >= 2 {
+            let (a, b) = (p.cast::<u16>().read_unaligned(), p.add(n - 2).cast::<u16>().read_unaligned());
+            u64::from(a) | u64::from(b) << ((n - 2) * 8)
+        } else {
+            u64::from(*p)
+        }
+    }
 }
 
 /// Copy `n` bytes that do not overlap. Texts are mostly a few bytes long:

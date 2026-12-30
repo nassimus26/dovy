@@ -1310,6 +1310,16 @@ fun __radixBy<T>(list: List<T>, keys: List<Int>): List<T> {
         }
         return out
     }
+    // The digits of a key and the position of its element in one number,
+    // where they fit, so that a pass moves half as much.
+    let digits = passes * width
+    var places = 0
+    while places < 32 and n > 1 << places {
+        places += 1
+    }
+    if digits + places <= 64 and places < 32 {
+        return __radixPacked(list, keys, &out, &offsets, low, width, passes, places)
+    }
     var ks = keys.copy()
     var kd = keys.copy()
     var src = List<Int>()
@@ -1335,6 +1345,46 @@ fun __radixBy<T>(list: List<T>, keys: List<Int>): List<T> {
         __radixPassBy(kd, &ks, dst, &src, &offsets, low, width, pass)
         pass += 1
     }
+}
+
+// `__radixBy` with each key's digits above the `places` bits of the position
+// of its element.
+fun __radixPacked<T>(list: List<T>, keys: List<Int>, out: inout List<T>, offsets: inout List<Int>, low: Int, width: Int, passes: Int, places: Int): List<T> {
+    let sign = -9223372036854775807 - 1
+    let digits = passes * width
+    let kept = if digits >= 64 { -1 } else { (1 << digits) - 1 }
+    var src = List<Int>()
+    src.reserve(keys.count)
+    for i in 0..<keys.count {
+        src.add(((((keys[i] ^ sign) >> low) & kept) << places) | i)
+    }
+    var dst = src.copy()
+    let mask = (1 << width) - 1
+    var pass = 0
+    while pass < passes - 1 {
+        let base = pass << width
+        let shift = places + pass * width
+        for v in src {
+            let d = base + ((v >> shift) & mask)
+            let at = offsets[d]
+            dst[at] = v
+            offsets[d] = at + 1
+        }
+        let sorted = dst
+        dst = src
+        src = sorted
+        pass += 1
+    }
+    let base = pass << width
+    let shift = places + pass * width
+    let place = (1 << places) - 1
+    for v in src {
+        let d = base + ((v >> shift) & mask)
+        let at = offsets[d]
+        out[at] = list[v & place]
+        offsets[d] = at + 1
+    }
+    return out
 }
 
 // One pass of `__radixBy`: the keys and their positions in the order of the
