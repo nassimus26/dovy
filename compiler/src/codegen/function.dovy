@@ -727,6 +727,23 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
         }
     }
 
+    // `copy` of a result to where the caller asked for it. One of two
+    // words, such as a `String`, is stored whole: a caller that loads it
+    // whole would wait until two stores of a word have left the store
+    // buffer.
+    fun give(dst: String, src: String, t: MTy) {
+        if m.program.sizeOf(t) != 16 {
+            copy(dst, src, t)
+            return
+        }
+        let first = ins("load i64, ptr $src, align 8")
+        let next = ins("getelementptr inbounds i8, ptr $src, i64 8")
+        let second = ins("load i64, ptr $next, align 8")
+        let half = ins("insertelement <2 x i64> poison, i64 $first, i32 0")
+        let whole = ins("insertelement <2 x i64> $half, i64 $second, i32 1")
+        emit("store <2 x i64> $whole, ptr $dst, align 8")
+    }
+
     // A stack slot for a C struct, at least 16 bytes and a multiple of 8.
     fun structSlot(t: MTy): String {
         var size = m.program.sizeOf(t)
@@ -1871,7 +1888,7 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
             if r != null and rl != null {
                 if isAgg(r) {
                     let dst = sret ?? fail("a hidden result parameter")
-                    copy(dst, local(rl), r)
+                    give(dst, local(rl), r)
                     termLine("ret ptr null")
                 } else {
                     let v = coerce(load(localPlace(rl, r)), ty(r))

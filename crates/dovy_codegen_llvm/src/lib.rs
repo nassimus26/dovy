@@ -1991,6 +1991,22 @@ impl<'m, 'p> FnGen<'m, 'p> {
         }
     }
 
+    /// `copy` of a result to where the caller asked for it. One of two
+    /// words, such as a `String`, is stored whole: a caller that loads it
+    /// whole would wait until two stores of a word have left the store
+    /// buffer.
+    fn give(&mut self, dst: &str, src: &str, t: MTy) {
+        if self.m.program.size_of(t) != 16 {
+            return self.copy(dst, src, t);
+        }
+        let first = self.ins(format!("load i64, ptr {src}, align 8"));
+        let next = self.ins(format!("getelementptr inbounds i8, ptr {src}, i64 8"));
+        let second = self.ins(format!("load i64, ptr {next}, align 8"));
+        let half = self.ins(format!("insertelement <2 x i64> poison, i64 {first}, i32 0"));
+        let whole = self.ins(format!("insertelement <2 x i64> {half}, i64 {second}, i32 1"));
+        self.emit(format!("store <2 x i64> {whole}, ptr {dst}, align 8"));
+    }
+
     /// A stack slot for a C struct, at least 16 bytes and a multiple of 8,
     /// so that its registers' worth may be read or written whole.
     fn struct_slot(&mut self, t: MTy) -> String {
@@ -3065,7 +3081,7 @@ impl<'m, 'p> FnGen<'m, 'p> {
         match (func.abi, result) {
             (Abi::Dovy, Some((t, r))) if t.is_agg() => {
                 let dst = self.sret.clone().expect("a hidden result parameter");
-                self.copy(&dst, &Self::local(r), t);
+                self.give(&dst, &Self::local(r), t);
                 self.term_line("ret ptr null".into());
             }
             (Abi::Dovy, Some((t, r))) => {
