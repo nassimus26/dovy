@@ -119,6 +119,7 @@
 <li><a href="../dovy-broker/index.html">Dovy-Broker documentation</a></li>
 <li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
 <li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-flow/index.html">Dovy-Flow documentation</a></li>
 <li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
 </ul>
 </details>
@@ -1747,7 +1748,7 @@ true</div></div>
 var s = Scheduler()
 s.every(5min, name = "refresh") { refreshRates() }
 s.after(10s, name = "warm-up") { warmCaches() }</code></pre></div>
-<p>A <code>Scheduler</code> runs in each process and forgets what it was doing when the process stops. For work that must happen once whatever crashes (an email, an invoice), use <a href="../dovy-db/jobs.html">background jobs</a>: the <code>jobs</code> package keeps them in Dovy-DB, added in your transaction, retried, and scheduled once however many processes run.</p>
+<p>A <code>Scheduler</code> runs in each process and forgets what it was doing when the process stops. For work that must happen once whatever crashes (an email, an invoice), use <a href="../dovy-flow/jobs.html">background jobs</a>: Dovy-Flow, the <code>dovyflow</code> package, keeps them in Dovy-DB, added in your transaction, retried, and scheduled once however many processes run.</p>
 <details class="deep"><summary>Read more</summary>
 <p>Cron expressions with ranges, steps, lists and names, their next times across a daylight-saving change, and jobs run at a fixed rate, once after a delay and on a cron line, with failures counted, an overlapping run skipped and a job stopping the scheduler from inside:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import schedule.{CronExpression, Scheduler}
@@ -1907,7 +1908,7 @@ db.transaction {
 
 // On a connection of its own, in this program or another:
 outbox.Relay(relayDb, send = { m -&gt; broker.send(m.topic, m.key, m.payload) }).run()</code></pre></div>
-<p>A message can arrive twice, after a crash, with the same <code>m.id</code>: have the receiver ignore an id it has seen. Messages of one topic and key arrive in the order they were added. For work your own program does later, use <a href="../dovy-db/jobs.html">background jobs</a> instead.</p>
+<p>A message can arrive twice, after a crash, with the same <code>m.id</code>: have the receiver ignore an id it has seen. Messages of one topic and key arrive in the order they were added. For work your own program does later, use <a href="../dovy-flow/jobs.html">background jobs</a> instead.</p>
 <h3 id="keys-and-values-in-your-database">Keys and values in your database</h3>
 <p>Sessions, carts and saved answers are often kept in a key-value store beside the database. The <code>kv</code> package (<code>packages/kv</code>) keeps them in the database you have, PostgreSQL, MySQL, SQLite or Dovy-DB, so they change in the same transaction as your rows:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import kv

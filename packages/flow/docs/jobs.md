@@ -1,6 +1,6 @@
-# Background jobs
+# Jobs
 
-Work a program wants done later, once, whatever crashes: an email, an invoice, a thumbnail, a call to a slow service. The `jobs` package keeps it in the database the program already has. This page is the guide; the [tutorial](../../tutorials/18-background-jobs.md) builds a small program step by step; the storage under it is in [Queues, expiry and counters](queues-expiry-counters.md).
+Work a program wants done later, once, whatever crashes: an email, an invoice, a thumbnail, a call to a slow service. The `dovyflow` package keeps it in the database the program already has. This page is the guide; the [tutorial](../../../tutorials/18-background-jobs.md) builds a small program step by step; the storage under it is in [Queues, expiry and counters](../../../db/docs/queues-expiry-counters.md).
 
 ## A first job
 
@@ -8,9 +8,9 @@ A job is a function with `@Job`. It takes one argument, which must encode as JSO
 
 ```dovy
 import dovydb.{Database}
-import dovydb_jobs
-import jobs
-import jobs.{Job}
+import dovydb_flow
+import dovyflow
+import dovyflow.{Job}
 
 @Derive(Json)
 value Mail(to: String, subject: String)
@@ -25,18 +25,18 @@ fun main(): Result<Unit> {
     let db = Database.open("data")?
     db.transact { tx ->
         tx.put("K/orders/1".bytes(), "ada@example.com".bytes())?
-        dovydb_jobs.enqueue(tx, Mail("ada@example.com", "Your order"), sendMail)
+        dovydb_flow.enqueue(tx, Mail("ada@example.com", "Your order"), sendMail)
     }?
-    jobs.Workers(dovydb_jobs.backend(db), concurrency = 64).run()
+    dovyflow.Workers(dovydb_flow.backend(db), concurrency = 64).run()
     return Ok(Unit)
 }
 ```
 
-The order and its email are saved together or not at all. `Workers.run` serves every queue a `@Job` of the program names, until `stop()` is called from another fiber. Run it in the program that adds the jobs, or, on a [cluster](clusters.md), in as many programs as you like. A database directory is for one program at a time; a second one is refused.
+The order and its email are saved together or not at all. `Workers.run` serves every queue a `@Job` of the program names, until `stop()` is called from another fiber. Run it in the program that adds the jobs, or, on a [cluster](../../../db/docs/clusters.md), in as many programs as you like. A database directory is for one program at a time; a second one is refused.
 
-The packages are `dovydb_jobs` (`db/jobs`) and `jobs` (`packages/jobs`).
+The packages are `dovydb_flow` (`db/flow`) and `jobs` (`packages/flow`).
 
-[db/examples/jobs](../examples/jobs/src/main.dovy) is a whole program: an order saved with its jobs, a mail that fails once and is sent on its second try, points given exactly once, sessions that expire and a counter. `dovy run` in its folder ends with:
+[db/examples/jobs](../../../db/examples/jobs/src/main.dovy) is a whole program: an order saved with its jobs, a mail that fails once and is sent on its second try, points given exactly once, sessions that expire and a counter. `dovy run` in its folder ends with:
 
 ```
 mail to ada@example.com, attempt 2: Your order
@@ -52,15 +52,15 @@ views: 1000
 - **A job runs at least once.** It is removed when its handler has returned `Ok`, not before.
 - **A job is never held by two workers.** A worker whose lease has passed can no longer end the job.
 - **A handler may run again** after a crash between its work and the end of the job. Make that safe, in one of two ways:
-  - It writes to the same database: end the job in the same transaction, with `dovydb_jobs.finishIn(tx)`. The work is then done exactly once.
-  - It calls another system: pass the job's id, `jobs.current()?.id`, as an idempotency key. It is the same for every attempt.
+  - It writes to the same database: end the job in the same transaction, with `dovydb_flow.finishIn(tx)`. The work is then done exactly once.
+  - It calls another system: pass the job's id, `dovyflow.current()?.id`, as an idempotency key. It is the same for every attempt.
 
 ```dovy
 @Job(queue = "ledger")
 fun credit(c: Credit): Result<Unit> {
     db.transact { tx ->
         accounts.add(tx, c.account, c.cents)?
-        dovydb_jobs.finishIn(tx)
+        dovydb_flow.finishIn(tx)
     }?
     return Ok(Unit)
 }
@@ -70,7 +70,7 @@ fun credit(c: Credit): Result<Unit> {
 
 A worker holds a job by a lease, 30 seconds by default, and its process renews it at each third of that time. **The lease is not a guess at how long a job takes.** A job that runs for an hour keeps its lease for an hour. It says how long the others wait before they take over from a process that died: `Workers(backend, lease = 10s)`.
 
-Each claim gets a fence, a number larger than the one before. A process that was paused, and wakes after its lease passed, finds that its fence is old: it cannot end the job, and its handler is stopped. For a system outside the database that checks fences, `jobs.fence()` gives it.
+Each claim gets a fence, a number larger than the one before. A process that was paused, and wakes after its lease passed, finds that its fence is old: it cannot end the job, and its handler is stopped. For a system outside the database that checks fences, `dovyflow.fence()` gives it.
 
 A job whose workers keep dying, because it crashes the process, counts one attempt each time, and ends among the dead jobs like any other.
 
@@ -80,7 +80,7 @@ An `Err`, or a failure such as an index out of range, runs the job again after a
 
 | | |
 |---|---|
-| `Err(jobs.Abandon("no such user"))` | The job is dead at once: no other attempt can help |
+| `Err(dovyflow.Abandon("no such user"))` | The job is dead at once: no other attempt can help |
 | `@Job(limit = 2min)` | An attempt that takes longer is stopped, and counts as failed |
 | `backend.dead`, `backend.revive`, `backend.remove` | List a queue's dead jobs, queue one again, remove one |
 | `backend.counts` | How many jobs are ready, delayed, held and dead |
@@ -94,12 +94,12 @@ An `Err`, or a failure such as an index out of range, runs the job again after a
 | `enqueue(tx, args, job, key = "invoice-42")` | Nothing is added, and `null` returned, while a job with that key is queued |
 | `enqueue(tx, args, job, priority = 200)` | From 0 to 255, 100 by default; the highest runs first |
 
-Without a transaction of your own, `jobs.enqueue(backend, args, job)` adds the job in one of its own.
+Without a transaction of your own, `dovyflow.enqueue(backend, args, job)` adds the job in one of its own.
 
 ## On a schedule
 
 ```dovy
-var workers = jobs.Workers(dovydb_jobs.backend(db))
+var workers = dovyflow.Workers(dovydb_flow.backend(db))
 workers.every(5min, Refresh("catalog"), refresh)
 workers.cron("0 3 * * *", Report("daily"), buildReport, zone = "Europe/Paris")
 workers.run()
@@ -107,7 +107,7 @@ workers.run()
 
 Each tick adds one job, however many processes run these workers. A tick at which no process was running is not made up for.
 
-`@Every` and `@Cron` ([24.7](../../spec/24-conveniences.md)) run a function in every process that has them, with no queue and no retry. Use them for what each process does for itself.
+`@Every` and `@Cron` ([24.7](../../../spec/24-conveniences.md)) run a function in every process that has them, with no queue and no retry. Use them for what each process does for itself.
 
 ## Stopping and upgrading
 
@@ -144,7 +144,7 @@ Times are seconds, with a fraction if needed; a deadline is what `queue_claim` o
 
 ## On a cluster
 
-`dovydb_jobs.backend(cluster)` takes a [cluster](clusters.md) as it takes one database. A queue's jobs are rows like any others: replicated, moved when ranges are rebalanced, and kept when a node is lost. A job whose node was lost while running it is taken over when its lease passes.
+`dovydb_flow.backend(cluster)` takes a [cluster](../../../db/docs/clusters.md) as it takes one database. A queue's jobs are rows like any others: replicated, moved when ranges are rebalanced, and kept when a node is lost. A job whose node was lost while running it is taken over when its lease passes.
 
 Claims there are ordinary transactions. Two processes that choose the same jobs conflict; one of them tries again and looks further into the queue. Many small claims on one queue are therefore slower than on one database; larger `concurrency` per process means fewer, larger claims.
 
@@ -154,12 +154,12 @@ Clocks matter a little: a lease passes by the clock of the process that looks. N
 
 | Part | State |
 |---|---|
-| Everything above | Works, on one database and on a cluster; tested in `db/core/src/queue_test.dovy`, `packages/jobs` and `db/jobs`, the loss of a node included |
-| Workers woken by a commit | Works, on one database and on a cluster ([how](queues-expiry-counters.md#waits-woken-by-a-commit)) |
-| A finished job removed in place | Works, on one database and on a cluster ([how](queues-expiry-counters.md#queue-storage)) |
+| Everything above | Works, on one database and on a cluster; tested in `db/core/src/queue_test.dovy`, `packages/flow` and `db/flow`, the loss of a node included |
+| Workers woken by a commit | Works, on one database and on a cluster ([how](../../../db/docs/queues-expiry-counters.md#waits-woken-by-a-commit)) |
+| A finished job removed in place | Works, on one database and on a cluster ([how](../../../db/docs/queues-expiry-counters.md#queue-storage)) |
 | Queues from SQL | Works; tested in `db/sql/src/queues_test.dovy` |
-| The same API on Dovy-Cache ([its page](../../cache/docs/jobs.md)) | Works |
+| The same API on Dovy-Cache ([its page](on-dovy-cache.md)) | Works |
 
 ## Licence
 
-This documentation is licensed under [CC BY-NC-ND 4.0](../../LICENSE-DOCS), like Dovy's specification and documentation.
+This documentation is licensed under [CC BY-NC-ND 4.0](../../../LICENSE-DOCS), like Dovy's specification and documentation.

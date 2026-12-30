@@ -28,10 +28,10 @@ This holds at two levels: when you build this repository, and when your own proj
 | Module | May depend on |
 |---|---|
 | `db-drivers` | `core` |
-| `db` | `db-drivers`, and of `packages`: the Kafka client (only `db/replicate-stream`, so only programs that use it link librdkafka), `jobs` (`db/jobs`), `join` (transactions with other products) and `stream-client`, which talks to Dovy-Broker's nodes; its tests also use `stream` |
+| `db` | `db-drivers`, and of `packages`: the Kafka client (only `db/replicate-stream`, so only programs that use it link librdkafka), `dovyflow` (`db/flow`), `join` (transactions with other products) and `stream-client`, which talks to Dovy-Broker's nodes; its tests also use `stream` |
 | `stream` | `db`, whose storage engine keeps the records, and `stream-client` of `packages`; its tests also use the Kafka client |
 | `ai` | `db` |
-| `cache` | The `jobs` package of `packages` (only `cache/jobs`) |
+| `cache` | The `dovyflow` package of `packages` (only `cache/flow`) |
 | `hosting` | `db-drivers` (the MySQL driver, for sites' databases) |
 | `3d` | `ui` (only `3d/ui` and its examples: the `dovy3d` package depends on `core` alone) |
 

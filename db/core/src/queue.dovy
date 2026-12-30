@@ -1,8 +1,8 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// Job queues (db/docs/jobs.md): the keys of a queue and the steps that
-// change them. The `jobs` package runs workers on them; a program that
+// Job queues (packages/flow/docs/jobs.md): the keys of a queue and the steps that
+// change them. The `dovyflow` package runs workers on them; a program that
 // only adds jobs, or reads a queue, needs nothing but this file.
 //
 // The keys of queue `q`, under `J/q/`:

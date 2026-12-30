@@ -1,15 +1,12 @@
 # Copyright (c) 2026 Nassim MOUALEK
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-# The `jobs` package on Dovy-Cache (cache/docs/jobs.md, roadmap 5.6), or
-# on any Redis server: the queue in sorted sets and hashes of one slot,
-# each step a script that runs alone.
+# The name `dovycache_flow` had in 0.5 (cache/flow), for programs written
+# then.
 [package]
 name = "dovycache_jobs"
-version = "0.1.0"
+version = "0.2.0"
 license = "MIT OR Apache-2.0"
 
 [dependencies]
-dovycache = { path = "../core" }
-dovylua = { path = "../lua" }
-jobs = { path = "../../packages/jobs" }
+dovycache_flow = { path = "../flow" }

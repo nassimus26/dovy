@@ -3,17 +3,17 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Background jobs · Dovy-DB documentation</title>
-<meta name="description" content="Work a program wants done later, once, whatever crashes: an email, an invoice, a thumbnail, a call to a slow service. The jobs package keeps it in the database the program already has. This page is the guide; the tutorial builds a small program step by step; the storage under it is in Queues, exp…">
-<link rel="canonical" href="https://dovy.cc/dovy-db/jobs.html">
-<link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-db/jobs.md">
+<title>Jobs · Dovy-Flow documentation</title>
+<meta name="description" content="Work a program wants done later, once, whatever crashes: an email, an invoice, a thumbnail, a call to a slow service. The dovyflow package keeps it in the database the program already has. This page is the guide; the tutorial builds a small program step by step; the storage under it is in Queues,…">
+<link rel="canonical" href="https://dovy.cc/dovy-flow/jobs.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-flow/jobs.md">
 <link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
-<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy-DB documentation, Background jobs">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy-Flow documentation, Jobs">
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
-<meta property="og:title" content="Background jobs · Dovy-DB documentation">
-<meta property="og:description" content="Work a program wants done later, once, whatever crashes: an email, an invoice, a thumbnail, a call to a slow service. The jobs package keeps it in the database the program already has. This page is the guide; the tutorial builds a small program step by step; the storage under it is in Queues, exp…">
-<meta property="og:url" content="https://dovy.cc/dovy-db/jobs.html">
+<meta property="og:title" content="Jobs · Dovy-Flow documentation">
+<meta property="og:description" content="Work a program wants done later, once, whatever crashes: an email, an invoice, a thumbnail, a call to a slow service. The dovyflow package keeps it in the database the program already has. This page is the guide; the tutorial builds a small program step by step; the storage under it is in Queues,…">
+<meta property="og:url" content="https://dovy.cc/dovy-flow/jobs.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <meta property="og:image:type" content="image/png">
 <meta property="og:image:width" content="512">
@@ -26,16 +26,16 @@
   "@context": "https://schema.org",
   "@graph": [{
   "@type": "TechArticle",
-  "headline": "Background jobs",
-  "description": "Work a program wants done later, once, whatever crashes: an email, an invoice, a thumbnail, a call to a slow service. The jobs package keeps it in the database the program already has. This page is the guide; the tutorial builds a small program step by step; the storage under it is in Queues, exp…",
-  "url": "https://dovy.cc/dovy-db/jobs.html",
+  "headline": "Jobs",
+  "description": "Work a program wants done later, once, whatever crashes: an email, an invoice, a thumbnail, a call to a slow service. The dovyflow package keeps it in the database the program already has. This page is the guide; the tutorial builds a small program step by step; the storage under it is in Queues,…",
+  "url": "https://dovy.cc/dovy-flow/jobs.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
   "license": "https://creativecommons.org/licenses/by-nc-nd/4.0/",
-  "about": {"@type": "SoftwareApplication", "name": "Dovy-DB", "url": "https://dovy.cc/dovy-db/index.html"}
+  "about": {"@type": "SoftwareApplication", "name": "Dovy-Flow", "url": "https://dovy.cc/dovy-flow/index.html"}
   }, {
   "@type": "BreadcrumbList",
-  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Dovy-DB documentation", "item": "https://dovy.cc/dovy-db/index.html"}, {"@type": "ListItem", "position": 3, "name": "Background jobs", "item": "https://dovy.cc/dovy-db/jobs.html"}]
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Dovy-Flow documentation", "item": "https://dovy.cc/dovy-flow/index.html"}, {"@type": "ListItem", "position": 3, "name": "Jobs", "item": "https://dovy.cc/dovy-flow/jobs.html"}]
   }]
 }
 </script>
@@ -68,57 +68,29 @@
   </nav>
 </header>
 <div class="docs-shell">
-<aside class="side" aria-label="Dovy-DB documentation">
+<aside class="side" aria-label="Dovy-Flow documentation">
 <nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html">Docs</a><a href="../tutorials/index.html">Tutorials</a><a href="../ecosystem.html" aria-current="page">Products</a></nav>
 <details class="side-menu" open>
-<summary>Dovy-DB</summary>
+<summary>Dovy-Flow</summary>
 <a class="side-home" href="index.html">Overview</a>
 <p class="side-group">Start here</p>
 <ul>
 <li><a href="overview.html">Overview</a></li>
 <li><a href="getting-started.html">Getting started</a></li>
-<li><a href="building.html">Building</a></li>
-</ul>
-<p class="side-group">Concepts</p>
-<ul>
-<li><a href="data-models.html">Data models</a></li>
-<li><a href="full-text-search.html">Full-text search</a></li>
-<li><a href="geospatial.html">Geospatial data</a></li>
-<li><a href="transactions.html">Transactions</a></li>
-<li><a href="storage-format.html">Storage format</a></li>
-<li><a href="log-sync.html">How the log is synced</a></li>
-<li><a href="statement-cost.html">What a statement costs</a></li>
 </ul>
 <p class="side-group">Guides</p>
 <ul>
-<li><a href="jobs.html" aria-current="page">Background jobs</a></li>
-<li><a href="queues-expiry-counters.html">Queues, expiry and counters</a></li>
-<li><a href="reactive.html">Reactive API</a></li>
-<li><a href="history.html">History</a></li>
-<li><a href="backup-and-restore.html">Backup and restore</a></li>
-<li><a href="security.html">Security: encryption at rest</a></li>
-<li><a href="user-rights.html">Users and their rights</a></li>
-<li><a href="replication.html">Replication and distribution</a></li>
-<li><a href="sharing-tables-between-services.html">Sharing a table between services</a></li>
-<li><a href="cross-database-replication.html">Replicating between databases</a></li>
-<li><a href="clusters.html">Clusters</a></li>
-<li><a href="operations.html">Operations</a></li>
+<li><a href="jobs.html" aria-current="page">Jobs</a></li>
+<li><a href="on-dovy-cache.html">Jobs on Dovy-Cache</a></li>
 </ul>
 <p class="side-group">Reference</p>
 <ul>
-<li><a href="sql-reference.html">SQL reference</a></li>
 <li><a href="api-reference.html">API reference</a></li>
-<li><a href="testing.html">Testing</a></li>
 <li><a href="status.html">Status</a></li>
-</ul>
-<p class="side-group">More</p>
-<ul>
-<li><a href="join-guide.html">Make your product join a transaction</a></li>
-<li><a href="join-protocol.html">The Dovy join protocol, version 1</a></li>
-<li><a href="topics.html">Topics: messages in your transactions</a></li>
 </ul>
 <p class="side-group">Ecosystem products</p>
 <ul>
+<li><a href="../dovy-db/index.html">Dovy-DB documentation</a></li>
 <li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
 <li><a href="../dovy-broker/index.html">Dovy-Broker documentation</a></li>
 <li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
@@ -129,16 +101,16 @@
 </aside>
 <main class="doc">
 <header class="hero-card">
-<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="../dovy-db.html">Dovy-DB</a> / <a href="index.html">Documentation</a></p>
-<h1>Background jobs</h1>
-<p class="hero-lead">Work a program wants done later, once, whatever crashes: an email, an invoice, a thumbnail, a call to a slow service. The <code>jobs</code> package keeps it in the database the program already has. This page is the guide; the <a href="../tutorials/18-background-jobs.html">tutorial</a> builds a small program step by step; the storage under it is in <a href="queues-expiry-counters.html">Queues, expiry and counters</a>.</p>
+<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="../dovy-flow.html">Dovy-Flow</a> / <a href="index.html">Documentation</a></p>
+<h1>Jobs</h1>
+<p class="hero-lead">Work a program wants done later, once, whatever crashes: an email, an invoice, a thumbnail, a call to a slow service. The <code>dovyflow</code> package keeps it in the database the program already has. This page is the guide; the <a href="../tutorials/18-background-jobs.html">tutorial</a> builds a small program step by step; the storage under it is in <a href="../dovy-db/queues-expiry-counters.html">Queues, expiry and counters</a>.</p>
 </header>
 <h2 id="a-first-job">A first job</h2>
 <p>A job is a function with <code>@Job</code>. It takes one argument, which must encode as JSON, and returns <code>Result&lt;Unit&gt;</code>.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovydb.{Database}
-import dovydb_jobs
-import jobs
-import jobs.{Job}
+import dovydb_flow
+import dovyflow
+import dovyflow.{Job}
 
 @Derive(Json)
 value Mail(to: String, subject: String)
@@ -153,14 +125,14 @@ fun main(): Result&lt;Unit&gt; {
     let db = Database.open("data")?
     db.transact { tx -&gt;
         tx.put("K/orders/1".bytes(), "ada@example.com".bytes())?
-        dovydb_jobs.enqueue(tx, Mail("ada@example.com", "Your order"), sendMail)
+        dovydb_flow.enqueue(tx, Mail("ada@example.com", "Your order"), sendMail)
     }?
-    jobs.Workers(dovydb_jobs.backend(db), concurrency = 64).run()
+    dovyflow.Workers(dovydb_flow.backend(db), concurrency = 64).run()
     return Ok(Unit)
 }</code></pre></div>
-<p>The order and its email are saved together or not at all. <code>Workers.run</code> serves every queue a <code>@Job</code> of the program names, until <code>stop()</code> is called from another fiber. Run it in the program that adds the jobs, or, on a <a href="clusters.html">cluster</a>, in as many programs as you like. A database directory is for one program at a time; a second one is refused.</p>
+<p>The order and its email are saved together or not at all. <code>Workers.run</code> serves every queue a <code>@Job</code> of the program names, until <code>stop()</code> is called from another fiber. Run it in the program that adds the jobs, or, on a <a href="../dovy-db/clusters.html">cluster</a>, in as many programs as you like. A database directory is for one program at a time; a second one is refused.</p>
 <details class="deep"><summary>Read more</summary>
-<p>The packages are <code>dovydb_jobs</code> (<code>db/jobs</code>) and <code>jobs</code> (<code>packages/jobs</code>).</p>
+<p>The packages are <code>dovydb_flow</code> (<code>db/flow</code>) and <code>jobs</code> (<code>packages/flow</code>).</p>
 <p><a href="https://github.com/nassimus26/dovy/blob/main/db/examples/jobs/src/main.dovy">db/examples/jobs</a> is a whole program: an order saved with its jobs, a mail that fails once and is sent on its second try, points given exactly once, sessions that expire and a counter. <code>dovy run</code> in its folder ends with:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="out">mail to ada@example.com, attempt 2: Your order
 jobs done: 2, failed attempts: 1
@@ -173,24 +145,24 @@ views: 1000</code></pre></div>
 <li><strong>A job exists if and only if its transaction commits.</strong> There is no moment at which the order is saved and its email is lost, or the reverse.</li>
 <li><strong>A job runs at least once.</strong> It is removed when its handler has returned <code>Ok</code>, not before.</li>
 <li><strong>A job is never held by two workers.</strong> A worker whose lease has passed can no longer end the job.</li>
-<li><strong>A handler may run again</strong> after a crash between its work and the end of the job. Make that safe, in one of two ways:<ul><li>It writes to the same database: end the job in the same transaction, with <code>dovydb_jobs.finishIn(tx)</code>. The work is then done exactly once.</li><li>It calls another system: pass the job's id, <code>jobs.current()?.id</code>, as an idempotency key. It is the same for every attempt.</li></ul></li>
+<li><strong>A handler may run again</strong> after a crash between its work and the end of the job. Make that safe, in one of two ways:<ul><li>It writes to the same database: end the job in the same transaction, with <code>dovydb_flow.finishIn(tx)</code>. The work is then done exactly once.</li><li>It calls another system: pass the job's id, <code>dovyflow.current()?.id</code>, as an idempotency key. It is the same for every attempt.</li></ul></li>
 </ul>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">@Job(queue = "ledger")
 fun credit(c: Credit): Result&lt;Unit&gt; {
     db.transact { tx -&gt;
         accounts.add(tx, c.account, c.cents)?
-        dovydb_jobs.finishIn(tx)
+        dovydb_flow.finishIn(tx)
     }?
     return Ok(Unit)
 }</code></pre></div>
 <h2 id="when-a-worker-dies">When a worker dies</h2>
 <p>A worker holds a job by a lease, 30 seconds by default, and its process renews it at each third of that time. <strong>The lease is not a guess at how long a job takes.</strong> A job that runs for an hour keeps its lease for an hour. It says how long the others wait before they take over from a process that died: <code>Workers(backend, lease = 10s)</code>.</p>
-<p>Each claim gets a fence, a number larger than the one before. A process that was paused, and wakes after its lease passed, finds that its fence is old: it cannot end the job, and its handler is stopped. For a system outside the database that checks fences, <code>jobs.fence()</code> gives it.</p>
+<p>Each claim gets a fence, a number larger than the one before. A process that was paused, and wakes after its lease passed, finds that its fence is old: it cannot end the job, and its handler is stopped. For a system outside the database that checks fences, <code>dovyflow.fence()</code> gives it.</p>
 <p>A job whose workers keep dying, because it crashes the process, counts one attempt each time, and ends among the dead jobs like any other.</p>
 <h2 id="when-a-job-fails">When a job fails</h2>
 <p>An <code>Err</code>, or a failure such as an index out of range, runs the job again after a delay: <code>backoff</code> (1 second by default), then twice that, up to an hour, a quarter more or less so that jobs that failed together do not come back together. After <code>attempts</code> tries (5 by default) the job is dead: it stays, with its last error, until someone decides.</p>
 <div class="table"><table>
-<tr><th><code>Err(jobs.Abandon("no such user"))</code></th><th>The job is dead at once: no other attempt can help</th></tr>
+<tr><th><code>Err(dovyflow.Abandon("no such user"))</code></th><th>The job is dead at once: no other attempt can help</th></tr>
 <tr><td><code>@Job(limit = 2min)</code></td><td>An attempt that takes longer is stopped, and counts as failed</td></tr>
 <tr><td><code>backend.dead</code>, <code>backend.revive</code>, <code>backend.remove</code></td><td>List a queue's dead jobs, queue one again, remove one</td></tr>
 <tr><td><code>backend.counts</code></td><td>How many jobs are ready, delayed, held and dead</td></tr>
@@ -202,9 +174,9 @@ fun credit(c: Credit): Result&lt;Unit&gt; {
 <tr><td><code>enqueue(tx, args, job, key = "invoice-42")</code></td><td>Nothing is added, and <code>null</code> returned, while a job with that key is queued</td></tr>
 <tr><td><code>enqueue(tx, args, job, priority = 200)</code></td><td>From 0 to 255, 100 by default; the highest runs first</td></tr>
 </table></div>
-<p>Without a transaction of your own, <code>jobs.enqueue(backend, args, job)</code> adds the job in one of its own.</p>
+<p>Without a transaction of your own, <code>dovyflow.enqueue(backend, args, job)</code> adds the job in one of its own.</p>
 <h2 id="on-a-schedule">On a schedule</h2>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">var workers = jobs.Workers(dovydb_jobs.backend(db))
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">var workers = dovyflow.Workers(dovydb_flow.backend(db))
 workers.every(5min, Refresh("catalog"), refresh)
 workers.cron("0 3 * * *", Report("daily"), buildReport, zone = "Europe/Paris")
 workers.run()</code></pre></div>
@@ -237,24 +209,24 @@ select done from queue_finish('mail', $id, $fence);</code></pre></div>
 <p>Times are seconds, with a fraction if needed; a deadline is what <code>queue_claim</code> or <code>queue_renew</code> gave. <code>name</code> and <code>payload</code> are the qualified name of a <code>@Job</code> function and its argument as JSON when Dovy workers run the job, and anything you like when your own do.</p>
 </details>
 <h2 id="on-a-cluster">On a cluster</h2>
-<p><code>dovydb_jobs.backend(cluster)</code> takes a <a href="clusters.html">cluster</a> as it takes one database. A queue's jobs are rows like any others: replicated, moved when ranges are rebalanced, and kept when a node is lost. A job whose node was lost while running it is taken over when its lease passes.</p>
+<p><code>dovydb_flow.backend(cluster)</code> takes a <a href="../dovy-db/clusters.html">cluster</a> as it takes one database. A queue's jobs are rows like any others: replicated, moved when ranges are rebalanced, and kept when a node is lost. A job whose node was lost while running it is taken over when its lease passes.</p>
 <p>Claims there are ordinary transactions. Two processes that choose the same jobs conflict; one of them tries again and looks further into the queue. Many small claims on one queue are therefore slower than on one database; larger <code>concurrency</code> per process means fewer, larger claims.</p>
 <p>Clocks matter a little: a lease passes by the clock of the process that looks. Nodes whose clocks differ by more than a third of the lease take jobs over too early. The fence still refuses the first worker, so the job is not ended twice, but it may run twice.</p>
 <h2 id="what-works-today">What works today</h2>
 <div class="table"><table>
 <tr><th>Part</th><th>State</th></tr>
-<tr><td>Everything above</td><td>Works, on one database and on a cluster; tested in <code>db/core/src/queue_test.dovy</code>, <code>packages/jobs</code> and <code>db/jobs</code>, the loss of a node included</td></tr>
-<tr><td>Workers woken by a commit</td><td>Works, on one database and on a cluster (<a href="queues-expiry-counters.html#waits-woken-by-a-commit">how</a>)</td></tr>
-<tr><td>A finished job removed in place</td><td>Works, on one database and on a cluster (<a href="queues-expiry-counters.html#queue-storage">how</a>)</td></tr>
+<tr><td>Everything above</td><td>Works, on one database and on a cluster; tested in <code>db/core/src/queue_test.dovy</code>, <code>packages/flow</code> and <code>db/flow</code>, the loss of a node included</td></tr>
+<tr><td>Workers woken by a commit</td><td>Works, on one database and on a cluster (<a href="../dovy-db/queues-expiry-counters.html#waits-woken-by-a-commit">how</a>)</td></tr>
+<tr><td>A finished job removed in place</td><td>Works, on one database and on a cluster (<a href="../dovy-db/queues-expiry-counters.html#queue-storage">how</a>)</td></tr>
 <tr><td>Queues from SQL</td><td>Works; tested in <code>db/sql/src/queues_test.dovy</code></td></tr>
-<tr><td>The same API on Dovy-Cache (<a href="../dovy-cache/jobs.html">its page</a>)</td><td>Works</td></tr>
+<tr><td>The same API on Dovy-Cache (<a href="on-dovy-cache.html">its page</a>)</td><td>Works</td></tr>
 </table></div>
 <h2 id="licence">Licence</h2>
 <p>This documentation is licensed under <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">CC BY-NC-ND 4.0</a>, like Dovy's specification and documentation.</p>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page is the author's creative work, licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">Creative Commons Attribution-NonCommercial-NoDerivatives 4.0</a> (CC BY-NC-ND 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Language models may learn from it, but no book, article or other publication may be based on it, written by a person or generated by a model, without written permission. Commercial use needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Its code examples may be used in your programs under MIT or Apache 2.0. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>
-<nav class="pager"><a class="prev" href="statement-cost.html"><small>Previous</small>What a statement costs</a><a class="next" href="queues-expiry-counters.html"><small>Next</small>Queues, expiry and counters</a></nav>
+<nav class="pager"><a class="prev" href="getting-started.html"><small>Previous</small>Getting started</a><a class="next" href="on-dovy-cache.html"><small>Next</small>Jobs on Dovy-Cache</a></nav>
 </main>
 <nav class="onpage" aria-label="On this page">
 <p>On this page</p>

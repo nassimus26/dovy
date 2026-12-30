@@ -24,7 +24,7 @@ The types and calls a Dovy program uses to work with Dovy-DB, package by package
 | `Table`, `Column`, `ColumnType`, `Storage.Rows`, `Storage.Columns` | Row and column tables of the catalog ([Data models](data-models.md)) |
 | `Bucket`, `createBucket` | Key-value buckets; `put(..., ttl)` for a value that expires |
 | `Expiry` | When a table's rows expire ([guide](queues-expiry-counters.md#rows-that-expire)) |
-| `Queue`, `Store.awaitJob` | The steps of a job queue, and the wait for a job ([guide](jobs.md)) |
+| `Queue`, `Store.awaitJob` | The steps of a job queue, and the wait for a job ([guide](../../packages/flow/docs/jobs.md)) |
 | `Counters`, `Store.counters` | Counters that many clients raise at once ([guide](queues-expiry-counters.md#counters)) |
 | `DbError(kind, detail, code)` | Every error, with its PostgreSQL SQLSTATE in `code` |
 
@@ -46,21 +46,9 @@ The types and calls a Dovy program uses to work with Dovy-DB, package by package
 | `PgUser(name, password)` | A user; the server keeps only the password's salted keys |
 | `server.close()` | Stops listening and closes the sessions |
 
-## jobs (packages/jobs) and dovydb_jobs (db/jobs): background jobs
+## Background jobs
 
-The [guide](jobs.md) explains them. `dovycache_jobs.backend(client)` is the same on [Dovy-Cache](../../cache/docs/jobs.md).
-
-| Declaration | What it does |
-|---|---|
-| `@Job(queue, attempts, limit, backoff, priority)` | Makes a function of one argument a job |
-| `dovydb_jobs.enqueue(tx, args, job, after, at, key, priority)` | Adds a job in the transaction `tx`; its id, or `null` when its `key` is queued |
-| `dovydb_jobs.finishIn(tx)` | Ends the running job in `tx`, with the handler's own writes |
-| `dovydb_jobs.backend(store)` | The queues of a `Database` or a `ClusterDatabase`, for `Workers` and `jobs.enqueue` |
-| `jobs.enqueue(backend, args, job, ...)` | Adds a job in a transaction of its own |
-| `jobs.Workers(backend, concurrency = 16, queues = [], lease = 30s, poll = 5s)` | The workers of a process: `run(grace)`, `stop()`, `report()`, `every(interval, args, job)`, `cron(expression, args, job, zone)` |
-| `jobs.current()`, `jobs.fence()` | The job a handler runs, and its fence |
-| `jobs.Abandon(reason)` | The error that makes a job dead at once |
-| `Backend.counts`, `dead`, `revive`, `remove` | A queue's state, and its dead jobs |
+Jobs kept in a `Database` or a `ClusterDatabase` are [Dovy-Flow](../../packages/flow/docs/overview.md), with an [API reference](../../packages/flow/docs/api-reference.md) of its own.
 
 ## The data models
 

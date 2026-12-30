@@ -1,8 +1,8 @@
-/* The Dovy ecosystem: Dovy-DB, Dovy-Cache, Dovy-Broker, Dovy-AI and
-   Dovy-UI. Used by ecosystem.html and by the showcase band of index.html. Each
+/* The Dovy ecosystem: Dovy-DB, Dovy-Cache, Dovy-Broker, Dovy-AI,
+   Dovy-UI and Dovy-Flow. Used by ecosystem.html and by the showcase band of index.html. Each
    product has its own colour (--p), readable in both themes. */
-.p-db, .p-cache, .p-stream, .p-ai, .p-ui, .lib-name { --p: #0088c8; --p2: #00b8f0; }
-:root:not([data-theme="light"]) :is(.p-db, .p-cache, .p-stream, .p-ai, .p-ui, .lib-name) { --p: #468cd3; --p2: #00a8f0; }
+.p-db, .p-cache, .p-stream, .p-ai, .p-ui, .p-flow, .lib-name { --p: #0088c8; --p2: #00b8f0; }
+:root:not([data-theme="light"]) :is(.p-db, .p-cache, .p-stream, .p-ai, .p-ui, .p-flow, .lib-name) { --p: #468cd3; --p2: #00a8f0; }
 
 .p-name { font-weight: 800; letter-spacing: -.01em; color: #0dabbd; }
 .p-grad { background: linear-gradient(90deg, var(--p), var(--p2)); -webkit-background-clip: text; background-clip: text; color: transparent; }
@@ -18,12 +18,17 @@
 .poc-doc { display: inline-flex; align-items: center; justify-content: center; width: 27px; height: 27px; border-radius: 50%;
   color: var(--p); border: 1px solid color-mix(in srgb, var(--p) 45%, transparent); }
 a.poc-doc:hover { text-decoration: none; background: color-mix(in srgb, var(--p) 22%, transparent); }
-/* In the hero row the five products stay on one line: "Dovy-" is set smaller than the product's own name. */
+/* In the hero row the six products stay on one line: "Dovy-" is set smaller than the product's own name. */
 .poc-chip .poc-pre { font-size: .66em; font-weight: 600; letter-spacing: -.02em; opacity: .8; margin-right: -4px; }
-.poc-chips-tight { gap: 5px; }
-.poc-chips-tight .poc-chip { padding: 4px 8px; gap: 5px; }
-.poc-chips-tight .poc-doc { width: 24px; height: 24px; }
-.poc-chips-tight .poc-pair { gap: 2px; }
+.poc-chips-tight { gap: 4px; font-size: .84rem; }
+/* The label stands above, so that the six fit in one row. */
+.poc-chips-tight > span:first-child { flex-basis: 100%; }
+.poc-chips-tight .poc-chip { padding: 3px 7px 3px 6px; gap: 4px; }
+.poc-chips-tight .poc-chip::before { width: 5px; height: 5px; }
+.poc-chips-tight .poc-chip .poc-pre { margin-right: -3px; }
+.poc-chips-tight .poc-doc { width: 20px; height: 20px; }
+.poc-chips-tight .poc-doc svg { width: 12px; height: 12px; }
+.poc-chips-tight .poc-pair { gap: 1px; }
 a.poc-chip:hover { text-decoration: none; background: color-mix(in srgb, var(--p) 22%, transparent); }
 :where(:root:not([data-theme="light"])) a.poc-chip { color: var(--p); }
 
@@ -33,7 +38,7 @@ a.poc-chip:hover { text-decoration: none; background: color-mix(in srgb, var(--p
   radial-gradient(600px 300px at 90% 100%, color-mix(in srgb, var(--navy) 14%, transparent), transparent 70%),
   var(--band); }
 .poc-band h2 { margin-bottom: .3em; }
-.poc-tiles { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 14px; margin-top: 8px; }
+.poc-tiles { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 14px; margin-top: 8px; }
 @media (max-width: 1100px) { .poc-tiles { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 @media (max-width: 700px) { .poc-tiles { grid-template-columns: 1fr; } }
 .poc-tile { display: flex; flex-direction: column; gap: 8px; padding: 20px 18px 18px; border-radius: 16px; color: var(--ink);
@@ -129,19 +134,19 @@ a.poc-tile:hover { text-decoration: none; transform: translateY(-3px); border-co
 
 .foundation { padding: 64px 0; border-top: 1px solid var(--line); }
 .stack { display: grid; gap: 10px; margin-top: 10px; }
-.stack-row { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; }
+.stack-row { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 10px; }
 .stack-row > div { border-radius: 12px; padding: 14px; text-align: center; font-weight: 700; }
 .stack-row.products > div { color: #d6d8de; background: linear-gradient(135deg, var(--p), var(--p2)); }
 .stack-row.base > div { background: var(--surface); border: 1px solid var(--line); color: var(--ink); font-weight: 600; font-size: .92rem; }
 .stack-row .span3 { grid-column: span 3; }
 .stack-row .span2 { grid-column: span 2; }
-.stack-row .span5 { grid-column: span 5; }
+.stack-row .span6 { grid-column: span 6; }
 .stack-row.lang > div { background: var(--navy); color: #d6d8de; }
 :root:not([data-theme="light"]) .stack-row.lang > div { background: linear-gradient(90deg, #00b8f0, #0088c8); color: #04122e; }
 .stack-row small { display: block; font-weight: 500; opacity: .85; font-size: .78rem; margin-top: 2px; }
 @media (max-width: 700px) {
   .stack-row { grid-template-columns: 1fr; }
-  .stack-row .span3, .stack-row .span2, .stack-row .span5 { grid-column: auto; }
+  .stack-row .span3, .stack-row .span2, .stack-row .span6 { grid-column: auto; }
 }
 
 /* Coloured names: products in the roadmap row, and each library its own colour. */
@@ -197,8 +202,8 @@ a.poc-tile:hover { text-decoration: none; transform: translateY(-3px); border-co
    (links, buttons and the ecosystem page keep their colours). */
 .poc-band { --poc: #00abc9; --poc2: #005697; }
 :root:not([data-theme="light"]) .poc-band { --poc: #00abc9; --poc2: #005697; }
-.poc-band :is(.p-db, .p-cache, .p-stream, .p-ai, .p-ui),
-:root:not([data-theme="light"]) .poc-band :is(.p-db, .p-cache, .p-stream, .p-ai, .p-ui) { --p: var(--poc); --p2: var(--poc2); }
+.poc-band :is(.p-db, .p-cache, .p-stream, .p-ai, .p-ui, .p-flow),
+:root:not([data-theme="light"]) .poc-band :is(.p-db, .p-cache, .p-stream, .p-ai, .p-ui, .p-flow) { --p: var(--poc); --p2: var(--poc2); }
 /* Home cards only: the percentage bars run the other way (--poc2 to --poc). */
 .poc-band .poc-meter .track i { background: linear-gradient(90deg, var(--p2), var(--p)); }
 .poc-band a.poc-tile, .poc-band a.poc-tile:visited { color: var(--ink); }

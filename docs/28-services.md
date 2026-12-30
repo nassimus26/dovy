@@ -93,7 +93,7 @@ CustomerView(id=1, label=Ada <ada@example.org>)
 | Spring MVC `@RestController`, `@GetMapping`, Feign clients | `@Controller`, `@Get`, `@Post`, `@Body`, `@Query`; `@HttpClient` traits | [Controllers](10-web-services.md#controllers) |
 | Resilience4j retry, circuit breaker, rate limiter | `@Retry`, `Breaker`, `RateLimiter`, `Bulkhead`, timeouts | [Resilience](11-application-services.md#resilience) |
 | `@Scheduled`, application events, `@Cacheable` | A `Scheduler` with cron expressions, `@On` events (after commit or before), `Cache`, `cache.memoize` and `@Cached` | [Scheduling](11-application-services.md#scheduling), [Events](11-application-services.md#events), [Caches](11-application-services.md#caches) |
-| Quartz with a job store, JobRunr | The `jobs` package on Dovy-DB: `@Job`, added in the caller's transaction, with leases, retries and schedules | [Background jobs](../db/docs/jobs.md) |
+| Quartz with a job store, JobRunr | Dovy-Flow (`dovyflow`) on Dovy-DB: `@Job`, added in the caller's transaction, with leases, retries and schedules | [Background jobs](../packages/flow/docs/jobs.md) |
 | Spring Batch's chunks, restart and skip | The `batch` package: `Job(...).chunks(...)`, a transaction per chunk, restart from the last one | [Batch jobs](11-application-services.md#batch-jobs) |
 | A transactional outbox, Debezium's outbox router | The `outbox` package: `outbox.add` in the transaction, a `Relay` that sends | [The outbox](11-application-services.md#the-outbox-messages-sent-with-a-change) |
 | Spring Data Redis for sessions and locks kept beside a database | The `kv` package: typed keys and values with expiry, in your SQL database | [Keys and values](11-application-services.md#keys-and-values-in-your-database) |
