@@ -1049,7 +1049,22 @@ internal class Client(internal wire: Wire, internal session: Session, internal n
     // The next message of the client, null once it has left.
     internal fun next(): (Int, Bytes)? {
         if not pushes or implicit or session.status != "I" or wire.hasMore {
-            return wire.message()
+            let limit = session.idleLimit()
+            if limit == null or wire.hasMore {
+                return wire.message()
+            }
+            var got: (Int, Bytes)? = null
+            var heard = false
+            _ = timeout(limit) {
+                got = wire.message()
+                heard = true
+            }
+            if not heard {
+                // The caller rolls the transaction back.
+                wire.send(69, errorBody(SqlError("terminating connection due to idle-in-transaction timeout", "25P03")))
+                _ = wire.flush()
+            }
+            return got
         }
         box.rest()
         let m = wire.message()
@@ -1288,6 +1303,8 @@ internal class Client(internal wire: Wire, internal session: Session, internal n
 // Serve one client until it leaves.
 internal fun serveClient(tcp: TcpStream, db: any Store, schema: Schema, access: Access, notifier: Notifier = Notifier(), service: (shared () -> any ReplicationService)? = null, extensions: (shared () -> List<any SqlExtension>)? = null, scope: TaskScope? = null) {
     _ = tcp.setNoDelay(true)
+    // A client whose machine is gone says nothing: the system asks.
+    _ = tcp.setKeepAlive(true)
     let wire = Wire(tcp)
     // Start-up: TLS when asked for and offered, no GSS encryption, then
     // the start-up message and its parameters.
