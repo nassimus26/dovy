@@ -111,6 +111,12 @@
 <li><a href="testing.html">Testing</a></li>
 <li><a href="status.html">Status</a></li>
 </ul>
+<p class="side-group">More</p>
+<ul>
+<li><a href="join-guide.html">Make your product join a transaction</a></li>
+<li><a href="join-protocol.html">The Dovy join protocol, version 1</a></li>
+<li><a href="topics.html">Topics: messages in your transactions</a></li>
+</ul>
 <p class="side-group">Ecosystem products</p>
 <ul>
 <li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
@@ -178,7 +184,9 @@ grant select, insert, update, delete on all tables in schema public to app;</cod
 <tr><td><code>sequence s</code></td><td><code>usage</code> (<code>nextval</code>), <code>select</code> (<code>currval</code>), <code>update</code> (<code>setval</code>)</td></tr>
 <tr><td><code>queue mail</code>, <code>all queues</code></td><td><code>insert</code> to add jobs, <code>update</code> to claim and finish them, <code>select</code> for its figures</td></tr>
 <tr><td><code>counter hits</code>, <code>all counters</code></td><td><code>update</code> to add, <code>select</code> to read</td></tr>
-<tr><td><code>schema public</code></td><td><code>create</code>: make tables, views and sequences</td></tr>
+<tr><td>a <a href="topics.html">topic</a></td><td><code>insert</code> to send, <code>select</code> to read, <code>update</code> as well to receive for a group with <code>topic_poll</code> or move its place</td></tr>
+<tr><td><code>participant warehouse</code></td><td><code>usage</code>: give it work in a <a href="join-guide.html">transaction</a></td></tr>
+<tr><td><code>schema public</code></td><td><code>create</code>: make tables, views, sequences and topics</td></tr>
 </table></div>
 <details class="deep"><summary>Read more</summary>
 <p><code>grant ... to</code> gives a right, <code>revoke ... from</code> takes it away.</p>
@@ -195,7 +203,7 @@ grant select, insert, update, delete on all tables in schema public to app;</cod
 <h2 id="owners">Owners</h2>
 <p>Who creates a table owns it: the owner has every right on it, and can grant them. A view reads with its owner's rights, which is how to show a user only some columns or rows.</p>
 <details class="deep"><summary>Read more</summary>
-<p>Who creates a table, a view or a sequence owns it. Its owner has every right on it, grants them to others, changes it and drops it.</p>
+<p>Who creates a table, a view, a sequence or a topic owns it. Its owner has every right on it, grants them to others, changes it and drops it.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>SQL</em></div><pre><code class="sql">grant create on schema public to ana;       -- she can now make her own tables
 alter table orders owner to staff;          -- every member of staff manages it</code></pre></div>
 <p>A view reads its tables with its owner's rights. That is how to show some columns, or some rows, of a table a user may not read:</p>
@@ -211,7 +219,7 @@ grant select on open_orders to reporting;</code></pre></div>
 <li><code>set role reporting</code> acts as another role you are a member of, unless it is a superuser, or as any role for a superuser. It is a quick way to try the rights of a role. <code>reset role</code> ends it.</li>
 </ul>
 <h2 id="what-only-a-superuser-may-do">What only a superuser may do</h2>
-<p>Roles, rights on queues and counters, <a href="cross-database-replication.html">replications</a>, publications and subscriptions, and where a cluster keeps a table (<code>set replicas</code>, <code>set node_group</code>). A statement this version does not know how to check is a superuser's too.</p>
+<p>Roles, rights on queues and counters, <a href="join-guide.html">participants</a> and rights on them, <a href="cross-database-replication.html">replications</a>, publications and subscriptions, and where a cluster keeps a table (<code>set replicas</code>, <code>set node_group</code>). A statement this version does not know how to check is a superuser's too.</p>
 <h2 id="limits">Limits</h2>
 <p>No rights on single columns: use a view. Rights protect a database behind its server, not its files: encrypt them if others can read the disk.</p>
 <details class="deep"><summary>Read more</summary>

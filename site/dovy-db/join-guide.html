@@ -1,0 +1,274 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Make your product join a transaction · Dovy-DB documentation</title>
+<meta name="description" content="A transaction of Dovy-DB can include work in another product: PostgreSQL, MySQL, or yours. Everything is saved, or nothing.">
+<link rel="canonical" href="https://dovy.cc/dovy-db/join-guide.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-db/join-guide.md">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy-DB documentation, Make your product join a transaction">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="Make your product join a transaction · Dovy-DB documentation">
+<meta property="og:description" content="A transaction of Dovy-DB can include work in another product: PostgreSQL, MySQL, or yours. Everything is saved, or nothing.">
+<meta property="og:url" content="https://dovy.cc/dovy-db/join-guide.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "Make your product join a transaction",
+  "description": "A transaction of Dovy-DB can include work in another product: PostgreSQL, MySQL, or yours. Everything is saved, or nothing.",
+  "url": "https://dovy.cc/dovy-db/join-guide.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-nd/4.0/",
+  "about": {"@type": "SoftwareApplication", "name": "Dovy-DB", "url": "https://dovy.cc/dovy-db/index.html"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Dovy-DB documentation", "item": "https://dovy.cc/dovy-db/index.html"}, {"@type": "ListItem", "position": 3, "name": "Make your product join a transaction", "item": "https://dovy.cc/dovy-db/join-guide.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../ecosystem.html" aria-current="page">Ecosystem</a>
+      <a href="../interop.html">Interop</a>
+      <a href="../faq.html">FAQ</a>
+      <a href="../benchmarks.html">Benchmarks</a>
+      <a href="../docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="Dovy-DB documentation">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html">Docs</a><a href="../tutorials/index.html">Tutorials</a><a href="../ecosystem.html" aria-current="page">Products</a></nav>
+<details class="side-menu" open>
+<summary>Dovy-DB</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="overview.html">Overview</a></li>
+<li><a href="getting-started.html">Getting started</a></li>
+<li><a href="building.html">Building</a></li>
+</ul>
+<p class="side-group">Concepts</p>
+<ul>
+<li><a href="data-models.html">Data models</a></li>
+<li><a href="full-text-search.html">Full-text search</a></li>
+<li><a href="geospatial.html">Geospatial data</a></li>
+<li><a href="transactions.html">Transactions</a></li>
+<li><a href="storage-format.html">Storage format</a></li>
+<li><a href="log-sync.html">How the log is synced</a></li>
+<li><a href="statement-cost.html">What a statement costs</a></li>
+</ul>
+<p class="side-group">Guides</p>
+<ul>
+<li><a href="jobs.html">Background jobs</a></li>
+<li><a href="queues-expiry-counters.html">Queues, expiry and counters</a></li>
+<li><a href="reactive.html">Reactive API</a></li>
+<li><a href="history.html">History</a></li>
+<li><a href="backup-and-restore.html">Backup and restore</a></li>
+<li><a href="security.html">Security: encryption at rest</a></li>
+<li><a href="user-rights.html">Users and their rights</a></li>
+<li><a href="replication.html">Replication and distribution</a></li>
+<li><a href="sharing-tables-between-services.html">Sharing a table between services</a></li>
+<li><a href="cross-database-replication.html">Replicating between databases</a></li>
+<li><a href="clusters.html">Clusters</a></li>
+<li><a href="operations.html">Operations</a></li>
+</ul>
+<p class="side-group">Reference</p>
+<ul>
+<li><a href="sql-reference.html">SQL reference</a></li>
+<li><a href="api-reference.html">API reference</a></li>
+<li><a href="testing.html">Testing</a></li>
+<li><a href="status.html">Status</a></li>
+</ul>
+<p class="side-group">More</p>
+<ul>
+<li><a href="join-guide.html" aria-current="page">Make your product join a transaction</a></li>
+<li><a href="join-protocol.html">The Dovy join protocol, version 1</a></li>
+<li><a href="topics.html">Topics: messages in your transactions</a></li>
+</ul>
+<p class="side-group">Ecosystem products</p>
+<ul>
+<li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
+<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
+<li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="../dovy-db.html">Dovy-DB</a> / <a href="index.html">Documentation</a></p>
+<h1>Make your product join a transaction</h1>
+<p class="hero-lead">A transaction of Dovy-DB can include work in another product: PostgreSQL, MySQL, or yours. Everything is saved, or nothing.</p>
+</header>
+<details class="deep"><summary>Read more</summary>
+<p>With the <a href="join-protocol.html">Dovy join protocol</a>, a transaction of Dovy-DB can include work in another product. This guide shows how to use it, then how to write a participant.</p>
+</details>
+<h2 id="use-a-participant">Use a participant</h2>
+<p>Register its address once with <code>create participant</code>. Then give it work with <code>join_transaction</code> before you commit.</p>
+<details class="deep"><summary>Read more</summary>
+<p>Register it once, with its address and the secret you share with it:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>SQL</em></div><pre><code class="sql">create participant warehouse with (url = 'https://warehouse:7443', secret = 'a long secret');</code></pre></div>
+<p>Only a superuser registers one. Another user needs the right to use it: <code>grant usage on participant warehouse to app</code>.</p>
+<p>Then give it work in a transaction. The work is JSON, in the shape the participant understands:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>SQL</em></div><pre><code class="sql">begin;
+update orders set state = 'paid' where id = 42;
+select * from join_transaction('warehouse', '{"sku": 7, "count": 1}');
+commit;</code></pre></div>
+<p>The order is paid and the warehouse has done its work, or neither. If the warehouse refuses, <code>commit</code> fails with the error <code>57P03</code> and says why.</p>
+<div class="table"><table>
+<tr><th>To</th><th>Write</th></tr>
+<tr><td>See what is not confirmed yet</td><td><code>select * from join_waiting()</code></td></tr>
+<tr><td>Know how a transaction ended</td><td><code>select * from join_outcome('dovy-...')</code></td></tr>
+<tr><td>Close one by hand, once you put its product right</td><td><code>select * from join_close('dovy-...', 'warehouse')</code></td></tr>
+<tr><td>See the participants</td><td><code>select * from join_participants()</code></td></tr>
+<tr><td>Commit without waiting for one</td><td><code>create participant mail with (..., delivery = 'later')</code></td></tr>
+</table></div>
+<p>With <code>later</code>, the commit does not wait. Dovy-DB keeps the work and delivers it until the participant takes it. Choose it only for work that cannot be refused.</p>
+</details>
+<h3 id="when-a-product-fails-after-it-said-ready">When a product fails after it said ready</h3>
+<p>Its rules are checked before it says ready, so the end has nothing left to break. If it stops, or its disk is full, its part is only late: Dovy-DB asks again until it is done.</p>
+<p>If it answers that its part ended another way, a promise was broken: a fault in it, or someone undid the part by hand. Dovy-DB's rows stay committed. The server's log says so once (<code>WARNING: transaction ...</code>), and <code>join_waiting()</code> shows it with the reason. Put the other product right, then close the transaction with <code>join_close</code>.</p>
+<h2 id="postgresql">PostgreSQL</h2>
+<p>The program <code>dovy-join-postgres</code> stands beside a PostgreSQL server and speaks the protocol for it.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy-join-postgres --database postgres://dovy@localhost/shop --secret-file secret.txt --work</code></pre></div>
+<p>PostgreSQL needs <code>max_prepared_transactions</code> above 0, 64 for example, and a restart after the change.</p>
+<p>There are two ways to use it.</p>
+<p><strong>Send the statements</strong> (<code>--work</code>), with <code>?</code> for each parameter:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>SQL</em></div><pre><code class="sql">select * from join_transaction('pg', '{"sql": "update stock set count = count - 1 where sku = ?", "params": [7]}');</code></pre></div>
+<p>They run as the user of <code>--database</code>, so give that user only the rights they need.</p>
+<p><strong>Or work on your own connection</strong>, and prepare it under the id that Dovy-DB gives. In Python:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>python</em></div><pre><code class="code">name = dovy.execute("select * from join_transaction('pg')").fetchone()[0]
+pg.execute("begin")
+pg.execute("update stock set count = count - 1 where sku = 7")
+pg.execute(f"prepare transaction '{name}'")
+dovy.commit()</code></pre></div>
+<p>PostgreSQL lets only the user who prepared a transaction, or a superuser, finish it. So the adapter must connect as one of them. A transaction that used temporary tables, <code>LISTEN</code> or <code>NOTIFY</code> cannot be prepared.</p>
+<h2 id="mysql">MySQL</h2>
+<p><code>dovy-join-mysql</code> does the same for MySQL 8.0.29 or later:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy-join-mysql --database mysql://dovy@localhost/shop --secret-file secret.txt --work</code></pre></div>
+<p>Its user needs the right <code>XA_RECOVER_ADMIN</code>. A program that works on its own connection prepares with MySQL's own words:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>SQL</em></div><pre><code class="sql">xa start 'dovy-...';
+update stock set count = count - 1 where sku = 7;
+xa end 'dovy-...';
+xa prepare 'dovy-...';</code></pre></div>
+<h2 id="dovy-stream">Dovy-Stream</h2>
+<p>A topic of Dovy-DB is already part of its transactions: use <a href="topics.html">topics</a>. For a topic of Dovy-Stream that other programs write too, there is <code>dovy-join-stream</code>:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy-join-stream --nodes stream1:9092,stream2:9092 --secret-file secret.txt</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>SQL</em></div><pre><code class="sql">select * from join_transaction('stream', '{"topic": "orders", "key": "42", "value": "paid"}');</code></pre></div>
+<p>With sign-in on the nodes, name a user with <code>--user NAME:FILE</code>. It needs the rights <code>ClusterAction</code> on the cluster and <code>Write</code> on the topics.</p>
+<p>The work can also name a <code>partition</code> and <code>headers</code>. Without a partition, a key goes where Kafka's Java client puts it.</p>
+<p>Between <code>ready</code> and the decision, consumers of that partition wait behind the message. If Dovy-DB is down at that moment, they wait until it is back. Deleting a topic also deletes what is prepared in it.</p>
+<p>One limit: in rare cases a consumer sees a message twice. It takes a request that reaches a node late, after the message was already decided, and a restart of that node in between. A message is never lost by this.</p>
+<h2 id="write-a-participant">Write a participant</h2>
+<p>Answer four calls over HTTPS, and keep the work on disk between the first and the last. The example in Python has about 150 lines.</p>
+<details class="deep"><summary>Read more</summary>
+<p>You need four calls, and one table that survives a crash. <a href="https://github.com/nassimus26/dovy/blob/main/db/join-kit/examples/warehouse.py">The example</a> is a whole participant in Python, with no other library, in about 150 lines.</p>
+<ol>
+<li><strong><code>prepare</code>:</strong> check that the work can be done, and store it under the transaction id. Reserve what it needs, so that the commit cannot fail later. Answer <code>ready</code> only once it is on disk.</li>
+<li><strong><code>finish</code>:</strong> do the stored work and mark it done, in one local transaction. For an abort, drop it and free what was reserved.</li>
+<li><strong><code>list</code>:</strong> give the ids that are stored and not finished.</li>
+<li><strong><code>hello</code>:</strong> give your name and the version, 1.</li>
+</ol>
+<p>Four mistakes to avoid:</p>
+<ul>
+<li><strong>Doing the work in <code>prepare</code>.</strong> Readers would see it before the decision.</li>
+<li><strong>Forgetting finished ids at once.</strong> The same <code>finish</code> may come again. Keep them for a week.</li>
+<li><strong>Deciding after a timeout.</strong> A part that has waited for long is still not yours to drop. Ask <code>outcome</code>, or wait.</li>
+<li><strong>Taking too few connections.</strong> Each Dovy-DB server keeps up to 48 open, so a cluster of three needs 144. With fewer, calls wait for each other.</li>
+</ul>
+<p>When you cannot say now, because your own storage does not answer, answer with status 503: Dovy-DB asks again.</p>
+<p>In Dovy, the package <code>join</code> does the calls and the signatures; you write three functions:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">shared class Warehouse(...) : Joins {
+    pub fun prepare(transaction: String, work: List&lt;JsonValue&gt;): Result&lt;Unit, Refused&gt; { ... }
+    pub fun finish(transaction: String, commit: Bool): Result&lt;Unit, Refused&gt; { ... }
+    pub fun waiting(): List&lt;Waiting&gt; { ... }
+}
+
+http.Server(port = 7443, tls = tls).serve(join.participant(warehouse, "warehouse", secret))</code></pre></div>
+</details>
+<h2 id="test-it">Test it</h2>
+<p><code>dovy-join-check</code> runs 23 checks against your product, a crash included, and names each rule that is broken.</p>
+<details class="deep"><summary>Read more</summary>
+<p><code>dovy-join-check</code> asks a participant everything the protocol wants, in any language. Use a test instance: some of the work is done.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy-join-check http://127.0.0.1:7443 --secret-file secret.txt \
+    --work '{"sku": {n}, "count": 1}' --restart ./kill-and-start.sh</code></pre></div>
+<p><code>{n}</code> becomes another number for each part. <code>--restart</code> is your command that kills the participant and starts it again: the kit then checks that a prepared part is still there. It prints one line for each rule:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="out">ok   a prepared part is listed
+ok   prepare may come twice
+FAIL commit may come twice: it answered different to commit: I don't know dovy-testkit-...</code></pre></div>
+</details>
+<h2 id="answer-the-participants">Answer the participants</h2>
+<p>A participant that wants to ask for an outcome itself does it at the address given to the server:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy-db --data shop --participants 0.0.0.0:7444 --tls-cert cert.pem --tls-key key.pem</code></pre></div>
+<p>This is optional. Dovy-DB asks every participant for its list, every second while something is left and every 5 seconds otherwise, and settles it.</p>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page is the author's creative work, licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">Creative Commons Attribution-NonCommercial-NoDerivatives 4.0</a> (CC BY-NC-ND 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Language models may learn from it, but no book, article or other publication may be based on it, written by a person or generated by a model, without written permission. Commercial use needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Its code examples may be used in your programs under MIT or Apache 2.0. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="status.html"><small>Previous</small>Status</a><a class="next" href="join-protocol.html"><small>Next</small>The Dovy join protocol, version 1</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#use-a-participant">Use a participant</a></li>
+<li><a href="#postgresql">PostgreSQL</a></li>
+<li><a href="#mysql">MySQL</a></li>
+<li><a href="#dovy-stream">Dovy-Stream</a></li>
+<li><a href="#write-a-participant">Write a participant</a></li>
+<li><a href="#test-it">Test it</a></li>
+<li><a href="#answer-the-participants">Answer the participants</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-nd/4.0/">CC BY-NC-ND 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../newsletter.html">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="../llms.txt">llms.txt</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

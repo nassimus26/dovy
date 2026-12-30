@@ -113,6 +113,9 @@ Models may learn from the documentation, the specification and the source code (
 - [API reference](https://dovy.cc/dovy-db/api-reference.md): The types and calls a Dovy program uses to work with Dovy-DB, package by package.
 - [Testing](https://dovy.cc/dovy-db/testing.md): A database is trusted for what it never does.
 - [Status](https://dovy.cc/dovy-db/status.md): Dovy-DB, step 5.1 of the roadmap, is done (checked on 2026-12-18).
+- [Make your product join a transaction](https://dovy.cc/dovy-db/join-guide.md): A transaction of Dovy-DB can include work in another product: PostgreSQL, MySQL, or yours.
+- [The Dovy join protocol, version 1](https://dovy.cc/dovy-db/join-protocol.md): An open protocol, in JSON over HTTPS.
+- [Topics: messages in your transactions](https://dovy.cc/dovy-db/topics.md): A topic is a list of messages.
 
 ## Dovy-Cache documentation
 
