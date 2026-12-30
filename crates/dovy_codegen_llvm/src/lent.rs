@@ -107,6 +107,40 @@ fn only_read(program: &Program, func: &Function) -> Vec<bool> {
     kept
 }
 
+/// Whether the runtime function `rt`, which makes, joins, compares or
+/// writes texts, or gives a list room, keeps no address it is given.
+fn forgets(rt: RuntimeFn) -> bool {
+    use RuntimeFn as R;
+    matches!(
+        rt,
+        R::ListReserve
+            | R::Print
+            | R::PrintError
+            | R::Concat
+            | R::Concat3
+            | R::Concat4
+            | R::ConcatGrow
+            | R::ConcatGrow4
+            | R::FmtI64
+            | R::FmtU64
+            | R::FmtI64In
+            | R::FmtU64In
+            | R::FmtHex
+            | R::FmtF64
+            | R::FmtF32
+            | R::FmtBool
+            | R::FmtChar
+            | R::StrEq
+            | R::StrCmp
+            | R::StrCount
+            | R::StrSlice
+            | R::StrFind
+            | R::StrFromBytes
+            | R::StrToFloat
+            | R::HashStr
+    )
+}
+
 /// The locals of `func` that only it changes, and the functions it gives
 /// their addresses to, until they return: nothing keeps the address.
 pub fn own(func: &Function) -> Vec<bool> {
@@ -114,7 +148,8 @@ pub fn own(func: &Function) -> Vec<bool> {
     each_operand(func, |o, call| {
         if let Operand::Addr(p) = o
             && let Base::Local(l) = p.base
-            && !matches!(call, Some((Callee::Func(_) | Callee::Runtime(RuntimeFn::ListReserve), _)))
+            && !matches!(call, Some((Callee::Func(_), _)))
+            && !matches!(call, Some((Callee::Runtime(rt), _)) if forgets(*rt))
         {
             own[l.0 as usize] = false;
         }

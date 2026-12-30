@@ -10,7 +10,7 @@
 // value that nothing changes until the call returns, a copy only where it
 // can't tell.
 
-import mir.{Abi, Callee, Const, Function, Operand, Place, Program, RuntimeFn, Stmt, TableEntry, operandsOf, runtimeSymbol}
+import mir.{Abi, Callee, Const, Function, Operand, Place, Program, Stmt, TableEntry, operandsOf}
 
 // The local whose address `o` is, or -1.
 fun addressed(o: Operand): Int = match o {
@@ -135,6 +135,36 @@ fun onlyRead(program: Program, func: Function): List<Bool> {
     return kept
 }
 
+// The runtime functions that make, join, compare or write texts, or give a
+// list room, and keep no address they are given.
+const FORGETS: List<String> = [
+    "dovy_rt_list_reserve",
+    "dovy_rt_print",
+    "dovy_rt_print_error",
+    "dovy_rt_concat",
+    "dovy_rt_concat3",
+    "dovy_rt_concat4",
+    "dovy_rt_concat_grow",
+    "dovy_rt_concat_grow4",
+    "dovy_rt_fmt_i64",
+    "dovy_rt_fmt_u64",
+    "dovy_rt_fmt_i64_in",
+    "dovy_rt_fmt_u64_in",
+    "dovy_rt_fmt_hex",
+    "dovy_rt_fmt_f64",
+    "dovy_rt_fmt_f32",
+    "dovy_rt_fmt_bool",
+    "dovy_rt_fmt_char",
+    "dovy_rt_str_eq",
+    "dovy_rt_str_cmp",
+    "dovy_rt_str_count",
+    "dovy_rt_str_slice",
+    "dovy_rt_str_find",
+    "dovy_rt_str_from_bytes",
+    "dovy_rt_str_to_f64",
+    "dovy_rt_hash_str",
+]
+
 // The locals of `func` that only it changes, and the functions it gives
 // their addresses to, until they return: nothing keeps the address.
 internal fun ownLocals(func: Function): List<Bool> {
@@ -146,7 +176,7 @@ internal fun ownLocals(func: Function): List<Bool> {
                 Stmt.Copy(_, _)            -> []
                 Stmt.Call(_, callee, args) -> match callee {
                     Callee.Func(_)         -> []
-                    Callee.Runtime(symbol) -> if symbol == runtimeSymbol(RuntimeFn.ListReserve) then [] else args
+                    Callee.Runtime(symbol) -> if FORGETS.contains(symbol) then [] else args
                     else                   -> args
                 }
             }
