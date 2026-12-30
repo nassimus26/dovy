@@ -37,7 +37,9 @@ const LEFT: Proposed = Proposed(0, "the service stopped", unknown = true)
 // in place of entries it compacted away: the program's state of the group
 // as of `index` must be taken from elsewhere (`data` is what `compact`
 // was given).
-pub value Committed(pub group: Int, pub index: Int, pub data: Bytes, pub snapshot: Bool = false)
+// `file` and `at` say where the shared log of this node holds `data`, when
+// the service keeps the log's old files (`keepLogs`); 0 when it does not say.
+pub value Committed(pub group: Int, pub index: Int, pub data: Bytes, pub snapshot: Bool = false, pub file: Int = 0, pub at: Int = 0)
 
 internal enum ServiceCommand {
     Step(batch: Batch)
@@ -195,6 +197,10 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
         // loses at most this much of the acknowledged writes; null leaves
         // it to the system.
         syncEvery: Duration? = null,
+        // Keep the files of the log that a rewrite replaced, for a program
+        // that points into them (`SharedLog.keepOld`) and removes them
+        // itself.
+        keepLogs: Bool = false,
     ): Result<RaftService, IoError> {
         let inbox = Channel<ServiceCommand>(capacity = 1024)
         let service = RaftService(inbox, id, logs, entry, syncEntries)
@@ -208,7 +214,7 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
         // Each log is opened here first, to report what fails to the
         // caller; the service's fiber opens it again for itself.
         if logs != null {
-            let shared = SharedLog.open(logs)?
+            let shared = SharedLog.open(logs, keepOld = keepLogs)?
             for g in groups {
                 _ = shared.group(g, if join { voters } else { layout[g] ?? voters }, if layout.containsKey(g) { [] } else { learners })?
             }
@@ -225,7 +231,7 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
             // Every group's log is in one file, synced once a round.
             var shared: SharedLog? = null
             if logs != null {
-                shared = match SharedLog.open(logs) {
+                shared = match SharedLog.open(logs, keepOld = keepLogs) {
                     Ok(l) -> l
                     Err(e) -> fail("the Raft logs cannot be opened: ${e.message}")
                 }
@@ -548,7 +554,7 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
                     }
                     for e in g.ready.committed {
                         if e.kind == EntryKind.Command {
-                            committed.send(Committed(g.group, e.index, e.data))
+                            committed.send(Committed(g.group, e.index, e.data, file = e.file, at = e.at))
                             lastCommand[g.group] = e.index
                         } else if e.kind == EntryKind.Noop {
                             let raft = host.group(g.group)

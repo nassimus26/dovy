@@ -1,0 +1,103 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// cluster.consensus (29.9): with `keepOld`, `SharedLog` goes on in a new file
+// once one is full. A one-node group appends and compacts behind snapshots with a
+// small `rewriteBytes`, beside an idle group with a few entries: the files
+// left hold about what the groups keep, not everything ever written, and
+// the idle group's entries do not hold the old files for ever. Reopened,
+// the groups have kept their term, commit and entries, spread over files.
+// A new file stopped between the two renames is taken by the next `open`,
+// and one stopped earlier is dropped.
+
+import cluster.consensus.*
+import fs
+
+fun settle(raft: Raft, log: SharedLog) {
+    while true {
+        let r = raft.ready()
+        if r.mustSync { log.sync() }
+        if r.messages.count == 0 and not raft.hasReady() {
+            return
+        }
+    }
+}
+
+// The bytes of the files the log needs, and their number.
+fun files(dir: String): (Int, Int) {
+    var bytes = 0
+    var n = 0
+    for name in fs.list(dir).ok() ?? [] {
+        if name == "shared.log" or name.endsWith(".held") {
+            bytes += fs.size("$dir/$name").ok() ?? 0
+            n += 1
+        }
+    }
+    return (bytes, n)
+}
+
+fun main() {
+    let dir = "/tmp/dovy-shared-files-${__wallNanos()}"
+    var log = SharedLog.open(dir, rewriteBytes = 16384, keepOld = true).ok() ?? fail("open")
+    var raft = Raft.open(1, 1, log.group(1, [1]).ok() ?? fail("group"))
+    let idle = log.group(7, [1]).ok() ?? fail("idle group")
+    idle.saveHardState(HardState(3, 1, 2))
+    idle.append([Entry(3, 1, EntryKind.Command, "one".bytes()), Entry(3, 2, EntryKind.Command, "two".bytes())])
+    var t = 0
+    while not raft.isLeader and t < 100 {
+        raft.tick()
+        settle(raft, log)
+        t += 1
+    }
+    print("leader: ${raft.isLeader}")
+    let payload = "x".repeat(200).bytes()
+    var written = 0
+    for i in 0..<3000 {
+        _ = raft.propose(payload)
+        settle(raft, log)
+        written += payload.count
+        if i % 50 == 49 {
+            let s = raft.status()
+            _ = raft.compact(s.applied - 10, "snap $i".bytes())
+            // The task that syncs a full file runs while this fiber waits.
+            sleep(1ms)
+        }
+    }
+    sleep(50ms)
+    let (size, n) = files(dir)
+    print("the files hold what the groups keep: ${size < written / 4}, a few: ${n <= 5}")
+    let before = raft.status()
+    log.close()
+
+    log = SharedLog.open(dir, keepOld = true).ok() ?? fail("reopen")
+    raft = Raft.open(1, 1, log.group(1).ok() ?? fail("regroup"))
+    let after = raft.status()
+    print("term kept ${before.term == after.term}, commit kept ${before.commit == after.commit}, last kept ${before.lastIndex == after.lastIndex}")
+    let two = log.group(7).ok() ?? fail("idle again")
+    print("the idle group: term ${two.hardState().term}, ${two.entries(1, 3).map { it.data.decodeUtf8() ?? "?" }}")
+    // One entry only in the file in use, the others in those before it.
+    _ = raft.compact(raft.status().applied, "all".bytes())
+    log.close()
+    log = SharedLog.open(dir, keepOld = true).ok() ?? fail("reopen twice")
+    raft = Raft.open(1, 1, log.group(1).ok() ?? fail("regroup twice"))
+    print("again: last kept ${before.lastIndex == raft.status().lastIndex}, idle ${(log.group(7).ok() ?? fail("idle")).lastIndex()}")
+    log.close()
+
+    // Stopped between the renames: the old file is aside, the new one whole.
+    let path = "$dir/shared.log"
+    _ = fs.rename(path, "$path.rewrite")
+    _ = fs.writeText("$path.old", "an old file")
+    log = SharedLog.open(dir, keepOld = true).ok() ?? fail("after the first rename")
+    raft = Raft.open(1, 1, log.group(1).ok() ?? fail("group after the first rename"))
+    print("finished after the first rename: ${raft.status().lastIndex == before.lastIndex}")
+    print("leftovers removed: ${not fs.exists("$path.rewrite") and not fs.exists("$path.old")}")
+    log.close()
+
+    // Stopped while the new file was written: it is dropped.
+    _ = fs.writeText("$path.rewrite", "a partial file")
+    log = SharedLog.open(dir, keepOld = true).ok() ?? fail("with a partial rewrite")
+    raft = Raft.open(1, 1, log.group(1).ok() ?? fail("group with a partial rewrite"))
+    print("a partial rewrite is dropped: ${raft.status().lastIndex == before.lastIndex and not fs.exists("$path.rewrite")}")
+    log.close()
+    _ = fs.removeAll(dir)
+}

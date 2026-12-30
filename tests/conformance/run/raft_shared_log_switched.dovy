@@ -1,0 +1,121 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// cluster.consensus (29.9): a `SharedLog` opened in turn with and without
+// `keepOld`. Each opening finds the entries, terms and commits of the one
+// before, a group erased stays gone, and the entries written with it still
+// stand where they said, in files left to the program. A stop between the
+// steps of the way back (some files renamed, others not) changes nothing.
+
+import cluster.consensus.*
+import fs
+
+fun data(i: Int): Bytes = "entry $i, ${"x".repeat(i * 37 % 700)}".bytes()
+
+fun open(dir: String, keep: Bool): SharedLog = SharedLog.open(dir, rewriteBytes = 20000, keepOld = keep).ok() ?? fail("open")
+
+// Whether group 1 holds the entries up to `last`, and group 2 its few.
+fun whole(log: SharedLog, last: Int, term: Int): Bool {
+    let one = log.group(1).ok() ?? fail("group 1")
+    let two = log.group(2).ok() ?? fail("group 2")
+    if one.lastIndex() != last or one.hardState().term != term or two.lastIndex() != 2 or two.hardState().term != 9 {
+        return false
+    }
+    for e in one.entries(one.firstIndex(), last + 1) {
+        if e.data != data(e.index) {
+            return false
+        }
+    }
+    return log.group(3).ok()?.lastIndex() == 0
+}
+
+fun names(dir: String, end: String): List<String> = (fs.list(dir).ok() ?? []).filter({ it.startsWith("shared-") and it.endsWith(end) }).sorted()
+
+fun main() {
+    let dir = "/tmp/dovy-raft-switched-${__wallNanos()}"
+    var last = 0
+    var places = List<Entry>()
+    for (round, keep) in [false, true, false, true, true, false, false].indexed() {
+        let log = open(dir, keep)
+        if round == 0 {
+            let two = log.group(2, [1]).ok() ?? fail("two")
+            two.saveHardState(HardState(9, 1, 2))
+            two.append([Entry(9, 1, EntryKind.Command, data(1)), Entry(9, 2, EntryKind.Command, data(2))])
+            _ = log.group(1, [1]).ok() ?? fail("one")
+        } else {
+            print("round $round, keepOld $keep: ${whole(log, last, round)}, numbered files to replay: ${not keep and not names(dir, ".held").isEmpty}")
+        }
+        if fs.exists("$dir/group--1/snapshot") != keep {
+            print("a program that knows no numbered files is ${if keep { "let in" } else { "kept out" }}")
+        }
+        // Erased while its entries are in a file that is held.
+        let three = log.group(3, [1]).ok() ?? fail("three")
+        three.append([Entry(1, 1, EntryKind.Command, data(3))])
+        let one = log.group(1).ok() ?? fail("one")
+        for i in 0..<300 {
+            last += 1
+            one.append([Entry(round + 1, last, EntryKind.Command, data(last))])
+            if i == 200 {
+                log.erase(3)
+            }
+            if i % 20 == 19 {
+                one.compact(Snapshot(last - 90, max(1, one.termAt(last - 90) ?? 1), Membership([1]), Bytes.empty()))
+                sleep(2ms)
+            }
+        }
+        one.saveHardState(HardState(round + 1, 1, last - 1))
+        for e in one.entries(last - 80, last + 1) {
+            if (e.file != 0) != keep {
+                print("an entry says ${e.file}")
+            }
+            if keep {
+                places.add(e)
+            }
+        }
+        log.sync()
+        log.close()
+    }
+    var missing = 0
+    for e in places {
+        let f = fs.File.open("$dir/shared-${e.file}.log").ok()
+        if f?.readBytesAt(e.at, e.data.count)?.ok() != e.data {
+            missing += 1
+        }
+        f?.close()
+    }
+    print("entries that stand where they said, but for $missing of ${places.count}")
+
+    // The way back, stopped after the new file took its place: files that
+    // were let go have their old name still.
+    let log = open(dir, true)
+    let one = log.group(1).ok() ?? fail("one")
+    for _ in 0..<120 {
+        last += 1
+        one.append([Entry(8, last, EntryKind.Command, data(last))])
+        if last % 20 == 0 {
+            sleep(2ms)
+        }
+    }
+    one.saveHardState(HardState(8, 1, last))
+    log.close()
+    let held = names(dir, ".held")
+    let before = names(dir, ".log")
+    open(dir, false).close()
+    let let_go = names(dir, ".log").filter { not before.contains(it) }
+    print("files let go: ${let_go.count == held.count + 1 and held.count > 0}")
+    var wrong = 0
+    for n in 0..<let_go.count {
+        // The newest `n` were let go, the others not yet.
+        for name in let_go.take(let_go.count - n) {
+            _ = fs.rename("$dir/$name", "$dir/${name.dropLast(4)}.held")
+        }
+        let again = open(dir, n % 2 == 1)
+        if not whole(again, last, 8) {
+            wrong += 1
+        }
+        again.close()
+        open(dir, false).close()
+    }
+    print("stopped after each of them, not whole: $wrong")
+    _ = fs.removeAll(dir)
+}

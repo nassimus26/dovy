@@ -1,0 +1,8 @@
+leader: true
+the files hold what the groups keep: true, a few: true
+term kept true, commit kept true, last kept true
+the idle group: term 3, [one, two]
+again: last kept true, idle 2
+finished after the first rename: true
+leftovers removed: true
+a partial rewrite is dropped: true

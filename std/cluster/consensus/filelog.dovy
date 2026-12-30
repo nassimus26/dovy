@@ -264,7 +264,9 @@ internal fun putEntries(out: ByteBuffer, entries: List<Entry>) {
     }
 }
 
-internal fun replay(mem: MemoryLog, record: Bytes) {
+// Adds what `record` says to `mem`; it stands at `start` of file `file`,
+// when the log says where entries are.
+internal fun replay(mem: MemoryLog, record: Bytes, file: Int = 0, start: Int = 0) {
     let r = LogReader(record)
     let kind = r.byte()
     if kind == RECORD_STATE {
@@ -286,9 +288,11 @@ internal fun replay(mem: MemoryLog, record: Bytes) {
         let term = r.int()
         let index = r.int()
         let k = r.byte()
-        let data = r.take(r.int())
+        let size = r.int()
+        let at = if file == 0 { 0 } else { start + r.at }
+        let data = r.take(size)
         let kindOf = if k == 0 { EntryKind.Command } else if k == 1 { EntryKind.Noop } else { EntryKind.Config }
-        entries.add(Entry(term, index, kindOf, data))
+        entries.add(Entry(term, index, kindOf, data, file = file, at = at))
         i += 1
     }
     if r.bad or entries.count == 0 {

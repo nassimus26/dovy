@@ -1,0 +1,9 @@
+round 1, keepOld true: true, numbered files to replay: false
+round 2, keepOld false: true, numbered files to replay: false
+round 3, keepOld true: true, numbered files to replay: false
+round 4, keepOld true: true, numbered files to replay: false
+round 5, keepOld false: true, numbered files to replay: false
+round 6, keepOld false: true, numbered files to replay: false
+entries that stand where they said, but for 0 of 243
+files let go: true
+stopped after each of them, not whole: 0

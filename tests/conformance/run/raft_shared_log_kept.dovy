@@ -1,0 +1,82 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// cluster.consensus (29.9): a `SharedLog` that leaves the files it needs no
+// more to the program (`keepOld`). Every entry says where its data stands,
+// also after the log was opened again, a program finds it there in whichever
+// file it is, and the log itself reads back the same without the option.
+
+import cluster.consensus.*
+import fs
+
+fun data(size: Int, salt: Int): Bytes {
+    var out = List<u8>()
+    out.reserve(size)
+    for i in 0..<size {
+        out.add(u8((i * 31 + salt) % 256))
+    }
+    return Bytes.of(out)
+}
+
+// The bytes at `at` of the file numbered `file`: replaced or in use.
+fun stands(dir: String, file: Int, at: Int, count: Int): Bytes? {
+    let kept = "$dir/shared-$file.log"
+    let held = "$dir/shared-$file.held"
+    let f = fs.File.open(if fs.exists(kept) { kept } else if fs.exists(held) { held } else { "$dir/shared.log" }).ok() ?? return null
+    let b = f.readBytesAt(at, count).ok()
+    f.close()
+    return b
+}
+
+fun oldFiles(dir: String): Int = (fs.list(dir).ok() ?? []).filter({ it.startsWith("shared-") and it.endsWith(".log") }).count
+
+fun main() {
+    let dir = "/tmp/dovy-raft-kept-${__wallNanos()}"
+    var places = List<(Entry, Int)>()
+    var last = 0
+    for round in 0..<3 {
+        let log = SharedLog.open(dir, rewriteBytes = 200000, keepOld = true).ok() ?? fail("open")
+        let one = log.group(1, [1]).ok() ?? fail("group 1")
+        let two = log.group(2, [1]).ok() ?? fail("group 2")
+        print("round $round: starts after ${one.lastIndex() == last}")
+        for i in 0..<120 {
+            let n = [300, 40000, 9, 33000][i % 4]
+            last += 1
+            one.append([Entry(1, last, EntryKind.Command, data(n, i)), Entry(1, last + 1, EntryKind.Command, data(7, i))])
+            last += 1
+            two.append([Entry(1, two.lastIndex() + 1, EntryKind.Command, data(50, i))])
+            for e in one.entries(last - 1, last + 1) {
+                places.add((e, e.data.count))
+            }
+            if i % 10 == 9 {
+                one.compact(Snapshot(last - 2, 1, Membership([1]), Bytes.empty()))
+                two.compact(Snapshot(two.lastIndex(), 1, Membership([1]), Bytes.empty()))
+                // A full file is synced beside this fiber.
+                sleep(3ms)
+            }
+        }
+        log.sync()
+        log.close()
+        let again = SharedLog.open(dir, rewriteBytes = 200000, keepOld = true).ok() ?? fail("open again")
+        let g = again.group(1).ok() ?? fail("group 1 again")
+        for e in g.entries(g.firstIndex(), g.lastIndex() + 1) {
+            places.add((e, e.data.count))
+        }
+        again.close()
+    }
+    var wrong = 0
+    for (e, n) in places {
+        if e.file == 0 or stands(dir, e.file, e.at, n) != e.data {
+            wrong += 1
+        }
+    }
+    print("${places.count} entries, not found where they say: $wrong")
+    print("old files are there: ${oldFiles(dir) > 3}")
+    // Opened without the option, the log is whole and is the same.
+    let log = SharedLog.open(dir).ok() ?? fail("open plain")
+    let one = log.group(1).ok() ?? fail("group plain")
+    let e = one.entries(last, last + 1)[0]
+    print("plain: ${one.lastIndex() == last}, ${e.data == data(7, 119)}")
+    log.close()
+    _ = fs.removeAll(dir)
+}

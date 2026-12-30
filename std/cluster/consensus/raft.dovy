@@ -52,7 +52,9 @@ pub enum EntryKind {
     Config
 }
 
-pub value Entry(pub term: Int, pub index: Int, pub kind: EntryKind, pub data: Bytes)
+// With `file`, the bytes of `data` also stand in that file of this
+// replica's shared log, from byte `at` on (`SharedLog.keepOld`).
+pub value Entry(pub term: Int, pub index: Int, pub kind: EntryKind, pub data: Bytes, pub file: Int = 0, pub at: Int = 0)
 
 // Who is in a group: the voters, and while a change is under way the
 // voters it is leaving (both majorities are needed then), and learners.
