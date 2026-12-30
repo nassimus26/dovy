@@ -168,6 +168,9 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
     // Each commit an open transaction may conflict with: its timestamp and
     // the keys it wrote.
     internal var recent = List<(Int, List<Bytes>)>()
+    // The keys of a large commit of `recent` as a set, by its timestamp,
+    // once a transaction asked for one of them.
+    internal var recentSets = Map<Int, Set<Bytes>>()
     internal var closed = false
     // Held while the database is open (`holdDirectory`).
     internal var lock: fs.File? = null
@@ -954,6 +957,13 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         activeSince.removeAt(at)
         let floor = oldestActive()
         recent.removeWhere { r -> r.0 <= floor }
+        if recentSets.count > 0 {
+            for ts in recentSets.keys {
+                if ts <= floor {
+                    recentSets.remove(ts)
+                }
+            }
+        }
     }
 
     // The time before which what expired is seen by no one: an open
@@ -1281,6 +1291,14 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         }
         validate(txn)?
         return write(txn)
+    }
+
+    // Whether the large commit at `ts`, which wrote `keys`, wrote `key`.
+    internal fun recentHas(ts: Int, keys: List<Bytes>, key: Bytes): Bool {
+        if not recentSets.containsKey(ts) {
+            recentSets[ts] = Set.of(keys)
+        }
+        return recentSets[ts]?.contains(key) ?? false
     }
 
     // Refuse `txn` when a commit after its snapshot changed what it used:
@@ -2579,6 +2597,12 @@ pub class Txn(internal db: Db, pub readTs: Int, pub isolation: Isolation = Isola
         for r in db.recent {
             let (ts, keys) = r
             if ts > readTs {
+                if keys.count > 32 {
+                    if db.recentHas(ts, keys, key) {
+                        return true
+                    }
+                    continue
+                }
                 for k in keys {
                     if compareBytes(k, key) == 0 {
                         return true
