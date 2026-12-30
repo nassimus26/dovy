@@ -361,6 +361,27 @@ internal class Module(pub program: Program, pub triple: String, pub dot: DotFeat
         return name
     }
 
+    // `ReadBytes` and `AddBytes`, where the block is read and written: a
+    // size known here, as nearly every one is, leaves one load or store.
+    pub fun inBytes(rt: String): String? {
+        if rt != "dovy_rt_read_bytes" and rt != "dovy_rt_add_bytes" {
+            return null
+        }
+        for t in ["i16", "i32", "i64"] {
+            declare("@llvm.bswap.$t", "declare $t @llvm.bswap.$t($t)")
+        }
+        if rt == "dovy_rt_read_bytes" {
+            runtime(rt, ["ptr", "i64", "i64"], "i64", false)
+            let name = "@\"dovy.list.read_bytes\""
+            declare(name, "define internal i64 $name(ptr %block, i64 %at, i64 %size) #3 {\nentry:\n  %data = getelementptr i8, ptr %block, i64 32\n  %p = getelementptr i8, ptr %data, i64 %at\n  switch i64 %size, label %other [ i64 1, label %one i64 -1, label %one i64 2, label %two i64 -2, label %two.big i64 4, label %four i64 -4, label %four.big i64 8, label %eight i64 -8, label %eight.big ]\none:\n  %v1 = load i8, ptr %p, align 1\n  %w1 = zext i8 %v1 to i64\n  ret i64 %w1\ntwo:\n  %v2 = load i16, ptr %p, align 1\n  %w2 = zext i16 %v2 to i64\n  ret i64 %w2\ntwo.big:\n  %b2 = load i16, ptr %p, align 1\n  %s2 = call i16 @llvm.bswap.i16(i16 %b2)\n  %x2 = zext i16 %s2 to i64\n  ret i64 %x2\nfour:\n  %v4 = load i32, ptr %p, align 1\n  %w4 = zext i32 %v4 to i64\n  ret i64 %w4\nfour.big:\n  %b4 = load i32, ptr %p, align 1\n  %s4 = call i32 @llvm.bswap.i32(i32 %b4)\n  %x4 = zext i32 %s4 to i64\n  ret i64 %x4\neight:\n  %v8 = load i64, ptr %p, align 1\n  ret i64 %v8\neight.big:\n  %b8 = load i64, ptr %p, align 1\n  %s8 = call i64 @llvm.bswap.i64(i64 %b8)\n  ret i64 %s8\nother:\n  %r = call i64 @\"dovy_rt_read_bytes\"(ptr %block, i64 %at, i64 %size)\n  ret i64 %r\n}")
+            return name
+        }
+        runtime(rt, ["ptr", "i64", "i64"], null, false)
+        let name = "@\"dovy.list.add_bytes\""
+        declare(name, "define internal void $name(ptr %block, i64 %v, i64 %size) #3 {\nentry:\n  %lp = getelementptr i8, ptr %block, i64 16\n  %n = load i64, ptr %lp, align 8, !tbaa !$lengthTag\n  %data = getelementptr i8, ptr %block, i64 32\n  %p = getelementptr i8, ptr %data, i64 %n\n  switch i64 %size, label %other [ i64 1, label %one i64 -1, label %one i64 2, label %two i64 -2, label %two.big i64 4, label %four i64 -4, label %four.big i64 8, label %eight i64 -8, label %eight.big ]\none:\n  %v1 = trunc i64 %v to i8\n  store i8 %v1, ptr %p, align 1\n  br label %done\ntwo:\n  %v2 = trunc i64 %v to i16\n  store i16 %v2, ptr %p, align 1\n  br label %done\ntwo.big:\n  %b2 = trunc i64 %v to i16\n  %s2 = call i16 @llvm.bswap.i16(i16 %b2)\n  store i16 %s2, ptr %p, align 1\n  br label %done\nfour:\n  %v4 = trunc i64 %v to i32\n  store i32 %v4, ptr %p, align 1\n  br label %done\nfour.big:\n  %b4 = trunc i64 %v to i32\n  %s4 = call i32 @llvm.bswap.i32(i32 %b4)\n  store i32 %s4, ptr %p, align 1\n  br label %done\neight:\n  store i64 %v, ptr %p, align 1\n  br label %done\neight.big:\n  %s8 = call i64 @llvm.bswap.i64(i64 %v)\n  store i64 %s8, ptr %p, align 1\n  br label %done\ndone:\n  %k = phi i64 [ 1, %one ], [ 2, %two ], [ 2, %two.big ], [ 4, %four ], [ 4, %four.big ], [ 8, %eight ], [ 8, %eight.big ]\n  %m = add i64 %n, %k\n  store i64 %m, ptr %lp, align 8, !tbaa !$lengthTag\n  ret void\nother:\n  call void @\"dovy_rt_add_bytes\"(ptr %block, i64 %v, i64 %size)\n  ret void\n}")
+        return name
+    }
+
     // The inline fast path of `ListReserve`: a list held only by its
     // variable, with room for `extra` more elements, needs nothing. The
     // runtime gets the address of a copy of the variable: a list variable

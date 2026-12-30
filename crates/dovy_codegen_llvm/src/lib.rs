@@ -932,6 +932,120 @@ impl<'p> Module<'p> {
         Some(name)
     }
 
+    /// `ReadBytes` and `AddBytes`, where the block is read and written: a
+    /// size known here, as nearly every one is, leaves one load or store.
+    fn in_bytes(&mut self, rt: RuntimeFn) -> Option<&'static str> {
+        if !matches!(rt, RuntimeFn::ReadBytes | RuntimeFn::AddBytes) {
+            return None;
+        }
+        for t in ["i16", "i32", "i64"] {
+            let name = format!("@llvm.bswap.{t}");
+            self.declare(&name, format!("declare {t} {name}({t})"));
+        }
+        if rt == RuntimeFn::ReadBytes {
+            self.runtime("dovy_rt_read_bytes", &["ptr", "i64", "i64"], Some("i64"), false);
+            let name = "@\"dovy.list.read_bytes\"";
+            self.declare(
+                name,
+                format!(
+                "define internal i64 {name}(ptr %block, i64 %at, i64 %size) #3 {{\n\
+                 entry:\n\
+                 \x20 %data = getelementptr i8, ptr %block, i64 32\n\
+                 \x20 %p = getelementptr i8, ptr %data, i64 %at\n\
+                 \x20 switch i64 %size, label %other [ i64 1, label %one i64 -1, label %one i64 2, label %two i64 -2, label %two.big i64 4, label %four i64 -4, label %four.big i64 8, label %eight i64 -8, label %eight.big ]\n\
+                 one:\n\
+                 \x20 %v1 = load i8, ptr %p, align 1\n\
+                 \x20 %w1 = zext i8 %v1 to i64\n\
+                 \x20 ret i64 %w1\n\
+                 two:\n\
+                 \x20 %v2 = load i16, ptr %p, align 1\n\
+                 \x20 %w2 = zext i16 %v2 to i64\n\
+                 \x20 ret i64 %w2\n\
+                 two.big:\n\
+                 \x20 %b2 = load i16, ptr %p, align 1\n\
+                 \x20 %s2 = call i16 @llvm.bswap.i16(i16 %b2)\n\
+                 \x20 %x2 = zext i16 %s2 to i64\n\
+                 \x20 ret i64 %x2\n\
+                 four:\n\
+                 \x20 %v4 = load i32, ptr %p, align 1\n\
+                 \x20 %w4 = zext i32 %v4 to i64\n\
+                 \x20 ret i64 %w4\n\
+                 four.big:\n\
+                 \x20 %b4 = load i32, ptr %p, align 1\n\
+                 \x20 %s4 = call i32 @llvm.bswap.i32(i32 %b4)\n\
+                 \x20 %x4 = zext i32 %s4 to i64\n\
+                 \x20 ret i64 %x4\n\
+                 eight:\n\
+                 \x20 %v8 = load i64, ptr %p, align 1\n\
+                 \x20 ret i64 %v8\n\
+                 eight.big:\n\
+                 \x20 %b8 = load i64, ptr %p, align 1\n\
+                 \x20 %s8 = call i64 @llvm.bswap.i64(i64 %b8)\n\
+                 \x20 ret i64 %s8\n\
+                 other:\n\
+                 \x20 %r = call i64 @\"dovy_rt_read_bytes\"(ptr %block, i64 %at, i64 %size)\n\
+                 \x20 ret i64 %r\n\
+                 }}"
+                ),
+            );
+            return Some(name);
+        }
+        self.runtime("dovy_rt_add_bytes", &["ptr", "i64", "i64"], None, false);
+        let name = "@\"dovy.list.add_bytes\"";
+        let len = self.list_tags.len;
+        self.declare(
+            name,
+            format!(
+                "define internal void {name}(ptr %block, i64 %v, i64 %size) #3 {{\n\
+                 entry:\n\
+                 \x20 %lp = getelementptr i8, ptr %block, i64 16\n\
+                 \x20 %n = load i64, ptr %lp, align 8, !tbaa !{len}\n\
+                 \x20 %data = getelementptr i8, ptr %block, i64 32\n\
+                 \x20 %p = getelementptr i8, ptr %data, i64 %n\n\
+                 \x20 switch i64 %size, label %other [ i64 1, label %one i64 -1, label %one i64 2, label %two i64 -2, label %two.big i64 4, label %four i64 -4, label %four.big i64 8, label %eight i64 -8, label %eight.big ]\n\
+                 one:\n\
+                 \x20 %v1 = trunc i64 %v to i8\n\
+                 \x20 store i8 %v1, ptr %p, align 1\n\
+                 \x20 br label %done\n\
+                 two:\n\
+                 \x20 %v2 = trunc i64 %v to i16\n\
+                 \x20 store i16 %v2, ptr %p, align 1\n\
+                 \x20 br label %done\n\
+                 two.big:\n\
+                 \x20 %b2 = trunc i64 %v to i16\n\
+                 \x20 %s2 = call i16 @llvm.bswap.i16(i16 %b2)\n\
+                 \x20 store i16 %s2, ptr %p, align 1\n\
+                 \x20 br label %done\n\
+                 four:\n\
+                 \x20 %v4 = trunc i64 %v to i32\n\
+                 \x20 store i32 %v4, ptr %p, align 1\n\
+                 \x20 br label %done\n\
+                 four.big:\n\
+                 \x20 %b4 = trunc i64 %v to i32\n\
+                 \x20 %s4 = call i32 @llvm.bswap.i32(i32 %b4)\n\
+                 \x20 store i32 %s4, ptr %p, align 1\n\
+                 \x20 br label %done\n\
+                 eight:\n\
+                 \x20 store i64 %v, ptr %p, align 1\n\
+                 \x20 br label %done\n\
+                 eight.big:\n\
+                 \x20 %s8 = call i64 @llvm.bswap.i64(i64 %v)\n\
+                 \x20 store i64 %s8, ptr %p, align 1\n\
+                 \x20 br label %done\n\
+                 done:\n\
+                 \x20 %k = phi i64 [ 1, %one ], [ 2, %two ], [ 2, %two.big ], [ 4, %four ], [ 4, %four.big ], [ 8, %eight ], [ 8, %eight.big ]\n\
+                 \x20 %m = add i64 %n, %k\n\
+                 \x20 store i64 %m, ptr %lp, align 8, !tbaa !{len}\n\
+                 \x20 ret void\n\
+                 other:\n\
+                 \x20 call void @\"dovy_rt_add_bytes\"(ptr %block, i64 %v, i64 %size)\n\
+                 \x20 ret void\n\
+                 }}"
+            ),
+        );
+        Some(name)
+    }
+
     /// The inline fast path of `ListReserve`, defined in the module on
     /// first use: a list held only by its variable, with room for `extra`
     /// more elements, needs nothing, which is what nearly every `add` in a
@@ -2576,7 +2690,8 @@ impl<'m, 'p> FnGen<'m, 'p> {
             self.emit(format!("call void {helper}({})", text.join(", ")));
             return;
         }
-        let call = format!("call {} {}({})", r.unwrap_or("void"), sym(rt.symbol()), text.join(", "));
+        let callee = self.m.in_bytes(rt).map_or_else(|| sym(rt.symbol()), str::to_string);
+        let call = format!("call {} {callee}({})", r.unwrap_or("void"), text.join(", "));
         match (r, dest) {
             (Some(r), Some(d)) => {
                 let v = self.ins(call);
