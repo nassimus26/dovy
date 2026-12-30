@@ -1582,8 +1582,8 @@ extend FnLower {
             let block = ptrLocal(current)
             let len = Place(true, block, LIST_LEN, MTy.I64)
             let old = compute(MTy.I64, Rvalue.Use(Operand.Copy(len)))
-            let dst = elemPlace(Operand.Copy(localPlace(block, MTy.Ptr)), old, elem)
             let added = temp(MTy.I64)
+            let dst = elemPlace(Operand.Copy(localPlace(block, MTy.Ptr)), old, elem)
             if dst != null {
                 args.insert(0, Operand.Addr(dst))
                 push(Stmt.Call(added, Callee.Runtime(runtimeSymbol(if quoted { RuntimeFn.QuoteBytes } else { RuntimeFn.IntBytes })), args))
