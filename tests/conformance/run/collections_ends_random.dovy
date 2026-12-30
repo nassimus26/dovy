@@ -1,0 +1,93 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `Deque` and `PriorityQueue` under random changes at both ends, beside a
+// plain list that says what they must hold.
+
+import collections.{Deque, PriorityQueue}
+import math.{Random}
+
+value Job(rank: Int, id: Int)
+
+fun main() {
+    let r = Random(5)
+    var d = Deque<String>()
+    var plain: List<String> = []
+    for i in 0..<20000 {
+        match r.between(0, if i % 2000 < 1200 { 4 } else { 9 }) {
+            0    -> {
+                d.addFirst("f$i")
+                plain.insert(0, "f$i")
+            }
+            1    -> {
+                d.addLast("l$i")
+                plain.add("l$i")
+            }
+            2    -> {
+                let gone = if plain.count > 0 { plain.removeAt(0) } else { null }
+                require(d.removeFirst() == gone, "first at $i")
+            }
+            3    -> require(d.removeLast() == plain.removeLast(), "last at $i")
+            4    -> {
+                if plain.count > 0 {
+                    let at = r.between(0, plain.count)
+                    require(d[at] == plain[at], "element $at at $i")
+                    d[at] = "s$i"
+                    plain[at] = "s$i"
+                }
+            }
+            5    -> {
+                // A copy keeps what it held.
+                let before = d
+                let first = d.removeFirst()
+                d.addFirst("again")
+                if plain.count > 0 {
+                    plain[0] = "again"
+                } else {
+                    plain.add("again")
+                }
+                require(before.first == first, "copy at $i")
+            }
+            else -> {
+                _ = d.removeFirst()
+                if plain.count > 0 {
+                    _ = plain.removeAt(0)
+                }
+            }
+        }
+        require(d.count == plain.count and d.first == plain.first and d.last == plain.last, "ends at $i")
+        if i % 500 == 0 {
+            require(d.toList() == plain, "whole at $i")
+        }
+    }
+    print("deque ${d.count} ${plain.count}")
+
+    var q = PriorityQueue<Job>(order = { a, b -> a.rank - b.rank })
+    var n = PriorityQueue<Int>()
+    var ranks: List<Int> = []
+    for i in 0..<20000 {
+        if r.between(0, if i % 4000 < 2500 { 3 } else { 8 }) < 2 {
+            let k = r.between(0, 5000)
+            q.push(Job(k, i))
+            n.push(k)
+            ranks.add(k)
+            if i % 7 == 0 {
+                ranks.sort()
+            }
+        } else {
+            ranks.sort()
+            let least = if ranks.count > 0 { ranks.removeAt(0) } else { null }
+            require(q.pop()?.rank == least and n.pop() == least, "least at $i")
+        }
+    }
+    ranks.sort()
+    require(q.toSortedList().map { it.rank } == ranks and n.toSortedList() == ranks, "sorted")
+    var last = 0
+    var tied = 7
+    while true {
+        let j = q.pop() ?? break
+        tied = (tied * 31 + j.id) % 1000003
+        last = j.rank
+    }
+    print("queue ${ranks.count} $last $tied")
+}

@@ -169,12 +169,12 @@ pub value PriorityQueue<T>(order: ((T, T) -> Int)? = null, heap: List<T> = []) :
     mut fun settle(start: Int, n: Int, item: T) {
         let before = order ?? return sink(start, n, item)
         var i = start
-        while true {
-            let l = 2 * i + 1
-            if l >= n {
-                break
-            }
-            i = if l + 1 < n and before(heap[l + 1], heap[l]) < 0 { l + 1 } else { l }
+        while 2 * i + 2 < n {
+            let r = 2 * i + 2
+            i = if before(heap[r], heap[r - 1]) < 0 { r } else { r - 1 }
+        }
+        if 2 * i + 1 < n {
+            i = 2 * i + 1
         }
         while i > start and before(item, heap[i]) < 0 {
             i = (i - 1) / 2
