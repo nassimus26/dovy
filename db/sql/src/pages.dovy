@@ -18,7 +18,7 @@ extend Session {
         if s.items.any({ it.star == null and not isColumn(it.expr) }) {
             return Ok(null)
         }
-        if (viewQuery(t, from)?) != null or (collectionNamed(t, from)?) != null {
+        if (viewQuery(t, from)?) != null or (self.special(t, from)?) != null {
             return Ok(null)
         }
         let tbl = tableFor(t, from, TableLock.AccessShare)?
