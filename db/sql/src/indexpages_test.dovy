@@ -19,7 +19,7 @@ fun fromIndex(s: Session, sql: String): String {
 }
 
 test "a span of an index is read from its entries" {
-    let db = open("indexpages1")
+    let db = openByKey("indexpages1")
     let s = Session(db)
     ok(s, "create table t (id bigint primary key, n bigint, g text, v text)")
     ok(s, "create index t_n on t (n)")
@@ -63,10 +63,11 @@ test "a span of an index shows what its transaction wrote, and no more rows than
     assert q(s, "select count(*) from t where n between 1 and 10") == ["3"]
     ok(s, "rollback")
     assert q(s, "select v from t where n between 2 and 10") == ["b", "c"]
-    for part in 0..<3 {
+    for part in 0..<9 {
         ok(s, "insert into t values " + (0..<500).toList().map({ "(${part * 500 + it + 10}, 50, 'm')" }).join(", "))
     }
-    assert fromIndex(s, "select id from t where n >= 50") == "left"
-    assert q(s, "select count(*) from t where n >= 50") == ["1500"]
+    assert fromIndex(s, "select v from t where n >= 50") == "left"
+    assert fromIndex(s, "select count(*) from t where n >= 50") == "4500"
+    assert q(s, "select count(*) from t where n >= 50") == ["4500"]
     assert fromIndex(s, "select id from t where n >= 50 order by n limit 2") == "10, 11"
 }

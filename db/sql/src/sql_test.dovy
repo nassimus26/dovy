@@ -21,6 +21,13 @@ fun open(name: String): Database {
     }
 }
 
+// A database that keeps rows by their number key.
+fun openByKey(name: String): Database {
+    let dir = ".dovy-build/sql-test-$name-${__wallNanos()}"
+    _ = fs.createDir(dir, parents = true)
+    return Database.open(dir, Options(tablesByKey = true)).orFail("open $name")
+}
+
 fun show(d: Datum): String = match d {
     Datum.Null -> "null"
     Datum.I(v) -> "$v"
@@ -1385,7 +1392,7 @@ test "a select by key run again with what it kept answers as the ordinary way do
 test "a table spread over parts answers as any other, and its keys are in all of them" {
     let dir = ".dovy-build/sql-test-spread-${__wallNanos()}"
     _ = fs.createDir(dir, parents = true)
-    var db = Database.open(dir).ok() ?? fail("open")
+    var db = Database.open(dir, Options(tablesByKey = true)).ok() ?? fail("open")
     var a = Session(db)
     ok(a, "create table plain (id int primary key, name text, unique (name, id))")
     ok(a, "create table t (id int primary key, name text, unique (name, id)) with (spread = 8)")
@@ -1427,7 +1434,7 @@ test "a table spread over parts answers as any other, and its keys are in all of
     assert code(a, "delete from t where id = 17") == "23503"
     // Row ids go on where they were, whatever part the last one is in.
     db.close()
-    db = Database.open(dir).ok() ?? fail("reopen")
+    db = Database.open(dir, Options(tablesByKey = true)).ok() ?? fail("reopen")
     a = Session(db)
     for i in 200..<230 {
         both("insert into @ values ($i, 'late')")

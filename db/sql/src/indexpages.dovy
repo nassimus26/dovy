@@ -10,16 +10,14 @@
 
 import dovydb.*
 
-// Which entries of an index a filter asks for, and the bounds of a whole
-// number column's values.
-value EntrySpan(ix: IndexDef, low: Bytes, high: Bytes, least: Int, greatest: Int, only: Datum?) {
-    // Whether a row with `v` in the column is of the span.
-    internal fun holds(v: Datum): Bool = match v {
-        Datum.I(n) if only == null -> n >= least and n <= greatest
-        else                       -> v == only
-    }
-}
+// Which entries of an index a filter asks for; `only` is the value they
+// have when it is one.
+value EntrySpan(ix: IndexDef, low: Bytes, high: Bytes, only: Datum?)
 
+// How many entries are read at most when no row is.
+const ENTRIES: Int = 10000
+
+// Turns the sign bit back (`indexBytes`).
 const LEAST: Int = -9223372036854775807 - 1
 
 extend Session {
@@ -31,11 +29,11 @@ extend Session {
         tbl: Table,
         params: List<Datum>,
     ): Result<ResultSet?, SqlError> {
-        let filter = s.filter ?? return Ok(null)
         if tbl.storage != Storage.Rows or db.oneDatabase() == null {
             return Ok(null)
         }
-        let span = self.entrySpan(t, from, tbl, filter, s.alias, params)? ?? return Ok(null)
+        let filter = s.filter
+        let span = if filter == null { self.wholeSpan(t, from, tbl, s)? } else { self.entrySpan(t, from, tbl, filter, s.alias, params)? } ?? return Ok(null)
         let of = span.ix.column
         let counts = not s.items.isEmpty and countsOnly(s)
         if counts and s.limit != null {
@@ -56,7 +54,7 @@ extend Session {
                 Datum.I(n) -> n
                 else       -> return Ok(null)
             }
-            if skip < 0 or most <= skip or most > NAMED_ROWS {
+            if skip < 0 or most <= skip or most > SPAN_ROWS {
                 return Ok(null)
             }
         }
@@ -71,11 +69,13 @@ extend Session {
             return Ok(null)
         }
         var entries = List<(Bytes, Bytes)>()
+        let named = not held and not counts
         if span.low.compare(span.high) < 0 {
-            // More than a few cost less by a scan of the table.
-            let n = if most < 0 { NAMED_ROWS + 1 } else { most }
+            // More than a few rows cost less by a scan of the table; an entry
+            // by itself costs less than a row there.
+            let n = if most >= 0 { most } else if named { SPAN_ROWS + 1 } else { ENTRIES + 1 }
             let (found, reached) =
-                lift(t.kvScanPart(span.low, span.high, n, descending) ?? return Ok(null))?
+                lift(if named { tbl.rowsNamed(t, span.low, span.high, n, descending, whole = most < 0) } else { t.kvScanPart(span.low, span.high, n, descending) } ?? return Ok(null))?
             let whole =
                 if descending { reached.compare(span.low) <= 0 } else { reached.compare(
                     span.high,
@@ -104,31 +104,21 @@ extend Session {
         }
         var rows = List<List<Datum>>()
         if held {
-            for (k, _) in entries {
+            // The id ends the entry's key, or is its value.
+            let end = if span.ix.head == null { 8 } else { 0 }
+            for (k, v) in entries {
                 var row = List<Datum>()
                 for c in picked {
                     row.add(
-                        if c == tbl.key { Datum.I(k.readI64(k.count - 8, bigEndian = true)) } else { span.only ?? Datum.I(k.readI64(k.count - 16, bigEndian = true) ^ LEAST) },
+                        if c == tbl.key { Datum.I(if end == 0 { rowIdOf(v) } else { k.readI64(k.count - 8, bigEndian = true) }) } else { span.only ?? Datum.I(k.readI64(k.count - 8 - end, bigEndian = true) ^ LEAST) },
                     )
                 }
                 rows.add(row)
             }
         } else {
-            // Another commit may have come since the entries were read: the
-            // row must still have a value of the span.
-            var read = picked
-            read.add(of)
-            let shown = PickedColumns(tbl.columns, read)
-            for raw in lift(t.kvGetAll(entries.map({ tbl.rowKey(it.0.readI64(it.0.count - 8, bigEndian = true)) })))? {
-                var row = if raw == null { List<Datum>() } else { shown.read(raw) }
-                if row.isEmpty or not span.holds(row[picked.count]) {
-                    if most >= 0 {
-                        return Ok(null)
-                    }
-                    continue
-                }
-                _ = row.removeAt(picked.count)
-                rows.add(row)
+            let shown = PickedColumns(tbl.columns, picked)
+            for (_, raw) in entries {
+                rows.add(shown.read(raw))
             }
         }
         if skip > 0 {
@@ -145,14 +135,25 @@ extend Session {
         if type != ColumnType.Integer and (same == null or type != ColumnType.Text) {
             return Ok(null)
         }
-        let ix = (indexesOf(t, name)?).find({ it.column == column and it.blind == null and it.spread == 1 }) ?? return Ok(null)
+        let ix = (indexesOf(t, name)?).find({ it.column == column and it.blind == null and it.spread == 1 }) ?? (spanKeys(t, name, tbl)?).find({ it.column == column }) ?? return Ok(null)
         if same != null {
             let first = ix.prefix(same.1)
-            return Ok(EntrySpan(ix, first, after(first), 0, 0, same.1))
+            return Ok(EntrySpan(ix, first, after(first), same.1))
         }
         let (low, high) = keySpan(filter, tbl, column, alias, params) ?? return Ok(null)
         let first = ix.prefix(Datum.I(low))
-        return Ok(EntrySpan(ix, first, if low <= high { after(ix.prefix(Datum.I(high))) } else { first }, low, high, null))
+        return Ok(EntrySpan(ix, first, if low <= high { after(ix.prefix(Datum.I(high))) } else { first }, null))
+    }
+
+    // All entries of the key that `s` orders its page by, when every row
+    // has one.
+    fun wholeSpan(t: any StoreTxn, name: String, tbl: Table, s: Select): Result<EntrySpan?, SqlError> {
+        if s.limit == null or s.orderBy.isEmpty {
+            return Ok(null)
+        }
+        let column = columnOf(firstTerm(s) ?? return Ok(null), tbl, s.alias) ?? return Ok(null)
+        let ix = (spanKeys(t, name, tbl)?).find({ it.column == column and it.filled }) ?? return Ok(null)
+        return Ok(EntrySpan(ix, ix.all(), after(ix.all()), null))
     }
 
     // Whether the rows of `tbl` never expire: an entry of its indexes is

@@ -333,6 +333,15 @@ pub trait Kv {
         return Ok((at, v))
     }
 
+    // The rows that the entries of a part of `low..<high` name, as
+    // `kvScanPart` finds it: each under `base` and the id that is the
+    // entry's value, or, when it has none, ends its key. With `whole`, no
+    // rows when the part is not all. A row and its entry are of the same
+    // moment. Null from a store that would need more than one call.
+    fun kvScanRows(low: Bytes, high: Bytes, base: Bytes, n: Int, back: Bool, whole: Bool): Result<(List<(Bytes, Bytes)>, Bytes), DbError>? {
+        return null
+    }
+
     // The catalog held in memory, when what this transaction would read of
     // it is the same (`Catalog.find`); null reads it.
     fun kvCatalog(): CatalogView? {
@@ -1581,6 +1590,16 @@ internal class FoldStep {
     internal var cells = List<AggCell>()
 }
 
+// Rows that were read already, as a store that holds nothing else.
+class FoundRows(rows: List<(Bytes, Bytes)>) : Kv {
+    pub fun kvGet(key: Bytes): Result<Bytes?, DbError> = Ok(null)
+    pub fun kvPut(key: Bytes, value: Bytes): Result<Unit, DbError> = Err(onlyRead())
+    pub fun kvDelete(key: Bytes): Result<Unit, DbError> = Err(onlyRead())
+    pub fun kvScan(low: Bytes, high: Bytes?): Result<List<(Bytes, Bytes)>, DbError> = Ok(rows)
+
+    fun onlyRead(): DbError = DbError(DbErrorKind.Schema, "rows that were read are not written", "25006")
+}
+
 // Folds the stored rows of a row table into one group without making their
 // values: whole numbers and texts are read where they are.
 internal class StoredFold(internal columns: List<Column>, internal query: AggQuery, internal rowKeyLength: Int) {
@@ -1940,6 +1959,11 @@ pub shared class Table(pub name: String, pub columns: List<Column>, pub storage:
         return Ok((fixedAt(at, 0, 8), openRow(kv, decodeRow(raw), null)?))
     }
 
+    // The rows, as they are stored, that the entries of a part of
+    // `low..<high` name (`Kv.kvScanRows`).
+    pub fun rowsNamed(kv: any Kv, low: Bytes, high: Bytes, n: Int, back: Bool, whole: Bool = false): Result<(List<(Bytes, Bytes)>, Bytes), DbError>? =
+        kv.kvScanRows(low, high, base, n, back, whole)
+
     // The rows of `ids`, each at its place, null for one that is not there:
     // rows that lie close together are read by one scan, which costs far
     // less than a read each. With `select`, the values of other columns are
@@ -2146,6 +2170,11 @@ pub shared class Table(pub name: String, pub columns: List<Column>, pub storage:
             }
         }
     }
+
+    // The same over `rows` alone, which are stored rows of a row table
+    // with their keys, as `rowsNamed` gives them.
+    pub fun aggregateOf(rows: List<(Bytes, Bytes)>, query: AggQuery, ranges: List<Range>): Result<List<AggGroup>, DbError> =
+        aggregate(FoundRows(rows), query, ranges)
 
     internal fun fold(kv: any Kv, query: AggQuery, ranges: List<Range>): Result<List<AggGroup>, DbError> {
         var needed = List<Int>()

@@ -172,9 +172,21 @@ pub shared class Schema() {
 // An index; `blind` holds the key of a blind index, which an encrypted
 // table or column gets: its keys hold tokens of the values (`FieldKey.token`),
 // so it finds rows by equality without holding the values in plain.
-internal value IndexDef(name: String, table: String, column: Int, blind: FieldKey? = null, spread: Int = 1) {
+//
+// A unique constraint over one whole number column has entries in the order
+// of its values too, which hold the id of the row. As an index of spans
+// (`Session.spanKeys`), `head` is what their keys begin with; `filled` says
+// that the column is never null, so that every row has an entry.
+internal value IndexDef(name: String, table: String, column: Int, blind: FieldKey? = null, spread: Int = 1, head: Bytes? = null, filled: Bool = false) {
+    // What the keys of all its entries begin with.
+    internal fun all(): Bytes = head ?? "I/$name/".bytes()
+
     // The keys of the rows whose value is `value`.
     internal fun prefix(value: Datum): Bytes {
+        let key = head
+        if key != null {
+            return key.add(indexBytes(value))
+        }
         let plain = indexBytes(value)
         let secret = blind
         let part = if secret == null { plain } else { secret.token(plain, "index $name".bytes()) }
@@ -963,6 +975,8 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
     // Whether a table's rows never expire, and at which commit of the
     // catalog that was found (indexpages.dovy).
     internal var steady = Map<String, (Int, Bool)>()
+    // The same of `spanKeys`.
+    internal var ordered = Map<String, (Int, List<IndexDef>)>()
     // `set constraints` in the open transaction: 0 as declared, 1 all
     // deferred, 2 all immediate; then by name.
     internal var deferAll = 0
@@ -1952,6 +1966,32 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
 
     internal fun indexesOf(t: any StoreTxn, table: String): Result<List<IndexDef>, SqlError> = Ok((self.allIndexes(t, table, false)?).0)
 
+    // The unique constraints of `tbl` that serve spans of values as an index
+    // does.
+    internal fun spanKeys(t: any StoreTxn, name: String, tbl: Table): Result<List<IndexDef>, SqlError> {
+        let at = t.kvCatalog()?.at
+        let kept = ordered[name]
+        if kept != null and at != null and kept.0 == at {
+            return Ok(kept.1)
+        }
+        var out = List<IndexDef>()
+        let checked = if tbl.storage == Storage.Rows and tbl.spread == 1 { checkedFor(t, name, tbl)? } else { null }
+        if checked != null {
+            for (k, cols) in checked.keys {
+                if cols.count != 1 or tbl.columns[cols[0]].type != ColumnType.Integer or checked.byRow(k) or checked.blindKey(k.name) != null {
+                    continue
+                }
+                let entry = checked.keyOf(k.name, [Datum.I(0)]) ?? continue
+                let value = indexBytes(Datum.I(0))
+                out.add(IndexDef(k.name, name, cols[0], head = entry.slice(0, entry.count - value.count), filled = k.primary))
+            }
+        }
+        if at != null {
+            ordered[name] = (at, out)
+        }
+        return Ok(out)
+    }
+
     // Whether an index on `column` of `table` must be blind.
     internal fun blindFor(t: any StoreTxn, table: String, column: Column): Result<Bool, SqlError> {
         let entry = lift(catalog.find(t, table))?
@@ -2615,7 +2655,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
     // The rows a unique key or an index of `tbl` names for one of the
     // conditions, some of which the others may not keep; null when none
     // does, or when an index names so many that reading all is quicker.
-    internal fun namedRows(t: any StoreTxn, tbl: Table, tableName: String, alias: String, conjuncts: List<Expr>, params: List<Datum>, most: Int? = null): Result<NamedRows?, SqlError> {
+    internal fun namedRows(t: any StoreTxn, tbl: Table, tableName: String, alias: String, conjuncts: List<Expr>, params: List<Datum>, most: Int? = null, spans: Bool = true): Result<NamedRows?, SqlError> {
         // `column = value` on every column of a primary key or unique
         // constraint: the one row the key names, read through the key's
         // entry rather than by a scan.
@@ -2672,7 +2712,8 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
             return Ok(null)
         }
         let indexes = indexesOf(t, tableName)?
-        if indexes.isEmpty {
+        let keys = spanKeys(t, tableName, tbl)?
+        if indexes.isEmpty and keys.isEmpty {
             return Ok(null)
         }
         // `column = value` on an indexed column, then a span of its values.
@@ -2706,7 +2747,14 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                 return Ok(NamedRows(out.sortedBy({ it.id })))
             }
         }
-        for ix in indexes {
+        if not spans {
+            return Ok(null)
+        }
+        if db.oneDatabase() != null {
+            let found = self.rowsWithin(t, tbl, tableName, alias, conjuncts, params)? ?? return Ok(null)
+            return Ok(NamedRows(rowsStored(t, tbl, found)?))
+        }
+        for ix in allOf(keys, indexes) {
             if ix.blind != null or ix.spread > 1 {
                 continue
             }
@@ -2724,12 +2772,43 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
         return Ok(null)
     }
 
+    // The rows, as they are stored, that a span of a key or an index names
+    // for some of the conditions; null when none does, or when they are so
+    // many that reading all is quicker.
+    fun rowsWithin(t: any StoreTxn, tbl: Table, name: String, alias: String, conjuncts: List<Expr>, params: List<Datum>): Result<List<(Bytes, Bytes)>?, SqlError> {
+        for ix in allOf(spanKeys(t, name, tbl)?, indexesOf(t, name)?) {
+            if ix.blind != null or ix.spread > 1 {
+                continue
+            }
+            let (low, high) = indexSpan(ix, tbl, alias, conjuncts, params) ?? continue
+            if low.compare(high) >= 0 {
+                return Ok([])
+            }
+            let (found, reached) = lift(tbl.rowsNamed(t, low, high, SPAN_ROWS + 1, false, whole = true) ?? return Ok(null))?
+            if reached.compare(high) >= 0 {
+                return Ok(found)
+            }
+        }
+        return Ok(null)
+    }
+
     // The rows whose column holds one of the few values of `r`, by an index;
     // null without one, and in a cluster, where each would be a trip.
     internal fun rowsOfValues(t: any StoreTxn, tbl: Table, name: String, r: Range): Result<List<Row>?, SqlError> {
         let values = r.values ?? return Ok(null)
         if values.count > 256 or tbl.storage != Storage.Rows or tbl.key == r.column or db.oneDatabase() == null {
             return Ok(null)
+        }
+        for ix in spanKeys(t, name, tbl)? {
+            if ix.column == r.column {
+                var out = List<Row>()
+                for v in values {
+                    // Another kind of value is of no row.
+                    let (id, row) = lift(tbl.getThrough(t, ix.prefix(v)))? ?? continue
+                    out.add(Row(id, row))
+                }
+                return Ok(out)
+            }
         }
         for ix in indexesOf(t, name)? {
             if ix.column == r.column {
@@ -2744,9 +2823,18 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
         return Ok(null)
     }
 
-    // The rows whose ids end the index entries `entries`.
+    // The rows of `found`, each under its key as it is stored.
+    internal fun rowsStored(t: any StoreTxn, tbl: Table, found: List<(Bytes, Bytes)>): Result<List<Row>, SqlError> {
+        var out = List<Row>()
+        for (k, raw) in found {
+            out.add(Row(k.readI64(k.count - 8, bigEndian = true), lift(tbl.storedRow(t, raw))?))
+        }
+        return Ok(out)
+    }
+
+    // The rows whose ids the index entries `entries` hold, or end with.
     internal fun rowsAt(t: any StoreTxn, tbl: Table, entries: List<(Bytes, Bytes)>): Result<List<Row>, SqlError> {
-        let ids = entries.map({ it.0.slice(it.0.count - 8, it.0.count).readI64(0, bigEndian = true) })
+        let ids = entries.map({ if it.1.isEmpty { it.0.readI64(it.0.count - 8, bigEndian = true) } else { rowIdOf(it.1) } })
         var out = List<Row>()
         for (i, values) in (lift(tbl.getAll(t, ids))?).indexed() {
             if values != null {
@@ -2781,18 +2869,19 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
         if low.isNull and high.isNull {
             return null
         }
-        let all = "I/${ix.name}/".bytes()
+        let all = ix.all()
         let from = if low.isNull { all.add(Bytes([u8(1)])) } else { indexPrefix(ix, low) }
         let to = after(if high.isNull { all } else { indexPrefix(ix, high) })
         return if from.compare(to) >= 0 { (from, from) } else { (from, to) }
     }
 
-    // The rows `s` shows of a table kept by its key: those `first` asks for,
-    // read from the end they are at, when it orders them by that key; null
-    // when it does not.
-    internal fun foremostRows(t: any StoreTxn, tbl: Table, alias: String, filter: Expr?, first: Foremost, params: List<Datum>): Result<List<Row>?, SqlError> {
-        if tbl.key < 0 or columnOf(first.by, tbl, alias) != tbl.key {
-            return Ok(null)
+    // The rows `s` shows of a table: those `first` asks for, read from the
+    // end they are at, when it orders them by the key that keeps the rows, or
+    // by one that names them in its order; null when it does not.
+    internal fun foremostRows(t: any StoreTxn, tbl: Table, name: String, alias: String, filter: Expr?, first: Foremost, params: List<Datum>): Result<List<Row>?, SqlError> {
+        let by = columnOf(first.by, tbl, alias) ?? return Ok(null)
+        if by != tbl.key {
+            return self.foremostNamed(t, tbl, name, alias, filter, first, by, params)
         }
         var ranges = List<Range>()
         if filter != null {
@@ -2840,6 +2929,45 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                 if batch < 4096 {
                     batch *= 4
                 }
+            }
+        }
+        return Ok(out.take(first.most))
+    }
+
+    // The same through a unique constraint over the column `by`.
+    fun foremostNamed(t: any StoreTxn, tbl: Table, name: String, alias: String, filter: Expr?, first: Foremost, by: Int, params: List<Datum>): Result<List<Row>?, SqlError> {
+        let ix = (spanKeys(t, name, tbl)?).find({ it.column == by }) ?? return Ok(null)
+        var conjuncts = List<Expr>()
+        if filter != null {
+            flatten(filter, &conjuncts)
+        }
+        // A null has no entry, and no bound lets it pass.
+        let (low, high) = indexSpan(ix, tbl, alias, conjuncts, params) ?? if ix.filled { (ix.all(), after(ix.all())) } else { return Ok(null) }
+        let scope = scopeOf(tbl, alias)
+        var out = List<Row>()
+        var from = low
+        var to = high
+        var batch = if first.most < 16 { 16 } else { first.most }
+        while out.count < first.most and from.compare(to) < 0 {
+            let (found, reached) = lift(tbl.rowsNamed(t, from, to, batch, first.descending) ?? return Ok(null))?
+            if first.descending {
+                to = reached
+            } else {
+                from = reached
+            }
+            var part = rowsStored(t, tbl, found)?
+            if filter != null {
+                var passed = List<Row>()
+                for row in part {
+                    if truth(eval(filter, row.values, scope, params)?) {
+                        passed.add(row)
+                    }
+                }
+                part = passed
+            }
+            out.addAll(if first.descending { part.reversed() } else { part })
+            if batch < 1024 {
+                batch *= 4
             }
         }
         return Ok(out.take(first.most))
@@ -3010,11 +3138,15 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
         let ranges = exactRanges(s.filter, tbl, s.alias, params) ?? return Ok(null)
         // Few rows that an index names are not worth a scan.
         let given = s.filter
+        var within: List<(Bytes, Bytes)>? = null
         if given != null and tbl.storage == Storage.Rows {
             var conjuncts = List<Expr>()
             flatten(given, &conjuncts)
-            if self.namedRows(t, tbl, from, s.alias, conjuncts, params, NAMED_ROWS)? != null {
+            if self.namedRows(t, tbl, from, s.alias, conjuncts, params, NAMED_ROWS, spans = db.oneDatabase() == null)? != null {
                 return Ok(null)
+            }
+            if db.oneDatabase() != null and tbl.key < 0 and tbl.spread == 1 and tbl.columns.all({ it.sealing == Sealing.Plain }) {
+                within = self.rowsWithin(t, tbl, from, s.alias, conjuncts, params)?
             }
         }
         var specs = List<AggSpec>()
@@ -3037,7 +3169,8 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
             }
         }
         let query = AggQuery(groupBy, specs)
-        return Ok(AggPlan(query, calls, averages, lift(tbl.aggregate(t, query, ranges))?))
+        let read = within
+        return Ok(AggPlan(query, calls, averages, lift(if read == null { tbl.aggregate(t, query, ranges) } else { tbl.aggregateOf(read, query, ranges) })?))
     }
 
     internal fun query(t: any StoreTxn, s: Select, params: List<Datum>): Result<ResultSet, SqlError> {
@@ -3235,7 +3368,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                 } else {
                     // A plan folded the rows already.
                     let wanted = if plan == null { foremost(s, params)? } else { null }
-                    let first = if wanted == null { null } else { self.foremostRows(t, tbl, s.alias, s.filter, wanted, params)? }
+                    let first = if wanted == null { null } else { self.foremostRows(t, tbl, from, s.alias, s.filter, wanted, params)? }
                     if first != null {
                         // Read with the filter.
                         checking = null
@@ -4189,7 +4322,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
         let key = if storage == Storage.Rows and spread == 1 { keptKey(resolved, columns) } else { -1 }
         let newer = (key >= 0 or spread > 1) and t.txnNewTables()
         if spread > 1 and not newer {
-            return Err(SqlError("a table is spread only once every node of the cluster runs this version", "0A000"))
+            return Err(SqlError("a table is spread only once every node of the cluster runs this version, and with `tablesByKey`", "0A000"))
         }
         let tbl = lift(catalog.createTable(t, name, columns, storage, encrypted, expiry, self.freshPhysical(t, name)?, spread, if newer { key } else { -1 }))?
         for s in resolved.sequences {
@@ -5011,8 +5144,18 @@ internal fun both<T>(a: List<T>, b: List<T>): List<T> {
 
 lazy let ABORTED = SqlError("current transaction is aborted, commands ignored until end of transaction block", "25P02")
 
+// The indexes of `a`, then those of `b`.
+fun allOf(a: List<IndexDef>, b: List<IndexDef>): List<IndexDef> {
+    var all = a
+    all.addAll(b)
+    return all
+}
+
 // How many rows are read by the ids an index names rather than all by a scan.
 internal const NAMED_ROWS: Int = 1000
+
+// The same when one call to the engine reads the entries with their rows.
+internal const SPAN_ROWS: Int = 4000
 
 internal value NamedRows(rows: List<Row>)
 
