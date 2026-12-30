@@ -61,9 +61,16 @@ A prepared `insert` of one row that is a transaction of its own, alone or with `
 
 An `update` that leaves a key as it was takes no lock on the key, only on the row.
 
-## The rows of one insert travel together
+## Any other plain insert is one step too
 
-An `insert` of many rows makes all their values, then locks and looks up their unique keys in one call, then sends the rows to the engine without waiting for the answer while it prepares the next ones. An error is given by the next call, or by the commit.
+An `insert` without `on conflict` that is a transaction of its own (`db/sql/src/insertion.dovy`) makes the values of its rows first: serial numbers, defaults, generated columns, `check` conditions, and what `returning` shows. Then one step of the engine looks its unique keys up, writes the rows with their keys and index entries, and commits. What it needs to know of the table is kept in the session until the catalog changes, so it need not be a prepared statement.
+
+- **For which inserts**: at most 1,000 rows of constants, parameters and sums of them, into a table without foreign keys, encrypted columns or an extension's index.
+- **Its keys are locked in one call before the step**, and until its answer: a transaction that waits for a key looks it up once the rows are visible. If another transaction holds one of the keys, the insert goes the ordinary way, which waits.
+
+## The rows of any other insert travel together
+
+An `insert` of many rows that goes the ordinary way makes all their values, then locks and looks up their unique keys in one call, then sends the rows to the engine without waiting for the answer while it prepares the next ones. An error is given by the next call, or by the commit.
 
 ## What is left
 

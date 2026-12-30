@@ -1,0 +1,259 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// An insert of one row done in one step of the engine (insertion.dovy)
+// leaves what the ordinary way leaves, which one inside `begin` takes.
+
+import dovydb.*
+import sync.*
+
+fun insertedStep(s: Session, sql: String, params: List<Datum> = []): String {
+    let r = match parse(sql).ok() ?? fail("does not parse: $sql") {
+        Statement.Insert(name, columns, rows, _, returning) -> s.insertAtOnce(
+            name,
+            columns,
+            rows,
+            returning,
+            params,
+        )
+        else                                                -> fail("not an insert")
+    }
+    return match r {
+        null   -> "left"
+        Ok(rs) -> if rs.rows.isEmpty { rs.tag } else { rs.rows[0].map({ show(it) }).join("|") }
+        Err(e) -> e.code
+    }
+}
+
+fun numbered(n: Int): String {
+    var rows = List<String>()
+    for i in 0..<n {
+        rows.add("(9, 'm$i')")
+    }
+    return rows.join(", ")
+}
+
+test "one row is inserted in one step, with its number, keys and index entries" {
+    let db = open("insertion1")
+    let s = Session(db)
+    ok(
+        s,
+        "create table t (id bigserial primary key, who int, v text default 'none', n int not null check (n < 100), code text unique, twice int generated always as (n * 2) stored)",
+    )
+    ok(s, "create index t_who on t (who)")
+    assert insertedStep(s, "insert into t (who, n, code) values (1, 2 + 3, 'a')") == "INSERT 0 1"
+    assert insertedStep(s, "insert into t (who, v, n, code) values (\$1, \$2, \$3, \$4) returning id, twice", [Datum.I(1), Datum.S("x"), Datum.I(7), Datum.S("b")]) == "2|14"
+    assert insertedStep(s, "insert into t (who, n) values (null, 1) returning *") == "3|null|none|1|null|2"
+    // Refused, with nothing left of the row.
+    assert insertedStep(s, "insert into t (who, n, code) values (1, 5, 'a')") == "23505"
+    assert insertedStep(s, "insert into t (id, who, n) values (1, 1, 5)") == "23505"
+    assert insertedStep(s, "insert into t (who, n) values (1, 100)") == "23514"
+    assert insertedStep(s, "insert into t (who, v) values (1, 'x')") == "23502"
+    assert insertedStep(s, "insert into t (who, n) values ('q', 1)") == "22P02"
+    assert q(s, "select id, who, v, n, code, twice from t order by id") == ["1|1|none|5|a|10", "2|1|x|7|b|14", "3|null|none|1|null|2"]
+    assert q(s, "select id from t where who = 1 order by id") == ["1", "2"]
+    assert under(s, "I/t_who/") == 3
+    // What asks for more is left to the ordinary way, which says no or does it.
+    for sql in [
+        "insert into t (n, twice) values (1, 2)",
+        "insert into t (n, n) values (1, 2)",
+        "insert into t (n, nothing) values (1, 2)",
+        "insert into t (n) values (1, 2)",
+        "insert into t (n) values (1) returning n + 1",
+        "insert into t (n) values (1) returning nothing",
+        "insert into t (n) values (nextval('t_id_seq'))",
+        "insert into nothing (n) values (1)",
+    ] {
+        assert insertedStep(s, sql) == "left", sql
+    }
+    // A failure in a check leaves neither the row nor its locks.
+    ok(s, "create table f (id bigint primary key, n bigint check (n * 4611686018427387904 > 0))")
+    assert code(s, "insert into f values (1, 5)") == "22003"
+    ok(s, "alter table f drop constraint f_n_check")
+    ok(s, "insert into f values (1, 5)")
+    // A change of the table is seen by the next insert.
+    ok(s, "create index t_n on t (n)")
+    ok(s, "alter table t add column more int default 8")
+    assert insertedStep(s, "insert into t (n) values (9) returning more") == "8"
+    assert under(s, "I/t_n/") == 4
+    ok(s, "create table child (id int references t (id))")
+    assert insertedStep(s, "insert into child values (1)") == "left"
+    assert code(s, "insert into child values (99)") == "23503"
+    // A sequence that this transaction does not see yet, or that is held.
+    ok(s, "begin")
+    ok(s, "create table own (id bigserial primary key, n int)")
+    ok(s, "insert into own (n) values (1)")
+    ok(s, "commit")
+    ok(s, "insert into own (n) values (2)")
+    assert q(s, "select n from own order by id") == ["1", "2"]
+    assert s.checkIntegrity().ok() == []
+    db.close()
+}
+
+test "an insert waits for the transaction that holds its key" {
+    let db = open("insertion2")
+    let s = Session(db)
+    let other = Session(db)
+    ok(s, "create table t (id bigint primary key, code text unique)")
+    ok(other, "begin")
+    ok(other, "insert into t values (1, 'a')")
+    assert insertedStep(s, "insert into t values (2, 'a')") == "left"
+    assert insertedStep(s, "insert into t values (1, 'b')") == "left"
+    ok(other, "rollback")
+    assert insertedStep(s, "insert into t values (1, 'a')") == "INSERT 0 1"
+    // Of those that insert the same key at once, one wins.
+    let won = Atomic<Int>(0)
+    let scope = TaskScope()
+    for i in 0..<8 {
+        scope.spawn {
+            let mine = Session(db)
+            for n in 0..<50 {
+                match mine.execute("insert into t values (${n * 10 + 100 + i}, 'k$n')") {
+                    Ok(_)  -> {
+                        won.add(1)
+                    }
+                    Err(e) -> {
+                        assert e.code == "23505"
+                    }
+                }
+            }
+        }
+    }
+    scope.join()
+    scope.close()
+    assert won.load() == 50
+    assert q(s, "select count(*) from t") == ["51"]
+    assert s.checkIntegrity().ok() == []
+    db.close()
+}
+
+test "rows are inserted together in one step, or none of them" {
+    let db = open("insertion4")
+    let s = Session(db)
+    ok(s, "create table t (id bigserial primary key, who int, code text unique, check (who < 100))")
+    ok(s, "create index t_who on t (who)")
+    assert insertedStep(s, "insert into t (who, code) values (1, 'a'), (2, 'b'), (-1, 'c'), (4, null), (2 + 3, null)") == "INSERT 0 5"
+    assert q(s, "select * from t order by id") == ["1|1|a", "2|2|b", "3|-1|c", "4|4|null", "5|5|null"]
+    assert insertedStep(s, "insert into t (who, code) values (1, 'd'), (2, 'b'), (3, 'e')") == "23505"
+    assert insertedStep(s, "insert into t (who, code) values (1, 'd'), (2, 'e'), (3, 'd')") == "23505"
+    assert insertedStep(s, "insert into t (who, code) values (100, 'd'), (2, 'e')") == "23514"
+    // Which of two refusals comes first is told by the ordinary way.
+    assert insertedStep(s, "insert into t (who, code) values (1, 'a'), (100, 'e')") == "left"
+    assert code(s, "insert into t (who, code) values (1, 'a'), (100, 'e')") == "23505"
+    assert code(s, "insert into t (who, code) values (1, 'f'), (100, 'a')") == "23514"
+    assert insertedStep(s, "insert into t (who, code) values (1, 'd'), (2)") == "left"
+    assert q(s, "select count(*) from t") == ["5"]
+    assert under(s, "I/t_who/") == 5
+    let r = s.execute("insert into t (who) values (7), (8) returning who, id").ok() ?? fail("refused")
+    assert r.tag == "INSERT 0 2" and r.rows.count == 2 and show(r.rows[1][0]) == "8"
+    // More than a step takes.
+    let many = numbered(1500)
+    assert insertedStep(s, "insert into t (who, code) values $many") == "left"
+    ok(s, "insert into t (who, code) values ${numbered(900)}")
+    assert q(s, "select count(*) from t where who = 9") == ["900"]
+    assert s.checkIntegrity().ok() == []
+    db.close()
+}
+
+test "random inserts of one row leave what the ordinary way leaves" {
+    let db = open("insertion3")
+    let s = Session(db)
+    for t in ["a", "b"] {
+        ok(s, "create table $t (id bigint primary key, who int, v text default 'd', code text unique, check (who <> 3))")
+        ok(s, "create index ${t}_who on $t (who)")
+        ok(s, "create index ${t}_v on $t (v)")
+    }
+    var x = 54321
+    var (steps, refused) = (0, 0)
+    for i in 0..<800 {
+        x = (x * 1103 + 12347) % 1000003
+        let who = if x % 7 == 0 { "null" } else { "${x % 7}" }
+        let code = if x % 5 == 0 { "null" } else { "'c${x % 700}'" }
+        let rest = if x % 3 == 0 { "(id, who, code) values (${x % 900}, $who, $code)" } else { "(id, who, code, v) values (${x % 900}, $who, $code, 'v${x % 11}')" }
+        let r = insertedStep(s, "insert into a $rest")
+        assert r != "left", rest
+        ok(s, "begin")
+        let o = s.execute("insert into b $rest")
+        ok(s, if o.ok() == null { "rollback" } else { "commit" })
+        match o {
+            Ok(_)  -> {
+                assert r == "INSERT 0 1", rest
+                steps += 1
+            }
+            Err(e) -> {
+                assert r == e.code, rest
+                refused += 1
+            }
+        }
+    }
+    assert steps > 200 and refused > 100
+    assert q(s, "select * from a order by id") == q(s, "select * from b order by id")
+    for ix in ["who", "v"] {
+        assert under(s, "I/a_$ix/") == steps and under(s, "I/b_$ix/") == steps
+    }
+    assert s.checkIntegrity().ok() == []
+    db.close()
+}
+
+test "inserts and deletes of the same keys by many sessions leave what was confirmed" {
+    // On disk: a commit is visible only once its log is synced.
+    let db = open("insertion5")
+    let s = Session(db)
+    ok(s, "create table t (id bigint primary key, code text unique, w int)")
+    ok(s, "create index t_w on t (w)")
+    let keys = 12
+    var left = List<Atomic<Int>>()
+    for _ in 0..<keys {
+        left.add(Atomic<Int>(0))
+    }
+    let counts = left
+    let scope = TaskScope()
+    for i in 0..<8 {
+        scope.spawn {
+            let mine = Session(db)
+            var x = 7919 * (i + 1)
+            for n in 0..<250 {
+                x = (x * 1103 + 12347) % 1000003
+                let k = x % keys
+                let l = (k + 1 + x / 97 % (keys - 1)) % keys
+                // Some in a transaction, which goes the ordinary way.
+                let block = x % 3 == 0
+                if block {
+                    ok(mine, "begin")
+                }
+                var change = 0
+                if x / 7 % 2 == 0 {
+                    let one = x / 11 % 2 == 0
+                    let r = mine.execute(
+                        if one { "insert into t values ($k, 'c$k', $n)" } else { "insert into t values ($k, 'c$k', $n), ($l, 'c$l', $n)" },
+                    )
+                    change = if r.ok() == null { 0 } else if one { 1 } else { 2 }
+                } else {
+                    let r = mine.execute("delete from t where id = $k")
+                    change = if (r.ok()?.tag ?? "") == "DELETE 1" { -1 } else { 0 }
+                }
+                if block {
+                    ok(mine, if change == 0 { "rollback" } else { "commit" })
+                }
+                if change != 0 {
+                    counts[k].add(if change > 0 { 1 } else { -1 })
+                }
+                if change == 2 {
+                    counts[l].add(1)
+                }
+            }
+        }
+    }
+    scope.join()
+    scope.close()
+    var rows = 0
+    for k in 0..<keys {
+        let there = q(s, "select count(*) from t where id = $k")
+        assert there == ["${counts[k].load()}"], "key $k: ${counts[k].load()} confirmed"
+        assert q(s, "select count(*) from t where code = 'c$k'") == there
+        rows += counts[k].load()
+    }
+    assert under(s, "I/t_w/") == rows
+    assert s.checkIntegrity().ok() == []
+    db.close()
+}
