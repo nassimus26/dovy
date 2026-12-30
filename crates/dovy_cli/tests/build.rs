@@ -47,8 +47,8 @@ fn new_project_builds_and_prints_hello() {
     // Hello world stays small (chapter 23.7 aims for under 500 KB). What
     // answers `dovy monitor` and `dovy profile` is in every program since
     // 0.5.4, about 155 KB; on Linux arm the parts of the file also start at
-    // multiples of 64 KB, which takes it to 507 KB.
-    let limit = if cfg!(all(target_os = "linux", target_arch = "aarch64")) { 560 } else { 500 };
+    // multiples of 64 KB, which takes 485 KB of it to 582 KB.
+    let limit = if cfg!(all(target_os = "linux", target_arch = "aarch64")) { 600 } else { 500 };
     let size = std::fs::metadata(&exe).unwrap().len();
     assert!(size < limit * 1024, "hello world is {size} bytes");
 

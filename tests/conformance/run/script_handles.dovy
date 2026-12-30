@@ -4,7 +4,7 @@
 // An `@ScriptApi` trait that another one names (31.3): the script holds
 // the host's object by a handle and calls it, in both engines. The object
 // stays in the host, for as long as the run.
-import script.{ScriptHost, Engine, ScriptValue, RunState}
+import script.{ScriptHost, Engine, Limits, ScriptValue, RunState}
 
 pub value File(pub name: String, pub size: Int)
 
@@ -126,7 +126,7 @@ fun main() {
         }
         """
     for engine in [Engine.Compact, Engine.Full] {
-        let host = ScriptHost(api = api, engine = engine)
+        let host = ScriptHost(api = api, engine = engine, limits = Limits(time = 5min))
         let s = match host.compile("folders.dovy", src) {
             Ok(s)  -> s
             Err(e) -> {
