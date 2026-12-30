@@ -3,16 +3,24 @@
 
 // The Huffman codes a DEFLATE block is written with.
 
-// How many of the lowest bytes of `x`, which is not 0, are 0: the bits
-// below the lowest one that is set, one of them for each whole byte, added
-// up in the highest byte.
+// How many of the lowest bits of `x` are 0: the bits below the lowest one
+// that is set, counted in pairs, in fours, in bytes and all together. The
+// compiler knows this way to count in a function of its own, and uses the
+// machine's instruction for it.
+fun zeroBits(x: u64): u64 {
+    let below = (x ^ 0xFFFFFFFFFFFFFFFF) & x.wrappingSub(1)
+    let pairs = below.wrappingSub((below >> 1) & 0x5555555555555555)
+    let fours = (pairs & 0x3333333333333333).wrappingAdd((pairs >> 2) & 0x3333333333333333)
+    let eights = fours.wrappingAdd(fours >> 4) & 0x0F0F0F0F0F0F0F0F
+    return eights.wrappingMul(0x0101010101010101) >> 56
+}
+
+// How many of the lowest bytes of `x` are 0.
 @Inline
 internal fun zeroBytes(x: u64): Int
     ensures 0 <= result and result <= 31
 {
-    let below = x.wrappingSub(1) & (x ^ 0xFFFFFFFFFFFFFFFF)
-    let each = below >> 7 & 0x0101010101010101
-    return Int(each.wrappingMul(0x0101010101010101) / 72057594037927936 % 32)
+    return Int(zeroBits(x) / 8 % 32)
 }
 
 // The codes of a block's symbols: for the symbol `s`, `words[s]` is its
@@ -31,14 +39,17 @@ internal fun makeCode(
     // The symbols that come, the rarest first: 512 times how often, and the
     // symbol.
     var leaves: List<Int> = []
+    leaves.__addUnset(count, 0)
+    var n = 0
+    var highest = 0
     for s in 0..<count {
         sizes[s] = 0
         words[s] = 0
-        if freqs[s] > 0 {
-            leaves.add(freqs[s] * 512 + s)
-        }
+        let f = freqs[s]
+        leaves[n] = f * 512 + s
+        highest = max(highest, f)
+        n += if f > 0 then 1 else 0
     }
-    let n = leaves.count
     if n == 0 {
         return
     }
@@ -46,7 +57,7 @@ internal fun makeCode(
         sizes[leaves[0] % 512] = 1
         return
     }
-    leaves.sort()
+    leaves = sorted(leaves, n, highest)
     // The tree: the two rarest of the leaves and the nodes become one node,
     // again and again. The nodes come out in order, so both are queues.
     var weights: List<Int> = []
@@ -152,4 +163,34 @@ internal fun reversed(x: Int, n: Int): Int {
     v = ((v & 0x0F0F) << 4) | ((v >> 4) & 0x0F0F)
     v = ((v & 0x00FF) << 8) | ((v >> 8) & 0x00FF)
     return v >> (16 - n)
+}
+
+// The first `n` of `leaves` in order of how often they come, `highest` times
+// at most: once for each byte of it, the lowest first, they are put in the
+// order of that byte.
+fun sorted(leaves: List<Int>, n: Int, highest: Int): List<Int> {
+    var from = leaves
+    var to: List<Int> = []
+    to.__addUnset(leaves.count, 0)
+    var shift = 9
+    while highest >> (shift - 9) > 0 {
+        var places = Array<Int, 256>.filled(0)
+        for i in 0..<n {
+            places[(from[i] >> shift) % 256] += 1
+        }
+        var sum = 0
+        for b in 0..<256 {
+            let here = places[b]
+            places[b] = sum
+            sum += here
+        }
+        for i in 0..<n {
+            let b = (from[i] >> shift) % 256
+            to[places[b]] = from[i]
+            places[b] += 1
+        }
+        (from, to) = (to, from)
+        shift += 8
+    }
+    return from
 }

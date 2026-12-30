@@ -76,6 +76,7 @@ internal fun linkAll(
     from: Int,
     to: Int,
     shift: u64,
+    fewer: u64,
     heads: inout Heads,
     links: inout Links,
 )
@@ -84,7 +85,7 @@ internal fun linkAll(
     var pos = from
     while pos < to {
         let near = u16.wrapping(pos)
-        let h = hashOf(word(data, pos), shift)
+        let h = hashOf(word(data, pos), shift, fewer)
         let back = behind(near, heads[h])
         heads[h] = near
         links[slot(pos)] = near16(back)
@@ -99,10 +100,11 @@ fun near16(back: Int): u16 =
     u16.wrapping(if u32.wrapping(back).wrappingSub(1) < 32768 { back } else { 1 })
 
 @Inline
-fun hashOf(w: u64, shift: u64): Int
+fun hashOf(w: u64, shift: u64, fewer: u64): Int
     ensures 0 <= result and result < 65536
 {
-    return Int((w << (shift % 64)).wrappingMul(0x9E3779B185EBCA87) / 281474976710656)
+    let all = (w << (shift % 64)).wrappingMul(0x9E3779B185EBCA87) / 281474976710656
+    return Int(all >> (fewer % 64)) % 65536
 }
 
 // The distance that a link stands for, or 1 where that is before the start.
@@ -431,6 +433,7 @@ internal fun parsePlanned(
     lits: inout Counts,
     dists: inout Counts,
     steps: inout StepList,
+    fewer: u64,
 ) {
     let start = b.pos
     let lengthCodes = LENGTH_CODES as LitCodes8
@@ -470,13 +473,14 @@ internal fun parsePlanned(
                 c.dear                   -> 40
                 else                     -> 24
             }
-            linkAll(data, c.linked, from + places, shift, &heads, &links)
+            linkAll(data, c.linked, from + places, shift, fewer, &heads, &links)
             if effort.shorts {
                 linkAll(
                     data,
                     c.linked,
                     from + places,
                     if c.dear { 40 } else { 32 },
+                    fewer,
                     &shortHeads,
                     &shorts,
                 )
@@ -547,10 +551,11 @@ internal fun packPlanned(data: List<u8>, effort: Effort, out: inout List<u8>, w:
     let b = Block()
     let costs = Costs()
     var plan: Plan = zeros64(8192) as Plan
-    var heads: Heads = noHeads()
+    let fewer = fewerBits(data.count)
+    var heads: Heads = noHeads(fewer)
     var links: Links = noLinks(data.count)
     // Without `shorts` nothing reads or writes these two.
-    var shortHeads: Heads = if effort.shorts { noHeads() } else { unusedHeads() }
+    var shortHeads: Heads = if effort.shorts { noHeads(fewer) } else { unusedHeads() }
     var shorts: Links = noLinks(if effort.shorts { data.count } else { 0 })
     var steps: StepList = noStepsYet()
     while b.pos < data.count {
@@ -570,6 +575,7 @@ internal fun packPlanned(data: List<u8>, effort: Effort, out: inout List<u8>, w:
             &lits,
             &dists,
             &steps,
+            fewer,
         )
         writeBlock(data, from, b.pos, b.pos == data.count, steps, b.steps, lits, dists, &out, w)
     }

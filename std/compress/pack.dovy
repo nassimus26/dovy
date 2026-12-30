@@ -119,6 +119,14 @@ internal fun lengthPlace(length: Int): Int
     return Int(u8.wrapping(length).wrappingSub(3))
 }
 
+// The symbol of a length with the number `code`.
+@Inline
+fun lengthSymbol(code: u8): Int
+    ensures 256 <= result and result < 288
+{
+    return 256 + (Int(code) + 1) % 32
+}
+
 // Where in `DIST_CODES` the symbol of a distance is.
 @Inline
 internal fun distPlace(dist: Int): Int
@@ -131,12 +139,42 @@ internal fun distPlace(dist: Int): Int
 internal type Heads = List<u16> where it.count == 65536
 internal type Links = List<u16> where it.count == 32768
 
-// One of 65536 places for the lowest four bytes of `w`.
+// One of 65536 places for the lowest four bytes of `w`, or of so many fewer
+// as `fewer` bits less can name.
 @Inline
-fun hash4(w: u64): Int
+fun hash4(w: u64, fewer: u64): Int
     ensures 0 <= result and result < 65536
 {
-    return Int((w & 0xFFFFFFFF).wrappingMul(0x9E3779B1) / 65536 % 65536)
+    return Int(
+        ((w & 0xFFFFFFFF).wrappingMul(0x9E3779B1) % 4294967296 / 65536) >> (fewer % 64),
+    ) % 65536
+}
+
+type AtLeast0 = Int where 0 <= it
+type Filled = Int where 0 <= it and it <= 65535
+type HeadPlace = Int where 0 <= it and it < 65536
+type PairPlace = Int where 0 <= it and it < 65535
+
+// Where one of 32768 pairs of places starts.
+@Inline
+fun pairOf(w: u64, fewer: u64): Int
+    ensures 0 <= result and result < 65535
+{
+    let pair = Int(
+        ((w & 0xFFFFFFFF).wrappingMul(0x9E3779B1) % 4294967296 / 131072) >> (fewer % 64),
+    ) % 32768
+    return pair * 2
+}
+
+// How many bits less will do to tell the places of `count` bytes apart: a
+// smaller table takes less time to clear.
+internal fun fewerBits(count: Int): u64 = match {
+    count < 1024  -> 5
+    count < 2048  -> 4
+    count < 4096  -> 3
+    count < 8192  -> 2
+    count < 16384 -> 1
+    else          -> 0
 }
 
 // The smaller one: the compiler is told less than it knows of `min`, which
@@ -184,6 +222,19 @@ internal fun same(data: List<u8>, a: Int, b: Int, from: Int, most: Int): Int
         n += 1
     }
     return lower(n, most)
+}
+
+// How long the match at `b` with `a` is, whose first four bytes are the same.
+@Inline
+fun alike(data: List<u8>, a: Int, b: Int): Int
+    requires 0 <= a and a <= b and b + 4 <= data.count
+    ensures 0 <= result and result <= 258 and b + result <= data.count
+{
+    // Far from the end the longest length is known, and the loop is shorter.
+    if data.count - b >= 258 {
+        return same(data, a, b, 4, 258)
+    }
+    return same(data, a, b, 0, lower(data.count - b, 258))
 }
 
 // The place of `pos` among the links, which go round.
@@ -330,7 +381,7 @@ internal fun kindsOf(lits: Counts): Array<Int, 10> {
 }
 
 // Reads a block from `b.pos` on into `b`, `steps` and the counts.
-fun parse(data: List<u8>, b: Block, effort: Effort, heads: inout Heads, links: inout Links, lits: inout Counts, dists: inout Counts, steps: inout StepList) {
+fun parse(data: List<u8>, b: Block, effort: Effort, heads: inout Heads, links: inout Links, lits: inout Counts, dists: inout Counts, steps: inout StepList, fewer: u64) {
     let start = b.pos
     let end = min(data.count, start + MOST_BLOCK)
     let least = if effort.tries == 0 {
@@ -346,9 +397,9 @@ fun parse(data: List<u8>, b: Block, effort: Effort, heads: inout Heads, links: i
     b.steps = 0
     while b.pos < end and b.steps < MOST_STEPS {
         if effort.tries == 0 {
-            findFast(data, b, min(stop, end), &heads, lengthCodes, distCodes, &steps, &lits, &dists)
+            findFast(data, b, min(stop, end), &heads, lengthCodes, distCodes, &steps, &lits, &dists, fewer)
         } else {
-            find(data, b, min(stop, end), least, effort, &heads, &links, lengthCodes, distCodes, &steps, &lits, &dists)
+            find(data, b, min(stop, end), least, effort, &heads, &links, lengthCodes, distCodes, &steps, &lits, &dists, fewer)
         }
         if b.pos < stop or data.count - b.pos < LEAST_BLOCK {
             stop = end
@@ -376,7 +427,7 @@ internal type LitCodes8 = List<u8> where it.count == 256
 // Goes on with the block of `b` as far as `stop`, or a little further, and
 // takes at each place the longest match among `tries` places before it.
 @Suppress("known-condition")
-fun find(data: List<u8>, b: Block, stop: Int, least: Int, effort: Effort, heads: inout Heads, links: inout Links, lengthCodes: LitCodes8, distCodes: DistCodes, steps: inout StepList, lits: inout Counts, dists: inout Counts) {
+fun find(data: List<u8>, b: Block, stop: Int, least: Int, effort: Effort, heads: inout Heads, links: inout Links, lengthCodes: LitCodes8, distCodes: DistCodes, steps: inout StepList, lits: inout Counts, dists: inout Counts, fewer: u64) {
     let nice = effort.nice
     let tries = effort.tries
     let base = higher(least - 1, 3)
@@ -387,14 +438,21 @@ fun find(data: List<u8>, b: Block, stop: Int, least: Int, effort: Effort, heads:
         return
     }
     let until = lower(stop, limit)
-    var count = b.steps
+    var count: Filled = lower(higher(b.steps, 0), 65535)
     // Where the literals before the next match start.
-    var from = b.from
+    var from: AtLeast0 = higher(b.from, 0)
     var pos = b.pos
+    if pos < 0 or pos >= until {
+        b.end(data, pos, from, count, &lits)
+        return
+    }
+    // The next place's hash is known one turn before it is looked at, so
+    // that its head is in the cache by then.
+    var h: HeadPlace = hash4(half(data, pos), fewer)
     while 0 <= pos and pos < until {
-        let first = half(data, pos)
+        let following = hash4(half(data, pos + 1), fewer)
+        heads.__prefetch(following)
         let near = u16.wrapping(pos)
-        let h = hash4(first)
         let back = behind(near, heads[h])
         heads[h] = near
         links[slot(pos)] = u16.wrapping(back)
@@ -411,23 +469,25 @@ fun find(data: List<u8>, b: Block, stop: Int, least: Int, effort: Effort, heads:
             let c = data[pos]
             lits[Int(c)] = lits[Int(c)].wrappingAdd(1)
             pos += 1
+            h = following
             continue
         }
-        let l = Int(lengthCodes[lengthPlace(best)] % 32)
-        lits[257 + l] = lits[257 + l].wrappingAdd(1)
+        let l = lengthSymbol(lengthCodes[lengthPlace(best)])
+        lits[l] = lits[l].wrappingAdd(1)
         let d = distCodes[distPlace(dist)]
         dists[Int(d)] = dists[Int(d)].wrappingAdd(1)
-        steps[lower(count, 65535)] = stepOf(pos - from, best, dist, d)
-        count += 1
+        steps[count] = stepOf(pos - from, best, dist, d)
+        count = lower(count + 1, 65535)
         // The places inside the match are noted too.
         let next = pos + best
         let end = lower(next, limit)
         pos += 1
+        h = following
         while pos < end {
             let near = u16.wrapping(pos)
-            let h = hash4(half(data, pos))
             links[slot(pos)] = near.wrappingSub(heads[h])
             heads[h] = near
+            h = hash4(half(data, pos + 1), fewer)
             pos += 1
         }
         pos = next
@@ -441,7 +501,7 @@ fun find(data: List<u8>, b: Block, stop: Int, least: Int, effort: Effort, heads:
 
 // The same for level 1, which knows only the last two places with a hash.
 @Suppress("known-condition")
-fun findFast(data: List<u8>, b: Block, stop: Int, heads: inout Heads, lengthCodes: LitCodes8, distCodes: DistCodes, steps: inout StepList, lits: inout Counts, dists: inout Counts) {
+fun findFast(data: List<u8>, b: Block, stop: Int, heads: inout Heads, lengthCodes: LitCodes8, distCodes: DistCodes, steps: inout StepList, lits: inout Counts, dists: inout Counts, fewer: u64) {
     // The last eight bytes start no match.
     let limit = data.count - 7
     if limit <= 0 or stop <= 0 {
@@ -449,29 +509,36 @@ fun findFast(data: List<u8>, b: Block, stop: Int, heads: inout Heads, lengthCode
         return
     }
     let until = lower(stop, limit)
-    var count = b.steps
-    var from = b.from
+    var count: Filled = lower(higher(b.steps, 0), 65535)
+    var from: AtLeast0 = higher(b.from, 0)
     var pos = b.pos
+    if pos < 0 or pos >= until {
+        b.end(data, pos, from, count, &lits)
+        return
+    }
+    // The next place's pair is known one turn before it is looked at, so that
+    // it is in the cache by then.
+    var h: PairPlace = pairOf(half(data, pos), fewer)
     while 0 <= pos and pos < until {
         let first = half(data, pos)
+        let after = pairOf(half(data, pos + 1), fewer)
+        heads.__prefetch(after)
         let near = u16.wrapping(pos)
-        let h = hash4(first) / 2
-        let first1 = heads[h * 2]
-        let first2 = heads[h * 2 + 1]
-        heads[h * 2] = near
-        heads[h * 2 + 1] = first1
+        let first1 = heads[h]
+        let first2 = heads[h + 1]
+        heads[h] = near
+        heads[h + 1] = first1
         let reach = lower(pos, 32768)
         let one = behind(near, first1)
         let two = behind(near, first2)
-        let most = lower(data.count - pos, 258)
         var best = 3
         var dist = 0
         if one >= 1 and one <= reach and half(data, pos - one) == first {
-            best = same(data, pos - one, pos, 0, most)
+            best = alike(data, pos - one, pos)
             dist = one
         }
         if two >= 1 and two <= reach and best < 32 and half(data, pos - two) == first {
-            let n = same(data, pos - two, pos, 0, most)
+            let n = alike(data, pos - two, pos)
             if n > best {
                 best = n
                 dist = two
@@ -481,21 +548,23 @@ fun findFast(data: List<u8>, b: Block, stop: Int, heads: inout Heads, lengthCode
             let c = data[pos]
             lits[Int(c)] = lits[Int(c)].wrappingAdd(1)
             pos += 1
+            h = after
             continue
         }
-        let l = Int(lengthCodes[lengthPlace(best)] % 32)
-        lits[257 + l] = lits[257 + l].wrappingAdd(1)
+        let l = lengthSymbol(lengthCodes[lengthPlace(best)])
+        lits[l] = lits[l].wrappingAdd(1)
         let d = distCodes[distPlace(dist)]
         dists[Int(d)] = dists[Int(d)].wrappingAdd(1)
-        steps[lower(count, 65535)] = stepOf(pos - from, best, dist, d)
-        count += 1
+        steps[count] = stepOf(pos - from, best, dist, d)
+        count = lower(count + 1, 65535)
         let next = pos + best
         let end = lower(next, limit)
         pos += 1
+        h = after
         while pos < end {
-            let h = hash4(half(data, pos)) / 2
-            heads[h * 2 + 1] = heads[h * 2]
-            heads[h * 2] = u16.wrapping(pos)
+            heads[h + 1] = heads[h]
+            heads[h] = u16.wrapping(pos)
+            h = pairOf(half(data, pos + 1), fewer)
             pos += 1
         }
         pos = next
@@ -559,7 +628,6 @@ internal fun writeBlock(data: List<u8>, from: Int, to: Int, last: Bool, steps: L
     let bases = LENGTH_BASE
     let farExtras = DIST_EXTRA
     let farBases = DIST_BASE
-    let lengthCodes = LENGTH_CODES
     var sizes: List<u8> = []
     var words: List<Int> = []
     var distSizes: List<u8> = []
@@ -579,22 +647,19 @@ internal fun writeBlock(data: List<u8>, from: Int, to: Int, last: Bool, steps: L
     while distCount > 1 and distSizes[distCount - 1] == 0 {
         distCount -= 1
     }
-    var all: List<Int> = []
-    for i in 0..<litCount {
-        all.add(Int(sizes[i]))
-    }
-    for i in 0..<distCount {
-        all.add(Int(distSizes[i]))
-    }
+    var all = sizes
+    all.__addCopies(u8(0), 32)
+    all.__setRun(litCount, distSizes, 0, distCount)
+    let allCount = litCount + distCount
     var kinds: List<Int> = []
     kinds.__addCopies(0, 19)
     // Each item: its symbol, and its extra bits from bit 8.
     var items: List<Int> = []
     var i = 0
-    while i < all.count {
-        let v = all[i]
+    while i < allCount {
+        let v = Int(all[i])
         var n = 1
-        while i + n < all.count and all[i + n] == v {
+        while i + n < allCount and Int(all[i + n]) == v {
             n += 1
         }
         i += n
@@ -685,15 +750,20 @@ internal fun writeBlock(data: List<u8>, from: Int, to: Int, last: Bool, steps: L
     }
     // Each literal, and each length with its extra bits: the bits from bit
     // 8 on, their number below.
-    var codes: List<u32> = []
+    var codes: LitCodes = noLitCodes()
+    var lengths: LitCodes = noLitCodes()
     for s in 0..<256 {
-        codes.add(u32((words[s] << 8) | Int(sizes[s])))
+        codes[s] = u32.wrapping((words[s] << 8) | Int(sizes[s]))
     }
-    var lengths: List<u32> = []
-    for n in 3..258 {
-        let s = Int(lengthCodes[n - 3])
+    for s in 0..<29 {
         let size = Int(sizes[257 + s])
-        lengths.add(u32(((words[257 + s] | ((n - bases[s]) << size)) << 8) | (size + extras[s])))
+        let word = (words[257 + s] << 8) | (size + extras[s])
+        // The last symbol is for the longest length only.
+        let first = bases[s] - 3
+        let more = if s == 27 { 31 } else { 1 << extras[s] }
+        for n in 0..<more {
+            lengths[(first + n) % 256] = u32.wrapping(word | (n << (size + 8)))
+        }
     }
     var distances: List<u64> = []
     for s in 0..<30 {
@@ -702,7 +772,7 @@ internal fun writeBlock(data: List<u8>, from: Int, to: Int, last: Bool, steps: L
     }
     distances.add(0)
     distances.add(0)
-    writeSteps(data, from, steps, stepCount, codes as LitCodes, lengths as LitCodes, distances as FarCodes, &out, w)
+    writeSteps(data, from, steps, stepCount, codes, lengths, distances as FarCodes, &out, w)
     addBits(&out, w, words[256], Int(sizes[256]))
 }
 
@@ -738,6 +808,12 @@ fun writeStored(data: List<u8>, from: Int, to: Int, last: Bool, out: inout List<
 type LitCodes = List<u32> where it.count == 256
 type FarCodes = List<u64> where it.count == 32
 
+fun noLitCodes(): LitCodes {
+    var out: List<u32> = []
+    out.__addUnset(256, u32(0))
+    return out as LitCodes
+}
+
 fun writeSteps(data: List<u8>, start: Int, steps: List<u64>, stepCount: Int, codes: LitCodes, lengths: LitCodes, distances: FarCodes, out: inout List<u8>, w: Writer) {
     let lastOut = out.count - 8
     var to = w.to
@@ -750,42 +826,45 @@ fun writeSteps(data: List<u8>, start: Int, steps: List<u64>, stepCount: Int, cod
         require(pos <= data.count)
         let end = pos + Int(step % 1048576)
         require(end <= data.count, "a step past the end")
-        while pos + 4 <= end {
-            let a1 = data[pos]
-            let a = u64(codes[Int(a1)])
-            let b1 = data[pos + 1]
-            let b = u64(codes[Int(b1)])
-            let c1 = data[pos + 2]
-            let c = u64(codes[Int(c1)])
-            let d1 = data[pos + 3]
-            let d = u64(codes[Int(d1)])
-            bits = bits | ((a >> 8) << (held % 64))
-            held = held.wrappingAdd(a % 256)
-            bits = bits | ((b >> 8) << (held % 64))
-            held = held.wrappingAdd(b % 256)
-            bits = bits | ((c >> 8) << (held % 64))
-            held = held.wrappingAdd(c % 256)
-            bits = bits | ((d >> 8) << (held % 64))
-            held = held.wrappingAdd(d % 256)
+        // Most matches follow the one before at once.
+        if pos < end {
+            while pos + 4 <= end {
+                let a1 = data[pos]
+                let a = u64(codes[Int(a1)])
+                let b1 = data[pos + 1]
+                let b = u64(codes[Int(b1)])
+                let c1 = data[pos + 2]
+                let c = u64(codes[Int(c1)])
+                let d1 = data[pos + 3]
+                let d = u64(codes[Int(d1)])
+                bits = bits | ((a >> 8) << (held % 64))
+                held = held.wrappingAdd(a % 256)
+                bits = bits | ((b >> 8) << (held % 64))
+                held = held.wrappingAdd(b % 256)
+                bits = bits | ((c >> 8) << (held % 64))
+                held = held.wrappingAdd(c % 256)
+                bits = bits | ((d >> 8) << (held % 64))
+                held = held.wrappingAdd(d % 256)
+                require(to <= lastOut, "no room")
+                out.store(to, bytesOf(bits))
+                to += Int(held % 64 / 8)
+                bits = bits >> (held & 56)
+                held = held % 8
+                pos += 4
+            }
+            while pos < end {
+                let a1 = data[pos]
+                let a = u64(codes[Int(a1)])
+                bits = bits | ((a >> 8) << (held % 64))
+                held = held.wrappingAdd(a % 256)
+                pos += 1
+            }
             require(to <= lastOut, "no room")
             out.store(to, bytesOf(bits))
             to += Int(held % 64 / 8)
             bits = bits >> (held & 56)
             held = held % 8
-            pos += 4
         }
-        while pos < end {
-            let a1 = data[pos]
-            let a = u64(codes[Int(a1)])
-            bits = bits | ((a >> 8) << (held % 64))
-            held = held.wrappingAdd(a % 256)
-            pos += 1
-        }
-        require(to <= lastOut, "no room")
-        out.store(to, bytesOf(bits))
-        to += Int(held % 64 / 8)
-        bits = bits >> (held & 56)
-        held = held % 8
         let length = Int(step / 1048576 % 4096)
         if length > 0 {
             let l = u64(lengths[lengthPlace(length)])
@@ -835,9 +914,12 @@ internal fun pack(data: List<u8>, level: Int, head: List<u8>): List<u8> {
     return cut
 }
 
-internal fun noHeads(): Heads {
+// Heads for hashes of `fewer` bits less than 16: the room after those is
+// never looked at, so it need not be cleared.
+internal fun noHeads(fewer: u64): Heads {
     var out: List<u16> = []
-    out.__addCopies(u16(0), 65536)
+    out.__addCopies(u16(0), 65536 >> Int(fewer))
+    out.__addUnset(65536 - out.count, u16(0))
     return out as Heads
 }
 
@@ -864,14 +946,15 @@ internal fun noCounts(): Counts {
 
 fun packFound(data: List<u8>, effort: Effort, out: inout List<u8>, w: Writer) {
     let b = Block()
-    var heads: Heads = noHeads()
+    let fewer = fewerBits(data.count)
+    var heads: Heads = noHeads(fewer)
     var links: Links = noLinks(if effort.tries == 0 { 0 } else { data.count })
     var steps: StepList = noStepsYet()
     while b.pos < data.count {
         var lits: Counts = noCounts()
         var dists: Counts = noCounts()
         let from = b.pos
-        parse(data, b, effort, &heads, &links, &lits, &dists, &steps)
+        parse(data, b, effort, &heads, &links, &lits, &dists, &steps, fewer)
         writeBlock(data, from, b.pos, b.pos == data.count, steps, b.steps, lits, dists, &out, w)
     }
 }

@@ -261,7 +261,8 @@ fun steps(
 // byte counted, until `steps` can go on.
 fun careful(
     input: List<u8>,
-    codes: Codes,
+    code: Code,
+    backCode: Code,
     steps: Steps,
     totals: Totals,
     back: Steps,
@@ -269,85 +270,122 @@ fun careful(
     out: inout List<u8>,
     p: Place,
 ): Stop {
+    var bits = p.bits
+    var held = p.held
+    var at = p.at
+    var to = p.to
+    let lastIn = input.count - 16
+    let lastOut = out.count - 600
+    if at < 0 or to < 0 {
+        return Stop.Input
+    }
+    var stop = Stop.Input
     while true {
-        refill(input, p)
-        let i = Int(p.bits % 4096)
+        if at <= lastIn {
+            bits = bits | (word(input, at) << (held % 64))
+            at += taken(held)
+            held = held | 56
+        } else {
+            while held < 56 and at < input.count {
+                bits = bits | (u64(input[at]) << held)
+                at += 1
+                held += 8
+            }
+        }
+        let i = Int(bits % 4096)
         var total = u64(totals[i])
         var step = steps[i]
         if total == 128 {
-            let found = codes.main.find(p.bits)
+            let found = code.find(bits)
             let symbol = found / 16
             let n = found % 16
             if n == 0 or symbol > 285 {
-                return if p.held < 15 { Stop.Input } else { Stop.Code }
+                stop = if held < 15 { Stop.Input } else { Stop.Code }
+                break
             }
-            if u64(n) > p.held {
-                return Stop.Input
+            if u64(n) > held {
+                break
             }
             if symbol == 256 {
-                p.drop(u64(n))
-                return Stop.End
+                bits = bits >> u64(n)
+                held -= u64(n)
+                stop = Stop.End
+                break
             }
             if symbol < 256 {
                 step = literalStep(symbol, 1)
                 total = u64(n)
             } else {
-                step = numberStep(LENGTH_BASE[symbol - 257], LENGTH_EXTRA[symbol - 257], n, 0)
-                total = u64(n + LENGTH_EXTRA[symbol - 257]) + 128
+                let extra = LENGTH_EXTRA[symbol - 257]
+                step = numberStep(LENGTH_BASE[symbol - 257], extra, n, 0)
+                total = u64(n + extra) + 128
             }
         }
-        var bits = p.bits
+        // The bits after a length.
+        var rest = bits
         var spent = total % 128
-        var length = Int(step / 65536 % 256)
+        var length = matched(step)
         if total > 128 {
             length = number(step, bits)
-            bits = bits >> spent
-            let j = Int(bits % 1024)
+            rest = bits >> spent
+            let j = Int(rest % 1024)
             total = u64(backTotals[j])
             step = back[j]
             if total == 128 {
-                let found = codes.back.find(bits)
+                let found = backCode.find(rest)
                 let symbol = found / 16
                 let n = found % 16
                 if n == 0 or symbol > 29 {
-                    return if p.held < spent + 15 { Stop.Input } else { Stop.Code }
+                    stop = if held < spent + 15 { Stop.Input } else { Stop.Code }
+                    break
                 }
-                step = numberStep(DIST_BASE[symbol], DIST_EXTRA[symbol], n, 0)
-                total = u64(n + DIST_EXTRA[symbol])
+                let extra = DIST_EXTRA[symbol]
+                step = numberStep(DIST_BASE[symbol], extra, n, 0)
+                total = u64(n + extra)
             }
             spent += total % 128
         }
-        if spent > p.held {
-            return Stop.Input
-        }
-        let count = Int(step / 16777216 % 256)
-        if p.to + count + length > out.count {
-            return Stop.Output
+        if spent > held {
+            break
         }
         if length == 0 {
-            out[p.to] = u8.wrapping(step)
-            if count == 2 {
-                out[p.to + 1] = u8.wrapping(step >> 8)
+            let more = literalsIn(step)
+            if more > out.count - to {
+                stop = Stop.Output
+                break
             }
-            p.to += count
+            out[to] = u8.wrapping(step)
+            if more == 2 {
+                out[to + 1] = u8.wrapping(step >> 8)
+            }
+            to += more
         } else {
-            let distance = number(step, bits)
-            if distance > p.to {
-                return Stop.Distance
+            let distance = number(step, rest)
+            if length > out.count - to {
+                stop = Stop.Output
+                break
             }
-            var k = p.to
-            let end = k + length
-            while k < end {
-                out[k] = out[k - distance]
-                k += 1
+            if distance > to {
+                stop = Stop.Distance
+                break
             }
-            p.to = end
+            let end = to + length
+            while to < end {
+                out[to] = out[to - distance]
+                to += 1
+            }
         }
-        p.drop(spent)
-        if p.at <= input.count - 16 and p.to >= AWAY + 2 and p.to <= out.count - 600 {
-            return Stop.Input
+        bits = bits >> (spent % 64)
+        held -= spent
+        if at <= lastIn and to >= AWAY + 2 and to <= lastOut {
+            break
         }
     }
+    p.at = at
+    p.to = to
+    p.held = held
+    p.bits = low(bits, held)
+    return stop
 }
 
 extend Place {
@@ -473,6 +511,7 @@ internal value Code(
     counts: Array<Int, 16> = Array<Int, 16>.filled(0),
     symbols: List<Int> = [],
     words: List<Int> = [],
+    used: Int = 0,
 ) {
     // The code whose symbol `s` has `lengths[from + s]` bits. False when
     // they are of no code: more codes than there is room for, or room left
@@ -497,29 +536,14 @@ internal value Code(
         if left > 0 and not (used == 1 and counts[1] == 1) and not (used == 0 and empty) {
             return false
         }
+        places[0] = used
         symbols.clear()
-        symbols.__addCopies(0, used)
-        for s in 0..<size {
-            let n = Int(lengths[from + s]) % 16
-            if n != 0 {
-                symbols[places[n]] = s
-                places[n] += 1
-            }
-        }
+        symbols.__addUnset(size, 0)
+        inOrder(lengths, from, places, &symbols)
         words.clear()
-        var code = 0
-        for n in 1..15 {
-            for _ in 0..<counts[n] {
-                words.add(code)
-                // The code after it: the highest bits that are 1 become 0,
-                // and the next one 1.
-                var bit = 1 << (n - 1)
-                while (code & bit) != 0 {
-                    bit = bit >> 1
-                }
-                code = (code & (bit - 1).max0()) | bit
-            }
-        }
+        words.__addUnset(used, 0)
+        spell(counts, &words)
+        self.used = used
         self.counts = counts
         return true
     }
@@ -546,8 +570,45 @@ internal value Code(
     }
 }
 
+// Puts the symbols in the order of their codes, each length from its place.
+// Those without a code go last, so that no test tells them from the others.
+fun inOrder(lengths: List<u8>, from: Int, places: Array<Int, 16>, symbols: inout List<Int>) {
+    var next = places
+    let size = symbols.count
+    for s in 0..<size {
+        let n = Int(lengths[from + s]) % 16
+        let at = next[n]
+        if at >= 0 and at < size {
+            symbols[at] = s
+        }
+        next[n] = at + 1
+    }
+}
+
+// The codes themselves, of `counts[n]` symbols for each number of bits.
+fun spell(counts: Array<Int, 16>, words: inout List<Int>) {
+    var k = 0
+    var code = u64(0)
+    for n in 1..15 {
+        let shift = u64(16 - n)
+        let end = min(k + counts[n], words.count)
+        while k < end {
+            words[k] = Int(turned(code << (shift % 64)))
+            code = code.wrappingAdd(1)
+            k += 1
+        }
+        code = code << 1
+    }
+}
+
+// The lowest 16 bits of `x` in the other order.
 @Inline
-fun Int.max0(): Int = max(self, 0)
+fun turned(x: u64): u64 {
+    let a = ((x & 0x5555) << 1) | ((x >> 1) & 0x5555)
+    let b = ((a & 0x3333) << 2) | ((a >> 2) & 0x3333)
+    let c = ((b & 0x0F0F) << 4) | ((b >> 4) & 0x0F0F)
+    return ((c & 0xFF) << 8) | ((c >> 8) & 0xFF)
+}
 
 // Fills `steps` for the numbers of `code`, by the next `bits` bits.
 fun fillNumbers(
@@ -623,12 +684,11 @@ fun fillSteps(main: Code, back: Code, bits: Int, steps: inout Steps, totals: ino
         backStarts[n + 1] = backStarts[n] + backCounts[n]
     }
     totals[0] = NUMBER
+    // The fewest bits of a literal.
+    var least = 16
     var k = 0
     for n in 1..MAIN_BITS {
         widen(1 << (n - 1), &steps, &totals)
-        if n > bits {
-            continue
-        }
         let last = k + counts[n]
         starts[n] = k
         while k < last and symbols[k] < 256 {
@@ -638,6 +698,9 @@ fun fillSteps(main: Code, back: Code, bits: Int, steps: inout Steps, totals: ino
             k += 1
         }
         ends[n] = k
+        if least == 16 and ends[n] > starts[n] {
+            least = n
+        }
         while k < last {
             let s = symbols[k] - 257
             if s >= 0 and s < 29 {
@@ -655,8 +718,11 @@ fun fillSteps(main: Code, back: Code, bits: Int, steps: inout Steps, totals: ino
             }
             k += 1
         }
+        if n > bits {
+            continue
+        }
         // Each literal of `a` bits followed by each of `n - a`.
-        for a in 1..<n {
+        for a in least..n - least {
             var i = starts[n - a]
             while i < ends[n - a] {
                 let high = words[i] << a
@@ -849,7 +915,17 @@ internal fun inflateInto(
         while true {
             var stop = steps(input, main, totals, back, backTotals, &out, p)
             if stop == Stop.Input {
-                stop = careful(input, codes, main, totals, back, backTotals, &out, p)
+                stop = careful(
+                    input,
+                    codes.main,
+                    codes.back,
+                    main,
+                    totals,
+                    back,
+                    backTotals,
+                    &out,
+                    p,
+                )
             }
             match stop {
                 Stop.End      -> break
@@ -912,7 +988,7 @@ fun writtenCodes(
     }
     // The tables of distances are not in use yet: they hold the code of the
     // lengths meanwhile.
-    if not t.back.set(t.lengths, 0, 19, false) or t.back.symbols.count < 2 {
+    if not t.back.set(t.lengths, 0, 19, false) or t.back.used < 2 {
         return Err("code lengths that make no code")
     }
     fillNumbers(t.back, KINDS, KIND_EXTRA, 7, &steps, &totals)
