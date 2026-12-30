@@ -56,6 +56,8 @@ fun main() {
     print(resilience.backoffDelay(1, 200ms, 2.0, 1s))
     print(resilience.backoffDelay(3, 200ms, 2.0, 1s))
     print(resilience.backoffDelay(10, 200ms, 2.0, 1s))
+    // A delay that is no whole number of nanoseconds.
+    print(resilience.backoffDelay(12, 5ms, 1.5, 1s))
 
     // Time limits.
     print(kindOf(resilience.withTimeout(20ms) {

@@ -41,7 +41,7 @@ pub fun backoffDelay(attempt: Int, delay: Duration, backoff: f64, maxDelay: Dura
     if nanos >= limit {
         return maxDelay
     }
-    return Duration(Int(nanos))
+    return Duration(Int(nanos.trunc()))
 }
 
 // Runs `body` until it succeeds, at most `times` times in all. Only an
