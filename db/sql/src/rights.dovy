@@ -29,6 +29,9 @@ internal const QUEUE_ENTRY: String = "queuerights:"
 internal const COUNTER_ENTRY: String = "counterrights:"
 internal const PARTICIPANT_ENTRY: String = "participantrights:"
 
+// How `if exists` names a participant.
+internal const PARTICIPANT_NAME: String = "participant:"
+
 internal const SELECT = 1
 internal const INSERT = 2
 internal const UPDATE = 4
@@ -231,7 +234,7 @@ internal fun isInner(model: String): Bool = match model {
     else -> false
 }
 
-internal const INNER_NAMES: List<String> = ["constraints:", "matview:", "replication:", "publication:", "subscription:", "role:", "rights:", "schemarights:", "queuerights:", "counterrights:", "participantrights:"]
+internal const INNER_NAMES: List<String> = ["constraints:", "matview:", "replication:", "publication:", "subscription:", "role:", "rights:", "schemarights:", "queuerights:", "counterrights:", "participantrights:", "participant:"]
 
 // How many views may be read through each other: two that read each other,
 // as a database made before views were locked can hold, must not take all of
