@@ -37,7 +37,7 @@ fun sound(s: Session) {
 }
 
 test "a row is kept by its whole number primary key, and has no other entry" {
-    let db = open("keyed1")
+    let db = openByKey("keyed1")
     let s = Session(db)
     ok(s, "create table t (name text, id bigint primary key, n int unique)")
     ok(s, "create index t_name on t (name)")
@@ -79,7 +79,7 @@ test "a row is kept by its whole number primary key, and has no other entry" {
 }
 
 test "many rows by key: found by an index among negative and positive keys" {
-    let db = open("keyed2")
+    let db = openByKey("keyed2")
     let s = Session(db)
     ok(s, "create table t (id int primary key, g int)")
     ok(s, "create index t_g on t (g)")
@@ -103,7 +103,7 @@ test "many rows by key: found by an index among negative and positive keys" {
 }
 
 test "a primary key that changes takes its row along" {
-    let db = open("keyed3")
+    let db = openByKey("keyed3")
     let s = Session(db)
     ok(s, "create table p (id int primary key, v int unique)")
     ok(s, "create table c (n int primary key, p int references p (id) on update cascade on delete cascade)")
@@ -133,7 +133,7 @@ test "a primary key that changes takes its row along" {
 }
 
 test "who waits for a row whose key changes finds it under the new one" {
-    let db = open("keyed4")
+    let db = openByKey("keyed4")
     let a = Session(db)
     ok(a, "create table t (id int primary key, v int)")
     ok(a, "insert into t values (1, 10), (2, 20)")
@@ -165,7 +165,7 @@ test "who waits for a row whose key changes finds it under the new one" {
 }
 
 test "writers of the same keys at once leave one row for each" {
-    let db = open("keyed5")
+    let db = openByKey("keyed5")
     let s = Session(db)
     ok(s, "create table t (id int primary key, n int)")
     let scope = TaskScope()
@@ -195,7 +195,7 @@ test "writers of the same keys at once leave one row for each" {
 }
 
 test "a table that loses its key, or the column it is on, keeps its rows" {
-    let db = open("keyed6")
+    let db = openByKey("keyed6")
     let s = Session(db)
     ok(s, "create table t (a int, id int primary key, b text)")
     ok(s, "create index t_a on t (a)")
@@ -256,7 +256,7 @@ test "a table that loses its key, or the column it is on, keeps its rows" {
 }
 
 test "other keys, spread and column tables keep their form" {
-    let db = open("keyed7")
+    let db = openByKey("keyed7")
     let s = Session(db)
     ok(s, "create table a (x int, y int, primary key (x, y))")
     ok(s, "create table b (id text primary key)")
@@ -279,7 +279,7 @@ test "other keys, spread and column tables keep their form" {
 
 test "history, expiry and a reopened database with rows kept by key" {
     let dir = ".dovy-build/sql-test-keyed8-${__wallNanos()}"
-    let db = Database.open(dir).ok() ?? fail("open")
+    let db = Database.open(dir, Options(tablesByKey = true)).ok() ?? fail("open")
     let s = Session(db)
     ok(s, "create table t (id int primary key, v int)")
     ok(s, "alter table t set history = on")
@@ -296,7 +296,7 @@ test "history, expiry and a reopened database with rows kept by key" {
     ok(s, "insert into e values (1, 2)")
     assert q(s, "select v from e where id = 1") == ["2"]
     db.close()
-    let again = Database.open(dir).ok() ?? fail("open again")
+    let again = Database.open(dir, Options(tablesByKey = true)).ok() ?? fail("open again")
     let z = Session(again)
     assert keyOfTable(z, "t") == 0
     ok(z, "insert into t values (9, 9)")
@@ -307,14 +307,14 @@ test "history, expiry and a reopened database with rows kept by key" {
 
 test "a backup brings a table kept by its key back, whole and alone" {
     let root = ".dovy-build/sql-test-keyed9-${__wallNanos()}"
-    let db = Database.open("$root/db").ok() ?? fail("open")
+    let db = Database.open("$root/db", Options(tablesByKey = true)).ok() ?? fail("open")
     let s = Session(db)
     ok(s, "create table t (id int primary key, v int unique)")
     ok(s, "create index t_v on t (v)")
     ok(s, "insert into t values (-4, 1), (7, 2), (9000000000000000000, 3)")
     assert db.backup("$root/full").ok() != null
     ok(s, "delete from t where id = 7")
-    let all = Database.open("$root/full").ok() ?? fail("open the backup")
+    let all = Database.open("$root/full", Options(tablesByKey = true)).ok() ?? fail("open the backup")
     let a = Session(all)
     assert keyOfTable(a, "t") == 0
     assert q(a, "select id, v from t order by id") == ["-4|1", "7|2", "9000000000000000000|3"]

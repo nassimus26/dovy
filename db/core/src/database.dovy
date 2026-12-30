@@ -122,7 +122,7 @@ shared class Hooks() {
     }
 }
 
-pub shared class Database(internal calls: Channel<Call>, pub locks: Locks, internal encryption: Encryption? = null, pub directory: String = "", rowCacheBytes: Int = 0) : Closeable, Store {
+pub shared class Database(internal calls: Channel<Call>, pub locks: Locks, internal encryption: Encryption? = null, pub directory: String = "", rowCacheBytes: Int = 0, internal tablesByKey: Bool = false) : Closeable, Store {
     internal let openedAt: Int = __wallNanos()
     let ids = Counter()
     internal let commits = Commits()
@@ -140,7 +140,7 @@ pub shared class Database(internal calls: Channel<Call>, pub locks: Locks, inter
     pub static fun open(dir: String, options: Options = Options()): Result<Database, DbError> {
         let calls = Channel<Call>(capacity = 64)
         let ready = Channel<Answer>(capacity = 1)
-        let db = Database(calls, Locks(), options.encryption, dir, options.rowCacheBytes)
+        let db = Database(calls, Locks(), options.encryption, dir, options.rowCacheBytes, options.tablesByKey)
         db.scope.spawn {
             match Db.open(dir, options) {
                 Ok(engine) -> {
@@ -911,8 +911,12 @@ internal fun serve(db: Db, calls: Channel<Call>, commits: Commits, catalog: Cata
                 Ok(at) -> Answer(value = at)
                 Err(e) -> Answer(error = e)
             }
-            Op.Part | Op.PartBack -> match t.kvScanPart(call.key, call.high ?? Bytes.empty(), call.point, call.op == Op.PartBack) {
-                Ok(part) -> Answer(value = part.1, rows = part.0)
+            Op.Part | Op.PartBack -> match t.kvScanPart(call.key, call.high ?? Bytes.empty(), if call.point < 0 { -call.point } else { call.point }, call.op == Op.PartBack) {
+                Ok(part) -> if call.value.isEmpty {
+                    Answer(value = part.1, rows = part.0)
+                } else {
+                    rowsOf(t, call, part.0, part.1)
+                }
                 Err(e) -> Answer(error = e)
                 null -> Answer(error = DbError(DbErrorKind.Schema, "no part to scan", "XX000"))
             }
@@ -974,6 +978,27 @@ internal fun serve(db: Db, calls: Channel<Call>, commits: Commits, catalog: Cata
             now.parked.add(Parked(db.owed, false, call, reply))
         }
     }
+}
+
+// The rows under `call.value` that `entries` name (`Kv.kvScanRows`).
+fun rowsOf(t: Txn, call: Call, entries: List<(Bytes, Bytes)>, reached: Bytes): Answer {
+    let all = if call.op == Op.PartBack { reached.compare(call.key) <= 0 } else { reached.compare(call.high ?? Bytes.empty()) >= 0 }
+    if call.point < 0 and not all {
+        return Answer(value = reached)
+    }
+    var rows = List<(Bytes, Bytes)>()
+    for (k, v) in entries {
+        let key = call.value.add(if v.isEmpty { k.slice(k.count - 8, k.count) } else { v })
+        match t.get(key) {
+            Ok(raw) -> {
+                if raw != null {
+                    rows.add((key, raw))
+                }
+            }
+            Err(e) -> return Answer(error = e)
+        }
+    }
+    return Answer(value = reached, rows = rows)
 }
 
 // The value of `key` for a reader that wrote nothing and has no snapshot,
@@ -1150,9 +1175,9 @@ pub trait StoreTxn : Kv {
     // read, wrote and locked nothing, and nobody locked a table against
     // readers. What it read is of the catalog it finds afterwards.
     fun txnLooks(): Bool = false
-    // Whether every node that reads this store knows the tables of 0.6:
-    // those whose rows are kept by their key, or spread.
-    fun txnNewTables(): Bool = true
+    // Whether tables may be made whose rows are kept by their key, or
+    // spread, which older versions cannot read (`Options.tablesByKey`).
+    fun txnNewTables(): Bool = false
     // The longest a statement waits for a lock when it names no limit of its
     // own, as `lock_timeout` says; null for no limit.
     fun txnLockLimit(limit: Duration?) {
@@ -1513,6 +1538,8 @@ pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: 
         return db.locks.lockRows(id, keys, RowLock.Update)
     }
 
+    override fun txnNewTables(): Bool = db.tablesByKey
+
     override fun txnLooks(): Bool = plain() and not past and db.locks.shut.load() == 0
 
     fun txnSavepoint(): Mark = savepoint()
@@ -1706,6 +1733,12 @@ pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: 
 
     pub override fun kvScanPart(low: Bytes, high: Bytes, n: Int, back: Bool): Result<(List<(Bytes, Bytes)>, Bytes), DbError>? {
         let a = call(if back { Op.PartBack } else { Op.Part }, low, high, point = n)
+        let e = a.error
+        return if e != null { Err(e) } else { Ok((a.rows, a.value ?? low)) }
+    }
+
+    pub override fun kvScanRows(low: Bytes, high: Bytes, base: Bytes, n: Int, back: Bool, whole: Bool): Result<(List<(Bytes, Bytes)>, Bytes), DbError>? {
+        let a = call(if back { Op.PartBack } else { Op.Part }, low, high, base, if whole { -n } else { n })
         let e = a.error
         return if e != null { Err(e) } else { Ok((a.rows, a.value ?? low)) }
     }

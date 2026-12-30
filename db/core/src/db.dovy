@@ -102,6 +102,10 @@ pub value Options(
     // Values read lately, kept where readers find them without asking the
     // engine (rows.dovy), in bytes; 0 keeps none.
     pub rowCacheBytes: Int = 67108864,
+    // Keep the rows of a table created from now on by its primary key when
+    // that is one whole number, and allow `spread`. Dovy-DB 0.5.6 and
+    // before cannot read such tables.
+    pub tablesByKey: Bool = false,
 )
 
 // A commit as the change feed gives it: its timestamp (the commit token),
