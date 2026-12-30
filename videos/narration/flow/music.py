@@ -42,7 +42,7 @@ for at, d, ch, kind in bars:
     if not end:
         for q in range(8): put(plk, at + q * b / 2, pluck(ch[[1, 3, 4, 2, 3, 1, 4, 3][q]] + 12), (0.10 if q % 4 == 0 else 0.07), (-1) ** q * 0.45)
         for q in ((0, 1.4), (1.5, .9), (2.5, 1.2)): put(bass, at + q[0] * b, pluck(ch[0] - 12 + (12 if ch[0] < 44 else 0), q[1] * b + 0.4), 0.30)
-        if not quiet and at > start["code"] - 0.1:
+        if not quiet and at > start["draw"] - 0.1:
             for q in range(4): put(drm, at + q * b, kick, 0.36)
             for q in range(8): put(drm, at + (q + 0.5) * b / 2, hat, 0.05, 0.3)
             for q in (1, 3): put(drm, at + q * b, clap, 0.055, -0.1)
@@ -54,10 +54,10 @@ def thud(): tt = np.arange(int(.9 * R)) / R; return ((np.sin(2 * np.pi * (38 * t
 A = lambda s, n, i=0: start[s] + T[s]["at"][n][i]; span = lambda s, n, f: A(s, n) + (A(s, n, 1) - A(s, n)) * f
 YES = [74, 81]; GOOD = [77, 81, 84, 89]
 put(fx, start["meet"], thud(), 0.40); put(fx, start["meet"] + .1, chime([74, 77, 81, 86]), 0.10)
-for s, n, f, k, g in (("night", "dies", .35, 0, .45), ("meet", "home", .7, YES, .07), ("code", "typo", .3, 0, .25), ("code", "typo", .75, 0, .2), ("start", "once", .3, YES, .07),
-    ("each", "each", .85, GOOD, .08), ("fail", "fail", .1, 0, .32), ("fail", "fail", .75, GOOD, .08), ("die", "die", .2, 0, .42), ("die", "die", .85, YES, .08), ("die", "pay", .75, GOOD, .1),
-    ("ask", "ask", .42, YES, .06), ("ask", "wait", .8, GOOD, .09), ("py", "py", .8, YES, .07), ("past", "dates", .85, GOOD, .08), ("past", "again", .8, YES, .08),
-    ("fast", "two", .33, GOOD, .09), ("test", "break", .34, 0, .4), ("test", "break", .5, 0, .3), ("test", "none", .15, YES, .08), ("test", "none", .55, GOOD, .09), ("eco", "ai", .8, GOOD, .08)):
+for s, n, f, k, g in (("want", "work", .6, GOOD, .08), ("draw", "drag", .5, 0, .12), ("draw", "set", .3, YES, .05), ("draw", "pull", .6, YES, .08), ("kinds", "many", .1, YES, .04), ("kinds", "dovy", .1, YES, .06),
+    ("try", "when", .85, GOOD, .08), ("try", "pub", .35, GOOD, .11), ("script", "shop", .7, YES, .08), ("script", "bad", .5, 0, .22), ("both", "code", .6, YES, .07),
+    ("back", "ver", .8, YES, .07), ("air", "here", .7, GOOD, .1), ("ask", "ask", .42, YES, .06), ("ask", "wait", .8, GOOD, .09), ("start", "once", .3, YES, .07),
+    ("many", "die", .1, 0, .42), ("many", "die", .86, YES, .08), ("node", "node", .27, 0, .36), ("pay", "pay", .75, GOOD, .1), ("code", "write", .85, 0, .2), ("home", "big", .84, GOOD, .08), ("eco", "ai", .8, GOOD, .08)):
     put(fx, span(s, n, f), chime(k) if k else thud(), g)
 put(fx, start["close"] + .1, thud(), 0.38); put(fx, start["close"] + .2, chime([74, 77, 81, 86]), 0.10)
 pad = np.stack([lp(pad[:, c], 1500) for c in (0, 1)], 1); drm = np.stack([lp(drm[:, c], 9000) for c in (0, 1)], 1)

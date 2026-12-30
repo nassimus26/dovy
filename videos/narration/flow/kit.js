@@ -67,7 +67,7 @@ function defs() { return [...seen].map(c => `<radialGradient id="gl${c.slice(1)}
 
 const LOGO = `<g transform="translate(108 52) scale(0.128)"><g transform="translate(-170 -160)"><path d="M255,182 H430 C515,182 585,250 585,325 C585,400 515,468 430,468 H255 L330,400 H400 C450,400 475,372 490,346 C505,320 520,309 548,305 C540,294 530,292 520,288 C502,260 470,250 442,262 C420,271 402,288 385,302 Z" fill="#FFF"/><circle cx="481" cy="292" r="8.5" fill="#FFF"/><path d="M190,242 H267 L366,327 L267,412 H190 L272,327 Z" fill="#12C8F0"/><g fill="none" stroke="#FFF" stroke-width="38"><ellipse cx="763" cy="333" rx="66" ry="59"/><path d="M831,198 V411"/><ellipse cx="948" cy="333" rx="66" ry="59"/><path d="M1048,260 L1115,405 L1182,260" stroke-linejoin="round"/><path d="M1236,260 V322 C1236,355 1259,377 1288,377 C1318,377 1339,355 1339,330"/><path d="M1339,260 V398 C1339,432 1314,455 1280,455 H1240" stroke-linecap="round"/></g></g></g>`
 const DEV = false      // the mark "in development": false on the day Dovy-Flow is released (and take out the last line of "close")
-const ORDER = ["night", "usual", "meet", "code", "start", "each", "fail", "die", "ask", "py", "web", "past", "fast", "test", "eco", "close"]
+const ORDER = ["want","meet","draw","kinds","try","both","script","back","home","many","node","pay","air","ask","web","start","code","eco","close"]
 function frame(scene, t, len, body, label, tint, cap) {
   const i = ORDER.indexOf(scene), n = ORDER.length, W = 1700 / n
   const steps = ORDER.map((_, k) => `<rect x="${r1(110 + k * W)}" y="128" width="${r1(W - 8)}" height="4" rx="2" fill="${k < i ? C.teal : "#17293F"}" opacity="${k < i ? 0.55 : 1}"/>`).join("") +

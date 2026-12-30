@@ -27,42 +27,42 @@ def part(first, second):
     print("   parted", first[:26], "| silence", (b - a) / 100, "levels", round(float(level(one)), 1), round(float(level(two)), 1))
     return one, two
 S = {
- "night": (0.5, 1.3, [("work", "Every night, a program adds up the sales of the day. It downloads them, adds them up, and sends a report.", 0.45),
-  ("dies", "One night, the machine dies in the middle.", 0.4), ("what", "Which steps were done? Which ones must run again? In the morning, nobody knows.", 0)]),
- "usual": (0.5, 1.3, [("more", "So teams install a workflow platform. A scheduler, an executor, workers, and a web server, all running beside your program.", 0.45),
-  ("cost", "It works. But now, you must keep the platform running too.", 0)]),
- "meet": (0.6, 1.3, [("meet", "Meet Dovy-Flow.", 0.5), ("all", "Your work becomes a graph of steps, and each step waits for the ones before it.", 0.45),
-  ("home", "There is no server to install. It runs inside your own program, and keeps its state in your own database.", 0)]),
- "code": (0.5, 1.3, [("write", "You write the steps in Dovy. Each one gets the results of the steps before it, with their types.", 0.45),
-  ("typo", "Misspell a step, and it does not compile. And a flow can never wait for itself.", 0)]),
- "start": (0.5, 1.3, [("cron", "It runs at three in the morning, or when something happens: a new file, a new row, a message, or the end of another flow.", 0.45),
-  ("once", "Each event starts one run, and only one, even after a crash.", 0)]),
- "each": (0.5, 1.3, [("each", "One step can run for every item of a list. Every shop, or every file, on all your machines at the same time.", 0.45),
-  ("limit", "And if an old server can only take three calls at once, you say so, and all your machines respect it.", 0)]),
- "fail": (0.5, 1.3, [("fail", "A step fails? It is tried again, after a delay that grows each time. The other steps keep their results.", 0)]),
- "die": (0.5, 1.3, [("die", "A machine dies in the middle of a step. Thirty seconds later, another one takes the step, and the run goes on.", 0.45),
-  ("pay", "And when the step writes to that same database, its work and its end can be saved together. One payment, never two.", 0)]),
- "ask": (0.5, 1.3, [("ask", "Some steps need a person. The flow asks its question, and waits for a yes or a no.", 0.45),
+ "want": (0.3, 0.6, [("work", "Every night, the sales of all the shops must be added up. Let us make that a flow.", 0)]),
+ "meet": (0.3, 1.9, [("meet", "Meet Dovy-Flow.", 1.35), ("all", "Draw your flow, publish it, and it runs on its own.", 0)]),
+ "draw": (0.3, 3.0, [("drag", "Drag a step onto the drawing: call a service, run a query, or send a mail.", 0.3),
+  ("set", "Its settings open beside it, and a red mark says what is missing.", 0.3),
+  ("pull", "Then pull a line to the next step, to say what waits for what.", 0)]),
+ "kinds": (0.3, 0.7, [("many", "Every step can be of another kind. A service, a database, a mail, or a question to a person.", 0.3),
+  ("dovy", "A script in Dovy, for your own logic, typed right there. It reaches only what you allow. Or a program in Python.", 0)]),
+ "try": (0.3, 0.8, [("when", "Choose when it runs, and try it, before anyone depends on it. Every step shows its state, right on the drawing.", 0.3),
+  ("pub", "It works? Publish it. From now on, it runs on its own.", 0)]),
+ "both": (0.3, 1.9, [("code", "While you draw, the same flow is written beside it, as a script.", 0)]),
+ "script": (0.3, 3.1, [("open", "Need more? Open the code editor, to change your flow or write a new one from zero.", 0.3),
+  ("shop", "Here, every shop has its step. Add a shop to the list, and one more step appears.", 0.3), ("bad", "And if you make a mistake, you see it at its line.", 0)]),
+ "back": (0.3, 1.5, [("ver", "Change a flow while it is at work. The runs that have started finish with their own version, and you can always go back to an older one.", 0)]),
+ "air": (0.3, 0.7, [("air", "Airflow's own interface shows the flows, starts them, and runs past dates. But a new flow is a Python file, that someone must write and install.", 0.28),
+  ("here", "Here, you draw it, and it is ready.", 0)]),
+ "ask": (0.3, 1.2, [("ask", "Some steps need a person. The flow asks its question, and waits for a yes or a no.", 0.28),
   ("wait", "It can wait for days, and no worker is held meanwhile.", 0)]),
- "py": (0.5, 1.2, [("py", "Already have a script? A step can be a Python program, or any other program. The last line it prints is its result.", 0)]),
- "web": (0.5, 1.4, [("see", "You follow everything in your browser: what is running, what is waiting, and what has failed.", 0.45),
-  ("run", "Open a run, and every step shows its time, its result, or its error.", 0.45), ("who", "And you decide who may look, and who may press the buttons.", 0)]),
- "past": (0.5, 1.3, [("dates", "A whole week was missed? Run the past dates, several at once.", 0.45),
-  ("again", "You corrected a mistake? Start again from that step. Everything done before it is kept.", 0)]),
- "fast": (0.5, 1.4, [("two", "Two hundred tiny steps, side by side, take less than half a second. Airflow needs more than thirty, because it starts a process for each step.", 0.45),
-  ("fair", "When your steps run for minutes, the difference is small.", 0)]),
- "test": (0.5, 1.3, [("break", "And we do our best to break it. Workers killed, networks cut, and clocks that are wrong, over hundreds of runs.", 0.45),
-  ("none", "Nothing was lost, and nothing was saved twice.", 0)]),
- "eco": (0.5, 1.3, [("alone", "Dovy-Flow is one block of a whole ecosystem, all built on the Dovy language.", 0.45),
-  ("db", "Dovy-DB keeps every kind of data, and Dovy-Cache answers Redis clients.", 0.45), ("msg", "Dovy-Broker carries the messages, and Dovy-Streaming calculates on them.", 0.45), ("ai", "Dovy-AI trains the models, and Dovy-UI draws the screens.", 0)]),
- "close": (0.6, 2.6, [("name", "Dovy-Flow. Work that finishes, whatever crashes.", 0.4), ("try", "Follow it, at dovy dot c c.", 0)]) }
+ "web": (0.3, 0.7, [("see", "You follow everything as it happens: what is running, what is waiting, and what has failed.", 0.28),
+  ("run", "Open a run, and every step shows its time, its result, or its error.", 0.28), ("who", "And you decide who may look, who may start a run, and who may make flows.", 0)]),
+ "start": (0.3, 1.5, [("cron", "It runs at three in the morning, or when something happens: a new file, a new row, a message, or the end of another flow.", 0.28),
+  ("once", "Each event starts one run, and only one, even after a crash.", 0)]),
+ "many": (0.3, 1.1, [("two", "The machines share the steps, and there is no master.", 0.3), ("die", "One dies in the middle of a step. Thirty seconds later, another one takes the step, and the run finishes.", 0)]),
+ "node": (0.3, 0.9, [("node", "The database can lose a machine too. With Dovy-DB on three nodes, the others go on, and so do your runs.", 0)]),
+ "pay": (0.3, 0.8, [("pay", "And when a step writes to that same database, its work and its end can be saved together. One payment, never two.", 0)]),
+ "code": (0.3, 0.7, [("write", "And developers can write their flows in Dovy, in their own program. Misspell a step, and it does not compile.", 0)]),
+ "home": (0.3, 0.8, [("small", "For a small job, there is nothing more to install. It runs inside your own program, with one database.", 0.28), ("big", "For a company, it is a service of its own, on several machines, with a replicated database. And the flows stay the same.", 0)]),
+ "eco": (0.3, 0.9, [("alone", "Dovy-Flow is one block of a whole ecosystem, all built on the Dovy language.", 0.28),
+  ("db", "Dovy-DB keeps every kind of data, and Dovy-Cache answers Redis clients.", 0.28), ("msg", "Dovy-Broker carries the messages, and Dovy-Streaming calculates on them.", 0.28), ("ai", "Dovy-AI trains the models, and Dovy-UI draws the screens.", 0)]),
+ "close": (0.3, 2.0, [("name", "Dovy-Flow. Draw your work, and it finishes, whatever crashes.", 0.28), ("try", "Follow it, at dovy dot c c.", 0)]) }
 timing, T = {}, f"{out}/timing.js"
 if only and os.path.exists(T): timing = json.loads(open(T).read()[len("const TIMING = "):])
 for scene, (before, after, L) in S.items():
     if only and scene not in only: continue
     made = {}
     if scene == "meet":        # after a sentence that is thrown away, the greeting has the narrator's pitch
-        _, s = part("Nobody knows which steps were done.", "Meet Dovy-Flow. " + L[1][1]); e = np.convolve(np.abs(s), np.ones(480) / 480, "same")
+        _, s = part("For the smallest change, it all starts again.", "Meet Dovy-Flow. " + L[1][1]); e = np.convolve(np.abs(s), np.ones(480) / 480, "same")
         q = e < 0.008; best = max(((i, j) for i, j in (lambda d: zip(np.where(d == 1)[0], np.where(d == -1)[0]))(np.diff(np.r_[0, q[int(.6 * R):int(2.2 * R)], 0].astype(int)))), key=lambda x: x[1] - x[0])
         c = int(.6 * R) + (best[0] + best[1]) // 2; made = {"meet": s[:c].copy(), "all": s[c:].copy()}; print("   meet cut", c / R, (best[1] - best[0]) / R)
     for i, (n, text, _) in enumerate(L):
