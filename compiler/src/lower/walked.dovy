@@ -1,0 +1,205 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Lists that stay as they are while a loop goes through them (chapter 27.4;
+// crates/dovy_mir/src/lower/walked.rs).
+//
+// `for v in list` goes through the list as it was when the loop started:
+// the loop keeps a reference to the block, so that a change copies it. When
+// nothing can change the variable or the field that holds the list before
+// the loop ends, that variable keeps the block, and the loop needs no
+// reference of its own. The same holds for a row, `for v in rows[i]`, when
+// nothing changes `rows`.
+
+import check.children
+import check.{E_LOCAL, E_LAMBDA, E_FIELD, E_CALL, E_BLOCK, E_LIFT, E_NON_NULL, E_FOR_EACH}
+import check.{S_USE, S_ASSIGN, S_COMPOUND}
+import hir.{AdtKind, FuncKind}
+import types.{Type, TypeKind}
+
+extend Lower {
+    // Whether a value of type `ty` may have one of type `part` in it, not
+    // behind a reference to an object.
+    internal fun mayHold(ty: Type, part: Type): Bool {
+        var seen: Set<String> = Set()
+        return holdsPart(ty, tkey(part), &seen)
+    }
+
+    fun holdsPart(ty: Type, part: String, seen: inout Set<String>): Bool {
+        let key = tkey(ty)
+        if key == part {
+            return true
+        }
+        if isClass(ty) or not seen.add(key) {
+            return false
+        }
+        let k = ty.kind
+        if k == TypeKind.Nullable {
+            return holdsPart(tys.inner(ty) ?? return true, part, &seen)
+        }
+        if k != TypeKind.Adt and k != TypeKind.App {
+            return k == TypeKind.Param or k == TypeKind.Dyn or k == TypeKind.Fn or k == TypeKind.Null or k == TypeKind.Error
+        }
+        var parts = tys.argsOf(ty)
+        if not isList(ty) {
+            let def = hir.adts[adtOf(ty)]
+            for i in 0..<def.fields.count {
+                parts.add(fieldTy(ty, i))
+            }
+            for v in 0..<def.variants.count {
+                for i in 0..<def.variants[v].fields.count {
+                    parts.add(variantValueTy(ty, v, i))
+                }
+            }
+        }
+        for p in parts {
+            if holdsPart(p, part, &seen) {
+                return true
+            }
+        }
+        return false
+    }
+}
+
+extend FnLower {
+    // Whether the list `e`, a variable of this function or a field of a
+    // value in one, stays as it is while `loopE` runs.
+    internal fun staysDuring(e: Int, loopE: Int): Bool {
+        let root = valueRoot(e)
+        return root >= 0 and leaves(loopE, e, root) and not (byRef(root) and reachedByOthers(root))
+    }
+
+    // The variable that the path `e` starts at, when it goes through values
+    // only and no lambda shares the variable; -1 otherwise.
+    fun valueRoot(e: Int): Int {
+        let x = body.exprs[e]
+        if x.kind == E_LOCAL {
+            return if body.locals[x.a].boxed or cells[x.a] or viewed == x.a then -1 else x.a
+        }
+        return if x.kind == E_FIELD and holdsFields(x.a) then valueRoot(x.a) else -1
+    }
+
+    // Whether `e` is a value, whose fields are in it.
+    fun holdsFields(e: Int): Bool {
+        let adt = l.adtOf(ty(e))
+        return adt >= 0 and l.hir.adts[adt].kind == AdtKind.Value
+    }
+
+    // Whether code that this function calls, or a `close()` it runs, may
+    // change the value that its `inout` parameter `v` stands for: a field
+    // of a class that may hold such a value is written there.
+    fun reachedByOthers(v: Int): Bool {
+        let known = reached[v]
+        if known != null {
+            return known
+        }
+        let part = localTys[v]
+        let w = l.writtenBy(l.changesIn(body, subst), true)
+        let found = w.all or w.fields.elements.any { writesPart(it, part) }
+        reached[v] = found
+        return found
+    }
+
+    // Whether `field`, written `class.index`, may hold a `part`.
+    fun writesPart(field: String, part: Type): Bool {
+        let at = field.split(".")
+        let def = l.hir.adts[at[0].toInt() ?? return true]
+        let index = at[1].toInt() ?? return true
+        return index >= def.fields.count or not def.generics.isEmpty or l.mayHold(def.fields[index].ty, part)
+    }
+
+    // Whether `e` leaves the list `path`, found from the variable `root`, as
+    // it is: it reads its elements at most, or names other fields.
+    fun leaves(e: Int, path: Int, root: Int): Bool {
+        let x = body.exprs[e]
+        let k = x.kind
+        if k == E_LOCAL {
+            return x.a != root
+        }
+        if k == E_FIELD and startsAt(e, root) {
+            return partsFrom(e, path)
+        }
+        if k == E_LAMBDA and x.places.contains(root) {
+            return false
+        }
+        if k == E_FOR_EACH and self.onePath(x.a, path) {
+            return leaves(x.b, path, root)
+        }
+        if k == E_CALL {
+            let def = l.hir.funcs[x.a]
+            for (i, a) in x.items.indexed() {
+                let p = x.places[i]
+                if (p >= def.params.count or def.params[p].isInout) and goesThrough(a, path) {
+                    return false
+                }
+            }
+            if x.b >= 0 {
+                let reads = def.kind == FuncKind.Method
+                let member = reads and def.owner == l.list and l.funcFile(x.a) == l.preludeFile
+                if not (member and self.onePath(x.b, path))
+                    and ((not reads and goesThrough(x.b, path)) or not leaves(x.b, path, root)) {
+                    return false
+                }
+            }
+            return x.items.all { leaves(it, path, root) }
+        }
+        if k == E_BLOCK {
+            for s in x.stmts {
+                if s.kind == S_USE or ((s.kind == S_ASSIGN or s.kind == S_COMPOUND) and goesThrough(s.a, path)) {
+                    return false
+                }
+            }
+        }
+        for child in children(body, e) {
+            if not leaves(child, path, root) {
+                return false
+            }
+        }
+        return true
+    }
+
+    // Whether `e` is `root` or a field reached from it.
+    fun startsAt(e: Int, root: Int): Bool {
+        let x = body.exprs[e]
+        return if x.kind == E_FIELD then startsAt(x.a, root) else x.kind == E_LOCAL and x.a == root
+    }
+
+    // Whether the field `e` lies apart from `path`, found from the same
+    // variable: neither holds the other.
+    fun partsFrom(e: Int, path: Int): Bool {
+        let a = steps(e)
+        let b = steps(path)
+        for i in 0..<min(a.count, b.count) {
+            if a[i] != b[i] {
+                return true
+            }
+        }
+        return false
+    }
+
+    fun steps(e: Int): List<Int> {
+        let x = body.exprs[e]
+        if x.kind != E_FIELD {
+            return []
+        }
+        var out = steps(x.a)
+        out.add(x.b)
+        return out
+    }
+
+    // Whether `e`, a place about to be changed, is `path`, holds it or lies
+    // in one of its elements.
+    fun goesThrough(e: Int, path: Int): Bool {
+        if self.onePath(e, path) {
+            return true
+        }
+        let x = body.exprs[e]
+        if x.kind == E_FIELD {
+            return holdsFields(x.a) and goesThrough(x.a, path)
+        }
+        if x.kind == E_CALL {
+            return x.b >= 0 and goesThrough(x.b, path)
+        }
+        return (x.kind == E_NON_NULL or x.kind == E_LIFT) and goesThrough(x.a, path)
+    }
+}

@@ -42,6 +42,7 @@ mod texts;
 mod typetest;
 pub(crate) mod unwind;
 mod update;
+mod walked;
 
 use rc::at;
 
@@ -1793,6 +1794,8 @@ struct FnLower<'l, 'a> {
     /// The variable that stands for an element of a list, changed where it
     /// is: its local has the element's address ([`element`]).
     viewed: Option<hir::LocalId>,
+    /// The `inout` parameters looked at by `reached_by_others`.
+    reached: HashMap<hir::LocalId, bool>,
     /// The range of the elements of the function's local lists of `Int`,
     /// computed when first asked for (`range`).
     elem_ranges: Option<HashMap<hir::LocalId, (i64, i64)>>,
@@ -2002,6 +2005,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             forced_unwind: None,
             stage_by_stage: Vec::new(),
             viewed: None,
+            reached: HashMap::new(),
             elem_ranges: None,
             list_counts: HashMap::new(),
             texts: HashSet::new(),

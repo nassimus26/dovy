@@ -423,6 +423,13 @@ impl Lower<'_> {
         Some(Rc::new(fields))
     }
 
+    /// The `var` fields that `body` and all it calls may assign, also by a
+    /// `close()` of what it lets go of.
+    pub(super) fn written_here(&mut self, body: &hir::Body, subst: &[(hir::ParamId, Ty)]) -> Written {
+        let own = self.changes_in(body, subst);
+        self.written_by(own, true)
+    }
+
     /// Whether `field` of a class may hold a value with parts, whose own
     /// methods change it where it is.
     fn holds_value(&self, (adt, index): (hir::AdtId, usize)) -> bool {
@@ -855,8 +862,7 @@ impl FnLower<'_, '_> {
             return false;
         }
         let subst = self.subst.clone();
-        let own = self.l.changes_in(self.body, &subst);
-        match self.l.written_by(own, true) {
+        match self.l.written_here(self.body, &subst) {
             Some(fields) => fields.iter().any(|f| self.l.holds_value(*f)),
             None => true,
         }

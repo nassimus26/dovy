@@ -824,7 +824,7 @@ extend FnLower {
         if lentBy < 0 {
             lentBy = elementOfKept(list, loopE)
         }
-        let stable = lentBy >= 0 or stableList(list)
+        let stable = lentBy >= 0 or stableList(list) or self.staysDuring(list, loopE)
         let restore = beginInPlace([loopE], [list])
         openTemps()
         let lv = if lentBy >= 0 then lendElement(lentBy, body.exprs[list].items[0], isProved(list)) else expr(list)
@@ -865,23 +865,14 @@ extend FnLower {
         endInPlace(restore)
     }
 
-    // The receiver of `list` when it is `rows[i]` with `rows` a variable of
-    // this function that no lambda captures, of which `loopE` reads elements
-    // at most, and `i` only computing; -1 otherwise. The variable then keeps
-    // the block of `rows` until the loop ends, and the block keeps the row:
-    // a change through another holder of either copies it.
+    // The receiver of `list` when it is `rows[i]` with `rows` a list that
+    // stays as it is while `loopE` runs, and `i` only computing; -1
+    // otherwise. Its variable keeps the block of `rows` until the loop ends,
+    // and the block keeps the row: a change through another holder of either
+    // copies it.
     fun elementOfKept(list: Int, loopE: Int): Int {
         let r = listGet(list)
-        if r < 0 or body.exprs[r].kind != E_LOCAL {
-            return -1
-        }
-        let root = body.exprs[r].a
-        let d = body.locals[root]
-        if d.boxed or d.isInout or d.isSelf or cells[root] or not quietIndex(body.exprs[list].items[0]) {
-            return -1
-        }
-        let wrote = Flag(false)
-        return if usesOnly(loopE, root, true, wrote) and not wrote.set then r else -1
+        return if r >= 0 and quietIndex(body.exprs[list].items[0]) and self.staysDuring(r, loopE) then r else -1
     }
 
     // Whether `e` reads a list parameter (or a borrowed local) that the

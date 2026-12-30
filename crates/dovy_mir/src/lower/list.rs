@@ -196,7 +196,7 @@ impl FnLower<'_, '_> {
         // a change inside the loop copies it rather than changing it.
         // Nor does an element of a list that stays as it is meanwhile.
         let lent = self.fixed_element(list).or_else(|| self.element_of_kept(list, body));
-        let stable = lent.is_some() || self.stable_list(list);
+        let stable = lent.is_some() || self.stable_list(list) || self.stays_during(list, body);
         let restore = self.begin_in_place(&[body], &[list]);
         self.open_temps();
         let v = match lent {
@@ -240,24 +240,13 @@ impl FnLower<'_, '_> {
         self.end_in_place(restore);
     }
 
-    /// Whether `list` is `rows[i]` with `rows` a variable of this function
-    /// that no lambda captures, of which `body` reads elements at most, and
-    /// `i` only computing. The variable then keeps the block of `rows` until
-    /// the loop ends, and the block keeps the row: a change through another
-    /// holder of either copies it.
-    fn element_of_kept(&self, list: ExprId, body: ExprId) -> Option<(ExprId, ExprId)> {
+    /// Whether `list` is `rows[i]` with `rows` a list that stays as it is
+    /// while `body` runs, and `i` only computing: its variable keeps the
+    /// block of `rows` until the loop ends, and the block keeps the row. A
+    /// change through another holder of either copies it.
+    fn element_of_kept(&mut self, list: ExprId, body: ExprId) -> Option<(ExprId, ExprId)> {
         let (r, idx) = self.list_get(list)?;
-        let hir::ExprKind::Local(root) = self.body.expr(r).kind else { return None };
-        let d = self.body.local(root);
-        if d.boxed || d.inout || d.is_self || self.cells[root.0 as usize] || !self.quiet_index(idx) {
-            return None;
-        }
-        let reads = |f: &hir::FuncDef, _: &[(usize, ExprId)]| {
-            matches!(f.kind, hir::FuncKind::Method { adt, .. } if Some(adt) == self.l.hir.list)
-                && matches!(f.name.rsplit('.').next(), Some("get" | "count"))
-                && f.body.as_ref().is_some_and(|b| b.root.is_some_and(|root| super::is_intrinsic(b, root)))
-        };
-        hir::uses::only(self.l.hir, self.body, body, root, false, &reads).then_some((r, idx))
+        (self.quiet_index(idx) && self.stays_during(r, body)).then_some((r, idx))
     }
 
     /// `xs.add(v)` on a list variable of this function, an `inout` one or a
