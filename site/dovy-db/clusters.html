@@ -206,6 +206,8 @@ let db = ClusterDatabase.start("/var/lib/dovydb", on, 1, peers, layout)?</code><
 <details class="deep"><summary>Read more</summary>
 <ul>
 <li><strong>A node freezes or is cut off, then answers again.</strong> It comes back by itself and catches up from its log, whether it was away for a moment or lost for long enough to be drained; in that case it is given ranges again. A node you drained stays drained, and one whose id another node took meanwhile stays out.</li>
+<li><strong>A node's disk is full.</strong> The node waits, the others go on, and it catches up once there is room.</li>
+<li><strong>A node's disk returns errors.</strong> The node ends with a message and exit code 1, and the others go on. Let a supervisor start it again: it reads what the disk really holds and takes the rest from the others. In a program of yours, <code>db.failure()</code> waits for this and says why.</li>
 <li><strong>A node restarts.</strong> It reopens its Raft logs and its engine, skips the entries it had applied, and catches up. A node that comes back under a new address joins as a new member.</li>
 </ul>
 <p>These cases are tested on real clusters over loopback, with partitions and crashes injected, and over the simulated network and disks of chapter 29.11 (<a href="replication.html#what-is-guaranteed-and-tested">What is guaranteed and tested</a>).</p>

@@ -232,7 +232,8 @@ fn signature(n: &SyntaxNode) -> String {
             }
         }
     }
-    parts.join(" ")
+    // A comma after the last parameter says nothing to a caller.
+    parts.join(" ").replace(" , )", " )")
 }
 
 /// The words of a node, without comments.

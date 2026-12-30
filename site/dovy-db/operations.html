@@ -169,7 +169,8 @@
 </ul>
 <h2 id="capacity">Capacity</h2>
 <ul>
-<li><strong>Disk.</strong> Plan for the data, plus the log kept for <code>keepEntries</code> entries per range, plus a level of table files being compacted. With an archive, the archive grows with every finished segment until retention removes it.</li>
+<li><strong>Disk.</strong> Plan for the data, plus the log kept for <code>keepEntries</code> entries per range, plus a level of table files being compacted. With an archive, the archive grows with every finished segment until retention removes it. Commits wait, or fail with <code>53100</code>, while the disk is full.</li>
+<li><strong>Restarts.</strong> Run <code>dovy-db</code> under a supervisor, such as systemd with <code>Restart=on-failure</code>: it ends when its disk returns errors.</li>
 <li><strong>Memory.</strong> Plan for the memtable, the block cache and, on a cluster, the in-memory tail of each range's Raft log.</li>
 <li><strong>Nodes.</strong> Each range needs a majority of its replicas. A factor of 3 survives one lost node per range, and 5 survives two. Readers can be added as read replicas without changing the majority.</li>
 </ul>
