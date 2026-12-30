@@ -378,6 +378,8 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
     // The variable that stands for an element of a list, changed where it
     // is: its local has the element's address (element.dovy); -1 for none.
     pub var viewed: Int = -1
+    // The `inout` parameters looked at by `reachedByOthers`.
+    pub var reached: Map<Int, Bool> = [:]
     pub var fusedValue: Val = Val.None
     // For a sum of a chain of lambdas by blocks: the lambdas, where
     // each leaves its value, and the site of the checked sum.

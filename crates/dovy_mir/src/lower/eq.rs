@@ -165,6 +165,7 @@ impl<'a> Lower<'a> {
             forced_unwind: None,
             stage_by_stage: Vec::new(),
             viewed: None,
+            reached: HashMap::new(),
             elem_ranges: None,
             list_counts: HashMap::new(),
             texts: HashSet::new(),

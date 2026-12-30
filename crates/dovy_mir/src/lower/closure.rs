@@ -336,6 +336,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             forced_unwind: None,
             stage_by_stage: Vec::new(),
             viewed: None,
+            reached: Default::default(),
             elem_ranges: None,
             list_counts: std::collections::HashMap::new(),
             texts: std::collections::HashSet::new(),

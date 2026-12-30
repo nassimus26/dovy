@@ -1620,6 +1620,9 @@ struct FnGen<'m, 'p> {
     exits: Vec<(String, String, String)>,
     /// `Int` locals that are never negative ([`non_negative`]).
     non_negative: Vec<bool>,
+    /// Pointers into a value that lies in a list or that the caller holds
+    /// ([`into_values`]).
+    into_values: Vec<bool>,
     /// While a call that no function known here answers is written: what it
     /// is given in memory, and its result, are copies in slots of their own.
     apart: bool,
@@ -1629,6 +1632,36 @@ struct FnGen<'m, 'p> {
     spare: Vec<String>,
     slots_end: usize,
     form: Form,
+}
+
+/// Which pointer locals of `func` hold an address computed once from a list
+/// and an index, or are parameters with the address of the caller's value.
+/// A number read or written through one, past the head of the list, is never
+/// a list's count of users, length or room, nor a variable that holds a
+/// list, so a store to it leaves those in registers.
+fn into_values(func: &Function) -> Vec<bool> {
+    let mut out = vec![false; func.locals.len()];
+    let mut seen = vec![false; func.locals.len()];
+    for p in &func.params {
+        seen[p.0 as usize] = true;
+    }
+    for s in func.blocks.iter().flat_map(|b| &b.stmts) {
+        let (dst, address) = match &s.kind {
+            Stmt::Assign(dst, rv) => (dst, matches!(rv, Rvalue::Offset(..))),
+            Stmt::Copy { dst, .. } => (dst, false),
+            Stmt::Call { dest: Some(dst), .. } => (dst, false),
+            Stmt::Call { dest: None, .. } => continue,
+        };
+        if let Base::Local(l) = dst.base {
+            let l = l.0 as usize;
+            out[l] = address && !seen[l];
+            seen[l] = true;
+        }
+    }
+    for l in func.by_ref.keys() {
+        out[l.0 as usize] = true;
+    }
+    out
 }
 
 /// Which `Int` locals of `func` are never negative: every value they are
@@ -1757,6 +1790,7 @@ impl<'m, 'p> FnGen<'m, 'p> {
             cur: String::new(),
             exits: Vec::new(),
             non_negative: non_negative(func),
+            into_values: into_values(func),
             apart: false,
             own: lent::own(func),
             spare: Vec::new(),
@@ -2190,6 +2224,12 @@ impl<'m, 'p> FnGen<'m, 'p> {
         self.emit(format!("store {t} {}, ptr {at}{align}{tag}", v.text));
     }
 
+    /// Whether an access at `offset` from what `l` holds is inside a value
+    /// ([`into_values`]): past the head of the list, for an element.
+    fn inside_value(&self, l: dovy_mir::LocalId, offset: u32) -> bool {
+        self.into_values[l.0 as usize] && (self.func.by_ref.contains_key(&l) || offset >= dovy_mir::LIST_ELEMS)
+    }
+
     /// The alias tag of an access to a class field: `let` and `var` fields
     /// never overlap, so a store to one does not make LLVM reload the
     /// other. The parts of a list have tags of their own (`list_tags`).
@@ -2207,7 +2247,7 @@ impl<'m, 'p> FnGen<'m, 'p> {
             let number = p.ty != MTy::Ptr && !p.ty.is_agg();
             return if p.offset == dovy_mir::LIST_LEN && p.ty == MTy::I64 && self.func.list_blocks.contains(&l) {
                 format!(", !tbaa !{}", tags.len)
-            } else if p.offset == dovy_mir::LIST_ELEMS && number {
+            } else if number && (p.offset == dovy_mir::LIST_ELEMS || self.inside_value(l, p.offset)) {
                 format!(", !tbaa !{}", tags.number)
             } else {
                 String::new()
