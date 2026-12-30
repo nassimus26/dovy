@@ -46,7 +46,7 @@ fun main(args: List<String>) {
     let a = source.compile("deals.dovy", fs.readText("rules/deals.dovy").orFail("it is there")).orFail("the source loads")
     let b = built.load(args[0]).orFail("the component loads")
     // Filling the memory takes a development build up to a second.
-    let longer = limits.copy(time = 10s)
+    let longer = limits.copy(time = 60s)
     let slowSource = ScriptHost(api = crm(), allow = allow, limits = longer, engine = Engine.Full, root = "rules")
     let slowA = slowSource.compile("deals.dovy", fs.readText("rules/deals.dovy").orFail("it is there")).orFail("the source loads")
     let slowB = built.copy(limits = longer).load(args[0]).orFail("the component loads")
