@@ -50,6 +50,10 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) : 
     // How many calls it read with, those whose answer cannot stand by
     // itself counted twice.
     internal var calls = 0
+    // The partitions it sent messages to that say later, by their next
+    // position's key, and what the transaction says itself.
+    internal var late = Set<Bytes>()
+    internal var later: Bool? = null
 
     // When the keys it read expire.
     internal var expiries = Map<String, Int>()
@@ -253,6 +257,30 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) : 
     }
 
     override fun kvNode(): Int = node.id
+
+    override fun kvSendsLater(partition: Bytes) {
+        late.add(partition)
+    }
+
+    // Its id with the other products that take part in it.
+    internal var joined: String? = null
+
+    // Where the program prepared its part itself, to be told of a rollback.
+    internal var own = List<String>()
+
+    override fun kvJoin(id: String, own: String?): Bool {
+        joined = id
+        if own != null {
+            self.own.add(own)
+        }
+        return true
+    }
+
+    override fun kvJoined(): String? = joined
+
+    override fun txnSendLater(later: Bool?) {
+        self.later = later
+    }
 
     // The ranges one after the other, since the first usually has enough.
     override fun kvPeek(low: Bytes, high: Bytes?, limit: Int): Result<List<(Bytes, Bytes)>, DbError> {
@@ -567,13 +595,113 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) : 
 
     pub fun rollback() {
         done = true
+        let id = joined
+        if id != null and not own.isEmpty {
+            joined = null
+            tellUndone(node.joins.get(), JoinRecord(id, 0, own.map({ JoinPart(it) })))
+        }
     }
 
     // Commit; the error 40001 when a concurrent transaction got in the way.
+    // Messages that must be on the stream nodes first go there before.
     pub fun commit(): Result<Unit, DbError> {
         if done {
             return Err(DbError(DbErrorKind.Closed, "the transaction already ended"))
         }
+        let id = joined
+        if id != null {
+            joined = null
+            return match joinedNow(self, id, later) {
+                Ok(r)  -> {
+                    let record = r ?? return commit()
+                    commitJoined(node.joins.get(), record, { rollback() }, { commit() })
+                }
+                Err(e) -> {
+                    rollback()
+                    Err(e)
+                }
+            }
+        }
+        let through = node.holding.get() ?? return commitHere()
+        if later ?? false {
+            return commitHere()
+        }
+        let sent = sentNow()
+        if sent.isEmpty or (
+            later == null and sent.all({ w -> late.contains(onItsWay(w.key)?.partition ?? w.key) })
+        ) {
+            return commitHere()
+        }
+        let placing = match outgoing(sent) {
+            Ok(messages) -> through(messages)
+            Err(e)       -> Err(e)
+        }
+        let held = match placing {
+            Ok(p)  -> p
+            Err(e) -> {
+                rollback()
+                return Err(e)
+            }
+        }
+        let made = commitPlaced(held)
+        held.made.send(match made {
+            Ok(_)  -> Ok(0)
+            Err(e) -> Err(e)
+        })
+        let end = held.reply.receive() ?? return made
+        return match end {
+            Ok(_)  -> Ok(Unit)
+            Err(e) -> Err(e)
+        }
+    }
+
+    // The messages sent, as they will be in their partitions.
+    fun sentNow(): List<Change> {
+        var sent = List<Change>()
+        for (_, w) in writes {
+            if w.value != null and onItsWay(w.key) != null {
+                sent.add(w)
+            }
+        }
+        sent.sortWith({ a, b -> compareKeys(a.key, b.key) })
+        return sent
+    }
+
+    // Commit with the messages at the places of `held`: refused when its
+    // owner no longer has their partitions.
+    pub fun commitPlaced(held: Placing): Result<Unit, DbError> = match putAt(sentNow(), held) {
+        Ok(_)  -> commitHere()
+        Err(e) -> {
+            rollback()
+            Err(e)
+        }
+    }
+
+    // Put the messages `sent` at the positions given to them.
+    internal fun putAt(sent: List<Change>, held: Placing): Result<Unit, DbError> {
+        var next = Map<Bytes, Int>()
+        for (k, position) in held.places {
+            // Read, so that the commit fails if the partition is left
+            // before it.
+            if not takenBy(get(takenKey(k))? ?? Bytes.empty(), held.owner) {
+                return Err(conflict())
+            }
+            next[k] = position
+        }
+        var gone = Set<String>()
+        for w in sent {
+            let message = onItsWay(w.key) ?? continue
+            let position = next[message.next] ?? return Err(conflict())
+            gone.add(w.key.hex())
+            _ = writes.remove(w.key.hex())
+            put(message.placed(position), w.value ?? Bytes.empty())
+            next[message.next] = position + message.count
+        }
+        order = order.filter({ not gone.contains(it) })
+        return Ok(Unit)
+    }
+
+    internal fun commitHere(): Result<Unit, DbError> {
         done = true
         // What each range saw, ranges in the order their keys were first used.
         var ranges = List<Int>()

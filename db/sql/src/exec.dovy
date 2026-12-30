@@ -256,7 +256,7 @@ internal value Scope(names: List<(String, String)>) {
 internal const SCORE: String = "_score"
 
 internal fun modelsOf(extensions: List<any SqlExtension>): List<any DataModel> {
-    var out: List<any DataModel> = [Tables(), Buckets(), Indexes(), Documents(), Constraints(), Sequences(), Views(), ReplicationDefs(), RoleDefs(), RightsDefs()]
+    var out: List<any DataModel> = [Tables(), Buckets(), Topics(), Indexes(), Documents(), Constraints(), Sequences(), Views(), ReplicationDefs(), RoleDefs(), RightsDefs()]
     for x in extensions {
         out.addAll(x.models())
     }
@@ -1034,6 +1034,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
             "is_superuser" -> if (self.standingNow().ok() ?? null) == null { "on" } else { "off" }
             "role" -> if roleNow == role { "none" } else { roleNow }
             "lock_timeout" -> "0"
+            "dovydb.delivery" -> "default"
             "default_text_search_config" -> "pg_catalog.english"
             "statement_timeout" -> "0"
             "synchronous_commit" -> "on"
@@ -1065,6 +1066,10 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
         let limit = lockLimit()
         if limit != null {
             t.txnLockLimit(limit)
+        }
+        let delivery = parameters["dovydb.delivery"]
+        if delivery != null {
+            t.txnSendLater(delivery.lower() == "later")
         }
         return t
     }
@@ -1345,7 +1350,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                     }
                 }
             }
-            Statement.SetParameter(name, value) -> {
+            Statement.SetParameter(name, value, local) -> {
                 let n = name.lower()
                 if n == "all" {
                     // As in PostgreSQL, the role stays.
@@ -1382,6 +1387,19 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                 }
                 if n == "lock_timeout" and value != "default" and spanOf(value) == null {
                     return Err(SqlError("invalid value for parameter \"lock_timeout\": \"$value\"", "22023"))
+                }
+                if n == "dovydb.delivery" {
+                    let later = match value.lower() {
+                        "later"   -> true
+                        "commit"  -> false
+                        "default" -> null
+                        else      -> return Err(SqlError("invalid value for parameter \"dovydb.delivery\": \"$value\": it is commit, later or default", "22023"))
+                    }
+                    txn?.txnSendLater(later)
+                    if local {
+                        // Until the transaction ends, so only in one.
+                        return Ok(ResultSet([], [], [], "SET"))
+                    }
                 }
                 if value == "default" {
                     parameters.remove(n)
@@ -1506,6 +1524,9 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                 return nodeGroup(name, group, params)
             }
             Statement.Maintenance(tag) -> {
+                if tag == "VACUUM" {
+                    _ = lift(cleanTopics(db))?
+                }
                 // As PostgreSQL, which passes over what is not the user's.
                 if tag == "VACUUM" and self.standingNow()? == null {
                     self.foldIndexes()?
@@ -1728,6 +1749,14 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
         if q != null {
             return Ok(q)
         }
+        let step = topicFunction(name)
+        if step != null {
+            return Ok(step)
+        }
+        let joining = joinFunction(name)
+        if joining != null {
+            return Ok(joining)
+        }
         if name == "counters" {
             return Ok(CountersFunction())
         }
@@ -1760,6 +1789,9 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
         let f = function(name)?
         if name == "queue_wait" {
             return Ok((f.functionColumns(), [[Datum.B(waitForJob(values)?)]]))
+        }
+        if name == "topic_wait" {
+            return Ok((f.functionColumns(), [[Datum.B(self.waitForMessage(t, values)?)]]))
         }
         let rows = lift(f.functionRows(catalog, t, values))?
         return Ok((f.functionColumns(), if name == "counters" { self.readable(t, rows)? } else { rows }))
@@ -1806,8 +1838,10 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
     // The columns `name` shows to SQL: a table's, or for a collection of
     // documents `id` and `doc`, the document as JSON text.
     internal fun relationColumns(t: any StoreTxn, name: String): Result<List<Column>, SqlError> {
-        if (collectionNamed(t, name)?) != null {
-            return Ok(documentColumns())
+        match self.special(t, name)? {
+            null -> {}
+            Special.Documents(_) -> return Ok(documentColumns())
+            Special.Messages(_) -> return Ok(topicColumns())
         }
         let view = viewQuery(t, name)?
         if view != null {
@@ -1956,6 +1990,11 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                 lift(catalog.drop(t, name))?
                 return Ok(ResultSet([], [], [], "DROP SEQUENCE"))
             }
+            Statement.CreateTopic(name, options) -> return self.createTopicIn(t, name, options)
+            Statement.AlterTopic(name, options) -> return self.alterTopicIn(t, name, options)
+            Statement.DropTopic(name) -> return self.dropTopicIn(t, name)
+            Statement.CreateParticipant(name, options) -> return self.createParticipantIn(t, name, options)
+            Statement.DropParticipant(name) -> return self.dropParticipantIn(t, name)
             Statement.CreateView(name, query, text, materialized, option) -> return createView(t, name, query, text, materialized, option)
             Statement.CreateReplication(name, target, local, table, key, query, options) -> return self.createReplicationIn(t, name, target, local, table, key, query, options)
             Statement.AlterReplication(name, query, options, pause) -> return self.alterReplicationIn(t, name, query, options, pause)
@@ -2189,12 +2228,20 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
     }
 
     internal fun insert(t: any StoreTxn, name: String, columns: List<String>, rows: List<List<Expr>>, params: List<Datum>, conflict: OnConflict? = null, returning: List<SelectItem> = [], checks: List<ViewCheck> = []): Result<ResultSet, SqlError> {
-        let coll = collectionNamed(t, name)?
-        if coll != null {
-            if conflict != null or not returning.isEmpty {
-                return Err(SqlError("ON CONFLICT and RETURNING are not supported on a collection of documents", "0A000"))
+        match self.special(t, name)? {
+            null -> {}
+            Special.Documents(coll) -> {
+                if conflict != null or not returning.isEmpty {
+                    return Err(SqlError("ON CONFLICT and RETURNING are not supported on a collection of documents", "0A000"))
+                }
+                return insertDocuments(t, coll, name, columns, rows, params)
             }
-            return insertDocuments(t, coll, name, columns, rows, params)
+            Special.Messages(topic) -> {
+                if conflict != null or not returning.isEmpty {
+                    return Err(SqlError("ON CONFLICT and RETURNING are not supported on a topic: a message gets its position when its transaction commits", "0A000"))
+                }
+                return self.sendRows(t, topic, columns, rows, params)
+            }
         }
         writable(t, name)?
         let tbl = tableFor(t, name, TableLock.RowExclusive)?
@@ -2398,10 +2445,10 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
 
     // The unique keys of `rows`, each locked and then looked up.
     internal fun heldKeys(t: any StoreTxn, name: String, checked: Checked, rows: List<List<Datum>>): Result<HeldKeys, SqlError> {
-        var keys = List<List<Place?>>()
-        var asked = List<Place>()
+        var keys = List<List<HeldKey?>>()
+        var asked = List<HeldKey>()
         for values in rows {
-            var mine = List<Place?>()
+            var mine = List<HeldKey?>()
             for (k, cols) in checked.keys {
                 let key = checked.entryOf(k, pick(values, cols))
                 mine.add(key)
@@ -2829,7 +2876,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                 grouped = true
             }
         }
-        if not grouped or (collectionNamed(t, from)?) != null or (viewQuery(t, from)?) != null {
+        if not grouped or (self.special(t, from)?) != null or (viewQuery(t, from)?) != null {
             return Ok(null)
         }
         let tbl = tableFor(t, from, TableLock.AccessShare)?
@@ -2955,6 +3002,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
         var joinedAlready = false
         let from = s.from
         let view = if from != null and s.fromArgs == null { viewQuery(t, from)? } else { null }
+        let special = if from != null and s.fromArgs == null and view == null { self.special(t, from)? } else { null }
         if from == null {
             rows.add([])
             ids.add(0)
@@ -2985,19 +3033,37 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                 rows.add(r)
                 ids.add(0)
             }
-        } else if (collectionNamed(t, from)?) != null {
-            // A collection of documents reads as rows of `id` and `doc`.
-            let coll = collectionNamed(t, from)? ?? return Err(SqlError("relation \"$from\" does not exist", "42P01"))
+        } else if special != null {
             if s.lock != null {
-                return Err(SqlError("row locks are not supported on a collection of documents", "0A000"))
+                return Err(SqlError("row locks are not supported on ${match special {
+                    Special.Documents(_) -> "a collection of documents"
+                    Special.Messages(_) -> "a topic"
+                }}", "0A000"))
             }
-            for c in documentColumns() {
-                names.add((s.alias, c.name))
-                types.add(c.type)
-            }
-            for d in lift(coll.find(t))? {
-                rows.add([Datum.S(dovydb_documents.idOf(d) ?? ""), Datum.S(d.show())])
-                ids.add(0)
+            match special {
+                // A collection of documents reads as rows of `id` and `doc`.
+                Special.Documents(coll) -> {
+                    for c in documentColumns() {
+                        names.add((s.alias, c.name))
+                        types.add(c.type)
+                    }
+                    for d in lift(coll.find(t))? {
+                        rows.add([Datum.S(dovydb_documents.idOf(d) ?? ""), Datum.S(d.show())])
+                        ids.add(0)
+                    }
+                }
+                // A topic, as rows of its messages.
+                Special.Messages(topic) -> {
+                    for c in topicColumns() {
+                        names.add((s.alias, c.name))
+                        types.add(c.type)
+                    }
+                    let plain = s.joins.isEmpty and s.orderBy.isEmpty and s.groupBy.isEmpty and s.having == null and not s.distinct and not s.items.any({ it.expr != null and hasAggregate(it.expr ?? Expr.Lit(Datum.Null)) })
+                    for r in self.messagesOf(t, topic, s.alias, if s.joins.isEmpty { s.filter } else { null }, params, if plain { rowsWanted(s, params)? } else { null })? {
+                        rows.add(r)
+                        ids.add(0)
+                    }
+                }
             }
         } else {
             let tbl = tableFor(t, from, if s.lock != null { TableLock.RowShare } else { TableLock.AccessShare })?
@@ -3076,6 +3142,10 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                 let (cols, vrows) = self.asOwner(t, j.table, { -> viewRows(t, jview) })?
                 rightColumns = cols
                 rightRows = vrows
+            } else if self.topicAt(t, j.table)? != null {
+                let topic = self.topicAt(t, j.table)? ?? return Err(SqlError("relation \"${j.table}\" does not exist", "42P01"))
+                rightColumns = topicColumns()
+                rightRows = self.messagesOf(t, topic, j.alias, null, params, null)?
             } else {
                 let right = tableFor(t, j.table, TableLock.AccessShare)?
                 // On `left = right` columns, only right rows whose value is
@@ -3492,7 +3562,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
 
     // The key of the parent row that `vals` (in the order of
     // `fk.columns`) point at; null when one of them is null.
-    internal fun parentKey(t: any StoreTxn, fk: ForeignKey, parent: Table, vals: List<Datum>): Result<Place?, SqlError> {
+    internal fun parentKey(t: any StoreTxn, fk: ForeignKey, parent: Table, vals: List<Datum>): Result<HeldKey?, SqlError> {
         let pc = checkedFor(t, fk.table, parent)? ?? return Err(SqlError("there is no unique constraint matching given keys for referenced table \"${fk.table}\"", "42830"))
         for (k, _) in pc.keys {
             if sameNames(k.columns, fk.refColumns) {
@@ -4660,7 +4730,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
             return Ok(null)
         }
         let j = s.joins[0]
-        if j.args != null or (viewQuery(t, j.table)?) != null or (collectionNamed(t, j.table)?) != null {
+        if j.args != null or (viewQuery(t, j.table)?) != null or (self.special(t, j.table)?) != null {
             return Ok(null)
         }
         let right = tableFor(t, j.table, TableLock.AccessShare)?

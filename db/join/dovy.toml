@@ -1,0 +1,16 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# The database's side of the join protocol: it asks the participants of a
+# transaction, and tells them what was decided (db/docs/join-protocol.md).
+[package]
+name = "dovydb_join"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+dovydb = { path = "../core" }
+join = { path = "../../packages/join" }
+
+[dev-dependencies]
+dovydb_sql = { path = "../sql" }

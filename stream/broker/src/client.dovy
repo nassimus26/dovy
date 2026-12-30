@@ -1,0 +1,1008 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The client that hands records over to stream nodes at offsets the
+// sender already gave them: Dovy-DB's topics are handed over with it
+// (db/handover). It speaks Kafka's protocol, so the nodes may be
+// Dovy-Stream's or a Kafka cluster's.
+//
+// A record goes at its own offset or nowhere. The sender keeps one
+// producer id for a topic, and a batch's sequence is the offset of its
+// first record, so the leader of a partition itself refuses a batch that
+// does not start where the partition ends, and knows one it already has.
+// Two senders at once, or one that repeats after a crash, change nothing.
+
+import collections
+import compress
+import crypto
+import crypto.{Hash}
+import net.{TcpStream}
+import net.tls.{TlsStream, TlsConfig}
+
+// The nodes to hand records to, and who asks.
+pub value StreamNodes(
+    // `HOST:PORT` of some of the nodes; the others are learned from them.
+    pub addresses: List<String>,
+    // A user signs in with SCRAM-SHA-256.
+    pub user: String? = null,
+    pub password: String = "",
+    pub tls: TlsConfig? = null,
+    // How long a node may take to answer.
+    pub patience: Duration = 10s,
+)
+
+// Why a request failed: `code` is Kafka's, 0 when no node answered.
+pub value StreamFault(pub text: String, pub code: Int = 0) : Error {
+    pub get message: String = text
+}
+
+// A record and its offset. `sentAt` is in milliseconds since 1970.
+pub value PlacedRecord(
+    pub offset: Int,
+    pub key: Bytes?,
+    pub value: Bytes?,
+    pub headers: List<(String, Bytes)> = [],
+    pub sentAt: Int = 0,
+)
+
+// Records for one partition whose log now ends at `from`. They are in the
+// order of their offsets, which may leave some out.
+pub value Handing(
+    pub topic: String,
+    pub partition: Int,
+    pub from: Int,
+    pub records: List<PlacedRecord>,
+) {
+    pub get end: Int = records[records.count - 1].offset + 1
+}
+
+// What became of them: the partition now ends at `Handing.end`, or it
+// ends elsewhere than `from`, or the request failed.
+pub enum HandOutcome {
+    Stored
+    Elsewhere
+    Failed(fault: StreamFault)
+}
+
+// A partition as its leader sees it.
+pub value PartitionEnd(pub partition: Int, pub end: Int)
+
+// Records to hold for one partition: those of each transaction, under its
+// sender's name for it, all in the order of their offsets. None is left
+// out, but those between `from`, where the partition ends now, and the
+// first one: they belong to the first transaction and stay empty.
+pub value Holding(
+    pub topic: String,
+    pub partition: Int,
+    pub from: Int,
+    pub parts: List<(Bytes, List<PlacedRecord>)>,
+)
+
+// Records of one transaction to hold where their partition ends.
+pub value HoldAtEnd(pub txn: Bytes, pub topic: String, pub partition: Int, pub records: List<PlacedRecord>)
+
+// What becomes of the records `txn` holds from offset `first` on.
+pub value HeldAt(pub txn: Bytes, pub topic: String, pub partition: Int, pub first: Int, pub keep: Bool)
+
+// Records held, from offset `first` to `last`.
+pub value HeldRecords(pub first: Int, pub last: Int, pub txn: Bytes)
+
+pub value HeldState(pub end: Int, pub held: List<HeldRecords>)
+
+const SEQUENCES: Int = 2147483648
+
+// An error code, and the offsets of the batches.
+fun placeIn(r: Reader): (Int, List<Int>) {
+    let code = r.int16()
+    var at = List<Int>()
+    for _ in 0..<r.arrayCount() {
+        at.add(r.int64())
+        if r.bad {
+            break
+        }
+    }
+    return (code, at)
+}
+
+fun faultText(code: Int): String = match code {
+    ERR_UNKNOWN_TOPIC_OR_PARTITION -> "there is no such topic or partition"
+    ERR_LEADER_NOT_AVAILABLE       -> "the partition has no leader now"
+    ERR_NOT_LEADER_OR_FOLLOWER     -> "the partition's leader moved"
+    ERR_REQUEST_TIMED_OUT          -> "the nodes did not agree in time"
+    ERR_MESSAGE_TOO_LARGE          -> "a message is larger than the topic takes (max.message.bytes)"
+    ERR_INVALID_REPLICATION_FACTOR -> "there are fewer nodes than the topic wants replicas"
+    ERR_INVALID_CONFIG             -> "the nodes refuse the topic's configuration"
+    ERR_INVALID_TOPIC_EXCEPTION    -> "the nodes refuse the topic's name"
+    ERR_KAFKA_STORAGE_ERROR        -> "a node could not write to its disk"
+    29                             -> "the user has no right to the topic"
+    31                             -> "the user has no right to the cluster"
+    58                             -> "the user or the password is refused"
+    else                           -> "error $code"
+}
+
+fun fault(what: String, code: Int): StreamFault = StreamFault("$what: ${faultText(code)}", code)
+
+// The batch of `h`, whose offsets run from `h.from` to its last record.
+// Offsets with no record are allowed in a compressed batch only, where a
+// node does not count the records.
+internal fun handingBatch(h: Handing, producer: Int): Bytes {
+    let body = Writer()
+    let first = h.records[0].sentAt
+    var newest = first
+    for record in h.records {
+        newest = max(newest, record.sentAt)
+        let r = Writer()
+        r.int8(0)
+        r.varint(record.sentAt - first)
+        r.varint(record.offset - h.from)
+        for part in [record.key, record.value] {
+            if part == null {
+                r.varint(-1)
+            } else {
+                r.varint(part.count)
+                r.raw(part)
+            }
+        }
+        r.varint(record.headers.count)
+        for (name, value) in record.headers {
+            let n = name.bytes()
+            r.varint(n.count)
+            r.raw(n)
+            r.varint(value.count)
+            r.raw(value)
+        }
+        let bytes = r.toBytes()
+        body.varint(bytes.count)
+        body.raw(bytes)
+    }
+    let whole = h.end - h.from == h.records.count
+    let tail = Writer()
+    tail.int16(if whole { 0 } else { 1 })
+    tail.int32(h.end - h.from - 1)
+    tail.int64(first)
+    tail.int64(newest)
+    tail.int64(producer)
+    tail.int16(if producer < 0 { -1 } else { 0 })
+    tail.int32(if producer < 0 { -1 } else { h.from % SEQUENCES })
+    tail.int32(h.records.count)
+    tail.raw(if whole { body.toBytes() } else { compress.gzip(body.toBytes()) })
+    let covered = tail.toBytes()
+    let w = Writer()
+    w.int64(h.from)
+    w.int32(covered.count + 9)
+    w.int32(-1)
+    w.int8(2)
+    w.int32(covered.crc32c())
+    w.raw(covered)
+    return w.toBytes()
+}
+
+// The record at `offset` among the batches of a fetch, null when none is.
+internal fun recordAt(data: Bytes, offset: Int): PlacedRecord? {
+    var at = 0
+    while at < data.count {
+        let h = readHeader(data, at).ok() ?? return null
+        if h.control or offset < h.baseOffset or offset > h.baseOffset + h.lastOffsetDelta {
+            at += h.size
+            continue
+        }
+        let body = decompress(
+            h.compression,
+            data.slice(at + HEADER_BYTES, at + h.size),
+        ).ok() ?? return null
+        let r = Reader(body)
+        for _ in 0..<h.recordCount {
+            let length = r.varint()
+            let end = r.at + length
+            _ = r.int8()
+            let time = h.baseTimestamp + r.varint()
+            let delta = r.varint()
+            let kn = r.varint()
+            let key: Bytes? = if kn < 0 { null } else { r.take(kn) }
+            let vn = r.varint()
+            let value: Bytes? = if vn < 0 { null } else { r.take(vn) }
+            if r.bad or end > body.count {
+                return null
+            }
+            r.at = end
+            if h.baseOffset + delta == offset {
+                return PlacedRecord(offset, key, value, sentAt = time)
+            }
+        }
+        return null
+    }
+    return null
+}
+
+value Ask(api: Int, version: Int, body: Bytes, reply: Channel<Result<Bytes, StreamFault>>)
+
+// One node, asked by one fiber, so that its connection is used in turn.
+shared class Contact(internal let address: String, internal let asks: Channel<Ask>)
+
+shared class Leaders() {
+    var nodes = Map<String, Contact>()
+    // The address of each broker, and the leader of each partition.
+    var brokers = Map<Int, String>()
+    var leaders = Map<String, List<Int>>()
+    var seed = 0
+
+    internal fun node(address: String): Contact? = nodes[address]
+
+    internal fun keep(n: Contact) {
+        nodes[n.address] = n
+    }
+
+    internal fun all(): List<Contact> = nodes.values
+
+    internal fun learn(found: Map<Int, String>, topic: String, partitions: List<Int>) {
+        for (id, address) in found {
+            brokers[id] = address
+        }
+        leaders[topic] = partitions
+    }
+
+    internal fun forget(topic: String) {
+        _ = leaders.remove(topic)
+    }
+
+    internal fun known(topic: String): Bool = leaders.containsKey(topic)
+
+    internal get count: Int = brokers.count
+
+    internal fun leader(topic: String, partition: Int): String? {
+        let all = leaders[topic] ?? return null
+        return if partition < all.count { brokers[all[partition]] } else { null }
+    }
+
+    internal fun turn(n: Int): Int {
+        seed += 1
+        return seed % n
+    }
+}
+
+fun addressOf(text: String): Result<(String, Int), StreamFault> {
+    let at = text.lastIndexOf(":")
+    let port = if at == null { null } else { text.slice(StrIndex(at.byte + 1)).toInt() }
+    if at == null or port == null {
+        return Err(StreamFault("`$text` is not HOST:PORT"))
+    }
+    return Ok((text.slice(StrIndex(0), at), port))
+}
+
+fun ask(conn: Conn, api: Int, version: Int, body: Bytes): Result<Bytes, StreamFault> {
+    let w = Writer()
+    w.int32(0)
+    w.int16(api)
+    w.int16(version)
+    w.int32(1)
+    w.nullableString("dovy-db")
+    w.raw(body)
+    let whole = ByteBuffer()
+    whole.addBytes(w.toBytes())
+    whole.writeU32(0, whole.count - 4, true)
+    let sent = whole.toBytes()
+    let tls = conn.tls
+    let went =
+        if tls != null { tls.write(sent).ok() != null } else { conn.tcp.write(sent).ok() != null }
+    if not went {
+        return Err(StreamFault("the connection was lost"))
+    }
+    let answer =
+        conn.request(1073741824, least = 4) ?? return Err(StreamFault("the connection was lost"))
+    return Ok(answer.drop(4))
+}
+
+// Prove who asks: SCRAM-SHA-256 (RFC 5802).
+fun signIn(conn: Conn, user: String, password: String): Result<Unit, StreamFault> {
+    let hello = Writer()
+    writeSaslHandshakeRequest(hello, 1, SaslHandshakeRequest("SCRAM-SHA-256"))
+    let offered =
+        readSaslHandshakeResponse(Reader(ask(conn, API_SASL_HANDSHAKE, 1, hello.toBytes())?), 1)
+    if offered.errorCode != ERR_NONE {
+        return Err(StreamFault("the node does not offer SCRAM-SHA-256", offered.errorCode))
+    }
+    fun step(text: String): Result<String, StreamFault> {
+        let w = Writer()
+        writeSaslAuthenticateRequest(w, 0, SaslAuthenticateRequest(text.bytes()))
+        let got = readSaslAuthenticateResponse(
+            Reader(ask(conn, API_SASL_AUTHENTICATE, 0, w.toBytes())?),
+            0,
+        )
+        if got.errorCode != ERR_NONE {
+            return Err(fault("cannot sign in as $user", got.errorCode))
+        }
+        return Ok(got.authBytes.decodeUtf8() ?? "")
+    }
+    let nonce = crypto.random(18).base64()
+    let bare = "n=${user.replace("=", "=3D").replace(",", "=2C")},r=$nonce"
+    let first = step("n,,$bare")?
+    var full = ""
+    var salt = Bytes.empty()
+    var rounds = 0
+    for part in first.split(",") {
+        if part.startsWith("r=") {
+            full = part.slice(StrIndex(2))
+        } else if part.startsWith("s=") {
+            salt = Bytes.fromBase64(part.slice(StrIndex(2))) ?? Bytes.empty()
+        } else if part.startsWith("i=") {
+            rounds = part.slice(StrIndex(2)).toInt() ?? 0
+        }
+    }
+    if not full.startsWith(nonce) or salt.count == 0 or rounds < SCRAM_MIN_ITERATIONS {
+        return Err(StreamFault("the node's answer to the sign-in is wrong"))
+    }
+    let salted = crypto.pbkdf2(
+        password.bytes(),
+        salt,
+        rounds,
+        32,
+        Hash.Sha256,
+    ).ok() ?? return Err(StreamFault("the password cannot be used"))
+    let clientKey = crypto.hmac(salted, "Client Key".bytes(), Hash.Sha256)
+    let plain = "c=biws,r=$full"
+    let covered = "$bare,$first,$plain".bytes()
+    let signature = crypto.hmac(crypto.sha256(clientKey), covered, Hash.Sha256)
+    var proof = List<u8>()
+    for i in 0..<clientKey.count {
+        proof.add(u8(Int(clientKey[i]) ^ Int(signature[i])))
+    }
+    let last = step("$plain,p=${Bytes.of(proof).base64()}")?
+    let expected =
+        crypto.hmac(crypto.hmac(salted, "Server Key".bytes(), Hash.Sha256), covered, Hash.Sha256)
+    if last != "v=${expected.base64()}" {
+        return Err(StreamFault("the node does not know the password of $user"))
+    }
+    return Ok(Unit)
+}
+
+fun connect(nodes: StreamNodes, address: String): Result<Conn, StreamFault> {
+    let (host, port) = addressOf(address)?
+    let tcp = match TcpStream.connect(host, port) {
+        Ok(t)  -> t
+        Err(e) -> return Err(StreamFault("cannot reach $address: ${e.message}"))
+    }
+    _ = tcp.setNoDelay(true)
+    var tls: TlsStream? = null
+    let config = nodes.tls
+    if config != null {
+        tls = match TlsStream.over(tcp, host, config) {
+            Ok(t)  -> t
+            Err(e) -> return Err(StreamFault("cannot reach $address over TLS: ${e.message}"))
+        }
+    }
+    let conn = Conn(tcp, tls)
+    let user = nodes.user
+    if user != null {
+        signIn(conn, user, nodes.password)?
+    }
+    return Ok(conn)
+}
+
+// Answer the asks of one node, on a connection opened when needed and
+// again after a failure.
+fun serveNode(nodes: StreamNodes, n: Contact) {
+    var conn: Conn? = null
+    while true {
+        let a = n.asks.receive() ?? break
+        var answer: Result<Bytes, StreamFault>? = null
+        var open = conn
+        if open == null {
+            match timeout(nodes.patience, { connect(nodes, n.address) }) {
+                Ok(c)  -> {
+                    open = c
+                }
+                Err(e) -> {
+                    answer = Err(e)
+                }
+                null   -> {}
+            }
+        }
+        let c = open
+        if c != null {
+            answer = timeout(nodes.patience) { ask(c, a.api, a.version, a.body) }
+        }
+        let got = answer ?? Err(StreamFault("${n.address} does not answer"))
+        conn = if got.ok() != null { open } else {
+            open?.tcp?.close()
+            null
+        }
+        a.reply.send(got)
+    }
+    conn?.tcp?.close()
+}
+
+pub class StreamClient(pub let nodes: StreamNodes) : Closeable {
+    let known = Leaders()
+    let scope = TaskScope()
+
+    pub fun close() {
+        for n in known.all() {
+            n.asks.close()
+        }
+        scope.join()
+    }
+
+    fun nodeAt(address: String): Contact {
+        let have = known.node(address)
+        if have != null {
+            return have
+        }
+        let n = Contact(address, Channel<Ask>(capacity = 16))
+        known.keep(n)
+        let nodes = nodes
+        scope.spawn { serveNode(nodes, n) }
+        return n
+    }
+
+    fun begin(
+        address: String,
+        api: Int,
+        version: Int,
+        body: Bytes,
+    ): Channel<Result<Bytes, StreamFault>> {
+        let reply = Channel<Result<Bytes, StreamFault>>(capacity = 1)
+        nodeAt(address).asks.send(Ask(api, version, body, reply))
+        return reply
+    }
+
+    // Ask any node, the next one when one does not answer.
+    fun anyone(api: Int, version: Int, body: Bytes): Result<Bytes, StreamFault> {
+        var last = StreamFault("no stream node is named")
+        let first = known.turn(1000)
+        for i in 0..<nodes.addresses.count {
+            match begin(
+                nodes.addresses[(first + i) % nodes.addresses.count],
+                api,
+                version,
+                body,
+            ).receive() {
+                Ok(b)  -> return Ok(b)
+                Err(e) -> {
+                    last = e
+                }
+                null   -> {}
+            }
+        }
+        return Err(last)
+    }
+
+    // How many partitions `topic` has, 0 when there is no such topic.
+    pub fun partitions(topic: String): Result<Int, StreamFault> {
+        let w = Writer()
+        writeMetadataRequest(
+            w,
+            4,
+            MetadataRequest(
+                [MetadataRequestMetadataRequestTopic(name = topic)],
+                allowAutoTopicCreation = false,
+            ),
+        )
+        let m = readMetadataResponse(Reader(anyone(API_METADATA, 4, w.toBytes())?), 4)
+        var brokers = Map<Int, String>()
+        for b in m.brokers {
+            brokers[b.nodeId] = "${b.host}:${b.port}"
+        }
+        if m.topics.isEmpty {
+            return Err(StreamFault("the nodes do not answer about topic $topic"))
+        }
+        let t = m.topics[0]
+        if t.errorCode == ERR_UNKNOWN_TOPIC_OR_PARTITION {
+            known.learn(brokers, topic, [])
+            known.forget(topic)
+            return Ok(0)
+        }
+        if t.errorCode != ERR_NONE {
+            return Err(fault("topic $topic", t.errorCode))
+        }
+        var leaders = List<Int>()
+        for p in t.partitions.sortedBy({ it.partitionIndex }) {
+            leaders.add(p.leaderId)
+        }
+        known.learn(brokers, topic, leaders)
+        return Ok(leaders.count)
+    }
+
+    // The topics this user may see, each with its number of partitions.
+    pub fun topics(): Result<List<(String, Int)>, StreamFault> {
+        let w = Writer()
+        writeMetadataRequest(w, 4, MetadataRequest(null, allowAutoTopicCreation = false))
+        let m = readMetadataResponse(Reader(anyone(API_METADATA, 4, w.toBytes())?), 4)
+        return Ok(
+            m.topics.filter(
+                { it.errorCode == ERR_NONE and not it.isInternal },
+            ).map({ (it.name ?? "", it.partitions.count) }),
+        )
+    }
+
+    // Make `topic`; one that exists already is left as it is.
+    pub fun createTopic(
+        topic: String,
+        partitions: Int,
+        configs: Map<String, String> = Map(),
+    ): Result<Unit, StreamFault> {
+        var settings = List<CreateTopicsRequestCreatableTopicConfig>()
+        for (name, value) in configs {
+            settings.add(CreateTopicsRequestCreatableTopicConfig(name, value))
+        }
+        // Three copies, or as many as there are nodes.
+        var copies = min(3, max(1, known.count))
+        while true {
+            let w = Writer()
+            writeCreateTopicsRequest(
+                w,
+                4,
+                CreateTopicsRequest(
+                    [
+                        CreateTopicsRequestCreatableTopic(
+                            topic,
+                            partitions,
+                            copies,
+                            configs = settings,
+                        ),
+                    ],
+                    timeoutMs = Int(nodes.patience.millis),
+                ),
+            )
+            let got =
+                readCreateTopicsResponse(Reader(anyone(API_CREATE_TOPICS, 4, w.toBytes())?), 4)
+            let code = got.topics.first?.errorCode ?? ERR_UNKNOWN_SERVER_ERROR
+            if code == ERR_NONE or code == ERR_TOPIC_ALREADY_EXISTS {
+                return Ok(Unit)
+            }
+            if code == ERR_INVALID_REPLICATION_FACTOR and copies > 1 {
+                copies -= 1
+                continue
+            }
+            return Err(fault("cannot create topic $topic", code))
+        }
+        return Ok(Unit)
+    }
+
+    pub fun addPartitions(topic: String, partitions: Int): Result<Unit, StreamFault> {
+        let w = Writer()
+        writeCreatePartitionsRequest(
+            w,
+            1,
+            CreatePartitionsRequest(
+                [
+                    CreatePartitionsRequestCreatePartitionsTopic(
+                        topic,
+                        partitions,
+                        assignments = null,
+                    ),
+                ],
+                timeoutMs = Int(nodes.patience.millis),
+            ),
+        )
+        let got =
+            readCreatePartitionsResponse(Reader(anyone(API_CREATE_PARTITIONS, 1, w.toBytes())?), 1)
+        let code = got.results.first?.errorCode ?? ERR_UNKNOWN_SERVER_ERROR
+        return if code == ERR_NONE or code == ERR_INVALID_PARTITIONS { Ok(Unit) } else { Err(
+            fault("cannot add partitions to topic $topic", code),
+        ) }
+    }
+
+    // A producer id no one else has.
+    pub fun newProducer(): Result<Int, StreamFault> {
+        let w = Writer()
+        writeInitProducerIdRequest(
+            w,
+            1,
+            InitProducerIdRequest(transactionalId = null, transactionTimeoutMs = 60000),
+        )
+        let got =
+            readInitProducerIdResponse(Reader(anyone(API_INIT_PRODUCER_ID, 1, w.toBytes())?), 1)
+        return if got.errorCode == ERR_NONE { Ok(got.producerId) } else { Err(
+            fault("no producer id", got.errorCode),
+        ) }
+    }
+
+    fun leaderOf(topic: String, partition: Int): Result<String, StreamFault> {
+        let at = known.leader(topic, partition)
+        if at != null {
+            return Ok(at)
+        }
+        _ = partitions(topic)?
+        return Ok(
+            known.leader(topic, partition) ?? return Err(
+                fault("partition $partition of topic $topic", ERR_LEADER_NOT_AVAILABLE),
+            ),
+        )
+    }
+
+    // Where `partition` ends: the offset its next record gets.
+    pub fun end(topic: String, partition: Int): Result<Int, StreamFault> {
+        let w = Writer()
+        writeListOffsetsRequest(
+            w,
+            1,
+            ListOffsetsRequest(
+                -1,
+                topics = [
+                    ListOffsetsRequestListOffsetsTopic(
+                        topic,
+                        [ListOffsetsRequestListOffsetsPartition(partition, timestamp = -1)],
+                    ),
+                ],
+            ),
+        )
+        let got =
+            match begin(leaderOf(topic, partition)?, API_LIST_OFFSETS, 1, w.toBytes()).receive() {
+                Ok(b)  -> readListOffsetsResponse(Reader(b), 1)
+                Err(e) -> {
+                    known.forget(topic)
+                    return Err(e)
+                }
+                null   -> return Err(StreamFault("the client is closed"))
+            }
+        let p = got.topics.first?.partitions?.first ?? return Err(
+            StreamFault("the node does not say where partition $partition of topic $topic ends"),
+        )
+        if p.errorCode != ERR_NONE {
+            known.forget(topic)
+            return Err(fault("partition $partition of topic $topic", p.errorCode))
+        }
+        return Ok(p.offset)
+    }
+
+    // The record at `offset`, null when it is no longer kept.
+    pub fun record(topic: String, partition: Int, offset: Int): Result<PlacedRecord?, StreamFault> {
+        let w = Writer()
+        writeFetchRequest(
+            w,
+            4,
+            FetchRequest(
+                maxWaitMs = 100,
+                minBytes = 1,
+                maxBytes = 104857600,
+                topics = [
+                    FetchRequestFetchTopic(
+                        topic,
+                        partitions = [
+                            FetchRequestFetchPartition(
+                                partition,
+                                fetchOffset = offset,
+                                partitionMaxBytes = 1048576,
+                            ),
+                        ],
+                    ),
+                ],
+            ),
+        )
+        let got = match begin(leaderOf(topic, partition)?, API_FETCH, 4, w.toBytes()).receive() {
+            Ok(b)  -> readFetchResponse(Reader(b), 4)
+            Err(e) -> {
+                known.forget(topic)
+                return Err(e)
+            }
+            null   -> return Err(StreamFault("the client is closed"))
+        }
+        let p = got.responses.first?.partitions?.first ?? return Ok(null)
+        if p.errorCode == ERR_OFFSET_OUT_OF_RANGE {
+            return Ok(null)
+        }
+        if p.errorCode != ERR_NONE {
+            known.forget(topic)
+            return Err(fault("partition $partition of topic $topic", p.errorCode))
+        }
+        return Ok(recordAt(p.records ?? Bytes.empty(), offset))
+    }
+
+    // Hand each over to the leader of its partition, all at the same time;
+    // what became of each, in their order. Stored means kept as the
+    // topic's replicas keep what is acknowledged.
+    pub fun hand(producer: Int, all: List<Handing>): List<HandOutcome> {
+        var out = List<HandOutcome>()
+        var byNode = Map<String, List<Int>>()
+        for (i, h) in all.indexed() {
+            out.add(HandOutcome.Elsewhere)
+            match leaderOf(h.topic, h.partition) {
+                Ok(address) -> {
+                    var mine = byNode[address] ?? []
+                    mine.add(i)
+                    byNode[address] = mine
+                }
+                Err(e)      -> {
+                    out[i] = HandOutcome.Failed(e)
+                }
+            }
+        }
+        var waiting = List<(List<Int>, Channel<Result<Bytes, StreamFault>>)>()
+        for (address, mine) in byNode {
+            var topics = Map<String, List<ProduceRequestPartitionProduceData>>()
+            for i in mine {
+                var parts = topics[all[i].topic] ?? []
+                parts.add(
+                    ProduceRequestPartitionProduceData(
+                        all[i].partition,
+                        handingBatch(all[i], producer),
+                    ),
+                )
+                topics[all[i].topic] = parts
+            }
+            var data = List<ProduceRequestTopicProduceData>()
+            for (topic, parts) in topics {
+                data.add(ProduceRequestTopicProduceData(topic, partitionData = parts))
+            }
+            let w = Writer()
+            writeProduceRequest(w, 7, ProduceRequest(null, -1, Int(nodes.patience.millis), data))
+            waiting.add((mine, begin(address, API_PRODUCE, 7, w.toBytes())))
+        }
+        for (mine, reply) in waiting {
+            let got = match reply.receive() {
+                Ok(b)  -> readProduceResponse(Reader(b), 7)
+                Err(e) -> {
+                    for i in mine {
+                        out[i] = HandOutcome.Failed(e)
+                        known.forget(all[i].topic)
+                    }
+                    continue
+                }
+                null   -> continue
+            }
+            for i in mine {
+                let h = all[i]
+                var outcome = HandOutcome.Failed(
+                    StreamFault("the node does not say what became of the records"),
+                )
+                for t in got.responses {
+                    for p in t.partitionResponses {
+                        if t.name == h.topic and p.index == h.partition {
+                            outcome = if p.errorCode == ERR_NONE {
+                                if p.baseOffset == h.from { HandOutcome.Stored } else { HandOutcome.Elsewhere }
+                            } else if p.errorCode == ERR_OUT_OF_ORDER_SEQUENCE_NUMBER or p.errorCode == 46 {
+                                HandOutcome.Elsewhere
+                            } else {
+                                known.forget(h.topic)
+                                HandOutcome.Failed(fault("partition ${h.partition} of topic ${h.topic}", p.errorCode))
+                            }
+                        }
+                    }
+                }
+                out[i] = outcome
+            }
+        }
+        return out
+    }
+
+    // Ask the leaders of `parts` one kind of question, all at the same
+    // time: `write` puts down the part of partition i, `read` takes its
+    // answer. Null where no answer came, with the reason in `why`.
+    fun atLeaders<T>(
+        api: Int,
+        parts: List<(String, Int)>,
+        write: (Writer, Int) -> Unit,
+        read: (Reader, Int) -> T,
+    ): List<Result<T, StreamFault>> {
+        var out = List<Result<T, StreamFault>>()
+        var byNode = Map<String, List<Int>>()
+        for (i, (topic, partition)) in parts.indexed() {
+            match leaderOf(topic, partition) {
+                Ok(address) -> {
+                    var mine = byNode[address] ?? []
+                    mine.add(i)
+                    byNode[address] = mine
+                    out.add(Err(StreamFault("the client is closed")))
+                }
+                Err(e)      -> out.add(Err(e))
+            }
+        }
+        var waiting = List<(List<Int>, Channel<Result<Bytes, StreamFault>>)>()
+        for (address, mine) in byNode {
+            let w = Writer()
+            w.arrayCount(mine.count)
+            for i in mine {
+                w.string(parts[i].0)
+                w.int32(parts[i].1)
+                write(w, i)
+            }
+            waiting.add((mine, begin(address, api, 0, w.toBytes())))
+        }
+        for (mine, reply) in waiting {
+            match reply.receive() {
+                Ok(b)  -> {
+                    let r = Reader(b)
+                    let n = r.arrayCount()
+                    for i in mine {
+                        out[i] = if n == mine.count and not r.bad { Ok(read(r, i)) } else { Err(StreamFault("the node does not answer this request")) }
+                    }
+                    if r.bad {
+                        for i in mine {
+                            out[i] = Err(StreamFault("the node's answer is cut short"))
+                        }
+                    }
+                }
+                Err(e) -> {
+                    for i in mine {
+                        out[i] = Err(e)
+                        known.forget(parts[i].0)
+                    }
+                }
+                null   -> {}
+            }
+        }
+        return out
+    }
+
+    fun outcome(topic: String, partition: Int, code: Int): HandOutcome {
+        if code == ERR_NONE {
+            return HandOutcome.Stored
+        }
+        if code == ERR_OUT_OF_ORDER_SEQUENCE_NUMBER {
+            return HandOutcome.Elsewhere
+        }
+        known.forget(topic)
+        return HandOutcome.Failed(fault("partition $partition of topic $topic", code))
+    }
+
+    // Whether the nodes can hold records back (held.dovy). Kafka's cannot.
+    pub fun canHold(): Result<Bool, StreamFault> {
+        let got = readApiVersionsResponse(Reader(anyone(API_API_VERSIONS, 0, Bytes.empty())?), 0)
+        return Ok(got.apiKeys.any({ it.apiKey == API_HOLD }))
+    }
+
+    // Like `hand`, but nobody reads the records, nor any after them, until
+    // `release`. The parts of a `Holding` are stored together or not at
+    // all, one after the other from where the partition ends. A producer
+    // that is not the only writer of the partition is -1, and asks `held`
+    // when an answer is lost.
+    pub fun hold(producer: Int, all: List<Holding>): List<HandOutcome> {
+        let codes = atLeaders(
+            API_HOLD,
+            all.map({ (it.topic, it.partition) }),
+            { w, i ->
+                w.arrayCount(all[i].parts.count)
+                for (j, (txn, records)) in all[i].parts.indexed() {
+                    let from = if j == 0 { all[i].from } else { records[0].offset }
+                    w.bytes(txn)
+                    w.bytes(handingBatch(Handing(all[i].topic, all[i].partition, from, records), producer))
+                }
+            },
+            { r, _ -> placeIn(r).0 },
+        )
+        var out = List<HandOutcome>()
+        for (i, code) in codes.indexed() {
+            out.add(match code {
+                Ok(c)  -> outcome(all[i].topic, all[i].partition, c)
+                Err(e) -> HandOutcome.Failed(e)
+            })
+        }
+        return out
+    }
+
+    // Hold records where their partition ends, whoever else writes there;
+    // the first offset of each, by which `releaseAt` finds them. What a
+    // transaction holds in a partition already stays as it is, so it gives
+    // all it has for one at once. Those of one partition are held together
+    // or not at all.
+    pub fun holdAtEnd(all: List<HoldAtEnd>): List<Result<Int, StreamFault>> {
+        let (parts, mine) = byPartition(all.map({ (it.topic, it.partition) }))
+        let got = atLeaders(
+            API_HOLD,
+            parts,
+            { w, i ->
+                w.arrayCount(mine[i].count)
+                for k in mine[i] {
+                    let one = all[k]
+                    let records = one.records.indexed().map({ (j, r) -> r.copy(offset = j) })
+                    w.bytes(one.txn)
+                    w.bytes(placed(handingBatch(Handing(one.topic, one.partition, 0, records), -1), -1, 0))
+                }
+            },
+            { r, _ -> placeIn(r) },
+        )
+        return placesOf(all.count, parts, mine, got)
+    }
+
+    // Say what becomes of what was held at the end: the transaction, topic,
+    // partition and first offset of each. What is not held any more changes
+    // nothing.
+    pub fun releaseAt(all: List<HeldAt>): List<Result<Int, StreamFault>> {
+        let (parts, mine) = byPartition(all.map({ (it.topic, it.partition) }))
+        let got = atLeaders(
+            API_RELEASE,
+            parts,
+            { w, i ->
+                w.arrayCount(mine[i].count)
+                for k in mine[i] {
+                    w.int64(all[k].first)
+                    w.bool(all[k].keep)
+                    w.bytes(all[k].txn)
+                }
+            },
+            { r, _ -> placeIn(r) },
+        )
+        return placesOf(all.count, parts, mine, got)
+    }
+
+    // The partitions named, each once, and which of the names stand for it.
+    fun byPartition(all: List<(String, Int)>): (List<(String, Int)>, List<List<Int>>) {
+        var at = Map<(String, Int), List<Int>>()
+        for (i, p) in all.indexed() {
+            var some = at[p] ?? []
+            some.add(i)
+            at[p] = some
+        }
+        return (at.keys, at.values)
+    }
+
+    fun placesOf(count: Int, parts: List<(String, Int)>, mine: List<List<Int>>, got: List<Result<(Int, List<Int>), StreamFault>>): List<Result<Int, StreamFault>> {
+        var out = List<Result<Int, StreamFault>>()
+        for _ in 0..<count {
+            out.add(Ok(-1))
+        }
+        for (i, one) in got.indexed() {
+            let wrong = match one {
+                Ok((code, _)) -> if code == ERR_NONE { null } else {
+                    known.forget(parts[i].0)
+                    fault("partition ${parts[i].1} of topic ${parts[i].0}", code)
+                }
+                Err(e)        -> e
+            }
+            let at = one.ok()?.1 ?? []
+            for (j, k) in mine[i].indexed() {
+                out[k] = if wrong == null { Ok(at.getOrNull(j) ?? -1) } else { Err(wrong) }
+            }
+        }
+        return out
+    }
+
+    // Say what becomes of records held: each partition with the first
+    // offset of some transactions' records, whether they are kept, and the
+    // name they are held under.
+    pub fun release(all: List<(String, Int, List<(Int, Bool, Bytes)>)>): List<Result<Unit, StreamFault>> {
+        let codes = atLeaders(
+            API_RELEASE,
+            all.map({ (it.0, it.1) }),
+            { w, i ->
+                w.arrayCount(all[i].2.count)
+                for (base, keep, txn) in all[i].2 {
+                    w.int64(base)
+                    w.bool(keep)
+                    w.bytes(txn)
+                }
+            },
+            { r, _ -> placeIn(r).0 },
+        )
+        var out = List<Result<Unit, StreamFault>>()
+        for (i, code) in codes.indexed() {
+            out.add(match code {
+                Ok(c)  -> match outcome(all[i].0, all[i].1, c) {
+                    HandOutcome.Stored    -> Ok(Unit)
+                    HandOutcome.Elsewhere -> Err(fault("partition ${all[i].1} of topic ${all[i].0}", c))
+                    HandOutcome.Failed(f) -> Err(f)
+                }
+                Err(e) -> Err(e)
+            })
+        }
+        return out
+    }
+
+    // Where a partition ends, what is held counted in, and what is held.
+    pub fun held(topic: String, partition: Int): Result<HeldState, StreamFault> = heldIn([(topic, partition)])[0]
+
+    // The same of many partitions at once.
+    pub fun heldIn(parts: List<(String, Int)>): List<Result<HeldState, StreamFault>> {
+        let got = atLeaders(API_HELD, parts, { _, _ -> {} }, { r, _ ->
+            let code = r.int16()
+            let end = r.int64()
+            var all = List<HeldRecords>()
+            for _ in 0..<r.arrayCount() {
+                all.add(HeldRecords(r.int64(), r.int64(), r.bytes()))
+            }
+            (code, HeldState(end, all))
+        })
+        var out = List<Result<HeldState, StreamFault>>()
+        for (i, one) in got.indexed() {
+            let (topic, partition) = parts[i]
+            out.add(match one {
+                Ok((code, state)) -> if code == ERR_NONE { Ok(state) } else {
+                    known.forget(topic)
+                    Err(fault("partition $partition of topic $topic", code))
+                }
+                Err(e)            -> Err(e)
+            })
+        }
+        return out
+    }
+}

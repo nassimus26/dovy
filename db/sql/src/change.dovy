@@ -163,7 +163,7 @@ extend Session {
 
     // The entry of the one row that `filter` names by a unique key, null
     // when it does not.
-    fun placeOf(table: Table, checked: Checked, name: String, filter: Expr, params: List<Datum>): Place? {
+    fun placeOf(table: Table, checked: Checked, name: String, filter: Expr, params: List<Datum>): HeldKey? {
         var conjuncts = List<Expr>()
         flatten(filter, &conjuncts)
         var equal = Map<Int, Datum>()
@@ -186,7 +186,7 @@ extend Session {
 fun changeAt(
     kv: any Kv,
     table: Table,
-    place: Place,
+    place: HeldKey,
     changes: List<Change1>,
     indexes: List<IndexDef>,
     steady: Bool,

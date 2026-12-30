@@ -33,8 +33,16 @@ name     = "dovydb_graph"
 source   = "path+db/graph"
 
 [[package]]
+name     = "dovydb_handover"
+source   = "path+db/handover"
+
+[[package]]
 name     = "dovydb_hybrid"
 source   = "path+db/hybrid"
+
+[[package]]
+name     = "dovydb_join"
+source   = "path+db/join"
 
 [[package]]
 name     = "dovydb_keyspaces"
@@ -75,6 +83,10 @@ source   = "path+stream/broker"
 [[package]]
 name     = "jobs"
 source   = "path+packages/jobs"
+
+[[package]]
+name     = "join"
+source   = "path+packages/join"
 
 [[package]]
 name     = "kafka"

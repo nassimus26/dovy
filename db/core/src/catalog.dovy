@@ -275,7 +275,7 @@ internal fun decodeColumns(b: Bytes): TableShape {
 // The catalog of one database, with the models it knows.
 // One per program or per fiber: it holds the models, which need not be
 // shareable.
-pub class Catalog(internal models: List<any DataModel> = [Tables(), Buckets()]) {
+pub class Catalog(internal models: List<any DataModel> = [Tables(), Buckets(), Topics()]) {
     internal fun modelNamed(name: String): (any DataModel)? {
         for m in models {
             if m.model == name {

@@ -118,7 +118,7 @@ internal fun grantRights(p: Parser, grant: Bool): Result<Statement, SqlError> {
             else -> false
         }
         if next {
-            for k in ["table", "sequence", "queue", "counter", "schema", "database"] {
+            for k in ["table", "sequence", "queue", "counter", "participant", "schema", "database"] {
                 if p.eatWord(k) {
                     kind = k
                     break
@@ -127,7 +127,7 @@ internal fun grantRights(p: Parser, grant: Bool): Result<Statement, SqlError> {
         }
         while true {
             objects.add(match p.peek() {
-                Tok.Str(s) -> if kind == "queue" or kind == "counter" {
+                Tok.Str(s) -> if kind == "queue" or kind == "counter" or kind == "participant" {
                     _ = p.next()
                     s
                 } else {

@@ -191,14 +191,14 @@ internal class Checked(
     // taken for it. The two differ when the row is the entry: who changes
     // a row holds the row's own lock already, and would wait in a cycle
     // with an `insert` that found it by its key.
-    internal fun entryOf(key: UniqueKey, values: List<Datum>): Place? {
+    internal fun entryOf(key: UniqueKey, values: List<Datum>): HeldKey? {
         let lock = keyOf(key.name, values) ?? return null
         let tbl = rows
         if tbl == null or not key.primary {
-            return Place(lock, lock)
+            return HeldKey(lock, lock)
         }
         return match values[0] {
-            Datum.I(n) -> Place(lock, tbl.rowKey(n), true, n)
+            Datum.I(n) -> HeldKey(lock, tbl.rowKey(n), true, n)
             else       -> null
         }
     }
@@ -220,14 +220,14 @@ internal class Checked(
 
 // The entry of a unique key: the row itself when `isRow`, or one that holds
 // the row's id.
-internal value Place(internal lock: Bytes, internal key: Bytes, internal isRow: Bool = false, internal id: Int = 0) {
+internal value HeldKey(internal lock: Bytes, internal key: Bytes, internal isRow: Bool = false, internal id: Int = 0) {
     // The id of the row, of the entry `raw`.
     internal fun holder(raw: Bytes): Int = if isRow { id } else { rowIdOf(raw) }
 }
 
 // The unique keys of the rows of one insert, by row and constraint (null
 // where a value is null), and the rows that hold them.
-internal class HeldKeys(internal let keys: List<List<Place?>>, internal var holders: Map<Bytes, Int>) {
+internal class HeldKeys(internal let keys: List<List<HeldKey?>>, internal var holders: Map<Bytes, Int>) {
     // The unique key of row `at` that another row holds, with its id.
     internal fun clash(checked: Checked, at: Int, wanted: List<String>): (UniqueKey, Int)? {
         var other: (UniqueKey, Int)? = null

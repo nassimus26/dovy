@@ -64,7 +64,9 @@ Passwords are kept as SCRAM-SHA-256 keys, never as text. A password can also be 
 | `sequence s` | `usage` (`nextval`), `select` (`currval`), `update` (`setval`) |
 | `queue mail`, `all queues` | `insert` to add jobs, `update` to claim and finish them, `select` for its figures |
 | `counter hits`, `all counters` | `update` to add, `select` to read |
-| `schema public` | `create`: make tables, views and sequences |
+| a [topic](topics.md) | `insert` to send, `select` to receive with `topic_poll` and move a group's place |
+| `participant warehouse` | `usage`: give it work in a [transaction](join-guide.md) |
+| `schema public` | `create`: make tables, views, sequences and topics |
 
 `all` stands for every right of the object. `all tables in schema public` and `all sequences in schema public` stand for those that exist when the statement runs.
 
@@ -78,7 +80,7 @@ Passwords are kept as SCRAM-SHA-256 keys, never as text. A password can also be 
 
 ## Owners
 
-Who creates a table, a view or a sequence owns it. Its owner has every right on it, grants them to others, changes it and drops it.
+Who creates a table, a view, a sequence or a topic owns it. Its owner has every right on it, grants them to others, changes it and drops it.
 
 ```sql
 grant create on schema public to ana;       -- she can now make her own tables
@@ -104,7 +106,7 @@ The owner's rights count each time the view is read, and each time a materialize
 
 ## What only a superuser may do
 
-Roles, rights on queues and counters, [replications](cross-database-replication.md), publications and subscriptions, and where a cluster keeps a table (`set replicas`, `set node_group`). A statement this version does not know how to check is a superuser's too.
+Roles, rights on queues and counters, [participants](join-guide.md) and rights on them, [replications](cross-database-replication.md), publications and subscriptions, and where a cluster keeps a table (`set replicas`, `set node_group`). A statement this version does not know how to check is a superuser's too.
 
 ## Limits
 

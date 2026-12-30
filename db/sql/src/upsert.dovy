@@ -264,7 +264,7 @@ internal fun givenIn(e: Expr, params: List<Datum>): Datum? = match e {
 fun upsert(
     kv: any Kv,
     table: Table,
-    key: Place,
+    key: HeldKey,
     row: List<Datum>,
     changes: List<Change1>,
     onConflict: Bool,

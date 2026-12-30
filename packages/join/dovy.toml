@@ -1,0 +1,10 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# The Dovy join protocol: any product takes part in a transaction of
+# Dovy-DB (db/docs/join-protocol.md). What both sides say, a participant's
+# server, and the test kit for participants in any language.
+[package]
+name = "join"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"

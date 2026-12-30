@@ -1,0 +1,450 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Dovy-Stream as a participant. Its work is a message:
+//
+//     {"topic": "orders", "key": "42", "value": "paid", "headers": {"by": "shop"}}
+//
+// The nodes hold the messages of a transaction, unread, under its id
+// (stream/broker/src/held.dovy), and that is all there is to remember:
+// what is prepared is what they hold, on whichever node, after any crash.
+//
+// A topic of Dovy-DB itself needs none of this, and must not be written
+// here: the database gives its messages their positions.
+
+import dovystream.{HeldAt, HoldAtEnd, PlacedRecord, StreamClient, StreamFault, StreamNodes}
+import json.{JsonValue}
+import join.{Joins, Refused, Waiting}
+
+// The transactions worked on at once. One transaction always goes to the
+// same worker, so its calls never overlap.
+const WORKERS: Int = 8
+
+// What a worker does with one request to the nodes, at most.
+const TOGETHER: Int = 64
+
+// The finished transactions a worker remembers, so that a prepare that
+// comes late does not bring one back.
+const REMEMBERED: Int = 20000
+
+// What stays wrong however often it is tried: no such topic, a message that
+// is too large or no message at all, no right, a request that makes no sense.
+const FINAL: List<Int> = [3, 10, 29, 31, 42, 87]
+
+// Dovy-DB does not wait longer for the answer to a prepare.
+const PREPARE_IN: Duration = 4s
+
+enum Todo {
+    Prepare(String, List<JsonValue>)
+    Finish(String, Bool)
+    Look
+}
+
+value Errand(todo: Todo, reply: Channel<Result<List<String>, Refused>>)
+
+value Part(topic: String, partition: Int)
+
+fun later(f: StreamFault): Refused = Refused(f.text, again = true)
+
+// When each part was first seen here: the nodes do not say since when they
+// hold it.
+shared class Ages {
+    var seen = Map<String, Int>()
+
+    internal fun of(ids: List<String>): List<Waiting> {
+        let now = __monotonicNanos()
+        var still = Map<String, Int>()
+        for id in ids {
+            still[id] = seen[id] ?? now
+        }
+        seen = still
+        return ids.map({ Waiting(it, (now - (still[it] ?? now)) / 1000000000) })
+    }
+}
+
+pub shared class Streams(lines: List<Channel<Errand>>, scope: TaskScope, ages: Ages) : Joins, Closeable {
+    pub static fun open(nodes: StreamNodes): Result<Streams, Refused> {
+        use client = StreamClient(nodes)
+        if not client.canHold().mapErr({ later(it) })? {
+            return Err(Refused("these nodes cannot hold messages back: Dovy-Stream 0.6 or later can"))
+        }
+        let scope = TaskScope()
+        var lines = List<Channel<Errand>>()
+        for _ in 0..<WORKERS {
+            let line = Channel<Errand>(capacity = 64)
+            lines.add(line)
+            scope.spawn { serve(nodes, line) }
+        }
+        return Ok(Streams(lines, scope, Ages()))
+    }
+
+    fun ask(id: String, todo: Todo): Result<List<String>, Refused> {
+        if not id.startsWith("dovy-") or id.byteCount > 64 {
+            return Err(Refused("\"$id\" is not the id of a transaction of Dovy-DB"))
+        }
+        let reply = Channel<Result<List<String>, Refused>>(capacity = 1)
+        let line = lines[murmur2(id.bytes()) % WORKERS]
+        if catchFailure({ line.send(Errand(todo, reply)) }).ok() == null {
+            return Err(Refused("the adapter is stopping", again = true))
+        }
+        return reply.receive() ?? Err(Refused("the adapter is stopping", again = true))
+    }
+
+    pub fun prepare(transaction: String, work: List<JsonValue>): Result<Unit, Refused> = ask(transaction, Todo.Prepare(transaction, work)).map({ _ -> Unit })
+
+    pub fun finish(transaction: String, commit: Bool): Result<Unit, Refused> = ask(transaction, Todo.Finish(transaction, commit)).map({ _ -> Unit })
+
+    pub fun waiting(): List<Waiting> {
+        let ids = ask("dovy-", Todo.Look).ok() ?? return []
+        return ages.of(ids)
+    }
+
+    pub fun close() {
+        for line in lines {
+            line.close()
+        }
+        scope.join()
+    }
+}
+
+fun serve(nodes: StreamNodes, line: Channel<Errand>) {
+    use client = StreamClient(nodes)
+    let done = Done()
+    var waits = List<Errand>()
+    while true {
+        if waits.isEmpty {
+            waits.add(line.receive() ?? return)
+        }
+        while waits.count < TOGETHER {
+            waits.add(line.tryReceive() ?? break)
+        }
+        // Two for the same transaction keep their order.
+        var ids = Set<String>()
+        var now = List<Errand>()
+        var next = List<Errand>()
+        for e in waits {
+            if ids.add(idOf(e.todo)) { now.add(e) } else { next.add(e) }
+        }
+        waits = next
+        prepareAll(client, done, now)
+        finishAll(client, done, now)
+        for e in now {
+            if e.todo is Todo.Look {
+                e.reply.send(waitingIn(client).mapErr({ later(it) }))
+            }
+        }
+    }
+}
+
+fun idOf(t: Todo): String = match t {
+    Todo.Prepare(id, _) | Todo.Finish(id, _) -> id
+    Todo.Look                                -> ""
+}
+
+// What a worker remembers.
+class Done {
+    // The transactions finished, and whether they were committed.
+    internal var finished = Map<String, Bool>()
+    // Where the messages of a transaction are held. One that is not here,
+    // as after a restart, is looked for in every partition.
+    internal var places = Map<String, List<(String, Int, Int)>>()
+
+    internal fun finish(id: String, commit: Bool) {
+        if finished.count >= REMEMBERED {
+            finished = Map()
+        }
+        finished[id] = commit
+    }
+}
+
+// A transaction that is being prepared: what is not held yet, and where the
+// rest is.
+class Preparing(internal let errand: Errand, internal let id: String, internal var left: Map<Part, List<PlacedRecord>>) {
+    internal var places = List<(String, Int, Int)>()
+    // What went wrong last, and whether that will stay so.
+    internal var why = "the stream nodes do not answer"
+    internal var final = false
+
+    internal get isOpen: Bool = not left.isEmpty and not final
+}
+
+fun prepareAll(client: StreamClient, done: Done, now: List<Errand>) {
+    var going = List<Preparing>()
+    for e in now {
+        match e.todo {
+            Todo.Prepare(id, work) -> match done.finished[id] {
+                true  -> e.reply.send(Ok([]))
+                false -> e.reply.send(Err(Refused("the part was aborted")))
+                null  -> match planned(client, id, work) {
+                    Ok(left) -> going.add(Preparing(e, id, left))
+                    Err(no)  -> e.reply.send(Err(no))
+                }
+            }
+            else                   -> {}
+        }
+    }
+    if going.isEmpty {
+        return
+    }
+    let until = __monotonicNanos() + PREPARE_IN.nanos
+    hold(client, going)
+    // What one of them did wrong is not the fault of the others: those of
+    // one partition are tried by themselves, in turns.
+    var open = going.filter({ it.isOpen })
+    while not open.isEmpty and __monotonicNanos() < until {
+        open = inTurns(client, open, until)
+        if not open.isEmpty {
+            sleep(5ms)
+            hold(client, open)
+            open = open.filter({ it.isOpen })
+        }
+    }
+    for g in going {
+        // What is held of it already is dropped by the abort that follows.
+        g.errand.reply.send(if g.left.isEmpty {
+            done.places[g.id] = g.places
+            Ok([])
+        } else {
+            Err(Refused(g.why, again = not g.final))
+        })
+    }
+}
+
+// Try each of `open` once, never two for one partition in the same request.
+// A partition that is not there now is left alone until the next round, and
+// the ones that failed are the last then. Gives those still to do.
+fun inTurns(client: StreamClient, open: List<Preparing>, until: Int): List<Preparing> {
+    var waits = open
+    var failed = List<Preparing>()
+    var skipped = List<Preparing>()
+    var broken = Set<Part>()
+    while not waits.isEmpty and __monotonicNanos() < until {
+        var taken = Set<Part>()
+        var now = List<Preparing>()
+        var next = List<Preparing>()
+        for g in waits {
+            let parts = g.left.keys
+            if parts.any({ broken.contains(it) }) {
+                skipped.add(g)
+            } else if parts.any({ taken.contains(it) }) {
+                next.add(g)
+            } else {
+                now.add(g)
+                for p in parts {
+                    taken.add(p)
+                }
+            }
+        }
+        waits = next
+        for part in hold(client, now, alone = true) {
+            broken.add(part)
+        }
+        failed.addAll(now.filter({ it.isOpen }))
+    }
+    waits.addAll(skipped)
+    waits.addAll(failed)
+    return waits
+}
+
+// Have the nodes hold what is left of `going`; the partitions where that
+// failed and may work later. With `alone`, each partition is named by one
+// transaction only, so what is wrong there is its own.
+fun hold(client: StreamClient, going: List<Preparing>, alone: Bool = false): List<Part> {
+    var broken = List<Part>()
+    var of = List<(Preparing, Part)>()
+    var all = List<HoldAtEnd>()
+    for g in going {
+        for (part, records) in g.left {
+            of.add((g, part))
+            all.add(HoldAtEnd(g.id.bytes(), part.topic, part.partition, records))
+        }
+    }
+    for (i, one) in client.holdAtEnd(all).indexed() {
+        let (g, part) = of[i]
+        match one {
+            Ok(at) -> {
+                g.places.add((part.topic, part.partition, at))
+                g.left.remove(part)
+            }
+            Err(f) -> {
+                g.why = f.text
+                if alone and FINAL.contains(f.code) {
+                    g.final = true
+                } else {
+                    broken.add(part)
+                }
+            }
+        }
+    }
+    return broken
+}
+
+fun finishAll(client: StreamClient, done: Done, now: List<Errand>) {
+    // What is known to be held, and whose it is.
+    var all = List<HeldAt>()
+    var of = List<String>()
+    for e in now {
+        match e.todo {
+            Todo.Finish(id, commit) -> {
+                for (topic, partition, at) in done.places[id] ?? [] {
+                    all.add(HeldAt(id.bytes(), topic, partition, at, commit))
+                    of.add(id)
+                }
+            }
+            else                    -> {}
+        }
+    }
+    var missed = Set<String>()
+    if not all.isEmpty {
+        for (i, one) in client.releaseAt(all).indexed() {
+            if one.ok() == null {
+                missed.add(of[i])
+            }
+        }
+    }
+    for e in now {
+        match e.todo {
+            Todo.Finish(id, commit) -> {
+                let known = done.places.remove(id) != null and not missed.contains(id)
+                let r: Result<Unit, Refused> = if known { Ok(Unit) } else { finishIn(client, id, commit) }
+                if r.ok() != null {
+                    done.finish(id, commit)
+                }
+                e.reply.send(r.map({ _ -> [] }))
+            }
+            else                    -> {}
+        }
+    }
+}
+
+fun allParts(client: StreamClient): Result<List<Part>, StreamFault> {
+    var out = List<Part>()
+    for (topic, partitions) in client.topics()? {
+        for p in 0..<partitions {
+            out.add(Part(topic, p))
+        }
+    }
+    return Ok(out)
+}
+
+// The transactions with something held. A partition that does not answer is
+// asked again at the next call.
+fun waitingIn(client: StreamClient): Result<List<String>, StreamFault> {
+    let parts = allParts(client)?
+    var ids = Set<String>()
+    for state in client.heldIn(parts.map({ (it.topic, it.partition) })) {
+        for h in state.ok()?.held ?? [] {
+            let id = h.txn.decodeUtf8() ?? ""
+            if id.startsWith("dovy-") {
+                ids.add(id)
+            }
+        }
+    }
+    return Ok(ids.toList())
+}
+
+// The messages of `work`, by the partition they go to.
+fun planned(client: StreamClient, id: String, work: List<JsonValue>): Result<Map<Part, List<PlacedRecord>>, Refused> {
+    let name = id.bytes()
+    if work.isEmpty {
+        return Err(Refused("the work is {\"topic\": \"...\", \"key\": \"...\", \"value\": \"...\"}"))
+    }
+    var sizes = Map<String, Int>()
+    var left = Map<Part, List<PlacedRecord>>()
+    for one in work {
+        let topic = textIn(one, "topic") ?? return Err(Refused("the work names no topic"))
+        if sizes[topic] == null {
+            sizes[topic] = client.partitions(topic).mapErr({ later(it) })?
+        }
+        let count = sizes[topic] ?? 0
+        if count == 0 {
+            return Err(Refused("there is no topic $topic"))
+        }
+        let key = textIn(one, "key")?.bytes()
+        let asked = textIn(one, "partition")
+        let named: Int? = if asked == null { null } else { asked.toInt() ?? -1 }
+        // As Kafka's clients do it. Without a key, a transaction's messages
+        // stay together.
+        let partition = named ?? murmur2(key ?? name) % count
+        if partition < 0 or partition >= count {
+            return Err(Refused("topic $topic has the partitions 0 to ${count - 1}"))
+        }
+        var headers = List<(String, Bytes)>()
+        match one.get("headers") {
+            JsonValue.Object(all) -> {
+                for (k, v) in all {
+                    headers.add((k, written(v)))
+                }
+            }
+            else                  -> {}
+        }
+        let part = Part(topic, partition)
+        let given = one.get("value") ?? JsonValue.Null
+        let body: Bytes? = if given == JsonValue.Null { null } else { written(given) }
+        var mine = left[part] ?? []
+        mine.add(PlacedRecord(0, key, body, headers, __clockWallNanos() / 1000000))
+        left[part] = mine
+    }
+    return Ok(left)
+}
+
+// The nodes keep no list of what was finished. Every part that was ever
+// prepared is held until it is, so nothing held means that it is done.
+fun finishIn(client: StreamClient, id: String, commit: Bool): Result<Unit, Refused> {
+    let name = id.bytes()
+    let parts = allParts(client).mapErr({ later(it) })?
+    var orders = List<HeldAt>()
+    for (i, one) in client.heldIn(parts.map({ (it.topic, it.partition) })).indexed() {
+        let state = one.mapErr({ later(it) })?
+        for h in state.held.filter({ it.txn == name }) {
+            orders.add(HeldAt(name, parts[i].topic, parts[i].partition, h.first, commit))
+        }
+    }
+    for one in client.releaseAt(orders) {
+        one.mapErr({ later(it) })?
+    }
+    return Ok(Unit)
+}
+
+fun textIn(one: JsonValue, name: String): String? {
+    let v = one.get(name) ?? return null
+    return match v {
+        JsonValue.Str(s) -> s
+        JsonValue.Null   -> null
+        else             -> v.show()
+    }
+}
+
+// A text as it is, anything else as JSON.
+fun written(v: JsonValue): Bytes = match v {
+    JsonValue.Str(s) -> s.bytes()
+    else             -> v.show().bytes()
+}
+
+// The hash of a key in Kafka's Java client, without its sign: a key goes to
+// the partition it has there.
+internal fun murmur2(data: Bytes): Int {
+    let m = u32(0x5bd1e995)
+    var h = u32(0x9747b28c) ^ u32(data.count)
+    var i = 0
+    while i + 4 <= data.count {
+        var k = u32(data[i]) | (u32(data[i + 1]) << 8) | (u32(data[i + 2]) << 16) | (u32(data[i + 3]) << 24)
+        k = k.wrappingMul(m)
+        k = k ^ (k >> 24)
+        h = h.wrappingMul(m) ^ k.wrappingMul(m)
+        i += 4
+    }
+    let rest = data.count - i
+    if rest == 3 {
+        h = h ^ (u32(data[i + 2]) << 16)
+    }
+    if rest >= 2 {
+        h = h ^ (u32(data[i + 1]) << 8)
+    }
+    if rest >= 1 {
+        h = (h ^ u32(data[i])).wrappingMul(m)
+    }
+    h = (h ^ (h >> 13)).wrappingMul(m)
+    h = h ^ (h >> 15)
+    return Int(h) & 0x7fffffff
+}

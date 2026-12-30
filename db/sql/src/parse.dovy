@@ -7,6 +7,8 @@
 //          [with (storage = rows | columns, encrypted = true | false)]
 //   create index i on t (c)          drop table t      drop index i
 //   alter table t set storage = rows | columns
+//   create topic t [with (option = value, ...)]      drop topic t
+//   alter topic t set (option = value, ...)
 //   alter table t add [column] [if not exists] c type [constraints], ...
 //   insert into t [(c, ...)] values (e, ...), ...
 //   select [distinct] items from t [a] [[left] join u [b] on e]...
@@ -268,6 +270,14 @@ pub enum Statement {
     CreateTable(name: String, columns: List<Column>, storage: Storage, encrypted: Bool, meta: TableMeta, expiry: ExpiryRule?, spread: Int)
     CreateSequence(name: String, start: Int, step: Int)
     DropSequence(name: String)
+    // `create topic t with (partitions = 4, ...)`, `alter topic t set
+    // (...)`, `drop topic t` (topics.dovy).
+    CreateTopic(name: String, options: List<(String, String)>)
+    AlterTopic(name: String, options: List<(String, String)>)
+    DropTopic(name: String)
+    // `create participant p with (url = '...', secret = '...')`
+    CreateParticipant(name: String, options: List<(String, String)>)
+    DropParticipant(name: String)
     // `option` is `cascaded` or `local` for a view created `with check
     // option`, "" for one without.
     CreateView(name: String, query: Select, text: String, materialized: Bool, option: String)
@@ -331,7 +341,8 @@ pub enum Statement {
     // `set name = value`, `set transaction isolation level ...`, `set
     // session characteristics as transaction ...`, `reset name` (value
     // `default`): a run-time parameter of the session.
-    SetParameter(name: String, value: String)
+    // `local`: until the end of the transaction.
+    SetParameter(name: String, value: String, local: Bool)
     // `show name`: a run-time parameter's value.
     Show(name: String)
     // `create replication name to 'url' | local db into table [(key c,
@@ -721,6 +732,21 @@ internal fun statement(p: Parser): Result<Statement, SqlError> {
             p.expectSym(")")?
             return Ok(Statement.CreateIndex(if name == "" { "${table}_${column}_idx" } else { name }, table, column))
         }
+        if p.eatWord("topic") {
+            let name = p.name()?
+            var options = List<(String, String)>()
+            if p.eatWord("with") {
+                p.expectSym("(")?
+                options = replicationOptions(p)?
+            }
+            return Ok(Statement.CreateTopic(name, options))
+        }
+        if p.eatWord("participant") {
+            let name = p.name()?
+            p.expectWord("with")?
+            p.expectSym("(")?
+            return Ok(Statement.CreateParticipant(name, replicationOptions(p)?))
+        }
         if p.eatWord("sequence") {
             let name = p.name()?
             var start = 1
@@ -855,6 +881,12 @@ internal fun statement(p: Parser): Result<Statement, SqlError> {
         if p.eatWord("sequence") {
             return Ok(Statement.DropSequence(p.name()?))
         }
+        if p.eatWord("topic") {
+            return Ok(Statement.DropTopic(p.name()?))
+        }
+        if p.eatWord("participant") {
+            return Ok(Statement.DropParticipant(p.name()?))
+        }
         let materialized = p.eatWord("materialized")
         if materialized or p.isWord("view") {
             p.expectWord("view")?
@@ -965,7 +997,7 @@ internal fun statement(p: Parser): Result<Statement, SqlError> {
         if p.eatWord("transaction") {
             p.expectWord("isolation")?
             p.expectWord("level")?
-            return Ok(Statement.SetParameter("transaction_isolation", isolationName(isolationLevel(p)?)))
+            return Ok(Statement.SetParameter("transaction_isolation", isolationName(isolationLevel(p)?), false))
         }
         var local = false
         if p.eatWord("session") {
@@ -974,37 +1006,37 @@ internal fun statement(p: Parser): Result<Statement, SqlError> {
                 p.expectWord("transaction")?
                 p.expectWord("isolation")?
                 p.expectWord("level")?
-                return Ok(Statement.SetParameter("default_transaction_isolation", isolationName(isolationLevel(p)?)))
+                return Ok(Statement.SetParameter("default_transaction_isolation", isolationName(isolationLevel(p)?), false))
             }
             // `set session authorization`, which `set role` stands for.
             if p.eatWord("authorization") {
-                return Ok(Statement.SetParameter("session_authorization", parameterValue(p)))
+                return Ok(Statement.SetParameter("session_authorization", parameterValue(p), false))
             }
         } else {
             local = p.eatWord("local")
         }
         if p.eatWord("time") {
             p.expectWord("zone")?
-            return Ok(Statement.SetParameter("timezone", parameterValue(p)))
+            return Ok(Statement.SetParameter("timezone", parameterValue(p), false))
         }
         let name = parameterName(p)?
         if name == "role" and not p.isSym("=") and not p.isWord("to") {
-            return Ok(Statement.SetParameter(if local { "local role" } else { "role" }, parameterValue(p)))
+            return Ok(Statement.SetParameter(if local { "local role" } else { "role" }, parameterValue(p), false))
         }
         if not p.eatSym("=") {
             p.expectWord("to")?
         }
-        return Ok(Statement.SetParameter(name, parameterValue(p)))
+        return Ok(Statement.SetParameter(name, parameterValue(p), local))
     }
     if p.eatWord("reset") {
         if p.eatWord("all") {
-            return Ok(Statement.SetParameter("all", "default"))
+            return Ok(Statement.SetParameter("all", "default", false))
         }
         if p.eatWord("session") {
             p.expectWord("authorization")?
-            return Ok(Statement.SetParameter("session_authorization", "default"))
+            return Ok(Statement.SetParameter("session_authorization", "default", false))
         }
-        return Ok(Statement.SetParameter(parameterName(p)?, "default"))
+        return Ok(Statement.SetParameter(parameterName(p)?, "default", false))
     }
     if p.eatWord("show") {
         if p.eatWord("transaction") {
@@ -1016,7 +1048,7 @@ internal fun statement(p: Parser): Result<Statement, SqlError> {
             p.expectWord("zone")?
             return Ok(Statement.Show("timezone"))
         }
-        return Ok(Statement.Show(p.name()?))
+        return Ok(Statement.Show(parameterName(p)?))
     }
     if p.isWord("set") and (match p.peekAt(1) { Tok.Word(w) -> w == "constraints"
         else -> false }) {
@@ -1036,6 +1068,12 @@ internal fun statement(p: Parser): Result<Statement, SqlError> {
         return Ok(Statement.SetConstraints(names, deferred))
     }
     if p.eatWord("alter") {
+        if p.eatWord("topic") {
+            let name = p.name()?
+            p.expectWord("set")?
+            p.expectSym("(")?
+            return Ok(Statement.AlterTopic(name, replicationOptions(p)?))
+        }
         if p.eatWord("replication") {
             return alterReplication(p)
         }

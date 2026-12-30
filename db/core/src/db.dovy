@@ -204,6 +204,13 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
     // The commit being made asks for no sync of its own; it holds no row
     // locks (a step, or writes applied as they are).
     internal var lazily = false
+    // Names this opening of the database.
+    internal var boot = 0
+    // Where the messages of the transaction being committed go
+    // (`placeMessages`), when it says so.
+    internal var places = List<(Bytes, Int)>()
+    // The partitions steps may not send to now.
+    internal var gate = SendGate()
     internal var lockless = false
     // The last hidden commit that wrote a key of which only the newest
     // version is kept, and the last lockless one that wrote another key.
@@ -1324,7 +1331,9 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
     }
 
     internal fun write(txn: Txn): Result<Int, DbError> {
-        let written = txn.writes.entries
+        // Each message on its way gets its position here, where commits
+        // follow one another (topics.dovy).
+        let written = placeMessages(txn.writes.entries, { key -> nextPosition(key) }, places)?
         // Values under an encrypted object's prefix are sealed, with keys
         // this transaction made too.
         var pending = ObjectKeys()
@@ -1370,6 +1379,11 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
                 if q != null {
                     rung.add(q)
                 }
+                let t = topicOf(k)
+                if t != null {
+                    rung.add(t)
+                    rung.add(TOPIC_SPACE)
+                }
             }
         }
         let wall = __wallNanos()
@@ -1403,14 +1417,14 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         }
         var event: ChangeEvent? = null
         if feeds.count > 0 {
-            var writes = List<Change>()
+            var shown = List<Change>()
             for (k, s) in written {
                 if compareBytes(k, byKey) != 0 {
                     let v = s.value
-                    writes.add(Change(k, if v == null { null } else { withoutExpiry(v) }))
+                    shown.add(Change(k, if v == null { null } else { withoutExpiry(v) }))
                 }
             }
-            event = ChangeEvent(c.ts, c.wall, writes)
+            event = ChangeEvent(c.ts, c.wall, shown)
         }
         let made = Hidden(c.ts, lazily, rung, event, keys.any({ inCatalog(it) }), if rows == null { [] } else { changes })
         if hide {
@@ -1444,6 +1458,16 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
             }
         }
         return Ok(c.ts)
+    }
+
+    // The number under `key` as the last commit left it, null for none.
+    internal fun nextPosition(key: Bytes): Result<Int?, DbError> {
+        let raw = read(key, clock)? ?? return Ok(null)
+        let next = fixedAt(opened(key, raw)?, 0, 8)
+        let at = givenKey(key)
+        let given = read(at, clock)? ?? return Ok(next)
+        let end = givenBefore(opened(at, given)?, boot)
+        return Ok(if end > next { end } else { next })
     }
 
     internal fun takeWoken(): Set<String> {
