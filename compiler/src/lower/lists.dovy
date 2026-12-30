@@ -1560,6 +1560,36 @@ extend FnLower {
                 push(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.CopyBytes)), [Operand.Addr(dst), sptr, slen]))
             }
             assign(len, Rvalue.Bin(BinOp.Add, Num.Int(64, false), old, slen, s))
+        } else if name == "__appendQuoted" or name == "__appendInt" {
+            // A `"`, the bytes of the string before the first one a JSON
+            // string escapes, and a `"` when there is none; or the digits
+            // of a number. Both give how many bytes they added.
+            let s = l.noSite()
+            let num = Num.Int(64, false)
+            let quoted = name == "__appendQuoted"
+            var args: List<Operand> = []
+            var room = intOp(20, MTy.I64)
+            if quoted {
+                let str = params[0]
+                let sptr = strData(str)
+                let slen = Operand.Copy(str.field(l.program.ptrBytes, MTy.I64))
+                room = compute(MTy.I64, Rvalue.Bin(BinOp.Add, num, slen, intOp(2, MTy.I64), s))
+                args = [sptr, slen]
+            } else {
+                args = [Operand.Copy(params[0])]
+            }
+            reserveOp(slot, lt, room)
+            let block = ptrLocal(current)
+            let len = Place(true, block, LIST_LEN, MTy.I64)
+            let old = compute(MTy.I64, Rvalue.Use(Operand.Copy(len)))
+            let dst = elemPlace(Operand.Copy(localPlace(block, MTy.Ptr)), old, elem)
+            let added = temp(MTy.I64)
+            if dst != null {
+                args.insert(0, Operand.Addr(dst))
+                push(Stmt.Call(added, Callee.Runtime(runtimeSymbol(if quoted { RuntimeFn.QuoteBytes } else { RuntimeFn.IntBytes })), args))
+            }
+            assign(len, Rvalue.Bin(BinOp.Add, num, old, Operand.Copy(added), s))
+            result = at(added)
         } else if name == "__setSecond" {
             // The second component of a pair replaced where it is; the
             // first is neither read nor counted.

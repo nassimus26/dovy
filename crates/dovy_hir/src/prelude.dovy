@@ -357,6 +357,16 @@ pub value List<T>() : Growable<T>, Buildable<T> {
     pub mut fun __appendString(s: String): Unit = intrinsic()
     pub mut fun __appendStringPart(s: String, from: Int, until: Int): Unit = intrinsic()
 
+    /// On a `List<u8>`: a `"`, the bytes of `s` before the first one that a
+    /// JSON string escapes (`"`, `\` or below a space), and a `"` after
+    /// them when there is none. Gives how many bytes it added, which is
+    /// `s.byteCount + 2` when none is escaped.
+    pub mut fun __appendQuoted(s: String): Int = intrinsic()
+
+    /// On a `List<u8>`: the text of `n`, without making it a string. Gives
+    /// how many bytes it added.
+    pub mut fun __appendInt(n: Int): Int = intrinsic()
+
     /// Writes the lanes of `v` to the elements from `start` (27.5). Fails
     /// unless all of them exist.
     pub mut fun store<N: Int>(start: Int, v: Simd<T, N>): Unit = intrinsic()

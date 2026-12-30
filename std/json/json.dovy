@@ -2254,24 +2254,19 @@ fun memberStart(name: String): String {
 fun hexDigit(d: Int): u8 = u8(if d < 10 { 48 + d } else { 87 + d })
 
 fun quote(s: String, out: inout List<u8>) {
-    out.add(u8(34))
     // Most strings need no escape: they are written whole, in one copy.
     let n = s.byteCount
-    var k = 0
-    while k < n {
-        let b = s.__byte(k)
-        if b < 32 or b == 34 or b == 92 {
-            break
-        }
-        k += 1
+    let k = out.__appendQuoted(s) - 1
+    if k < n {
+        escapedFrom(s, k, &out)
     }
-    if k == n {
-        out.__appendString(s)
-        out.add(u8(34))
-        return
-    }
+}
+
+// The rest of a quoted string, from the byte `k` on, which needs an escape.
+fun escapedFrom(s: String, k: Int, out: inout List<u8>) {
+    let n = s.byteCount
     // The runs between escapes are written whole.
-    var run = 0
+    var run = k
     var i = k
     while i < n {
         let b = s.__byte(i)
@@ -2305,43 +2300,6 @@ fun quote(s: String, out: inout List<u8>) {
     out.add(u8(34))
 }
 
-// How many decimal digits `v`, which is not negative, has.
-fun digitCount(v: Int): Int {
-    var d = 1
-    var x = v
-    while x >= 10 {
-        x /= 10
-        d += 1
-    }
-    return d
-}
-
-// The last `count` decimal digits of `v`, which is not negative, with
-// zeros in front when it has fewer: written from the last digit back
-// into room made for them.
-fun writeDigits(v: Int, count: Int, out: inout List<u8>) {
-    let at = out.count
-    out.__addUnset(count, u8(48))
-    var x = v
-    var k = at + count - 1
-    while k >= at {
-        out.set(k, u8(48 + x % 10))
-        x /= 10
-        k -= 1
-    }
-}
-
-fun writeInt(n: Int, out: inout List<u8>) {
-    if n >= 0 {
-        writeDigits(n, digitCount(n), &out)
-    } else if n == -9223372036854775807 - 1 {
-        out.__appendString("$n")
-    } else {
-        out.add(u8(45))
-        writeDigits(-n, digitCount(-n), &out)
-    }
-}
-
 // `x` as `"$x"` writes it: the shortest decimal that reads back as `x`,
 // without exponent. A number that is `d / 10^j` for an integer `d` below
 // 2^50 is written from `d`: with the smallest such `j`, that decimal is
@@ -2370,24 +2328,23 @@ fun writeFloat(x: f64, out: inout List<u8>) {
                 out.add(u8(45))
             }
             let digits = Int(d)
-            let count = digitCount(digits)
             if j == 0 {
-                writeDigits(digits, count, &out)
-            } else if count <= j {
-                out.add(u8(48))
-                out.add(u8(46))
-                writeDigits(digits, j, &out)
-            } else {
-                var p = 1
-                var e = 0
-                while e < j {
-                    p *= 10
-                    e += 1
-                }
-                writeDigits(digits / p, count - j, &out)
-                out.add(u8(46))
-                writeDigits(digits % p, j, &out)
+                _ = out.__appendInt(digits)
+                return
             }
+            var p = 1
+            var e = 0
+            while e < j {
+                p *= 10
+                e += 1
+            }
+            _ = out.__appendInt(digits / p)
+            // The `j` digits after the point, with the zeros in front of
+            // them: those of a number with a 1 before them, which the
+            // point replaces.
+            let point = out.count
+            _ = out.__appendInt(p + digits % p)
+            out[point] = u8(46)
             return
         }
         scale *= 10.0
@@ -2400,7 +2357,9 @@ fun writeTree(v: JsonValue, out: inout List<u8>, pretty: Bool, depth: Int) {
     match v {
         JsonValue.Null -> out.__appendString("null")
         JsonValue.Bool(b) -> out.__appendString(if b { "true" } else { "false" })
-        JsonValue.Integer(n) -> writeInt(n, &out)
+        JsonValue.Integer(n) -> {
+            _ = out.__appendInt(n)
+        }
         JsonValue.Number(x) -> writeFloat(x, &out)
         JsonValue.Str(s) -> quote(s, &out)
         JsonValue.Array(items) -> {
@@ -2476,7 +2435,7 @@ fun write<T, F: Int>(x: T, out: inout List<u8>, pretty: Bool, depth: Int) {
         } else if T.name == "Bool" {
             out.__appendString(if x { "true" } else { "false" })
         } else if T.name == "Int" or T.name == "i64" or T.name == "i32" or T.name == "i16" or T.name == "i8" or T.name == "u32" or T.name == "u16" or T.name == "u8" {
-            writeInt(Int(x), &out)
+            _ = out.__appendInt(Int(x))
         } else {
             out.__appendString("$x")
         }

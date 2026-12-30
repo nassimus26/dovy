@@ -1918,6 +1918,23 @@ impl<'p> Machine<'p> {
                 }
                 None
             }
+            R::QuoteBytes => {
+                let n = arg(2)? as usize;
+                let from = if n > 0 { self.bytes(arg(1)?, n)?.to_vec() } else { Vec::new() };
+                let plain = from.iter().take_while(|b| **b >= b' ' && **b != b'"' && **b != b'\\').count();
+                let mut text = vec![b'"'];
+                text.extend_from_slice(&from[..plain]);
+                if plain == n {
+                    text.push(b'"');
+                }
+                self.bytes_mut(arg(0)?, text.len())?.copy_from_slice(&text);
+                Some(text.len() as u64)
+            }
+            R::IntBytes => {
+                let text = (arg(1)? as i64).to_string();
+                self.bytes_mut(arg(0)?, text.len())?.copy_from_slice(text.as_bytes());
+                Some(text.len() as u64)
+            }
             R::TurnBytes => {
                 let (n, by) = (arg(1)? as usize, arg(2)? as i64);
                 if n > 0 {
