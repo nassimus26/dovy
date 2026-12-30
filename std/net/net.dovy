@@ -260,8 +260,7 @@ pub shared class TcpStream(internal handle: Int, pub address: String) : Closeabl
     // closed its side.
     @Live
     pub fun read(max: Int = CHUNK): Result<Bytes, NetError> {
-        let data = call(READ, "$max")?
-        return Ok(data.bytes())
+        return Ok((__readRaw(max)?).bytes())
     }
 
     /// What `read` gives, before it is copied into `Bytes`: bytes, that need

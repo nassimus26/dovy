@@ -23,6 +23,8 @@ internal class Transport(internal tcp: TcpStream) {
     internal var broken = false
     internal var buffer: Bytes = Bytes.empty()
     internal var at = 0
+    // How much the next read asks for: little, until much comes.
+    var room = 8192
     // Where the message that `next` began ends in `buffer`.
     internal var end = 0
 
@@ -87,9 +89,11 @@ internal class Transport(internal tcp: TcpStream) {
                     Err(e) -> return Err(tlsError(e))
                 }
             } else {
-                match tcp.read(65536) {
+                match tcp.read(room) {
                     Ok(b)  -> {
                         got = b
+                        // Much now, much next: rows come in long runs.
+                        room = if b.count >= 8192 { 65536 } else { 8192 }
                     }
                     Err(e) -> return Err(netError(e))
                 }
@@ -237,7 +241,7 @@ internal fun sized(out: ByteBuffer, start: Int) {
 }
 
 internal fun cstr(out: ByteBuffer, text: String) {
-    out.addBytes(text.bytes())
+    out.addText(text)
     out.add(u8(0))
 }
 

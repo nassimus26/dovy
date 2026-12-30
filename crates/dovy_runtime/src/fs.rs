@@ -19,6 +19,8 @@
 //! it, separated by spaces. Text read from a file never ends inside a
 //! UTF-8 sequence: a read that would completes the sequence first.
 
+use core::sync::atomic::{AtomicBool, Ordering};
+
 use crate::{Str, fiber, sys};
 
 /// The operations, as the package numbers them.
@@ -98,6 +100,46 @@ const LOCK: i64 = 55;
 /// the seed of a generator made without one (`math.Random()`). Programs
 /// that do not import `crypto` get it without AWS-LC.
 const ENTROPY: i64 = 56;
+/// How many seeds are drawn at once: what the system gives in one call.
+const SEEDS: usize = 32;
+/// Seeds drawn and not given out yet, the last `.1` of the list.
+static mut DRAWN: ([u64; SEEDS], usize) = ([0; SEEDS], 0);
+/// Set while a thread changes `DRAWN`.
+static DRAWING: AtomicBool = AtomicBool::new(false);
+
+/// 64 bits of the system's secure source, for `ENTROPY`: each given out
+/// once. A server that makes a generator for each request asks the system
+/// once for many of them.
+fn seed() -> u64 {
+    let mut bytes = [0u8; SEEDS * 8];
+    if !DRAWING.swap(true, Ordering::Acquire) {
+        // SAFETY: only the thread that set `DRAWING` is here.
+        let word = unsafe {
+            let (seeds, left) = &mut *(&raw mut DRAWN);
+            if *left == 0 && sys::random_bytes(&mut bytes) {
+                for (seed, eight) in seeds.iter_mut().zip(bytes.as_chunks::<8>().0) {
+                    *seed = u64::from_le_bytes(*eight);
+                }
+                *left = SEEDS;
+            }
+            left.checked_sub(1).map(|at| {
+                *left = at;
+                core::mem::take(&mut seeds[at])
+            })
+        };
+        DRAWING.store(false, Ordering::Release);
+        if let Some(word) = word {
+            return word;
+        }
+    } else if sys::random_bytes(&mut bytes[..8]) {
+        // Another thread draws: its own call is as good.
+        return u64::from_le_bytes(bytes.as_chunks::<8>().0[0]);
+    }
+    // No secure source: the clock and where this call's frame sits.
+    let here = 0u8;
+    sys::now() ^ (&raw const here as u64).rotate_left(29)
+}
+
 /// A symbolic link at `a` to the path in `b` after its first byte, which is
 /// `d` when the link leads to a directory (Windows needs to be told).
 const SYMLINK: i64 = 32;
@@ -722,14 +764,7 @@ pub unsafe extern "C" fn dovy_rt_fs(out: *mut Str, op: i64, a: *const Str, b: *c
         // One call that never waits: on this fiber.
         imp::lock(&mut job);
     } else if op == ENTROPY {
-        let mut bytes = [0u8; 8];
-        let word = if sys::random_bytes(&mut bytes) {
-            u64::from_le_bytes(bytes)
-        } else {
-            // No secure source: the clock and where this call's frame sits.
-            let here = 0u8;
-            sys::now() ^ (&here as *const u8 as u64).rotate_left(29)
-        };
+        let word = seed();
         job.push_int((word >> 1) as i64);
     } else if op == HUGE_PAGES {
         let advised = huge_pages(a);

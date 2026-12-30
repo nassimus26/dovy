@@ -1688,7 +1688,25 @@ fun shares(text: String): Bool {
     while until < text.byteCount and (text.__byte(until) | 32) >= 97 and (text.__byte(until) | 32) <= 122 {
         until += 1
     }
-    return SHARED.contains(text.__slice(from, until).lower())
+    for word in SHARED {
+        if word.byteCount == until - from and spells(text, from, word) {
+            return true
+        }
+    }
+    return false
+}
+
+// Whether the letters of `text` from the byte `from` on are those of
+// `word`, in small letters or capitals; it has as many.
+fun spells(text: String, from: Int, word: String): Bool {
+    var i = 0
+    while i < word.byteCount {
+        if (text.__byte(from + i) | 32) != word.__byte(i) {
+            return false
+        }
+        i += 1
+    }
+    return true
 }
 
 fun allShare(statements: List<sql.Statement>): Bool {
