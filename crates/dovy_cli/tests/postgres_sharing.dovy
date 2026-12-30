@@ -1,4 +1,3 @@
-import sync.{Atomic}
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
@@ -7,6 +6,7 @@ import sync.{Atomic}
 // or loses its connection without a mark on the others.
 
 import postgres
+import sync.{Atomic}
 import postgres.{Config, Pool}
 import sql.{DbError, Rows, SqlValue, Statement}
 

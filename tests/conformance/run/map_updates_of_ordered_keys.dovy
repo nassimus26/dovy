@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // Counting and adding in maps whose keys are 0, 1, 2 and on, which need no
 // index, in maps that removed entries, and in maps that grow (chapter 27.4).
 fun count(m: inout Map<Int, Int>, key: Int, by: Int) {

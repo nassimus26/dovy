@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // `tasks[i].waiting = true`, on elements that are values, writes the field in
 // the list (chapter 27.4). What a program sees stays the same as if the
 // element had been taken out, changed and stored again.

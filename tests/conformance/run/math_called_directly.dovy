@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // The mathematical functions of `f64` and `f32` (14.4) give the same
 // digits in a loop, deep in calls and in a task.
 

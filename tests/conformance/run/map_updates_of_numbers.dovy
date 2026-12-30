@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // `m.update(key) { old -> ... }` whose function only computes with numbers
 // looks for the entry once: every result is the same as with a function
 // that may do anything (chapter 28.3).

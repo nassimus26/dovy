@@ -748,8 +748,8 @@ fun area(): Result&lt;f64&gt; = unsafe {
 <li>A foreign call runs on the carrier thread's own stack, not on the fiber's, whose pages would then stay with a fiber that only waits.<details class="more"><summary>Read more</summary>
 <p>On Linux and macOS it is the stack the system gave the thread: a carrier's own code parks for good once the thread has started, and <code>main</code> runs on a stack of the runtime's (<a href="09-errors.html">9.6</a>), so what is left of the thread's stack under those frames is free, and the C calls of every fiber the carrier runs go there.</p>
 <p>A C library that measures the depth of its calls against its thread's stack, as CPython 3.14 does, finds itself inside it, whichever fiber calls. The call site passes the arguments in slots, and a thunk of the C calling convention makes the call there.</p>
-<p>A C call made while another runs on that stack, as from a callback, runs where it is. On a thread Dovy did not start, a stack of 8 MiB is made for C at the first call.</p>
-<p>Status: on Windows, whose thread block records the stack's bounds, a C call still runs on the fiber's stack.</p>
+<p>The mathematical functions of <code>f64</code> and <code>f32</code> (<a href="14-numerics-and-ai.html">14.4</a>) are C's too, but need so little stack that they are called directly, on the fiber's. A C call made while another runs on that stack, as from a callback, runs where it is.</p>
+<p>On a thread Dovy did not start, a stack of 8 MiB is made for C at the first call. Status: on Windows, whose thread block records the stack's bounds, a C call still runs on the fiber's stack.</p>
 </details></li>
 <li>A fiber is pinned to its thread for the duration of the call.</li>
 <li>If the call runs long, the scheduler starts a replacement carrier thread so the remaining fibers keep their parallelism; when, and how many, is in <a href="11-concurrency.html#1111-blocking-the-thread">11.11</a>.</li>

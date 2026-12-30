@@ -20,7 +20,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 2.5 Classes *(Locked)* | run/map_key_by_identity.dovy |
 | 2.6 Enums | run/enum_backing.dovy, run/enum_payload_word_or_reference.dovy, run/recursive_enum.dovy, errors/enum_backing.dovy, errors/report_ranges.dovy |
 | 2.7 Tuples | run/method_type_arguments.dovy, run/nullable_function_called.dovy, run/tuples.dovy, errors/call_mistakes.dovy, errors/nullable_function.dovy, errors/report_ranges.dovy, errors/tuples.dovy |
-| 2.8 Arrays | run/arrays.dovy, errors/arrays.dovy |
+| 2.8 Arrays | run/array_read_in_place.dovy, run/arrays.dovy, run/values_given_stay.dovy, errors/arrays.dovy |
 | 2.9 Nullable types *(Locked)* | errors/type_condition_exits.dovy |
 | 2.10 Function types | none |
 | 2.11 `Unit` and `Never` | run/never_calls.dovy |
@@ -95,7 +95,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 10.1 Summary | none |
 | 10.2 Layout | none |
 | 10.3 Copies | run/field_assign_values.dovy |
-| 10.4 Optimized reference counting | run/chars_cursor.dovy, run/counting.dovy, run/element_kept.dovy, run/element_lent.dovy, run/loop_variable_lent.dovy, run/memory_freed_elsewhere.dovy, run/memory_freed_in_bursts.dovy, run/pool.dovy, run/return_moves.dovy, run/self_returning.dovy, run/short_texts.dovy, run/solo_counts.dovy, run/sort_strings.dovy |
+| 10.4 Optimized reference counting | run/chars_cursor.dovy, run/counting.dovy, run/element_kept.dovy, run/element_lent.dovy, run/elements_compared_in_place.dovy, run/loop_variable_lent.dovy, run/memory_freed_elsewhere.dovy, run/memory_freed_in_bursts.dovy, run/pool.dovy, run/return_moves.dovy, run/self_returning.dovy, run/short_texts.dovy, run/solo_counts.dovy, run/sort_strings.dovy |
 | 10.5 Cycles | run/c_structs.dovy, run/cycles_large_tree.dovy, run/http2_limits.dovy, run/weak_last_use.dovy, errors/c_structs.dovy |
 | 10.6 Lifetime of resources | none |
 | 10.7 Safety guarantees | run/memory_safety.dovy, errors/memory_safety.dovy |
@@ -143,7 +143,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 14.1 Goals | none |
 | 14.2 Operator overloading | run/matmul_operator.dovy |
 | 14.3 Indexing and slicing | none |
-| 14.4 Numeric types | run/bigint_number_theory.dovy, run/float_math.dovy, run/generic_pow.dovy, run/simd_sqrt.dovy, run/sqrt.dovy |
+| 14.4 Numeric types | run/bigint_number_theory.dovy, run/float_math.dovy, run/generic_pow.dovy, run/math_called_directly.dovy, run/simd_sqrt.dovy, run/sqrt.dovy |
 | 14.5 Fast loops | run/int_sum_blocks.dovy, run/list_in_place.dovy, run/simd_reinterpret.dovy |
 | 14.6 Using NumPy and PyTorch | none |
 | 14.7 Native tensors | run/ml_files.dovy, run/ml_loader.dovy, run/ml_mixed.dovy, run/tensor.dovy, run/tensor_npy.dovy, run/tensor_ragged.dovy |
@@ -285,7 +285,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 27.1 The rule | none |
 | 27.2 Targets | none |
 | 27.3 The release backend | run/int_sum_blocks.dovy |
-| 27.4 Checks that cost nothing in hot loops | run/bounded_counters.dovy, run/bytes_ends.dovy, run/bytes_in_loops.dovy, run/carried_elements.dovy, run/counted_while.dovy, run/fixed_lists.dovy, run/functions_that_lend.dovy, run/generic_for.dovy, run/index_helpers.dovy, run/known_values.dovy, run/least_of_three.dovy, run/list_add_moves.dovy, run/list_element_ranges.dovy, run/loop_index_proven.dovy, run/loops_by_multiples.dovy, run/loops_compiled_twice.dovy, run/map_update.dovy, run/match_kept.dovy, run/match_lets_go.dovy, run/results_of_two_words.dovy, run/rows_walked.dovy, run/simd_dot_loops.dovy, run/simd_loops_proved.dovy, run/small_loops.dovy, run/string_append.dovy, run/sum_blocks.dovy, run/swap_moves.dovy |
+| 27.4 Checks that cost nothing in hot loops | run/bounded_counters.dovy, run/bytes_ends.dovy, run/bytes_in_loops.dovy, run/carried_elements.dovy, run/counted_while.dovy, run/elements_changed_in_place.dovy, run/fixed_lists.dovy, run/functions_that_lend.dovy, run/generic_for.dovy, run/index_helpers.dovy, run/known_values.dovy, run/least_of_three.dovy, run/lent_then_kept.dovy, run/list_add_moves.dovy, run/list_element_ranges.dovy, run/loop_index_proven.dovy, run/loops_by_multiples.dovy, run/loops_compiled_twice.dovy, run/map_update.dovy, run/map_updates_of_ordered_keys.dovy, run/map_values_moved.dovy, run/match_kept.dovy, run/match_lets_go.dovy, run/results_of_two_words.dovy, run/rows_walked.dovy, run/simd_dot_loops.dovy, run/simd_loops_proved.dovy, run/small_loops.dovy, run/string_append.dovy, run/sum_blocks.dovy, run/swap_moves.dovy |
 | 27.5 SIMD: portable vectors, first class from the first release | run/edit_distance_recognised.dovy, run/extend_traits.dovy, run/simd.dovy, run/simd_auto.dovy, run/simd_bits.dovy, run/simd_choose.dovy, run/simd_compare.dovy, run/simd_convert_lossy.dovy, run/simd_dot_exact.dovy, run/simd_dot_loops.dovy, run/simd_dot_width.dovy, run/simd_fma.dovy, run/simd_gather.dovy, run/simd_gather_outside.dovy, run/simd_lanes.dovy, run/simd_live_lanes.dovy, run/simd_loops_proved.dovy, run/simd_scalar.dovy, run/simd_shuffle_outside.dovy, run/tensor_gemm.dovy, run/tensor_shared_parts.dovy, run/wavefront.dovy, errors/simd.dovy |
 | 27.6 Tensors | run/fused_kernels.dovy, errors/fused.dovy |
 | 27.7 GPU programming | run/gpu_devices.dovy, run/gpu_kernel_variants.dovy, run/gpu_kernels.dovy, run/gpu_math.dovy, run/gpu_ops.dovy, run/gpu_shared.dovy, run/gpu_tape.dovy, run/gpu_tensor.dovy, run/gpu_two_devices.dovy, errors/gpu_kernel_variants.dovy, errors/gpu_kernels.dovy, errors/gpu_ops.dovy |
@@ -386,4 +386,4 @@ with no program is a gap of the suite (chapter 25.10).
 | 7.2 Database schema versioning (24.6): 100% | none |
 | 7.3 Monitoring and profiling (20.6, 20.9, 20.10): 85% | run/compound_fields.dovy, run/float_math.dovy, run/generic_pow.dovy |
 
-198 of 379 sections named; 235 programs name no section.
+198 of 379 sections named; 227 programs name no section.

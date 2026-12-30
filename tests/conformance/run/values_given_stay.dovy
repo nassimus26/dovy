@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // A value given to a function is what it was at the call (2.8), whatever
 // the function or what it calls changes meanwhile.
 

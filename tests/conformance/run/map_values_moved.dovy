@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // Adding to a list, a set, a map or a text that a map holds moves the value
 // out of its entry and back, without a copy (chapter 27.4). What a program
 // sees stays the same: other holders keep theirs, and a failure leaves the

@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // An object that a function lends is counted when a list keeps it (chapter
 // 27.4).
 class Node(pub let id: Int, pub var name: String)

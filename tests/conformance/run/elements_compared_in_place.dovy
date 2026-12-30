@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // `xs[i] == null` and `names[i] == name` read the element where it is: no
 // count is taken, and what is compared stays with its list (chapter 10.4).
 

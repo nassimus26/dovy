@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // Reading an element of an `Array` (2.8) copies nothing else, and the array stays
 // a value: what is read is what was there, whatever changes afterwards.
 
