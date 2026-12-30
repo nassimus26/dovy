@@ -10,6 +10,20 @@
 use std::process::Command;
 
 const PROGRAM: &str = r#"
+// An object whose lock the tasks wait for.
+shared class Shelf {
+    var sum = 0
+
+    pub fun add(n: Int): Int {
+        for i in 0..<200000 {
+            sum = (sum * 31 + n + i) % 1000003
+        }
+        return sum
+    }
+}
+
+lazy let shelf = Shelf()
+
 @Foreign
 unsafe fun pthread_key_create(key: Ptr<u8>, destructor: Ptr<Unit>?): c.Int
 @Foreign
@@ -24,7 +38,7 @@ unsafe fun dovy_rt_stay_enter(): u8
 unsafe fun dovy_rt_stay_leave()
 
 // Opens a pool, works, and closes it: whether it was the last one open.
-fun nested(key: KEY, n: Int): Bool {
+fun nested(key: KEY, n: Int, waits: Bool): Bool {
     unsafe {
         STAY dovy_rt_stay_enter()
         let depth = pthread_getspecific(key) + 1
@@ -32,6 +46,10 @@ fun nested(key: KEY, n: Int): Bool {
         var x = n
         for i in 0..<3000000 {
             x = (x * 31 + i) % 1000003
+        }
+        if waits {
+            sleep(1ms)
+            x += shelf.add(n) % 2
         }
         let right = pthread_getspecific(key) == depth and x >= 0
         _ = pthread_setspecific(key, depth - 1)
@@ -50,7 +68,7 @@ fun main() {
         async {
             var wrong = 0
             for i in 0..<4 {
-                if not nested(key, n + i) {
+                if not nested(key, n + i, WAITS) {
                     wrong += 1
                 }
             }
@@ -65,11 +83,14 @@ fun main() {
 }
 "#;
 
-fn run(name: &str, stay: bool, release: bool) -> String {
+fn run(name: &str, stay: bool, waits: bool, release: bool) -> String {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join(format!("{name}.dovy"));
     let key = if cfg!(target_vendor = "apple") { "u64" } else { "u32" };
-    let source = PROGRAM.replace("KEY", key).replace("STAY", if stay { "_ =" } else { "//" });
+    let source = PROGRAM
+        .replace("KEY", key)
+        .replace("WAITS", if waits { "true" } else { "false" })
+        .replace("STAY", if stay { "_ =" } else { "//" });
     std::fs::write(&file, source.replace("_ = dovy_rt_stay_leave", "dovy_rt_stay_leave")).unwrap();
     let exe = dir.path().join(name);
     let mut build = Command::new(env!("CARGO_BIN_EXE_dovy"));
@@ -86,8 +107,11 @@ fn run(name: &str, stay: bool, release: bool) -> String {
 
 #[test]
 fn a_task_that_keeps_its_thread_leaves_it_as_it_was() {
-    assert_eq!(run("kept", true, false), "nested");
-    assert_eq!(run("kept", true, true), "nested");
+    assert_eq!(run("kept", true, false, false), "nested");
+    assert_eq!(run("kept", true, false, true), "nested");
+    // Also when they wait meanwhile, for a time and for a lock.
+    assert_eq!(run("waits", true, true, false), "nested");
+    assert_eq!(run("waits", true, true, true), "nested");
     // Without it the tasks cross, or this test shows nothing.
-    assert_eq!(run("free", false, false), "crossed");
+    assert_eq!(run("free", false, false, false), "crossed");
 }

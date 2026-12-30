@@ -5632,6 +5632,14 @@ review, and two of its findings were withdrawn). State:
       measured. What is left to gain in a rebuild is in `effects::held`,
       `lambdas::ends` and `lockorder::edges`, which still read all functions
       once.
+    - Autorelease pools of Objective-C nest per thread, so code that opens
+      one calls `dovy_rt_stay_enter` first (`Objc.pool` in `ui/metal`,
+      `push`/`pop` in `std/gpu/metal.dovy`): the task then neither changes
+      thread nor is preempted, and while it waits, for the lock of a shared
+      `Font` for example, its thread runs no other task (`Worker::stays` in
+      `fiber.rs`). Without it a program that draws from several tasks ends
+      with "Invalid or prematurely-freed autorelease pool". `main` can still
+      run on a thread where such a task waits. `stay.rs` shows it on Linux.
     - Direct3D 12 on a machine without a graphics card (WARP): its own shader
       compiler crashes when several devices draw at once, so the tests of
       `ui/d3d12` run there with `--jobs 1`.
