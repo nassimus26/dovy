@@ -18,7 +18,7 @@ import run
 MISSED = {
     "load, full engine": "a goal of 0.7: the compiler reads the prelude's declarations with every script; one checked before loads from the disk cache",
     "load, from the disk cache": "a script whose types read JSON is 120,000 words of code, each checked before it runs",
-    "maps, against Lua": "the keys 0, 1, 2 and on are an array in Lua, not a map",
+    "maps, against Lua": "the keys 0, 1, 2 and on are an array in Lua; a map without an index here, which takes about 3 times as long",
 }
 # The machines this runs on are shared: a miss is one by more than this.
 NOISE = 1.1

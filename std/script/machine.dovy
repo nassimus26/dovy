@@ -3615,14 +3615,28 @@ internal class Machine(
             return broken("reading $map")
         }
         let slots = own(map + 16)
-        if slots == 0 {
-            return -1
-        }
-        let n = whole(slots, 8)
+        let n = if slots == 0 { 0 } else { whole(slots, 8) }
         if n == 0 {
-            return -1
+            // Without an index: each key is its entry's position.
+            let pairs = own(map)
+            let count = if text == 1 or pairs == 0 { 0 } else { whole(pairs, size) }
+            return if key >= 0 and key < count { key } else { -1 }
         }
         return mapSlot(slots, n, own(map), key, text == 1, mapHash(key, text == 1), size) >> 32
+    }
+
+    // Whether a map's list of slots is empty: none, or one with no element.
+    @Inline
+    fun noSlots(slots: Int, end: Int): Bool {
+        if slots == 0 {
+            return true
+        }
+        if slots < IMAGE_AT or slots > end {
+            return false
+        }
+        unsafe {
+            return mem.offset(slots.wrappingAdd(16)).cast<Int>().read() == 0
+        }
     }
 
     // `mapFind` for a key of 8 bytes. What is not a map in good order goes
@@ -3636,8 +3650,19 @@ internal class Machine(
             let m = mem
             let its = m.offset(map).cast<Int>()
             let (pairs, slots) = (its.read(), its.offset(2).read())
-            if slots == 0 {
-                return -1
+            if noSlots(slots, end) {
+                // Without an index: each key is its entry's position.
+                if pairs == 0 {
+                    return -1
+                }
+                if pairs < IMAGE_AT or pairs > end {
+                    return mapFind(map, key, 0, size)
+                }
+                let count = m.offset(pairs.wrappingAdd(16)).cast<Int>().read()
+                if count < 0 or count > end or pairs > end.wrappingSub(count.wrappingMul(size)) {
+                    return mapFind(map, key, 0, size)
+                }
+                return if key >= 0 and key < count { key } else { -1 }
             }
             if pairs < IMAGE_AT or pairs > end or slots < IMAGE_AT or slots > end {
                 return mapFind(map, key, 0, size)
@@ -3689,6 +3714,30 @@ internal class Machine(
             let (pairs, holes, slots) = (its.read(), its.offset(1).read(), its.offset(2).read())
             if holes != 0 and (holes < IMAGE_AT or holes > end or m.offset(holes.wrappingAdd(16)).cast<Int>().read() != 0) {
                 return -2
+            }
+            if pairs >= IMAGE_AT and pairs <= end and noSlots(slots, end) {
+                // Without an index: the next key in the order 0, 1, 2 and
+                // on, or one of those there. The prelude does the others.
+                let list = m.offset(pairs).cast<Int>()
+                let count = list.offset(2).read()
+                if key < 0 or key > count or count > end or pairs > end.wrappingSub(count.wrappingAdd(1).wrappingMul(size)) or list.read() & ONLY != 1 {
+                    return -2
+                }
+                let to = list.offset(4).cast<u8>().offset(key.wrappingMul(size))
+                if key < count {
+                    if replace {
+                        to.offset(place).cast<Int>().write(v)
+                    }
+                    return 0
+                }
+                if count >= list.offset(3).read() {
+                    return -1
+                }
+                to.cast<Int>().write(key)
+                to.offset(place).cast<Int>().write(v)
+                list.offset(2).write(count.wrappingAdd(1))
+                its.offset(3).write(its.offset(3).read().wrappingAdd(1))
+                return 1
             }
             if pairs < IMAGE_AT or pairs > end or slots < IMAGE_AT or slots > end {
                 return -2

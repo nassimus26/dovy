@@ -36,7 +36,7 @@ PATH=$PWD/../../target/release:$PATH python3.13 targets.py
 | while | 3,000,000 | 174.3 ms | 268.9 ms | 1.5x | 12.5 ms | 0.1x | 0.5x |
 | calls | fib(30) | 110.7 ms | 1163.4 ms | 10.5x | 35.0 ms | 0.3x | 0.9 to 1.0x |
 | lists | 300,000 | 34.3 ms | 109.0 ms | 3.2x | 10.0 ms | 0.3x | 1.0x |
-| maps | 200,000 | 23.1 ms | 114.4 ms | 4.9x | 18.8 ms | 0.8x | 6x |
+| maps | 200,000 | 23.1 ms | 114.4 ms | 4.9x | 11.8 ms | 0.5x | 3.2x |
 
 With every call in the worker (`inProcess = false`), the full engine takes 3 to 21 times CPython's time, and 150 times on `maps`.
 
@@ -49,4 +49,4 @@ With every call in the worker (`inProcess = false`), the full engine takes 3 to 
 | A script's call into the host, over a direct call | 0.17 to 0.19 µs | 0.2 µs |
 | Size added to a program | 4.1 MB | 4 MB |
 
-What is left: the compiler reads the declarations of the prelude with every script it loads for the first time, which a prelude checked when Dovy is built will save; a map in Lua whose keys are 0, 1, 2 and on is an array. With other whole numbers as keys a map takes 1.2 to 1.3 times Lua's time.
+What is left: the compiler reads the declarations of the prelude with every script it loads for the first time, which a prelude checked when Dovy is built will save; a map in Lua whose keys are 0, 1, 2 and on is an array, and here a map without an index, which takes about 3 times as long. With other whole numbers as keys a map takes 1.2 to 1.3 times Lua's time.
