@@ -7,80 +7,77 @@
 // `last`, `floor`, `ceiling`, `lower`, `higher`, `pollFirst`, `pollLast`,
 // ranges, `rank` and access by position, each in O(log n).
 //
-// The tree is a balanced binary search tree (AVL) whose nodes live in
-// parallel lists, one entry a node, and count the nodes under them for
-// `rank` and positions. A removed node's place is filled with the last
-// node, so the lists never hold a removed key or value. `SortedTree`
-// is that tree with the order given to each operation, so that it holds
-// no function and can be a field of a `shared class` (28.4);
-// `SortedMap` is the tree with its order.
+// The entries are kept in leaves of up to a few hundred, each a list of
+// keys in order and a list of their values, and the leaves are in order
+// too, with the first key of each in a list of its own. A search is a
+// binary search of the first keys, then of one leaf; a change moves the
+// entries after it in one leaf, and a leaf that is full is cut in two. The
+// entries before a leaf are counted by a tree of sums (Fenwick's), for
+// `rank` and positions. No list holds a removed key or value.
+// `SortedTree` is those leaves with the order given to each operation, so
+// that it holds no function and can be a field of a `shared class`
+// (28.4); `SortedMap` is the leaves with their order.
 
-/// The tree of the sorted collections, with the order given to each
-/// operation that compares keys.
+// A place is a number: the leaf in the bits from PLACE on, and the entry
+// within it below them. The places are in key order, as the entries.
+const PLACE: Int = 14
+const WITHIN: Int = 16383
+
+/// The entries of the sorted collections, with the order given to each
+/// operation that compares keys. A place, as `find` gives it, names an
+/// entry until the next change.
 pub value SortedTree<K, V>(
-    ks: List<K> = [],
-    vs: List<V> = [],
-    lt: List<Int> = [],
-    rt: List<Int> = [],
-    ht: List<Int> = [],
-    sz: List<Int> = [],
-    root: Int = -1,
+    ks: List<List<K>> = [],
+    vs: List<List<V>> = [],
+    firsts: List<K> = [],
+    sums: List<Int> = [],
+    size: Int = 0,
 ) {
     /// The number of elements.
-    pub get count: Int = ks.count
+    pub get count: Int = size
 
     /// Whether there are no elements.
-    pub get isEmpty: Bool = ks.count == 0
+    pub get isEmpty: Bool = size == 0
 
     /// `map[key]`: the value for `key`, or null.
     pub fun get(order: (K, K) -> Int, key: K): V? {
-        let at = find(order, key)
-        return if at < 0 { null } else { vs[at] }
+        let at = seek(order, key)
+        return if at < 0 { null } else { vs[at >> PLACE][at & WITHIN] }
     }
 
     /// The value of `key`, or `default` when it has none.
     pub fun getOrDefault(order: (K, K) -> Int, key: K, default: V): V {
-        let at = find(order, key)
-        return if at < 0 { default } else { vs[at] }
+        let at = seek(order, key)
+        return if at < 0 { default } else { vs[at >> PLACE][at & WITHIN] }
     }
 
     /// Whether `key` has a value.
-    pub fun containsKey(order: (K, K) -> Int, key: K): Bool = find(order, key) >= 0
+    pub fun containsKey(order: (K, K) -> Int, key: K): Bool = seek(order, key) >= 0
 
     /// Puts `value` under `key` and returns the value it replaces, or null.
     pub mut fun put(order: (K, K) -> Int, key: K, value: V): V? {
-        let at = find(order, key)
+        let at = seekIn(ks, firsts, order, key)
         if at >= 0 {
-            let old = vs[at]
-            vs[at] = value
-            return old
+            return exchange(at, value)
         }
-        let r = insert(order, root, key, value)
-        root = r
+        insert(-1 - at, key, value)
         return null
     }
 
     /// Removes `key` and returns its value, or null.
     pub mut fun remove(order: (K, K) -> Int, key: K): V? {
-        let at = find(order, key)
-        if at < 0 {
-            return null
-        }
-        let value = vs[at]
-        removeNode(order, key, at)
-        return value
+        let gone = take(order, key) ?? return null
+        return gone.1
     }
 
     internal mut fun take(order: (K, K) -> Int, key: K): (K, V)? {
-        let at = find(order, key)
-        let gone = entryOf(at) ?? return null
-        removeNode(order, key, at)
-        return gone
+        let at = seekIn(ks, firsts, order, key)
+        return if at < 0 { null } else { removeAt(at) }
     }
 
     internal mut fun exchange(at: Int, value: V): V {
-        let old = vs[at]
-        vs[at] = value
+        let old = vs[at >> PLACE][at & WITHIN]
+        vs[at >> PLACE][at & WITHIN] = value
         return old
     }
 
@@ -91,11 +88,9 @@ pub value SortedTree<K, V>(
         let before = self
         ks = []
         vs = []
-        lt = []
-        rt = []
-        ht = []
-        sz = []
-        root = -1
+        firsts = []
+        sums = []
+        size = 0
     }
 
     /// The smallest key with its value, or null when empty.
@@ -135,511 +130,464 @@ pub value SortedTree<K, V>(
     pub fun higherKey(order: (K, K) -> Int, key: K): K? = keyOf(above(order, key, false))
 
     /// Removes the smallest entry and returns it, or null when empty.
-    pub mut fun pollFirst(order: (K, K) -> Int): (K, V)? {
-        let at = extreme(true)
-        let e = entryOf(at) ?? return null
-        removeNode(order, e.0, at)
-        return e
-    }
+    pub mut fun pollFirst(order: (K, K) -> Int): (K, V)? = if size == 0 { null } else { removeAt(0) }
 
     /// Removes the largest entry and returns it, or null when empty.
-    pub mut fun pollLast(order: (K, K) -> Int): (K, V)? {
-        let at = extreme(false)
-        let e = entryOf(at) ?? return null
-        removeNode(order, e.0, at)
-        return e
-    }
+    pub mut fun pollLast(order: (K, K) -> Int): (K, V)? = if size == 0 { null } else { removeAt(extreme(false)) }
 
     /// How many keys are smaller than `key`: its position, if it is there.
     pub fun rank(order: (K, K) -> Int, key: K): Int {
-        var n = root
-        var r = 0
-        while n >= 0 {
-            if order(key, ks[n]) <= 0 {
-                n = lt[n]
-            } else {
-                r += sizeOf(lt[n]) + 1
-                n = rt[n]
-            }
-        }
-        return r
+        let at = seek(order, key)
+        return positionOf(if at < 0 { -1 - at } else { at })
     }
 
     /// The entry at position `index` in key order. Fails when the index is
     /// out of range.
     pub fun entryAt(index: Int): (K, V) {
-        require(index >= 0 and index < ks.count, "index $index is out of range for a map of ${ks.count}")
-        let n = nodeAt(index)
-        return (ks[n], vs[n])
+        require(index >= 0 and index < size, "index $index is out of range for a map of $size")
+        let at = nodeAt(index)
+        return (keyAt(at), valueAt(at))
     }
 
     /// The entries with keys from `start` up to, not including, `end`.
-    pub fun range(order: (K, K) -> Int, start: K, end: K): SortedTree<K, V> {
-        var out: List<Int> = []
-        collect(order, root, start, true, end, true, &out)
-        return built(out)
-    }
+    pub fun range(order: (K, K) -> Int, start: K, end: K): SortedTree<K, V> = part(rank(order, start), rank(order, end))
 
     /// The entries with keys below `end`.
-    pub fun headMap(order: (K, K) -> Int, end: K): SortedTree<K, V> {
-        var out: List<Int> = []
-        collect(order, root, end, false, end, true, &out)
-        return built(out)
-    }
+    pub fun headMap(order: (K, K) -> Int, end: K): SortedTree<K, V> = part(0, rank(order, end))
 
     /// The entries with keys at or above `start`.
-    pub fun tailMap(order: (K, K) -> Int, start: K): SortedTree<K, V> {
-        var out: List<Int> = []
-        collect(order, root, start, true, start, false, &out)
-        return built(out)
-    }
+    pub fun tailMap(order: (K, K) -> Int, start: K): SortedTree<K, V> = part(rank(order, start), size)
 
     /// Removes the entries with keys from `start` up to, not including,
     /// `end`, and returns how many.
     pub mut fun removeRange(order: (K, K) -> Int, start: K, end: K): Int {
-        var out: List<Int> = []
-        collect(order, root, start, true, end, true, &out)
-        var keys: List<K> = []
-        for n in out {
-            keys.add(ks[n])
+        let doomed = keysIn(rank(order, start), rank(order, end))
+        for k in doomed {
+            _ = take(order, k)
         }
-        for k in keys {
-            removeNode(order, k, find(order, k))
-        }
-        return keys.count
+        return doomed.count
     }
 
     /// The keys in order.
-    pub get keys: List<K> {
-        var out: List<K> = []
-        out.reserve(ks.count)
-        for n in inOrder() {
-            out.add(ks[n])
-        }
-        return out
-    }
+    pub get keys: List<K> = keysIn(0, size)
 
     /// The values in the order of their keys.
-    pub get values: List<V> {
-        var out: List<V> = []
-        out.reserve(ks.count)
-        for n in inOrder() {
-            out.add(vs[n])
-        }
-        return out
-    }
+    pub get values: List<V> = valuesIn(0, size)
 
     /// The entries in key order.
-    pub get entries: List<(K, V)> {
-        var out: List<(K, V)> = []
-        out.reserve(ks.count)
-        for n in inOrder() {
-            out.add((ks[n], vs[n]))
-        }
-        return out
-    }
+    pub get entries: List<(K, V)> = entriesIn(0, size)
 
-    /// The position of `key` among the keys, or -1.
+    /// The place of `key`, or -1.
     pub fun find(order: (K, K) -> Int, key: K): Int {
-        var n = root
-        while n >= 0 {
-            let c = order(key, ks[n])
-            if c == 0 {
-                return n
-            }
-            n = if c < 0 { lt[n] } else { rt[n] }
-        }
-        return -1
+        let at = seek(order, key)
+        return if at < 0 { -1 } else { at }
     }
 
-    /// The key at position `n` in key order.
-    pub fun keyAt(n: Int): K = ks[n]
+    /// The key at place `n`.
+    pub fun keyAt(n: Int): K = ks[n >> PLACE][n & WITHIN]
 
-    /// The value at position `n` in key order.
-    pub fun valueAt(n: Int): V = vs[n]
+    /// The value at place `n`.
+    pub fun valueAt(n: Int): V = vs[n >> PLACE][n & WITHIN]
 
-    /// The nodes at positions `start..<end` in key order, in O(k + log n).
+    /// The places of positions `start..<end`, in key order.
     pub fun nodesIn(start: Int, end: Int): List<Int> {
         var out: List<Int> = []
         if start >= end {
             return out
         }
         out.reserve(end - start)
-        var stack: List<Int> = []
-        var n = root
-        var i = start
-        while n >= 0 {
-            let left = sizeOf(lt[n])
-            if i < left {
-                stack.add(n)
-                n = lt[n]
-            } else if i == left {
-                stack.add(n)
-                n = -1
-            } else {
-                i -= left + 1
-                n = rt[n]
+        let at = nodeAt(start)
+        var leaf = at >> PLACE
+        var j = at & WITHIN
+        while out.count < end - start and leaf < ks.count {
+            let n = ks[leaf].count
+            while j < n and out.count < end - start {
+                out.add(leaf << PLACE | j)
+                j += 1
             }
-        }
-        while out.count < end - start {
-            let top = stack.removeLast() ?? break
-            out.add(top)
-            var m = rt[top]
-            while m >= 0 {
-                stack.add(m)
-                m = lt[m]
-            }
+            leaf += 1
+            j = 0
         }
         return out
     }
 
-    /// The node holding the entry at position `index`.
-    pub fun nodeAt(index: Int): Int {
-        var n = root
-        var i = index
-        while true {
-            let left = sizeOf(lt[n])
-            if i < left {
-                n = lt[n]
-            } else if i == left {
-                return n
-            } else {
-                i -= left + 1
-                n = rt[n]
-            }
+    // The keys at positions `start..<end`.
+    internal fun keysIn(start: Int, end: Int): List<K> {
+        var out: List<K> = []
+        if start >= end {
+            return out
         }
-    }
-
-    /// The nodes in key order.
-    pub fun inOrder(): List<Int> {
-        var out: List<Int> = []
-        out.reserve(ks.count)
-        var stack: List<Int> = []
-        var n = root
-        while n >= 0 or stack.count > 0 {
-            while n >= 0 {
-                stack.add(n)
-                n = lt[n]
-            }
-            let top = stack.removeLast() ?? break
-            out.add(top)
-            n = rt[top]
+        out.reserve(end - start)
+        let at = nodeAt(start)
+        var leaf = at >> PLACE
+        var j = at & WITHIN
+        while out.count < end - start and leaf < ks.count {
+            let part = ks[leaf]
+            let n = least(part.count - j, end - start - out.count)
+            addPart(part, j, n, &out)
+            leaf += 1
+            j = 0
         }
         return out
     }
 
-    /// The node with the smallest key, or the largest; -1 when empty.
-    pub fun extreme(smallest: Bool): Int {
-        var n = root
-        if n < 0 {
-            return -1
+    // The values at positions `start..<end`.
+    internal fun valuesIn(start: Int, end: Int): List<V> {
+        var out: List<V> = []
+        if start >= end {
+            return out
         }
-        while true {
-            let next = if smallest { lt[n] } else { rt[n] }
-            if next < 0 {
-                return n
-            }
-            n = next
+        out.reserve(end - start)
+        let at = nodeAt(start)
+        var leaf = at >> PLACE
+        var j = at & WITHIN
+        while out.count < end - start and leaf < vs.count {
+            let part = vs[leaf]
+            let n = least(part.count - j, end - start - out.count)
+            addPart(part, j, n, &out)
+            leaf += 1
+            j = 0
         }
+        return out
     }
 
-    /// The node with the largest key below `key`, or at most `key` when
-    /// `inclusive`; -1 when none.
-    pub fun below(order: (K, K) -> Int, key: K, inclusive: Bool): Int {
-        var best = -1
-        var n = root
-        while n >= 0 {
-            let c = order(key, ks[n])
-            if c > 0 or (inclusive and c == 0) {
-                best = n
-                if c == 0 {
-                    return n
-                }
-                n = rt[n]
-            } else {
-                n = lt[n]
-            }
+    // The entries at positions `start..<end`.
+    internal fun entriesIn(start: Int, end: Int): List<(K, V)> {
+        var out: List<(K, V)> = []
+        if start >= end {
+            return out
         }
-        return best
+        out.reserve(end - start)
+        let at = nodeAt(start)
+        var leaf = at >> PLACE
+        var j = at & WITHIN
+        while out.count < end - start and leaf < ks.count {
+            let keys = ks[leaf]
+            let values = vs[leaf]
+            let n = j + least(keys.count - j, end - start - out.count)
+            for i in j..<n {
+                out.add((keys[i], values[i]))
+            }
+            leaf += 1
+            j = 0
+        }
+        return out
     }
 
-    /// The node with the smallest key above `key`, or at least `key` when
-    /// `inclusive`; -1 when none.
-    pub fun above(order: (K, K) -> Int, key: K, inclusive: Bool): Int {
-        var best = -1
-        var n = root
-        while n >= 0 {
-            let c = order(key, ks[n])
-            if c < 0 or (inclusive and c == 0) {
-                best = n
-                if c == 0 {
-                    return n
-                }
-                n = lt[n]
-            } else {
-                n = rt[n]
-            }
-        }
-        return best
-    }
-
-    fun entryOf(n: Int): (K, V)? = if n < 0 { null } else { (ks[n], vs[n]) }
-
-    fun keyOf(n: Int): K? = if n < 0 { null } else { ks[n] }
-
-    // The nodes under `n` in key order whose keys are at least `low` (when
-    // `hasLow`) and below `high` (when `hasHigh`), added to `out`.
-    fun collect(order: (K, K) -> Int, n: Int, low: K, hasLow: Bool, high: K, hasHigh: Bool, out: inout List<Int>) {
-        if n < 0 {
+    // Adds the `n` elements of `from` from `start` on to `out`.
+    fun addPart<T>(from: List<T>, start: Int, n: Int, out: inout List<T>) {
+        if start == 0 and n == from.count {
+            out.addAll(from)
             return
         }
-        let aboveLow = not hasLow or order(ks[n], low) >= 0
-        let belowHigh = not hasHigh or order(ks[n], high) < 0
-        if aboveLow {
-            collect(order, lt[n], low, hasLow, high, hasHigh, &out)
-        }
-        if aboveLow and belowHigh {
-            out.add(n)
-        }
-        if belowHigh {
-            collect(order, rt[n], low, hasLow, high, hasHigh, &out)
+        for i in start..<(start + n) {
+            out.add(from[i])
         }
     }
 
-    // A map of the same order holding the nodes `nodes`, given in key
-    // order, built balanced in O(k).
-    fun built(nodes: List<Int>): SortedTree<K, V> {
-        var m = SortedTree<K, V>()
-        m.ks.reserve(nodes.count)
-        for n in nodes {
-            m.ks.add(ks[n])
-            m.vs.add(vs[n])
-            m.lt.add(-1)
-            m.rt.add(-1)
-            m.ht.add(1)
-            m.sz.add(1)
+    fun least(a: Int, b: Int): Int = if a < b { a } else { b }
+
+    /// The place of the entry at position `index`.
+    pub fun nodeAt(index: Int): Int {
+        if index == 0 {
+            return 0
         }
-        let r = m.link(0, nodes.count)
-        m.root = r
-        return m
+        // The leaves whose entries all come before it, by halves.
+        var leaf = 0
+        var left = index
+        var step = 1
+        while step * 2 <= sums.count {
+            step *= 2
+        }
+        while step > 0 {
+            let next = leaf + step
+            if next <= sums.count {
+                let n = sums[next - 1]
+                if n <= left {
+                    left -= n
+                    leaf = next
+                }
+            }
+            step /= 2
+        }
+        return leaf << PLACE | left
     }
 
-    /// Links the nodes `start..<end`, which are in key order, into a
-    /// balanced tree and returns its root.
-    pub mut fun link(start: Int, end: Int): Int {
-        if start >= end {
+    /// The places in key order.
+    pub fun inOrder(): List<Int> = nodesIn(0, size)
+
+    /// The place of the smallest key, or of the largest; -1 when empty.
+    pub fun extreme(smallest: Bool): Int {
+        if size == 0 {
             return -1
         }
-        let mid = (start + end) / 2
-        let l = link(start, mid)
-        let r = link(mid + 1, end)
-        lt[mid] = l
-        rt[mid] = r
-        fix(mid)
-        return mid
-    }
-
-    fun heightOf(n: Int): Int = if n < 0 { 0 } else { ht[n] }
-
-    fun sizeOf(n: Int): Int = if n < 0 { 0 } else { sz[n] }
-
-    mut fun fix(n: Int) {
-        let hl = heightOf(lt[n])
-        let hr = heightOf(rt[n])
-        ht[n] = 1 + (if hl > hr { hl } else { hr })
-        sz[n] = 1 + sizeOf(lt[n]) + sizeOf(rt[n])
-    }
-
-    mut fun rotateRight(n: Int): Int {
-        let l = lt[n]
-        lt[n] = rt[l]
-        rt[l] = n
-        fix(n)
-        fix(l)
-        return l
-    }
-
-    mut fun rotateLeft(n: Int): Int {
-        let r = rt[n]
-        rt[n] = lt[r]
-        lt[r] = n
-        fix(n)
-        fix(r)
-        return r
-    }
-
-    mut fun balance(n: Int): Int {
-        fix(n)
-        let b = heightOf(lt[n]) - heightOf(rt[n])
-        if b > 1 {
-            if heightOf(lt[lt[n]]) < heightOf(rt[lt[n]]) {
-                let l = rotateLeft(lt[n])
-                lt[n] = l
-            }
-            return rotateRight(n)
+        if smallest {
+            return 0
         }
-        if b < -1 {
-            if heightOf(rt[rt[n]]) < heightOf(lt[rt[n]]) {
-                let r = rotateRight(rt[n])
-                rt[n] = r
-            }
-            return rotateLeft(n)
-        }
-        return n
+        let leaf = ks.count - 1
+        return leaf << PLACE | (ks[leaf].count - 1)
     }
 
-    // Adds a node for `key`, which is not in the tree under `n`, and
-    // returns the subtree's new root.
-    mut fun insert(order: (K, K) -> Int, n: Int, key: K, value: V): Int {
-        if n < 0 {
-            ks.add(key)
-            vs.add(value)
-            lt.add(-1)
-            rt.add(-1)
-            ht.add(1)
-            sz.add(1)
-            return ks.count - 1
+    /// The place of the largest key below `key`, or at most `key` when
+    /// `inclusive`; -1 when none.
+    pub fun below(order: (K, K) -> Int, key: K, inclusive: Bool): Int {
+        let at = seek(order, key)
+        if at >= 0 and inclusive {
+            return at
         }
-        if order(key, ks[n]) < 0 {
-            let l = insert(order, lt[n], key, value)
-            lt[n] = l
-        } else {
-            let r = insert(order, rt[n], key, value)
-            rt[n] = r
+        let next = if at < 0 { -1 - at } else { at }
+        if next & WITHIN > 0 {
+            return next - 1
         }
-        return balance(n)
+        let leaf = (next >> PLACE) - 1
+        return if leaf < 0 { -1 } else { leaf << PLACE | (ks[leaf].count - 1) }
     }
 
-    // Takes `gone`, the node of `key`, out of the tree, then
-    // moves the last node into its place in the lists.
-    //
-    // `order` is asked first, so that the tree is whole wherever it stops.
-    // What goes is held until the end: its `close()` may use this map.
-    mut fun removeNode(order: (K, K) -> Int, key: K, gone: Int) {
-        let rank = rankOf(order, key)
-        let last = ks.count - 1
-        var lastRank = if gone == last { 0 } else { rankOf(order, ks[last]) }
-        if lastRank > rank {
-            lastRank -= 1
+    /// The place of the smallest key above `key`, or at least `key` when
+    /// `inclusive`; -1 when none.
+    pub fun above(order: (K, K) -> Int, key: K, inclusive: Bool): Int {
+        let at = seek(order, key)
+        if at >= 0 and inclusive {
+            return at
         }
-        let goneKey = ks[gone]
-        let goneValue = vs[gone]
-        let r = detach(root, rank)
-        root = r
-        if gone != last {
-            ks[gone] = ks[last]
-            vs[gone] = vs[last]
-            lt[gone] = lt[last]
-            rt[gone] = rt[last]
-            ht[gone] = ht[last]
-            sz[gone] = sz[last]
-            if root == last {
-                root = gone
-            } else {
-                var p = root
-                while true {
-                    let before = sizeOf(lt[p])
-                    if lastRank < before {
-                        if lt[p] == last {
-                            lt[p] = gone
-                            break
-                        }
-                        p = lt[p]
-                    } else {
-                        lastRank -= before + 1
-                        if rt[p] == last {
-                            rt[p] = gone
-                            break
-                        }
-                        p = rt[p]
-                    }
-                }
+        let next = if at < 0 { -1 - at } else { at + 1 }
+        let leaf = next >> PLACE
+        if leaf >= ks.count {
+            return -1
+        }
+        if next & WITHIN < ks[leaf].count {
+            return next
+        }
+        return if leaf + 1 < ks.count { (leaf + 1) << PLACE } else { -1 }
+    }
+
+    fun entryOf(n: Int): (K, V)? = if n < 0 { null } else { (keyAt(n), valueAt(n)) }
+
+    fun keyOf(n: Int): K? = if n < 0 { null } else { keyAt(n) }
+
+    fun seek(order: (K, K) -> Int, key: K): Int = seekIn(ks, firsts, order, key)
+
+    // How many entries come before place `n`.
+    fun positionOf(n: Int): Int {
+        var leaf = n >> PLACE
+        var before = n & WITHIN
+        while leaf > 0 {
+            before += sums[leaf - 1]
+            leaf = leaf & (leaf - 1)
+        }
+        return before
+    }
+
+    // Counts `n` more entries in `leaf`.
+    mut fun counted(leaf: Int, n: Int) {
+        size += n
+        var i = leaf + 1
+        while i <= sums.count {
+            sums[i - 1] += n
+            i += i & -i
+        }
+    }
+
+    // Makes `sums`, which holds the number of entries of each leaf, the
+    // tree of their sums.
+    mut fun sumUp() {
+        let n = sums.count
+        for i in 1..<n {
+            let up = i + (i & -i)
+            if up <= n {
+                sums[up - 1] += sums[i - 1]
             }
         }
-        ks.removeLast()
-        vs.removeLast()
-        lt.removeLast()
-        rt.removeLast()
-        ht.removeLast()
-        sz.removeLast()
     }
 
-    // The number of keys before `key`, which is in the tree.
-    fun rankOf(order: (K, K) -> Int, key: K): Int {
-        var rank = 0
-        var n = root
-        while n >= 0 {
-            let c = order(key, ks[n])
-            if c < 0 {
-                n = lt[n]
-            } else {
-                rank += sizeOf(lt[n])
-                if c == 0 {
-                    return rank
-                }
-                rank += 1
-                n = rt[n]
+    // Makes `sums` the number of entries of each leaf again, so that a leaf
+    // can come or go.
+    mut fun takeApart() {
+        let n = sums.count
+        var i = n - 1
+        while i > 0 {
+            let up = i + (i & -i)
+            if up <= n {
+                sums[up - 1] -= sums[i - 1]
             }
+            i -= 1
         }
-        return rank
     }
 
-    // The subtree under `n` without its node number `rank`; its new root.
-    mut fun detach(n: Int, rank: Int): Int {
-        let before = sizeOf(lt[n])
-        if rank < before {
-            let l = detach(lt[n], rank)
-            lt[n] = l
-        } else if rank > before {
-            let r = detach(rt[n], rank - before - 1)
-            rt[n] = r
-        } else {
-            if lt[n] < 0 {
-                return rt[n]
-            }
-            if rt[n] < 0 {
-                return lt[n]
-            }
-            var m = rt[n]
-            while lt[m] >= 0 {
-                m = lt[m]
-            }
-            let r = detachMin(rt[n])
-            lt[m] = lt[n]
-            rt[m] = r
-            return balance(m)
+    // The most entries of a leaf: more where there are many leaves, since
+    // a new one moves those after it.
+    fun most(): Int = if ks.count < 4096 { 512 } else if ks.count < 65536 { 2048 } else { 8192 }
+
+    // Puts a new entry at place `at`, which `seek` gave.
+    mut fun insert(at: Int, key: K, value: V) {
+        if ks.count == 0 {
+            ks.add([key])
+            vs.add([value])
+            firsts.add(key)
+            sums.add(1)
+            size = 1
+            return
         }
-        return balance(n)
+        var leaf = at >> PLACE
+        var j = at & WITHIN
+        let n = ks[leaf].count
+        if n >= most() {
+            if j == n and leaf == ks.count - 1 {
+                // Keys that come in order fill their leaves.
+                ks.add([key])
+                vs.add([value])
+                firsts.add(key)
+                size += 1
+                takeApart()
+                sums.add(1)
+                sumUp()
+                return
+            }
+            let half = n / 2
+            let keys = ks[leaf]
+            let values = vs[leaf]
+            ks.insert(leaf + 1, keys.slice(half))
+            vs.insert(leaf + 1, values.slice(half))
+            firsts.insert(leaf + 1, keys[half])
+            ks[leaf] = keys.slice(0, half)
+            vs[leaf] = values.slice(0, half)
+            takeApart()
+            sums[leaf] = half
+            sums.insert(leaf + 1, n - half)
+            sumUp()
+            if j > half {
+                leaf += 1
+                j -= half
+            }
+        }
+        ks[leaf].insert(j, key)
+        vs[leaf].insert(j, value)
+        if j == 0 {
+            firsts[leaf] = key
+        }
+        counted(leaf, 1)
     }
 
-    mut fun detachMin(n: Int): Int {
-        if lt[n] < 0 {
-            return rt[n]
+    // Takes the entry at place `at` out and returns it, so that what goes
+    // is held until the end: its `close()` may use this map.
+    mut fun removeAt(at: Int): (K, V) {
+        let leaf = at >> PLACE
+        let j = at & WITHIN
+        let key = ks[leaf].removeAt(j)
+        let value = vs[leaf].removeAt(j)
+        let n = ks[leaf].count
+        if n == 0 {
+            _ = ks.removeAt(leaf)
+            _ = vs.removeAt(leaf)
+            _ = firsts.removeAt(leaf)
+            size -= 1
+            takeApart()
+            _ = sums.removeAt(leaf)
+            sumUp()
+            return (key, value)
         }
-        let l = detachMin(lt[n])
-        lt[n] = l
-        return balance(n)
+        if j == 0 {
+            firsts[leaf] = ks[leaf][0]
+        }
+        counted(leaf, -1)
+        if n < 64 and ks.count > 1 {
+            // A leaf of few entries joins the one beside it.
+            let to = if leaf > 0 { leaf - 1 } else { 0 }
+            if ks[to].count + ks[to + 1].count <= 256 {
+                let keys = ks.removeAt(to + 1)
+                let values = vs.removeAt(to + 1)
+                _ = firsts.removeAt(to + 1)
+                ks[to].addAll(keys)
+                vs[to].addAll(values)
+                takeApart()
+                let moved = sums.removeAt(to + 1)
+                sums[to] += moved
+                sumUp()
+            }
+        }
+        return (key, value)
+    }
+
+    // Removes the entry at position `index` and returns it.
+    internal mut fun takeAt(index: Int): (K, V) {
+        let at = nodeAt(index)
+        return removeAt(at)
+    }
+
+    // The entries at positions `start..<end`.
+    fun part(start: Int, end: Int): SortedTree<K, V> {
+        var out = SortedTree<K, V>()
+        var at = start
+        while at < end {
+            let n = least(end - at, 512)
+            let keys = keysIn(at, at + n)
+            out.firsts.add(keys[0])
+            out.ks.add(keys)
+            out.vs.add(valuesIn(at, at + n))
+            out.sums.add(n)
+            at += n
+        }
+        out.size = if end > start { end - start } else { 0 }
+        out.sumUp()
+        return out
     }
 
     /// `[a: 1, b: 2]` in key order; `[:]` when empty.
     pub fun show(): String {
-        if ks.count == 0 {
+        if size == 0 {
             return "[:]"
         }
         let out = StringBuilder()
         out.append("[")
         var first = true
-        for n in inOrder() {
+        for (k, v) in entries {
             if not first {
                 out.append(", ")
             }
             first = false
-            out.append("${ks[n]}: ${vs[n]}")
+            out.append("$k: $v")
         }
         out.append("]")
         return out.build()
     }
 }
+
+// The place of `key`; when it is not there, -1 less the place it would
+// have, which may be the one after the last entry of a leaf.
+fun seekIn<K>(ks: List<List<K>>, firsts: List<K>, order: (K, K) -> Int, key: K): Int {
+    // The last leaf that starts at or before `key`, or the first one.
+    var leaf = 0
+    var end = firsts.count
+    while end - leaf > 1 {
+        let mid = (leaf + end) >> 1
+        if order(key, firsts[mid]) < 0 {
+            end = mid
+        } else {
+            leaf = mid
+        }
+    }
+    if leaf >= ks.count {
+        return -1
+    }
+    var low = 0
+    var high = ks[leaf].count
+    while low < high {
+        let mid = (low + high) >> 1
+        let c = order(key, ks[leaf][mid])
+        if c == 0 {
+            return leaf << PLACE | mid
+        }
+        if c < 0 {
+            high = mid
+        } else {
+            low = mid + 1
+        }
+    }
+    return -1 - (leaf << PLACE | low)
+}
+
+// The order of a map made without one is that of its keys.
+fun orderOf<K>(order: ((K, K) -> Int)?): (K, K) -> Int = order ?? { a, b -> __compare(a, b) }
 
 /// One end of a view of a sorted map: its key, and whether the key is in
 /// the view.
@@ -707,12 +655,19 @@ pub value SortedMap<K, V>(
     /// Puts `value` under `key` and returns the value it replaces, or null.
     /// Fails for a key outside a view's bounds.
     pub mut fun put(key: K, value: V): V? {
-        require(within(key), "the key $key is outside the bounds of this view")
-        return tree.put(compare(), key, value)
+        if low != null or high != null {
+            require(within(key), "the key $key is outside the bounds of this view")
+        }
+        return tree.put(orderOf(order), key, value)
     }
 
     /// Removes `key` and returns its value, or null.
-    pub mut fun remove(key: K): V? = if within(key) { tree.remove(compare(), key) } else { null }
+    pub mut fun remove(key: K): V? {
+        if (low != null or high != null) and not within(key) {
+            return null
+        }
+        return tree.remove(orderOf(order), key)
+    }
 
     // Where `key` is, until the next change of the map, or -1.
     internal fun indexOf(key: K): Int = if within(key) { tree.find(compare(), key) } else { -1 }
@@ -777,16 +732,22 @@ pub value SortedMap<K, V>(
 
     /// Removes the first entry and returns it, or null when empty.
     pub mut fun pollFirst(): (K, V)? {
-        let e = first ?? return null
-        tree.remove(compare(), e.0)
-        return e
+        let n = count
+        if n == 0 {
+            return null
+        }
+        let at = treeIndex(0)
+        return tree.takeAt(at)
     }
 
     /// Removes the last entry and returns it, or null when empty.
     pub mut fun pollLast(): (K, V)? {
-        let e = last ?? return null
-        tree.remove(compare(), e.0)
-        return e
+        let n = count
+        if n == 0 {
+            return null
+        }
+        let at = treeIndex(n - 1)
+        return tree.takeAt(at)
     }
 
     /// How many keys come before `key`: its position, if it is there.
@@ -849,20 +810,14 @@ pub value SortedMap<K, V>(
 
     /// The values in the order of their keys.
     pub get values: List<V> {
-        var out: List<V> = []
-        for n in nodes() {
-            out.add(tree.valueAt(n))
-        }
-        return out
+        let vs = tree.valuesIn(startIndex(), endIndex())
+        return if reversed { vs.reversed() } else { vs }
     }
 
     /// The entries in key order.
     pub get entries: List<(K, V)> {
-        var out: List<(K, V)> = []
-        for n in nodes() {
-            out.add((tree.keyAt(n), tree.valueAt(n)))
-        }
-        return out
+        let es = tree.entriesIn(startIndex(), endIndex())
+        return if reversed { es.reversed() } else { es }
     }
 
     /// `for (k, v) in map` goes over the entries in key order.
@@ -903,7 +858,7 @@ pub value SortedMap<K, V>(
         return o(a, b)
     }
 
-    fun compare(): (K, K) -> Int = order ?? { a, b -> __compare(a, b) }
+    fun compare(): (K, K) -> Int = orderOf(order)
 
     fun bounded(): Bool = low != null or high != null
 
@@ -991,23 +946,10 @@ pub value SortedMap<K, V>(
         return if (c > 0) == lower { x } else { y }
     }
 
-    // The nodes in bounds, in the map's direction.
-    fun nodes(): List<Int> {
-        let s = startIndex()
-        let e = endIndex()
-        let ns = tree.nodesIn(s, e)
-        if reversed {
-            return ns.reversed()
-        }
-        return ns
-    }
-
+    // The keys in bounds, in the map's direction.
     fun keyList(): List<K> {
-        var out: List<K> = []
-        for n in nodes() {
-            out.add(tree.keyAt(n))
-        }
-        return out
+        let ks = tree.keysIn(startIndex(), endIndex())
+        return if reversed { ks.reversed() } else { ks }
     }
 }
 

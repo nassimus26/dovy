@@ -1,0 +1,113 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The sorted collections under many random changes, also from small to
+// large and back: every reading is folded into one number a round, which
+// is that of a plain search tree.
+
+import collections.{SortedMap, SortedSet, SortedTree, SortedMultiSet, SortedMultiMap}
+import math.{Random}
+
+shared class Told {
+    var sum = 7
+
+    pub fun line(x: String) {
+        for b in x.bytes().toList() {
+            sum = (sum * 1000003 + Int(b)) & 0xFFFFFFFFFF
+        }
+    }
+
+    pub fun all(): Int = sum
+}
+
+fun say(told: Told, name: String, x: String) {
+    told.line("$name $x")
+}
+
+fun check(told: Told, name: String, m: SortedMap<Int, String>, r: Random, top: Int) {
+    say(told, name, m.show())
+    say(told, "keys", m.keys.show())
+    say(told, "values", m.values.show())
+    told.line("${m.count} ${m.isEmpty} ${m.firstKey ?? -1} ${m.lastKey ?? -1}")
+    for _ in 0..<8 {
+        let k = r.between(-2, top + 2)
+        told.line("$k ${m[k] ?? "-"} ${m.floorKey(k) ?? -9} ${m.ceilingKey(k) ?? -9} ${m.lowerKey(k) ?? -9} ${m.higherKey(k) ?? -9} ${m.rank(k)} ${m.containsKey(k)}")
+    }
+    if m.count > 0 {
+        let i = r.between(0, m.count)
+        told.line("$i ${m.entryAt(i)}")
+    }
+}
+
+fun main() {
+    let cmp = { a: Int, b: Int -> if a < b { -1 } else if a > b { 1 } else { 0 } }
+    for seed in 1..12 {
+        let told = Told()
+        let r = Random(seed)
+        let top = if seed % 3 == 0 { 40 } else if seed % 3 == 1 { 4000 } else { 100000 }
+        var m = SortedMap<Int, String>()
+        if seed % 4 == 1 {
+            m = SortedMap<Int, String>(order = { a, b -> b - a })
+        }
+        var old = m
+        var t = SortedTree<Int, Int>()
+        var bag = SortedMultiSet<Int>()
+        var many = SortedMultiMap<String, Int>()
+        for round in 0..<14 {
+            let grow = round % 5 != 3 and round % 5 != 4
+            for i in 0..<(if seed % 3 == 0 { 30 } else { 1500 }) {
+                let k = if round % 4 == 1 { (round * 1500 + i) % top } else { r.between(0, top) }
+                if grow or r.between(0, 9) == 0 {
+                    let was = m.put(k, "v$k-$round")
+                    if was != null and i % 50 == 0 {
+                        told.line("was $was")
+                    }
+                    _ = t.put(cmp, k, i)
+                    _ = bag.add(k % 700, 1 + k % 3)
+                    many.put("k${k % 900}", i)
+                } else if r.between(0, 5) == 0 {
+                    told.line("poll ${m.pollFirst()} ${m.pollLast()} ${t.pollFirst(cmp)} ${t.pollLast(cmp)} ${bag.pollLast()}")
+                } else {
+                    let gone = m.remove(k)
+                    let g2 = t.remove(cmp, k)
+                    _ = bag.remove(k % 700, 2)
+                    _ = many.removeAll("k${k % 900}")
+                    if i % 50 == 0 {
+                        told.line("gone ${gone ?? "-"} ${g2 ?? -1}")
+                    }
+                }
+            }
+            check(told, "m", m, r, top)
+            check(told, "old", old, r, top)
+            let a = r.between(0, top)
+            let b = r.between(0, top)
+            check(told, "range", m.range(a, b), r, top)
+            check(told, "head", m.headMap(a), r, top)
+            check(told, "tail", m.tailMap(b).descending(), r, top)
+            check(told, "down", m.descending().range(b, a), r, top)
+            var v = m.tailMap(a)
+            v.clear()
+            check(told, "cleared", v, r, top)
+            if round % 3 == 0 {
+                told.line("removed ${m.removeRange(a, a + top / 20)} ${t.removeRange(cmp, b, b + top / 10)}")
+            }
+            if round == 9 {
+                while m.count > 20 {
+                    _ = m.remove(m.entryAt(r.between(0, m.count)).0)
+                }
+                check(told, "few", m, r, top)
+            }
+            say(told, "t", t.show())
+            say(told, "tr", t.range(cmp, a, b).show() + t.headMap(cmp, a).show() + t.tailMap(cmp, b).show())
+            say(told, "te", "${t.entries} ${t.keys} ${t.values} ${t.first} ${t.last} ${t.floor(cmp, a)} ${t.ceiling(cmp, a)} ${t.lower(cmp, b)} ${t.higher(cmp, b)} ${t.rank(cmp, a)}")
+            say(told, "bag", "${bag.count} ${bag.distinctCount} ${bag.show()} ${bag.toList()}")
+            say(told, "many", "${many.count} ${many.keyCount} ${many.show()} ${many.range("k2", "k5").show()} ${many.floorKey("k33")}")
+            if round % 2 == 0 {
+                old = m
+            }
+        }
+        print("$seed: ${m.count} ${t.count} ${bag.count} ${many.count} ${told.all()}")
+    }
+    var s = SortedSet.of(["pear", "fig", "apple", "fig"])
+    print("$s ${s.contains("fig")} ${s.get(1)} ${s.headSet("fig")} ${s.descending()}")
+}
