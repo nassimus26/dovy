@@ -1,0 +1,124 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// cluster.consensus (29.9) with large entries: the shared log and the
+// messages between nodes write their data in parts, not joined first. A
+// log of small and large entries, some in one append, is read back whole;
+// a record cut short at the end is dropped, not the ones before it. A
+// batch of messages decodes to what was encoded, and payloads of every
+// size arrive between two nodes, in order.
+
+import cluster
+import cluster.{ClusterConfig}
+import cluster.consensus.*
+import fs
+
+fun data(size: Int, salt: Int): Bytes {
+    var out = List<u8>()
+    out.reserve(size)
+    for i in 0..<size {
+        out.add(u8((i * 31 + i / 251 + salt) % 256))
+    }
+    return Bytes.of(out)
+}
+
+fun same(a: List<Entry>, b: List<Entry>): Bool {
+    if a.count != b.count {
+        return false
+    }
+    for i in 0..<a.count {
+        if a[i].term != b[i].term or a[i].index != b[i].index or a[i].data != b[i].data {
+            return false
+        }
+    }
+    return true
+}
+
+fun waitFor(ready: () -> Bool): Bool {
+    for _ in 0..<800 {
+        if ready() {
+            return true
+        }
+        sleep(25ms)
+    }
+    return false
+}
+
+shared class Arrived {
+    var sizes = List<Int>()
+    var wrong = 0
+
+    pub fun add(b: Bytes) {
+        if b != data(b.count, sizes.count) {
+            wrong += 1
+        }
+        sizes.add(b.count)
+    }
+
+    pub get count: Int = sizes.count
+    pub get told: String = "$sizes, wrong $wrong"
+}
+
+fun main() {
+    let sizes = [10, 32767, 32768, 5, 100000, 100001, 0, 300000, 70000, 1]
+    var all = List<Entry>()
+    for (i, n) in sizes.indexed() {
+        all.add(Entry(1, i + 1, EntryKind.Command, data(n, i)))
+    }
+
+    let dir = "/tmp/dovy-raft-large-${__wallNanos()}"
+    var log = SharedLog.open(dir).ok() ?? fail("open")
+    var one = log.group(1, [1]).ok() ?? fail("group")
+    one.append(all.take(3))
+    for e in all.drop(3).take(3) {
+        one.append([e])
+    }
+    one.append(all.drop(6))
+    log.sync()
+    log.close()
+    log = SharedLog.open(dir).ok() ?? fail("reopen")
+    one = log.group(1).ok() ?? fail("regroup")
+    print("read back: ${same(one.entries(1, one.lastIndex() + 1), all)}")
+    // One more append, of which only a part reached the disk.
+    one.append([Entry(1, 11, EntryKind.Command, data(200000, 3))])
+    log.close()
+    let path = "$dir/shared.log"
+    let whole = fs.readBytes(path).ok() ?? fail("read")
+    for cut in [1, 100000, 199990, 200030] {
+        _ = fs.writeBytes(path, whole.slice(0, whole.count - cut))
+        log = SharedLog.open(dir).ok() ?? fail("open cut")
+        one = log.group(1).ok() ?? fail("group cut")
+        print("cut by $cut: ${same(one.entries(1, one.lastIndex() + 1), all)}")
+        log.close()
+    }
+    _ = fs.removeAll(dir)
+
+    let batch = Batch(1, 2, [
+        Envelope(7, 1, 2, Message.Append(3, 4, 2, all, 9, 12)),
+        Envelope(8, 1, 2, Message.Append(3, 4, 2, [], 9, 13)),
+        Envelope(9, 1, 2, Message.Append(3, 4, 2, [all[7]], 9, 14)),
+    ])
+    let sent = encodeBatch(batch)
+    let got = decodeBatch(sent) ?? fail("not decoded")
+    print("messages: ${got.envelopes.count}, the same again: ${encodeBatch(got) == sent}")
+
+    let a = cluster.join(ClusterConfig(name = "a")).ok() ?? fail("a")
+    let b = cluster.join(ClusterConfig(name = "b", seeds = ["127.0.0.1:${a.node.port}"])).ok() ?? fail("b")
+    let arrived = Arrived()
+    b.handle("take", { r ->
+        arrived.add(r.payload)
+        Ok(Bytes.empty())
+    })
+    print("two nodes: ${waitFor { a.nodes().count == 2 and b.nodes().count == 2 }}")
+    // Two of these go in parts; what follows a large one starts in the
+    // same read as its end.
+    for (i, n) in [3, 65535, 65536, 1, 2000000, 0, 131072, 131073, 40000, 5000000, 2].indexed() {
+        let whole = data(n, i)
+        let cut = n / 3
+        _ = a.postParts(b.node, "take", [whole.slice(0, cut), whole.slice(cut)])
+    }
+    _ = waitFor { arrived.count == 11 }
+    print("arrived: ${arrived.told}")
+    b.close()
+    a.close()
+}

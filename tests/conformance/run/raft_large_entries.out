@@ -1,0 +1,8 @@
+read back: true
+cut by 1: true
+cut by 100000: true
+cut by 199990: true
+cut by 200030: true
+messages: 3, the same again: true
+two nodes: true
+arrived: [3, 65535, 65536, 1, 2000000, 0, 131072, 131073, 40000, 5000000, 2], wrong 0
