@@ -345,7 +345,15 @@ fun main(args: List<String>): Result<Unit> {
     let tasks = TaskScope()
     let served = setUp(server, scramUsers, metricsAt, tasks)?
     print("dovy-stream node $nodeId listening on ${server.bootstrap}${if tls != null { " (TLS)" } else { "" }}, data in $dir")
-    _ = os.awaitShutdown()
+    while os.shutdownAsked() == null {
+        let why = server.failure
+        if why != null {
+            printError("node $nodeId ends, since its disk fails: $why")
+            stop(server, db, min(drainSecs, 5), served, tasks)
+            return Err(UsageError("the disk of $dir fails"))
+        }
+        sleep(200ms)
+    }
     stop(server, db, drainSecs, served, tasks)
     return Ok(())
 }

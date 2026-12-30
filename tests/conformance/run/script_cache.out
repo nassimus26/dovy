@@ -10,3 +10,6 @@ entries: 1
 -- a changed script is a new entry
 2
 entries: 2
+-- a file made from another script is not read
+[total]
+[total]

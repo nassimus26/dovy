@@ -59,5 +59,14 @@ fun main() {
     let c = second.compile("basket.dovy", source + "\nfun count(items: List<String>): Int = items.count\n").ok() ?? fail("loads")
     print(c.call("count", [ScriptValue.list([ScriptValue.text("a"), ScriptValue.text("b")])]).ok()?.show() ?? "failed")
     print("entries: ${entries(dir)}")
+
+    print("-- a file made from another script is not read")
+    let files = (fs.list(dir).ok() ?? []).filter { it.endsWith(".mir") }
+    for (to, from) in [(files[0], files[1]), (files[1], files[0])] {
+        let other = ScriptHost(api = api, engine = Engine.Full, diskCache = dir)
+        _ = fs.writeBytes(fs.join(dir, to), fs.readBytes(fs.join(dir, from)).ok() ?? fail("read")).ok() ?? fail("written")
+        let d = other.compile("basket.dovy", source).ok() ?? fail("loads")
+        print(d.functions)
+    }
     _ = fs.removeAll(dir)
 }

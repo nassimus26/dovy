@@ -1,0 +1,144 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Values of two kinds in one comparison: a quoted number, a number for a
+// text column, a truth value. A text is read as the kind it meets, as in
+// PostgreSQL, and never equals every row.
+
+import dovydb.*
+
+fun kinds(s: Session, table: String, more: String = "") {
+    ok(s, "create table $table (id bigint primary key, n int, f float, b boolean, t text, x int)$more")
+    ok(s, "insert into $table values (1, 1, 1.5, true, '1', 1), (2, 2, 2.5, false, '2', 2), (3, 3, 3.5, true, 'c', 3)")
+}
+
+fun checkKinds(s: Session, t: String) {
+    for (given, found) in [
+        ("n = '2'", ["2"]), ("'2' = n", ["2"]), ("n = ' 2 '", ["2"]), ("n <> '2'", ["1", "3"]),
+        ("n < '2'", ["1"]), ("n >= '2'", ["2", "3"]), ("n in ('1', '3')", ["1", "3"]),
+        ("n not in ('1', '3')", ["2"]), ("n between '2' and '3'", ["2", "3"]),
+        ("n = '2' or n = '3'", ["2", "3"]), ("not n = '2'", ["1", "3"]), ("n + 1 = '3'", ["2"]),
+        ("x = '2'", ["2"]), ("x > '1'", ["2", "3"]), ("x in ('2', '9')", ["2"]),
+        ("id = '2'", ["2"]), ("id > '1'", ["2", "3"]), ("id = 2.0", ["2"]), ("x = 2.0", ["2"]), ("x = 2.5", []),
+        ("f = '2.5'", ["2"]), ("f > '1.5'", ["2", "3"]), ("f in ('1.5')", ["1"]),
+        ("b = 'true'", ["1", "3"]), ("b = 'f'", ["2"]), ("b <> 'true'", ["2"]),
+        ("t = '2'", ["2"]), ("not (n between 3 and null)", ["1", "2"]), ("n between 1 and null", []), ("case when n = '2' then true else false end", ["2"])
+    ] {
+        assert q(s, "select id from $t where $given order by id") == found, given
+    }
+    assert q(s, "select n from $t group by n having count(*) = '1' and n = '2'") == ["2"]
+    // A text that is none, and kinds that never meet.
+    for given in ["n = 'abc'", "n <> 'abc'", "n in ('1', 'abc')", "n between '1' and 'abc'", "f = 'abc'", "b = 'abc'", "n = ''"] {
+        assert code(s, "select id from $t where $given") == "22P02", given
+        assert code(s, "delete from $t where $given") == "22P02", given
+        assert code(s, "update $t set x = 0 where $given") == "22P02", given
+    }
+    assert code(s, "select id from $t where n = true") == "42883"
+    assert code(s, "delete from $t where b = 1") == "42883"
+}
+
+fun checkChanges(s: Session, t: String) {
+    // Given as parameters of another kind than the column's.
+    assert q(s, "select id from $t where n = \$1", [Datum.S("2")]) == ["2"]
+    assert q(s, "select id from $t where x = \$1", [Datum.S("2")]) == ["2"]
+    assert q(s, "select id from $t where id = \$1", [Datum.S("2")]) == ["2"]
+    assert q(s, "select id from $t where t = \$1", [Datum.I(2)]) != ["1", "2", "3"]
+    assert s.execute("select id from $t where n = \$1", [Datum.S("abc")]).err()?.code == "22P02"
+    assert s.execute("delete from $t where n = \$1", [Datum.S("abc")]).err()?.code == "22P02"
+    assert q(s, "select count(*) from $t") == ["3"]
+
+    assert s.execute("update $t set x = 20 where n = '2'").ok()?.tag == "UPDATE 1"
+    assert q(s, "select x from $t order by id") == ["1", "20", "3"]
+    assert s.execute("update $t set x = 21 where x = '20'").ok()?.tag == "UPDATE 1"
+    assert s.execute("update $t set f = 9.5 where b = 'false'").ok()?.tag == "UPDATE 1"
+    assert s.execute("delete from $t where n = \$1", [Datum.S("3")]).ok()?.tag == "DELETE 1"
+    assert q(s, "select id, x from $t order by id") == ["1|1", "2|21"]
+    assert s.execute("delete from $t where n = '7'").ok()?.tag == "DELETE 0"
+    assert s.execute("delete from $t where n = '2'").ok()?.tag == "DELETE 1"
+    assert s.execute("delete from $t where id = '1'").ok()?.tag == "DELETE 1"
+    assert q(s, "select count(*) from $t") == ["0"]
+}
+
+test "a text compared with a number or a truth value is read as one" {
+    let db = open("kinds")
+    let s = Session(db)
+    kinds(s, "a")
+    checkKinds(s, "a")
+    ok(s, "create index a_x on a (x)")
+    ok(s, "create index a_n on a (n)")
+    checkKinds(s, "a")
+    checkChanges(s, "a")
+    db.close()
+}
+
+test "the same in a table kept by columns" {
+    let db = open("kinds_columns")
+    let s = Session(db)
+    kinds(s, "a", " with (storage = columns)")
+    checkKinds(s, "a")
+    checkChanges(s, "a")
+    db.close()
+}
+
+test "a truth value written as text is stored as PostgreSQL reads it" {
+    let db = open("kinds_truth")
+    let s = Session(db)
+    ok(s, "create table a (id bigint primary key, b boolean)")
+    ok(s, "insert into a values (1, 'yes'), (2, 'on'), (3, 'TRUE'), (4, ' t '), (5, 'no'), (6, 'off'), (7, 'F'), (8, null)")
+    assert q(s, "select id from a where b order by id") == ["1", "2", "3", "4"]
+    assert s.execute("update a set b = 'On' where b = 'no'").ok()?.tag == "UPDATE 3"
+    assert q(s, "select count(*) from a where b") == ["7"]
+    assert code(s, "insert into a values (9, 'abc')") == "22P02"
+    assert code(s, "update a set b = '2'") == "22P02"
+    db.close()
+}
+
+test "columns of two kinds in a join" {
+    let db = open("kinds_join")
+    let s = Session(db)
+    ok(s, "create table n (id bigint primary key, n int)")
+    ok(s, "create table t (id bigint primary key, t text)")
+    ok(s, "insert into n values (1, 10), (2, 20)")
+    ok(s, "insert into t values (1, '20'), (2, '30')")
+    assert q(s, "select n.id, t.id from n join t on n.n = t.t") == ["2|1"]
+    assert q(s, "select n.id, t.id from n join t on t.t = n.n") == ["2|1"]
+    assert q(s, "select n.id, t.id from n, t where n.n = t.t") == ["2|1"]
+    assert q(s, "select n.id, t.id from n left join t on n.n = t.t order by n.id") == ["1|null", "2|1"]
+    assert q(s, "select n.id from n where n.n in (10, '20') order by n.id") == ["1", "2"]
+    ok(s, "create index t_t on t (t)")
+    ok(s, "create index n_n on n (n)")
+    assert q(s, "select n.id, t.id from n join t on n.n = t.t") == ["2|1"]
+    ok(s, "insert into t values (3, 'none')")
+    assert code(s, "select n.id, t.id from n join t on n.n = t.t") == "22P02"
+    db.close()
+}
+
+test "not-a-number equals itself and no other number" {
+    let db = open("kinds_nan")
+    let s = Session(db)
+    let nan = Datum.F(0.0 / 0.0)
+    for (t, more) in [("a", ""), ("c", " with (storage = columns)")] {
+        kinds(s, t, more)
+        if t == "a" {
+            ok(s, "create index a_f on a (f)")
+        }
+        for c in ["n", "f", "id", "x"] {
+            assert q(s, "select id from $t where $c = \$1", [nan]) == [], c
+            assert q(s, "select id from $t where $c in (\$1)", [nan]) == [], c
+            assert q(s, "select id from $t where $c > \$1", [nan]) == [], c
+            assert q(s, "select id from $t where $c < \$1 order by id", [nan]) == ["1", "2", "3"], c
+            assert s.execute("delete from $t where $c = \$1", [nan]).ok()?.tag == "DELETE 0", c
+        }
+        assert s.execute("insert into $t values (4, 4, \$1, true, 'd', 4)", [nan]).ok()?.tag == "INSERT 0 1"
+        assert q(s, "select id from $t where f = \$1", [nan]) == ["4"]
+        assert q(s, "select id from $t where f = 1.5") == ["1"]
+        assert q(s, "select id from $t where f > 2 order by id") == ["2", "3", "4"]
+        assert q(s, "select id from $t where f < 3 order by id") == ["1", "2"]
+        assert q(s, "select id from $t order by f desc") == ["4", "3", "2", "1"]
+        assert q(s, "select count(*) from $t where f = 2.5") == ["1"]
+        assert s.execute("delete from $t where f = 1.5").ok()?.tag == "DELETE 1"
+        assert s.execute("delete from $t where f = \$1", [nan]).ok()?.tag == "DELETE 1"
+        assert q(s, "select id from $t order by id") == ["2", "3"]
+    }
+    db.close()
+}

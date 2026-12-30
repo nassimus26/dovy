@@ -214,24 +214,39 @@ internal fun compareValues(a: Datum, b: Datum): Int? {
     if a.isNull or b.isNull {
         return null
     }
-    match a {
-        Datum.I(x) -> match b {
-            Datum.F(y) -> {
-                let fx = f64(x)
-                return if fx < y { -1 } else if fx > y { 1 } else { 0 }
-            }
-            else -> {}
-        }
-        Datum.F(x) -> match b {
-            Datum.I(y) -> {
-                let fy = f64(y)
-                return if x < fy { -1 } else if x > fy { 1 } else { 0 }
-            }
-            else -> {}
-        }
-        else -> {}
-    }
     return compareDatums(a, b)
+}
+
+fun rankOf(d: Datum): Int = match d {
+    Datum.Null            -> 0
+    Datum.I(_)            -> 1
+    Datum.F(_)            -> 2
+    Datum.B(_)            -> 3
+    Datum.S(_) | Datum.P(_) -> 4
+}
+
+// The same for the operators of SQL, where a text is read as the number or
+// the truth value it is compared with (`id = '3'`), and an error when it is
+// none.
+internal fun compareTyped(a: Datum, b: Datum): Result<Int?, SqlError> {
+    let left = rankOf(a)
+    let right = rankOf(b)
+    if left == right or left == 0 or right == 0 or left <= 2 and right <= 2 {
+        return Ok(compareValues(a, b))
+    }
+    if left == 4 {
+        return Ok(compareDatums(castTo(a, rankName(right))?, b))
+    }
+    if right == 4 {
+        return Ok(compareDatums(a, castTo(b, rankName(left))?))
+    }
+    return Err(SqlError("operator does not exist: ${rankName(left)} = ${rankName(right)}", "42883"))
+}
+
+fun rankName(kind: Int): String = match kind {
+    1    -> "integer"
+    2    -> "float"
+    else -> "boolean"
 }
 
 internal fun text(d: Datum): String = match d {
@@ -413,7 +428,7 @@ internal fun eval(e: Expr, row: List<Datum>, scope: Scope, params: List<Datum>, 
                 var found = false
                 var sawNull = false
                 for i in 1..<v.count {
-                    let c = compareValues(v[0], v[i])
+                    let c = compareTyped(v[0], v[i])?
                     if c == null {
                         sawNull = true
                     } else if c == 0 {
@@ -426,9 +441,13 @@ internal fun eval(e: Expr, row: List<Datum>, scope: Scope, params: List<Datum>, 
                 return Ok(if sawNull { Datum.Null } else { Datum.B(op == "notin") })
             }
             if op == "between" {
-                let low = compareValues(v[0], v[1]) ?? return Ok(Datum.Null)
-                let high = compareValues(v[0], v[2]) ?? return Ok(Datum.Null)
-                return Ok(Datum.B(low >= 0 and high <= 0))
+                let low = compareTyped(v[0], v[1])?
+                let high = compareTyped(v[0], v[2])?
+                // Outside one bound is false whatever the other is.
+                if (low ?? 0) < 0 or (high ?? 0) > 0 {
+                    return Ok(Datum.B(false))
+                }
+                return Ok(if low == null or high == null { Datum.Null } else { Datum.B(true) })
             }
             if op == "like" {
                 if v[0].isNull or v[1].isNull {
@@ -448,7 +467,7 @@ internal fun eval(e: Expr, row: List<Datum>, scope: Scope, params: List<Datum>, 
                 return Ok(Datum.B(like(text(v[0]), text(v[1]), escape)))
             }
             if op == "=" or op == "<>" or op == "<" or op == "<=" or op == ">" or op == ">=" {
-                let c = compareValues(v[0], v[1]) ?? return Ok(Datum.Null)
+                let c = compareTyped(v[0], v[1])? ?? return Ok(Datum.Null)
                 return Ok(Datum.B(
                     if op == "=" { c == 0 } else if op == "<>" { c != 0 } else if op == "<" { c < 0 }
                     else if op == "<=" { c <= 0 } else if op == ">" { c > 0 } else { c >= 0 }
@@ -1187,6 +1206,9 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                 return Ok(ResultSet([n], [ColumnType.Text], [[Datum.S(v)]], "SHOW"))
             }
             Statement.Begin(requested) -> {
+                if failed {
+                    return Err(ABORTED)
+                }
                 if txn != null {
                     return Ok(ResultSet([], [], [], "BEGIN"))
                 }
@@ -1231,6 +1253,11 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                 return Ok(ResultSet([], [], [], "ROLLBACK"))
             }
             Statement.Savepoint(name) -> {
+                // A savepoint made here would keep what the statement that
+                // failed had written.
+                if failed {
+                    return Err(ABORTED)
+                }
                 let t = txn ?? return Err(SqlError("SAVEPOINT can only be used in transaction blocks", "25P01"))
                 savepoints.add((name, t.txnSavepoint()))
                 return Ok(ResultSet([], [], [], "SAVEPOINT"))
@@ -1248,9 +1275,13 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                     }
                     i -= 1
                 }
+                failed = txn != null
                 return Err(SqlError("savepoint \"$name\" does not exist", "3B001"))
             }
             Statement.Release(name) -> {
+                if failed {
+                    return Err(ABORTED)
+                }
                 var i = savepoints.count - 1
                 while i >= 0 {
                     if savepoints[i].0 == name {
@@ -1259,6 +1290,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                     }
                     i -= 1
                 }
+                failed = txn != null
                 return Err(SqlError("savepoint \"$name\" does not exist", "3B001"))
             }
             else -> {}
@@ -1266,7 +1298,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
         let open = txn
         if open != null {
             if failed {
-                return Err(SqlError("current transaction is aborted, commands ignored until end of transaction block", "25P02"))
+                return Err(ABORTED)
             }
             fresh = false
             let r = self.guarded({ inTxn(open, statement, params) })
@@ -1943,7 +1975,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
             ColumnType.Text -> Ok(Datum.S(text(v)))
             ColumnType.Boolean -> match v {
                 Datum.B(_) -> Ok(v)
-                Datum.S(s) -> Ok(Datum.B(s == "t" or s == "true" or s == "1"))
+                Datum.S(_) | Datum.P(_) -> castTo(v, "boolean")
                 else -> Err(SqlError("column \"${column.name}\" is of type boolean", "42804"))
             }
         }
@@ -2649,7 +2681,9 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
             var outIds = List<Int>()
             // A hash join on `left = right` column equality, else a nested
             // loop.
-            let keys = joinKeys(j.on, Scope(names), j.alias, rightColumns)
+            // Values of two kinds are compared one by one, as `=` does.
+            let on = joinKeys(j.on, Scope(names), j.alias, rightColumns)
+            let keys = if on != null and sameKinds(rows, on.0, rightRows, on.1) { on } else { null }
             // The right rows by a hash of their key, for the hash join.
             var byKey = Map<String, List<Int>>()
             if keys != null {
@@ -4207,6 +4241,27 @@ internal fun nulls(n: Int): List<Datum> {
     return out
 }
 
+const ABORTED = SqlError("current transaction is aborted, commands ignored until end of transaction block", "25P02")
+
+// Whether one column of `left` and one of `right` hold values of one kind.
+fun sameKinds(left: List<List<Datum>>, lc: Int, right: List<List<Datum>>, rc: Int): Bool {
+    var kind = 0
+    for (rows, c) in [(left, lc), (right, rc)] {
+        for r in rows {
+            let k = rankOf(r[c])
+            if k == 0 {
+                continue
+            }
+            let shown = if k == 2 { 1 } else { k }
+            if kind != 0 and kind != shown {
+                return false
+            }
+            kind = shown
+        }
+    }
+    return true
+}
+
 // A hash of a key that keys `sameKey` finds equal share: numbers by their
 // value as a float, so 1 and 1.0 land together.
 internal fun keyHash(key: List<Datum>): String {
@@ -4342,14 +4397,20 @@ internal fun equality(e: Expr, tbl: Table, alias: String, params: List<Datum>): 
             }
             let c = col ?? return null
             let v = value ?? return null
-            let typed = match tbl.columns[c].type {
-                ColumnType.Float -> match v {
-                    Datum.I(i) -> Datum.F(f64(i))
-                    else -> v
-                }
+            // Keys and indexes hold values of the column's own type.
+            let type = tbl.columns[c].type
+            let typed = match v {
+                Datum.I(i) -> if type == ColumnType.Float { Datum.F(f64(i)) } else { v }
+                Datum.F(f) -> if type == ColumnType.Integer and f == f.floor() and f.abs() < 9e15 { Datum.I(Int(f)) } else { v }
+                Datum.S(_) -> if type == ColumnType.Text { v } else { castTo(v, columnTypeName(type)).ok() ?? v }
                 else -> v
             }
-            return (c, typed)
+            // A zero of either sign equals both, and not-a-number has many forms.
+            let plain = match typed {
+                Datum.F(f) -> f != 0.0 and f == f
+                else -> true
+            }
+            return if sameType(type, typed) and plain { (c, typed) } else { null }
         }
         else -> return null
     }

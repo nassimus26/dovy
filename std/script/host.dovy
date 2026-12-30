@@ -412,12 +412,14 @@ pub value ScriptHost(
         inputs: List<String> = [],
     ): Result<Script, ScriptError> {
         let cfg = configFor(source)
-        let key = sourceKey(source, inputs, cfg) + "\u{0}" + "${engine}"
+        let key = sourceKey(name, source, inputs, cfg) + "\u{0}" + "${engine} $inProcess"
         let hash = sourceHash(source)
         if cache {
             let kept = store.get(key)
             if kept != null {
-                return Ok(kept.copy(name = name))
+                // Kept by any copy of this host: it calls this one's
+                // functions, under this one's limits.
+                return Ok(kept.copy(config = cfg))
             }
         }
         if engine is Full {
@@ -639,16 +641,16 @@ internal fun servedText(a: ScriptApi): String {
     return "versions $head and ${a.version}"
 }
 
-// The key a checked script is kept under: everything its check depends on,
-// the source included, so two sources never share a key.
-fun sourceKey(source: String, inputs: List<String>, cfg: HostConfig): String {
+// The key a checked script is kept under: everything its check and its
+// traces depend on, the source included, so two sources never share a key.
+fun sourceKey(name: String, source: String, inputs: List<String>, cfg: HostConfig): String {
     let sb = StringBuilder()
     sb.append(INTERPRETER_VERSION)
-    sb.append("\u{0}")
+    sb.append("\u{0}$name\u{0}")
     sb.append(inputs.join(","))
     sb.append("\u{0}")
-    for (n, a) in cfg.apis {
-        sb.append("$n:${a.version}:${a.functions.keys.join(",")};")
+    for (_, a) in cfg.apis {
+        sb.append(a.declarations())
     }
     sb.append(cfg.allow.packages.join(","))
     sb.append(if cfg.allow.clock { "c" } else { "n" })

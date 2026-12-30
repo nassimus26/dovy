@@ -1,0 +1,40 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A transaction whose statement failed takes nothing but its end or a
+// return to a savepoint made before.
+
+import dovydb.*
+
+test "a savepoint made after a failure keeps none of the failed statement" {
+    let db = open("savepoints_failed")
+    let s = Session(db)
+    ok(s, "create table a (id bigint primary key, n int check (n < 10))")
+    ok(s, "begin")
+    ok(s, "insert into a values (1, 1)")
+    assert code(s, "insert into a values (2, 2), (3, 30)") == "23514"
+    assert code(s, "savepoint p") == "25P02"
+    assert code(s, "release p") == "25P02"
+    assert code(s, "begin") == "25P02"
+    assert code(s, "rollback to p") == "3B001"
+    assert s.execute("commit").ok()?.tag == "ROLLBACK"
+    assert q(s, "select count(*) from a") == ["0"]
+    db.close()
+}
+
+test "a savepoint that does not exist fails the transaction" {
+    let db = open("savepoints_missing")
+    let s = Session(db)
+    ok(s, "create table a (id bigint primary key)")
+    ok(s, "begin")
+    ok(s, "savepoint p")
+    ok(s, "insert into a values (1)")
+    assert code(s, "rollback to other") == "3B001"
+    assert code(s, "insert into a values (2)") == "25P02"
+    ok(s, "rollback to p")
+    ok(s, "insert into a values (3)")
+    assert code(s, "release other") == "3B001"
+    assert s.execute("commit").ok()?.tag == "ROLLBACK"
+    assert q(s, "select count(*) from a") == ["0"]
+    db.close()
+}

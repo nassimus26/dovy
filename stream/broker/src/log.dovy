@@ -213,6 +213,7 @@ internal shared class Partition(internal db: Database, internal topic: String, i
     // its last snapshot.
     var sinceSnapshot = 0
     var sinceSnapshotBytes = 0
+    var refused: DbError? = null
 
     internal get logEnd: Int = next
     internal get logStart: Int = start
@@ -249,6 +250,15 @@ internal shared class Partition(internal db: Database, internal topic: String, i
             start = s
         }
         producers = ps
+    }
+
+    // Why the database did not take the last write tried here, or null.
+    internal fun refusal(): DbError? = refused
+
+    @ParksLocked
+    fun store(writes: List<Change>, sync: Bool = true): Bool {
+        refused = if writes.isEmpty { null } else { db.applyWrites(writes, sync).err() }
+        return refused == null
     }
 
     // Store `batches`, in order, as one write of the database. The lock is
@@ -364,10 +374,7 @@ internal shared class Partition(internal db: Database, internal topic: String, i
             offset = e.last + 1
         }
         if writes.isEmpty {
-            if not extra.isEmpty {
-                _ = db.applyWrites(extra, sync)
-            }
-            return out
+            return if store(extra, sync) { out } else { batches.map { Appended(ERR_KAFKA_STORAGE_ERROR) } }
         }
         for e in extra {
             writes.add(e)
@@ -375,9 +382,8 @@ internal shared class Partition(internal db: Database, internal topic: String, i
         for (id, s) in changed {
             writes.add(Change(producerKey(topic, index, id), encodeProducer(s)))
         }
-        match db.applyWrites(writes, sync) {
-            Ok(_) -> {}
-            Err(_) -> return batches.map { Appended(ERR_KAFKA_STORAGE_ERROR) }
+        if not store(writes, sync) {
+            return batches.map { Appended(ERR_KAFKA_STORAGE_ERROR) }
         }
         for e in added {
             entries.add(e)
@@ -677,16 +683,13 @@ internal shared class Partition(internal db: Database, internal topic: String, i
     @ParksLocked
     internal fun recordTiered(seg: Segment, extra: List<Change>): Bool {
         if seg.base < tieredTo or seg.last < start {
-            if not extra.isEmpty {
-                _ = db.applyWrites(extra)
-            }
+            _ = store(extra)
             return false
         }
         var writes = extra
         writes.add(Change(segmentKey(topic, index, seg.base), encodeSegment(seg)))
-        match db.applyWrites(writes) {
-            Ok(_) -> {}
-            Err(_) -> return false
+        if not store(writes) {
+            return false
         }
         tiered.add(seg)
         tieredBytes += seg.size
