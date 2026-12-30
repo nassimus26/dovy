@@ -6,6 +6,7 @@ Err(Flaky(transient=true)) after 2 calls
 PT0.2S
 PT0.8S
 PT1S
+PT0.432487792S
 timed out: after PT0.02S
 ok 2
 Open

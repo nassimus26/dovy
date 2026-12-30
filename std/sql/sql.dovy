@@ -1355,7 +1355,8 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
     // `run`, as `@Retry` with `@Transactional` makes it: outside a
     // transaction, an error that `isTransient` (a conflict, a deadlock)
     // runs the whole transaction again, a new one each time, up to `times`
-    // attempts, waiting `delay`, then `backoff` times longer each time.
+    // attempts, waiting `delay`, then `backoff` times longer each time, an
+    // hour at most.
     // Inside one, it joins it and is not retried: the outermost retries. A
     // method that runs outside it is retried, since it is whole.
     // `on`: the kinds of error retried (`@Retry(on = ["Conflict"])`), or
@@ -1380,7 +1381,7 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
                 }
             }
             sleep(wait)
-            wait = Duration(Int(f64(wait.nanos) * backoff))
+            wait = Duration(Int(min(f64(wait.nanos) * backoff, 3.6e12).trunc()))
             attempt += 1
         }
         return run(propagation, readOnly, isolation, timeout, body)
