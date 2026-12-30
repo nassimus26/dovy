@@ -3,17 +3,17 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Getting started · Dovy-Stream documentation</title>
-<meta name="description" content="This page runs the Dovy-Stream broker, then produces and consumes with Kafka's own tools and from a Dovy program with the kafka package.">
-<link rel="canonical" href="https://dovy.cc/dovy-stream/getting-started.html">
-<link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-stream/getting-started.md">
+<title>Getting started · Dovy-Broker documentation</title>
+<meta name="description" content="This page runs the Dovy-Broker, then produces and consumes with Kafka's own tools and from a Dovy program with the kafka package.">
+<link rel="canonical" href="https://dovy.cc/dovy-broker/getting-started.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-broker/getting-started.md">
 <link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
-<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy-Stream documentation, Getting started">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy-Broker documentation, Getting started">
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
-<meta property="og:title" content="Getting started · Dovy-Stream documentation">
-<meta property="og:description" content="This page runs the Dovy-Stream broker, then produces and consumes with Kafka's own tools and from a Dovy program with the kafka package.">
-<meta property="og:url" content="https://dovy.cc/dovy-stream/getting-started.html">
+<meta property="og:title" content="Getting started · Dovy-Broker documentation">
+<meta property="og:description" content="This page runs the Dovy-Broker, then produces and consumes with Kafka's own tools and from a Dovy program with the kafka package.">
+<meta property="og:url" content="https://dovy.cc/dovy-broker/getting-started.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <meta property="og:image:type" content="image/png">
 <meta property="og:image:width" content="512">
@@ -27,15 +27,15 @@
   "@graph": [{
   "@type": "TechArticle",
   "headline": "Getting started",
-  "description": "This page runs the Dovy-Stream broker, then produces and consumes with Kafka's own tools and from a Dovy program with the kafka package.",
-  "url": "https://dovy.cc/dovy-stream/getting-started.html",
+  "description": "This page runs the Dovy-Broker, then produces and consumes with Kafka's own tools and from a Dovy program with the kafka package.",
+  "url": "https://dovy.cc/dovy-broker/getting-started.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
   "license": "https://creativecommons.org/licenses/by-nc-nd/4.0/",
-  "about": {"@type": "SoftwareApplication", "name": "Dovy-Stream", "url": "https://dovy.cc/dovy-stream/index.html"}
+  "about": {"@type": "SoftwareApplication", "name": "Dovy-Broker", "url": "https://dovy.cc/dovy-broker/index.html"}
   }, {
   "@type": "BreadcrumbList",
-  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Dovy-Stream documentation", "item": "https://dovy.cc/dovy-stream/index.html"}, {"@type": "ListItem", "position": 3, "name": "Getting started", "item": "https://dovy.cc/dovy-stream/getting-started.html"}]
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Dovy-Broker documentation", "item": "https://dovy.cc/dovy-broker/index.html"}, {"@type": "ListItem", "position": 3, "name": "Getting started", "item": "https://dovy.cc/dovy-broker/getting-started.html"}]
   }]
 }
 </script>
@@ -68,10 +68,10 @@
   </nav>
 </header>
 <div class="docs-shell">
-<aside class="side" aria-label="Dovy-Stream documentation">
+<aside class="side" aria-label="Dovy-Broker documentation">
 <nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html">Docs</a><a href="../tutorials/index.html">Tutorials</a><a href="../ecosystem.html" aria-current="page">Products</a></nav>
 <details class="side-menu" open>
-<summary>Dovy-Stream</summary>
+<summary>Dovy-Broker</summary>
 <a class="side-home" href="index.html">Overview</a>
 <p class="side-group">Start here</p>
 <ul>
@@ -109,17 +109,17 @@
 </aside>
 <main class="doc">
 <header class="hero-card">
-<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="../dovy-stream.html">Dovy-Stream</a> / <a href="index.html">Documentation</a></p>
+<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="../dovy-broker.html">Dovy-Broker</a> / <a href="index.html">Documentation</a></p>
 <h1>Getting started</h1>
-<p class="hero-lead">This page runs the Dovy-Stream broker, then produces and consumes with Kafka's own tools and from a Dovy program with the <code>kafka</code> package.</p>
+<p class="hero-lead">This page runs the Dovy-Broker, then produces and consumes with Kafka's own tools and from a Dovy program with the <code>kafka</code> package.</p>
 </header>
 <h2 id="run-the-broker">Run the broker</h2>
 <p>From 0.3.0 the broker is an image (on ghcr.io, quay.io and docker.io, for amd64 and arm64):</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">docker run -d -p 9092:9092 -v stream:/data ghcr.io/nassimus26/dovy-stream</code></pre></div>
-<p>Or build the <code>dovy-stream</code> command from the repository, then start it on a data directory:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">docker run -d -p 9092:9092 -v stream:/data ghcr.io/nassimus26/dovy-broker</code></pre></div>
+<p>Or build the <code>dovy-broker</code> command from the repository, then start it on a data directory:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">./build.sh stream
-dovy build stream/server --release -o dovy-stream
-./dovy-stream --data /var/lib/dovy-stream --listen 127.0.0.1:9092</code></pre></div>
+dovy build stream/server --release -o dovy-broker
+./dovy-broker --data /var/lib/dovy-broker --listen 127.0.0.1:9092</code></pre></div>
 <div class="table"><table>
 <tr><th>Option</th><th>Effect</th></tr>
 <tr><td><code>--data DIR</code></td><td>Where the broker keeps its log: a Dovy-DB database (required)</td></tr>
@@ -202,9 +202,9 @@ fun main(): Result&lt;Unit, KafkaError&gt; {
 }</code></pre></div>
 <h2 id="a-cluster">A cluster</h2>
 <p>Three nodes, each with its own id and cluster port, joined through the first:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy-stream --data /var/lib/ds1 --listen 0.0.0.0:9092 --node-id 1 --cluster 10.0.0.1:7000
-dovy-stream --data /var/lib/ds2 --listen 0.0.0.0:9092 --node-id 2 --cluster 10.0.0.2:7000 --seeds 10.0.0.1:7000
-dovy-stream --data /var/lib/ds3 --listen 0.0.0.0:9092 --node-id 3 --cluster 10.0.0.3:7000 --seeds 10.0.0.1:7000
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy-broker --data /var/lib/ds1 --listen 0.0.0.0:9092 --node-id 1 --cluster 10.0.0.1:7000
+dovy-broker --data /var/lib/ds2 --listen 0.0.0.0:9092 --node-id 2 --cluster 10.0.0.2:7000 --seeds 10.0.0.1:7000
+dovy-broker --data /var/lib/ds3 --listen 0.0.0.0:9092 --node-id 3 --cluster 10.0.0.3:7000 --seeds 10.0.0.1:7000
 kafka-topics.sh --bootstrap-server 10.0.0.1:9092 --create --topic orders --partitions 6 --replication-factor 3</code></pre></div>
 <p><a href="clusters.html">Clusters</a> says what each node keeps and what happens when one is lost.</p>
 <aside class="licence" aria-label="Licence">

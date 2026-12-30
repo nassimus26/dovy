@@ -3,13 +3,13 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Dovy-Stream: a Kafka-compatible event-streaming broker written in Dovy</title>
-<meta name="description" content="Dovy-Stream is an event-streaming broker written in Dovy that Kafka producers and consumers connect to unchanged: Raft-replicated partitions, exactly-once delivery and tiered storage, benchmarked against Apache Kafka.">
-<meta property="og:title" content="Dovy-Stream: a Kafka-compatible event-streaming broker written in Dovy">
-<meta property="og:description" content="Dovy-Stream is an event-streaming broker written in Dovy that Kafka producers and consumers connect to unchanged: Raft-replicated partitions, exactly-once delivery and tiered storage, benchmarked against Apache Kafka.">
+<title>Dovy-Broker: a Kafka-compatible event-streaming broker written in Dovy</title>
+<meta name="description" content="Dovy-Broker is an event-streaming broker written in Dovy that Kafka producers and consumers connect to unchanged: Raft-replicated partitions, exactly-once delivery and tiered storage, benchmarked against Apache Kafka.">
+<meta property="og:title" content="Dovy-Broker: a Kafka-compatible event-streaming broker written in Dovy">
+<meta property="og:description" content="Dovy-Broker is an event-streaming broker written in Dovy that Kafka producers and consumers connect to unchanged: Raft-replicated partitions, exactly-once delivery and tiered storage, benchmarked against Apache Kafka.">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Dovy">
-<meta property="og:url" content="https://dovy.cc/dovy-stream.html">
+<meta property="og:url" content="https://dovy.cc/dovy-broker.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <meta property="og:image:type" content="image/png">
 <meta property="og:image:width" content="512">
@@ -17,20 +17,20 @@
 <meta property="og:image:alt" content="Dovy logo">
 <meta name="twitter:card" content="summary">
 <meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
-<link rel="canonical" href="https://dovy.cc/dovy-stream.html">
+<link rel="canonical" href="https://dovy.cc/dovy-broker.html">
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
   "@graph": [{
   "@type": "WebPage",
-  "name": "Dovy-Stream: a Kafka-compatible event-streaming broker written in Dovy",
-  "description": "Dovy-Stream is an event-streaming broker written in Dovy that Kafka producers and consumers connect to unchanged: Raft-replicated partitions, exactly-once delivery and tiered storage, benchmarked against Apache Kafka.",
-  "url": "https://dovy.cc/dovy-stream.html",
+  "name": "Dovy-Broker: a Kafka-compatible event-streaming broker written in Dovy",
+  "description": "Dovy-Broker is an event-streaming broker written in Dovy that Kafka producers and consumers connect to unchanged: Raft-replicated partitions, exactly-once delivery and tiered storage, benchmarked against Apache Kafka.",
+  "url": "https://dovy.cc/dovy-broker.html",
   "inLanguage": "en",
   "isPartOf": {"@type": "WebSite", "name": "Dovy", "url": "https://dovy.cc/"}
   }, {
   "@type": "BreadcrumbList",
-  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Ecosystem", "item": "https://dovy.cc/ecosystem.html"}, {"@type": "ListItem", "position": 3, "name": "Dovy-Stream", "item": "https://dovy.cc/dovy-stream.html"}]
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Ecosystem", "item": "https://dovy.cc/ecosystem.html"}, {"@type": "ListItem", "position": 3, "name": "Dovy-Broker", "item": "https://dovy.cc/dovy-broker.html"}]
   }]
 }
 </script>
@@ -59,7 +59,7 @@
     <div class="links">
       <a href="dovy-db.html" class="p-db p-name">DB</a>
       <a href="dovy-cache.html" class="p-cache p-name">Cache</a>
-      <a href="dovy-stream.html" aria-current="page" class="p-stream p-name">Stream</a>
+      <a href="dovy-broker.html" aria-current="page" class="p-stream p-name">Broker</a>
       <a href="dovy-ai.html" class="p-ai p-name">AI</a>
       <a href="dovy-ui.html" class="p-ui p-name">UI</a>
       <a href="dovy-flow.html" class="p-flow p-name">Flow</a>
@@ -79,9 +79,9 @@
       <div class="product-head">
         <div>
           <span class="kicker">5.3 · Message broker</span>
-          <h1 class="as-h2"><span class="p-grad">Dovy-Stream</span></h1>
+          <h1 class="as-h2"><span class="p-grad">Dovy-Broker</span></h1>
           <p class="tagline">Kafka's protocol, without the operations burden.</p>
-          <p class="pitch">Dovy-Stream is a message broker that Kafka clients connect to unchanged. It works alone, beside any database, and it works together with <a href="dovy-db.html">Dovy-DB</a>, whose storage engine it shares. Topics are partitioned logs on Dovy-DB's write-ahead log, replicated by Raft, rebalanced automatically when nodes come and go, and tiered to object storage.</p>
+          <p class="pitch">Dovy-Broker is a message broker that Kafka clients connect to unchanged. It works alone, beside any database, and it works together with <a href="dovy-db.html">Dovy-DB</a>, whose storage engine it shares. Topics are partitioned logs on Dovy-DB's write-ahead log, replicated by Raft, rebalanced automatically when nodes come and go, and tiered to object storage.</p>
         </div>
         <dl class="facts">
           <div><dt>Status</dt><dd><div class="poc-meter"><span class="track"><i style="width:100%"></i></span>Done</div></dd></div>
@@ -102,39 +102,39 @@
         <p><strong>librdkafka's and franz-go's own test suites pass against it.</strong> It runs secured as Kafka does (TLS, SASL with SCRAM or PLAIN, ACLs on every request), exports Prometheus metrics and stops in order for rolling upgrades.</p>
       </div>
       <div class="product-links">
-        <a class="btn" href="dovy-stream/index.html">Documentation</a>
-        <a class="btn" href="dovy-stream/overview.html">Overview</a>
-        <a class="btn" href="dovy-stream/getting-started.html">Getting started</a>
+        <a class="btn" href="dovy-broker/index.html">Documentation</a>
+        <a class="btn" href="dovy-broker/overview.html">Overview</a>
+        <a class="btn" href="dovy-broker/getting-started.html">Getting started</a>
       </div>
     </div>
   </section>
 
   <section class="band product-guides">
     <div class="wrap">
-      <h2>The Dovy-Stream documentation</h2>
-      <p class="section-lead">The event-streaming broker that Kafka clients connect to, with consensus built in and tiered storage. Every guide, in reading order; the <a href="dovy-stream/index.html">documentation's home</a> has them all on one page.</p>
+      <h2>The Dovy-Broker documentation</h2>
+      <p class="section-lead">The event-streaming broker that Kafka clients connect to, with consensus built in and tiered storage. Every guide, in reading order; the <a href="dovy-broker/index.html">documentation's home</a> has them all on one page.</p>
       <h3>Start here</h3>
       <div class="cards three">
-        <a class="card" href="dovy-stream/overview.html"><strong>Overview</strong><span>Dovy-Stream is an event-streaming broker written in Dovy.</span></a>
-        <a class="card" href="dovy-stream/getting-started.html"><strong>Getting started</strong><span>This page runs the Dovy-Stream broker, then produces and consumes with Kafka's own tools and from a Dovy program with the kafka package.</span></a>
+        <a class="card" href="dovy-broker/overview.html"><strong>Overview</strong><span>Dovy-Broker is an event-streaming broker written in Dovy.</span></a>
+        <a class="card" href="dovy-broker/getting-started.html"><strong>Getting started</strong><span>This page runs the Dovy-Broker, then produces and consumes with Kafka's own tools and from a Dovy program with the kafka package.</span></a>
       </div>
       <h3>Concepts</h3>
       <div class="cards three">
-        <a class="card" href="dovy-stream/topics-and-partitions.html"><strong>Topics and partitions</strong><span>A topic is a named stream of records.</span></a>
-        <a class="card" href="dovy-stream/consumer-groups.html"><strong>Consumer groups</strong><span>Consumers that share a group.id share the work of reading a topic: each partition is read by one member of the group at a time, and the group remembers how far it has read in committed offsets, so a member that restarts, or another that takes its place, resumes where the group stopped.</span></a>
-        <a class="card" href="dovy-stream/delivery-guarantees.html"><strong>Delivery guarantees</strong><span>What happens to a record when a producer retries, a broker fails or a consumer crashes, and how to get each of Kafka's guarantees.</span></a>
+        <a class="card" href="dovy-broker/topics-and-partitions.html"><strong>Topics and partitions</strong><span>A topic is a named stream of records.</span></a>
+        <a class="card" href="dovy-broker/consumer-groups.html"><strong>Consumer groups</strong><span>Consumers that share a group.id share the work of reading a topic: each partition is read by one member of the group at a time, and the group remembers how far it has read in committed offsets, so a member that restarts, or another that takes its place, resumes where the group stopped.</span></a>
+        <a class="card" href="dovy-broker/delivery-guarantees.html"><strong>Delivery guarantees</strong><span>What happens to a record when a producer retries, a broker fails or a consumer crashes, and how to get each of Kafka's guarantees.</span></a>
       </div>
       <h3>Guides</h3>
       <div class="cards three">
-        <a class="card" href="dovy-stream/clusters.html"><strong>Clusters</strong><span>A Dovy-Stream cluster is a set of identical nodes running one binary.</span></a>
-        <a class="card" href="dovy-stream/retention-and-tiered-storage.html"><strong>Retention and tiered storage</strong><span>A log grows forever unless something removes old records.</span></a>
-        <a class="card" href="dovy-stream/operations.html"><strong>Operations</strong><span>What there is to set, watch and plan for when Dovy-Stream runs.</span></a>
+        <a class="card" href="dovy-broker/clusters.html"><strong>Clusters</strong><span>A Dovy-Broker cluster is a set of identical nodes running one binary.</span></a>
+        <a class="card" href="dovy-broker/retention-and-tiered-storage.html"><strong>Retention and tiered storage</strong><span>A log grows forever unless something removes old records.</span></a>
+        <a class="card" href="dovy-broker/operations.html"><strong>Operations</strong><span>What there is to set, watch and plan for when Dovy-Broker runs.</span></a>
       </div>
       <h3>Reference</h3>
       <div class="cards three">
-        <a class="card" href="dovy-stream/compatibility.html"><strong>Compatibility</strong><span>The Kafka protocol APIs the broker answers.</span></a>
-        <a class="card" href="dovy-stream/api-reference.html"><strong>API reference</strong><span>The kafka package, which works today.</span></a>
-        <a class="card" href="dovy-stream/status.html"><strong>Status</strong><span>Dovy-Stream works today, on one machine or as a cluster.</span></a>
+        <a class="card" href="dovy-broker/compatibility.html"><strong>Compatibility</strong><span>The Kafka protocol APIs the broker answers.</span></a>
+        <a class="card" href="dovy-broker/api-reference.html"><strong>API reference</strong><span>The kafka package, which works today.</span></a>
+        <a class="card" href="dovy-broker/status.html"><strong>Status</strong><span>Dovy-Broker works today, on one machine or as a cluster.</span></a>
       </div>
     </div>
   </section>

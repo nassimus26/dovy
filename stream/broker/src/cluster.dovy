@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// Dovy-Stream as a cluster: every partition is a Raft group on Dovy's
+// Dovy-Broker as a cluster: every partition is a Raft group on Dovy's
 // cluster runtime (`cluster.consensus.RaftService`), and the cluster's
 // metadata (topics and where their partitions live, committed offsets,
 // producer ids, the brokers' addresses) is one more group that every
@@ -81,7 +81,10 @@ internal enum MetaCommand {
     DropGroup(name: String)
 }
 
-// The label every node of a Dovy-Stream cluster carries, and the one
+// Until 0.6 Dovy-Broker was named Dovy-Stream. Nodes of both releases meet
+// in one cluster during an upgrade, so its labels keep the old name.
+
+// The label every node of a Dovy-Broker cluster carries, and the one
 // naming its node id.
 pub const STREAM_LABEL: String = "dovy-stream"
 
@@ -614,7 +617,7 @@ internal shared class Replication(
     internal fun meta(cmd: MetaCommand): Result<Bytes, String> = submit(META_GROUP, binary.encode(cmd))
 }
 
-// Start this node's share of a Dovy-Stream cluster on `on`: the
+// Start this node's share of a Dovy-Broker cluster on `on`: the
 // metadata group with every peer as a voter, and the groups of the
 // partitions this node keeps.
 internal fun startReplication(b: Broker, scope: TaskScope, on: Cluster, id: Int, peers: List<RaftPeer>, dir: String, config: RaftConfig, defaultReplicas: Int, join: Bool = false): Result<Replication, StreamError> {

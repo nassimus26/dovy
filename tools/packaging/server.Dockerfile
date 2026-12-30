@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
 # The images of the servers, published by release.yml for each of
-# dovy-db, dovy-cache and dovy-stream:
+# dovy-db, dovy-cache and dovy-broker:
 #
 #   docker buildx build ctx --target dovy-db --build-arg NAME=dovy-db ...
 #
@@ -22,6 +22,7 @@ RUN case "$TARGETARCH" in amd64) t=x64 ;; arm64) t=arm64 ;; *) echo "no $NAME fo
  && mkdir -p /out/usr/local/bin /out/usr/share/doc/$NAME /out/data /out/tmp /out/etc/ssl/certs \
  && tar -xzf "/tmp/$NAME-linux-$t.tar.gz" -C /tmp \
  && install -m 755 "/tmp/$NAME-linux-$t/$NAME" /out/usr/local/bin/$NAME \
+ && if [ "$NAME" = dovy-broker ]; then ln -s dovy-broker /out/usr/local/bin/dovy-stream; fi \
  && cp /tmp/$NAME-linux-$t/LICENSE-* /tmp/$NAME-linux-$t/NOTICE /out/usr/share/doc/$NAME/ \
  && cp /etc/ssl/certs/ca-certificates.crt /out/etc/ssl/certs/ \
  && echo "dovy:x:65532:65532:dovy:/data:/sbin/nologin" > /out/etc/passwd \
@@ -60,9 +61,11 @@ EXPOSE 6379 9121
 ENTRYPOINT ["/usr/local/bin/dovy-cache"]
 CMD ["--bind", "0.0.0.0", "--port", "6379", "--metrics-port", "9121"]
 
+# The image is also published as dovy-stream, its name before 0.6, and has
+# the command under both.
 # Kafka clients on 9092 (told to connect to localhost: set --advertise to
 # the host name clients use), metrics on 9308.
-FROM server AS dovy-stream
+FROM server AS dovy-broker
 EXPOSE 9092 9308
-ENTRYPOINT ["/usr/local/bin/dovy-stream"]
+ENTRYPOINT ["/usr/local/bin/dovy-broker"]
 CMD ["--listen", "0.0.0.0:9092", "--advertise", "localhost", "--data", "/data", "--metrics", "0.0.0.0:9308"]

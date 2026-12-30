@@ -122,7 +122,7 @@
 <ul>
 <li><a href="../dovy-db/index.html">Dovy-DB documentation</a></li>
 <li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
-<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-broker/index.html">Dovy-Broker documentation</a></li>
 <li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
 <li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
 <li><a href="../dovy-flow/index.html">Dovy-Flow documentation</a></li>
@@ -2116,20 +2116,20 @@ class Checkout(orders: OrderRepo, stock: StockRepo, audit: AuditRepo, events: Ev
 <li>a slot exports a snapshot (<code>dovy-&lt;token&gt;</code>) that <code>SET TRANSACTION SNAPSHOT</code> reads at, and serves the table copy of a subscriber at the slot's snapshot;</li>
 <li>a commit token is the LSN, and keepalives never claim a position the stream has not reached.</li>
 </ul>
-<p>For fan-out and replay, a replication can also write a compacted Dovy-Stream topic, one record per changed key, transactionally with its token.</p>
+<p>For fan-out and replay, a replication can also write a compacted Dovy-Broker topic, one record per changed key, transactionally with its token.</p>
 </details></li>
 <li><strong>Declared on types.</strong> The owner writes <code>@Published("customers", version = 1, to = ["billing", "shipping"])</code> on a value: its fields are the columns and <code>@Id</code> the key.<details class="more"><summary>Read more</summary>
 <p>Its rows are those of its <code>@Table</code>, or of <code>query</code>, any <code>select</code> (joins, filters, computed columns, groups); <code>query</code>, like every string argument of these annotations, is a string literal (a <code>"""</code> one is dedented as anywhere else), a constant of the package, or <code>+</code> of those.</p>
 <p>The consumer writes <code>@Replicated(from = "accounts", publication = "customers", version = 1, filter = "...", maxLag = 5s)</code> on a <code>@Table</code> type. The compiler checks the two against each other: every field is a published column with a matching type, and the keys agree.</p>
 <p>A repository of a replicated type is read-only. Each type gets functions writing its SQL, run at start-up, and <code>replicationHealth</code> reports an error while the subscription is not streaming or lags past <code>maxLag</code>.</p>
 </details></li>
-<li><strong>Into a topic.</strong> <code>to 'dovy-stream://host:9092' into topic t</code> (or <code>kafka://</code>) writes the result to a compacted topic, one record per key (the key's columns as JSON, the row as a JSON object, a tombstone for a key that left), each batch one Kafka transaction with the replication's state, kept in the compacted topic <code>dovy_replication_state</code>.<details class="more"><summary>Read more</summary>
+<li><strong>Into a topic.</strong> <code>to 'dovy-broker://host:9092' into topic t</code> (or <code>kafka://</code>; <code>dovy-stream://</code>, the broker's name before 0.6, is the same) writes the result to a compacted topic, one record per key (the key's columns as JSON, the row as a JSON object, a tombstone for a key that left), each batch one Kafka transaction with the replication's state, kept in the compacted topic <code>dovy_replication_state</code>.<details class="more"><summary>Read more</summary>
 <p>The target is the package <code>dovydb_replicate_stream</code>, given to <code>Replications.start(db, kinds = streamTargets())</code>.</p>
 </details></li>
 </ul>
 </details>
 <details class="deep status"><summary>Implementation status</summary>
-<p>Status: replications, restores, quarantine, retention limits, publications to named and authenticated databases with revocation (2026-12-17), <code>dovy doc --data</code>, publications and subscriptions over <code>pgoutput</code> (Dovy-DB subscribers, joins of publications, PostgreSQL 16's own <code>CREATE SUBSCRIPTION</code>, Debezium's PostgreSQL connector), the Dovy-Stream target, <code>@Replicated</code>/<code>@Published</code> with their compile-time checks, replaced subscriptions and health, and <code>dovy db contracts pull</code> run (2026-12-16).</p>
+<p>Status: replications, restores, quarantine, retention limits, publications to named and authenticated databases with revocation (2026-12-17), <code>dovy doc --data</code>, publications and subscriptions over <code>pgoutput</code> (Dovy-DB subscribers, joins of publications, PostgreSQL 16's own <code>CREATE SUBSCRIPTION</code>, Debezium's PostgreSQL connector), the Dovy-Broker target, <code>@Replicated</code>/<code>@Published</code> with their compile-time checks, replaced subscriptions and health, and <code>dovy db contracts pull</code> run (2026-12-16).</p>
 </details>
 <h2 id="247-caching-scheduling-and-resilience">24.7 Caching, scheduling and resilience</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">@Cached(ttl = 10min, size = 10_000)

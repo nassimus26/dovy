@@ -52,7 +52,7 @@ Install `dovy` for your system (0.x releases):
 | Windows (Scoop) | `scoop bucket add dovy https://github.com/nassimus26/dovy-packages` then `scoop install dovy` |
 | Windows (winget) | `winget install NassimMoualek.Dovy` (once Microsoft has accepted the package) |
 | macOS, Linux (Nix) | `nix profile install github:nassimus26/dovy-packages` |
-| Containers | `docker run --rm -v "$PWD":/work ghcr.io/nassimus26/dovy run` (also `dovy:alpine`, `dovy-db`, `dovy-cache`, `dovy-stream`, on ghcr.io, quay.io and docker.io) |
+| Containers | `docker run --rm -v "$PWD":/work ghcr.io/nassimus26/dovy run` (also `dovy:alpine`, `dovy-db`, `dovy-cache`, `dovy-broker`, on ghcr.io, quay.io and docker.io) |
 
 Homebrew also works on Linux. Each way, its requirements and direct downloads are on the [download page](docs/24-tools-and-plugins.md#install-the-dovy-command). `dovy` carries the standard library and the runtime, and links programs with your platform's C toolchain. Then:
 
@@ -207,7 +207,7 @@ Each product is a project of its own in this repository, built only when asked f
 |---|---|---|---|
 | [Dovy-DB](db/) | PostgreSQL, MongoDB | ✅ | SQL on the PostgreSQL protocol, documents, vectors, full-text search, geo, graphs and time series in one transaction; Raft replication, sharding and online rebalancing; hot backups and encryption at rest |
 | [Dovy-Cache](cache/) | Redis | ✅ | Redis clients connect unchanged (redis-py's suite passes 958 tests against three nodes); online resharding, failover and scripts in Dovy |
-| [Dovy-Stream](stream/) | Kafka | ✅ | Kafka clients connect unchanged; Raft-replicated partitions, exactly-once transactions and tiered storage |
+| [Dovy-Broker](stream/) | Kafka | ✅ | Kafka clients connect unchanged; Raft-replicated partitions, exactly-once transactions and tiered storage |
 | [Dovy-AI](ai/) | PyTorch | 🔄 86% | Native tensors, compiled gradients, layers and optimizers, `@Kernel` on CUDA and Metal; a 12.7-million-parameter transformer trains as fast as PyTorch on the CPU (0.52–0.59 s a step against 0.52–0.55 s) in 887 MB against 1.5 GB |
 | [Dovy-UI](ui/) | Flutter | 🔄 96% | One reactive, responsive interface drawn by its own GPU renderer on Vulkan (Linux and Android) and native Metal (macOS and iOS), redrawing only what changed, with the CPU renderer as fallback; Windows and the web next |
 | [Dovy-Flow](packages/flow/) | Airflow, Celery, Sidekiq | ✅ | Workflows of steps that wait for each other, with a history, past dates and web pages; and background jobs added in your transaction. What fails is tried again, and what dies with its machine is taken over ([docs](packages/flow/docs/README.md)) |
@@ -327,7 +327,7 @@ The same steps are on [dovy.cc](https://dovy.cc/roadmap.html).
 | 5. Ecosystem | 🔄 95% | Six products written in Dovy that prove it on real workloads, each a step of this phase |
 | 5.1 Database: Dovy-DB | ✅ 100% | A multi-model transactional database written in Dovy, with row and column tables, isolation levels, row and table locks and deadlock detection, on one node and on a cluster |
 | 5.2 Distributed cache: Dovy-Cache | ✅ 100% | A distributed cache compatible with Redis clients, written in Dovy on the database's cluster runtime, rebalancing when a node joins or is lost, benchmarked against Redis |
-| 5.3 Message broker: Dovy-Stream | ✅ 100% | A message broker compatible with Kafka clients, written in Dovy on the database's cluster runtime, rebalancing partitions when a node joins or is lost, benchmarked against Kafka |
+| 5.3 Message broker: Dovy-Broker | ✅ 100% | A message broker compatible with Kafka clients, written in Dovy on the database's cluster runtime, rebalancing partitions when a node joins or is lost, benchmarked against Kafka |
 | 5.4 Deep learning: Dovy-AI | 🔄 86% | Dovy's own deep-learning stack, with native tensors, CUDA and Metal kernels and compiled autodiff, benchmarked against PyTorch |
 | 5.5 User interfaces: Dovy-UI | 🔄 96% | One UI toolkit drawing the same responsive interface on macOS, Windows, Linux, iOS, Android and the web ([chapter 30](spec/30-user-interfaces.md)) |
 | 5.6 Workflows and jobs: Dovy-Flow | 🔄 95% | Workflows and background jobs without a second system: kept in PostgreSQL, MySQL, SQLite or Dovy-DB, on any number of machines, with web pages and an editor. Left: tests on macOS and Windows |

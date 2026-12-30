@@ -3,17 +3,17 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Retention and tiered storage · Dovy-Stream documentation</title>
-<meta name="description" content="A log grows forever unless something removes old records. Dovy-Stream removes them by age or size, or keeps only the latest record per key, and moves old segments to object storage so that keeping data long costs little.">
-<link rel="canonical" href="https://dovy.cc/dovy-stream/retention-and-tiered-storage.html">
-<link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-stream/retention-and-tiered-storage.md">
+<title>Retention and tiered storage · Dovy-Broker documentation</title>
+<meta name="description" content="A log grows forever unless something removes old records. Dovy-Broker removes them by age or size, or keeps only the latest record per key, and moves old segments to object storage so that keeping data long costs little.">
+<link rel="canonical" href="https://dovy.cc/dovy-broker/retention-and-tiered-storage.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-broker/retention-and-tiered-storage.md">
 <link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
-<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy-Stream documentation, Retention and tiered storage">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy-Broker documentation, Retention and tiered storage">
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
-<meta property="og:title" content="Retention and tiered storage · Dovy-Stream documentation">
-<meta property="og:description" content="A log grows forever unless something removes old records. Dovy-Stream removes them by age or size, or keeps only the latest record per key, and moves old segments to object storage so that keeping data long costs little.">
-<meta property="og:url" content="https://dovy.cc/dovy-stream/retention-and-tiered-storage.html">
+<meta property="og:title" content="Retention and tiered storage · Dovy-Broker documentation">
+<meta property="og:description" content="A log grows forever unless something removes old records. Dovy-Broker removes them by age or size, or keeps only the latest record per key, and moves old segments to object storage so that keeping data long costs little.">
+<meta property="og:url" content="https://dovy.cc/dovy-broker/retention-and-tiered-storage.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <meta property="og:image:type" content="image/png">
 <meta property="og:image:width" content="512">
@@ -27,15 +27,15 @@
   "@graph": [{
   "@type": "TechArticle",
   "headline": "Retention and tiered storage",
-  "description": "A log grows forever unless something removes old records. Dovy-Stream removes them by age or size, or keeps only the latest record per key, and moves old segments to object storage so that keeping data long costs little.",
-  "url": "https://dovy.cc/dovy-stream/retention-and-tiered-storage.html",
+  "description": "A log grows forever unless something removes old records. Dovy-Broker removes them by age or size, or keeps only the latest record per key, and moves old segments to object storage so that keeping data long costs little.",
+  "url": "https://dovy.cc/dovy-broker/retention-and-tiered-storage.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
   "license": "https://creativecommons.org/licenses/by-nc-nd/4.0/",
-  "about": {"@type": "SoftwareApplication", "name": "Dovy-Stream", "url": "https://dovy.cc/dovy-stream/index.html"}
+  "about": {"@type": "SoftwareApplication", "name": "Dovy-Broker", "url": "https://dovy.cc/dovy-broker/index.html"}
   }, {
   "@type": "BreadcrumbList",
-  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Dovy-Stream documentation", "item": "https://dovy.cc/dovy-stream/index.html"}, {"@type": "ListItem", "position": 3, "name": "Retention and tiered storage", "item": "https://dovy.cc/dovy-stream/retention-and-tiered-storage.html"}]
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Dovy-Broker documentation", "item": "https://dovy.cc/dovy-broker/index.html"}, {"@type": "ListItem", "position": 3, "name": "Retention and tiered storage", "item": "https://dovy.cc/dovy-broker/retention-and-tiered-storage.html"}]
   }]
 }
 </script>
@@ -68,10 +68,10 @@
   </nav>
 </header>
 <div class="docs-shell">
-<aside class="side" aria-label="Dovy-Stream documentation">
+<aside class="side" aria-label="Dovy-Broker documentation">
 <nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html">Docs</a><a href="../tutorials/index.html">Tutorials</a><a href="../ecosystem.html" aria-current="page">Products</a></nav>
 <details class="side-menu" open>
-<summary>Dovy-Stream</summary>
+<summary>Dovy-Broker</summary>
 <a class="side-home" href="index.html">Overview</a>
 <p class="side-group">Start here</p>
 <ul>
@@ -109,9 +109,9 @@
 </aside>
 <main class="doc">
 <header class="hero-card">
-<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="../dovy-stream.html">Dovy-Stream</a> / <a href="index.html">Documentation</a></p>
+<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="../dovy-broker.html">Dovy-Broker</a> / <a href="index.html">Documentation</a></p>
 <h1>Retention and tiered storage</h1>
-<p class="hero-lead">A log grows forever unless something removes old records. Dovy-Stream removes them by age or size, or keeps only the latest record per key, and moves old segments to object storage so that keeping data long costs little.</p>
+<p class="hero-lead">A log grows forever unless something removes old records. Dovy-Broker removes them by age or size, or keeps only the latest record per key, and moves old segments to object storage so that keeping data long costs little.</p>
 </header>
 <details class="deep status"><summary>Implementation status</summary>
 <div class="note"><p><strong>Status.</strong> Retention by time and size, log compaction and tiered storage work, on one node and in a cluster, and <code>DeleteRecords</code> moves a partition's start. The settings follow Kafka's topic configuration, so the same names apply.</p>
@@ -174,7 +174,7 @@
 <li>Right after a segment is recorded, each replica replaces the partition's Raft log by a snapshot, which holds only the batches not tiered yet: the Raft logs stop growing with the data (in the test above, from 53 MB to 1 MB per node).</li>
 <li>Retention moves the partition's start as before; the segments that fall below it are deleted from the store, and a deleted topic's segments go with it.</li>
 </ul>
-<p>Tested by <code>stream/broker/src/tier_test.dovy</code> (a directory store: records read back from the store, also after a restart; retention emptying the store; a topic refused without a store; an S3 bucket served in-process, with signed requests) and <code>cluster_test.dovy</code> (segments recorded through Raft serving a new leader's readers; a new replica installing a snapshot and leaving the tiered batches in the store), and by three <code>dovy-stream</code> processes with Kafka 4.4's tools: 500,000 records tiered and read back, a node killed and a new one joining.</p>
+<p>Tested by <code>stream/broker/src/tier_test.dovy</code> (a directory store: records read back from the store, also after a restart; retention emptying the store; a topic refused without a store; an S3 bucket served in-process, with signed requests) and <code>cluster_test.dovy</code> (segments recorded through Raft serving a new leader's readers; a new replica installing a snapshot and leaving the tiered batches in the store), and by three <code>dovy-broker</code> processes with Kafka 4.4's tools: 500,000 records tiered and read back, a node killed and a new one joining.</p>
 <p><em>Planned:</em> fetching segments in ranges rather than whole, and reads of tiered data from followers.</p>
 </details>
 <aside class="licence" aria-label="Licence">

@@ -1,4 +1,4 @@
-/* The Dovy ecosystem: Dovy-DB, Dovy-Cache, Dovy-Stream, Dovy-AI,
+/* The Dovy ecosystem: Dovy-DB, Dovy-Cache, Dovy-Broker, Dovy-AI,
    Dovy-UI and Dovy-Flow. Used by ecosystem.html and by the showcase band of index.html. Each
    product has its own colour (--p), readable in both themes. */
 .p-db, .p-cache, .p-stream, .p-ai, .p-ui, .p-flow, .lib-name { --p: #0088c8; --p2: #00b8f0; }

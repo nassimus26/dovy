@@ -1,11 +1,11 @@
 # Copyright (c) 2026 Nassim MOUALEK
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Exactly once against Dovy-Stream, with confluent-kafka (librdkafka).
+"""Exactly once against Dovy-Broker, with confluent-kafka (librdkafka).
 
 Run a broker or a cluster, then this script:
 
-    dovy-stream --data /tmp/ds --listen 127.0.0.1:19092 &
+    dovy-broker --data /tmp/ds --listen 127.0.0.1:19092 &
     python3 stream/tests/transactions.py 127.0.0.1:19092 [RECORDS]
 
 It writes RECORDS records (10,000 by default) to an input topic, then runs

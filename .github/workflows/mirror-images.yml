@@ -76,6 +76,10 @@ jobs:
           copy dovy "$version-alpine" alpine
           copy dovy-db "$version" latest
           copy dovy-cache "$version" latest
+          # Named dovy-stream before 0.6, and since then under both names.
+          if docker buildx imagetools inspect "ghcr.io/nassimus26/dovy-broker:$version" >/dev/null 2>&1; then
+            copy dovy-broker "$version" latest
+          fi
           copy dovy-stream "$version" latest
           for r in "${registries[@]}"; do
             docker run --rm "$r/dovy:$version" --version || failed=1

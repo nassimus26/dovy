@@ -39,7 +39,8 @@ These come from Nassim MOUALEK (GitHub `nassimus26`), and they hold for every se
   the domain requires. For distributed systems that means rebalancing when
   a node joins or is lost, failover, replication, upgrades, security,
   observability and failure tests. Build it once in `std/cluster`, so that
-  Dovy-DB, Dovy-Cache and Dovy-Stream share it.
+  Dovy-DB, Dovy-Cache and Dovy-Broker share it. (Dovy-Broker was named
+  Dovy-Stream before 0.6; the history below keeps the old name.)
 - **At most 6 lanes at once** (the token cost). Each lane is one session on
   its own branch, `claude/<topic>`.
 - **Priority:** Phase 4, the compiler written in Dovy, comes before

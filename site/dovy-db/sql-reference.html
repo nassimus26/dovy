@@ -113,7 +113,7 @@
 <p class="side-group">Ecosystem products</p>
 <ul>
 <li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
-<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-broker/index.html">Dovy-Broker documentation</a></li>
 <li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
 <li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
 <li><a href="../dovy-flow/index.html">Dovy-Flow documentation</a></li>
@@ -129,7 +129,7 @@
 </header>
 <h2 id="statements">Statements</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>SQL</em></div><pre><code class="sql">create table t (c type [column constraint ...], ... [, table constraint ...])
-  [with (storage = rows | columns [, expire_after = 'time' | expire_at = c] [, fillfactor = n, ...])]
+  [with (storage = rows | columns [, expire_after = 'time' | expire_at = c] [, spread = n] [, fillfactor = n, ...])]
 alter table t set storage = rows | columns
 alter table t set history = on | off
 alter table t set (expire_after = 'time' | expire_at = c) | reset (expire_after)
