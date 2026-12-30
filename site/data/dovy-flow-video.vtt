@@ -89,105 +89,89 @@ with a replicated database. And the flows stay the same.
 The machines share the steps, and there is no master.
 
 23
-00:01:18.203 --> 00:01:21.202
-One dies in the middle of a step. Thirty seconds later,
+00:01:18.203 --> 00:01:21.252
+One dies in the middle of a step. Another one notices,
 
 24
-00:01:21.202 --> 00:01:24.023
-another one takes the step, and the run finishes.
+00:01:21.252 --> 00:01:23.489
+takes the step, and the run finishes.
 
 25
-00:01:25.236 --> 00:01:29.158
-The database can lose a machine too. With Dovy-DB on three nodes,
-
-26
-00:01:29.158 --> 00:01:31.599
-the others go on, and so do your runs.
-
-27
-00:01:32.618 --> 00:01:35.091
-And when a step writes to that same database,
-
-28
-00:01:35.091 --> 00:01:38.919
-its work and its end can be saved together. One payment, never two.
-
-29
-00:01:39.869 --> 00:01:44.116
+00:01:24.712 --> 00:01:28.959
 Airflow's own interface shows the flows, starts them, and runs past dates.
 
-30
-00:01:44.116 --> 00:01:48.225
+26
+00:01:28.959 --> 00:01:33.068
 But a new flow is a Python file, that someone must write and install.
 
-31
-00:01:48.353 --> 00:01:50.393
+27
+00:01:33.196 --> 00:01:35.235
 Here, you draw it, and it is ready.
 
-32
-00:01:50.236 --> 00:01:56.123
+28
+00:01:36.063 --> 00:01:40.966
 Some steps need a person. The flow asks its question, and waits for a yes or a no.
 
-33
-00:01:56.251 --> 00:01:59.281
+29
+00:01:41.094 --> 00:01:44.124
 It can wait for days, and no worker is held meanwhile.
 
-34
-00:02:00.603 --> 00:02:02.417
+30
+00:01:45.446 --> 00:01:47.260
 You follow everything as it happens:
 
-35
-00:02:02.417 --> 00:02:05.284
+31
+00:01:47.260 --> 00:01:50.127
 what is running, what is waiting, and what has failed.
 
-36
-00:02:05.412 --> 00:02:09.189
+32
+00:01:50.255 --> 00:01:54.031
 Open a run, and every step shows its time, its result, or its error.
 
-37
-00:02:09.317 --> 00:02:12.979
+33
+00:01:54.159 --> 00:01:57.822
 And you decide who may look, who may start a run, and who may make flows.
 
-38
-00:02:13.826 --> 00:02:17.047
+34
+00:01:58.668 --> 00:02:01.890
 It runs at three in the morning, or when something happens:
 
-39
-00:02:17.047 --> 00:02:20.527
+35
+00:02:01.890 --> 00:02:05.369
 a new file, a new row, a message, or the end of another flow.
 
-40
-00:02:20.655 --> 00:02:24.214
+36
+00:02:05.497 --> 00:02:09.056
 Each event starts one run, and only one, even after a crash.
 
-41
-00:02:25.834 --> 00:02:28.302
+37
+00:02:10.676 --> 00:02:13.145
 And developers can write their flows in Dovy,
 
-42
-00:02:28.302 --> 00:02:31.906
+38
+00:02:13.145 --> 00:02:16.748
 in their own program. Misspell a step, and it does not compile.
 
-43
-00:02:32.756 --> 00:02:37.565
+39
+00:02:17.598 --> 00:02:22.407
 Dovy-Flow is one block of a whole ecosystem, all built on the Dovy language.
 
-44
-00:02:37.693 --> 00:02:42.340
+40
+00:02:22.535 --> 00:02:27.182
 Dovy-DB keeps every kind of data, and Dovy-Cache answers Redis clients.
 
-45
-00:02:42.468 --> 00:02:46.558
+41
+00:02:27.310 --> 00:02:31.401
 Dovy-Broker carries the messages, and Dovy-Streaming calculates on them.
 
-46
-00:02:46.686 --> 00:02:50.617
+42
+00:02:31.529 --> 00:02:35.460
 Dovy-AI trains the models, and Dovy-UI draws the screens.
 
-47
-00:02:51.654 --> 00:02:55.087
+43
+00:02:36.496 --> 00:02:39.929
 Dovy-Flow. Draw your work, and it finishes, whatever crashes.
 
-48
-00:02:55.215 --> 00:02:57.161
+44
+00:02:40.057 --> 00:02:42.004
 Follow it, at dovy.cc.
