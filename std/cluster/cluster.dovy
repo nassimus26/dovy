@@ -164,6 +164,33 @@ fun encodeFrame(f: Frame): Bytes {
     return out.toBytes()
 }
 
+fun joined(parts: List<Bytes>): Bytes {
+    if parts.count == 1 {
+        return parts[0]
+    }
+    var count = 0
+    for p in parts {
+        count += p.count
+    }
+    let out = ByteBuffer(capacity = count)
+    for p in parts {
+        out.addBytes(p)
+    }
+    return out.toBytes()
+}
+
+// The start of a frame whose payload, of `count` bytes, is sent after it.
+fun encodeHead(f: Frame, count: Int): Bytes {
+    let name = f.name.bytes()
+    let out = ByteBuffer(capacity = 15 + name.count)
+    out.addU32(1 + 8 + 2 + name.count + count)
+    out.add(u8(f.kind))
+    out.addI64(f.id)
+    out.addU16(name.count)
+    out.addBytes(name)
+    return out.toBytes()
+}
+
 // One end of a connection between two nodes: a TCP stream, or a pipe of
 // the simulated network.
 internal shared class Wire(tcp: TcpStream?, pipe: SimPipe?) {
@@ -189,6 +216,9 @@ internal shared class Wire(tcp: TcpStream?, pipe: SimPipe?) {
             Err(_) -> false
         }
     }
+
+    // Whether several writes cost less than one of all the bytes joined.
+    internal get streams: Bool = pipe == null
 
     internal fun close() {
         let p = pipe
@@ -241,9 +271,15 @@ internal shared class Port(tcp: TcpListener?, sim: SimNet?, internal address: St
 // Reads frames from a connection, keeping what arrived past the last one.
 // What arrived is kept in one buffer read from `at` on, so that the bytes
 // after a frame are not copied again for each frame taken out of them.
+//
+// A large payload is gathered in a buffer of its own, which becomes the
+// payload: it is not copied out of the buffer of what arrived.
 internal class FrameReader(wire: Wire) {
     var pending = ByteBuffer()
     var at = 0
+    var large: Frame? = null
+    var body = ByteBuffer()
+    var missing = 0
 
     // The next frame, or null when the peer closed the connection.
     internal fun next(): Frame? {
@@ -253,6 +289,15 @@ internal class FrameReader(wire: Wire) {
                 return f
             }
             let more = wire.read() ?? return null
+            if missing > 0 {
+                let part = min(more.count, missing)
+                body.addBytes(more.slice(0, part))
+                missing -= part
+                if part < more.count {
+                    pending.addBytes(more.slice(part))
+                }
+                continue
+            }
             if at == pending.count {
                 pending.clear()
                 at = 0
@@ -272,12 +317,23 @@ internal class FrameReader(wire: Wire) {
 
     // The frame at `at`, if all of it arrived.
     internal fun take(): Frame? {
+        let whole = large
+        if whole != null {
+            if missing > 0 {
+                return null
+            }
+            large = null
+            let payload = body.toBytes()
+            body = ByteBuffer()
+            return Frame(whole.kind, whole.id, whole.name, payload)
+        }
         let view = pending.toBytes()
         if view.count - at < 4 {
             return null
         }
         let size = view.readU32(at)
         if view.count - at < 4 + size {
+            startLarge(size)
             return null
         }
         let kind = view.readU8(at + 4)
@@ -288,7 +344,35 @@ internal class FrameReader(wire: Wire) {
         at += 4 + size
         return Frame(kind, id, name, payload)
     }
+
+    // Gathers the frame at `at`, of `size` bytes and not all here, in its
+    // own buffer when it is a large one whose start arrived.
+    fun startLarge(size: Int) {
+        let rest = keep()
+        if size < LARGE_FRAME or rest.count < 15 {
+            return
+        }
+        let nameLen = rest.readU16(13)
+        if rest.count < 15 + nameLen {
+            return
+        }
+        let have = rest.count - 15 - nameLen
+        let total = size - 11 - nameLen
+        if total < have {
+            return
+        }
+        large = Frame(rest.readU8(4), rest.readI64(5), rest.slice(15, 15 + nameLen).decodeUtf8() ?? "", Bytes.empty())
+        body = ByteBuffer(capacity = min(total, 4194304))
+        body.addBytes(rest.slice(15 + nameLen))
+        missing = total - have
+        pending = ByteBuffer()
+        at = 0
+    }
 }
+
+// From this size on, a frame is read and written in pieces: a copy costs
+// more than another call of the system.
+const LARGE_FRAME: Int = 65536
 
 // The writing side of a connection: one frame at a time.
 internal shared class Writer(wire: Wire) {
@@ -298,6 +382,28 @@ internal shared class Writer(wire: Wire) {
     internal fun send(f: Frame): Bool {
         frames += 1
         return wire.write(encodeFrame(f))
+    }
+
+    // Sends a frame whose payload is `parts`, one after another.
+    @ParksLocked
+    internal fun sendParts(f: Frame, parts: List<Bytes>): Bool {
+        frames += 1
+        var count = 0
+        for p in parts {
+            count += p.count
+        }
+        if not wire.streams or count < LARGE_FRAME {
+            return wire.write(encodeFrame(Frame(f.kind, f.id, f.name, joined(parts))))
+        }
+        if not wire.write(encodeHead(f, count)) {
+            return false
+        }
+        for p in parts {
+            if not wire.write(p) {
+                return false
+            }
+        }
+        return true
     }
 }
 
@@ -817,9 +923,13 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, port: Port) : Cl
     // is not reported. Gives false when the message could not be handed to
     // the connection. For messages a later one repairs if lost, such as
     // Raft's; the handler runs as for `call`.
-    pub fun post(target: Node, name: String, payload: Bytes): Bool {
+    pub fun post(target: Node, name: String, payload: Bytes): Bool = postParts(target, name, [payload])
+
+    /// `post` of a payload made of `parts`, one after another. Large parts
+    /// are sent as they are, without joining them first.
+    pub fun postParts(target: Node, name: String, parts: List<Bytes>): Bool {
         if target.id == node.id {
-            _ = local(node, name, payload)
+            _ = local(node, name, joined(parts))
             return true
         }
         let known = members[target.id]
@@ -827,7 +937,7 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, port: Port) : Cl
             return false
         }
         let peer = peerFor(target) ?? return false
-        if not peer.writer.send(Frame(POST, 0, name, payload)) {
+        if not peer.writer.sendParts(Frame(POST, 0, name, Bytes.empty()), parts) {
             forget(target)
             return false
         }

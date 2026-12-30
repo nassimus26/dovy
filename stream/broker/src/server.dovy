@@ -648,6 +648,8 @@ internal fun applyRetention(b: Broker) {
     }
 }
 
+const LARGE_REQUEST: Int = 65536
+
 // The bytes of one connection, read a request at a time, over TLS when
 // `tls` is set.
 //
@@ -658,12 +660,12 @@ internal class Conn(internal tcp: TcpStream, internal tls: TlsStream? = null) {
     var buffer = ByteBuffer()
     var at = 0
 
-    fun readSome(): Bytes? {
+    fun readSome(most: Int = 65536): Bytes? {
         let t = tls
         if t != null {
-            return t.read(65536).ok()
+            return t.read(most).ok()
         }
-        return tcp.read(65536).ok()
+        return tcp.read(most).ok()
     }
 
     fun fill(count: Int): Bool {
@@ -702,12 +704,35 @@ internal class Conn(internal tcp: TcpStream, internal tls: TlsStream? = null) {
             return null
         }
         let size = sizeAt()
-        if size < least or size > max or not fill(4 + size) {
+        if size < least or size > max {
+            return null
+        }
+        if size >= LARGE_REQUEST and buffer.count - at < 4 + size {
+            return largeRequest(size)
+        }
+        if not fill(4 + size) {
             return null
         }
         let body = bytesAt(at + 4, at + 4 + size)
         at += 4 + size
         return body
+    }
+
+    // A large request, read into a buffer of its own that becomes the
+    // request: it is not copied out of the buffer of what arrived.
+    fun largeRequest(size: Int): Bytes? {
+        let body = ByteBuffer(capacity = min(size, 4194304))
+        body.addBytes(bytesAt(at + 4, buffer.count))
+        buffer.clear()
+        at = 0
+        while body.count < size {
+            let got = readSome(min(size - body.count, 65536)) ?? return null
+            if got.count == 0 {
+                return null
+            }
+            body.addBytes(got)
+        }
+        return body.toBytes()
     }
 
     // A bare frame: its size and the bytes (SASL after a v0 handshake).
@@ -1301,7 +1326,7 @@ internal fun startProduce(b: Broker, h: Header, r: Reader): Producing {
                 // own Raft group and waits for a majority: started here
                 // and awaited below, so a request's partitions are
                 // replicated at once rather than one after another.
-                let data = binary.encode(PartCommand.Append(batches.map { it.1 }, now))
+                let data = encodeAppend(batches.map { it.1 }, now)
                 waiting.add(PendingAppend(answers.count, parts.count, part, appendTime, link.service.offer(part.group, data)))
                 parts.add(Produced(index, ERR_NONE, -1, -1))
             }

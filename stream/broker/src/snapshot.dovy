@@ -40,7 +40,8 @@ internal fun maybeSnapshot(b: Broker, link: Replication, c: Committed) {
     // Right after a segment is recorded the snapshot is small, and the
     // Raft log gives back what the segment copied.
     // So is a partition asked to settle.
-    let now = match binary.decode<PartCommand>(c.data).ok() {
+    // An append (0), the one with much data, is told by its first byte.
+    let now = c.data.count > 0 and c.data[0] != u8(0) and match binary.decode<PartCommand>(c.data).ok() {
         Tier(_) -> true
         Settle -> true
         else -> false

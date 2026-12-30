@@ -605,9 +605,9 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
                 continue
             }
             let peer = peers.find { it.id == b.to } ?? continue
-            let bytes = encodeBatch(Batch(b.from, b.to, part))
+            let parts = encodeParts(Batch(b.from, b.to, part))
             let target = current(nodes, peer.node)
-            scope.spawn { _ = on.post(target, entry, bytes) }
+            scope.spawn { _ = on.postParts(target, entry, parts) }
         }
     }
 
