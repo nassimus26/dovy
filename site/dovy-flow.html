@@ -41,7 +41,7 @@
   document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
 </script>
 <link rel="stylesheet" href="style.css?v=20261229w">
-<link rel="stylesheet" href="ecosystem.css?v=20261230f">
+<link rel="stylesheet" href="ecosystem.css?v=20261230g">
 <script async src="https://www.googletagmanager.com/gtm.js?id=GTM-T9MTMV98"></script>
 <script>
   window.dataLayer = window.dataLayer || [];
@@ -84,7 +84,7 @@
           <p class="pitch">A flow is a graph of steps that wait for each other: on a schedule, after an event or when you press a button. Any machine takes the next step, and what dies with its machine runs again. There is no server to install: the state is kept in your database, and the workers are part of your program.</p>
         </div>
         <dl class="facts">
-          <div><dt>Status</dt><dd>Not released yet. It works today, and comes with a later version of Dovy.</dd></div>
+          <div><dt>Status</dt><dd>In development, not released yet. What this page lists runs in our tests on Linux; macOS and Windows are tested before the release.</dd></div>
           <div><dt>Competes with</dt><dd>Airflow, Celery</dd></div>
           <div><dt>Keeps its state in</dt><dd>PostgreSQL, MySQL, SQLite, Dovy-DB</dd></div>
         </dl>
@@ -98,7 +98,7 @@
     return flow
 }</code></pre>
       </div>
-      <ul class="caps">
+      <ul class="caps caps-dev">
         <li class="done"><strong>Steps the compiler checks</strong><span>Each gets the results of those before it, with their types. A flow has no cycle and no misspelt step.</span></li>
         <li class="done"><strong>Tried again, taken over</strong><span>A step that fails runs again after a delay. When a machine dies, another takes its work.</span></li>
         <li class="done"><strong>A schedule or an event</strong><span>A date, a new file, a new row, a message, or the end of another flow.</span></li>
@@ -107,7 +107,8 @@
         <li class="done"><strong>Watched in a browser</strong><span>Every run with its graph, errors and log, and buttons for those you allow.</span></li>
       </ul>
       <details class="more"><summary>Read more: beside Apache Airflow</summary>
-        <p>200 empty steps side by side took Dovy-Flow 0.2 seconds and Airflow 3.4.1 between 33 and 38 seconds, on the same machine with 4 cores. Airflow starts a process for each step, so when the steps are long the difference is small.</p>
+        <p>200 steps side by side that only add 1 took the development version of Dovy-Flow 0.2 to 0.3 seconds, and Airflow 3.4.1 between 33 and 38 seconds. Airflow starts a process for each step, so when the steps are long the difference is small.</p>
+        <p>Measured on 30 December 2026, on one Linux machine with 4 processor cores and 15 GB, both on PostgreSQL 16, Airflow with its LocalExecutor. Several machines and Airflow's other executors were not tried. <a href="https://github.com/nassimus26/dovy/blob/main/bench/results/2026-12-30-flow-vs-airflow-linux-x64.md">The programs and all the figures</a>.</p>
         <p>Airflow has ready-made connections to hundreds of services. With Dovy-Flow, a step calls a Dovy package, an HTTP API or a Python program.</p>
       </details>
       <div class="product-links">

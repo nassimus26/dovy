@@ -108,6 +108,7 @@ a.poc-tile:hover { text-decoration: none; transform: translateY(-3px); border-co
 .caps li span { color: var(--ink-2); font-size: .92rem; }
 .caps li.done strong::after, .caps li.wip strong::after, .caps li.plan strong::after { margin-left: auto; font-size: .68rem; font-weight: 700; letter-spacing: .03em; padding: 1px 8px; border-radius: 999px; border: 1px solid currentColor; }
 .caps li.done strong::after { content: "Works"; color: var(--done); }
+.caps-dev li.done strong::after { content: "In development"; white-space: nowrap; color: var(--wip); }
 .caps li.wip strong::after { content: "In progress"; color: var(--wip); }
 .caps li.plan strong::after { content: "Planned"; color: var(--plan); }
 
