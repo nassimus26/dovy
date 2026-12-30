@@ -30,7 +30,7 @@ const STEP_ROWS: Int = 1000
 // A row to write: its values, its keys and their constraints' names.
 internal value NewRow(
     internal values: List<Datum>,
-    internal places: List<Place>,
+    internal places: List<HeldKey>,
     internal names: List<String>,
 )
 
@@ -134,7 +134,7 @@ extend Session {
         var asked = List<NewRow>()
         var held = List<Bytes>()
         for (i, values) in made.indexed() {
-            var places = List<Place>()
+            var places = List<HeldKey>()
             var names = List<String>()
             if checked != null {
                 let valid = validateRow(t, name, table, checked, values)
