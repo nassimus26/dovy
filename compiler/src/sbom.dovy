@@ -17,7 +17,7 @@
 import driver.{besideProgram, billSection, collectBill, cyclonedx, embeddedBill, hexDigest, showBill, spdx, writeProvenance, writeRecord, Bill, BillOptions, BuildUnit, JsonFields}
 import fs
 import json.JsonValue
-import mir.{reach, textOf, Const, Operand, Program, Rvalue, Stmt}
+import mir.{reach, textOf, Const, MTy, Operand, Program, Rvalue, Stmt}
 
 // An algorithm as the bill lists it: the name `crypto` gives the runtime,
 // the name in the bill, CycloneDX's primitive, the OID, the bits of
@@ -86,6 +86,21 @@ fun stringOfData(hex: String): String? {
     return bytes.decodeUtf8()
 }
 
+// The text of up to 7 bytes that `word` holds, as the string's own word
+// (chapter 2.3) of a literal such as `"sha256"`; null when it holds none.
+fun shortText(word: Int): String? {
+    if word & 255 != 1 {
+        return null
+    }
+    var bytes: List<u8> = []
+    var rest = word >> 8 & 0xFFFFFFFFFFFFFF
+    while rest != 0 {
+        bytes.add(u8(rest & 255))
+        rest = rest >> 8
+    }
+    return if bytes.isEmpty or bytes.contains(0) then null else bytes.decodeUtf8()
+}
+
 fun noteOperand(program: Program, o: Operand, out: ReachedCrypto) {
     match o {
         Operand.Const(c) -> match c {
@@ -95,6 +110,12 @@ fun noteOperand(program: Program, o: Operand, out: ReachedCrypto) {
                     if text != null {
                         out.strings.add(text)
                     }
+                }
+            }
+            Const.Int(word, MTy.Ptr) -> {
+                let text = shortText(word)
+                if text != null {
+                    out.strings.add(text)
                 }
             }
             else               -> {}
