@@ -244,6 +244,7 @@ extend Session {
     // Take the role that asks, as `kv` sees it now, for the checks of the
     // statement that starts.
     internal fun identify(kv: any Kv): Result<Unit, SqlError> {
+        forgetViews()
         acting = standing(kv)?
         everything = acting == null
         if not passed.isEmpty {
@@ -413,6 +414,20 @@ extend Session {
         }
         note(kv, who, name, need)
         return Ok(Unit)
+    }
+
+    // Whether the session's role has `need` on `name`: what a plan kept with
+    // a prepared statement was made under (point.dovy, upsert.dovy). It holds
+    // while the role and the catalog's commit stay, since every grant and
+    // every change of a role is a commit of the catalog.
+    internal fun mayKeep(kv: any Kv, name: String, need: Int): Bool {
+        if identify(kv).ok() == null {
+            return false
+        }
+        let who = acting ?? return true
+        let r = permit(kv, who, name, need)
+        passed = Map()
+        return r.ok() != null
     }
 
     internal fun note(kv: any Kv, who: Standing, name: String, need: Int) {
@@ -688,7 +703,7 @@ extend Session {
     internal fun authorize(kv: any StoreTxn, s: Statement): Result<Unit, SqlError> {
         identify(kv)?
         match s {
-            Statement.CreateTable(name, _, _, _, meta, _) -> {
+            Statement.CreateTable(name, _, _, _, meta, _, _) -> {
                 mayCreate(kv, name)?
                 for q in meta.sequences {
                     mayCreate(kv, q)?
@@ -1227,7 +1242,7 @@ extend Session {
         if roleNow == "" or not (c.defaults.any({ asksUser(it.1) }) or c.checks.any({ asksUser(it.1) }) or c.generated.any({ asksUser(it.1) })) {
             return c
         }
-        return Checked(c.table, c.meta, c.notNull, c.defaults.map({ (it.0, named(it.1)) }), c.checks.map({ (it.0, named(it.1)) }), c.keys, c.fks, c.always, c.blind, c.generated.map({ (it.0, named(it.1)) }))
+        return Checked(c.table, c.meta, c.notNull, c.defaults.map({ (it.0, named(it.1)) }), c.checks.map({ (it.0, named(it.1)) }), c.keys, c.fks, c.always, c.blind, c.generated.map({ (it.0, named(it.1)) }), c.spread, c.rows)
     }
 
     internal fun asksName(s: Select): Bool = roleNow != "" and selectAsksUser(s)

@@ -1,0 +1,157 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// An update by key done in one step of the engine (change.dovy) leaves what
+// the ordinary way leaves, which one inside `begin` takes.
+
+import dovydb.*
+import sync.*
+
+fun stepped(s: Session, sql: String, params: List<Datum> = []): String {
+    let r = match parse(sql).ok() ?? fail("does not parse: $sql") {
+        Statement.Update(name, sets, filter, _) -> s.changeByKey(
+            name,
+            sets,
+            filter ?? fail("no filter"),
+            params,
+        )
+        else                                    -> fail("not an update")
+    }
+    return match r {
+        null   -> "left"
+        Ok(rs) -> rs.tag
+        Err(e) -> e.code
+    }
+}
+
+test "a row named by a unique key is updated in one step" {
+    let db = open("change1")
+    let s = Session(db)
+    ok(s, "create table p (id bigint primary key)")
+    ok(s, "insert into p values (1)")
+    ok(
+        s,
+        "create table t (id bigint primary key, who int, v text, n int not null, code text unique, p bigint references p (id))",
+    )
+    ok(s, "create index t_who on t (who)")
+    ok(s, "insert into t values (1, 10, 'a', 0, 'x', 1), (2, 10, 'b', 0, 'y', 1), (3, null, null, 5, null, null)")
+    assert stepped(s, "update t set v = 'c' where id = 1") == "UPDATE 1"
+    assert stepped(s, "update t set v = \$1, n = n + \$2 where id = \$3", [Datum.S("d"), Datum.I(4), Datum.I(2)]) == "UPDATE 1"
+    assert stepped(s, "update t set n = t.n - 1, who = 11 where code = 'x'") == "UPDATE 1"
+    assert stepped(s, "update t set who = null where 3 = id") == "UPDATE 1"
+    assert stepped(s, "update t set v = 'c' where id = 7 % 3") == "UPDATE 1"
+    assert stepped(s, "update t set v = 'z' where id = 9") == "UPDATE 0"
+    assert q(s, "select id, who, v, n from t order by id") == ["1|11|c|-1", "2|10|d|4", "3|null|null|5"]
+    assert q(s, "select id from t where who = 10") == ["2"]
+    assert q(s, "select id from t where who = 11") == ["1"]
+    // What asks for more is left to the ordinary way, which says no or does it.
+    for sql in [
+        "update t set id = 7 where id = 1",
+        "update t set code = 'y' where id = 1",
+        "update t set p = 8 where id = 1",
+        "update t set n = null where id = 1",
+        "update t set n = 'q' where id = 1",
+        "update t set n = n * 2 where id = 1",
+        "update t set v = excluded.v where id = 1",
+        "update t set v = v where id = 1",
+        "update t set v = 'a', v = 'b' where id = 1",
+        "update t set v = 'a' where id = 1 and n = 0",
+        "update t set v = 'a' where id > 1",
+        "update t set v = 'a' where id = null",
+        "update t set v = 'a' where id = '1'",
+        "update t set nothing = 1 where id = 1",
+        "update nothing set v = 'a' where id = 1",
+    ] {
+        assert stepped(s, sql) == "left", sql
+    }
+    assert code(s, "update t set code = 'y' where id = 1") == "23505"
+    assert code(s, "update t set p = 8 where id = 1") == "23503"
+    assert code(s, "update t set n = null where id = 1") == "23502"
+    // A change of the table is seen by the next update.
+    ok(s, "alter table t add constraint small check (n < 100)")
+    assert stepped(s, "update t set n = 200 where id = 1") == "left"
+    assert code(s, "update t set n = 200 where id = 1") == "23514"
+    assert s.checkIntegrity().ok() == []
+    db.close()
+}
+
+test "an update by key waits for the transaction that holds the row" {
+    let db = open("change2")
+    let s = Session(db)
+    let other = Session(db)
+    ok(s, "create table t (id bigint primary key, n int)")
+    ok(s, "insert into t values (1, 0)")
+    ok(other, "begin")
+    ok(other, "update t set n = n + 1 where id = 1")
+    assert stepped(s, "update t set n = n + 10 where id = 1") == "left"
+    ok(other, "commit")
+    assert stepped(s, "update t set n = n + 10 where id = 1") == "UPDATE 1"
+    assert q(s, "select n from t") == ["11"]
+    let scope = TaskScope()
+    for _ in 0..<8 {
+        scope.spawn {
+            let mine = Session(db)
+            for _ in 0..<50 {
+                ok(mine, "update t set n = n + 1 where id = 1")
+            }
+        }
+    }
+    scope.join()
+    scope.close()
+    assert q(s, "select n from t") == ["411"]
+    db.close()
+}
+
+test "random updates by key leave what the ordinary way leaves" {
+    let db = open("change3")
+    let s = Session(db)
+    let make = "(id bigint primary key, who int, v text, n int not null, code text unique)"
+    for t in ["a", "b", "c", "d"] {
+        // The rows of c and d are kept by a number of their own.
+        ok(s, "create table $t ${if t < "c" { make } else { make.replace("bigint", "text") }}")
+        ok(s, "create index ${t}_who on $t (who)")
+        ok(s, "create index ${t}_n on $t (n)")
+        for i in 0..<30 {
+            ok(s, "insert into $t values (${if t < "c" { "$i" } else { "'$i'" }}, ${i % 4}, 'v$i', $i, 'c$i')")
+        }
+    }
+    var x = 12345
+    var steps = 0
+    for i in 0..<600 {
+        x = (x * 1103 + 12347) % 1000003
+        let id = x % 33
+        let set = match x / 33 % 6 {
+            0    -> "v = 'w$i'"
+            1    -> "who = ${i % 5}"
+            2    -> "n = n + $i"
+            3    -> "n = n - 3, who = null"
+            4    -> "who = n - 1, v = null"
+            else -> "n = 7"
+        }
+        for (one, two, q) in [("a", "b", ""), ("c", "d", "'")] {
+            let by = if i % 3 == 0 { "code = 'c$id'" } else { "id = $q$id$q" }
+            if stepped(s, "update $one set $set where $by") != "left" {
+                steps += 1
+            } else {
+                ok(s, "update $one set $set where $by")
+            }
+            ok(s, "begin")
+            ok(s, "update $two set $set where $by")
+            ok(s, "commit")
+        }
+    }
+    assert steps > 1000
+    for (one, two) in [("a", "b"), ("c", "d")] {
+        assert q(s, "select * from $one order by code") == q(s, "select * from $two order by code")
+        for w in 0..<5 {
+            assert q(s, "select code from $one where who = $w order by code") == q(
+                s,
+                "select code from $two where who = $w order by code",
+            )
+        }
+        assert under(s, "I/${one}_who/") == 30
+        assert under(s, "I/${one}_n/") == 30
+    }
+    assert s.checkIntegrity().ok() == []
+    db.close()
+}

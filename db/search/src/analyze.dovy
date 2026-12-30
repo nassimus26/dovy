@@ -32,15 +32,14 @@ const IDEOGRAPH: Int = 3
 const MARK: Int = 4
 const UNDERSCORE: Int = 5
 
+// The class of each ASCII character.
+lazy let asciiClasses: Bytes = Bytes((0..<128).toList().map({ c ->
+    u8(if (c >= 97 and c <= 122) or (c >= 65 and c <= 90) { LETTER } else if c >= 48 and c <= 57 { DIGIT } else if c == 95 { UNDERSCORE } else { OTHER })
+}))
+
 internal fun classOf(c: Int): Int {
     if c < 128 {
-        if (c >= 97 and c <= 122) or (c >= 65 and c <= 90) {
-            return LETTER
-        }
-        if c >= 48 and c <= 57 {
-            return DIGIT
-        }
-        return if c == 95 { UNDERSCORE } else { OTHER }
+        return Int(asciiClasses[c])
     }
     // Han, and hiragana, which are written without spaces.
     if (c >= 0x3400 and c <= 0x4DBF) or (c >= 0x4E00 and c <= 0x9FFF) or (c >= 0x3041 and c <= 0x309F) or (c >= 0xF900 and c <= 0xFAFF) or (c >= 0x20000 and c <= 0x3FFFF) {
@@ -78,8 +77,31 @@ internal fun charAt(b: Bytes, i: Int): (Int, Int) {
 // apostrophes, underscores and commas too.
 internal fun wordsIn(b: Bytes, apart: Bool = false): List<Word> {
     var out = List<Word>()
+    let ascii = asciiClasses
     var i = 0
     while i < b.count {
+        // Most words are ASCII letters, with something else than a letter,
+        // a digit, a mark or a point between two of a kind after them.
+        let first = Int(b[i])
+        if first < 128 {
+            let kind = Int(ascii[first])
+            if kind == OTHER {
+                i += 1
+                continue
+            }
+            if kind == LETTER {
+                var e = i + 1
+                while e < b.count and Int(b[e]) < 128 and Int(ascii[Int(b[e])]) == LETTER {
+                    e += 1
+                }
+                let next = if e < b.count { Int(b[e]) } else { 32 }
+                if next == 32 or next == 10 or (next < 128 and Int(ascii[next]) == OTHER and next != 46 and next != 39 and next != 44) {
+                    out.add(Word(i, e))
+                    i = e
+                    continue
+                }
+            }
+        }
         let (c, next) = charAt(b, i)
         let k = classOf(c)
         if k == OTHER or k == MARK or (k == UNDERSCORE and apart) {
@@ -266,9 +288,9 @@ lazy let englishStems: List<Stems> = stemParts()
 
 lazy let frenchStems: List<Stems> = stemParts()
 
-internal fun remembered(parts: List<Stems>, word: String, stem: shared (String) -> String): String {
+internal fun remembered(parts: List<Stems>, word: String, stem: (String) -> String): String {
     let n = word.byteCount
-    if n < 3 or n > 40 {
+    if n < 1 or n > 40 {
         return stem(word)
     }
     let part = parts[(Int(word.byteAt(n - 1)) + Int(word.byteAt(n / 2)) * 7 + n) % 16]
@@ -280,6 +302,26 @@ internal fun remembered(parts: List<Stems>, word: String, stem: shared (String) 
     part.keep(word, made)
     return made
 }
+
+// The terms of words as they stand in texts ("" for a stop word), kept for
+// every session as stems are: for the languages built in, by analyzer.
+internal fun termsOf(name: String, fold: Bool, apart: Bool): List<Stems>? {
+    if fold or not apart or languages.find(name) != null {
+        return null
+    }
+    return match name {
+        "english" -> englishTerms
+        "french"  -> frenchTerms
+        "simple"  -> simpleTerms
+        else      -> null
+    }
+}
+
+lazy let englishTerms: List<Stems> = stemParts()
+
+lazy let frenchTerms: List<Stems> = stemParts()
+
+lazy let simpleTerms: List<Stems> = stemParts()
 
 lazy let english: Language = Language("english", ENGLISH_STOPS.split(" "), { w -> remembered(englishStems, w, { stemEnglish(it) }) })
 
@@ -312,6 +354,8 @@ internal fun languageNamed(name: String): Language? = languages.find(name) ?? (m
 // texts or each query, not shared between fibers.
 pub class Analyzer(pub let name: String, internal let language: Language?, internal let fold: Bool, internal let gram: Int, internal let whole: Bool, internal let apart: Bool = false) {
     internal var known: Map<String, String> = Map()
+    // The memory of its terms that all sessions share, when it has one.
+    internal let common: List<Stems>? = termsOf(name, fold, apart)
     internal var stops: Set<String> = if language == null { Set() } else { stopSet(language, apart) }
 
     // The analyzer of this name; null when there is none.
@@ -338,10 +382,22 @@ pub class Analyzer(pub let name: String, internal let language: Language?, inter
 
     // The term of one word, "" for a stop word.
     internal fun termOf(word: String): String {
+        let parts = common
+        if parts != null {
+            return remembered(parts, word, { made(it) })
+        }
         let hit = known[word]
         if hit != null {
             return hit
         }
+        let t = made(word)
+        if known.count < 200000 {
+            known[word] = t
+        }
+        return t
+    }
+
+    internal fun made(word: String): String {
         var t = word.lower().replace("’", "'")
         let l = language
         if l != null {
@@ -352,7 +408,6 @@ pub class Analyzer(pub let name: String, internal let language: Language?, inter
                 }
             }
             if stops.contains(t) {
-                known[word] = ""
                 return ""
             }
             if fold and not l.accented {
@@ -369,9 +424,6 @@ pub class Analyzer(pub let name: String, internal let language: Language?, inter
                 }
             }
         }
-        if known.count < 200000 {
-            known[word] = t
-        }
         return t
     }
 
@@ -387,8 +439,7 @@ pub class Analyzer(pub let name: String, internal let language: Language?, inter
         }
         var position = 0
         for w in wordsIn(b, apart) {
-            let word = b.slice(w.start, w.end).decodeUtf8() ?? ""
-            let t = termOf(word)
+            let t = termOf(text.__slice(w.start, w.end))
             if gram > 0 {
                 // Every character starts a run, the last ones shorter; a
                 // gap keeps a phrase from crossing words.
@@ -414,7 +465,7 @@ pub class Analyzer(pub let name: String, internal let language: Language?, inter
             return if text == "" { [] } else { [text] }
         }
         let b = text.bytes()
-        return wordsIn(b, apart).map { b.slice(it.start, it.end).decodeUtf8() ?? "" }
+        return wordsIn(b, apart).map { text.__slice(it.start, it.end) }
     }
 }
 

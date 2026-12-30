@@ -22,12 +22,14 @@ A commit after `visible` is *hidden*. The hidden commits are always the last one
 
 1. The engine keeps the record of a commit in memory and applies the commit. `clock` moves, and the commit is hidden. Its answer is put aside.
 2. When no sync runs, the engine hands the records it kept to the syncing fiber and notes `clock`: the sync covers every commit up to there. Then it goes on with the next call. The fiber writes the records at the end of the segment, all at once, and syncs it.
-3. The records of commits that come meanwhile are kept in memory. They wait for the next sync, which takes them all. This is the group commit: the slower the disk, the larger the groups. When a sync ends and other commits are waiting for the engine, it takes them before it starts the next sync, so that they share it. Any other call lets the sync start first.
-4. When the sync ends, `durable` and `visible` move to the number noted. Then the engine sends the answers, gives the commits to the change feeds and wakes the workers of the queues that got jobs.
+3. The records of commits that come meanwhile are kept in memory. They wait for the next sync, which takes them all. This is the group commit: the slower the disk, the larger the groups. They are not only kept: the engine puts them where the fiber finds the next sync, and adds the commits that follow until the fiber takes it. So the fiber starts the next sync right after the one that ends, without waiting for the engine, and the disk has no pause while there is work. A next sync that holds 256 KB takes no more commits. When a sync fails, the fiber does not go on by itself, and the engine takes the waiting records back.
+4. When a sync ends, `durable` and `visible` move to the number noted. Then the engine sends the answers, gives the commits to the change feeds and wakes the workers of the queues that got jobs.
 
 The engine does not write to the log itself while a sync runs, because the system makes a write to a file wait while that file is synced. Our first version did, and reads still waited for most of each sync.
 
 A commit that asks for no sync is visible at once when nothing is hidden. Otherwise it becomes visible with the hidden commit before it. A replica applies all its entries this way, so on a replicated database or a cluster nothing is hidden, except during the sync that comes before the Raft log is trimmed. If a sync runs when such a commit comes, its record is written when the sync ends, some milliseconds later. Until then a killed process loses it, and not only a machine that loses its power.
+
+**Room ahead.** A sync of a file that has grown makes the disk write twice: the bytes, then the file's new size. So a small write that goes past the end of the file adds 256 KB of zeros behind its records, and the writes that follow fall on bytes that are there already. Recovery takes zeros after the last record for the end of the log, as it does with `directLog`. A write of 64 KB or more adds none, and neither does one for which the disk has no space. A segment may so be up to 256 KB larger than its records.
 
 ## What each reader sees
 
@@ -48,9 +50,9 @@ Whoever waits, the engine does not: it computes the answer, puts it aside with t
 
 ## The other users of the log
 
-- **The file.** A `File` belongs to one fiber, so the syncing fiber opens the segment for itself. Only one of the two uses the segment at a time: before the engine writes to it, closes it or starts another, it waits for the end of the sync (`joinSync`). Before a segment is put away, the fiber closes its own file (`letGo`). `Wal.size` counts the records kept in memory and `Wal.written` does not.
+- **The file.** A `File` belongs to one fiber, so the syncing fiber opens the segment for itself. Only one of the two uses the segment at a time: before the engine writes to it, closes it or starts another, it takes back the next sync, if the fiber has not started it, and waits for the end of the one that runs (`joinSync`). Before a segment is put away, the fiber closes its own file (`letGo`). `Wal.size` counts the records kept in memory and `Wal.written` does not.
 - **A change feed that starts** reads the segment from the disk, so the records kept in memory are written first. A hidden commit goes to the feeds when it becomes visible, but one made while there was no feed kept nothing to send. When there is such a commit, the feed that starts makes every commit durable first and reads it from the segment.
-- **A flush** waits for the running sync, syncs what is left itself, and only then names its table in the manifest. It keeps the versions that snapshots at `visible` need, not those at `clock`. When it ends, every commit is durable.
+- **A flush** waits for the running sync, syncs what is left itself, and only then names its table in the manifest. It keeps the versions that snapshots at `visible` need, not those at `clock`. When it ends, every commit is durable. A flush that runs beside the commits does the same before it starts the new segment, and leaves only the writing of the table to its fiber.
 - **`rotateLog`, a backup and closing the database** make every commit durable first, in the same way, and the waiting answers are sent. A backup so holds every commit answered before it began.
 - **The keys of encrypted objects and the prefixes whose history is kept** are used by readers of any snapshot. A commit that changes them is synced at once, before the engine runs anything else.
 
@@ -77,7 +79,9 @@ When the disk works again, the commits in doubt become visible with that flush, 
 
 - the clocks step by step, with syncs driven by hand: at each isolation level, for change feeds and for tokens;
 - a flush, a rotation and a backup while a sync runs;
+- a sync that waits for the one that runs: it starts by itself, and is taken back when the first one fails;
 - a sync that fails, and one whose flush fails too;
+- a log written past the end of its room, with a power cut before the last sync;
 - a write that fails, with and without `directLog`, while the archive needs the records;
 - a simulated disk that loses its power at 16 different moments, beside writers, steps and readers: every value that a commit or a read told is there after the crash.
 

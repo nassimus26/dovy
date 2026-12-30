@@ -166,7 +166,7 @@ test "point-in-time recovery replays the archive to a commit or a time" {
 
 test "files a backup copies outlive a compaction during it" {
     let root = backupRoot("pins")
-    let db = Db.open("$root/db", Options(memtableBytes = 1 << 30, maxTables = 2)).must()
+    let db = Db.open("$root/db", Options(memtableBytes = 1 << 30, maxTables = 2, backgroundMerges = false)).must()
     for round in 0..<2 {
         let t = db.begin()
         for i in 0..<50 {

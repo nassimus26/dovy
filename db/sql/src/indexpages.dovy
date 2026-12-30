@@ -1,0 +1,180 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `select id, at from t where at between $1 and $2`: the rows of one table
+// that a span of an index names. An entry of the index holds the value of
+// its column and the id of the row, so a statement that shows nothing else,
+// or counts, is answered from the entries; else the columns it shows are
+// read from the bytes of the rows. The span says which rows they are and in
+// which order, so nothing is sorted or cut afterwards.
+
+import dovydb.*
+
+// Which entries of an index a filter asks for; `only` is the value they
+// have when it is one.
+value EntrySpan(ix: IndexDef, low: Bytes, high: Bytes, only: Datum?)
+
+// How many entries are read at most when no row is.
+const ENTRIES: Int = 10000
+
+// Turns the sign bit back (`indexBytes`).
+const LEAST: Int = -9223372036854775807 - 1
+
+extend Session {
+    // What `s` shows when it is such a page, null when it asks for more.
+    internal fun indexPageOf(
+        t: any StoreTxn,
+        s: Select,
+        from: String,
+        tbl: Table,
+        params: List<Datum>,
+    ): Result<ResultSet?, SqlError> {
+        if tbl.storage != Storage.Rows or db.oneDatabase() == null {
+            return Ok(null)
+        }
+        let filter = s.filter
+        let span = if filter == null { self.wholeSpan(t, from, tbl, s)? } else { self.entrySpan(t, from, tbl, filter, s.alias, params)? } ?? return Ok(null)
+        let of = span.ix.column
+        let counts = not s.items.isEmpty and countsOnly(s)
+        if counts and s.limit != null {
+            return Ok(null)
+        }
+        var descending = false
+        if not s.orderBy.isEmpty {
+            if columnOf(firstTerm(s) ?? return Ok(null), tbl, s.alias) != of {
+                return Ok(null)
+            }
+            descending = s.orderBy[0].descending
+        }
+        var most = -1
+        var skip = 0
+        if s.limit != null {
+            most = rowsWanted(s, params)? ?? return Ok(null)
+            skip = match eval(s.offset ?? Expr.Lit(Datum.I(0)), [], Scope([]), params)? {
+                Datum.I(n) -> n
+                else       -> return Ok(null)
+            }
+            if skip < 0 or most <= skip or most > SPAN_ROWS {
+                return Ok(null)
+            }
+        }
+        var picked = List<Int>()
+        var names = List<String>()
+        if not counts {
+            (picked, names) = pickedOf(s, tbl) ?? return Ok(null)
+        }
+        let held = picked.all({ it == of or it == tbl.key })
+        // An entry tells of its row only when both end at one time.
+        if held and not self.isSteady(t, from, tbl)? {
+            return Ok(null)
+        }
+        var entries = List<(Bytes, Bytes)>()
+        let named = not held and not counts
+        if span.low.compare(span.high) < 0 {
+            // More than a few rows cost less by a scan of the table; an entry
+            // by itself costs less than a row there.
+            let n = if most >= 0 { most } else if named { SPAN_ROWS + 1 } else { ENTRIES + 1 }
+            let (found, reached) =
+                lift(if named { tbl.rowsNamed(t, span.low, span.high, n, descending, whole = most < 0) } else { t.kvScanPart(span.low, span.high, n, descending) } ?? return Ok(null))?
+            let whole =
+                if descending { reached.compare(span.low) <= 0 } else { reached.compare(
+                    span.high,
+                ) >= 0 }
+            if not whole and (most < 0 or found.count < most) {
+                return Ok(null)
+            }
+            entries = found
+        }
+        if counts {
+            let n = Datum.I(entries.count)
+            return Ok(
+                ResultSet(
+                    s.items.map({ label(it) }),
+                    s.items.map({ ColumnType.Integer }),
+                    [s.items.map({ n })],
+                    "SELECT 1",
+                ),
+            )
+        }
+        if descending {
+            entries = entries.reversed()
+        }
+        if most >= 0 and entries.count > most {
+            entries = entries.take(most)
+        }
+        var rows = List<List<Datum>>()
+        if held {
+            // The id ends the entry's key, or is its value.
+            let end = if span.ix.head == null { 8 } else { 0 }
+            for (k, v) in entries {
+                var row = List<Datum>()
+                for c in picked {
+                    row.add(
+                        if c == tbl.key { Datum.I(if end == 0 { rowIdOf(v) } else { k.readI64(k.count - 8, bigEndian = true) }) } else { span.only ?? Datum.I(k.readI64(k.count - 8 - end, bigEndian = true) ^ LEAST) },
+                    )
+                }
+                rows.add(row)
+            }
+        } else {
+            let shown = PickedColumns(tbl.columns, picked)
+            for (_, raw) in entries {
+                rows.add(shown.read(raw))
+            }
+        }
+        if skip > 0 {
+            rows = rows.drop(skip)
+        }
+        return Ok(ResultSet(names, picked.map({ tbl.columns[it].type }), rows, "SELECT ${rows.count}"))
+    }
+
+    // The span of an index that `filter`, over one column, asks for.
+    fun entrySpan(t: any StoreTxn, name: String, tbl: Table, filter: Expr, alias: String, params: List<Datum>): Result<EntrySpan?, SqlError> {
+        let same = equality(filter, tbl, alias, params)
+        let column = if same != null { same.0 } else { firstColumn(filter, tbl, alias) ?? return Ok(null) }
+        let type = tbl.columns[column].type
+        if type != ColumnType.Integer and (same == null or type != ColumnType.Text) {
+            return Ok(null)
+        }
+        let ix = (indexesOf(t, name)?).find({ it.column == column and it.blind == null and it.spread == 1 }) ?? (spanKeys(t, name, tbl)?).find({ it.column == column }) ?? return Ok(null)
+        if same != null {
+            let first = ix.prefix(same.1)
+            return Ok(EntrySpan(ix, first, after(first), same.1))
+        }
+        let (low, high) = keySpan(filter, tbl, column, alias, params) ?? return Ok(null)
+        let first = ix.prefix(Datum.I(low))
+        return Ok(EntrySpan(ix, first, if low <= high { after(ix.prefix(Datum.I(high))) } else { first }, null))
+    }
+
+    // All entries of the key that `s` orders its page by, when every row
+    // has one.
+    fun wholeSpan(t: any StoreTxn, name: String, tbl: Table, s: Select): Result<EntrySpan?, SqlError> {
+        if s.limit == null or s.orderBy.isEmpty {
+            return Ok(null)
+        }
+        let column = columnOf(firstTerm(s) ?? return Ok(null), tbl, s.alias) ?? return Ok(null)
+        let ix = (spanKeys(t, name, tbl)?).find({ it.column == column and it.filled }) ?? return Ok(null)
+        return Ok(EntrySpan(ix, ix.all(), after(ix.all()), null))
+    }
+
+    // Whether the rows of `tbl` never expire: an entry of its indexes is
+    // there exactly when its row is.
+    fun isSteady(t: any StoreTxn, name: String, tbl: Table): Result<Bool, SqlError> {
+        let at = t.kvCatalog()?.at
+        let kept = steady[name]
+        if kept != null and at != null and kept.0 == at {
+            return Ok(kept.1)
+        }
+        let never = not lift(tbl.mayExpire(t))?
+        if at != null {
+            steady[name] = (at, never)
+        }
+        return Ok(never)
+    }
+}
+
+// The column the first condition of `filter` is about.
+fun firstColumn(filter: Expr, tbl: Table, alias: String): Int? = match filter {
+    Expr.Op("and", args) -> firstColumn(args[0], tbl, alias)
+    Expr.Op(_, args)     -> columnOf(args[0], tbl, alias)
+    else                 -> null
+}

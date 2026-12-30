@@ -194,11 +194,11 @@ pub fun parseParam(text: String, type: ColumnType?): Datum {
         if n != null {
             return Datum.I(n)
         }
-        let f = text.trim().toFloat() ?? return Datum.S(text)
+        let f = floatOf(text) ?? return Datum.S(text)
         return Datum.F(f)
     }
     if same(type, ColumnType.Float) {
-        let f = text.trim().toFloat() ?? return Datum.S(text)
+        let f = floatOf(text) ?? return Datum.S(text)
         return Datum.F(f)
     }
     if same(type, ColumnType.Boolean) {

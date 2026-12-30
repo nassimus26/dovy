@@ -1,0 +1,210 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `select a, b from t where key = $1` on all the columns of a primary key
+// or unique constraint, run again and again: what the table is, which key
+// is read and which columns are given is worked out once and kept with the
+// prepared statement, for as long as the catalog does not change. Any other
+// query, and any value that needs a conversion, goes the ordinary way.
+
+import dovydb.*
+
+// What a caller keeps for one statement between its runs.
+pub class Ready() {
+    // The catalog's commit `plan` was made from, -1 before the first run.
+    internal var at = -1
+    // The role it was made for: another one may have other rights.
+    internal var role = ""
+    internal var plan: KeyPlan? = null
+    // The same for an `insert` (upsert.dovy).
+    internal var writePlan: WritePlan? = null
+}
+
+internal class KeyPlan(
+    internal let from: String,
+    internal let table: Table,
+    internal let checked: Checked,
+    // The constraint, and what each of its columns must equal.
+    internal let key: UniqueKey,
+    internal let wanted: List<Expr>,
+    internal let keyTypes: List<ColumnType>,
+    // The columns given, by position.
+    internal let picked: List<Int>,
+    internal let names: List<String>,
+    internal let types: List<ColumnType>,
+)
+
+extend Session {
+    // The answer of a `select` by key, null when it is not one.
+    internal fun byKey(ready: Ready, s: Select, params: List<Datum>): Result<ResultSet, SqlError>? {
+        let open = txn
+        if failed or (
+            if open == null { isolation } else { level }
+        ) != Isolation.ReadCommitted or not mayBeByKey(s) or db.oneDatabase() == null {
+            return null
+        }
+        if open == null {
+            // A read alone asks for no lock, and leaves a transaction that
+            // the next one may use.
+            let looks = looker ?? begun(Isolation.ReadCommitted)
+            looker = null
+            if looks.txnLooks() {
+                let r = self.keyed(looks, ready, s, params, true)
+                if looks.txnLooks() {
+                    looker = looks
+                } else {
+                    // The engine had to look for the row, and knows it now.
+                    looks.txnRollback()
+                }
+                return r
+            }
+            looks.txnRollback()
+        }
+        let t = open ?? begun(Isolation.ReadCommitted)
+        let r = self.keyed(t, ready, s, params, false)
+        if open == null {
+            // It only read: there is nothing to commit.
+            t.txnRollback()
+        } else if r != null {
+            fresh = false
+            failed = r.ok() == null
+        }
+        return r
+    }
+
+    fun keyed(
+        t: any StoreTxn,
+        ready: Ready,
+        s: Select,
+        params: List<Datum>,
+        alone: Bool,
+    ): Result<ResultSet, SqlError>? {
+        let before = t.kvCatalog() ?? return null
+        if before.at != ready.at or ready.role != roleNow {
+            // An error is left to the ordinary way, which gives it, and so
+            // is a table the role may not read.
+            let made = self.keyPlan(t, s).ok() ?? null
+            ready.plan = if made != null and mayKeep(t, made.from, SELECT) { made } else { null }
+            ready.at = before.at
+            ready.role = roleNow
+        }
+        let p = ready.plan ?? return null
+        var values = List<Datum>()
+        for i in 0..<p.wanted.count {
+            // The expression is not taken out of its list, which would copy it.
+            let v = constant(p.wanted[i], params) ?? return null
+            if not sameType(p.keyTypes[i], v) {
+                return null
+            }
+            if v.isNull {
+                return null
+            }
+            values.add(v)
+        }
+        if not alone {
+            match t.txnLockTable(p.from, TableLock.AccessShare, LockWait.Block, null) {
+                Ok(_)  -> {}
+                Err(e) -> return Err(sqlErr(e))
+            }
+            // The lock may have waited for a change of the table.
+            if t.kvCatalog()?.at != ready.at {
+                return null
+            }
+        }
+        var rows = List<List<Datum>>()
+        let read = p.checked.rowOf(t, p.table, p.key, values)
+        if alone and t.kvCatalog()?.at != ready.at {
+            // The table changed meanwhile: it is read the ordinary way.
+            return null
+        }
+        match read {
+            Ok(found) -> {
+                if found != null {
+                    let row = found.1
+                    rows.add(p.picked.map({ row[it] }))
+                }
+            }
+            Err(e)    -> return Err(sqlErr(e))
+        }
+        return Ok(
+            ResultSet(p.names, p.types, rows, if rows.isEmpty { "SELECT 0" } else { "SELECT 1" }),
+        )
+    }
+
+    // How `s` is read by key, null when it is more than that.
+    fun keyPlan(t: any StoreTxn, s: Select): Result<KeyPlan?, SqlError> {
+        let from = s.from ?? return Ok(null)
+        let filter = s.filter ?? return Ok(null)
+        let entry = lift(catalog.find(t, from))? ?? return Ok(null)
+        if entry.model != "table" {
+            return Ok(null)
+        }
+        let tbl = tableNamed(t, from)?
+        let checked = checkedFor(t, from, tbl)? ?? return Ok(null)
+        if tbl.storage != Storage.Rows or not checked.blind.isEmpty or tbl.columns.any(
+            { it.sealing != Sealing.Plain },
+        ) {
+            return Ok(null)
+        }
+        var conjuncts = List<Expr>()
+        flatten(filter, &conjuncts)
+        var equal = Map<Int, Expr>()
+        for c in conjuncts {
+            let (col, value) = sidesOf(c, tbl, s.alias) ?? return Ok(null)
+            let type = tbl.columns[col].type
+            if equal.containsKey(col) or checked.declared(tbl.columns[col].name) != null or type != ColumnType.Integer and type != ColumnType.Text {
+                return Ok(null)
+            }
+            equal[col] = value
+        }
+        let (key, cols) = checked.keys.find({ it.1.count == equal.count and it.1.all({ equal.containsKey(it) }) }) ?? return Ok(null)
+        var picked = List<Int>()
+        var names = List<String>()
+        for item in s.items {
+            let star = item.star
+            if star != null {
+                if star != "" and star != s.alias {
+                    return Ok(null)
+                }
+                for (i, c) in tbl.columns.indexed() {
+                    picked.add(i)
+                    names.add(c.name)
+                }
+                continue
+            }
+            let e = item.expr ?? return Ok(null)
+            picked.add(columnOf(e, tbl, s.alias) ?? return Ok(null))
+            names.add(label(item))
+        }
+        if picked.any({ checked.declared(tbl.columns[it].name) != null }) {
+            return Ok(null)
+        }
+        return Ok(KeyPlan(from, tbl, checked, key, cols.map({ equal[it] ?? Expr.Lit(Datum.Null) }), cols.map({ tbl.columns[it].type }), picked, names, picked.map({ tbl.columns[it].type })))
+    }
+}
+
+// Whether `s` reads one relation with a condition, and nothing else.
+fun mayBeByKey(s: Select): Bool = s.from != null and s.filter != null and s.fromArgs == null and s.joins.isEmpty and not s.distinct and s.groupBy.isEmpty and s.having == null and s.orderBy.isEmpty and s.offset == null and s.limit == null and s.lock == null
+
+// The column and the given value of `column = value`.
+internal fun sidesOf(e: Expr, tbl: Table, alias: String): (Int, Expr)? {
+    match e {
+        Expr.Op(op, args) -> {
+            if op != "=" {
+                return null
+            }
+            let left = columnOf(args[0], tbl, alias)
+            if left != null {
+                return if isValue(args[1]) { (left, args[1]) } else { null }
+            }
+            let right = columnOf(args[1], tbl, alias) ?? return null
+            return if isValue(args[0]) { (right, args[0]) } else { null }
+        }
+        else              -> return null
+    }
+}
+
+internal fun isValue(e: Expr): Bool = match e {
+    Expr.Lit(_) | Expr.Param(_) -> true
+    else                        -> false
+}

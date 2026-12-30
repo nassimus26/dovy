@@ -21,6 +21,13 @@ fun open(name: String): Database {
     }
 }
 
+// A database that keeps rows by their number key.
+fun openByKey(name: String): Database {
+    let dir = ".dovy-build/sql-test-$name-${__wallNanos()}"
+    _ = fs.createDir(dir, parents = true)
+    return Database.open(dir, Options(tablesByKey = true)).orFail("open $name")
+}
+
 fun show(d: Datum): String = match d {
     Datum.Null -> "null"
     Datum.I(v) -> "$v"
@@ -222,6 +229,31 @@ test "select for update makes a concurrent update wait, and it sees the committe
     ok(a, "update stock set n = n - 2 where item = 'pen'")
     ok(a, "commit")
     assert await other == ["2"]
+    db.close()
+}
+
+test "with synchronous_commit off commits do not wait for the disk" {
+    let db = open("commit-off")
+    let schema = Schema()
+    let a = Session(db, schema)
+    let b = Session(db, schema)
+    assert q(a, "show synchronous_commit") == ["on"]
+    ok(a, "create table cache (k text primary key, v text)")
+    ok(a, "set synchronous_commit = off")
+    assert q(a, "show synchronous_commit") == ["off"] and q(b, "show synchronous_commit") == ["on"]
+    let before = db.syncs()
+    ok(a, "insert into cache values ('x', '1')")
+    ok(a, "begin")
+    ok(a, "insert into cache values ('y', '1')")
+    ok(a, "commit")
+    ok(a, "insert into cache values ('x', '2') on conflict (k) do update set v = excluded.v")
+    assert db.syncs() - before <= 1
+    assert q(b, "select v from cache order by k") == ["2", "1"]
+    // The commits of another session wait, for the ones before them too.
+    ok(b, "insert into cache values ('z', '3')")
+    assert db.syncs() > before
+    ok(a, "reset synchronous_commit")
+    assert q(a, "show synchronous_commit") == ["on"]
     db.close()
 }
 
@@ -919,9 +951,13 @@ test "history: alter table set history, for system_time all and as of" {
     // A session that names its writer has it recorded with each version.
     ok(s, "set dovy.changed_by = 'ada'")
     ok(s, "update acct set balance = 40 where id = 1")
+    // Also when it is prepared, and written in one step.
+    let prepared = parse("insert into acct values (3, 'cy', 60)").ok() ?? fail("parse")
+    assert s.run(prepared, ready = Ready()).ok() != null
     ok(s, "reset dovy.changed_by")
     ok(s, "update acct set balance = 50 where id = 1")
     assert q(s, "select balance, changed_by from acct for system_time all where id = 1 order by commit_token") == ["10|null", "20|null", "30|null", "40|ada", "50|null"]
+    assert q(s, "select changed_by from acct for system_time all where id = 3") == ["ada"]
     assert q(s, "select balance from acct for system_time as of \$1", [Datum.I(third)]).count == 2
     // A column table keeps none; a table without history says so.
     ok(s, "create table plain (id integer primary key)")
@@ -1278,14 +1314,14 @@ fun callsOf(db: Database, body: () -> Unit): Int {
     return db.engineCalls() - before - 1
 }
 
-test "a select by primary key asks the engine once, and an upsert a few times" {
+test "a select by primary key asks the engine once and a row read lately never, and an upsert asks a few times" {
     let db = open("calls")
     let s = Session(db)
     ok(s, "create table cache (k text primary key, v text not null) with (expire_after = '60 seconds')")
     ok(s, "insert into cache values ('a', '1')")
     ok(s, "insert into cache values ('a', '1') on conflict (k) do update set v = excluded.v")
     assert q(s, "select v from cache where k = 'a'") == ["1"]
-    assert callsOf(db, { assert q(s, "select v from cache where k = 'a'") == ["1"] }) == 1
+    assert callsOf(db, { assert q(s, "select v from cache where k = 'a'") == ["1"] }) == 0
     assert callsOf(db, { assert q(s, "select v from cache where k = 'none'") == [] }) == 1
     let upsert = callsOf(db, { ok(s, "insert into cache values ('a', '2') on conflict (k) do update set v = excluded.v") })
     assert upsert <= 6 or fail("an upsert made $upsert calls")
@@ -1293,6 +1329,278 @@ test "a select by primary key asks the engine once, and an upsert a few times" {
     assert added <= 3 or fail("an insert made $added calls")
     assert q(s, "select k, v from cache order by k") == ["a|2", "b|2"]
     db.close()
+}
+
+fun parsed(text: String): Statement = match parse(text) {
+    Ok(s) -> s
+    Err(e) -> fail("$text: ${e.message}")
+}
+
+test "a select by key run again with what it kept answers as the ordinary way does" {
+    let db = open("ready")
+    let a = Session(db)
+    let b = Session(db)
+    ok(a, "create table t (id int primary key, name text, a int, b text, unique (a, b))")
+    ok(a, "insert into t values (1, 'one', 1, 'x'), (2, 'two', 2, null)")
+    let texts = ["select * from t where id = \$1", "select name as n, t.id from t where \$1 = t.id", "select name from t where b = 'x' and a = \$1", "select name from t where a = \$1", "select id from t where id = \$1 and name = 'one'", "select name from t as u where u.id = \$1", "select id + 1 from t where id = \$1", "select count(*) from t where id = \$1", "select nothing from t where id = \$1"]
+    let kept = texts.map<(Statement, Ready)>({ (parsed(it), Ready()) })
+    let same: (Session) -> Unit = { s ->
+        for p in [Datum.I(1), Datum.I(2), Datum.I(9), Datum.S("1"), Datum.Null, Datum.F(1.0)] {
+            for (statement, ready) in kept {
+                let plain = match s.run(statement, [p]) {
+                    Ok(r) -> "$r"
+                    Err(e) -> e.code
+                }
+                let again = match s.run(statement, [p], ready) {
+                    Ok(r) -> "$r"
+                    Err(e) -> e.code
+                }
+                assert again == plain
+            }
+        }
+    }
+    same(a)
+    ok(a, "update t set name = 'uno' where id = 1")
+    same(b)
+    // Its own writes, in an open block.
+    ok(a, "begin")
+    ok(a, "update t set name = 'mine' where id = 1")
+    let (first, ready) = kept[0]
+    assert (match a.run(first, [Datum.I(1)], ready) {
+        Ok(r) -> "$r"
+        Err(e) -> e.code
+    }).contains("mine")
+    assert (match b.run(first, [Datum.I(1)], ready) {
+        Ok(r) -> "$r"
+        Err(e) -> e.code
+    }).contains("uno")
+    ok(a, "rollback")
+    // The table changes under what was kept.
+    ok(b, "alter table t add column more text default 'm'")
+    same(a)
+    ok(b, "drop table t")
+    assert a.run(first, [Datum.I(1)], ready).err()?.code == "42P01"
+    ok(b, "create table t (more text, id int primary key, name text, a int, b text)")
+    ok(b, "insert into t values ('new', 1, 'again', 1, 'x')")
+    same(a)
+    ok(b, "drop table t")
+    ok(b, "create view t as select 1 as id, 'v' as name, 1 as a, 'x' as b")
+    same(a)
+    db.close()
+}
+
+test "a table spread over parts answers as any other, and its keys are in all of them" {
+    let dir = ".dovy-build/sql-test-spread-${__wallNanos()}"
+    _ = fs.createDir(dir, parents = true)
+    var db = Database.open(dir, Options(tablesByKey = true)).ok() ?? fail("open")
+    var a = Session(db)
+    ok(a, "create table plain (id int primary key, name text, unique (name, id))")
+    ok(a, "create table t (id int primary key, name text, unique (name, id)) with (spread = 8)")
+    ok(a, "create table child (id int primary key, t int references t (id)) with (spread = 4, expire_after = '1 hour')")
+    let both: (String) -> Unit = { sql ->
+        ok(a, sql.replace("@", "plain"))
+        ok(a, sql.replace("@", "t"))
+    }
+    let same: () -> Unit = { ->
+        for sql in ["select * from @ order by id", "select id from @ where name = 'n3' order by id", "select name from @ where id = 17", "select count(*) from @", "select id from @ where id > 20 order by id"] {
+            assert q(a, sql.replace("@", "plain")) == q(a, sql.replace("@", "t"))
+        }
+        assert a.checkIntegrity().ok() == []
+    }
+    for i in 0..<40 {
+        both("insert into @ values ($i, 'n${i % 7}')")
+    }
+    both("create index NAME_@ on @ (name)".replace("NAME", "by"))
+    same()
+    let parts: (String) -> Int = { prefix ->
+        let t = db.begin()
+        let rows = t.scan(prefix.bytes(), after(prefix.bytes())).ok() ?? []
+        t.rollback()
+        var seen = Set<Int>()
+        for (k, _) in rows {
+            seen.add(Int(k[prefix.byteCount]))
+        }
+        seen.count
+    }
+    assert parts("R/t/") == 8 and parts("R/plain/") == 1
+    assert parts("I/by_t/") > 3 and parts("U/constraints:t/t_pkey/") == 8
+    both("update @ set id = id + 100, name = 'n3' where id < 5")
+    both("delete from @ where id > 30 and id < 50")
+    both("insert into @ values (17, 'again') on conflict (id) do update set name = excluded.name")
+    same()
+    assert code(a, "insert into t values (17, 'x')") == "23505"
+    ok(a, "insert into child values (1, 17)")
+    assert code(a, "insert into child values (2, 999)") == "23503"
+    assert code(a, "delete from t where id = 17") == "23503"
+    // Row ids go on where they were, whatever part the last one is in.
+    db.close()
+    db = Database.open(dir, Options(tablesByKey = true)).ok() ?? fail("reopen")
+    a = Session(db)
+    for i in 200..<230 {
+        both("insert into @ values ($i, 'late')")
+    }
+    both("alter table @ add column more int default 4")
+    both("alter table @ alter column name type text using name || '!'")
+    both("insert into @ values (300, 'n3', 5)")
+    same()
+    assert parts("R/t") >= 1
+    assert code(a, "create table no (id int) with (spread = 0)") == "22023"
+    assert code(a, "create table no (id int) with (spread = 65)") == "22023"
+    assert code(a, "create table no (id int) with (spread = 2, storage = columns)") == "0A000"
+    assert code(a, "alter table t set storage = columns") == "0A000"
+    db.close()
+}
+
+test "an insert by key run again with what it kept writes what the ordinary way does" {
+    let dir = ".dovy-build/sql-test-upsert-kept-${__wallNanos()}"
+    _ = fs.createDir(dir, parents = true)
+    let one = Database.open(dir).ok() ?? fail("open")
+    let two = open("upsert-plain")
+    let a = Session(one)
+    let b = Session(two)
+    let both: (String) -> Unit = { sql ->
+        ok(a, sql)
+        ok(b, sql)
+    }
+    both("create table t (id int primary key, name text not null, n int default 7, f float)")
+    both("create table free (id int, name text)")
+    both("create table two (id int primary key, name text unique)")
+    both("create table ix (id int primary key, name text)")
+    both("create index by_name on ix (name)")
+    both("create table ck (id int primary key, name text check (name <> 'no'))")
+    both("create table gone (id int primary key, name text) with (expire_after = '1 hour')")
+    let texts = [
+        "insert into t values (\$1, \$2, 1, 1)",
+        "insert into t (id, name, n) values (\$1, \$2, 1)",
+        "insert into t (name, id) values (\$2, \$1)",
+        "insert into t (id, n) values (\$1, 3) on conflict do nothing",
+        "insert into t (n, f, name, id) values (3, 1, \$2, \$1) on conflict do nothing",
+        "insert into t values (\$1, \$2, 1, 1) on conflict (id) do nothing",
+        "insert into t values (\$1, \$2, 1, 1) on conflict (id) do update set name = excluded.name",
+        "insert into t values (\$1, \$2, 5, 1) on conflict (id) do update set n = t.n + 1, f = 2",
+        "insert into t values (\$1, \$2, 5, 1) on conflict (id) do update set n = t.n - 2, name = \$2",
+        "insert into t values (\$1, \$2, 5, 1) on conflict (id) do update set n = excluded.n * 2",
+        "insert into t values (\$1, \$2, null, 1) on conflict (id) do update set n = excluded.n",
+        "insert into t values (\$1, \$2, 5, 1) on conflict (id) do update set n = excluded.name",
+        "insert into t values (\$1, \$2, 5, 1) on conflict (id) do update set f = excluded.n",
+        "insert into t values (\$1, 'x', 5, 1) on conflict (id) do update set name = \$2",
+        "insert into t values (\$1, 'x', 5, 1) on conflict (id) do update set id = 12",
+        "insert into t values (\$1, 'x', 5, 1) on conflict (id) do update set n = 0 where t.n > 3",
+        "insert into t values (\$1, 'x', 5, 1) on conflict (name) do update set n = 0",
+        "insert into t values (\$1, \$2, 5, 1) returning n",
+        "insert into free values (\$1, \$2)",
+        "insert into two values (\$1, \$2) on conflict do nothing",
+        "insert into ix values (\$1, \$2) on conflict (id) do update set name = excluded.name",
+        "insert into ck values (\$1, \$2) on conflict (id) do update set name = excluded.name",
+        "insert into gone values (\$1, \$2) on conflict (id) do update set name = excluded.name",
+        "insert into nothing values (\$1, \$2)",
+        "insert into t values (\$1, \$2, 5, 1, 9)",
+        "insert into t (id, nothing) values (\$1, \$2)",
+    ]
+    let kept = texts.map<(Statement, Ready)>({ (parsed(it), Ready()) })
+    let same: () -> Unit = { ->
+        for k in [Datum.I(1), Datum.I(2), Datum.S("3"), Datum.S("no"), Datum.Null, Datum.F(1.0)] {
+            for v in [Datum.S("a"), Datum.S("no"), Datum.I(4), Datum.Null] {
+                for (statement, ready) in kept {
+                    let mine = match a.run(statement, [k, v], ready) {
+                        Ok(r) -> "$r"
+                        Err(e) -> "${e.code} ${e.message}"
+                    }
+                    let plain = match b.run(statement, [k, v]) {
+                        Ok(r) -> "$r"
+                        Err(e) -> "${e.code} ${e.message}"
+                    }
+                    assert mine == plain
+                    for q in ["select * from t order by id", "select * from ix where name = 'a' order by id", "select * from gone order by id"] {
+                        assert "${a.run(parsed(q)).ok()}" == "${b.run(parsed(q)).ok()}"
+                    }
+                }
+                both("delete from t where id = 2")
+            }
+        }
+        for name in ["t", "two", "ix", "ck", "gone", "free"] {
+            assert q(a, "select count(*) from $name") == q(b, "select count(*) from $name")
+        }
+    }
+    same()
+    both("alter table t add column more text default 'm'")
+    both("delete from t")
+    same()
+    both("create index late on t (name)")
+    same()
+    assert q(a, "select name from t where name = 'a'") == q(b, "select name from t where name = 'a'")
+    // One step of the engine, no more.
+    both("create table fast (k text primary key, n int)")
+    let (insert, ready) = (parsed("insert into fast values (\$1, 1) on conflict (k) do update set n = fast.n + 1"), Ready())
+    ok2(a.run(insert, [Datum.S("k")], ready))
+    let before = one.engineCalls()
+    for _ in 0..<10 {
+        ok2(a.run(insert, [Datum.S("k")], ready))
+    }
+    assert one.engineCalls() - before <= 11
+    assert q(a, "select n from fast") == ["11"]
+    // In an open block it is part of the block.
+    ok(a, "begin")
+    ok2(a.run(insert, [Datum.S("k")], ready))
+    ok(a, "rollback")
+    assert q(a, "select n from fast") == ["11"]
+    // What it wrote is on disk, keys and all.
+    one.close()
+    two.close()
+    let again = Database.open(dir).ok() ?? fail("reopen")
+    let c = Session(again)
+    assert q(c, "select n from fast where k = 'k'") == ["11"]
+    assert c.checkIntegrity().ok() == []
+    again.close()
+}
+
+test "inserts by key beside transactions that hold the row wait for them, and lose nothing" {
+    let db = open("upsert-beside")
+    let s = Session(db)
+    ok(s, "create table t (k int primary key, n int)")
+    var tasks = List<Task<Unit>>()
+    for w in 0..<8 {
+        tasks.add(async {
+            let c = Session(db)
+            let (insert, ready) = (parsed("insert into t values (\$1, 1) on conflict (k) do update set n = t.n + 1"), Ready())
+            for i in 0..<60 {
+                let k = i % 3
+                if w % 4 == 1 {
+                    ok(c, "begin")
+                    ok(c, "insert into t values ($k, 1) on conflict (k) do update set n = t.n + 1")
+                    ok(c, "commit")
+                } else if w % 4 == 2 {
+                    ok(c, "update t set n = n + 0 where k = $k")
+                    ok2(c.run(insert, [Datum.I(k)], ready))
+                } else {
+                    ok2(c.run(insert, [Datum.I(k)], ready))
+                }
+            }
+        })
+    }
+    for t in tasks {
+        await t
+    }
+    assert q(s, "select n from t order by k") == ["160", "160", "160"]
+    assert q(s, "select count(*) from t") == ["3"]
+    // A lock on the table holds them up.
+    ok(s, "begin")
+    ok(s, "lock table t in access exclusive mode")
+    let c = Session(db)
+    ok(c, "set lock_timeout = '20ms'")
+    let (insert, ready) = (parsed("insert into t values (\$1, 1)"), Ready())
+    assert c.run(insert, [Datum.I(9)], ready).err()?.code == "55P03"
+    ok(s, "commit")
+    ok2(c.run(insert, [Datum.I(9)], ready))
+    assert c.run(insert, [Datum.I(9)], ready).err()?.code == "23505"
+    db.close()
+}
+
+fun ok2(r: Result<ResultSet, SqlError>) {
+    match r {
+        Ok(_) -> {}
+        Err(e) -> fail("${e.code} ${e.message}")
+    }
 }
 
 test "a schema change is seen by every session once it commits, by its own at once, and by a snapshot never" {
@@ -1456,5 +1764,43 @@ test "a number out of range is an error of its statement alone" {
     ok(other, "update p set id = 2 where id = 1")
     assert q(s, "select n, p from c") == ["1|2"]
     assert s.checkIntegrity().ok() == []
+    db.close()
+}
+
+test "numbers at the edge of what a whole number holds, and with an exponent" {
+    let db = open("edges")
+    let s = Session(db)
+    let least = "-9223372036854775808"
+    ok(s, "create table t (n bigint primary key, f float)")
+    ok(s, "insert into t values ($least, 1e-3), (9223372036854775807, -2.5E+2)")
+    assert q(s, "select n, f from t order by n") == ["$least|0.001", "9223372036854775807|-250"]
+    assert q(s, "select f from t where n = $least") == ["0.001"]
+    assert q(s, "select n from t where f < 1e-2 and f > 1e-4") == [least]
+    assert code(s, "select $least / -1") == "22003"
+    assert code(s, "select - $least") == "22003"
+    assert q(s, "select $least + 1, 5 - 1, 2e2-1") == ["-9223372036854775807|4|199"]
+    db.close()
+}
+
+test "a list of values of a key or an index reads those rows and no others" {
+    let db = open("named-values")
+    let s = Session(db)
+    ok(s, "create table t (k text primary key, a int, b int, c text, unique (a, b))")
+    ok(s, "create index t_c on t (c)")
+    for i in 0..<40 {
+        ok(s, "insert into t values ('k$i', ${i % 4}, $i, 'c${i % 5}')")
+    }
+    assert q(s, "select b from t where k in ('k7', 'k3', 'none', 'k7')") == ["3", "7"]
+    assert q(s, "select k from t where k in ('k7', 'k3') and a = 3 and b > 3") == ["k7"]
+    assert q(s, "select k from t where a = 1 and b in (1, 2, 5)") == ["k1", "k5"]
+    assert q(s, "select k from t where b = 5 and a in (0, 1)") == ["k5"]
+    assert q(s, "select count(*) from t where c in ('c1', 'c4', 'c1')") == ["16"]
+    assert q(s, "select k from t where k in ('k1', null)") == ["k1"]
+    assert q(s, "select k from t where k in (c, 'k2')") == ["k2"]
+    ok(s, "update t set a = 9 where k in ('k0', 'k4')")
+    assert q(s, "select k from t where a = 9") == ["k0", "k4"]
+    ok(s, "delete from t where c in ('c0', 'c1', 'c2')")
+    assert q(s, "select count(*) from t") == ["16"]
+    assert q(s, "select k from t where k in ('k0', 'k3')") == ["k3"]
     db.close()
 }

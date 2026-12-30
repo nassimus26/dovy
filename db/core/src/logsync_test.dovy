@@ -45,7 +45,7 @@ internal fun failSync(db: Db) {
     let real = db.syncer
     let done = Channel<SyncEnd>(capacity = 1)
     done.send(SyncEnd(IoError(IoErrorKind.Other, "log")))
-    let broken = LogSyncer(Channel<SyncJob>(capacity = 1), done)
+    let broken = LogSyncer(Channel<SyncJob>(capacity = 1), done, NextSync())
     db.syncer = broken
     syncNow(db)
     broken.close()
@@ -280,6 +280,80 @@ test "records held in memory while a sync runs are written after it, and again w
     }
 }
 
+test "the next sync starts as the one that runs ends, and what waits is held again when that one fails" {
+    for direct in [false, true] {
+        for faults in [DiskFaults(), DiskFaults(writeError = 1.0)] {
+            let disk = SimDisk()
+            disk.run<Unit> {
+                let db = byHand(Db.open("next", Options(directLog = direct)).must())
+                _ = engineSet(db, "a", "1")
+                db.startSync()
+                _ = engineSet(db, "b", "1")
+                db.startSync()
+                _ = engineSet(db, "c", "1")
+                db.startSync()
+                // The fiber goes on by itself; the engine only hears of it.
+                while db.visible < 3 and not db.again {
+                    sleep(1ms)
+                    db.pollSync()
+                    if not db.again {
+                        db.startSync()
+                    }
+                }
+                assert db.visible == 3 and db.queued == 0 and db.wal.size == db.wal.written
+                disk.setFaults(faults)
+                _ = engineSet(db, "d", "1")
+                db.startSync()
+                _ = engineSet(db, "e", "1")
+                db.startSync()
+                while db.visible < 5 and not db.again {
+                    sleep(1ms)
+                    db.pollSync()
+                    if not db.again {
+                        db.startSync()
+                    }
+                }
+                assert db.syncing == 0 and db.queued == 0 and (db.visible == 5) == (faults.writeError == 0.0)
+                disk.setFaults(DiskFaults())
+                db.startSync()
+                db.joinSync()
+                assert db.visible == 5 and db.doubt == null
+                assert db.history(0).must().map({ it.commit }) == [1, 2, 3, 4, 5]
+                db.close()
+                let after = Db.open("next", Options(directLog = direct)).must()
+                for key in ["a", "b", "c", "d", "e"] {
+                    assert engineGet(after, key) == "1"
+                }
+                after.close()
+            }
+        }
+    }
+}
+
+test "a sync that fails takes the commits that wait for the next one along to the table" {
+    let db = syncDb("next-lost")
+    let real = db.syncer
+    let done = Channel<SyncEnd>(capacity = 1)
+    let broken = LogSyncer(Channel<SyncJob>(capacity = 1), done, NextSync())
+    _ = engineSet(db, "a", "1")
+    db.syncer = broken
+    db.startSync()
+    _ = engineSet(db, "b", "1")
+    db.startSync()
+    assert db.queued == 2
+    done.send(SyncEnd(IoError(IoErrorKind.Other, "log")))
+    db.pollSync()
+    assert db.logFailed and db.syncing == 0 and db.queued == 0 and db.wal.holds and db.visible == 0
+    broken.close()
+    db.syncer = real
+    db.startSync()
+    assert db.visible == 2 and not db.logFailed and db.doubt == null
+    db.close()
+    let again = Db.open("${db.dir}").must()
+    assert engineGet(again, "a") == "1" and engineGet(again, "b") == "1"
+    again.close()
+}
+
 test "reads go on while a sync runs" {
     let disk = SimDisk(DiskFaults(latency = 20ms))
     disk.run<Unit> {
@@ -411,7 +485,7 @@ test "a crash at any moment loses nothing that a commit or a read told" {
         let told = Told()
         disk.run<Unit> {
             // Small enough that some crashes fall in a flush.
-            let db = Database.open("crash", Options(memtableBytes = if seed % 2 == 0 { 3000 } else { 1 << 20 })).must()
+            let db = Database.open("crash", Options(memtableBytes = if seed % 2 == 0 { 3000 } else { 1 << 20 }, backgroundMerges = seed % 4 < 2)).must()
             let load = TaskScope()
             for w in 0..<4 {
                 load.spawn {
@@ -528,4 +602,43 @@ test "backups, flushes and rotations beside writers hold every commit answered b
         assert value(again, key) == "$most"
     }
     again.close()
+}
+
+test "a log with room for the records to come holds every record told, and nothing after a torn one" {
+    for seed in 1..12 {
+        let direct = seed % 3 == 0
+        let disk = SimDisk(DiskFaults(tornWrites = true, seed = seed))
+        disk.run<Unit> {
+            _ = fs.createDir("room", parents = true)
+            let wal = Wal.create("room", 1, null, direct).ok() ?? fail("no segment")
+            let room = LogRoom()
+            var x = 7919 * seed
+            var synced = 0
+            var n = 0
+            // Past the end of the room more than once, with writes too large
+            // to make any.
+            while wal.size < 1200000 {
+                for _ in 0..x % 5 {
+                    x = (x * 1103 + 12347) % 1000003
+                    let size = if x % 11 == 0 { 70000 } else { x % 9000 + 1 }
+                    assert wal.append(k("$n:" + "v".repeat(size)), hold = true).ok() != null
+                    n += 1
+                }
+                let end = writeAndSync(wal.file, wal.cut(), room)
+                assert end.problem == null
+                synced = n
+                assert room.end == 0 or room.end <= fs.size(wal.file.path).ok() ?? 0
+            }
+            // One more write, whose sync the power cut comes before.
+            assert wal.append(k("$n:" + "w".repeat(20000)), hold = true).ok() != null
+            let last = wal.cut() ?? fail("nothing to write")
+            _ = wal.file.writeBytesAt(last.offset, last.bytes)
+            disk.crash()
+            let scan = scanSegment(segmentName("room", 1)).ok() ?? fail("cannot read the segment")
+            assert scan.records.count == synced or scan.records.count == synced + 1, "seed $seed: ${scan.records.count} of $synced"
+            for (i, r) in scan.records.indexed() {
+                assert str(r).startsWith("$i:")
+            }
+        }
+    }
 }

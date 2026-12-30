@@ -14,6 +14,8 @@
 // with a deadlock, so every deadlock ends with exactly one abort.
 
 // Row lock strengths, weakest first.
+import sync.{Atomic}
+
 pub enum RowLock { KeyShare, Share, NoKeyUpdate, Update }
 
 // Table lock modes, weakest first, as PostgreSQL names them.
@@ -84,6 +86,9 @@ internal fun tableMode(m: TableLock): Int = match m {
 // One lock a transaction holds.
 internal value Grant(internal txn: Int, internal resource: String, internal kind: Int, internal mode: Int)
 
+// Whether nobody else may read the table while `g` is held.
+fun shuts(g: Grant): Bool = g.kind == TABLE_KIND and g.mode == 7
+
 // What a waiting transaction asked for.
 internal value Request(internal resource: String, internal kind: Int, internal mode: Int)
 
@@ -93,8 +98,7 @@ pub shared class Locks() {
     // The grants on each resource, and each transaction's grants in the
     // order they were granted, so a savepoint can release the newer.
     var byResource: Map<String, List<Grant>> = Map()
-    var order: List<Grant> = []
-    var counts: Map<Int, Int> = Map()
+    var byTxn: Map<Int, List<Grant>> = Map()
     var waiting: Map<Int, Request> = Map()
     // The transactions waiting for each resource, first come first: a
     // request waits behind earlier waiters it conflicts with, as in
@@ -102,11 +106,29 @@ pub shared class Locks() {
     var queues: Map<String, List<Int>> = Map()
     var victims: Set<Int> = Set()
     var deadlocks = 0
+    // How many tables are locked against every reader now.
+    internal let shut = Atomic<Int>(0)
 
     // Lock the row `key` of `table` for transaction `txn`: true when it
     // is held, false when `SkipLocked` skipped it.
     pub fun lockRow(txn: Int, table: String, key: Bytes, mode: RowLock, wait: LockWait = LockWait.Block, limit: Duration? = null): Result<Bool, LockError> =
         acquire(txn, "r:$table:${key.hex()}", ROW_KIND, rowMode(mode), wait, limit)
+
+    // Lock the rows `keys`, which no table names, for `txn` in one call: all
+    // of them, or none when another transaction holds or awaits one.
+    internal fun lockRows(txn: Int, keys: List<Bytes>, mode: RowLock): Bool {
+        let before = mark(txn)
+        let m = rowMode(mode)
+        for key in keys {
+            let resource = "r::${key.hex()}"
+            if not free(txn, resource, ROW_KIND, m) {
+                releaseSince(txn, before)
+                return false
+            }
+            grant(Grant(txn, resource, ROW_KIND, m))
+        }
+        return true
+    }
 
     // Whether a transaction holds a lock on the row that a writer of it
     // would wait for.
@@ -214,8 +236,12 @@ pub shared class Locks() {
         }
         on.add(g)
         byResource[g.resource] = on
-        order.add(g)
-        counts[g.txn] = (counts[g.txn] ?? 0) + 1
+        if shuts(g) {
+            _ = shut.update({ it + 1 })
+        }
+        var mine = byTxn.remove(g.txn) ?? []
+        mine.add(g)
+        byTxn[g.txn] = mine
     }
 
     internal fun grantsOn(resource: String): List<Grant> = byResource[resource] ?? []
@@ -336,37 +362,32 @@ pub shared class Locks() {
     }
 
     // The number of locks granted so far to `txn`: a mark for `releaseSince`.
-    pub fun mark(txn: Int): Int = counts[txn] ?? 0
+    pub fun mark(txn: Int): Int = (byTxn[txn] ?? []).count
 
     // Release the locks `txn` took after `mark`: rollback to a savepoint.
     pub fun releaseSince(txn: Int, mark: Int) {
-        let held = counts[txn] ?? 0
-        if mark >= held {
+        let held = byTxn[txn] ?? return
+        if mark >= held.count {
             return
         }
-        var kept = List<Grant>()
-        var n = 0
-        for g in order {
-            if g.txn == txn {
-                n += 1
-                if n > mark {
-                    var on = byResource[g.resource] ?? []
-                    on.removeWhere { it == g }
-                    if on.isEmpty {
-                        _ = byResource.remove(g.resource)
-                    } else {
-                        byResource[g.resource] = on
-                    }
-                    continue
-                }
+        for i in mark..<held.count {
+            let g = held[i]
+            if shuts(g) {
+                _ = shut.update({ it - 1 })
             }
-            kept.add(g)
+            var on = byResource.remove(g.resource) ?? continue
+            if on.count == 1 and on[0] == g {
+                continue
+            }
+            on.removeWhere { it == g }
+            if not on.isEmpty {
+                byResource[g.resource] = on
+            }
         }
-        order = kept
         if mark == 0 {
-            _ = counts.remove(txn)
+            _ = byTxn.remove(txn)
         } else {
-            counts[txn] = mark
+            byTxn[txn] = held.take(mark)
         }
     }
 
@@ -378,15 +399,7 @@ pub shared class Locks() {
 
     // The locks `txn` holds, as `kind:resource:mode` text, for tests and
     // for `pg_locks`.
-    pub fun held(txn: Int): List<String> {
-        var out = List<String>()
-        for g in order {
-            if g.txn == txn {
-                out.add("${g.resource}/${g.mode}")
-            }
-        }
-        return out
-    }
+    pub fun held(txn: Int): List<String> = (byTxn[txn] ?? []).map { "${it.resource}/${it.mode}" }
 
     // The waits and grants as text, one per line: what a hang is
     // diagnosed from (`pg_locks` in PostgreSQL).

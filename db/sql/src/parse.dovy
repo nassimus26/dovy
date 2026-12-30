@@ -74,10 +74,10 @@ internal fun lexAt(sql: String): Result<(List<Tok>, List<Int>), SqlError> {
         last = i
         if (c >= 48 and c <= 57) or (c == 46 and i + 1 < b.count and Int(b[i + 1]) >= 48 and Int(b[i + 1]) <= 57) {
             var j = i
-            while j < b.count and ((Int(b[j]) >= 48 and Int(b[j]) <= 57) or Int(b[j]) == 46 or Int(b[j]) == 101 or Int(b[j]) == 69) {
+            while j < b.count and ((Int(b[j]) >= 48 and Int(b[j]) <= 57) or Int(b[j]) == 46 or Int(b[j]) == 101 or Int(b[j]) == 69 or signsExponent(b, j) or parts(b, j)) {
                 j += 1
             }
-            out.add(Tok.Num(b.slice(i, j).decodeUtf8() ?? ""))
+            out.add(Tok.Num((b.slice(i, j).decodeUtf8() ?? "").replace("_", "")))
             i = j
             continue
         }
@@ -92,26 +92,23 @@ internal fun lexAt(sql: String): Result<(List<Tok>, List<Int>), SqlError> {
         }
         if c == 39 or c == 34 {
             // 'text' with '' for a quote; "identifier" likewise.
-            let buf = ByteBuffer()
-            var j = i + 1
-            var closed = false
-            while j < b.count {
-                if Int(b[j]) == c {
-                    if j + 1 < b.count and Int(b[j + 1]) == c {
-                        buf.add(u8(c))
-                        j += 2
-                        continue
-                    }
-                    closed = true
-                    break
+            let quote = u8(c)
+            var j = b.indexOf(quote, i + 1) ?? return Err(SqlError("unterminated quoted text"))
+            var text = ""
+            if j + 1 < b.count and b[j + 1] == quote {
+                let buf = ByteBuffer()
+                var from = i + 1
+                while j + 1 < b.count and b[j + 1] == quote {
+                    buf.addBytes(b.slice(from, j + 1))
+                    from = j + 2
+                    j = b.indexOf(quote, from) ?? return Err(SqlError("unterminated quoted text"))
                 }
-                buf.add(b[j])
-                j += 1
+                buf.addBytes(b.slice(from, j))
+                text = buf.toBytes().decodeUtf8() ?? ""
+            } else {
+                // Between two ASCII bytes of valid text.
+                text = sql.__slice(i + 1, j)
             }
-            if not closed {
-                return Err(SqlError("unterminated quoted text"))
-            }
-            let text = buf.toBytes().decodeUtf8() ?? ""
             out.add(if c == 39 { Tok.Str(text) } else { Tok.Quoted(text) })
             i = j + 1
             continue
@@ -123,6 +120,12 @@ internal fun lexAt(sql: String): Result<(List<Tok>, List<Int>), SqlError> {
             }
             out.add(Tok.Param((b.slice(i + 1, j).decodeUtf8() ?? "").toInt() ?? 0))
             i = j
+            continue
+        }
+        // Signs that never start a longer one.
+        if c == 40 or c == 41 or c == 44 {
+            out.add(Tok.Sym(if c == 40 { "(" } else if c == 41 { ")" } else { "," }))
+            i += 1
             continue
         }
         let three = if i + 2 < b.count { b.slice(i, i + 3).decodeUtf8() ?? "" } else { "" }
@@ -146,6 +149,16 @@ internal fun lexAt(sql: String): Result<(List<Tok>, List<Int>), SqlError> {
     out.add(Tok.End)
     starts.add(b.count)
     return Ok((out, starts))
+}
+
+// Whether `b[j]` is the `_` of `1_000`, between two digits.
+fun parts(b: Bytes, j: Int): Bool = Int(b[j]) == 95 and j > 0 and j + 1 < b.count and Int(b[j - 1]) >= 48 and Int(b[j - 1]) <= 57 and Int(b[j + 1]) >= 48 and Int(b[j + 1]) <= 57
+
+// Whether byte `j` is the sign of an exponent, as in `1e-3`.
+fun signsExponent(b: Bytes, j: Int): Bool {
+    let c = Int(b[j])
+    let before = Int(b[j - 1])
+    return (c == 43 or c == 45) and (before == 101 or before == 69) and j + 1 < b.count and Int(b[j + 1]) >= 48 and Int(b[j + 1]) <= 57
 }
 
 // The arguments of a table function, when a name is followed by `(`.
@@ -252,7 +265,7 @@ pub value NewColumn(pub column: Column, pub meta: TableMeta, pub ifNotExists: Bo
 pub value ColumnChange(pub name: String, pub to: ColumnType?, pub by: Expr? = null, pub ifExists: Bool = false)
 
 pub enum Statement {
-    CreateTable(name: String, columns: List<Column>, storage: Storage, encrypted: Bool, meta: TableMeta, expiry: ExpiryRule?)
+    CreateTable(name: String, columns: List<Column>, storage: Storage, encrypted: Bool, meta: TableMeta, expiry: ExpiryRule?, spread: Int)
     CreateSequence(name: String, start: Int, step: Int)
     DropSequence(name: String)
     // `option` is `cascaded` or `local` for a view created `with check
@@ -529,9 +542,9 @@ internal fun statement(p: Parser): Result<Statement, SqlError> {
         while true {
             p.expectSym("(")?
             var row = List<Expr>()
-            row.add(expr(p)?)
+            row.add(given(p)?)
             while p.eatSym(",") {
-                row.add(expr(p)?)
+                row.add(given(p)?)
             }
             p.expectSym(")")?
             rows.add(row)
@@ -769,6 +782,7 @@ internal fun statement(p: Parser): Result<Statement, SqlError> {
         var storage = Storage.Rows
         var encrypted = false
         var expiry: ExpiryRule? = null
+        var spread = 1
         if p.eatWord("with") {
             p.expectSym("(")?
             while true {
@@ -782,6 +796,13 @@ internal fun statement(p: Parser): Result<Statement, SqlError> {
                 } else if p.eatWord("storage") {
                     p.expectSym("=")?
                     storage = storageKind(p)?
+                } else if p.eatWord("spread") {
+                    p.expectSym("=")?
+                    let parts = signedInt(p)?
+                    if parts < 1 or parts > MAX_SPREAD {
+                        return Err(SqlError("spread is in how many parts the rows are kept, from 1 to $MAX_SPREAD", "22023"))
+                    }
+                    spread = parts
                 } else if p.isWord("expire_after") or p.isWord("expire_at") {
                     if expiry != null {
                         return Err(SqlError("rows expire after a time or at a column's time, not both", "42601"))
@@ -802,7 +823,7 @@ internal fun statement(p: Parser): Result<Statement, SqlError> {
             }
             p.expectSym(")")?
         }
-        return Ok(Statement.CreateTable(name, columns, storage, encrypted, meta, expiry))
+        return Ok(Statement.CreateTable(name, columns, storage, encrypted, meta, expiry, spread))
     }
     if p.eatWord("drop") {
         if p.eatWord("role") or p.eatWord("user") or p.eatWord("group") {
@@ -1601,6 +1622,30 @@ internal fun tableAlias(p: Parser, table: String): String {
     return table
 }
 
+// A value of a row of `insert`, most often a constant alone.
+fun given(p: Parser): Result<Expr, SqlError> {
+    match p.peekAt(1) {
+        Tok.Sym(s) if s == "," or s == ")" -> match p.peek() {
+            Tok.Str(s) -> {
+                _ = p.next()
+                p.tall = 0
+                return Ok(Expr.Lit(Datum.S(s)))
+            }
+            Tok.Num(n) -> {
+                let whole = n.toInt()
+                if whole != null {
+                    _ = p.next()
+                    p.tall = 0
+                    return Ok(Expr.Lit(Datum.I(whole)))
+                }
+            }
+            else       -> {}
+        }
+        else -> {}
+    }
+    return expr(p)
+}
+
 internal fun expr(p: Parser): Result<Expr, SqlError> {
     p.entered()?
     let e = orExpr(p)?
@@ -1772,7 +1817,10 @@ internal fun multiplicative(p: Parser): Result<Expr, SqlError> {
 internal fun unary(p: Parser): Result<Expr, SqlError> {
     if p.eatSym("-") {
         p.entered()?
-        let e = Expr.Op("neg", [unary(p)?])
+        // The smallest whole number, whose digits alone are too large for one.
+        let least = p.peek() == Tok.Num("9223372036854775808")
+        let of = unary(p)?
+        let e = if least and of is Expr.Lit { Expr.Lit(Datum.I(-9223372036854775807 - 1)) } else { Expr.Op("neg", [of]) }
         p.deep -= 1
         p.grown(0)?
         return Ok(e)
@@ -1840,7 +1888,7 @@ internal fun primary(p: Parser): Result<Expr, SqlError> {
             if i != null {
                 return Ok(Expr.Lit(Datum.I(i)))
             }
-            let f = n.toFloat() ?? return Err(SqlError("invalid number $n", "22P02"))
+            let f = floatOf(n) ?? return Err(notFloat(n))
             return Ok(Expr.Lit(Datum.F(f)))
         }
         Tok.Str(s) -> return Ok(Expr.Lit(Datum.S(s)))
@@ -1923,8 +1971,8 @@ internal fun signedInt(p: Parser): Result<Int, SqlError> {
     let negative = p.eatSym("-")
     return match p.next() {
         Tok.Num(n) -> {
-            let v = n.toInt() ?? return Err(SqlError("syntax error: expected an integer at $n"))
-            Ok(if negative { -v } else { v })
+            let v = (if negative { "-$n" } else { n }).toInt() ?? return Err(SqlError("syntax error: expected an integer at $n"))
+            Ok(v)
         }
         else -> Err(SqlError("syntax error: expected an integer"))
     }

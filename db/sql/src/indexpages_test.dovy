@@ -1,0 +1,73 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Reads of the rows a span of an index names (indexpages.dovy) give what the
+// same reads of a table without an index give.
+
+import dovydb.*
+
+// Whether `sql` is answered from the index, and with which rows.
+fun fromIndex(s: Session, sql: String): String {
+    let t = s.db.beginTxn(Isolation.ReadCommitted)
+    let r = match parse(sql).ok() ?? fail("does not parse: $sql") {
+        Statement.Query(q) -> s.pageOf(t, reckoned(q, []), [])
+        else               -> fail("not a query")
+    }
+    t.txnRollback()
+    let page = r.ok() ?? fail("an error: $sql")
+    return page?.rows?.map({ row -> row.map({ show(it) }).join("|") })?.join(", ") ?? "left"
+}
+
+test "a span of an index is read from its entries" {
+    let db = openByKey("indexpages1")
+    let s = Session(db)
+    ok(s, "create table t (id bigint primary key, n bigint, g text, v text)")
+    ok(s, "create index t_n on t (n)")
+    ok(s, "create index t_g on t (g)")
+    ok(
+        s,
+        "insert into t values (-3, -7, 'a', 'x'), (1, 5, 'a', 'y'), (2, 5, 'b', null), (3, null, null, 'z'), (4, 9, 'ab', 'w'), (5, -9223372036854775808, 'c', 'low'), (6, 9223372036854775807, 'c', 'high')",
+    )
+    // From the entries alone.
+    assert fromIndex(s, "select id, n from t where n between -7 and 5") == "-3|-7, 1|5, 2|5"
+    assert fromIndex(s, "select count(*) from t where n >= 5") == "4"
+    assert fromIndex(s, "select count(*) from t where n > 9 and n < 9") == "0"
+    assert fromIndex(s, "select n from t where n <= -7 order by n") == "-9223372036854775808, -7"
+    assert fromIndex(s, "select id, g from t where g = 'a'") == "1|a, -3|a"
+    assert fromIndex(s, "select count(*) from t where g = 'none'") == "0"
+    // With the columns of the rows.
+    assert fromIndex(s, "select * from t where n > 5") == "4|9|ab|w, 6|9223372036854775807|c|high"
+    assert fromIndex(s, "select v, id from t where g = 'b'") == "null|2"
+    assert fromIndex(s, "select v from t where n >= 5 order by n desc limit 2") == "high, w"
+    assert fromIndex(s, "select v from t where n >= 9 order by n limit 1 offset 1") == "high"
+    assert fromIndex(s, "select v from t where n >= 9 limit 0") == "left"
+    // Not such pages.
+    assert fromIndex(s, "select v from t where n >= 9 order by v") == "left"
+    assert fromIndex(s, "select v from t where n >= 9 and g = 'a'") == "left"
+    assert fromIndex(s, "select count(*) from t where v = 'x'") == "left"
+    assert fromIndex(s, "select count(g) from t where n >= 9") == "left"
+}
+
+test "a span of an index shows what its transaction wrote, and no more rows than a few" {
+    let db = open("indexpages2")
+    let s = Session(db)
+    ok(s, "create table t (id bigint primary key, n bigint, v text)")
+    ok(s, "create index t_n on t (n)")
+    ok(s, "insert into t values (1, 1, 'a'), (2, 2, 'b'), (3, 3, 'c')")
+    ok(s, "begin")
+    ok(s, "update t set n = 10 where id = 2")
+    ok(s, "delete from t where id = 3")
+    ok(s, "insert into t values (4, 2, 'd')")
+    assert q(s, "select id, n from t where n between 1 and 5") == ["1|1", "4|2"]
+    assert q(s, "select v from t where n between 2 and 10") == ["d", "b"]
+    assert q(s, "select count(*) from t where n between 1 and 10") == ["3"]
+    ok(s, "rollback")
+    assert q(s, "select v from t where n between 2 and 10") == ["b", "c"]
+    for part in 0..<9 {
+        ok(s, "insert into t values " + (0..<500).toList().map({ "(${part * 500 + it + 10}, 50, 'm')" }).join(", "))
+    }
+    assert fromIndex(s, "select v from t where n >= 50") == "left"
+    assert fromIndex(s, "select count(*) from t where n >= 50") == "4500"
+    assert q(s, "select count(*) from t where n >= 50") == ["4500"]
+    assert fromIndex(s, "select id from t where n >= 50 order by n limit 2") == "10, 11"
+}
