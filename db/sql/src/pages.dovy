@@ -10,22 +10,30 @@ import dovydb.*
 
 extend Session {
     // What `s` shows when it is such a page, null when it asks for more.
-    internal fun pageOf(t: any StoreTxn, s: Select, params: List<Datum>): Result<ResultSet?, SqlError> {
+    internal fun pageOf(
+        t: any StoreTxn,
+        s: Select,
+        params: List<Datum>,
+    ): Result<ResultSet?, SqlError> {
         let from = s.from ?? return Ok(null)
         if s.fromArgs != null or not s.joins.isEmpty or s.distinct or not s.groupBy.isEmpty or s.having != null or s.lock != null or s.orderBy.count > 1 or s.limit == null and s.offset != null {
             return Ok(null)
         }
-        if s.items.any({ it.star == null and not isColumn(it.expr) }) {
+        if s.items.any({ it.star == null and not isColumn(it.expr) }) and not countsOnly(s) {
             return Ok(null)
         }
         if (viewQuery(t, from)?) != null or (self.special(t, from)?) != null {
             return Ok(null)
         }
         let tbl = tableFor(t, from, TableLock.AccessShare)?
-        if tbl.key < 0 or tbl.spread != 1 or tbl.columns.any({ it.sealing != Sealing.Plain }) {
+        if tbl.spread != 1 or tbl.columns.any({ it.sealing != Sealing.Plain }) {
             return Ok(null)
         }
-        let (low, high) = keySpan(s.filter, tbl, s.alias, params) ?? return Ok(null)
+        let span = if tbl.key < 0 { null } else { keySpan(s.filter, tbl, tbl.key, s.alias, params) }
+        if span == null {
+            return self.indexPageOf(t, s, from, tbl, params)
+        }
+        let (low, high) = span
         var most = -1
         var skip = 0
         if s.limit != null {
@@ -45,23 +53,7 @@ extend Session {
             }
             descending = s.orderBy[0].descending
         }
-        var picked = List<Int>()
-        var names = List<String>()
-        for item in s.items {
-            let star = item.star
-            if star != null {
-                if star != "" and star != s.alias {
-                    return Ok(null)
-                }
-                for (i, c) in tbl.columns.indexed() {
-                    picked.add(i)
-                    names.add(c.name)
-                }
-                continue
-            }
-            picked.add(columnOf(item.expr ?? return Ok(null), tbl, s.alias) ?? return Ok(null))
-            names.add(label(item))
-        }
+        let (picked, names) = pickedOf(s, tbl) ?? return Ok(null)
         let shown = PickedColumns(tbl.columns, picked)
         var rows = List<List<Datum>>()
         // Ids from 0 up lie before the ones below 0.
@@ -113,14 +105,36 @@ extend Session {
     }
 }
 
+// The columns that `s` shows, with their names; null when it shows more.
+internal fun pickedOf(s: Select, tbl: Table): (List<Int>, List<String>)? {
+    var picked = List<Int>()
+    var names = List<String>()
+    for item in s.items {
+        let star = item.star
+        if star != null {
+            if star != "" and star != s.alias {
+                return null
+            }
+            for (i, c) in tbl.columns.indexed() {
+                picked.add(i)
+                names.add(c.name)
+            }
+            continue
+        }
+        picked.add(columnOf(item.expr ?? return null, tbl, s.alias) ?? return null)
+        names.add(label(item))
+    }
+    return (picked, names)
+}
+
 fun isColumn(e: Expr?): Bool = match e {
     Expr.Col(_, _) -> true
     else           -> false
 }
 
-// The least and the greatest key that `filter` lets pass, when it asks
-// for nothing but whole numbers around the key of `tbl`; null when it does.
-internal fun keySpan(filter: Expr?, tbl: Table, alias: String, params: List<Datum>): (Int, Int)? {
+// The least and the greatest value of `column` that `filter` lets pass, when
+// it asks for nothing but whole numbers around it; null when it does.
+internal fun keySpan(filter: Expr?, tbl: Table, column: Int, alias: String, params: List<Datum>): (Int, Int)? {
     let least = -9223372036854775807 - 1
     let greatest = 9223372036854775807
     var low = least
@@ -134,7 +148,7 @@ internal fun keySpan(filter: Expr?, tbl: Table, alias: String, params: List<Datu
             Expr.Op(o, a) -> (o, a)
             else          -> return null
         }
-        if args.count < 2 or columnOf(args[0], tbl, alias) != tbl.key {
+        if args.count < 2 or columnOf(args[0], tbl, alias) != column {
             return null
         }
         let n = wholeOf(args[1], params) ?? return null
