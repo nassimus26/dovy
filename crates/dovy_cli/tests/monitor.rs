@@ -413,6 +413,7 @@ fun work(n: Int): Int {
 fun main() {
     let dir = os.env("DOVY_TEST_DIR") ?? ""
     let p = profile(rate = 1000) {
+        _ = fs.writeText("$dir/started", "")
         while not fs.exists("$dir/enough") {
             _ = work(1000000)
         }
@@ -447,7 +448,11 @@ fn a_tool_leaves_a_programs_own_profile_alone() {
         .unwrap();
     let child = Running(child);
     let pid = child.0.id().to_string();
-    std::thread::sleep(std::time::Duration::from_millis(1000));
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while !dir.join("started").exists() {
+        assert!(std::time::Instant::now() < until, "the program did not start");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
     let tool = tool();
     let cpu = || {
         let args = ["profile", "cpu", &pid, "--for", "1s", "-o", "of-itself.dovyrec"];

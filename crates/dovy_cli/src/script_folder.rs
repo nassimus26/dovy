@@ -832,7 +832,9 @@ pub fn build(file: &Path, out: Option<&Path>, component: bool) -> Result<PathBuf
         "import fs\nimport script\n\nfun main(): Int {{\n    let host = script.ScriptHost(apis = [{}], allow = script.Allow(packages = {}), root = {})\n    let text = fs.readText({}).ok() ?? fail(\"no source\")\n    match host.{}({}, text) {{\n        Ok(t)  -> {{\n            _ = fs.writeText({}, t)\n        }}\n        Err(e) -> {{\n            printError(e.message)\n            return 1\n        }}\n    }}\n    host.close()\n    return 0\n}}\n",
         api_values(&folder.decls).join(",\n    "),
         list(&folder.allow),
-        literal(&root.to_string_lossy()),
+        // Behind the prefix of Windows' whole paths, the `/` of a script's
+        // import would part no folders.
+        literal(root.to_string_lossy().trim_start_matches(r"\\?\")),
         literal(&source.to_string_lossy()),
         if component { "componentSource" } else { "build" },
         literal(&name),
