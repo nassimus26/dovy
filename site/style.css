@@ -723,7 +723,8 @@ details.vs-more[open]>summary::before{content:"▼ ";font-size:.85em;color:var(-
 }
 
 /* The books, on the home page. */
-#books { scroll-margin-top: 80px; }
+/* Get started has the same background, so its own top padding is the whole gap. */
+#books { scroll-margin-top: 80px; padding-bottom: 0; }
 .books { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; }
 .book { display: grid; grid-template-columns: 190px minmax(0, 1fr); gap: 24px; align-items: center; background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 20px; }
 .book img { display: block; width: 100%; height: auto; border-radius: 8px; box-shadow: 0 8px 24px rgba(0, 0, 0, .28); }
