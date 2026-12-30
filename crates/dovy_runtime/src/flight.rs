@@ -49,7 +49,7 @@ const KINDS: [&[u8]; 9] =
 static ON: AtomicBool = AtomicBool::new(false);
 /// Guards the ring; held for a few hundred instructions.
 static BUSY: AtomicBool = AtomicBool::new(false);
-static mut RING: Ring = Ring { words: core::ptr::null_mut(), room: ROOM, first: 0, end: 0, dropped: 0 };
+static mut RING: Ring = Ring { words: core::ptr::null_mut(), room: ROOM, first: 0, end: 0 };
 static STARTED: AtomicU64 = AtomicU64::new(0);
 /// The second of the last wait, and how many waits it had.
 static SECOND: AtomicU64 = AtomicU64::new(0);
@@ -63,7 +63,6 @@ struct Ring {
     room: usize,
     first: usize,
     end: usize,
-    dropped: u64,
 }
 
 const HEAD: usize = 3;
@@ -144,14 +143,13 @@ pub(crate) fn room_for_wait() -> bool {
     if SECOND.load(Ordering::Relaxed) != second && SECOND.swap(second, Ordering::Relaxed) != second {
         WAITS.store(0, Ordering::Relaxed);
     }
-    if WAITS.fetch_add(1, Ordering::Relaxed) < WAITS_A_SECOND {
+    // Only read once the room is taken, and the rest counted by each carrier
+    // for itself: fibers that all wait would otherwise pass one cache line
+    // from carrier to carrier at every wait.
+    if WAITS.load(Ordering::Relaxed) < WAITS_A_SECOND && WAITS.fetch_add(1, Ordering::Relaxed) < WAITS_A_SECOND {
         return true;
     }
-    // SAFETY: a count for the reader; one lost does no harm.
-    unsafe {
-        let dropped = &raw mut RING.dropped;
-        dropped.write_volatile(dropped.read_volatile() + 1);
-    }
+    crate::counters::count(crate::counters::C::WaitsNotNoted);
     false
 }
 
@@ -304,7 +302,7 @@ pub(crate) fn since(after: u64, out: &mut Text) -> bool {
     let len = ring.end - first;
     let room = len.next_power_of_two();
     let words: *mut u64 = if len == 0 { core::ptr::null_mut() } else { sys::alloc(room * 8).cast() };
-    let mut copy = Ring { words, room, first, end: first, dropped: ring.dropped };
+    let mut copy = Ring { words, room, first, end: first };
     if !words.is_null() {
         for at in first..ring.end {
             copy.set(at, ring.word(at));
@@ -329,7 +327,7 @@ fn write_ring(ring: &Ring, now: u64, out: &mut Text) {
     out.push(b"flight ");
     out.int(now - STARTED.load(Ordering::Relaxed));
     out.push(b" ");
-    out.int(ring.dropped);
+    out.int(crate::counters::total(crate::counters::C::WaitsNotNoted));
     out.push(b" ");
     out.int(EVERY.load(Ordering::Relaxed));
     out.push(b"\n");
