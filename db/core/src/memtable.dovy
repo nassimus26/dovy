@@ -78,10 +78,26 @@ internal class MemTable() {
     internal var settled = 0
     internal var gone = List<Int>()
 
+    // Where a log holds the value of a version, for the newest version of a
+    // key that came with such a place (`Options.logValues`).
+    internal var refs = Map<Bytes, (Int, ValueRef)>()
+
     internal get isEmpty: Bool = placeOf.isEmpty
 
+    // The place that came with the version `k`.
+    internal fun refOf(k: IKey): ValueRef? {
+        if refs.isEmpty {
+            return null
+        }
+        let (ts, ref) = refs[k.key] ?? return null
+        return if ts == k.ts { ref } else { null }
+    }
+
     // Add the version of `key` written at `ts`.
-    internal fun set(key: Bytes, ts: Int, value: Bytes?) {
+    internal fun set(key: Bytes, ts: Int, value: Bytes?, ref: ValueRef? = null) {
+        if ref != null {
+            refs[key] = (ts, ref)
+        }
         let had = placeOf[key]
         if had == null {
             placeOf[key] = keys.count

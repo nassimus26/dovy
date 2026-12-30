@@ -1,0 +1,270 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Values that stand in a log the program shares with the database
+// (`Options.sharedLog`), here a real `SharedLog` of std/cluster that is
+// rewritten often: random writes against a model, through flushes, merges,
+// rewrites and openings; crashes that lose the end of either log; files
+// that go once nothing names them; backups, slots and feeds.
+
+import fs
+import collections.*
+import cluster.consensus.{SharedLog, GroupLog, EntryKind, Snapshot, Membership}
+import cluster.consensus as raft
+
+const HEAD: Int = 6
+
+fun sharedOptions(dir: String, background: Bool = false): Options = Options(memtableBytes = 6000, maxTables = 3, backgroundMerges = background, logValues = LEAST, sharedLog = "$dir-raft")
+
+// The program's log: each value is an entry, after a few bytes of its own
+// and with other bytes in place of its first `HEAD`.
+class SharedWriter(internal dir: String) {
+    internal var log: SharedLog = SharedLog.open("$dir-raft", rewriteBytes = 9000, keepOld = true).ok() ?? fail("the shared log")
+    internal var group: GroupLog = log.group(1, [1]).ok() ?? fail("the group")
+
+    internal fun reopen() {
+        log.close()
+        log = SharedLog.open("$dir-raft", rewriteBytes = 9000, keepOld = true).ok() ?? fail("the shared log")
+        group = log.group(1, [1]).ok() ?? fail("the group")
+    }
+
+    // Puts `value` under `key`, its bytes in the log first.
+    internal fun put(db: Db, key: String, value: String) {
+        let e = append(value)
+        assert e.file != 0
+        db.applyChanges([Change("other".bytes(), "x".bytes()), Change(key.bytes(), value.bytes())], [StoredAt(1, e.file, e.at + 3, HEAD)]).must()
+        // The log keeps a few entries; a file with none of them is let go.
+        if e.index % 7 == 0 {
+            group.compact(Snapshot(e.index - 3, 1, Membership([1]), Bytes.empty()))
+            sleep(1ms)
+        }
+    }
+
+    internal fun append(value: String): raft.Entry {
+        let raw = value.bytes()
+        let index = group.lastIndex() + 1
+        let changed = if raw.count >= HEAD { "??????".bytes().add(raw.slice(HEAD)) } else { raw }
+        group.append([raft.Entry(1, index, EntryKind.Command, "abc".bytes().add(changed))])
+        return group.entries(index, index + 1)[0]
+    }
+}
+
+fun sharedFiles(dir: String): Int = (fs.list("$dir-raft").ok() ?? []).countWhere { it.startsWith("shared-") and it.endsWith(".log") }
+
+fun checkModel(db: Db, model: Map<String, String>) {
+    let t = db.begin()
+    for (k, v) in model {
+        assert t.get(k.bytes()).must()?.decodeUtf8() == v
+    }
+    assert t.scan("k".bytes(), "l".bytes()).must().count == model.count
+    t.rollback()
+}
+
+// `count` random writes to `db`, and to `model`.
+fun sharedWrites(db: Db, w: SharedWriter, rng: CrashRng, model: inout Map<String, String>, count: Int, from: Int) {
+    for step in from..<from + count {
+        let key = "k${rng.next(60)}"
+        if rng.next(6) == 0 {
+            db.applyChanges([Change(key.bytes(), null)]).must()
+            model.remove(key)
+        } else {
+            let value = sizedValue(step, 1 + rng.next(400))
+            w.put(db, key, value)
+            model[key] = value
+        }
+    }
+}
+
+test "values in a shared log read back through flushes, merges, rewrites and openings" {
+    for (n, background) in [false, true].indexed() {
+        let dir = crashDir("shared-$n")
+        var db = crashOpen(dir, sharedOptions(dir, background))
+        let w = SharedWriter(dir)
+        let rng = CrashRng(77 + n)
+        var model = Map<String, String>()
+        var named = false
+        for round in 0..<9 {
+            sharedWrites(db, w, rng, &model, 120, round * 120)
+            checkModel(db, model)
+            named = named or db.valueSegments.keys.any({ isShared(it) })
+            if round % 3 == 2 {
+                db.close()
+                db = crashOpen(dir, sharedOptions(dir, background))
+                checkModel(db, model)
+                w.reopen()
+                checkModel(db, model)
+            }
+        }
+        assert named
+        // The log of the database holds places, not values.
+        db.flush().must()
+        let big = sizedValue(1, 5000)
+        w.put(db, "k-big", big)
+        model["k-big"] = big
+        assert db.wal.size < 400
+        checkModel(db, model)
+        db.compact().must()
+        checkModel(db, model)
+        db.close()
+        w.log.close()
+    }
+}
+
+test "files of the shared log go once nothing names them, and a value in one that is gone is written whole" {
+    let dir = crashDir("shared-space")
+    let db = crashOpen(dir, sharedOptions(dir))
+    let w = SharedWriter(dir)
+    let first = w.append(sizedValue(0, 300))
+    for i in 0..<400 {
+        w.put(db, "k$i", sizedValue(i, 300))
+    }
+    let most = sharedFiles(dir)
+    assert most > 4
+    for i in 0..<400 {
+        db.applyChanges([Change("k$i".bytes(), null)]).must()
+    }
+    db.flush().must()
+    db.compact().must()
+    w.put(db, "k-last", sizedValue(1, 300))
+    db.flush().must()
+    db.compact().must()
+    assert sharedFiles(dir) <= 1, "${sharedFiles(dir)} of $most files are left"
+    // An entry applied late, whose file went meanwhile.
+    db.applyChanges([Change("k-late".bytes(), sizedValue(0, 300).bytes())], [StoredAt(0, first.file, first.at + 3, HEAD)]).must()
+    assert db.wal.size > 300
+    let t = db.begin()
+    assert t.get("k-late".bytes()).must()?.decodeUtf8() == sizedValue(0, 300)
+    t.rollback()
+    db.close()
+    w.log.close()
+}
+
+test "a crash that loses the end of the shared log ends the database at the first commit that needs it" {
+    let dir = crashDir("shared-torn")
+    let db = crashOpen(dir, sharedOptions(dir).copy(memtableBytes = 60000))
+    let w = SharedWriter(dir)
+    for i in 0..<100 {
+        w.put(db, "k$i", sizedValue(i, 300))
+    }
+    db.flush().must()
+    w.reopen()
+    var ends = List<Int>()
+    for i in 100..<120 {
+        let v = sizedValue(i, 300)
+        let e = w.append(v)
+        db.applyChanges([Change("k$i".bytes(), v.bytes())], [StoredAt(0, e.file, e.at + 3, HEAD)]).must()
+        ends.add(e.at + e.data.count)
+    }
+    let rng = CrashRng(5)
+    for seed in 0..<12 {
+        let copy = "$dir-crash-$seed"
+        crashCopy(dir, copy)
+        _ = fs.createDir("$copy-raft", parents = true)
+        for name in fs.list("$dir-raft").ok() ?? [] {
+            if name.endsWith(".log") or name.endsWith(".held") {
+                assert fs.writeBytes("$copy-raft/$name", fs.readBytes("$dir-raft/$name").ok() ?? fail("read")).ok() != null
+            }
+        }
+        let path = "$copy-raft/shared.log"
+        let bytes = fs.readBytes(path).ok() ?? fail("read")
+        let from = ends[0] - 303
+        let cut = if seed == 0 { bytes.count } else if seed == 1 { from } else { from + rng.next(bytes.count - from) }
+        // The system had made room for the rest, or not.
+        let rest = if seed % 2 == 0 { Bytes.empty() } else { Bytes.zeros(bytes.count - cut) }
+        assert fs.writeBytes(path, bytes.slice(0, cut).add(rest)).ok() != null
+        let whole = 100 + ends.countWhere({ it <= cut })
+        var after = crashOpen(copy, sharedOptions(copy))
+        let t = after.begin()
+        for i in 0..<120 {
+            assert (t.get("k$i".bytes()).must()?.decodeUtf8()) == (if i < whole { sizedValue(i, 300) } else { null }), "$i of $whole, seed $seed"
+        }
+        t.rollback()
+        after.flush().must()
+        after.close()
+        after = crashOpen(copy, sharedOptions(copy))
+        let again = after.begin()
+        assert again.get("k${whole - 1}".bytes()).must()?.decodeUtf8() == sizedValue(whole - 1, 300)
+        again.rollback()
+        after.close()
+    }
+    db.close()
+    w.log.close()
+}
+
+test "a missing or damaged file of the shared log is reported, never read as data" {
+    let dir = crashDir("shared-damage")
+    let db = crashOpen(dir, sharedOptions(dir))
+    let w = SharedWriter(dir)
+    for i in 0..<100 {
+        w.put(db, "k$i", sizedValue(i, 300))
+    }
+    db.flush().must()
+    let n = db.namedBytes().keys.sorted()[0]
+    db.close()
+    w.log.close()
+    let path = "$dir-raft/shared-$n.log"
+    let bytes = fs.readBytes(path).ok() ?? fail("read")
+    assert fs.writeBytes(path, Bytes.zeros(25).add(bytes.slice(0, bytes.count - 25))).ok() != null
+    let hurt = crashOpen(dir, sharedOptions(dir))
+    let t = hurt.begin()
+    var refused = 0
+    for i in 0..<100 {
+        match t.get("k$i".bytes()) {
+            Ok(v) -> { assert v?.decodeUtf8() == sizedValue(i, 300) }
+            Err(e) -> {
+                assert e.kind == DbErrorKind.Corruption
+                refused += 1
+            }
+        }
+    }
+    assert refused > 0
+    t.rollback()
+    hurt.close()
+    _ = fs.remove(path)
+    assert Db.open(dir, sharedOptions(dir)).ok() == null
+}
+
+test "backups, slots and feeds hold the values themselves" {
+    let dir = crashDir("shared-backup")
+    let db = crashOpen(dir, sharedOptions(dir))
+    let w = SharedWriter(dir)
+    var model = Map<String, String>()
+    let rng = CrashRng(9)
+    sharedWrites(db, w, rng, &model, 200, 0)
+    w.put(db, "k-one", sizedValue(1, 300))
+    model["k-one"] = sizedValue(1, 300)
+    let to = "$dir-backup"
+    db.backup(to).must()
+    verifyBackup(to).must()
+    let next = "$dir-backup-2"
+    w.put(db, "k-two", sizedValue(2, 300))
+    db.backup(next, to).must()
+    verifyBackup(next).must()
+    // What a feed is given of the log are values.
+    let since = db.lastCommit
+    w.put(db, "k-three", sizedValue(3, 300))
+    let past = db.follow(since, Channel<ChangeEvent>(capacity = 64)).must()
+    assert past.count == 1
+    assert past[0].writes.any({ it.value?.decodeUtf8() == sizedValue(3, 300) })
+    db.setSlot("copy", -1).must()
+    let at = db.lastCommit
+    w.put(db, "k-four", sizedValue(4, 300))
+    db.flush().must()
+    assert db.follow(at, Channel<ChangeEvent>(capacity = 64)).must()[0].writes.any({ it.value?.decodeUtf8() == sizedValue(4, 300) })
+    db.close()
+    w.log.close()
+    // Restored where there is no shared log at all.
+    let into = "$dir-restored"
+    restoreBackup(to, into).must()
+    let back = crashOpen(into, Options(memtableBytes = 6000, maxTables = 3))
+    checkModel(back, model)
+    back.close()
+    let later = "$dir-restored-2"
+    restoreBackup(next, later).must()
+    let both = crashOpen(later, sharedOptions(later))
+    model["k-two"] = sizedValue(2, 300)
+    checkModel(both, model)
+    both.compact().must()
+    checkModel(both, model)
+    both.close()
+}

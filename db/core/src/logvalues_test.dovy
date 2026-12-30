@@ -1,0 +1,226 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Large values left in the log (`Options.logValues`): random commits,
+// deletions, flushes, merges and openings against a model; crashes at any
+// byte of the newest segment; segments that go once no table needs them,
+// and those a few values keep; damage that is reported; backups.
+
+import fs
+import collections.*
+
+const LEAST: Int = 40
+
+fun keptOptions(background: Bool = false): Options = Options(memtableBytes = 1500, maxTables = 3, backgroundMerges = background, logValues = LEAST)
+
+// Text of 1 to 200 bytes that names the step that wrote it.
+fun sizedValue(step: Int, size: Int): String {
+    let b = StringBuilder()
+    b.append("$step:")
+    while b.byteCount < size {
+        b.append("abcdefgh")
+    }
+    return b.build()
+}
+
+fun mixedCommits(db: Db, rng: CrashRng, count: Int, from: Int = 0): List<CrashCommit> {
+    var commits = List<CrashCommit>()
+    for step in from..<from + count {
+        let t = db.begin()
+        var changes = List<(String, String?)>()
+        for _ in 0..<(1 + rng.next(4)) {
+            let key = "k${rng.next(40)}"
+            if rng.next(5) == 0 {
+                _ = t.delete(key.bytes())
+                changes.add((key, null))
+            } else {
+                let value = sizedValue(step, 1 + rng.next(200))
+                _ = t.put(key.bytes(), value.bytes())
+                changes.add((key, value))
+            }
+        }
+        _ = t.commit().must()
+        commits.add(CrashCommit(changes))
+    }
+    return commits
+}
+
+fun segmentsIn(dir: String): Int = (fs.list(dir).ok() ?? []).countWhere { it.startsWith("wal-") }
+
+test "values left in the log read back through flushes, merges and openings" {
+    for (n, background) in [false, true].indexed() {
+        let dir = crashDir("kept-$n")
+        var db = crashOpen(dir, keptOptions(background))
+        let rng = CrashRng(20261230 + n)
+        var commits = List<CrashCommit>()
+        var named = false
+        for round in 0..<8 {
+            commits.addAll(mixedCommits(db, rng, 60, commits.count))
+            assert crashState(db) == crashModel(commits, commits.count)
+            named = named or not db.valueSegments.isEmpty
+            // One key at a time, and the first few, as well as a scan.
+            let t = db.begin()
+            for line in crashModel(commits, commits.count).take(10) {
+                let parts = line.split("=")
+                assert t.get(parts[0].bytes()).must()?.decodeUtf8() == parts[1]
+            }
+            assert t.kvPeek("k".bytes(), "l".bytes(), 5).must().map({ "${it.0.decodeUtf8()}=${it.1.decodeUtf8()}" }) == crashModel(commits, commits.count).take(5)
+            t.rollback()
+            if round % 3 == 2 {
+                db.close()
+                db = crashOpen(dir, keptOptions(background))
+                assert crashState(db) == crashModel(commits, commits.count)
+            }
+        }
+        assert named
+        // An open transaction reads what was there when it began, after
+        // the values it sees were replaced, flushed and merged.
+        let old = db.begin()
+        let before = crashModel(commits, commits.count)
+        commits.addAll(mixedCommits(db, rng, 200, commits.count))
+        assert old.scan(Bytes.empty()).must().map({ "${it.0.decodeUtf8()}=${it.1.decodeUtf8()}" }) == before
+        old.rollback()
+        db.compact().must()
+        assert crashState(db) == crashModel(commits, commits.count)
+        // Without the option the database still reads what it holds.
+        db.close()
+        let plain = crashOpen(dir, Options(memtableBytes = 1500, maxTables = 3))
+        assert crashState(plain) == crashModel(commits, commits.count)
+        commits.addAll(mixedCommits(plain, rng, 60, commits.count))
+        assert crashState(plain) == crashModel(commits, commits.count)
+        plain.close()
+    }
+}
+
+test "a crash at any byte of the newest segment keeps every whole commit whose values are in the log" {
+    let dir = crashDir("kept-torn")
+    let db = crashOpen(dir, keptOptions())
+    let rng = CrashRng(41)
+    var commits = mixedCommits(db, rng, 300)
+    // Some commits past the last flush: a finished segment is on the disk
+    // whole, so a crash tears only the one being written.
+    while db.wal.size < 700 {
+        commits.addAll(mixedCommits(db, rng, 1, commits.count))
+    }
+    assert not db.valueSegments.isEmpty
+    let log = segmentName(dir, db.wal.number)
+    let scan = scanSegment(log).ok() ?? fail("cannot read $log")
+    let base = commits.count - scan.records.count
+    let bytes = fs.readBytes(log).ok() ?? fail("cannot read $log")
+    for seed in 0..<16 {
+        let copy = "$dir-crash-$seed"
+        crashCopy(dir, copy)
+        let cut = if seed == 0 { 0 } else if seed == 1 { bytes.count } else { rng.next(bytes.count + 1) }
+        assert fs.writeBytes("$copy/${log.split("/").last}", bytes.slice(0, cut)).ok() != null
+        var whole = 0
+        var at = 0
+        for r in scan.records {
+            at += 8 + r.count
+            if at <= cut {
+                whole += 1
+            }
+        }
+        var after = crashOpen(copy, keptOptions())
+        assert crashState(after) == crashModel(commits, base + whole)
+        // It goes on from there, and opens again.
+        after.flush().must()
+        after.close()
+        after = crashOpen(copy, keptOptions())
+        assert crashState(after) == crashModel(commits, base + whole)
+        after.close()
+    }
+    db.close()
+}
+
+test "a segment goes once no table names a value in it, and a few values do not keep one" {
+    let dir = crashDir("kept-space")
+    let db = crashOpen(dir, keptOptions())
+    fun put(i: Int, prefix: String) {
+        let t = db.begin()
+        t.put("$prefix$i".bytes(), sizedValue(i, 150).bytes())
+        _ = t.commit().must()
+    }
+    for i in 0..<400 {
+        put(i, if i % 10 == 0 { "keep" } else { "drop" })
+    }
+    let full = segmentsIn(dir)
+    assert full > 20
+    for i in 0..<400 {
+        if i % 10 != 0 {
+            let t = db.begin()
+            t.delete("drop$i".bytes())
+            _ = t.commit().must()
+        }
+    }
+    db.flush().must()
+    db.compact().must()
+    // The values left in nearly empty segments move into the table.
+    db.compact().must()
+    put(1000, "last")
+    db.flush().must()
+    db.compact().must()
+    db.compact().must()
+    assert segmentsIn(dir) < 6, "${segmentsIn(dir)} of $full segments are left"
+    let t = db.begin()
+    for i in 0..<400 {
+        let v = t.get((if i % 10 == 0 { "keep$i" } else { "drop$i" }).bytes()).must()
+        assert v?.decodeUtf8() == (if i % 10 == 0 { sizedValue(i, 150) } else { null })
+    }
+    t.rollback()
+    db.close()
+}
+
+test "a damaged or missing segment that holds values is reported, never read as data" {
+    let dir = crashDir("kept-damage")
+    let db = crashOpen(dir, keptOptions())
+    let t = db.begin()
+    t.put("a".bytes(), sizedValue(1, 300).bytes())
+    _ = t.commit().must()
+    db.flush().must()
+    let n = db.valueSegments.keys[0]
+    db.close()
+    let path = segmentName(dir, n)
+    let bytes = fs.readBytes(path).ok() ?? fail("cannot read $path")
+    let bad = ByteBuffer()
+    bad.addBytes(bytes)
+    bad.set(bytes.count - 20, bytes[bytes.count - 20] ^ u8(1))
+    assert fs.writeBytes(path, bad.toBytes()).ok() != null
+    let again = crashOpen(dir, keptOptions())
+    let r = again.begin()
+    match r.get("a".bytes()) {
+        Ok(_) -> fail("read a damaged value")
+        Err(e) -> { assert e.kind == DbErrorKind.Corruption }
+    }
+    r.rollback()
+    again.close()
+    _ = fs.remove(path)
+    assert Db.open(dir, keptOptions()).ok() == null
+}
+
+test "backups hold the values left in the log, and an incremental one refers to those of its base" {
+    let root = crashDir("kept-backup")
+    let db = crashOpen("$root/db", keptOptions())
+    let rng = CrashRng(5)
+    var commits = mixedCommits(db, rng, 200)
+    let full = db.backup("$root/full").must()
+    assert full.segments.any({ it.number < full.firstSegment })
+    commits.addAll(mixedCommits(db, rng, 10, commits.count))
+    let next = db.backup("$root/next", base = "$root/full").must()
+    assert next.segments.any({ it.ref == "$root/full" })
+    let state = crashState(db)
+    db.close()
+    _ = verifyBackup("$root/next").must()
+    assert removeBackup("$root/full", others = ["$root/next"]).ok() == null
+    _ = restoreBackup("$root/next", "$root/back").must()
+    let back = crashOpen("$root/back", keptOptions())
+    assert crashState(back) == state and state == crashModel(commits, commits.count)
+    back.close()
+    // Through a store, which needs no base.
+    let store = DirectoryStore("$root/store")
+    _ = uploadBackup("$root/next", store, "n").must()
+    _ = downloadBackup(store, "n", "$root/down").must()
+    _ = restoreBackup("$root/down", "$root/back2").must()
+    let second = crashOpen("$root/back2")
+    assert crashState(second) == state
+    second.close()
+}

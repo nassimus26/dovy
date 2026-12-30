@@ -976,7 +976,7 @@ internal fun bitsFor(range: Int): Int ensures 0 <= result and result <= 62 {
 }
 
 // How many bytes `putVarint` writes for `v`, which is not negative.
-fun varintSize(v: Int): Int {
+internal fun varintSize(v: Int): Int {
     var size = 1
     var rest = v >> 7
     while rest > 0 {

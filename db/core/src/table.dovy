@@ -12,18 +12,61 @@ import fs.{File, IoError}
 const BLOCK: Int = 4096
 const MAGIC: Int = 0x446F7679444231  // "DovyDB1"
 const FOOTER: Int = 40
+// A table that names values kept in log segments (`ValueRef`): its footer
+// also finds the block that sums them up. An engine that does not know
+// such tables refuses to open it, before it removes any segment.
+const MAGIC_REFS: Int = 0x446F7679444232  // "DovyDB2"
+const FOOTER_REFS: Int = 56
 const BLOOM_BITS_PER_KEY: Int = 10
 const BLOOM_PROBES: Int = 7
 
-// One version of a key: its value, or null for a deletion.
-internal value Entry(internal ikey: IKey, internal value: Bytes?)
+// Where a value stays in a finished segment of the log
+// (`Options.logValues`): the segment, the bytes, and their CRC-32C.
+//
+// From `SHARED_FROM` on, `segment` numbers a file the program shares with the
+// database (`Options.sharedLog`), and the value starts with `head`, which
+// stands here: the file holds other bytes in its place.
+internal value ValueRef(internal segment: Int, internal at: Int, internal length: Int, internal sum: Int = 0, internal head: Bytes = Bytes.empty())
+
+internal const SHARED_FROM: Int = 1099511627776
+
+internal fun isShared(segment: Int): Bool = segment >= SHARED_FROM
+
+internal fun putRef(out: ByteBuffer, ref: ValueRef) {
+    putVarint(out, ref.segment)
+    putVarint(out, ref.at)
+    putVarint(out, ref.length)
+    putFixed(out, ref.sum, 4)
+    putVarint(out, ref.head.count)
+    out.addBytes(ref.head)
+}
+
+internal fun refSize(ref: ValueRef): Int = varintSize(ref.segment) + varintSize(ref.at) + varintSize(ref.length) + 4 + varintSize(ref.head.count) + ref.head.count
+
+internal fun readRef(r: Reader): ValueRef {
+    let segment = r.varint()
+    let at = r.varint()
+    let length = r.varint()
+    let sum = r.fixed(4)
+    return ValueRef(segment, at, length, sum, r.take(r.varint()))
+}
+
+// One version of a key: its value, or where it is, or neither for a
+// deletion.
+internal value Entry(internal ikey: IKey, internal value: Bytes?, internal ref: ValueRef? = null) {
+    internal get deleted: Bool = value == null and ref == null
+}
 
 internal fun putEntry(out: ByteBuffer, e: Entry) {
     let k = encodeIKey(e.ikey)
     putVarint(out, k.count)
     out.addBytes(k)
     let v = e.value
-    if v == null {
+    let ref = e.ref
+    if ref != null {
+        out.add(u8(2))
+        putRef(out, ref)
+    } else if v == null {
         out.add(u8(0))
     } else {
         out.add(u8(1))
@@ -35,6 +78,9 @@ internal fun putEntry(out: ByteBuffer, e: Entry) {
 internal fun readEntry(r: Reader): Entry {
     let k = decodeIKey(r.take(r.varint()))
     let kind = r.fixed(1)
+    if kind == 2 {
+        return Entry(k, null, readRef(r))
+    }
     let value: Bytes? = if kind == 1 { r.take(r.varint()) } else { null }
     return Entry(k, value)
 }
@@ -155,6 +201,9 @@ internal class Sst(
     internal cache: BlockCache = BlockCache(1048576),
     // The table's size on disk, which compaction weighs tables by.
     internal size: Int = 0,
+    // The log segments that hold values of this table, and how many bytes
+    // of each it names.
+    internal refs: Map<Int, Int> = Map(),
 ) {
     internal static fun open(id: Int, path: String, ring: Keyring? = null, cache: BlockCache = BlockCache(1048576)): Result<Sst, any Error> {
         let file = File.open(path)?
@@ -162,10 +211,12 @@ internal class Sst(
         if size < FOOTER {
             return Err(Corruption(path, "shorter than its footer"))
         }
-        let footer = file.readBytesAt(size - FOOTER, FOOTER)?
-        if fixedAt(footer, 32, 8) != MAGIC {
+        let magic = fixedAt(file.readBytesAt(size - 8, 8)?, 0, 8)
+        if magic != MAGIC and (magic != MAGIC_REFS or size < FOOTER_REFS) {
             return Err(Corruption(path, "no table magic"))
         }
+        let length = if magic == MAGIC { FOOTER } else { FOOTER_REFS }
+        let footer = file.readBytesAt(size - length, length)?
         let index = unsealBlock(ring, path, id, fixedAt(footer, 0, 8), checked(path, file.readBytesAt(fixedAt(footer, 0, 8), fixedAt(footer, 8, 8))?)?)?
         let filter = unsealBlock(ring, path, id, fixedAt(footer, 16, 8), checked(path, file.readBytesAt(fixedAt(footer, 16, 8), fixedAt(footer, 24, 8))?)?)?
         var blocks = List<BlockHandle>()
@@ -179,7 +230,18 @@ internal class Sst(
         if r.bad {
             return Err(Corruption(path, "a malformed index"))
         }
-        return Ok(Sst(id, path, file, blocks, filter, ring, cache, size))
+        var refs = Map<Int, Int>()
+        if magic == MAGIC_REFS {
+            let sums = Reader(unsealBlock(ring, path, id, fixedAt(footer, 32, 8), checked(path, file.readBytesAt(fixedAt(footer, 32, 8), fixedAt(footer, 40, 8))?)?)?)
+            while sums.left > 0 {
+                let segment = sums.varint()
+                refs[segment] = sums.varint()
+            }
+            if sums.bad {
+                return Err(Corruption(path, "a malformed list of segments"))
+            }
+        }
+        return Ok(Sst(id, path, file, blocks, filter, ring, cache, size, refs))
     }
 
     // Whether the table may hold `key`.
@@ -447,6 +509,8 @@ internal class TableWriter(internal file: File, internal id: Int, internal ring:
     internal var count = 0
     // How many of them are deletions.
     internal var deletions = 0
+    // The bytes of values it names in each log segment.
+    internal var refs = Map<Int, Int>()
     // With `warm`, the entries of the block being filled and its number,
     // for the block cache.
     internal var blockEntries = List<Entry>()
@@ -468,8 +532,12 @@ internal class TableWriter(internal file: File, internal id: Int, internal ring:
         }
         last = e.ikey
         count += 1
-        if e.value == null {
+        if e.deleted {
             deletions += 1
+        }
+        let ref = e.ref
+        if ref != null {
+            refs[ref.segment] = (refs[ref.segment] ?? 0) + ref.length
         }
         if block.count >= BLOCK {
             endBlock()?
@@ -538,11 +606,26 @@ internal class TableWriter(internal file: File, internal id: Int, internal ring:
         let bloomAt = at
         seal(Bytes(filter))?
         let bloomLength = at - bloomAt
+        var refsAt = 0
+        if not refs.isEmpty {
+            let sums = ByteBuffer()
+            for (segment, bytes) in refs {
+                putVarint(sums, segment)
+                putVarint(sums, bytes)
+            }
+            refsAt = at
+            seal(sums.toBytes())?
+        }
+        let refsLength = at - refsAt
         putFixed(pending, indexAt, 8)
         putFixed(pending, indexLength, 8)
         putFixed(pending, bloomAt, 8)
         putFixed(pending, bloomLength, 8)
-        putFixed(pending, MAGIC, 8)
+        if not refs.isEmpty {
+            putFixed(pending, refsAt, 8)
+            putFixed(pending, refsLength, 8)
+        }
+        putFixed(pending, if refs.isEmpty { MAGIC } else { MAGIC_REFS }, 8)
         file.writeBytes(pending.toBytes())?
         pending = ByteBuffer()
         file.finish()?

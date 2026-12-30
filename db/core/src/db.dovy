@@ -106,7 +106,28 @@ pub value Options(
     // that is one whole number, and allow `spread`. Versions before 0.6
     // cannot read such tables: set it to false to go back to one.
     pub tablesByKey: Bool = true,
+    // Values of at least this many bytes stay where the log wrote them: a
+    // flush writes only where they are into its table, and the segment
+    // stays while a table names a value in it. Each such value is then
+    // written once, not once more by the flush and again by each merge
+    // (made for large values that are written once, such as a message
+    // broker's batches). 0 copies every value. No effect while the files
+    // are encrypted or a replication slot keeps the log.
+    pub logValues: Int = 0,
+    // The directory of a log the program keeps itself and shares with the
+    // database: files `shared-<n>.log`, and `shared.log`, which names its
+    // own number (`SharedLog` of std/cluster with `keepOld`). A write may
+    // say that its value stands there already (`StoredAt`); the database
+    // then keeps the place alone, and removes the files `shared-<n>.log`
+    // once it names nothing in them. Used like `logValues`, and only for
+    // values of at least so many bytes; without `archive`.
+    pub sharedLog: String? = null,
 )
+
+// Where the value of write `write` (its position in the list) stands in the
+// shared log: file `file`, from byte `at`. Its first `head` bytes may be
+// others there; the database keeps those itself.
+pub value StoredAt(pub write: Int, pub file: Int, pub at: Int, pub head: Int = 0)
 
 // A commit as the change feed gives it: its timestamp (the commit token),
 // its wall-clock time in nanoseconds, and its writes, values as written.
@@ -129,7 +150,108 @@ pub const CHANGED_BY_KEY: String = "W/by"
 pub value KeyVersion(pub key: Bytes, pub commit: Int, pub wall: Int, pub value: Bytes?, pub by: String? = null)
 
 // A value, or a deletion, as the memtable keeps it.
-internal value Slot(internal value: Bytes?)
+internal value Slot(internal value: Bytes?, internal ref: ValueRef? = null, internal stored: StoredAt? = null)
+
+// With `Options.logValues`, how much of the log may wait for a sync before
+// one starts beside the writes, so that a flush, which syncs the rest, does
+// not hold them up for a whole segment.
+const SYNC_STEP: Int = 8388608
+
+// The file that holds values under the number `n`, in the directory `dir`
+// of a database or a backup.
+internal fun valueFile(dir: String, n: Int): String = if isShared(n) { "$dir/shared-$n.log" } else { segmentName(dir, n) }
+
+// The number the file at `path` of a shared log starts with (one record:
+// its length and checksum, the group -1, the kind 5, the number), or 0.
+internal fun sharedNumber(file: File): Int {
+    let b = file.readBytesAt(0, 25).ok() ?? return 0
+    if b.count < 25 or fixedAt(b, 0, 4) != 17 or Int(b[16]) != 5 or crc32c(b.slice(8, 25)) != fixedAt(b, 4, 4) {
+        return 0
+    }
+    return fixedAt(b, 17, 8)
+}
+
+// File `n` of the shared log in `dir`, open to read. The program may put a
+// new file in its place while this looks for it: it is `shared.log`, then
+// `shared-<n>.held` while the log needs it, then `shared-<n>.log`.
+internal fun openShared(dir: String, n: Int): Result<File, IoError> {
+    var tries = 0
+    while true {
+        match File.open(valueFile(dir, n)) {
+            Ok(f) -> return Ok(f)
+            Err(e) -> {
+                let held = File.open("$dir/shared-$n.held").ok()
+                if held != null {
+                    return Ok(held)
+                }
+                let f = File.open("$dir/shared.log").ok()
+                if f != null {
+                    if sharedNumber(f) == n {
+                        return Ok(f)
+                    }
+                    f.close()
+                }
+                tries += 1
+                if tries >= 5 {
+                    return Err(e)
+                }
+            }
+        }
+    }
+}
+
+// The files of the log segments that hold values of tables, open to read,
+// and those of the shared log.
+internal class LogValues(internal dir: String, internal shared: String? = null) {
+    internal var files = Map<Int, File>()
+
+    internal fun file(n: Int): Result<File, IoError> {
+        let open = files[n]
+        if open != null {
+            return Ok(open)
+        }
+        let own = valueFile(dir, n)
+        let from = shared
+        let f = if isShared(n) and from != null and not fs.exists(own) { openShared(from, n)? } else { File.open(own)? }
+        files[n] = f
+        return Ok(f)
+    }
+
+    internal fun read(r: ValueRef): Result<Bytes, DbError> {
+        let f = match file(r.segment) { Ok(f) -> f, Err(e) -> return Err(io(e)) }
+        let kept = r.head.count
+        let buffer = ByteBuffer(capacity = r.length)
+        buffer.addBytes(r.head)
+        while buffer.count < r.length {
+            let got = match f.readInto(buffer, r.at + buffer.count, r.length - buffer.count) { Ok(n) -> n, Err(e) -> return Err(io(e)) }
+            if got == 0 {
+                break
+            }
+        }
+        let bytes = buffer.toBytes()
+        if bytes.count != r.length or crc32c(bytes) != r.sum {
+            return Err(DbError(DbErrorKind.Corruption, "the value at byte ${r.at} of log segment ${r.segment} fails its checksum"))
+        }
+        return Ok(bytes)
+    }
+
+    // The value of `e` as stored, null for a deletion.
+    internal fun of(e: Entry): Result<Bytes?, DbError> {
+        let r = e.ref ?? return Ok(e.value)
+        return Ok(read(r)?)
+    }
+
+    internal fun close(segment: Int) {
+        files.remove(segment)?.close()
+    }
+
+    internal fun closeAll() {
+        for f in files.values {
+            f.close()
+        }
+        files = Map()
+    }
+}
 
 internal const NEWEST: Int = 9223372036854775807
 
@@ -278,6 +400,21 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
     // The memtable being written out beside the writes: older than
     // `memtable`, newer than every table.
     internal var frozen: Frozen? = null
+    // The finished segments whose values tables name, and their sizes.
+    internal var valueSegments: Map<Int, Int> = Map()
+    internal let values = LogValues(dir, options.sharedLog)
+    // The files of the shared log that the memtable names, those of them
+    // with values no sync covers yet, and the bytes of these values; and
+    // the files given up, which nothing may name again.
+    internal var sharedIn = Set<Int>()
+    // The same for `frozen`, and the files the sync that waits is to sync.
+    internal var sharedFrozen = Set<Int>()
+    internal var queuedShared = List<Int>()
+    internal var sharedUnsynced = Set<Int>()
+    internal var sharedWaiting = 0
+    internal var sharedGone = Set<Int>()
+    // The bytes of the segment being written that a sync covers.
+    internal var syncedTo = 0
 
     // Open the database in `dir`, creating it when empty, and recover what
     // the log holds.
@@ -365,6 +502,13 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         // Numbers stay increasing past the empty segments removed: a
         // backup may have copied one by its name.
         var emptied = 0
+        var named = Map<Int, Int>()
+        let holders = LogValues(dir, options.sharedLog)
+        for t in tables {
+            for n in t.refs.keys {
+                named[n] = holders.file(n).ok()?.size()?.ok() ?? return Err(DbError(DbErrorKind.Corruption, "log segment $n, which holds values of table ${t.id}, is missing"))
+            }
+        }
         for name in names {
             if name.startsWith("wal-") and name.endsWith(".log") {
                 let n = name.__slice(4, name.byteCount - 4).toInt() ?? 0
@@ -377,7 +521,7 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
                     }
                 } else if n >= segment {
                     segments.add(n)
-                } else {
+                } else if not named.containsKey(n) {
                     _ = fs.remove("$dir/$name")
                 }
             } else if name.contains(".dovy-new-") {
@@ -402,8 +546,12 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
             let newest = segmentName(dir, last)
             match scanSegment(newest) {
                 Ok(scan) -> {
-                    if scan.whole < scan.size {
-                        match cutSegment(newest, scan.whole) { Ok(_) -> {}, Err(e) -> return Err(io(e)) }
+                    // A record may be whole and the value it names in the
+                    // shared log not: neither was synced, and the system
+                    // wrote one before the other. The log ends there.
+                    let whole = wholeWithValues(scan, fileRing, last, holders)
+                    if whole < scan.size {
+                        match cutSegment(newest, whole) { Ok(_) -> {}, Err(e) -> return Err(io(e)) }
                     }
                 }
                 Err(e) -> return Err(io(e))
@@ -433,6 +581,7 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         db.nextId = nextId
         db.clock = clock
         db.firstSegment = segment
+        db.valueSegments = named
         for n in segments {
             let scan = match scanSegment(segmentName(dir, n)) {
                 Ok(r) -> r
@@ -450,9 +599,27 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
             for (i, sealed) in scan.records.indexed() {
                 let record = unsealRecord(fileRing, n, scan.offsets[i], sealed)?
                 let c = decodeCommit(record) ?? return Err(DbError(DbErrorKind.Corruption, "a log record that does not decode"))
-                db.apply(c)
+                if c.refs.isEmpty {
+                    db.apply(c)
+                    continue
+                }
+                for r in c.refs {
+                    if r != null {
+                        // It may never have reached the disk either.
+                        settleShared(holders, r)?
+                        db.sharedIn.add(r.segment)
+                    }
+                }
+                db.apply(withValues(c, holders)?, c.refs)
             }
         }
+        for n in db.sharedIn {
+            match holders.file(n) {
+                Ok(f) -> match f.syncData() { Ok(_) -> {}, Err(e) -> return Err(io(e)) }
+                Err(e) -> return Err(io(e))
+            }
+        }
+        holders.closeAll()
         db.visible = db.clock
         db.durable = db.clock
         db.catalogAt = db.clock
@@ -546,6 +713,10 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         let had = slots[name]
         if at < horizon and (had == null or at < had) {
             return Err(DbError(DbErrorKind.Schema, "the database no longer holds the versions of token $at (it holds those from $horizon)", "55000"))
+        }
+        // A slot keeps log segments, which must hold their values then.
+        if not sharedIn.isEmpty or not sharedFrozen.isEmpty {
+            flush()?
         }
         slots[name] = at
         writeSlots()?
@@ -681,7 +852,7 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
                     }
                 }
             }
-            let v = e.value
+            let v = values.of(e)?
             out.add(KeyVersion(e.ikey.key, e.ikey.ts, wall, if v != null { opened(e.ikey.key, withoutExpiry(v))? } else { null }, by))
         }
         return Ok(out)
@@ -773,7 +944,7 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
                 // The hidden ones come on the feed once they are visible.
                 if c.ts > since and c.ts <= visible {
                     var writes = List<Change>()
-                    for ch in c.changes {
+                    for ch in (withValues(c, values)?).changes {
                         let v = ch.value
                         writes.add(Change(ch.key, if v == null { null } else { opened(ch.key, withoutExpiry(v))? }))
                     }
@@ -870,18 +1041,18 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         }
     }
 
-    internal fun apply(c: Commit) {
+    internal fun apply(c: Commit, places: List<ValueRef?> = []) {
         if bare.count >= bareLimit {
             dropBare()
         }
-        for ch in c.changes {
+        for (i, ch) in c.changes.indexed() {
             if ch.key.count >= 2 and ch.key[0] == u8(69) and ch.key[1] == u8(47) {
                 noteObjectKey(ch.key, ch.value)
             } else if ch.key.count >= 2 and ch.key[0] == u8(89) and ch.key[1] == u8(47) {
                 noteKept(ch.key, ch.value)
             }
             if not newestOnly(ch.key) {
-                memtable.set(ch.key, c.ts, ch.value)
+                memtable.set(ch.key, c.ts, ch.value, if places.isEmpty { null } else { places[i] })
                 if passing(ch.key) {
                     if ch.value == null {
                         bare.add((c.ts, ch.key))
@@ -1029,7 +1200,8 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
                 }
             }
         }
-        return Ok(best?.value)
+        let newest = best ?? return Ok(null)
+        return values.of(newest)
     }
 
     // Each key in `low..<high` with its value as of `ts`, in order, given to
@@ -1062,6 +1234,10 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         }
         if holders != 1 {
             return Ok(holders == 0)
+        }
+        if table >= 0 and not tables[table].refs.isEmpty {
+            // Its values are elsewhere: `scan` reads them.
+            return Ok(false)
         }
         if table < 0 {
             let only = if olderHolds { older ?? memtable } else { memtable }
@@ -1173,7 +1349,7 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
                 }
                 continue
             }
-            let v = e.value
+            let v = values.of(e)?
             let shown = if v == null { null } else { visibleAt(v, now) }
             if shown != null {
                 out.add((key, shown))
@@ -1270,7 +1446,7 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
                 continue
             }
             decided = true
-            let v = e.value
+            let v = values.of(e)?
             let shown = if v == null or now < 0 { v } else { visibleAt(v, now) }
             if shown != null {
                 out.add((e.ikey.key, shown))
@@ -1349,10 +1525,14 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
 
     // Commit `changes` as they are, with no validation: the writes of a
     // transaction validated where it ran, in the order the replicas agreed.
-    internal fun applyChanges(changes: List<Change>): Result<Int, DbError> {
+    internal fun applyChanges(changes: List<Change>, stored: List<StoredAt> = []): Result<Int, DbError> {
         let txn = begin(Isolation.ReadCommitted)
         for ch in changes {
             txn.writes.set(ch.key, Slot(ch.value))
+        }
+        for s in stored {
+            let ch = changes[s.write]
+            txn.writes.set(ch.key, Slot(ch.value, stored = s))
         }
         return txn.commit()
     }
@@ -1378,6 +1558,8 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
             }
         }
         var changes = List<Change>()
+        var refs = List<ValueRef?>()
+        let points = options.sharedLog != null and options.logValues > 0 and fileRing == null and options.archive == null and slots.isEmpty and feeds.isEmpty
         var keys = List<Bytes>()
         var rung = List<String>()
         let byKey = CHANGED_BY_KEY.bytes()
@@ -1399,6 +1581,16 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
                     value = if at == 0 { sealed } else { withExpiry(sealed, at) }
                 }
             }
+            let place = s.stored
+            if points and place != null and v != null and pending.find(k) == null {
+                let ref = sharedRef(place, v)
+                if ref != null {
+                    while refs.count < changes.count {
+                        refs.add(null)
+                    }
+                    refs.add(ref)
+                }
+            }
             changes.add(Change(k, value))
             keys.add(k)
             if v != null {
@@ -1417,7 +1609,24 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         if not kept.isEmpty and (keys.any { k -> keeps(k) }) {
             changes.add(Change(WALL_SPACE.bytes().add(beKey(clock + 1)), beKey(wall).add(by ?? Bytes.empty())))
         }
-        let c = Commit(clock + 1, changes, wall)
+        while not refs.isEmpty and refs.count < changes.count {
+            refs.add(null)
+        }
+        for r in refs {
+            if r != null {
+                sharedIn.add(r.segment)
+                sharedUnsynced.add(r.segment)
+                sharedWaiting += r.length
+            }
+        }
+        if not deferSync and not sharedUnsynced.isEmpty {
+            // The values before what names them.
+            syncShared()
+            if logFailed {
+                refs = []
+            }
+        }
+        let c = Commit(clock + 1, changes, wall, refs)
         // A commit that asks for no sync is seen at once, unless one
         // before it is hidden still: a snapshot is all commits up to one.
         let hide = deferSync and not (lazily and hidden.isEmpty)
@@ -1432,13 +1641,14 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         // The engine writes to the file only while no sync runs, or it would
         // wait for its end.
         let hold = syncer != null and deferSync and (hide or syncing != 0 or wal.holds)
+        let start = wal.size
         match wal.appendCommit(c, sync = not deferSync, hold = hold) {
             Ok(_) -> {}
             Err(e) -> {
                 return Err(io(e))
             }
         }
-        apply(c)
+        apply(c, if options.logValues > 0 and fileRing == null { valuePlaces(c, wal.number, start, options.logValues) } else { [] })
         if not active.isEmpty or hide {
             recent.add((c.ts, keys))
         }
@@ -1495,6 +1705,30 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         let given = read(at, clock)? ?? return Ok(next)
         let end = givenBefore(opened(at, given)?, boot)
         return Ok(if end > next { end } else { next })
+    }
+
+    // The place `at` of the value `v` as a table or the log names it; null
+    // when the value is small or the file is gone.
+    internal fun sharedRef(at: StoredAt, v: Bytes): ValueRef? {
+        if v.count < options.logValues or at.head > v.count or not isShared(at.file) or expiryOf(v) != 0 {
+            return null
+        }
+        if sharedGone.contains(at.file) or values.file(at.file).ok() == null {
+            return null
+        }
+        return ValueRef(at.file, at.at, v.count, crc32c(v), v.slice(0, at.head))
+    }
+
+    // Make the values of the shared log that commits name durable. When
+    // that fails, a flush writes them into its table instead.
+    internal fun syncShared() {
+        for n in sharedUnsynced {
+            if values.file(n).ok()?.syncData()?.ok() == null {
+                logFailed = true
+            }
+        }
+        sharedUnsynced = Set()
+        sharedWaiting = 0
     }
 
     internal fun takeWoken(): Set<String> {
@@ -1573,6 +1807,12 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
                     done.send(SyncEnd(null))
                     continue
                 }
+                let missed = syncSharedFiles(job.shared, job.sharedDir)
+                if missed != null {
+                    done.send(SyncEnd(missed))
+                    ring()
+                    continue
+                }
                 let file = open ?? match File.update(job.path, direct = job.direct) {
                     Ok(f) -> f
                     Err(e) -> {
@@ -1614,7 +1854,7 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
             queueSync()
             return
         }
-        if not unsynced or (hidden.isEmpty and not wanted and lazyLeft > 0) {
+        if not unsynced or (hidden.isEmpty and not wanted and lazyLeft > 0 and (options.logValues == 0 or wal.size - syncedTo + sharedWaiting < SYNC_STEP)) {
             // Commits that asked for no sync, held while one ran.
             if wal.writeOut().ok() == null {
                 again = true
@@ -1627,7 +1867,20 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         syncCount += 1
         // What is written from here on may miss this sync.
         syncing = clock
-        s.jobs.send(SyncJob(wal.file.path, wal.file.direct, wal.cut()))
+        syncedTo = wal.size
+        s.jobs.send(SyncJob(wal.file.path, wal.file.direct, wal.cut(), takeUnsynced(), options.sharedLog ?? ""))
+    }
+
+    // The files of the shared log that the sync about to be asked for is to
+    // sync, before the log that names values in them.
+    internal fun takeUnsynced(): List<Int> {
+        if sharedUnsynced.isEmpty {
+            return []
+        }
+        let named = sharedUnsynced.toList()
+        sharedUnsynced = Set()
+        sharedWaiting = 0
+        return named
     }
 
     // Have the commits that came since the sync that runs began written and
@@ -1643,13 +1896,18 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         }
         if queued != 0 {
             wal.uncut()
+            for n in queuedShared {
+                sharedUnsynced.add(n)
+            }
         } else {
             syncCount += 1
         }
         unsynced = false
         wanted = false
         queued = clock
-        s.next.put(SyncJob(wal.file.path, wal.file.direct, wal.cut()))
+        syncedTo = wal.size
+        queuedShared = takeUnsynced()
+        s.next.put(SyncJob(wal.file.path, wal.file.direct, wal.cut(), queuedShared, options.sharedLog ?? ""))
     }
 
     // Take back the sync that waits, if it did not start; whether it did
@@ -1664,6 +1922,10 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         queued = 0
         syncCount -= 1
         wal.uncut()
+        for n in queuedShared {
+            sharedUnsynced.add(n)
+        }
+        queuedShared = []
         if not unsynced {
             unsynced = true
             unsyncedAt = __monotonicNanos()
@@ -1754,6 +2016,8 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         unsynced = false
         wanted = false
         syncCount += 1
+        // The values before what names them.
+        syncShared()
         if wal.sync().ok() == null {
             logFailed = true
         }
@@ -1766,6 +2030,17 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
     internal fun flushable(): List<Entry> {
         let floor = oldestSnapshot()
         let gone = expiredBefore()
+        // A table may name a value of the log only once the log is safe.
+        var lend = options.logValues > 0 and fileRing == null and slotFloor() == null
+        if lend {
+            joinSync()
+            if logFailed or wal.writeOut().ok() == null {
+                lend = false
+            } else if unsynced {
+                syncHere()
+                lend = not logFailed
+            }
+        }
         var entries = List<Entry>()
         var key: Bytes? = null
         var settled = false
@@ -1793,7 +2068,13 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
                     continue
                 }
             }
-            entries.add(e)
+            let v = e.value
+            let at = if lend { memtable.refOf(k) } else { null }
+            if at != null and v != null and expiryOf(v) == 0 {
+                entries.add(Entry(k, null, if isShared(at.segment) { at } else { at.copy(sum = crc32c(v)) }))
+            } else {
+                entries.add(e)
+            }
         }
         dropBareDeletion(&entries, start)
         return entries
@@ -1848,9 +2129,10 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         let written = table
         if written != null {
             tables.insert(0, written)
-            noteHeld(written.id, entries.count, entries.filter({ it.value == null }).count)
+            noteHeld(written.id, entries.count, entries.filter({ it.deleted }).count)
         }
         wal = fresh
+        syncedTo = 0
         // Segments finished by `rotateLog` before this one are in the
         // table now too.
         let previous = firstSegment
@@ -1867,12 +2149,14 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         archiveSegment(old.number)?
         for n in previous..<old.number {
             if fs.exists(segmentName(dir, n)) {
-                retire(n)
+                finishSegment(n, written)
             }
         }
-        retire(old.number)
+        finishSegment(old.number, written)
         memtable = MemTable()
         memBytes = 0
+        sharedIn = Set()
+        holdValues(written)
         return tend()
     }
 
@@ -1914,6 +2198,9 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         frozen = job
         memtable = MemTable()
         memBytes = 0
+        syncedTo = 0
+        sharedFrozen = sharedIn
+        sharedIn = Set()
         if entries.isEmpty {
             return installFlush(job)
         }
@@ -1960,6 +2247,7 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
     }
 
     internal fun installFlush(job: Frozen): Result<Unit, DbError> {
+        var written: Sst? = null
         if not job.entries.isEmpty {
             let table = match Sst.open(job.id, job.path, fileRing, blockCache) {
                 Ok(v) -> v
@@ -1969,24 +2257,40 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
                 }
             }
             tables.insert(0, table)
-            noteHeld(job.id, job.entries.count, job.entries.filter({ it.value == null }).count)
+            written = table
+            noteHeld(job.id, job.entries.count, job.entries.filter({ it.deleted }).count)
         }
         frozen = null
         firstSegment = job.last + 1
         writeManifest()?
         for n in job.first..job.last {
             if fs.exists(segmentName(dir, n)) {
-                retire(n)
+                finishSegment(n, written)
             }
         }
+        sharedFrozen = Set()
+        holdValues(written)
         return tend()
+    }
+
+    // The files of the shared log that the table just flushed names stay,
+    // those that nothing names go.
+    internal fun holdValues(written: Sst?) {
+        if written != null {
+            for n in written.refs.keys {
+                if isShared(n) {
+                    valueSegments[n] = values.file(n).ok()?.size()?.ok() ?? 0
+                }
+            }
+        }
+        dropShared()
     }
 
     // After a flush: merge tables when there are too many.
     internal fun tend(): Result<Unit, DbError> {
         if options.backgroundMerges {
             pollMerge()?
-            if merge == null and (tables.count > options.maxTables or oldestEmptied()) {
+            if merge == null and (tables.count > options.maxTables or oldestEmptied() or not sparseSegments().isEmpty) {
                 startMerge()
             } else if tables.count > 3 * options.maxTables {
                 // Merges fall behind the flushes. A merge here, or the wait
@@ -2008,6 +2312,88 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         return Ok(Unit)
     }
 
+    // Segment `n` is no longer needed for recovery: it stays while `table`,
+    // just flushed, names values in it.
+    internal fun finishSegment(n: Int, table: Sst?) {
+        if table != null and table.refs.containsKey(n) {
+            valueSegments[n] = fs.size(segmentName(dir, n)).ok() ?? 0
+        } else {
+            retire(n)
+        }
+    }
+
+    // How many bytes of each segment the tables name.
+    internal fun namedBytes(): Map<Int, Int> {
+        var out = Map<Int, Int>()
+        for t in tables {
+            for (n, bytes) in t.refs {
+                out[n] = (out[n] ?? 0) + bytes
+            }
+        }
+        return out
+    }
+
+    // Remove the segments whose last value a merge dropped.
+    internal fun dropValueSegments() {
+        if valueSegments.isEmpty {
+            return
+        }
+        let named = namedBytes()
+        for n in valueSegments.keys {
+            if not named.containsKey(n) {
+                valueSegments.remove(n)
+                if not isShared(n) {
+                    values.close(n)
+                    discard(valueFile(dir, n))
+                }
+            }
+        }
+        dropShared()
+    }
+
+    // Remove the files of the shared log that the program put aside and
+    // nothing here names.
+    internal fun dropShared() {
+        let from = options.sharedLog ?? return
+        let named = namedBytes()
+        for place in [from, dir] {
+            for name in fs.list(place).ok() ?? [] {
+                if not name.startsWith("shared-") or not name.endsWith(".log") {
+                    continue
+                }
+                let n = name.__slice(7, name.byteCount - 4).toInt() ?? continue
+                if not isShared(n) or named.containsKey(n) or sharedIn.contains(n) or sharedFrozen.contains(n) or sharedGone.contains(n) {
+                    continue
+                }
+                sharedGone.add(n)
+                values.close(n)
+                discard("$place/$name")
+            }
+        }
+    }
+
+    // The segments of which the tables name less than a third: a merge
+    // copies those values into its table, so that the segments can go.
+    internal fun sparseSegments(): Set<Int> {
+        var out = Set<Int>()
+        if valueSegments.isEmpty {
+            return out
+        }
+        let named = namedBytes()
+        for (n, size) in valueSegments {
+            if isShared(n) and not finishedShared(n) {
+                // The program still adds to it.
+                continue
+            }
+            if 3 * (named[n] ?? 0) < size {
+                out.add(n)
+            }
+        }
+        return out
+    }
+
+    internal fun finishedShared(n: Int): Bool = fs.exists(valueFile(dir, n)) or fs.exists(valueFile(options.sharedLog ?? dir, n))
+
     // Start merging the newest tables beside the writes, chosen as
     // `compactTiers` chooses them. The merge reads and writes only files:
     // tables are never changed once written, and the ones it merges stay
@@ -2016,7 +2402,8 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         if tables.count < 2 {
             return
         }
-        let k = tier()
+        let sparse = sparseSegments()
+        let k = tier(sparse)
         let merged = tables.take(k)
         let id = nextId
         nextId += 1
@@ -2032,11 +2419,12 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         let dropDeletions = k == tables.count
         let base = dir
         let encryption = options.encryption
+        let logs = options.sharedLog
         let out = job.path
         let done = job.done
         merge = job
         mergeScope.spawn {
-            let r = mergeFiles(base, encryption, ids, paths, id, out, floor, dropDeletions, keptNow, gone)
+            let r = mergeFiles(base, encryption, ids, paths, id, out, floor, dropDeletions, keptNow, gone, sparse, logs)
             done.send(match r {
                 Ok(end) -> end
                 Err(e) -> MergeEnd(e.message)
@@ -2094,13 +2482,14 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
             t.close()
             discard(t.path)
         }
+        dropValueSegments()
         return Ok(Unit)
     }
 
     // Remove the oldest versions of the key whose versions start at
     // `start` while they are deletions that no table may hold the key under.
     internal fun dropBareDeletion(entries: inout List<Entry>, start: Int) {
-        while entries.count > start and entries[entries.count - 1].value == null {
+        while entries.count > start and entries[entries.count - 1].deleted {
             let k = entries[entries.count - 1].ikey.key
             if (tables.any { t -> t.mayHold(k) }) {
                 return
@@ -2129,7 +2518,7 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
     }
 
     // How many of the newest tables to merge.
-    internal fun tier(): Int {
+    internal fun tier(sparse: Set<Int> = Set()): Int {
         var k = 2
         var total = tables[0].size + tables[1].size
         var deletions = deletionsIn(0) + deletionsIn(1)
@@ -2137,6 +2526,12 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
             total += tables[k].size
             deletions += deletionsIn(k)
             k += 1
+        }
+        // As far as the oldest table that names a sparse segment.
+        for i in k..<tables.count {
+            if tables[i].refs.keys.any({ sparse.contains(it) }) {
+                k = i + 1
+            }
         }
         return k
     }
@@ -2189,7 +2584,7 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         nextId += 1
         let path = tableName(dir, id)
         let w = match TableWriter.create(path, id, fileRing) { Ok(v) -> v, Err(e) -> return Err(io(e)) }
-        mergeEntries(w, merged, floor, { k -> older.any({ t -> t.mayHold(k) }) }, kept, expiredBefore())?
+        mergeEntries(w, merged, floor, { k -> older.any({ t -> t.mayHold(k) }) }, kept, expiredBefore(), sparseSegments(), values)?
         match w.finish() { Ok(_) -> {}, Err(e) -> return Err(io(e)) }
         let table = match Sst.open(id, path, fileRing, blockCache) { Ok(v) -> v, Err(e) -> return Err(failed(e)) }
         var next = [table]
@@ -2201,6 +2596,7 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
             t.close()
             discard(t.path)
         }
+        dropValueSegments()
         // Every table is under the current key now; drop the keys nothing
         // live was sealed with.
         let ring = fileRing
@@ -2261,6 +2657,7 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         let old = wal
         let fresh = match Wal.create(dir, old.number + 1, fileRing, options.directLog) { Ok(v) -> v, Err(e) -> return Err(io(e)) }
         wal = fresh
+        syncedTo = 0
         letGo()
         old.close()
         archiveSegment(old.number)?
@@ -2288,6 +2685,10 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
     // length of each log segment to copy. They stay on disk until
     // `endBackup`.
     pub fun startBackup(): Result<BackupPoint, DbError> {
+        // A backup's log holds its values itself.
+        if not sharedIn.isEmpty or not sharedFrozen.isEmpty {
+            flush()?
+        }
         syncLog()?
         match wal.sync() { Ok(_) -> {}, Err(e) -> return Err(io(e)) }
         pins += 1
@@ -2296,6 +2697,10 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
             tableFiles.add((t.id, t.path))
         }
         var segments = List<(Int, String, Int)>()
+        // Those that hold values of the tables, before the ones to replay.
+        for n in valueSegments.keys.sorted() {
+            segments.add((n, if isShared(n) and not fs.exists(valueFile(dir, n)) { valueFile(options.sharedLog ?? dir, n) } else { valueFile(dir, n) }, valueSegments[n] ?? 0))
+        }
         for n in firstSegment..<wal.number {
             let path = segmentName(dir, n)
             if fs.exists(path) {
@@ -2376,6 +2781,7 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         }
         feeds = List()
         wal.close()
+        values.closeAll()
         for t in tables {
             t.close()
         }
@@ -2417,6 +2823,7 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         }
         feeds = List()
         wal.close()
+        values.closeAll()
         for t in tables {
             t.close()
         }
@@ -2755,7 +3162,7 @@ pub class Txn(internal db: Db, pub readTs: Int, pub isolation: Isolation = Isola
 // (`floor`), and a deletion at the floor only where `olderMayHold` says an
 // older table may hold the key. A version that expired before `gone` counts
 // as a deletion. `w` is abandoned on a failure.
-internal fun mergeEntries(w: TableWriter, merged: List<Sst>, floor: Int, olderMayHold: (Bytes) -> Bool, kept: List<Bytes> = [], gone: Int = 0): Result<Unit, DbError> {
+internal fun mergeEntries(w: TableWriter, merged: List<Sst>, floor: Int, olderMayHold: (Bytes) -> Bool, kept: List<Bytes> = [], gone: Int = 0, sparse: Set<Int> = Set(), values: LogValues? = null): Result<Unit, DbError> {
     var cursors = List<TableCursor>()
     for t in merged {
         cursors.add(TableCursor(t))
@@ -2809,9 +3216,20 @@ internal fun mergeEntries(w: TableWriter, merged: List<Sst>, floor: Int, olderMa
                 // Expired before every reader began: a deletion.
                 e = Entry(e.ikey, null)
             }
-            keep = e.value != null or olderMayHold(e.ikey.key)
+            keep = not e.deleted or olderMayHold(e.ikey.key)
         }
         if keep {
+            // A value left alone in a segment moves into the table.
+            let at = e.ref
+            if at != null and values != null and sparse.contains(at.segment) {
+                match values.read(at) {
+                    Ok(v) -> { e = Entry(e.ikey, v) }
+                    Err(x) -> {
+                        w.abandon()
+                        return Err(x)
+                    }
+                }
+            }
             match w.add(e) {
                 Ok(_) -> {}
                 Err(x) -> {
@@ -2836,7 +3254,69 @@ internal value Hidden(internal ts: Int, internal lazy: Bool, internal rung: List
 
 // What to write to the segment at `path` before syncing it; with no path,
 // close the segment.
-internal value SyncJob(internal path: String, internal direct: Bool, internal write: LogWrite?)
+internal value SyncJob(
+    internal path: String,
+    internal direct: Bool,
+    internal write: LogWrite?,
+    // Files of the shared log, in `sharedDir`, to sync before it.
+    internal shared: List<Int> = [],
+    internal sharedDir: String = "",
+)
+
+internal fun syncSharedFiles(numbers: List<Int>, dir: String): IoError? {
+    for n in numbers {
+        match openShared(dir, n) {
+            Ok(f) -> {
+                let r = f.syncData()
+                f.close()
+                match r { Ok(_) -> {}, Err(e) -> return e }
+            }
+            Err(e) -> return e
+        }
+    }
+    return null
+}
+
+// How many bytes of the segment `scan` hold records whose values in the
+// shared log are all there.
+internal fun wholeWithValues(scan: SegmentScan, ring: Keyring?, segment: Int, values: LogValues): Int {
+    if ring != null {
+        return scan.whole
+    }
+    for (i, record) in scan.records.indexed() {
+        let c = decodeCommit(record) ?? continue
+        for r in c.refs {
+            if r != null and values.read(r).ok() == null {
+                return scan.offsets[i]
+            }
+        }
+    }
+    return scan.whole
+}
+
+// `c` with the values its places name.
+internal fun withValues(c: Commit, values: LogValues): Result<Commit, DbError> {
+    if c.refs.isEmpty {
+        return Ok(c)
+    }
+    var out = List<Change>()
+    for (i, ch) in c.changes.indexed() {
+        let ref = c.refs[i]
+        out.add(if ref == null { ch } else { Change(ch.key, values.read(ref)?) })
+    }
+    return Ok(Commit(c.ts, out, c.wall))
+}
+
+// Writes the value at `ref` over itself, so that the next sync puts it on
+// the disk even when the system calls its pages clean (`settleSegment`).
+internal fun settleShared(values: LogValues, ref: ValueRef): Result<Unit, DbError> {
+    let bytes = values.read(ref)?
+    let path = match values.file(ref.segment) { Ok(f) -> f.path, Err(e) -> return Err(io(e)) }
+    let file = match File.update(path) { Ok(f) -> f, Err(e) -> return Err(io(e)) }
+    let done = file.writeBytesAt(ref.at + ref.head.count, bytes.slice(ref.head.count))
+    file.close()
+    return match done { Ok(_) -> Ok(Unit), Err(e) -> Err(io(e)) }
+}
 
 // How a sync of the log ended: why it failed, and whether it did before
 // everything was written.
@@ -2967,7 +3447,7 @@ internal fun writeBeside(dir: String, encryption: Encryption?, path: String, ent
 // The background merge itself, from files alone: it opens the tables
 // `paths` and writes table `id` at `out`, sealed with the database's
 // current data key when its files are sealed.
-internal fun mergeFiles(dir: String, encryption: Encryption?, ids: List<Int>, paths: List<String>, id: Int, out: String, floor: Int, dropDeletions: Bool, kept: List<Bytes> = [], gone: Int = 0): Result<MergeEnd, DbError> {
+internal fun mergeFiles(dir: String, encryption: Encryption?, ids: List<Int>, paths: List<String>, id: Int, out: String, floor: Int, dropDeletions: Bool, kept: List<Bytes> = [], gone: Int = 0, sparse: Set<Int> = Set(), shared: String? = null): Result<MergeEnd, DbError> {
     var ring: Keyring? = null
     if encryption != null and encryption.files {
         ring = Keyring.load(dir, encryption, false)?
@@ -2994,7 +3474,9 @@ internal fun mergeFiles(dir: String, encryption: Encryption?, ids: List<Int>, pa
             return Err(io(e))
         }
     }
-    let r = mergeEntries(w, tables, floor, { _ -> not dropDeletions }, kept, gone)
+    let values = LogValues(dir, shared)
+    let r = mergeEntries(w, tables, floor, { _ -> not dropDeletions }, kept, gone, sparse, values)
+    values.closeAll()
     for t in tables {
         t.close()
     }

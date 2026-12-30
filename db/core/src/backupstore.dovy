@@ -123,12 +123,12 @@ pub fun uploadBackup(dir: String, store: any BackupStore, name: String): Result<
         tables.add(BackupTable(t.id, t.crc, t.size, null))
     }
     for s in m.segments {
-        let data = match fs.readBytes(segmentName(dir, s.number)) { Ok(v) -> v, Err(e) -> return Err(io(e)) }
-        let file = segmentName("", s.number).drop(1)
+        let data = match fs.readBytes(m.segmentPath(s)) { Ok(v) -> v, Err(e) -> return Err(io(e)) }
+        let file = valueFile("", s.number).drop(1)
         store.storePut("${storedPrefix(name)}$file", data)?
         bytes += data.count
     }
-    let manifest = BackupManifest(dir, m.clock, m.wall, m.firstSegment, m.nextId, tables, m.segments)
+    let manifest = BackupManifest(dir, m.clock, m.wall, m.firstSegment, m.nextId, tables, m.segments.map({ it.copy(ref = null) }))
     store.storePut("${storedPrefix(name)}BACKUP", manifestText(manifest).bytes())?
     return Ok(UploadInfo(sent, shared, bytes))
 }
@@ -159,9 +159,9 @@ pub fun downloadBackup(store: any BackupStore, name: String, into: String): Resu
         writeSynced(tableName(into, t.id), data)?
     }
     for s in m.segments {
-        let file = segmentName("", s.number).drop(1)
+        let file = valueFile("", s.number).drop(1)
         let data = store.storeGet("${storedPrefix(name)}$file")? ?? return Err(DbError(DbErrorKind.Corruption, "the store lost $file of backup $name"))
-        writeSynced(segmentName(into, s.number), data)?
+        writeSynced(valueFile(into, s.number), data)?
     }
     return verifyBackup(into)
 }

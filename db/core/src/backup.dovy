@@ -47,7 +47,10 @@ pub value BackupPoint(
 // A backup's table: in this backup, or in the backup `ref`.
 pub value BackupTable(pub id: Int, pub crc: Int, pub size: Int, pub ref: String?)
 
-pub value BackupSegment(pub number: Int, pub crc: Int, pub size: Int)
+// A log segment; one before the manifest's first is not replayed, but holds
+// values its tables name (`Options.logValues`), and like a table it may be
+// in the backup `ref`.
+pub value BackupSegment(pub number: Int, pub crc: Int, pub size: Int, pub ref: String? = null)
 
 // What `BACKUP` says.
 pub value BackupManifest(
@@ -69,13 +72,18 @@ pub value BackupManifest(
             }
         }
         for s in segments {
-            n += s.size
+            if s.ref == null {
+                n += s.size
+            }
         }
         return n
     }
 
     // The file holding table `t`.
     pub fun tablePath(t: BackupTable): String = tableName(t.ref ?? dir, t.id)
+
+    // The file holding segment `s`.
+    pub fun segmentPath(s: BackupSegment): String = valueFile(s.ref ?? dir, s.number)
 }
 
 // Where a restore stops replaying the archive.
@@ -102,8 +110,11 @@ pub fun writeBackup(point: BackupPoint, to: String, base: String? = null): Resul
     }
     match fs.createDir(to, parents = true) { Ok(_) -> {}, Err(e) -> return Err(io(e)) }
     var known = List<BackupTable>()
+    var knownSegments = List<BackupSegment>()
     if base != null {
-        known = (readBackup(base)?).tables
+        let b = readBackup(base)?
+        known = b.tables
+        knownSegments = b.segments
     }
     var tables = List<BackupTable>()
     for (id, path) in point.tables {
@@ -124,12 +135,19 @@ pub fun writeBackup(point: BackupPoint, to: String, base: String? = null): Resul
     }
     var segments = List<BackupSegment>()
     for (n, path, size) in point.segments {
-        let file = match File.open(path) { Ok(v) -> v, Err(e) -> return Err(io(e)) }
+        // A finished segment never changes: one the base holds whole is
+        // the same.
+        let had = if n < point.firstSegment or isShared(n) { knownSegments.find({ it.number == n and it.size == size }) } else { null }
+        if had != null {
+            segments.add(had.copy(ref = had.ref ?? base))
+            continue
+        }
+        let file = match (if isShared(n) { openShared(parentDir(path), n) } else { File.open(path) }) { Ok(v) -> v, Err(e) -> return Err(io(e)) }
         let data = if size == 0 { Bytes.empty() } else {
             match file.readBytesAt(0, size) { Ok(v) -> v, Err(e) -> return Err(io(e)) }
         }
         file.close()
-        writeSynced(segmentName(to, n), data)?
+        writeSynced(valueFile(to, n), data)?
         segments.add(BackupSegment(n, crc32c(data), data.count))
     }
     let m = BackupManifest(to, point.clock, point.wall, point.firstSegment, point.nextId, tables, segments)
@@ -142,6 +160,11 @@ pub fun writeBackup(point: BackupPoint, to: String, base: String? = null): Resul
     return Ok(m)
 }
 
+fun parentDir(path: String): String {
+    let parts = path.split("/")
+    return parts.take(parts.count - 1).join("/")
+}
+
 internal fun writeSynced(path: String, data: Bytes): Result<Unit, DbError> {
     let file = match File.create(path) { Ok(v) -> v, Err(e) -> return Err(io(e)) }
     match file.writeBytes(data) { Ok(_) -> {}, Err(e) -> return Err(io(e)) }
@@ -151,13 +174,16 @@ internal fun writeSynced(path: String, data: Bytes): Result<Unit, DbError> {
 
 internal fun manifestText(m: BackupManifest): String {
     let out = StringBuilder()
-    out.append("dovydb backup 1\nclock ${m.clock}\nwall ${m.wall}\nwal ${m.firstSegment}\nnext ${m.nextId}\n")
+    // Versions that do not know values kept in segments refuse a backup 2.
+    let format = if m.segments.any({ it.number < m.firstSegment or isShared(it.number) }) { 2 } else { 1 }
+    out.append("dovydb backup $format\nclock ${m.clock}\nwall ${m.wall}\nwal ${m.firstSegment}\nnext ${m.nextId}\n")
     for t in m.tables {
         let ref = t.ref
         out.append("table ${t.id} ${t.crc} ${t.size}${if ref != null { " $ref" } else { "" }}\n")
     }
     for s in m.segments {
-        out.append("segment ${s.number} ${s.crc} ${s.size}\n")
+        let ref = s.ref
+        out.append("segment ${s.number} ${s.crc} ${s.size}${if ref != null { " $ref" } else { "" }}\n")
     }
     out.append("end\n")
     return out.build()
@@ -177,7 +203,7 @@ pub fun readBackup(dir: String): Result<BackupManifest, DbError> {
     var tables = List<BackupTable>()
     var segments = List<BackupSegment>()
     let lines = text.split("\n")
-    if lines.isEmpty or lines[0] != "dovydb backup 1" {
+    if lines.isEmpty or (lines[0] != "dovydb backup 1" and lines[0] != "dovydb backup 2") {
         return Err(backupError("$dir/BACKUP is not a backup manifest"))
     }
     for line in lines {
@@ -195,7 +221,8 @@ pub fun readBackup(dir: String): Result<BackupManifest, DbError> {
             let ref: String? = if parts.count >= 5 { parts.drop(4).join(" ") } else { null }
             tables.add(BackupTable(n, parts[2].toInt() ?? 0, parts[3].toInt() ?? 0, ref))
         } else if parts[0] == "segment" and parts.count >= 4 {
-            segments.add(BackupSegment(n, parts[2].toInt() ?? 0, parts[3].toInt() ?? 0))
+            let ref: String? = if parts.count >= 5 { parts.drop(4).join(" ") } else { null }
+            segments.add(BackupSegment(n, parts[2].toInt() ?? 0, parts[3].toInt() ?? 0, ref))
         } else if parts[0] == "end" {
             ended = true
         }
@@ -214,7 +241,7 @@ pub fun verifyBackup(dir: String): Result<BackupManifest, DbError> {
         checkFile(m.tablePath(t), t.size, t.crc)?
     }
     for s in m.segments {
-        checkFile(segmentName(dir, s.number), s.size, s.crc)?
+        checkFile(m.segmentPath(s), s.size, s.crc)?
     }
     return Ok(m)
 }
@@ -292,6 +319,11 @@ pub fun restoreBackup(
     // The commits: the backup's segments, then the archive's later ones.
     var sources = List<(String, Int)>()
     for s in m.segments {
+        if s.number < m.firstSegment or isShared(s.number) {
+            let data = match fs.readBytes(m.segmentPath(s)) { Ok(v) -> v, Err(e) -> return Err(io(e)) }
+            writeSynced(valueFile(into, s.number), data)?
+            continue
+        }
         sources.add((segmentName(backup, s.number), s.number))
     }
     if archive != null {
@@ -358,6 +390,9 @@ pub fun removeBackup(dir: String, others: List<String> = []): Result<Unit, DbErr
             if (t.ref ?? "") == dir {
                 return Err(backupError("the backup $o refers to $dir"))
             }
+        }
+        if m.segments.any({ (it.ref ?? "") == dir }) {
+            return Err(backupError("the backup $o refers to $dir"))
         }
     }
     for name in fs.list(dir).ok() ?? [] {

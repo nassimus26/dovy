@@ -23,7 +23,11 @@ pub value Change(pub key: Bytes, pub value: Bytes?)
 // A committed transaction as the log keeps it.
 // `wall` is the time of the commit, in nanoseconds since 1970, for
 // point-in-time recovery.
-internal value Commit(internal ts: Int, internal changes: List<Change>, internal wall: Int = 0)
+//
+// `refs`, when it is not empty, has one for each change: where the value
+// stands in a file the program shares with the database
+// (`Options.sharedLog`), and the log then holds that place, not the value.
+internal value Commit(internal ts: Int, internal changes: List<Change>, internal wall: Int = 0, internal refs: List<ValueRef?> = [])
 
 internal fun encodeCommit(c: Commit): Bytes {
     let out = ByteBuffer(capacity = commitSize(c))
@@ -35,8 +39,9 @@ internal fun encodeCommit(c: Commit): Bytes {
 // longest).
 internal fun commitSize(c: Commit): Int {
     var n = 26
-    for ch in c.changes {
-        n += 21 + ch.key.count + (ch.value?.count ?? 0)
+    for (i, ch) in c.changes.indexed() {
+        let ref = refOf(c, i)
+        n += 21 + ch.key.count + (if ref != null { 50 + ref.head.count } else { (ch.value?.count) ?? 0 })
     }
     return n
 }
@@ -45,16 +50,47 @@ internal fun putCommit(out: ByteBuffer, c: Commit) {
     putFixed(out, c.ts, 8)
     putFixed(out, c.wall, 8)
     putVarint(out, c.changes.count)
-    for ch in c.changes {
+    for (i, ch) in c.changes.indexed() {
         let v = ch.value
-        out.add(u8(if v == null { 0 } else { 1 }))
+        let ref = refOf(c, i)
+        out.add(u8(if ref != null { 2 } else if v == null { 0 } else { 1 }))
         putVarint(out, ch.key.count)
         out.addBytes(ch.key)
-        if v != null {
+        if ref != null {
+            putRef(out, ref)
+        } else if v != null {
             putVarint(out, v.count)
             out.addBytes(v)
         }
     }
+}
+
+internal fun refOf(c: Commit, i: Int): ValueRef? = if c.refs.isEmpty { null } else { c.refs[i] }
+
+// Where `putCommit` puts the values of `c` of at least `least` bytes, in a
+// record that starts at byte `start` of segment `segment`; null for the
+// others. The sum is worked out only when a table names the value.
+internal fun valuePlaces(c: Commit, segment: Int, start: Int, least: Int): List<ValueRef?> {
+    var at = start + 8 + 16 + varintSize(c.changes.count)
+    var out = List<ValueRef?>()
+    for (i, ch) in c.changes.indexed() {
+        at += 1 + varintSize(ch.key.count) + ch.key.count
+        let ref = refOf(c, i)
+        if ref != null {
+            out.add(ref)
+            at += refSize(ref)
+            continue
+        }
+        let v = ch.value
+        if v == null {
+            out.add(null)
+            continue
+        }
+        at += varintSize(v.count)
+        out.add(if v.count >= least { ValueRef(segment, at, v.count) } else { null })
+        at += v.count
+    }
+    return out
 }
 
 internal fun decodeCommit(data: Bytes): Commit? {
@@ -63,16 +99,31 @@ internal fun decodeCommit(data: Bytes): Commit? {
     let wall = r.fixed(8)
     let n = r.varint()
     var changes = List<Change>()
+    var refs = List<ValueRef?>()
     for i in 0..<n {
         let kind = r.fixed(1)
         let key = r.take(r.varint())
+        if kind == 2 {
+            while refs.count < i {
+                refs.add(null)
+            }
+            refs.add(readRef(r))
+            changes.add(Change(key, null))
+            if r.bad {
+                return null
+            }
+            continue
+        }
+        if not refs.isEmpty {
+            refs.add(null)
+        }
         let value: Bytes? = if kind == 1 { r.take(r.varint()) } else { null }
         changes.add(Change(key, value))
     }
     if r.bad or r.left != 0 {
         return null
     }
-    return Commit(ts, changes, wall)
+    return Commit(ts, changes, wall, refs)
 }
 
 internal fun segmentName(dir: String, n: Int): String {
