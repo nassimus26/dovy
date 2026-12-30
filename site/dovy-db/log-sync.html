@@ -193,7 +193,9 @@
 <li><strong>A change feed that starts</strong> reads the segment from the disk, so the records kept in memory are written first.<details class="more"><summary>Read more</summary>
 <p>A hidden commit goes to the feeds when it becomes visible, but one made while there was no feed kept nothing to send. When there is such a commit, the feed that starts makes every commit durable first and reads it from the segment.</p>
 </details></li>
-<li><strong>A flush</strong> waits for the running sync, syncs what is left itself, and only then names its table in the manifest. It keeps the versions that snapshots at <code>visible</code> need, not those at <code>clock</code>. When it ends, every commit is durable.</li>
+<li><strong>A flush</strong> waits for the running sync, syncs what is left itself, and only then names its table in the manifest.<details class="more"><summary>Read more</summary>
+<p>It keeps the versions that snapshots at <code>visible</code> need, not those at <code>clock</code>. When it ends, every commit is durable. A flush that runs beside the commits does the same before it starts the new segment, and leaves only the writing of the table to its fiber.</p>
+</details></li>
 <li><strong><code>rotateLog</code>, a backup and closing the database</strong> make every commit durable first, in the same way, and the waiting answers are sent. A backup so holds every commit answered before it began.</li>
 <li><strong>The keys of encrypted objects and the prefixes whose history is kept</strong> are used by readers of any snapshot. A commit that changes them is synced at once, before the engine runs anything else.</li>
 </ul>

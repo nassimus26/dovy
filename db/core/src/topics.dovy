@@ -26,7 +26,6 @@
 // who sends waits for another who does: a reader that sees a message has
 // seen, or can see, every one before it.
 
-import collections.{SortedMap}
 import crypto
 
 internal const TOPIC_SPACE: String = "L/"

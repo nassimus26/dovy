@@ -137,9 +137,10 @@
 <p>One node's engine takes <code>Options</code> when it opens (<code>Database.open(dir, options)</code>, and the same <code>options</code> on <code>ReplicatedDatabase.start</code> and <code>ClusterDatabase.start</code>):</p>
 <div class="table"><table>
 <tr><th>Option</th><th>Default</th><th>What it does</th></tr>
-<tr><td><code>memtableBytes</code></td><td>4 MiB</td><td>Writes kept in memory before they are flushed to a table file</td></tr>
+<tr><td><code>memtableBytes</code></td><td>32 MiB</td><td>Writes kept in memory, and in the log, before they are written to a table file. More means fewer merges, and a longer replay when the database opens after a crash</td></tr>
 <tr><td><code>maxTables</code></td><td>4</td><td>The number of table files that starts a compaction</td></tr>
-<tr><td><code>backgroundMerges</code></td><td>off</td><td>Runs compactions in a fiber of their own, beside the writes, so a large merge no longer holds up the flush that started it; writes wait only when the tables reach three times <code>maxTables</code></td></tr>
+<tr><td><code>backgroundMerges</code></td><td>on</td><td>Writes table files and merges them in fibers of their own, beside the commits.<details class="more"><summary>Read more</summary><ul><li>Commits wait only when the disk falls behind: when the memtable reaches twice <code>memtableBytes</code> while the last one is still being written, or the tables reach three times <code>maxTables</code></li></ul></details></td></tr>
+<tr><td><code>rowCacheBytes</code></td><td>64 MiB</td><td>Values read lately, kept where sessions find them without asking the engine (<a href="statement-cost.html">What a statement costs</a>); 0 keeps none</td></tr>
 <tr><td><code>blockCacheBytes</code></td><td>32 MiB</td><td>Decoded table blocks kept in memory, shared by the database's tables</td></tr>
 <tr><td><code>archive</code></td><td>none</td><td>A directory that receives every finished log segment, for point-in-time recovery (<a href="backup-and-restore.html">Backup and restore</a>)</td></tr>
 <tr><td><code>encryption</code></td><td>none</td><td>Encrypts the whole database at rest; tables, collections, columns and fields can also be encrypted on their own (<a href="security.html">Security</a>)</td></tr>
@@ -177,7 +178,7 @@
 <ul>
 <li><strong>Disk.</strong> Plan for the data, plus the log kept for <code>keepEntries</code> entries per range, plus a level of table files being compacted. With an archive, the archive grows with every finished segment until retention removes it. Commits wait, or fail with <code>53100</code>, while the disk is full.</li>
 <li><strong>Restarts.</strong> Run <code>dovy-db</code> under a supervisor, such as systemd with <code>Restart=on-failure</code>: it ends when its disk returns errors.</li>
-<li><strong>Memory.</strong> Plan for the memtable, the block cache and, on a cluster, the in-memory tail of each range's Raft log.</li>
+<li><strong>Memory.</strong> Plan for the memtable (twice, while one is being written out), the block cache, the row cache and, on a cluster, the in-memory tail of each range's Raft log.</li>
 <li><strong>Nodes.</strong> Each range needs a majority of its replicas. A factor of 3 survives one lost node per range, and 5 survives two. Readers can be added as read replicas without changing the majority.</li>
 </ul>
 <h2 id="not-built-yet">Not built yet</h2>
