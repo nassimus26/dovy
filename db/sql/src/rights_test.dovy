@@ -782,3 +782,27 @@ test "a message that waited for a lock is sent only with the right to" {
     }
     db.close()
 }
+
+test "if exists finds participants and publications" {
+    let (db, root) = notes("rights-if-exists")
+    let made = "(url = 'http://127.0.0.1:1', secret = 'a secret of the test')"
+    let names = "select name from join_participants()"
+    ok(root, "drop participant if exists shop")
+    ok(root, "create participant if not exists shop with $made")
+    ok(root, "create participant if not exists shop with $made")
+    assert code(root, "create participant shop with $made") == "42710"
+    assert q(root, names) == ["shop"]
+    // A table of the same name is something else.
+    ok(root, "create table if not exists shop (id int primary key)")
+    ok(root, "drop participant if exists shop")
+    assert q(root, names) == []
+    ok(root, "create participant if not exists shop with $made")
+    assert q(root, names) == ["shop"]
+    let publish = "create publication p version 1 (key id) as select id from shop"
+    ok(root, publish)
+    ok(root, "drop publication if exists p version 2")
+    assert code(root, publish) == "42710"
+    ok(root, "drop publication if exists p version 1")
+    ok(root, publish)
+    db.close()
+}

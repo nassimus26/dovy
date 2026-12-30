@@ -2414,7 +2414,15 @@ internal fun guardOf(sql: String, toks: List<Tok>, starts: List<Int>): Statement
         let b = sql.bytes()
         let text = (b.slice(0, starts[i]).decodeUtf8() ?? "") + (b.slice(starts[nameAt], b.count).decodeUtf8() ?? "")
         let kind = wordAt(toks, 1)
-        return Statement.Guarded(if kind == "replication" or kind == "subscription" { "$kind:$name" } else if kind == "role" or kind == "user" or kind == "group" { "$ROLE_ENTRY$name" } else { name }, create, text)
+        // A publication is found by its version too.
+        if kind == "publication" {
+            let version = if nameAt + 2 < toks.count { match toks[nameAt + 2] {
+                Tok.Num(v) -> v
+                else -> ""
+            } } else { "" }
+            return Statement.Guarded("$kind:${name}_v$version", create, text)
+        }
+        return Statement.Guarded(if ["replication", "subscription", "participant"].contains(kind) { "$kind:$name" } else if kind == "role" or kind == "user" or kind == "group" { "$ROLE_ENTRY$name" } else { name }, create, text)
     }
     return null
 }

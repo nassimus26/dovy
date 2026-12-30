@@ -1776,7 +1776,12 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                 return if rest == null { Ok(ResultSet([], [], [], "ALTER TABLE")) } else { inTxn(t, rest, params) }
             }
             Statement.Guarded(name, create, text) -> {
-                let there = lift(catalog.find(t, name))? != null or lift(catalog.find(t, matviewName(name)))? != null or (create and keyTable(t, name)? != null)
+                // Participants are not in the catalog.
+                let there = if name.startsWith(PARTICIPANT_NAME) {
+                    lift(participant(t, name.drop(PARTICIPANT_NAME.byteCount)))? != null
+                } else {
+                    lift(catalog.find(t, name))? != null or lift(catalog.find(t, matviewName(name)))? != null or (create and keyTable(t, name)? != null)
+                }
                 if there == create {
                     // PostgreSQL's notice, as the result's tag.
                     return Ok(ResultSet([], [], [], if create { "CREATE" } else { "DROP" }))
