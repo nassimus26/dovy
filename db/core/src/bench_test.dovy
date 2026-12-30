@@ -1,0 +1,24 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What a column of 4096 rows takes to write and to read: `dovy bench`.
+
+import perf.{measure, consume}
+
+bench "columns" {
+    let small = List.generate(4096) { i -> 1000000 + (i * 7919) % 5000 }
+    let codes = List.generate(4096) { i -> 1000000 * ((i * 7919) % 40) }
+    let packed = encodeInts(small)
+    let dict = encodeInts(codes)
+    let names = List.generate(4096) { i -> "customer number $i" }
+    let cities = List.generate(4096) { i -> "city ${i % 50}" }
+    let namesIn = encodeTexts(names)
+    let citiesIn = encodeTexts(cities)
+    measure("encode ints, packed", runs = 1000) { consume(encodeInts(small)) }
+    measure("decode ints, packed", runs = 1000) { consume(decodeInts(packed, 4096)) }
+    measure("decode ints, dictionary", runs = 1000) { consume(decodeInts(dict, 4096)) }
+    measure("encode texts, all different", runs = 1000) { consume(encodeTexts(names)) }
+    measure("encode texts, 50 values", runs = 1000) { consume(encodeTexts(cities)) }
+    measure("decode texts, all different", runs = 1000) { consume(decodeTexts(namesIn, 4096)) }
+    measure("decode texts, 50 values", runs = 1000) { consume(decodeTexts(citiesIn, 4096)) }
+}
