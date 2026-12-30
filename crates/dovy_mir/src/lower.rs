@@ -594,7 +594,17 @@ impl<'a> Lower<'a> {
         let list = method && matches!(def.name.as_str(), "List.set" | "List.__setSecond");
         let keeps = matches!(def.kind, FuncKind::Ctor { .. })
             || list
-            || (method && matches!(def.name.as_str(), "Map.set" | "Map.put" | "Set.add"));
+            || (method
+                && matches!(
+                    def.name.as_str(),
+                    "Map.set"
+                        | "Map.put"
+                        | "Map.putOrdered"
+                        | "Map.insert"
+                        | "Map.insertGrown"
+                        | "Map.append"
+                        | "Set.add"
+                ));
         let written = |b: &hir::Body| b.root.is_some_and(|r| !is_intrinsic(b, r));
         let Some(body) = def.body.as_ref().filter(|b| keeps && (list || written(b))) else {
             return Vec::new();

@@ -1268,26 +1268,26 @@ core/Load	pub annotation Load ( first : String , second : String = " " , third :
 core/Loaded	pub annotation Loaded ( first : String , second : String = " " , third : String = " " , fourth : String = " " ) on Parameter
 core/ManyToMany	pub annotation ManyToMany ( through : String , by : String = " " , to : String = " " ) on Field
 core/Map	pub annotation Map ( first : String , second : String = " " , third : String = " " , fourth : String = " " , fifth : String = " " , sixth : String = " " , seventh : String = " " , eighth : String = " " ) on Function
-core/Map	pub value Map < K : Hash , V > ( pairs : List < ( K , V ) > = [ ] , entryLive : List < Bool > = [ ] , slots : List < Int > = [ ] , live : Int = 0 , ) : MutableKeyed < K , V > , Buildable < ( K , V ) >
+core/Map	pub value Map < K : Hash , V > ( pairs : List < ( K , V ) > = [ ] , gone : List < Int > = [ ] , slots : List < Int > = [ ] , live : Int = 0 , ) : MutableKeyed < K , V > , Buildable < ( K , V ) >
 core/Map.clear	pub mut fun clear ( )
-core/Map.containsKey	pub fun containsKey ( key : K ) : Bool
+core/Map.containsKey	@ Inline pub fun containsKey ( key : K ) : Bool
 core/Map.copy	pub fun copy ( ) : Map < K , V >
 core/Map.count	pub get count : Int
 core/Map.entries	pub get entries : List < ( K , V ) >
-core/Map.get	pub fun get ( key : K ) : V ?
-core/Map.getOrDefault	pub fun getOrDefault ( key : K , default : V ) : V
+core/Map.get	@ Inline pub fun get ( key : K ) : V ?
+core/Map.getOrDefault	@ Inline pub fun getOrDefault ( key : K , default : V ) : V
 core/Map.include	pub mut fun include ( element : ( K , V ) )
 core/Map.isEmpty	pub get isEmpty : Bool
 core/Map.iterator	pub fun iterator ( ) : MapIterator < K , V >
 core/Map.keys	pub get keys : List < K >
-core/Map.remove	pub mut fun remove ( key : K ) : V ?
+core/Map.remove	@ Inline pub mut fun remove ( key : K ) : V ?
 core/Map.reserve	pub mut fun reserve ( extra : Int )
 core/Map.set	pub mut fun set ( key : K , value : V )
 core/Map.show	pub fun show ( ) : String
 core/Map.update	pub mut fun update ( key : K , change : ( V ? ) -> V )
 core/Map.values	pub get values : List < V >
 core/Map.withCapacity	pub static fun withCapacity ( count : Int ) : Map < K , V >
-core/MapIterator	pub value MapIterator < K , V > ( pairs : List < ( K , V ) > , entryLive : List < Bool > , at : Int ) : Iterator < ( K , V ) >
+core/MapIterator	pub value MapIterator < K , V > ( pairs : List < ( K , V ) > , gone : List < Int > , at : Int ) : Iterator < ( K , V ) >
 core/MapIterator.next	pub mut fun next ( ) : ( K , V ) ?
 core/Mapper	pub annotation Mapper ( strict : Bool = false ) on Type
 core/Mask	pub ( read ) value Mask < N : Int > ( ) : BitAnd , BitOr , BitXor , BitNot
@@ -1468,9 +1468,9 @@ core/Selector.wait	pub fun wait ( )
 core/Selector.waitTill	pub fun waitTill ( deadline : Int ) : Bool
 core/Separated	pub annotation Separated ( separator : String = " , " ) on Field
 core/Set	pub value Set < T : Hash > ( map : Map < T , __Member > = Map ( ) ) : MutableDistinct < T > , Buildable < T >
-core/Set.add	pub mut fun add ( element : T ) : Bool
+core/Set.add	@ Inline pub mut fun add ( element : T ) : Bool
 core/Set.clear	pub mut fun clear ( )
-core/Set.contains	pub fun contains ( element : T ) : Bool
+core/Set.contains	@ Inline pub fun contains ( element : T ) : Bool
 core/Set.copy	pub fun copy ( ) : Set < T >
 core/Set.count	pub get count : Int
 core/Set.elements	pub get elements : List < T >
@@ -1478,7 +1478,7 @@ core/Set.include	pub mut fun include ( element : T )
 core/Set.isEmpty	pub get isEmpty : Bool
 core/Set.iterator	pub fun iterator ( ) : SetIterator < T >
 core/Set.of	pub static fun of ( elements : List < T > ) : Set < T >
-core/Set.remove	pub mut fun remove ( element : T ) : Bool
+core/Set.remove	@ Inline pub mut fun remove ( element : T ) : Bool
 core/Set.reserve	pub mut fun reserve ( extra : Int )
 core/Set.show	pub fun show ( ) : String
 core/Set.toList	pub fun toList ( ) : List < T >

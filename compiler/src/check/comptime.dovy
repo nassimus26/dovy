@@ -941,18 +941,21 @@ internal class Interp(internal ck: Checker) {
 
     // What the prelude's collections ask about their types.
     fun aboutTypes(def: FuncDef, args: List<CV>, targs: List<Type>): CV? {
-        if def.kind != FuncKind.Free {
-            return null
-        }
         after = args
-        return match def.name {
-            "__sameType"      -> if targs.count == 2 then vBool(targs[0] == targs[1]) else null
-            // Values made here are copied, and none is closed.
-            "__countsNothing" -> vBool(true)
-            "__mayClose"      -> vBool(false)
-            "__as"            -> if args.count == 1 then args[0] else null
-            else              -> null
+        if def.kind == FuncKind.Free {
+            return match def.name {
+                "__sameType"      -> if targs.count == 2 then vBool(targs[0] == targs[1]) else null
+                // Values made here are copied, and none is closed.
+                "__countsNothing" -> vBool(true)
+                "__mayClose"      -> vBool(false)
+                "__as"            -> if args.count == 1 then args[0] else null
+                else              -> null
+            }
         }
+        if def.name == "Int.wrappingMul" and args.count == 2 and args[0].kind == V_INT and args[1].kind == V_INT {
+            return vInt(args[0].int.wrappingMul(args[1].int), I64)
+        }
+        return null
     }
 
     fun intrinsic(f: Int, def: FuncDef, args0: List<CV>, at: Span): CV {
@@ -1097,8 +1100,8 @@ internal class Interp(internal ck: Checker) {
                 if s.kind != V_INT or s.int >= 0 or size == 0 {
                     continue
                 }
-                let bits = (s.int >> 32) & 2147483647
-                var i = ((bits >> 11) | (bits << 20)) & 2147483647 & (size - 1)
+                let bits = (s.int >> 33) & 1073741823
+                var i = (bits * size) >> 30
                 var k = 0
                 while k < size {
                     if list[i].kind == V_INT and list[i].int == 0 {
@@ -2604,11 +2607,16 @@ internal class Interp(internal ck: Checker) {
         return false
     }
 
-    // A hash consistent with `equalV`; only compile-time maps use it.
+    // A hash consistent with `equalV`; only compile-time maps use it. That
+    // of an integer names it among its neighbours, as `mapTag` needs (28.3).
     fun hashV(v: CV): Int {
         var h = 1469598103
         let k = v.kind
-        if k == V_BOOL or k == V_INT or k == V_CHAR {
+        if k == V_INT {
+            let m = v.int.wrappingMul(-7046029254784582697)
+            return m ^ (m >> 32)
+        }
+        if k == V_BOOL or k == V_CHAR {
             h = mix(h, v.int)
         } else if k == V_FLOAT {
             let text = showFloat(v.float, F64)
@@ -2812,17 +2820,17 @@ internal class Materialize(internal it: Interp, internal body: Body, internal st
         let tmp = body.locals.count
         body.locals.add(LocalDef("<map>", ty, true, false))
         var stmts: List<Stmt> = [Stmt(S_LET, tmp, makeId, -1)]
-        // The entries as `(key, value)` pairs, and their live flags, which
-        // are empty while no entry was removed.
+        // The entries as `(key, value)` pairs, and which of them were
+        // removed, 64 to a word.
         if a.fields.count < 2 or a.fields[0].kind != V_LIST or a.fields[1].kind != V_LIST {
             why = "a map with an unexpected layout"
             return -1
         }
         let pairs = a.fields[0].items
-        let live = a.fields[1].items
+        let gone = a.fields[1].items
         var i = 0
         while i < pairs.count {
-            if i < live.count and not truth(live[i]) {
+            if i >> 6 < gone.count and (gone[i >> 6].int >> (i & 63)) & 1 != 0 {
                 i += 1
                 continue
             }

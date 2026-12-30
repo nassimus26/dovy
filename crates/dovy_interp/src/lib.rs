@@ -1737,8 +1737,8 @@ impl<'p> Machine<'p> {
                         if (s as i64) >= 0 || size == 0 {
                             continue;
                         }
-                        let bits = (s >> 32) & 0x7fff_ffff;
-                        let mut i = (bits >> 11 | bits << 20) & 0x7fff_ffff & (size - 1);
+                        let bits = (s >> 33) & 0x3fff_ffff;
+                        let mut i = (bits * size) >> 30;
                         for _ in 0..size {
                             if self.load(table + 32 + 8 * i, MTy::I64)? == 0 {
                                 self.store(table + 32 + 8 * i, MTy::I64, s)?;

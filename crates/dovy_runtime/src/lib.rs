@@ -42,6 +42,7 @@ mod records;
 mod sampler;
 mod seal;
 mod search;
+mod spread;
 mod stats;
 mod sys;
 mod unwind;
@@ -1391,7 +1392,7 @@ pub extern "C" fn dovy_rt_hash_mix(h: u64, x: u64) -> u64 {
 #[allow(non_upper_case_globals)]
 pub static dovy_rt_hash_keys: [AtomicU64; 4] = [
     AtomicU64::new(0x2545_f491_4f6c_dd1d),
-    AtomicU64::new(0xa076_1d64_78bd_642f),
+    AtomicU64::new(0xa076_1d64_678d_fbd7),
     AtomicU64::new(0xe703_7ed1_a0b4_28db),
     AtomicU64::new(0x8ebc_6af0_9c88_c6e3),
 ];
@@ -1442,7 +1443,7 @@ pub(crate) fn hash_init() {
     let fixed = sys::env_value(b"DOVY_HASH_SEED\0")
         .and_then(|v| core::str::from_utf8(v).ok())
         .and_then(|v| v.trim().parse::<u64>().ok());
-    let mut bytes = [0u8; 32];
+    let mut bytes = [0u8; 48];
     let mut state = match fixed {
         Some(seed) => seed,
         None if sys::random_bytes(&mut bytes) => 0,
@@ -1461,6 +1462,10 @@ pub(crate) fn hash_init() {
         // Odd, so that no key multiplies a hash to zero.
         key.store(k | 1, Ordering::Relaxed);
     }
+    // The one that multiplies integers spreads consecutive ones evenly.
+    let word = |i: usize| u64::from_le_bytes(bytes[i..i + 8].try_into().unwrap());
+    let random = [word(32) ^ splitmix(&mut state), word(40) ^ splitmix(&mut state)];
+    dovy_rt_hash_keys[1].store(spread::even_multiplier(hash_key(1), random), Ordering::Relaxed);
 }
 
 /// The next number of a SplitMix64 sequence.
@@ -2761,19 +2766,26 @@ pub unsafe extern "C" fn dovy_rt_rehash(table: *mut u8, old: *const u8) {
             return;
         }
         let mask = table.len() - 1;
-        for &slot in old {
-            if slot >= 0 {
-                continue;
+        // The live slots of a stretch are picked without a jump on each,
+        // which no processor guesses, then placed.
+        let mut live = [0i64; 64];
+        for stretch in old.chunks(live.len()) {
+            let mut n = 0;
+            for &slot in stretch {
+                live[n] = slot;
+                n += usize::from(slot < 0);
             }
-            let bits = (slot >> 32) as usize & 0x7fff_ffff;
-            let mut i = (bits >> 11 | bits << 20) & 0x7fff_ffff & mask;
-            // At most once around: a table with no room keeps what fits.
-            for _ in 0..table.len() {
-                if table[i] == 0 {
-                    table[i] = slot;
-                    break;
+            for &slot in &live[..n] {
+                let bits = (slot >> 33) as usize & 0x3fff_ffff;
+                let mut i = bits * table.len() >> 30;
+                // At most once around: a table with no room keeps what fits.
+                for _ in 0..table.len() {
+                    if table[i] == 0 {
+                        table[i] = slot;
+                        break;
+                    }
+                    i = (i + 1) & mask;
                 }
-                i = (i + 1) & mask;
             }
         }
     }

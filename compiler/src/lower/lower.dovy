@@ -47,6 +47,17 @@ internal fun nextMultiple(n: Int, of: Int): Int = if of <= 1 then n else (n + of
 // The lock of a `shared class` with `var` fields, in bytes.
 const MONITOR: Int = 32
 
+// What puts an entry in a `Map` or a `Set`.
+lazy let ENTRY_STORES: Set<String> = Set.of([
+    "Map.set",
+    "Map.put",
+    "Map.putOrdered",
+    "Map.insert",
+    "Map.insertGrown",
+    "Map.append",
+    "Set.add",
+])
+
 // Where the fields of a `value`, `class` or `enum` type are; -1 for a
 // field that takes no space.
 internal class AdtLayout(pub layout: Int) {
@@ -563,7 +574,7 @@ pub class Lower(pub cx: Collected, pub ck: Checker, pub package: List<String>) {
         let def = hir.funcs[f]
         let method = def.kind == FuncKind.Method or def.kind == FuncKind.MutMethod
         let list = method and (def.name == "List.set" or def.name == "List.__setSecond")
-        let stores = method and (list or def.name == "Map.set" or def.name == "Map.put" or def.name == "Set.add")
+        let stores = method and (list or ENTRY_STORES.contains(def.name))
         if def.kind != FuncKind.Ctor and not (stores and cx.source(f).file == preludeFile) {
             return []
         }
