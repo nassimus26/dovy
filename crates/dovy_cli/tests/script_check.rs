@@ -222,6 +222,13 @@ fn a_script_is_built_and_loaded_without_a_compiler() {
     let first = std::fs::read(rules.join("big.built")).unwrap();
     let longer = dir.path().join("a-longer-temporary-folder");
     std::fs::create_dir(&longer).unwrap();
+    // Through a link, as macOS gives its temporary folder.
+    #[cfg(unix)]
+    let longer = {
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&longer, &link).unwrap();
+        link
+    };
     let again = Command::new(env!("CARGO_BIN_EXE_dovy"))
         .args(["build", "--script", "rules/big.dovy", "-o", "again.built"])
         .current_dir(dir.path())

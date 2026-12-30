@@ -94,10 +94,10 @@ fn own() -> *mut Slot {
     if l.is_null() { claim() } else { l }
 }
 
-/// Asks the system for its barrier. A release build on x86-64 Linux calls
-/// this before `main` in a program that enters an operation: asked for once
-/// there are more threads, the system stops the thread that asks for 10 to
-/// 30 milliseconds. A program that enters none never asks, since from then
+/// Asks the system for its barrier. A release build for Linux calls this
+/// before `main` in a program that enters an operation: asked for once there
+/// are more threads, the system stops the thread that asks for 10 to 30
+/// milliseconds, so then nobody asks. A program that enters none never does, since from then
 /// on each thread that wakes costs the system more (6% of the time of
 /// `tls-handshake`).
 #[unsafe(no_mangle)]
@@ -110,7 +110,12 @@ pub extern "C" fn dovy_rt_epoch_prepare() {
 #[cold]
 #[inline(never)]
 fn claim() -> *mut Slot {
-    dovy_rt_epoch_prepare();
+    if crate::SOLO.load(Ordering::Relaxed) {
+        dovy_rt_epoch_prepare();
+    } else {
+        // Too late to ask: each operation pays for a barrier of its own.
+        let _ = BARRIER.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Relaxed);
+    }
     for i in 0..SLOTS {
         let l = numbered(i);
         // SAFETY: an atomic field of a static.

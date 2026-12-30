@@ -143,6 +143,8 @@ internal class Module(pub program: Program, pub triple: String, pub dot: DotFeat
     pub var dataNames: List<String>? = null
     var usedData: Set<Int> = []
     pub var darwin: Bool = false
+    // Not Android.
+    var linux: Bool = false
     // x86-64 Linux, where generated code reads the thread's pool of small
     // blocks from its thread-local slot (`dovy_rt_pool_slot`).
     pub var poolSlot: Bool = false
@@ -185,7 +187,8 @@ internal class Module(pub program: Program, pub triple: String, pub dot: DotFeat
         darwin = isDarwin(triple)
         // Not Android: its programs are shared libraries, where the
         // executable's static TLS block is not theirs.
-        poolSlot = triple.startsWith("x86_64") and triple.__find("linux", 0) >= 0 and triple.__find("android", 0) < 0
+        linux = triple.__find("linux", 0) >= 0 and triple.__find("android", 0) < 0
+        poolSlot = linux and triple.startsWith("x86_64")
         noFile = md("!DIFile(filename: \"<generated>\", directory: \"\")")
         for f in program.files {
             let path = if f.path == "x" then f.display else f.path
@@ -352,16 +355,21 @@ internal class Module(pub program: Program, pub triple: String, pub dot: DotFeat
     // and the runtime is called.
     pub fun epoch(rt: String): String? {
         let entering = rt == "dovy_rt_epoch_enter"
-        if not poolSlot or program.recorded or not entering and rt != "dovy_rt_epoch_leave" {
+        if program.recorded or not entering and rt != "dovy_rt_epoch_leave" {
+            return null
+        }
+        if entering and linux {
+            // The barrier is asked for before the program has a second
+            // thread, and only by a program that uses it.
+            runtime("dovy_rt_epoch_prepare", [], null, false)
+            declare("llvm.global_ctors", "@llvm.global_ctors = appending global [1 x { i32, ptr, ptr }] [{ i32, ptr, ptr } { i32 65535, ptr @\"dovy_rt_epoch_prepare\", ptr null }]")
+        }
+        if not poolSlot {
             return null
         }
         if entering {
             declare("dovy_rt_epoch", "@\"dovy_rt_epoch\" = external hidden global i64")
             declare("dovy_rt_epoch_barrier", "@\"dovy_rt_epoch_barrier\" = external hidden global i8")
-            // The barrier is asked for before the program has a second
-            // thread, and only by a program that uses it.
-            runtime("dovy_rt_epoch_prepare", [], null, false)
-            declare("llvm.global_ctors", "@llvm.global_ctors = appending global [1 x { i32, ptr, ptr }] [{ i32, ptr, ptr } { i32 65535, ptr @\"dovy_rt_epoch_prepare\", ptr null }]")
         }
         runtime(rt, [], null, false)
         let name = if entering then "@\"dovy.epoch.enter\"" else "@\"dovy.epoch.leave\""

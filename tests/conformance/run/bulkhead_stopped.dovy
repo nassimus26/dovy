@@ -8,9 +8,10 @@ import resilience.{Bulkhead}
 
 fun main() {
     let two = Bulkhead(maxConcurrent = 1, maxWaiting = 1)
+    let go = Channel<Unit>()
     let busy = async {
         two.call {
-            sleep(60ms)
+            _ = go.receive()
             Ok(1)
         }
     }
@@ -22,7 +23,9 @@ fun main() {
     waits.cancel()
     print(catchFailure { await waits }.ok() == null)
     print("waiting ${two.waiting}")
-    print(two.call { Ok(3) })
+    let third = async { two.call { Ok(3) } }
+    go.send(Unit)
+    print(await third)
     print(await busy)
     print("active ${two.active}, waiting ${two.waiting}")
 }

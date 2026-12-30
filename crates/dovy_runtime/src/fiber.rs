@@ -3992,7 +3992,9 @@ fn idler(w: *mut Worker) -> *mut Fiber {
     }
 }
 
-const IDLE_STACK: usize = 64 * 1024;
+/// Room for what a worker does with no fiber to run, the end of the program
+/// included: a function of `fs` or `process` has a buffer of 64 KB there.
+const IDLE_STACK: usize = 256 * 1024;
 
 /// The idle fiber: waits for work, and is never made ready itself.
 extern "C" fn idle_main(_: *mut u8) {
