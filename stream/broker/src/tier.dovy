@@ -27,6 +27,7 @@
 import fs
 import objectstore.{StoreAt}
 import encoding.binary
+import streamclient.*
 
 // Where segments are kept: a directory (on a shared or local disk), or a
 // bucket of S3 or a store that speaks its protocol.

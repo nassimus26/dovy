@@ -5,6 +5,7 @@
 
 import dovydb.{Database}
 import kafka.{Consumer, Admin}
+import streamclient.*
 
 fun one(offset: Int, text: String): List<PlacedRecord> =
     [PlacedRecord(offset, null, text.bytes(), [], 1000)]

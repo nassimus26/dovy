@@ -13,6 +13,7 @@ import cluster.{Cluster, ClusterConfig, Node, MemberChange}
 import cluster.consensus.{RaftPeer, RaftConfig, Committed}
 import encoding.binary
 import kafka.{Producer, Consumer, Admin, Outgoing, KafkaError}
+import streamclient.*
 
 internal fun soon(ready: () -> Bool, tries: Int = 600): Bool {
     var n = 0

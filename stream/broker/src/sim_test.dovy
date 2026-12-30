@@ -17,6 +17,7 @@ import os
 import fs
 import fs.{DiskFaults}
 import dovydb.{Database}
+import streamclient.*
 
 fun simOptions(): StreamOptions = StreamOptions(listen = false, retentionCheck = 1h, cleanerBackoff = 1h, reassignAfter = Duration(2000000000), snapshotEvery = 20)
 

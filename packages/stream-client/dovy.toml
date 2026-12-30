@@ -1,0 +1,11 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# A client of Dovy-Stream's nodes, and Kafka's wire protocol it speaks with
+# them. Dovy-DB hands its topics over with it (db/handover), and the nodes
+# themselves (stream/broker) read and write the same messages. So the
+# database never builds the nodes.
+[package]
+name = "streamclient"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"

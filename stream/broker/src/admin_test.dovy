@@ -3,6 +3,7 @@
 
 import dovydb.{Database}
 import fs
+import streamclient.*
 
 test "transactional id patterns match like Java's regular expressions" {
     assert matchesPattern("orders-1", "orders-.*")

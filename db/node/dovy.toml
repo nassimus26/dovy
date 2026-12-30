@@ -18,4 +18,4 @@ dovydb_hybrid = { path = "../hybrid" }
 dovydb_geo = { path = "../geo" }
 dovydb_handover = { path = "../handover" }
 dovydb_join = { path = "../join" }
-dovystream = { path = "../../stream/broker" }
+streamclient = { path = "../../packages/stream-client" }

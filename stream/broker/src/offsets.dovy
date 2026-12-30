@@ -5,6 +5,7 @@
 // the database, and in memory for reads.
 
 import dovydb.{Database, DbError, Change}
+import streamclient.*
 
 internal value CommittedOffset(internal offset: Int, internal metadata: String?, internal leaderEpoch: Int = -1)
 

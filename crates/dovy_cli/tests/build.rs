@@ -1642,6 +1642,7 @@ fn module_selected(name: &str) -> bool {
 const MODULE_DEPENDENCIES: &[(&str, &[&str])] = &[
     ("db", &["db-drivers", "packages"]),
     ("cache", &["packages"]),
+    ("stream", &["db", "packages"]),
     ("ai", &["db"]),
     ("hosting", &["db-drivers"]),
     ("3d", &["ui"]),
@@ -1649,8 +1650,9 @@ const MODULE_DEPENDENCIES: &[(&str, &[&str])] = &[
 
 /// The modules a module's tests may use besides those: only as
 /// `[dev-dependencies]`, so that building the module never builds them.
-/// Dovy-Stream is built on Dovy-DB, and the database's replication into
-/// Kafka topics is tested against it.
+/// Dovy-Stream is built on Dovy-DB; what the database sends to its nodes
+/// (topics, joined transactions, replication) is tested against them. The
+/// database itself uses only their client, `packages/stream-client`.
 const MODULE_TEST_DEPENDENCIES: &[(&str, &[&str])] = &[("db", &["stream"])];
 
 /// The module a path of this repository is in: its first directory, or
@@ -1703,12 +1705,18 @@ fn modules_depend_only_on_what_they_declare() {
     let members = workspace["workspace"]["members"].as_array().unwrap();
     for pattern in members {
         let pattern = pattern.as_str().unwrap();
-        let parent = root.join(pattern.trim_end_matches("/*"));
-        let Ok(entries) = std::fs::read_dir(&parent) else { continue };
-        for e in entries.flatten() {
-            let manifest = e.path().join("dovy.toml");
+        // A member is one package, or every package of a directory.
+        let packages: Vec<std::path::PathBuf> = match pattern.strip_suffix("/*") {
+            Some(parent) => {
+                let Ok(entries) = std::fs::read_dir(root.join(parent)) else { continue };
+                entries.flatten().map(|e| e.path()).collect()
+            }
+            None => vec![root.join(pattern)],
+        };
+        for package in packages {
+            let manifest = package.join("dovy.toml");
             let Ok(text) = std::fs::read_to_string(&manifest) else { continue };
-            let own = module_of(&root, &e.path()).unwrap();
+            let own = module_of(&root, &package).unwrap();
             let allowed: Vec<&str> =
                 MODULE_DEPENDENCIES.iter().find(|(m, _)| *m == own).map(|(_, deps)| deps.to_vec()).unwrap_or_default();
             let table: toml::Table = text.parse().unwrap();
@@ -1716,7 +1724,7 @@ fn modules_depend_only_on_what_they_declare() {
                 let Some(deps) = table.get(section).and_then(|d| d.as_table()) else { continue };
                 for (name, dep) in deps {
                     let Some(path) = dep.get("path").and_then(|p| p.as_str()) else { continue };
-                    let target = e.path().join(path).canonicalize().unwrap_or_else(|_| e.path().join(path));
+                    let target = package.join(path).canonicalize().unwrap_or_else(|_| package.join(path));
                     let Some(module) = module_of(&root, &target) else { continue };
                     let in_tests = section == "dev-dependencies"
                         && MODULE_TEST_DEPENDENCIES

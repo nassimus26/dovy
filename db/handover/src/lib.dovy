@@ -22,7 +22,7 @@
 // partition in the database, up to where it was handed over. So the end of
 // that log is the place to go on from, whatever crashed; nothing else has
 // to agree. The nodes refuse a batch that does not start at the end
-// (stream/broker/src/client.dovy), so two servers of a cluster that hand
+// (packages/stream-client/src/client.dovy), so two servers of a cluster that hand
 // over at the same time, for the moment the lease takes to pass, do no
 // harm.
 //
@@ -31,7 +31,7 @@
 
 import crypto
 import dovydb.{Store, Kv, DbError, DbErrorKind, Topic, Message, HandedOver, Isolation, Catalog, Transaction, Committing, Outgoing, Placing, Taken, outgoing, topicIn}
-import dovystream.{StreamNodes, StreamClient, StreamFault, Handing, Holding, HandOutcome, PlacedRecord}
+import streamclient.{StreamNodes, StreamClient, StreamFault, Handing, Holding, HandOutcome, PlacedRecord}
 import sync.{Atomic}
 
 // The most messages and bytes a batch carries, and the bytes one round
