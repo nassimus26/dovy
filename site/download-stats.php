@@ -12,7 +12,7 @@ declare(strict_types=1);
 const DOVY_REPO = 'nassimus26/dovy';
 const DOVY_ASSET = '/^(?:dovy(?:-(?:db|cache|stream|serve))?-(?:linux|macos|windows)-(?:x64|arm64)(?:-musl)?\.(?:tar\.gz|zip)|dovy\.vsix|dovy-intellij\.zip|SHA256SUMS|dovy[-_][A-Za-z0-9._+~-]{1,60}\.(?:deb|rpm))$/';
 /** The videos whose plays are counted: the data-video of the player => the name in the admin. */
-const DOVY_VIDEOS = ['dovy' => 'Dovy presentation', 'dovy-short' => 'Dovy, fast and readable', 'dovy-db' => 'Dovy-DB'];
+const DOVY_VIDEOS = ['dovy' => 'Dovy presentation', 'dovy-short' => 'Dovy, fast and readable', 'dovy-db' => 'Dovy-DB', 'dovy-broker' => 'Dovy-Broker'];
 const DOVY_VERSION = '/^v[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}$/';
 
 function statsDir(): string {
