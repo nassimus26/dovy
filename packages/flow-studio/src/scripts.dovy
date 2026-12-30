@@ -1,0 +1,227 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Flows and steps written as Dovy scripts (chapter 31). A script reaches
+// nothing but what is given here: the program's services, databases and
+// tasks, by name. Its top-level statements make the steps, once, when it is
+// saved; the functions they name run later, on any worker.
+
+import dovyflow.{StepRun}
+import json
+import json.{JsonValue}
+import script.{Allow, Engine, HostCall, Limits, RunResource, RunState, Script, ScriptApi, ScriptFailure, ScriptHandle, ScriptHost, ScriptValue}
+import sql.{SqlValue}
+
+// The step being made, behind the handle a script holds.
+class Making(let at: Int, let plan: Plan) : ScriptHandle {
+    internal fun change(f: (Planned) -> Planned) {
+        plan.steps[at] = f(plan.steps[at])
+    }
+
+    internal get name: String = plan.steps[at].name
+}
+
+// The steps a script has made so far.
+internal class Plan(internal var steps: List<Planned> = []) : RunResource {
+    fun close() {}
+}
+
+// The step a script does.
+class Doing(internal let run: StepRun, internal var calls: Int = 0) : RunResource {
+    fun close() {}
+}
+
+fun planOf(c: HostCall): Result<Plan, String> {
+    let p = c.run.resources["plan"] ?? return Err("steps are made at the top of the script, not while one runs")
+    return if p is Plan { Ok(p) } else { Err("no plan") }
+}
+
+fun doingOf(c: HostCall): Result<Doing, String> {
+    let d = c.run.resources["step"] ?? return Err("this works only in a function that a step runs, not while the flow is made")
+    return if d is Doing { Ok(d) } else { Err("no step") }
+}
+
+fun makingOf(c: HostCall, v: ScriptValue): Result<Making, String> {
+    let h = c.run.held(v)?
+    return if h is Making { Ok(h) } else { Err("not a step") }
+}
+
+fun make(c: HostCall, p: Planned): Result<ScriptValue, String> {
+    let plan = planOf(c)?
+    if plan.steps.count >= MOST_STEPS {
+        return Err("a flow has at most $MOST_STEPS steps: use `.each(list)` for one per item")
+    }
+    plan.steps.add(p)
+    return Ok(c.run.hold("Step", Making(plan.steps.count - 1, plan)))
+}
+
+// The names of steps given as a handle, a name, or a list of them.
+fun namesOf(c: HostCall, v: ScriptValue): Result<List<String>, String> {
+    let s = v.asString()
+    if s != null {
+        return Ok([s])
+    }
+    let list = v.asList()
+    if list != null {
+        var out: List<String> = []
+        for x in list {
+            out.addAll(namesOf(c, x)?)
+        }
+        return Ok(out)
+    }
+    return Ok([(makingOf(c, v)?).name])
+}
+
+fun change(c: HostCall, f: (Planned) -> Planned): Result<ScriptValue, String> {
+    (makingOf(c, c.args[0])?).change(f)
+    return Ok(c.args[0])
+}
+
+fun whole(c: HostCall, i: Int, from: Int, to: Int): Result<Int, String> {
+    let n = c.args[i].asInt() ?? return Err("a whole number")
+    return if n < from or n > to { Err("from $from to $to, not $n") } else { Ok(n) }
+}
+
+fun said<T>(r: Result<T>): Result<T, String> = match r {
+    Ok(x)  -> Ok(x)
+    Err(e) -> Err(e.message)
+}
+
+internal fun apiOf(services: List<Service>, databases: List<Store>, tasks: List<Task>): ScriptApi {
+    let call: shared (HostCall, String, String, String, ScriptValue) -> Result<ScriptValue, String> = { c, service, method, path, body ->
+        let d = doingOf(c)?
+        let s = services.find({ it.name == service }) ?? return Err("no service `$service`; there is ${services.map({ it.name }).join(", ")}")
+        d.calls += 1
+        let text = if body.isNull { "" } else { said(plain(body))? }
+        Ok(toScript(said(ask(s, method, path, text, d.run, d.calls))?))
+    }
+    return ScriptApi("flow", version = 1)
+        .handle("Step")
+        .documented("Step", "A step of the flow.")
+        .function("step", ["name: String", "run: String"], result = "Step", call = { c ->
+            make(c, Planned(c.string(0)?, run = c.string(1)?))
+        })
+        .documented("step", "Makes a step that runs the function `run` of this script.")
+        .function("ask", ["name: String", "question: String"], result = "Step", call = { c ->
+            make(c, Planned(c.string(0)?, question = c.string(1)?))
+        })
+        .documented("ask", "Makes a step that waits until a person says yes.")
+        .method("Step", "after", ["steps: Any"], result = "Step", call = { c ->
+            let names = namesOf(c, c.args[1])?
+            change(c) { it.copy(after = joined(it.after, names)) }
+        })
+        .method("Step", "with", ["x: Any"], result = "Step", call = { c ->
+            let arg = said(jsonText(c.args[1]))?
+            change(c) { it.copy(arg = arg, gives = true) }
+        })
+        .method("Step", "each", ["list: Step"], result = "Step", call = { c ->
+            let of = (makingOf(c, c.args[1])?).name
+            change(c) { it.copy(each = of, after = joined(it.after, [of])) }
+        })
+        .method("Step", "tries", ["most: Int"], result = "Step", call = { c ->
+            let n = whole(c, 1, 1, 100)?
+            change(c) { it.copy(attempts = n) }
+        })
+        .method("Step", "within", ["seconds: Int"], result = "Step", call = { c ->
+            let n = whole(c, 1, 1, 2592000)?
+            change(c) { it.copy(seconds = n) }
+        })
+        .method("Step", "whenever", ["state: String"], result = "Step", call = { c ->
+            let w = c.string(1)?
+            if whenOf(w) == null {
+                return Err("`Succeeded`, `Ended`, `AnyFailed`, `AnySucceeded` or `NoneFailed`, not `$w`")
+            }
+            change(c) { it.copy(whenever = w) }
+        })
+        .method("Step", "by", ["role: String"], result = "Step", call = { c ->
+            let role = c.string(1)?
+            change(c) { it.copy(role = role) }
+        })
+        .function("get", ["service: String", "path: String"], result = "Any", call = { c -> call(c, c.string(0)?, "GET", c.string(1)?, ScriptValue.Null) })
+        .documented("get", "Reads `path` of a service.")
+        .function("send", ["service: String", "method: String", "path: String", "body: Any"], result = "Any", call = { c -> call(c, c.string(0)?, c.string(1)?, c.string(2)?, c.args[3]) })
+        .documented("send", "Sends `body` to `path` of a service.")
+        .function("query", ["database: String", "statement: String", "params: List<Any>"], result = "Any", call = { c ->
+            _ = doingOf(c)?
+            let name = c.string(0)?
+            let s = databases.find({ it.name == name }) ?? return Err("no database `$name`; there is ${databases.map({ it.name }).join(", ")}")
+            var params: List<SqlValue> = []
+            for p in c.args[2].asList() ?? [] {
+                params.add(said(sqlOf(p))?)
+            }
+            Ok(toScript(said(query(s, c.string(1)?, params))?))
+        })
+        .documented("query", "Runs a statement, whose `?` are the `params`.")
+        .function("task", ["name: String", "fields: Any"], result = "Any", call = { c ->
+            let d = doingOf(c)?
+            let name = c.string(0)?
+            let t = tasks.find({ it.name == name }) ?? return Err("no task `$name`; there is ${tasks.map({ it.name }).join(", ")}")
+            let given = match said(toJson(c.args[1]))? {
+                JsonValue.Object(members) -> members
+                JsonValue.Null            -> []
+                else                      -> return Err("the fields are a map, such as [\"to\": \"ops\"]")
+            }
+            var fields: Map<String, String> = Map()
+            for m in given {
+                fields[m.key] = match m.value {
+                    JsonValue.Str(s) -> s
+                    else             -> json.encode<JsonValue>(m.value)
+                }
+            }
+            let does = t.run
+            Ok(toScript(said(does(d.run, fields))?))
+        })
+        .documented("task", "Runs a task of the program with these fields.")
+        .function("result", ["step: String"], result = "Any", call = { c ->
+            let d = doingOf(c)?
+            let name = c.string(0)?
+            Ok(scriptOf(d.run.resultsJson[name] ?? return Err("no result of `$name` here: it must come before this step, and have succeeded")))
+        })
+        .documented("result", "The result of a step before this one.")
+        .function("input", [], result = "Any", call = { c -> Ok(scriptOf((doingOf(c)?).run.inputJson)) })
+        .documented("input", "What the run was started with.")
+        .function("at", [], result = "String", call = { c -> Ok(ScriptValue.text((doingOf(c)?).run.at.iso())) })
+        .documented("at", "The date the run is for.")
+        .function("since", [], result = "String", call = { c -> Ok(ScriptValue.text((doingOf(c)?).run.since.iso())) })
+        .documented("since", "The date of the run before.")
+}
+
+internal fun hostOf(api: ScriptApi?, limits: Limits): ScriptHost =
+    ScriptHost(api = api, allow = Allow(packages = ["math", "text", "json", "time"]), limits = limits, engine = Engine.Compact)
+
+// Make the steps of a script, without running any.
+internal fun planned(s: Script): Result<List<Planned>, ScriptFailure> {
+    let plan = Plan()
+    let run = RunState()
+    run.echo = false
+    run.resources["plan"] = plan
+    s.run([], run)?
+    return Ok(plan.steps)
+}
+
+// Run `does` for a step: what it prints is kept with the step.
+internal fun doing(run: StepRun, does: (RunState) -> Result<ScriptValue, ScriptFailure>): Result<JsonValue> {
+    let state = RunState()
+    state.echo = false
+    state.resources["step"] = Doing(run)
+    let out = does(state)
+    if state.output != "" {
+        for l in state.output.trimEnd().split("\n").take(1000) {
+            run.log(l.take(2000))
+        }
+    }
+    return match out {
+        Ok(v)  -> toJson(v)
+        Err(e) -> Err(Wrong(e.message))
+    }
+}
+
+fun joined(names: List<String>, more: List<String>): List<String> {
+    var all = names
+    for n in more {
+        if not all.contains(n) {
+            all.add(n)
+        }
+    }
+    return all
+}

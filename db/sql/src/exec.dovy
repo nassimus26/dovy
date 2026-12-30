@@ -657,6 +657,8 @@ internal fun castTo(v: Datum, type: String): Result<Datum, SqlError> {
 
 // The time functions, which read the clock: PostgreSQL's text for them,
 // in UTC.
+const IDLE: String = "idle_in_transaction_session_timeout"
+
 internal fun isClock(name: String): Bool = name == "now" or name == "current_timestamp" or name == "localtimestamp" or name == "current_date" or name == "current_time" or name == "localtime" or name == "clock_timestamp" or name == "statement_timestamp" or name == "transaction_timestamp"
 
 internal fun clockCall(name: String, at: Instant? = null): Datum? {
@@ -947,6 +949,8 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
     pub let schema: Schema = given ?? Schema.of(db)
     internal var txn: (any StoreTxn)? = null
     internal var failed = false
+    // The open transaction's own `idle_in_transaction_session_timeout`.
+    var idleHere: String? = null
     internal var savepoints = List<(String, Mark)>()
     internal let extended: Extensions = Extensions.of(extensions)
     internal let catalog = Catalog(modelsOf(extensions))
@@ -1057,6 +1061,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
             "lock_timeout" -> "0"
             "default_text_search_config" -> "pg_catalog.english"
             "statement_timeout" -> "0"
+            "idle_in_transaction_session_timeout" -> "0"
             "synchronous_commit" -> "on"
             else -> null
         }
@@ -1088,6 +1093,19 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
             t.txnLockLimit(limit)
         }
         return t
+    }
+
+    // How long a client may leave its transaction open without a word, as
+    // `idle_in_transaction_session_timeout` says: one whose machine is gone
+    // would keep its locks for good. Null outside a transaction, and for no
+    // limit.
+    pub fun idleLimit(): Duration? {
+        if txn == null {
+            idleHere = null
+            return null
+        }
+        let set = spanOf(idleHere ?? (parameters[IDLE] ?? return null)) ?? return null
+        return if set.nanos > 0 { set } else { null }
     }
 
     // `lock_timeout`, or null when it is 0, which is no limit.
@@ -1409,6 +1427,17 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                 }
                 if n == "lock_timeout" and value != "default" and spanOf(value) == null {
                     return Err(SqlError("invalid value for parameter \"lock_timeout\": \"$value\"", "22023"))
+                }
+                if n == IDLE {
+                    if value != "default" and spanOf(value) == null {
+                        return Err(SqlError("invalid value for parameter \"$n\": \"$value\"", "22023"))
+                    }
+                    if local {
+                        if txn != null {
+                            idleHere = if value == "default" { "0" } else { value }
+                        }
+                        return Ok(ResultSet([], [], [], "SET"))
+                    }
                 }
                 if value == "default" {
                     parameters.remove(n)

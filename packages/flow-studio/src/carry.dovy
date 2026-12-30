@@ -1,0 +1,150 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A flow as a file, to take it to another Dovy-Flow. The file holds what
+// was drawn or written, and names the services, databases, tasks and
+// programs it uses. Their addresses and secrets are in the program, so they
+// are in no file.
+
+import json
+
+const FORMAT: String = "dovy-flow"
+const VERSION: Int = 1
+
+@Derive(Json)
+value Carried(format: String, version: Int, flow: String, design: Design)
+
+value Refusal(pub message: String) : Error
+
+// The text of the file, or why there is none: a password typed in a step
+// would leave with it.
+internal fun packedFlow(flow: String, d: Design): Result<String> {
+    let at = exposed(d)
+    if at != "" {
+        return Err(Refusal("$at seems to hold a password or a key, so the flow was not exported. Give it to a service or a task of the program, take it out here, and export again."))
+    }
+    return Ok(json.encode(Carried(FORMAT, VERSION, flow, d), pretty = true) + "\n")
+}
+
+internal fun unpackedFlow(text: String): Result<(String, Design)> {
+    let c = match json.decode<Carried>(text) {
+        Ok(c)  -> c
+        Err(_) -> return Err(Refusal("This is not a file of an exported flow."))
+    }
+    if c.format != FORMAT {
+        return Err(Refusal("This is not a file of an exported flow."))
+    }
+    if c.version != VERSION {
+        return Err(Refusal("This file was written by a newer Dovy-Flow: it cannot be read here."))
+    }
+    return Ok((c.flow, c.design))
+}
+
+// ------------------------------------------------- what must not leave
+
+lazy let SECRETS: List<Regex> = [
+    Regex(r"-----BEGIN [A-Z ]*PRIVATE KEY"),
+    Regex(r"\bA(KI|SI)A[0-9A-Z]{16}\b"),
+    Regex(r"\b(gh[opsur]|github_pat|glpat|xox[abeprs]|sk|rk|whsec)[_\-][A-Za-z0-9_\-]{16}"),
+    Regex(r"\beyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\."),
+    // A user and a password in an address.
+    Regex(r"://[^/\s:@{$]*:[^/\s@{$]+@"),
+]
+
+// Looked for in a line in small letters.
+lazy let SAID: List<Regex> = [
+    Regex(r"\b(bearer|basic)\s+[a-z0-9._\-+/=]{16}"),
+    // Set to a text in code or JSON, and in an address.
+    Regex(r"(password|passwd|pwd|secret|token|(api|access|private)[_\-]?key)[a-z0-9_]*[\x22']?\s*(:\s*string\s*)?[:=]\s*[\x22'][^\x22'{$\s]+[\x22']"),
+    Regex(r"[?&][a-z_\-]*(password|passwd|pwd|secret|token|(api|access|private)[_\-]?key)=[^{$&\s\x22']+"),
+]
+
+const SECRET_NAMES: List<String> = ["password", "passwd", "pwd", "secret", "token", "api_key", "apikey", "access_key", "private_key"]
+
+// The first place that looks like a secret, or empty. It knows the usual
+// forms of them, and cannot know them all.
+fun exposed(d: Design): String {
+    fun line(text: String): Int {
+        for (i, l) in text.split("\n").indexed() {
+            let small = l.lower()
+            if SECRETS.any({ it.containsMatchIn(l) }) or SAID.any({ it.containsMatchIn(small) }) {
+                return i + 1
+            }
+        }
+        return 0
+    }
+    let of = line(d.script)
+    if of > 0 {
+        return "Line $of of the script"
+    }
+    for b in d.steps {
+        for (name, text) in b.fields {
+            let n = line(text)
+            if n > 0 {
+                return if text.contains("\n") { "Line $n of step `${b.name}`" } else { "Step `${b.name}`" }
+            }
+            if b.kind.startsWith("task:") and SECRET_NAMES.any({ name.lower().endsWith(it) }) and text.trim() != "" and not text.contains("{{") {
+                return "Step `${b.name}`"
+            }
+        }
+        if line(b.onlyIf) > 0 {
+            return "Step `${b.name}`"
+        }
+    }
+    return ""
+}
+
+// ----------------------------------------------- what is not here
+
+lazy let CALLS: Regex = Regex(r"\bflow\.(get|send|query|task)\(\s*\x22([^\x22$\\]+)\x22")
+
+// What `d` names and this program does not have, such as "the service
+// `shop`". A script may put a name together as it runs: that one is not
+// seen. `flows` are the flows there are.
+internal fun lacking(s: Studio, d: Design, flows: List<String>): List<String> {
+    var out: List<String> = []
+    fun need(what: String, name: String, has: Bool) {
+        let said = "the $what `$name`"
+        if name != "" and not has and not out.contains(said) {
+            out.add(said)
+        }
+    }
+    fun service(name: String) = need("service", name, s.services.any({ it.name == name }))
+    fun database(name: String) = need("database", name, s.databases.any({ it.name == name }))
+    fun task(name: String) = need("task", name, s.tasks.any({ it.name == name }))
+    fun script(text: String) {
+        for l in text.split("\n") {
+            if l.trim().startsWith("//") {
+                continue
+            }
+            for m in CALLS.findAll(l) {
+                let name = m.group(2) ?? ""
+                match m.group(1) {
+                    "query" -> database(name)
+                    "task"  -> task(name)
+                    else    -> service(name)
+                }
+            }
+        }
+    }
+    if d.timing.mode == "after" {
+        need("flow", d.timing.follows, flows.contains(d.timing.follows))
+    }
+    if d.mode == "script" {
+        script(d.script)
+        return out
+    }
+    for b in d.steps {
+        match b.kind {
+            "service" -> service(b.fields["service"] ?? "")
+            "query"   -> database(b.fields["database"] ?? "")
+            "script"  -> script(b.fields["script"] ?? "")
+            else      -> match {
+                b.kind.startsWith("task:") -> task(b.kind.drop(5))
+                b.kind.startsWith("run:")  -> need("program", b.kind.drop(4), s.runners.any({ "run:${it.name}" == b.kind }))
+                else                       -> {}
+            }
+        }
+    }
+    return out
+}

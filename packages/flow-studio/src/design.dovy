@@ -1,0 +1,212 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What someone made in the editor, as it is kept: when the flow runs, and
+// its steps as boxes, or the script that makes them. `check` finds what is
+// wrong with it before anything runs, and says where.
+
+import dovyflow.{Flow}
+
+// When a flow made in the editor runs. `mode` is `asked`, `every`, `cron`
+// or `after`, for each run of another flow that succeeds.
+@Derive(Json)
+pub value Timing(
+    pub mode: String = "asked",
+    pub minutes: Int = 60,
+    pub cron: String = "",
+    pub zone: String = "UTC",
+    pub follows: String = "",
+    pub atOnce: Int = 1,
+    pub catchUp: Bool = false,
+    // How many days runs that are over are kept; 0 for good.
+    pub keep: Int = 0,
+)
+
+// A box of the drawing. `kind` is `service`, `query`, `ask`, `script`,
+// `task:NAME` or `run:NAME`; `fields` are its settings, as they were typed.
+@Derive(Json)
+pub value Block(
+    pub name: String,
+    pub kind: String,
+    pub after: List<String> = [],
+    // The step whose list it runs over, one item at a time.
+    pub each: String = "",
+    pub whenever: String = "Succeeded",
+    // An expression; the step is skipped when it is false.
+    pub onlyIf: String = "",
+    pub attempts: Int = 3,
+    // Stops an attempt that takes longer; 0 for no limit.
+    pub seconds: Int = 0,
+    pub x: Int = 0,
+    pub y: Int = 0,
+    pub fields: Map<String, String> = Map(),
+)
+
+// A flow as it was made: boxes, or a script when `mode` is `script`.
+@Derive(Json)
+pub value Design(
+    pub mode: String = "steps",
+    pub timing: Timing = Timing(),
+    pub steps: List<Block> = [],
+    pub script: String = "",
+)
+
+// What is wrong, and where: in a step, or at the flow's own settings when
+// `step` is empty; in one of its fields; at a line of its text, 0 for none.
+@Derive(Json)
+pub value Problem(pub step: String, pub field: String, pub line: Int, pub message: String)
+
+// A step a script made.
+@Derive(Json)
+internal value Planned(
+    internal name: String,
+    // The function that does it, or empty for a question.
+    internal run: String = "",
+    // What it is given, as JSON.
+    internal arg: String = "null",
+    internal gives: Bool = false,
+    internal after: List<String> = [],
+    internal each: String = "",
+    internal whenever: String = "Succeeded",
+    internal attempts: Int = 3,
+    internal seconds: Int = 0,
+    internal question: String = "",
+    internal role: String = "",
+    internal hours: Int = 0,
+)
+
+internal const MOST_STEPS: Int = 500
+
+const RESERVED: List<String> = [
+    "input",
+    "at",
+    "since",
+    "item",
+    "flow",
+    "math",
+    "text",
+    "json",
+    "time",
+    "and",
+    "or",
+    "not",
+    "if",
+    "then",
+    "else",
+    "for",
+    "in",
+    "while",
+    "match",
+    "return",
+    "break",
+    "continue",
+    "let",
+    "var",
+    "fun",
+    "value",
+    "enum",
+    "class",
+    "trait",
+    "import",
+    "const",
+    "true",
+    "false",
+    "null",
+    "is",
+    "as",
+    "pub",
+    "fail",
+    "print",
+]
+
+// A step's name is also the name of its result in `{{ }}`.
+internal fun nameProblem(name: String): String = match {
+    name == ""                 -> "give the step a name"
+    not lazyName.matches(name) -> "a step's name begins with a letter and has letters, digits and `_`, at most 60"
+    RESERVED.contains(name)    -> "`$name` has another meaning: choose another name"
+    else                       -> ""
+}
+
+lazy let lazyName: Regex = Regex(r"^[A-Za-z][A-Za-z0-9_]{0,59}$")
+
+// The names, each after those it waits for; the ones that go round are left
+// out. `after` gives what each waits for.
+internal fun inOrder(names: List<String>, after: Map<String, List<String>>): List<String> {
+    var out: List<String> = []
+    var done: Set<String> = Set()
+    var left = names
+    while not left.isEmpty {
+        var later: List<String> = []
+        for n in left {
+            if (after[n] ?? []).all({ done.contains(it) }) {
+                out.add(n)
+                done.add(n)
+            } else {
+                later.add(n)
+            }
+        }
+        if later.count == left.count {
+            break
+        }
+        left = later
+    }
+    return out
+}
+
+// The steps before `name`: those it waits for, and those they wait for.
+internal fun earlier(name: String, after: Map<String, List<String>>): List<String> {
+    var out: List<String> = []
+    var next = after[name] ?? []
+    while not next.isEmpty {
+        var more: List<String> = []
+        for n in next {
+            if n != name and not out.contains(n) {
+                out.add(n)
+                more.addAll(after[n] ?? [])
+            }
+        }
+        next = more
+    }
+    return out
+}
+
+// The flow with no step yet, or why its settings are wrong.
+internal fun emptyFlow(name: String, t: Timing): Result<Flow, Problem> {
+    fun no(field: String, message: String): Result<Flow, Problem> = Err(Problem("", field, 0, message))
+    if not ["asked", "every", "cron", "after"].contains(t.mode) {
+        return no("mode", "it runs when asked, every so often, at set times, or after another flow")
+    }
+    if t.mode == "every" and (t.minutes < 1 or t.minutes > 525600) {
+        return no("minutes", "from 1 minute to a year")
+    }
+    if t.mode == "cron" and t.cron.trim() == "" {
+        return no("cron", "say when, such as `0 3 * * *` for each day at 3:00")
+    }
+    if t.mode == "after" and t.follows == "" {
+        return no("follows", "choose the flow it comes after")
+    }
+    if t.atOnce < 1 or t.atOnce > 1000 {
+        return no("atOnce", "from 1 to 1000 runs at once")
+    }
+    if t.keep < 0 or t.keep > 36500 {
+        return no("keep", "from 0 to 36500 days")
+    }
+    return match catchFailure({
+        let f = Flow(
+            name,
+            every = if t.mode == "every" { 1min * t.minutes } else { 0s },
+            cron = if t.mode == "cron" { t.cron.trim() } else { "" },
+            zone = if t.zone.trim() == "" { "UTC" } else { t.zone.trim() },
+            catchUp = t.catchUp,
+            runsAtOnce = t.atOnce,
+            keep = 1d * t.keep,
+        )
+        if t.mode == "after" {
+            f.onRunOf(t.follows)
+        }
+        f
+    }) {
+        Ok(f)  -> Ok(f)
+        Err(e) -> no(if t.mode == "cron" { "cron" } else { "name" }, e.message.replace("flow $name: ", ""))
+    }
+}

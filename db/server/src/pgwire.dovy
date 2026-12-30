@@ -944,6 +944,27 @@ internal class Client(internal wire: Wire, internal session: Session, internal n
         complete(c.verb.upper())
     }
 
+    // The next message of the client, null once it has left, or once it
+    // left its transaction open for too long.
+    internal fun next(): (Int, Bytes)? {
+        let limit = session.idleLimit()
+        if limit == null {
+            return wire.message()
+        }
+        var got: (Int, Bytes)? = null
+        var heard = false
+        _ = timeout(limit) {
+            got = wire.message()
+            heard = true
+        }
+        if not heard {
+            // The caller rolls the transaction back.
+            wire.send(69, errorBody(SqlError("terminating connection due to idle-in-transaction timeout", "25P03")))
+            _ = wire.flush()
+        }
+        return got
+    }
+
     // The catalog's answer to `text`, or null when it is not a catalog query.
     internal fun cannedAnswer(text: String): Result<CatalogAnswer?, SqlError> {
         let ask = catalog ?? return Ok(null)
@@ -1155,6 +1176,8 @@ internal class Client(internal wire: Wire, internal session: Session, internal n
 // Serve one client until it leaves.
 internal fun serveClient(tcp: TcpStream, db: any Store, schema: Schema, access: Access, notifier: Notifier = Notifier(), service: (shared () -> any ReplicationService)? = null, extensions: (shared () -> List<any SqlExtension>)? = null) {
     _ = tcp.setNoDelay(true)
+    // A client whose machine is gone says nothing: the system asks.
+    _ = tcp.setKeepAlive(true)
     let wire = Wire(tcp)
     // Start-up: TLS when asked for and offered, no GSS encryption, then
     // the start-up message and its parameters.
@@ -1293,7 +1316,7 @@ internal fun serveClient(tcp: TcpStream, db: any Store, schema: Schema, access: 
     // Answer messages until the client leaves.
     fun answerAll() {
         while true {
-            let (kind, body) = wire.message() ?? return
+            let (kind, body) = client.next() ?? return
             if kind == 88 {
                 return
             }

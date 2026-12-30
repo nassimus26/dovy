@@ -42,6 +42,7 @@ GROUPS = [
     ]),
     ("Messages and background jobs", [
         ("dovyflow", "Dovy-Flow", "Runs work later, with retries and schedules, even after a crash.", "dovy-flow/getting-started.html"),
+        ("dovyflow_web", "Dovy-Flow web pages", "Watch, start and restart flows from a browser.", "dovy-flow/web.html"),
         ("jobs", "Background jobs", "Runs work later, with retries and schedules, even after a crash.", "dovy-flow/jobs.html"),
         ("kafka", "Kafka", "Sends and receives Kafka messages.", None),
     ]),

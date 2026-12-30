@@ -210,7 +210,7 @@ Each product is a project of its own in this repository, built only when asked f
 | [Dovy-Stream](stream/) | Kafka | ✅ | Kafka clients connect unchanged; Raft-replicated partitions, exactly-once transactions and tiered storage |
 | [Dovy-AI](ai/) | PyTorch | 🔄 85% | Native tensors, compiled gradients, layers and optimizers, `@Kernel` on CUDA and Metal; a 12.7-million-parameter transformer trains as fast as PyTorch on the CPU (0.52–0.59 s a step against 0.52–0.55 s) in 887 MB against 1.5 GB |
 | [Dovy-UI](ui/) | Flutter | 🔄 95% | One reactive, responsive interface drawn by its own GPU renderer on Vulkan (Linux and Android) and native Metal (macOS and iOS), redrawing only what changed, with the CPU renderer as fallback; Windows and the web next |
-| [Dovy-Flow](packages/flow/) | Sidekiq, Celery, Quartz | ✅ | Background and scheduled jobs kept in Dovy-DB or Dovy-Cache: added in your transaction, tried again when they fail, taken over when a worker dies ([docs](packages/flow/docs/README.md)) |
+| [Dovy-Flow](packages/flow/) | Airflow, Celery, Sidekiq | ✅ | Workflows of steps that wait for each other, with a history, past dates and web pages; and background jobs added in your transaction. What fails is tried again, and what dies with its machine is taken over ([docs](packages/flow/docs/README.md)) |
 
 More on each at [dovy.cc/ecosystem](https://dovy.cc/ecosystem.html).
 

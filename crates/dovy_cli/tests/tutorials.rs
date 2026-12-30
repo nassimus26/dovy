@@ -1719,12 +1719,13 @@ const PRODUCTS: &[Product] = &[
         slug: "dovy-flow",
         dir: "packages/flow/docs",
         name: "Dovy-Flow",
-        tagline: "Background and scheduled jobs, kept in Dovy-DB or Dovy-Cache and run by workers on any number of machines.",
-        intro: "Dovy-Flow runs the work a program wants done later or regularly. A job is saved with your data, a worker on any machine \
-                takes it, and it runs again when it fails or when its worker dies. There is no server to install for it.",
+        tagline: "Background jobs, and flows of steps that wait for each other, on any number of machines, with a history and web pages.",
+        intro: "Dovy-Flow runs the work a program wants done later or regularly. A job is one function; a flow is \
+                a graph of steps with a schedule and a history. What fails, or dies with its machine, runs again. There is no server to \
+                install for it.",
         groups: &[
             ("Start here", &["overview", "getting-started"]),
-            ("Guides", &["jobs", "on-dovy-cache"]),
+            ("Guides", &["flows", "web", "studio", "jobs", "on-dovy-cache"]),
             ("Reference", &["api-reference", "status"]),
         ],
     },
@@ -1970,8 +1971,8 @@ const SECTION_PAGES: &[SectionPage] = &[
         file: "dovy-flow.html",
         source: "ecosystem.html",
         id: "flow",
-        title: "Dovy-Flow: background and scheduled jobs for Dovy programs",
-        description: "Dovy-Flow runs background and scheduled jobs written in Dovy: saved in your transaction, kept in Dovy-DB or Dovy-Cache, tried again when they fail and taken over when a worker dies, on any number of machines.",
+        title: "Dovy-Flow: workflows and background jobs for Dovy programs",
+        description: "Dovy-Flow runs workflows and background jobs written in Dovy: steps that wait for each other, schedules, retries, past dates, a history and web pages, kept in PostgreSQL, MySQL, SQLite or Dovy-DB, on any number of machines.",
         product: Some("dovy-flow"),
     },
     SectionPage {

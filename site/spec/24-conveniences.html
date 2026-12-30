@@ -2220,6 +2220,37 @@ fun main() {
 <p><strong>Status:</strong> written in Dovy, in <code>packages/flow</code>, with its backends <code>db/flow</code> (one database and a cluster) and <code>cache/flow</code> (Dovy-Cache, one node and a cluster). In 0.5 they were named <code>jobs</code>, <code>dovydb_jobs</code> and <code>dovycache_jobs</code>; these names go on and give the same types.</p>
 <p>The engine features under it are Dovy-DB's own: rows that expire, waits woken by a commit, queue storage without bloat, and counters without a hot row (<a href="../dovy-db/queues-expiry-counters.html">Queues, expiry and counters</a>).</p>
 </details>
+<h3 id="flows">Flows</h3>
+<p>A flow is work in several steps that wait for each other, with a history of what was done. It is the other half of the <code>dovyflow</code> package:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovyflow.{Flow, Flows}
+
+fun sales(): Flow {
+    let flow = Flow("sales", cron = "0 3 * * *", zone = "Europe/Paris")
+    let orders = flow.step("orders") { run -&gt; download(run.since, run.at) }
+    let total = flow.step("total", after = [orders]) { run -&gt; Ok(run.result(orders).sum()) }
+    flow.step("mail", after = [total]) { run -&gt; mail(run.result(total)) }
+    return flow
+}
+
+Flows(db, [sales()]).run()</code></pre></div>
+<ul>
+<li><strong>A graph the compiler checks.</strong> <code>after</code> takes steps, not names, and a step exists only once it is made, so a flow has no cycle and no misspelt name. <code>run.result(step)</code> has the type that the step returned.</li>
+<li><strong>Any SQL database.</strong> The state is in tables of a <code>sql.Database</code>: PostgreSQL, MySQL, SQLite or Dovy-DB. A change of a run first writes the run's own row, so two processes that end two of its steps do it one after the other, and each step is started once.</li>
+</ul>
+<details class="deep"><summary>Read more</summary>
+<ul>
+<li><strong>At least once, and exactly once in the same database.</strong> A step is held under a lease and a fence, as a job is. <code>run.commit(db) { }</code> puts what the step writes and its end in one transaction.</li>
+<li><strong>A run has a date.</strong> <code>run.since</code> and <code>run.at</code> are ticks of the schedule and never the clock's time, so a run for a past date, or a second one, covers the same period. <code>backfill</code> gives past ticks their runs.</li>
+<li><strong>An event starts one run.</strong> <code>onFiles</code>, <code>onRows</code>, <code>onRunOf</code> and <code>on</code> look for events at an interval.<details class="more"><summary>Read more</summary>
+<p>How far they looked is kept in the transaction that adds the runs, under the lock of the flow's row, so a crash neither loses an event nor starts it twice. For a message, <code>start</code> takes a key and refuses a second run with it.</p>
+</details></li>
+<li><strong>A step may be a person or a program.</strong> <code>approval</code> keeps its question in the run's row and holds no worker while it waits; its result is an <code>Answer</code>. <code>program</code> gives a process JSON on its input and reads its last line as the result, typed like any other.</li>
+<li><strong>A run keeps its graph.</strong> It goes on with the steps it started with after a new version is deployed; <code>restart</code> takes the graph of the new one.</li>
+</ul>
+</details>
+<details class="deep status"><summary>Implementation status</summary>
+<p><strong>Status:</strong> written in Dovy, in <code>packages/flow</code>, with web pages in <code>packages/flow-web</code> (<a href="../dovy-flow/flows.html">guide</a>). <code>db/flow-check</code> runs it on the four databases while its processes are killed, and its machines cut off, at random.</p>
+</details>
 <h3 id="batch-jobs">Batch jobs</h3>
 <p>The <code>batch</code> package goes through many items in groups. After a crash, it continues where it stopped:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import batch

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Overview · Dovy-Flow documentation</title>
-<meta name="description" content="Dovy-Flow runs the work a program wants done later or regularly: an email, an invoice, a nightly report. A job is a function. It waits in Dovy-DB or Dovy-Cache, a worker on any machine takes it, and it runs again if it fails or if its worker dies.">
+<meta name="description" content="Dovy-Flow runs the work a program wants done later or regularly: an email, an invoice, a nightly report. It has two forms:">
 <link rel="canonical" href="https://dovy.cc/dovy-flow/overview.html">
 <link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-flow/overview.md">
 <link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
@@ -12,7 +12,7 @@
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
 <meta property="og:title" content="Overview · Dovy-Flow documentation">
-<meta property="og:description" content="Dovy-Flow runs the work a program wants done later or regularly: an email, an invoice, a nightly report. A job is a function. It waits in Dovy-DB or Dovy-Cache, a worker on any machine takes it, and it runs again if it fails or if its worker dies.">
+<meta property="og:description" content="Dovy-Flow runs the work a program wants done later or regularly: an email, an invoice, a nightly report. It has two forms:">
 <meta property="og:url" content="https://dovy.cc/dovy-flow/overview.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <meta property="og:image:type" content="image/png">
@@ -27,7 +27,7 @@
   "@graph": [{
   "@type": "TechArticle",
   "headline": "Overview",
-  "description": "Dovy-Flow runs the work a program wants done later or regularly: an email, an invoice, a nightly report. A job is a function. It waits in Dovy-DB or Dovy-Cache, a worker on any machine takes it, and it runs again if it fails or if its worker dies.",
+  "description": "Dovy-Flow runs the work a program wants done later or regularly: an email, an invoice, a nightly report. It has two forms:",
   "url": "https://dovy.cc/dovy-flow/overview.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
@@ -80,6 +80,9 @@
 </ul>
 <p class="side-group">Guides</p>
 <ul>
+<li><a href="flows.html">Flows</a></li>
+<li><a href="web.html">Web pages</a></li>
+<li><a href="studio.html">Make flows in the browser</a></li>
 <li><a href="jobs.html">Jobs</a></li>
 <li><a href="on-dovy-cache.html">Jobs on Dovy-Cache</a></li>
 </ul>
@@ -103,10 +106,14 @@
 <header class="hero-card">
 <p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="../dovy-flow.html">Dovy-Flow</a> / <a href="index.html">Documentation</a></p>
 <h1>Overview</h1>
-<p class="hero-lead">Dovy-Flow runs the work a program wants done later or regularly: an email, an invoice, a nightly report. A job is a function. It waits in <a href="../dovy-db/overview.html">Dovy-DB</a> or <a href="../dovy-cache/overview.html">Dovy-Cache</a>, a worker on any machine takes it, and it runs again if it fails or if its worker dies.</p>
+<p class="hero-lead">Dovy-Flow runs the work a program wants done later or regularly: an email, an invoice, a nightly report. It has two forms:</p>
 </header>
-<p>There is no server to install for it: the jobs are kept where your data is, and the workers are part of your program.</p>
-<h2 id="what-it-does">What it does</h2>
+<ul>
+<li>A <a href="jobs.html">job</a> is one function. It waits in <a href="../dovy-db/overview.html">Dovy-DB</a> or <a href="../dovy-cache/overview.html">Dovy-Cache</a>, and a worker on any machine takes it.</li>
+<li>A <a href="flows.html">flow</a> is a graph of steps that wait for each other, on a schedule, with a history. Its state is in PostgreSQL, MySQL, SQLite or Dovy-DB.</li>
+</ul>
+<p>Both run again what failed or what died with its machine. There is no server to install: the state is kept where your data is, and the workers are part of your program.</p>
+<h2 id="what-jobs-do">What jobs do</h2>
 <div class="table"><table>
 <tr><th><strong>Saved with your data</strong></th><th>With Dovy-DB, a job is added in your transaction: it exists if and only if the transaction commits</th></tr>
 <tr><td><strong>Tried again</strong></td><td>A job that fails runs again after a delay that doubles; after its last attempt it is kept with its error</td></tr>
@@ -116,12 +123,33 @@
 <tr><td><strong>From other languages</strong></td><td>With Dovy-DB, programs add and take jobs in <a href="jobs.html#from-sql">SQL</a></td></tr>
 </table></div>
 <p>A job can run more than once, after a crash between its work and its end. The guide shows <a href="jobs.html#the-guarantees">how to make that safe</a>.</p>
+<h2 id="what-flows-do">What flows do</h2>
+<div class="table"><table>
+<tr><th><strong>Steps that wait for each other</strong></th><th>Each gets the results of those before it, with their types</th></tr>
+<tr><td><strong>Started by a schedule or an event</strong></td><td>A date, a new file, a new row, a message, or the end of another flow</td></tr>
+<tr><td><strong>Branches and lists</strong></td><td>A step can be skipped, run after a failure, or run once for each item of a list</td></tr>
+<tr><td><strong>A history</strong></td><td>Every run, step, attempt, error and log line, for as long as you choose</td></tr>
+<tr><td><strong>Past dates</strong></td><td>A schedule can be run for the dates it missed, or again for those that failed</td></tr>
+<tr><td><strong>Restart from any step</strong></td><td>The steps before it keep their results</td></tr>
+<tr><td><strong>Exactly once</strong></td><td>What a step writes in the same database is written once, whatever crashes</td></tr>
+</table></div>
+<details class="deep"><summary>Read more</summary>
+<div class="table"><table>
+<tr><th><strong>Steps that wait for each other</strong></th><th>Each gets the results of those before it, with their types</th></tr>
+<tr><td><strong>People</strong></td><td>A step can wait for someone to approve it</td></tr>
+<tr><td><strong>Python, or any program</strong></td><td><a href="flows.html#steps-in-python">A program can be a step</a></td></tr>
+<tr><td><strong>An editor in the browser</strong></td><td>People <a href="studio.html">draw flows</a> or write them as Dovy scripts, try them and publish them, without a new program</td></tr>
+<tr><td><strong>Web pages</strong></td><td><a href="web.html">Watch, start, cancel and restart</a> from a browser, for those you allow</td></tr>
+</table></div>
+</details>
 <h2 id="what-it-does-not-do-yet">What it does not do yet</h2>
-<p>Tools such as Apache Airflow also run tasks that depend on each other, run a schedule again for past dates, keep a history of finished runs and show them on a web page. Dovy-Flow has none of these yet. It compares today with a job queue, such as Sidekiq, Celery or Quartz.</p>
+<p>Apache Airflow, the best known tool of this kind, has ready-made operators for hundreds of services. With Dovy-Flow you call a Dovy package, an HTTP API or a Python program.</p>
 <h2 id="the-packages">The packages</h2>
 <div class="table"><table>
 <tr><th>Package</th><th>What it is</th></tr>
-<tr><td><code>dovyflow</code></td><td><code>@Job</code>, <code>enqueue</code>, <code>Workers</code> and schedules</td></tr>
+<tr><td><code>dovyflow</code></td><td>Flows; and for jobs, <code>@Job</code>, <code>enqueue</code>, <code>Workers</code> and schedules</td></tr>
+<tr><td><code>dovyflow_web</code></td><td>The web pages of flows</td></tr>
+<tr><td><code>dovyflow_studio</code></td><td>The editor, added to these pages</td></tr>
 <tr><td><code>dovydb_flow</code></td><td>Jobs kept in Dovy-DB, in one database or a cluster</td></tr>
 <tr><td><code>dovycache_flow</code></td><td>Jobs kept in Dovy-Cache, or in Redis</td></tr>
 </table></div>
@@ -144,7 +172,8 @@
 <nav class="onpage" aria-label="On this page">
 <p>On this page</p>
 <ul>
-<li><a href="#what-it-does">What it does</a></li>
+<li><a href="#what-jobs-do">What jobs do</a></li>
+<li><a href="#what-flows-do">What flows do</a></li>
 <li><a href="#what-it-does-not-do-yet">What it does not do yet</a></li>
 <li><a href="#the-packages">The packages</a></li>
 <li><a href="#its-name-before-06">Its name before 0.6</a></li>

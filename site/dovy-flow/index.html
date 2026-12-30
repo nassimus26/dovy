@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Dovy-Flow documentation · Dovy-Flow documentation</title>
-<meta name="description" content="Dovy-Flow runs the work a program wants done later or regularly. A job is saved with your data, a worker on any machine takes it, and it runs again when it fails or when its worker dies. There is no server to install for it.">
+<meta name="description" content="Dovy-Flow runs the work a program wants done later or regularly. A job is one function; a flow is a graph of steps with a schedule and a history. What fails, or dies with its machine, runs again. There is no server to install for it.">
 <link rel="canonical" href="https://dovy.cc/dovy-flow/index.html">
 <link rel="alternate" type="text/markdown" href="https://dovy.cc/llms.txt">
 <link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
@@ -12,7 +12,7 @@
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
 <meta property="og:title" content="Dovy-Flow documentation · Dovy-Flow documentation">
-<meta property="og:description" content="Dovy-Flow runs the work a program wants done later or regularly. A job is saved with your data, a worker on any machine takes it, and it runs again when it fails or when its worker dies. There is no server to install for it.">
+<meta property="og:description" content="Dovy-Flow runs the work a program wants done later or regularly. A job is one function; a flow is a graph of steps with a schedule and a history. What fails, or dies with its machine, runs again. There is no server to install for it.">
 <meta property="og:url" content="https://dovy.cc/dovy-flow/index.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <meta property="og:image:type" content="image/png">
@@ -27,7 +27,7 @@
   "@graph": [{
   "@type": "CollectionPage",
   "headline": "Dovy-Flow documentation",
-  "description": "Dovy-Flow runs the work a program wants done later or regularly. A job is saved with your data, a worker on any machine takes it, and it runs again when it fails or when its worker dies. There is no server to install for it.",
+  "description": "Dovy-Flow runs the work a program wants done later or regularly. A job is one function; a flow is a graph of steps with a schedule and a history. What fails, or dies with its machine, runs again. There is no server to install for it.",
   "url": "https://dovy.cc/dovy-flow/index.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
@@ -80,6 +80,9 @@
 </ul>
 <p class="side-group">Guides</p>
 <ul>
+<li><a href="flows.html">Flows</a></li>
+<li><a href="web.html">Web pages</a></li>
+<li><a href="studio.html">Make flows in the browser</a></li>
 <li><a href="jobs.html">Jobs</a></li>
 <li><a href="on-dovy-cache.html">Jobs on Dovy-Cache</a></li>
 </ul>
@@ -103,7 +106,7 @@
 <header class="hero-card">
 <p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="../dovy-flow.html">Dovy-Flow</a> / <a href="index.html">Documentation</a></p>
 <h1>Dovy-Flow documentation</h1>
-<p class="hero-lead">Dovy-Flow runs the work a program wants done later or regularly. A job is saved with your data, a worker on any machine takes it, and it runs again when it fails or when its worker dies. There is no server to install for it.</p>
+<p class="hero-lead">Dovy-Flow runs the work a program wants done later or regularly. A job is one function; a flow is a graph of steps with a schedule and a history. What fails, or dies with its machine, runs again. There is no server to install for it.</p>
 </header>
 <h2 id="start-here">Start here</h2>
 <div class="cards">
@@ -112,12 +115,15 @@
 </div>
 <h2 id="guides">Guides</h2>
 <div class="cards">
+<a class="card" href="flows.html"><strong>Flows</strong><span>A flow is a graph of steps: each waits for others, gets their results, and is tried again alone.</span></a>
+<a class="card" href="web.html"><strong>Web pages</strong><span>The dovyflow_web package shows your flows in a browser: their runs, the graph of each, results, errors and logs, with buttons to start, cancel, restart, backfill and approve.</span></a>
+<a class="card" href="studio.html"><strong>Make flows in the browser</strong><span>The dovyflow_studio package adds an editor to the web pages of your flows.</span></a>
 <a class="card" href="jobs.html"><strong>Jobs</strong><span>Work a program wants done later, once, whatever crashes: an email, an invoice, a thumbnail, a call to a slow service.</span></a>
 <a class="card" href="on-dovy-cache.html"><strong>Jobs on Dovy-Cache</strong><span>The dovyflow package runs background work from a queue.</span></a>
 </div>
 <h2 id="reference">Reference</h2>
 <div class="cards">
-<a class="card" href="api-reference.html"><strong>API reference</strong><span>Three packages: dovyflow is the API, and dovydb_flow and dovycache_flow keep the jobs.</span></a>
+<a class="card" href="api-reference.html"><strong>API reference</strong><span>The packages dovyflow, dovyflow_web and dovyflow_studio.</span></a>
 <a class="card" href="status.html"><strong>Status</strong><span>Everything the guide describes works.</span></a>
 </div>
 <aside class="licence" aria-label="Licence">

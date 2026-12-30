@@ -7,11 +7,18 @@ Everything the guide describes works. This page says where it is tested.
 | Jobs added in a transaction, retried, ended with their handler's writes, never held twice | `db/flow/src/jobs_test.dovy` |
 | A cluster that loses a node while its jobs run | `db/flow/src/cluster_test.dovy` |
 | Jobs in Dovy-Cache, on one node, on Redis and on a cluster | `cache/flow/src/jobs_test.dovy`, `cluster_test.dovy` |
+| Flows: results, failures, branches, items, limits, late runs, past dates, restart, cancel, history, events, approvals, programs | `packages/flow/src/flows_test.dovy` |
+| Flows on Dovy-DB and SQLite with several workers | `db/flow-check/src/databases_test.dovy` |
+| Flows on PostgreSQL, MySQL, SQLite and Dovy-DB while workers and the database are killed at random | `db/flow-check/flow_kill.py` |
+| The same with the workers on machines of their own, cut off from the network at random, with clocks that differ | `db/flow-check/flow_cut.py` |
+| Web pages, and who may use them | `packages/flow-web/src/pages_test.dovy` |
+| The editor: each kind of step, mistakes, rights, what a script can't reach | `packages/flow-studio/src/studio_test.dovy`, `pages_test.dovy` |
+| Versions of a flow made in the browser, published while others run | `packages/flow/src/made_test.dovy`, `db/flow-check/flow_kill.py` |
 | Schedules and delays | `packages/flow/src/jobs_test.dovy` |
 | Queues from SQL | `db/sql/src/queues_test.dovy` |
 | The names of 0.5 beside those of 0.6 | `db/flow/src/names_test.dovy` |
 
-Not built yet: tasks that depend on each other, running a schedule again for past dates, a history of finished runs, and a web page.
+Not built yet: ready-made connections to other services.
 
 ## Licence
 

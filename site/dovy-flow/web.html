@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Web pages · Dovy-Flow documentation</title>
+<meta name="description" content="The dovyflow_web package shows your flows in a browser: their runs, the graph of each, results, errors and logs, with buttons to start, cancel, restart, backfill and approve.">
+<link rel="canonical" href="https://dovy.cc/dovy-flow/web.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-flow/web.md">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy-Flow documentation, Web pages">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="Web pages · Dovy-Flow documentation">
+<meta property="og:description" content="The dovyflow_web package shows your flows in a browser: their runs, the graph of each, results, errors and logs, with buttons to start, cancel, restart, backfill and approve.">
+<meta property="og:url" content="https://dovy.cc/dovy-flow/web.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "Web pages",
+  "description": "The dovyflow_web package shows your flows in a browser: their runs, the graph of each, results, errors and logs, with buttons to start, cancel, restart, backfill and approve.",
+  "url": "https://dovy.cc/dovy-flow/web.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-nd/4.0/",
+  "about": {"@type": "SoftwareApplication", "name": "Dovy-Flow", "url": "https://dovy.cc/dovy-flow/index.html"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Dovy-Flow documentation", "item": "https://dovy.cc/dovy-flow/index.html"}, {"@type": "ListItem", "position": 3, "name": "Web pages", "item": "https://dovy.cc/dovy-flow/web.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../ecosystem.html" aria-current="page">Ecosystem</a>
+      <a href="../interop.html">Interop</a>
+      <a href="../faq.html">FAQ</a>
+      <a href="../benchmarks.html">Benchmarks</a>
+      <a href="../docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="Dovy-Flow documentation">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html">Docs</a><a href="../tutorials/index.html">Tutorials</a><a href="../ecosystem.html" aria-current="page">Products</a></nav>
+<details class="side-menu" open>
+<summary>Dovy-Flow</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="overview.html">Overview</a></li>
+<li><a href="getting-started.html">Getting started</a></li>
+</ul>
+<p class="side-group">Guides</p>
+<ul>
+<li><a href="flows.html">Flows</a></li>
+<li><a href="web.html" aria-current="page">Web pages</a></li>
+<li><a href="studio.html">Make flows in the browser</a></li>
+<li><a href="jobs.html">Jobs</a></li>
+<li><a href="on-dovy-cache.html">Jobs on Dovy-Cache</a></li>
+</ul>
+<p class="side-group">Reference</p>
+<ul>
+<li><a href="api-reference.html">API reference</a></li>
+<li><a href="status.html">Status</a></li>
+</ul>
+<p class="side-group">Ecosystem products</p>
+<ul>
+<li><a href="../dovy-db/index.html">Dovy-DB documentation</a></li>
+<li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
+<li><a href="../dovy-broker/index.html">Dovy-Broker documentation</a></li>
+<li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
+<li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="../dovy-flow.html">Dovy-Flow</a> / <a href="index.html">Documentation</a></p>
+<h1>Web pages</h1>
+<p class="hero-lead">The <code>dovyflow_web</code> package shows your <a href="flows.html">flows</a> in a browser: their runs, the graph of each, results, errors and logs, with buttons to start, cancel, restart, backfill and approve.</p>
+</header>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovyflow.{Flows}
+import dovyflow_web.{flowPages}
+import http.{Server}
+import security.{Rule, Security}
+
+let pages = flowPages(look = Rule.signedIn(), change = Rule.withRole("ops"), at = "/flows") {
+    Flows(pool.database(), [sales()])
+}
+Server(port = 8080).serveUntilShutdown(Security([sessions.authenticator()]).protect(pages))?</code></pre></div>
+<ul>
+<li><code>look</code> says who may read the pages, <code>change</code> who may press the buttons, with the <a href="../docs/11-application-services.html">rules</a> of the <code>security</code> package. Without them the pages are closed to all but those with the role <code>flow-operator</code>.</li>
+<li><code>at</code> is where the pages are, beside the other routes of your program.</li>
+<li>The last argument makes a <code>Flows</code> for each request, with the flows people may start.</li>
+</ul>
+<p>They run in your program or in another one on the same database. To try them on your own machine, use <code>Rule.public()</code> for both and <code>Server(host = "127.0.0.1", port = 8080)</code>: without <code>host</code>, the server also answers other machines.</p>
+<p>To let people make flows in these pages too, see <a href="studio.html">Make flows in the browser</a>.</p>
+<h2 id="who-may-see-and-change-each-flow">Who may see and change each flow</h2>
+<p>Two more functions decide flow by flow:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let pages = flowPages(
+    look = Rule.signedIn(),
+    change = Rule.signedIn(),
+    reads = { who, flow -&gt; flow != "wages" or (who?.hasRole("hr") ?? false) },
+    changes = { who, flow -&gt; who?.hasRole("$flow-owner") ?? false },
+) {
+    Flows(pool.database(), [sales()])
+}</code></pre></div>
+<ul>
+<li>A flow that someone may not read does not exist for them: no page names it, and its address answers "not found".</li>
+<li>The buttons are shown only to those who may press them, and the server checks again.</li>
+<li>Only someone with the <code>role</code> of an <a href="flows.html#ask-a-person">approval</a> can answer it.</li>
+<li>The page of a flow says who started, canceled, restarted, paused or answered what, and when.</li>
+</ul>
+<h2 id="what-they-show">What they show</h2>
+<div class="table"><table>
+<tr><th>Page</th><th>What is on it</th></tr>
+<tr><td>Overview</td><td>How much runs, waits, failed and succeeded; the questions that wait for an answer; each flow with its next run and a chart of its last 25 runs; the latest runs, and who did what</td></tr>
+<tr><td>A flow</td><td>Its next run and usual time, each step of the last runs in a grid under how long they took, the runs, what starts it, who did what, and a form for past dates</td></tr>
+<tr><td>A run</td><td>The question a step asks, the graph, each step with when it ran and its result or error, failed attempts, and the log. Click a step to see it alone</td></tr>
+</table></div>
+<p>The pages bring themselves up to date, and long lists are cut into pages. They are dark, and a button at the bottom left makes them light, which your browser remembers. On a phone they fit its width. The buttons are plain forms, which a page of another site cannot press. Times are in UTC.</p>
+<h2 id="try-it">Try it</h2>
+<p>The example <a href="https://github.com/nassimus26/dovy/blob/main/db/examples/flows/src/main.dovy"><code>db/examples/flows</code></a> adds up the sales of each day, then asks before it gives a bonus. It uses an embedded Dovy-DB, so nothing has to be installed. Run <code>dovy run</code> in its directory and open <code>http://127.0.0.1:8080</code>.</p>
+<h2 id="licence">Licence</h2>
+<p>This documentation is licensed under <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">CC BY-NC-ND 4.0</a>, like Dovy's specification and documentation.</p>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page is the author's creative work, licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">Creative Commons Attribution-NonCommercial-NoDerivatives 4.0</a> (CC BY-NC-ND 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Language models may learn from it, but no book, article or other publication may be based on it, written by a person or generated by a model, without written permission. Commercial use needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Its code examples may be used in your programs under MIT or Apache 2.0. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="flows.html"><small>Previous</small>Flows</a><a class="next" href="studio.html"><small>Next</small>Make flows in the browser</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#who-may-see-and-change-each-flow">Who may see and change each flow</a></li>
+<li><a href="#what-they-show">What they show</a></li>
+<li><a href="#try-it">Try it</a></li>
+<li><a href="#licence">Licence</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-nd/4.0/">CC BY-NC-ND 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../newsletter.html">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="../llms.txt">llms.txt</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

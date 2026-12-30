@@ -1,0 +1,358 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Flows · Dovy-Flow documentation</title>
+<meta name="description" content="A flow is a graph of steps: each waits for others, gets their results, and is tried again alone. Use one for a nightly report, an import in several parts, or any work of which you want the history.">
+<link rel="canonical" href="https://dovy.cc/dovy-flow/flows.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-flow/flows.md">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy-Flow documentation, Flows">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="Flows · Dovy-Flow documentation">
+<meta property="og:description" content="A flow is a graph of steps: each waits for others, gets their results, and is tried again alone. Use one for a nightly report, an import in several parts, or any work of which you want the history.">
+<meta property="og:url" content="https://dovy.cc/dovy-flow/flows.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "Flows",
+  "description": "A flow is a graph of steps: each waits for others, gets their results, and is tried again alone. Use one for a nightly report, an import in several parts, or any work of which you want the history.",
+  "url": "https://dovy.cc/dovy-flow/flows.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-nd/4.0/",
+  "about": {"@type": "SoftwareApplication", "name": "Dovy-Flow", "url": "https://dovy.cc/dovy-flow/index.html"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Dovy-Flow documentation", "item": "https://dovy.cc/dovy-flow/index.html"}, {"@type": "ListItem", "position": 3, "name": "Flows", "item": "https://dovy.cc/dovy-flow/flows.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../ecosystem.html" aria-current="page">Ecosystem</a>
+      <a href="../interop.html">Interop</a>
+      <a href="../faq.html">FAQ</a>
+      <a href="../benchmarks.html">Benchmarks</a>
+      <a href="../docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="Dovy-Flow documentation">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html">Docs</a><a href="../tutorials/index.html">Tutorials</a><a href="../ecosystem.html" aria-current="page">Products</a></nav>
+<details class="side-menu" open>
+<summary>Dovy-Flow</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="overview.html">Overview</a></li>
+<li><a href="getting-started.html">Getting started</a></li>
+</ul>
+<p class="side-group">Guides</p>
+<ul>
+<li><a href="flows.html" aria-current="page">Flows</a></li>
+<li><a href="web.html">Web pages</a></li>
+<li><a href="studio.html">Make flows in the browser</a></li>
+<li><a href="jobs.html">Jobs</a></li>
+<li><a href="on-dovy-cache.html">Jobs on Dovy-Cache</a></li>
+</ul>
+<p class="side-group">Reference</p>
+<ul>
+<li><a href="api-reference.html">API reference</a></li>
+<li><a href="status.html">Status</a></li>
+</ul>
+<p class="side-group">Ecosystem products</p>
+<ul>
+<li><a href="../dovy-db/index.html">Dovy-DB documentation</a></li>
+<li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
+<li><a href="../dovy-broker/index.html">Dovy-Broker documentation</a></li>
+<li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
+<li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="../dovy-flow.html">Dovy-Flow</a> / <a href="index.html">Documentation</a></p>
+<h1>Flows</h1>
+<p class="hero-lead">A flow is a graph of steps: each waits for others, gets their results, and is tried again alone. Use one for a nightly report, an import in several parts, or any work of which you want the history.</p>
+</header>
+<p>For one thing to do later, such as an email, a <a href="jobs.html">job</a> is enough.</p>
+<h2 id="a-first-flow">A first flow</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovyflow.{Flow, Flows}
+import postgres
+import postgres.{Config}
+
+fun sales(): Flow {
+    let flow = Flow("sales", cron = "0 3 * * *", zone = "Europe/Paris")
+    let orders = flow.step("orders") { run -&gt; Ok([120, 80, 45]) }
+    let total = flow.step("total", after = [orders]) { run -&gt; Ok(run.result(orders).sum()) }
+    flow.step("report", after = [total]) { run -&gt;
+        run.log("sales until ${run.at.iso()}")
+        Ok("${run.result(total)} euros")
+    }
+    return flow
+}
+
+fun main(): Result&lt;Unit&gt; {
+    let pool = postgres.Pool(Config.url("postgres://app@localhost/shop")?)
+    Flows(pool.database(), [sales()]).run()
+    return Ok(Unit)
+}</code></pre></div>
+<ul>
+<li><code>step</code> returns the step, and <code>after</code> takes steps, so a flow cannot wait for itself and a misspelt name does not compile.</li>
+<li><code>run.result(orders)</code> is a <code>List&lt;Int&gt;</code>: the compiler knows the type of each result. A result is kept as JSON, so its type must encode as JSON.</li>
+<li><code>run()</code> serves the flows until <code>flows.control.stop()</code>. Start the program on as many machines as you like: each step runs on one of them.</li>
+</ul>
+<p>Its state is in tables named <code>dovy_flow_...</code>, made at the first start, in PostgreSQL, MySQL, SQLite or <a href="../dovy-db/overview.html">Dovy-DB</a>.</p>
+<h2 id="when-it-runs">When it runs</h2>
+<div class="table"><table>
+<tr><th>You write</th><th>It runs</th></tr>
+<tr><td><code>Flow("sales", cron = "0 3 * * *", zone = "Europe/Paris")</code></td><td>At 3:00 each night in Paris</td></tr>
+<tr><td><code>Flow("sync", every = 10min)</code></td><td>Every ten minutes</td></tr>
+<tr><td><code>Flow("import")</code></td><td>When a program calls <code>flows.start(flow, input)</code> or someone presses the button of the <a href="web.html">pages</a></td></tr>
+<tr><td><code>flow.onFiles("in")</code>, <code>onRows</code>, <code>onRunOf</code>, <code>on</code></td><td>When <a href="#start-on-an-event">something happens</a></td></tr>
+</table></div>
+<p>A run has a date, <code>run.at</code>, and covers what happened since the one before, <code>run.since</code>. Read those two and not the clock: the run then does the same thing when it is run again a week later.</p>
+<p>When no process ran for a while, the last missed date gets its run. With <code>catchUp = true</code>, all of them do. A flow has one run at a time; <code>runsAtOnce</code> allows more.</p>
+<p><code>start</code> gives the run's id. With a <code>key</code>, a second call starts nothing. A step reads what <code>start</code> was given with <code>run.input&lt;Order&gt;()</code>.</p>
+<h2 id="start-on-an-event">Start on an event</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let flow = Flow("orders", runsAtOnce = 10)
+flow.onFiles("/data/in", endsWith = ".csv")
+flow.step("load") { run -&gt; load(run.input&lt;String&gt;()) }</code></pre></div>
+<div class="table"><table>
+<tr><th>You write</th><th>A run starts for each</th><th>Its input</th></tr>
+<tr><td><code>flow.onFiles("/data/in", endsWith = ".csv")</code></td><td>New file, once it stops growing</td><td>The path</td></tr>
+<tr><td><code>flow.onRows("orders", "id") { Ok(pool.database()) }</code></td><td>Row added to a table</td><td>Its number</td></tr>
+<tr><td><code>flow.onRunOf("sales")</code></td><td>Run of the flow <code>sales</code> that succeeded, in the same database</td><td>That run's id</td></tr>
+<tr><td><code>flow.on("name", every = 10s) { position -&gt; ... }</code></td><td>Event that your function finds</td><td>What you give</td></tr>
+</table></div>
+<p>Each event starts one run, whatever crashes: what was seen is kept in the same transaction as the runs. A flow has one run at a time, so set <code>runsAtOnce</code> when events come close together.</p>
+<details class="deep"><summary>Read more</summary>
+<p>For a message, call <code>start</code> where you receive it, with a key that names the message. When it is delivered twice, the second changes nothing:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">while true {
+    let m = consumer.poll()? ?? continue
+    flows.start(flow, m.text ?? "", key = "${m.partition}/${m.offset}")?
+    consumer.commit()?
+}</code></pre></div>
+<details class="vs-more"><summary></summary>
+<ul>
+<li><code>onRows</code> asks the table for numbers higher than those it knows, every five seconds. Rows that are there when the flow first starts do not count.<details class="more"><summary>Read more</summary>
+<p>A transaction that stays open for more than a minute can add a row that is missed. In that case, or for changed rows, call <code>flows.start</code> in the transaction that writes the row: the run then exists if and only if the row does.</p>
+</details></li>
+<li><code>onFiles</code> reads a directory that every machine must see. A file that is taken away and comes back is a new one. Move the files you are done with, so the directory stays small.</li>
+<li><code>on</code> gives your function the <code>position</code> it returned the last time, an empty text at first. It returns <code>Found(events, position)</code>, and is called by one process at a time:</li>
+</ul>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">flow.on&lt;Int&gt;("tickets", every = 1min) { position -&gt;
+    let tickets = ticketsAfter(position)?
+    Ok(Found(tickets.map { Event(it) }, "${tickets.max() ?? position.toInt() ?? 0}"))
+}</code></pre></div>
+</details>
+</details>
+<h2 id="when-a-step-fails">When a step fails</h2>
+<p>An <code>Err</code>, or a failure such as an index out of range, runs the step again after a delay that doubles, three times in all.</p>
+<div class="table"><table>
+<tr><th>Option of <code>step</code></th><th>What it does</th></tr>
+<tr><td><code>attempts = 5</code></td><td>How many times it is tried</td></tr>
+<tr><td><code>backoff = 10s</code></td><td>The first delay</td></tr>
+<tr><td><code>limit = 5min</code></td><td>Stops an attempt that takes longer</td></tr>
+<tr><td><code>uses = "old server"</code></td><td>Shares a <a href="#share-something-slow">limit</a> with other steps</td></tr>
+</table></div>
+<p><code>Err(Abandon("no such file"))</code> is not tried again. The steps that wait for a failed one are <code>blocked</code>, and the run is <code>failed</code>.</p>
+<p>When its process dies, another takes the step after <code>lease</code>, 30 seconds unless you say otherwise. A machine cut off from the database is treated the same way: it may still work on a step that another has taken, but its result is no longer accepted. Machines need not have the same time, since the clock of the database counts.</p>
+<h2 id="do-something-exactly-once">Do something exactly once</h2>
+<p>A step can run twice: its process may die after the work and before the end is written. Where the work is in the same database as the flows, <code>commit</code> writes both together:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let paid = flow.step("pay") { run -&gt;
+    let db = pool.database()
+    run.commit(db) {
+        db.execute("insert into payments (run, amount) values (?, ?)", [SqlValue.Text(run.run), SqlValue.Integer(120)])?
+        Ok(120)
+    }
+}</code></pre></div>
+<p>The payment and the end of the step are one transaction, so there is one payment however often the step is tried. For work elsewhere, give the other side <code>run.run</code> and <code>run.step</code> as a key that it accepts once.</p>
+<h2 id="choose-a-branch">Choose a branch</h2>
+<p><code>onlyIf</code> skips a step, and those that wait for it. <code>whenever</code> says when a step runs:</p>
+<div class="table"><table>
+<tr><th><code>whenever</code></th><th>It runs when those before it</th></tr>
+<tr><td><code>When.Succeeded</code>, the default</td><td>All succeeded</td></tr>
+<tr><td><code>When.NoneFailed</code></td><td>Succeeded or were skipped: to join two branches</td></tr>
+<tr><td><code>When.AnySucceeded</code></td><td>Ended, and one succeeded</td></tr>
+<tr><td><code>When.AnyFailed</code></td><td>Ended, and one failed</td></tr>
+<tr><td><code>When.Ended</code></td><td>Ended, however: to clean up</td></tr>
+</table></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let small = flow.step("small", after = [total], onlyIf = { run -&gt; Ok(run.result(total) &lt; 1000) }) { run -&gt; Ok("a quiet day") }
+let big = flow.step("big", after = [total], onlyIf = { run -&gt; Ok(run.result(total) &gt;= 1000) }) { run -&gt; Ok("a good day") }
+flow.step("mail", after = [small, big], whenever = When.NoneFailed) { run -&gt;
+    Ok(run.find(small) ?? run.result(big))
+}</code></pre></div>
+<p><code>run.find(step)</code> is <code>null</code> when that step did not succeed.</p>
+<h2 id="one-step-for-each-item">One step for each item</h2>
+<p><code>each</code> runs its body for each item of a list that an earlier step made, on all your workers:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let files = flow.step("files") { run -&gt; Ok(["a.csv", "b.csv", "c.csv"]) }
+let sizes = flow.each("sizes", files, most = 10) { run, file -&gt; Ok(file.byteCount) }
+flow.step("sum", after = [sizes]) { run -&gt; Ok(run.result(sizes).sum()) }</code></pre></div>
+<p>Each item is tried again alone, at most <code>most</code> run at once, and the result is the list of theirs in the same order.</p>
+<h2 id="tell-someone">Tell someone</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">flow.step("tell", after = flow.steps, whenever = When.AnyFailed) { run -&gt; warn("sales failed: ${run.errors}") }
+flow.late("late", after = 2h) { run -&gt; warn("sales still runs after two hours") }</code></pre></div>
+<p><code>flow.steps</code> is every step so far, and <code>run.errors</code> has the error of each that failed. <code>late</code> calls its body once when a run takes longer than that; the run goes on.</p>
+<h2 id="wait-for-something-outside">Wait for something outside</h2>
+<p>A step that needs a file which has not arrived returns <code>Later</code>:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">flow.step&lt;Int&gt;("file") { run -&gt;
+    if fs.exists("in/${run.at.iso().take(10)}.csv") { Ok(1) } else { Err(Later(5min, "no file yet")) }
+}</code></pre></div>
+<p>It is asked again five minutes later, for as long as it takes. It holds no worker meanwhile, and this does not count as an attempt.</p>
+<h2 id="ask-a-person">Ask a person</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let ok = flow.approval("ok", after = [total], role = "manager", within = 24h) { run -&gt;
+    mail("boss@example.com", "Please look at ${run.run}")?
+    Ok("Pay ${run.result(total)} euros?")
+}
+flow.step("pay", after = [total, ok]) { run -&gt; pay(run.result(total), run.result(ok).by) }</code></pre></div>
+<p>The body returns the question, and can send someone the link. The run then waits, and holds no worker. The <a href="web.html">pages</a> show the question with two buttons to those who have the <code>role</code>; a program calls <code>flows.answer(id, "ok", true, by = "ana")</code>.</p>
+<div class="table"><table>
+<tr><th>Answer</th><th>What follows</th></tr>
+<tr><td>Yes</td><td>The next steps run. <code>run.result(ok)</code> has who said it, <code>by</code>, and their <code>note</code></td></tr>
+<tr><td>No</td><td>The step and those that wait for it are skipped</td></tr>
+<tr><td>None <code>within</code> the time</td><td>The step has failed. Without <code>within</code>, it waits for good</td></tr>
+</table></div>
+<p>A run that waits counts for <code>runsAtOnce</code>.</p>
+<h2 id="steps-in-python">Steps in Python</h2>
+<p><code>program</code> runs any program as a step:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let rows = flow.step("rows") { run -&gt; Ok([3, 4, 5]) }
+let total = flow.program&lt;Int&gt;("total", ["python3", "total.py"], after = [rows], limit = 10min)
+flow.step("report", after = [total]) { run -&gt; Ok("${run.result(total)} euros") }</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>python</em></div><pre><code class="code">import json, sys
+
+given = json.load(sys.stdin)
+print("adding up", file=sys.stderr)
+print(json.dumps(sum(given["results"]["rows"])))</code></pre></div>
+<ul>
+<li>It reads one JSON object: <code>input</code>, and <code>results</code> with the result of each step before it.</li>
+<li>The last line it prints is its result, as JSON. What it prints before, and its error output, are in the log of the run.</li>
+<li>A status other than 0 is a failure, which is tried again like any other. When the step is stopped, so is the program.</li>
+<li><code>FLOW_RUN</code>, <code>FLOW_STEP</code>, <code>FLOW_AT</code>, <code>FLOW_SINCE</code> and <code>FLOW_ATTEMPT</code> are in its environment.</li>
+</ul>
+<p>For a short call, <code>import py</code> runs Python inside your program (<a href="../docs/15-interoperability.html#calling-python">Calling Python</a>). One such call runs at a time, while each <code>program</code> is a process of its own.</p>
+<h2 id="share-something-slow">Share something slow</h2>
+<p>When an old server bears three calls at once, name it in the steps that call it, and give the limit to <code>Flows</code>:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let rows = flow.step("rows", uses = "old server") { run -&gt; download(run.at) }
+
+Flows(db, [sales()], limits = ["old server": 3]).run()</code></pre></div>
+<p>The limit holds over all flows and all machines.</p>
+<h2 id="run-past-dates">Run past dates</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">flows.backfill(flow, from, to, most = 4)?</code></pre></div>
+<p>Each date of the schedule from <code>from</code> to <code>to</code> that has no run gets one, four at once here, beside the scheduled ones. <code>again = Again.Failed</code> also runs those that failed, <code>Again.All</code> runs every date again, <code>newestFirst</code> starts at the end, and <code>dryRun</code> only returns the list.</p>
+<h2 id="restart-cancel-pause">Restart, cancel, pause</h2>
+<div class="table"><table>
+<tr><th>Call</th><th>What it does</th></tr>
+<tr><td><code>flows.restart(id)</code></td><td>Runs what did not succeed again; the rest keep their results</td></tr>
+<tr><td><code>flows.restart(id, from = "total")</code></td><td>Runs that step and all after it again</td></tr>
+<tr><td><code>flows.cancel(id)</code></td><td>Ends a run. A step that runs is stopped within a third of <code>lease</code></td></tr>
+<tr><td><code>flows.pause("sales")</code>, <code>resume</code></td><td>Stops the schedule, and starts it again</td></tr>
+</table></div>
+<p>A run goes on with the graph it started with, also after you deploy a new version. A restart takes the graph of the new one.</p>
+<h2 id="the-history">The history</h2>
+<p><code>flows.runs("sales")</code>, <code>steps(id)</code>, <code>tries(id)</code> and <code>lines(id)</code> give the runs, their steps, every attempt with its error, and what <code>run.log</code> kept. <code>actions("sales")</code> says who started, canceled or approved something, for a <code>Flows</code> whose <code>who</code> is set, as the pages do. The <a href="web.html">web pages</a> show the same. It is kept for good, or for as long as <code>Flow(keep = 90d)</code> says.</p>
+<p>A <code>Flows</code> belongs to the fiber that made it. Another fiber makes its own, on a <code>Database</code> of its own.</p>
+<h2 id="coming-from-airflow">Coming from Airflow</h2>
+<div class="table"><table>
+<tr><th>Airflow</th><th>Dovy-Flow</th></tr>
+<tr><td>DAG, task</td><td><code>Flow</code>, <code>step</code></td></tr>
+<tr><td>XCom</td><td><code>run.result(step)</code>, with its type</td></tr>
+<tr><td>Trigger rules</td><td><code>whenever</code></td></tr>
+<tr><td><code>@task.branch</code>, short circuit</td><td><code>onlyIf</code></td></tr>
+<tr><td>Dynamic task mapping</td><td><code>each</code></td></tr>
+<tr><td>Sensor, deferrable operator</td><td><code>Err(Later(5min))</code></td></tr>
+<tr><td>Pools</td><td><code>uses</code> and <code>limits</code></td></tr>
+<tr><td>Assets, <code>FileSensor</code>, event-driven DAGs</td><td><code>onRunOf</code>, <code>onFiles</code>, <code>onRows</code>, <code>on</code></td></tr>
+<tr><td><code>ApprovalOperator</code></td><td><code>approval</code></td></tr>
+<tr><td><code>PythonOperator</code>, <code>BashOperator</code></td><td><code>step</code>, <code>program</code></td></tr>
+<tr><td>Backfill, clear</td><td><code>backfill</code>, <code>restart</code></td></tr>
+<tr><td>Callbacks, deadline alerts</td><td><code>When.AnyFailed</code>, <code>late</code></td></tr>
+<tr><td><code>data_interval_start</code>, <code>data_interval_end</code></td><td><code>run.since</code>, <code>run.at</code></td></tr>
+<tr><td>A DAG file, put on the server</td><td>A flow in your program, or <a href="studio.html">made in the browser</a></td></tr>
+<tr><td>Scheduler, executor, workers, triggerer, API server</td><td>Your program</td></tr>
+</table></div>
+<p>Dovy-Flow runs steps inside one program, where Airflow starts a process for each: 200 small steps side by side take 0.2 s instead of 33 s (<a href="https://github.com/nassimus26/dovy/blob/main/bench/results/2026-12-30-flow-vs-airflow-linux-x64.md">how it was measured</a>). For steps that work for minutes, the difference is small.</p>
+<p>What Airflow has and Dovy-Flow does not: ready-made operators for hundreds of services. See <a href="overview.html#what-it-does-not-do-yet">the overview</a>.</p>
+<h2 id="licence">Licence</h2>
+<p>This documentation is licensed under <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">CC BY-NC-ND 4.0</a>, like Dovy's specification and documentation.</p>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page is the author's creative work, licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">Creative Commons Attribution-NonCommercial-NoDerivatives 4.0</a> (CC BY-NC-ND 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Language models may learn from it, but no book, article or other publication may be based on it, written by a person or generated by a model, without written permission. Commercial use needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Its code examples may be used in your programs under MIT or Apache 2.0. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="getting-started.html"><small>Previous</small>Getting started</a><a class="next" href="web.html"><small>Next</small>Web pages</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#a-first-flow">A first flow</a></li>
+<li><a href="#when-it-runs">When it runs</a></li>
+<li><a href="#start-on-an-event">Start on an event</a></li>
+<li><a href="#when-a-step-fails">When a step fails</a></li>
+<li><a href="#do-something-exactly-once">Do something exactly once</a></li>
+<li><a href="#choose-a-branch">Choose a branch</a></li>
+<li><a href="#one-step-for-each-item">One step for each item</a></li>
+<li><a href="#tell-someone">Tell someone</a></li>
+<li><a href="#wait-for-something-outside">Wait for something outside</a></li>
+<li><a href="#ask-a-person">Ask a person</a></li>
+<li><a href="#steps-in-python">Steps in Python</a></li>
+<li><a href="#share-something-slow">Share something slow</a></li>
+<li><a href="#run-past-dates">Run past dates</a></li>
+<li><a href="#restart-cancel-pause">Restart, cancel, pause</a></li>
+<li><a href="#the-history">The history</a></li>
+<li><a href="#coming-from-airflow">Coming from Airflow</a></li>
+<li><a href="#licence">Licence</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-nd/4.0/">CC BY-NC-ND 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../newsletter.html">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="../llms.txt">llms.txt</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

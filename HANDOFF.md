@@ -6005,3 +6005,20 @@ project, under 90 forks, 90 watchers or 225 stars. Revisit then.
   second is refused. A parameter that can hold a `Principal` or a `Request`,
   and `@Allow`, `@Body`, `@Validated` and `@RequestHeader`, are refused too:
   `the_mcp_package_refuses_what_an_agent_must_not_give`.
+- **Dovy-Flow** (`packages/flow` = `dovyflow`, `packages/flow-web` =
+  `dovyflow_web`; the sample program is `db/examples/flows`). Jobs were there;
+  flows of steps, history, past dates, restart, shared limits and the web pages
+  are new. One fiber owns the database and the steps speak to it through a
+  channel; every change of a run first raises its `turns`, and a step is taken
+  by compare-and-set on its `fence`. `db/flow-check/flow_kill.py` kills workers
+  and the database at random and counts what was saved: run it on PostgreSQL,
+  MySQL, SQLite and Dovy-DB after any change to `flow_store` or `flow_runner`.
+  Each item of a list costs about 1.3 ms on PostgreSQL; most of it is taking
+  the step, where the planner prefers the index on `(state, due)` to the key.
+  Publish `dovyflow`, then `dovyflow_web`, then `jobs` 0.2.0. Runs
+  also start from files, rows, other flows and events (`watching.dovy`: how far
+  a look got is saved with the runs it starts), a step can wait for a person,
+  and a step can be a program (`program.dovy`). `flow_cut.py`, as root, gives
+  each worker a network of its own, cuts it off and sets its clock wrong; the
+  database's clock is the one that counts, equal between machines to a few
+  milliseconds. Not done: ready-made operators.

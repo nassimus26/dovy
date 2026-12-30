@@ -266,20 +266,18 @@ pub value Workers(
         Err(LeaseLost(c.id))
     })
 
-    internal fun guarded(h: Handler, c: Claimed): Result<Unit> {
-        if h.limit.nanos <= 0 {
-            return called(h, c)
-        }
-        return timeout(h.limit) { called(h, c) } ?? Err(TookTooLong(h.limit))
+    // A failure of the handler is an error of its job. The limit is inside:
+    // it stops the handler with a failure of its own, which is not one.
+    internal fun guarded(h: Handler, c: Claimed): Result<Unit> = match catchFailure({
+        if h.limit.nanos <= 0 { called(h, c) } else { timeout(h.limit) { called(h, c) } ?? Err(TookTooLong(h.limit)) }
+    }) {
+        Ok(r) -> r
+        Err(f) -> Err(f)
     }
 
-    // A failure of the handler is an error of its job.
     internal fun called(h: Handler, c: Claimed): Result<Unit> {
         let body = h.run
-        return match catchFailure({ running.with(c) { body(c.payload) } }) {
-            Ok(r) -> r
-            Err(f) -> Err(f)
-        }
+        return running.with(c) { body(c.payload) }
     }
 
     // The queue must hear how the job ended while the lease lasts; after

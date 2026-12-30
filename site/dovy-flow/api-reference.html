@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>API reference · Dovy-Flow documentation</title>
-<meta name="description" content="Three packages: dovyflow is the API, and dovydb_flow and dovycache_flow keep the jobs. The guide explains how to use them.">
+<meta name="description" content="The packages dovyflow, dovyflow_web and dovyflow_studio. The guides explain how to use them: flows, in the browser.">
 <link rel="canonical" href="https://dovy.cc/dovy-flow/api-reference.html">
 <link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-flow/api-reference.md">
 <link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
@@ -12,7 +12,7 @@
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
 <meta property="og:title" content="API reference · Dovy-Flow documentation">
-<meta property="og:description" content="Three packages: dovyflow is the API, and dovydb_flow and dovycache_flow keep the jobs. The guide explains how to use them.">
+<meta property="og:description" content="The packages dovyflow, dovyflow_web and dovyflow_studio. The guides explain how to use them: flows, in the browser.">
 <meta property="og:url" content="https://dovy.cc/dovy-flow/api-reference.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <meta property="og:image:type" content="image/png">
@@ -27,7 +27,7 @@
   "@graph": [{
   "@type": "TechArticle",
   "headline": "API reference",
-  "description": "Three packages: dovyflow is the API, and dovydb_flow and dovycache_flow keep the jobs. The guide explains how to use them.",
+  "description": "The packages dovyflow, dovyflow_web and dovyflow_studio. The guides explain how to use them: flows, in the browser.",
   "url": "https://dovy.cc/dovy-flow/api-reference.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
@@ -80,6 +80,9 @@
 </ul>
 <p class="side-group">Guides</p>
 <ul>
+<li><a href="flows.html">Flows</a></li>
+<li><a href="web.html">Web pages</a></li>
+<li><a href="studio.html">Make flows in the browser</a></li>
 <li><a href="jobs.html">Jobs</a></li>
 <li><a href="on-dovy-cache.html">Jobs on Dovy-Cache</a></li>
 </ul>
@@ -103,8 +106,62 @@
 <header class="hero-card">
 <p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="../dovy-flow.html">Dovy-Flow</a> / <a href="index.html">Documentation</a></p>
 <h1>API reference</h1>
-<p class="hero-lead">Three packages: <code>dovyflow</code> is the API, and <code>dovydb_flow</code> and <code>dovycache_flow</code> keep the jobs. The <a href="jobs.html">guide</a> explains how to use them.</p>
+<p class="hero-lead">The packages <code>dovyflow</code>, <code>dovyflow_web</code> and <code>dovyflow_studio</code>. The guides explain how to use them: <a href="flows.html">flows</a>, <a href="studio.html">in the browser</a>.</p>
 </header>
+<h2 id="flows">Flows</h2>
+<div class="table"><table>
+<tr><th>Declaration</th><th>What it does</th></tr>
+<tr><td><code>Flow(name, every, cron, zone, from, catchUp, runsAtOnce, keep)</code></td><td>A graph of steps, and when it runs</td></tr>
+<tr><td><code>flow.step(name, after, whenever, attempts, limit, backoff, uses, onlyIf) { run -&gt; }</code></td><td>Adds a step</td></tr>
+<tr><td><code>flow.each(name, list, after, most, attempts, limit, backoff, uses) { run, item -&gt; }</code></td><td>Adds a step that runs for each item of the result of <code>list</code></td></tr>
+<tr><td><code>flow.late(name, after, attempts) { run -&gt; }</code></td><td>Calls its body once when a run takes longer than <code>after</code></td></tr>
+<tr><td><code>flow.approval(name, after, whenever, role, within, attempts, onlyIf) { run -&gt; }</code></td><td>Adds a step that asks a person; its result is an <code>Answer(by, note)</code></td></tr>
+<tr><td><code>flow.program&lt;T&gt;(name, command, after, whenever, attempts, limit, backoff, uses, dir, env, onlyIf)</code></td><td>Adds a step that is a program</td></tr>
+</table></div>
+<details class="deep"><summary>Read more</summary>
+<div class="table"><table>
+<tr><th>Declaration</th><th>What it does</th></tr>
+<tr><td><code>flow.onFiles(dir, endsWith, every)</code>, <code>onRows(table, key, every) { database }</code>, <code>onRunOf(flow)</code>, <code>on(name, every) { position -&gt; }</code></td><td>Starts a run for each event</td></tr>
+<tr><td><code>Found(events, position)</code>, <code>Event(input, key, at)</code></td><td>What the function of <code>on</code> returns</td></tr>
+<tr><td><code>flow.steps</code>, <code>flow.next(time)</code></td><td>The steps so far; the next date of the schedule</td></tr>
+<tr><td><code>StepRun</code></td><td>What a body is given: <code>run</code>, <code>at</code>, <code>since</code>, <code>cause</code>, <code>attempt</code>, <code>item</code>, <code>errors</code>, <code>result(step)</code>, <code>find(step)</code>, <code>input&lt;T&gt;()</code>, <code>log(line)</code>, <code>commit(db) { }</code></td></tr>
+<tr><td><code>Abandon(reason)</code>, <code>Later(after, reason)</code></td><td>The errors that end a step at once, and that run it again later without counting an attempt</td></tr>
+<tr><td><code>Flows(db, flows, concurrency, lease, poll, limits)</code></td><td>The flows of a program on a <code>sql.Database</code></td></tr>
+<tr><td><code>flows.run(grace)</code>, <code>flows.control.stop()</code></td><td>Serves the flows; ends that, from any fiber</td></tr>
+<tr><td><code>flows.finish(id, most)</code></td><td>Serves them until a run is over: for tests</td></tr>
+<tr><td><code>flows.start(flow, input, key)</code>, <code>startJson</code></td><td>Asks for a run; its id</td></tr>
+<tr><td><code>flows.backfill(flow, from, to, again, most, newestFirst, dryRun)</code></td><td>Runs past dates; the ids</td></tr>
+<tr><td><code>flows.restart(id, from)</code>, <code>cancel(id)</code>, <code>pause(name)</code>, <code>resume(name)</code></td><td>Changes a run, or a schedule</td></tr>
+<tr><td><code>flows.answer(id, step, yes, by, note)</code></td><td>Answers a step made by <code>approval</code></td></tr>
+<tr><td><code>flows.who</code></td><td>Who acts through this object: kept for <code>actions</code></td></tr>
+<tr><td><code>flows.all()</code>, <code>runs(name, limit, skip)</code>, <code>runCount(name)</code>, <code>info(id)</code>, <code>steps(id)</code>, <code>tries(id)</code>, <code>lines(id)</code>, <code>watches(name)</code>, <code>actions(name, limit)</code></td><td>The history</td></tr>
+<tr><td><code>flows.asking(limit)</code>, <code>flows.going()</code></td><td>The questions that wait for an answer, and how many runs of each flow go on</td></tr>
+<tr><td><code>dovyflow_web.flowPages(look, change, at, reads, changes) { flows }</code></td><td>The <a href="web.html">web pages</a>, as routes</td></tr>
+</table></div>
+</details>
+<h3 id="flows-made-while-the-program-runs">Flows made while the program runs</h3>
+<p><code>Flows(..., maker)</code> makes a <code>Flow</code> of each version it keeps. <code>dovyflow_studio</code> has a maker; you can write your own.</p>
+<div class="table"><table>
+<tr><th>Call</th><th>What it does</th></tr>
+<tr><td><code>flows.save(flow, source, plan, base, note)</code></td><td>Keeps a new version, made from version <code>base</code>; an error when someone saved another meanwhile</td></tr>
+<tr><td><code>flows.publish(flow, version)</code>, <code>takeOff(flow)</code></td><td>New runs start with this version; or with none</td></tr>
+<tr><td><code>flows.tryOut(flow, version, input)</code></td><td>One run of a version, live or not; its id</td></tr>
+<tr><td><code>flows.versions(flow, limit)</code>, <code>version(flow, version)</code>, <code>made()</code></td><td>What is kept, and which version is live</td></tr>
+<tr><td><code>dovyflow_studio.studioOf(services, databases, tasks, runners, limits)</code></td><td>What people may use in the <a href="studio.html">editor</a></td></tr>
+<tr><td><code>Service(name, base, headers, methods, about, limit)</code></td><td>A service, its address and the headers of each call</td></tr>
+</table></div>
+<details class="deep"><summary>Read more</summary>
+<div class="table"><table>
+<tr><th>Call</th><th>What it does</th></tr>
+<tr><td><code>Store(name, about) { database }</code></td><td>A database</td></tr>
+<tr><td><code>task(name, fields, about) { run, form -&gt; ... }</code>, <code>Field(name, label, kind, choices, required)</code></td><td>A task of the program and its form</td></tr>
+<tr><td><code>Runner(name, command, about, dir, env)</code></td><td>A program of the server that runs what people type</td></tr>
+<tr><td><code>studioPages(studio, look, change, draw, write, command, publish, twoPeople, at, reads, changes) { flows }</code></td><td>The web pages with the editor, as routes</td></tr>
+<tr><td><code>studio.maker()</code></td><td>The <code>maker</code> for <code>Flows</code></td></tr>
+</table></div>
+</details>
+<h2 id="jobs">Jobs</h2>
+<p>Three packages: <code>dovyflow</code> is the API, and <code>dovydb_flow</code> and <code>dovycache_flow</code> keep the jobs. The <a href="jobs.html">guide</a> explains how to use them.</p>
 <div class="table"><table>
 <tr><th>Declaration</th><th>What it does</th></tr>
 <tr><td><code>@Job(queue, attempts, limit, backoff, priority)</code></td><td>Makes a function of one argument a job</td></tr>
@@ -128,6 +185,8 @@
 <nav class="onpage" aria-label="On this page">
 <p>On this page</p>
 <ul>
+<li><a href="#flows">Flows</a></li>
+<li><a href="#jobs">Jobs</a></li>
 <li><a href="#licence">Licence</a></li>
 </ul>
 <a class="top-link" href="#">↑ Back to the top</a>

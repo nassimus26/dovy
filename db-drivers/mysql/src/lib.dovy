@@ -48,9 +48,17 @@ pub value Config(
     // over the unencrypted connection, so whoever sits between could give
     // their own; allow it only on a network you trust.
     pub fetchPublicKey: Bool = false,
+    // More servers, asked in turn when one does not answer: a replica that
+    // takes over.
+    pub others: List<Address> = [],
+    // Pass over a server that only reads, as a replica does.
+    pub writable: Bool = false,
 ) {
     // A configuration from a URL: `mysql://user:password@host:port/database`,
-    // with `?ssl-mode=disabled` or `?ssl-mode=required`.
+    // with `?ssl-mode=disabled` or `?ssl-mode=required`. With several
+    // servers, `host1:port1,host2:port2`, a connection goes to one that
+    // answers; `target_session_attrs=read-write` passes over those that only
+    // read.
     pub static fun url(text: String): Result<Config, DbError> {
         var rest = text
         for scheme in ["mysql://", "mariadb://"] {
@@ -59,6 +67,7 @@ pub value Config(
             }
         }
         var mode = TlsMode.Prefer
+        var writable = false
         var fetch = false
         let q = rest.indexOf("?")
         if q != null {
@@ -70,6 +79,11 @@ pub value Config(
                     mode = TlsMode.Disable
                 } else if ["ssl-mode=required", "ssl-mode=verify_ca", "ssl-mode=verify_identity"].contains(p) {
                     mode = TlsMode.Require
+                }
+                if p == "target_session_attrs=read-write" or p == "target_session_attrs=primary" {
+                    writable = true
+                } else if p.startsWith("target_session_attrs=") and p != "target_session_attrs=any" {
+                    return Err(driverError("`$pair`: this driver has `read-write` and `any`"))
                 }
             }
             rest = rest.slice(StrIndex(0), q)
@@ -94,20 +108,87 @@ pub value Config(
             database = rest.slice(StrIndex(slash.byte + 1))
             rest = rest.slice(StrIndex(0), slash)
         }
-        var host = rest
-        var port = 3306
-        let colon = rest.lastIndexOf(":")
+        var servers: List<Address> = []
+        for one in rest.split(",") {
+            servers.add(Address.parse(one, 3306)?)
+        }
+        return Ok(
+            Config(
+                servers[0].host,
+                servers[0].port,
+                user,
+                password,
+                database,
+                mode,
+                fetchPublicKey = fetch,
+                others = servers.drop(1),
+                writable = writable,
+            ),
+        )
+    }
+}
+
+// One of the servers of a `Config`.
+pub value Address(pub host: String, pub port: Int) {
+    // `host:port`, or `host` for the port `usual`.
+    internal static fun parse(text: String, usual: Int): Result<Address, DbError> {
+        let colon = text.lastIndexOf(":")
+        let host = if colon == null { text } else { text.slice(StrIndex(0), colon) }
+        var port = usual
         if colon != null {
-            host = rest.slice(StrIndex(0), colon)
-            port = rest.slice(StrIndex(colon.byte + 1)).toInt() ?? return Err(
-                driverError("`$text` has no valid port"),
+            port = text.slice(StrIndex(colon.byte + 1)).toInt() ?? return Err(
+                driverError("the address has no valid port"),
             )
         }
-        if host == "" {
-            host = "127.0.0.1"
-        }
-        return Ok(Config(host, port, user, password, database, mode, fetchPublicKey = fetch))
+        return Ok(Address(if host == "" { "127.0.0.1" } else { host }, port))
     }
+}
+
+// The server that answered last, by the list of addresses it is of: the
+// next connection asks it first.
+shared class Chosen {
+    var last: Map<String, Int> = Map()
+
+    internal fun first(among: String): Int = last[among] ?? 0
+
+    internal fun set(among: String, n: Int) {
+        last[among] = n
+    }
+}
+
+lazy let CHOSEN = Chosen()
+
+// How long one of several servers has to take a connection before the next
+// is asked: a machine that is cut off or stands still says nothing.
+const REACH = 3s
+
+// `open` on the first of the servers of `config` that takes it.
+fun reach(config: Config, open: shared (Config) -> Result<Connection, DbError>): Result<Connection, DbError> {
+    if config.others.isEmpty {
+        return open(config)
+    }
+    var servers = [Address(config.host, config.port)]
+    servers.addAll(config.others)
+    let among = servers.map({ "${it.host}:${it.port}" }).join(",")
+    let first = CHOSEN.first(among)
+    var last: DbError? = null
+    for i in 0..<servers.count {
+        let n = (first + i) % servers.count
+        let s = servers[n]
+        let one = config.copy(host = s.host, port = s.port, others = [])
+        let silent: Result<Connection, DbError> = Err(DbError(DbErrorKind.TimedOut, "${s.host}:${s.port} does not answer"))
+        let got = timeout(REACH) { open(one) } ?? silent
+        match got {
+            Ok(c)  -> {
+                CHOSEN.set(among, n)
+                return Ok(c)
+            }
+            Err(e) -> {
+                last = e
+            }
+        }
+    }
+    return Err(last ?? driverError("no server"))
 }
 
 // The capability flags this driver uses.
@@ -183,6 +264,24 @@ fun scramble(plugin: String, password: String, nonce: Bytes): Result<Bytes, DbEr
 // A column of a result: its name, type and flags.
 value Column(name: String, kind: Int, unsigned: Bool)
 
+// A connection to the server at `config.host`.
+fun opened(config: Config): Result<Connection, DbError> {
+    let tcp = match TcpStream.connect(config.host, config.port) {
+        Ok(t)  -> t
+        Err(e) -> return Err(netError(e))
+    }
+    let c = Connection(Transport(tcp), config)
+    c.handshake()?
+    if config.writable {
+        let only = c.run("select @@global.read_only", [])?
+        if only.rows.count == 1 and only.rows.rows[0][0] == SqlValue.Integer(1) {
+            c.close()
+            return Err(driverError("the server at ${config.host}:${config.port} only reads"))
+        }
+    }
+    return Ok(c)
+}
+
 // A statement prepared on the connection.
 value Prepared(id: Int, params: Int, columns: List<Column>)
 
@@ -227,17 +326,9 @@ pub class Connection(internal transport: Transport, internal config: Config) : C
     pub get isSecure: Bool = transport.isSecure
 
     // Open a connection, negotiate TLS and authenticate.
-    pub static fun open(config: Config): Result<Connection, DbError> {
-        let tcp = match TcpStream.connect(config.host, config.port) {
-            Ok(t)  -> t
-            Err(e) -> return Err(netError(e))
-        }
-        let c = Connection(Transport(tcp), config)
-        c.handshake()?
-        return Ok(c)
-    }
+    pub static fun open(config: Config): Result<Connection, DbError> = reach(config, opened)
 
-    fun handshake(): Result<Unit, DbError> {
+    internal fun handshake(): Result<Unit, DbError> {
         let hello = transport.packet()?
         if hello.count > 0 and hello.readU8(0) == 0xFF {
             return Err(serverError(hello))
@@ -941,9 +1032,12 @@ shared class Lines() {
     var lines: List<Channel<Job>> = []
 
     var ids: List<Int> = []
+    var servers: List<Address> = []
     var lost: Set<Int> = Set()
 
     internal fun id(n: Int): Int = ids[n]
+
+    internal fun server(n: Int): Address = servers[n]
 
     internal fun isLost(n: Int): Bool = lost.contains(n)
 
@@ -952,9 +1046,10 @@ shared class Lines() {
         lines[n].close()
     }
 
-    internal fun add(line: Channel<Job>, id: Int): Int {
+    internal fun add(line: Channel<Job>, id: Int, server: Address): Int {
         lines.add(line)
         ids.add(id)
+        servers.add(server)
         return lines.count - 1
     }
 
@@ -1070,17 +1165,19 @@ pub shared class Pool(pub config: Config, pub size: Int = 10, pub patience: Dura
     fun start(taking: Taking): Result<Int, DbError> {
         let line = Channel<Job>(capacity = 1)
         taking.line = line
-        let ready = Channel<Result<Int, DbError>>(capacity = 1)
+        let ready = Channel<Result<(Int, Address), DbError>>(capacity = 1)
         let settings = config
         scope.spawn {
             match Connection.open(settings) {
                 Ok(c)  -> {
-                    ready.send(Ok(c.connectionId))
+                    ready.send(Ok((c.connectionId, Address(c.config.host, c.config.port))))
                     while true {
                         let job = line.receive() ?? break
                         let out = c.run(job.text, job.params)
-                        job.reply.send(Answer(out, c.isOpen, c.inTransaction))
-                        if not c.isOpen {
+                        // A primary that became a replica.
+                        let stale = settings.writable and (out.err()?.detail ?? "").contains("read-only")
+                        job.reply.send(Answer(out, c.isOpen and not stale, c.inTransaction))
+                        if not c.isOpen or stale {
                             break
                         }
                     }
@@ -1090,7 +1187,7 @@ pub shared class Pool(pub config: Config, pub size: Int = 10, pub patience: Dura
             }
         }
         match ready.receive() {
-            Ok(id) -> return Ok(lines.add(line, id))
+            Ok(of) -> return Ok(lines.add(line, of.0, of.1))
             Err(e) -> return Err(e)
             null   -> return Err(driverError("the pool's connection did not start"))
         }
@@ -1116,7 +1213,8 @@ pub shared class Pool(pub config: Config, pub size: Int = 10, pub patience: Dura
     }
 
     internal fun stop(n: Int) {
-        ordered(config, "kill query ${lines.id(n)}")
+        let server = lines.server(n)
+        ordered(config.copy(host = server.host, port = server.port, others = []), "kill query ${lines.id(n)}")
     }
 
     // Whether connection `n` gives the answer nobody waits for any more, in

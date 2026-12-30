@@ -1,6 +1,6 @@
 # Getting started
 
-A program that saves an order and sends its email a moment later, whatever crashes in between.
+A program that saves an order and sends its email a moment later, whatever crashes in between. For work in several steps, start with [flows](flows.md).
 
 The packages come from the Dovy repository. Clone it beside your project, and name them in its `dovy.toml`:
 
@@ -53,6 +53,7 @@ The report is built once each night, however many processes run these workers.
 
 ## Next
 
+- [Flows](flows.md): steps that wait for each other, with a history.
 - [Jobs](jobs.md): the guarantees, failures, delays, schedules, and running on a cluster.
 - [The tutorial](../../../tutorials/18-background-jobs.md): a small shop, step by step.
 - [Jobs on Dovy-Cache](on-dovy-cache.md): when the queue must not depend on the database.

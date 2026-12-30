@@ -425,7 +425,7 @@ pub value ScriptHost(
         if engine is Full {
             let s = fullCompile(self, cfg, name, source, hash)?
             if cache {
-                store.put(key, s)
+                _ = store.put(key, s)
             }
             return Ok(s)
         }
@@ -449,7 +449,7 @@ pub value ScriptHost(
             if true {
                 let s = fullCompile(self, cfg, name, source, hash)?
                 if cache {
-                    store.put(key, s)
+                    _ = store.put(key, s)
                 }
                 return Ok(s)
             }
@@ -470,7 +470,7 @@ pub value ScriptHost(
             match fullCompile(self, cfg, name, source, hash) {
                 Ok(s)  -> {
                     if cache {
-                        store.put(key, s)
+                        _ = store.put(key, s)
                     }
                     return Ok(s)
                 }
@@ -479,7 +479,7 @@ pub value ScriptHost(
         }
         let script = compact?
         if cache and script.files.isEmpty {
-            store.put(key, script)
+            _ = store.put(key, script)
         }
         return Ok(script)
     }
@@ -613,7 +613,17 @@ pub shared class ScriptStore(capacity: Int = 1024) {
         return s
     }
 
-    pub fun put(hash: String, s: Script) {
+    // Keeps `s`, and gives back what it takes the place of. A script holds
+    // the functions of its host, and through them what those hold, such as
+    // a database: letting go of the last one may wait, so it is the caller
+    // who does, without the lock. Nothing is let go of here.
+    @ParksLocked
+    pub fun put(hash: String, s: Script): List<Script> {
+        var out: List<Script> = []
+        let same = kept.remove(hash)
+        if same != null {
+            out.add(same)
+        }
         if kept.count >= capacity {
             var first: String? = null
             for (k, _) in kept {
@@ -621,11 +631,13 @@ pub shared class ScriptStore(capacity: Int = 1024) {
                 break
             }
             let f = first
-            if f != null {
-                _ = kept.remove(f)
+            let oldest = if f == null { null } else { kept.remove(f) }
+            if oldest != null {
+                out.add(oldest)
             }
         }
         kept[hash] = s
+        return out
     }
 
     pub fun stats(): ScriptStats = ScriptStats(kept.count, hits, misses)

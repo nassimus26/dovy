@@ -1,10 +1,13 @@
 # Overview
 
-Dovy-Flow runs the work a program wants done later or regularly: an email, an invoice, a nightly report. A job is a function. It waits in [Dovy-DB](../../../db/docs/overview.md) or [Dovy-Cache](../../../cache/docs/overview.md), a worker on any machine takes it, and it runs again if it fails or if its worker dies.
+Dovy-Flow runs the work a program wants done later or regularly: an email, an invoice, a nightly report. It has two forms:
 
-There is no server to install for it: the jobs are kept where your data is, and the workers are part of your program.
+- A [job](jobs.md) is one function. It waits in [Dovy-DB](../../../db/docs/overview.md) or [Dovy-Cache](../../../cache/docs/overview.md), and a worker on any machine takes it.
+- A [flow](flows.md) is a graph of steps that wait for each other, on a schedule, with a history. Its state is in PostgreSQL, MySQL, SQLite or Dovy-DB.
 
-## What it does
+Both run again what failed or what died with its machine. There is no server to install: the state is kept where your data is, and the workers are part of your program.
+
+## What jobs do
 
 | | |
 |---|---|
@@ -17,15 +20,33 @@ There is no server to install for it: the jobs are kept where your data is, and 
 
 A job can run more than once, after a crash between its work and its end. The guide shows [how to make that safe](jobs.md#the-guarantees).
 
+## What flows do
+
+| | |
+|---|---|
+| **Steps that wait for each other** | Each gets the results of those before it, with their types |
+| **Started by a schedule or an event** | A date, a new file, a new row, a message, or the end of another flow |
+| **Branches and lists** | A step can be skipped, run after a failure, or run once for each item of a list |
+| **A history** | Every run, step, attempt, error and log line, for as long as you choose |
+| **Past dates** | A schedule can be run for the dates it missed, or again for those that failed |
+| **Restart from any step** | The steps before it keep their results |
+| **Exactly once** | What a step writes in the same database is written once, whatever crashes |
+| **People** | A step can wait for someone to approve it |
+| **Python, or any program** | [A program can be a step](flows.md#steps-in-python) |
+| **An editor in the browser** | People [draw flows](studio.md) or write them as Dovy scripts, try them and publish them, without a new program |
+| **Web pages** | [Watch, start, cancel and restart](web.md) from a browser, for those you allow |
+
 ## What it does not do yet
 
-Tools such as Apache Airflow also run tasks that depend on each other, run a schedule again for past dates, keep a history of finished runs and show them on a web page. Dovy-Flow has none of these yet. It compares today with a job queue, such as Sidekiq, Celery or Quartz.
+Apache Airflow, the best known tool of this kind, has ready-made operators for hundreds of services. With Dovy-Flow you call a Dovy package, an HTTP API or a Python program.
 
 ## The packages
 
 | Package | What it is |
 |---|---|
-| `dovyflow` | `@Job`, `enqueue`, `Workers` and schedules |
+| `dovyflow` | Flows; and for jobs, `@Job`, `enqueue`, `Workers` and schedules |
+| `dovyflow_web` | The web pages of flows |
+| `dovyflow_studio` | The editor, added to these pages |
 | `dovydb_flow` | Jobs kept in Dovy-DB, in one database or a cluster |
 | `dovycache_flow` | Jobs kept in Dovy-Cache, or in Redis |
 

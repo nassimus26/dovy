@@ -80,6 +80,9 @@
 </ul>
 <p class="side-group">Guides</p>
 <ul>
+<li><a href="flows.html">Flows</a></li>
+<li><a href="web.html">Web pages</a></li>
+<li><a href="studio.html">Make flows in the browser</a></li>
 <li><a href="jobs.html">Jobs</a></li>
 <li><a href="on-dovy-cache.html">Jobs on Dovy-Cache</a></li>
 </ul>
@@ -111,11 +114,18 @@
 <tr><td>Jobs added in a transaction, retried, ended with their handler's writes, never held twice</td><td><code>db/flow/src/jobs_test.dovy</code></td></tr>
 <tr><td>A cluster that loses a node while its jobs run</td><td><code>db/flow/src/cluster_test.dovy</code></td></tr>
 <tr><td>Jobs in Dovy-Cache, on one node, on Redis and on a cluster</td><td><code>cache/flow/src/jobs_test.dovy</code>, <code>cluster_test.dovy</code></td></tr>
+<tr><td>Flows: results, failures, branches, items, limits, late runs, past dates, restart, cancel, history, events, approvals, programs</td><td><code>packages/flow/src/flows_test.dovy</code></td></tr>
+<tr><td>Flows on Dovy-DB and SQLite with several workers</td><td><code>db/flow-check/src/databases_test.dovy</code></td></tr>
+<tr><td>Flows on PostgreSQL, MySQL, SQLite and Dovy-DB while workers and the database are killed at random</td><td><code>db/flow-check/flow_kill.py</code></td></tr>
+<tr><td>The same with the workers on machines of their own, cut off from the network at random, with clocks that differ</td><td><code>db/flow-check/flow_cut.py</code></td></tr>
+<tr><td>Web pages, and who may use them</td><td><code>packages/flow-web/src/pages_test.dovy</code></td></tr>
+<tr><td>The editor: each kind of step, mistakes, rights, what a script can't reach</td><td><code>packages/flow-studio/src/studio_test.dovy</code>, <code>pages_test.dovy</code></td></tr>
+<tr><td>Versions of a flow made in the browser, published while others run</td><td><code>packages/flow/src/made_test.dovy</code>, <code>db/flow-check/flow_kill.py</code></td></tr>
 <tr><td>Schedules and delays</td><td><code>packages/flow/src/jobs_test.dovy</code></td></tr>
 <tr><td>Queues from SQL</td><td><code>db/sql/src/queues_test.dovy</code></td></tr>
 <tr><td>The names of 0.5 beside those of 0.6</td><td><code>db/flow/src/names_test.dovy</code></td></tr>
 </table></div>
-<p>Not built yet: tasks that depend on each other, running a schedule again for past dates, a history of finished runs, and a web page.</p>
+<p>Not built yet: ready-made connections to other services.</p>
 </details>
 <h2 id="licence">Licence</h2>
 <p>This documentation is licensed under <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">CC BY-NC-ND 4.0</a>, like Dovy's specification and documentation.</p>
