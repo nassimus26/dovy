@@ -105,7 +105,7 @@ fun main() {
     let a = cluster.join(ClusterConfig(name = "a")).ok() ?? fail("a")
     let b = cluster.join(ClusterConfig(name = "b", seeds = ["127.0.0.1:${a.node.port}"])).ok() ?? fail("b")
     let arrived = Arrived()
-    b.handle("take", { r ->
+    b.handleInOrder("take", { r ->
         arrived.add(r.payload)
         Ok(Bytes.empty())
     })
