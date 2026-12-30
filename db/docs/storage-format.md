@@ -49,7 +49,9 @@ A database directory holds:
 - The merge streams a block of each table at a time, so it needs little memory.
 - It keeps every version an open snapshot may still read, and drops a deletion only when no older table may hold its key. A flush applies the same rule.
 - `Db.compact()` merges every table.
-- With `Options(backgroundMerges = true)` the merge runs in its own fiber while writes go on. A crash mid-merge leaves the old tables in place. Writes wait only when the tables reach three times `maxTables`.
+- The merge runs in its own fiber while writes go on (`Options(backgroundMerges = false)` runs it inside the flush). A crash in the middle of a merge leaves the old tables in place. Writes wait only when the tables reach three times `maxTables`.
+
+**Flushes.** A full memtable is set aside, and its table is written in a fiber of its own too. New commits go to a new memtable and a new log segment. Reads look in the new memtable, then in the one set aside, then in the tables. The old log segment is removed only once the manifest names the new table, so a crash before that replays both segments. When the table cannot be written, the memtable set aside goes on serving reads, and the flush is tried again.
 
 Leveled compaction is planned.
 

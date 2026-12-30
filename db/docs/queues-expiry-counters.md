@@ -153,7 +153,20 @@ Counters and the size of a queue are where the engine's work shows. A transactio
 
 ![Cache operations a second: Dovy-DB over SQL 10,375 and in the program 66,130, PostgreSQL 190,739, Redis 189,742, Dovy-Cache 166,702](../../site/img/jobs/cache.svg)
 
-PostgreSQL's queue is three times faster than Dovy-DB's, and its cache in an unlogged table 18 times faster than an expiring table over SQL. These runs came before the log got [a fiber of its own](log-sync.md): until then reads waited for each sync. That change [doubled the cache over SQL](../../bench/results/2026-12-24-log-sync-before-after-linux-arm64.md) and made the queue no faster. The next day a `select` by key came down to [one round trip to the engine](statement-cost.md), which [doubled the cache over SQL again](../../bench/results/2026-12-25-statement-cost-before-after-linux-arm64.md), in runs of before and after. Ten thousand jobs or cache operations a second are enough for most services. For a busier cache, use Dovy-Cache, or Dovy-DB inside the program.
+PostgreSQL's queue is three times faster than Dovy-DB's, and its cache in an unlogged table 18 times faster than an expiring table over SQL. These runs came before the log got [a fiber of its own](log-sync.md): until then reads waited for each sync. That change [doubled the cache over SQL](../../bench/results/2026-12-24-log-sync-before-after-linux-arm64.md) and made the queue no faster. The next day a `select` by key came down to [one round trip to the engine](statement-cost.md), which [doubled the cache over SQL again](../../bench/results/2026-12-25-statement-cost-before-after-linux-arm64.md), in runs of before and after.
+
+**Since 0.5.7** both are close to PostgreSQL. On another machine, 2 cores a server, PostgreSQL 17 tuned ([every number](../../bench/results/2026-12-30-dovy-db-0.5.7-vs-postgres-linux-x64.md)):
+
+| | Dovy-DB 0.5.7 | PostgreSQL | Dovy-DB 0.5.6 |
+|---|---|---|---|
+| Jobs taken and ended a second | 16,139 | 17,062 | 10,448 |
+| Jobs added a second | 27,141 | 30,038 | 19,013 |
+| From an added job to its worker, median | 1.3 ms | 1.1 ms | 1.5 ms |
+| Cache operations a second, each write on disk | 51,986 | 49,427 | 14,398 |
+| Cache operations a second, not waiting for the disk | 54,122 | 51,622 | 17,348 |
+| One counter raised by 64 clients, a second | 28,037 | 3,201 | 19,739 |
+
+The same machine does not run both tables: compare the columns, not this table with the figures above.
 
 ## Licence
 
