@@ -860,22 +860,8 @@ unsafe fn release(block: *mut u8, list: *mut cycles::Blocks) {
         // The only reference of any kind, to a block with nothing to
         // close or release inside, such as a string: no other thread can
         // reach it, so it is freed with no change to its count.
-        if !left_to_exit() {
-            if record::on() {
-                record::forget(block);
-            }
-            if COUNT_LIVE.load(Ordering::Relaxed) {
-                LIVE.fetch_sub(1, Ordering::Relaxed);
-                if leaks::listing() {
-                    leaks::remove(block);
-                }
-                // SAFETY: no reference to the block is left.
-                return unsafe { free_later(block) };
-            }
-            // SAFETY: no reference to the block is left.
-            unsafe { pool::dealloc(block) };
-        }
-        return;
+        // SAFETY: no reference to the block is left.
+        return unsafe { free_alone(block) };
     }
     let last = if in_order(c, info) {
         record::step(record::GIVE_UP, block, || give_up(h, load(h)))
@@ -1083,8 +1069,60 @@ pub unsafe extern "C" fn dovy_rt_retain_str(bytes: *const u8) {
 /// gives up.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dovy_rt_release_str(bytes: *const u8) {
+    let block = str_block(bytes);
+    if block.is_null() {
+        return;
+    }
     // SAFETY: guaranteed by the caller.
-    unsafe { dovy_rt_release(str_block(bytes)) }
+    unsafe {
+        let h = block.cast::<Header>();
+        let c = load(h);
+        if c & (IMMORTAL | STRONG | WEAK) == 1 {
+            // The only reference: no other thread can reach the block.
+            free_alone(block);
+        } else if c & IMMORTAL == 0 && (!atomic(c) || give_up(h, c)) {
+            // Not a count of a string, or the last of several.
+            if atomic(c) { let_go(block) } else { release_rest(block) }
+        }
+    }
+}
+
+/// Free a block with nothing inside whose last strong reference turned into
+/// a weak one ([`give_up`]).
+///
+/// # Safety
+/// As for [`weak_release`].
+#[inline(never)]
+unsafe fn let_go(block: *mut u8) {
+    if !left_to_exit() {
+        // SAFETY: guaranteed by the caller.
+        unsafe { weak_release(block) }
+    }
+}
+
+/// Free a block with nothing inside, with no change to its count.
+///
+/// # Safety
+/// `block` is live, has nothing to close or release inside, and the
+/// caller's is its only reference of any kind.
+#[inline(never)]
+unsafe fn free_alone(block: *mut u8) {
+    if left_to_exit() {
+        return;
+    }
+    if record::on() {
+        record::forget(block);
+    }
+    if COUNT_LIVE.load(Ordering::Relaxed) {
+        LIVE.fetch_sub(1, Ordering::Relaxed);
+        if leaks::listing() {
+            leaks::remove(block);
+        }
+        // SAFETY: no reference to the block is left.
+        return unsafe { free_later(block) };
+    }
+    // SAFETY: no reference to the block is left.
+    unsafe { pool::dealloc(block) };
 }
 
 /// A trait value: the data's address and the method table, whose second
@@ -1473,6 +1511,31 @@ impl Str {
         fill(&mut word[1..=len]);
         Str { ptr: usize::from_ne_bytes(word) as *const u8, len }
     }
+
+    /// Bytes `start..start + len` of `from` as a new string.
+    #[inline(always)]
+    fn piece(from: &[u8], start: usize, len: usize) -> Str {
+        debug_assert!(start + len <= from.len());
+        // SAFETY: the bytes read are within `from`, for a piece of a few
+        // bytes with eight of them after its start too: these are read at
+        // once, and what is not the piece's is cleared.
+        unsafe {
+            let at = from.as_ptr().add(start);
+            #[cfg(all(target_pointer_width = "64", target_endian = "little"))]
+            if len.wrapping_sub(1) < INLINE && from.len() - start >= 8 {
+                let word = at.cast::<u64>().read_unaligned() << (8 * (INLINE - len)) >> (8 * (INLINE - len)) << 8;
+                return Str { ptr: (word | 1) as usize as *const u8, len };
+            }
+            new_str(len, |buf| copy_short(buf.as_mut_ptr(), at, len))
+        }
+    }
+
+    /// The word of an inline string: its bytes, those not used zero, and
+    /// the 1 that marks it, which is ASCII and no letter.
+    #[inline(always)]
+    fn word(&self) -> u64 {
+        self.ptr as usize as u64
+    }
 }
 
 /// Exit status of a program that fails.
@@ -1667,18 +1730,17 @@ unsafe fn concat_grow<const N: usize>(out: *mut Str, a: *const Str, more: &[&[u8
             if alone && 16 + len <= pool::room(block) {
                 let mut at = 16 + text.len();
                 for m in more {
-                    core::ptr::copy_nonoverlapping(m.as_ptr(), block.add(at), m.len());
+                    copy_short(block.add(at), m.as_ptr(), m.len());
                     at += m.len();
                 }
                 dovy_rt_retain_str((*a).ptr);
-                out.write(Str { ptr: (*a).ptr, len });
+                put(out, Str { ptr: (*a).ptr, len });
                 return;
             }
         }
     }
     if len == 0 {
-        // SAFETY: guaranteed by the caller.
-        unsafe { out.write(Str { ptr: core::ptr::null(), len: 0 }) };
+        put(out, Str { ptr: core::ptr::null(), len: 0 });
         return;
     }
     if len <= INLINE {
@@ -1709,7 +1771,7 @@ unsafe fn concat_grow<const N: usize>(out: *mut Str, a: *const Str, more: &[&[u8
             core::ptr::copy_nonoverlapping(m.as_ptr(), p.add(at), m.len());
             at += m.len();
         }
-        out.write(Str { ptr: p, len });
+        put(out, Str { ptr: p, len });
     }
 }
 
@@ -1869,36 +1931,65 @@ fn format(out: StrOut, value: &dyn core::fmt::Display) {
     put(out, s);
 }
 
-/// The decimal digits of `v` at the end of `buf`, with `-` before them
-/// when `negative`; returns where the text starts. Two digits at a time
-/// from a table: a number is formatted in a few dozen instructions, where
-/// the general formatter takes several hundred.
-fn decimal(mut v: u64, negative: bool, buf: &mut [u8; 21]) -> usize {
+/// How many digits `v` has.
+#[inline(always)]
+fn digits(v: u64) -> usize {
+    const TENS: [u64; 20] = {
+        let mut t = [1u64; 20];
+        let mut i = 1;
+        while i < 20 {
+            t[i] = t[i - 1] * 10;
+            i += 1;
+        }
+        t[0] = 0;
+        t
+    };
+    // The bits times log10(2), rounded down: right, or one too few.
+    let least = ((64 - (v | 1).leading_zeros()) * 1233 >> 12) as usize;
+    // 64 bits give 19: within the table.
+    least + usize::from(v >= TENS[least.min(19)])
+}
+
+/// Write `v`, of `n` digits by [`digits`], at `to`, two digits at a time
+/// from the last.
+///
+/// # Safety
+/// `to` must point to `n` writable bytes.
+#[inline(always)]
+unsafe fn write_digits(to: *mut u8, mut v: u64, n: usize) {
     const PAIRS: &[u8; 200] = b"0001020304050607080910111213141516171819\
 2021222324252627282930313233343536373839\
 4041424344454647484950515253545556575859\
 6061626364656667686970717273747576777879\
 8081828384858687888990919293949596979899";
-    let mut at = buf.len();
-    while v >= 100 {
-        let pair = (v % 100) as usize * 2;
-        v /= 100;
-        at -= 2;
-        buf[at..at + 2].copy_from_slice(&PAIRS[pair..pair + 2]);
+    let mut at = n;
+    // SAFETY: a pair is below 100, so within the table; each step takes two
+    // of the `n` digits, the last one or two.
+    unsafe {
+        while v >= 100 {
+            let pair = (v % 100) as usize * 2;
+            v /= 100;
+            at -= 2;
+            to.add(at).cast::<[u8; 2]>().write(PAIRS.as_ptr().add(pair).cast::<[u8; 2]>().read());
+        }
+        if v >= 10 {
+            to.cast::<[u8; 2]>().write(PAIRS.as_ptr().add(v as usize * 2).cast::<[u8; 2]>().read());
+        } else {
+            to.write(b'0' + v as u8);
+        }
     }
-    if v >= 10 {
-        let pair = v as usize * 2;
-        at -= 2;
-        buf[at..at + 2].copy_from_slice(&PAIRS[pair..pair + 2]);
-    } else {
-        at -= 1;
-        buf[at] = b'0' + v as u8;
-    }
-    if negative {
-        at -= 1;
-        buf[at] = b'-';
-    }
-    at
+}
+
+/// The text of a whole number.
+#[inline(always)]
+fn whole(v: u64, negative: bool) -> Str {
+    let n = digits(v);
+    let sign = usize::from(negative);
+    new_str(sign + n, |text| {
+        text[0] = b'-';
+        // SAFETY: the text holds the sign and the digits.
+        unsafe { write_digits(text.as_mut_ptr().add(sign), v, n) }
+    })
 }
 
 /// Give compiled code the string it asked for.
@@ -1923,16 +2014,12 @@ fn put(out: *mut Str, s: Str) {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_fmt_i64(out: *mut Str, v: i64) {
-    let mut buf = [0u8; 21];
-    let at = decimal(v.unsigned_abs(), v < 0, &mut buf);
-    put(out, new_str(buf.len() - at, |text| text.copy_from_slice(&buf[at..])));
+    put(out, whole(v.unsigned_abs(), v < 0));
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_fmt_u64(out: *mut Str, v: u64) {
-    let mut buf = [0u8; 21];
-    let at = decimal(v, false, &mut buf);
-    put(out, new_str(buf.len() - at, |text| text.copy_from_slice(&buf[at..])));
+    put(out, whole(v, false));
 }
 
 /// The text of `v` in `room`, 40 bytes of the caller's: a header that is
@@ -1959,15 +2046,16 @@ pub unsafe extern "C" fn dovy_rt_fmt_u64_in(out: *mut Str, v: u64, room: *mut u8
 /// # Safety
 /// As for `dovy_rt_fmt_i64_in`.
 unsafe fn decimal_in(out: *mut Str, v: u64, negative: bool, room: *mut u8) {
-    let mut buf = [0u8; 21];
-    let at = decimal(v, negative, &mut buf);
-    let len = buf.len() - at;
+    let n = digits(v);
+    let sign = usize::from(negative);
     // SAFETY: `room` holds a header and 24 bytes more; a number's text is
     // at most 20 digits and a sign.
     unsafe {
         room.cast::<Header>().write(Header { count: IMMORTAL, info: core::ptr::null() });
-        core::ptr::copy_nonoverlapping(buf.as_ptr().add(at), room.add(16), len);
-        out.write(Str { ptr: room.add(16), len });
+        let text = room.add(16);
+        text.write(b'-');
+        write_digits(text.add(sign), v, n);
+        put(out, Str { ptr: text, len: sign + n });
     }
 }
 
@@ -2597,10 +2685,7 @@ pub unsafe extern "C" fn dovy_rt_str_slice(out: *mut Str, s: *const Str, start: 
         }
         return;
     }
-    // SAFETY: the buffer is as long as the part.
-    let s = new_str(part.len(), |buf| unsafe { copy_short(buf.as_mut_ptr(), part.as_ptr(), part.len()) });
-    // SAFETY: guaranteed by the caller.
-    put(out, s);
+    put(out, Str::piece(bytes, start as usize, part.len()));
 }
 
 /// The top bit of each byte of `w` that equals the byte `pattern` repeats,
@@ -2613,9 +2698,10 @@ fn equal_bytes(w: u64, pattern: u64) -> u64 {
 }
 
 /// Where the pieces of `hay` between each `needle`, which is not empty,
-/// start and end, given to `piece` in order: what `split` returns.
+/// start and end, given to `piece` in order until it says no: what `split`
+/// returns.
 #[inline(always)]
-fn each_piece(hay: &[u8], needle: &[u8], mut piece: impl FnMut(usize, usize)) {
+fn each_piece(hay: &[u8], needle: &[u8], mut piece: impl FnMut(usize, usize) -> bool) {
     let n = hay.len();
     let mut done = 0;
     if needle.len() == 1 {
@@ -2629,7 +2715,9 @@ fn each_piece(hay: &[u8], needle: &[u8], mut piece: impl FnMut(usize, usize)) {
             let mut found = equal_bytes(w, pattern);
             while found != 0 {
                 let at = i + found.trailing_zeros() as usize / 8;
-                piece(done, at);
+                if !piece(done, at) {
+                    return;
+                }
                 done = at + 1;
                 found &= found - 1;
             }
@@ -2658,7 +2746,9 @@ fn each_piece(hay: &[u8], needle: &[u8], mut piece: impl FnMut(usize, usize)) {
             let mut found = equal_bytes(w, pattern) & ((1u64 << (left * 8)) - 1);
             while found != 0 {
                 let at = i + found.trailing_zeros() as usize / 8;
-                piece(done, at);
+                if !piece(done, at) {
+                    return;
+                }
                 done = at + 1;
                 found &= found - 1;
             }
@@ -2670,7 +2760,9 @@ fn each_piece(hay: &[u8], needle: &[u8], mut piece: impl FnMut(usize, usize)) {
             if at < 0 {
                 break;
             }
-            piece(done, at as usize);
+            if !piece(done, at as usize) {
+                return;
+            }
             from = at as usize + needle.len();
             done = from;
         }
@@ -2707,21 +2799,35 @@ pub unsafe extern "C" fn dovy_rt_str_has_at(s: *const Str, part: *const Str, at:
 pub unsafe extern "C" fn dovy_rt_str_cuts(s: *const Str, needle: *const Str) -> i64 {
     // SAFETY: guaranteed by the caller.
     let (hay, needle) = unsafe { ((*s).bytes(), (*needle).bytes()) };
-    let mut n = -1;
-    each_piece(hay, needle, |_, _| n += 1);
-    n
+    cuts(hay, needle) as i64
+}
+
+/// How many times `hay` holds `needle`, which is not empty.
+#[inline]
+fn cuts(hay: &[u8], needle: &[u8]) -> usize {
+    if let [byte] = *needle {
+        return hay.iter().filter(|b| **b == byte).count();
+    }
+    let mut pieces = 0;
+    each_piece(hay, needle, |_, _| {
+        pieces += 1;
+        true
+    });
+    pieces - 1
 }
 
 /// Add the pieces of `s` between each `needle` to the list block `block`,
-/// as far as it has room (`String.split`, 17.4).
+/// which holds the first ones already or none, as far as it has room; how
+/// many pieces there are (`String.split`, 17.4). The ones it holds are not
+/// looked for again, so a text of few pieces is gone through once.
 ///
 /// # Safety
 /// `block` must be null or a list block of strings that nothing else
 /// uses; the other two must point to valid strings.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn dovy_rt_split_into(block: *mut u8, s: *const Str, needle: *const Str) {
+pub unsafe extern "C" fn dovy_rt_split_into(block: *mut u8, s: *const Str, needle: *const Str) -> i64 {
     if block.is_null() {
-        return;
+        return 0;
     }
     // SAFETY: guaranteed by the caller: a count at 16, the room at 24,
     // then the strings, of which those below the count are in use. Each
@@ -2731,16 +2837,28 @@ pub unsafe extern "C" fn dovy_rt_split_into(block: *mut u8, s: *const Str, needl
         let mut n = *(block.add(16) as *const i64) as usize;
         let room = *(block.add(24) as *const i64) as usize;
         let items = block.add(32) as *mut Str;
-        let from = hay.as_ptr();
-        each_piece(hay, needle, |start, end| {
-            if n < room {
-                let len = end - start;
-                let piece = new_str(len, |buf| copy_short(buf.as_mut_ptr(), from.add(start), len));
-                items.add(n).write(piece);
-                n += 1;
+        // Where the next piece starts: each one before it and what parts
+        // them.
+        let mut done = 0;
+        for i in 0..n {
+            done += (*items.add(i)).len + needle.len();
+        }
+        let Some(rest) = hay.get(done..) else {
+            return n as i64;
+        };
+        let mut left = None;
+        each_piece(rest, needle, |start, end| {
+            if n == room {
+                left = Some(start);
+                return false;
             }
+            put(items.add(n), Str::piece(rest, start, end - start));
+            n += 1;
+            true
         });
         *(block.add(16) as *mut i64) = n as i64;
+        let more = left.map_or(0, |start| cuts(&rest[start..], needle) + 1);
+        (n + more) as i64
     }
 }
 
@@ -2771,15 +2889,21 @@ pub unsafe extern "C" fn dovy_rt_str_find(s: *const Str, needle: *const Str, fro
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dovy_rt_str_ascii_state(s: *const Str, which: i64) -> i64 {
     // SAFETY: guaranteed by the caller.
-    let bytes = unsafe { (*s).bytes() };
+    let s = unsafe { &*s };
     // One pass, eight bytes at a time: every byte's top bit, and whether
     // a letter of the case to change is among them.
     let first = if which == 0 { b'a' } else { b'A' };
     let (mut all, mut changes) = (0u64, 0u64);
-    each_word(bytes, |_, w| {
+    let mut see = |_, w| {
         all |= w;
         changes |= letters(w, first);
-    });
+    };
+    if s.inline() {
+        see(0, s.word());
+    } else {
+        // SAFETY: guaranteed by the caller.
+        each_word(unsafe { s.bytes() }, see);
+    }
     if all & TOPS != 0 {
         0
     } else if changes != 0 {
@@ -2841,10 +2965,17 @@ fn each_word(bytes: &[u8], mut f: impl FnMut(usize, u64)) {
 /// `s` must point to a valid string and `out` to writable memory.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dovy_rt_str_ascii_case(out: *mut Str, s: *const Str, which: i64) {
+    let first = if which == 0 { b'a' } else { b'A' };
     // SAFETY: guaranteed by the caller.
-    let bytes = unsafe { (*s).bytes() };
+    let s = unsafe { &*s };
+    if s.inline() {
+        let w = s.word();
+        put(out, Str { ptr: (w ^ (letters(w, first) >> 2)) as usize as *const u8, len: s.len });
+        return;
+    }
+    // SAFETY: guaranteed by the caller.
+    let bytes = unsafe { s.bytes() };
     let s = new_str(bytes.len(), |buf| {
-        let first = if which == 0 { b'a' } else { b'A' };
         let n = buf.len();
         let to = buf.as_mut_ptr();
         each_word(bytes, |at, w| {
@@ -3005,12 +3136,14 @@ pub unsafe extern "C" fn dovy_rt_quote_bytes(to: *mut u8, from: *const u8, count
 /// `to` must point to 20 writable bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dovy_rt_int_bytes(to: *mut u8, v: i64) -> i64 {
-    let mut buf = [0u8; 21];
-    let at = decimal(v.unsigned_abs(), v < 0, &mut buf);
-    let len = buf.len() - at;
+    let (size, sign) = (v.unsigned_abs(), usize::from(v < 0));
+    let n = digits(size);
     // SAFETY: guaranteed by the caller: 19 digits and a sign at most.
-    unsafe { copy_short(to, buf.as_ptr().add(at), len) };
-    len as i64
+    unsafe {
+        to.write(b'-');
+        write_digits(to.add(sign), size, n);
+    }
+    (sign + n) as i64
 }
 
 /// Turn `count` bytes round by `by`: the last ones go to the start, or the

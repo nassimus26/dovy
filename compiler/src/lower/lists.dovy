@@ -1532,7 +1532,9 @@ extend FnLower {
             push(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.OrderStrs)), [current, Operand.Copy(params[0])]))
         } else if name == "__splitInto" {
             reserve(slot, lt, 0)
-            push(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.SplitInto)), [current, Operand.Addr(params[0]), Operand.Addr(params[1])]))
+            let out = temp(MTy.I64)
+            push(Stmt.Call(out, Callee.Runtime(runtimeSymbol(RuntimeFn.SplitInto)), [current, Operand.Addr(params[0]), Operand.Addr(params[1])]))
+            result = Val.Op(Operand.Copy(out))
         } else if name == "__appendString" or name == "__appendStringPart" {
             // The string's bytes, with one reservation and one copy; with
             // `Part`, the bytes `from..<until` alone, which the caller

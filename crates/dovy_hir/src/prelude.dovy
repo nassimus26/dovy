@@ -236,10 +236,10 @@ pub value List<T>() : Growable<T>, Buildable<T> {
     /// each two (`join`).
     pub fun __joinStrings(separator: String): String = intrinsic()
 
-    /// For a list of `String` with room for them: the pieces of `text`
-    /// between each `separator`, which is not empty, added at the end
-    /// (`split`, 17.4).
-    pub mut fun __splitInto(text: String, separator: String): Unit = intrinsic()
+    /// For a list of `String` that holds the first pieces of `text` between
+    /// each `separator`, which is not empty, or none: the next ones added
+    /// as far as there is room. How many pieces there are (`split`, 17.4).
+    pub mut fun __splitInto(text: String, separator: String): Int = intrinsic()
 
     /// Adds at the end, in amortized constant time.
     pub mut fun add(element: T): Unit = intrinsic()
@@ -9214,8 +9214,6 @@ fun __caseChanges(one: String, long: String, c: Int): Bool =
 // The text with each character's full case mapping (`which`: 0 upper,
 // 1 lower, 2 folded); no copy when nothing changes.
 fun __mapCase(s: String, which: Int): String {
-    let one = if which == 0 { __ucdUpper() } else if which == 1 { __ucdLower() } else { __ucdFold() }
-    let long = if which == 0 { __ucdUpperLong() } else if which == 1 { __ucdLowerLong() } else { __ucdFoldLong() }
     // Text that is all ASCII, the usual case, needs no table and no
     // builder: one pass to see, one to write.
     let ascii = s.__asciiState(which)
@@ -9225,6 +9223,8 @@ fun __mapCase(s: String, which: Int): String {
     if ascii == 1 {
         return s.__asciiCased(which)
     }
+    let one = if which == 0 { __ucdUpper() } else if which == 1 { __ucdLower() } else { __ucdFold() }
+    let long = if which == 0 { __ucdUpperLong() } else if which == 1 { __ucdLowerLong() } else { __ucdFoldLong() }
     // An ASCII byte among others: only its letters change, by 32.
     let first = if which == 0 { 0x61 } else { 0x41 }
     let shift = if which == 0 { -32 } else { 32 }
@@ -10452,11 +10452,16 @@ extend String {
     /// `["a", "", "b"]`.
     pub fun split(separator: String): List<String> {
         require(separator.byteCount > 0, "split needs a separator that is not empty")
-        // The pieces are counted first, so the list is made once, and
-        // each piece is put in it as it is made.
+        // The list is made once: its pieces are counted first, which is
+        // quick beside making them, but for a short text, which is only
+        // gone through again when it has more than a few.
         var out = List<String>()
-        out.reserve(__count(separator) + 1)
-        out.__splitInto(self, separator)
+        out.reserve(if byteCount < 32 { 4 } else { __count(separator) + 1 })
+        let pieces = out.__splitInto(self, separator)
+        if pieces > out.count {
+            out.reserve(pieces - out.count)
+            _ = out.__splitInto(self, separator)
+        }
         return out
     }
 

@@ -1635,7 +1635,7 @@ impl RuntimeFn {
             RuntimeFn::StrCuts => (&[Ptr, Ptr], Some(I64)),
             RuntimeFn::StrHasAt => (&[Ptr, Ptr, I64], Some(I64)),
             RuntimeFn::StrJoin => (&[Ptr, Ptr, Ptr], None),
-            RuntimeFn::SplitInto => (&[Ptr, Ptr, Ptr], None),
+            RuntimeFn::SplitInto => (&[Ptr, Ptr, Ptr], Some(I64)),
             RuntimeFn::Rehash => (&[Ptr, Ptr], None),
             RuntimeFn::CopyBytes => (&[Ptr, Ptr, I64], None),
             RuntimeFn::TurnBytes => (&[Ptr, I64, I64], None),

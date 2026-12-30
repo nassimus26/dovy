@@ -1775,19 +1775,20 @@ impl<'p> Machine<'p> {
             R::SplitInto => {
                 let block = arg(0)?;
                 let (hay, needle) = (self.str_bytes(arg(1)?)?, self.str_bytes(arg(2)?)?);
+                let mut found = 0;
                 if block != 0 {
                     let mut n = self.load(block + 16, MTy::I64)?;
                     let room = self.load(block + 24, MTy::I64)?;
                     for (a, b) in pieces(&hay, &needle) {
-                        if n >= room {
-                            return fault("split into a list without room".to_string());
+                        if found == n && n < room {
+                            self.new_str(block + 32 + 16 * n, &hay[a..b])?;
+                            n += 1;
                         }
-                        self.new_str(block + 32 + 16 * n, &hay[a..b])?;
-                        n += 1;
+                        found += 1;
                     }
                     self.store(block + 16, MTy::I64, n)?;
                 }
-                None
+                Some(found)
             }
             R::OrderStrs => {
                 let (order, keys) = (arg(0)?, arg(1)?);

@@ -621,19 +621,22 @@ pub extern "C" fn dovy_rt_str_cuts(s: W, needle: W) -> i64 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn dovy_rt_split_into(block: W, s: W, needle: W) {
+pub extern "C" fn dovy_rt_split_into(block: W, s: W, needle: W) -> i64 {
     if block == 0 {
-        return;
+        return 0;
     }
     let list = list(block);
     let hay = Str::at(s).bytes();
+    let mut pieces = 0;
     text::each_piece(hay, Str::at(needle).bytes(), |start, end| {
-        if list.len < list.cap {
+        if list.len == pieces && list.len < list.cap {
             let at = block + LIST_HEAD as W + list.len * 16;
             dovy_rt_str_from_bytes(at, hay.as_ptr() as usize as W + start as W, (end - start) as i64);
             list.len += 1;
         }
+        pieces += 1;
     });
+    pieces as i64
 }
 
 #[unsafe(no_mangle)]
