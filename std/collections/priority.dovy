@@ -1,11 +1,11 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-/// `PriorityQueue<T>` (chapter 28.3): a binary heap. `top` reads the first
-/// element in constant time; `push` and `pop` cost O(log n). The first
-/// element is the smallest by the element type's `Ord`, or by `order`
-/// when one is given: `PriorityQueue<Job>(order = { a, b -> b.priority -
-/// a.priority })` puts the highest priority first.
+/// `PriorityQueue<T>` (chapter 28.3): a heap, four children to a node.
+/// `top` reads the first element in constant time; `push` and `pop` cost
+/// O(log n). The first element is the smallest by the element type's `Ord`,
+/// or by `order` when one is given: `PriorityQueue<Job>(order = { a, b ->
+/// b.priority - a.priority })` puts the highest priority first.
 pub value PriorityQueue<T>(
     order: ((T, T) -> Int)? = null,
     heap: List<T> = [],
@@ -49,7 +49,7 @@ pub value PriorityQueue<T>(
         let before = order ?? return raise(element)
         var i = heap.count
         while i > 0 {
-            let parent = (i - 1) / 2
+            let parent = (i - 1) / 4
             if before(element, heap[parent]) >= 0 {
                 break
             }
@@ -68,7 +68,7 @@ pub value PriorityQueue<T>(
         heap.add(element)
         var i = heap.count - 1
         while i > 0 {
-            let parent = (i - 1) / 2
+            let parent = (i - 1) / 4
             if __compare(element, heap[parent]) >= 0 {
                 break
             }
@@ -82,7 +82,7 @@ pub value PriorityQueue<T>(
     fun riseOf(element: T): Int {
         var i = heap.count
         while i > 0 {
-            let parent = (i - 1) / 2
+            let parent = (i - 1) / 4
             if __compare(element, heap[parent]) >= 0 {
                 break
             }
@@ -97,7 +97,7 @@ pub value PriorityQueue<T>(
         heap.add(element)
         var at = heap.count - 1
         while at > place {
-            let parent = (at - 1) / 2
+            let parent = (at - 1) / 4
             heap[at] = heap[parent]
             at = parent
         }
@@ -164,24 +164,31 @@ pub value PriorityQueue<T>(
 
     // Puts `item` in the place of the element at `start` among the first `n`,
     // and moves it down to where it belongs, the way Floyd showed: the
-    // smaller child steps up all the way to a leaf, one comparison a level,
-    // and the item then climbs back to its place, a step or two, since the
-    // one that sinks is usually the last, among the largest. The place is
+    // smallest child steps up all the way to a leaf, and the item then climbs
+    // back to its place, a step or two, since the one that sinks is usually
+    // the last, among the largest. With four children a node the way down
+    // takes half the steps of one with two, for half as many comparisons
+    // again: in a large queue it is the steps that wait for memory. The place is
     // found first, and the elements move then: a comparison that stops
     // leaves the queue as it was.
     mut fun settle(start: Int, n: Int, item: T) {
         let before = order ?? return sink(start, n, item)
         var i = start
-        var l = 2 * i + 1
-        while l + 1 < n {
-            i = if before(heap[l + 1], heap[l]) < 0 { l + 1 } else { l }
-            l = 2 * i + 1
+        var l = 4 * i + 1
+        while l + 3 < n {
+            let a = if before(heap[l + 1], heap[l]) < 0 { l + 1 } else { l }
+            let b = if before(heap[l + 3], heap[l + 2]) < 0 { l + 3 } else { l + 2 }
+            i = if before(heap[b], heap[a]) < 0 { b } else { a }
+            l = 4 * i + 1
         }
         if l < n {
             i = l
+            for c in (l + 1)..<n {
+                i = if before(heap[c], heap[i]) < 0 { c } else { i }
+            }
         }
         while i > start and before(item, heap[i]) < 0 {
-            i = (i - 1) / 2
+            i = (i - 1) / 4
         }
         sinkTo(start, i, item)
     }
@@ -195,7 +202,7 @@ pub value PriorityQueue<T>(
             let there = heap[i]
             heap[i] = carried
             carried = there
-            i = (i - 1) / 2
+            i = (i - 1) / 4
         }
         heap[start] = carried
     }
@@ -207,17 +214,25 @@ pub value PriorityQueue<T>(
             return
         }
         var i = start
-        while true {
-            let l = 2 * i + 1
-            if l >= n {
-                break
+        var l = 4 * i + 1
+        while l + 3 < n {
+            let a = if __compare(heap[l + 1], heap[l]) < 0 { l + 1 } else { l }
+            let b = if __compare(heap[l + 3], heap[l + 2]) < 0 { l + 3 } else { l + 2 }
+            let m = if __compare(heap[b], heap[a]) < 0 { b } else { a }
+            heap[i] = heap[m]
+            i = m
+            l = 4 * i + 1
+        }
+        if l < n {
+            var m = l
+            for c in (l + 1)..<n {
+                m = if __compare(heap[c], heap[m]) < 0 { c } else { m }
             }
-            let m = if l + 1 < n and __compare(heap[l + 1], heap[l]) < 0 { l + 1 } else { l }
             heap[i] = heap[m]
             i = m
         }
         while i > start {
-            let parent = (i - 1) / 2
+            let parent = (i - 1) / 4
             if __compare(item, heap[parent]) >= 0 {
                 break
             }
@@ -230,22 +245,28 @@ pub value PriorityQueue<T>(
     // Where `settle` puts `item` under the elements' own order.
     fun placeOf(start: Int, n: Int, item: T): Int {
         var i = start
-        var l = 2 * i + 1
-        while l + 1 < n {
-            i = if __compare(heap[l + 1], heap[l]) < 0 { l + 1 } else { l }
-            l = 2 * i + 1
+        var l = 4 * i + 1
+        while l + 3 < n {
+            let a = if __compare(heap[l + 1], heap[l]) < 0 { l + 1 } else { l }
+            let b = if __compare(heap[l + 3], heap[l + 2]) < 0 { l + 3 } else { l + 2 }
+            i = if __compare(heap[b], heap[a]) < 0 { b } else { a }
+            l = 4 * i + 1
         }
         if l < n {
             i = l
+            for c in (l + 1)..<n {
+                i = if __compare(heap[c], heap[i]) < 0 { c } else { i }
+            }
         }
         while i > start and __compare(item, heap[i]) < 0 {
-            i = (i - 1) / 2
+            i = (i - 1) / 4
         }
         return i
     }
 
     internal mut fun heapify() {
-        var i = heap.count / 2 - 1
+        // From the last element with one below it.
+        var i = (heap.count + 2) / 4 - 1
         while i >= 0 {
             settle(i, heap.count, heap[i])
             i -= 1

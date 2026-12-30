@@ -70,7 +70,7 @@ Costs are worst case unless marked amortized (am.) or average (avg.). *n* is the
 | `Map<K, V>` | Dense entry array plus an open-addressing index | O(1) avg. | O(1) avg.; removal leaves a hole that compaction reclaims, O(1) am. | Insertion |
 | `Set<T>` | As `Map` without values | O(1) avg. | O(1) avg. | Insertion |
 | `SortedMap<K, V>`, `SortedSet<T>` | B-tree | O(log n) | O(log n) | Key order; range queries in O(log n + k) |
-| `PriorityQueue<T>` | Binary heap, ordered by `Ord` or by a key | Top O(1) | Push and pop O(log n) | Unspecified |
+| `PriorityQueue<T>` | Heap with four children a node, ordered by `Ord` or by a key | Top O(1) | Push and pop O(log n) | Unspecified |
 | `MultiMap<K, V>` | `Map<K, List<V>>` with the empty lists removed automatically | O(1) avg. | O(1) avg. | Insertion |
 | `BitSet` | Packed 64-bit words; set operations with SIMD | O(1) | O(1) | Ascending |
 | `LinkedList<T>` | Doubly linked, nodes in slots of the value | O(1) through a `Link`; no index | O(1) at either end and through a `Link`, moves to either end included | Link order |

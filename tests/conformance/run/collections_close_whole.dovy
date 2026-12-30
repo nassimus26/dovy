@@ -596,7 +596,7 @@ class PriorityQueueBox(w: World) : Box {
         let es = c.toList()
         if es.count != c.count { return "count ${c.count} but ${es.count} elements" }
         for k in es { if k.closed { return "holds a closed object" } }
-        for i in 1..<es.count { if es[(i - 1) / 2].n % 17 > es[i].n % 17 { return "out of order" } }
+        for i in 1..<es.count { if es[(i - 1) / 4].n % 17 > es[i].n % 17 { return "out of order" } }
         return "ok"
     }
     pub fun drop() { c = PriorityQueue<It>(order = { a, b -> a.n % 17 - b.n % 17 }) }
