@@ -290,3 +290,35 @@ test "a span of keys is read right with gaps, deleted rows and rows on disk" {
     compare("after it")
     db.close()
 }
+
+test "spans of keys reach the greatest number there is" {
+    let db = open("forms-far")
+    let s = Session(db)
+    let plain = Session(db)
+    ok(s, "create table t (id bigint primary key, n bigint unique, w bigint)")
+    ok(s, "create index t_w on t (w)")
+    let far = "9223372036854775807"
+    ok(s, "insert into t values (0, 0, 1), ($far, $far, 1), (9223372036854775806, 5, 1), (4611686018427387904, 6, 1), (-9223372036854775807, 7, 1)")
+    for text in [
+        "select id, w from t where id >= 9223372036854775806",
+        "select id, w from t where id >= 9223372036854775806 order by id limit 2",
+        "select id, w from t where id >= 9223372036854775807 order by id limit 2",
+        "select id, w from t where id > 5 order by id limit 3",
+        "select id, w from t where id >= 0 order by id limit 9",
+        "select id, w from t where id >= 0",
+        "select id, w from t where id between 0 and $far",
+        "select id, w from t where id <= $far order by id desc limit 2",
+        "select id, w from t order by id desc limit 2",
+        "select id, w from t order by id desc limit 5",
+        "select id, w from t where n >= 0",
+        "select id, w from t where n between 0 and $far order by n limit 4",
+        "select id, n from t where w = 1",
+        "select count(*) from t where w = 1",
+    ] {
+        for _ in 0..<5 {
+            let answer = s.runForm(text) ?? continue
+            assert told(answer) == told(ran(plain, text)), text
+        }
+    }
+    db.close()
+}

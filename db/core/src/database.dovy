@@ -1149,7 +1149,7 @@ fun valuesOf(t: Txn, reader: Txn, call: Call, quick: Bool): Answer {
             _ = ids.add(ends.first.0, ends.first.1)
             _ = ids.add(ends.last.0, ends.last.1)
             let (from, to) = (ids.ids[0], ids.ids[1])
-            if from >= 0 and to - from + 1 == ends.count {
+            if from >= 0 and to >= from and to - from == ends.count - 1 {
                 let along = t.rowsAlong(base, from, to)
                 if along != null {
                     return Answer(value = reached, rows = along, number = 1)
@@ -1253,7 +1253,11 @@ fun keepRun(t: Txn, reader: Txn, low: Bytes, high: Bytes, a: Answer, back: Bool)
         first = value.readI64(n, bigEndian = true)
     } else if not back and value != high {
         // It ends before this key, or right after it.
-        last = value.readI64(n, bigEndian = true) + value.count - low.count
+        let at = value.readI64(n, bigEndian = true)
+        if at == ENDLESS {
+            return
+        }
+        last = at + value.count - low.count
     }
     if last == ENDLESS or last - first > 2 * RUN_ROWS {
         return
@@ -1301,7 +1305,7 @@ fun rowsIn(t: Txn, low: Bytes, high: Bytes, point: Int, back: Bool): Answer {
     if ends != null and ends.count > 1 and n > 0 and ends.first.0.count == low.count {
         let from = ends.first.0.readI64(n, bigEndian = true)
         let to = ends.last.0.readI64(n, bigEndian = true)
-        if from >= 0 and to >= from and to - from + 1 == ends.count {
+        if from >= 0 and to >= from and to - from == ends.count - 1 {
             let along = t.rowsAlong(low.slice(0, n), from, to)
             if along != null {
                 return Answer(value = reached, rows = along)
