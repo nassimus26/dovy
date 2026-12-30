@@ -105,7 +105,7 @@ An `Err`, or a failure such as an index out of range, runs the step again after 
 
 `Err(Abandon("no such file"))` is not tried again. The steps that wait for a failed one are `blocked`, and the run is `failed`.
 
-When its process dies, another [on any machine](service.md) takes the step after `lease`, 30 seconds unless you say otherwise. A machine cut off from the database is treated the same way: it may still work on a step that another has taken, but its result is no longer accepted. Machines need not have the same time, since the clock of the database counts.
+When its process dies, another [on any machine](service.md) takes the step after `lease`, 5 seconds unless you say otherwise. This does not count as one of the attempts, except for a step with `attempts = 1`, which never starts twice. A machine cut off from the database is treated the same way: it may still work on a step that another has taken, but its result is no longer accepted. Machines need not have the same time, since the clock of the database counts.
 
 ## Do something exactly once
 

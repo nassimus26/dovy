@@ -226,6 +226,8 @@ internal enum Ending {
     Skipped
     // `last` when it must not be tried again.
     Failed(why: String, last: Bool)
+    // With its process: tried again at once.
+    Lost(why: String)
     // What it waits for is not there yet: tried again after some
     // milliseconds, without counting the attempt.
     Later(after: Int, why: String)

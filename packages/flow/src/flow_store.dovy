@@ -168,7 +168,11 @@ internal fun Database.whole<R>(body: () -> Result<R>): Result<R> {
     if inTransaction {
         return runRetrying(Propagation.Required, false, 12, 5ms, 1.5, [], body = body)
     }
-    let done = runRetrying(Propagation.Required, false, 12, 5ms, 1.5, []) {
+    // Each statement must see what others committed before it: a transaction
+    // of MySQL sees only what was there at its first read, which may be before
+    // it holds the row that orders them.
+    let level = if dialect() == "mysql" { Isolation.ReadCommitted } else { Isolation.Default }
+    let done = runRetrying(Propagation.Required, false, 12, 5ms, 1.5, [], isolation = level) {
         guard(self)?
         body()
     }
@@ -186,12 +190,13 @@ internal const NO_GUARD: String = "set session wait_timeout = default"
 
 // Have the server end the transaction that is open, and give its rows to
 // others, when this machine is cut off from it: else they wait until the
-// server finds out, which can take hours.
+// server finds out, which can take hours. Two seconds, so that one who waits
+// for the rows can still renew its leases in time.
 internal fun guard(db: Database): Result<Unit> {
     match db.dialect() {
-        "postgres" -> db.execute("set local idle_in_transaction_session_timeout = '5s'")?
-        "dovydb" -> db.execute("set local idle_in_transaction_session_timeout = '5s'")?
-        "mysql" -> db.execute("set session wait_timeout = 5")?
+        "postgres" -> db.execute("set local idle_in_transaction_session_timeout = '2s'")?
+        "dovydb" -> db.execute("set local idle_in_transaction_session_timeout = '2s'")?
+        "mysql" -> db.execute("set session wait_timeout = 2")?
         else -> {}
     }
     return Ok(Unit)
@@ -276,20 +281,28 @@ fun insertItems(db: Database, flow: String, version: Int, run: String, n: Node, 
 // of the scheduled and asked ones, and as many as it says of each backfill.
 // How many were started.
 internal fun startWaiting(db: Database, now: Int, flow: String, most: Int): Result<Int> {
-    if sql.number(db, "select count(*) from dovy_flow_runs where flow = ? and state = 'waiting'", [str(flow)])? == 0 {
+    // Without the flow's row, which one process holds at a time: most often
+    // there is no room, or none waits. Room is asked first, since many may
+    // wait. The state comes first in each condition: Dovy-DB reads by the
+    // index of the first one, and a flow has ever more runs that are over.
+    let full = sql.number(db, "select count(*) from dovy_flow_runs where state = 'running' and flow = ? and backfill = ''", [str(flow)])? >= most
+    if full and sql.number(db, "select count(*) from dovy_flow_backfills where flow = ?", [str(flow)])? == 0 {
+        return Ok(0)
+    }
+    if (db.query("select id from dovy_flow_runs where state = 'waiting' and flow = ? limit 1", [str(flow)])?).rows.isEmpty {
         return Ok(0)
     }
     return db.whole {
         holdFlow(db, flow)?
         var started = 0
-        let groups = (db.query("select backfill from dovy_flow_runs where flow = ? and state = 'waiting' group by backfill", [str(flow)])?).rows.map { textIn(it[0]) }
+        let groups = (db.query("select backfill from dovy_flow_runs where state = 'waiting' and flow = ? group by backfill", [str(flow)])?).rows.map { textIn(it[0]) }
         for g in groups {
             let limit = if g == "" { most } else { sql.number(db, "select max(most) from dovy_flow_backfills where id = ?", [str(g)])? }
-            let going = sql.number(db, "select count(*) from dovy_flow_runs where flow = ? and backfill = ? and state = 'running'", [str(flow), str(g)])?
+            let going = sql.number(db, "select count(*) from dovy_flow_runs where state = 'running' and flow = ? and backfill = ?", [str(flow), str(g)])?
             if going >= limit {
                 continue
             }
-            let next = db.query("select id from dovy_flow_runs where flow = ? and backfill = ? and state = 'waiting' order by place, id limit ?", [str(flow), str(g), num(limit - going)])?
+            let next = db.query("select id from dovy_flow_runs where state = 'waiting' and flow = ? and backfill = ? order by place, id limit ?", [str(flow), str(g), num(limit - going)])?
             for r in next.rows {
                 let id = textIn(r[0])
                 hold(db, id)?

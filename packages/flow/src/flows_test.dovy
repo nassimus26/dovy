@@ -347,6 +347,47 @@ test "a step whose worker died is taken by another, and its late result is refus
     assert (flows.steps(id)?)[0].result == "\"done\""
 }
 
+test "attempts lost with their process do not count, but for a step tried once" {
+    let f = Flow("unlucky")
+    f.step("a", attempts = 2) { _ -> Ok(1) }
+    f.step("once", attempts = 1) { _ -> Ok(1) }
+    f.step<Int>("bad", attempts = 2, backoff = 1ms) { _ -> Err(Broken("no")) }
+    let db = sql.memory()
+    let flows = Flows(db, [f], lease = 100ms)
+    let id = flows.start(f, 0)?
+    startWaiting(db, nowMillis(), "unlucky", 1)?
+    for n in 1..5 {
+        for step in ["a", "bad", "once"] {
+            db.execute("update dovy_flow_steps set state = 'running', worker = 'gone', fence = ?, attempt = ?, started = 1, due = 1 where step = ? and state = 'ready'", [num(n), num(n), str(step)])?
+        }
+        flows.expired(nowMillis())?
+    }
+    let steps = flows.steps(id)?
+    assert stateIn(steps, "a") == State.Ready
+    assert stateIn(steps, "once") == State.Failed
+    assert flows.finish(id)? == State.Failed
+    assert stateIn(flows.steps(id)?, "a") == State.Succeeded
+    // Its own two attempts, and the five that were lost.
+    assert (flows.tries(id)?).filter({ it.step == "bad" }).count == 7
+}
+
+test "after the database could not be reached, who lives has time to renew its leases" {
+    let f = Flow("back")
+    f.step("a", attempts = 2) { _ -> Ok(1) }
+    let db = sql.memory()
+    let flows = Flows(db, [f], lease = 1s)
+    let id = flows.start(f, 0)?
+    startWaiting(db, nowMillis(), "back", 1)?
+    // Another has the step, and could not renew its lease either.
+    db.execute("update dovy_flow_steps set state = 'running', worker = 'other', fence = 7, attempt = 1, started = 1, due = ? where step = 'a'", [num(nowMillis() - 200)])?
+    flows.renewed = nowMillis() - 5000
+    assert flows.finish(id, most = 300ms)? == State.Running
+    assert (flows.steps(id)?)[0].attempt == 1
+    // It died, then: nobody renewed it.
+    assert flows.finish(id, most = 5s)? == State.Succeeded
+    assert (flows.steps(id)?)[0].attempt == 2
+}
+
 test "a step that committed its end with its work is not run again" {
     let db = sql.memory()
     db.execute("create table paid (n integer)")?

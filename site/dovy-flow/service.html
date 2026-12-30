@@ -135,13 +135,20 @@ async { Flows(database().orFail("the database"), flows(), control = control).run
 <h3 id="when-something-stops">When something stops</h3>
 <div class="table"><table>
 <tr><th>What stops</th><th>What happens</th></tr>
-<tr><td>An instance, killed or cut off from the network</td><td>Another runs its steps again from their start, once <code>lease</code> has passed. What waited goes on at once</td></tr>
+<tr><td>An instance, killed or cut off from the network</td><td>Another runs its steps again from their start, about 5 seconds later. What waited goes on at once</td></tr>
 <tr><td>An instance you stop</td><td>It takes no more steps, lets its own end for as long as <code>run(grace = 8s)</code> says, and hands over what is left at once</td></tr>
 <tr><td>A machine of the database</td><td>The instances connect to one that is left, and go on</td></tr>
 <tr><td>The whole database</td><td>Everything waits, and goes on when it is back</td></tr>
 </table></div>
+<details class="deep"><summary>Read more</summary>
 <p>A step can so run twice. What it writes in the flows' database is still <a href="flows.html#do-something-exactly-once">written once</a>; give other services <code>run.run</code> and <code>run.step</code> as a key.</p>
-<p><code>lease</code> is 30 seconds unless <code>Flows(lease = ...)</code> says otherwise. Keep it longer than your database takes to go over to its other machine: else a step that is still running may start again elsewhere.</p>
+<p>An instance says every 2 seconds or so that it lives. One that has said nothing for <code>lease</code>, 5 seconds unless <code>Flows(lease = ...)</code> says otherwise, has lost its steps to the others.</p>
+<ul>
+<li><strong>The database is away for longer than that:</strong> nobody could say anything, so once it is back, each instance keeps its steps.</li>
+<li><strong>An instance stands still for longer than that,</strong> or only it is cut off: its steps start elsewhere, and what it still writes for them is refused.</li>
+<li><strong>A step may take hours:</strong> <code>lease</code> has nothing to do with how long it runs. <code>limit</code> stops one that takes too long.</li>
+</ul>
+</details>
 <h3 id="the-database">The database</h3>
 <div class="table"><table>
 <tr><th>Database</th><th>For several machines</th></tr>
