@@ -65,13 +65,14 @@ fn classify(callee: &str, first_arg: Option<i64>) -> Option<(Kind, String)> {
             };
             Some((Kind::Check, what.to_string()))
         }
-        "dovy_rt_retain" | "dovy.rc.retain" | "dovy_rt_retain_str" | "dovy.rc.retain_str" | "dovy_rt_retain_dyn" => {
-            count("retain")
-        }
+        "dovy_rt_retain" | "dovy.rc.retain" | "dovy.rc.retain_own" | "dovy_rt_retain_str" | "dovy.rc.retain_str"
+        | "dovy_rt_retain_dyn" => count("retain"),
         "dovy_rt_release"
         | "dovy.rc.release"
+        | "dovy.rc.release_own"
         | "dovy_rt_release_into"
         | "dovy.rc.release_into"
+        | "dovy.rc.release_into_own"
         | "dovy_rt_release_str"
         | "dovy.rc.release_str"
         | "dovy_rt_release_dyn" => count("release"),

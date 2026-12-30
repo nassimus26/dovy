@@ -6,7 +6,7 @@
 // (LLVM promotes the scalars to registers), every check MIR asks for, and
 // each failure passed to the handler MIR names or out of the function.
 
-import mir.{isComparison, Abi, Lane, BinOp, Callee, Const, CType, Foreign, Function, Inline, Loc, MTy, Num, Operand, Place, Program, Rvalue, Stmt, Terminator, TrapKind, UnOp, LIST_ELEMS, LIST_LEN, VTABLE_HEADER_WORDS, PROVED, localPlace, hexOf, textOf, numTy, runtimeRaises, runtimeSignature, sizeClass, laneSize}
+import mir.{isComparison, Abi, Lane, BinOp, Callee, Const, CType, Foreign, Function, Inline, Loc, MTy, Num, Operand, Place, Program, Rvalue, Stmt, Terminator, TrapKind, UnOp, LIST_ELEMS, LIST_LEN, VTABLE_HEADER_WORDS, PROVED, localPlace, hexOf, textOf, textOfHex, numTy, runtimeRaises, runtimeSignature, sizeClass, laneSize}
 
 // A value: its text and its LLVM type.
 internal value V(pub text: String, pub ty: String)
@@ -1431,7 +1431,15 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
             }
             return
         }
-        let counted = if countsCalled and counts(symbol) then null else m.counting(symbol)
+        // A list known as one, and inside the prelude's lists the elements,
+        // often lists and strings themselves, are counted with the test of
+        // the runtime's flag; elsewhere mostly objects are (`countingAs`).
+        let aList = args.count > 0 and (match args[0] {
+            Operand.Copy(at) -> not at.deref and at.offset == 0 and lists.contains(at.local)
+            else -> false
+        })
+        let own = (symbol == "dovy_rt_retain" or symbol == "dovy_rt_release" or symbol == "dovy_rt_release_into") and not aList and not ofList(textOfHex(func.symbol))
+        let counted = if countsCalled and counts(symbol) then null else m.countingAs(symbol, own)
         let helper = counted ?? m.reserving(symbol) ?? m.appending(symbol)
         if helper != null {
             emit("call void $helper($text)")

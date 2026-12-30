@@ -212,6 +212,37 @@ internal fun counts(rt: String): Bool = match rt {
     else -> false
 }
 
+// Whether `symbol` is of a function of the prelude's `List`, by its parts:
+// each is its length, then its letters.
+internal fun ofList(symbol: String): Bool {
+    if not symbol.startsWith("_DV") {
+        return false
+    }
+    let end = symbol.byteCount
+    var at = 3
+    while true {
+        var n = 0
+        var digits = 0
+        while at < end and symbol.byteAt(at) >= 48 and symbol.byteAt(at) <= 57 {
+            n = n * 10 + Int(symbol.byteAt(at)) - 48
+            at += 1
+            digits += 1
+        }
+        if digits == 0 or at + n > end {
+            return false
+        }
+        var list = n == 4
+        if list {
+            list = symbol.byteAt(at) == 76 and symbol.byteAt(at + 1) == 105 and symbol.byteAt(at + 2) == 115 and symbol.byteAt(at + 3) == 116
+        }
+        at += n
+        if list {
+            return at < end and symbol.byteAt(at) >= 48 and symbol.byteAt(at) <= 57
+        }
+    }
+    return false
+}
+
 // The blocks of `func` that call the runtime to count a reference, where
 // others change the count in place: a failure's way out, and what a long
 // function, or the one the program starts with (`once`), does outside its

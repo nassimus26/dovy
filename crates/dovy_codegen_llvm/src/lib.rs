@@ -753,6 +753,14 @@ impl<'p> Module<'p> {
     /// fast path takes 60 bytes of the flash at each place, and has to call
     /// functions there for the 64-bit count.
     fn counting(&mut self, rt: RuntimeFn) -> Option<&'static str> {
+        self.counting_as(rt, false)
+    }
+
+    /// [`Module::counting`], and with `own` the helper of a place that
+    /// seldom counts a block other threads may hold: without the test of
+    /// the runtime's flag ([`Module::solo`]), whose code in a loop over
+    /// objects costs more than the call it saves there.
+    fn counting_as(&mut self, rt: RuntimeFn, own: bool) -> Option<&'static str> {
         if self.small {
             return None;
         }
@@ -893,7 +901,7 @@ impl<'p> Module<'p> {
         }
         let (name, body) = match rt {
             RuntimeFn::Retain => (
-                "@\"dovy.rc.retain\"",
+                if own { "@\"dovy.rc.retain_own\"" } else { "@\"dovy.rc.retain\"" },
                 // Neither IMMORTAL nor ATOMIC; the colour goes, as the block
                 // is in use again.
                 "  %c = load atomic i64, ptr %p monotonic, align 8\n\
@@ -916,7 +924,12 @@ impl<'p> Module<'p> {
             // first release on (BUFFERED, 8 in `hi`): in use again or already
             // a candidate (14), it only has to be made one.
             RuntimeFn::Release | RuntimeFn::ReleaseInto => (
-                if rt == RuntimeFn::Release { "@\"dovy.rc.release\"" } else { "@\"dovy.rc.release_into\"" },
+                match (rt == RuntimeFn::Release, own) {
+                    (true, false) => "@\"dovy.rc.release\"",
+                    (true, true) => "@\"dovy.rc.release_own\"",
+                    (false, false) => "@\"dovy.rc.release_into\"",
+                    (false, true) => "@\"dovy.rc.release_into_own\"",
+                },
                 "  %c = load atomic i64, ptr %p monotonic, align 8\n\
                  \x20 %hi = lshr i64 %c, 59\n\
                  \x20 %s = and i64 %c, 4294967295\n\
@@ -959,7 +972,9 @@ impl<'p> Module<'p> {
         } else {
             ("ptr %p", "call void @\"dovy_rt_release\"(ptr %p)")
         };
-        let body = self.solo(body).replace("!LIKELY", &format!("!{}", self.likely)).replace("SLOW", slow);
+        let body =
+            if own { body.replace("RETAIN_SHARED", "slow").replace("RELEASE_SHARED", "") } else { self.solo(body) };
+        let body = body.replace("!LIKELY", &format!("!{}", self.likely)).replace("SLOW", slow);
         self.declare(
             name,
             format!(
@@ -3018,7 +3033,17 @@ impl<'m, 'p> FnGen<'m, 'p> {
             }
             return;
         }
-        let helper = if self.counts_called && wide::counts(rt) { None } else { self.m.counting(rt) };
+        // A list known as one, and inside the prelude's lists the elements,
+        // often lists and strings themselves, are counted with the test of
+        // the runtime's flag; elsewhere mostly objects are (`counting_as`).
+        let a_list = matches!(
+            args.first(),
+            Some(Operand::Copy(Place { base: Base::Local(l), offset: 0, .. })) if self.func.list_blocks.contains(l)
+        );
+        let own = !a_list
+            && !wide::of_list(&self.func.symbol)
+            && matches!(rt, RuntimeFn::Retain | RuntimeFn::Release | RuntimeFn::ReleaseInto);
+        let helper = if self.counts_called && wide::counts(rt) { None } else { self.m.counting_as(rt, own) };
         if let Some(helper) = helper.or_else(|| self.m.reserving(rt)).or_else(|| self.m.appending(rt)) {
             self.emit(format!("call void {helper}({})", text.join(", ")));
             return;

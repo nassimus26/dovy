@@ -144,6 +144,21 @@ pub fn counts(rt: RuntimeFn) -> bool {
     matches!(rt, Retain | RetainStr | RetainDyn | Release | ReleaseInto | ReleaseStr | ReleaseDyn)
 }
 
+/// Whether `symbol` is of a function of the prelude's `List`, by its
+/// parts: each is its length, then its letters.
+pub fn of_list(symbol: &str) -> bool {
+    let Some(mut rest) = symbol.strip_prefix("_DV") else { return false };
+    loop {
+        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+        let Ok(n) = rest[..digits].parse::<usize>() else { return false };
+        let Some(part) = rest.get(digits..digits + n) else { return false };
+        rest = &rest[digits + n..];
+        if part == "List" {
+            return rest.starts_with(|c: char| c.is_ascii_digit());
+        }
+    }
+}
+
 /// The blocks of `func` that call the runtime to count a reference, where
 /// others change the count in place: a failure's way out, and what a long
 /// function, or the one the program starts with (`once`), does outside its
