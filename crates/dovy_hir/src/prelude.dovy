@@ -109,6 +109,14 @@ pub value List<T>() : Growable<T>, Buildable<T> {
     /// The number of elements, in O(1).
     pub get count: Int = intrinsic()
 
+    /// An empty list with room for `count` elements: adding that many
+    /// allocates once.
+    pub static fun withCapacity(count: Int): List<T> {
+        var out = List<T>()
+        out.reserve(count)
+        return out
+    }
+
     /// `count` elements, the one at `i` being `element(i)`, made in order:
     /// `List.generate(4) { it * it }` is `[0, 1, 4, 9]`.
     pub static fun generate(count: Int, element: (Int) -> T): List<T> {
@@ -2788,6 +2796,30 @@ pub value Map<K: Hash, V>(
         _ = put(key, value, true)
     }
 
+    /// An empty map with room for `count` entries.
+    pub static fun withCapacity(count: Int): Map<K, V> {
+        var out = Map<K, V>()
+        out.reserve(count)
+        return out
+    }
+
+    /// Makes room for `extra` more entries, so that adding that many moves
+    /// nothing and builds the index at most once.
+    pub mut fun reserve(extra: Int) {
+        if extra <= 0 {
+            return
+        }
+        if live < pairs.count {
+            _ = rebuild()
+        }
+        pairs.reserve(extra)
+        let room = pairs.count + extra
+        // A map without an index whose keys are 0, 1, 2 and on stays one.
+        if room * 4 > slots.count * 3 and (slots.count > 0 or pairs.count == 0) {
+            makeIndex(false, room)
+        }
+    }
+
     // Adds the entry and answers true, or, when the key has one, answers
     // false after replacing its value if `replace` asks for it. The key
     // is hashed and its place looked for once: the empty slot the search
@@ -3139,10 +3171,11 @@ pub value Map<K: Hash, V>(
 
     // An index with room to grow, of the entries where they are or, when
     // some were removed, where `gather` puts them: made before they move,
-    // so that a `hash()` that fails leaves the map as it was.
-    mut fun makeIndex(moved: Bool) {
+    // so that a `hash()` that fails leaves the map as it was. It has room
+    // for `room` entries.
+    mut fun makeIndex(moved: Bool, room: Int = 0) {
         var size = 8
-        while size < (live + 1) * 2 {
+        while size < (live + 1) * 2 or size * 3 < room * 4 {
             size *= 2
         }
         var table: List<Int> = []
@@ -3244,6 +3277,19 @@ pub value Set<T: Hash>(map: Map<T, __Member> = Map()) : MutableDistinct<T>, Buil
     /// Adds `element` unless it is there: the set's `Buildable` member.
     pub mut fun include(element: T) {
         _ = add(element)
+    }
+
+    /// An empty set with room for `count` elements.
+    pub static fun withCapacity(count: Int): Set<T> {
+        var out = Set<T>()
+        out.reserve(count)
+        return out
+    }
+
+    /// Makes room for `extra` more elements, so that adding that many moves
+    /// nothing and builds the index at most once.
+    pub mut fun reserve(extra: Int) {
+        map.reserve(extra)
     }
 
     /// Built from a literal too (chapter 28.3): `let x: Set<Int> = [1, 2]`.
