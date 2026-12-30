@@ -161,7 +161,7 @@ extend Session {
 fun mayBeByKey(s: Select): Bool = s.from != null and s.filter != null and s.fromArgs == null and s.joins.isEmpty and not s.distinct and s.groupBy.isEmpty and s.having == null and s.orderBy.isEmpty and s.offset == null and s.limit == null and s.lock == null
 
 // The column and the given value of `column = value`.
-fun sidesOf(e: Expr, tbl: Table, alias: String): (Int, Expr)? {
+internal fun sidesOf(e: Expr, tbl: Table, alias: String): (Int, Expr)? {
     match e {
         Expr.Op(op, args) -> {
             if op != "=" {

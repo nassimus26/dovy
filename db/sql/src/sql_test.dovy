@@ -944,9 +944,13 @@ test "history: alter table set history, for system_time all and as of" {
     // A session that names its writer has it recorded with each version.
     ok(s, "set dovy.changed_by = 'ada'")
     ok(s, "update acct set balance = 40 where id = 1")
+    // Also when it is prepared, and written in one step.
+    let prepared = parse("insert into acct values (3, 'cy', 60)").ok() ?? fail("parse")
+    assert s.run(prepared, ready = Ready()).ok() != null
     ok(s, "reset dovy.changed_by")
     ok(s, "update acct set balance = 50 where id = 1")
     assert q(s, "select balance, changed_by from acct for system_time all where id = 1 order by commit_token") == ["10|null", "20|null", "30|null", "40|ada", "50|null"]
+    assert q(s, "select changed_by from acct for system_time all where id = 3") == ["ada"]
     assert q(s, "select balance from acct for system_time as of \$1", [Datum.I(third)]).count == 2
     // A column table keeps none; a table without history says so.
     ok(s, "create table plain (id integer primary key)")

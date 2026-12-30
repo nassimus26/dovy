@@ -50,7 +50,7 @@ extend Session {
         insert: Statement,
         params: List<Datum>,
     ): Result<ResultSet, SqlError>? {
-        if txn != null or isolation != Isolation.ReadCommitted or not pending.isEmpty or db.oneDatabase() == null {
+        if txn != null or isolation != Isolation.ReadCommitted or not pending.isEmpty or parameters.containsKey("dovy.changed_by") or db.oneDatabase() == null {
             return null
         }
         let t = begun(Isolation.ReadCommitted)
@@ -220,10 +220,10 @@ extend Session {
 }
 
 // The most that `do update set n = t.n + $1` adds in a step.
-const SMALL = 1_000_000_000
+internal const SMALL = 1_000_000_000
 
 // `e` as the new value of the column at `at`, null when it is more.
-fun sourceOf(e: Expr, name: String, table: Table, at: Int): Source? {
+internal fun sourceOf(e: Expr, name: String, table: Table, at: Int): Source? {
     match e {
         Expr.Lit(_) | Expr.Param(_) -> return Source.Given(e)
         Expr.Col(from, c)           -> {
@@ -253,7 +253,7 @@ fun sourceOf(e: Expr, name: String, table: Table, at: Int): Source? {
 }
 
 // The value of a constant or a parameter, null when there is none.
-fun givenIn(e: Expr, params: List<Datum>): Datum? = match e {
+internal fun givenIn(e: Expr, params: List<Datum>): Datum? = match e {
     Expr.Lit(v)   -> v
     Expr.Param(n) -> if n >= 1 and n <= params.count { params[n - 1] } else { null }
     else          -> null
@@ -289,17 +289,7 @@ fun upsert(
         return Err(DbError(DbErrorKind.Locked, "a transaction holds the row"))
     }
     let current = if key.isRow { table.storedRow(kv, at)? } else { table.get(kv, id)? ?? return Ok(-1) }
-    var next = current
-    for c in changes {
-        if c.from < 0 {
-            next[c.column] = c.value
-            continue
-        }
-        next[c.column] = match current[c.from] {
-            Datum.I(n) -> if n > -SMALL * SMALL and n < SMALL * SMALL { Datum.I(n + c.add) } else { return Ok(-1) }
-            else       -> return Ok(-1)
-        }
-    }
+    let next = changed(current, changes) ?? return Ok(-1)
     let w = table.writer(kv, next)?
     if table.updateWith(w, id, next)? == null {
         return Ok(-1)
