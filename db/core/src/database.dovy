@@ -1259,11 +1259,23 @@ fun keepRun(t: Txn, reader: Txn, low: Bytes, high: Bytes, a: Answer, back: Bool)
         }
         last = at + value.count - low.count
     }
-    if last == ENDLESS or last - first > 2 * RUN_ROWS {
-        return
-    }
     let base = low.slice(0, low.count - 8)
-    if not db.asked.again(base.add(beKey(first / 16 * 16))) {
+    if last == ENDLESS {
+        // The last rows of the table: which one is the last is held too.
+        if not back or db.owed > db.visible or not db.asked.again(base) {
+            return
+        }
+        let greatest = db.reach(low, high, 1, true).ok() ?? return
+        let id = if greatest.count == low.count { greatest.readI64(n, bigEndian = true) } else { ENDLESS }
+        if id == ENDLESS {
+            return
+        }
+        last = id + 1
+        if last - first > 2 * RUN_ROWS {
+            return
+        }
+        rows.keepTop(base, last)
+    } else if last - first > 2 * RUN_ROWS or not db.asked.again(base.add(beKey(first / 16 * 16))) {
         return
     }
     for id in first..<last {
@@ -1462,7 +1474,7 @@ fun throughNow(db: Db, reader: Txn, key: Bytes, base: Bytes): Result<(Bytes, Byt
 const FEW_READ: Int = 64
 // Spans of up to so many rows are answered from the rows held.
 const RUN_ROWS: Int = 32
-const ENDLESS: Int = 9223372036854775807
+internal const ENDLESS: Int = 9223372036854775807
 
 fun getAll(asked: List<Change>, read: (Bytes) -> Result<Bytes?, DbError>): Answer {
     var found = List<Change>()
@@ -2353,11 +2365,14 @@ pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: 
     // The rows of `low..<high`, a span of their own keys, when they are few
     // and all held, with every id between them that has none.
     fun heldRun(low: Bytes, high: Bytes, n: Int, back: Bool, whole: Bool): NamedValues? {
-        let (from, end) = idsOf(low, high) ?? return null
+        var (from, end) = idsOf(low, high) ?? return null
+        let base = low.slice(0, low.count - 8)
+        if end == ENDLESS and back {
+            end = db.rows.top(base) ?? return null
+        }
         if (if whole { end - from } else { n }) > RUN_ROWS {
             return null
         }
-        let base = low.slice(0, low.count - 8)
         let now = __wallNanos()
         var rows = List<(Bytes, Bytes)>()
         var id = if back { end - 1 } else { from }
@@ -2381,7 +2396,7 @@ pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: 
             }
             id += if back { -1 } else { 1 }
         }
-        if end == ENDLESS and (back or id >= end) {
+        if end == ENDLESS and id >= end {
             return null
         }
         // As far as it was read: to the end, or to the last row it wanted.

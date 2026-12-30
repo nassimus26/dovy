@@ -15,6 +15,9 @@
 // The same holds for the entries of one value in an index: a span keeps the
 // ids of the rows they name, and is dropped when any entry of the value is
 // written or deleted. The rows are held one by one, as above.
+//
+// Of a table whose last rows are asked for, an id is kept that is above every
+// row: a commit that writes one from there on moves it up.
 
 import sync.{Atomic}
 
@@ -46,7 +49,28 @@ shared class RowPart() {
     var known: Map<Bytes, HeldRow> = Map()
     var spans: Map<Bytes, HeldSpan> = Map()
     var blocks: Map<Bytes, HeldBlock> = Map()
+    // An id above every row of a table, by what its rows' keys begin with.
+    var tops: Map<Bytes, Int> = Map()
     var bytes = 0
+
+    internal fun top(base: Bytes): Int? = tops[base]
+
+    internal fun setTop(base: Bytes, top: Int, budget: Int) {
+        if tops[base] == null {
+            let size = base.count + 8 + ROW_OVERHEAD
+            if bytes + size > budget {
+                clear()
+            }
+            bytes += size
+        }
+        tops[base] = top
+    }
+
+    internal fun dropTop(base: Bytes) {
+        if tops.remove(base) != null {
+            bytes -= base.count + 8 + ROW_OVERHEAD
+        }
+    }
 
     internal fun get(key: Bytes): HeldRow? = known[key]
 
@@ -153,6 +177,7 @@ shared class RowPart() {
         known = Map()
         spans = Map()
         blocks = Map()
+        tops = Map()
         bytes = 0
     }
 }
@@ -165,6 +190,8 @@ internal shared class RowCache(internal budget: Int) {
     let used = Atomic<Bool>(false)
     // Whether a span was, too.
     let spanned = Atomic<Bool>(false)
+    // Whether an id above a table's rows was.
+    let topped = Atomic<Bool>(false)
 
     fun part(key: Bytes): RowPart = parts[crc32c(key) & (ROW_PARTS - 1)]
 
@@ -192,6 +219,37 @@ internal shared class RowCache(internal budget: Int) {
         } else {
             part(key).change(key, row)
         }
+    }
+
+    // The id kept that is above every row whose key begins with `base`.
+    internal fun top(base: Bytes): Int? = part(base).top(base)
+
+    internal fun keepTop(base: Bytes, top: Int) {
+        if budget > 0 {
+            part(base).setTop(base, top, budget / ROW_PARTS)
+            used.store(true)
+            topped.store(true)
+        }
+    }
+
+    // The row with `key` is written: the id above the rows of its table goes
+    // over it. Whether it does, so that the row is one of the last.
+    fun rise(key: Bytes): Bool {
+        if not isOfRow(key) {
+            return false
+        }
+        let base = key.slice(0, key.count - 8)
+        let id = key.readI64(key.count - 8, bigEndian = true)
+        let top = top(base) ?? return false
+        if id < top {
+            return false
+        }
+        if id == ENDLESS {
+            part(base).dropTop(base)
+            return false
+        }
+        part(base).setTop(base, id + 1, budget / ROW_PARTS)
+        return true
     }
 
     // From the engine's fiber only, as the rest below.
@@ -252,7 +310,12 @@ internal shared class RowCache(internal budget: Int) {
         let at = turn.load()
         turn.store(at + 1)
         let spans = spanned.load()
+        let tops = topped.load()
         for c in changes {
+            if tops and rise(c.key) and plain {
+                keep(c.key, c.value)
+                continue
+            }
             change(c.key, if plain { HeldRow(c.value) } else { null })
             if spans {
                 leave(c.key)
@@ -264,7 +327,11 @@ internal shared class RowCache(internal budget: Int) {
     internal fun forget(changes: List<Change>) {
         if used.load() {
             let spans = spanned.load()
+            let tops = topped.load()
             for c in changes {
+                if tops {
+                    _ = rise(c.key)
+                }
                 change(c.key, null)
                 if spans {
                     leave(c.key)
@@ -282,6 +349,7 @@ internal shared class RowCache(internal budget: Int) {
             }
             used.store(false)
             spanned.store(false)
+            topped.store(false)
         }
     }
 
