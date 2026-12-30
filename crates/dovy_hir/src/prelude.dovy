@@ -10909,7 +10909,7 @@ extend String {
         var at = if first == 0x2D or first == 0x2B { 1 } else { 0 }
         if byteCount - at <= 16 {
             var total = 0
-            var scale = 1.0
+            var tens = 1.0
             let whole = at
             while at < byteCount {
                 let d = __byte(at) - 0x30
@@ -10928,7 +10928,7 @@ extend String {
                         break
                     }
                     total = total * 10 + d
-                    scale *= 10.0
+                    tens *= 10.0
                     at += 1
                 }
             } else {
@@ -10936,7 +10936,7 @@ extend String {
                 ended = ended and at - whole <= 15
             }
             if ended and at == byteCount {
-                let value = f64(total) / scale
+                let value = f64(total) / tens
                 return if first == 0x2D { -value } else { value }
             }
         }
