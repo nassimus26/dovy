@@ -164,6 +164,9 @@ const TOGETHER: i64 = 16;
 /// On what is sent: only what the system takes without waiting; the result
 /// is how many bytes are left, or empty when none are.
 const NOW: i64 = 32;
+/// On `net::READ_OP`: read nothing, but run on the carrier that looks at the
+/// socket ([`fiber::go_home`]).
+const HOME: i64 = 64;
 const DIRECT_ALIGN: usize = 4096;
 
 /// `IoErrorKind` in the package, counted from 1.
@@ -614,6 +617,16 @@ pub unsafe extern "C" fn dovy_rt_fs(out: *mut Str, op: i64, a: *const Str, b: *c
     let asked = op;
     // `BINARY` added to an operation reads bytes, not text.
     let (op, flags) = (op % 1000, op / 1000);
+    if flags & HOME != 0 {
+        // Where a fiber runs is no result: nothing for a recording.
+        if !crate::record::on() {
+            crate::net::go_home(a);
+        }
+        // SAFETY: `out` is writable.
+        unsafe { out.write(Str { ptr: core::ptr::null(), len: 0 }) };
+        fiber::set_fs_status(0);
+        return;
+    }
     // SAFETY: the package names bytes of a list it holds until this returns.
     let b = if flags & LENT != 0 { unsafe { lent(b) } } else { b };
     let mut noted = None;

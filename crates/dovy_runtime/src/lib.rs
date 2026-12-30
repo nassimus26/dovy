@@ -444,7 +444,23 @@ pub(crate) fn start_counting() {
 
 /// Live objects whose destruction does more than free memory: instances
 /// of `Closeable` classes and tasks, which their owner waits for.
-static EFFECTFUL: AtomicUsize = AtomicUsize::new(0);
+///
+/// Counted apart for each carrier, those made and those gone: one number
+/// for all, which every request of a server changes, went from core to core
+/// each time, and took with it what lay beside it.
+static EFFECTFUL: [Effects; EFFECTS] = [const { fiber::Apart((AtomicUsize::new(0), AtomicUsize::new(0))) }; EFFECTS];
+const EFFECTS: usize = 64;
+type Effects = fiber::Apart<(AtomicUsize, AtomicUsize)>;
+/// The last of `EFFECTFUL` in use: a program of one carrier looks at one.
+static EFFECTS_LAST: AtomicUsize = AtomicUsize::new(0);
+
+fn effects() -> &'static (AtomicUsize, AtomicUsize) {
+    let i = fiber::carrier_number() % EFFECTS;
+    if i > EFFECTS_LAST.load(Ordering::Relaxed) {
+        EFFECTS_LAST.fetch_max(i, Ordering::Relaxed);
+    }
+    &EFFECTFUL[i].0
+}
 
 /// `main` reached the end of its body: the process is about to end.
 static EXITING: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
@@ -452,18 +468,24 @@ static EXITING: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool:
 /// An object that must be closed or waited for was made.
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_effect_new() {
-    EFFECTFUL.fetch_add(1, Ordering::Relaxed);
+    effects().0.fetch_add(1, Ordering::Relaxed);
     cycles::close_waiting();
 }
 
 /// Whether any such object exists.
 pub(crate) fn to_close() -> bool {
-    EFFECTFUL.load(Ordering::Relaxed) != 0
+    // Those gone first: each of them is then among those made, whichever
+    // carrier counted it, so that one still there is never missed.
+    let used = || &EFFECTFUL[..=EFFECTS_LAST.load(Ordering::Relaxed)];
+    let gone = used().iter().fold(0usize, |n, e| n.wrapping_add(e.0.1.load(Ordering::Acquire)));
+    let made = used().iter().fold(0usize, |n, e| n.wrapping_add(e.0.0.load(Ordering::Relaxed)));
+    made != gone
 }
 
 /// Such an object was destroyed.
 pub(crate) fn effect_gone() {
-    EFFECTFUL.fetch_sub(1, Ordering::Relaxed);
+    // `Release`: who sees it gone sees that it was made.
+    effects().1.fetch_add(1, Ordering::Release);
 }
 
 /// The program's `main` reached the end of its body; only the release of
@@ -484,7 +506,7 @@ pub extern "C" fn dovy_rt_main_end() {
 /// destroying it would only free memory.
 #[inline]
 fn left_to_exit() -> bool {
-    EXITING.load(Ordering::Relaxed) && EFFECTFUL.load(Ordering::Relaxed) == 0
+    EXITING.load(Ordering::Relaxed) && !to_close()
 }
 
 /// Whether this run counts its blocks for the leak check.

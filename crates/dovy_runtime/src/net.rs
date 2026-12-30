@@ -72,7 +72,7 @@ pub fn run(job: &mut Job) {
 }
 
 #[cfg(any(unix, windows))]
-pub(crate) use imp::{read_small, send_small};
+pub(crate) use imp::{go_home, read_small, send_small};
 
 #[cfg(any(unix, windows))]
 mod imp {
@@ -777,6 +777,11 @@ mod imp {
                 None
             }
         }
+    }
+
+    /// The connection whose handle `a` holds is served from now on.
+    pub fn go_home(a: &[u8]) {
+        crate::fiber::go_home(number(words(a).next()));
     }
 
     /// `READ` with room for no more than `SMALL` bytes, as a server reads

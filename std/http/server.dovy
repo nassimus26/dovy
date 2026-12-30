@@ -1364,10 +1364,7 @@ pub shared class Listening(internal listener: TcpListener, internal workers: Int
         for w in 0..<workers {
             tasks.add(async {
                 while true {
-                    let conn = queue.receive()
-                    if conn == null {
-                        break
-                    }
+                    let conn = (queue.receive() ?? break).__atHome()
                     let added = served.add(conn)
                     if added != null {
                         let (id, watch) = added

@@ -24,6 +24,9 @@ const BATCH: usize = 64;
 const FIRST_SLAB: usize = 16;
 const SLAB: usize = 256;
 
+/// The bytes of a cache line.
+const LINE: usize = 128;
+
 /// The records of one size that a thread keeps for its next tasks.
 pub(crate) struct Shelf {
     /// Free records, linked through their first word, and how many.
@@ -92,7 +95,12 @@ impl Shelf {
     unsafe fn carve(&mut self, size: usize) -> *mut u8 {
         if self.left == 0 {
             let n = if self.slabs == 0 { FIRST_SLAB } else { SLAB };
-            self.next = crate::raw_alloc(n * size);
+            // From the start of a cache line: records of whole lines then
+            // share none, so that a carrier that runs one task does not wait
+            // for the one that runs its neighbour.
+            let slab = crate::raw_alloc(n * size + LINE);
+            // SAFETY: at most `LINE` bytes on, which were asked for.
+            self.next = unsafe { slab.add(slab.align_offset(LINE)) };
             self.left = n;
             self.slabs += 1;
         }
@@ -131,7 +139,7 @@ impl Shelf {
 pub(crate) unsafe fn take<T>(shelf: *mut Shelf, all: &'static Batches) -> *mut T {
     let size = const {
         assert!(core::mem::size_of::<T>() >= 16 && core::mem::align_of::<T>() <= 16);
-        core::mem::size_of::<T>().next_multiple_of(16)
+        core::mem::size_of::<T>().next_multiple_of(if core::mem::size_of::<T>() > LINE { LINE } else { 16 })
     };
     // SAFETY: guaranteed by the caller, and `busy` where it is held.
     unsafe {

@@ -33,6 +33,8 @@ const SLOTS: usize = 1024;
 /// Retired blocks a slot keeps before it tries to advance the epoch.
 const BATCH: usize = 64;
 
+/// Alone on its cache line: its thread writes it at each operation.
+#[repr(align(128))]
 struct Slot {
     /// `epoch << 1 | 1` while the thread is inside an operation, else 0.
     state: AtomicU64,
@@ -42,6 +44,7 @@ struct Slot {
 /// What only the slot's thread touches: its nesting and its retired
 /// blocks, as `(block, epoch, number)` in a growable array; the number is
 /// the block's in a recorded run (chapter 33.4), else 0.
+#[repr(align(128))]
 struct Local {
     depth: u32,
     /// A round of releases waits for the end of the operation.

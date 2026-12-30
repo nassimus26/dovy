@@ -222,7 +222,7 @@ pub fun resolve(host: String): Result<List<String>, NetError> {
 // A connected stream socket: TCP, or a Unix socket. Read and write bytes
 // or text; `reader()` reads lines. It may be used from several fibers at
 // once, one reading while another writes. `use` closes it.
-pub shared class TcpStream(internal handle: Int, pub address: String) : Closeable {
+pub shared class TcpStream(internal handle: Int, pub address: String, internal accepted: TcpStream? = null) : Closeable {
     // What names it to the runtime, and the same with the room of a small
     // read, as a server says them for every request.
     internal let named: String = "$handle"
@@ -319,6 +319,18 @@ pub shared class TcpStream(internal handle: Int, pub address: String) : Closeabl
     pub fun __answer(data: List<u8>, from: Int, until: Int): Result<Unit, NetError> {
         answered(__fsLent(WRITE + 16000, named, data, from, until), address)?
         return Ok(Unit)
+    }
+
+    /// This connection for the fiber of a server that begins to serve it,
+    /// which goes on on the core that looks at the connection from now on.
+    /// It is made anew there: what every request reads and counts then lies
+    /// apart from what other cores write. It keeps this object, whose end
+    /// would close the connection.
+    pub fun __atHome(): TcpStream {
+        _ = __fs(READ + 64000, named, "")
+        let name = ByteBuffer(address.byteCount)
+        name.addText(address)
+        return TcpStream(handle, name.toBytes().decodeUtf8() ?? address, self)
     }
 
     /// The same, as far as the system takes them without waiting: how many
