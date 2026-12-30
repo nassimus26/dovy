@@ -205,8 +205,13 @@ internal value Counted<T>(
 // Whether a check records: one at a time, as there is one recording.
 lazy let checking: Atomic<Bool> = Atomic(false)
 
-// Runs `body` and counts what it allocates. Where is recorded meanwhile, for
-// the message of a check that fails.
+// `body`, in a function of its own that the recorded stacks show.
+@NoInline
+fun bodyOf<T>(body: () -> T): T = body()
+
+// Runs `body` and counts what it allocates, and the tasks it starts, not
+// what runs beside it. Where is recorded meanwhile, for the message of a
+// check that fails.
 internal fun counted<T>(body: () -> T, tooMany: (Costs) -> Bool): Counted<T> {
     let first = not checking.swap(true)
     // A profile of the memory around this keeps its recording.
@@ -221,10 +226,10 @@ internal fun counted<T>(body: () -> T, tooMany: (Costs) -> Bool): Counted<T> {
             }
         },
     )
-    let o = overhead(false)
-    let before = costsNow(false)
-    let result = body()
-    let c = minus(costsNow(false).since(before), o)
+    let o = overhead(false, own = true)
+    let before = costsNow(false, own = true)
+    let result = bodyOf(body)
+    let c = minus(costsNow(false, own = true).since(before), o)
     let over = tooMany(c)
     return Counted(result, c, over, if over and recorded { sitesText(c.allocatedBlocks) } else { "" })
 }
@@ -282,8 +287,8 @@ internal fun hottestText<T>(body: () -> T): String {
 // place.
 fun sitesText(blocks: Int): String {
     _ = ask("memory stop")
-    // Other fibers allocate too: the block is under `counted`.
-    let sites = sitesOf(__fs(83, "memory read", ""), { e -> e.frames.any { it.name == "counted" or it.name.startsWith("counted<") } })
+    // Other fibers allocate too: the block is under `bodyOf`.
+    let sites = sitesOf(__fs(83, "memory read", ""), { e -> e.frames.any { it.name == "bodyOf" or it.name.startsWith("bodyOf<") } })
     var found = 0
     for s in sites {
         found += s.blocks

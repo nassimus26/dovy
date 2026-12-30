@@ -192,18 +192,23 @@ pub(crate) fn totals() -> [u64; N] {
 /// allocated, blocks and bytes freed, lock waits and their nanoseconds,
 /// condition waits, cycle-collector runs and nanoseconds, fibers started
 /// and finished. With `collect`, after a run of the cycle collector, so
-/// that the garbage cycles count as freed.
-pub fn costs(collect: bool) -> [u64; 11] {
+/// that the garbage cycles count as freed. With `own`, the blocks and bytes
+/// are those of the running fiber and of the fibers it starts from the
+/// first time it asks on (see `tally`), and not the program's.
+pub fn costs(collect: bool, own: bool) -> [u64; 11] {
     if collect {
         crate::cycles::collect_if_linked();
     }
     let mem = crate::pool::totals();
     let t = totals();
+    let program = || [mem.blocks(), mem.bytes(), mem.freed(), mem.freed_bytes()];
+    let [blocks, bytes, freed, freed_bytes] =
+        if own { crate::fiber::tallied().unwrap_or_else(program) } else { program() };
     [
-        mem.blocks(),
-        mem.bytes(),
-        mem.freed(),
-        mem.freed_bytes(),
+        blocks,
+        bytes,
+        freed,
+        freed_bytes,
         t[C::LockWaits as usize],
         t[C::LockWaitNanos as usize],
         t[C::ConditionWaits as usize],

@@ -48,6 +48,7 @@ mod spread;
 mod stacks_windows;
 mod stats;
 mod sys;
+mod tally;
 mod unwind;
 #[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
 mod walk;

@@ -437,6 +437,9 @@ pub struct Fiber {
     /// blocks and large blocks, counted where the allocator leaves its
     /// fast path (`memory.stats()`, chapter 17.10).
     taken: u64,
+    /// Where what it allocates is counted (see `tally`), or 0. A new fiber
+    /// counts where its creator does.
+    tally: u32,
     /// Its context values (chapter 11.9): the innermost frame of the
     /// prelude's `ContextFrame`, a counted object, or null. A new fiber
     /// starts with its creator's.
@@ -980,6 +983,9 @@ pub struct Worker {
     burst_missed: u64,
     /// What this carrier counted (chapter 20.10), written only by it.
     counters: [AtomicU64; crate::counters::N],
+    /// What this carrier had allocated and freed when the tally of its
+    /// running fiber was last brought up to date.
+    tallied: crate::tally::Counts,
     /// Running a part of a parallel loop for another carrier's fiber
     /// ([`dovy_rt_parallel`]): no preemption meanwhile.
     in_job: bool,
@@ -1077,6 +1083,7 @@ const fn thread_fiber() -> Fiber {
         woken_at: 0,
         fs_status: 0,
         taken: 0,
+        tally: 0,
         context: null_mut(),
         moving: null_mut(),
         home: null_mut(),
@@ -1474,6 +1481,7 @@ unsafe fn new_worker(w: *mut Worker) {
             burst_found: BURST_CREDIT,
             burst_missed: 0,
             counters: crate::counters::new(),
+            tallied: [0; 4],
             in_job: false,
             job_seen: null_mut(),
             jobs: 0,
@@ -2033,6 +2041,8 @@ struct Shared {
     entry: extern "C" fn(*mut u8, i64),
     arg: *mut u8,
     count: i64,
+    /// The tally of the fiber that runs the loop.
+    tally: u32,
     next: Apart<AtomicI64>,
 }
 
@@ -2103,7 +2113,17 @@ fn help_job(w: *mut Worker) -> bool {
         if !job.is_null() && !(*w).in_job {
             if (*job).next.0.load(Ordering::Relaxed) < (*job).count {
                 (*w).in_job = true;
+                // What the parts allocate is of the loop's fiber, not of the
+                // one parking here.
+                let parking = (*(*w).current).tally;
+                let tallies = parking | (*job).tally != 0;
+                if tallies {
+                    tally_up(w, parking);
+                }
                 crate::ffi::dovy_rt_ffi_call(job_thunk, job.cast());
+                if tallies {
+                    tally_up(w, (*job).tally);
+                }
                 (*w).in_job = false;
                 ran = true;
             }
@@ -2145,7 +2165,9 @@ pub extern "C" fn dovy_rt_parallel(entry: extern "C" fn(*mut u8, i64), arg: *mut
         || unsafe { (*w).in_job || !(*w).sim.is_null() }
         || threads_wanted() < 2
         || INIT.load(Ordering::Acquire) != 2;
-    let job = Shared { entry, arg, count, next: Apart(AtomicI64::new(0)) };
+    // SAFETY: the running fiber of this thread's worker.
+    let tally = unsafe { if (*w).current.is_null() { 0 } else { (*(*w).current).tally } };
+    let job = Shared { entry, arg, count, tally, next: Apart(AtomicI64::new(0)) };
     let shared = !alone
         && SHARED_LOOP
             .0
@@ -3630,9 +3652,46 @@ unsafe fn switch_to(w: *mut Worker, me: *mut Fiber, next: *mut Fiber) {
         if (*next).fresh {
             first_run(next);
         }
+        if (*me).tally | (*next).tally != 0 {
+            tally_up(w, (*me).tally);
+        }
         switch(&raw mut (*me).sp, (*next).sp);
         after_switch(worker());
         runs_again(me);
+    }
+}
+
+/// Add to `tally` what the carrier `w` allocated and freed since it was last
+/// asked, and count from here on.
+///
+/// # Safety
+/// `w` is this thread's worker.
+#[cold]
+unsafe fn tally_up(w: *mut Worker, tally: u32) {
+    // SAFETY: guaranteed by the caller; only this thread writes these.
+    unsafe {
+        let now = crate::pool::of_carrier(&raw const (*w).pool, &(*w).counters);
+        crate::tally::add(tally, &(*w).tallied, &now);
+        (*w).tallied = now;
+    }
+}
+
+/// What the running fiber allocated and freed, with the fibers it started,
+/// since the first time it asked; none on a thread that runs no fiber, and
+/// when too many fibers ask at once.
+pub(crate) fn tallied() -> Option<crate::tally::Counts> {
+    let w = worker();
+    // SAFETY: the worker of this thread and its running fiber.
+    unsafe {
+        if w.is_null() || (*w).current.is_null() {
+            return None;
+        }
+        let me = (*w).current;
+        tally_up(w, (*me).tally);
+        if (*me).tally == 0 {
+            (*me).tally = crate::tally::take();
+        }
+        crate::tally::read((*me).tally)
     }
 }
 
@@ -4259,6 +4318,11 @@ extern "C" fn fiber_main(f: *mut Fiber) -> ! {
         if crate::record::on() {
             crate::record::finished();
         }
+        // Before the fiber that waits for this one reads the tally.
+        if (*f).tally != 0 {
+            tally_up(worker(), (*f).tally);
+            crate::tally::leave(core::mem::replace(&mut (*f).tally, 0));
+        }
         // Its candidates stay with it until the fiber that awaits it takes
         // them over, with its result (`adopt`).
         let w = (*f).worker;
@@ -4354,6 +4418,7 @@ pub extern "C" fn dovy_rt_fiber_start(entry: extern "C" fn(*mut u8), arg: *mut u
             off_cpu: true,
             fresh: true,
             context,
+            tally: if me.is_null() { 0 } else { crate::tally::share((*me).tally) },
             group: if me.is_null() { null_mut() } else { (*me).group },
             started_by: if me.is_null() { 0 } else { (*me).id },
             number,

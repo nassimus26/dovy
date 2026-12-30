@@ -184,7 +184,7 @@ NotUnique
 true
 (3,)
 in a transaction: false
-`nothing` is not `name=value`
+a part of the connection string is not `name=value`
 `maybe` is no `sslmode`
 ";
 

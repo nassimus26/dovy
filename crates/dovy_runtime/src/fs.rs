@@ -61,7 +61,7 @@ const RUNTIME_STATS: i64 = 80;
 /// What the program has cost so far, for `perf.measure` (19.14): the
 /// counts of `counters::costs`, each written in 20 digits so that reading
 /// them costs the same allocations every time; with `a` = "collect", after
-/// a run of the cycle collector.
+/// a run of the cycle collector; with "own", those of the running fiber.
 const COSTS: i64 = 81;
 /// What the flight recorder kept of the program itself since `a`, in
 /// nanoseconds after its start, as `dovy profile dump` reads it
@@ -509,7 +509,7 @@ pub unsafe extern "C" fn dovy_rt_fs(out: *mut Str, op: i64, a: *const Str, b: *c
     } else if op == RUNTIME_STATS {
         stats_text(&mut |bytes| job.push(bytes));
     } else if op == COSTS {
-        let counts = crate::counters::costs(a == b"collect");
+        let counts = crate::counters::costs(a == b"collect", a == b"own");
         for (i, v) in counts.iter().enumerate() {
             if i > 0 {
                 job.push(b" ");

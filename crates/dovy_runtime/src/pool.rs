@@ -118,6 +118,25 @@ unsafe fn add_pool(t: &mut Totals, pool: *const Pool) {
     }
 }
 
+/// What the carrier with `pool` and `counters` allocated and freed so far.
+///
+/// # Safety
+/// `pool` is the live pool of this thread's worker.
+pub(crate) unsafe fn of_carrier(pool: *const Pool, counters: &[AtomicU64; crate::counters::N]) -> crate::tally::Counts {
+    let large = |c: C| counters[c as usize].load(Ordering::Relaxed);
+    let mut n = [large(C::LargeAllocs), large(C::LargeAllocBytes), large(C::LargeFrees), large(C::LargeFreeBytes)];
+    for c in 1..CLASSES {
+        // SAFETY: guaranteed by the caller; the counters are atomics.
+        let (made, freed) =
+            unsafe { ((*pool).allocs[c].load(Ordering::Relaxed), (*pool).frees[c].load(Ordering::Relaxed)) };
+        n[0] += made;
+        n[1] += made * (c * STEP) as u64;
+        n[2] += freed;
+        n[3] += freed * (c * STEP) as u64;
+    }
+    n
+}
+
 /// What every pool handed out and took back so far.
 pub(crate) fn totals() -> Totals {
     let mut t = Totals { allocs: [0; CLASSES], frees: [0; CLASSES], large_bytes: 0, large_freed_bytes: 0 };
