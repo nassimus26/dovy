@@ -10,15 +10,37 @@
 
 import dovydb.*
 
-// Which entries of an index a filter asks for; `only` is the value they
-// have when it is one.
-value EntrySpan(ix: IndexDef, low: Bytes, high: Bytes, only: Datum?)
-
 // How many entries are read at most when no row is.
 const ENTRIES: Int = 10000
 
 // Turns the sign bit back (`indexBytes`).
 const LEAST: Int = -9223372036854775807 - 1
+
+// A bound that a filter sets on the column of its span.
+internal value Bound(op: String, low: Expr, high: Expr?)
+
+// How such a page is read. The values it depends on (the bounds, the limit)
+// are worked out from the parameters at each run.
+internal class PagePlan(
+    internal let from: String,
+    internal let table: Table,
+    // The index, and the bounds on its column: `only` when it is one value.
+    internal let ix: IndexDef,
+    internal let only: Expr?,
+    internal let bounds: List<Bound>,
+    internal let descending: Bool,
+    internal let limit: Expr?,
+    internal let offset: Expr?,
+    // It counts the entries, and shows nothing else.
+    internal let counts: Bool,
+    // The entries hold every column shown.
+    internal let held: Bool,
+    internal let picked: List<Int>,
+    internal let names: List<String>,
+    internal let types: List<ColumnType>,
+) {
+    internal let shown = PickedColumns(table.columns, picked)
+}
 
 extend Session {
     // What `s` shows when it is such a page, null when it asks for more.
@@ -29,131 +51,145 @@ extend Session {
         tbl: Table,
         params: List<Datum>,
     ): Result<ResultSet?, SqlError> {
+        let p = self.pagePlan(t, s, from, tbl)? ?? return Ok(null)
+        return self.readPage(t, p, params)
+    }
+
+    // How `s`, over the one table `tbl`, is read as a page.
+    internal fun pagePlan(t: any StoreTxn, s: Select, from: String, tbl: Table): Result<PagePlan?, SqlError> {
         if tbl.storage != Storage.Rows or db.oneDatabase() == null {
             return Ok(null)
         }
+        var only: Expr? = null
+        var bounds = List<Bound>()
+        var column = -1
         let filter = s.filter
-        let span = if filter == null { self.wholeSpan(t, from, tbl, s)? } else { self.entrySpan(t, from, tbl, filter, s.alias, params)? } ?? return Ok(null)
-        let of = span.ix.column
+        if filter == null {
+            // All entries of the key that orders the page, when every row
+            // has one.
+            if s.limit == null or s.orderBy.isEmpty {
+                return Ok(null)
+            }
+            column = columnOf(firstTerm(s) ?? return Ok(null), tbl, s.alias) ?? return Ok(null)
+        } else {
+            let same = givenTo(filter, tbl, s.alias)
+            if same != null {
+                column = same.0
+                only = same.1
+            } else {
+                column = firstColumn(filter, tbl, s.alias) ?? return Ok(null)
+                bounds = boundsOf(filter, tbl, column, s.alias) ?? return Ok(null)
+            }
+        }
+        let type = tbl.columns[column].type
+        if type != ColumnType.Integer and (only == null or type != ColumnType.Text) {
+            return Ok(null)
+        }
+        let ix = (if filter == null { null } else { (indexesOf(t, from)?).find({ it.column == column and it.blind == null and it.spread == 1 }) }) ?? (spanKeys(t, from, tbl)?).find({ it.column == column and (it.filled or filter != null) }) ?? return Ok(null)
         let counts = not s.items.isEmpty and countsOnly(s)
         if counts and s.limit != null {
             return Ok(null)
         }
-        var descending = false
-        if not s.orderBy.isEmpty {
-            if columnOf(firstTerm(s) ?? return Ok(null), tbl, s.alias) != of {
-                return Ok(null)
-            }
-            descending = s.orderBy[0].descending
-        }
-        var most = -1
-        var skip = 0
-        if s.limit != null {
-            most = rowsWanted(s, params)? ?? return Ok(null)
-            skip = match eval(s.offset ?? Expr.Lit(Datum.I(0)), [], Scope([]), params)? {
-                Datum.I(n) -> n
-                else       -> return Ok(null)
-            }
-            if skip < 0 or most <= skip or most > SPAN_ROWS {
-                return Ok(null)
-            }
+        if not s.orderBy.isEmpty and columnOf(firstTerm(s) ?? return Ok(null), tbl, s.alias) != column {
+            return Ok(null)
         }
         var picked = List<Int>()
         var names = List<String>()
-        if not counts {
+        if counts {
+            names = s.items.map({ label(it) })
+        } else {
             (picked, names) = pickedOf(s, tbl) ?? return Ok(null)
         }
-        let held = picked.all({ it == of or it == tbl.key })
+        let held = picked.all({ it == column or it == tbl.key })
         // An entry tells of its row only when both end at one time.
         if held and not self.isSteady(t, from, tbl)? {
             return Ok(null)
         }
+        return Ok(PagePlan(from, tbl, ix, only, bounds, not s.orderBy.isEmpty and s.orderBy[0].descending, s.limit, s.offset, counts, held, picked, names, if counts { s.items.map({ ColumnType.Integer }) } else { picked.map({ tbl.columns[it].type }) }))
+    }
+
+    // The page that `p` tells of, null when it must be read another way.
+    internal fun readPage(t: any StoreTxn, p: PagePlan, params: List<Datum>): Result<ResultSet?, SqlError> {
+        let tbl = p.table
+        let ix = p.ix
+        var most = -1
+        var skip = 0
+        let limit = p.limit
+        if limit != null {
+            let offset = p.offset
+            skip = if offset == null { 0 } else { wholeNow(offset, params) ?? return Ok(null) }
+            most = wholeNow(limit, params) ?? return Ok(null)
+            if skip < 0 or most <= 0 or skip > SPAN_ROWS or most > SPAN_ROWS - skip {
+                return Ok(null)
+            }
+            most += skip
+        }
+        var only: Datum? = null
+        var low = Bytes.empty()
+        var high = low
+        let one = p.only
+        if one != null {
+            let v = asKept(givenNow(one, params) ?? return Ok(null), tbl.columns[ix.column].type) ?? return Ok(null)
+            only = v
+            low = ix.prefix(v)
+            high = after(low)
+        } else {
+            let (first, last) = wholeSpan(p.bounds, params) ?? return Ok(null)
+            if p.bounds.isEmpty {
+                low = ix.all()
+                high = after(low)
+            } else {
+                low = ix.prefix(Datum.I(first))
+                high = if first <= last { after(ix.prefix(Datum.I(last))) } else { low }
+            }
+        }
         var entries = List<(Bytes, Bytes)>()
-        let named = not held and not counts
-        if span.low.compare(span.high) < 0 {
+        let named = not p.held and not p.counts
+        if low.compare(high) < 0 {
             // More than a few rows cost less by a scan of the table; an entry
             // by itself costs less than a row there.
             let n = if most >= 0 { most } else if named { SPAN_ROWS + 1 } else { ENTRIES + 1 }
             let (found, reached) =
-                lift(if named { tbl.rowsNamed(t, span.low, span.high, n, descending, whole = most < 0) } else { t.kvScanPart(span.low, span.high, n, descending) } ?? return Ok(null))?
-            let whole =
-                if descending { reached.compare(span.low) <= 0 } else { reached.compare(
-                    span.high,
-                ) >= 0 }
+                lift(if named { tbl.rowsNamed(t, low, high, n, p.descending, whole = most < 0) } else { t.kvScanPart(low, high, n, p.descending) } ?? return Ok(null))?
+            let whole = if p.descending { reached.compare(low) <= 0 } else { reached.compare(high) >= 0 }
             if not whole and (most < 0 or found.count < most) {
                 return Ok(null)
             }
             entries = found
         }
-        if counts {
+        if p.counts {
             let n = Datum.I(entries.count)
-            return Ok(
-                ResultSet(
-                    s.items.map({ label(it) }),
-                    s.items.map({ ColumnType.Integer }),
-                    [s.items.map({ n })],
-                    "SELECT 1",
-                ),
-            )
+            return Ok(ResultSet(p.names, p.types, [p.names.map({ n })], "SELECT 1"))
         }
-        if descending {
+        if p.descending {
             entries = entries.reversed()
         }
         if most >= 0 and entries.count > most {
             entries = entries.take(most)
         }
         var rows = List<List<Datum>>()
-        if held {
+        rows.reserve(entries.count)
+        if p.held {
             // The id ends the entry's key, or is its value.
-            let end = if span.ix.head == null { 8 } else { 0 }
+            let end = if ix.head == null { 8 } else { 0 }
             for (k, v) in entries {
                 var row = List<Datum>()
-                for c in picked {
+                for c in p.picked {
                     row.add(
-                        if c == tbl.key { Datum.I(if end == 0 { rowIdOf(v) } else { k.readI64(k.count - 8, bigEndian = true) }) } else { span.only ?? Datum.I(k.readI64(k.count - 8 - end, bigEndian = true) ^ LEAST) },
+                        if c == tbl.key { Datum.I(if end == 0 { rowIdOf(v) } else { k.readI64(k.count - 8, bigEndian = true) }) } else { only ?? Datum.I(k.readI64(k.count - 8 - end, bigEndian = true) ^ LEAST) },
                     )
                 }
                 rows.add(row)
             }
         } else {
-            let shown = PickedColumns(tbl.columns, picked)
             for (_, raw) in entries {
-                rows.add(shown.read(raw))
+                rows.add(p.shown.read(raw))
             }
         }
         if skip > 0 {
             rows = rows.drop(skip)
         }
-        return Ok(ResultSet(names, picked.map({ tbl.columns[it].type }), rows, "SELECT ${rows.count}"))
-    }
-
-    // The span of an index that `filter`, over one column, asks for.
-    fun entrySpan(t: any StoreTxn, name: String, tbl: Table, filter: Expr, alias: String, params: List<Datum>): Result<EntrySpan?, SqlError> {
-        let same = equality(filter, tbl, alias, params)
-        let column = if same != null { same.0 } else { firstColumn(filter, tbl, alias) ?? return Ok(null) }
-        let type = tbl.columns[column].type
-        if type != ColumnType.Integer and (same == null or type != ColumnType.Text) {
-            return Ok(null)
-        }
-        let ix = (indexesOf(t, name)?).find({ it.column == column and it.blind == null and it.spread == 1 }) ?? (spanKeys(t, name, tbl)?).find({ it.column == column }) ?? return Ok(null)
-        if same != null {
-            let first = ix.prefix(same.1)
-            return Ok(EntrySpan(ix, first, after(first), same.1))
-        }
-        let (low, high) = keySpan(filter, tbl, column, alias, params) ?? return Ok(null)
-        let first = ix.prefix(Datum.I(low))
-        return Ok(EntrySpan(ix, first, if low <= high { after(ix.prefix(Datum.I(high))) } else { first }, null))
-    }
-
-    // All entries of the key that `s` orders its page by, when every row
-    // has one.
-    fun wholeSpan(t: any StoreTxn, name: String, tbl: Table, s: Select): Result<EntrySpan?, SqlError> {
-        if s.limit == null or s.orderBy.isEmpty {
-            return Ok(null)
-        }
-        let column = columnOf(firstTerm(s) ?? return Ok(null), tbl, s.alias) ?? return Ok(null)
-        let ix = (spanKeys(t, name, tbl)?).find({ it.column == column and it.filled }) ?? return Ok(null)
-        return Ok(EntrySpan(ix, ix.all(), after(ix.all()), null))
+        return Ok(ResultSet(p.names, p.types, rows, "SELECT ${rows.count}"))
     }
 
     // Whether the rows of `tbl` never expire: an entry of its indexes is
@@ -177,4 +213,95 @@ fun firstColumn(filter: Expr, tbl: Table, alias: String): Int? = match filter {
     Expr.Op("and", args) -> firstColumn(args[0], tbl, alias)
     Expr.Op(_, args)     -> columnOf(args[0], tbl, alias)
     else                 -> null
+}
+
+// The column and the value of `column = value`, where the value names no
+// column.
+internal fun givenTo(e: Expr, tbl: Table, alias: String): (Int, Expr)? {
+    let args = match e {
+        Expr.Op("=", a) -> a
+        else            -> return null
+    }
+    let left = columnOf(args[0], tbl, alias)
+    if left != null {
+        return if isReckoned(args[1]) { (left, args[1]) } else { null }
+    }
+    let right = columnOf(args[1], tbl, alias) ?? return null
+    return if isReckoned(args[0]) { (right, args[0]) } else { null }
+}
+
+// The bounds of `filter` on `column`, null when it asks for anything else.
+fun boundsOf(filter: Expr, tbl: Table, column: Int, alias: String): List<Bound>? {
+    var conjuncts = List<Expr>()
+    flatten(filter, &conjuncts)
+    var out = List<Bound>()
+    for c in conjuncts {
+        let (op, args) = match c {
+            Expr.Op(o, a) -> (o, a)
+            else          -> return null
+        }
+        let three = op == "between"
+        if args.count != (if three { 3 } else { 2 }) or not (three or op == "=" or op == "<" or op == "<=" or op == ">" or op == ">=") or columnOf(args[0], tbl, alias) != column or not isReckoned(args[1]) or three and not isReckoned(args[2]) {
+            return null
+        }
+        out.add(Bound(op, args[1], if three { args[2] } else { null }))
+    }
+    return out
+}
+
+// The least and the greatest whole number that `bounds` let pass, null when
+// one of them is another value.
+fun wholeSpan(bounds: List<Bound>, params: List<Datum>): (Int, Int)? {
+    let greatest = 9223372036854775807
+    var low = LEAST
+    var high = greatest
+    for b in bounds {
+        let n = wholeNow(b.low, params) ?? return null
+        match b.op {
+            "=" -> {
+                low = max(low, n)
+                high = min(high, n)
+            }
+            ">=" -> { low = max(low, n) }
+            "<=" -> { high = min(high, n) }
+            ">" -> {
+                if n == greatest {
+                    return null
+                }
+                low = max(low, n + 1)
+            }
+            "<" -> {
+                if n == LEAST {
+                    return null
+                }
+                high = min(high, n - 1)
+            }
+            else -> {
+                low = max(low, n)
+                high = min(high, wholeNow(b.high ?? return null, params) ?? return null)
+            }
+        }
+    }
+    return (low, high)
+}
+
+// Whether `e` is a value or a sum of values, the same for every row.
+internal fun isReckoned(e: Expr): Bool = match e {
+    Expr.Lit(_) | Expr.Param(_) -> true
+    Expr.Op(op, args)           -> (op == "+" or op == "-" or op == "*" or op == "/" or op == "%" or op == "neg") and args.all({ isReckoned(it) })
+    else                        -> false
+}
+
+// The value of such an expression, null when it has none or fails.
+internal fun givenNow(e: Expr, params: List<Datum>): Datum? = match e {
+    Expr.Op(_, _) -> match eval(e, [], Scope([]), params) {
+        Ok(v)  -> if v.isNull { null } else { v }
+        Err(_) -> null
+    }
+    else          -> constant(e, params)
+}
+
+fun wholeNow(e: Expr, params: List<Datum>): Int? = match givenNow(e, params) {
+    Datum.I(n) -> n
+    else       -> null
 }

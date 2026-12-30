@@ -966,6 +966,8 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
     internal var changing = Map<String, Changing>()
     // The same for an insert (insertion.dovy).
     internal var inserting = Map<String, Inserting>()
+    // Statements by their text without its values (forms.dovy).
+    internal var forms = Map<String, Form>()
     // A transaction that only looked, for the next read by key (point.dovy).
     internal var looker: (any StoreTxn)? = null
     // Whether a table's rows never expire, and at which commit of the
@@ -2445,6 +2447,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
         for i in 0..<exprs.count {
             let v = match exprs[i] {
                 Expr.Lit(given) -> given
+                Expr.Param(n) if n >= 1 and n <= params.count -> params[n - 1]
                 else            -> evalPacked(bind(t, binder.expression(exprs[i])?, params)?, [], empty, params)?
             }
             values[positions[i]] = stored(checked, tbl.columns[positions[i]], v)?
@@ -5425,24 +5428,27 @@ internal fun equality(e: Expr, tbl: Table, alias: String, params: List<Datum>): 
                 value = constant(args[0], params)
             }
             let c = col ?? return null
-            let v = value ?? return null
-            // Keys and indexes hold values of the column's own type.
-            let type = tbl.columns[c].type
-            let typed = match v {
-                Datum.I(i) -> if type == ColumnType.Float { Datum.F(f64(i)) } else { v }
-                Datum.F(f) -> if type == ColumnType.Integer and f == f.floor() and f.abs() < 9e15 { Datum.I(Int(f)) } else { v }
-                Datum.S(_) -> if type == ColumnType.Text { v } else { castTo(v, columnTypeName(type)).ok() ?? v }
-                else -> v
-            }
-            // A zero of either sign equals both, and not-a-number has many forms.
-            let plain = match typed {
-                Datum.F(f) -> f != 0.0 and f == f
-                else -> true
-            }
-            return if sameType(type, typed) and plain { (c, typed) } else { null }
+            return (c, asKept(value ?? return null, tbl.columns[c].type) ?? return null)
         }
         else -> return null
     }
+}
+
+// `v` as keys and indexes hold a value of `type` that equals it, null when
+// they may not hold it as one.
+internal fun asKept(v: Datum, type: ColumnType): Datum? {
+    let typed = match v {
+        Datum.I(i) -> if type == ColumnType.Float { Datum.F(f64(i)) } else { v }
+        Datum.F(f) -> if type == ColumnType.Integer and f == f.floor() and f.abs() < 9e15 { Datum.I(Int(f)) } else { v }
+        Datum.S(_) -> if type == ColumnType.Text { v } else { castTo(v, columnTypeName(type)).ok() ?? v }
+        else -> v
+    }
+    // A zero of either sign equals both, and not-a-number has many forms.
+    let plain = match typed {
+        Datum.F(f) -> f != 0.0 and f == f
+        else -> true
+    }
+    return if sameType(type, typed) and plain { typed } else { null }
 }
 
 // A range on one column, for skipping chunks: `c = v`, `c < v`, `c >= v`,
