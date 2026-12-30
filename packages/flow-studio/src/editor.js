@@ -167,7 +167,7 @@ function resize(to) {
 }
 function fit() {
   const list = shown();
-  const wide = Math.max(1, ...list.map(s => s.x + WIDE + 30)), high = Math.max(1, ...list.map(s => s.y + HIGH + 30));
+  const wide = Math.max(1, ...list.map(s => s.x + WIDE + 12)), high = Math.max(1, ...list.map(s => s.y + HIGH + 12));
   resize(Math.min(1, field.clientWidth / wide, field.clientHeight / high));
   field.scrollTo(0, 0);
 }
@@ -254,7 +254,7 @@ function drawAll() {
     const mark = b.querySelector('.mark');
     if (mark.dataset.kind !== kind) { mark.dataset.kind = kind; mark.replaceChildren(icon(ICONS[kind])); }
     b.querySelector('b').textContent = s.name || 'no name';
-    b.querySelector('small').textContent = state ? state.items && !state.took ? `${state.over} of ${state.items} done` : (state.items ? state.items + ' items' : state.state === 'succeeded' && state.took ? 'done' : state.state) + (state.took ? ', ' + state.took : '') : own ? titleOf(s.kind) + (s.each ? ', each item' : '') : s.ask ? 'Question' : (/:|^script$/.test(s.kind) ? titleOf(s.kind) : s.kind + '()') + (s.each ? ', each item' : '');
+    b.querySelector('small').textContent = state ? state.items && !state.took ? `${state.over} of ${state.items} done` : (state.items ? state.items + ' items' : state.state === 'succeeded' && state.took ? 'done' : state.state) + (state.took ? ', ' + state.took : '') : own ? titleOf(s.kind) + (s.each ? ', each item' : '') : find(s.name) && kindOf(find(s.name).kind) === kind ? titleOf(find(s.name).kind) + (s.each ? ', each item' : '') : s.ask ? 'Question' : (/:|^script$/.test(s.kind) ? titleOf(s.kind) : s.kind + '()') + (s.each ? ', each item' : '');
     const em = b.querySelector('em');
     em.textContent = wrong.length && S.checked ? '!' : '';
     em.title = wrong.map(p => p.message).join(NL);
@@ -566,6 +566,15 @@ function linesOf(name, all) {
   if (from >= 0) whole(from);
   return out;
 }
+// The script beside the drawing, open or only its title.
+function fold(shut) {
+  by('edit').classList.toggle('folded', shut);
+  by('fold').setAttribute('aria-expanded', String(!shut));
+  try { localStorage.setItem('dovy-flow-script', shut ? 'shut' : 'open'); } catch (e) { }
+}
+by('fold').addEventListener('click', () => fold(!by('edit').classList.contains('folded')));
+try { if (localStorage.getItem('dovy-flow-script') === 'shut') fold(true); } catch (e) { }
+
 let written = null;
 function showCode(code) {
   if (code === written && showCode.of === S.picked) return;
@@ -592,7 +601,13 @@ async function openCode() {
   if (steps().length) {
     const now = JSON.stringify(steps());
     if (!S.same || S.same.steps !== now) { await check(); S.same = { steps: now, script: S.code }; }
+    // Its steps are known before the drawing gives way: nothing moves.
+    const r = await act('check', { name: S.name || 'new', design: { ...S.design, mode: 'script', script: S.same.script } });
     S.design.script = S.same.script;
+    mode('script');
+    S.steps = r.steps;
+    drawn = shown().map(s => `${s.x} ${s.y}`).join();
+    drawAll();
   }
   mode('script');
   if (steps().length) say('This script does what you drew. The drawing follows it now, and Undo brings yours back.');
@@ -733,7 +748,6 @@ function mode(to) {
   }
   const script = to === 'script';
   by('edit').classList.toggle('script', script);
-  by('palette').hidden = script;
   by('writer').hidden = !script;
   by('same').hidden = script;
   if (script && writer) writer.set(S.design.script);
