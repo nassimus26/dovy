@@ -274,7 +274,7 @@ impl<'h> Interp<'h> {
                 (FuncKind::Free, "__sameType", [a, b]) => Some(V::Bool(a == b)),
                 // Values made here are copied, and none is closed.
                 (FuncKind::Free, "__countsNothing", _) => Some(V::Bool(true)),
-                (FuncKind::Free, "__mayClose", _) => Some(V::Bool(false)),
+                (FuncKind::Free, "__mayClose" | "__counted" | "__wide", _) => Some(V::Bool(false)),
                 (FuncKind::Free, "__as", _) => args.first().cloned(),
                 _ => None,
             };
@@ -286,7 +286,7 @@ impl<'h> Interp<'h> {
                 (FuncKind::Free, "__sameType", [a, b]) => Some(V::Bool(a == b)),
                 // Values made here are copied, and none is closed.
                 (FuncKind::Free, "__countsNothing", _) => Some(V::Bool(true)),
-                (FuncKind::Free, "__mayClose", _) => Some(V::Bool(false)),
+                (FuncKind::Free, "__mayClose" | "__counted" | "__wide", _) => Some(V::Bool(false)),
                 (FuncKind::Free, "__as", _) => args.first().cloned(),
                 (_, "Int.wrappingMul", _) => match args.as_slice() {
                     [V::Int(a, ty), V::Int(b, _)] => Some(V::Int((*a as i64).wrapping_mul(*b as i64).into(), *ty)),

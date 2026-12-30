@@ -982,6 +982,9 @@ fun __mergeSortOrd<T: Ord>(list: List<T>): List<T> {
         strings.__sortStrings()
         return __as<List<String>, List<T>>(strings)
     }
+    if __wide<T>() and __counted<T>() {
+        return __gather(list, __orderOf(list))
+    }
     let n = list.count
     var src = list.copy()
     if n < 2 {
@@ -1044,15 +1047,28 @@ fun __mergePassOrd<T: Ord>(from: List<T>, to: inout List<T>, width: Int) {
             start = end
             continue
         }
-        while a < mid and b < end {
-            if from[b] < from[a] {
-                to[k] = from[b]
-                b += 1
-            } else {
-                to[k] = from[a]
-                a += 1
+        if __counted<T>() {
+            while a < mid and b < end {
+                if from[b] < from[a] {
+                    to[k] = from[b]
+                    b += 1
+                } else {
+                    to[k] = from[a]
+                    a += 1
+                }
+                k += 1
             }
-            k += 1
+        } else {
+            // Which of the two comes first can't be foretold, so it is
+            // chosen and not jumped to.
+            while a < mid and b < end {
+                let second = from[b] < from[a]
+                to[k] = from[if second { b } else { a }]
+                let step = if second { 1 } else { 0 }
+                b += step
+                a += 1 - step
+                k += 1
+            }
         }
         while a < mid {
             to[k] = from[a]
@@ -1130,6 +1146,15 @@ fun __orderPass<K: Ord>(from: List<Int>, to: inout List<Int>, width: Int, keys: 
         var a = start
         var b = mid
         var k = start
+        // Already in order across the seam: one copy, no comparisons.
+        if mid < end and not (keys[from[mid - 1]] > keys[from[mid]]) {
+            while k < end {
+                to[k] = from[k]
+                k += 1
+            }
+            start = end
+            continue
+        }
         while a < mid and b < end {
             if keys[from[b]] < keys[from[a]] {
                 to[k] = from[b]
@@ -1160,6 +1185,13 @@ fun __countsNothing<T>(): Bool =
     __sameType<T, Int>() or __sameType<T, f64>() or __sameType<T, Bool>() or __sameType<T, i32>() or __sameType<T, u8>() or __sameType<T, f32>() or __sameType<T, u64>() or __sameType<T, u32>()
 
 fun __secondOf<K, V>(pairs: inout List<(K, V)>, at: Int): V = pairs.__takeSecond(at)
+
+// Whether a `T` holds a counted reference, so that a copy of one counts: a
+// constant of each instance.
+fun __counted<T>(): Bool = intrinsic()
+
+// Whether a `T` takes more than two words: a constant of each instance.
+fun __wide<T>(): Bool = intrinsic()
 
 // Whether `A` and `B` are one type: a constant in each instance of a
 // generic function, so the path not taken is dead code.
@@ -1461,6 +1493,9 @@ fun __gather<T>(list: List<T>, order: List<Int>): List<T> {
 // A stable merge sort: runs of 16 sorted by insertion, then merged in
 // passes of doubling width between two buffers.
 fun __mergeSort<T>(list: List<T>, compare: (T, T) -> Int): List<T> {
+    if __wide<T>() and __counted<T>() {
+        return __gather(list, __orderWith(list, compare))
+    }
     let n = list.count
     var src = list.copy()
     if n < 2 {
@@ -1502,6 +1537,96 @@ fun __mergeSort<T>(list: List<T>, compare: (T, T) -> Int): List<T> {
     }
 }
 
+// The positions of the elements of `list` in the order of `compare`, stable:
+// elements of several words that hold references are not moved, nor counted,
+// before their place is known.
+fun __orderWith<T>(list: List<T>, compare: (T, T) -> Int): List<Int> {
+    let n = list.count
+    var src = List<Int>()
+    src.appendCopies(0, n)
+    var p = 0
+    while p < n {
+        src[p] = p
+        p += 1
+    }
+    let run = 16
+    var lo = 0
+    while lo < n {
+        let hi = if lo + run < n { lo + run } else { n }
+        var i = lo + 1
+        while i < hi {
+            var j = i - 1
+            while j >= lo and compare(list[src[j]], list[i]) > 0 {
+                src[j + 1] = src[j]
+                j -= 1
+            }
+            src[j + 1] = i
+            i += 1
+        }
+        lo = hi
+    }
+    if n <= run {
+        return src
+    }
+    var dst = src.copy()
+    var width = run
+    while true {
+        __orderWithPass(src, &dst, width, list, compare)
+        width *= 2
+        if width >= n {
+            return dst
+        }
+        __orderWithPass(dst, &src, width, list, compare)
+        width *= 2
+        if width >= n {
+            return src
+        }
+    }
+}
+
+// One pass of `__orderWith`, as `__orderPass` is one of `__orderOf`.
+fun __orderWithPass<T>(from: List<Int>, to: inout List<Int>, width: Int, list: List<T>, compare: (T, T) -> Int) {
+    let n = from.count
+    var start = 0
+    while start < n {
+        let mid = if start + width < n { start + width } else { n }
+        let end = if start + 2 * width < n { start + 2 * width } else { n }
+        var a = start
+        var b = mid
+        var k = start
+        // Already in order across the seam: one copy, no comparisons.
+        if mid < end and compare(list[from[mid]], list[from[mid - 1]]) >= 0 {
+            while k < end {
+                to[k] = from[k]
+                k += 1
+            }
+            start = end
+            continue
+        }
+        while a < mid and b < end {
+            if compare(list[from[b]], list[from[a]]) < 0 {
+                to[k] = from[b]
+                b += 1
+            } else {
+                to[k] = from[a]
+                a += 1
+            }
+            k += 1
+        }
+        while a < mid {
+            to[k] = from[a]
+            a += 1
+            k += 1
+        }
+        while b < end {
+            to[k] = from[b]
+            b += 1
+            k += 1
+        }
+        start = end
+    }
+}
+
 // One pass of `__mergeSort`: the runs of `width` in `from`, merged two by two
 // into `to`. The two lists change places by turns, so neither is ever held
 // twice and nothing is copied behind them (chapter 33.1).
@@ -1514,15 +1639,37 @@ fun __mergePass<T>(from: List<T>, to: inout List<T>, width: Int, compare: (T, T)
         var a = start
         var b = mid
         var k = start
-        while a < mid and b < end {
-            if compare(from[b], from[a]) < 0 {
-                to[k] = from[b]
-                b += 1
-            } else {
-                to[k] = from[a]
-                a += 1
+        // Already in order across the seam: one copy, no comparisons.
+        if mid < end and compare(from[mid], from[mid - 1]) >= 0 {
+            while k < end {
+                to[k] = from[k]
+                k += 1
             }
-            k += 1
+            start = end
+            continue
+        }
+        if __counted<T>() {
+            while a < mid and b < end {
+                if compare(from[b], from[a]) < 0 {
+                    to[k] = from[b]
+                    b += 1
+                } else {
+                    to[k] = from[a]
+                    a += 1
+                }
+                k += 1
+            }
+        } else {
+            // Which of the two comes first can't be foretold, so it is
+            // chosen and not jumped to.
+            while a < mid and b < end {
+                let second = compare(from[b], from[a]) < 0
+                to[k] = from[if second { b } else { a }]
+                let step = if second { 1 } else { 0 }
+                b += step
+                a += 1 - step
+                k += 1
+            }
         }
         while a < mid {
             to[k] = from[a]
@@ -3554,17 +3701,20 @@ fun halfNaming(tag: Int, at: Int, size: Int): Int = ((tag >> 3).wrappingMul(size
 // that follow each other lie evenly over the table (`even_multiplier` of the
 // runtime).
 //
-// The other keys have the upper bits of their hash, multiplied once more:
-// the fixed distances of integers above a billion can meet a multiplier
-// that puts them in clumps, and a `hash()` that the program wrote may leave
-// its upper bits the same for every key. Those of a string are mixed already.
+// Integers further apart can meet a multiplier that puts them in clumps, so
+// the bits from the 30th up are hashed on their own and multiplied once more.
+// So is the hash of the other keys: a `hash()` that the program wrote may
+// leave its upper bits the same for every key. Those of a string are mixed already.
 fun mapTag<K: Hash>(key: K): Int {
     let h = key.hash()
     if narrow<K>() {
-        if __sameType<K, u64>() {
-            return (h.wrappingMul(-7046029254386353131) >> 34) & 1073741823
-        }
-        let n = if __sameType<K, Int>() {
+        let n = if __sameType<K, u64>() {
+            let wide = __as<K, u64>(key)
+            if wide > 9223372036854775807 {
+                return (h.wrappingMul(-7046029254386353131) >> 34) & 1073741823
+            }
+            Int(wide)
+        } else if __sameType<K, Int>() {
             __as<K, Int>(key)
         } else if __sameType<K, i32>() {
             Int(__as<K, i32>(key))
@@ -3578,7 +3728,11 @@ fun mapTag<K: Hash>(key: K): Int {
         if n >= -67108864 and n < 1006632960 {
             return (h ^ (h >> 32)) & 1073741823
         }
-        return (h.wrappingMul(-7046029254386353131) >> 34) & 1073741823
+        // The keys of each stretch of 2^30 lie as those from 0 do, from a
+        // place that is the stretch's own.
+        let near = (n & 1073741823).hash()
+        let far = (n >> 30).hash().wrappingMul(-7046029254386353131) >> 34
+        return ((near ^ (near >> 32)) + far) & 1073741823
     }
     let spread = if __sameType<K, String>() { h } else { h.wrappingMul(-7046029254386353131) }
     return ((spread >> 32) & 2147483646) - 2147483648

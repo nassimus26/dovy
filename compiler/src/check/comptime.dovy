@@ -948,6 +948,8 @@ internal class Interp(internal ck: Checker) {
                 // Values made here are copied, and none is closed.
                 "__countsNothing" -> vBool(true)
                 "__mayClose"      -> vBool(false)
+                "__counted"       -> vBool(false)
+                "__wide"          -> vBool(false)
                 "__as"            -> if args.count == 1 then args[0] else null
                 else              -> null
             }

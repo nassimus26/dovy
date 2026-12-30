@@ -1606,6 +1606,22 @@ impl<'a> Lower<'a> {
         Some((off, self.mty(fty)?))
     }
 
+    /// What the prelude asks about a type, a constant of each instance:
+    /// whether letting go of a value of `ty` may run code of the program,
+    /// whether one holds counted references, and whether it takes more than
+    /// two words. `None` for the name of any other function.
+    fn about_type(&mut self, name: &str, ty: Ty) -> Option<bool> {
+        match name {
+            "__mayClose" => Some(self.hir.may_close(&mut self.tys, ty)),
+            "__counted" => Some(self.managed(ty)),
+            "__wide" => {
+                let size = self.mty(ty).map_or(0, |m| self.program.size_of(m));
+                Some(size > 2 * self.program.ptr_bytes)
+            }
+            _ => None,
+        }
+    }
+
     /// The machine type of a value of `ty`; `None` for types without values.
     fn mty(&mut self, ty: Ty) -> Option<MTy> {
         Some(match ty {
@@ -2130,7 +2146,9 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 FuncKind::Free if def.name == "__hex" => f.hex_intrinsic(),
                 FuncKind::Free if def.name == "__sameType" => f.same_type_intrinsic(),
                 FuncKind::Free if def.name == "__shareable" => f.shareable_intrinsic(),
-                FuncKind::Free if def.name == "__mayClose" => f.may_close_intrinsic(),
+                FuncKind::Free if ["__mayClose", "__counted", "__wide"].contains(&def.name.as_str()) => {
+                    f.type_intrinsic(&def.name)
+                }
                 FuncKind::Free if def.name == "__as" => f.as_intrinsic(),
                 FuncKind::Free if def.name == "__typeKey" => f.type_key_intrinsic(),
                 FuncKind::Free | FuncKind::Extension { .. }
@@ -4811,13 +4829,12 @@ impl<'l, 'a> FnLower<'l, 'a> {
         self.term(Terminator::Return);
     }
 
-    /// The prelude's `__mayClose<T>()`: whether letting go of a value of the
-    /// type argument of this instance may run code of the program, a constant
-    /// of the instance.
-    fn may_close_intrinsic(&mut self) {
-        let may = self.l.hir.may_close(&mut self.l.tys, self.targs[0]);
+    /// What the prelude's `__mayClose<T>()`, `__counted<T>()` and
+    /// `__wide<T>()` answer for the type argument of this instance.
+    fn type_intrinsic(&mut self, name: &str) {
+        let yes = self.l.about_type(name, self.targs[0]).unwrap_or(false);
         if let Some(ret) = self.func.ret_local {
-            let v = self.int(i64::from(may), MTy::I8);
+            let v = self.int(i64::from(yes), MTy::I8);
             self.assign(Place::local(ret, MTy::I8), Rvalue::Use(v));
         }
         self.term(Terminator::Return);
@@ -5187,11 +5204,11 @@ impl<'l, 'a> FnLower<'l, 'a> {
             }
             ExprKind::Call { func, receiver: None, args, targs, .. } if args.is_empty() && targs.len() == 1 => {
                 let def = self.l.hir.func(*func);
-                if !matches!(def.kind, FuncKind::Free) || def.name != "__mayClose" {
+                if !matches!(def.kind, FuncKind::Free) {
                     return None;
                 }
                 let of = self.l.tys.subst(targs[0], &self.subst);
-                Some(self.l.hir.may_close(&mut self.l.tys, of))
+                self.l.about_type(&def.name, of)
             }
             // A constant, which the compiler worked out: its body is its
             // value.

@@ -125,6 +125,23 @@ extend Lower {
         return true
     }
 
+    // What the prelude asks about a type, a constant of each instance:
+    // whether letting go of a value of `ty` may run code of the program,
+    // whether one holds counted references, and whether it takes more than
+    // two words. 1 or 0, and -1 for the name of any other function.
+    internal fun aboutType(name: String, ty: Type): Int {
+        let yes = match name {
+            "__mayClose" -> mayClose(ty)
+            "__counted"  -> managed(ty)
+            "__wide"     -> {
+                let m = mty(ty)
+                m != null and program.sizeOf(m) > 2 * program.ptrBytes
+            }
+            else         -> return -1
+        }
+        return if yes then 1 else 0
+    }
+
     // Whether letting go of a value of `t` may run code of the program: a
     // `close()`, of the value or of something it may hold. A function, an
     // `any Trait` and an object of an `open class` may hold anything.
