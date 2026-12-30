@@ -6599,28 +6599,64 @@ pub unsafe extern "C" fn monitor_wait(obj: usize, key: u64, again: bool) -> *mut
     cancelled()
 }
 
+/// Types looked at before, each a type information's address with 1 added
+/// when the answer was yes. An entry is at its address's own place or in one
+/// of the few after it: types whose addresses share a place would otherwise
+/// take it from each other at every look.
+struct Known([AtomicUsize; Known::PLACES]);
+
+impl Known {
+    const PLACES: usize = 256;
+    /// How far from its own place an entry may be.
+    const NEAR: usize = 8;
+
+    const fn new() -> Self {
+        Self([const { AtomicUsize::new(0) }; Self::PLACES])
+    }
+
+    /// The answer for the type information at `info`, from `look` the first
+    /// time.
+    fn or_look(&self, info: usize, look: impl FnOnce() -> bool) -> bool {
+        let own = info >> 3;
+        let place = |i: usize| &self.0[(own + i) % Self::PLACES];
+        for i in 0..Self::NEAR {
+            let known = place(i).load(Ordering::Relaxed);
+            if known & !1 == info {
+                return known & 1 != 0;
+            }
+            if known == 0 {
+                break;
+            }
+        }
+        let is = look();
+        let entry = info | usize::from(is);
+        for i in 0..Self::NEAR {
+            // Two threads may both enter a type: it is found all the same.
+            if place(i).compare_exchange(0, entry, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
+                return is;
+            }
+        }
+        // All taken: the one at its own place makes room.
+        place(0).store(entry, Ordering::Relaxed);
+        is
+    }
+}
+
 /// Whether the object at `obj` is a channel, by the name of its type's
-/// drop function in the trace tables. Found once per type and then kept:
-/// a type information's address, with 1 added for a channel's.
+/// drop function in the trace tables. Finding a name reads all the tables,
+/// so it is done once per type and then kept.
 ///
 /// # Safety
 /// `obj` must be a live instance of a class.
 unsafe fn on_channel(obj: usize) -> bool {
-    static KNOWN: [AtomicUsize; 64] = [const { AtomicUsize::new(0) }; 64];
+    static KNOWN: Known = Known::new();
     // SAFETY: guaranteed by the caller.
     let info = unsafe { (*(obj as *const crate::Header)).info };
     if info.is_null() {
         return false;
     }
-    let slot = &KNOWN[(info as usize >> 3) % KNOWN.len()];
-    let known = slot.load(Ordering::Relaxed);
-    if known & !1 == info as usize {
-        return known & 1 != 0;
-    }
     // SAFETY: type information lives as long as the program.
-    let is = unsafe { crate::type_name(info) }.starts_with(b"Channel<");
-    slot.store(info as usize | usize::from(is), Ordering::Relaxed);
-    is
+    KNOWN.or_look(info as usize, || unsafe { crate::type_name(info) }.starts_with(b"Channel<"))
 }
 
 /// Tell Valgrind, when the program runs under it, that this memory is a
