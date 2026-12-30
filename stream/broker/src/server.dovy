@@ -195,6 +195,7 @@ pub shared class StreamServer(internal listener: TcpListener?, internal broker: 
         let _ = server.broker.links.set(link)
         let watched = server.broker
         server.scope.spawn { watchMembers(watched, link, options.reassignAfter) }
+        server.scope.spawn { learnPlaces(link) }
         server.run()
         let me = BrokerAddress(id, server.broker.host, server.broker.port)
         // Tell the cluster where clients reach this node, once the metadata
@@ -214,6 +215,25 @@ pub shared class StreamServer(internal listener: TcpListener?, internal broker: 
             }
         }
         return Ok(server)
+    }
+
+    // The peers to start with, once `expected` nodes have joined `on`. A node
+    // that was in the cluster before (its data in `db` and `dir`) waits only
+    // a moment for those that are missing: the cluster may need it to go on,
+    // and they join when they come back. Null when `stop` says so.
+    pub static fun awaitPeers(on: Cluster, db: Database, dir: String, expected: Int, stop: () -> Bool = { false }): List<RaftPeer>? {
+        let began = __monotonicNanos()
+        let known = wasInCluster(db, dir)
+        while true {
+            let peers = peersOn(on)
+            if peers.count >= expected or (known and __monotonicNanos() - began >= START_WAIT.nanos) {
+                return peers
+            }
+            if stop() {
+                return null
+            }
+            sleep(200ms)
+        }
     }
 
     // Whether `close` was called.
