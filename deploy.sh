@@ -56,6 +56,8 @@
 #     DOVY_VIDEO_DIR       the remote folder it goes into
 #     DOVY_VIDEO_PORT      SFTP port (default: 22)
 #
+# With these settings the videos named in `elsewhere` below go there as well.
+#
 # When this folder has no such file, or only an older one than main's,
 # main's is sent. It goes only when its size is not that of the copy there or
 # it is newer, after the site and whatever became of it. Nothing else on that
@@ -68,13 +70,19 @@ root="${DOVY_DEPLOY_ROOT:-$(cd "$(dirname "$0")" && pwd)}"
 unset DOVY_DEPLOY_ROOT
 cd "$root"
 
-# Sends the video to its host (see above), from the folder deployed from.
+# Videos that are served from the video host too: they are sent there, and the
+# site is published without them (its host has no room).
+elsewhere="site/videos/presentation-mobile.mp4 videos/Dovy-Broker.mp4"
+
+# Sends the video to its host (see above), from the folder deployed from: the
+# one of the settings, or the one named, when there are settings.
 send_video() (
     set +eu
     [ -f "$root/.deploy.env" ] && . "$root/.deploy.env"
     [ -n "$DOVY_VIDEO_FILE" ] || exit 0
+    [ -z "$1" ] || DOVY_VIDEO_FILE="$1"
     not_sent() { echo "warning: $DOVY_VIDEO_FILE was not sent to its host: $1" >&2; exit 0; }
-    from="$root"
+    at="$root/$(dirname "$DOVY_VIDEO_FILE")"
     same_date=""
     # A video put into this folder before main got its latest one is an older one, also when main never had it.
     main_is_newer() {
@@ -83,18 +91,20 @@ send_video() (
         main="$(git -C "$root" log -1 --format=%ct origin/main -- "$DOVY_VIDEO_FILE")"
         [ "${main:-0}" -gt "${here:-0}" ]
     }
-    # main's copy has the date of its checkout, which says nothing: its size decides.
+    # main's copy has the date of its writing here, which says nothing: its size decides.
     if [ -f "$tree/$DOVY_VIDEO_FILE" ] && { [ ! -f "$root/$DOVY_VIDEO_FILE" ] || older_copy "$DOVY_VIDEO_FILE" || main_is_newer; }; then
         [ ! -f "$root/$DOVY_VIDEO_FILE" ] || echo "$DOVY_VIDEO_FILE: main's is newer than the one in this folder, and is the one sent"
-        from="$tree"
+        at="$holder/video"
+        mkdir -p "$at" && git -C "$root" show "origin/main:$DOVY_VIDEO_FILE" > "$at/$(basename "$DOVY_VIDEO_FILE")" ||
+            not_sent "main's copy cannot be read"
         same_date="--ignore-time"
     fi
-    [ -f "$from/$DOVY_VIDEO_FILE" ] || not_sent "it is not in this folder, nor on main"
+    [ -f "$at/$(basename "$DOVY_VIDEO_FILE")" ] || not_sent "it is not in this folder, nor on main"
     for v in DOVY_VIDEO_HOST DOVY_VIDEO_USER DOVY_VIDEO_PASSWORD DOVY_VIDEO_DIR; do
         [ -n "${!v}" ] || not_sent "$v has no value (.deploy.env)"
     done
     command -v lftp >/dev/null 2>&1 || not_sent "lftp is not installed"
-    cd "$from/$(dirname "$DOVY_VIDEO_FILE")" || not_sent "its folder cannot be read"
+    cd "$at" || not_sent "its folder cannot be read"
     LFTP_PASSWORD="$DOVY_VIDEO_PASSWORD" lftp --env-password -u "$DOVY_VIDEO_USER" \
         -p "${DOVY_VIDEO_PORT:-22}" "sftp://$DOVY_VIDEO_HOST" -e "
         set cmd:fail-exit yes; set net:timeout 30; set net:max-retries 3;
@@ -190,7 +200,10 @@ if [ -n "$from_main" ]; then
     DOVY_DEPLOY_FROM_MAIN=1 "$tree/deploy.sh" "$@"
     status=$?
     set -e
-    [ -n "$local_only" ] || send_video
+    if [ -z "$local_only" ]; then
+        send_video
+        for f in $elsewhere; do send_video "$f"; done
+    fi
     exit $status
 fi
 
@@ -203,6 +216,7 @@ stage="${DOVY_DEPLOY_STAGE:-$root/target/site}"
 rm -rf "$stage"
 mkdir -p "$stage/img" "$stage/data"
 cp -R site/. "$stage/"
+for f in $elsewhere; do rm -f "$stage/${f#site/}"; done
 python3 tools/site/search_index.py "$stage" >/dev/null || echo "warning: search index not written" >&2
 for f in dovy-logo-light.svg dovy-logo-dark.svg dovy-app-icon.svg dovy-favicon.svg \
          dovy-favicon-32.png dovy-app-icon-gradient-512.png; do
