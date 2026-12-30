@@ -3188,7 +3188,7 @@ mod trace {
     /// Whether the return address `ret` is in Dovy code.
     #[cfg(windows)]
     pub fn is_dovy(ret: usize) -> bool {
-        tables().any(|t| t.function_at(ret.wrapping_sub(1)).is_some())
+        tables().any(|t| t.code_at(ret.wrapping_sub(1)).is_some())
     }
 
     /// The return addresses in Dovy code of the running stack, innermost
