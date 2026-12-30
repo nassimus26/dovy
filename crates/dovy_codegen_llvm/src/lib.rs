@@ -258,6 +258,19 @@ fn read_in_place(func: &Function) -> Vec<dovy_mir::LocalId> {
     kept
 }
 
+/// The attributes of a call that a Dovy function makes to `symbol` of the C
+/// math library: its result depends on its arguments alone. LLVM may
+/// compute what is exact by itself, and leaves the others to the library,
+/// so that every build gives the same digits.
+fn math_call(symbol: &str) -> &'static str {
+    const EXACT: [&str; 6] = ["floor", "ceil", "round", "trunc", "fabs", "fma"];
+    if EXACT.contains(&symbol) || symbol.strip_suffix('f').is_some_and(|s| EXACT.contains(&s)) {
+        " #12"
+    } else {
+        " #13"
+    }
+}
+
 /// A float constant: LLVM takes the bits of the `double` holding it.
 fn float_const(v: f64) -> String {
     format!("0x{:016X}", v.to_bits())
@@ -1345,7 +1358,10 @@ impl<'p> Module<'p> {
         // The second code of a function compiled twice.
         let _ = writeln!(out, "attributes #10 = {{ noinline {base} \"target-features\"=\"{}\" }}", wide::FEATURES);
         // What it calls that has a form for the same processor.
-        let _ = writeln!(out, "attributes #11 = {{ {base} \"target-features\"=\"{}\" }}\n", wide::FEATURES);
+        let _ = writeln!(out, "attributes #11 = {{ {base} \"target-features\"=\"{}\" }}", wide::FEATURES);
+        // A call of the C math library ([`math_call`]).
+        out += "attributes #12 = { nounwind readnone willreturn }\n";
+        out += "attributes #13 = { nobuiltin nounwind readnone willreturn }\n\n";
         let _ = writeln!(out, "!llvm.dbg.cu = !{{!{}}}", self.unit);
         let dwarf = if self.darwin { 4 } else { 5 };
         let flags = self.meta.len();
@@ -2706,7 +2722,9 @@ impl<'m, 'p> FnGen<'m, 'p> {
                 sym(&c.symbol)
             }
         };
-        let call = format!("call {fn_ty} {target}({})", values.join(", "));
+        let c_call =
+            if self.func.abi == Abi::Dovy && !c.symbol.starts_with("dovyrs_leaf_") { math_call(&c.symbol) } else { "" };
+        let call = format!("call {fn_ty} {target}({}){c_call}", values.join(", "));
         if ret_ty == "void" {
             self.emit(call);
             return Ok(());

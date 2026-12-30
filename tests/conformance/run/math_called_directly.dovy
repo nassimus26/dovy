@@ -1,0 +1,35 @@
+// The mathematical functions of `f64` and `f32` (14.4) give the same
+// digits in a loop, deep in calls and in a task.
+
+fun steps(x: f64): f64 = x.floor() + x.ceil() * 10.0 + x.round() * 100.0 + x.trunc() * 1000.0
+
+fun deep(n: Int, x: f64): f64 = if n == 0 then x.sin() else deep(n - 1, x) + x.cos() * 0.0
+
+fun series(count: Int): f64 {
+    var sum = 0.0
+    for i in 0..<count {
+        let x = f64(i) * 0.25
+        sum += x.sin() * x.cos() + (0.0 - x).exp() + (x + 1.0).log() + x.sqrt()
+    }
+    return sum
+}
+
+fun main() {
+    for x in [-2.5, -0.5, -0.0, 0.5, 1.5, 2.5, 1e9] {
+        print("$x ${x.floor()} ${x.ceil()} ${x.round()} ${x.trunc()} ${x.abs()}")
+        print("  ${steps(x)}")
+        let y = f32(x)
+        print("  ${y.floor()} ${y.ceil()} ${y.round()} ${y.trunc()} ${y.abs()}")
+    }
+    let zero = 0.0
+    let none = zero / zero
+    let far = 1.0 / zero
+    print("${none.floor()} ${far.trunc()} ${(0.0 - far).ceil()} ${far.sin()} ${(-1.0).log()} ${zero.log()}")
+    print(deep(1000, 0.5) == (0.5).sin())
+    print((3.0).pow(2.0) == 9.0 and (2.0).atan2(1.0) == (2.0).atan())
+    let here = series(1000)
+    let a = async { series(1000) }
+    let b = async { series(1000) }
+    print(await a == here and await b == here)
+    print(here.round())
+}

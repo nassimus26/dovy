@@ -6,7 +6,7 @@
 // (LLVM promotes the scalars to registers), every check MIR asks for, and
 // each failure passed to the handler MIR names or out of the function.
 
-import mir.{isComparison, Abi, Lane, BinOp, Callee, Const, CType, Foreign, Function, Inline, Loc, MTy, Num, Operand, Place, Program, Rvalue, Stmt, Terminator, TrapKind, UnOp, LIST_ELEMS, LIST_LEN, VTABLE_HEADER_WORDS, PROVED, localPlace, textOf, numTy, runtimeRaises, runtimeSignature, sizeClass, laneSize}
+import mir.{isComparison, Abi, Lane, BinOp, Callee, Const, CType, Foreign, Function, Inline, Loc, MTy, Num, Operand, Place, Program, Rvalue, Stmt, Terminator, TrapKind, UnOp, LIST_ELEMS, LIST_LEN, VTABLE_HEADER_WORDS, PROVED, localPlace, hexOf, textOf, numTy, runtimeRaises, runtimeSignature, sizeClass, laneSize}
 
 // A value: its text and its LLVM type.
 internal value V(pub text: String, pub ty: String)
@@ -1444,7 +1444,12 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
                 target = symHex(c.symbol)
             }
         }
-        let call = "call $fnTy $target(${joined(values, ", ")})"
+        let cCall = if func.abi == Abi.Dovy and not c.symbol.startsWith(hexOf("dovyrs_leaf_")) {
+            mathCall(plainOfHex(c.symbol))
+        } else {
+            ""
+        }
+        let call = "call $fnTy $target(${joined(values, ", ")})$cCall"
         if retTy == "void" {
             emit(call)
             return Ok(())
@@ -2011,6 +2016,17 @@ internal fun trapCode(kind: TrapKind): Int = match kind {
     TrapKind.Assertion        -> 7
     TrapKind.IndexOutOfRange  -> 8
 }
+
+// The attributes of a call that a Dovy function makes to `symbol` of the C
+// math library: its result depends on its arguments alone. LLVM may compute
+// what is exact by itself, and leaves the others to the library, so that
+// every build gives the same digits.
+fun mathCall(symbol: String): String {
+    let base = if symbol.endsWith("f") then symbol.__slice(0, symbol.byteCount - 1) else symbol
+    return if EXACT_MATH.contains(symbol) or EXACT_MATH.contains(base) then " #12" else " #13"
+}
+
+const EXACT_MATH: List<String> = ["floor", "ceil", "round", "trunc", "fabs", "fma"]
 
 // The aggregates a function is given by address and reads where the caller
 // has them, without a copy of its own: it writes nothing but its own

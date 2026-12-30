@@ -725,7 +725,10 @@ internal class Module(pub program: Program, pub triple: String, pub dot: DotFeat
         // The second code of a function compiled twice.
         out.append("attributes #10 = { noinline $base \"target-features\"=\"$WIDE_FEATURES\" }\n")
         // What it calls that has a form for the same processor.
-        out.append("attributes #11 = { $base \"target-features\"=\"$WIDE_FEATURES\" }\n\n")
+        out.append("attributes #11 = { $base \"target-features\"=\"$WIDE_FEATURES\" }\n")
+        // A call of the C math library (`mathCall`).
+        out.append("attributes #12 = { nounwind readnone willreturn }\n")
+        out.append("attributes #13 = { nobuiltin nounwind readnone willreturn }\n\n")
         out.append("!llvm.dbg.cu = !{!$unit}\n")
         let dwarf = if darwin then 4 else 5
         let flags = meta.count
