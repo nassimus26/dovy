@@ -2661,27 +2661,14 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
             var to = high
             var batch = if first.most < 16 { 16 } else { first.most }
             while out.count < first.most and from.compare(to) < 0 {
-                // What to read next is asked for first, which counts as no
-                // read; the scan of it does.
-                var start = from
-                var end = to
+                let (found, reached) = lift(t.kvScanPart(from, to, batch, first.descending) ?? return Ok(null))?
                 if first.descending {
-                    start = lift(t.kvReach(from, to, batch, true) ?? return Ok(null))?
-                    to = start
+                    to = reached
                 } else {
-                    let reach = t.kvReach(from, to, batch, false)
-                    if reach != null {
-                        end = lift(reach)?
-                    } else {
-                        let next = lift(t.kvPeek(from, to, batch))?
-                        if next.count == batch {
-                            end = next[batch - 1].0.add(Bytes([u8(0)]))
-                        }
-                    }
-                    from = end
+                    from = reached
                 }
                 var part = List<Row>()
-                for (k, raw) in lift(t.kvScan(start, end))? {
+                for (k, raw) in found {
                     let row = Row(k.slice(k.count - 8, k.count).readI64(0, bigEndian = true), lift(tbl.storedRow(t, raw))?)
                     if filter == null or truth(eval(filter, row.values, scope, params)?) {
                         part.add(row)
@@ -2951,28 +2938,16 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
         if s.items.any({ it.expr != null and hasAggregate(it.expr ?? Expr.Lit(Datum.Null)) }) {
             return Ok(null)
         }
-        // The term itself, or the output column it names or counts to, as
-        // `orderValue` reads it.
-        var by = s.orderBy[0].expr
-        match by {
-            Expr.Col(t, n) -> {
-                if t == "" {
-                    by = s.items.find({ it.alias == n and it.expr != null })?.expr ?? by
-                }
-            }
-            Expr.Lit(Datum.I(n)) -> {
-                if n < 1 or n > s.items.count or s.items.any({ it.expr == null }) {
-                    return Ok(null)
-                }
-                by = s.items[n - 1].expr ?? by
-            }
-            else -> {}
-        }
+        let by = firstTerm(s) ?? return Ok(null)
         let most = rowsWanted(s, params)? ?? return Ok(null)
         return Ok(if most < 1 { null } else { Foremost(by, s.orderBy[0].descending, most) })
     }
 
     internal fun rowsOf(t: any StoreTxn, s: Select, params: List<Datum>): Result<ResultSet, SqlError> {
+        let page = self.pageOf(t, s, params)?
+        if page != null {
+            return Ok(page)
+        }
         let plan = aggregatePlan(t, s, params)?
         // What of the filter is left once an extension's index was read,
         // and whether its rows carry a score.
@@ -5100,6 +5075,27 @@ internal fun flatten(e: Expr, out: inout List<Expr>) {
         else -> {}
     }
     out.add(e)
+}
+
+// The first term `s` is ordered by: the term itself, or the output column it
+// names or counts to, as `orderValue` reads it.
+internal fun firstTerm(s: Select): Expr? {
+    var by = s.orderBy[0].expr
+    match by {
+        Expr.Col(t, n) -> {
+            if t == "" {
+                by = s.items.find({ it.alias == n and it.expr != null })?.expr ?? by
+            }
+        }
+        Expr.Lit(Datum.I(n)) -> {
+            if n < 1 or n > s.items.count or s.items.any({ it.expr == null }) {
+                return null
+            }
+            by = s.items[n - 1].expr ?? by
+        }
+        else -> {}
+    }
+    return by
 }
 
 internal fun columnOf(e: Expr, tbl: Table, alias: String): Int? = columnIn(e, tbl.columns, alias)

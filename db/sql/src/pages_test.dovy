@@ -1,0 +1,120 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Pages read by the key (pages.dovy) show what the ordinary way shows,
+// which a condition that says nothing makes the same statement take.
+
+import dovydb.*
+
+fun paged(s: Session, sql: String): ResultSet? {
+    let t = s.db.beginTxn(Isolation.ReadCommitted)
+    let r = match parse(sql).ok() ?? fail("does not parse: $sql") {
+        Statement.Query(q) -> (s.pageOf(t, reckoned(q, []), []).ok() ?? fail("an error: $sql"))
+        else               -> fail("not a query")
+    }
+    t.txnRollback()
+    return r
+}
+
+test "random pages by the key show what the ordinary way shows" {
+    let db = open("pages1")
+    let s = Session(db)
+    ok(s, "create table t (a text, id bigint primary key, n int)")
+    let top = "9223372036854775807"
+    for i in 0..<60 {
+        ok(s, "insert into t values (${if i % 7 == 0 { "null" } else { "'v$i'" }}, ${i * 3 - 90}, $i)")
+    }
+    ok(s, "insert into t values ('top', $top, 1), ('low', -$top, 2)")
+    // Rows written before a column was there show its default.
+    ok(s, "alter table t add column extra text default 'x'")
+    ok(s, "insert into t values ('late', 1000, 5, 'y'), ('later', -1000, 6, null)")
+    var x = 777
+    var pages = 0
+    for i in 0..<1500 {
+        if i == 500 {
+            db.flush().ok() ?? fail("flush")
+        }
+        if i == 700 {
+            ok(s, "delete from t where id between -20 and 20")
+            ok(s, "update t set n = 100 where id > 60")
+        }
+        x = (x * 1103 + 12347) % 1000003
+        let n = x % 220 - 110
+        let m = n + x % 40 - 5
+        let items = ["id, n", "*", "n, a", "extra, id, id", "t.a, id as k", "t.*, n"][x / 7 % 6]
+        let wheres = [
+            "",
+            "id > $n",
+            "id >= $n",
+            "id < $n",
+            "id <= $n",
+            "id = $n",
+            "id between $n and $m",
+            "id > $n and id < $m",
+            "id > $n and id <= $m + 9",
+            "id >= $top",
+            "id > -$top",
+            "id < $top and id > $n",
+        ]
+        let asked = wheres[x / 50 % wheres.count]
+        let order = ["", "order by id", "order by id desc", "order by t.id"][x / 700 % 4]
+        let cut = if order == "" { "" } else { ["", "limit 5", "limit 1", "limit 20", "limit 7 offset 3", "limit 40 offset 41"][x / 3000 % 6] }
+        let only = if asked == "" { "" } else { "where $asked" }
+        let also = if asked == "" { "" } else { "$asked and " }
+        let fast = paged(s, "select $items from t $only $order $cut")
+        let sql = "select $items from t where $also(n is null or n is not null) $order $cut"
+        assert paged(s, sql) == null
+        if fast == null {
+            continue
+        }
+        pages += 1
+        let slow = s.execute(sql).ok() ?? fail("an error: $sql")
+        assert fast.columns == slow.columns
+        assert fast.tag == slow.tag
+        var one = fast.rows.map({ it.map({ text(it) }).join("|") })
+        var two = slow.rows.map({ it.map({ text(it) }).join("|") })
+        if order == "" {
+            one = one.sorted()
+            two = two.sorted()
+        }
+        assert one == two, sql
+    }
+    assert pages == 1500
+    db.close()
+}
+
+test "what is no page is left to the ordinary way" {
+    let db = open("pages2")
+    let s = Session(db)
+    ok(s, "create table t (id bigint primary key, n int)")
+    ok(s, "create table named (id text primary key)")
+    ok(s, "insert into t values (1, 2), (2, 1), (3, 3)")
+    ok(s, "create view v as select id from t")
+    for sql in [
+        "select id from t order by n",
+        "select id from t order by id limit 0",
+        "select id from t where n > 1",
+        "select id from t where id > 1.5",
+        "select id from t where id > null",
+        "select id + 1 from t",
+        "select n as id from t order by id",
+        "select count(*) from t",
+        "select distinct n from t",
+        "select id from v",
+        "select id from named",
+        "select id from t for update",
+    ] {
+        assert paged(s, sql) == null, sql
+    }
+    assert q(s, "select n as id from t order by id") == ["1", "2", "3"]
+    // A block sees its own writes.
+    ok(s, "begin")
+    ok(s, "insert into t values (4, 4)")
+    ok(s, "delete from t where id = 2")
+    assert q(s, "select id from t where id > 1 order by id desc limit 2") == ["4", "3"]
+    assert q(s, "select id from t where id > 1") == ["3", "4"]
+    ok(s, "rollback")
+    assert q(s, "select id from t order by id") == ["1", "2", "3"]
+    assert code(s, "select nothing from t") == "42703"
+    db.close()
+}
