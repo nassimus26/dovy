@@ -781,6 +781,29 @@ impl<'p> Module<'p> {
             );
             return Some(name);
         }
+        // The memory of a block whose drop function was called by another
+        // one, before its fields are released.
+        if rt == RuntimeFn::FreeEarly {
+            self.runtime("dovy_rt_free_class", &["ptr", "i64"], None, false);
+            let name = "@\"dovy.rc.free_early\"";
+            let push = self.push_dead();
+            self.declare(
+                name,
+                format!(
+                    "define internal void {name}(ptr %p, i64 %depth, i64 %class) #3 {{\n\
+                     entry:\n\
+                     \x20 %top = icmp eq i64 %depth, 0\n\
+                     \x20 br i1 %top, label %done, label %free\n\
+                     done:\n\
+                     \x20 ret void\n\
+                     free:\n\
+                     {push}\
+                     \x20 call void @\"dovy_rt_free_class\"(ptr %p, i64 %class)\n\
+                     \x20 ret void\n}}"
+                ),
+            );
+            return Some(name);
+        }
         // A field's instance of a class known exactly, released by a drop
         // function: with one plain reference and nothing else in its count
         // word, it dies here. Its fields are released by its class's own
@@ -793,29 +816,7 @@ impl<'p> Module<'p> {
             self.runtime("dovy_rt_free_class", &["ptr", "i64"], None, false);
             let inner = self.counting(RuntimeFn::ReleaseInto)?;
             let name = "@\"dovy.rc.release_exact\"";
-            // Where the thread's pool is at hand, the block goes back on
-            // its free list here.
-            let push = if self.pool_slot && !dovy_codegen::recorded_build() {
-                format!(
-                    "  %h = {POOL_SLOT}\n\
-                     \x20 %noh = icmp eq ptr %h, null\n\
-                     \x20 br i1 %noh, label %call, label %push\n\
-                     push:\n\
-                     \x20 %slot = getelementptr inbounds ptr, ptr %h, i64 %class\n\
-                     \x20 %head = load ptr, ptr %slot, align 8\n\
-                     \x20 store ptr %head, ptr %p, align 8\n\
-                     \x20 store ptr %p, ptr %slot, align 8\n\
-                     \x20 %fi = add i64 %class, 68\n\
-                     \x20 %fc = getelementptr inbounds i64, ptr %h, i64 %fi\n\
-                     \x20 %fn = load i64, ptr %fc, align 8\n\
-                     \x20 %fn1 = add i64 %fn, 1\n\
-                     \x20 store i64 %fn1, ptr %fc, align 8\n\
-                     \x20 ret void\n\
-                     call:\n"
-                )
-            } else {
-                String::new()
-            };
+            let push = self.push_dead();
             self.declare(
                 name,
                 format!(
@@ -837,7 +838,8 @@ impl<'p> Module<'p> {
                      fields:\n\
                      \x20 %d = add i64 %depth, 1\n\
                      \x20 call void %drop(ptr %p, ptr %list, i64 %d)\n\
-                     \x20 br label %free\n\
+                     \x20 %gone = icmp slt i64 %class, 0\n\
+                     \x20 br i1 %gone, label %done, label %free\n\
                      free:\n\
                      \x20 %sized = icmp ne i64 %class, 0\n\
                      \x20 br i1 %sized, label %pooled, label %any\n\
@@ -919,6 +921,56 @@ impl<'p> Module<'p> {
                  \x20 ret void\n\
                  load:\n{}}}",
                 body.replace("!LIKELY", &format!("!{}", self.likely)).replace("SLOW", slow)
+            ),
+        );
+        Some(name)
+    }
+
+    /// Where the thread's pool is at hand: the dead block `%p` of the size
+    /// class `%class` put back on its free list, and the function left. What
+    /// follows is for a thread that has none.
+    fn push_dead(&self) -> String {
+        if !self.pool_slot || dovy_codegen::recorded_build() {
+            return String::new();
+        }
+        format!(
+            "  %h = {POOL_SLOT}\n\
+             \x20 %noh = icmp eq ptr %h, null\n\
+             \x20 br i1 %noh, label %call, label %push\n\
+             push:\n\
+             \x20 %slot = getelementptr inbounds ptr, ptr %h, i64 %class\n\
+             \x20 %head = load ptr, ptr %slot, align 8\n\
+             \x20 store ptr %head, ptr %p, align 8\n\
+             \x20 store ptr %p, ptr %slot, align 8\n\
+             \x20 %fi = add i64 %class, 68\n\
+             \x20 %fc = getelementptr inbounds i64, ptr %h, i64 %fi\n\
+             \x20 %fn = load i64, ptr %fc, align 8\n\
+             \x20 %fn1 = add i64 %fn, 1\n\
+             \x20 store i64 %fn1, ptr %fc, align 8\n\
+             \x20 ret void\n\
+             call:\n"
+        )
+    }
+
+    /// `AppendText` with the list's block given and taken back: a list
+    /// variable whose own address goes nowhere stays in a register.
+    fn appending(&mut self, rt: RuntimeFn) -> Option<&'static str> {
+        if rt != RuntimeFn::AppendText || dovy_codegen::recorded_build() {
+            return None;
+        }
+        self.runtime("dovy_rt_append_text_to", &["ptr", "ptr", "i64", "i64"], Some("ptr"), false);
+        let name = "@\"dovy.list.append_text\"";
+        let slot = self.list_tags.slot;
+        self.declare(
+            name,
+            format!(
+                "define internal void {name}(ptr %slot, ptr %s, i64 %from, i64 %until) #3 {{\n\
+                 entry:\n\
+                 \x20 %old = load ptr, ptr %slot, align 8, !tbaa !{slot}\n\
+                 \x20 %new = call ptr @\"dovy_rt_append_text_to\"(ptr %old, ptr %s, i64 %from, i64 %until)\n\
+                 \x20 store ptr %new, ptr %slot, align 8, !tbaa !{slot}\n\
+                 \x20 ret void\n\
+                 }}"
             ),
         );
         Some(name)
@@ -2669,7 +2721,7 @@ impl<'m, 'p> FnGen<'m, 'p> {
             }
             return;
         }
-        if let Some(helper) = self.m.counting(rt).or_else(|| self.m.reserving(rt)) {
+        if let Some(helper) = self.m.counting(rt).or_else(|| self.m.reserving(rt)).or_else(|| self.m.appending(rt)) {
             self.emit(format!("call void {helper}({})", text.join(", ")));
             return;
         }

@@ -1,0 +1,89 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The texts of whole numbers around every power of ten, alone, inside a
+// text and added to one that grows, and `split` into every small number of
+// pieces (chapter 17.4), each against a slow way to the same result.
+
+fun slow(n: Int): String {
+    if n > -10 and n < 10 {
+        return if n < 0 then "-" + "0123456789".__slice(
+            -n,
+            1 - n,
+        ) else "0123456789".__slice(n, n + 1)
+    }
+    let last = n % 10
+    return slow(n / 10) + slow(if last < 0 { -last } else { last })
+}
+
+fun slowSplit(text: String, by: String): List<String> {
+    var out: List<String> = []
+    var done = 0
+    while true {
+        let at = text.__find(by, done)
+        if at < 0 {
+            break
+        }
+        out.add(text.__slice(done, at))
+        done = at + by.byteCount
+    }
+    out.add(text.__slice(done, text.byteCount))
+    return out
+}
+
+fun main() {
+    var numbers = [0, 9223372036854775807, -9223372036854775807 - 1]
+    var ten = 1
+    for _ in 0..<19 {
+        for d in [-1, 0, 1] {
+            numbers.add(ten + d)
+            numbers.add(-ten + d)
+        }
+        ten = ten.wrappingMul(10)
+    }
+    var grown = ""
+    var whole: List<String> = []
+    for n in numbers {
+        let text = n.show()
+        require(text == slow(n), "$n alone")
+        require("<$n>" == "<" + slow(n) + ">", "$n inside")
+        require(text.toInt() == n, "$n read back")
+        grown += "$n,"
+        whole.add(slow(n) + ",")
+    }
+    require(grown == whole.join(""), "grown")
+    print("${numbers.count} numbers")
+
+    let most: u64 = 18446744073709551615
+    print("$most ${most / 2 + 1} ${most / 10} ${most / 2 * 2 - 9}")
+
+    var splits = 0
+    for word in ["", "a", "seven77", "eight888", "a longer piece of text"] {
+        for by in [",", "::", "é"] {
+            for pieces in 1..12 {
+                var parts: List<String> = []
+                for i in 0..<pieces {
+                    parts.add(if i % 3 == 1 { "$i" } else { word })
+                }
+                let text = parts.join(by)
+                let got = text.split(by)
+                require(got == slowSplit(text, by), "$pieces of `$word` by `$by`")
+                require(got.count == pieces, "$pieces pieces")
+                splits += 1
+            }
+        }
+    }
+    // Many separators, close together and far apart.
+    for n in [30, 31, 32, 33, 247, 248, 249, 250, 495, 496, 497, 5000] {
+        for word in ["", "a", "abcdefg", "abcdefghijklm"] {
+            let text = "$word,".repeat(n)
+            let got = text.split(",")
+            require(
+                got.count == n + 1 and got[0] == word and got[n - 1] == word and got[n] == "",
+                "$n of `$word`",
+            )
+            splits += 1
+        }
+    }
+    print("$splits splits")
+}

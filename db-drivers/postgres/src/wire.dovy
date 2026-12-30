@@ -5,9 +5,9 @@
 // plain TCP or TLS over it, and the messages read from it whole, each a
 // type byte and a big-endian length that counts itself.
 
+import net.tls.{TlsStream, TlsConfig, TlsError}
 import net.{TcpStream, NetError}
 import sql.{DbError, DbErrorKind}
-import net.tls.{TlsStream, TlsConfig, TlsError}
 
 internal fun driverError(detail: String): DbError = DbError(DbErrorKind.Driver, detail)
 
@@ -21,8 +21,10 @@ internal class Transport(internal tcp: TcpStream) {
     // Set once a read or a write failed, or the server said what this
     // driver does not know: what comes next cannot be trusted.
     internal var broken = false
-    var buffer: Bytes = Bytes.empty()
-    var at = 0
+    internal var buffer: Bytes = Bytes.empty()
+    internal var at = 0
+    // Where the message that `next` began ends in `buffer`.
+    internal var end = 0
 
     internal get isSecure: Bool = secure != null
 
@@ -90,11 +92,12 @@ internal class Transport(internal tcp: TcpStream) {
             if got.count == 0 {
                 return Err(driverError("the server closed the connection"))
             }
-            if at > 0 {
-                buffer = buffer.drop(at)
-                at = 0
+            if at >= buffer.count {
+                buffer = got
+            } else {
+                buffer = (if at > 0 { buffer.drop(at) } else { buffer }).add(got)
             }
-            buffer = buffer.add(got)
+            at = 0
         }
         return Ok(())
     }
@@ -116,6 +119,34 @@ internal class Transport(internal tcp: TcpStream) {
         let body = buffer.slice(at + 5, at + 1 + length)
         at += 1 + length
         return Ok(Message(kind, body))
+    }
+
+    // Begins the next message, whose body is then read from `buffer` at
+    // `at`, without a copy: its type, or -1 when the connection ended.
+    // `skip` goes to its end.
+    internal fun next(): Int {
+        if buffer.count - at < 5 and fill(5).ok() == null {
+            return -1
+        }
+        let kind = buffer.readU8(at)
+        let length = buffer.readU32(at + 1, true)
+        if length < 4 {
+            broken = true
+            return -1
+        }
+        if buffer.count - at < 1 + length and fill(1 + length).ok() == null {
+            return -1
+        }
+        end = at + 1 + length
+        at += 5
+        return kind
+    }
+
+    // The body of the message that `next` began.
+    internal fun body(): Bytes = buffer.slice(at, end)
+
+    internal fun skip() {
+        at = end
     }
 
     internal fun close() {
@@ -187,6 +218,17 @@ internal fun frame(kind: Int, body: Bytes): Bytes {
     out.addU32(body.count + 4, true)
     out.addBytes(body)
     return out.toBytes()
+}
+
+// Begins a message in `out`; `sized` writes its length once it is whole.
+internal fun begin(out: ByteBuffer, kind: Int): Int {
+    out.add(u8(kind))
+    out.addU32(0, true)
+    return out.count - 4
+}
+
+internal fun sized(out: ByteBuffer, start: Int) {
+    out.writeU32(start, out.count - start, true)
 }
 
 internal fun cstr(out: ByteBuffer, text: String) {

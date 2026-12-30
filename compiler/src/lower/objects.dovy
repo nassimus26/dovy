@@ -480,6 +480,37 @@ extend Lower {
         return Loc(0, 1, 1)
     }
 
+    // The size class of the instances of the class `ty` whose drop
+    // function gives their memory back before it releases their fields
+    // (`FreeEarly`), or 0: the fields that hold a reference are at most
+    // four, each a `String` or an instance released in place.
+    fun freesEarly(ty: Type): Int {
+        let made = layout(ty)
+        let size = sizeClass(OBJECT_HEADER + program.layouts[made].size)
+        var held = 0
+        for i in 0..<hir.adts[adtOf(ty)].fields.count {
+            let fty = fieldTy(ty, i)
+            if field(ty, i) == null or not isWeak(ty, i) and not managed(fty) {
+                continue
+            }
+            if isWeak(ty, i) or fty.kind != TypeKind.Str and exactPlainClass(fty) == null {
+                return 0
+            }
+            held += 1
+        }
+        return if held > 0 and held <= 4 then size else 0
+    }
+
+    // In a drop function: release `held`, a field of type `ty`, whose class
+    // `exactPlainClass` told.
+    fun releaseExact(b: Builder, held: Operand, ty: Type, exact: ExactClass) {
+        let of = if ty.kind == TypeKind.Nullable then tys.inner(ty) ?? ty else ty
+        let d = exact.drop
+        let early = d != null and freesEarly(of) != 0
+        let drop = if d != null then Operand.Const(Const.FuncAddr(d)) else intOp(0, MTy.Ptr)
+        b.call(RuntimeFn.ReleaseExact, [held, Operand.Copy(localPlace(1, MTy.Ptr)), Operand.Copy(localPlace(2, MTy.I64)), drop, intOp(if early then -exact.sizeClass else exact.sizeClass, MTy.I64)])
+    }
+
     // The function made by `WORK_DROP`: takes the block, the work list of
     // the destruction under way or null, and how many drop functions
     // deep it is.
@@ -497,8 +528,32 @@ extend Lower {
         } else if elem != null {
             rcElems(b, 0, elem, true)
         } else if isClass(ty) {
+            let early = freesEarly(ty)
+            let fields = hir.adts[adtOf(ty)].fields.count
+            var read: List<(Type, Operand)> = []
+            if early != 0 {
+                for i in 0..<fields {
+                    let at = fields - 1 - i
+                    let fty = fieldTy(ty, at)
+                    let f = field(ty, at)
+                    if f != null and managed(fty) {
+                        let local = b.local(MTy.Ptr)
+                        b.push(Stmt.Assign(local, Rvalue.Use(Operand.Copy(block.field(f.offset, MTy.Ptr)))))
+                        read.add((fty, Operand.Copy(local)))
+                    }
+                }
+                b.call(RuntimeFn.FreeEarly, [Operand.Copy(localPlace(0, MTy.Ptr)), Operand.Copy(localPlace(2, MTy.I64)), intOp(early, MTy.I64)])
+            }
+            for (fty, held) in read {
+                let exact = exactPlainClass(fty)
+                if exact != null {
+                    self.releaseExact(b, held, fty, exact)
+                } else {
+                    b.call(RuntimeFn.ReleaseStr, [held])
+                }
+            }
             // In reverse order of declaration (chapter 10.12).
-            var i = hir.adts[adtOf(ty)].fields.count - 1
+            var i = if early != 0 then -1 else fields - 1
             while i >= 0 {
                 let fty = fieldTy(ty, i)
                 let f = field(ty, i)
@@ -508,9 +563,7 @@ extend Lower {
                     } else {
                         let exact = exactPlainClass(fty)
                         if exact != null {
-                            let d = exact.drop
-                            let drop = if d != null then Operand.Const(Const.FuncAddr(d)) else intOp(0, MTy.Ptr)
-                            b.call(RuntimeFn.ReleaseExact, [Operand.Copy(block.field(f.offset, f.ty)), Operand.Copy(localPlace(1, MTy.Ptr)), Operand.Copy(localPlace(2, MTy.I64)), drop, intOp(exact.sizeClass, MTy.I64)])
+                            self.releaseExact(b, Operand.Copy(block.field(f.offset, f.ty)), fty, exact)
                         } else {
                             self.knowField(func, 0, OBJECT_HEADER + f.offset, ty, i)
                             rc(b, at(block.field(f.offset, f.ty)), fty, true)

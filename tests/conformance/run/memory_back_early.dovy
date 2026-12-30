@@ -1,0 +1,106 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Trees and chains whose drop functions give a block's memory back before
+// they release its fields (chapter 10.12): nodes with texts of their own,
+// nodes shared by two parents, chains deeper than what is released in
+// place, and a `close()` far down that makes objects while the rest of the
+// tree goes, which may get the memory just given back.
+
+class Leaf(pub let name: String, pub let left: Leaf?, pub let right: Leaf?)
+
+class Link(pub let name: String, pub let next: Link?)
+
+class Watched(pub let id: Int, let seen: List<Int>) : Closeable {
+    pub fun close() {
+        let made = tree(3, "made $id")
+        require(count(made) == 15, "the tree made while closing $id")
+        order.add(id)
+    }
+}
+
+class Branch(
+    pub let label: String,
+    pub let left: Branch?,
+    pub let right: Branch?,
+    pub let watched: Watched?,
+)
+
+class Top(pub let label: String, pub let left: Branch, pub let right: Branch)
+
+lazy let order: Seen = Seen()
+
+shared class Seen() {
+    var ids: List<Int> = []
+
+    pub fun add(id: Int) {
+        ids.add(id)
+    }
+
+    pub fun all(): List<Int> = ids
+}
+
+fun tree(depth: Int, name: String): Leaf =
+    if depth == 0 { Leaf("$name, a leaf", null, null) } else { Leaf(
+        "$name $depth",
+        tree(depth - 1, name),
+        tree(depth - 1, name),
+    ) }
+
+fun count(l: Leaf): Int {
+    require(l.name.byteCount > 3, "a node's text")
+    var n = 1
+    let left = l.left
+    if left != null {
+        n += count(left)
+    }
+    let right = l.right
+    if right != null {
+        n += count(right)
+    }
+    return n
+}
+
+fun branch(depth: Int, id: Int): Branch =
+    if depth == 0 {
+        Branch("the end $id", null, null, Watched(id, [id]))
+    } else {
+        Branch("branch $id", branch(depth - 1, id * 2), branch(depth - 1, id * 2 + 1), null)
+    }
+
+fun main() {
+    var total = 0
+    for i in 0..<200 {
+        total += count(tree(i % 9, "tree $i"))
+    }
+    print(total)
+
+    // A part that lives on after both of its parents.
+    let kept = tree(5, "kept")
+    for i in 0..<100 {
+        let first = Leaf("first $i", kept, tree(2, "mine $i"))
+        let both = Leaf("both $i", first, kept)
+        total += count(both)
+    }
+    print("$total ${count(kept)}")
+
+    for length in [1, 47, 48, 49, 50, 1000, 200000] {
+        var chain: Link? = null
+        for i in 0..<length {
+            chain = Link("link number $i", chain)
+        }
+        var n = 0
+        var at = chain
+        while at != null {
+            n += 1
+            at = at?.next
+        }
+        require(n == length, "$length links")
+    }
+
+    for _ in 0..<50 {
+        _ = Top("the top of both", branch(2, 2), branch(2, 3))
+    }
+    let ids = order.all()
+    print("${ids.count} ${ids.take(8)}")
+}

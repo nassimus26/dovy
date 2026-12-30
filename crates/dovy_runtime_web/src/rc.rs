@@ -163,6 +163,13 @@ pub extern "C" fn dovy_rt_free_class(b: W, _class: i64) {
     gone(b)
 }
 
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_free_early(b: W, depth: i64, _class: i64) {
+    if depth != 0 {
+        gone(b)
+    }
+}
+
 fn release(b: W, listed: bool) {
     if b == 0 {
         return;
@@ -286,6 +293,14 @@ const WHITE: u64 = 2;
 const PURPLE: u64 = 3;
 /// Candidates that start a collection.
 const THRESHOLD: usize = 10_000;
+
+/// How many candidates start the next collection, after one that started at
+/// `limit` looked at `marked` blocks and freed `freed` of them: as in the
+/// runtime (`cycles.rs`).
+fn next_limit(limit: usize, marked: usize, freed: usize) -> usize {
+    if freed >= marked / 8 { THRESHOLD } else { (2 * limit).min(marked - freed).max(THRESHOLD) }
+}
+
 const PURGE_EVERY: usize = 1024;
 
 static mut ROOTS: Vec<W> = Vec::new();
@@ -297,18 +312,6 @@ static mut COLLECT: Option<fn()> = None;
 /// How many candidates start a collection: more than `THRESHOLD` when the
 /// last ones freed little ([`next_limit`]).
 static mut LIMIT: usize = THRESHOLD;
-
-/// How many candidates start the next collection, after one that started at
-/// `limit` looked at `marked` blocks and freed `freed` of them: as in the
-/// native runtime (`cycles.rs`).
-fn next_limit(limit: usize, marked: usize, freed: usize) -> usize {
-    if freed >= marked / 8 { THRESHOLD } else { (2 * limit).min(marked - freed).max(THRESHOLD) }
-}
-
-fn limit() -> usize {
-    // SAFETY: one thread.
-    unsafe { LIMIT }
-}
 
 fn roots() -> &'static mut Vec<W> {
     // SAFETY: one thread, and never held across a call that uses it.
@@ -362,7 +365,9 @@ fn candidate(b: W) {
     if collecting {
         return;
     }
-    if roots().len() % PURGE_EVERY == 0 {
+    // The more there are, the more must have come since the last time.
+    let n = roots().len();
+    if n % PURGE_EVERY == 0 && (n <= THRESHOLD || n % (n.next_power_of_two() / 8) == 0) {
         roots().retain(|&b| {
             if color(b) == PURPLE && strong(b) > 0 {
                 return true;
@@ -371,7 +376,8 @@ fn candidate(b: W) {
             false
         });
     }
-    if roots().len() >= limit() {
+    // SAFETY: one thread.
+    if roots().len() >= unsafe { LIMIT } {
         collect_if_linked();
     }
 }
@@ -449,9 +455,9 @@ fn collect() {
     unsafe {
         LIMIT = next_limit(LIMIT, marked, white.len());
         COLLECTING = false;
-    }
-    if roots().len() >= limit() {
-        collect();
+        if roots().len() >= LIMIT {
+            collect();
+        }
     }
 }
 

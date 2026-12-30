@@ -109,6 +109,14 @@ pub value List<T>() : Growable<T>, Buildable<T> {
     /// The number of elements, in O(1).
     pub get count: Int = intrinsic()
 
+    /// An empty list with room for `count` elements: adding that many
+    /// allocates once.
+    pub static fun withCapacity(count: Int): List<T> {
+        var out = List<T>()
+        out.reserve(count)
+        return out
+    }
+
     /// `count` elements, the one at `i` being `element(i)`, made in order:
     /// `List.generate(4) { it * it }` is `[0, 1, 4, 9]`.
     pub static fun generate(count: Int, element: (Int) -> T): List<T> {
@@ -236,10 +244,10 @@ pub value List<T>() : Growable<T>, Buildable<T> {
     /// each two (`join`).
     pub fun __joinStrings(separator: String): String = intrinsic()
 
-    /// For a list of `String` with room for them: the pieces of `text`
-    /// between each `separator`, which is not empty, added at the end
-    /// (`split`, 17.4).
-    pub mut fun __splitInto(text: String, separator: String): Unit = intrinsic()
+    /// For a list of `String` that holds the first pieces of `text` between
+    /// each `separator`, which is not empty, or none: the next ones added
+    /// as far as there is room. How many pieces there are (`split`, 17.4).
+    pub mut fun __splitInto(text: String, separator: String): Int = intrinsic()
 
     /// Adds at the end, in amortized constant time.
     pub mut fun add(element: T): Unit = intrinsic()
@@ -1302,6 +1310,17 @@ fun __radixBy<T>(list: List<T>, keys: List<Int>): List<T> {
         }
         return out
     }
+    // The digits of a key and the position of its element in one number,
+    // where they fit, so that a pass moves half as much.
+    let digits = passes * width
+    var places = 0
+    while places < 32 and n > 1 << places {
+        places += 1
+    }
+    if digits + places <= 64 and places < 32 {
+        __radixPacked(list, keys, &out, &offsets, low, width, passes, places)
+        return out
+    }
     var ks = keys.copy()
     var kd = keys.copy()
     var src = List<Int>()
@@ -1326,6 +1345,66 @@ fun __radixBy<T>(list: List<T>, keys: List<Int>): List<T> {
         }
         __radixPassBy(kd, &ks, dst, &src, &offsets, low, width, pass)
         pass += 1
+    }
+}
+
+// `__radixBy` with each key's digits above the `places` bits of the position
+// of its element.
+fun __radixPacked<T>(list: List<T>, keys: List<Int>, out: inout List<T>, offsets: inout List<Int>, low: Int, width: Int, passes: Int, places: Int) {
+    let sign = -9223372036854775807 - 1
+    let digits = passes * width
+    let kept = if digits >= 64 { -1 } else { (1 << digits) - 1 }
+    var src = List<Int>()
+    src.reserve(keys.count)
+    for i in 0..<keys.count {
+        src.add(((((keys[i] ^ sign) >> low) & kept) << places) | i)
+    }
+    var dst = src.copy()
+    var pass = 0
+    while true {
+        if pass == passes - 1 {
+            __radixPlacePacked(list, &out, src, &offsets, width, pass, places)
+            return
+        }
+        __radixPassPacked(src, &dst, &offsets, width, pass, places)
+        pass += 1
+        if pass == passes - 1 {
+            __radixPlacePacked(list, &out, dst, &offsets, width, pass, places)
+            return
+        }
+        __radixPassPacked(dst, &src, &offsets, width, pass, places)
+        pass += 1
+    }
+}
+
+// One pass of `__radixPacked`: `from` in the order of the digit `pass`,
+// into `to`.
+@Inline
+fun __radixPassPacked(from: List<Int>, to: inout List<Int>, offsets: inout List<Int>, width: Int, pass: Int, places: Int) {
+    let mask = (1 << width) - 1
+    let base = pass << width
+    let shift = places + pass * width
+    for v in from {
+        let d = base + ((v >> shift) & mask)
+        let at = offsets[d]
+        to[at] = v
+        offsets[d] = at + 1
+    }
+}
+
+// The last pass of `__radixPacked`: each element of `list` in its place in
+// `out`.
+@Inline
+fun __radixPlacePacked<T>(list: List<T>, out: inout List<T>, from: List<Int>, offsets: inout List<Int>, width: Int, pass: Int, places: Int) {
+    let mask = (1 << width) - 1
+    let base = pass << width
+    let shift = places + pass * width
+    let place = (1 << places) - 1
+    for v in from {
+        let d = base + ((v >> shift) & mask)
+        let at = offsets[d]
+        out[at] = list[v & place]
+        offsets[d] = at + 1
     }
 }
 
@@ -2795,6 +2874,30 @@ pub value Map<K: Hash, V>(
         _ = put(key, value, true)
     }
 
+    /// An empty map with room for `count` entries.
+    pub static fun withCapacity(count: Int): Map<K, V> {
+        var out = Map<K, V>()
+        out.reserve(count)
+        return out
+    }
+
+    /// Makes room for `extra` more entries, so that adding that many moves
+    /// nothing and builds the index at most once.
+    pub mut fun reserve(extra: Int) {
+        if extra <= 0 {
+            return
+        }
+        if live < pairs.count {
+            _ = rebuild()
+        }
+        pairs.reserve(extra)
+        let room = pairs.count + extra
+        // A map without an index whose keys are 0, 1, 2 and on stays one.
+        if room * 4 > slots.count * 3 and (slots.count > 0 or pairs.count == 0) {
+            makeIndex(false, room)
+        }
+    }
+
     // Adds the entry and answers true, or, when the key has one, answers
     // false after replacing its value if `replace` asks for it. The key
     // is hashed and its place looked for once: the empty slot the search
@@ -3197,10 +3300,11 @@ pub value Map<K: Hash, V>(
 
     // An index with room to grow, of the entries where they are or, when
     // some were removed, where `gather` puts them: made before they move,
-    // so that a `hash()` that fails leaves the map as it was.
-    mut fun makeIndex(moved: Bool) {
+    // so that a `hash()` that fails leaves the map as it was. It has room
+    // for `room` entries.
+    mut fun makeIndex(moved: Bool, room: Int = 0) {
         var size = 8
-        while size < (live + 1) * 2 {
+        while size < (live + 1) * 2 or size * 3 < room * 4 {
             size *= 2
         }
         var table: List<Int> = []
@@ -3302,6 +3406,19 @@ pub value Set<T: Hash>(map: Map<T, __Member> = Map()) : MutableDistinct<T>, Buil
     /// Adds `element` unless it is there: the set's `Buildable` member.
     pub mut fun include(element: T) {
         _ = add(element)
+    }
+
+    /// An empty set with room for `count` elements.
+    pub static fun withCapacity(count: Int): Set<T> {
+        var out = Set<T>()
+        out.reserve(count)
+        return out
+    }
+
+    /// Makes room for `extra` more elements, so that adding that many moves
+    /// nothing and builds the index at most once.
+    pub mut fun reserve(extra: Int) {
+        map.reserve(extra)
     }
 
     /// Built from a literal too (chapter 28.3): `let x: Set<Int> = [1, 2]`.
@@ -3944,7 +4061,8 @@ shared class ContextFrame(
     id: Int,
     parent: ContextFrame?,
     held: ContextHeldValue?,
-    forget: shared (FrameForgotten) -> Unit,
+    // Null when the frame holds its value itself.
+    forget: (shared (FrameForgotten) -> Unit)?,
 ) : Closeable {
     internal fun keyId(): Int = key
     internal fun frameId(): Int = id
@@ -3960,7 +4078,8 @@ shared class ContextFrame(
     }
 
     pub fun close() {
-        forget(FrameForgotten(id))
+        let f = forget ?? return
+        f(FrameForgotten(id))
     }
 }
 
@@ -4135,18 +4254,20 @@ pub shared class ContextKey<T>(travel: ContextTravel<T>? = null, fixed: Int = 0,
 
     // Sets this key to `value` until the result closes.
     internal fun enter(value: T): ContextRestore {
+        if __shareable<T>() {
+            // The frame holds the value: nothing asks for its number but
+            // what a test sets for its own frame.
+            let number = if id <= __ARRIVED_KEY { __contextIds.next() } else { 0 }
+            return ContextRestore(__contextSwap(ContextFrame(id, number, __contextGet(), ContextHeld<T>(value), null)))
+        }
         let frame = __contextIds.next()
         let values = store
         let forget: shared (FrameForgotten) -> Unit = { f -> values.forget(f.frame) }
-        let held: ContextHeldValue? = if __shareable<T>() { ContextHeld<T>(value) } else { null }
-        if not __shareable<T>() {
-            store.put(frame, value)
-        }
-        let top = ContextFrame(id, frame, __contextGet(), held, forget)
-        let saved = __contextSwap(top)
+        store.put(frame, value)
+        let saved = __contextSwap(ContextFrame(id, frame, __contextGet(), null, forget))
         // A plain value is let go by its own fiber, now: a task still
         // running may hold the frame, and would let it go on another.
-        return if __shareable<T>() { ContextRestore(saved) } else { ContextRestore(saved, frame, forget) }
+        return ContextRestore(saved, frame, forget)
     }
 
     // Sets this key to nothing until the result closes: the innermost frame
@@ -9272,8 +9393,6 @@ fun __caseChanges(one: String, long: String, c: Int): Bool =
 // The text with each character's full case mapping (`which`: 0 upper,
 // 1 lower, 2 folded); no copy when nothing changes.
 fun __mapCase(s: String, which: Int): String {
-    let one = if which == 0 { __ucdUpper() } else if which == 1 { __ucdLower() } else { __ucdFold() }
-    let long = if which == 0 { __ucdUpperLong() } else if which == 1 { __ucdLowerLong() } else { __ucdFoldLong() }
     // Text that is all ASCII, the usual case, needs no table and no
     // builder: one pass to see, one to write.
     let ascii = s.__asciiState(which)
@@ -9283,6 +9402,8 @@ fun __mapCase(s: String, which: Int): String {
     if ascii == 1 {
         return s.__asciiCased(which)
     }
+    let one = if which == 0 { __ucdUpper() } else if which == 1 { __ucdLower() } else { __ucdFold() }
+    let long = if which == 0 { __ucdUpperLong() } else if which == 1 { __ucdLowerLong() } else { __ucdFoldLong() }
     // An ASCII byte among others: only its letters change, by 32.
     let first = if which == 0 { 0x61 } else { 0x41 }
     let shift = if which == 0 { -32 } else { 32 }
@@ -9685,13 +9806,18 @@ pub value Bytes(internal data: List<u8>) : Add, Ord {
         var out = List<u8>()
         out.reserve(n / 2)
         var i = 0
+        // Each digit's value plus 48, and `~` for anything else: which
+        // kind of digit comes next is nothing a processor can guess.
+        let values = "~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~0123456789~~~~~~~:;<=>?~~~~~~~~~~~~~~~~~~~~~~~~~~:;<=>?~~~~~~~~~~~~~~~~~~~~~~~~~"
         while i < n {
-            let high = __hexDigit(text.__byte(i))
-            let low = __hexDigit(text.__byte(i + 1))
-            if high < 0 or low < 0 {
+            let a = text.__byte(i)
+            let b = text.__byte(i + 1)
+            let high = values.__byte(a & 127) - 48
+            let low = values.__byte(b & 127) - 48
+            if (a | b) >= 128 or (high | low) >= 16 {
                 return null
             }
-            out.add(u8(high * 16 + low))
+            out.add(u8((high << 4 | low) & 255))
             i += 2
         }
         return Bytes(out)
@@ -9837,6 +9963,27 @@ pub value Bytes(internal data: List<u8>) : Add, Ord {
         var bits = 0
         var ended = false
         var i = 0
+        // Four digits at a time: a table holds each one's value plus 37,
+        // and a character past `d` for anything else, where the loop below
+        // goes on.
+        let values = "~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~c~c~dYZ[\\]^_`ab~~~~~~~%&'()*+,-./0123456789:;<=>~~~~d~?@ABCDEFGHIJKLMNOPQRSTUVWX~~~~~"
+        while text.byteCount - i >= 4 {
+            let a = text.__byte(i)
+            let b = text.__byte(i + 1)
+            let c = text.__byte(i + 2)
+            let d = text.__byte(i + 3)
+            let va = values.__byte(a & 127) - 37
+            let vb = values.__byte(b & 127) - 37
+            let vc = values.__byte(c & 127) - 37
+            let vd = values.__byte(d & 127) - 37
+            if (a | b | c | d) >= 128 or (va | vb | vc | vd) >= 64 {
+                break
+            }
+            out.add(u8((va << 2 | vb >> 4) & 255))
+            out.add(u8((vb << 4 | vc >> 2) & 255))
+            out.add(u8((vc << 6 | vd) & 255))
+            i += 4
+        }
         while i < text.byteCount {
             let c = text.__byte(i)
             i += 1
@@ -9905,6 +10052,16 @@ pub value Bytes(internal data: List<u8>) : Add, Ord {
         var out = List<u8>()
         out.reserve((data.count + 2) / 3 * 4)
         var i = 0
+        while data.count - i >= 3 {
+            let b0 = Int(data[i])
+            let b1 = Int(data[i + 1])
+            let b2 = Int(data[i + 2])
+            out.add(u8(digits.__byte(b0 >> 2)))
+            out.add(u8(digits.__byte(((b0 & 3) << 4) | (b1 >> 4))))
+            out.add(u8(digits.__byte(((b1 & 15) << 2) | (b2 >> 6))))
+            out.add(u8(digits.__byte(b2 & 63)))
+            i += 3
+        }
         while i < data.count {
             let b0 = Int(data[i])
             let b1 = if i + 1 < data.count { Int(data[i + 1]) } else { 0 }
@@ -10510,11 +10667,16 @@ extend String {
     /// `["a", "", "b"]`.
     pub fun split(separator: String): List<String> {
         require(separator.byteCount > 0, "split needs a separator that is not empty")
-        // The pieces are counted first, so the list is made once, and
-        // each piece is put in it as it is made.
+        // The list is made once: its pieces are counted first, which is
+        // quick beside making them, but for a short text, which is only
+        // gone through again when it has more than a few.
         var out = List<String>()
-        out.reserve(__count(separator) + 1)
-        out.__splitInto(self, separator)
+        out.reserve(if byteCount < 32 { 4 } else { __count(separator) + 1 })
+        let pieces = out.__splitInto(self, separator)
+        if pieces > out.count {
+            out.reserve(pieces - out.count)
+            _ = out.__splitInto(self, separator)
+        }
         return out
     }
 

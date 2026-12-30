@@ -1,0 +1,56 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Texts and parts of texts of every size up to 40 bytes added to a
+// `StringBuilder` with no room, a little and enough, each against `+`; a
+// builder that gets its own text; and one that goes on after `build()`,
+// whose text must stay as it was (chapter 17.4).
+
+fun main() {
+    let letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    var added = 0
+    for room in [0, 1, 7, 8, 9, 64, 5000] {
+        for size in 0..40 {
+            let text = letters.__slice(0, size)
+            let out = StringBuilder(capacity = room)
+            var plain = ""
+            for i in 0..<5 {
+                out.append(text)
+                plain = plain + text
+                out.append(letters.slice(StrIndex(i), StrIndex(i + size)))
+                plain = plain + letters.__slice(i, i + size)
+                let from = if size < 2 { 0 } else { size / 2 }
+                out.append(text.slice(StrIndex(from), StrIndex(size)))
+                plain = plain + text.__slice(from, size)
+                added += 3
+            }
+            require(out.byteCount == plain.byteCount, "the size with $size bytes, room $room")
+            require(out.build() == plain, "$size bytes, room $room")
+        }
+    }
+    print("$added added")
+
+    let own = StringBuilder()
+    own.append("")
+    require(own.build() == "", "nothing added")
+    own.append("ab")
+    for _ in 0..<10 {
+        own.append(own.build())
+    }
+    print(own.byteCount)
+
+    let kept = StringBuilder()
+    kept.append("one")
+    let first = kept.build()
+    kept.append(" and two, which is longer than a word")
+    let second = kept.build()
+    kept.append("!")
+    print("$first|$second|${kept.build()}")
+
+    let parts = StringBuilder()
+    for word in "déjà vu, naïve café: 日本語".split(" ") {
+        parts.append(word)
+        parts.append("·")
+    }
+    print(parts.build())
+}

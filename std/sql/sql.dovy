@@ -927,16 +927,26 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
                 }
             }
         }
+        // Many statements have the text of the one before, which has been
+        // looked at.
+        var seen = ""
         for s in statements {
-            let target = writeTarget(s.text)
-            if target != null {
-                wroteAt = now()
-                evict(target.table)
+            if s.text != seen {
+                seen = s.text
+                let target = writeTarget(seen)
+                if target != null {
+                    wroteAt = now()
+                    evict(target.table)
+                }
             }
         }
         going()?
+        seen = ""
         for s in statements {
-            refuseControl(s.text)?
+            if s.text != seen {
+                seen = s.text
+                refuseControl(seen)?
+            }
         }
         return watched("the pipeline", current().pipeline(statements))
     }

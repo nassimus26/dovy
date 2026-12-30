@@ -197,10 +197,22 @@ unsafe fn own_give(w: *mut Worker, stack: *mut u8) {
 }
 
 fn kept_lock() {
+    let mut looks = 0;
     while KEPT_LOCK.compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
-        core::hint::spin_loop();
+        // It is held for a few instructions. When it is held for longer, its
+        // holder has lost its processor: with more work than processors,
+        // the others would look for it for the whole of their time.
+        looks += 1;
+        if looks < KEPT_LOOKS {
+            core::hint::spin_loop();
+        } else {
+            sys::yield_thread();
+        }
     }
 }
+
+/// How often `kept_lock` looks before it lets another thread run.
+const KEPT_LOOKS: u32 = 100;
 
 /// A stack of `STACK_SIZE` bytes for a new fiber, null when there is no
 /// memory for one: the last one a finished fiber gave back, or a new
@@ -239,27 +251,35 @@ fn stack_take() -> *mut u8 {
         return kept;
     }
     // SAFETY: `KEPT_LOCK` is held.
-    let stack = unsafe { checked_take() };
+    let (stack, guard) = unsafe { checked_take() };
     KEPT_LOCK.store(false, Ordering::Release);
+    #[cfg(windows)]
+    let _ = guard;
+    #[cfg(not(windows))]
+    if guard {
+        // SAFETY: the stack is this function's alone.
+        unsafe { sys::stack_guard(stack) };
+    }
     stack
 }
 
-/// A checked stack: one whose memory went back, or the next reserved.
+/// A checked stack: one whose memory went back, or the next reserved; and
+/// whether it is still to get its guard page, which needs no lock.
 ///
 /// # Safety
 /// `KEPT_LOCK` must be held.
 #[cfg(not(windows))]
-unsafe fn checked_take() -> *mut u8 {
+unsafe fn checked_take() -> (*mut u8, bool) {
     // SAFETY: the lock guards these; an idle stack is no one's.
     unsafe {
         if IDLE_COUNT > 0 {
             IDLE_COUNT -= 1;
-            return IDLE.add(IDLE_COUNT).read();
+            return (IDLE.add(IDLE_COUNT).read(), false);
         }
         if SLAB_LEFT == 0 {
             let slab = sys::stacks_reserve(STACK_SIZE, SLAB_STACKS);
             if slab.is_null() {
-                return null_mut();
+                return (null_mut(), false);
             }
             SLAB_NEXT = slab;
             SLAB_LEFT = SLAB_STACKS;
@@ -268,17 +288,14 @@ unsafe fn checked_take() -> *mut u8 {
         let stack = SLAB_NEXT;
         SLAB_NEXT = stack.add(STACK_SIZE);
         SLAB_LEFT -= 1;
-        if SLAB_USED < GUARDED_STACKS {
-            sys::stack_guard(stack);
-        }
         SLAB_USED += 1;
-        stack
+        (stack, SLAB_USED <= GUARDED_STACKS)
     }
 }
 
 #[cfg(windows)]
-unsafe fn checked_take() -> *mut u8 {
-    null_mut()
+unsafe fn checked_take() -> (*mut u8, bool) {
+    (null_mut(), false)
 }
 
 /// A stack of `STACK_SIZE` bytes that is not a fiber's and is never given
@@ -290,8 +307,15 @@ pub(crate) fn stack_forever() -> *mut u8 {
     }
     kept_lock();
     // SAFETY: `KEPT_LOCK` is held.
-    let stack = unsafe { checked_take() };
+    let (stack, guard) = unsafe { checked_take() };
     KEPT_LOCK.store(false, Ordering::Release);
+    #[cfg(windows)]
+    let _ = guard;
+    #[cfg(not(windows))]
+    if guard {
+        // SAFETY: the stack is this function's alone.
+        unsafe { sys::stack_guard(stack) };
+    }
     stack
 }
 
@@ -1048,6 +1072,11 @@ pub struct Worker {
     due: AtomicU64,
     /// When its current fiber started running, on `sys::now`'s clock.
     slice_start: u64,
+    /// When a fiber was last about to answer a client here
+    /// ([`let_ready_go_first`]).
+    answered: u64,
+    /// `SMALL` bytes for a read of the running fiber ([`scratch`]), or null.
+    scratch: *mut u8,
     /// The time as last read for it, by the fiber that queued one here or
     /// by the ticker: at most a tick old while others wait. A switch
     /// starts its slice from it instead of reading the clock, which costs
@@ -1627,6 +1656,8 @@ unsafe fn new_worker(w: *mut Worker) {
             timers: Due::new(),
             due: AtomicU64::new(u64::MAX),
             slice_start: 0,
+            answered: 0,
+            scratch: null_mut(),
             time: AtomicU64::new(0),
             preempt: false,
             ffi_stack: null_mut(),
@@ -3684,6 +3715,11 @@ fn park_counted() {
                 spin(w);
                 continue;
             }
+            // The sockets, when the poller leaves them to the carriers.
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            if poll_for_poller(w) {
+                continue;
+            }
             // A carrier that makes a fiber ready without `LOCK` wakes this
             // one only if it finds it idle: with the queue's lock held,
             // either the fiber is seen here or `idle` is seen there.
@@ -3695,6 +3731,8 @@ fn park_counted() {
             (*w).idle = true;
             (*w).lent = false;
             qunlock(w);
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            end_nap();
             *running(w) -= 1;
             if RUNNING == 0
                 && SPARES_RUNNING == 0
@@ -4794,6 +4832,64 @@ pub extern "C" fn dovy_rt_yield() {
     lock();
     make_ready(current());
     park_locked();
+}
+
+/// How much a small read of a socket may give ([`scratch`]).
+pub const SMALL: usize = 16 << 10;
+
+/// Room for `SMALL` bytes, until the current fiber waits or ends.
+pub fn scratch() -> *mut u8 {
+    let w = worker();
+    // SAFETY: this thread's worker, whose fields only it uses.
+    unsafe {
+        if (*w).scratch.is_null() {
+            (*w).scratch = sys::alloc(SMALL);
+        }
+        (*w).scratch
+    }
+}
+
+/// The longest that [`let_ready_go_first`] may hold back its fiber, by
+/// what it expects of the others, in nanoseconds.
+const TOGETHER_NANOS: u64 = 1_000_000;
+
+/// The current fiber is about to answer a client: it lets the fibers that
+/// are ready go first when they are likely as quick as it was, so that the
+/// answers of requests that came together leave together. The client is
+/// then woken once for all of them rather than once for each, which costs
+/// a server more than all else it does for a small request.
+pub fn let_ready_go_first() {
+    let w = worker();
+    if outside_pool(w) || crate::record::on() {
+        return;
+    }
+    // SAFETY: this thread's worker; the length is read as a hint, the
+    // times are its own.
+    unsafe {
+        let ready = core::ptr::read_volatile(&raw const (*w).ready_len) as u64;
+        if ready == 0 || (*w).in_job || crate::epoch::inside() {
+            return;
+        }
+        // Since it began to run, or since the last answer: about what an
+        // answer takes.
+        let me = (*w).current;
+        let now = sys::now();
+        let ran = now.saturating_sub((*w).slice_start.max((*w).answered));
+        (*w).answered = now;
+        if ran * ready > TOGETHER_NANOS || (*me).foreign != 0 {
+            return;
+        }
+        ready_again(me);
+    }
+    park_free();
+}
+
+/// Queue the running fiber behind the others, which wakes no carrier.
+///
+/// # Safety
+/// `me` is the running fiber, which parks next.
+unsafe fn ready_again(me: *mut Fiber) {
+    ready(me, false);
 }
 
 /// `sleep`: park the current fiber for `nanos` nanoseconds; the failure
@@ -7403,10 +7499,24 @@ struct FdWait {
     /// How many times it became readable, and writable.
     edges: [u32; 2],
     open: bool,
+    /// The last read took all there was, and nothing has come since: the
+    /// next one waits before it asks the system ([`read_all`]).
+    dry: bool,
+    /// The other side ended its half, or the connection failed: a read says
+    /// so at once, whatever came.
+    ended: bool,
     generation: u32,
 }
 
-const FD_IDLE: FdWait = FdWait { reader: null_mut(), writer: null_mut(), edges: [0; 2], open: false, generation: 0 };
+const FD_IDLE: FdWait = FdWait {
+    reader: null_mut(),
+    writer: null_mut(),
+    edges: [0; 2],
+    open: false,
+    dry: false,
+    ended: false,
+    generation: 0,
+};
 
 /// The states, by descriptor; grown as descriptors come.
 static mut FDS: *mut FdWait = null_mut();
@@ -7521,13 +7631,15 @@ fn users_of(handle: i64) -> &'static AtomicUsize {
 pub struct Waits {
     handle: i64,
     seen: [u32; 2],
+    /// Nothing has come since a read took all there was.
+    pub dry: bool,
 }
 
 impl Waits {
     /// For the socket `handle`, just made.
     pub fn new(handle: i64) -> Waits {
         users_of(handle).fetch_add(1, Ordering::SeqCst);
-        Waits { handle, seen: [0; 2] }
+        Waits { handle, seen: [0; 2], dry: false }
     }
 }
 
@@ -7558,11 +7670,30 @@ pub fn fd_of(handle: i64) -> Option<(usize, Waits)> {
     let mut waits = Waits::new(handle);
     lock();
     // SAFETY: `LOCK` is held.
-    let seen = open_slot(handle).map(|slot| unsafe { (*slot).edges });
+    let seen = open_slot(handle).map(|slot| unsafe { ((*slot).edges, (*slot).dry) });
     unlock();
-    waits.seen = seen?;
+    (waits.seen, waits.dry) = seen?;
     Some((split_handle(handle).0, waits))
 }
+
+/// The system gave less than a read had room for: all there was. Unless
+/// something came since the read was tried, the next one need not ask
+/// before the socket says that it is readable again, which saves a server
+/// a system call for each request. Only where the poller tells when the
+/// other side has ended, as `epoll` does.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub fn read_all(waits: &Waits) {
+    lock();
+    if let Some(slot) = open_slot(waits.handle) {
+        // SAFETY: `LOCK` is held.
+        unsafe { (*slot).dry = !(*slot).ended && (*slot).edges[0] == waits.seen[0] };
+    }
+    unlock();
+}
+
+/// In an event of the poller, with the descriptor: the other side ended its
+/// half, or the connection failed.
+pub const ENDED: usize = 1 << (usize::BITS - 2);
 
 /// Stop watching the socket before its descriptor is closed: fibers still
 /// waiting on it wake, and find it closed. False if it was closed already.
@@ -7652,9 +7783,108 @@ pub fn wait_fd(waits: &mut Waits, write: bool) -> FdReady {
     result
 }
 
+/// While every carrier of the pool runs fibers the poller lets them look at
+/// the sockets themselves, each as it runs out of ready fibers: a thread
+/// woken for each request of a busy server only takes its turn from the
+/// carrier that could answer it. It looks every `NAP_NANOS` meanwhile, for
+/// carriers that do not run out, and is back on the sockets as soon as a
+/// carrier goes to sleep. Guarded by `LOCK`, as the two that follow.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+static mut POLLER_NAPS: bool = false;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+static mut NAP_COND: *mut u8 = null_mut();
+/// How many times a carrier went to sleep.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+static mut WENT_IDLE: u64 = 0;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+const NAP_NANOS: u64 = 1_000_000;
+/// It naps after this many looks that found something without a carrier
+/// going to sleep in between.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+const NAP_AFTER: u32 = 8;
+
+/// The carrier `w` has nothing to run: true when the poller naps and there
+/// was something on the sockets, whose fibers are ready now. `LOCK` held.
+///
+/// # Safety
+/// `w` is this thread's worker.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+unsafe fn poll_for_poller(w: *mut Worker) -> bool {
+    // SAFETY: `LOCK` is held, and guards what is read here.
+    unsafe {
+        if !POLLER_NAPS || (*w).pinned || !(*w).sim.is_null() || under_foreign(w) {
+            return false;
+        }
+        let poller = POLLER;
+        unlock();
+        let mut events = [(0usize, false, false); 64];
+        let n = crate::net::poll::wait_now(poller, &mut events);
+        if n > 0 {
+            deliver_to(&events[..n], w);
+        }
+        lock();
+        n > 0
+    }
+}
+
+/// A carrier goes to sleep: the poller is needed. `LOCK` held.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn end_nap() {
+    // SAFETY: `LOCK` is held.
+    unsafe {
+        WENT_IDLE = WENT_IDLE.wrapping_add(1);
+        if POLLER_NAPS {
+            POLLER_NAPS = false;
+            signal_later(NAP_COND);
+        }
+    }
+}
+
 /// The poller thread: it makes the fibers waiting on descriptors that
 /// became ready ready.
-#[cfg(not(windows))]
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn poller_main(handle: *mut u8) {
+    let handle = handle as usize as i64;
+    let mut events = [(0usize, false, false); 64];
+    let (mut seen, mut busy) = (0, 0);
+    loop {
+        let n = crate::net::poll::wait(handle, &mut events);
+        deliver(&events[..n]);
+        lock();
+        // SAFETY: `LOCK` is held but inside `cond_wait` and while the
+        // sockets are looked at.
+        unsafe {
+            if WENT_IDLE != seen {
+                seen = WENT_IDLE;
+                busy = 0;
+            }
+            busy += 1;
+            if busy > NAP_AFTER && RUNNING >= STARTED {
+                busy = 0;
+                if NAP_COND.is_null() {
+                    NAP_COND = sys::cond_new();
+                }
+                POLLER_NAPS = true;
+                loop {
+                    signal_now();
+                    stats::releasing();
+                    sys::cond_wait(NAP_COND, LOCK, Some(NAP_NANOS));
+                    stats::acquired(stats::taking(line!()));
+                    if !POLLER_NAPS {
+                        break;
+                    }
+                    unlock();
+                    let n = crate::net::poll::wait_now(handle, &mut events);
+                    deliver(&events[..n]);
+                    lock();
+                }
+            }
+        }
+        unlock();
+    }
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "android")))]
 fn poller_main(handle: *mut u8) {
     let handle = handle as usize as i64;
     let mut events = [(0usize, false, false); 64];
@@ -7717,10 +7947,15 @@ fn deliver_to(events: &[(usize, bool, bool)], here: *mut Worker) {
     // SAFETY: `LOCK` is held.
     unsafe {
         for &(fd, readable, writable) in events {
+            let (fd, ended) = (fd & !ENDED, fd & ENDED != 0);
             if fd >= FDS_LEN {
                 continue;
             }
             let slot = FDS.add(fd);
+            if readable {
+                (*slot).dry = false;
+                (*slot).ended |= ended;
+            }
             for (way, want, waiter) in [(0, readable, &raw mut (*slot).reader), (1, writable, &raw mut (*slot).writer)]
             {
                 if !want {

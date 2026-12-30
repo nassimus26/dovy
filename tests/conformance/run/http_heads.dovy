@@ -1,0 +1,120 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A request that arrives whole is read in one step, one that arrives in
+// pieces line by line (17.5): both give the same answer, whatever is odd
+// about it. Requests sent together are answered in order, and one whose
+// client has said that nothing more comes is answered too.
+
+import http.{Request, Response, Router, Server}
+import net.TcpStream
+
+fun must<T, E>(r: Result<T, E>): T = r.ok() ?? fail("no answer")
+
+fun shown(r: Request): Response =
+    Response.text("${r.method} ${r.path}?${r.query} ${r.version} ${r.headers.entries.map { "[${it.name}=${it.value}]" }.join("")} ${r.body.count}")
+
+// What the server answers to `pieces`, sent one after the other, until it
+// closes the connection.
+fun ask(port: Int, pieces: List<Bytes>, half: Bool = false): String {
+    let conn = must(TcpStream.connect("127.0.0.1", port))
+    _ = conn.setNoDelay(true)
+    for p in pieces {
+        _ = conn.write(p)
+        if pieces.count > 1 {
+            sleep(3ms)
+        }
+    }
+    if half {
+        _ = conn.shutdownWrite()
+    }
+    let answer = must(conn.readAll())
+    conn.close()
+    return answer.decodeUtf8() ?? "not UTF-8"
+}
+
+fun main() {
+    let router = Router()
+        .get("/a/b") { r -> shown(r) }
+        .get("/a/{id}") { r -> Response.text("id ${r.param("id") ?? ""}") }
+        .post("/a/b") { r -> shown(r) }
+        .get("/rest/{all...}") { r -> Response.text("rest ${r.param("all") ?? ""}") }
+        .get("/late/") { r -> Response.text("late") }
+        .get("/a/b") { r -> Response.text("never") }
+    let listening = must(Server(host = "127.0.0.1", port = 0, workers = 8).bind())
+    let port = listening.port
+    let serving = async { listening.serve(router) }
+    let end = "Connection: close\r\n\r\n"
+    let heads = [
+        "GET /a/b HTTP/1.1\r\nHost: x\r\n$end",
+        "GET /a/b?x=1&y=a%20b HTTP/1.1\r\nHost:x\r\nX-Two:   spaced out  \r\nEmpty:\r\n$end",
+        "GET /a/b HTTP/1.0\r\n\r\n",
+        "GET /a/b HTTP/1.1\nHost: only line feeds\nConnection: close\n\n",
+        "\r\nGET /a/b HTTP/1.1\r\nHost: after a blank line\r\n$end",
+        "GET //a//b/ HTTP/1.1\r\nHost: x\r\n$end",
+        "GET /a/c/ HTTP/1.1\r\nHost: x\r\n$end",
+        "GET /a/%62 HTTP/1.1\r\nHost: x\r\n$end",
+        "GET /a%2Fb HTTP/1.1\r\nHost: x\r\n$end",
+        "GET /rest/1/2/3 HTTP/1.1\r\nHost: x\r\n$end",
+        "GET /rest HTTP/1.1\r\nHost: x\r\n$end",
+        "GET /late HTTP/1.1\r\nHost: x\r\n$end",
+        "GET / HTTP/1.1\r\nHost: x\r\n$end",
+        "HEAD /a/b HTTP/1.1\r\nHost: x\r\n$end",
+        "PUT /a/b HTTP/1.1\r\nHost: x\r\n$end",
+        "GET /a/b HTTP/1.1\r\nHost: x\r\nTab:\tafter\t\r\n$end",
+        "GET /a/b HTTP/1.1\r\nHost: x\r\nAccent: é\r\n$end",
+        "GET /a/é HTTP/1.1\r\nHost: x\r\n$end",
+        "POST /a/b HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\n${end}hello",
+        "POST /a/b HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n${end}3\r\nabc\r\n0\r\n\r\n",
+        // Refused, and why.
+        "GET /a/b HTTP/1.1\r\nHost : x\r\n$end",
+        "GET /a/b HTTP/1.1\r\nHost: x\r\n folded\r\n$end",
+        "GET /a/b HTTP/1.1\r\nHost: x\r\nNo colon\r\n$end",
+        "GET /a/b HTTP/1.1\r\nHost: x\r\n: no name\r\n$end",
+        "GET /a/b HTTP/1.1\r\nHost: x\rY: z\r\n$end",
+        "GET /a/b HTTP/1.1\r\nHost: x\r\nHost: y\r\n$end",
+        "GET /a/b HTTP/2.1\r\nHost: x\r\n$end",
+        "GET  /a/b HTTP/1.1\r\nHost: x\r\n$end",
+        "GET /a b HTTP/1.1\r\nHost: x\r\n$end",
+        "GET /a/b\r\nHost: x\r\n$end",
+        "POST /a/b HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\nTransfer-Encoding: chunked\r\n$end",
+        "POST /a/b HTTP/1.1\r\nHost: x\r\nContent-Length: 5, 6\r\n$end",
+        "GET /a/b HTTP/1.1\r\n${(0..<201).toList().map { "H$it: v\r\n" }.join("")}$end",
+        "GET /${"a".repeat(17000)} HTTP/1.1\r\nHost: x\r\n$end",
+    ]
+    for h in heads {
+        let bytes = h.bytes()
+        let n = bytes.count
+        let whole = ask(port, [bytes])
+        let pieces = ask(port, [bytes.slice(0, n / 3), bytes.slice(n / 3, n / 2), bytes.slice(n / 2, n - 2), bytes.slice(n - 2, n)])
+        print("${whole.split("\r\n").first ?? ""} | ${whole.split("\r\n\r\n").last ?? ""} | ${if whole == pieces then "same" else "in pieces: $pieces"}")
+    }
+
+    // Several requests at once, the last one closing.
+    let many = (0..<50).toList().map { "GET /a/$it HTTP/1.1\r\nHost: x\r\n\r\n" }.join("") + heads[0]
+    let answers = ask(port, [many.bytes()])
+    let ids = answers.split("\r\n\r\n").map { it.split("HTTP/1.1").first ?? "" }.filter { it.startsWith("id ") }
+    print("${ids.count} answers, in order: ${ids == (0..<50).toList().map { "id $it" }}")
+
+    // Nothing comes after it, and the client says so with it.
+    for _ in 0..<20 {
+        let once = ask(port, ["GET /a/7 HTTP/1.1\r\nHost: x\r\n\r\n".bytes()], half = true)
+        if not once.endsWith("id 7") {
+            print("answered: $once")
+        }
+    }
+
+    // One connection, a request after each answer.
+    let conn = must(TcpStream.connect("127.0.0.1", port))
+    var sum = 0
+    for i in 0..<300 {
+        _ = conn.write("GET /a/$i HTTP/1.1\r\nHost: x\r\n\r\n".bytes())
+        let text = must(conn.read()).decodeUtf8() ?? ""
+        if text.endsWith("id $i") {
+            sum += 1
+        }
+    }
+    print("$sum one after the other")
+    listening.close()
+    print(await serving)
+}

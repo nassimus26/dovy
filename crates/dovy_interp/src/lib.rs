@@ -1775,19 +1775,20 @@ impl<'p> Machine<'p> {
             R::SplitInto => {
                 let block = arg(0)?;
                 let (hay, needle) = (self.str_bytes(arg(1)?)?, self.str_bytes(arg(2)?)?);
+                let mut found = 0;
                 if block != 0 {
                     let mut n = self.load(block + 16, MTy::I64)?;
                     let room = self.load(block + 24, MTy::I64)?;
                     for (a, b) in pieces(&hay, &needle) {
-                        if n >= room {
-                            return fault("split into a list without room".to_string());
+                        if found == n && n < room {
+                            self.new_str(block + 32 + 16 * n, &hay[a..b])?;
+                            n += 1;
                         }
-                        self.new_str(block + 32 + 16 * n, &hay[a..b])?;
-                        n += 1;
+                        found += 1;
                     }
                     self.store(block + 16, MTy::I64, n)?;
                 }
-                None
+                Some(found)
             }
             R::OrderStrs => {
                 let (order, keys) = (arg(0)?, arg(1)?);
@@ -1867,6 +1868,22 @@ impl<'p> Machine<'p> {
                         self.store(out + 32 + len + k, MTy::I8, b)?;
                     }
                     self.store(out + 16, MTy::I64, len + (until - from))?;
+                }
+                None
+            }
+            R::AppendText => {
+                let (slot, from, until) = (arg(0)?, arg(2)?, arg(3)?);
+                let bytes = self.str_bytes(arg(1)?)?;
+                let part = bytes.get(from as usize..until as usize).map(<[u8]>::to_vec);
+                let Some(part) = part else { return fault("a part beyond its text".to_string()) };
+                self.list_reserve(slot, 1 << 63 | 1, part.len() as u64, 0, 0)?;
+                let out = self.load(slot, MTy::Ptr)?;
+                if out != 0 {
+                    let len = self.load(out + 16, MTy::I64)?;
+                    for (k, b) in part.iter().enumerate() {
+                        self.store(out + 32 + len + k as u64, MTy::I8, u64::from(*b))?;
+                    }
+                    self.store(out + 16, MTy::I64, len + part.len() as u64)?;
                 }
                 None
             }
@@ -1971,6 +1988,8 @@ impl<'p> Machine<'p> {
                 self.release(arg(0)?)?;
                 None
             }
+            // It frees a block when its drop function returns.
+            R::FreeEarly => None,
             R::RetainStr => {
                 let p = arg(0)?;
                 if p != 0 {
