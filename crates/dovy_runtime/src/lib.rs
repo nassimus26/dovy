@@ -1224,11 +1224,48 @@ pub static dovy_rt_hash_keys: [AtomicU64; 4] = [
     AtomicU64::new(0x8ebc_6af0_9c88_c6e3),
 ];
 
-/// Set the hash keys, once, before any Dovy code runs.
+/// Whether the processor and the system have AVX2, FMA and BMI (1) or not
+/// (0): a loop compiled twice (chapter 27.4) reads it to choose its code.
+/// It is set before any Dovy code runs.
+#[unsafe(no_mangle)]
+#[allow(non_upper_case_globals)]
+pub static dovy_rt_wide: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+#[cfg(target_arch = "x86_64")]
+fn wide_vectors() -> bool {
+    use core::arch::x86_64::{__cpuid, __cpuid_count};
+    // SAFETY: `cpuid` exists on every x86-64 CPU, `xgetbv` where bit 27
+    // of leaf 1 says so.
+    #[allow(unused_unsafe)]
+    unsafe {
+        let one = __cpuid(1).ecx;
+        // SSE3, SSSE3, FMA, SSE4.1, SSE4.2, POPCNT, OSXSAVE and AVX.
+        let need = 1 | 1 << 9 | 1 << 12 | 1 << 19 | 1 << 20 | 1 << 23 | 1 << 27 | 1 << 28;
+        if one & need != need || __cpuid(0).eax < 7 || __cpuid(0x8000_0000).eax < 0x8000_0001 {
+            return false;
+        }
+        // The system keeps the wide registers of each thread.
+        let kept: u32;
+        core::arch::asm!("xgetbv", in("ecx") 0u32, out("eax") kept, out("edx") _, options(nomem, nostack));
+        // BMI, AVX2 and BMI2; LZCNT.
+        let seven = 1 << 3 | 1 << 5 | 1 << 8;
+        kept & 6 == 6 && __cpuid_count(7, 0).ebx & seven == seven && __cpuid(0x8000_0001).ecx & 1 << 5 != 0
+    }
+}
+
+/// Set the hash keys and what the processor has, once, before any Dovy
+/// code runs.
 pub(crate) fn hash_init() {
     static DONE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
     if DONE.swap(true, Ordering::Relaxed) {
         return;
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        // `DOVY_VECTORS=base` takes the code every processor runs, to
+        // compare the two; nothing asks for the other where it cannot run.
+        let base = sys::env_value(b"DOVY_VECTORS\0").is_some_and(|v| v == b"base");
+        dovy_rt_wide.store((!base && wide_vectors()) as u32, Ordering::Relaxed);
     }
     let fixed = sys::env_value(b"DOVY_HASH_SEED\0")
         .and_then(|v| core::str::from_utf8(v).ok())

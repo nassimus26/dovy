@@ -37,6 +37,7 @@ mod explain;
 mod profile;
 mod residue;
 mod wasm;
+mod wide;
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
@@ -108,7 +109,12 @@ pub fn emit_ir_with(program: &Program, triple: &Triple, options: &Options) -> Re
     let mut m = Module::new(program, triple, options);
     m.globals();
     for (index, func) in program.functions.iter().enumerate() {
-        FnGen::run(&mut m, func, index as u32)?;
+        if m.twice(func, index) {
+            FnGen::run(&mut m, func, index as u32, Form::Base)?;
+            FnGen::run(&mut m, func, index as u32, Form::Wide)?;
+        } else {
+            FnGen::run(&mut m, func, index as u32, Form::Only)?;
+        }
     }
     if options.primary() {
         m.entry_points();
@@ -439,6 +445,129 @@ impl<'p> Module<'p> {
                  \x20 ret ptr %p\n}}"
             ),
         );
+        name
+    }
+
+    /// `dovy_rt_read_bytes` and `dovy_rt_add_bytes`, inline: a number of a
+    /// size known where it is read or written is one load or one store, its
+    /// bytes swapped for the big-endian ones. Any other size calls the
+    /// runtime.
+    fn number_bytes(&mut self, rt: RuntimeFn) -> &'static str {
+        for t in ["i16", "i32", "i64"] {
+            let swap = format!("@llvm.bswap.{t}");
+            self.declare(&swap, format!("declare {t} {swap}({t})"));
+        }
+        let read = rt == RuntimeFn::ReadBytes;
+        let name = if read { "@\"dovy.bytes.read\"" } else { "@\"dovy.bytes.add\"" };
+        let line = if read {
+            format!(
+                "define internal i64 {name}(ptr %b, i64 %at, i64 %size) #3 {{\n\
+                 entry:\n\
+                 \x20 %q = getelementptr i8, ptr %b, i64 32\n\
+                 \x20 %p = getelementptr i8, ptr %q, i64 %at\n\
+                 \x20 switch i64 %size, label %any [\n\
+                 \x20   i64 1, label %one\n\
+                 \x20   i64 2, label %little2\n\
+                 \x20   i64 -2, label %big2\n\
+                 \x20   i64 4, label %little4\n\
+                 \x20   i64 -4, label %big4\n\
+                 \x20   i64 8, label %little8\n\
+                 \x20   i64 -8, label %big8\n\
+                 \x20 ]\n\
+                 one:\n\
+                 \x20 %v1 = load i8, ptr %p, align 1\n\
+                 \x20 %w1 = zext i8 %v1 to i64\n\
+                 \x20 ret i64 %w1\n\
+                 little2:\n\
+                 \x20 %little2.v = load i16, ptr %p, align 1\n\
+                 \x20 %little2.w = zext i16 %little2.v to i64\n\
+                 \x20 ret i64 %little2.w\n\
+                 big2:\n\
+                 \x20 %big2.v = load i16, ptr %p, align 1\n\
+                 \x20 %big2.s = call i16 @llvm.bswap.i16(i16 %big2.v)\n\
+                 \x20 %big2.w = zext i16 %big2.s to i64\n\
+                 \x20 ret i64 %big2.w\n\
+                 little4:\n\
+                 \x20 %little4.v = load i32, ptr %p, align 1\n\
+                 \x20 %little4.w = zext i32 %little4.v to i64\n\
+                 \x20 ret i64 %little4.w\n\
+                 big4:\n\
+                 \x20 %big4.v = load i32, ptr %p, align 1\n\
+                 \x20 %big4.s = call i32 @llvm.bswap.i32(i32 %big4.v)\n\
+                 \x20 %big4.w = zext i32 %big4.s to i64\n\
+                 \x20 ret i64 %big4.w\n\
+                 little8:\n\
+                 \x20 %little8.v = load i64, ptr %p, align 1\n\
+                 \x20 ret i64 %little8.v\n\
+                 big8:\n\
+                 \x20 %big8.v = load i64, ptr %p, align 1\n\
+                 \x20 %big8.s = call i64 @llvm.bswap.i64(i64 %big8.v)\n\
+                 \x20 ret i64 %big8.s\n\
+                 any:\n\
+                 \x20 %r = call i64 @\"dovy_rt_read_bytes\"(ptr %b, i64 %at, i64 %size)\n\
+                 \x20 ret i64 %r\n\
+                 }}"
+            )
+        } else {
+            format!(
+                "define internal void {name}(ptr %b, i64 %v, i64 %size) #3 {{\n\
+                 entry:\n\
+                 \x20 %c = getelementptr i8, ptr %b, i64 16\n\
+                 \x20 %n = load i64, ptr %c, align 8\n\
+                 \x20 %q = getelementptr i8, ptr %b, i64 32\n\
+                 \x20 %p = getelementptr i8, ptr %q, i64 %n\n\
+                 \x20 switch i64 %size, label %any [\n\
+                 \x20   i64 2, label %little2\n\
+                 \x20   i64 -2, label %big2\n\
+                 \x20   i64 4, label %little4\n\
+                 \x20   i64 -4, label %big4\n\
+                 \x20   i64 8, label %little8\n\
+                 \x20   i64 -8, label %big8\n\
+                 \x20 ]\n\
+                 little2:\n\
+                 \x20 %little2.t = trunc i64 %v to i16\n\
+                 \x20 store i16 %little2.t, ptr %p, align 1\n\
+                 \x20 %little2.n = add i64 %n, 2\n\
+                 \x20 store i64 %little2.n, ptr %c, align 8\n\
+                 \x20 ret void\n\
+                 big2:\n\
+                 \x20 %big2.t = trunc i64 %v to i16\n\
+                 \x20 %big2.s = call i16 @llvm.bswap.i16(i16 %big2.t)\n\
+                 \x20 store i16 %big2.s, ptr %p, align 1\n\
+                 \x20 %big2.n = add i64 %n, 2\n\
+                 \x20 store i64 %big2.n, ptr %c, align 8\n\
+                 \x20 ret void\n\
+                 little4:\n\
+                 \x20 %little4.t = trunc i64 %v to i32\n\
+                 \x20 store i32 %little4.t, ptr %p, align 1\n\
+                 \x20 %little4.n = add i64 %n, 4\n\
+                 \x20 store i64 %little4.n, ptr %c, align 8\n\
+                 \x20 ret void\n\
+                 big4:\n\
+                 \x20 %big4.t = trunc i64 %v to i32\n\
+                 \x20 %big4.s = call i32 @llvm.bswap.i32(i32 %big4.t)\n\
+                 \x20 store i32 %big4.s, ptr %p, align 1\n\
+                 \x20 %big4.n = add i64 %n, 4\n\
+                 \x20 store i64 %big4.n, ptr %c, align 8\n\
+                 \x20 ret void\n\
+                 little8:\n\
+                 \x20 store i64 %v, ptr %p, align 1\n\
+                 \x20 %little8.n = add i64 %n, 8\n\
+                 \x20 store i64 %little8.n, ptr %c, align 8\n\
+                 \x20 ret void\n\
+                 big8:\n\
+                 \x20 %big8.s = call i64 @llvm.bswap.i64(i64 %v)\n\
+                 \x20 store i64 %big8.s, ptr %p, align 1\n\
+                 \x20 %big8.n = add i64 %n, 8\n\
+                 \x20 store i64 %big8.n, ptr %c, align 8\n\
+                 \x20 ret void\n\
+                 any:\n\
+                 \x20 call void @\"dovy_rt_add_bytes\"(ptr %b, i64 %v, i64 %size)\n\
+                 \x20 ret void\n\
+                 }}"
+            )
+        };
+        self.declare(name, line);
         name
     }
 
@@ -866,6 +995,20 @@ impl<'p> Module<'p> {
         }
     }
 
+    /// Whether `func` is compiled twice (see [`wide`]): in a build for any
+    /// x86-64 processor, where a loop gains from wider vectors.
+    fn twice(&self, func: &Function, index: usize) -> bool {
+        self.triple.architecture == target_lexicon::Architecture::X86_64
+            && self.cpu.is_none()
+            && !self.small
+            && func.abi == Abi::Dovy
+            && matches!(func.inline, dovy_mir::Inline::Default | dovy_mir::Inline::Lambda)
+            && func.idiom.is_none()
+            && self.is_export(index).is_none()
+            && self.part.as_ref().is_none_or(|(fs, _)| fs[index])
+            && wide::worth(func)
+    }
+
     fn is_export(&self, index: usize) -> Option<&dovy_mir::Export> {
         self.program.exports.iter().find(|e| e.func.0 as usize == index)
     }
@@ -1141,7 +1284,9 @@ impl<'p> Module<'p> {
         let _ = writeln!(out, "attributes #4 = {{ alwaysinline {base} }}");
         let _ = writeln!(out, "attributes #5 = {{ noinline {base} }}");
         let _ = writeln!(out, "attributes #6 = {{ cold noinline {base} }}");
-        out += "attributes #7 = { noreturn }\n\n";
+        out += "attributes #7 = { noreturn }\n";
+        // The second code of a function compiled twice.
+        let _ = writeln!(out, "attributes #10 = {{ noinline {base} \"target-features\"=\"{}\" }}\n", wide::FEATURES);
         let _ = writeln!(out, "!llvm.dbg.cu = !{{!{}}}", self.unit);
         let dwarf = if self.darwin { 4 } else { 5 };
         let flags = self.meta.len();
@@ -1181,6 +1326,15 @@ impl V {
     }
 }
 
+/// Which code of a function is written: the only one, or one of the two of
+/// a function compiled twice (see [`wide`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Form {
+    Only,
+    Base,
+    Wide,
+}
+
 struct FnGen<'m, 'p> {
     m: &'m mut Module<'p>,
     func: &'p Function,
@@ -1214,6 +1368,7 @@ struct FnGen<'m, 'p> {
     /// Those slots, and where they go in `out`: after the locals'.
     spare: Vec<String>,
     slots_end: usize,
+    form: Form,
 }
 
 /// Which `Int` locals of `func` are never negative: every value they are
@@ -1323,7 +1478,7 @@ fn non_negative(func: &Function) -> Vec<bool> {
 }
 
 impl<'m, 'p> FnGen<'m, 'p> {
-    fn run(m: &'m mut Module<'p>, func: &'p Function, index: u32) -> Result<(), Error> {
+    fn run(m: &'m mut Module<'p>, func: &'p Function, index: u32, form: Form) -> Result<(), Error> {
         let held = m.part.as_ref().is_none_or(|(fs, _)| fs[index as usize]) || m.copies(func, index);
         let sp = if held { m.subprogram(func) } else { 0 };
         let dbg = if held { m.loc(sp, func.loc.line, func.loc.col) } else { 0 };
@@ -1345,6 +1500,7 @@ impl<'m, 'p> FnGen<'m, 'p> {
             apart: false,
             spare: Vec::new(),
             slots_end: 0,
+            form,
         };
         g.body()?;
         let mut text = std::mem::take(&mut g.out);
@@ -1469,6 +1625,26 @@ impl<'m, 'p> FnGen<'m, 'p> {
         Some(body)
     }
 
+    /// The function under the name of one compiled twice: it goes on to the
+    /// code for this processor, and leaves no frame in a stack trace.
+    fn choose(&mut self, linkage: &str, ret_text: &str, params: &[String]) {
+        self.m.declare(wide::FLAG, format!("@{} = external global i32", wide::FLAG));
+        let given = params.join(", ");
+        let symbol = &self.func.symbol;
+        let go = |form: &str| {
+            let f = sym(&format!("{symbol}.{form}"));
+            format!("{form}:\n  %r.{form} = musttail call {ret_text} {f}({given})\n  ret {ret_text} %r.{form}\n")
+        };
+        let (wide, base) = (go("wide"), go("base"));
+        let _ = writeln!(
+            self.out,
+            "define {linkage}{ret_text} {}({given}) #0 {{\nentry:\n  %has = load i32, ptr @{}, align 4\n  \
+             %is = icmp ne i32 %has, 0\n  br i1 %is, label %wide, label %base\n{wide}{base}}}\n",
+            sym(symbol),
+            wide::FLAG
+        );
+    }
+
     fn body(&mut self) -> Result<(), Error> {
         let func = self.func;
         let program = self.m.program;
@@ -1542,6 +1718,11 @@ impl<'m, 'p> FnGen<'m, 'p> {
         let own_way = self.dot_accumulate(linkage, &ret_text);
         let (linkage, symbol) = match &own_way {
             Some(body) => ("internal ", body.clone()),
+            None if self.form == Form::Base => {
+                self.choose(linkage, &ret_text, &params);
+                ("internal ", format!("{}.base", func.symbol))
+            }
+            None if self.form == Form::Wide => ("internal ", format!("{}.wide", func.symbol)),
             None => (linkage, func.symbol.clone()),
         };
         let _ = writeln!(
@@ -1551,6 +1732,8 @@ impl<'m, 'p> FnGen<'m, 'p> {
             params.join(", "),
             match (func.inline, own_way.is_some()) {
                 (_, true) => 6,
+                _ if self.form == Form::Base => 5,
+                _ if self.form == Form::Wide => 10,
                 (dovy_mir::Inline::Default | dovy_mir::Inline::Lambda, _) => 0,
                 (dovy_mir::Inline::Always, _) => 4,
                 (dovy_mir::Inline::Never, _) => 5,
@@ -2249,6 +2432,16 @@ impl<'m, 'p> FnGen<'m, 'p> {
         let ps: Vec<&str> = params.iter().map(|t| ty(*t)).collect();
         let r = ret.map(ty);
         self.m.runtime(rt.symbol(), &ps, r, false);
+        if matches!(rt, RuntimeFn::ReadBytes | RuntimeFn::AddBytes) {
+            let callee = self.m.number_bytes(rt);
+            if let Some(d) = dest {
+                let v = self.ins(format!("call i64 {callee}({})", text.join(", ")));
+                self.store(d, V::new(v, "i64"));
+            } else {
+                self.emit(format!("call void {callee}({})", text.join(", ")));
+            }
+            return;
+        }
         if rt == RuntimeFn::HashMix {
             // `dovy_rt_hash_mix`, inline: it runs once per hashed field,
             // in every map lookup.

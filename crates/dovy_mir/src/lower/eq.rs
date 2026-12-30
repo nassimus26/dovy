@@ -168,6 +168,8 @@ impl<'a> Lower<'a> {
             text_data: HashMap::new(),
             in_place: Vec::new(),
             proven: Vec::new(),
+            loop_lets: Vec::new(),
+            through: Vec::new(),
             skip_last: None,
             wrap: false,
             counters: HashSet::new(),

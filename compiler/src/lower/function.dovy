@@ -358,6 +358,10 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
     // the step, is not part of its body.
     pub var proven: List<Proven> = []
     pub var provenValue: Val = Val.None
+    // While a loop is looked at by `affinePlan`: what each `let` of its
+    // body is given, and those the index being read is made with.
+    pub var loopLets: List<(Int, Int)> = []
+    pub var through: List<Int> = []
     pub var skipLast: Int = -1
     // The ranges of the elements of the local lists of integers, once
     // asked for.
@@ -2797,7 +2801,10 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
             }
             var v = Val.None
             if s.b >= 0 {
+                let checked = wrap
+                wrap = wrap or self.provenLet(s.a)
                 v = expr(s.b)
+                wrap = checked
             }
             if cells[s.a] {
                 let taken = take(v, localTys[s.a])

@@ -1,0 +1,127 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A `match` on a parameter, on an element of a list or on a field reads it
+// where it is (chapter 27.4). What an arm does cannot take away what its
+// pattern names, even when it replaces the variable, the element or the
+// field the value came from.
+
+enum Datum {
+    Num(v: Int)
+    Text(v: String)
+    Many(xs: List<String>)
+    Nothing
+}
+
+class Node(pub name: String, pub next: Node?)
+
+enum Expr {
+    Lit(v: Datum)
+    Param(n: Int)
+    Pair(a: Node, b: Node)
+}
+
+class Holder(pub var it: Expr, pub fixed: Expr) {
+    pub fun replaced(): String = match it {
+        Expr.Lit(v)     -> {
+            it = Expr.Param(7)
+            shown(v)
+        }
+        Expr.Param(n)   -> "param $n"
+        Expr.Pair(a, b) -> {
+            it = Expr.Param(8)
+            "${a.name} ${b.name}"
+        }
+    }
+
+    pub fun kept(): String = match fixed {
+        Expr.Lit(v) -> shown(v)
+        else        -> "none"
+    }
+}
+
+fun shown(d: Datum): String = match d {
+    Datum.Num(v)   -> "$v"
+    Datum.Text(v)  -> v
+    Datum.Many(xs) -> xs.join("+")
+    Datum.Nothing  -> "nothing"
+}
+
+fun constant(e: Expr, ps: List<Datum>): Datum? = match e {
+    Expr.Lit(v)   -> if shown(v) == "nothing" { null } else { v }
+    Expr.Param(n) -> if n < ps.count { ps[n] } else { null }
+    else          -> null
+}
+
+fun walk(code: List<Expr>, ps: List<Datum>): List<String> {
+    var out: List<String> = []
+    var pc = 0
+    while pc < code.count {
+        match code[pc] {
+            Expr.Lit(v)     -> out.add(shown(v))
+            Expr.Param(n)   -> out.add(shown(ps[n]))
+            Expr.Pair(a, b) -> {
+                out.add(a.name)
+                out.add(b.next?.name ?? "end")
+            }
+        }
+        pc += 1
+    }
+    return out
+}
+
+fun emptied(given: List<Expr>): List<String> {
+    var xs = given
+    var out: List<String> = []
+    for i in 0..<given.count {
+        match xs[i] {
+            Expr.Lit(v)     -> {
+                xs = []
+                xs = given
+                out.add(shown(v))
+            }
+            Expr.Param(n)   -> out.add("param $n")
+            Expr.Pair(a, b) -> {
+                xs[i] = Expr.Param(0)
+                out.add(a.name + b.name)
+            }
+        }
+    }
+    for x in xs {
+        match x {
+            Expr.Lit(v)   -> {
+                xs.clear()
+                out.add(shown(v))
+            }
+            Expr.Param(n) -> out.add("left $n")
+            else          -> {}
+        }
+    }
+    return out
+}
+
+fun text(n: Int): String = "a text of more than seven bytes $n"
+
+fun main() {
+    let ps = [Datum.Text(text(1)), Datum.Many([text(2), text(3)])]
+    let n = Node(text(4), Node(text(5), null))
+    let code = [
+        Expr.Lit(Datum.Text(text(6))),
+        Expr.Param(1),
+        Expr.Pair(n, n),
+        Expr.Lit(Datum.Nothing),
+        Expr.Param(0),
+    ]
+    for e in code {
+        let c = constant(e, ps)
+        print(if c != null { shown(c) } else { "no constant" })
+    }
+    print(walk(code, ps))
+    print(emptied(code))
+    let h = Holder(Expr.Lit(Datum.Many([text(8), text(9)])), Expr.Lit(Datum.Text(text(10))))
+    print(h.replaced())
+    print(h.replaced())
+    h.it = Expr.Pair(Node(text(11), null), n)
+    print(h.replaced())
+    print(h.kept())
+}

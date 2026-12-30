@@ -231,6 +231,9 @@ class Names(pub bySymbol: Map<String, String>) {
         return bySymbol[s.split(".")[0]] ?? s
     }
 
+    // Whether `symbol` is one of the two codes of a function.
+    pub fun twice(symbol: String, form: String): Bool = symbol.endsWith(form) and has(trimStartMatches(symbol.__slice(0, symbol.byteCount - form.byteCount), "_"))
+
     // Whether a remark's function is one of the program's.
     pub fun ours(function: String): Bool = has(trimStartMatches(function, "_")) or has(function)
 }
@@ -273,7 +276,16 @@ internal fun explainReport(program: Program, record: String, residues: List<Resi
     // count as the others do.
     var unplaced: Map<String, List<String>> = [:]
     var unplacedKeys: List<String> = []
+    // Of a function compiled twice (see wide.dovy) the report tells about
+    // the second code, under the function's own name, and nothing of the
+    // choice between the two.
     for r in parseRecord(record) {
+        if names.twice(r.function, ".base") or r.args.any({ it.0 == "Callee" and (names.twice(it.1, ".base") or names.twice(it.1, ".wide")) }) {
+            continue
+        }
+        if names.twice(r.function, ".wide") {
+            r.function = r.function.__slice(0, r.function.byteCount - 5)
+        }
         let known = display[r.file] != null or displays.contains(r.file)
         if r.kind == "Passed" and (r.pass == "loop-vectorize" or r.pass == "slp-vectorizer") and (r.line == 0 or not known) {
             // `main` inlined into the generated `dovy_entry` takes its

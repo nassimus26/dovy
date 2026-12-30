@@ -12,18 +12,24 @@
 // checks, which the optimizer can then vectorize, and the loop as written
 // for when the test does not hold, which fails where the program says.
 //
+// An index may also be a multiple of the variable, `k * step` or
+// `i * width + c` in a loop over `i`: it runs from its value in the first
+// turn to its value in the last, so testing those two is enough. So is
+// `n - 1 - j`, whose multiple is -1. A `let`
+// of the body made of the variable that way is looked through.
+//
 // In that copy, an element the loop wrote in one turn and reads back in
 // the next (`curr[j] = .. curr[j - 1] ..`, a dynamic-programming row) is
 // carried in a local from turn to turn instead of read from memory, so
 // the loop does not wait on its own store (27.4).
 
-import check.{Body}
 import check.children
+import check.{Body}
 import check.{E_LIT, E_LOCAL, E_FIELD, E_CALL, E_BUILTIN, E_UNARY, E_BINARY, E_LOGIC, E_BLOCK, E_IF, E_RETURN, E_BREAK, E_CONTINUE, E_LIFT, E_NON_NULL, E_IS_NULL, E_CAST, E_ELVIS}
 import check.{S_LET, S_EXPR, S_USE, S_ASSIGN, S_COMPOUND, B_ADD, B_SUB, B_MUL, B_LT, L_INT}
 import hir.{AdtKind, FuncKind, SOURCE_NONE}
-import types.{Type, TypeKind, INT}
 import mir.{BinOp, Callee, Const, MTy, Num, Operand, Place, Rvalue, Stmt, Terminator}
+import types.{Type, TypeKind, INT}
 
 const ST_LIT: Int = 0
 const ST_VAR: Int = 1
@@ -92,19 +98,25 @@ fun steadySame(x: Steady, y: Steady): Bool {
     return x.op == y.op and steadySame(xa, ya) and steadySame(xb, yb)
 }
 
-// How an index follows the loop's variable `j`: `j` itself (null), or
-// `j` plus a value: `e + j`, `j - e`, `at(i, j)` with
-// `fun at(i: Int, j: Int): Int { return i * n + j }`.
-fun shiftSame(x: Steady?, y: Steady?): Bool {
+// An `Int` expression as the loop's variable, a multiple of it (`times`)
+// or neither, plus a steady value, or none. As an index: `j`; `j` plus a
+// value, `e + j`, `j - e`, `at(i, j)` with
+// `fun at(i: Int, j: Int): Int { return i * n + j }`; `j * n + e`; or
+// (without the variable) the same in every turn.
+internal class Lin(pub hasVar: Bool, pub base: Steady?, pub times: Steady? = null) {
+    // The index as a test of the first and the last turn sees it is the
+    // variable's own ends plus `base`.
+    pub fun plain(): Bool = hasVar and times == null
+}
+
+fun sameOrNone(x: Steady?, y: Steady?): Bool {
     if x == null or y == null {
         return x == null and y == null
     }
     return steadySame(x, y)
 }
 
-// An `Int` expression as the loop's variable, or not, plus a steady
-// value, or none.
-internal class Lin(pub hasVar: Bool, pub base: Steady?)
+fun shiftSame(x: Lin, y: Lin): Bool = x.hasVar == y.hasVar and sameOrNone(x.times, y.times) and sameOrNone(x.base, y.base)
 
 // What a helper's parameter is where the loop calls it: an `Int` (`lin`),
 // or a value, or a list, the loop does not change: a variable and the
@@ -126,7 +138,7 @@ const DEEPEST: Int = 3
 // `list[index]` read or written in a loop's body, with such an index:
 // the list's variable and where the body names it, how the index
 // follows the loop's variable, and whether it writes the element.
-internal class Access(pub call: Int, pub list: Int, pub receiver: Int, pub shift: Steady?, pub write: Bool) {
+internal class Access(pub call: Int, pub list: Int, pub receiver: Int, pub shift: Lin, pub write: Bool) {
     // For a list only read that is not the variable itself, `m.cells`
     // or the list a helper reads: the fields that lead to it from
     // `list` (none for a variable a helper is given).
@@ -140,13 +152,17 @@ internal class Access(pub call: Int, pub list: Int, pub receiver: Int, pub shift
     // number (-1: not carried): the loop's one write of the list, or a
     // read of what the write stored in the turn before.
     pub var carry: Int = -1
+    // The `let`s of the body its index is made with: with the index in
+    // range, computing them cannot overflow.
+    pub var lets: List<Int> = []
 }
 
-// What a loop's body is made of: the variables it declares, its calls,
-// the variables it names (once each time), those it assigns or passes
+// What a loop's body is made of: the variables it declares and what each
+// `let` is given (its variable, then its value), its calls, the variables it names (once each time), those it assigns or passes
 // `inout`, and whether it has a `continue`.
 internal class Parts {
     pub var lets: List<Int> = []
+    pub var inits: List<(Int, Int)> = []
     pub var calls: List<Int> = []
     pub var named: List<Int> = []
     pub var assigned: List<Int> = []
@@ -154,10 +170,12 @@ internal class Parts {
 }
 
 // An access whose index the test before the loop has proven in range:
-// the list's block and its element type, what to add to the loop's
-// variable, if anything, and whether it is a read whose call is not
-// `list[index]` itself, so that nothing of the call is evaluated.
-internal class Proven(pub call: Int, pub block: Operand, pub elem: Type, pub base: Operand?, pub v: Place, pub helper: Bool) {
+// the list's block and its element type, what to multiply the loop's
+// variable by and what to add to it, if anything, whether the index is
+// `base` alone, and whether it is a read whose call is not `list[index]`
+// itself, so that nothing of the call is evaluated.
+internal class Proven(pub call: Int, pub block: Operand, pub elem: Type, pub at: ShiftAt, pub v: Place, pub helper: Bool) {
+    pub var lets: List<Int> = []
     // The local that carries the element from turn to turn, and whether
     // this is the write that stores it.
     pub var carry: Place? = null
@@ -173,7 +191,11 @@ const SRC_PATH: Int = 2
 // fields that lead to it, only read. With its block and its count.
 internal class SourceAt(pub kind: Int, pub at: Int, pub path: List<Int>, pub block: Operand, pub count: Operand)
 
-internal class ShiftAt(pub shift: Steady?, pub base: Operand?)
+// What the test before the loop computes of an index: what to multiply the
+// variable by, what to add, and the indices to test, when they are not the
+// variable's own ends plus `base`.
+internal class ShiftAt(pub shift: Lin, pub times: Operand?, pub base: Operand?, pub ends: List<Operand>)
+
 internal class RowSource(pub list: Int, pub e: Int, pub receiver: Int, pub written: Bool, pub index: Operand)
 internal class RowAt(pub list: Int, pub e: Int, pub block: Operand, pub count: Operand)
 internal class ListOk(pub list: Int, pub ok: Bool)
@@ -185,7 +207,7 @@ internal class Begun(pub ok: Operand, pub proven: List<Proven>)
 internal class Counted(pub j: Int, pub end: Int, pub plan: List<Access>)
 
 // At most this many accesses are tested before a loop.
-const MOST: Int = 12
+const MOST: Int = 24
 
 // 2^52 as an `f64`, and its opposite.
 const EXACT_LIMIT: String = "4841369599423283200"
@@ -256,6 +278,8 @@ extend FnLower {
             parts.lets.add(a)
         }
         parts.assigned = []
+        loopLets = parts.inits
+        through = []
         var found: List<Access> = []
         var rows: List<RowsOf> = []
         let here = View(body, null)
@@ -264,7 +288,10 @@ extend FnLower {
             if name == "" {
                 // `m.get(i, j)`, with a body that reads a list.
                 let a = helperAccess(call, v, parts.lets)
+                let lets = through
+                through = []
                 if a != null {
+                    a.lets = lets
                     found.add(a)
                 }
                 continue
@@ -276,18 +303,24 @@ extend FnLower {
             if index < 0 {
                 continue
             }
-            let sh = shift(here, index, v, parts.lets, 0) ?? continue
+            let shifted = lin(here, index, v, parts.lets, 0)
+            let lets = through
+            through = []
+            let sh = shifted ?? continue
             let write = name == "set"
             let r = body.exprs[call].b
             if body.exprs[r].kind == E_LOCAL {
-                found.add(Access(call, body.exprs[r].a, r, sh.base, write))
+                let a = Access(call, body.exprs[r].a, r, sh, write)
+                a.lets = lets
+                found.add(a)
                 continue
             }
             // `m.cells[index]`, read.
             if not write {
                 let vp = valuePath(here, r, v, parts.lets)
                 if vp != null and plainList(vp.ty) {
-                    let a = Access(call, vp.root, r, sh.base, write)
+                    let a = Access(call, vp.root, r, sh, write)
+                    a.lets = lets
                     a.hasPath = true
                     a.path = vp.path
                     found.add(a)
@@ -318,7 +351,8 @@ extend FnLower {
                 rows.add(RowsOf(list, state))
             }
             if state > 0 {
-                let a = Access(call, list, outer, sh.base, write)
+                let a = Access(call, list, outer, sh, write)
+                a.lets = lets
                 a.row = e
                 a.rowWritten = state == 2
                 found.add(a)
@@ -349,7 +383,8 @@ extend FnLower {
             }
         }
         // `for j in 0..<xs.count { xs[j] }` needs no test: the optimizer
-        // sees that range itself.
+        // sees that range itself. And one that is the same in every turn is
+        // tested in the first.
         var whole = -1
         let ex = body.exprs[end]
         if not inclusive and ex.kind == E_CALL and ex.b >= 0 and lastName(l.hir.funcs[ex.a].name) == "count" and start >= 0 {
@@ -360,7 +395,7 @@ extend FnLower {
         }
         var needed = false
         for a in kept {
-            if not (a.row < 0 and not a.hasPath and a.shift == null and whole >= 0 and a.list == whole) {
+            if a.shift.hasVar and not (a.row < 0 and not a.hasPath and a.shift.plain() and a.shift.base == null and whole >= 0 and a.list == whole) {
                 needed = true
             }
         }
@@ -565,11 +600,12 @@ extend FnLower {
 
     // Whether the loop body uses the list variable `y`, of elements
     // without references, only through `get`, `set` and `count`, and its
-    // block is known when it writes it.
+    // block is known when it writes it. `y` may be passed `inout`: no
+    // other code reaches it while this function runs.
     fun steadyList(y: Int, loopBody0: Int): Bool {
         let def = body.locals[y]
         let elem = l.listElem(localTys[y]) ?? return false
-        if l.managed(elem) or l.mty(elem) == null or def.boxed or def.isSelf or def.isInout or cells[y] or locals[y] < 0 {
+        if l.managed(elem) or l.mty(elem) == null or def.boxed or def.isSelf or cells[y] or locals[y] < 0 {
             return false
         }
         let wrote = Flag(false)
@@ -668,6 +704,9 @@ extend FnLower {
                 let s = x.stmts[i]
                 if s.kind == S_LET {
                     parts.lets.add(s.a)
+                    if s.b >= 0 {
+                        parts.inits.add((s.a, s.b))
+                    }
                     if s.b >= 0 and not plainBody(s.b, parts) {
                         return false
                     }
@@ -750,16 +789,11 @@ extend FnLower {
         return Counted(j, cx.b, plan)
     }
 
-    // How the index `e` follows the loop's variable `v`, if it does.
-    fun shift(view: View, e: Int, v: Int, lets: List<Int>, depth: Int): Lin? {
-        let lin = lin(view, e, v, lets, depth) ?? return null
-        return if lin.hasVar then lin else null
-    }
-
-    // The `Int` expression `e` as the loop's variable, once or not at
-    // all, plus a steady value: sums and differences of the variable,
-    // literals, variables and fields the loop does not change and their
-    // products, written there or in a helper `e` calls. When every
+    // The `Int` expression `e` as the loop's variable, once, some steady
+    // number of times or not at all, plus a steady value: sums and
+    // differences of the variable, literals, variables and fields the
+    // loop does not change and their products, written there, in a `let`
+    // of the body or in a helper `e` calls. When every
     // steady part is below 2^52 either way (see `exact`) and the sum is
     // a list's index, nothing `e` computes on the way overflows: its
     // parts are those values, and at most `LARGEST` of them are added to
@@ -788,6 +822,24 @@ extend FnLower {
                 out = Lin(true, null)
             } else if unchanged(x.a, v, lets) {
                 out = Lin(false, Steady(ST_VAR, 0, x.a, []))
+            } else {
+                let def = body.locals[x.a]
+                if def.mutable or def.boxed or cells[x.a] {
+                    return null
+                }
+                var given = -1
+                for (local, init) in loopLets {
+                    if local == x.a and given < 0 {
+                        given = init
+                    }
+                }
+                if given < 0 {
+                    return null
+                }
+                out = lin(view, given, v, lets, depth)
+                if not through.contains(x.a) {
+                    through.add(x.a)
+                }
             }
         } else if x.kind == E_FIELD {
             let vp = valuePath(view, e, v, lets) ?? return null
@@ -795,22 +847,44 @@ extend FnLower {
         } else if x.kind == E_BINARY and (x.c == B_ADD or x.c == B_SUB or x.c == B_MUL) {
             let p = lin(view, x.a, v, lets, depth) ?? return null
             let q = lin(view, x.b, v, lets, depth) ?? return null
-            if (x.c == B_MUL and (p.hasVar or q.hasVar)) or (x.c == B_SUB and q.hasVar) or (x.c == B_ADD and p.hasVar and q.hasVar) {
-                return null
-            }
-            let pb = p.base
-            let qb = q.base
-            var base: Steady? = null
-            if pb != null and qb != null {
-                base = steadyBin(x.c, pb, qb)
-            } else if pb == null and qb != null and x.c == B_SUB {
-                base = steadyBin(x.c, steadyLit(0), qb)
-            } else if qb == null {
-                base = pb
+            if x.c == B_MUL {
+                // `(j + b) * n` is `j * n + b * n`. Not a multiple of `j`
+                // times `n`: it may leave `Int` on the way to a product
+                // that does not, `j * n * 0`.
+                if p.hasVar and q.hasVar {
+                    return null
+                }
+                let of = if q.hasVar then q else p
+                let n = (if q.hasVar then p.base else q.base) ?? return null
+                if of.times != null {
+                    return null
+                }
+                let ob = of.base
+                out = Lin(of.hasVar, if ob != null then steadyBin(x.c, ob, n) else null, if of.hasVar then n else null)
             } else {
-                base = qb
+                if q.hasVar and p.hasVar {
+                    return null
+                }
+                var times = if q.hasVar then q.times else p.times
+                if q.hasVar and x.c == B_SUB {
+                    // `e - j` is `j` times -1, plus `e`.
+                    let n = q.times
+                    times = if n != null then steadyBin(x.c, steadyLit(0), n) else steadyLit(-1)
+                }
+                let pb = p.base
+                let qb = q.base
+                var base: Steady? = null
+                if pb != null and qb != null {
+                    base = steadyBin(x.c, pb, qb)
+                } else if pb == null and qb != null and x.c == B_SUB {
+                    base = steadyBin(x.c, steadyLit(0), qb)
+                } else if qb == null {
+                    base = pb
+                } else {
+                    base = qb
+                }
+                out = Lin(p.hasVar or q.hasVar, base, times)
             }
-            out = Lin(p.hasVar or q.hasVar, base)
         } else if x.kind == E_CALL and depth < DEEPEST {
             let h = helper(view, e, v, lets, depth) ?? return null
             let inner = single(h.body)
@@ -821,10 +895,9 @@ extend FnLower {
         }
         let made = out ?? return null
         let base = made.base
-        if base != null and steadySize(base) > LARGEST {
-            return null
-        }
-        return made
+        let times = made.times
+        let size = (if times != null then steadySize(times) else 0) + (if base != null then steadySize(base) else 0)
+        return if size <= LARGEST then made else null
     }
 
     // Whether nothing changes the variable `x` while the loop over `v`
@@ -988,12 +1061,12 @@ extend FnLower {
         if index < 0 {
             return null
         }
-        let sh = shift(inner, index, v, lets, 1) ?? return null
+        let sh = lin(inner, index, v, lets, 1) ?? return null
         let vp = valuePath(inner, h.body.exprs[get].b, v, lets) ?? return null
         if not plainList(vp.ty) {
             return null
         }
-        let a = Access(call, vp.root, call, sh.base, false)
+        let a = Access(call, vp.root, call, sh, false)
         a.hasPath = true
         a.path = vp.path
         return a
@@ -1047,6 +1120,8 @@ extend FnLower {
         // Each list's block and count, each shift's value: computed once.
         var lists: List<SourceAt> = []
         var shifts: List<ShiftAt> = []
+        // The variable in the first turn and in the last, once.
+        var turns: List<Exact> = []
         var tested: List<Int> = []
         var proven: List<Proven> = []
         var carries: List<Place> = []
@@ -1189,18 +1264,56 @@ extend FnLower {
             }
             if atShift < 0 {
                 let sh = a.shift
+                let sb = sh.base
+                let n = sh.times
+                var times: Operand? = null
                 var base: Operand? = null
-                if sh != null {
-                    base = exact(sh, ok).v
+                var ends: List<Operand> = []
+                if n != null {
+                    let by = exact(n, ok)
+                    times = by.v
+                    if sb != null {
+                        base = exact(sb, ok).v
+                    }
+                    if turns.isEmpty {
+                        let first = compute(MTy.I64, Rvalue.Use(Operand.Copy(v)))
+                        let last = compute(MTy.I64, if inclusive then Rvalue.Use(Operand.Copy(hi)) else Rvalue.Bin(BinOp.SubWrap, int, Operand.Copy(hi), intOp(1, MTy.I64), st))
+                        turns = [small(first, ok), small(last, ok)]
+                    }
+                    let plus = base
+                    for t in turns {
+                        let of = compute(MTy.I64, Rvalue.Bin(BinOp.MulWrap, int, by.v, t.v, st))
+                        let f = compute(MTy.F64, Rvalue.Bin(BinOp.Mul, Num.Float(64), by.f, t.f, st))
+                        belowLimit(f, ok)
+                        ends.add(if plus != null then compute(MTy.I64, Rvalue.Bin(BinOp.AddWrap, int, plus, of, st)) else of)
+                    }
+                } else if sb != null {
+                    let at = exact(sb, ok).v
+                    base = at
+                    if not sh.hasVar {
+                        ends = [at]
+                    }
                 }
-                shifts.add(ShiftAt(a.shift, base))
+                shifts.add(ShiftAt(sh, times, base, ends))
                 atShift = shifts.count - 1
             }
             let block = lists[atList].block
             let count = lists[atList].count
             let base = shifts[atShift].base
+            let ends = shifts[atShift].ends
             let key = atList * 1000 + atShift
-            if not tested.contains(key) {
+            if not tested.contains(key) and not ends.isEmpty {
+                // Every index is between the first and the last, a sum of
+                // two values below 2^52 either way.
+                let zero = intOp(0, MTy.I64)
+                for at in ends {
+                    let low = compute(MTy.I8, Rvalue.Bin(BinOp.Ge, int, at, zero, st))
+                    ok.op = compute(MTy.I8, Rvalue.Bin(BinOp.And, byte, ok.op, low, st))
+                    let high = compute(MTy.I8, Rvalue.Bin(BinOp.Lt, int, at, count, st))
+                    ok.op = compute(MTy.I8, Rvalue.Bin(BinOp.And, byte, ok.op, high, st))
+                }
+                tested.add(key)
+            } else if not tested.contains(key) {
                 tested.add(key)
                 // `base + lo >= 0` and `base + hi <= count`, written so
                 // that nothing can overflow: `base` is below 2^52 either
@@ -1222,7 +1335,8 @@ extend FnLower {
             if a.row >= 0 {
                 elem = l.listElem(elem) ?? elem
             }
-            let pr = Proven(a.call, block, elem, base, v, a.receiver == a.call)
+            let pr = Proven(a.call, block, elem, shifts[atShift], v, a.receiver == a.call)
+            pr.lets = a.lets
             if a.carry >= 0 {
                 while carries.count <= a.carry {
                     let t = l.mty(elem) ?? MTy.I64
@@ -1255,7 +1369,6 @@ extend FnLower {
     fun exact(e: Steady, ok: OkCell): Exact {
         let int = Num.Int(64, true)
         let float = Num.Float(64)
-        let byte = Num.Int(8, false)
         let st = l.noSite()
         var v = intOp(0, MTy.I64)
         var f = v
@@ -1283,12 +1396,32 @@ extend FnLower {
             v = compute(MTy.I64, Rvalue.Use(Operand.Copy(at)))
             f = compute(MTy.F64, Rvalue.Cast(int, float, v, st))
         }
+        belowLimit(f, ok)
+        return Exact(v, f)
+    }
+
+    // `v` as an `Int` and as an `f64`, `ok` cleared unless it is below
+    // 2^52 either way.
+    fun small(v: Operand, ok: OkCell): Exact {
+        let f = compute(MTy.F64, Rvalue.Cast(Num.Int(64, true), Num.Float(64), v, l.noSite()))
+        belowLimit(f, ok)
+        return Exact(v, f)
+    }
+
+    // Clears `ok` unless `f` is below 2^52 either way.
+    fun belowLimit(f: Operand, ok: OkCell) {
+        let float = Num.Float(64)
+        let byte = Num.Int(8, false)
+        let st = l.noSite()
         let below = compute(MTy.I8, Rvalue.Bin(BinOp.Lt, float, f, Operand.Const(Const.F64(EXACT_LIMIT)), st))
         ok.op = compute(MTy.I8, Rvalue.Bin(BinOp.And, byte, ok.op, below, st))
         let above = compute(MTy.I8, Rvalue.Bin(BinOp.Gt, float, f, Operand.Const(Const.F64(EXACT_LOW)), st))
         ok.op = compute(MTy.I8, Rvalue.Bin(BinOp.And, byte, ok.op, above, st))
-        return Exact(v, f)
     }
+
+    // Whether `x` is a `let` that an index proven in range is made with:
+    // computing it cannot overflow.
+    internal fun provenLet(x: Int): Bool = proven.any { it.lets.contains(x) }
 
     // `list[index]` or `list[index] = value` at `e`, when its index was
     // proven in range before the loop: no check, and no overflow either.
@@ -1315,10 +1448,15 @@ extend FnLower {
         if value >= 0 {
             given = expr(value)
         }
-        let base = p.base
+        let times = p.at.times
+        let base = p.at.base
+        let int = Num.Int(64, true)
         var index = Operand.Copy(p.v)
+        if times != null {
+            index = compute(MTy.I64, Rvalue.Bin(BinOp.MulWrap, int, times, index, l.noSite()))
+        }
         if base != null {
-            index = compute(MTy.I64, Rvalue.Bin(BinOp.AddWrap, Num.Int(64, true), base, Operand.Copy(p.v), l.noSite()))
+            index = if p.at.shift.hasVar then compute(MTy.I64, Rvalue.Bin(BinOp.AddWrap, int, base, index, l.noSite())) else base
         }
         let place = self.elemPlace(p.block, index, p.elem) ?? return false
         if value >= 0 {
@@ -1459,7 +1597,7 @@ extend FnLower {
                 continue
             }
             done.add(c)
-            let base = p.base
+            let base = p.at.base
             var index = Operand.Copy(p.v)
             if base != null {
                 index = compute(MTy.I64, Rvalue.Bin(BinOp.AddWrap, Num.Int(64, true), base, Operand.Copy(p.v), l.noSite()))
@@ -1470,11 +1608,14 @@ extend FnLower {
     }
 }
 
-// The literal value of a shift (null: the loop's variable alone), when
-// it is made of literals only.
-fun shiftOffset(shift: Steady?): Int? {
-    let sh = shift ?? return 0
-    return steadyValue(sh)
+// What an index adds to the loop's variable alone, when it is made of
+// literals only.
+fun shiftOffset(shift: Lin): Int? {
+    if not shift.plain() {
+        return null
+    }
+    let base = shift.base ?? return 0
+    return steadyValue(base)
 }
 
 fun steadyValue(s: Steady): Int? {

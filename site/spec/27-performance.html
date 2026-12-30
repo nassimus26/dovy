@@ -201,6 +201,7 @@
 <li><strong>Monomorphization.</strong> Generic code is specialized per type in release builds.<details class="more"><summary>Read more</summary>
 <p><code>dyn</code> and trait objects are devirtualized when the compiler can see every implementation, which closed hierarchies and whole-program builds make common.</p>
 <p>Implemented for calls through a trait type: when the method tables of that trait type in the program name at most four functions for the member, the release build compares the table's address with each and calls the match directly, where it is inlined; any other address goes through the table.</p>
+<p>A value of a function type is called the same way when the program makes at most two functions of that type, such as the order given to a <code>PriorityQueue</code>: <code>run/known_values.dovy</code>.</p>
 </details></li>
 <li><strong>Checks proven away.</strong> Integer arithmetic is checked for overflow (chapter 2), and a release build removes each check it can prove never fails.<details class="more"><summary>Read more</summary>
 <p>It gives the optimizer what the language guarantees and machine code does not show: a list's count is between 0 and 2^56, and a local that only ever receives values that are not negative (a loop counter, a count, checked sums and products of such) is not negative.</p>
@@ -231,10 +232,15 @@
 <li><strong>Indices that move with the loop.</strong> In an innermost loop, an index such as <code>j</code>, <code>e + j</code> or <code>i * n + j</code> (with <code>e</code>, <code>i</code>, <code>n</code> unchanged by the loop) is in range on every turn exactly when it is in range on the first and last.<details class="more"><summary>Read more</summary>
 <p>The compiler tests that once before the loop and runs a copy without index or overflow checks, which the optimizer can vectorize; when the test fails, the loop runs as written, so a failure happens at the same turn with the same effects. This covers:</p>
 </details><details class="more"><summary>Read more</summary>
-<ul><li>lists of lists, such as <code>grid[i][j]</code> in a stencil (a list the loop writes must be named only as <code>rows[e][..]</code>, so no other list can share a row);</li><li><code>while j &lt; n { ...; j += 1 }</code> loops, treated as <code>for j in j..&lt;n</code>;</li><li>indices and reads hidden behind small helpers, such as <code>fun at(i: Int, j: Int): Int = i * n + j</code> or a <code>get(i, j)</code> method, looked through up to three calls deep.</li></ul></details></li>
+<ul><li>lists of lists, such as <code>grid[i][j]</code> in a stencil (a list the loop writes must be named only as <code>rows[e][..]</code>, so no other list can share a row);</li><li><code>while j &lt; n { ...; j += 1 }</code> loops, treated as <code>for j in j..&lt;n</code>;</li><li>a multiple of the variable, such as <code>i * width + c</code> down a column, <code>k * step</code> or <code>n - 1 - j</code>, whose first and last value are both tested;</li><li>an index that a <code>let</code> of the body names, <code>let a = start + k</code> and then <code>xs[a]</code>;</li><li>a list passed <code>inout</code>, which no other code reaches while the function runs;</li><li>indices and reads hidden behind small helpers, such as <code>fun at(i: Int, j: Int): Int = i * n + j</code> or a <code>get(i, j)</code> method, looked through up to three calls deep.</li></ul></details></li>
 </ul>
 <p>A 300 by 300 matrix product runs at C's speed, as does one written through such helpers.</p>
 <ul>
+<li><strong>Wide vectors where the processor has them.</strong> A release build for x86-64 without <code>--cpu</code> runs on every such processor, whose vectors hold two <code>f64</code>.<details class="more"><summary>Read more</summary>
+<p>A function with a loop inside another one that computes floats and stores them, and calls nothing in that inner loop, is compiled a second time for processors with AVX2, whose vectors hold four.</p>
+<p>The program asks the processor once, when it starts, and each call goes to the code that fits. The results are the same bit for bit, since the two do the same operations, and a failure has the same stack trace.</p>
+<p>A 500 by 500 matrix product takes 0.75 of the time it took. With <code>--cpu</code>, everything is compiled once, for the processor named. <code>DOVY_VECTORS=base</code> in the program's environment takes the copy for every processor, to compare the two.</p>
+</details></li>
 <li><strong><code>for</code> in generic code.</strong> In <code>fun total&lt;C: Iterable&lt;Int&gt;&gt;(xs: C): Int</code>, <code>for x in xs</code> is written with the cursor that <code>iterator()</code> gives, a call of <code>next()</code> for each element (<a href="28-collections-and-streams.html">28.2</a>).<details class="more"><summary>Read more</summary>
 <p>Functions are made for each type they are used with, and in the one made for a <code>List</code> that loop is the loop over the list itself: the same elements in the same order, those of the list as it was when the loop started, with no cursor and no call.</p>
 <p>Summing a million <code>Int</code> through such a function took 2.7 times the time of the function written for <code>List&lt;Int&gt;</code>, and now takes the same. Other collections, and a value of type <code>any Iterable&lt;T&gt;</code>, go through their cursor as before.</p>
@@ -254,6 +260,18 @@
 </details></li>
 <li><strong>Reference counting</strong> never touches value types that hold no class references, so loops over <code>List&lt;f64&gt;</code>, <code>List&lt;Point&gt;</code> or a <code>Tensor</code> do no counting at all.<details class="more"><summary>Read more</summary>
 <p>For classes, borrow inference makes parameters and loop variables borrowed, increments and decrements of the same object cancel, and an object confined to one fiber uses a non-atomic count. Atomic counts are used only for objects shared across fibers.</p>
+</details></li>
+<li><strong>A row of a list of lists.</strong> <code>for e in rows[i]</code> counts no reference to the row while <code>rows</code> is a variable of the function that no lambda captures and the loop only reads elements or counts of it, or a parameter that nothing reassigns: the list keeps the row until the loop ends.<details class="more"><summary>Read more</summary>
+<p>A loop that changes <code>rows</code> walks the row as it was when it started, as any <code>for</code> does.</p>
+</details></li>
+<li><strong>Elements with their places.</strong> <code>for (i, x) in xs.indexed()</code> over a list walks the list itself and counts the places; the list of pairs that <code>indexed()</code> gives is not made.</li>
+<li><strong>What a <code>match</code> reads.</strong> <code>match e { ... }</code> counts no reference to <code>e</code> when <code>e</code> is a parameter that nothing reassigns, the variable of a loop over a list, or an element or field that something else keeps while the arms run.<details class="more"><summary>Read more</summary>
+<p>An arm may replace the variable, element or field the value came from: what its pattern named stays as it was.</p>
+</details></li>
+<li><strong>Bytes of a text read in a loop.</strong> Where the bytes of a <code>String</code> are depends on its length (<a href="02-types.html">2.3</a>), and <code>s.byteAt(i)</code> finds that out. For a parameter or a <code>let</code> that a loop reads this way, it is found once, before the loop; each read is then the check of the index and one load.</li>
+<li><strong>Numbers read from bytes.</strong> <code>bytes.readI64(at)</code>, <code>buffer.addU32(n)</code> and the others of a fixed size are one test of the range and one load or store of the whole number, with one instruction more for the other byte order.</li>
+<li><strong>The least of several, from one turn to the next.</strong> In a loop such as an edit distance's, <code>row[j] = min(min(above[j] + 1, row[j - 1] + 1), above[j - 1] + cost)</code>, the number written in the turn before is compared last, so a turn waits for one comparison of it.<details class="more"><summary>Read more</summary>
+<p>The parts are still computed in the order they are written, and a sum that does not fit fails in the same place.</p>
 </details></li>
 <li><strong>Text grown in a loop.</strong> <code>s += x</code> and <code>s = s + x</code> on a String variable of the function alone (not captured, not <code>inout</code>) do not copy <code>s</code> each time.<details class="more"><summary>Read more</summary>
 <p>When nothing else holds the string's block and the block has room after its bytes, <code>x</code> is copied there and the new value is the same block with a greater length; otherwise the new block is made with room for as much again.</p>

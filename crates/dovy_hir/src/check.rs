@@ -4950,6 +4950,7 @@ impl<'a> BodyCk<'a> {
             }
         };
         self.scopes.push();
+        let named = name.is_some();
         let var = match name {
             Some(n) => self.loop_var(n, elem),
             None => self.temp(elem),
@@ -4958,7 +4959,87 @@ impl<'a> BodyCk<'a> {
         let body = self.for_body(var, elem, parts, node.text_range());
         self.loops.pop();
         self.scopes.pop();
+        // A body that names the pair may read it anywhere.
+        if !named && let Some(each) = self.indexed_each(var, list, body, node.text_range()) {
+            return each;
+        }
         self.alloc(ExprKind::ForEach { var, list, body }, Ty::Unit, node.text_range())
+    }
+
+    /// `for (i, x) in xs.indexed()`, with `var` the pair and `body` the
+    /// block that takes it apart: the loop over `xs` itself with a counter,
+    /// so that no list of pairs is made (28.1). Both go over the elements
+    /// `xs` has when the loop starts.
+    fn indexed_each(&mut self, var: LocalId, list: ExprId, body: ExprId, range: TextRange) -> Option<ExprId> {
+        let ExprKind::Call { func, receiver: Some(source), .. } = self.body.expr(list).kind else { return None };
+        if self.cx.hir.func(func).name != "List.indexed" {
+            return None;
+        }
+        let ExprKind::Block { ref stmts, tail: None } = self.body.expr(body).kind else { return None };
+        let (Stmt::Expr(inner), lets) = stmts.split_last()? else { return None };
+        let (inner, lets) = (*inner, lets.to_vec());
+        if lets.is_empty() {
+            return None;
+        }
+        // Each `let` reads the position or the element, or a part of it.
+        let mut parts = Vec::new();
+        for s in &lets {
+            let Stmt::Let { init: Some(init), .. } = s else { return None };
+            let mut at = *init;
+            loop {
+                let ExprKind::Field { base, index } = self.body.expr(at).kind else { return None };
+                if matches!(self.body.expr(base).kind, ExprKind::Local(l) if l == var) {
+                    parts.push((at, index));
+                    break;
+                }
+                at = base;
+            }
+        }
+        // The name the element is given is the loop's variable itself.
+        let whole = lets
+            .iter()
+            .zip(&parts)
+            .position(|(s, &(at, index))| index == 1 && matches!(s, Stmt::Let { init: Some(init), .. } if *init == at));
+        let elem = match whole.map(|k| &lets[k]) {
+            Some(Stmt::Let { local, .. }) => *local,
+            _ => {
+                let ty = self.cx.hir.adt_of(self.ty(source)).map_or(Ty::Error, |(_, args)| args[0]);
+                self.temp(ty)
+            }
+        };
+        let count = self.temp(Ty::INT);
+        self.body.locals[count.0 as usize].mutable = true;
+        for &(at, index) in &parts {
+            self.body.exprs[at.0 as usize].kind = ExprKind::Local(if index == 0 { count } else { elem });
+        }
+        let counted = parts.iter().any(|p| p.1 == 0);
+        let (mut first, mut rest) = (Vec::new(), Vec::new());
+        for (k, s) in lets.into_iter().enumerate() {
+            if parts[k].1 == 0 {
+                first.push(s);
+            } else if Some(k) != whole {
+                rest.push(s);
+            }
+        }
+        if counted {
+            let one = self.alloc(ExprKind::Lit(Lit::Int(1)), Ty::INT, range);
+            let target = self.alloc(ExprKind::Local(count), Ty::INT, range);
+            first.push(Stmt::CompoundAssign { target, op: BinOp::Add, value: one });
+        }
+        first.extend(rest);
+        let body = if first.is_empty() {
+            inner
+        } else {
+            first.push(Stmt::Expr(inner));
+            self.alloc(ExprKind::Block { stmts: first, tail: None }, Ty::Unit, range)
+        };
+        let each = self.alloc(ExprKind::ForEach { var: elem, list: source, body }, Ty::Unit, range);
+        if !counted {
+            return Some(each);
+        }
+        let zero = self.alloc(ExprKind::Lit(Lit::Int(0)), Ty::INT, range);
+        let stmts = vec![Stmt::Let { local: count, init: Some(zero) }, Stmt::Expr(each)];
+        Some(self.alloc(ExprKind::Block { stmts, tail: None }, Ty::Unit, range))
     }
 
     // --------------------------------------------------------- expressions

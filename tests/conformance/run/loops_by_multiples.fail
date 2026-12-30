@@ -1,0 +1,3 @@
+failure: index out of range
+  at column  loops_by_multiples.dovy:20
+  at main    loops_by_multiples.dovy:118

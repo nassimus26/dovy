@@ -189,7 +189,7 @@ internal fun intMax(bits: Int, signed: Bool): Int = if signed then (if bits >= 6
 // The largest value of an integer type, as LLVM text.
 fun showMax(bits: Int, signed: Bool): String = if not signed and bits >= 64 then showUnsigned(-1) else "${intMax(bits, signed)}"
 
-internal fun runFunction(m: Module, func: Function, index: Int): Result<Unit, String> {
+internal fun runFunction(m: Module, func: Function, index: Int, form: Form): Result<Unit, String> {
     let held = m.holds(index) or m.copies(func, index)
     let sp = if held then m.subprogram(func) else 0
     let dbg = if held then m.loc(sp, func.loc.line, func.loc.col) else 0
@@ -197,7 +197,7 @@ internal fun runFunction(m: Module, func: Function, index: Int): Result<Unit, St
         Ok(p)  -> p
         Err(e) -> return Err(e)
     }
-    var g = FnGen(m, func, index, sp, dbg, made, nonNegative(func))
+    var g = FnGen(m, func, index, sp, dbg, made, nonNegative(func), form)
     g.prepare()
     match g.body() {
         Ok(_)  -> {}
@@ -207,7 +207,7 @@ internal fun runFunction(m: Module, func: Function, index: Int): Result<Unit, St
     return Ok(())
 }
 
-class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan: Plan?, nonNeg: List<Bool>) {
+class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan: Plan?, nonNeg: List<Bool>, form: Form) {
     pub var out = StringBuilder()
     var next: Int = 0
     // The handler of failures the statement being generated raises.
@@ -365,6 +365,24 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
         return body
     }
 
+    // The name of one of the two codes of a function compiled twice.
+    fun formName(form: String): String {
+        var name = bytesOfHex(func.symbol)
+        name.addAll(bytesOfText(".$form"))
+        return symBytes(name)
+    }
+
+    // The function under the name of one compiled twice: it goes on to the
+    // code for this processor, and leaves no frame in a stack trace.
+    fun choose(linkage: String, retText: String, given: String) {
+        m.declare(WIDE_FLAG, "@$WIDE_FLAG = external global i32")
+        out.append("define $linkage$retText ${symHex(func.symbol)}($given) #0 {\nentry:\n  %has = load i32, ptr @$WIDE_FLAG, align 4\n  %is = icmp ne i32 %has, 0\n  br i1 %is, label %wide, label %base\n")
+        for form in ["wide", "base"] {
+            out.append("$form:\n  %r.$form = musttail call $retText ${formName(form)}($given)\n  ret $retText %r.$form\n")
+        }
+        out.append("}\n\n")
+    }
+
     fun aggSize(t: MTy): Int = if isAgg(t) then m.program.sizeOf(t) else -1
 
     pub fun body(): Result<Unit, String> {
@@ -424,13 +442,20 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
         // A function the backend computes its own way keeps its body under
         // another name, for the cases its own way leaves to it.
         let ownWay = dotAccumulate(linkage, retText)
-        let symbol = ownWay ?? symHex(func.symbol)
-        let link = if ownWay == null then linkage else if m.quick then "hidden " else "internal "
-        let attr = if ownWay != null then 6 else match func.inline {
+        let symbol = ownWay ?? match form {
+            Form.Only -> symHex(func.symbol)
+            Form.Base -> formName("base")
+            Form.Wide -> formName("wide")
+        }
+        if form == Form.Base {
+            choose(linkage, retText, joined(params, ", "))
+        }
+        let link = if form != Form.Only then "internal " else if ownWay == null then linkage else if m.quick then "hidden " else "internal "
+        let attr = if ownWay != null then 6 else if form == Form.Base then 5 else if form == Form.Wide then 10 else match func.inline {
             Inline.Default | Inline.Lambda -> 0
-            Inline.Always  -> 4
-            Inline.Never   -> 5
-            Inline.Cold    -> 6
+            Inline.Always                  -> 4
+            Inline.Never                   -> 5
+            Inline.Cold                    -> 6
         }
         out.append("define $link$retText $symbol(${joined(params, ", ")}) #$attr !dbg !$sp {\n")
         start("entry")
@@ -1186,6 +1211,16 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
         let sr = sig.ret
         let r: String? = if sr != null then ty(sr) else null
         m.runtime(symbol, ps, r, false)
+        if symbol == "dovy_rt_read_bytes" or symbol == "dovy_rt_add_bytes" {
+            let callee = m.numberBytes(symbol)
+            if dest != null {
+                let v = ins("call i64 $callee($text)")
+                store(dest, V(v, "i64"))
+            } else {
+                emit("call void $callee($text)")
+            }
+            return
+        }
         if symbol == "dovy_rt_hash_mix" {
             // `dovy_rt_hash_mix`, inline: it runs once per hashed field,
             // in every map lookup.

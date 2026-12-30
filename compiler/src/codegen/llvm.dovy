@@ -33,17 +33,18 @@ internal fun runtimeMain(program: Program, closed: Bool): String {
     let bare = program.recorder / 2048 % 2 == 1
     return match {
         closed and bare -> "dovy_rt_main_closed_bare"
-        closed -> "dovy_rt_main_closed"
-        bare -> "dovy_rt_main_bare"
-        else -> "dovy_rt_main"
+        closed          -> "dovy_rt_main_closed"
+        bare            -> "dovy_rt_main_bare"
+        else            -> "dovy_rt_main"
     }
 }
 pub const PREEMPT_SYMBOL: String = "dovy_rt_preempt"
 pub const LIST_HEAD: Int = 32
 
 // What the target's processor has for dot products of bytes, which
-// `dotAccumulate` uses (`asm::dot_features`, which asks clang).
-pub value DotFeatures(pub vnni512: Bool, pub vnni256: Bool, pub sdot: Bool)
+// `dotAccumulate` uses (`asm::dot_features`, which asks clang), and whether
+// `--cpu` names that processor.
+pub value DotFeatures(pub vnni512: Bool, pub vnni256: Bool, pub sdot: Bool, pub named: Bool = false)
 
 // The thread's pool of small blocks, read from its thread-local slot on
 // x86-64 Linux. Assembly, as in the runtime, marked `sideeffect` so that
@@ -268,6 +269,25 @@ internal class Module(pub program: Program, pub triple: String, pub dot: DotFeat
         return name
     }
 
+    // `dovy_rt_read_bytes` and `dovy_rt_add_bytes`, inline: a number of a
+    // size known where it is read or written is one load or one store, its
+    // bytes swapped for the big-endian ones. Any other size calls the
+    // runtime.
+    pub fun numberBytes(rt: String): String {
+        for t in ["i16", "i32", "i64"] {
+            let swap = "@llvm.bswap.$t"
+            declare(swap, "declare $t $swap($t)")
+        }
+        if rt == "dovy_rt_read_bytes" {
+            let name = "@\"dovy.bytes.read\""
+            declare(name, "define internal i64 $name(ptr %b, i64 %at, i64 %size) #3 {\nentry:\n  %q = getelementptr i8, ptr %b, i64 32\n  %p = getelementptr i8, ptr %q, i64 %at\n  switch i64 %size, label %any [\n    i64 1, label %one\n    i64 2, label %little2\n    i64 -2, label %big2\n    i64 4, label %little4\n    i64 -4, label %big4\n    i64 8, label %little8\n    i64 -8, label %big8\n  ]\none:\n  %v1 = load i8, ptr %p, align 1\n  %w1 = zext i8 %v1 to i64\n  ret i64 %w1\nlittle2:\n  %little2.v = load i16, ptr %p, align 1\n  %little2.w = zext i16 %little2.v to i64\n  ret i64 %little2.w\nbig2:\n  %big2.v = load i16, ptr %p, align 1\n  %big2.s = call i16 @llvm.bswap.i16(i16 %big2.v)\n  %big2.w = zext i16 %big2.s to i64\n  ret i64 %big2.w\nlittle4:\n  %little4.v = load i32, ptr %p, align 1\n  %little4.w = zext i32 %little4.v to i64\n  ret i64 %little4.w\nbig4:\n  %big4.v = load i32, ptr %p, align 1\n  %big4.s = call i32 @llvm.bswap.i32(i32 %big4.v)\n  %big4.w = zext i32 %big4.s to i64\n  ret i64 %big4.w\nlittle8:\n  %little8.v = load i64, ptr %p, align 1\n  ret i64 %little8.v\nbig8:\n  %big8.v = load i64, ptr %p, align 1\n  %big8.s = call i64 @llvm.bswap.i64(i64 %big8.v)\n  ret i64 %big8.s\nany:\n  %r = call i64 @\"dovy_rt_read_bytes\"(ptr %b, i64 %at, i64 %size)\n  ret i64 %r\n}")
+            return name
+        }
+        let name = "@\"dovy.bytes.add\""
+        declare(name, "define internal void $name(ptr %b, i64 %v, i64 %size) #3 {\nentry:\n  %c = getelementptr i8, ptr %b, i64 16\n  %n = load i64, ptr %c, align 8\n  %q = getelementptr i8, ptr %b, i64 32\n  %p = getelementptr i8, ptr %q, i64 %n\n  switch i64 %size, label %any [\n    i64 2, label %little2\n    i64 -2, label %big2\n    i64 4, label %little4\n    i64 -4, label %big4\n    i64 8, label %little8\n    i64 -8, label %big8\n  ]\nlittle2:\n  %little2.t = trunc i64 %v to i16\n  store i16 %little2.t, ptr %p, align 1\n  %little2.n = add i64 %n, 2\n  store i64 %little2.n, ptr %c, align 8\n  ret void\nbig2:\n  %big2.t = trunc i64 %v to i16\n  %big2.s = call i16 @llvm.bswap.i16(i16 %big2.t)\n  store i16 %big2.s, ptr %p, align 1\n  %big2.n = add i64 %n, 2\n  store i64 %big2.n, ptr %c, align 8\n  ret void\nlittle4:\n  %little4.t = trunc i64 %v to i32\n  store i32 %little4.t, ptr %p, align 1\n  %little4.n = add i64 %n, 4\n  store i64 %little4.n, ptr %c, align 8\n  ret void\nbig4:\n  %big4.t = trunc i64 %v to i32\n  %big4.s = call i32 @llvm.bswap.i32(i32 %big4.t)\n  store i32 %big4.s, ptr %p, align 1\n  %big4.n = add i64 %n, 4\n  store i64 %big4.n, ptr %c, align 8\n  ret void\nlittle8:\n  store i64 %v, ptr %p, align 1\n  %little8.n = add i64 %n, 8\n  store i64 %little8.n, ptr %c, align 8\n  ret void\nbig8:\n  %big8.s = call i64 @llvm.bswap.i64(i64 %v)\n  store i64 %big8.s, ptr %p, align 1\n  %big8.n = add i64 %n, 8\n  store i64 %big8.n, ptr %c, align 8\n  ret void\nany:\n  call void @\"dovy_rt_add_bytes\"(ptr %b, i64 %v, i64 %size)\n  ret void\n}")
+        return name
+    }
+
     // The inline fast path of `Retain` and `Release` (and the trait-type
     // and exact-class forms), defined in the module on first use; none
     // for every other runtime function. A block only its own thread uses,
@@ -383,11 +403,21 @@ internal class Module(pub program: Program, pub triple: String, pub dot: DotFeat
             return false
         }
         return match func.inline {
-            Inline.Always  -> true
-            Inline.Never   -> false
-            Inline.Cold    -> false
+            Inline.Always                  -> true
+            Inline.Never                   -> false
+            Inline.Cold                    -> false
             Inline.Default | Inline.Lambda -> statementCount(func) <= COPY_LIMIT
         }
+    }
+
+    // Whether `func` is compiled twice (see wide.dovy): in a build for any
+    // x86-64 processor, where a loop gains from wider vectors.
+    pub fun twice(func: Function, index: Int): Bool {
+        let plain = match func.inline {
+            Inline.Default | Inline.Lambda -> true
+            else                           -> false
+        }
+        return plain and triple.startsWith("x86_64") and not dot.named and not quick and func.abi == Abi.Dovy and not func.dotAccumulate and isExport(index) == null and holds(index) and worthTwice(func)
     }
 
     pub fun isExport(index: Int): Export? {
@@ -658,7 +688,9 @@ internal class Module(pub program: Program, pub triple: String, pub dot: DotFeat
         out.append("attributes #4 = { alwaysinline $base }\n")
         out.append("attributes #5 = { noinline $base }\n")
         out.append("attributes #6 = { cold noinline $base }\n")
-        out.append("attributes #7 = { noreturn }\n\n")
+        out.append("attributes #7 = { noreturn }\n")
+        // The second code of a function compiled twice.
+        out.append("attributes #10 = { noinline $base \"target-features\"=\"$WIDE_FEATURES\" }\n\n")
         out.append("!llvm.dbg.cu = !{!$unit}\n")
         let dwarf = if darwin then 4 else 5
         let flags = meta.count
@@ -754,9 +786,12 @@ pub fun emitPart(program: Program, triple: String, dot: DotFeatures, part: Split
     m.globals()
     var i = 0
     while i < program.functions.count {
-        match runFunction(m, program.functions[i], i) {
-            Ok(_)  -> {}
-            Err(e) -> return Err(e)
+        let func = program.functions[i]
+        for form in if m.twice(func, i) then [Form.Base, Form.Wide] else [Form.Only] {
+            match runFunction(m, func, i, form) {
+                Ok(_)  -> {}
+                Err(e) -> return Err(e)
+            }
         }
         i += 1
     }

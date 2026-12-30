@@ -11,6 +11,12 @@
 //! checks, which the optimizer can then vectorize, and the loop as written
 //! for when the test does not hold, which fails where the program says.
 //!
+//! An index may also be a multiple of the variable, `k * step` or
+//! `i * width + c` in a loop over `i`: it runs from its value in the first
+//! turn to its value in the last, so testing those two is enough. So is
+//! `n - 1 - j`, whose multiple is -1. A `let`
+//! of the body made of the variable that way is looked through.
+//!
 //! In that copy, an element the loop wrote in one turn and reads back in
 //! the next (`curr[j] = .. curr[j - 1] ..`, a dynamic-programming row)
 //! is carried in a local from turn to turn instead of read from memory,
@@ -52,13 +58,25 @@ enum Shift {
     /// `j` plus a value: `e + j`, `j - e`, `at(i, j)` with
     /// `fun at(i: Int, j: Int): Int { return i * n + j }`.
     Plus(Steady),
+    /// `j` times a value, plus another if any: `j * n + e`.
+    Times(Steady, Option<Steady>),
+    /// The same index in every turn.
+    Fixed(Steady),
 }
 
-/// An `Int` expression as the loop's variable, or not, plus a steady
-/// value, or none.
+/// How often an `Int` expression holds the loop's variable.
+#[derive(Clone, PartialEq)]
+enum Turns {
+    No,
+    Once,
+    Times(Steady),
+}
+
+/// An `Int` expression as the loop's variable, a multiple of it or
+/// neither, plus a steady value, or none.
 #[derive(Clone)]
 struct Lin {
-    var: bool,
+    var: Turns,
     base: Option<Steady>,
 }
 
@@ -104,13 +122,17 @@ pub(super) struct Access {
     /// number: the loop's one write of the list, or a read of what the
     /// write stored in the turn before.
     carry: Option<usize>,
+    /// The `let`s of the body its index is made with: with the index in
+    /// range, computing them cannot overflow.
+    lets: Vec<hir::LocalId>,
 }
 
 /// What a loop's body is made of.
 #[derive(Default)]
 struct Parts {
-    /// The variables it declares.
+    /// The variables it declares, and what each `let` is given.
     lets: Vec<hir::LocalId>,
+    inits: Vec<(hir::LocalId, ExprId)>,
     calls: Vec<ExprId>,
     /// Where it names a variable.
     named: Vec<(hir::LocalId, ExprId)>,
@@ -126,9 +148,14 @@ pub(super) struct Proven {
     /// The list's block and its element type.
     block: Operand,
     elem: Ty,
-    /// What to add to the loop's variable, if anything.
+    /// What to multiply the loop's variable by and what to add to it, if
+    /// anything.
+    times: Option<Operand>,
     base: Option<Operand>,
+    /// The index is `base` alone.
+    fixed: bool,
     var: Place,
+    lets: Vec<hir::LocalId>,
     /// A read whose call is not `list[index]` itself: nothing of the
     /// call is evaluated.
     helper: bool,
@@ -148,8 +175,18 @@ enum Source {
     Path(hir::LocalId, Vec<usize>),
 }
 
+/// What the test before the loop computes of a [`Shift`]: what to multiply
+/// the variable by, what to add, and the indices to test, when they are not
+/// the variable's own ends plus `base`.
+#[derive(Default)]
+struct Found {
+    times: Option<Operand>,
+    base: Option<Operand>,
+    ends: Vec<Operand>,
+}
+
 /// At most this many accesses are tested before a loop.
-const MOST: usize = 12;
+const MOST: usize = 24;
 
 impl<'a> FnLower<'_, 'a> {
     /// The accesses of the body of `for var in ..` that can be proven in
@@ -190,14 +227,18 @@ impl<'a> FnLower<'_, 'a> {
         // declares does.
         let assigned = std::mem::take(&mut parts.assigned);
         parts.lets.extend(assigned);
+        self.loop_lets = std::mem::take(&mut parts.inits);
+        self.through.clear();
         let mut found: Vec<Access> = Vec::new();
         let mut rows: Vec<(hir::LocalId, Option<bool>)> = Vec::new();
         let here = View { body: self.body, args: None };
         for &call in &parts.calls {
             let Some((r, name)) = self.list_member(self.body, call) else {
                 // `m.get(i, j)`, with a body that reads a list.
-                if let Some(a) = self.helper_access(call, var, &parts.lets) {
-                    found.push(a);
+                let access = self.helper_access(call, var, &parts.lets);
+                let lets = std::mem::take(&mut self.through);
+                if let Some(a) = access {
+                    found.push(Access { lets, ..a });
                 }
                 continue;
             };
@@ -206,10 +247,12 @@ impl<'a> FnLower<'_, 'a> {
             }
             let ExprKind::Call { args, .. } = &self.body.expr(call).kind else { continue };
             let Some(index) = args.iter().find(|a| a.0 == 0).map(|a| a.1) else { continue };
-            let Some(shift) = self.shift(here, index, var, &parts.lets, 0) else { continue };
+            let shift = self.shift(here, index, var, &parts.lets, 0);
+            let lets = std::mem::take(&mut self.through);
+            let Some(shift) = shift else { continue };
             let write = name == "set";
             if let ExprKind::Local(list) = self.body.expr(r).kind {
-                found.push(Access { call, list, receiver: r, shift, write, path: None, row: None, carry: None });
+                found.push(Access { call, list, receiver: r, shift, write, path: None, row: None, carry: None, lets });
                 continue;
             }
             // `m.cells[index]`, read.
@@ -217,7 +260,17 @@ impl<'a> FnLower<'_, 'a> {
                 && let Some((list, path, ty)) = self.value_path(here, r, var, &parts.lets)
                 && self.plain_list(ty)
             {
-                found.push(Access { call, list, receiver: r, shift, write, path: Some(path), row: None, carry: None });
+                found.push(Access {
+                    call,
+                    list,
+                    receiver: r,
+                    shift,
+                    write,
+                    path: Some(path),
+                    row: None,
+                    carry: None,
+                    lets,
+                });
                 continue;
             }
             // `rows[e][index]`, with `e` the same in every turn.
@@ -246,6 +299,7 @@ impl<'a> FnLower<'_, 'a> {
                     path: None,
                     row: Some((e, written)),
                     carry: None,
+                    lets,
                 });
             }
         }
@@ -290,10 +344,11 @@ impl<'a> FnLower<'_, 'a> {
             }
             _ => None,
         };
-        if found
-            .iter()
-            .all(|a| a.row.is_none() && a.path.is_none() && a.shift == Shift::None && Some(a.list) == counted)
-        {
+        // And one that is the same in every turn is tested in the first.
+        if found.iter().all(|a| {
+            matches!(a.shift, Shift::Fixed(_))
+                || (a.row.is_none() && a.path.is_none() && a.shift == Shift::None && Some(a.list) == counted)
+        }) {
             return Vec::new();
         }
         if found.len() > MOST {
@@ -451,7 +506,8 @@ impl<'a> FnLower<'_, 'a> {
 
     /// Whether the loop body `body` uses the list variable `y`, of
     /// elements without references, only through `get`, `set` and
-    /// `count`, and its block is known when it writes it.
+    /// `count`, and its block is known when it writes it. `y` may be
+    /// passed `inout`: no other code reaches it while this function runs.
     fn steady_list(&mut self, y: hir::LocalId, body: ExprId) -> bool {
         let i = y.0 as usize;
         let def = self.body.local(y);
@@ -460,7 +516,6 @@ impl<'a> FnLower<'_, 'a> {
             || self.l.mty(elem).is_none()
             || def.boxed
             || def.is_self
-            || def.inout
             || self.cells[i]
             || self.locals[i].is_none()
         {
@@ -542,6 +597,7 @@ impl<'a> FnLower<'_, 'a> {
                 stmts.iter().all(|s| match s {
                     hir::Stmt::Let { local, init } => {
                         parts.lets.push(*local);
+                        parts.inits.extend(init.map(|x| (*local, x)));
                         init.is_none_or(|x| self.plain_body(x, parts))
                     }
                     hir::Stmt::Expr(x) => self.plain_body(*x, parts),
@@ -603,16 +659,18 @@ impl<'a> FnLower<'_, 'a> {
     /// How the index `e` follows the loop's variable `var`, if it does.
     fn shift(&mut self, v: View, e: ExprId, var: hir::LocalId, lets: &[hir::LocalId], depth: usize) -> Option<Shift> {
         match self.lin(v, e, var, lets, depth)? {
-            Lin { var: false, .. } => None,
-            Lin { base: None, .. } => Some(Shift::None),
-            Lin { base: Some(b), .. } => Some(Shift::Plus(b)),
+            Lin { var: Turns::No, base } => base.map(Shift::Fixed),
+            Lin { var: Turns::Once, base: None } => Some(Shift::None),
+            Lin { var: Turns::Once, base: Some(b) } => Some(Shift::Plus(b)),
+            Lin { var: Turns::Times(n), base } => Some(Shift::Times(n, base)),
         }
     }
 
-    /// The `Int` expression `e` as the loop's variable, once or not at
-    /// all, plus a steady value: sums and differences of the variable,
-    /// literals, variables and fields the loop does not change and their
-    /// products, written there or in a helper `e` calls. When every
+    /// The `Int` expression `e` as the loop's variable, once, some steady
+    /// number of times or not at all, plus a steady value: sums and
+    /// differences of the variable, literals, variables and fields the
+    /// loop does not change and their products, written there, in a `let`
+    /// of the body or in a helper `e` calls. When every
     /// steady part is below 2^52 either way (see [`Self::exact`]) and
     /// the sum is a list's index, nothing `e` computes on the way
     /// overflows: its parts are those values, and at most [`LARGEST`] of
@@ -622,7 +680,7 @@ impl<'a> FnLower<'_, 'a> {
         if ty != Ty::INT {
             return None;
         }
-        let steady = |s: Steady| Some(Lin { var: false, base: Some(s) });
+        let steady = |s: Steady| Some(Lin { var: Turns::No, base: Some(s) });
         let lin = match v.body.expr(e).kind {
             ExprKind::Lit(hir::Lit::Int(x)) => steady(Steady::Lit(i64::try_from(x).ok()?)),
             ExprKind::Local(l) => match v.args {
@@ -630,9 +688,20 @@ impl<'a> FnLower<'_, 'a> {
                     Some((_, Arg::Int(lin))) => Some(lin.clone()),
                     _ => None,
                 },
-                None if l == var => Some(Lin { var: true, base: None }),
+                None if l == var => Some(Lin { var: Turns::Once, base: None }),
                 None if self.unchanged(l, var, lets) => steady(Steady::Var(l, Vec::new())),
-                None => None,
+                None => {
+                    let def = self.body.local(l);
+                    let init = self.loop_lets.iter().find(|x| x.0 == l).map(|x| x.1);
+                    if def.mutable || def.boxed || self.cells[l.0 as usize] {
+                        return None;
+                    }
+                    let lin = self.lin(v, init?, var, lets, depth);
+                    if !self.through.contains(&l) {
+                        self.through.push(l);
+                    }
+                    lin
+                }
             },
             ExprKind::Field { .. } => {
                 let (root, path, _) = self.value_path(v, e, var, lets)?;
@@ -642,18 +711,36 @@ impl<'a> FnLower<'_, 'a> {
                 let x = self.lin(v, a, var, lets, depth)?;
                 let y = self.lin(v, b, var, lets, depth)?;
                 let both = |x: Steady, y: Steady| Steady::Bin(op, Box::new(x), Box::new(y));
-                match op {
-                    hir::BinOp::Mul if x.var || y.var => None,
-                    hir::BinOp::Sub if y.var => None,
-                    hir::BinOp::Add if x.var && y.var => None,
-                    _ => Some(Lin {
-                        var: x.var || y.var,
-                        base: match (x.base, y.base) {
-                            (Some(x), Some(y)) => Some(both(x, y)),
-                            (None, Some(y)) if op == hir::BinOp::Sub => Some(both(Steady::Lit(0), y)),
-                            (x, None) | (None, x) => x,
-                        },
-                    }),
+                if op == hir::BinOp::Mul {
+                    // `(j + b) * n` is `j * n + b * n`. Not a multiple of
+                    // `j` times `n`: it may leave `Int` on the way to a
+                    // product that does not, `j * n * 0`.
+                    let (of, n) = match (&x.var, &y.var) {
+                        (_, Turns::No) => (x, y.base?),
+                        (Turns::No, _) => (y, x.base?),
+                        _ => return None,
+                    };
+                    let var = match of.var {
+                        Turns::No => Turns::No,
+                        Turns::Once => Turns::Times(n.clone()),
+                        Turns::Times(_) => return None,
+                    };
+                    Some(Lin { var, base: of.base.map(|b| both(b, n)) })
+                } else {
+                    let var = match (x.var, y.var) {
+                        (t, Turns::No) => t,
+                        (Turns::No, t) if op == hir::BinOp::Add => t,
+                        // `e - j` is `j` times -1, plus `e`.
+                        (Turns::No, Turns::Once) => Turns::Times(Steady::Lit(-1)),
+                        (Turns::No, Turns::Times(n)) => Turns::Times(both(Steady::Lit(0), n)),
+                        _ => return None,
+                    };
+                    let base = match (x.base, y.base) {
+                        (Some(x), Some(y)) => Some(both(x, y)),
+                        (None, Some(y)) if op == hir::BinOp::Sub => Some(both(Steady::Lit(0), y)),
+                        (x, None) | (None, x) => x,
+                    };
+                    Some(Lin { var, base })
                 }
             }
             ExprKind::Call { .. } if depth < DEEPEST => {
@@ -663,7 +750,11 @@ impl<'a> FnLower<'_, 'a> {
             }
             _ => None,
         }?;
-        lin.base.as_ref().is_none_or(|b| b.size() <= LARGEST).then_some(lin)
+        let times = match &lin.var {
+            Turns::Times(n) => n.size(),
+            _ => 0,
+        };
+        (times + lin.base.as_ref().map_or(0, Steady::size) <= LARGEST).then_some(lin)
     }
 
     /// Whether nothing changes the variable `l` while the loop over `var`
@@ -804,6 +895,7 @@ impl<'a> FnLower<'_, 'a> {
             path: Some(path),
             row: None,
             carry: None,
+            lets: Vec::new(),
         })
     }
 
@@ -858,11 +950,14 @@ impl<'a> FnLower<'_, 'a> {
         let int = Num::Int { bits: 64, signed: true };
         let (below, within) = if inclusive { (BinOp::Le, BinOp::Lt) } else { (BinOp::Lt, BinOp::Le) };
         let byte = Num::Int { bits: 8, signed: false };
+        let float = Num::Float { bits: 64 };
         let site = self.l.program.add_data(Vec::new());
         let mut ok = self.int(1, MTy::I8);
         // Each list's block and count, each shift's value: computed once.
         let mut lists: Vec<(Source, Operand, Operand)> = Vec::new();
-        let mut shifts: Vec<(Shift, Option<Operand>)> = Vec::new();
+        let mut shifts: Vec<(Shift, Found)> = Vec::new();
+        // The variable in the first turn and in the last, once.
+        let mut turns: Option<[(Operand, Operand); 2]> = None;
         let mut tested: Vec<(usize, usize)> = Vec::new();
         let mut proven = Vec::new();
         let mut carries: Vec<Place> = Vec::new();
@@ -975,17 +1070,64 @@ impl<'a> FnLower<'_, 'a> {
             let at_shift = match shifts.iter().position(|s| s.0 == a.shift) {
                 Some(i) => i,
                 None => {
-                    let base = match &a.shift {
-                        Shift::None => None,
-                        Shift::Plus(e) => Some(self.exact(e, &mut ok).0),
+                    let index = match &a.shift {
+                        Shift::None => Found::default(),
+                        Shift::Plus(e) => Found { base: Some(self.exact(e, &mut ok).0), ..Found::default() },
+                        Shift::Fixed(e) => {
+                            let at = self.exact(e, &mut ok).0;
+                            Found { times: None, base: Some(at), ends: vec![at] }
+                        }
+                        Shift::Times(n, e) => {
+                            let (n, by) = self.exact(n, &mut ok);
+                            let base = e.as_ref().map(|e| self.exact(e, &mut ok).0);
+                            let ends = match turns {
+                                Some(t) => t,
+                                None => {
+                                    let first = self.compute(MTy::I64, Rvalue::Use(Operand::Copy(var)));
+                                    let last = if inclusive {
+                                        Rvalue::Use(Operand::Copy(hi))
+                                    } else {
+                                        let one = self.int(1, MTy::I64);
+                                        Rvalue::Bin(BinOp::SubWrap, int, Operand::Copy(hi), one, site)
+                                    };
+                                    let last = self.compute(MTy::I64, last);
+                                    let t = [self.small(first, &mut ok), self.small(last, &mut ok)];
+                                    turns = Some(t);
+                                    t
+                                }
+                            };
+                            let ends = ends.map(|(at, f)| {
+                                let of = self.compute(MTy::I64, Rvalue::Bin(BinOp::MulWrap, int, n, at, site));
+                                let f = self.compute(MTy::F64, Rvalue::Bin(BinOp::Mul, float, by, f, site));
+                                self.below(f, &mut ok);
+                                match base {
+                                    Some(b) => self.compute(MTy::I64, Rvalue::Bin(BinOp::AddWrap, int, b, of, site)),
+                                    None => of,
+                                }
+                            });
+                            Found { times: Some(n), base, ends: ends.to_vec() }
+                        }
                     };
-                    shifts.push((a.shift.clone(), base));
+                    shifts.push((a.shift.clone(), index));
                     shifts.len() - 1
                 }
             };
             let (_, block, count) = lists[at_list];
-            let base = shifts[at_shift].1;
-            if !tested.contains(&(at_list, at_shift)) {
+            let Found { times, base, ref ends } = shifts[at_shift].1;
+            if !tested.contains(&(at_list, at_shift)) && !ends.is_empty() {
+                // Every index is between the first and the last, a sum of
+                // two values below 2^52 either way.
+                let zero = self.int(0, MTy::I64);
+                for at in ends.clone() {
+                    for test in
+                        [Rvalue::Bin(BinOp::Ge, int, at, zero, site), Rvalue::Bin(BinOp::Lt, int, at, count, site)]
+                    {
+                        let holds = self.compute(MTy::I8, test);
+                        ok = self.compute(MTy::I8, Rvalue::Bin(BinOp::And, byte, ok, holds, site));
+                    }
+                }
+                tested.push((at_list, at_shift));
+            } else if !tested.contains(&(at_list, at_shift)) {
                 tested.push((at_list, at_shift));
                 // `base + lo >= 0` and `base + hi <= count`, written so
                 // that nothing can overflow: `base` is below 2^52 either
@@ -1020,7 +1162,19 @@ impl<'a> FnLower<'_, 'a> {
                 }
                 (carries[g], a.write)
             });
-            proven.push(Proven { call: a.call, block, elem, base, var, helper: a.receiver == a.call, carry });
+            let fixed = matches!(a.shift, Shift::Fixed(_));
+            proven.push(Proven {
+                call: a.call,
+                block,
+                elem,
+                times,
+                base,
+                fixed,
+                var,
+                lets: a.lets.clone(),
+                helper: a.receiver == a.call,
+                carry,
+            });
         }
         // A carried element is read before the first turn, which must
         // then run for that read to be in range.
@@ -1044,7 +1198,6 @@ impl<'a> FnLower<'_, 'a> {
     fn exact(&mut self, e: &Steady, ok: &mut Operand) -> (Operand, Operand) {
         let int = Num::Int { bits: 64, signed: true };
         let float = Num::Float { bits: 64 };
-        let byte = Num::Int { bits: 8, signed: false };
         let site = self.l.program.add_data(Vec::new());
         let (v, f) = match e {
             Steady::Bin(op, a, b) => {
@@ -1067,7 +1220,26 @@ impl<'a> FnLower<'_, 'a> {
                 (v, self.compute(MTy::F64, Rvalue::Cast { from: int, to: float, value: v, site }))
             }
         };
+        self.below(f, ok);
+        (v, f)
+    }
+
+    /// `v` as an `Int` and as an `f64`, `ok` cleared unless it is below
+    /// 2^52 either way.
+    fn small(&mut self, v: Operand, ok: &mut Operand) -> (Operand, Operand) {
+        let site = self.l.program.add_data(Vec::new());
+        let (from, to) = (Num::Int { bits: 64, signed: true }, Num::Float { bits: 64 });
+        let f = self.compute(MTy::F64, Rvalue::Cast { from, to, value: v, site });
+        self.below(f, ok);
+        (v, f)
+    }
+
+    /// Clears `ok` unless `f` is below 2^52 either way.
+    fn below(&mut self, f: Operand, ok: &mut Operand) {
         const LIMIT: f64 = 4_503_599_627_370_496.0;
+        let float = Num::Float { bits: 64 };
+        let byte = Num::Int { bits: 8, signed: false };
+        let site = self.l.program.add_data(Vec::new());
         for test in [
             Rvalue::Bin(BinOp::Lt, float, f, Operand::Const(Const::F64(LIMIT)), site),
             Rvalue::Bin(BinOp::Gt, float, f, Operand::Const(Const::F64(-LIMIT)), site),
@@ -1075,14 +1247,20 @@ impl<'a> FnLower<'_, 'a> {
             let holds = self.compute(MTy::I8, test);
             *ok = self.compute(MTy::I8, Rvalue::Bin(BinOp::And, byte, *ok, holds, site));
         }
-        (v, f)
+    }
+
+    /// Whether `l` is a `let` that an index proven in range is made with:
+    /// computing it cannot overflow.
+    pub(super) fn proven_let(&self, l: hir::LocalId) -> bool {
+        self.proven.iter().any(|p| p.lets.contains(&l))
     }
 
     /// `list[index]` or `list[index] = value` at `e`, when its index was
     /// proven in range before the loop: no check, and no overflow either.
     pub(super) fn proven_access(&mut self, e: ExprId) -> Option<Val> {
         let p = self.proven.iter().find(|p| p.call == e)?;
-        let (block, elem, base, var, helper, carry) = (p.block, p.elem, p.base, p.var, p.helper, p.carry);
+        let (block, elem, var, helper, carry) = (p.block, p.elem, p.var, p.helper, p.carry);
+        let (times, base, fixed) = (p.times, p.base, p.fixed);
         if let Some((c, false)) = carry {
             // What the write stored in the turn before.
             let t = self.temp(c.ty);
@@ -1095,9 +1273,14 @@ impl<'a> FnLower<'_, 'a> {
         let value = value.map(|v| self.expr(v));
         let int = Num::Int { bits: 64, signed: true };
         let site = self.l.program.add_data(Vec::new());
-        let index = match base {
-            Some(b) => self.compute(MTy::I64, Rvalue::Bin(BinOp::AddWrap, int, b, Operand::Copy(var), site)),
+        let of = match times {
+            Some(n) => self.compute(MTy::I64, Rvalue::Bin(BinOp::MulWrap, int, n, Operand::Copy(var), site)),
             None => Operand::Copy(var),
+        };
+        let index = match base {
+            Some(b) if fixed => b,
+            Some(b) => self.compute(MTy::I64, Rvalue::Bin(BinOp::AddWrap, int, b, of, site)),
+            None => of,
         };
         let place = self.elem_place(block, index, elem)?;
         match value {
@@ -1232,6 +1415,7 @@ fn offset(shift: &Shift) -> Option<i64> {
     match shift {
         Shift::None => Some(0),
         Shift::Plus(s) => value(s),
+        Shift::Times(..) | Shift::Fixed(_) => None,
     }
 }
 

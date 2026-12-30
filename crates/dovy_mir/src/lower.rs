@@ -351,6 +351,15 @@ struct Shim {
     given: bool,
 }
 
+/// See [`FnLower::kept_subject`].
+enum Kept {
+    No,
+    /// What it refers to stays alive; the place it is read from may change.
+    Alive,
+    /// The place it is read from does not change either.
+    Still,
+}
+
 /// A function to make, in the order of the ids given out.
 enum Work {
     Hir(hir::FuncId, Vec<Ty>),
@@ -1788,6 +1797,10 @@ struct FnLower<'l, 'a> {
     /// Element accesses of the loop being written whose indices a test
     /// before the loop proved in range (see `affine`).
     proven: Vec<affine::Proven>,
+    /// While a loop is looked at by `affine_plan`: what each `let` of its
+    /// body is given, and those the index being read is made with.
+    loop_lets: Vec<(hir::LocalId, ExprId)>,
+    through: Vec<hir::LocalId>,
     /// The body of a counted `while` being lowered as a loop over a range
     /// (`affine::counted_while`): its last statement, the step, is left
     /// to the loop.
@@ -1970,6 +1983,8 @@ impl<'l, 'a> FnLower<'l, 'a> {
             text_data: HashMap::new(),
             in_place: Vec::new(),
             proven: Vec::new(),
+            loop_lets: Vec::new(),
+            through: Vec::new(),
             skip_last: None,
             wrap: false,
             counters: HashSet::new(),
@@ -4210,7 +4225,11 @@ impl<'l, 'a> FnLower<'l, 'a> {
             let sty = self.ty(s);
             let writes = guard_writes || arms.iter().any(|a| self.may_write(a.body));
             let v = if self.l.managed(sty) {
-                if writes { self.pin(v, sty) } else { v }
+                match writes.then(|| self.kept_subject(s)) {
+                    None | Some(Kept::Still) => v,
+                    Some(Kept::Alive) => self.snapshot(v),
+                    Some(Kept::No) => self.pin(v, sty),
+                }
             } else if guard_writes {
                 self.snapshot(v)
             } else {
@@ -4253,6 +4272,26 @@ impl<'l, 'a> FnLower<'l, 'a> {
         self.term_to(Terminator::Unreachable, join);
         let v = self.result_of(result);
         self.own(v, ty)
+    }
+
+    /// What keeps the value a `match` reads from `e` while its arms run,
+    /// whatever they call: the caller for a parameter that nothing
+    /// reassigns, the list for the variable of a loop over it or for an
+    /// element read where it is, the object for a path of its fields. A
+    /// parameter that owns what it is given may move it before then.
+    fn kept_subject(&mut self, e: ExprId) -> Kept {
+        if !self.func.given.is_empty() {
+            return Kept::No;
+        }
+        if let ExprKind::Local(l) = self.body.expr(e).kind {
+            let held = self.params.contains(&l) || self.lent.contains(&l) || self.borrowed.contains(&l);
+            let by_ref = self.body.local(l).is_self && self.self_by_ref;
+            return if held && !by_ref && self.unchanging_local(e) { Kept::Still } else { Kept::No };
+        }
+        if self.fixed_element(e).is_some() {
+            return Kept::Still;
+        }
+        if self.lent_path(e) { Kept::Alive } else { Kept::No }
     }
 
     /// Continue in a new block if `cond` holds; otherwise go to `fail`.
@@ -5204,10 +5243,13 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 self.share_cell(*local, v);
             }
             hir::Stmt::Let { local, init } => {
+                let wrap = self.wrap;
+                self.wrap |= self.proven_let(*local);
                 let v = match init {
                     Some(e) => self.expr(*e),
                     None => Val::None,
                 };
+                self.wrap = wrap;
                 if self.cells[local.0 as usize] {
                     let lty = self.local_tys[local.0 as usize];
                     let v = self.take(v, lty);

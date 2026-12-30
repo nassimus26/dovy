@@ -1,0 +1,88 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A number read from bytes is in range as a whole or the read fails, where
+// it is written, whatever the index: past the end, across it, negative, or
+// so large that adding the size to it would wrap (chapter 27.4).
+
+const MOST: Int = 9223372036854775807
+
+class Seen(pub var all: List<Int>)
+
+fun said(r: Result<Int, Failure>): String = match r {
+    Ok(v)  -> "$v"
+    Err(f) -> f.message
+}
+
+fun reads(b: Bytes, at: Int) {
+    print("at $at")
+    print("  readU8 ${said(catchFailure({ -> b.readU8(at) }))}")
+    print("  readI8 ${said(catchFailure({ -> b.readI8(at) }))}")
+    print("  readU16 ${said(catchFailure({ -> b.readU16(at) }))}")
+    print("  readU16 big ${said(catchFailure({ -> b.readU16(at, bigEndian = true) }))}")
+    print("  readI16 ${said(catchFailure({ -> b.readI16(at) }))}")
+    print("  readI16 big ${said(catchFailure({ -> b.readI16(at, bigEndian = true) }))}")
+    print("  readU32 ${said(catchFailure({ -> b.readU32(at) }))}")
+    print("  readU32 big ${said(catchFailure({ -> b.readU32(at, bigEndian = true) }))}")
+    print("  readI32 ${said(catchFailure({ -> b.readI32(at) }))}")
+    print("  readI32 big ${said(catchFailure({ -> b.readI32(at, bigEndian = true) }))}")
+    print("  readI64 ${said(catchFailure({ -> b.readI64(at) }))}")
+    print("  readI64 big ${said(catchFailure({ -> b.readI64(at, bigEndian = true) }))}")
+}
+
+// The reads before the one that fails are kept.
+fun summed(b: Bytes, from: Int, step: Int, total: Seen) {
+    var at = from
+    while true {
+        total.all.add(b.readI32(at))
+        at += step
+    }
+}
+
+fun written(v: Int): String {
+    let buf = ByteBuffer()
+    let r = catchFailure({ ->
+        buf.addU16(v)
+        buf.addU32(v, bigEndian = true)
+        buf.addI64(v)
+        0
+    })
+    return "${said(r)} ${buf.toBytes().toList()}"
+}
+
+fun main() {
+    let whole = Bytes.of(List.generate(12) { i -> u8(240 + i) })
+    let views = [whole, whole.slice(2, 11), whole.slice(3, 3), Bytes.of([])]
+    for b in views {
+        print("${b.count} bytes")
+        for at in [
+            0,
+            1,
+            b.count - 8,
+            b.count - 4,
+            b.count - 2,
+            b.count - 1,
+            b.count,
+            -1,
+            -8,
+            MOST,
+            MOST - 7,
+            -MOST - 1,
+            1 << 32,
+        ] {
+            reads(b, at)
+        }
+    }
+    for v in [0, 65535, 65536, 4294967295, 4294967296, -1, -MOST - 1] {
+        print("$v: ${written(v)}")
+    }
+    for step in [4, 3, -2] {
+        let total = Seen([])
+        print(said(catchFailure({ ->
+            summed(whole, 2, step, total)
+            0
+        })))
+        print(total.all)
+    }
+    summed(whole, 0, 5, Seen([]))
+}

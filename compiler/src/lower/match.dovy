@@ -50,6 +50,12 @@ extend Lower {
     }
 }
 
+// See `keptSubject`: nothing keeps it; what it refers to stays alive, but
+// the place it is read from may change; that does not change either.
+const KEPT_NO: Int = 0
+const KEPT_ALIVE: Int = 1
+const KEPT_STILL: Int = 2
+
 extend FnLower {
     // --------------------------------------------------------------- shown
 
@@ -495,6 +501,27 @@ extend FnLower {
 
     // --------------------------------------------------------------- match
 
+    // What keeps the value a `match` reads from `e` while its arms run,
+    // whatever they call: the caller for a parameter that nothing
+    // reassigns, the list for the variable of a loop over it or for an
+    // element read where it is, the object for a path of its fields. A
+    // parameter that owns what it is given may move it before then.
+    fun keptSubject(e: Int): Int {
+        if not func.given.isEmpty {
+            return KEPT_NO
+        }
+        let x = body.exprs[e]
+        if x.kind == E_LOCAL {
+            let held = isParam(x.a) or lent.contains(x.a) or self.borrows(x.a)
+            let byRef = body.locals[x.a].isSelf and selfByRef
+            return if held and not byRef and unchangingLocal(e) then KEPT_STILL else KEPT_NO
+        }
+        if self.fixedElement(e) >= 0 {
+            return KEPT_STILL
+        }
+        return if self.lentPath(e) then KEPT_ALIVE else KEPT_NO
+    }
+
     // Arms are tried in order: each tests its pattern, binding as it
     // goes, then its guard; a failed test moves on to the next arm.
     internal fun matchExpr(t: Type, x: Expr): Val {
@@ -522,7 +549,10 @@ extend FnLower {
                 }
             }
             if l.managed(sty) {
-                if writes {
+                let kept = if writes then keptSubject(x.a) else KEPT_STILL
+                if kept == KEPT_ALIVE {
+                    v = snapshot(v)
+                } else if kept == KEPT_NO {
                     v = pin(v, sty)
                 }
             } else if guardWrites {

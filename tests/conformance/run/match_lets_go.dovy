@@ -1,0 +1,95 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What a pattern named stays as it was when the arm empties the list,
+// replaces the field or calls a function that does, and other texts are
+// made in the memory let go of (chapter 27.4).
+
+enum E { A(s: String)
+    B(xs: List<String>) }
+class C(pub var e: E, pub var es: List<E>)
+fun t(n: Int): String = "a long text that needs a block $n"
+fun churn(): Int {
+    var k = 0
+    for i in 0..<20 { k += t(i).byteCount }
+    return k
+}
+fun borrowedLet(n: Int): String {
+    var xs = [E.A(t(n)), E.B([t(n + 1)])]
+    let x = xs[0]
+    return match x {
+        E.A(s) -> {
+            xs = []
+            let k = churn()
+            "$s $k"
+        }
+        else   -> "no"
+    }
+}
+fun viaObject(c: C, e: E): String = match e {
+    E.A(s)  -> {
+        c.e = E.B([])
+        c.es.clear()
+        let k = churn()
+        "$s $k"
+    }
+    E.B(xs) -> {
+        c.e = E.A("")
+        c.es = []
+        let k = churn()
+        "$xs $k"
+    }
+}
+fun loop(c: C): List<String> {
+    var out: List<String> = []
+    for e in c.es {
+        match e {
+            E.A(s)  -> {
+                c.es.clear()
+                churn()
+                out.add(s)
+            }
+            E.B(xs) -> {
+                c.es = []
+                churn()
+                out.add(xs[0])
+            }
+        }
+    }
+    return out
+}
+fun elem(c: C): String = match c.es[0] {
+    E.A(s)  -> {
+        c.es.clear()
+        churn()
+        s
+    }
+    E.B(xs) -> {
+        c.es = []
+        churn()
+        xs[0]
+    }
+}
+fun lam(e: E, f: () -> Unit): String = match e {
+    E.A(s) -> {
+        f()
+        churn()
+        s
+    }
+    else   -> "no"
+}
+fun main() {
+    print(borrowedLet(1))
+    let c = C(E.A(t(3)), [E.A(t(4)), E.B([t(5)])])
+    print(viaObject(c, c.e))
+    c.es = [E.A(t(6)), E.B([t(7)])]
+    print(viaObject(c, c.es[1]))
+    c.es = [E.A(t(8)), E.B([t(9)])]
+    print(loop(c))
+    c.es = [E.B([t(10)])]
+    print(elem(c))
+    c.e = E.A(t(11))
+    print(lam(c.e, { -> c.e = E.B([]) }))
+    c.es = [E.A(t(12))]
+    print(lam(c.es[0], { -> c.es.clear() }))
+}
