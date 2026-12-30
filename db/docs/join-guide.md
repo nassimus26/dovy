@@ -100,9 +100,13 @@ dovy-join-stream --nodes stream1:9092,stream2:9092 --secret-file secret.txt
 select * from join_transaction('stream', '{"topic": "orders", "key": "42", "value": "paid"}');
 ```
 
+With sign-in on the nodes, name a user with `--user NAME:FILE`. It needs the rights `ClusterAction` on the cluster and `Write` on the topics.
+
 The work can also name a `partition` and `headers`. Without a partition, a key goes where Kafka's Java client puts it.
 
 Between `ready` and the decision, consumers of that partition wait behind the message. If Dovy-DB is down at that moment, they wait until it is back. Deleting a topic also deletes what is prepared in it.
+
+One limit: in rare cases a consumer sees a message twice. It takes a request that reaches a node late, after the message was already decided, and a restart of that node in between. A message is never lost by this.
 
 ## Write a participant
 
@@ -158,4 +162,4 @@ A participant that wants to ask for an outcome itself does it at the address giv
 dovy-db --data shop --participants 0.0.0.0:7444 --tls-cert cert.pem --tls-key key.pem
 ```
 
-This is optional. Dovy-DB asks every participant for its list every 5 seconds, and settles what was left.
+This is optional. Dovy-DB asks every participant for its list, every second while something is left and every 5 seconds otherwise, and settles it.

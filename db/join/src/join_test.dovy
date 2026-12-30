@@ -11,6 +11,7 @@ import http
 import join
 import join.{Joins, Refused, Waiting}
 import json.{JsonValue}
+import net
 
 const SECRET: String = "a secret of the tests"
 
@@ -22,6 +23,8 @@ shared class Stock() : Joins {
     var calls = 0
     var deaf = 0
     var liar = false
+    // How long it has had its parts, when it does not say the truth.
+    var age: Int? = null
 
     pub fun prepare(transaction: String, work: List<JsonValue>): Result<Unit, Refused> {
         calls += 1
@@ -50,7 +53,11 @@ shared class Stock() : Joins {
     }
 
     pub fun waiting(): List<Waiting> =
-        ready.entries.map({ (k, v) -> Waiting(k, (__wallNanos() - v.0) / 1000000000) })
+        ready.entries.map({ (k, v) -> Waiting(k, age ?? ((__wallNanos() - v.0) / 1000000000)) })
+
+    fun aged(seconds: Int?) {
+        age = seconds
+    }
 
     fun all(): (Int, Int) = (ready.count, sold.count)
 
@@ -343,6 +350,62 @@ test "an abort nobody answered is asked for again soon" {
     soon("a dropped its part") { a.stock.all() == (0, 0) }
     joining.close()
     a.close()
+    db.close()
+}
+
+test "a number no clock has does not end the deliveries" {
+    let db = Database.open(folder("ages")).ok() ?? fail("no database")
+    let joining = Joining.start(db)
+    let a = Shop.open()
+    let s = Session(db)
+    ok(s, "create table orders (id int primary key)")
+    ok(s, "create participant a with (url = 'http://127.0.0.1:${a.port}', secret = '$SECRET')")
+    assert sell(s, 1, ["a"]) == "ok"
+    let mine = a.stock.sold[0].split("-")[1]
+    for (i, age) in [9223372036854775807, -9223372036854775807].indexed() {
+        a.stock.aged(age)
+        _ = a.stock.prepare("dovy-$mine-012$i", [])
+        sleep(6s)
+        a.stock.ignore(2)
+        assert sell(s, 2 + i, ["a"]) == "ok"
+        soon("a was told again") { a.stock.all().1 == 2 + i }
+    }
+    joining.close()
+    a.close()
+    db.close()
+}
+
+test "a participant that is down holds up no other" {
+    let db = Database.open(folder("down")).ok() ?? fail("no database")
+    let joining = Joining.start(db)
+    let a = Shop.open()
+    let s = Session(db)
+    // One that takes the calls and never answers.
+    let deaf = net.TcpListener.bind("127.0.0.1", 0).ok() ?? fail("no port")
+    ok(s, "create table orders (id int primary key)")
+    ok(s, "create participant a with (url = 'http://127.0.0.1:${a.port}', secret = '$SECRET', delivery = 'later')")
+    ok(s, "create participant b with (url = 'http://${deaf.address}', secret = '$SECRET', delivery = 'later')")
+    for i in 0..<40 {
+        assert sell(s, i, ["a", "b"]) == "ok"
+    }
+    let from = __monotonicNanos()
+    soon("a has all of its work") { a.stock.all() == (0, 40) }
+    assert __monotonicNanos() - from < 4000000000
+    joining.close()
+    deaf.close()
+    a.close()
+    db.close()
+}
+
+test "the address of a participant is the one its calls go to" {
+    let db = Database.open(folder("address")).ok() ?? fail("no database")
+    let s = Session(db)
+    for url in ["http://localhost:x@other.host", "http://localhost@other.host", "http://127.0.0.1.other.host", "http://other.host/http://localhost", "http://localhost\\@other.host", "ftp://localhost", "https://"] {
+        assert code(s, "create participant a with (url = '$url', secret = '$SECRET')") == "22023", url
+    }
+    for (i, url) in ["http://localhost:80", "http://127.0.0.1", "http://[::1]:8080/in", "https://other.host/in"].indexed() {
+        ok(s, "create participant a$i with (url = '$url', secret = '$SECRET')")
+    }
     db.close()
 }
 

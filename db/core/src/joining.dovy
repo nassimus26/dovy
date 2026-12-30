@@ -18,6 +18,7 @@
 // whoever finds no record may write the mark, and what it then says holds.
 
 import crypto
+import http.{Url}
 import json
 
 const JOIN_SPACE: String = "G/"
@@ -109,10 +110,10 @@ pub fun joinName(kv: any Kv): Result<String, DbError> {
 }
 
 pub fun createParticipant(kv: any Kv, p: Participant): Result<Unit, DbError> {
-    let local = ["http://127.0.0.1", "http://localhost", "http://[::1]"].any(
-        { p.url == it or p.url.startsWith("$it:") or p.url.startsWith("$it/") },
-    )
-    if not p.url.startsWith("https://") and not local {
+    // As the calls read it: what stands before the first `/` can look like
+    // a host and be a user.
+    let url = Url.parse(p.url).mapErr({ schemaError("the url of a participant is not one: ${it.message}", "22023") })?
+    if url.scheme != "https" and not ["127.0.0.1", "localhost", "::1", "[::1]"].contains(url.host) {
         return Err(
             schemaError(
                 "the url of a participant starts with https://; only one on this machine may use http://",
@@ -302,21 +303,23 @@ pub fun outcomeOf(kv: any Kv, id: String): Result<Outcome, DbError> {
     return Ok(if r.aborted { Outcome.Aborted } else { Outcome.Committed })
 }
 
-// Keep what the participants of `id` answered: done, or what is wrong. Not
+// Keep what the participants of each transaction answered: done, or what is wrong. Not
 // synced by itself: when it is lost, they are told of the commit once more.
-pub fun keepAnswers(store: any Store, id: String, answers: List<(String, String?)>): Result<Unit, DbError> =
+pub fun keepAnswers(store: any Store, all: List<(String, List<(String, String?)>)>): Result<Unit, DbError> =
     store.runStep({ kv ->
-        let r = joinRecord(kv, id)? ?? return Ok(Unit)
-        var parts = List<JoinPart>()
-        for p in r.parts {
-            let a = answers.find({ it.0 == p.participant })
-            parts.add(if a == null { p } else { p.copy(done = p.done or a.1 == null, problem = a.1 ?? "") })
-        }
-        let now = r.copy(parts = parts)
-        if now != r {
-            kv.kvPut(joinKey(id), json.encode(now).bytes())?
-            if now.done {
-                kv.kvDelete(waitingKey(id))?
+        for (id, answers) in all {
+            let r = joinRecord(kv, id)? ?? continue
+            var parts = List<JoinPart>()
+            for p in r.parts {
+                let a = answers.find({ it.0 == p.participant })
+                parts.add(if a == null { p } else { p.copy(done = p.done or a.1 == null, problem = a.1 ?? "") })
+            }
+            let now = r.copy(parts = parts)
+            if now != r {
+                kv.kvPut(joinKey(id), json.encode(now).bytes())?
+                if now.done {
+                    kv.kvDelete(waitingKey(id))?
+                }
             }
         }
         Ok(Unit)

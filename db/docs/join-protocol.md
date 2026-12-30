@@ -25,10 +25,12 @@ Each call is a `POST` of a JSON object to `/dovy-join/v1/<name>`, answered with 
 | `hello` | Dovy-DB or a tool | `{"database": "1f2e3d4c", "versions": [1]}` | `{"name": "warehouse", "version": 1, "options": ["work"]}`, with version 0 when none fits |
 | `prepare` | Dovy-DB | `{"transaction": "dovy-...", "work": [...]}` | `{"state": "ready"}` or `{"state": "refused", "reason": "none left"}` |
 | `finish` | Dovy-DB | `{"transaction": "dovy-...", "outcome": "commit"}` or `"abort"` | `{"state": "done"}` or `{"state": "different", "reason": "..."}` |
+| `batch` | Dovy-DB, when the participant offers it | `{"prepares": [...], "finishes": [...]}`, each as the body of that call | `{"prepares": [...], "finishes": [...]}`, the answers in the same order |
 | `list` | Dovy-DB | `{"database": "1f2e3d4c"}` | `{"transactions": [{"transaction": "dovy-...", "seconds": 12}]}` |
 | `outcome` | a participant, to Dovy-DB | `{"transaction": "dovy-..."}` | `{"outcome": "commit"}`, `"abort"` or `"undecided"` |
 
-- **`options`**: `work` means that it takes work. `never-waits` means that its `prepare` never waits for another transaction, as it would for a locked row.
+- **`options`**: `work` means that it takes work. `never-waits` means that its `prepare` never waits for another transaction, as it would for a locked row. `batch` means that it takes several calls in one, which saves time when many transactions commit at once.
+- **In a `batch`**, each part is done as if it came alone, beside the others: one that is refused changes nothing for the rest. What a single call answers with another status than 200 has the state `later` here. Dovy-DB puts prepares together only for a participant that never waits.
 - **The transaction id** is `dovy-`, the database's own name, `-` and 32 more characters: at most 64, small letters, digits and `-`.
 - **`work`** is a list. Each element is what the program gave, in any shape the participant understands.
 - **An empty `work`** means that the program prepared the part itself, under the transaction id. The participant answers whether it is there.
@@ -68,7 +70,7 @@ A participant is reached over HTTPS. Only one on the same machine may use `http:
 |---|---|
 | A participant, before `ready` | Nothing is committed anywhere |
 | A participant, after `ready` | It is told again until it answers |
-| Dovy-DB, before its commit | The parts are aborted: Dovy-DB asks each participant for its `list`, and aborts what it does not know and has waited for 30 seconds |
+| Dovy-DB, before its commit | The parts are aborted: Dovy-DB asks each participant for its `list`, and aborts what it does not know and has waited for 2 seconds, or 10 in a cluster |
 | Dovy-DB, after its commit | It tells every participant when it is back, or another server of the cluster does |
 | The program | Nothing is committed anywhere |
 

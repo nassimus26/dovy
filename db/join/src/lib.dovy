@@ -3,8 +3,7 @@
 
 // The database's side of the join protocol (db/docs/join-protocol.md).
 //
-// Before the commit, every participant that waits is asked to prepare, all
-// at once. The commit writes the transaction's record with its rows
+// Before the commit, every participant that waits is asked to prepare. The commit writes the transaction's record with its rows
 // (core/src/joining.dovy), and is the decision. Then they are told.
 //
 // Whatever stops, two things put it right: a committed transaction stays
@@ -27,8 +26,17 @@ const ANSWER_IN: Duration = 5s
 // A commit waits this long for the participants to show their parts.
 const SHOWN_IN: Duration = 1s
 
-// A part prepared for so long whose transaction is not known is decided.
-const LEFT_AFTER: Duration = 30s
+// A part prepared for so long whose transaction is not known is decided. A
+// server alone sees whether the transaction still runs. In a cluster it may
+// run at another one, and is refused there once this one decided: it gets
+// longer.
+const LEFT_AFTER: Duration = 2s
+const LEFT_IN_CLUSTER: Duration = 10s
+
+// How often a participant is asked for its parts: when there are some that
+// wait for a decision, and when not.
+const LISTED_SOON: Duration = 1s
+const LISTED_EVERY: Duration = 5s
 
 const CLEANED_EVERY: Duration = 1h
 
@@ -38,12 +46,139 @@ const CLEANED_EVERY: Duration = 1h
 const PREPARES: Int = 32
 const FINISHES: Int = 16
 
-// A call to make, and where its answer goes: what is wrong, null for
-// nothing.
-value Errand(name: String, id: String, work: List<JsonValue>, reply: Channel<String?>)
+// To a participant that takes several calls in one: as many of those at
+// once, each with at most so many errands. The errands that come while all
+// are under way share the next.
+const FLIGHTS: Int = 3
+const TOGETHER: Int = 64
+
+// What is wrong, null for nothing; `reached` when the participant itself
+// said so, and will say the same soon.
+value Said(problem: String?, reached: Bool = true)
+
+const STOPPING: Said = Said("the server is stopping", reached = false)
+
+// A call to make, and where its answer goes.
+value Errand(name: String, id: String, work: List<JsonValue>, reply: Channel<Said>)
+
+// The errands of one line that wait for a call to share.
+shared class Flights() {
+    var busy = 0
+    var waiting = List<Errand>()
+
+    // The errands to call with now; null when those under way take it along.
+    internal fun start(e: Errand): List<Errand>? {
+        if busy >= FLIGHTS {
+            waiting.add(e)
+            return null
+        }
+        busy += 1
+        return [e]
+    }
+
+    // The ones that came meanwhile; null when there are none, and the
+    // caller is done.
+    internal fun next(): List<Errand>? {
+        if waiting.isEmpty {
+            busy -= 1
+            return null
+        }
+        let out = waiting.take(TOGETHER)
+        waiting = waiting.drop(out.count)
+        return out
+    }
+}
+
+// The answers to write down. One writer takes all that came while it wrote.
+shared class Answers() {
+    var busy = false
+    var waiting = List<(String, List<(String, String?)>)>()
+
+    // Whether the caller is to write.
+    internal fun add(id: String, answers: List<(String, String?)>): Bool {
+        waiting.add((id, answers))
+        let mine = not busy
+        busy = true
+        return mine
+    }
+
+    internal fun next(): List<(String, List<(String, String?)>)>? {
+        if waiting.isEmpty {
+            busy = false
+            return null
+        }
+        let out = waiting.take(TOGETHER)
+        waiting = waiting.drop(out.count)
+        return out
+    }
+}
+
+// When to go on with what was left at each participant.
+shared class Left() {
+    // The errands under way: `<participant>`, or `list <participant>`.
+    var busy = Set<String>()
+    // Participants that did not answer: how often, and when to try again.
+    var silent = Map<String, (Int, Int)>()
+    // The same of single parts that they refused, by `<id> <participant>`.
+    var refused = Map<String, (Int, Int)>()
+    var listed = Map<String, Int>()
+    // When each transaction was first seen to wait.
+    var seen = Map<String, Int>()
+
+    internal fun start(what: String): Bool = busy.add(what)
+
+    internal fun end(what: String) {
+        busy.remove(what)
+    }
+
+    internal fun isDue(name: String, now: Int): Bool = (silent[name]?.1 ?? 0) <= now
+
+    internal fun answered(name: String, did: Bool, now: Int) {
+        if did {
+            silent.remove(name)
+        } else {
+            silent[name] = later(silent[name], now, 250000000, 3000000000)
+        }
+    }
+
+    internal fun mayAsk(part: String, now: Int): Bool = (refused[part]?.1 ?? 0) <= now
+
+    internal fun refuse(part: String, now: Int) {
+        refused[part] = later(refused[part], now, 500000000, 30000000000)
+    }
+
+    fun later(before: (Int, Int)?, now: Int, first: Int, most: Int): (Int, Int) {
+        let n = before?.0 ?? 0
+        return (n + 1, now + min(most, first * (1 << min(n, 6))))
+    }
+
+    // How long `id` has waited, of the `ids` that do now.
+    internal fun only(ids: Set<String>, now: Int) {
+        var still = Map<String, Int>()
+        for id in ids {
+            still[id] = seen[id] ?? now
+        }
+        seen = still
+        var kept = Map<String, (Int, Int)>()
+        for (part, v) in refused {
+            if ids.contains(part.split(" ")[0]) {
+                kept[part] = v
+            }
+        }
+        refused = kept
+    }
+
+    internal fun since(id: String, now: Int): Int = now - (seen[id] ?? now)
+
+    internal fun mayList(name: String, now: Int): Bool = (listed[name] ?? 0) <= now
+
+    internal fun list(name: String, next: Int) {
+        listed[name] = next
+    }
+}
 
 // Where the errands for one participant go.
-value Line(p: Participant, prepares: Channel<Errand>, finishes: Channel<Errand>) {
+value Line(p: Participant, prepares: Channel<Errand>, finishes: Channel<Errand>, asking: Flights = Flights(), telling: Flights = Flights()) {
     internal fun close() {
         prepares.close()
         finishes.close()
@@ -53,9 +188,8 @@ value Line(p: Participant, prepares: Channel<Errand>, finishes: Channel<Errand>)
 // The connections to the participants, by name.
 shared class Lines() {
     var open = Map<String, Line>()
-    // Those that never let a prepare wait for another transaction, as they
-    // said themselves.
-    var quick = Map<String, (Participant, Bool)>()
+    // What each said of itself (`options`); null until it did.
+    var options = Map<String, (Participant, List<String>?)>()
 
     // Where to send for `p`, and whether it is new and nobody serves it yet;
     // the old one ends when the participant changed.
@@ -70,23 +204,23 @@ shared class Lines() {
         return (c, true)
     }
 
-    // What `p` said, false until it did; true beside it for the first to
+    // What `p` said, null until it did; true beside it for the first to
     // want it, who asks `p`.
-    internal fun isQuick(p: Participant): (Bool, Bool) {
-        let there = quick[p.name]
+    internal fun optionsOf(p: Participant): (List<String>?, Bool) {
+        let there = options[p.name]
         if there != null and there.0 == p {
             return (there.1, false)
         }
-        quick[p.name] = (p, false)
-        return (false, true)
+        options[p.name] = (p, null)
+        return (null, true)
     }
 
     // Null for no answer: the next one asks again.
-    internal fun said(p: Participant, never: Bool?) {
-        if never == null {
-            quick.remove(p.name)
+    internal fun said(p: Participant, all: List<String>?) {
+        if all == null {
+            options.remove(p.name)
         } else {
-            quick[p.name] = (p, never)
+            options[p.name] = (p, all)
         }
     }
 
@@ -102,11 +236,11 @@ shared class Lines() {
 pub class Joining(let store: shared () -> any Store, let desk: Desk) : Closeable {
     pub static fun start<S: Store>(
         db: S,
-        leftAfter: Duration = LEFT_AFTER,
+        leftAfter: Duration? = null,
         warn: shared (String) -> Unit = { _ -> },
     ): Joining {
         let store: shared () -> any Store = { db }
-        let desk = Desk(store, leftAfter, warn)
+        let desk = Desk(store, leftAfter ?? (if db.oneDatabase() == null { LEFT_IN_CLUSTER } else { LEFT_AFTER }), warn)
         let mine = desk
         desk.scope.spawn { mine.tend() }
         db.joinThrough(JoinHook({ r -> mine.ready(r) }, { r, made -> mine.told(r, made) }))
@@ -160,11 +294,22 @@ shared class Undone() {
     }
 }
 
+const SILENT: Said = Said("no answer in ${ANSWER_IN}", reached = false)
+
+fun saidBy(a: join.Answer): Said = match a.state {
+    "ready" | "done" -> Said(null)
+    "different"      -> Said("$DIFFERENT: ${a.reason}")
+    "later"          -> Said("not now: ${a.reason}", reached = false)
+    else             -> Said("it ${a.state}: ${a.reason}")
+}
+
 shared class Desk(store: shared () -> any Store, leftAfter: Duration, warn: shared (String) -> Unit) {
     internal let scope = TaskScope()
     let ended = Atomic(0)
     let lines = Lines()
     let undone = Undone()
+    let answers = Answers()
+    let left = Left()
     // Rung when there is work to deliver later.
     let bell = Channel<Unit>(capacity = 1)
 
@@ -176,44 +321,92 @@ shared class Desk(store: shared () -> any Store, leftAfter: Duration, warn: shar
     }
 
     // Send an errand; its answer comes on the channel.
-    fun send(p: Participant, name: String, id: String, work: List<JsonValue> = []): Channel<String?> {
-        let reply = Channel<String?>(capacity = 1)
+    fun send(p: Participant, name: String, id: String, work: List<JsonValue> = []): Channel<Said> {
+        let reply = Channel<Said>(capacity = 1)
         let (line, new) = lines.to(p)
         if new {
             for _ in 0..<PREPARES {
-                scope.spawn { run(p, line.prepares) }
+                scope.spawn { run(p, line.prepares, line.asking) }
             }
             for _ in 0..<FINISHES {
-                scope.spawn { run(p, line.finishes) }
+                scope.spawn { run(p, line.finishes, line.telling) }
             }
         }
         let on = if name == "prepare" { line.prepares } else { line.finishes }
         if catchFailure({ on.send(Errand(name, id, work, reply)) }).ok() == null {
-            reply.send("the server is stopping")
+            reply.send(STOPPING)
         }
         return reply
     }
 
-    fun run(p: Participant, line: Channel<Errand>) {
+    fun run(p: Participant, line: Channel<Errand>, flights: Flights) {
         use caller = Caller(p.url, p.secret)
         while true {
             let e = line.receive() ?? break
-            let answer: Result<join.Answer, Refused>? = timeout(ANSWER_IN) {
-                if e.name == "prepare" {
-                    caller.call<join.Prepare, join.Answer>("prepare", join.Prepare(e.id, e.work))
-                } else {
-                    caller.call<join.Finish, join.Answer>("finish", join.Finish(e.id, e.name))
-                }
+            if not sharesCalls(p, e) {
+                alone(caller, e)
+                continue
             }
-            e.reply.send(match answer {
-                null    -> "no answer in ${ANSWER_IN}"
-                Ok(a)   -> match a.state {
-                    "ready" | "done" -> null
-                    "different"     -> "$DIFFERENT: ${a.reason}"
-                    else            -> "it ${a.state}: ${a.reason}"
+            var some = flights.start(e)
+            while true {
+                let all = some ?? break
+                if all.count == 1 {
+                    alone(caller, all[0])
+                } else {
+                    together(caller, all)
                 }
-                Err(no) -> no.reason
-            })
+                some = flights.next()
+            }
+        }
+    }
+
+    fun alone(caller: Caller, e: Errand) {
+        let answer: Result<join.Answer, Refused>? = timeout(ANSWER_IN) {
+            if e.name == "prepare" {
+                caller.call<join.Prepare, join.Answer>("prepare", join.Prepare(e.id, e.work))
+            } else {
+                caller.call<join.Finish, join.Answer>("finish", join.Finish(e.id, e.name))
+            }
+        }
+        e.reply.send(match answer {
+            null    -> SILENT
+            Ok(a)   -> saidBy(a)
+            Err(no) -> Said(no.reason, reached = false)
+        })
+    }
+
+    // Whether errands like `e` may share a call. A prepare that waits for a
+    // row would hold back the answers beside it, and with them the commit
+    // that frees the row.
+    fun sharesCalls(p: Participant, e: Errand): Bool {
+        let all = optionsOf(p) ?? return false
+        return all.contains(join.BATCH) and (e.name != "prepare" or all.contains(join.NEVER_WAITS))
+    }
+
+    fun together(caller: Caller, all: List<Errand>) {
+        let prepares = all.filter({ it.name == "prepare" })
+        let finishes = all.filter({ it.name != "prepare" })
+        let got: Result<join.BatchReply, Refused>? = timeout(ANSWER_IN) {
+            caller.call<join.Batch, join.BatchReply>("batch", join.Batch(prepares.map({ join.Prepare(it.id, it.work) }), finishes.map({ join.Finish(it.id, it.name) })))
+        }
+        let problem = match got {
+            null    -> SILENT
+            Ok(b)   -> {
+                if b.prepares.count == prepares.count and b.finishes.count == finishes.count {
+                    for (i, e) in prepares.indexed() {
+                        e.reply.send(saidBy(b.prepares[i]))
+                    }
+                    for (i, e) in finishes.indexed() {
+                        e.reply.send(saidBy(b.finishes[i]))
+                    }
+                    return
+                }
+                Said("its answer to several calls has not one for each", reached = false)
+            }
+            Err(no) -> Said(no.reason, reached = false)
+        }
+        for e in all {
+            e.reply.send(problem)
         }
     }
 
@@ -229,23 +422,24 @@ shared class Desk(store: shared () -> any Store, leftAfter: Duration, warn: shar
         return Ok(out)
     }
 
-    // Whether a prepare at `p` never waits for another transaction. Asked
-    // beside the first commits, for which it may.
-    fun neverWaits(p: Participant): Bool {
-        let (known, ask) = lines.isQuick(p)
-        if not ask {
-            return known
-        }
-        scope.spawn {
-            let r = timeout(ANSWER_IN) {
-                use caller = Caller(p.url, p.secret)
-                caller.call<join.Hello, join.HelloReply>("hello", join.Hello("", [join.VERSION]))
+    // What `p` said of itself, null while that is not known: it is asked
+    // beside the first calls.
+    fun optionsOf(p: Participant): List<String>? {
+        let (known, ask) = lines.optionsOf(p)
+        if ask {
+            scope.spawn {
+                let r = timeout(ANSWER_IN) {
+                    use caller = Caller(p.url, p.secret)
+                    caller.call<join.Hello, join.HelloReply>("hello", join.Hello("", [join.VERSION]))
+                }
+                lines.said(p, r?.ok()?.options)
             }
-            let hello = r?.ok()
-            lines.said(p, if hello == null { null } else { hello.options.contains(join.NEVER_WAITS) })
         }
-        return false
+        return known
     }
+
+    // Whether a prepare at `p` never waits for another transaction.
+    fun neverWaits(p: Participant): Bool = optionsOf(p)?.contains(join.NEVER_WAITS) ?? false
 
     // Ask everybody `record` waits for to prepare: one after the other, in
     // the order of their names. A transaction that waits for rows of another
@@ -255,7 +449,7 @@ shared class Desk(store: shared () -> any Store, leftAfter: Duration, warn: shar
         let parts = record.parts.filter({ not it.later }).sortedBy({ it.participant })
         let known = named(parts.map({ it.participant }))?
         var inOrder = List<(Participant, JoinPart)>()
-        var asked = List<(String, Channel<String?>)>()
+        var asked = List<(String, Channel<Said>)>()
         for part in parts {
             let p = known[part.participant] ?? return Err(refused("participant \"${part.participant}\" was dropped"))
             if parts.count > 1 and neverWaits(p) {
@@ -266,14 +460,14 @@ shared class Desk(store: shared () -> any Store, leftAfter: Duration, warn: shar
         }
         var problem: String? = null
         for (p, part) in inOrder {
-            let no = send(p, "prepare", record.id, workOf(part)).receive() ?? "the server is stopping"
+            let no = (send(p, "prepare", record.id, workOf(part)).receive() ?? STOPPING).problem
             if no != null {
                 problem = "${p.name}: $no"
                 break
             }
         }
         for (name, reply) in asked {
-            let no = reply.receive() ?? "the server is stopping"
+            let no = (reply.receive() ?? STOPPING).problem
             if no != null {
                 problem = problem ?? "$name: $no"
             }
@@ -295,75 +489,168 @@ shared class Desk(store: shared () -> any Store, leftAfter: Duration, warn: shar
         }
         let done = Channel<Bool>(capacity = 1)
         scope.spawn {
-            _ = finish(record.id, parts, commit)
-            done.send(true)
+            _ = finish(record.id, parts, commit, shown = done)
         }
         if commit {
             _ = timeout(SHOWN_IN) { done.receive() }
         }
     }
 
-    // Tell `parts` of the transaction `id`, and keep what they answer.
-    fun finish(id: String, parts: List<JoinPart>, commit: Bool, tries: Int = 0): Result<Unit, DbError> {
-        let known = named(parts.map({ it.participant }))?
-        var asked = List<(String, Channel<String?>)>()
+    // Tell `parts` of the transaction `id`, and keep what they answer;
+    // whether all did. `shown` is told as soon as nothing is wrong.
+    fun finish(id: String, parts: List<JoinPart>, commit: Bool, tries: Int = 0, shown: Channel<Bool>? = null): Bool {
+        let known = named(parts.map({ it.participant })).ok() ?? return false
+        var asked = List<(String, Channel<Said>)>()
         for part in parts {
             let p = known[part.participant] ?? continue
             asked.add((p.name, send(p, if commit { "commit" } else { "abort" }, id)))
         }
-        var answers = List<(String, String?)>()
+        var got = List<(String, String?)>()
+        var reached = true
         for (name, reply) in asked {
-            answers.add((name, reply.receive() ?? "the server is stopping"))
+            let said = reply.receive() ?? STOPPING
+            got.add((name, said.problem))
+            reached = reached and said.reached
+        }
+        let good = got.all({ it.1 == null })
+        if good {
+            shown?.send(true)
         }
         if commit {
-            return keepAnswers(store(), id, answers)
+            keep(id, got)
+        } else {
+            let silent = parts.filter({ part -> got.any({ it.0 == part.participant and it.1 != null and not (it.1 ?? "").startsWith(DIFFERENT) }) })
+            if not silent.isEmpty {
+                undone.add(id, silent, tries + 1)
+            }
         }
-        let silent = parts.filter({ part -> answers.any({ it.0 == part.participant and it.1 != null and not (it.1 ?? "").startsWith(DIFFERENT) }) })
-        if not silent.isEmpty {
-            undone.add(id, silent, tries + 1)
+        if not good {
+            shown?.send(true)
         }
-        return Ok(Unit)
+        return reached
+    }
+
+    // Write down what was answered, with what others were. In a cluster
+    // each transaction's record may be elsewhere, and is written alone.
+    fun keep(id: String, got: List<(String, String?)>) {
+        if store().oneDatabase() == null {
+            _ = keepAnswers(store(), [(id, got)])
+            return
+        }
+        if not answers.add(id, got) {
+            return
+        }
+        while true {
+            let all = answers.next() ?? return
+            _ = keepAnswers(store(), all)
+        }
     }
 
     // What nobody waits for: work to deliver later, commits that were not
     // confirmed, and parts left prepared.
     internal fun tend() {
-        var listed = 0
         var cleaned = __monotonicNanos()
-        var tries = Map<String, (Int, Int)>()
         var warned = Set<String>()
+        var waits = false
         while ended.load() == 0 {
-            _ = timeout(if tries.isEmpty { 2s } else { 200ms }) { bell.receive() }
-            for (id, parts, tries) in undone.take() {
-                scope.spawn { _ = finish(id, parts, false, tries) }
-            }
-            let now = __monotonicNanos()
-            match looked(store(), { kv -> waitingJoined(kv) }) {
-                Ok(all) -> {
-                    warned = warnOf(all, warned)
-                    var left = Map<String, (Int, Int)>()
-                    for r in all {
-                        let (n, at) = tries[r.id] ?? (0, now + (if r.parts.any({ it.later and not it.done }) { 0 } else { 2000000000 }))
-                        if at > now {
-                            left[r.id] = (n, at)
-                            continue
-                        }
-                        deliver(r)
-                        left[r.id] = (n + 1, __monotonicNanos() + min(30000000000, 500000000 * (1 << min(n, 6))))
-                    }
-                    tries = left
+            _ = timeout(if waits { 200ms } else { 1s }) { bell.receive() }
+            // Whatever is wrong with one answer must not end this.
+            match catchFailure({ turn(warned) }) {
+                Ok((some, said)) -> {
+                    waits = some
+                    warned = said
                 }
-                Err(_)  -> {}
+                Err(e) -> warn("WARNING: transactions with other products are not looked after for a moment: ${e.message}")
             }
-            if now - listed > leftAfter.nanos / 6 {
-                _ = sweep()
-                listed = __monotonicNanos()
-            }
-            if now - cleaned > CLEANED_EVERY.nanos {
+            if __monotonicNanos() - cleaned > CLEANED_EVERY.nanos {
                 _ = cleanJoined(store())
-                cleaned = now
+                cleaned = __monotonicNanos()
             }
         }
+    }
+
+    // One look at what waits; whether something does, and what was warned
+    // of. What is to be done runs beside it, one task a participant, so
+    // that one which is down holds up no other.
+    fun turn(warned: Set<String>): (Bool, Set<String>) {
+        for (id, parts, tries) in undone.take() {
+            scope.spawn { _ = finish(id, parts, false, tries) }
+        }
+        let (known, all) = looked(store(), { kv -> Ok((participants(kv)?, waitingJoined(kv)?)) }).ok() ?? return (true, warned)
+        let now = __monotonicNanos()
+        left.only(all.map({ it.id }).toSet(), now)
+        for p in known {
+            if left.mayList(p.name, now) and left.start("list ${p.name}") {
+                scope.spawn {
+                    let soon = catchFailure({ sweep(p) }).ok() ?? false
+                    left.list(p.name, __monotonicNanos() + (if soon { LISTED_SOON } else { LISTED_EVERY }).nanos)
+                    left.end("list ${p.name}")
+                }
+            }
+            if not left.isDue(p.name, now) {
+                continue
+            }
+            var mine = List<(String, JoinPart)>()
+            for r in all {
+                for part in r.parts {
+                    if part.participant != p.name or part.done or not left.mayAsk("${r.id} ${p.name}", now) {
+                        continue
+                    }
+                    // One just committed is being told already.
+                    if part.later or left.since(r.id, now) >= 1000000000 {
+                        mine.add((r.id, part))
+                    }
+                }
+            }
+            if not mine.isEmpty and left.start(p.name) {
+                let parts = mine
+                scope.spawn {
+                    let did = catchFailure({ deliver(p, parts) }).ok() ?? false
+                    left.answered(p.name, did, __monotonicNanos())
+                    left.end(p.name)
+                }
+            }
+        }
+        return (not all.isEmpty, warnOf(all, warned))
+    }
+
+    // Have `p` do its `parts`, some at a time; false once none of those
+    // got an answer.
+    fun deliver(p: Participant, parts: List<(String, JoinPart)>): Bool {
+        var at = 0
+        while at < parts.count and ended.load() == 0 {
+            let some = parts.drop(at).take(FINISHES)
+            let done = some.map({ (id, part) -> async { deliverOne(p, id, part) } }).map({ await it })
+            if not done.any({ it }) {
+                return false
+            }
+            at += some.count
+        }
+        return true
+    }
+
+    // Whether `p` answered.
+    fun deliverOne(p: Participant, id: String, part: JoinPart): Bool {
+        if part.later and not part.ready {
+            let said = send(p, "prepare", id, workOf(part)).receive() ?? STOPPING
+            if said.problem != null {
+                keep(id, [(p.name, said.problem)])
+                if said.reached {
+                    left.refuse("$id ${p.name}", __monotonicNanos())
+                }
+                return said.reached
+            }
+            // Not told before this is written: see `JoinPart.ready`.
+            if keepReady(store(), id, [p.name]).ok() == null {
+                return true
+            }
+        }
+        let said = send(p, "commit", id).receive() ?? STOPPING
+        keep(id, [(p.name, said.problem)])
+        if said.problem != null and said.reached {
+            left.refuse("$id ${p.name}", __monotonicNanos())
+        }
+        return said.reached
     }
 
     // Say once of each part that ended another way, or that waits for long,
@@ -387,62 +674,47 @@ shared class Desk(store: shared () -> any Store, leftAfter: Duration, warn: shar
         return now
     }
 
-    fun deliver(record: JoinRecord) {
-        let left = record.parts.filter({ not it.done })
-        let known = named(left.map({ it.participant })).ok() ?? return
-        var ready = List<JoinPart>()
-        var no = List<(String, String?)>()
-        for part in left {
-            let p = known[part.participant] ?? continue
-            if part.later and not part.ready {
-                let why = send(p, "prepare", record.id, workOf(part)).receive() ?? "the server is stopping"
-                if why != null {
-                    no.add((part.participant, why))
-                    continue
-                }
-            }
-            ready.add(part)
+    // Ask `p` what it has prepared, and decide what was left; whether some
+    // of it is still to be decided.
+    fun sweep(p: Participant): Bool {
+        let mine = looked(store(), { kv -> joinName(kv) }).ok() ?? return true
+        let got = timeout(ANSWER_IN) {
+            use caller = Caller(p.url, p.secret)
+            caller.call<join.Listing, join.ListReply>("list", join.Listing(mine))
         }
-        if not no.isEmpty {
-            _ = keepAnswers(store(), record.id, no)
-        }
-        if not ready.isEmpty and keepReady(store(), record.id, ready.map({ it.participant })).ok() != null {
-            _ = finish(record.id, ready, true)
-        }
-    }
-
-    // Ask every participant what it has prepared, and decide what was left.
-    fun sweep(): Result<Unit, DbError> {
-        let (mine, all) = looked(store(), { kv ->
-            let all = participants(kv)?
-            Ok((if all.isEmpty { "" } else { joinName(kv)? }, all))
-        })?
-        for p in all {
+        let list = got?.ok() ?? return true
+        var open = false
+        for w in list.transactions {
             if ended.load() != 0 {
                 break
             }
-            let got = timeout(ANSWER_IN) {
-                use caller = Caller(p.url, p.secret)
-                caller.call<join.Listing, join.ListReply>("list", join.Listing(mine))
+            if not w.transaction.startsWith("dovy-$mine-") {
+                continue
             }
-            let reply = got ?? continue
-            let list = reply.ok() ?? continue
-            for w in list.transactions {
-                if w.seconds * 1000000000 < leftAfter.nanos or not w.transaction.startsWith("dovy-$mine-") {
+            // What it says may be any number.
+            if w.seconds < leftAfter.nanos / 1000000000 {
+                open = true
+                continue
+            }
+            let commit = match decideJoined(store(), w.transaction, p.name).ok() {
+                Outcome.Committed -> {
+                    if keepReady(store(), w.transaction, [p.name]).ok() == null {
+                        open = true
+                        continue
+                    }
+                    true
+                }
+                Outcome.Aborted   -> false
+                else              -> {
+                    open = true
                     continue
                 }
-                let commit = match decideJoined(store(), w.transaction, p.name)? {
-                    Outcome.Committed -> {
-                        keepReady(store(), w.transaction, [p.name])?
-                        true
-                    }
-                    Outcome.Aborted   -> false
-                    Outcome.Undecided -> continue
-                }
-                _ = finish(w.transaction, [JoinPart(p.name)], commit)?
+            }
+            if not finish(w.transaction, [JoinPart(p.name)], commit) {
+                return true
             }
         }
-        return Ok(Unit)
+        return open
     }
 
     internal fun outcome(request: http.Request): Response {

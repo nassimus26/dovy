@@ -96,6 +96,7 @@ You don't need this to use topics.
 ## Limits
 
 - `commit` needs Dovy-Stream nodes. Kafka's own brokers cannot hold a message back, so with them only `later` works; the error says so.
+- With `commit` and sign-in on the nodes, the user of `--stream-user` needs the right `ClusterAction` on their cluster, beside `Write` on the topics.
 - With `commit`, create the topic in an earlier transaction than the first message.
 - A topic can get more partitions, never fewer.
 - One commit waits for the nodes about as long as one write to them takes. Transactions committed at the same time share that wait.
