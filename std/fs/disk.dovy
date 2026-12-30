@@ -619,11 +619,25 @@ lazy let simulatedDisk: ContextKey<SimDisk> = ContextKey<SimDisk>()
 internal fun fsCall(op: Int, a: String, b: String): FsReply {
     let disk = simulatedDisk.get()
     if disk != null {
-        if disk.faults.latency.nanos > 0 {
-            sleep(disk.faults.latency)
-        }
-        return disk.apply(op, a, b)
+        return simulated(disk, op, a, b)
     }
     let text = __fs(op, a, b)
     return FsReply(text, __fsStatus())
+}
+
+// `fsCall` that writes `bytes`: the system reads them where they are.
+internal fun fsWrite(op: Int, a: String, bytes: Bytes): FsReply {
+    let disk = simulatedDisk.get()
+    if disk != null {
+        return simulated(disk, op, a, textOf(bytes))
+    }
+    let text = __fsLent(op, a, bytes.toList(), 0, bytes.count)
+    return FsReply(text, __fsStatus())
+}
+
+fun simulated(disk: SimDisk, op: Int, a: String, b: String): FsReply {
+    if disk.faults.latency.nanos > 0 {
+        sleep(disk.faults.latency)
+    }
+    return disk.apply(op, a, b)
 }

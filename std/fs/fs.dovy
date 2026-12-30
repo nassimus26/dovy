@@ -99,8 +99,9 @@ fun failure(status: Int, path: String): IoError {
     return IoError(kind, path, status % 10000)
 }
 
-fun done(op: Int, path: String, other: String = ""): Result<Unit, IoError> {
-    let r = fsCall(op, path, other)
+fun done(op: Int, path: String, other: String = ""): Result<Unit, IoError> = written(fsCall(op, path, other), path)
+
+fun written(r: FsReply, path: String): Result<Unit, IoError> {
     if r.status != 0 {
         return Err(failure(r.status, path))
     }
@@ -171,6 +172,14 @@ pub class File(internal var fd: Int, pub path: String, internal staging: String,
         }
         let a = if extra == "" { "$fd" } else { "$fd $extra" }
         return answer(op, a, b, path)
+    }
+
+    // Writes `bytes` with `op`, `at` being what follows the file's number.
+    fun put(op: Int, bytes: Bytes, at: String = ""): Result<Unit, IoError> {
+        if fd < 0 {
+            return Err(IoError(IoErrorKind.Closed, path))
+        }
+        return written(fsWrite(op, "$fd$at", bytes), path)
     }
 
     // Up to about `max` bytes of text from the cursor on, never cut inside a
@@ -318,7 +327,7 @@ pub class File(internal var fd: Int, pub path: String, internal staging: String,
     @Live
     pub fun writeBytes(bytes: Bytes): Result<Unit, IoError> {
         let flags = binary(0, bytes.count)?
-        call(WRITE_FD + flags, __string(bytes.toList()))?
+        put(WRITE_FD + flags, bytes)?
         return Ok(Unit)
     }
 
@@ -326,7 +335,7 @@ pub class File(internal var fd: Int, pub path: String, internal staging: String,
     @Live
     pub fun writeBytesAt(offset: Int, bytes: Bytes): Result<Unit, IoError> {
         let flags = binary(offset, bytes.count)?
-        call(WRITE_AT + flags, __string(bytes.toList()), "$offset")?
+        put(WRITE_AT + flags, bytes, " $offset")?
         return Ok(Unit)
     }
 
@@ -482,7 +491,8 @@ pub fun readBytes(path: String): Result<Bytes, IoError> {
 }
 
 // Replace the file's contents with `bytes`, creating it if needed.
-pub fun writeBytes(path: String, bytes: Bytes): Result<Unit, IoError> = done(WRITE, path, __string(bytes.toList()))
+pub fun writeBytes(path: String, bytes: Bytes): Result<Unit, IoError> =
+    written(fsWrite(WRITE, path, bytes), path)
 
 // The file's lines, without their line endings.
 pub fun readLines(path: String): Result<List<String>, IoError> {

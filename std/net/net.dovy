@@ -115,8 +115,10 @@ fun failure(status: Int, address: String): NetError {
 }
 
 // Run `op` and give back its result, or the failure named after `address`.
-fun answer(op: Int, a: String, b: String, address: String): Result<String, NetError> {
-    let text = __fs(op, a, b)
+fun answer(op: Int, a: String, b: String, address: String): Result<String, NetError> = answered(__fs(op, a, b), address)
+
+// `text`, what an operation just gave, or its failure named after `address`.
+fun answered(text: String, address: String): Result<String, NetError> {
     let status = __fsStatus()
     if status != 0 {
         return Err(failure(status, address))
@@ -296,7 +298,15 @@ pub shared class TcpStream(internal handle: Int, pub address: String) : Closeabl
     // Send all of `data`.
     @Live
     pub fun write(data: Bytes): Result<Unit, NetError> {
-        call(WRITE, "", __string(data.toList()))?
+        answered(__fsLent(WRITE, "$handle", data.toList(), 0, data.count), address)?
+        return Ok(Unit)
+    }
+
+    /// Sends the bytes of `data` from `from` to `until`, without the copy
+    /// that a slice of them would be.
+    @Live
+    pub fun writeRange(data: Bytes, from: Int, until: Int): Result<Unit, NetError> {
+        answered(__fsLent(WRITE, "$handle", data.toList(), from, until), address)?
         return Ok(Unit)
     }
 
@@ -499,7 +509,7 @@ pub shared class UdpSocket(internal handle: Int, pub address: String) : Closeabl
     pub fun sendTo(data: Bytes, host: String, port: Int): Result<Unit, NetError> {
         outgoing(host, port)?
         let to = targets(host, port)?
-        answer(SEND_TO, "$handle ${to[0]}", __string(data.toList()), shown(host, port))?
+        answered(__fsLent(SEND_TO, "$handle ${to[0]}", data.toList(), 0, data.count), shown(host, port))?
         return Ok(Unit)
     }
 

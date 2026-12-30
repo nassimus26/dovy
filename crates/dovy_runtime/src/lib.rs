@@ -1537,6 +1537,16 @@ fn new_str(len: usize, fill: impl FnOnce(&mut [u8])) -> Str {
     }
 }
 
+/// A string's block with room for `room` bytes, none written yet: they start
+/// 16 bytes into it.
+pub(crate) fn string_block(room: usize) -> *mut u8 {
+    let block = dovy_rt_alloc(16 + room, 8);
+    // SAFETY: a fresh block of that size. A string's count changes
+    // atomically, as in `new_str`.
+    unsafe { block.cast::<Header>().write(Header { count: 1 | ATOMIC, info: core::ptr::null() }) };
+    block
+}
+
 /// `a + b` on strings.
 ///
 /// # Safety
