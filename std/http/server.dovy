@@ -515,8 +515,9 @@ internal fun readRequest(wire: Wire): Result<Request?, HttpError> {
 
 // The first line and headers of a request, with its body still to come.
 // `isPlain`: it is of HTTP/1.1, has no body, and says nothing of its
-// connection but that it is kept.
-internal value Head(internal request: Request, internal isPlain: Bool, internal bytes: Int = 0)
+// connection but that it is kept. An object, handed on as one reference: a
+// `Request` copied is a count for each of its parts.
+internal class Head(internal var request: Request, internal isPlain: Bool, internal bytes: Int = 0)
 
 internal fun readHead(wire: Wire): Result<Head?, HttpError> {
     // Most requests are what one read gives, whole and alone.
@@ -660,8 +661,11 @@ internal fun parsedHead(text: String): Head? {
     }
     let path = text.__slice(a + 1, if q >= 0 { q } else { b })
     let query = if q >= 0 { text.__slice(q + 1, b) } else { "" }
-    let request = Request(methodOf(text, a), if escaped { percentDecode(path) } else { path }, query, Headers(entries), Bytes.empty(), Map(), if minor == 0x31 { "HTTP/1.1" } else { "HTTP/1.0" })
-    return Head(request, plain and hosts <= 1, at)
+    return Head(
+        Request(methodOf(text, a), if escaped { percentDecode(path) } else { path }, query, Headers(entries), Bytes.empty(), Map(), if minor == 0x31 { "HTTP/1.1" } else { "HTTP/1.0" }),
+        plain and hosts <= 1,
+        at,
+    )
 }
 
 // Where the line after the line ending at `at` starts, or -1 when there is
@@ -1091,7 +1095,7 @@ pub value Router(
     // told what failed.
     pub fun handle(request: Request): Response {
         let a = Answering(self)
-        return a.answer(request) { a.run() }
+        return a.answer(Head(request, false)) { a.run() }
     }
 
     // What the middleware and the routes answer.
@@ -1176,26 +1180,26 @@ pub value Router(
 // `Router.handle` says.
 internal class Answering(router: Router) {
     // The one being answered, and its answer.
-    var asked: Request? = null
+    var asked: Head? = null
     var given: Response? = null
 
     // The answer to `request`; `body` calls `run`.
-    internal fun answer(request: Request, body: () -> Unit): Response {
-        asked = request
+    internal fun answer(head: Head, body: () -> Unit): Response {
+        asked = head
         let failure = __caughtRequest(body)
         asked = null
         let response = given
         given = null
         if failure != null {
-            reportFailure(request, failure)
+            reportFailure(head.request, failure)
             return Response.text("internal server error", 500)
         }
         return response ?? Response.text("internal server error", 500)
     }
 
     internal fun run() {
-        let request = asked ?? return
-        given = router.answered(request)
+        let head = asked ?? return
+        given = router.answered(head.request)
     }
 }
 
@@ -1449,7 +1453,7 @@ pub shared class Listening(internal listener: TcpListener, internal workers: Int
         listener.close()
         // The busy ones end after their answer.
         for watch in idle {
-            if not watch.busy() {
+            if not watch.ends() {
                 watch.conn.close()
             }
         }
@@ -1471,6 +1475,9 @@ internal shared class Watch(internal conn: TcpStream, patience: Int, server: Ope
     var stuck = 0
     var shut = 0
     var isBusy = false
+    // The server is closing. Said to each connection, so that they need not
+    // ask what they all share after each answer.
+    var isLast = false
 
     // The client has its time from now.
     internal fun awaiting() {
@@ -1524,7 +1531,12 @@ internal shared class Watch(internal conn: TcpStream, patience: Int, server: Ope
         return true
     }
 
-    internal fun busy(): Bool = isBusy
+    // The server is closing: the connection ends after the request it is
+    // answering, if it is, as the result says.
+    internal fun ends(): Bool {
+        isLast = true
+        return isBusy
+    }
 
     // A request arrived.
     internal fun answering() {
@@ -1535,13 +1547,11 @@ internal shared class Watch(internal conn: TcpStream, patience: Int, server: Ope
     // The request is answered; false when the server is closing, so the
     // connection ends rather than wait for another.
     internal fun answered(): Bool {
-        rested()
-        return not server.isClosing()
-    }
-
-    fun rested() {
         isBusy = false
-        awaiting()
+        if patience > 0 {
+            due = __monotonicNanos() + patience
+        }
+        return not isLast
     }
 
     internal fun sizeOf(route: String): Int? = server.sizeOf(route)
@@ -1661,13 +1671,15 @@ internal fun serveConnection(tcp: TcpStream, router: Router, limit: Int, secure:
                 break
             }
         } ?? break
-        let head = if conn.isSecure { read.request.copy(clientCertificate = conn.client()) } else { read.request }
+        if conn.isSecure {
+            read.request = read.request.copy(clientCertificate = conn.client())
+        }
         // Without a body, on a connection that goes on, for routes that give
         // whole answers: as most are.
         if read.isPlain and isSimple {
             watch?.answering()
-            let response = answering.answer(head, body)
-            match conn.respond(response, true, head.method == "HEAD") {
+            let response = answering.answer(read, body)
+            match conn.respond(response, true, read.request.method == "HEAD") {
                 Ok(_) -> {}
                 Err(_) -> {
                     break
@@ -1678,6 +1690,7 @@ internal fun serveConnection(tcp: TcpStream, router: Router, limit: Int, secure:
             }
             continue
         }
+        let head = read.request
         // A streamed route reads the body itself, as it arrives.
         let streamed = if head.version == "HTTP/2.0" or router.socketFor(head) != null or router.eventsFor(head) != null { null } else { router.streamFor(head) }
         if streamed != null {
@@ -1792,7 +1805,7 @@ internal fun serveConnection(tcp: TcpStream, router: Router, limit: Int, secure:
             }
             break
         }
-        let response = answering.answer(request, body)
+        let response = answering.answer(Head(request, false), body)
         match conn.respond(response, keepAlive, request.method == "HEAD") {
             Ok(_) -> {}
             Err(_) -> {

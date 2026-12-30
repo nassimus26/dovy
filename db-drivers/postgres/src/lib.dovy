@@ -1778,12 +1778,12 @@ fun shares(text: String): Bool {
     while until < text.byteCount and (text.__byte(until) | 32) >= 97 and (text.__byte(until) | 32) <= 122 {
         until += 1
     }
-    for word in SHARED {
-        if word.byteCount == until - from and spells(text, from, word) {
-            return true
-        }
+    return match until - from {
+        6 -> spells(text, from, "select") or spells(text, from, "insert") or spells(text, from, "update") or spells(text, from, "delete") or spells(text, from, "values")
+        5 -> spells(text, from, "merge") or spells(text, from, "table")
+        4 -> spells(text, from, "with")
+        _ -> false
     }
-    return false
 }
 
 // Whether the letters of `text` from the byte `from` on are those of
@@ -1811,8 +1811,6 @@ fun allShare(statements: List<sql.Statement>): Bool {
     }
     return statements.count > 0
 }
-
-const SHARED: List<String> = ["select", "insert", "update", "delete", "with", "values", "merge", "table"]
 
 // The wait for a connection.
 class Queueing(slots: Slots, own: Int, shared: Int) : Closeable {

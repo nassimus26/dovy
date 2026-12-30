@@ -7967,11 +7967,10 @@ pub shared class ComponentScope() : Closeable {
     /// for this lock.
     @ParksLocked
     pub fun close() {
-        let last = takeClosers()
-        if last.isEmpty {
+        if closers.isEmpty {
             return
         }
-        for c in last.reversed() {
+        for c in takeClosers().reversed() {
             c()
         }
     }
