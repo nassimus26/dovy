@@ -1,0 +1,243 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `insert into t values (...)` in a transaction of its own: the values of its
+// rows are made and checked first, serial numbers among them, then their
+// unique keys are looked up and the rows, their keys and their index entries
+// are written and committed in one step of the engine. A table with foreign
+// keys, encrypted columns or an extension's index goes the ordinary way, and
+// so does a key that another transaction holds.
+
+import dovydb.*
+
+// What an insert into a table needs to know of it, kept until the catalog
+// changes.
+internal class Inserting(
+    // The catalog's commit it was made from, and for whom.
+    internal let at: Int,
+    internal let role: String,
+    // Null when an insert into this table is left to the ordinary way.
+    internal let table: Table?,
+    internal let checked: Checked?,
+    internal let indexes: List<IndexDef>,
+    // Whether the role may read the table, as `returning` does.
+    internal let readable: Bool,
+)
+
+// The most rows of one step: the engine serves nobody else meanwhile.
+const STEP_ROWS: Int = 1000
+
+// A row to write: its values, its keys and their constraints' names.
+internal value NewRow(
+    internal values: List<Datum>,
+    internal places: List<Place>,
+    internal names: List<String>,
+)
+
+extend Session {
+    // The answer of an `insert` done in one step, null when it is left to
+    // the ordinary way.
+    internal fun insertAtOnce(
+        name: String,
+        columns: List<String>,
+        rows: List<List<Expr>>,
+        returning: List<SelectItem>,
+        params: List<Datum>,
+    ): Result<ResultSet, SqlError>? {
+        if txn != null or isolation != Isolation.ReadCommitted or not pending.isEmpty or rows.count > STEP_ROWS or parameters.containsKey("dovy.changed_by") or db.oneDatabase() == null {
+            return null
+        }
+        let t = begun(Isolation.ReadCommitted)
+        // A failure in a check or a default rolls it back.
+        single = t
+        let r = self.insertStepped(t, name, columns, rows, returning, params)
+        single = null
+        // The step committed by itself: only the locks are left to end.
+        t.txnRollback()
+        return r
+    }
+
+    fun insertStepped(
+        t: any StoreTxn,
+        name: String,
+        columns: List<String>,
+        rows: List<List<Expr>>,
+        returning: List<SelectItem>,
+        params: List<Datum>,
+    ): Result<ResultSet, SqlError>? {
+        let before = t.kvCatalog() ?? return null
+        let kept = inserting[name]
+        // An error is left to the ordinary way, which gives it.
+        let k = if kept != null and kept.at == before.at and kept.role == roleNow { kept } else { self.insertingOf(t, name, before.at).ok() ?? return null }
+        if kept?.at != k.at or kept?.role != k.role {
+            inserting[name] = k
+        }
+        let table = k.table ?? return null
+        let checked = k.checked
+        if not returning.isEmpty and not (k.readable and returning.all({ shows(it, table, name) })) {
+            return null
+        }
+        var positions = List<Int>()
+        for i in 0..<(if columns.isEmpty { table.columns.count } else { columns.count }) {
+            let at = if columns.isEmpty { i } else { columnAt(table.columns, columns[i]) }
+            if at < 0 or positions.contains(at) or checked != null and (checked.always.contains(at) or checked.generated.any({ it.0 == at })) {
+                return null
+            }
+            positions.add(at)
+        }
+        var exprs = List<List<Expr>>()
+        for given in rows {
+            let row = if given.all({ isValue(it) }) { given } else { given.map({ if isValue(it) { it } else { reckon(it, params) } }) }
+            // Another expression may ask for rights, or for other tables.
+            if row.count != positions.count or not row.all({ isValue(it) }) {
+                return null
+            }
+            exprs.add(row)
+        }
+        match t.txnLockTable(name, TableLock.RowExclusive, LockWait.Block, null) {
+            Ok(_)  -> {}
+            Err(e) -> return Err(sqlErr(e))
+        }
+        // The lock may have waited for a change of the table.
+        if t.kvCatalog()?.at != k.at {
+            return null
+        }
+        return match self.insertRows(t, name, table, k, exprs, positions, returning, params) {
+            Ok(done) -> if done == null { null } else { Ok(done) }
+            Err(e)   -> Err(e)
+        }
+    }
+
+    fun insertRows(
+        t: any StoreTxn,
+        name: String,
+        table: Table,
+        k: Inserting,
+        exprs: List<List<Expr>>,
+        positions: List<Int>,
+        returning: List<SelectItem>,
+        params: List<Datum>,
+    ): Result<ResultSet?, SqlError> {
+        let checked = k.checked
+        let scope = scopeOf(table, name)
+        let binder = self.binderOver([], [], params)
+        self.ahead = Map()
+        self.rowsLeft = 0
+        var made = List<List<Datum>>()
+        for (i, row) in exprs.indexed() {
+            self.rowsLeft = exprs.count - i
+            made.add(self.proposed(t, row, table, checked, positions, binder, params)?)
+        }
+        self.rowsLeft = 0
+        self.ahead = Map()
+        made = generateAll(checked, table, scope, made)?
+        var asked = List<NewRow>()
+        var held = List<Bytes>()
+        for (i, values) in made.indexed() {
+            var places = List<Place>()
+            var names = List<String>()
+            if checked != null {
+                let valid = validateRow(t, name, table, checked, values)
+                if valid.ok() == null and i > 0 {
+                    // A row before it may be refused first.
+                    return Ok(null)
+                }
+                valid?
+                for (key, cols) in checked.keys {
+                    let place = checked.entryOf(key, pick(values, cols)) ?? continue
+                    places.add(place)
+                    held.add(place.lock)
+                    names.add(key.name)
+                }
+            }
+            asked.add(NewRow(values, places, names))
+        }
+        // Held until the rows are visible, which is after the step: whoever
+        // locks a key then looks it up must find them.
+        if not held.isEmpty and not t.txnHoldKeys(held) {
+            return Ok(null)
+        }
+        // Made before the rows are written: an error here must leave none.
+        let shown = returned(t, table, name, returning, made, params, "INSERT 0 ${made.count}")?
+        let all = asked
+        let indexes = k.indexes
+        // The constraint that another row's key breaks.
+        let clash = Found<String?>(null)
+        let done = t.txnStep(
+            { kv ->
+                clash.set(null)
+                insertAt(kv, table, all, indexes, clash)
+            },
+            waitsForDisk,
+        )
+        let broken = clash.get()
+        if broken != null {
+            return Err(
+                SqlError("duplicate key value violates unique constraint \"$broken\"", "23505"),
+            )
+        }
+        return Ok(if lift(done)? { shown } else { null })
+    }
+
+    fun insertingOf(t: any StoreTxn, name: String, at: Int): Result<Inserting, SqlError> {
+        let no = Inserting(at, roleNow, null, null, [], false)
+        if t.kvNode() != 0 {
+            return Ok(no)
+        }
+        // Not kept: names that no table has would fill the memory.
+        let entry = lift(catalog.find(t, name))? ?? return Err(SqlError("no table $name", "42P01"))
+        if entry.model != "table" {
+            return Ok(no)
+        }
+        writable(t, name)?
+        let table = tableNamed(t, name)?
+        let checked = checkedFor(t, name, table)?
+        if table.storage != Storage.Rows or table.columns.any({ it.sealing != Sealing.Plain }) or checked != null and (not checked.blind.isEmpty or not checked.fks.isEmpty) {
+            return Ok(no)
+        }
+        let (indexes, others) = self.allIndexes(t, name, true)?
+        if not others.isEmpty or indexes.any({ it.blind != null }) or not mayKeep(t, name, INSERT) {
+            return Ok(no)
+        }
+        return Ok(Inserting(at, roleNow, table, checked, indexes, mayKeep(t, name, SELECT)))
+    }
+}
+
+// Whether `item` shows columns of the row and nothing else.
+fun shows(item: SelectItem, table: Table, name: String): Bool {
+    let star = item.star
+    if star != null {
+        return star == "" or star == name
+    }
+    return columnOf(item.expr ?? return false, table, name) != null
+}
+
+// Write the rows, whose keys are locked, or none when one of their unique keys is taken: `clash`
+// then names its constraint.
+fun insertAt(
+    kv: any Kv,
+    table: Table,
+    rows: List<NewRow>,
+    indexes: List<IndexDef>,
+    clash: Found<String?>,
+): Result<Unit, DbError> {
+    for row in rows {
+        for (i, p) in row.places.indexed() {
+            if kv.kvGet(p.key)? != null {
+                clash.set(row.names[i])
+                return Err(DbError(DbErrorKind.Schema, "duplicate key", "23505"))
+            }
+        }
+        let w = table.writer(kv, row.values)?
+        let id = table.insertWith(w, row.values, held = true)?
+        for p in row.places {
+            if not p.isRow {
+                w.kvPutNew(p.key, beKey(id))?
+            }
+        }
+        for ix in indexes {
+            w.kvPutNew(ix.entry(row.values[ix.column], id), Bytes.empty())?
+        }
+    }
+    return Ok(Unit)
+}

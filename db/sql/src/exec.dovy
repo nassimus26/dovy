@@ -952,6 +952,8 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
     internal var metaCache = Map<String, Checked>()
     // What an update by key knows of each table (change.dovy).
     internal var changing = Map<String, Changing>()
+    // The same for an insert (insertion.dovy).
+    internal var inserting = Map<String, Inserting>()
     // `set constraints` in the open transaction: 0 as declared, 1 all
     // deferred, 2 all immediate; then by name.
     internal var deferAll = 0
@@ -1329,9 +1331,15 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                     }
                 }
             }
-            Statement.Insert(_, _, _, _, _) -> {
+            Statement.Insert(name, columns, rows, conflict, returning) -> {
                 if ready != null {
                     let done = self.writeByKey(ready, statement, params)
+                    if done != null {
+                        return done
+                    }
+                }
+                if conflict == null {
+                    let done = self.insertAtOnce(name, columns, rows, returning, params)
                     if done != null {
                         return done
                     }
@@ -2379,7 +2387,10 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
             values.add(Datum.Null)
         }
         for i in 0..<exprs.count {
-            let v = evalPacked(bind(t, binder.expression(exprs[i])?, params)?, [], empty, params)?
+            let v = match exprs[i] {
+                Expr.Lit(given) -> given
+                else            -> evalPacked(bind(t, binder.expression(exprs[i])?, params)?, [], empty, params)?
+            }
             values[positions[i]] = stored(checked, tbl.columns[positions[i]], v)?
         }
         if checked == null {
