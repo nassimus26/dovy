@@ -23,10 +23,10 @@ class PartBuild(pub dir: String, pub direct: Bool, pub index: Int, pub key: Stri
 // The objects of the parts whose IR `irs` holds, optimized for `cpu`
 // (null for the target's baseline). A part whose IR, place and flags are
 // those of an earlier build takes its object from `cache`.
-pub fun buildParts(program: Program, irs: List<String>, triple: String, moduleName: String, cpu: String?, cache: ObjectCache = ObjectCache("")): Result<List<Bytes>, String> {
+pub fun buildParts(program: Program, irs: List<String>, parts: List<List<Bool>>, triple: String, moduleName: String, cpu: String?, cache: ObjectCache = ObjectCache("")): Result<List<Bytes>, String> {
     let clang = findClang()?
     var builds: List<PartBuild> = []
-    let result = buildPartsIn(program, irs, triple, moduleName, cpu, clang, &builds, cache)
+    let result = buildPartsIn(program, irs, parts, triple, moduleName, cpu, clang, &builds, cache)
     if os.env("DOVY_KEEP_LLVM") == null {
         for b in builds {
             for name in fs.list(b.dir).ok() ?? [] {
@@ -38,7 +38,7 @@ pub fun buildParts(program: Program, irs: List<String>, triple: String, moduleNa
     return result
 }
 
-fun buildPartsIn(program: Program, irs: List<String>, triple: String, moduleName: String, cpu: String?, clang: String, builds: inout List<PartBuild>, cache: ObjectCache): Result<List<Bytes>, String> {
+fun buildPartsIn(program: Program, irs: List<String>, parts: List<List<Bool>>, triple: String, moduleName: String, cpu: String?, clang: String, builds: inout List<PartBuild>, cache: ObjectCache): Result<List<Bytes>, String> {
     let clean = cleaned(moduleName, true)
     let cpuFlags = cpuFlag(cpu, triple)
     let coff = triple.__find("windows", 0) >= 0
@@ -108,7 +108,7 @@ fun buildPartsIn(program: Program, irs: List<String>, triple: String, moduleName
         k = b.index
         let firstObject = readObject(readBytes(fs.join(b.dir, "first.o"))?)?
         let info = readDebugInfo(program, firstObject)?
-        let table = traceTable(program, info, darwin, coff, tableSymbol(k), if k == 0 then tables else null, builtAs(BUILT_LLVM, true))
+        let table = traceTable(program, info, darwin, coff, tableSymbol(k), if k == 0 then tables else null, parts[k], builtAs(BUILT_LLVM, true))
         let obj = fs.join(b.dir, "module.o")
         // The table in an object of its own, joined to the code's: the
         // code is compiled once, not again with the table.

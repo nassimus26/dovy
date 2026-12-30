@@ -439,6 +439,7 @@ internal fun wholeParams(params: List<String>): (String, String) {
 
 // The type of a handle of the host: a value with the handle's number,
 // whose functions call the API's own.
+@Cold
 fun handleSource(cfg: HostConfig, type: String): String {
     let sb = StringBuilder()
     sb.append("pub value $type(pub $HANDLE_FIELD: Int) {\n    pub fun show(): String = \"$type\"\n")
@@ -457,6 +458,7 @@ fun handleSource(cfg: HostConfig, type: String): String {
 }
 
 // The host's API as Dovy source, for the worker to check scripts against.
+@Cold
 internal fun apiSource(cfg: HostConfig, parts: Crossings): String {
     let sb = StringBuilder()
     for (_, t) in cfg.types {
@@ -582,6 +584,7 @@ internal fun valueOfJson(v: JsonValue, type: String, cfg: HostConfig): ScriptVal
     return valueOfJsonRef(v, plain, cfg)
 }
 
+@Cold
 internal fun valueOfJsonRef(v: JsonValue, t: TypeRef, cfg: HostConfig): ScriptValue {
     if t.nullable {
         if v is Null {
@@ -734,6 +737,7 @@ internal fun generic(v: JsonValue): ScriptValue = match v {
 
 // The diagnostics the worker printed, as `Diagnostic`s: one per error,
 // with its line and its message (and the compiler's help, when it has one).
+@Cold
 internal fun fullDiagnostics(name: String, text: String): List<Diagnostic> {
     var out: List<Diagnostic> = []
     var message = ""
@@ -780,6 +784,7 @@ internal value Checked(
 )
 
 // Loads a script into the worker.
+@Cold
 internal fun fullCompile(
     host: ScriptHost,
     cfg: HostConfig,
@@ -794,6 +799,7 @@ internal fun fullCompile(
 // Has the worker check a script.
 // With `built`, for a file: the answer is the same for the same script,
 // and holds nothing of this process.
+@Cold
 internal fun fullCheck(host: ScriptHost, cfg: HostConfig, name: String, source: String, built: Bool = false, component: Bool = false): Result<Checked, ScriptError> {
     let why = untypedApi(cfg)
     if why != null {
@@ -850,6 +856,7 @@ internal fun fullCheck(host: ScriptHost, cfg: HostConfig, name: String, source: 
 }
 
 // The script of the worker's answer `c`.
+@Cold
 internal fun scriptOf(host: ScriptHost, cfg: HostConfig, name: String, hash: String, c: Checked, component: ComponentScript? = null): Script {
     let reply = c.reply
     var version = 0
@@ -1100,6 +1107,7 @@ internal fun outcome(
 
 // A failure as the interpreter printed it (`failure: TEXT`, then a line
 // `  at FUNCTION  SCRIPT:LINE` per frame) as a `ScriptFailure`.
+@Cold
 internal fun failureOf(kind: FailureKind, printed: String, parts: List<SourcePart> = [], name: String = ""): ScriptFailure {
     var text: List<String> = []
     var trace: List<TraceLine> = []
@@ -1147,6 +1155,7 @@ internal fun talk(fs: FullScript, request: String, run: RunState, given: List<St
 
 // Runs a host function the script called: its result as JSON, or why it
 // failed.
+@Cold
 internal fun hostReply(fs: FullScript, call: JsonValue, run: RunState): Result<String, String> {
     let items = match call {
         Array(xs) -> xs

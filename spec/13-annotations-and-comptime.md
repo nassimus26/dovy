@@ -46,7 +46,7 @@ fun getCustomer(id: Int): Customer? = repo.find(id)
 | `@Inline`, `@NoInline` | Functions | Guide inlining |
 | `@PluginInterface(version = n)`, `@Plugin` | Traits; classes and values | Declare a plugin interface and implement it in a plugin library; [chapter 23](23-targets-and-execution.md#plugins) |
 | `@FastMath` | Functions | Allow floating-point reassociation inside the function; [chapter 25](25-semantics.md#259-floating-point) |
-| `@Cold` | Functions | Mark as rarely called |
+| `@Cold` | Functions | Mark as rarely called: a release build does not inline it, and compiles it for size, with every function that only such functions reach |
 | `@MultiVersion` | Functions | Compile for several instruction sets and choose at startup; [chapter 23](23-targets-and-execution.md) |
 | `@MustUse` | Functions, types | Make an ignored result an error |
 | `@When(...)` | Declarations, imports | Conditional compilation; [chapter 12](12-modules-and-packages.md) |

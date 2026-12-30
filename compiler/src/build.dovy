@@ -903,7 +903,7 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
             index += 1
         }
         times.mark("LLVM IR")
-        let objects = buildParts(program, irs, triple, unit.name, cpu, cache)?
+        let objects = buildParts(program, irs, parts, triple, unit.name, cpu, cache)?
         times.mark("objects")
         var paths: List<String> = []
         index = 0

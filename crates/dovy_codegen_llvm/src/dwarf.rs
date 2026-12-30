@@ -13,6 +13,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use dovy_codegen::Error;
+use dovy_codegen::table::{Inlined, Row};
 use dovy_mir::Program;
 use object::{Object, ObjectSection, ObjectSymbol};
 
@@ -20,22 +21,9 @@ use object::{Object, ObjectSection, ObjectSymbol};
 pub(crate) struct Code {
     pub symbol: String,
     pub size: u64,
-    /// Offset in the function, file (an index into `Program::files`),
-    /// line, and inlined frame (1 for the first of [`Info::inlined`], 0
-    /// for none).
-    pub rows: Vec<(u32, u32, u32, u32)>,
-}
-
-/// A function LLVM inlined, at one place.
-pub(crate) struct Inlined {
-    /// The MIR function it is, if known.
-    pub function: Option<usize>,
-    /// Where its caller called it.
-    pub file: u32,
-    pub line: u32,
-    /// Its caller's inlined frame (1-based), or 0 for the function the code
-    /// is part of.
-    pub parent: u32,
+    /// The files are indexes into `Program::files`, and the inlined frames
+    /// are those of [`Info::inlined`].
+    pub rows: Vec<Row>,
 }
 
 pub(crate) struct Info {
@@ -297,7 +285,7 @@ pub(crate) fn read(program: &Program, bytes: &[u8]) -> Result<Info, Error> {
         points.push(start);
         points.sort_unstable();
         points.dedup();
-        let mut rows: Vec<(u32, u32, u32, u32)> = Vec::new();
+        let mut rows: Vec<Row> = Vec::new();
         for a in points {
             let i = lines.partition_point(|l| l.0 <= a);
             let Some(&(at, file, line)) = i.checked_sub(1).map(|i| &lines[i]) else { continue };
@@ -306,9 +294,8 @@ pub(crate) fn read(program: &Program, bytes: &[u8]) -> Result<Info, Error> {
             }
             let frame =
                 ranges.iter().filter(|r| r.begin <= a && a < r.end).max_by_key(|r| r.depth).map_or(0, |r| r.frame);
-            let row = ((a - start) as u32, file, line, frame);
-            if rows.last().is_none_or(|l| (l.1, l.2, l.3) != (row.1, row.2, row.3)) {
-                rows.push(row);
+            if rows.last().is_none_or(|l| (l.file, l.line, l.inlined) != (file, line, frame)) {
+                rows.push(Row { offset: (a - start) as u32, file, line, inlined: frame });
             }
         }
         codes.push(Code { symbol: name.to_string(), size, rows });

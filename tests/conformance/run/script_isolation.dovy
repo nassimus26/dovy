@@ -1,0 +1,49 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Isolation (chapter 31.5): with `ScriptHost(inProcess = false)` no script
+// runs in the host's process. The worker runs them all, those the compact
+// engine would take included, and what can only run here is refused.
+
+import script.{ScriptHost, ScriptApi, ScriptValue, Engine, Limits}
+
+fun main() {
+    let source = "fun discount(total: Int): Int = if total > 100 then total / 10 else 0\n"
+    let api = ScriptApi("shop").function("name", [], result = "String") { _ -> Ok(ScriptValue.text("Tea & Co")) }
+
+    print("-- in the program's process")
+    let near = ScriptHost(api = api)
+    let here = near.compile("rules.dovy", source).ok() ?? fail("loads")
+    print("${here.engine} ${here.call("discount", [ScriptValue.int(250)])}")
+
+    print("-- in the worker")
+    let apart = ScriptHost(api = api, limits = Limits(time = 5s), inProcess = false)
+    let there = apart.compile("rules.dovy", source).ok() ?? fail("loads")
+    print("${there.engine} ${there.runsInProcess("discount")} ${there.call("discount", [ScriptValue.int(250)])}")
+    print(apart.eval("base * 2 + 1", ["base": ScriptValue.int(20)]))
+    let greeting = apart.compile("greeting.dovy", "import shop\n\nfun hello(): String = \"Welcome to \" + shop.name()\n").ok() ?? fail("loads")
+    print(greeting.call("hello", []))
+    match apart.compile("typo.dovy", "fun f(): Int = \"text\"\n") {
+        Ok(_)  -> print("loaded?!")
+        Err(e) -> print(e.message)
+    }
+
+    print("-- a kept script does not come back into the process")
+    let same = near.copy(inProcess = false).compile("rules.dovy", source).ok() ?? fail("loads")
+    print("${same.engine} ${same.runsInProcess("discount")}")
+
+    print("-- what runs only here")
+    let built = near.build("rules.dovy", source).ok() ?? fail("builds")
+    let refused = [
+        apart.compile("built.dovys", built),
+        apart.copy(engine = Engine.Compact).compile("rules.dovy", source),
+        apart.compile("sum.dovy", "return a + b", inputs = ["a", "b"]),
+        apart.compiled("rules.wasm", Bytes.of([0, 97, 115, 109])),
+    ]
+    for r in refused {
+        match r {
+            Ok(_)  -> print("loaded?!")
+            Err(e) -> print(e.message)
+        }
+    }
+}

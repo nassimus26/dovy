@@ -606,6 +606,9 @@ print(answer?.asString() ?? "")</code></pre></div>
 </details></li>
 <li><strong>Data tables are code too.</strong> The Unicode tables, the time-zone database and the certificate store are linked per table, only when a function that reads them is reachable; <code>--tz host</code> and <code>--certs host</code> read them from the system instead.</li>
 <li><strong>Generic code is specialized only for the types used</strong>, and whole-program optimization removes every function nothing calls, across packages, before code generation (<a href="27-performance.html#273-the-release-backend">27.3</a>).</li>
+<li><strong>What rarely runs is kept small.</strong> A function marked <code>@Cold</code> (<a href="13-annotations-and-comptime.html#132-built-in-annotations">13.2</a>), and every function that only such functions call or name, is compiled for size: reference counting and memory are calls there, not code written at each place.<details class="more"><summary>Read more</summary>
+<p>One mark at the entrance of a parser or of a report covers all that is behind it, and the rest of the program is as fast as before.</p>
+</details></li>
 <li><strong>Reflection costs nothing unless a type asks for it.</strong> Compile-time reflection is expanded by the compiler (<a href="13-annotations-and-comptime.html#135-reflection">13.5</a>), so it keeps no type tables.<details class="more"><summary>Read more</summary>
 <p>Runtime reflection keeps a <code>TypeInfo</code> only for the types marked <code>@Derive(Reflect)</code>, and only the annotations declared <code>@Runtime</code>; a program with no such type carries no reflection table at all, and <code>--size-report</code> lists the tables of one that has them.</p>
 </details></li>
@@ -620,7 +623,7 @@ print(answer?.asString() ?? "")</code></pre></div>
 <li>For each runtime component it says which Dovy function first calls into it.</li>
 <li>A release build over <code>size-budget</code> fails and names the report.</li>
 <li>The compiler leaves out the runtime components the program cannot reach: preemption polls when no fiber starts, and the cycle collector when no reached type can form a cycle.</li>
-<li>Hello world is 464 KB on disk on Linux x86-64 in a release build, under the 500 KB target. About 155 KB of it answer <code>dovy monitor</code> and <code>dovy profile</code>, which every program can.</li>
+<li>Hello world is 485 KB on disk on Linux x86-64 in a release build, under the 500 KB target. About 155 KB of it answer <code>dovy monitor</code> and <code>dovy profile</code>, which every program can.</li>
 </ul>
 </details>
 <h2 id="238-embedded-and-freestanding-programs">23.8 Embedded and freestanding programs</h2>

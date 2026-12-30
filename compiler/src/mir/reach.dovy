@@ -56,7 +56,26 @@ fun reachOperand(program: Program, reach: Reach, o: Operand, found: inout List<I
     }
 }
 
-pub fun reach(program: Program): Reach {
+// Which functions a program rarely runs: those marked `@Cold`, and those
+// that nothing but them calls or names. A release compiles them for size.
+pub fun rarely(program: Program): List<Bool> {
+    if not program.functions.any({ f -> f.inline == Inline.Cold }) {
+        return program.functions.map({ _ -> false })
+    }
+    let often = walk(program, false).parent
+    var f = -1
+    return program.functions.map({ func ->
+        f += 1
+        func.inline == Inline.Cold or not often.containsKey(f)
+    })
+}
+
+pub fun reach(program: Program): Reach = walk(program, true)
+
+// What is reached, through every function or, without `cold`, through
+// those not marked `@Cold`: they are reached, and what only they name is
+// not.
+fun walk(program: Program, cold: Bool): Reach {
     let out = Reach()
     var queue: List<Int> = []
     let entry = program.entry
@@ -74,6 +93,9 @@ pub fun reach(program: Program): Reach {
     while head < queue.count {
         let f = queue[head]
         head += 1
+        if not cold and program.functions[f].inline == Inline.Cold {
+            continue
+        }
         var found: List<Int> = []
         for block in program.functions[f].blocks {
             for s in block.stmts {

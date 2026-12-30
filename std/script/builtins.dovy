@@ -78,6 +78,7 @@ internal const PACKAGE_MEMBERS: Map<String, Map<String, Int>> = [
     "fs": ["readText": 1, "writeText": 2, "appendText": 2, "exists": 1, "list": 1, "remove": 1],
 ]
 
+@Cold
 internal fun callBuiltin(
     it: Interp,
     name: String,
@@ -164,6 +165,7 @@ internal fun callBuiltin(
 
 // ---- Properties: members read without parentheses ----
 
+@Cold
 internal fun property(it: Interp, v: ScriptValue, name: String, line: Int): Result<ScriptValue, Halt> {
     match v {
         Str(s)               -> match name {
@@ -278,6 +280,7 @@ internal fun strList(it: Interp, items: List<String>): Result<ScriptValue, Halt>
     return Ok(ScriptValue.list(out))
 }
 
+@Cold
 internal fun callMethod(it: Interp, v: ScriptValue, name: String, args: List<ScriptValue>, line: Int): Result<ScriptValue, Halt> {
     if name == "show" and args.isEmpty {
         return charged(it, it.text(v)?)
@@ -764,6 +767,7 @@ fun truth(it: Interp, v: ScriptValue, what: String): Result<Bool, Halt> {
 }
 
 // The methods that change a list, on its own box.
+@Cold
 internal fun mutateList(it: Interp, l: ScriptList, name: String, args: List<ScriptValue>, line: Int): Result<ScriptValue, Halt> {
     if name != "add" and name != "set" and name != "removeLast" {
         // What moves or reads the elements.
@@ -886,6 +890,7 @@ internal fun packageMember(it: Interp, pkg: String, name: String, line: Int): Re
     return Err(it.bug("`$pkg.$name` is a function: call it with parentheses"))
 }
 
+@Cold
 internal fun callPackage(it: Interp, pkg: String, name: String, args: List<ScriptValue>, argNames: List<String>, line: Int): Result<ScriptValue, Halt> {
     let api = it.cfg.apis[pkg]
     if api != null {
@@ -903,6 +908,7 @@ internal fun callPackage(it: Interp, pkg: String, name: String, args: List<Scrip
 }
 
 // Calls the function `name` of a handle, whose object the host has.
+@Cold
 internal fun callHandle(it: Interp, v: ScriptValue, name: String, args: List<ScriptValue>, line: Int): Result<ScriptValue, Halt> {
     let t = v.typeName
     for (_, api) in it.cfg.apis {

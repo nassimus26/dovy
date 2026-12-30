@@ -1,0 +1,74 @@
+// `@Cold` functions, and those that only they call, are compiled for size
+// in a release build: they count, take memory and fail as any other code,
+// and the trace of a failure names them all.
+
+class Node(pub name: String, pub next: Node?)
+
+class Closed(name: String) : Closeable {
+    pub fun close() {
+        print("closed $name")
+    }
+}
+
+trait Shape {
+    fun area(): Int
+}
+
+class Square(side: Int) : Shape {
+    pub fun area(): Int = side * side
+}
+
+fun chain(n: Int): Node? {
+    var head: Node? = null
+    for i in 0..<n {
+        head = Node("node $i", head)
+    }
+    return head
+}
+
+fun total(shapes: List<any Shape>): Int {
+    var sum = 0
+    for s in shapes {
+        sum += s.area()
+    }
+    return sum
+}
+
+fun texts(n: Int): List<String> {
+    var out: List<String> = []
+    for i in 0..<n {
+        out.add("text ${i * i}")
+    }
+    return out
+}
+
+@Cold
+fun report(n: Int): String {
+    let done = Closed("report")
+    let nodes = chain(n)
+    var names: List<String> = []
+    var at = nodes
+    while true {
+        let node = at ?? break
+        names.add(node.name)
+        at = node.next
+    }
+    let shapes: List<any Shape> = [Square(n), Square(2)]
+    return "${names.join(", ")}; ${total(shapes)}; ${texts(n).last ?? ""}"
+}
+
+fun third(xs: List<Int>, at: Int): Int = xs[at]
+
+fun second(xs: List<Int>, at: Int): Int {
+    let done = Closed("second")
+    return third(xs, at + 1) + 1
+}
+
+@Cold
+fun first(xs: List<Int>): Int = second(xs, xs.count)
+
+fun main() {
+    print(report(3))
+    print(report(5))
+    print(first([1, 2, 3]))
+}

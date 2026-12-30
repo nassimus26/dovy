@@ -158,6 +158,7 @@ pub value ScriptApi(
     // (31.7), Dovy that `dovy check` reads through a folder's
     // `script.toml`: its records and enums, and the API as a trait of the
     // name scripts import, one method per function.
+    @Cold
     pub fun declarations(): String {
         let sb = StringBuilder()
         sb.append("// The `$name` API, version $version, for scripts (chapter 31.7).\n")
@@ -216,6 +217,7 @@ pub value ScriptApi(
     // Writes `declarations()` to `<name>-v<version>.dovyi` in `dir`, with a
     // `script.toml` naming it and the packages of `allow` when the folder
     // has none: the path of the file written.
+    @Cold
     pub fun writeDovyi(dir: String, allow: Allow = Allow()): Result<String, String> {
         let file = "$name-v$version.dovyi"
         let path = fs.join(dir, file)
@@ -413,9 +415,10 @@ pub value ScriptHost(
     // A folder the full engine keeps checked scripts in between runs, so
     // a script loaded again by a later run skips the check; "" for none.
     pub diskCache: String = "",
-    // Whether the full engine runs calls in the host's process, and in the
-    // worker only those that need it (`runsInProcess`), instead of all of
-    // them in the worker.
+    // Whether scripts run in the host's process, and in the worker only the
+    // calls that need it (`runsInProcess`). `false` keeps every script out
+    // of the host's process (31.5): the full engine runs them all, in the
+    // worker, and what can only run here is refused.
     pub inProcess: Bool = true,
     // What makes the requests of scripts granted the network.
     pub fetcher: Fetcher? = null,
@@ -460,6 +463,7 @@ pub value ScriptHost(
     internal fun configFor(source: String): HostConfig = configAt { declaredApiVersion(source, it) }
 
     // The same with the versions `versionOf` gives by the APIs' names.
+    @Cold
     internal fun configAt(versionOf: (String) -> Int?): HostConfig {
         let cfg = config()
         var all: Map<String, ScriptApi> = [:]
@@ -500,6 +504,7 @@ pub value ScriptHost(
     // ended: for a host that is given up while the program goes on. The
     // scripts of the full engine then fail when they are called, and no
     // other can be loaded; those of the compact engine still run.
+    @Cold
     pub fun close() {
         end.close()
         _ = token.receive()
@@ -508,6 +513,7 @@ pub value ScriptHost(
     }
 
     // Loads and checks the script at `path`.
+    @Cold
     pub fun load(path: String): Result<Script, ScriptError> {
         if path.endsWith(".wasm") {
             return match fs.readBytes(path) {
@@ -525,12 +531,16 @@ pub value ScriptHost(
     // Loads and checks a script from a string; `name` appears in its
     // diagnostics and traces. `inputs` are names the top level reads,
     // given to `run`.
+    @Cold
     pub fun compile(
         name: String,
         source: String,
         inputs: List<String> = [],
     ): Result<Script, ScriptError> {
         if source.startsWith(BUILT_MARK) {
+            if not inProcess {
+                return Err(onlyHere(name, "a built script"))
+            }
             return loadBuilt(self, name, source)
         }
         if not sources {
@@ -548,7 +558,13 @@ pub value ScriptHost(
             )
         }
         let cfg = configFor(source)
-        let key = sourceKey(source, inputs, cfg) + "\u{0}" + "${engine}"
+        if not inProcess and engine is Compact {
+            return Err(onlyHere(name, "a script of `Engine.Compact`"))
+        }
+        if not inProcess and not inputs.isEmpty {
+            return Err(onlyHere(name, "a script with inputs"))
+        }
+        let key = sourceKey(source, inputs, cfg) + "\u{0}" + "${engine} $inProcess"
         let hash = sourceHash(source)
         if cache {
             let kept = store.get(key)
@@ -556,7 +572,7 @@ pub value ScriptHost(
                 return Ok(kept.copy(name = name))
             }
         }
-        if engine is Full {
+        if engine is Full or not inProcess {
             let s = fullCompile(self, cfg, name, source, hash)?
             if cache and s.files.isEmpty {
                 store.put(key, s)
@@ -626,11 +642,16 @@ pub value ScriptHost(
     // `load` reads as it reads source, on this host or another with the
     // same API, with no compiler beside it. It holds no source: a call
     // that needs the script worker, such as one that starts tasks, fails.
+    @Cold
     pub fun build(name: String, source: String): Result<String, ScriptError> = buildScript(self, name, source)
 
     // A script that `dovy build --script FILE --target wasm32-wasi` built,
     // from its bytes: `load` of a file whose name ends with `.wasm`.
+    @Cold
     pub fun compiled(name: String, data: Bytes): Result<Script, ScriptError> {
+        if not inProcess {
+            return Err(onlyHere(name, "a WebAssembly component"))
+        }
         if not isComponent(data) {
             return Err(ScriptError(name, [Diagnostic(name, 0, "the file is not a WebAssembly component")]))
         }
@@ -639,6 +660,7 @@ pub value ScriptHost(
 
     // The program that `dovy build --script FILE --target wasm32-wasi`
     // compiles, with what the script was checked against, as JSON.
+    @Cold
     pub fun componentSource(name: String, source: String): Result<String, ScriptError> = componentScript(self, name, source)
 
     internal fun compactCompile(
@@ -685,6 +707,7 @@ pub value ScriptHost(
 
     // The problems of a script, without loading it: for an editor inside
     // the application.
+    @Cold
     pub fun check(source: String, name: String = "script", inputs: List<String> = []): List<Diagnostic> {
         let cfg = configFor(source)
         return match parseProgram(name, source, inputs) {
@@ -697,6 +720,7 @@ pub value ScriptHost(
     // editor: the members of the host's API after `crm.`, the names in
     // reach elsewhere. It reads the text as it is, so a script that does
     // not parse yet gets its completions too.
+    @Cold
     pub fun complete(source: String, offset: Int): List<Completion> = completionsAt(source, offset, configFor(source))
 
     // One expression, with named inputs: `host.eval("base * (1 + margin)",
@@ -708,7 +732,7 @@ pub value ScriptHost(
             names.add(k)
             values.add(v)
         }
-        if engine is Full {
+        if engine is Full or (engine is Auto and not inProcess) {
             return fullEval(expression, names, values, run)
         }
         let script = match compile("<eval>", "return ($expression)", names) {
@@ -741,6 +765,7 @@ pub value ScriptHost(
     pub fun stats(): ScriptStats = store.stats()
 
     // Watches a folder of scripts (31.6); see `ScriptFolder`.
+    @Cold
     pub fun watch(dir: String, inputs: List<String> = []): Result<ScriptFolder, ScriptError> {
         if not fs.isDirectory(dir) {
             return Err(ScriptError(dir, [Diagnostic(dir, 0, "`$dir` is not a folder")]))
@@ -821,6 +846,10 @@ fun sourceKey(source: String, inputs: List<String>, cfg: HostConfig): String {
 }
 
 // FNV-1a over the source, in hex: the version a trace or a log names.
+@Cold
+fun onlyHere(name: String, what: String): ScriptError =
+    ScriptError(name, [Diagnostic(name, 0, "$what runs in the program's own process, which `inProcess = false` forbids")])
+
 pub fun sourceHash(source: String): String {
     var h = -3750763034362895579
     for b in source.bytes() {

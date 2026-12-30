@@ -354,6 +354,7 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
     fun aggSize(t: MTy): Int = if isAgg(t) then m.program.sizeOf(t) else -1
 
     pub fun body(): Result<Unit, String> {
+        m.rare = index < m.rares.count and m.rares[index]
         let export = m.isExport(index)
         let copied = m.copies(func, index)
         let held = copied or m.holds(index)
@@ -413,16 +414,16 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
         let symbol = ownWay ?? symHex(func.symbol)
         let link = if ownWay == null then linkage else if m.quick then "hidden " else "internal "
         let attr = if ownWay != null then 6 else match func.inline {
-            Inline.Default | Inline.Lambda -> 0
+            Inline.Default | Inline.Lambda -> if m.rare then 8 else 0
             Inline.Always  -> 4
-            Inline.Never   -> 5
+            Inline.Never   -> if m.rare then 6 else 5
             Inline.Cold    -> 6
         }
         // An x86-64 processor reads instructions by aligned blocks, and the
         // same loop takes up to 13% more or less time by where it falls in
         // them. On a cache line of its own, a function keeps its speed when
         // others before it change.
-        let place = if attr != 6 and m.triple.startsWith("x86_64") then " align 64" else ""
+        let place = if attr != 6 and not m.rare and m.triple.startsWith("x86_64") then " align 64" else ""
         out.append("define $link$retText $symbol(${joined(params, ", ")}) #$attr$place !dbg !$sp {\n")
         start("entry")
         let program = m.program

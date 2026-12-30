@@ -8077,7 +8077,8 @@ pub annotation Gives on Function
 /// `{path}` stands for what the fact is given as `path`.
 pub annotation WhenMissing(help: String) on Fact
 
-/// Guide inlining; mark as rarely called.
+/// Guide inlining; mark as rarely called, and so compiled for size with
+/// what only such functions reach.
 pub annotation Inline on Function
 pub annotation NoInline on Function
 pub annotation Cold on Function

@@ -75,7 +75,25 @@ pub fn of_a_system(program: &Program) -> Vec<(Vec<FuncId>, String)> {
     out
 }
 
+/// Which functions a program rarely runs: those marked `@Cold`, and those
+/// that nothing but them calls or names. A release compiles them for size.
+pub fn rare(program: &Program) -> Vec<bool> {
+    let cold = |f: FuncId| program.functions[f.0 as usize].inline == crate::Inline::Cold;
+    if !program.functions.iter().any(|f| f.inline == crate::Inline::Cold) {
+        return vec![false; program.functions.len()];
+    }
+    let often = walk(program, &|f| !cold(f)).parent;
+    let ids = (0..program.functions.len()).map(|i| FuncId(i as u32));
+    ids.map(|f| cold(f) || !often.contains_key(&f)).collect()
+}
+
 pub fn reach(program: &Program) -> Reach {
+    walk(program, &|_| true)
+}
+
+/// What is reached through the functions that `through` lets pass: the
+/// others are reached, and what only they name is not.
+fn walk(program: &Program, through: &dyn Fn(FuncId) -> bool) -> Reach {
     let mut parent: HashMap<FuncId, Option<FuncId>> = HashMap::new();
     let mut runtime = HashMap::new();
     let mut foreigns = HashMap::new();
@@ -88,6 +106,9 @@ pub fn reach(program: &Program) -> Reach {
         }
     }
     while let Some(f) = queue.pop_front() {
+        if !through(f) {
+            continue;
+        }
         let mut found: Vec<FuncId> = Vec::new();
         let mut foreign = |id: crate::ForeignId| {
             foreigns.entry(program.foreigns[id.0 as usize].symbol.clone()).or_insert(f);
