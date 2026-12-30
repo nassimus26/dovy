@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // The first task starts in the middle of a loop that counts references to
 // texts and lists: counts made while the program had one thread go on being
 // right when several threads change them (chapter 10.4).

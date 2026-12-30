@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // Sorts of the kinds of elements that are moved in different ways: plain
 // values, single references and larger values that hold references (17.3).
 
