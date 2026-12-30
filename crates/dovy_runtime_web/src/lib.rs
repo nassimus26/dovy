@@ -789,6 +789,14 @@ pub extern "C" fn dovy_rt_append_text(at: W, s: W, from: i64, until: i64) {
     }
 }
 
+/// `dovy_rt_append_text` on the list whose block is `block`: the block that
+/// takes its place.
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_append_text_to(mut block: W, s: W, from: i64, until: i64) -> W {
+    dovy_rt_append_text(&raw mut block as usize as W, s, from, until);
+    block
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_sort_strs(block: W) {
     elements::<Str>(block).sort_unstable_by(|a, b| a.bytes().cmp(b.bytes()));
