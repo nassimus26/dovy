@@ -1057,6 +1057,10 @@ fun valuesOf(t: Txn, call: Call, quick: Bool): Answer {
             _ = ids.add(ends.last.0, ends.last.1)
             let (from, to) = (ids.ids[0], ids.ids[1])
             if from >= 0 and to - from + 1 == ends.count {
+                let along = t.rowsAlong(base, from, to)
+                if along != null {
+                    return Answer(value = reached, rows = along, number = 1)
+                }
                 let found = Values()
                 found.rows.reserve(ends.count)
                 let failed = t.scanEach(base.add(beKey(from)), after(base.add(beKey(to)))) { _, v ->
@@ -1137,7 +1141,8 @@ fun rowsOf(t: Txn, low: Bytes, high: Bytes, base: Bytes, point: Int, back: Bool,
     if failed != null {
         return Answer(error = failed)
     }
-    if named.isDense and named.ids.count >= 8 {
+    let near = if bare { t.rowsNear(base, named.ids) } else { null }
+    if named.isDense and named.ids.count >= 8 and not (near?.all({ it != null }) ?? false) {
         // Rows that lie together are read by one scan.
         let found = Rows(named)
         let failed = t.scanEach(base.add(beKey(named.least)), after(base.add(beKey(named.greatest)))) { k, v ->
@@ -1150,7 +1155,6 @@ fun rowsOf(t: Txn, low: Bytes, high: Bytes, base: Bytes, point: Int, back: Bool,
         return Answer(value = reached, rows = found.inOrder())
     }
     var rows = List<(Bytes, Bytes)>()
-    let near = if bare { t.rowsNear(base, named.ids) } else { null }
     for (i, id) in named.ids.indexed() {
         if near != null {
             let v = near[i]

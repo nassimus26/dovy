@@ -60,16 +60,18 @@ internal fun inOrder(keys: List<MemKey>): List<MemKey> {
     return all.map { keys[it.at] }
 }
 
-// Rows with ids that grow need no hash: at most so many tables.
-const MOST_RUNS: Int = 16
+// Keys that end in a number that grows need no hash: at most so many kinds.
+const MOST_RUNS: Int = 32
 
 // So far a new id may lie beyond the last one and still be in its run.
 const RUN_GAP: Int = 256
 
-// The places of the rows of one table, by their ids from `first` on; -1 for
-// an id that has none here.
+// The places of the rows of one table, or of the entries of a unique whole
+// number, by their ids from `first` on; -1 for an id that has none here.
 internal class RowRun(internal prefix: Bytes, internal first: Int) {
     internal var places = List<Int>()
+    // The prefix, and zeros to read past its end.
+    let padded: Bytes = prefix.add(beKey(0))
 
     // The place of the row `id`, or -1.
     internal fun placeOf(id: Int): Int {
@@ -94,20 +96,45 @@ internal class RowRun(internal prefix: Bytes, internal first: Int) {
             return false
         }
         var i = 0
-        while i < n {
-            if key[i] != prefix[i] {
+        while i + 8 <= n {
+            if key.readI64(i) != padded.readI64(i) {
                 return false
             }
-            i += 1
+            i += 8
         }
-        return true
+        return i == n or (key.readI64(i) ^ padded.readI64(i)) << (8 * (i + 8 - n)) == 0
     }
 }
 
 // Whether `key` is as those of the rows of a table: `R/`, a name, `/` and
-// eight bytes.
+// eight bytes; or as the entries of a unique whole number: `U/`, names, `/`,
+// the length and the kind of the value, and eight bytes.
 fun isOfRow(key: Bytes): Bool {
-    return key.count > 11 and Int(key[key.count - 9]) == 47 and Int(key[0]) == 82 and Int(key[1]) == 47
+    let n = key.count
+    if n < 12 or Int(key[1]) != 47 {
+        return false
+    }
+    if Int(key[0]) == 82 {
+        return Int(key[n - 9]) == 47
+    }
+    return n > 16 and Int(key[0]) == 85 and Int(key[n - 9]) == 2 and Int(key[n - 10]) == 9 and Int(key[n - 14]) == 47
+}
+
+// The number at the end of such a key.
+fun idOf(key: Bytes): Int {
+    let n = key.readI64(key.count - 8, bigEndian = true)
+    return if Int(key[0]) == 82 { n } else { n ^ (-9223372036854775807 - 1) }
+}
+
+// Whether `prefix` holds names alone, and no value of another column.
+fun isNamed(prefix: Bytes): Bool {
+    let names = if Int(prefix[0]) == 82 { prefix.count } else { prefix.count - 5 }
+    for i in 0..<names {
+        if Int(prefix[i]) == 0 {
+            return false
+        }
+    }
+    return true
 }
 
 internal class MemTable() {
@@ -166,7 +193,7 @@ internal class MemTable() {
         if isOfRow(key) {
             let r = runFor(key)
             if r != null {
-                let at = r.placeOf(key.readI64(key.count - 8, bigEndian = true))
+                let at = r.placeOf(idOf(key))
                 if at >= 0 {
                     return at
                 }
@@ -181,7 +208,7 @@ internal class MemTable() {
     fun place(key: Bytes, at: Int) {
         living += 1
         if isOfRow(key) {
-            let id = key.readI64(key.count - 8, bigEndian = true)
+            let id = idOf(key)
             let r = runFor(key)
             if r != null {
                 if r.reaches(id) {
@@ -189,10 +216,13 @@ internal class MemTable() {
                     return
                 }
             } else if runs.count < MOST_RUNS and id >= 0 and id < 1 << 62 {
-                let fresh = RowRun(key.slice(0, key.count - 8), id)
-                fresh.put(id, at)
-                runs.add(fresh)
-                return
+                let prefix = key.slice(0, key.count - 8)
+                if isNamed(prefix) {
+                    let fresh = RowRun(prefix, id)
+                    fresh.put(id, at)
+                    runs.add(fresh)
+                    return
+                }
             }
         }
         elsewhere[key] = at
@@ -207,7 +237,7 @@ internal class MemTable() {
         living -= 1
         let r = if isOfRow(key) { runFor(key) } else { null }
         if r != null {
-            let id = key.readI64(key.count - 8, bigEndian = true)
+            let id = idOf(key)
             if r.placeOf(id) >= 0 {
                 r.put(id, -1)
                 return had
@@ -340,6 +370,28 @@ internal class MemTable() {
             }
             let v = values[at]
             found.add(if v != null and (v.isEmpty or Int(v[0]) != 255) { v } else { null })
+        }
+        return found
+    }
+
+    // The newest versions of the rows `from..to` whose keys begin with
+    // `prefix`, without keys; null when one is not here, was written after
+    // `ts` or bears a stamp.
+    internal fun valuesAlong(prefix: Bytes, from: Int, to: Int, ts: Int): List<(Bytes, Bytes)>? {
+        let run = runOf(prefix) ?? return null
+        let none = Bytes.empty()
+        var found = List<(Bytes, Bytes)>()
+        found.reserve(to - from + 1)
+        for id in from..to {
+            let at = run.placeOf(id)
+            if at < 0 or stamps[at] > ts {
+                return null
+            }
+            let v = values[at] ?? return null
+            if not v.isEmpty and Int(v[0]) == 255 {
+                return null
+            }
+            found.add((none, v))
         }
         return found
     }

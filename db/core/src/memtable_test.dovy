@@ -34,6 +34,11 @@ fun someRow(rng: CrashRng, keys: Int): Bytes {
         2    -> 9223372036854775807 - rng.next(5)
         else -> 3000 + rng.next(keys)
     }
+    if rng.next(2) == 0 {
+        // As the entry of a unique whole number, alone or behind another.
+        let first = if rng.next(3) == 0 { beKey(9, 4).add(Bytes([u8(2)])).add(beKey(rng.next(60))) } else { Bytes.empty() }
+        return "U/c:t${rng.next(3)}/k/".bytes().add(first).add(beKey(9, 4)).add(Bytes([u8(2)])).add(beKey(id ^ (-9223372036854775807 - 1)))
+    }
     return "R/t${rng.next(3)}/".bytes().add(beKey(id))
 }
 
