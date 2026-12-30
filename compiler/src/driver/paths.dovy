@@ -278,10 +278,16 @@ internal fun comparePaths(a: String, b: String): Int {
     return pa.count - pb.count
 }
 
+// `path` without the `\\?\` of a verbatim path of Windows with a drive:
+// `\\?\C:\x` and `C:\x` are one place.
+fun unverbatim(path: String): String =
+    if WINDOWS and path.startsWith("\\\\?\\") and prefixLength(path) == 6 then path.__slice(4, path.byteCount) else path
+
 // `to` as a path from the directory `from`, with `/` between its parts
 // (`../utils`), worked out without reading the disk; as it is when the
 // two share no root (`relative_path` of crates/dovy_pkg/src/resolve.rs).
-internal fun relativePath(from: String, to: String): String {
+internal fun relativePath(start: String, end: String): String {
+    let (from, to) = (unverbatim(start), unverbatim(end))
     if isAbsolute(from) != isAbsolute(to) or headOf(from) != headOf(to) {
         return to
     }

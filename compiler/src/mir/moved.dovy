@@ -674,7 +674,7 @@ fun partAt(program: Program, f: Function, held: List<HeldRef>, named: Int, from:
         let whole = if dynamic { null } else { held.find { it.place.offset == p.offset + from.offset and it.table != null } }
         if whole != null {
             let table = whole.table?.offset
-            if held.any { it.place.offset == table } {
+            if held.any({ it.place.offset == table }) {
                 return null
             }
             gone.add(whole)

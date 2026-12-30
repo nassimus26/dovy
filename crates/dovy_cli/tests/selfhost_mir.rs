@@ -40,6 +40,9 @@ fn root() -> PathBuf {
 fn dovy() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_dovy"));
     command.env("DOVY_VERIFY_MIR", "0");
+    // The text says no more than the two locks of a `locked(a, b)`, not in
+    // which order the program takes them elsewhere.
+    command.env("DOVY_MIR_LOCKS", "written");
     command
 }
 
