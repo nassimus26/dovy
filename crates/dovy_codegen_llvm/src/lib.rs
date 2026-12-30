@@ -34,6 +34,7 @@ mod asm;
 mod dot;
 mod dwarf;
 mod explain;
+mod lent;
 mod profile;
 mod residue;
 mod wasm;
@@ -387,6 +388,8 @@ struct Module<'p> {
     /// Whether to copy small functions of other parts for the inliner
     /// (a release build split across cores).
     copy_small: bool,
+    /// The parameters read where the caller has them ([`lent::params`]).
+    lent: Vec<Vec<bool>>,
     /// The lambdas and functions the program makes values of, by the types
     /// of what they take, their captures first, and of what they give.
     values: HashMap<Signature, Vec<dovy_mir::FuncId>>,
@@ -641,6 +644,11 @@ impl<'p> Module<'p> {
             list_tags: ListTags::default(),
             part: options.part.as_ref().map(|p| (p.functions.clone(), p.index == 0)),
             copy_small: options.part.as_ref().is_some_and(|p| p.all_release),
+            // Another backend's functions copy what they are given.
+            lent: match &options.part {
+                Some(p) if !p.all_release => vec![Vec::new(); program.functions.len()],
+                _ => lent::params(program),
+            },
             values: function_values(program),
         };
         m.no_file = m.md("!DIFile(filename: \"<generated>\", directory: \"\")".into());
@@ -994,6 +1002,15 @@ impl<'p> Module<'p> {
             (None, dovy_codegen::Shared::TypeInfo) => format!("@.ti{i}"),
             (Some(_), _) => sym(&dovy_codegen::shared_symbol(kind, i)),
         }
+    }
+
+    /// The parameters that `func` reads where the caller has them.
+    fn in_place(&self, func: &Function, index: u32) -> Vec<dovy_mir::LocalId> {
+        let read = read_in_place(func);
+        if !read.is_empty() {
+            return read;
+        }
+        func.params.iter().zip(&self.lent[index as usize]).filter(|(_, lent)| **lent).map(|(p, _)| *p).collect()
     }
 
     /// Whether this object defines the shared data, and with what linkage.
@@ -1440,6 +1457,8 @@ struct FnGen<'m, 'p> {
     /// While a call that no function known here answers is written: what it
     /// is given in memory, and its result, are copies in slots of their own.
     apart: bool,
+    /// The locals nothing else changes ([`lent::own`]).
+    own: Vec<bool>,
     /// Those slots, and where they go in `out`: after the locals'.
     spare: Vec<String>,
     slots_end: usize,
@@ -1573,6 +1592,7 @@ impl<'m, 'p> FnGen<'m, 'p> {
             exits: Vec::new(),
             non_negative: non_negative(func),
             apart: false,
+            own: lent::own(func),
             spare: Vec::new(),
             slots_end: 0,
             form,
@@ -1804,7 +1824,7 @@ impl<'m, 'p> FnGen<'m, 'p> {
             self.out,
             "define {linkage}{ret_text} {}({}) #{} !dbg !{} {{",
             sym(&symbol),
-            params.join(", "),
+            self.param_text(&params).join(", "),
             match (func.inline, own_way.is_some()) {
                 (_, true) => 6,
                 _ if self.form == Form::Base => 5,
@@ -1818,7 +1838,7 @@ impl<'m, 'p> FnGen<'m, 'p> {
         );
         self.start("entry");
         // Every local in memory; LLVM promotes the scalars to registers.
-        let in_place = if self.c_plan.is_none() { read_in_place(func) } else { Vec::new() };
+        let in_place = if self.c_plan.is_none() { self.m.in_place(func, self.index) } else { Vec::new() };
         for (i, t) in func.locals.iter().enumerate() {
             if in_place.iter().any(|l| l.0 as usize == i) {
                 continue;
@@ -2448,6 +2468,18 @@ impl<'m, 'p> FnGen<'m, 'p> {
                 self.copy(&copy, &v.text, place.ty);
                 v.text = copy;
             }
+            // The function reads it where it is, so there it stays.
+            if !self.apart
+                && let Callee::Func(f) = callee
+                && let Operand::Addr(place) = args[i]
+                && self.m.lent[f.0 as usize].get(i) == Some(&true)
+                && !lent::still(p, &self.own, *f, dest, args, i)
+                && read_in_place(p.function(*f)).is_empty()
+            {
+                let copy = self.spare_slot(place.ty);
+                self.copy(&copy, &v.text, place.ty);
+                v.text = copy;
+            }
             let v = match params.as_ref().and_then(|ps| ps.get(i)) {
                 Some(t) => self.coerce(v, t),
                 None => v,
@@ -2472,6 +2504,22 @@ impl<'m, 'p> FnGen<'m, 'p> {
                 }
             }
         }
+    }
+
+    /// The parameters as the function is defined with them: what it reads
+    /// where the caller has it, nothing changes meanwhile.
+    fn param_text(&self, params: &[String]) -> Vec<String> {
+        let (func, mut out) = (self.func, params.to_vec());
+        if !read_in_place(func).is_empty() {
+            return out;
+        }
+        let first = usize::from(func.ret.is_some_and(MTy::is_agg));
+        for (i, _) in self.m.lent[self.index as usize].iter().enumerate().filter(|(_, l)| **l) {
+            let size = self.m.program.size_of(func.locals[func.params[i].0 as usize]).max(1);
+            out[first + i] =
+                params[first + i].replacen("ptr", &format!("ptr noalias readonly dereferenceable({size})"), 1);
+        }
+        out
     }
 
     /// A slot of its own for a value of type `t`.

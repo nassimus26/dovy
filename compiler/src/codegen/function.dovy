@@ -222,6 +222,8 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
     // While a call that no function known here answers is written: what it
     // is given in memory, and its result, are copies in slots of their own.
     var apart: Bool = false
+    // The locals nothing else changes.
+    var own: List<Bool> = ownLocals(func)
     // Those slots, and where they go in `out`: after the locals'.
     var spare: List<String> = []
     var slotsEnd: Int = 0
@@ -231,6 +233,40 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
     var lists: Set<Int> = Set()
     var ranges: Map<Int, (Int, Int)> = Map()
     var vcalls: Map<Int, Int> = Map()
+
+    // The parameters that the function reads where the caller has them.
+    fun inPlaceParams(): List<Int> {
+        let read = readInPlace(func)
+        if not read.isEmpty or index >= m.lent.count {
+            return read
+        }
+        var out: List<Int> = []
+        for (i, lent) in m.lent[index].indexed() {
+            if lent {
+                out.add(func.params[i])
+            }
+        }
+        return out
+    }
+
+    // The parameters as the function is defined with them: what it reads
+    // where the caller has it, nothing changes meanwhile.
+    fun paramText(params: List<String>): List<String> {
+        var out = params
+        if index >= m.lent.count or not readInPlace(func).isEmpty {
+            return out
+        }
+        let r = func.ret
+        let first = if r != null and isAgg(r) then 1 else 0
+        for (i, lent) in m.lent[index].indexed() {
+            if lent {
+                let size = max(m.program.sizeOf(func.locals[func.params[i]]), 1)
+                let name = params[first + i]
+                out[first + i] = "ptr noalias readonly dereferenceable($size)${name.__slice(3, name.byteCount)}"
+            }
+        }
+        return out
+    }
 
     pub fun prepare() {
         for x in func.fields {
@@ -459,10 +495,10 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
             Inline.Never                   -> 5
             Inline.Cold                    -> 6
         }
-        out.append("define $link$retText $symbol(${joined(params, ", ")}) #$attr !dbg !$sp {\n")
+        out.append("define $link$retText $symbol(${joined(paramText(params), ", ")}) #$attr !dbg !$sp {\n")
         start("entry")
         let program = m.program
-        let inPlace = if cPlan == null { readInPlace(func) } else { [] }
+        let inPlace = if cPlan == null { inPlaceParams() } else { [] }
         var i = 0
         while i < func.locals.count {
             if inPlace.contains(i) {
@@ -1142,6 +1178,27 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
                     else                -> {}
                 }
             }
+        }
+        match callee {
+            // The function reads it where it is, so there it stays.
+            Callee.Func(f) -> {
+                if not apart and f < m.lent.count and readInPlace(p.functions[f]).isEmpty {
+                    for (k, lent) in m.lent[f].indexed() {
+                        if not lent or k >= args.count or still(p, own, f, dest, args, k) {
+                            continue
+                        }
+                        match args[k] {
+                            Operand.Addr(place) -> {
+                                let slot = spareSlot(place.ty)
+                                copy(slot, vals[k].text, place.ty)
+                                vals[k] = V(slot, "ptr")
+                            }
+                            else                -> {}
+                        }
+                    }
+                }
+            }
+            else           -> {}
         }
         var i = 0
         while i < vals.count {

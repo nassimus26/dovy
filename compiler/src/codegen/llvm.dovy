@@ -173,6 +173,8 @@ internal class Module(pub program: Program, pub triple: String, pub dot: DotFeat
     pub var lengthTag: Int = 0
     pub var roomTag: Int = 0
     pub var numberTag: Int = 0
+    // The parameters read where the caller has them (`lentParams`).
+    pub var lent: List<List<Bool>> = []
     // The lambdas and functions the program makes values of, by the types
     // of what they take, their captures first, and of what they give.
     pub var values: Map<String, List<Int>> = [:]
@@ -819,6 +821,10 @@ pub fun emitPart(program: Program, triple: String, dot: DotFeatures, part: Split
     // Not in a part the build cache keeps, whose IR is of its own functions.
     if dataNames == null {
         m.values = functionValues(program)
+        // Another backend's functions copy what they are given.
+        if part == null or part.allRelease {
+            m.lent = lentParams(program)
+        }
     }
     m.start()
     m.globals()
