@@ -1050,20 +1050,25 @@ internal fun decodeColumn(type: ColumnType, b: Bytes, count: Int): List<Datum> {
     return out
 }
 
-// Compare two non-null values of one column type.
+// Compare two non-null values of one column type. Whole and other numbers
+// compare as numbers; values of two other kinds are ordered by their kind
+// and never equal, so that a comparison no one converted finds no row
+// instead of all of them.
 pub fun compareDatums(a: Datum, b: Datum): Int = match a {
     Datum.I(x) -> match b {
         Datum.I(y) -> if x < y { -1 } else if x > y { 1 } else { 0 }
-        else -> 0
+        Datum.F(y) -> compareFloats(f64(x), y)
+        else -> compareKinds(a, b)
     }
     Datum.F(x) -> match b {
-        Datum.F(y) -> if x < y { -1 } else if x > y { 1 } else { 0 }
-        else -> 0
+        Datum.F(y) -> compareFloats(x, y)
+        Datum.I(y) -> compareFloats(x, f64(y))
+        else -> compareKinds(a, b)
     }
     Datum.S(x) -> match b {
         Datum.S(y) -> compareBytes(x.bytes(), y.bytes())
         Datum.P(_) -> compareDatums(a, unpacked(b))
-        else -> 0
+        else -> compareKinds(a, b)
     }
     Datum.P(x) -> match b {
         Datum.P(y) -> if x == y { 0 } else { compareDatums(unpacked(a), unpacked(b)) }
@@ -1071,9 +1076,34 @@ pub fun compareDatums(a: Datum, b: Datum): Int = match a {
     }
     Datum.B(x) -> match b {
         Datum.B(y) -> (if x { 1 } else { 0 }) - (if y { 1 } else { 0 })
-        else -> 0
+        else -> compareKinds(a, b)
     }
     Datum.Null -> 0
+}
+
+// Not-a-number equals itself and comes after every other number, as in
+// PostgreSQL: it is neither below nor above one, and must not equal it.
+fun compareFloats(x: f64, y: f64): Int {
+    if x < y {
+        return -1
+    }
+    if x > y {
+        return 1
+    }
+    return (if x != x { 1 } else { 0 }) - (if y != y { 1 } else { 0 })
+}
+
+fun compareKinds(a: Datum, b: Datum): Int {
+    let x = kindRank(a)
+    let y = kindRank(b)
+    return if x < y { -1 } else if x > y { 1 } else { 0 }
+}
+
+fun kindRank(d: Datum): Int = match d {
+    Datum.Null -> 0
+    Datum.B(_) -> 1
+    Datum.I(_) | Datum.F(_) -> 2
+    Datum.S(_) | Datum.P(_) -> 3
 }
 
 internal fun inRange(v: Datum, r: Range): Bool {
@@ -2026,6 +2056,16 @@ internal value ChunkMeta(internal rows: Int, internal minRow: Int, internal maxR
         let high = if r.column < maxs.count { maxs[r.column] } else { missing }
         if low.isNull {
             return false
+        }
+        // Up to 0.5.5 a chunk whose first number was not-a-number kept that
+        // as its lowest and its highest, whatever its others were.
+        match low {
+            Datum.F(f) -> {
+                if f != f {
+                    return true
+                }
+            }
+            else -> {}
         }
         if not r.low.isNull and compareDatums(high, r.low) < 0 {
             return false
