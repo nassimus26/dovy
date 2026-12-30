@@ -5,6 +5,8 @@
 // `kafka-cluster.sh`, `kafka-transactions.sh` and the admin clients of
 // every Kafka client library ask a cluster about itself.
 
+import streamclient.*
+
 internal fun txnPhaseName(phase: Int): String = match phase {
     TXN_EMPTY -> "Empty"
     TXN_ONGOING -> "Ongoing"

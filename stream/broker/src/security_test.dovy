@@ -10,6 +10,7 @@ import fs
 import crypto
 import crypto.{Hash}
 import kafka.{Producer, Consumer, Admin, KafkaError}
+import streamclient.*
 
 fun secureServer(name: String, options: StreamOptions): StreamServer {
     let dir = ".dovy-build/stream-sec-$name-${__wallNanos()}"

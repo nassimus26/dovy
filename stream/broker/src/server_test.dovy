@@ -9,6 +9,7 @@
 import dovydb.{Database}
 import fs
 import kafka.{Producer, Consumer, Admin, Outgoing, Record, KafkaError}
+import streamclient.*
 
 fun Result<T, KafkaError>.mustOk<T>(): T = match self {
     Ok(v) -> v

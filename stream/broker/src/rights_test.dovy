@@ -6,6 +6,7 @@
 
 import dovydb.{Database, Change}
 import fs
+import streamclient.*
 
 const EVE: String = "User:eve"
 const ROOT: String = "User:root"

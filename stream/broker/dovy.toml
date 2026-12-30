@@ -10,6 +10,7 @@ license = "MIT OR Apache-2.0"
 
 [dependencies]
 dovydb = { path = "../../db/core" }
+streamclient = { path = "../../packages/stream-client" }
 
 # The Kafka client of `packages/kafka` (librdkafka), which the broker's
 # tests talk to it with.

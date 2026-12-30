@@ -9,7 +9,7 @@
 // With sign-in on the nodes, --user NAME:FILE names a user with the rights
 // to describe and to write the topics.
 
-import dovystream.{StreamNodes}
+import streamclient.{StreamNodes}
 import fs
 import http
 import join

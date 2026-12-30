@@ -109,6 +109,10 @@ name     = "sqlite"
 source   = "path+db-drivers/sqlite"
 
 [[package]]
+name     = "streamclient"
+source   = "path+packages/stream-client"
+
+[[package]]
 name     = "ui"
 source   = "path+ui/core"
 

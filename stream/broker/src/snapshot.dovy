@@ -18,6 +18,7 @@
 
 import encoding.binary
 import dovydb.{Database, Change}
+import streamclient.*
 import sync.{add, sub}
 import cluster.consensus.{Committed}
 

@@ -12,7 +12,7 @@
 // A topic of Dovy-DB itself needs none of this, and must not be written
 // here: the database gives its messages their positions.
 
-import dovystream.{HeldAt, HoldAtEnd, PlacedRecord, StreamClient, StreamFault, StreamNodes}
+import streamclient.{HeldAt, HoldAtEnd, PlacedRecord, StreamClient, StreamFault, StreamNodes}
 import json.{JsonValue}
 import join.{Joins, Refused, Waiting}
 

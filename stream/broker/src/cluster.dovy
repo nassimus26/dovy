@@ -53,6 +53,7 @@ import cluster.{Cluster, Node, Request, MemberChange}
 import cluster.consensus.{RaftService, RaftPeer, RaftConfig, Committed}
 import encoding.binary
 import dovydb.{Database, Change}
+import streamclient.*
 
 // The metadata's Raft group; partitions take the groups from 100 up.
 internal const META_GROUP: Int = 1

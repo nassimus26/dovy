@@ -28,7 +28,8 @@ This holds at two levels: when you build this repository, and when your own proj
 | Module | May depend on |
 |---|---|
 | `db-drivers` | `core` |
-| `db` | `db-drivers`, and the Kafka client of `packages` (only `db/replicate-stream`, so only programs that use it link librdkafka) and its `jobs` package (`db/jobs`); its tests also use `stream` |
+| `db` | `db-drivers`, and of `packages`: the Kafka client (only `db/replicate-stream`, so only programs that use it link librdkafka), `jobs` (`db/jobs`), `join` (transactions with other products) and `stream-client`, which talks to Dovy-Stream's nodes; its tests also use `stream` |
+| `stream` | `db`, whose storage engine keeps the records, and `stream-client` of `packages`; its tests also use the Kafka client |
 | `ai` | `db` |
 | `cache` | The `jobs` package of `packages` (only `cache/jobs`) |
 | `hosting` | `db-drivers` (the MySQL driver, for sites' databases) |

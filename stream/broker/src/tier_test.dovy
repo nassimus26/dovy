@@ -10,6 +10,7 @@ import fs
 import kafka.{Producer, Consumer, Outgoing, Record, KafkaError}
 import http.{Server, Router, Request, Response, percentDecode}
 import objectstore.{StoreAt, Credentials}
+import streamclient.*
 
 fun Result<T, KafkaError>.held<T>(): T = match self {
     Ok(v) -> v

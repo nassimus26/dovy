@@ -66,7 +66,7 @@ import dovydb_join.{Joining}
 import dovydb_hybrid.{Hybrid}
 import dovydb_search.{TextSearch, serveSearch}
 import dovydb_server.{PgServer, PgUser}
-import dovystream.{StreamNodes}
+import streamclient.{StreamNodes}
 import sync.{Atomic}
 
 value UsageError(text: String) : Error {

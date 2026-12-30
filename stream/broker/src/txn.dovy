@@ -29,6 +29,7 @@
 
 import dovydb.{Database, DbError, Change}
 import encoding.binary
+import streamclient.*
 
 internal const TXN_EMPTY: Int = 0
 internal const TXN_ONGOING: Int = 1
