@@ -1306,6 +1306,23 @@ pub mod poll {
             unsafe { epoll_ctl(handle as c_int, 1, fd as c_int, &raw mut e) == 0 }
         }
 
+        /// Marks a part in the poller's events (`fiber::FD_PART`), where a
+        /// socket has its descriptor.
+        const A_PART: usize = 1 << (usize::BITS - 3);
+
+        /// Watch the part `handle`, the `at`-th, in `top`: until all that is
+        /// ready in it was taken, not once for each time something comes.
+        pub fn add_part(top: i64, handle: i64, at: usize) -> bool {
+            let mut e = EpollEvent { events: EPOLLIN, data: (A_PART | at) as u64 };
+            // SAFETY: a valid event.
+            unsafe { epoll_ctl(top as c_int, 1, handle as c_int, &raw mut e) == 0 }
+        }
+
+        /// Which part an event of the poller names, if it names one.
+        pub fn part_of(what: usize) -> Option<usize> {
+            (what & A_PART != 0).then_some(what & 0xFFFF)
+        }
+
         pub fn wait(handle: i64, out: &mut [(usize, bool, bool)]) -> usize {
             wait_timeout(handle, out, -1)
         }
@@ -1470,7 +1487,7 @@ pub mod poll {
     #[cfg(not(windows))]
     pub use imp::wait;
     #[cfg(any(target_os = "linux", target_os = "android"))]
-    pub use imp::wait_now;
+    pub use imp::{add_part, part_of, wait_now};
     pub use imp::{add, create};
     #[cfg(windows)]
     pub use imp::{wait_for, wake};
