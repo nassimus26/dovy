@@ -652,8 +652,6 @@ details.vs-more[open]>summary::before{content:"▼ ";font-size:.85em;color:var(-
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 @media (max-width: 960px) { .site-search { top: -58px; left: 0; width: auto; } .site-search kbd { display: none; } }
 /* Home page: the product docs links on the same line as "Explore the ecosystem". */
-.poc-more-docs { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px; }
-.poc-more-docs .poc-chips { margin: 0; }
 /* Home page: the share band. */
 .share-band { padding: 44px 0; background: linear-gradient(120deg, rgba(0,184,240,.10), rgba(0,136,200,.04)); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
 .share-inner { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); gap: 28px 40px; align-items: center; }
@@ -695,8 +693,6 @@ details.vs-more[open]>summary::before{content:"▼ ";font-size:.85em;color:var(-
 @media (max-width: 1100px) and (min-width: 961px) { .share-side .share-btn svg { display: none; } }
 @media (max-width: 400px) { .share-side .share-btn svg { display: none; } }
 /* Ecosystem: the product docs row floats right, on the button's line. */
-.poc-more-docs { justify-content: space-between; }
-.poc-more-docs .poc-chips { margin-left: auto; }
 
 /* A card's text cut to its neighbours' number of lines (common.js, clampCards). */
 .clamped + .more, .more { align-self: flex-start; }
@@ -725,3 +721,20 @@ details.vs-more[open]>summary::before{content:"▼ ";font-size:.85em;color:var(-
   .nav:not(.home-nav) .links::-webkit-scrollbar { display: none; }
   .nav:not(.home-nav) .links > * { flex: 0 0 auto; }
 }
+
+/* The books, on the home page. */
+/* Get started has the same background, so its own top padding is the whole gap. */
+#books { scroll-margin-top: 80px; padding-bottom: 0; }
+.books { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; }
+.book { display: grid; grid-template-columns: 190px minmax(0, 1fr); gap: 24px; align-items: center; background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 20px; }
+.book img { display: block; width: 100%; height: auto; border-radius: 8px; box-shadow: 0 8px 24px rgba(0, 0, 0, .28); }
+.book h3 { margin: 0 0 6px; font-size: 1.35rem; }
+.book p { margin: 0 0 14px; color: var(--ink-2); font-size: .97rem; }
+.book p.book-for { color: var(--ink); font-weight: 600; }
+.books-more { margin: 26px 0 14px; text-align: center; }
+.books-shops { text-align: center; }
+.books-shops summary { cursor: pointer; color: var(--ink-2); }
+.books-shops p { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px 18px; margin: 12px auto 0; max-width: 760px; }
+@media (max-width: 960px) { .books { grid-template-columns: 1fr; } }
+@media (max-width: 520px) { .book { grid-template-columns: 1fr; } .book img { max-width: 170px; margin: 0 auto; } }
+.books-support { margin: -14px 0 28px; padding-left: 14px; border-left: 4px solid var(--cyan-deep); font-size: 1.15rem; }

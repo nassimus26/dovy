@@ -168,15 +168,21 @@ internal fun Database.whole<R>(body: () -> Result<R>): Result<R> {
     if inTransaction {
         return runRetrying(Propagation.Required, false, 12, 5ms, 1.5, [], body = body)
     }
-    return runRetrying(Propagation.Required, false, 12, 5ms, 1.5, []) {
+    let done = runRetrying(Propagation.Required, false, 12, 5ms, 1.5, []) {
         guard(self)?
-        let out = body()?
-        if dialect() == "mysql" {
-            self.execute("set session wait_timeout = default")?
-        }
-        Ok(out)
+        body()
     }
+    // Only once the transaction is over: a machine cut off just before its
+    // commit would keep its rows for hours. A pool gives the connection it
+    // used last; another one would close when idle, and be opened again.
+    if dialect() == "mysql" {
+        _ = self.execute(NO_GUARD)
+    }
+    return done
 }
+
+// What takes the limit of `guard` away on MySQL, where it is the session's.
+internal const NO_GUARD: String = "set session wait_timeout = default"
 
 // Have the server end the transaction that is open, and give its rows to
 // others, when this machine is cut off from it: else they wait until the

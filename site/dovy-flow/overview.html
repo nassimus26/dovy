@@ -81,6 +81,7 @@
 <p class="side-group">Guides</p>
 <ul>
 <li><a href="flows.html">Flows</a></li>
+<li><a href="service.html">From one program to several machines</a></li>
 <li><a href="web.html">Web pages</a></li>
 <li><a href="studio.html">Make flows in the browser</a></li>
 <li><a href="jobs.html">Jobs</a></li>
@@ -95,7 +96,7 @@
 <ul>
 <li><a href="../dovy-db/index.html">Dovy-DB documentation</a></li>
 <li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
-<li><a href="../dovy-broker/index.html">Dovy-Broker documentation</a></li>
+<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
 <li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
 <li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
 <li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
@@ -112,7 +113,11 @@
 <li>A <a href="jobs.html">job</a> is one function. It waits in <a href="../dovy-db/overview.html">Dovy-DB</a> or <a href="../dovy-cache/overview.html">Dovy-Cache</a>, and a worker on any machine takes it.</li>
 <li>A <a href="flows.html">flow</a> is a graph of steps that wait for each other, on a schedule, with a history. Its state is in PostgreSQL, MySQL, SQLite or Dovy-DB.</li>
 </ul>
-<p>Both run again what failed or what died with its machine. There is no server to install: the state is kept where your data is, and the workers are part of your program.</p>
+<p>Both run again what failed, and what died with its machine. Two setups run the same flows:</p>
+<ul>
+<li><strong>On several machines</strong>, as a service of its own with a replicated database: no machine is one that all the others need. <a href="service.html">How to set it up</a>.</li>
+<li><strong>Inside your program</strong>, with a SQLite file, for small use: nothing more to install.</li>
+</ul>
 <h2 id="what-jobs-do">What jobs do</h2>
 <div class="table"><table>
 <tr><th><strong>Saved with your data</strong></th><th>With Dovy-DB, a job is added in your transaction: it exists if and only if the transaction commits</th></tr>
@@ -136,6 +141,7 @@
 <details class="deep"><summary>Read more</summary>
 <div class="table"><table>
 <tr><th><strong>Steps that wait for each other</strong></th><th>Each gets the results of those before it, with their types</th></tr>
+<tr><td><strong>On many machines</strong></td><td>Any instance starts what is due, takes steps and serves the pages; when one stops, the others <a href="service.html#when-something-stops">go on</a></td></tr>
 <tr><td><strong>People</strong></td><td>A step can wait for someone to approve it</td></tr>
 <tr><td><strong>Python, or any program</strong></td><td><a href="flows.html#steps-in-python">A program can be a step</a></td></tr>
 <tr><td><strong>An editor in the browser</strong></td><td>People <a href="studio.html">draw flows</a> or write them as Dovy scripts, try them and publish them, without a new program</td></tr>
@@ -148,18 +154,18 @@
 <div class="table"><table>
 <tr><th>Package</th><th>What it is</th></tr>
 <tr><td><code>dovyflow</code></td><td>Flows; and for jobs, <code>@Job</code>, <code>enqueue</code>, <code>Workers</code> and schedules</td></tr>
-<tr><td><code>dovyflow_web</code></td><td>The web pages of flows</td></tr>
+<tr><td><code>dovyflow_web</code></td><td>The web pages of flows, and <code>sessionsIn</code>, which keeps who is signed in</td></tr>
 <tr><td><code>dovyflow_studio</code></td><td>The editor, added to these pages</td></tr>
 <tr><td><code>dovydb_flow</code></td><td>Jobs kept in Dovy-DB, in one database or a cluster</td></tr>
 <tr><td><code>dovycache_flow</code></td><td>Jobs kept in Dovy-Cache, or in Redis</td></tr>
 </table></div>
-<h2 id="its-name-before-06">Its name before 0.6</h2>
-<p>Until 0.6 these packages were named <code>jobs</code>, <code>dovydb_jobs</code> and <code>dovycache_jobs</code>. The old names go on, so a program written for 0.5 needs no change:</p>
+<h2 id="its-former-name">Its former name</h2>
+<p>These packages were named <code>jobs</code>, <code>dovydb_jobs</code> and <code>dovycache_jobs</code>. The old names go on, so a program written with them needs no change:</p>
 <div class="table"><table>
-<tr><th>What you have</th><th>In 0.6</th></tr>
+<tr><th>What you have</th><th>With Dovy-Flow</th></tr>
 <tr><td><code>import jobs</code>, <code>import dovydb_jobs</code>, <code>import dovycache_jobs</code></td><td>Still work: they give the same types and functions</td></tr>
 <tr><td>Jobs waiting in a database or a cache</td><td>Run as they are: nothing kept there changed</td></tr>
-<tr><td>Workers of 0.5 beside workers of 0.6</td><td>Share the same queues on Dovy-Cache</td></tr>
+<tr><td>Workers built before beside new ones</td><td>Share the same queues on Dovy-Cache</td></tr>
 </table></div>
 <p>To change to the new names, replace <code>jobs</code> by <code>dovyflow</code> in the dependencies, the imports and the calls. Both names can be used in one program meanwhile.</p>
 <h2 id="licence">Licence</h2>
@@ -176,7 +182,7 @@
 <li><a href="#what-flows-do">What flows do</a></li>
 <li><a href="#what-it-does-not-do-yet">What it does not do yet</a></li>
 <li><a href="#the-packages">The packages</a></li>
-<li><a href="#its-name-before-06">Its name before 0.6</a></li>
+<li><a href="#its-former-name">Its former name</a></li>
 <li><a href="#licence">Licence</a></li>
 </ul>
 <a class="top-link" href="#">↑ Back to the top</a>

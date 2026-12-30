@@ -180,6 +180,7 @@ Models may learn from the documentation, the specification and the source code (
 - [Overview](https://dovy.cc/dovy-flow/overview.md): Dovy-Flow runs the work a program wants done later or regularly: an email, an invoice, a nightly report.
 - [Getting started](https://dovy.cc/dovy-flow/getting-started.md): A program that saves an order and sends its email a moment later, whatever crashes in between.
 - [Flows](https://dovy.cc/dovy-flow/flows.md): A flow is a graph of steps: each waits for others, gets their results, and is tried again alone.
+- [From one program to several machines](https://dovy.cc/dovy-flow/service.md): The same flows run in two setups.
 - [Web pages](https://dovy.cc/dovy-flow/web.md): The dovyflow_web package shows your flows in a browser: their runs, the graph of each, results, errors and logs, with buttons to start, cancel, restart, backfill and approve.
 - [Make flows in the browser](https://dovy.cc/dovy-flow/studio.md): The dovyflow_studio package adds an editor to the web pages of your flows.
 - [Jobs](https://dovy.cc/dovy-flow/jobs.md): Work a program wants done later, once, whatever crashes: an email, an invoice, a thumbnail, a call to a slow service.

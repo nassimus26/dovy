@@ -81,6 +81,7 @@
 <p class="side-group">Guides</p>
 <ul>
 <li><a href="flows.html">Flows</a></li>
+<li><a href="service.html">From one program to several machines</a></li>
 <li><a href="web.html">Web pages</a></li>
 <li><a href="studio.html">Make flows in the browser</a></li>
 <li><a href="jobs.html">Jobs</a></li>
@@ -95,7 +96,7 @@
 <ul>
 <li><a href="../dovy-db/index.html">Dovy-DB documentation</a></li>
 <li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
-<li><a href="../dovy-broker/index.html">Dovy-Broker documentation</a></li>
+<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
 <li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
 <li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
 <li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
@@ -136,6 +137,8 @@
 <tr><td><code>flows.who</code></td><td>Who acts through this object: kept for <code>actions</code></td></tr>
 <tr><td><code>flows.all()</code>, <code>runs(name, limit, skip)</code>, <code>runCount(name)</code>, <code>info(id)</code>, <code>steps(id)</code>, <code>tries(id)</code>, <code>lines(id)</code>, <code>watches(name)</code>, <code>actions(name, limit)</code></td><td>The history</td></tr>
 <tr><td><code>flows.asking(limit)</code>, <code>flows.going()</code></td><td>The questions that wait for an answer, and how many runs of each flow go on</td></tr>
+<tr><td><code>copyFlows(from, to)</code></td><td>Copies all flows and their history to an empty database: <a href="service.html#move-to-another-database">moving</a></td></tr>
+<tr><td><code>dovyflow_web.sessionsIn { database }</code></td><td>Keeps sessions with the flows, for <code>Sessions</code> and <code>PasswordSignIn</code>, so that every instance knows them</td></tr>
 <tr><td><code>dovyflow_web.flowPages(look, change, at, reads, changes) { flows }</code></td><td>The <a href="web.html">web pages</a>, as routes</td></tr>
 </table></div>
 </details>

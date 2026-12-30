@@ -56,7 +56,7 @@ with tempfile.TemporaryDirectory() as tmp:
     commit(main, {
         ".gitignore": "target/\n",
         "site/old.mp4": video(1), "site/mine.mp4": video(1), "site/same.mp4": video(1), "site/calm.mp4": video(1),
-        "site/videos/presentation-mobile.mp4": video(1),
+        "site/videos/presentation-mobile.mp4": video(1), "site/videos/presentation.mp4": video(1),
         "site/apart.html": page, "site/clash.html": page, "site/both.html": page, "site/left.html": page,
         "site/gone.html": page, "site/away.html": page})
     commit(main, {"site/old.mp4": video(2)})
@@ -102,6 +102,8 @@ with tempfile.TemporaryDirectory() as tmp:
     assert text("away.html") == page + "mac\n", said
     assert not (stage / "gone.html").exists(), said
     assert not (stage / "videos/presentation-mobile.mp4").exists(), "it is served from the video host"
+    held = next(line for line in (root / "deploy.sh").read_text().splitlines() if line.startswith("held="))
+    assert (stage / "videos/presentation.mp4").exists() == ("videos/presentation.mp4" not in held), "a video that waits is not published"
     assert "older version" in said and "in place of main's change" in said, said
     assert git(mac, "status", "--porcelain") == before, "the folder itself is left as it was"
 

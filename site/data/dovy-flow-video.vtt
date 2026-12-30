@@ -1,0 +1,201 @@
+WEBVTT
+
+1
+00:00:00.295 --> 00:00:04.607
+Every night, the sales of all the shops must be added up. Let us make that a flow.
+
+2
+00:00:05.347 --> 00:00:06.565
+Meet Dovy-Flow.
+
+3
+00:00:07.746 --> 00:00:10.490
+Draw your flow, publish it, and it runs on its own.
+
+4
+00:00:12.500 --> 00:00:16.693
+Drag a step onto the drawing: call a service, run a query, or send a mail.
+
+5
+00:00:16.841 --> 00:00:20.309
+Its settings open beside it, and a red mark says what is missing.
+
+6
+00:00:20.457 --> 00:00:23.702
+Then pull a line to the next step, to say what waits for what.
+
+7
+00:00:26.804 --> 00:00:29.492
+Every step can be of another kind. A service,
+
+8
+00:00:29.492 --> 00:00:32.387
+a database, a mail, or a question to a person.
+
+9
+00:00:32.534 --> 00:00:35.811
+A script in Dovy, for your own logic, typed right there.
+
+10
+00:00:35.811 --> 00:00:39.176
+It reaches only what you allow. Or a program in Python.
+
+11
+00:00:40.027 --> 00:00:43.258
+Choose when it runs, and try it, before anyone depends on it.
+
+12
+00:00:43.258 --> 00:00:46.001
+Every step shows its state, right on the drawing.
+
+13
+00:00:46.149 --> 00:00:49.169
+It works? Publish it. From now on, it runs on its own.
+
+14
+00:00:50.098 --> 00:00:53.418
+While you draw, the same flow is written beside it, as a script.
+
+15
+00:00:55.446 --> 00:01:00.061
+Need more? Open the code editor, to change your flow or write a new one from zero.
+
+16
+00:01:00.209 --> 00:01:04.571
+Here, every shop has its step. Add a shop to the list, and one more step appears.
+
+17
+00:01:04.719 --> 00:01:07.302
+And if you make a mistake, you see it at its line.
+
+18
+00:01:10.505 --> 00:01:15.281
+Change a flow while it is at work. The runs that have started finish with their own version,
+
+19
+00:01:15.281 --> 00:01:17.660
+and you can always go back to an older one.
+
+20
+00:01:19.298 --> 00:01:22.192
+For a small job, there is nothing more to install.
+
+21
+00:01:22.192 --> 00:01:25.292
+It runs inside your own program, with one database.
+
+22
+00:01:25.420 --> 00:01:28.989
+For a company, it is a service of its own, on several machines,
+
+23
+00:01:28.989 --> 00:01:32.309
+with a replicated database. And the flows stay the same.
+
+24
+00:01:33.241 --> 00:01:35.935
+The machines share the steps, and there is no master.
+
+25
+00:01:36.083 --> 00:01:39.083
+One dies in the middle of a step. Thirty seconds later,
+
+26
+00:01:39.083 --> 00:01:41.903
+another one takes the step, and the run finishes.
+
+27
+00:01:43.117 --> 00:01:47.039
+The database can lose a machine too. With Dovy-DB on three nodes,
+
+28
+00:01:47.039 --> 00:01:49.480
+the others go on, and so do your runs.
+
+29
+00:01:50.499 --> 00:01:52.971
+And when a step writes to that same database,
+
+30
+00:01:52.971 --> 00:01:56.800
+its work and its end can be saved together. One payment, never two.
+
+31
+00:01:57.749 --> 00:02:01.997
+Airflow's own interface shows the flows, starts them, and runs past dates.
+
+32
+00:02:01.997 --> 00:02:06.105
+But a new flow is a Python file, that someone must write and install.
+
+33
+00:02:06.233 --> 00:02:08.273
+Here, you draw it, and it is ready.
+
+34
+00:02:09.101 --> 00:02:14.004
+Some steps need a person. The flow asks its question, and waits for a yes or a no.
+
+35
+00:02:14.132 --> 00:02:17.162
+It can wait for days, and no worker is held meanwhile.
+
+36
+00:02:18.484 --> 00:02:20.297
+You follow everything as it happens:
+
+37
+00:02:20.297 --> 00:02:23.165
+what is running, what is waiting, and what has failed.
+
+38
+00:02:23.293 --> 00:02:27.070
+Open a run, and every step shows its time, its result, or its error.
+
+39
+00:02:27.198 --> 00:02:30.860
+And you decide who may look, who may start a run, and who may make flows.
+
+40
+00:02:31.706 --> 00:02:34.928
+It runs at three in the morning, or when something happens:
+
+41
+00:02:34.928 --> 00:02:38.406
+a new file, a new row, a message, or the end of another flow.
+
+42
+00:02:38.534 --> 00:02:42.094
+Each event starts one run, and only one, even after a crash.
+
+43
+00:02:43.714 --> 00:02:46.182
+And developers can write their flows in Dovy,
+
+44
+00:02:46.182 --> 00:02:49.785
+in their own program. Misspell a step, and it does not compile.
+
+45
+00:02:50.637 --> 00:02:55.446
+Dovy-Flow is one block of a whole ecosystem, all built on the Dovy language.
+
+46
+00:02:55.574 --> 00:03:00.220
+Dovy-DB keeps every kind of data, and Dovy-Cache answers Redis clients.
+
+47
+00:03:00.348 --> 00:03:04.439
+Dovy-Broker carries the messages, and Dovy-Streaming calculates on them.
+
+48
+00:03:04.567 --> 00:03:08.498
+Dovy-AI trains the models, and Dovy-UI draws the screens.
+
+49
+00:03:09.534 --> 00:03:12.968
+Dovy-Flow. Draw your work, and it finishes, whatever crashes.
+
+50
+00:03:13.095 --> 00:03:15.042
+Follow it, at dovy.cc.

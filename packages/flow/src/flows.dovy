@@ -168,17 +168,26 @@ pub value StepRun(
     // of the step happen together, so they are done exactly once. The step then
     // returns the same. An `Err` when another worker has the step: nothing is
     // written then.
-    pub fun commit<T>(db: Database, body: () -> Result<T>): Result<T> = db.transaction {
+    pub fun commit<T>(db: Database, body: () -> Result<T>): Result<T> {
+        let open = db.inTransaction
+        let done = db.transaction { ended(db, body) }
+        if not open and db.dialect() == "mysql" {
+            _ = db.execute(NO_GUARD)
+        }
+        return done
+    }
+
+    fun ended<T>(db: Database, body: () -> Result<T>): Result<T> {
         let out = body()?
         guard(db)?
-        let ended = db.execute(
+        let last = db.execute(
             "update dovy_flow_steps set state = 'ending', result = ?, due = 0 where run = ? and step = ? and item = ? and fence = ? and state = 'running'",
             [str(json.encode<T>(out)), str(run), str(step), num(item), num(fence)],
         )?
-        if ended.rows != 1 {
+        if last.rows != 1 {
             return Err(LeaseLost("$run/$step"))
         }
-        Ok(out)
+        return Ok(out)
     }
 }
 

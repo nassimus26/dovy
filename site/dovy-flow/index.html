@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Dovy-Flow documentation · Dovy-Flow documentation</title>
-<meta name="description" content="Dovy-Flow runs the work a program wants done later or regularly. A job is one function; a flow is a graph of steps with a schedule and a history. What fails, or dies with its machine, runs again. There is no server to install for it.">
+<meta name="description" content="Dovy-Flow runs the work a program wants done later or regularly. A job is one function; a flow is a graph of steps with a schedule and a history. What fails, or dies with its machine, runs again. It runs on several machines, none of which all the others need, or inside one small program.">
 <link rel="canonical" href="https://dovy.cc/dovy-flow/index.html">
 <link rel="alternate" type="text/markdown" href="https://dovy.cc/llms.txt">
 <link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
@@ -12,7 +12,7 @@
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
 <meta property="og:title" content="Dovy-Flow documentation · Dovy-Flow documentation">
-<meta property="og:description" content="Dovy-Flow runs the work a program wants done later or regularly. A job is one function; a flow is a graph of steps with a schedule and a history. What fails, or dies with its machine, runs again. There is no server to install for it.">
+<meta property="og:description" content="Dovy-Flow runs the work a program wants done later or regularly. A job is one function; a flow is a graph of steps with a schedule and a history. What fails, or dies with its machine, runs again. It runs on several machines, none of which all the others need, or inside one small program.">
 <meta property="og:url" content="https://dovy.cc/dovy-flow/index.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <meta property="og:image:type" content="image/png">
@@ -27,7 +27,7 @@
   "@graph": [{
   "@type": "CollectionPage",
   "headline": "Dovy-Flow documentation",
-  "description": "Dovy-Flow runs the work a program wants done later or regularly. A job is one function; a flow is a graph of steps with a schedule and a history. What fails, or dies with its machine, runs again. There is no server to install for it.",
+  "description": "Dovy-Flow runs the work a program wants done later or regularly. A job is one function; a flow is a graph of steps with a schedule and a history. What fails, or dies with its machine, runs again. It runs on several machines, none of which all the others need, or inside one small program.",
   "url": "https://dovy.cc/dovy-flow/index.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
@@ -81,6 +81,7 @@
 <p class="side-group">Guides</p>
 <ul>
 <li><a href="flows.html">Flows</a></li>
+<li><a href="service.html">From one program to several machines</a></li>
 <li><a href="web.html">Web pages</a></li>
 <li><a href="studio.html">Make flows in the browser</a></li>
 <li><a href="jobs.html">Jobs</a></li>
@@ -95,7 +96,7 @@
 <ul>
 <li><a href="../dovy-db/index.html">Dovy-DB documentation</a></li>
 <li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
-<li><a href="../dovy-broker/index.html">Dovy-Broker documentation</a></li>
+<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
 <li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
 <li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
 <li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
@@ -106,7 +107,7 @@
 <header class="hero-card">
 <p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="../dovy-flow.html">Dovy-Flow</a> / <a href="index.html">Documentation</a></p>
 <h1>Dovy-Flow documentation</h1>
-<p class="hero-lead">Dovy-Flow runs the work a program wants done later or regularly. A job is one function; a flow is a graph of steps with a schedule and a history. What fails, or dies with its machine, runs again. There is no server to install for it.</p>
+<p class="hero-lead">Dovy-Flow runs the work a program wants done later or regularly. A job is one function; a flow is a graph of steps with a schedule and a history. What fails, or dies with its machine, runs again. It runs on several machines, none of which all the others need, or inside one small program.</p>
 </header>
 <h2 id="start-here">Start here</h2>
 <div class="cards">
@@ -116,6 +117,7 @@
 <h2 id="guides">Guides</h2>
 <div class="cards">
 <a class="card" href="flows.html"><strong>Flows</strong><span>A flow is a graph of steps: each waits for others, gets their results, and is tried again alone.</span></a>
+<a class="card" href="service.html"><strong>From one program to several machines</strong><span>The same flows run in two setups.</span></a>
 <a class="card" href="web.html"><strong>Web pages</strong><span>The dovyflow_web package shows your flows in a browser: their runs, the graph of each, results, errors and logs, with buttons to start, cancel, restart, backfill and approve.</span></a>
 <a class="card" href="studio.html"><strong>Make flows in the browser</strong><span>The dovyflow_studio package adds an editor to the web pages of your flows.</span></a>
 <a class="card" href="jobs.html"><strong>Jobs</strong><span>Work a program wants done later, once, whatever crashes: an email, an invoice, a thumbnail, a call to a slow service.</span></a>
