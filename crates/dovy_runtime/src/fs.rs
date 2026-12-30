@@ -1471,17 +1471,49 @@ mod imp {
     /// and back. Pipes, sockets and terminals may wait for a reader, so
     /// they still go to an I/O thread. False when the write was not run.
     pub fn write_inline(job: &mut Job) -> bool {
-        let Some((_, _, _, mode, mode_n, _, _)) = STAT_LAYOUT else { return false };
         let [fd, _] = numbers::<2>(job.a);
         let Ok(fd) = c_int::try_from(fd) else { return false };
-        let mut buf = [0u8; 256];
-        // SAFETY: `buf` is larger than any `struct stat` of STAT_LAYOUT.
-        if unsafe { fstat(fd, buf.as_mut_ptr()) } != 0 || field(&buf, mode, mode_n) & 0o170000 != 0o100000 {
+        if kind_of(fd) != Some(0o100000) {
             return false;
         }
         // SAFETY: `fd` is a descriptor the package opened.
         unsafe { on_fd(job) };
         true
+    }
+
+    /// The kind of file `fd` is (`S_IFMT` of its mode), `None` when the system
+    /// does not say.
+    ///
+    /// Linux is asked for the kind alone. Since 6.13 a question about a
+    /// file's times makes the next write give it a new one, which the next
+    /// `fdatasync` then writes to disk beside the data: a log that was asked
+    /// before each write took two writes for each sync, not one.
+    fn kind_of(fd: c_int) -> Option<u64> {
+        #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "riscv64")))]
+        {
+            use core::ffi::c_long;
+            unsafe extern "C" {
+                fn syscall(number: c_long, ...) -> c_long;
+            }
+            const STATX: c_long = if cfg!(target_arch = "x86_64") { 332 } else { 291 };
+            const AT_EMPTY_PATH: c_long = 0x1000;
+            const STATX_TYPE: c_long = 1;
+            // `struct statx` has 256 bytes, its mode two at 28.
+            let mut buf = [0u64; 32];
+            // SAFETY: `buf` is a `struct statx`, and the path is empty.
+            let done =
+                unsafe { syscall(STATX, fd as c_long, c"".as_ptr(), AT_EMPTY_PATH, STATX_TYPE, buf.as_mut_ptr()) };
+            if done == 0 {
+                return Some(((buf[3] >> 32) & 0o170000) as u64);
+            }
+        }
+        let (_, _, _, mode, mode_n, _, _) = STAT_LAYOUT?;
+        let mut buf = [0u8; 256];
+        // SAFETY: `buf` is larger than any `struct stat` of STAT_LAYOUT.
+        if unsafe { fstat(fd, buf.as_mut_ptr()) } != 0 {
+            return None;
+        }
+        Some((field(&buf, mode, mode_n) & 0o170000) as u64)
     }
 
     /// Run the read `job` (`READ_FD` or `READ_AT`) on the calling carrier as
