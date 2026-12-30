@@ -830,7 +830,7 @@ internal value MemVersions(
             }
         }
         if not sorted {
-            order.sortWith { a, b -> a.key.compare(b.key) }
+            order = inOrder(order)
         }
         var out = List<Entry>()
         out.reserve(order.count)
