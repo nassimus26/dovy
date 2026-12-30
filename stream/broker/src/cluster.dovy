@@ -1661,7 +1661,15 @@ internal fun onMemberChange(b: Broker, link: Replication, change: MemberChange, 
             let joined = streamNodeId(n) ?? return
             link.service.setPeers(link.addPeer(RaftPeer(joined, n)))
             if coordinating {
+                let voters = link.service.status(META_GROUP)?.membership?.voters ?? []
                 _ = changeVoters(link, META_GROUP, joined, 0)
+                if not voters.contains(joined) {
+                    // A node in the place of one that is gone takes its vote
+                    // now, not once the grace is over: until then the loss
+                    // of one more could leave no majority.
+                    let here = link.on.nodes(STREAM_LABEL).map { streamNodeId(it) ?? 0 }
+                    settleMetaVoters(link, voters.filter { not here.contains(it) })
+                }
                 _ = rebalanceReplicas(b, link)
             }
         }
@@ -1838,15 +1846,15 @@ internal shared class NeverMet(began: Int) {
 // once three others vote: each node replaced would else leave a dead voter
 // behind, until those that live are no majority. With fewer voters than
 // that the lost one stays, as it may come back.
-internal fun settleMetaVoters(link: Replication) {
+internal fun settleMetaVoters(link: Replication, lost: List<Int>) {
     let voters = link.service.status(META_GROUP)?.membership?.voters ?? return
+    var left = voters.count
     for n in link.nodeIds() {
-        if not voters.contains(n) {
-            _ = changeVoters(link, META_GROUP, n, 0, 5s)
+        if not voters.contains(n) and changeVoters(link, META_GROUP, n, 0, 5s).ok() != null {
+            left += 1
         }
     }
-    var left = voters.count
-    for n in link.leavingNodes() {
+    for n in lost {
         if voters.contains(n) and left > 3 and changeVoters(link, META_GROUP, 0, n, 5s).ok() != null {
             left -= 1
         }
@@ -1887,7 +1895,7 @@ internal fun watchMembers(b: Broker, link: Replication, grace: Duration) {
         round += 1
         if round % 10 == 0 {
             if coordinating {
-                settleMetaVoters(link)
+                settleMetaVoters(link, link.leavingNodes())
                 _ = rebalanceReplicas(b, link)
             }
             apart = syncVoters(b, link, apart)
