@@ -1,0 +1,81 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The checksums of gzip (RFC 1952) and of zlib (RFC 1950).
+
+type Remainders = List<u32> where it.count == 4096
+
+// For each byte what it leaves after itself, then after one more byte, and
+// so on up to fifteen more.
+lazy let REMAINDERS: Remainders = remainders()
+
+fun remainders(): Remainders {
+    var out: List<u32> = []
+    for i in 0..<256 {
+        var c = u32(i)
+        for _ in 0..<8 {
+            c = if c % 2 == 1 { (c >> 1) ^ 0xEDB88320 } else { c >> 1 }
+        }
+        out.add(c)
+    }
+    for i in 256..<4096 {
+        let c = out[i - 256]
+        out.add((c >> 8) ^ out[Int(c % 256)])
+    }
+    return out as Remainders
+}
+
+/// The CRC-32 of `data`, going on from `seed`, that of the bytes before it.
+pub fun crc32(data: Bytes, seed: Int = 0): Int {
+    let table = REMAINDERS
+    var c = u32.wrapping(seed) ^ 0xFFFFFFFF
+    var i = 0
+    while i + 16 <= data.count {
+        let a = c ^ (
+            u32(data[i]) | (u32(data[i + 1]) << 8) | (
+                u32(data[i + 2]) << 16
+            ) | (u32(data[i + 3]) << 24)
+        )
+        c = (
+            table[3840 + Int(a % 256)] ^ table[3584 + Int((a >> 8) % 256)]
+                ^ table[3328 + Int((a >> 16) % 256)] ^ table[3072 + Int(a >> 24)]
+                ^ table[2816 + Int(data[i + 4])] ^ table[2560 + Int(data[i + 5])]
+                ^ table[2304 + Int(data[i + 6])] ^ table[2048 + Int(data[i + 7])]
+                ^ table[1792 + Int(data[i + 8])] ^ table[1536 + Int(data[i + 9])]
+                ^ table[1280 + Int(data[i + 10])] ^ table[1024 + Int(data[i + 11])]
+                ^ table[768 + Int(data[i + 12])] ^ table[512 + Int(data[i + 13])]
+                ^ table[256 + Int(data[i + 14])] ^ table[Int(data[i + 15])]
+        )
+        i += 16
+    }
+    while i < data.count {
+        c = (c >> 8) ^ table[Int((c ^ u32(data[i])) % 256)]
+        i += 1
+    }
+    return Int(c ^ 0xFFFFFFFF)
+}
+
+/// The Adler-32 of `data`.
+pub fun adler32(data: Bytes): Int {
+    var a: u64 = 1
+    var b: u64 = 0
+    var from = 0
+    while from < data.count {
+        // So many bytes add up in 32 bits.
+        let end = min(from + 5552, data.count)
+        var sum: u32 = 0
+        var weighted: u32 = 0
+        var left = u32.wrapping(end - from)
+        b += a * u64(left)
+        for i in from..<end {
+            let x = u32(data[i])
+            sum = sum.wrappingAdd(x)
+            weighted = weighted.wrappingAdd(x.wrappingMul(left))
+            left = left.wrappingSub(1)
+        }
+        a = (a + u64(sum)) % 65521
+        b = (b + u64(weighted)) % 65521
+        from = end
+    }
+    return Int(b * 65536 + a)
+}

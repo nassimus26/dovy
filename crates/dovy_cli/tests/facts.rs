@@ -32,6 +32,12 @@ fn a_list_given_to_a_field_keeps_its_count() {
     listed("assigned", &[&[]]);
 }
 
+/// The places of `Simd.load` and `store`, proved or checked (32.9).
+#[test]
+fn the_places_of_vectors_are_listed() {
+    listed("vectors", &[&[]]);
+}
+
 /// The named facts that the calls ask for, with the package that gives each
 /// (13.6).
 #[test]

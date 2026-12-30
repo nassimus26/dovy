@@ -271,7 +271,7 @@ pub value List<T>() : Growable<T>, Buildable<T> {
         if n <= 0 {
             return
         }
-        if __sameType<T, f32>() or __sameType<T, f64>() or __sameType<T, Int>() or __sameType<T, i32>() or __sameType<T, u8>() or __sameType<T, Bool>() or __sameType<T, f16>() or __sameType<T, bf16>() {
+        if __sameType<T, f32>() or __sameType<T, f64>() or __sameType<T, Int>() or __sameType<T, i32>() or __sameType<T, u8>() or __sameType<T, Bool>() or __sameType<T, u64>() or __sameType<T, u32>() or __sameType<T, u16>() or __sameType<T, i16>() or __sameType<T, i8>() or __sameType<T, f16>() or __sameType<T, bf16>() {
             appendCopies(element, n)
             return
         }
@@ -293,7 +293,7 @@ pub value List<T>() : Growable<T>, Buildable<T> {
         if n <= 0 {
             return
         }
-        if __sameType<T, f32>() or __sameType<T, f64>() or __sameType<T, Int>() or __sameType<T, i32>() or __sameType<T, u8>() or __sameType<T, f16>() or __sameType<T, bf16>() {
+        if __sameType<T, f32>() or __sameType<T, f64>() or __sameType<T, Int>() or __sameType<T, i32>() or __sameType<T, u8>() or __sameType<T, u64>() or __sameType<T, u32>() or __sameType<T, u16>() or __sameType<T, i16>() or __sameType<T, i8>() or __sameType<T, f16>() or __sameType<T, bf16>() {
             appendUnset(n)
             return
         }
@@ -341,7 +341,7 @@ pub value List<T>() : Growable<T>, Buildable<T> {
         if at < 0 or start < 0 or at + n > count or start + n > from.count {
             fail("__setRun: elements ${at}..<${at + n} of ${count} from ${start}..<${start + n} of ${from.count}")
         }
-        if __sameType<T, f32>() or __sameType<T, f64>() or __sameType<T, Int>() or __sameType<T, i32>() or __sameType<T, u8>() or __sameType<T, Bool>() or __sameType<T, f16>() or __sameType<T, bf16>() {
+        if __sameType<T, f32>() or __sameType<T, f64>() or __sameType<T, Int>() or __sameType<T, i32>() or __sameType<T, u8>() or __sameType<T, Bool>() or __sameType<T, u64>() or __sameType<T, u32>() or __sameType<T, u16>() or __sameType<T, i16>() or __sameType<T, i8>() or __sameType<T, f16>() or __sameType<T, bf16>() {
             copyRunRaw(at, from, start, n)
             return
         }

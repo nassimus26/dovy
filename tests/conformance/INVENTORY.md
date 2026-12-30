@@ -186,7 +186,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 17.10 Files, bytes and memory for systems software | run/bytes.dovy, run/bytes_views.dovy, run/collections_cache_pressure.dovy, run/collections_weak_cache.dovy, run/fs_links_modes.dovy, run/fs_lock.dovy, run/fs_open_files.dovy, run/fs_remove_all.dovy, run/fs_stdin.dovy, run/fs_text_cut.dovy, run/fs_walk.dovy, run/memory_budget.dovy |
 | 17.11 Reading what is not trusted | run/crypto_algorithms.dovy, run/der.dovy, run/keystore.dovy, run/net_dns.dovy, run/net_dns_encrypted.dovy, run/net_dnssec.dovy, run/os_run.dovy, run/tls_observe.dovy, run/x509_describe.dovy |
 | 17.12 Running programs | run/os_run_redirect.dovy, run/os_shutdown.dovy, run/os_signals.dovy, run/os_start.dovy, run/os_target.dovy |
-| 17.13 Archives | run/archive_tar.dovy, run/compress_limit.dovy |
+| 17.13 Archives | run/archive_tar.dovy, run/compress_levels.dovy, run/compress_limit.dovy, run/compress_long.dovy |
 | 17.14 Images, sound and video | none |
 | 18.1 The `dovy` command | none |
 | 18.2 Diagnostics | none |
@@ -351,7 +351,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 32.6 Across functions: `requires` and `ensures` | run/contract_callers.dovy, run/contract_condition_fields.dovy, run/contract_condition_parameters.dovy, run/contract_counts.dovy, run/contract_divided.dovy, run/contract_entry_hidden.dovy, run/contract_export.dovy, run/contract_export_broken.dovy, run/contract_field_floats.dovy, run/contract_fields.dovy, run/contract_fields_apart.dovy, run/contract_fields_copied.dovy, run/contract_fields_predicates.dovy, run/contract_fields_traits.dovy, run/contract_floats.dovy, run/contract_foreign.dovy, run/contract_held.dovy, run/contract_inferred.dovy, run/contract_lambda.dovy, run/contract_methods.dovy, run/contract_old.dovy, run/contract_on.dovy, run/contract_places.dovy, run/contract_receiver.dovy, run/contract_receiver_kinds.dovy, run/contract_requires.dovy, run/contract_routes.dovy, run/contract_std.dovy, run/contract_std_fields.dovy, run/contract_trait_object.dovy, run/contract_trait_object_more.dovy, run/contract_transactional.dovy, run/contract_variants.dovy, run/contract_wrapped.dovy, run/contract_wrapped_std.dovy, run/facts_after_fail.dovy, run/opaque_methods.dovy, run/type_condition_float_callers.dovy, run/type_condition_float_vars.dovy, run/type_condition_literals.dovy, errors/contract_clause.dovy, errors/contract_condition_parameters.dovy, errors/contract_fields.dovy, errors/contract_fields_predicates.dovy, errors/contract_fields_traits.dovy, errors/contract_floats.dovy, errors/contract_methods.dovy, errors/contract_never.dovy, errors/contract_old.dovy, errors/contract_receiver.dovy, errors/contract_show.dovy, errors/contract_trait_object.dovy, errors/contract_wrapped.dovy |
 | 32.7 Opaque conditions | run/contract_fields_predicates.dovy, run/contract_type_condition.dovy, run/opaque_arms.dovy, run/opaque_contracts.dovy, run/opaque_elements.dovy, run/opaque_fields.dovy, run/opaque_measured.dovy, run/opaque_methods.dovy, run/opaque_places.dovy, run/opaque_places_kept.dovy, run/opaque_types.dovy, run/opaque_variables.dovy, errors/contract_fields_predicates.dovy, errors/contract_type_condition.dovy, errors/opaque_arms.dovy, errors/opaque_clause.dovy, errors/opaque_elements.dovy, errors/opaque_fields.dovy, errors/opaque_places.dovy, errors/opaque_pure.dovy, errors/opaque_requires.dovy, errors/opaque_types.dovy, errors/opaque_variables.dovy, errors/type_condition_refused.dovy |
 | 32.8 When a condition is not proved | run/clause_type_on_types.dovy, run/facts_dead_arm.dovy, run/facts_dead_code.dovy, run/match_condition_named.dovy, run/match_type_condition.dovy, run/type_condition_exits.dovy, run/type_condition_limits.dovy, errors/contract_never.dovy, errors/match_type_condition.dovy, errors/type_condition_sums.dovy |
-| 32.9 What is proved | run/type_condition_sums.dovy |
+| 32.9 What is proved | run/simd_proved_indices.dovy, run/type_condition_sums.dovy |
 | 32.10 Using proofs | run/facts_after_fail.dovy, run/proved_checks.dovy, run/proved_indexes.dovy, run/settled_tests.dovy |
 | 32.11 Generics, `inout`, shared classes, kernels | none |
 | 32.12 The listing | none |
@@ -386,4 +386,4 @@ with no program is a gap of the suite (chapter 25.10).
 | 7.2 Database schema versioning (24.6): 100% | none |
 | 7.3 Monitoring and profiling (20.6, 20.9, 20.10): 85% | run/compound_fields.dovy, run/float_math.dovy, run/generic_pow.dovy |
 
-198 of 379 sections named; 219 programs name no section.
+198 of 379 sections named; 220 programs name no section.

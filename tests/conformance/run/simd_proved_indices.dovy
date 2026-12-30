@@ -1,0 +1,82 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `Simd.load` and `store` at places proved to be in the list (32.9) give
+// what they gave with a check, the ones that are not proved still fail
+// outside the list, and a loop that writes vectors into a list leaves the
+// copies made of it before as they were.
+
+type Table = List<u64> where it.count == 64
+
+// The second half from the first: both indices are proved.
+fun widen(xs: inout Table, size: Int)
+    requires 0 <= size and size <= 32
+{
+    var i = 0
+    while i < size - 7 {
+        let v: Simd<u64, 8> = Simd.load(xs, i)
+        xs.store(size + i, v)
+        i += 8
+    }
+}
+
+fun fill(xs: inout List<u8>, c: u8) {
+    let v: Simd<u8, 16> = Simd.splat(c)
+    var i = 0
+    while i <= xs.count - 16 {
+        xs.store(i, v)
+        i += 16
+    }
+}
+
+// The sum of the lanes, the list and its place given by name.
+fun total(xs: List<Int>): Int {
+    var sum = 0
+    var i = 0
+    while i + 4 <= xs.count {
+        let v: Simd<Int, 4> = Simd.load(start = i, list = xs)
+        sum += v.sum()
+        i += 4
+    }
+    return sum
+}
+
+fun main() {
+    var table: Table = List.generate(64) { u64(it) } as Table
+    let before = table
+    widen(&table, 16)
+    print("${table[15]} ${table[16]} ${table[31]} ${table[32]} ${before[16]}")
+    widen(&table, 32)
+    print("${table[32]} ${table[48]} ${table[63]} ${before[63]}")
+
+    var bytes: List<u8> = []
+    for i in 0..<40 {
+        bytes.add(u8(i))
+    }
+    let kept = bytes
+    fill(&bytes, 7)
+    print("${bytes[0]} ${bytes[31]} ${bytes[32]} ${kept[0]} ${kept[31]}")
+    print(total(List.generate(10) { it }))
+
+    // Each turn has a copy that the next one must not change.
+    var copies: List<List<u8>> = []
+    for c in 1..3 {
+        copies.add(bytes)
+        fill(&bytes, u8(c))
+    }
+    print(copies.map { it[5] })
+
+    for at in [-1, 25, 1 << 62] {
+        let read = catchFailure {
+            let v: Simd<u8, 16> = Simd.load(kept, at)
+            v.toArray()[0]
+        }
+        let written = catchFailure {
+            var own = kept
+            let v: Simd<u8, 16> = Simd.splat(1)
+            own.store(at, v)
+            own[0]
+        }
+        print("${read.ok() == null} ${written.ok() == null}")
+    }
+}

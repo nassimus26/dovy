@@ -728,7 +728,7 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
             if p.offset == LIST_LEN and isI64(p.ty) and lists.contains(p.local) {
                 return ", !tbaa !${m.lengthTag}"
             }
-            if p.offset == LIST_ELEMS and not isPtr(p.ty) and not isAgg(p.ty) and not isVec(p.ty) {
+            if p.offset == LIST_ELEMS and not isPtr(p.ty) and not isAgg(p.ty) {
                 return ", !tbaa !${m.numberTag}"
             }
             return ""

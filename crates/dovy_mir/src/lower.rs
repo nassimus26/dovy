@@ -445,7 +445,7 @@ struct Lower<'a> {
     lending: HashMap<(hir::FuncId, Vec<Ty>), Option<lending::Kept<hir::LocalId>>>,
     /// `List.getUnchecked` and `List.__setUnchecked`, once a proved index
     /// has asked for them.
-    unchecked: Option<[hir::FuncId; 2]>,
+    unchecked: Option<[hir::FuncId; 3]>,
     /// Functions given an id and not made yet, in the order of their ids.
     queue: VecDeque<Work>,
     next_func: u32,
@@ -2764,6 +2764,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             ExprKind::Call { .. } if let Some(v) = self.known_shuffle(e) => v,
             ExprKind::Call { .. } if let Some(v) = self.known_lane(e) => v,
             ExprKind::Call { .. } if let Some(v) = self.set_in_place(e) => v,
+            ExprKind::Call { .. } if let Some(v) = self.load_in_place(e) => v,
             ExprKind::Call { receiver: Some(r), args, .. } if self.known_get(e).is_some() => {
                 // `xs[i]` on a list parameter whose count was read at entry:
                 // checked against that count, then read in place.

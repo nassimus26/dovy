@@ -108,7 +108,7 @@ impl FnLower<'_, '_> {
         let elem = self.l.list_elem(self.ty(r))?;
         let (index, value) = (args.iter().find(|a| a.0 == 0)?.1, args.iter().find(|a| a.0 == 1)?.1);
         if vector {
-            return Some(self.store_in_place(block, n, index, value));
+            return Some(self.store_in_place(e, block, n, index, value));
         }
         let index = self.expr(index);
         let index = self.op(index, MTy::I64);
@@ -127,6 +127,24 @@ impl FnLower<'_, '_> {
 }
 
 impl FnLower<'_, '_> {
+    /// `Simd.load(y, i)` for a list a loop writes in place: the range
+    /// checked against the count read before the loop, then one read.
+    pub(super) fn load_in_place(&mut self, e: ExprId) -> Option<Val> {
+        let ExprKind::Call { func, receiver: None, ref args, .. } = self.body.expr(e).kind else { return None };
+        let f = self.l.hir.func(func);
+        if args.len() != 2 || f.name != "Simd.load" {
+            return None;
+        }
+        let (list, start) = (args.iter().find(|a| a.0 == 0)?.1, args.iter().find(|a| a.0 == 1)?.1);
+        let ExprKind::Local(y) = self.body.expr(list).kind else { return None };
+        let block = self.in_place_block(y)?;
+        let n = self.list_counts.get(&y).cloned()?;
+        let start = self.expr(start);
+        let start = self.op(start, MTy::I64);
+        let start = self.compute(MTy::I64, crate::Rvalue::Use(start));
+        self.vector_in_place(e, block, n, start)
+    }
+
     /// The block of a list a loop writes in place, read before the loop.
     pub(super) fn in_place_block(&self, y: hir::LocalId) -> Option<Operand> {
         self.in_place.iter().rev().find(|l| l.0 == y).map(|l| l.1)

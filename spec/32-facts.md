@@ -369,7 +369,7 @@ A compiler must not prove more. The optimizer may still remove more checks in a 
 
 ## 32.10 Using proofs
 
-- **Bounds.** `xs[i]` with `0 <= i and i < xs.count` proved has no check, in dev builds too.
+- **Bounds.** `xs[i]` with `0 <= i and i < xs.count` proved has no check, in dev builds too. So have `Simd.load(xs, i)` and `xs.store(i, v)` with `N` lanes, for `0 <= i and i + N <= xs.count`.
 - **Conversions.** `u16(port)` on a `Port` has no check. `u8(port)` keeps its check, and the listing says why: a port can be up to 65535.
 - **Division and remainder.** No zero test where `b != 0` is a fact.
 - **Overflow.** `a + b` has no check where the facts bound the sum inside the type.

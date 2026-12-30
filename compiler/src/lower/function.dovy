@@ -2032,6 +2032,10 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         if self.setInPlace(e) {
             return Val.None
         }
+        let vector = self.loadInPlace(e)
+        if vector != null {
+            return vector
+        }
         let known = self.knownGet(e)
         if known != null {
             return self.getKnown(e, known)

@@ -481,7 +481,8 @@ extend Lower {
     }
 
     // What a proved `xs[i]` or `xs[i] = v` calls in place of `f`:
-    // `List.getUnchecked` or `List.__setUnchecked`.
+    // `List.getUnchecked` or `List.__setUnchecked`; and `Simd.loadUnchecked`
+    // for a proved `Simd.load(xs, i)`.
     internal fun withoutCheck(f: Int): Int {
         if uncheckedGet < 0 {
             for (i, def) in hir.funcs.indexed() {
@@ -489,11 +490,13 @@ extend Lower {
                     uncheckedGet = i
                 } else if def.name == "List.__setUnchecked" {
                     uncheckedSet = i
+                } else if def.name == "Simd.loadUnchecked" {
+                    uncheckedLoad = i
                 }
             }
         }
         let name = hir.funcs[f].name
-        return if name == "List.get" then uncheckedGet else if name == "List.set" then uncheckedSet else f
+        return if name == "List.get" then uncheckedGet else if name == "List.set" then uncheckedSet else if name == "Simd.load" then uncheckedLoad else f
     }
 
     // Whether the body of `f` is `intrinsic()`, made by the compiler.

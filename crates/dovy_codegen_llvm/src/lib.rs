@@ -2090,7 +2090,7 @@ impl<'m, 'p> FnGen<'m, 'p> {
             }
         };
         let Some(fixed) = self.func.fields.get(&l).copied() else {
-            let number = p.ty != MTy::Ptr && !p.ty.is_agg() && !p.ty.is_vec();
+            let number = p.ty != MTy::Ptr && !p.ty.is_agg();
             return if p.offset == dovy_mir::LIST_LEN && p.ty == MTy::I64 && self.func.list_blocks.contains(&l) {
                 format!(", !tbaa !{}", tags.len)
             } else if p.offset == dovy_mir::LIST_ELEMS && number {

@@ -1,0 +1,1044 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Reading DEFLATE (RFC 1951).
+//
+// The next twelve bits of the stream look up a step: one or two literals, a
+// whole match when its length, its distance and their codes are short, or
+// else only a length, whose distance has a table of its own. `steps` writes
+// the literals of a step and then copies its match, with no branch on which
+// of the two it is: a step of literals copies nothing, a match writes two
+// bytes that its copy covers.
+//
+// `steps` runs while a whole turn is sure to fit in the input and in the
+// output, and the compiler proves the indices in it. `careful` does the rest
+// of the stream one step at a time, and the codes too long for the table.
+//
+// Two literals to an entry are an idea of fdeflate (MIT), a match in the
+// same entry and the step without a branch of Rattle's zlib (Apache-2.0),
+// and the refill of a whole word of Fabian Giesen's, which libdeflate has
+// too. The code is Dovy's own.
+
+const MAIN_BITS: Int = 12
+const BACK_BITS: Int = 10
+
+type Steps = List<u64> where it.count == 4096
+type Totals = List<u8> where it.count == 4096
+
+// A step, from its lowest bit:
+//   bits 0 to 15    its literals, or a mask of the extra bits of its number
+//   bits 16 to 23   how many bytes its match has, 0 to 32
+//   bits 24 to 31   how many literals it has, 0 to 2
+//   bits 32 to 47   the least its number can be: a distance, or in a step
+//                   of a length alone, that length
+//   bits 56 to 61   how many bits come before the extra bits
+// Its total is kept apart, since the next look-up waits for it: how many
+// bits of the stream it takes, the extra bits included. `NUMBER` is added
+// when the step is only a length, or a distance; alone it marks bits that
+// say nothing here: the end of the block, a longer code, or no code.
+const NUMBER: u8 = 128
+
+// Steps of literals copy from this far back, to no effect.
+const AWAY: Int = 128
+
+// The longest match that is a step of its own.
+const SHORT: Int = 32
+
+internal enum Stop { End, Input, Output, Code, Distance }
+
+// Where a stream is: the byte it reads next, the bits it holds, how many
+// they are, and where the next byte goes.
+internal class Place(internal var at: Int, internal var to: Int) {
+    internal var bits: u64 = 0
+    internal var held: u64 = 0
+}
+
+// The eight bytes at `at`, the first one lowest: the compiler makes one read
+// of them.
+@Inline
+internal fun word(xs: List<u8>, at: Int): u64
+    requires 0 <= at and at + 8 <= xs.count
+{
+    return (
+        u64(xs[at]) | (u64(xs[at + 1]) << 8) | (u64(xs[at + 2]) << 16) | (u64(xs[at + 3]) << 24)
+            | (
+                u64(xs[at + 4]) << 32
+            ) | (u64(xs[at + 5]) << 40) | (u64(xs[at + 6]) << 48) | (u64(xs[at + 7]) << 56)
+    )
+}
+
+// The four bytes at `at`.
+@Inline
+internal fun half(xs: List<u8>, at: Int): u64
+    requires 0 <= at and at + 4 <= xs.count
+{
+    return u64(xs[at]) | (u64(xs[at + 1]) << 8) | (u64(xs[at + 2]) << 16) | (u64(xs[at + 3]) << 24)
+}
+
+// The lowest `n` bits of `x`, `n` being below 64.
+@Inline
+fun low(x: u64, n: u64): u64 = x & (u64(1) << (n % 64)).wrappingSub(1)
+
+// The number of a step whose code starts `bits`.
+@Inline
+fun number(step: u64, bits: u64): Int
+    ensures 0 <= result and result < 65536
+{
+    return Int((step / 4294967296).wrappingAdd((bits >> ((step >> 56) % 64)) & step) % 65536)
+}
+
+// How many literals a step has.
+@Inline
+fun literalsIn(step: u64): Int
+    ensures 0 <= result and result <= 3
+{
+    return Int(step / 16777216 % 4)
+}
+
+// How many bytes its match has.
+@Inline
+fun matched(step: u64): Int
+    ensures 0 <= result and result <= 63
+{
+    return Int(step / 65536 % 64)
+}
+
+// How many bytes a step writes, its literals and its match.
+@Inline
+fun written(step: u64): Int
+    ensures 0 <= result and result <= 66
+{
+    return Int(step / 16777216 % 4 + step / 65536 % 64)
+}
+
+// How many bytes a refill of `held` bits takes: up to 56 bits or more.
+@Inline
+fun taken(held: u64): Int
+    ensures 0 <= result and result <= 7
+{
+    return Int((63 - held % 64) / 8)
+}
+
+// One or two literals, the first one lowest in `bytes`.
+@Inline
+fun literalStep(bytes: Int, count: Int): u64 =
+    (u64((63 << 24) | AWAY) << 32) | u64((count << 24) | bytes)
+
+// The step of the number `base` with `extra` extra bits, after `before`
+// bits.
+@Inline
+fun numberStep(base: Int, extra: Int, before: Int, run: Int): u64 =
+    (u64((before << 24) | base) << 32) | u64((run << 16) | ((1 << extra) - 1))
+
+fun steps(
+    input: List<u8>,
+    main: Steps,
+    totals: Totals,
+    back: Steps,
+    backTotals: Totals,
+    out: inout List<u8>,
+    p: Place,
+): Stop {
+    let lastIn = input.count - 16
+    let lastOut = out.count - 600
+    let start = p.at
+    var to = p.to
+    var bits = p.bits
+    // Only the lowest six bits of `held` count.
+    var held = p.held
+    if start < 0 or to < 130 or start > lastIn or to > lastOut or lastOut > (1 << 60) {
+        return Stop.Input
+    }
+    var stop = Stop.Input
+    // The first look-up needs bits that are there.
+    bits = bits | (word(input, start) << (held % 64))
+    var at = start + taken(held)
+    held = held | 56
+    var i = Int(bits % 4096)
+    var total = u64(totals[i])
+    while at <= lastIn and to <= lastOut {
+        bits = bits | (word(input, at) << (held % 64))
+        let next = at + taken(held)
+        at = next
+        held = held | 56
+        if total < 128 {
+            let s1 = main[i]
+            let d1 = number(s1, bits)
+            bits = bits >> (total % 64)
+            held = held.wrappingSub(total)
+            i = Int(bits % 4096)
+            total = u64(totals[i])
+            if d1 > to {
+                stop = Stop.Distance
+                break
+            }
+            out[to] = u8.wrapping(s1)
+            out[to + 1] = u8.wrapping(s1 >> 8)
+            let v1: Simd<u8, 32> = Simd.load(out, to + literalsIn(s1) - d1)
+            out.store(to + literalsIn(s1), v1)
+            let e1 = to + written(s1)
+            if total < 128 {
+                let s2 = main[i]
+                let d2 = number(s2, bits)
+                bits = bits >> (total % 64)
+                held = held.wrappingSub(total)
+                i = Int(bits % 4096)
+                total = u64(totals[i])
+                if d2 > e1 {
+                    stop = Stop.Distance
+                    break
+                }
+                out[e1] = u8.wrapping(s2)
+                out[e1 + 1] = u8.wrapping(s2 >> 8)
+                let v2: Simd<u8, 32> = Simd.load(out, e1 + literalsIn(s2) - d2)
+                out.store(e1 + literalsIn(s2), v2)
+                let e2 = e1 + written(s2)
+                to = e2
+            } else {
+                to = e1
+            }
+            continue
+        }
+        if total == 128 {
+            break
+        }
+        let length = number(main[i], bits) % 512
+        let after = bits >> (total % 64)
+        let j = Int(after % 1024)
+        let more = u64(backTotals[j])
+        if more <= 128 {
+            break
+        }
+        let distance = number(back[j], after)
+        bits = after >> (more % 64)
+        held = held.wrappingSub(total).wrappingSub(more)
+        i = Int(bits % 4096)
+        total = u64(totals[i])
+        if distance > to {
+            stop = Stop.Distance
+            break
+        }
+        let end = to + length
+        let from = to - distance
+        if distance >= 32 {
+            var k = 0
+            while k < length {
+                let v: Simd<u8, 32> = Simd.load(out, from + k)
+                out.store(to + k, v)
+                k += 32
+            }
+        } else if distance == 1 {
+            let v: Simd<u8, 32> = Simd.splat(out[from])
+            var k = 0
+            while k < length {
+                out.store(to + k, v)
+                k += 32
+            }
+        } else {
+            // Each copy doubles what there is of the pattern.
+            var k = 0
+            var ahead = distance
+            while k >= 0 and k < length {
+                let v: Simd<u8, 32> = Simd.load(out, from)
+                let there = to + k
+                out.store(there, v)
+                k += min(ahead, 32)
+                if ahead <= 16 {
+                    ahead += ahead
+                }
+            }
+        }
+        to = end
+    }
+    p.at = at
+    p.to = to
+    p.held = held % 64
+    p.bits = low(bits, held % 64)
+    return stop
+}
+
+// The rest of what `steps` leaves: one step at a time, with every bit and
+// byte counted, until `steps` can go on.
+fun careful(
+    input: List<u8>,
+    code: Code,
+    backCode: Code,
+    steps: Steps,
+    totals: Totals,
+    back: Steps,
+    backTotals: Totals,
+    out: inout List<u8>,
+    p: Place,
+): Stop {
+    var bits = p.bits
+    var held = p.held
+    var at = p.at
+    var to = p.to
+    let lastIn = input.count - 16
+    let lastOut = out.count - 600
+    if at < 0 or to < 0 {
+        return Stop.Input
+    }
+    var stop = Stop.Input
+    while true {
+        if at <= lastIn {
+            bits = bits | (word(input, at) << (held % 64))
+            at += taken(held)
+            held = held | 56
+        } else {
+            while held < 56 and at < input.count {
+                bits = bits | (u64(input[at]) << held)
+                at += 1
+                held += 8
+            }
+        }
+        let i = Int(bits % 4096)
+        var total = u64(totals[i])
+        var step = steps[i]
+        if total == 128 {
+            let found = code.find(bits)
+            let symbol = found / 16
+            let n = found % 16
+            if n == 0 or symbol > 285 {
+                stop = if held < 15 { Stop.Input } else { Stop.Code }
+                break
+            }
+            if u64(n) > held {
+                break
+            }
+            if symbol == 256 {
+                bits = bits >> u64(n)
+                held -= u64(n)
+                stop = Stop.End
+                break
+            }
+            if symbol < 256 {
+                step = literalStep(symbol, 1)
+                total = u64(n)
+            } else {
+                let extra = LENGTH_EXTRA[symbol - 257]
+                step = numberStep(LENGTH_BASE[symbol - 257], extra, n, 0)
+                total = u64(n + extra) + 128
+            }
+        }
+        // The bits after a length.
+        var rest = bits
+        var spent = total % 128
+        var length = matched(step)
+        if total > 128 {
+            length = number(step, bits)
+            rest = bits >> spent
+            let j = Int(rest % 1024)
+            total = u64(backTotals[j])
+            step = back[j]
+            if total == 128 {
+                let found = backCode.find(rest)
+                let symbol = found / 16
+                let n = found % 16
+                if n == 0 or symbol > 29 {
+                    stop = if held < spent + 15 { Stop.Input } else { Stop.Code }
+                    break
+                }
+                let extra = DIST_EXTRA[symbol]
+                step = numberStep(DIST_BASE[symbol], extra, n, 0)
+                total = u64(n + extra)
+            }
+            spent += total % 128
+        }
+        if spent > held {
+            break
+        }
+        if length == 0 {
+            let more = literalsIn(step)
+            if more > out.count - to {
+                stop = Stop.Output
+                break
+            }
+            out[to] = u8.wrapping(step)
+            if more == 2 {
+                out[to + 1] = u8.wrapping(step >> 8)
+            }
+            to += more
+        } else {
+            let distance = number(step, rest)
+            if length > out.count - to {
+                stop = Stop.Output
+                break
+            }
+            if distance > to {
+                stop = Stop.Distance
+                break
+            }
+            let end = to + length
+            while to < end {
+                out[to] = out[to - distance]
+                to += 1
+            }
+        }
+        bits = bits >> (spent % 64)
+        held -= spent
+        if at <= lastIn and to >= AWAY + 2 and to <= lastOut {
+            break
+        }
+    }
+    p.at = at
+    p.to = to
+    p.held = held
+    p.bits = low(bits, held)
+    return stop
+}
+
+extend Place {
+    internal fun drop(n: u64) {
+        bits = bits >> n
+        held -= n
+    }
+}
+
+// Fills `bits` up to 56 bits or more, or to the end of the input.
+fun refill(input: List<u8>, p: Place) {
+    while p.held < 56 and p.at < input.count {
+        p.bits = p.bits | (u64(input[p.at]) << p.held)
+        p.at += 1
+        p.held += 8
+    }
+}
+
+// ---------------------------------------------------------------------
+// The tables
+
+internal const LENGTH_BASE: List<Int> = [
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    13,
+    15,
+    17,
+    19,
+    23,
+    27,
+    31,
+    35,
+    43,
+    51,
+    59,
+    67,
+    83,
+    99,
+    115,
+    131,
+    163,
+    195,
+    227,
+    258,
+]
+internal const LENGTH_EXTRA: List<Int> =
+    [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0]
+internal const DIST_BASE: List<Int> = [
+    1,
+    2,
+    3,
+    4,
+    5,
+    7,
+    9,
+    13,
+    17,
+    25,
+    33,
+    49,
+    65,
+    97,
+    129,
+    193,
+    257,
+    385,
+    513,
+    769,
+    1025,
+    1537,
+    2049,
+    3073,
+    4097,
+    6145,
+    8193,
+    12289,
+    16385,
+    24577,
+]
+internal const DIST_EXTRA: List<Int> = [
+    0,
+    0,
+    0,
+    0,
+    1,
+    1,
+    2,
+    2,
+    3,
+    3,
+    4,
+    4,
+    5,
+    5,
+    6,
+    6,
+    7,
+    7,
+    8,
+    8,
+    9,
+    9,
+    10,
+    10,
+    11,
+    11,
+    12,
+    12,
+    13,
+    13,
+]
+
+// A canonical code: its symbols in order, by the number of bits, with their
+// codes, whose first bit is the lowest one, as the stream has them.
+internal value Code(
+    counts: Array<Int, 16> = Array<Int, 16>.filled(0),
+    symbols: List<Int> = [],
+    words: List<Int> = [],
+    used: Int = 0,
+) {
+    // The code whose symbol `s` has `lengths[from + s]` bits. False when
+    // they are of no code: more codes than there is room for, or room left
+    // over, which only a code of a single symbol may have, or none at all
+    // when `empty`.
+    internal mut fun set(lengths: List<u8>, from: Int, size: Int, empty: Bool): Bool {
+        var counts = Array<Int, 16>.filled(0)
+        for s in 0..<size {
+            counts[Int(lengths[from + s]) % 16] += 1
+        }
+        let used = size - counts[0]
+        counts[0] = 0
+        var places = Array<Int, 16>.filled(0)
+        var left = 1
+        for n in 1..15 {
+            places[n] = places[n - 1] + counts[n - 1]
+            left = left * 2 - counts[n]
+            if left < 0 {
+                return false
+            }
+        }
+        if left > 0 and not (used == 1 and counts[1] == 1) and not (used == 0 and empty) {
+            return false
+        }
+        places[0] = used
+        symbols.clear()
+        symbols.__addUnset(size, 0)
+        inOrder(lengths, from, places, &symbols)
+        words.clear()
+        words.__addUnset(used, 0)
+        spell(counts, &words)
+        self.used = used
+        self.counts = counts
+        return true
+    }
+
+    // The symbol whose code starts `bits`, 16 times, and its number of
+    // bits; 0 when there is none.
+    internal fun find(bits: u64): Int {
+        var rest = bits
+        var code = 0
+        var first = 0
+        var place = 0
+        for n in 1..15 {
+            code = code * 2 + Int(rest % 2)
+            rest = rest >> 1
+            first = first * 2
+            let count = counts[n]
+            if code - first < count {
+                return symbols[place + code - first] * 16 + n
+            }
+            place += count
+            first += count
+        }
+        return 0
+    }
+}
+
+// Puts the symbols in the order of their codes, each length from its place.
+// Those without a code go last, so that no test tells them from the others.
+fun inOrder(lengths: List<u8>, from: Int, places: Array<Int, 16>, symbols: inout List<Int>) {
+    var next = places
+    let size = symbols.count
+    for s in 0..<size {
+        let n = Int(lengths[from + s]) % 16
+        let at = next[n]
+        if at >= 0 and at < size {
+            symbols[at] = s
+        }
+        next[n] = at + 1
+    }
+}
+
+// The codes themselves, of `counts[n]` symbols for each number of bits.
+fun spell(counts: Array<Int, 16>, words: inout List<Int>) {
+    var k = 0
+    var code = u64(0)
+    for n in 1..15 {
+        let shift = u64(16 - n)
+        let end = min(k + counts[n], words.count)
+        while k < end {
+            words[k] = Int(turned(code << (shift % 64)))
+            code = code.wrappingAdd(1)
+            k += 1
+        }
+        code = code << 1
+    }
+}
+
+// The lowest 16 bits of `x` in the other order.
+@Inline
+fun turned(x: u64): u64 {
+    let a = ((x & 0x5555) << 1) | ((x >> 1) & 0x5555)
+    let b = ((a & 0x3333) << 2) | ((a >> 2) & 0x3333)
+    let c = ((b & 0x0F0F) << 4) | ((b >> 4) & 0x0F0F)
+    return ((c & 0xFF) << 8) | ((c >> 8) & 0xFF)
+}
+
+// Fills `steps` for the numbers of `code`, by the next `bits` bits.
+fun fillNumbers(
+    code: Code,
+    bases: List<Int>,
+    extras: List<Int>,
+    bits: Int,
+    steps: inout Steps,
+    totals: inout Totals,
+) {
+    totals[0] = NUMBER
+    var k = 0
+    for n in 1..bits {
+        widen(1 << (n - 1), &steps, &totals)
+        for _ in 0..<code.counts[n] {
+            let s = code.symbols[k]
+            if s < bases.count {
+                let at = code.words[k]
+                steps[at] = numberStep(bases[s], extras[s], n, 0)
+                totals[at] = u8(n + extras[s]) + NUMBER
+            }
+            k += 1
+        }
+    }
+}
+
+// One more bit for tables of `size` entries, which none of them depends on.
+fun widen(size: Int, steps: inout Steps, totals: inout Totals)
+    requires 0 <= size and size <= 2048
+{
+    if size < 32 {
+        for i in 0..<size {
+            steps[size + i] = steps[i]
+            totals[size + i] = totals[i]
+        }
+        return
+    }
+    var i = 0
+    while i < size {
+        let v: Simd<u64, 8> = Simd.load(steps, i)
+        steps.store(size + i, v)
+        i += 8
+    }
+    i = 0
+    while i < size {
+        let v: Simd<u8, 32> = Simd.load(totals, i)
+        totals.store(size + i, v)
+        i += 32
+    }
+}
+
+// Fills the steps of a block: every entry of `n` bits is made at the level
+// `n`, before the tables are doubled for the next.
+fun fillSteps(main: Code, back: Code, bits: Int, steps: inout Steps, totals: inout Totals) {
+    let counts = main.counts
+    let symbols = main.symbols
+    let words = main.words
+    let backSymbols = back.symbols
+    let backWords = back.words
+    let backCounts = back.counts
+    let lengthBase = LENGTH_BASE
+    let lengthExtra = LENGTH_EXTRA
+    let distBase = DIST_BASE
+    let distExtra = DIST_EXTRA
+    // Where the literals of each number of bits start and end in `symbols`.
+    var starts = Array<Int, 16>.filled(0)
+    var ends = Array<Int, 16>.filled(0)
+    // The short lengths: the bits that spell each, how many, its bytes.
+    var runs = Array<(Int, Int, Int), 32>.filled((0, 0, 0))
+    var runCount = 0
+    var backStarts = Array<Int, 17>.filled(0)
+    for n in 1..15 {
+        backStarts[n + 1] = backStarts[n] + backCounts[n]
+    }
+    totals[0] = NUMBER
+    // The fewest bits of a literal.
+    var least = 16
+    var k = 0
+    for n in 1..MAIN_BITS {
+        widen(1 << (n - 1), &steps, &totals)
+        let last = k + counts[n]
+        starts[n] = k
+        while k < last and symbols[k] < 256 {
+            let at = words[k]
+            steps[at] = literalStep(symbols[k], 1)
+            totals[at] = u8(n)
+            k += 1
+        }
+        ends[n] = k
+        if least == 16 and ends[n] > starts[n] {
+            least = n
+        }
+        while k < last {
+            let s = symbols[k] - 257
+            if s >= 0 and s < 29 {
+                let at = words[k]
+                let base = lengthBase[s]
+                let extra = lengthExtra[s]
+                steps[at] = numberStep(base, extra, n, 0)
+                totals[at] = u8(n + extra) + NUMBER
+                var more = 0
+                while more < 1 << extra and base + more <= SHORT and runCount < 32 {
+                    runs[runCount] = (at + (more << n), n + extra, base + more)
+                    runCount += 1
+                    more += 1
+                }
+            }
+            k += 1
+        }
+        if n > bits {
+            continue
+        }
+        // Each literal of `a` bits followed by each of `n - a`.
+        for a in least..n - least {
+            var i = starts[n - a]
+            while i < ends[n - a] {
+                let high = words[i] << a
+                let second = symbols[i] << 8
+                for j in starts[a]..<ends[a] {
+                    let at = high + words[j]
+                    steps[at] = literalStep(second + symbols[j], 2)
+                    totals[at] = u8(n)
+                }
+                i += 1
+            }
+        }
+        // Each short length followed by the distances whose codes fill it to
+        // `n` bits, but for those the match would overlap itself with.
+        for r in 0..<runCount {
+            let (word, size, bytes) = runs[r]
+            let rest = n - size
+            if rest >= 1 {
+                var j = backStarts[rest + 1] - 1
+                while j >= backStarts[rest] {
+                    let s = backSymbols[j]
+                    if s < 30 {
+                        if distBase[s] < bytes {
+                            break
+                        }
+                        let at = word + (backWords[j] << size)
+                        steps[at] = numberStep(distBase[s], distExtra[s], n, bytes)
+                        totals[at] = u8(n + distExtra[s])
+                    }
+                    j -= 1
+                }
+            }
+        }
+    }
+}
+
+// The code of the lengths of codes: its symbols are their own numbers.
+const KINDS: List<Int> = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]
+internal const KIND_EXTRA: List<Int> = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 3, 7]
+internal const CODE_ORDER: List<Int> =
+    [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
+
+// The codes of a block, and the lengths they are made from.
+class Codes() {
+    internal var main: Code = Code()
+    internal var back: Code = Code()
+    internal var lengths: List<u8> = []
+    init {
+        lengths.__addCopies(u8(0), 320)
+    }
+
+    // The codes of a block of `lits` and `dists` symbols, from `lengths`.
+    internal fun set(lits: Int, dists: Int): Bool =
+        main.set(lengths, 0, lits, false) and back.set(lengths, lits, dists, true)
+}
+
+// Tables that `fillSteps` or `fillNumbers` is about to fill: they write every
+// entry that is read, so the rest need not be cleared.
+fun noSteps(): Steps {
+    var out: List<u64> = []
+    out.__addUnset(4096, u64(0))
+    out[0] = 0
+    return out as Steps
+}
+
+fun noTotals(): Totals {
+    var out: List<u8> = []
+    out.__addUnset(4096, u8(0))
+    return out as Totals
+}
+
+// The tables of the blocks with fixed codes, made once.
+value Fixed(
+    code: Code,
+    backCode: Code,
+    main: Steps,
+    totals: Totals,
+    back: Steps,
+    backTotals: Totals,
+)
+
+lazy let FIXED: Fixed = fixedTables()
+
+fun fixedTables(): Fixed {
+    var lengths: List<u8> = []
+    for s in 0..<288 {
+        lengths.add(if s < 144 { 8 } else if s < 256 { 9 } else if s < 280 { 7 } else { 8 })
+    }
+    lengths.__addCopies(u8(5), 32)
+    var code = Code()
+    var backCode = Code()
+    let _ = code.set(lengths, 0, 288, false) and backCode.set(lengths, 288, 32, true)
+    var main: Steps = noSteps()
+    var totals: Totals = noTotals()
+    var back: Steps = noSteps()
+    var backTotals: Totals = noTotals()
+    fillNumbers(backCode, DIST_BASE, DIST_EXTRA, BACK_BITS, &back, &backTotals)
+    fillSteps(code, backCode, MAIN_BITS, &main, &totals)
+    return Fixed(code, backCode, main, totals, back, backTotals)
+}
+
+internal value Unpacked(at: Int, to: Int)
+
+internal const TOO_LONG: String = "too long"
+
+// Writes the bytes of the DEFLATE stream at `start` to the front of `out`,
+// which grows as needed: where the stream ends, and the bytes.
+internal fun inflateInto(
+    input: List<u8>,
+    start: Int,
+    out: inout List<u8>,
+    limit: Int,
+): Result<Unpacked, String> {
+    let p = Place(start, 0)
+    let codes = Codes()
+    let fixed = FIXED
+    var main: Steps = fixed.main
+    var totals: Totals = fixed.totals
+    var back: Steps = fixed.back
+    var backTotals: Totals = fixed.backTotals
+    // Whether these are tables of its own, not the fixed ones.
+    var own = false
+    var last = false
+    while not last {
+        refill(input, p)
+        if p.held < 3 {
+            return Err("the stream ends early")
+        }
+        last = p.bits % 2 == 1
+        let kind = p.bits / 2 % 4
+        p.drop(3)
+        if kind == 0 {
+            // Back to the byte after the one the header ends in.
+            let at = p.at - Int(p.held / 8)
+            p.bits = 0
+            p.held = 0
+            if at + 4 > input.count {
+                return Err("a stored block is cut short")
+            }
+            let n = Int(input[at]) | (Int(input[at + 1]) << 8)
+            if n != (Int(input[at + 2]) | (Int(input[at + 3]) << 8)) ^ 0xFFFF {
+                return Err("a stored block's length does not match its complement")
+            }
+            if at + 4 + n > input.count {
+                return Err("a stored block is cut short")
+            }
+            if p.to + n > out.count {
+                if p.to + n > limit {
+                    return Err(TOO_LONG)
+                }
+                let need = p.to + n
+                grow(&out, need, limit)
+            }
+            out.__setRun(p.to, input, at + 4, n)
+            p.to += n
+            p.at = at + 4 + n
+            continue
+        }
+        if kind == 3 {
+            return Err("a block of reserved type 3")
+        }
+        if kind == 1 {
+            codes.main = fixed.code
+            codes.back = fixed.backCode
+            main = fixed.main
+            totals = fixed.totals
+            back = fixed.back
+            backTotals = fixed.backTotals
+            own = false
+        } else {
+            if not own {
+                main = noSteps()
+                totals = noTotals()
+                back = noSteps()
+                backTotals = noTotals()
+                own = true
+            }
+            writtenCodes(input, p, codes, &back, &backTotals)?
+            // Few bytes are not worth a table with all pairs of literals.
+            let size = input.count - p.at
+            let bits = match {
+                size < 500  -> 9
+                size < 1500 -> 10
+                size < 4000 -> 11
+                else        -> MAIN_BITS
+            }
+            fillNumbers(codes.back, DIST_BASE, DIST_EXTRA, BACK_BITS, &back, &backTotals)
+            fillSteps(codes.main, codes.back, bits, &main, &totals)
+        }
+        while true {
+            var stop = steps(input, main, totals, back, backTotals, &out, p)
+            if stop == Stop.Input {
+                stop = careful(
+                    input,
+                    codes.main,
+                    codes.back,
+                    main,
+                    totals,
+                    back,
+                    backTotals,
+                    &out,
+                    p,
+                )
+            }
+            match stop {
+                Stop.End      -> break
+                Stop.Input    -> {
+                    if p.at > input.count - 16 {
+                        return Err("the stream ends early")
+                    }
+                }
+                Stop.Output   -> {
+                    if out.count >= limit {
+                        return Err(TOO_LONG)
+                    }
+                    grow(&out, p.to + 1000, limit)
+                }
+                Stop.Code     -> return Err("a Huffman code that is not in the table")
+                Stop.Distance -> return Err("a distance reaches before the start")
+            }
+        }
+    }
+    // `out` may have a little more room than the limit.
+    return if p.to > limit { Err(TOO_LONG) } else { Ok(Unpacked(p.at - Int(p.held / 8), p.to)) }
+}
+
+fun grow(out: inout List<u8>, need: Int, limit: Int) {
+    let more = min(limit, max(need, max(4096, out.count * 2))) - out.count
+    out.__addUnset(more, u8(0))
+}
+
+// The codes at the start of a dynamic block.
+fun writtenCodes(
+    input: List<u8>,
+    p: Place,
+    t: Codes,
+    steps: inout Steps,
+    totals: inout Totals,
+): Result<Unit, String> {
+    refill(input, p)
+    if p.held < 14 {
+        return Err("the stream ends early")
+    }
+    let lits = Int(p.bits % 32) + 257
+    let dists = Int(p.bits / 32 % 32) + 1
+    let written = Int(p.bits / 1024 % 16) + 4
+    p.drop(14)
+    if lits > 286 or dists > 30 {
+        return Err("more codes than there are symbols")
+    }
+    for i in 0..<19 {
+        t.lengths[i] = 0
+    }
+    for i in 0..<written {
+        if p.held < 3 {
+            refill(input, p)
+            if p.held < 3 {
+                return Err("the stream ends early")
+            }
+        }
+        t.lengths[CODE_ORDER[i]] = u8(p.bits % 8)
+        p.drop(3)
+    }
+    // The tables of distances are not in use yet: they hold the code of the
+    // lengths meanwhile.
+    if not t.back.set(t.lengths, 0, 19, false) or t.back.used < 2 {
+        return Err("code lengths that make no code")
+    }
+    fillNumbers(t.back, KINDS, KIND_EXTRA, 7, &steps, &totals)
+    let total = lits + dists
+    var k = 0
+    while k < total {
+        if p.held < 14 {
+            refill(input, p)
+        }
+        let i = Int(p.bits % 128)
+        let step = steps[i]
+        let n = u64(totals[i]) % 128
+        if n > p.held {
+            return Err("the stream ends early")
+        }
+        let symbol = Int(step / 4294967296 % 65536)
+        if symbol < 16 {
+            t.lengths[k] = u8(symbol)
+            k += 1
+            p.drop(n)
+            continue
+        }
+        let more = number(step, p.bits) - symbol
+        var again = 0
+        var what = u8(0)
+        if symbol == 16 {
+            if k == 0 {
+                return Err("a repeat with no length before it")
+            }
+            what = t.lengths[k - 1]
+            again = 3 + more
+        } else if symbol == 17 {
+            again = 3 + more
+        } else {
+            again = 11 + more
+        }
+        p.drop(n)
+        if k + again > total {
+            return Err("code lengths run past their count")
+        }
+        for i in k..<k + again {
+            t.lengths[i] = what
+        }
+        k += again
+    }
+    if t.lengths[256] == 0 {
+        return Err("a block without a code for its end")
+    }
+    if not t.set(lits, dists) {
+        return Err("code lengths that make no code")
+    }
+    return Ok(())
+}

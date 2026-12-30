@@ -5526,6 +5526,19 @@ review, and two of its findings were withdrawn). State:
   `DOVY_BLESS=1 cargo test -p dovy_cli --test tutorials`, a build of the
   compiler, which is not run on the owner's Mac. A cloud lane does it.
 
+27. **zlib in Dovy** (cloud thread, 30 Dec; `std/compress/{inflate,huffman,
+    pack,plan,sums}.dovy`, `bench/zlib`). DEFLATE, zlib and gzip written
+    again, with levels 0 to 9 and no `unsafe`. Both compilers prove the
+    places of `Simd.load` and `store` (32.9) and make a list unique once
+    before a loop that only reads and writes it. Proved: the accesses of the
+    hot loops are in range. Tested only: that the format is right, by
+    exchange with zlib in both directions and by broken streams. The
+    comparison and its figures: `bench/zlib/README.md`. Results:
+    `bench/results/2026-12-30-zlib-linux-x64.md`. Left: levels 1 to 4 and
+    files of 4 kB against libdeflate, and a profile (`--pgo`) slows
+    levels 5 to 9 by a third with Clang 23, whose `select-optimize` pass
+    makes branches of them (`-mllvm -disable-select-optimize` undoes it).
+
 ## Deploying dovy.cc
 
 - **The `deploy-site` workflow is disabled (owner, 2026-12-22).** Its slow

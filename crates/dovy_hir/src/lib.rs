@@ -1432,6 +1432,17 @@ impl Hir {
         }
     }
 
+    /// How many lanes the vector type `ty` has.
+    pub fn lanes(&self, ty: Ty) -> Option<u32> {
+        match self.adt_of(ty) {
+            Some((id, args)) if Some(id) == self.simd => match args[1] {
+                Ty::Size(n) => Some(n),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     pub fn derives_eq(&mut self, ty: Ty) -> bool {
         self.derives_eq_in(ty, &mut Vec::new())
     }

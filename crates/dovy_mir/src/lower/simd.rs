@@ -726,6 +726,7 @@ impl FnLower<'_, '_> {
     /// and count are known (chapter 14.5).
     pub(super) fn store_in_place(
         &mut self,
+        e: hir::ExprId,
         block: Operand,
         count: Operand,
         start: hir::ExprId,
@@ -737,12 +738,32 @@ impl FnLower<'_, '_> {
         let ty = self.ty(value);
         let v = self.expr(value);
         let lanes = self.lanes_of(ty);
-        let ok = self.lanes_inside(count, start, lanes.n);
-        self.trap_unless(ok);
+        if !self.proved(e) {
+            let ok = self.lanes_inside(count, start, lanes.n);
+            self.trap_unless(ok);
+        }
         match self.elem_place(block, start, lanes.elem) {
             Some(first) => self.whole_vector(first, ty, Some(v)),
             None => Val::None,
         }
+    }
+
+    /// The call `e`, `Simd.load(list, start)`, for such a list.
+    pub(super) fn vector_in_place(
+        &mut self,
+        e: hir::ExprId,
+        block: Operand,
+        count: Operand,
+        start: Operand,
+    ) -> Option<Val> {
+        let ty = self.ty(e);
+        let lanes = self.lanes_of(ty);
+        if !self.proved(e) {
+            let ok = self.lanes_inside(count, start, lanes.n);
+            self.trap_unless(ok);
+        }
+        let first = self.elem_place(block, start, lanes.elem)?;
+        Some(self.whole_vector(first, ty, None))
     }
 
     fn trap_unless(&mut self, ok: Operand) {
