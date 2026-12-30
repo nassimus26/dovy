@@ -1486,9 +1486,9 @@ pub mod poll {
 
     #[cfg(not(windows))]
     pub use imp::wait;
+    pub use imp::{add, create};
     #[cfg(any(target_os = "linux", target_os = "android"))]
     pub use imp::{add_part, part_of, wait_now};
-    pub use imp::{add, create};
     #[cfg(windows)]
     pub use imp::{wait_for, wake};
 }
