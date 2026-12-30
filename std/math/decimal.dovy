@@ -15,6 +15,9 @@ pub enum Rounding { HalfEven, HalfUp, HalfDown, Up, Down, Ceiling, Floor }
 const MAX_EXPONENT: Int = 6144
 // The most digits after the point it reads: as many as PostgreSQL holds.
 const MAX_PLACES: Int = 16383
+// The digits of the numbers worked out as an `Int`: any of so many fits,
+// and so does the sum of two.
+const SHORT: Int = 18
 
 @EncodedAs(String)
 pub value Decimal(internal coefficient: BigInt, internal scale: Int)
@@ -26,6 +29,10 @@ pub value Decimal(internal coefficient: BigInt, internal scale: Int)
     // anything else, for an exponent beyond -6144 or 6144, and for more than
     // 16,383 digits after the point.
     pub static fun parse(text: String): Decimal? {
+        let short = parseShort(text)
+        if short != null {
+            return short
+        }
         var t = text
         var exponent = 0
         let e = t.indexOf("e") ?? t.indexOf("E")
@@ -62,6 +69,80 @@ pub value Decimal(internal coefficient: BigInt, internal scale: Int)
         return Decimal.make(BigInt.parse(t.slice(StrIndex(0), StrIndex(end))) ?? return null, left)
     }
 
+    // A number of at most 18 digits with no exponent and no `_`, which an
+    // `Int` holds; null for any other text, also one that is no number.
+    static fun parseShort(text: String): Decimal? {
+        let n = text.byteCount
+        if n == 0 or n > 20 {
+            return null
+        }
+        var i = 0
+        let sign = text.__byte(0)
+        if sign == 0x2D or sign == 0x2B {
+            i = 1
+        }
+        var value = 0
+        var digits = 0
+        var point = -1
+        while i < n {
+            let b = text.__byte(i)
+            if b >= 0x30 and b <= 0x39 {
+                digits += 1
+                if digits > SHORT {
+                    return null
+                }
+                value = value * 10 + (b - 0x30)
+            } else if b == 0x2E and point < 0 and i + 1 < n {
+                point = digits
+            } else {
+                return null
+            }
+            i += 1
+        }
+        if digits == 0 {
+            return null
+        }
+        return Decimal.ofShort(if sign == 0x2D { -value } else { value }, if point < 0 { 0 } else { digits - point })
+    }
+
+    // `value * 10^-scale`, for a scale that is not negative, without
+    // trailing zeros.
+    static fun ofShort(value: Int, scale: Int): Decimal {
+        var v = value
+        var s = scale
+        if v == 0 {
+            s = 0
+        }
+        while s > 0 and v % 10 == 0 {
+            v = v / 10
+            s -= 1
+        }
+        return Decimal(BigInt.of(v), s)
+    }
+
+    // The coefficient at scale `s`, which is at least `scale`, when it has
+    // at most 18 digits; otherwise null.
+    fun short(s: Int): Int? {
+        let limbs = coefficient.limbs
+        if limbs.count > 2 or s - scale > SHORT {
+            return null
+        }
+        var v = 0
+        if limbs.count > 0 {
+            v = limbs[0]
+        }
+        if limbs.count > 1 {
+            v += limbs[1] * 1000000000
+        }
+        for _ in scale..<s {
+            if v >= 100000000000000000 {
+                return null
+            }
+            v *= 10
+        }
+        return if coefficient.negative { -v } else { v }
+    }
+
     // Trailing zeros removed, and a negative scale made zero.
     internal static fun make(c: BigInt, s: Int): Decimal {
         var coefficient = c
@@ -71,7 +152,7 @@ pub value Decimal(internal coefficient: BigInt, internal scale: Int)
         }
         let ten = BigInt.of(10)
         if scale < 0 {
-            coefficient = coefficient * ten.pow(-scale)
+            coefficient = coefficient * BigInt.tenTo(-scale)
             scale = 0
         }
         while scale > 0 {
@@ -96,6 +177,11 @@ pub value Decimal(internal coefficient: BigInt, internal scale: Int)
 
     fun add(other: Decimal): Decimal {
         let s = if scale > other.scale { scale } else { other.scale }
+        let a = short(s)
+        let b = other.short(s)
+        if a != null and b != null {
+            return Decimal.ofShort(a + b, s)
+        }
         return Decimal.make(aligned(s) + other.aligned(s), s)
     }
 
@@ -103,7 +189,14 @@ pub value Decimal(internal coefficient: BigInt, internal scale: Int)
 
     fun neg(): Decimal = Decimal(-coefficient, scale)
 
-    fun mul(other: Decimal): Decimal = Decimal.make(coefficient * other.coefficient, scale + other.scale)
+    fun mul(other: Decimal): Decimal {
+        if coefficient.digitCount() + other.coefficient.digitCount() <= SHORT {
+            let a = short(scale) ?? 0
+            let b = other.short(other.scale) ?? 0
+            return Decimal.ofShort(a * b, scale + other.scale)
+        }
+        return Decimal.make(coefficient * other.coefficient, scale + other.scale)
+    }
 
     // 34 significant digits, rounded half to even; dividing by zero fails.
     fun div(other: Decimal): Decimal = divide(other, 34, Rounding.HalfEven)
@@ -116,6 +209,11 @@ pub value Decimal(internal coefficient: BigInt, internal scale: Int)
 
     override fun compare(other: Decimal): Int {
         let s = if scale > other.scale { scale } else { other.scale }
+        let a = short(s)
+        let b = other.short(s)
+        if a != null and b != null {
+            return if a < b { -1 } else if a > b { 1 } else { 0 }
+        }
         return aligned(s).compare(other.aligned(s))
     }
 
@@ -123,12 +221,12 @@ pub value Decimal(internal coefficient: BigInt, internal scale: Int)
     pub fun __compareTo(bound: String): Int = compare(Decimal.parse(bound) ?? fail("not a number: $bound"))
 
     pub fun __digits(): (Int, Int) {
-        let all = if coefficient.isZero { 0 } else { coefficient.abs().show().byteCount }
+        let all = if coefficient.isZero { 0 } else { coefficient.digitCount() }
         return (if all > scale { all - scale } else { 0 }, scale)
     }
 
     // The coefficient at scale `s`, which is at least `scale`.
-    internal fun aligned(s: Int): BigInt = coefficient * BigInt.of(10).pow(s - scale)
+    internal fun aligned(s: Int): BigInt = if s == scale { coefficient } else { coefficient * BigInt.tenTo(s - scale) }
 
     // `self / other` with `digits` significant digits.
     pub fun divide(other: Decimal, digits: Int, rounding: Rounding = Rounding.HalfEven): Decimal {
@@ -138,8 +236,8 @@ pub value Decimal(internal coefficient: BigInt, internal scale: Int)
             return self
         }
         // Enough extra digits in the dividend for `digits` in the quotient.
-        let extra = digits + other.coefficient.show().byteCount + 1
-        let n = coefficient * BigInt.of(10).pow(extra)
+        let extra = digits + other.coefficient.digitCount() + 1
+        let n = coefficient * BigInt.tenTo(extra)
         let (q, r) = n.divRem(other.coefficient)
         let quotient = Decimal.make(q, scale + extra - other.scale)
         let exact = r.isZero
@@ -157,7 +255,7 @@ pub value Decimal(internal coefficient: BigInt, internal scale: Int)
     // Rounded to `digits` significant digits; `exact` is false when the
     // value is itself already short of a remainder.
     internal fun toDigits(digits: Int, rounding: Rounding, exact: Bool): Decimal {
-        let have = coefficient.abs().show().byteCount
+        let have = coefficient.digitCount()
         if have <= digits and exact {
             return self
         }
@@ -173,7 +271,11 @@ pub value Decimal(internal coefficient: BigInt, internal scale: Int)
 
     // Plain decimal notation: `-12.5`, `0.001`, `1000`.
     pub fun show(): String {
-        let digits = coefficient.abs().show()
+        let v = short(scale)
+        if v != null and scale == 0 {
+            return "$v"
+        }
+        let digits = if v != null { "${if v < 0 { -v } else { v }}" } else { coefficient.abs().show() }
         let sign = if coefficient.isNegative { "-" } else { "" }
         if scale == 0 {
             return "$sign$digits"
@@ -210,7 +312,7 @@ extend Int : Add<Decimal, Decimal>, Sub<Decimal, Decimal>, Mul<Decimal, Decimal>
 // `c` with its last `drop` digits removed and the rest rounded; `exact` is
 // false when a remainder below the dropped digits was already lost.
 internal fun decimalRound(c: BigInt, drop: Int, rounding: Rounding, exact: Bool): BigInt {
-    let unit = BigInt.of(10).pow(drop)
+    let unit = BigInt.tenTo(drop)
     let (q, r) = c.divRem(unit)
     if r.isZero and exact {
         return q

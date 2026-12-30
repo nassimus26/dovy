@@ -170,6 +170,34 @@ pub value BigInt(internal negative: Bool, internal limbs: List<Int>)
         return (BigInt.make(negative != divisor.negative, q), BigInt.make(negative, r))
     }
 
+    // 10 to the power `exponent`, which is not negative.
+    internal static fun tenTo(exponent: Int): BigInt {
+        var limbs = List<Int>.withCapacity(exponent / 9 + 1)
+        for _ in 0..<(exponent / 9) {
+            limbs.add(0)
+        }
+        var top = 1
+        for _ in 0..<(exponent % 9) {
+            top *= 10
+        }
+        limbs.add(top)
+        return BigInt(false, limbs)
+    }
+
+    // The number of decimal digits of the magnitude; 1 for zero.
+    internal fun digitCount(): Int {
+        if limbs.isEmpty {
+            return 1
+        }
+        var n = (limbs.count - 1) * 9 + 1
+        var top = limbs[limbs.count - 1]
+        while top >= 10 {
+            top = top / 10
+            n += 1
+        }
+        return n
+    }
+
     // `self` to the power `exponent`, which must not be negative.
     pub fun pow(exponent: Int): BigInt {
         require(exponent >= 0, "a BigInt power takes an exponent that is not negative, not $exponent")
