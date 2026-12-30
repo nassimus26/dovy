@@ -613,6 +613,22 @@ internal class Packages {
         used.add(k)
     }
 
+    // Records as used what a test that this build leaves out may need: the
+    // imports it names, and those of every name.
+    internal fun usedByTests(file: Int, tree: Tree, test: Int) {
+        var names = Set<String>()
+        for at in test + 1..<tree.afters[test] {
+            if tree.isToken(at) {
+                names.add(tree.textOf(at))
+            }
+        }
+        for k in importsOf(file) {
+            if imports[k].kind == IMPORT_STAR or names.contains(imports[k].bind) {
+                markUsed(k)
+            }
+        }
+    }
+
     // Records as used every import of `file` named `name`.
     internal fun markNamed(file: Int, name: String) {
         for k in importsOf(file) {

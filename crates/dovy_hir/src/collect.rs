@@ -2699,7 +2699,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
                 // Read by `packages::read_imports`.
                 IMPORT | FACT_DECL => {}
                 // Test code is compiled only by `dovy test` (chapter 19.1).
-                TEST_DECL | BENCH_DECL if cx.tests.is_none() => {}
+                TEST_DECL | BENCH_DECL if cx.tests.is_none() => cx.pkgs.used_by_tests(file, &decl),
                 TEST_DECL | BENCH_DECL => {
                     test_decl(&mut cx, file, &decl, next_test);
                     next_test += 1;

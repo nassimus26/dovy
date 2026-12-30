@@ -425,6 +425,22 @@ impl Packages {
         Some(item)
     }
 
+    /// Marks used what a test that this build leaves out may need: the
+    /// imports it names, and those of every name.
+    pub fn used_by_tests(&self, file: usize, test: &SyntaxNode) {
+        let names: HashSet<String> = test
+            .descendants_with_tokens()
+            .filter_map(|e| e.into_token())
+            .filter(|t| !t.kind().is_trivia())
+            .map(|t| t.text().to_string())
+            .collect();
+        for (k, i) in self.imports[file].iter().enumerate() {
+            if i.kind == ImportKind::Star || names.contains(&i.bind) {
+                self.used.borrow_mut().insert((file, k));
+            }
+        }
+    }
+
     /// The package `file` imports under `name`, marking the import used.
     pub fn alias(&self, file: usize, name: &str) -> Option<usize> {
         let (k, i) =

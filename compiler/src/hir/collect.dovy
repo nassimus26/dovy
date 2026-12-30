@@ -1437,6 +1437,8 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                 } else if (kind == Kind.TEST_DECL or kind == Kind.BENCH_DECL) and layout.tests {
                     self.testDecl(file, tree, decl, nextTest)
                     nextTest += 1
+                } else if kind == Kind.TEST_DECL or kind == Kind.BENCH_DECL {
+                    pkgs.usedByTests(file, tree, decl)
                 } else if kind == Kind.VALUE_DECL or kind == Kind.CLASS_DECL or kind == Kind.ENUM_DECL or kind == Kind.TRAIT_DECL or kind == Kind.TYPE_ALIAS or kind == Kind.FACT_DECL or kind == Kind.IMPORT or kind == Kind.TEST_DECL or kind == Kind.BENCH_DECL or kind == Kind.ANNOTATION_DECL {
                     // Read before, or (tests) only by `dovy test`.
                 } else if kind == Kind.FUN_DECL {

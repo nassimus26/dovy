@@ -357,6 +357,24 @@ fn package_cycles_work_and_unused_imports_warn() {
     assert!(stderr(&run).contains("warning: nothing from `math` is used"), "{}", stderr(&run));
 }
 
+/// An import that only a test or a benchmark of the file uses is not
+/// "never used" in a build that leaves them out; one that nothing uses is.
+#[test]
+fn imports_that_tests_use_do_not_warn() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let text = "import perf.{measure, consume}\nimport math\nimport fs\n\nfun main() = print(\"hi\")\n\n\
+                bench \"b\" {\n    measure(\"m\") { 1 + 1 }\n}\n\n\
+                test \"t\" {\n    assert \"${math.max(1, 2)}\" == \"2\"\n}\n";
+    write_tree(root, &[("dovy.toml", "[package]\nname = \"app\"\nversion = \"0.1.0\"\n"), ("src/main.dovy", text)]);
+    let run = dovy(root, &["check"]);
+    let err = stderr(&run);
+    assert!(run.status.success(), "{err}");
+    assert!(!err.contains("`measure`") && !err.contains("`math`"), "{err}");
+    assert!(err.contains("`consume` is imported but never used"), "{err}");
+    assert!(err.contains("`fs` is imported but never used"), "{err}");
+}
+
 /// `@Experimental` (chapter 26.5): refused outside the project that
 /// declares it, until the package or what uses it says so.
 #[test]
