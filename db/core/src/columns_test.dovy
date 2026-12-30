@@ -419,3 +419,52 @@ test "a packed value is stored as it is and read as its text" {
     assert (v.first("a".bytes()), v.first("cat".bytes()), v.first("dog".bytes()), v.first("zoo".bytes())) == (0, 0, 1, 2)
     assert v.compareTo(0, "ca".bytes()) > 0 and v.compareTo(0, "ca".bytes(), prefix = true) == 0
 }
+
+fun highestOf(db: Database, base: Bytes): Int {
+    let t = db.begin()
+    let found = t.kvHighest(base).must()
+    t.rollback()
+    return found
+}
+
+test "the highest row number is found by a few looks" {
+    let db = Database.open(place("highest")).must()
+    let base = "R/t/".bytes()
+    assert highestOf(db, base) == -1
+    // Rows of other tables, around it.
+    let t = db.begin()
+    _ = t.put(k("R/s/12345678"), k("x"))
+    _ = t.put(k("R/u/12345678"), k("x"))
+    t.commit().must()
+    assert highestOf(db, base) == -1
+    for ids in [[0], [1], [2, 3, 4], [4097, 9000], [(1 << 40) + 5], [1 << 61, (1 << 61) + 1], [(1 << 62) + 7], [9223372036854775807]] {
+        let t = db.begin()
+        for id in ids {
+            let key = ByteBuffer()
+            key.addBytes(base)
+            putFixed(key, id, 8)
+            _ = t.put(key.toBytes(), k("x"))
+        }
+        // Its own rows count.
+        assert t.kvHighest(base).must() == ids[ids.count - 1]
+        t.commit().must()
+        assert highestOf(db, base) == ids[ids.count - 1]
+    }
+    db.close()
+}
+
+test "a scan in a transaction with many writes reads only its own part of them" {
+    let db = Database.open(place("many-writes")).must()
+    let t = db.begin()
+    for i in 0..<20000 {
+        _ = t.put(k("k/${100000 + i}"), k("$i"))
+    }
+    let from = __monotonicNanos()
+    for i in 0..<2000 {
+        assert t.scan(k("k/${100000 + i}"), k("k/${100001 + i}")).must().count == 1
+    }
+    // A tenth of a second; a minute when each scan goes through them all.
+    assert __monotonicNanos() - from < 5000000000
+    t.rollback()
+    db.close()
+}

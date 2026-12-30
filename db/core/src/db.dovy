@@ -2124,6 +2124,15 @@ pub class Txn(internal db: Db, pub readTs: Int, pub isolation: Isolation = Isola
         writes.set(key, Slot(null))
     }
 
+    // This transaction's own writes in `low..<high`, in order. Only those
+    // are looked at: a transaction with many writes scans many times.
+    internal fun ownIn(low: Bytes, high: Bytes?): List<(Bytes, Slot)> {
+        if writes.count == 0 or (high != null and compareBytes(low, high) >= 0) {
+            return []
+        }
+        return (if high != null { writes.range(low, high) } else { writes.tailMap(low) }).entries
+    }
+
     // The keys in `low..<high` (to the end when `high` is null) and their
     // values, in order, with this transaction's own writes.
     pub fun scan(low: Bytes, high: Bytes? = null): Result<List<(Bytes, Bytes)>, DbError> {
@@ -2136,15 +2145,7 @@ pub class Txn(internal db: Db, pub readTs: Int, pub isolation: Isolation = Isola
         if writes.count == 0 and db.objectKeys.entries.isEmpty {
             return Ok(base)
         }
-        var own = List<(Bytes, Slot)>()
-        if writes.count > 0 {
-            for (k, s) in writes.tailMap(low).entries {
-                if high != null and compareBytes(k, high) >= 0 {
-                    break
-                }
-                own.add((k, s))
-            }
-        }
+        let own = ownIn(low, high)
         var out = List<(Bytes, Bytes)>()
         var i = 0
         var j = 0
@@ -2273,15 +2274,7 @@ pub class Txn(internal db: Db, pub readTs: Int, pub isolation: Isolation = Isola
     // The first `limit` keys in `low..<high`, with this transaction's own
     // writes, and not counted as read (`Kv.kvPeek`).
     pub override fun kvPeek(low: Bytes, high: Bytes?, limit: Int): Result<List<(Bytes, Bytes)>, DbError> {
-        var own = List<(Bytes, Slot)>()
-        if writes.count > 0 {
-            for (k, s) in writes.tailMap(low).entries {
-                if high != null and compareBytes(k, high) >= 0 {
-                    break
-                }
-                own.add((k, s))
-            }
-        }
+        let own = ownIn(low, high)
         // Each own write hides at most one of the engine's rows.
         let base = db.first(low, high, snapshot(low, high), clockNow(), limit + own.count)?
         var out = List<(Bytes, Bytes)>()

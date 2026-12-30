@@ -49,6 +49,26 @@ internal fun code(s: Session, sql: String): String = match s.execute(sql) {
     Err(e) -> e.code
 }
 
+test "the first use of a table on a node does not stand in the way of others" {
+    let r = ring("sql-first")
+    let a = Session(r.dbs[0])
+    let b = Session(r.dbs[1])
+    ok(a, "create table notes (id text primary key)")
+    for i in 0..<20 {
+        ok(a, "insert into notes values ('a$i')")
+    }
+    // Node 2 has not used the table yet: it looks for the row numbers in
+    // use, and rows that others add meanwhile do not refuse its commit.
+    ok(b, "begin")
+    ok(b, "insert into notes values ('b')")
+    ok(a, "insert into notes values ('c')")
+    ok(b, "commit")
+    ok(b, "insert into notes values ('d')")
+    assert q(a, "select count(*) from notes") == ["23"]
+    assert q(b, "select id from notes where id > 'a9' order by id") == ["b", "c", "d"]
+    stop(r)
+}
+
 test "SQL sessions on every node share tables spread over the ranges" {
     let r = ring("sql1")
     let a = Session(r.dbs[0])
