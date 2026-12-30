@@ -139,7 +139,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 13.6 Annotations that act | run/composed_annotations.dovy, run/composed_routes.dovy, run/named_facts.dovy, run/named_facts_branches.dovy, run/named_facts_given.dovy, run/named_facts_members.dovy, run/named_facts_through.dovy, run/reflect_wrapped.dovy, run/type_condition_wrapped.dovy, run/type_wraps.dovy, run/wrap_call_site.dovy, run/wrapping.dovy, run/wrapping_everywhere.dovy, run/wrapping_methods.dovy, errors/named_facts.dovy, errors/named_facts_given.dovy, errors/named_facts_kept.dovy, errors/named_facts_members.dovy, errors/named_facts_through.dovy, errors/type_wraps.dovy, errors/wrapping.dovy, errors/wrapping_refused.dovy |
 | 13.7 `@Derive` | none |
 | 13.8 Migration mapping | none |
-| 13.9 Writing your own annotations | run/annotation_checks.dovy, run/annotation_finish.dovy, run/annotation_generic.dovy, run/quote_enum.dovy, run/quote_methods.dovy, run/quote_types.dovy, errors/annotation_checks.dovy, errors/annotation_finish.dovy, errors/annotation_generic.dovy |
+| 13.9 Writing your own annotations | run/annotation_checks.dovy, run/annotation_finish.dovy, run/annotation_generic.dovy, run/quote_enum.dovy, run/quote_methods.dovy, run/quote_types.dovy, run/registry_same_name.dovy, errors/annotation_checks.dovy, errors/annotation_finish.dovy, errors/annotation_generic.dovy |
 | 14.1 Goals | none |
 | 14.2 Operator overloading | run/matmul_operator.dovy |
 | 14.3 Indexing and slicing | none |
@@ -334,7 +334,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 30.14 What it builds on | none |
 | 31.1 Principles | run/script_language.dovy, run/script_php_helpers.dovy |
 | 31.2 Scripts, plugins and WebAssembly components | none |
-| 31.3 The host API | run/script_api.dovy, run/script_host.dovy, run/script_versions.dovy, errors/script_api_shared.dovy |
+| 31.3 The host API | run/script_api.dovy, run/script_host.dovy, run/script_host_objects.dovy, run/script_versions.dovy, errors/script_api_shared.dovy |
 | 31.4 Loading and calling | run/script_host.dovy, run/script_plugin.dovy, run/script_typed.dovy |
 | 31.5 The sandbox | run/script_copied_host.dovy, run/script_host.dovy, run/script_limits.dovy, run/script_net.dovy |
 | 31.6 Hot reload | run/script_host.dovy |
@@ -382,7 +382,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 5.3 Message broker: Dovy-Stream: 100% | run/contract_trait_object.dovy, run/inherited_fields_shown.dovy, run/trait_extends_show.dovy, run/trait_fields.dovy, run/trait_lambda.dovy, run/trait_lambda_more.dovy |
 | 5.4 Deep learning: Dovy-AI: 85% | run/inheritance.dovy, errors/inheritance.dovy |
 | 5.5 User interfaces: Dovy-UI: 96% | run/delegation.dovy, errors/delegation.dovy |
-| 5.6 Workflows and jobs: Dovy-Flow: 90% | run/dynamic_show.dovy, run/inheritance.dovy, run/inherited_fields.dovy, errors/declaration_mistakes.dovy, errors/inherited_fields.dovy |
+| 5.6 Workflows and jobs: Dovy-Flow: 95% | run/dynamic_show.dovy, run/inheritance.dovy, run/inherited_fields.dovy, errors/declaration_mistakes.dovy, errors/inherited_fields.dovy |
 | 7.2 Database schema versioning (24.6): 100% | none |
 | 7.3 Monitoring and profiling (20.6, 20.9, 20.10): 85% | run/compound_fields.dovy, run/float_math.dovy, run/generic_pow.dovy |
 
