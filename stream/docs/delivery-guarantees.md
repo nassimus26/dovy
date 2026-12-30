@@ -55,7 +55,7 @@ Dovy-DB can commit a transaction that also sends messages. It hands them over fi
 - The same order may come twice. A sender that comes back after a crash asks which batches are held, and decides them.
 - Every node that keeps a copy of the partition must know how to hold. Until all of them do, during an upgrade, the leader refuses.
 
-These requests are not part of Kafka's protocol. Holding and releasing need the right to write to the topic. Checked by `held_test.dovy` and `held_attack_test.dovy` in `stream/broker/src`.
+These requests are not part of Kafka's protocol. They need the right `ClusterAction` on the cluster, and `Write` on the topic to hold and release. Checked by `held_test.dovy` and `held_attack_test.dovy` in `stream/broker/src`.
 
 *Planned:* the partition checks of KIP-890 (transactions v2), and transactions inside the deterministic simulations, which today check idempotent producers through crashes and partitions ([Clusters](clusters.md)).
 

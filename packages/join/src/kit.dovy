@@ -53,6 +53,16 @@ class Kit(caller: Caller, work: String, wrong: Caller, stops: Bool, restart: () 
         Err(e) -> e.reason
     }
 
+    // Several calls in one, and the states they are to be answered with.
+    fun batch(all: Batch, wanted: List<String>): String? = match soon({ caller.call<Batch, BatchReply>("batch", all) }) {
+        Ok(b)  -> {
+            var states = b.prepares.map({ it.state })
+            states.addAll(b.finishes.map({ it.state }))
+            if states == wanted { null } else { "it answered ${states.join(", ")}, not ${wanted.join(", ")}" }
+        }
+        Err(e) -> e.reason
+    }
+
     // Whether `id` waits, as `list` tells it; the problem when that is not
     // `wanted`.
     fun waits(id: String, wanted: Bool): String? = match soon({ caller.call<Listing, ListReply>("list", Listing("testkit")) }) {
@@ -70,7 +80,8 @@ class Kit(caller: Caller, work: String, wrong: Caller, stops: Bool, restart: () 
     }
 
     internal fun run(): List<Finding> {
-        note("hello names version $VERSION", match soon({ caller.call<Hello, HelloReply>("hello", Hello("testkit", [VERSION, 999])) }) {
+        let hello = soon({ caller.call<Hello, HelloReply>("hello", Hello("testkit", [VERSION, 999])) })
+        note("hello names version $VERSION", match hello {
             Ok(h)  -> if h.version == VERSION { null } else { "it chose version ${h.version}" }
             Err(e) -> e.reason
         })
@@ -98,6 +109,16 @@ class Kit(caller: Caller, work: String, wrong: Caller, stops: Bool, restart: () 
         note("two parts are prepared at once", prepare(c) ?? prepare(d))
         note("one is aborted", finish(c, "abort"))
         note("the other still waits", waits(d, true))
+        if (hello.ok()?.options ?? []).contains(BATCH) {
+            let some = [id(), id(), id()]
+            let none = id()
+            note("several parts are prepared in one call", batch(Batch(some.map({ Prepare(it, [workOf(it)]) })), ["ready", "ready", "ready"]))
+            note("they are finished in one call, each its own way", batch(
+                Batch([], [Finish(some[0], "commit"), Finish(some[1], "abort"), Finish(some[2], "commit"), Finish(none, "abort")]),
+                ["done", "done", "done", "done"],
+            ) ?? waits(some[0], false) ?? waits(some[1], false))
+            note("prepares and finishes may share a call", batch(Batch([Prepare(some[0], [workOf(some[0])])], [Finish(some[2], "commit")]), ["ready", "done"]) ?? waits(some[0], false))
+        }
         if stops {
             restart()
             note("a prepared part survives a crash", patiently({ waits(d, true) }))

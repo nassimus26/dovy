@@ -77,13 +77,13 @@ test "nobody reads what is held, nor anything after it, until it is released" {
     client = StreamClient(StreamNodes([server.bootstrap], patience = 5s))
     assert client.held("t", 0).given() == all
     // The second is kept first: the first still hides it.
-    client.release([("t", 0, [(2, true)])])[0].given()
+    client.release([("t", 0, [(2, true, y)])])[0].given()
     assert shown(server, false) == ["a"]
-    client.release([("t", 0, [(1, true)])])[0].given()
+    client.release([("t", 0, [(1, true, x)])])[0].given()
     assert shown(server, false) == ["a", "b", "c"]
     // The last is not kept; the same order twice changes nothing.
     for _ in 1..2 {
-        client.release([("t", 0, [(3, false), (77, false)])])[0].given()
+        client.release([("t", 0, [(3, false, z), (77, false, z)])])[0].given()
     }
     assert client.held("t", 0).given() == HeldState(6, [])
     assert shown(server, false) == ["a", "b", "c", "f"]
@@ -139,7 +139,7 @@ test "what is held survives its leader, and goes to a new replica with the snaps
     }
     // Entries enough for a snapshot.
     for _ in 0..<8 {
-        client.release([("moved", 0, [(77, false)])])[0].given()
+        client.release([("moved", 0, [(77, false, x)])])[0].given()
     }
     // Both replicas are replaced, one by the node that had none and which
     // starts from the snapshot.
@@ -154,7 +154,7 @@ test "what is held survives its leader, and goes to a new replica with the snaps
     assert soon({ not r.servers[spare - 1].replicas("moved", 0).contains(leader) }, tries = 1200)
     assert patiently({ client.held("moved", 0) }) == all
     assert patiently({ client.end("moved", 0) }) == 1
-    _ = patiently({ client.release([("moved", 0, [(1, true), (2, false)])])[0] })
+    _ = patiently({ client.release([("moved", 0, [(1, true, x), (2, false, y)])])[0] })
     assert patiently({ client.held("moved", 0) }) == HeldState(4, [])
     assert consumeAll(r, "g1", "moved", 2) == 2
 
@@ -164,7 +164,7 @@ test "what is held survives its leader, and goes to a new replica with the snaps
     _ = leaderOf(r, "lost", skip = dead)
     assert patiently({ client.held("lost", 0) }) == all
     assert patiently({ client.end("lost", 0) }) == 1
-    _ = patiently({ client.release([("lost", 0, [(1, false), (2, true)])])[0] })
+    _ = patiently({ client.release([("lost", 0, [(1, false, x), (2, true, y)])])[0] })
     assert consumeAll(r, "g2", "lost", 3, skip = dead) == 3
     client.close()
     for i in 0..<3 {
@@ -190,23 +190,37 @@ test "a sender that is not the only one holds where the partition ends" {
     let state = client.held("t", 0).given()
     assert state.end == 3
     assert state.held.map({ it.txn }) == [x, x, y]
-    client.release([("t", 0, [(0, false), (1, true), (2, true)])])[0].given()
+    client.release([("t", 0, [(0, false, x), (1, true, x), (2, true, y)])])[0].given()
     assert shown(server, false) == ["c", "b"]
     // Or it does not name an end at all, and gets its place. Held twice is
     // held once, and only its own name releases it.
+    let v = "v".bytes()
     let z = "z".bytes()
-    assert client.holdAtEnd(x, [("t", 0, one(0, "d"))])[0].given() == 3
-    assert client.holdAtEnd(z, [("t", 0, one(0, "e"))])[0].given() == 4
-    assert client.holdAtEnd(x, [("t", 0, one(0, "d"))])[0].given() == 3
-    client.releaseAt(z, [("t", 0, 3)], true)[0].given()
-    assert client.held("t", 0).given().held.map({ it.txn }) == [x, z]
-    client.releaseAt(z, [("t", 0, 4)], true)[0].given()
-    client.releaseAt(x, [("t", 0, 3)], true)[0].given()
-    client.releaseAt(x, [("t", 0, 3)], false)[0].given()
+    assert client.holdAtEnd([HoldAtEnd(v, "t", 0, one(0, "d"))])[0].given() == 3
+    assert client.holdAtEnd([HoldAtEnd(z, "t", 0, one(0, "e"))])[0].given() == 4
+    assert client.holdAtEnd([HoldAtEnd(v, "t", 0, one(0, "d"))])[0].given() == 3
+    client.releaseAt([HeldAt(z, "t", 0, 3, true)])[0].given()
+    assert client.held("t", 0).given().held.map({ it.txn }) == [v, z]
+    client.releaseAt([HeldAt(z, "t", 0, 4, true)])[0].given()
+    client.releaseAt([HeldAt(v, "t", 0, 3, true)])[0].given()
+    client.releaseAt([HeldAt(v, "t", 0, 3, false)])[0].given()
     // A hold that comes after its release, late, changes nothing.
-    assert client.holdAtEnd(x, [("t", 0, one(0, "d"))])[0].given() == -1
+    assert client.holdAtEnd([HoldAtEnd(v, "t", 0, one(0, "d"))])[0].given() == -1
     assert client.held("t", 0).given().held.isEmpty
     assert shown(server, false) == ["c", "b", "d", "e"]
+    // Several transactions in one request, over two partitions; one of them
+    // is late, and one holds already.
+    client.createTopic("u", 2).given()
+    let k = "k".bytes()
+    let m = "m".bytes()
+    assert client.holdAtEnd([HoldAtEnd(m, "u", 1, one(0, "m"))])[0].given() == 0
+    let places = client.holdAtEnd([HoldAtEnd(k, "t", 0, one(0, "f")), HoldAtEnd(m, "u", 1, one(0, "m")), HoldAtEnd(v, "t", 0, one(0, "d")), HoldAtEnd(m, "t", 0, one(0, "g")), HoldAtEnd(k, "u", 1, one(0, "k"))])
+    assert places.map({ it.given() }) == [5, 0, -1, 6, 1]
+    for r in client.releaseAt([HeldAt(k, "t", 0, 5, true), HeldAt(m, "t", 0, 6, true), HeldAt(m, "u", 1, 0, false), HeldAt(k, "u", 1, 1, true)]) {
+        _ = r.given()
+    }
+    assert client.held("t", 0).given().held.isEmpty and client.held("u", 1).given().held.isEmpty
+    assert shown(server, false) == ["c", "b", "d", "e", "f", "g"]
     client.close()
     server.close()
     db.close()

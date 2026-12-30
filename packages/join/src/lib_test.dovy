@@ -55,7 +55,7 @@ test "a participant that keeps its promises passes the kit" {
     serve(false) { url ->
         let all = check(url, SECRET, "{\"sku\": 7}").ok() ?? fail("no answer")
         assert all.filter({ not it.ok }) == []
-        assert all.count > 14
+        assert all.count > 17
     }
 }
 
@@ -68,6 +68,8 @@ test "the kit names the promise that is broken" {
             "commit may come twice",
             "abort may come twice",
             "abort of an unknown transaction is done",
+            "they are finished in one call, each its own way",
+            "prepares and finishes may share a call",
         ]
         let none = check(url, "not the secret at all", "{}").ok() ?? fail("no answer")
         assert none.any({ not it.ok and it.detail.startsWith("answered 401") })
@@ -103,6 +105,10 @@ test "the calls are the ones of the specification" {
             ListReply([Waiting("t", 3)]),
         ) == "{\"transactions\":[{\"transaction\":\"t\",\"seconds\":3}]}"
     )
+    assert(
+        json.encode(Batch([Prepare("t")], [Finish("u", "abort")])) == "{\"prepares\":[{\"transaction\":\"t\",\"work\":[]}],\"finishes\":[{\"transaction\":\"u\",\"outcome\":\"abort\"}]}"
+    )
+    assert(json.encode(BatchReply([], [Answer("later", "full")])) == "{\"prepares\":[],\"finishes\":[{\"state\":\"later\",\"reason\":\"full\"}]}")
     assert(json.encode(Ask("t")) == "{\"transaction\":\"t\"}")
     assert(json.encode(OutcomeReply("abort")) == "{\"outcome\":\"abort\"}")
     assert(json.decode<ListReply>("{\"transactions\":[],\"more\":1}").ok()?.transactions == [])

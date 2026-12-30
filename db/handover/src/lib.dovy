@@ -688,7 +688,7 @@ class Relay(store: any Store, client: StreamClient, ended: Atomic<Int>, orders: 
     // positions were left (`kept`).
     fun release(lanes: List<Lane>, going: List<Going>, kept: Bool) {
         var some = List<Lane>()
-        var orders = List<(String, Int, List<(Int, Bool)>)>()
+        var orders = List<(String, Int, List<(Int, Bool, Bytes)>)>()
         for lane in lanes {
             if lane.given < 0 or lane.at < 0 {
                 continue
@@ -701,13 +701,13 @@ class Relay(store: any Store, client: StreamClient, ended: Atomic<Int>, orders: 
                 lane.given = -1
                 continue
             }
-            var mine = List<(Int, Bool)>()
+            var mine = List<(Int, Bool, Bytes)>()
             var from = lane.at
             for g in going {
                 for (k, position) in g.places {
                     if key == k {
                         // The first one starts where the partition ended.
-                        mine.add((if mine.isEmpty { from } else { position }, g.made))
+                        mine.add((if mine.isEmpty { from } else { position }, g.made, g.name))
                     }
                 }
             }
@@ -1154,7 +1154,7 @@ class Relay(store: any Store, client: StreamClient, ended: Atomic<Int>, orders: 
         lane.busy = busy.load() == 1
         if not known.all().isEmpty {
             let kept = sent.all()
-            client.release([(topic.name, p, held.indexed().map({ (i, h) -> (h.first, kept[i] == 1) }))])[0]?
+            client.release([(topic.name, p, held.indexed().map({ (i, h) -> (h.first, kept[i] == 1, h.txn) }))])[0]?
         }
         return Ok(Ok(Unit))
     }

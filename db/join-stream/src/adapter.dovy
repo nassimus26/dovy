@@ -12,13 +12,16 @@
 // A topic of Dovy-DB itself needs none of this, and must not be written
 // here: the database gives its messages their positions.
 
-import dovystream.{PlacedRecord, StreamClient, StreamFault, StreamNodes}
+import dovystream.{HeldAt, HoldAtEnd, PlacedRecord, StreamClient, StreamFault, StreamNodes}
 import json.{JsonValue}
 import join.{Joins, Refused, Waiting}
 
 // The transactions worked on at once. One transaction always goes to the
 // same worker, so its calls never overlap.
 const WORKERS: Int = 8
+
+// What a worker does with one request to the nodes, at most.
+const TOGETHER: Int = 64
 
 // The finished transactions a worker remembers, so that a prepare that
 // comes late does not bring one back.
@@ -102,40 +105,160 @@ pub shared class Streams(lines: List<Channel<Errand>>, scope: TaskScope, ages: A
 
 fun serve(nodes: StreamNodes, line: Channel<Errand>) {
     use client = StreamClient(nodes)
-    var finished = Map<String, Bool>()
+    let done = Done()
+    var waits = List<Errand>()
+    while true {
+        if waits.isEmpty {
+            waits.add(line.receive() ?? return)
+        }
+        while waits.count < TOGETHER {
+            waits.add(line.tryReceive() ?? break)
+        }
+        // Two for the same transaction keep their order.
+        var ids = Set<String>()
+        var now = List<Errand>()
+        var next = List<Errand>()
+        for e in waits {
+            if ids.add(idOf(e.todo)) { now.add(e) } else { next.add(e) }
+        }
+        waits = next
+        prepareAll(client, done, now)
+        finishAll(client, done, now)
+        for e in now {
+            if e.todo is Todo.Look {
+                e.reply.send(waitingIn(client).mapErr({ later(it) }))
+            }
+        }
+    }
+}
+
+fun idOf(t: Todo): String = match t {
+    Todo.Prepare(id, _) | Todo.Finish(id, _) -> id
+    Todo.Look                                -> ""
+}
+
+// What a worker remembers.
+class Done {
+    // The transactions finished, and whether they were committed.
+    internal var finished = Map<String, Bool>()
     // Where the messages of a transaction are held. One that is not here,
     // as after a restart, is looked for in every partition.
-    var places = Map<String, List<(String, Int, Int)>>()
-    while true {
-        let next = line.receive() ?? return
-        next.reply.send(match next.todo {
-            Todo.Prepare(id, work)  -> match finished[id] {
-                true  -> Ok([])
-                false -> Err(Refused("the part was aborted"))
-                null  -> prepareIn(client, id, work).map({
-                    places[id] = it
-                    []
-                })
+    internal var places = Map<String, List<(String, Int, Int)>>()
+
+    internal fun finish(id: String, commit: Bool) {
+        if finished.count >= REMEMBERED {
+            finished = Map()
+        }
+        finished[id] = commit
+    }
+}
+
+// A transaction that is being prepared: what is not held yet, and where the
+// rest is.
+class Preparing(internal let errand: Errand, internal let id: String, internal var left: Map<Part, List<PlacedRecord>>) {
+    internal var places = List<(String, Int, Int)>()
+}
+
+fun prepareAll(client: StreamClient, done: Done, now: List<Errand>) {
+    var going = List<Preparing>()
+    for e in now {
+        match e.todo {
+            Todo.Prepare(id, work) -> match done.finished[id] {
+                true  -> e.reply.send(Ok([]))
+                false -> e.reply.send(Err(Refused("the part was aborted")))
+                null  -> match planned(client, id, work) {
+                    Ok(left) -> going.add(Preparing(e, id, left))
+                    Err(no)  -> e.reply.send(Err(no))
+                }
             }
-            Todo.Finish(id, commit) -> {
-                let at = places.remove(id)
-                var r: Result<Unit, Refused> = Err(Refused("not known here", again = true))
-                if at != null and client.releaseAt(id.bytes(), at, commit).all({ it.ok() != null }) {
-                    r = Ok(Unit)
-                }
-                if r.ok() == null {
-                    r = finishIn(client, id, commit)
-                }
-                if r.ok() != null {
-                    if finished.count >= REMEMBERED {
-                        finished = Map()
-                    }
-                    finished[id] = commit
-                }
-                r.map({ _ -> [] })
+            else                   -> {}
+        }
+    }
+    if going.isEmpty {
+        return
+    }
+    let until = __monotonicNanos() + PREPARE_IN.nanos
+    var why = hold(client, going)
+    // What one of them did wrong is not the fault of the others: again,
+    // each by itself.
+    for g in going {
+        while not g.left.isEmpty and __monotonicNanos() < until {
+            why = hold(client, [g])
+            if not g.left.isEmpty {
+                sleep(5ms)
             }
-            Todo.Look               -> waitingIn(client).mapErr({ later(it) })
+        }
+        // What is held of it already is dropped by the abort that follows.
+        g.errand.reply.send(if g.left.isEmpty {
+            done.places[g.id] = g.places
+            Ok([])
+        } else {
+            Err(Refused(why, again = true))
         })
+    }
+}
+
+// Have the nodes hold what is left of `going`; what went wrong.
+fun hold(client: StreamClient, going: List<Preparing>): String {
+    var why = "the stream nodes do not answer"
+    var of = List<(Preparing, Part)>()
+    var all = List<HoldAtEnd>()
+    for g in going {
+        for (part, records) in g.left {
+            of.add((g, part))
+            all.add(HoldAtEnd(g.id.bytes(), part.topic, part.partition, records))
+        }
+    }
+    for (i, one) in client.holdAtEnd(all).indexed() {
+        let (g, part) = of[i]
+        match one {
+            Ok(at) -> {
+                g.places.add((part.topic, part.partition, at))
+                g.left.remove(part)
+            }
+            Err(f) -> {
+                why = f.text
+            }
+        }
+    }
+    return why
+}
+
+fun finishAll(client: StreamClient, done: Done, now: List<Errand>) {
+    // What is known to be held, and whose it is.
+    var all = List<HeldAt>()
+    var of = List<String>()
+    for e in now {
+        match e.todo {
+            Todo.Finish(id, commit) -> {
+                for (topic, partition, at) in done.places[id] ?? [] {
+                    all.add(HeldAt(id.bytes(), topic, partition, at, commit))
+                    of.add(id)
+                }
+            }
+            else                    -> {}
+        }
+    }
+    var missed = Set<String>()
+    if not all.isEmpty {
+        for (i, one) in client.releaseAt(all).indexed() {
+            if one.ok() == null {
+                missed.add(of[i])
+            }
+        }
+    }
+    for e in now {
+        match e.todo {
+            Todo.Finish(id, commit) -> {
+                let known = done.places.remove(id) != null and not missed.contains(id)
+                let r: Result<Unit, Refused> = if known { Ok(Unit) } else { finishIn(client, id, commit) }
+                if r.ok() != null {
+                    done.finish(id, commit)
+                }
+                e.reply.send(r.map({ _ -> [] }))
+            }
+            else                    -> {}
+        }
     }
 }
 
@@ -165,16 +288,14 @@ fun waitingIn(client: StreamClient): Result<List<String>, StreamFault> {
     return Ok(ids.toList())
 }
 
-// Hold the messages of `work`; where they are.
-fun prepareIn(client: StreamClient, id: String, work: List<JsonValue>): Result<List<(String, Int, Int)>, Refused> {
+// The messages of `work`, by the partition they go to.
+fun planned(client: StreamClient, id: String, work: List<JsonValue>): Result<Map<Part, List<PlacedRecord>>, Refused> {
     let name = id.bytes()
-    let until = __monotonicNanos() + PREPARE_IN.nanos
     if work.isEmpty {
         return Err(Refused("the work is {\"topic\": \"...\", \"key\": \"...\", \"value\": \"...\"}"))
     }
     var sizes = Map<String, Int>()
     var left = Map<Part, List<PlacedRecord>>()
-    var places = List<(String, Int, Int)>()
     for one in work {
         let topic = textIn(one, "topic") ?? return Err(Refused("the work names no topic"))
         if sizes[topic] == null {
@@ -209,30 +330,7 @@ fun prepareIn(client: StreamClient, id: String, work: List<JsonValue>): Result<L
         mine.add(PlacedRecord(0, key, body, headers, __clockWallNanos() / 1000000))
         left[part] = mine
     }
-    var why = "the stream nodes do not answer"
-    while true {
-        let parts = left.keys
-        let all = parts.map({ (it.topic, it.partition, left[it] ?? []) })
-        for (i, one) in client.holdAtEnd(name, all).indexed() {
-            match one {
-                Ok(at) -> {
-                    places.add((parts[i].topic, parts[i].partition, at))
-                    left.remove(parts[i])
-                }
-                Err(f) -> {
-                    why = f.text
-                }
-            }
-        }
-        // What is held of it already is dropped by the abort that follows.
-        if left.isEmpty {
-            return Ok(places)
-        }
-        if __monotonicNanos() > until {
-            return Err(Refused(why, again = true))
-        }
-        sleep(5ms)
-    }
+    return Ok(left)
 }
 
 // The nodes keep no list of what was finished. Every part that was ever
@@ -240,14 +338,14 @@ fun prepareIn(client: StreamClient, id: String, work: List<JsonValue>): Result<L
 fun finishIn(client: StreamClient, id: String, commit: Bool): Result<Unit, Refused> {
     let name = id.bytes()
     let parts = allParts(client).mapErr({ later(it) })?
-    var orders = List<(String, Int, Int)>()
+    var orders = List<HeldAt>()
     for (i, one) in client.heldIn(parts.map({ (it.topic, it.partition) })).indexed() {
         let state = one.mapErr({ later(it) })?
         for h in state.held.filter({ it.txn == name }) {
-            orders.add((parts[i].topic, parts[i].partition, h.first))
+            orders.add(HeldAt(name, parts[i].topic, parts[i].partition, h.first, commit))
         }
     }
-    for one in client.releaseAt(name, orders, commit) {
+    for one in client.releaseAt(orders) {
         one.mapErr({ later(it) })?
     }
     return Ok(Unit)

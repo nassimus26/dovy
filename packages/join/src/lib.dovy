@@ -26,6 +26,9 @@ pub const VERSION: Int = 1
 // The option, in the answer to `hello`, of a participant whose prepare never
 // waits for another transaction, as it would for the lock of a row.
 pub const NEVER_WAITS: String = "never-waits"
+
+// The option of a participant that takes several calls in one (`batch`).
+pub const BATCH: String = "batch"
 pub const SIGNATURE: String = "Dovy-Join-Signature"
 
 // How far the clocks of both sides may be apart, in seconds.
@@ -49,6 +52,18 @@ pub value Finish(pub transaction: String, pub outcome: String)
 // a finish.
 @Derive(Json)
 pub value Answer(pub state: String, pub reason: String = "")
+
+// Several calls in one, for a participant with the option `batch`. Each is
+// done as if it came alone, beside the others.
+@Derive(Json)
+@AsObject
+pub value Batch(pub prepares: List<Prepare> = [], pub finishes: List<Finish> = [])
+
+// The answers in the order of the calls. The state "later" stands for what
+// a call alone is told with the status 503.
+@Derive(Json)
+@AsObject
+pub value BatchReply(pub prepares: List<Answer> = [], pub finishes: List<Answer> = [])
 
 @Derive(Json)
 @AsObject
@@ -147,7 +162,7 @@ pub fun read<T>(request: Request, secret: String): Result<T, Response> {
 // The server of a participant, for `http.Server.serve`. `options` is what it
 // says of itself, as `[NEVER_WAITS]`.
 pub fun participant<J: Joins>(joins: J, name: String, secret: String, options: List<String> = []): Router {
-    var all = ["work"]
+    var all = ["work", BATCH]
     all.addAll(options)
     let said = all
     let secret = secret
@@ -183,10 +198,29 @@ pub fun participant<J: Joins>(joins: J, name: String, secret: String, options: L
             }
             Err(e) -> e
         } })
+        .post("${PATH}batch", { r -> match read<Batch>(r, secret) {
+            Ok(b)  -> {
+                let prepares = b.prepares.map({ p -> async { answerOf(joins.prepare(p.transaction, p.work), "ready", "refused") } })
+                let finishes = b.finishes.map({ f -> async {
+                    if f.outcome != "commit" and f.outcome != "abort" {
+                        Answer("later", "the outcome is commit or abort")
+                    } else {
+                        answerOf(joins.finish(f.transaction, f.outcome == "commit"), "done", "different")
+                    }
+                } })
+                reply(r, secret, BatchReply(prepares.map({ await it }), finishes.map({ await it })))
+            }
+            Err(e) -> e
+        } })
         .post("${PATH}list", { r -> match read<Listing>(r, secret) {
             Ok(_)  -> reply(r, secret, ListReply(joins.waiting()))
             Err(e) -> e
         } })
+}
+
+fun answerOf(r: Result<Unit, Refused>, good: String, bad: String): Answer = match r {
+    Ok(_)  -> Answer(good)
+    Err(e) -> Answer(if e.again { "later" } else { bad }, e.reason)
 }
 
 // A side of the protocol that calls the other one, at `url`.
