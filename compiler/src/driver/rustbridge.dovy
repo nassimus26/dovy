@@ -262,6 +262,10 @@ fun rsRun(program: String, args: List<String>, dir: String, env: Map<String, Str
 fun rsWith(tc: RsToolchain, which: String, args: List<String>, dir: String, env: Map<String, String?>, what: String): Result<String, String> =
     rsRun(which, args, dir, tc.env(env), what)
 
+// For WebAssembly, Rust's standard library is built with the crates.
+const RS_BUILD_STD: String = "build-std=std,panic_unwind"
+const RS_STD_CRATES: String = "the crates that Rust's standard library is built from for WebAssembly"
+
 // The release `dovy` fetches when no Rust is installed and none is pinned.
 const RS_RELEASE: String = "1.100.1"
 
@@ -1073,6 +1077,25 @@ internal fun addRustBindings(unit: BuildUnit): Result<Unit, String> {
                 else -> {}
             }
         }
+        // Rust's own library is compiled too, and needs crates of its own.
+        // Asked for without the network first: they are fetched only once.
+        if wasm {
+            var fetchEnv = env
+            fetchEnv["RUSTC_BOOTSTRAP"] = "1"
+            let fetch = ["fetch", "--locked", "--target", triple, "-Z", RS_BUILD_STD]
+            match rsWith(tc, tc.cargo, rsCat(fetch, ["--offline"]), bridge, fetchEnv, "`cargo fetch`") {
+                Err(e) -> {
+                    if unit.offline {
+                        return Err("$wrap$RS_STD_CRATES are not on this machine, and --offline does not fetch them: build once without it\n$e")
+                    }
+                    match rsWith(tc, tc.cargo, fetch, bridge, fetchEnv, "`cargo fetch`") {
+                        Err(e) -> return Err("$wrap$RS_STD_CRATES could not be fetched, which needs the network the first time\n$e")
+                        else -> {}
+                    }
+                }
+                else -> {}
+            }
+        }
         // What the bill of materials lists (18.12).
         let (listProg, listArgs) = tc.confined(["metadata", "--format-version", "1", "--locked", "--filter-platform", triple, "--offline"], dir)
         let shown = match rsRun(listProg, listArgs, bridge, env, "`cargo metadata`") {
@@ -1164,7 +1187,7 @@ internal fun addRustBindings(unit: BuildUnit): Result<Unit, String> {
         }
         var buildEnv = env
         if wasm {
-            buildArgs = rsCat(buildArgs, ["-Z", "build-std=std,panic_unwind"])
+            buildArgs = rsCat(buildArgs, ["-Z", RS_BUILD_STD])
             buildEnv["RUSTC_BOOTSTRAP"] = "1"
         }
         buildArgs = rsCat(buildArgs, ["--", "--print", "native-static-libs", "--emit=llvm-ir=${joinPath(dir, "bridge.ll")}"])
