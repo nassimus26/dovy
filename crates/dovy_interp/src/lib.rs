@@ -676,6 +676,10 @@ impl<'p> Machine<'p> {
         if len == 0 {
             return Ok(Vec::new());
         }
+        // An odd word holds the bytes itself, above its lowest one (2.3).
+        if ptr & 1 == 1 {
+            return Ok(ptr.to_le_bytes()[1..].iter().copied().take(len).collect());
+        }
         Ok(self.bytes(ptr, len)?.to_vec())
     }
 
@@ -1992,14 +1996,14 @@ impl<'p> Machine<'p> {
             R::FreeEarly => None,
             R::RetainStr => {
                 let p = arg(0)?;
-                if p != 0 {
+                if p != 0 && p & 1 == 0 {
                     self.retain(p - 16)?;
                 }
                 None
             }
             R::ReleaseStr => {
                 let p = arg(0)?;
-                if p != 0 {
+                if p != 0 && p & 1 == 0 {
                     self.release(p - 16)?;
                 }
                 None
