@@ -4273,6 +4273,10 @@ open shared class ContextFrame(
     parent: ContextFrame?,
     held: ContextHeldValue?,
 ) {
+    // Whether a frame from here on may say what time it is: a server asks
+    // for the time several times a request, with only its own frame there.
+    internal let tellsTime: Bool = key <= __DRIFT_KEY or (parent?.tellsTime ?? false)
+
     internal fun keyId(): Int = key
     internal fun frameId(): Int = id
     internal fun outer(): ContextFrame? = parent
@@ -4316,10 +4320,13 @@ fun __contextSwap(frame: ContextFrame?): ContextFrame? = intrinsic()
 // running test's fakes, and what came with a remote task.
 const __FAKES_KEY: Int = 1
 const __ARRIVED_KEY: Int = 2
+// Those of the clocks: with the two above, all that can change the time.
+const __CLOCK_KEY: Int = 3
+const __DRIFT_KEY: Int = 4
 
 // Numbers for the other keys and for frames, unique in the program.
 shared class ContextIds() {
-    var last = __ARRIVED_KEY
+    var last = __DRIFT_KEY
 
     internal fun next(): Int {
         last = last + 1
@@ -5191,7 +5198,7 @@ pub fun __monotonicNanos(): Int {
     comptime if Target.os() == "none" {
         return nowNanos()
     } else {
-        return if __contextGet() == null { nowNanos() } else { __monotonicInContext() }
+        return if __contextGet()?.tellsTime ?? false { __monotonicInContext() } else { nowNanos() }
     }
 }
 
@@ -5208,7 +5215,7 @@ fun __monotonicInContext(): Int = match __clockInPlace() {
 // million fast (slow below zero) since `anchor` on the true clock.
 value ClockDrift(ppm: Int, anchor: Int)
 
-lazy let __clockDrift: ContextKey<ClockDrift> = ContextKey<ClockDrift>()
+lazy let __clockDrift: ContextKey<ClockDrift> = ContextKey<ClockDrift>(fixed = __DRIFT_KEY)
 
 // `n` nanoseconds of true time as a clock `ppm` parts per million fast
 // counts them, without overflow.
@@ -5801,7 +5808,7 @@ shared class ClockState(start: Int, base: Int) {
     }
 }
 
-lazy let __testClock: ContextKey<ClockState> = ContextKey<ClockState>()
+lazy let __testClock: ContextKey<ClockState> = ContextKey<ClockState>(fixed = __CLOCK_KEY)
 
 /// The clock time is read from: a `TestClock` run around the code, or the
 /// one a test took with `test.clock`; null for the real clock.
@@ -5809,6 +5816,9 @@ pub fun __clockInPlace(): ClockState? {
     comptime if Target.os() == "none" {
         return null
     } else {
+        if not (__contextGet()?.tellsTime ?? false) {
+            return null
+        }
         let run = __testClock.get()
         if run != null {
             return run
