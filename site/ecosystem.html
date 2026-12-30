@@ -34,7 +34,7 @@
   document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
 </script>
 <link rel="stylesheet" href="style.css?v=20261229w">
-<link rel="stylesheet" href="ecosystem.css?v=20261230g">
+<link rel="stylesheet" href="ecosystem.css?v=20261230h">
 <script async src="https://www.googletagmanager.com/gtm.js?id=GTM-T9MTMV98"></script>
 <script>
   window.dataLayer = window.dataLayer || [];
@@ -381,6 +381,10 @@
         <li class="done"><strong>People and Python</strong><span>A step can wait for someone's approval, or be a Python script or any other program.</span></li>
         <li class="done"><strong>Watched in a browser</strong><span>Every run with its graph, errors and log, and buttons for those you allow.</span></li>
       </ul>
+      <div class="shots">
+        <figure><a href="img/dovy-flow-overview.webp"><img src="img/dovy-flow-overview.webp" width="1600" height="900" loading="lazy" alt="Dovy-Flow's first page: a question that waits for an answer, three flows with their last runs as bars, and the latest runs"></a><figcaption>All the flows, and what waits for you</figcaption></figure>
+        <figure><a href="img/dovy-flow-run.webp"><img src="img/dovy-flow-run.webp" width="1600" height="900" loading="lazy" alt="The page of a run: the graph of its steps, and each step with its state, its time and its result or error"></a><figcaption>One run: a step failed and is tried again</figcaption></figure>
+      </div>
       <details class="more"><summary>Read more: beside Apache Airflow</summary>
         <p>200 steps side by side that only add 1 took the development version of Dovy-Flow 0.2 to 0.3 seconds, and Airflow 3.4.1 between 33 and 38 seconds. Airflow starts a process for each step, so when the steps are long the difference is small.</p>
         <p>Measured on 30 December 2026, on one Linux machine with 4 processor cores and 15 GB, both on PostgreSQL 16, Airflow with its LocalExecutor. Several machines and Airflow's other executors were not tried. <a href="https://github.com/nassimus26/dovy/blob/main/bench/results/2026-12-30-flow-vs-airflow-linux-x64.md">The programs and all the figures</a>.</p>

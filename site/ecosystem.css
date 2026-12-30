@@ -254,3 +254,9 @@ a.poc-tile:hover { text-decoration: none; transform: translateY(-3px); border-co
 
 /* The sample of code of a product. */
 .product .wrap > .code-card { margin: 28px 0 6px; }
+
+/* Pictures of a product's own pages, side by side where there is room. */
+.shots { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); gap: 20px; margin: 28px 0 6px; }
+.shots figure { margin: 0; }
+.shots img { display: block; width: 100%; height: auto; border-radius: 12px; border: 1px solid var(--line); }
+.shots figcaption { margin-top: 8px; color: var(--ink-2); font-size: .92rem; }
