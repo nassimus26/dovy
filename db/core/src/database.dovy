@@ -42,6 +42,8 @@ internal value Call(
     internal stored: List<StoredAt> = [],
     // A short transaction run whole in the engine (`Op.Step`).
     internal step: Step? = null,
+    // The rows a part's rows lead on to (`Op.Part`).
+    internal chase: Chase? = null,
     internal reply: Channel<Answer>
 ) {
     // It writes to the log, with the others of its group.
@@ -618,7 +620,7 @@ class StepKv(internal t: Txn, internal locks: Locks, internal owner: Int) : Kv {
         if owner == 0 {
             return Ok(false)
         }
-        return Ok(locks.lockRow(owner, table, key, RowLock.Update, LockWait.SkipLocked).ok() ?? false)
+        return Ok(locks.lockRowInStep(owner, table, key, RowLock.Update))
     }
 }
 
@@ -779,6 +781,9 @@ internal fun serve(db: Db, calls: Channel<Call>, commits: Commits, catalog: Cata
                         c.reply.send(a)
                     } else {
                         now.parked.add(Parked(at, durable, c, a))
+                        if c.op == Op.Step and c.txn != 0 {
+                            locks.settles(c.txn)
+                        }
                         if durable {
                             db.wanted = true
                         }
@@ -1005,14 +1010,15 @@ internal fun serve(db: Db, calls: Channel<Call>, commits: Commits, catalog: Cata
                 Ok(at) -> Answer(value = at)
                 Err(e) -> Answer(error = e)
             }
-            Op.Part | Op.PartBack -> match t.kvScanPart(call.key, call.high ?? Bytes.empty(), if call.point < 0 { -call.point } else { call.point }, call.op == Op.PartBack) {
-                Ok(part) -> if call.value.isEmpty {
-                    Answer(value = part.1, rows = part.0)
-                } else {
-                    rowsOf(t, call, part.0, part.1)
+            Op.Part | Op.PartBack -> if not call.value.isEmpty {
+                let chase = call.chase
+                if chase == null { rowsOf(t, call.key, call.high ?? Bytes.empty(), call.value, call.point, call.op == Op.PartBack) } else { pairsOf(t, call, chase) }
+            } else {
+                match t.kvScanPart(call.key, call.high ?? Bytes.empty(), call.point, call.op == Op.PartBack) {
+                    Ok(part) -> Answer(value = part.1, rows = part.0)
+                    Err(e) -> Answer(error = e)
+                    null -> Answer(error = DbError(DbErrorKind.Schema, "no part to scan", "XX000"))
                 }
-                Err(e) -> Answer(error = e)
-                null -> Answer(error = DbError(DbErrorKind.Schema, "no part to scan", "XX000"))
             }
             Op.Scan -> match if call.point == 2 { t.scanStored(call.key, call.high) } else { t.scan(call.key, call.high) } {
                 Ok(rows) -> Answer(rows = rows)
@@ -1075,40 +1081,112 @@ internal fun serve(db: Db, calls: Channel<Call>, commits: Commits, catalog: Cata
 }
 
 // Rows at the place of their id among those from the least.
-class Rows {
-    internal var rows = List<(Bytes, Bytes)?>()
+class Rows(named: NamedIds) {
+    // Those met, in the order they lie in; `at` is the next id wanted while
+    // the ids ascend, and else each row is put at its id's place.
+    var rows = List<(Bytes, Bytes)>()
+    var places = List<(Bytes, Bytes)?>()
+    var at = 0
+
+    internal fun meet(k: Bytes, v: Bytes) {
+        let id = k.readI64(k.count - 8, bigEndian = true)
+        if named.ascends {
+            while named.ids[at] < id {
+                at += 1
+            }
+            if named.ids[at] == id {
+                rows.add((k, v))
+            }
+            return
+        }
+        if places.isEmpty {
+            for _ in named.least..named.greatest {
+                places.add(null)
+            }
+        }
+        places[id - named.least] = (k, v)
+    }
+
+    // The rows found, in the order of the ids.
+    internal fun inOrder(): List<(Bytes, Bytes)> {
+        if not places.isEmpty {
+            for id in named.ids {
+                rows.add(places[id - named.least] ?? continue)
+            }
+        }
+        return rows
+    }
 }
 
-// The rows under `call.value` that `entries` name (`Kv.kvScanRows`).
-fun rowsOf(t: Txn, call: Call, entries: List<(Bytes, Bytes)>, reached: Bytes): Answer {
-    let all = if call.op == Op.PartBack { reached.compare(call.key) <= 0 } else { reached.compare(call.high ?? Bytes.empty()) >= 0 }
-    if call.point < 0 and not all {
+// The rows of a span and those each leads on to (`Kv.kvScanPairs`), `flag` when
+// there are too many.
+fun pairsOf(t: Txn, call: Call, chase: Chase): Answer {
+    let high = call.high ?? Bytes.empty()
+    let first = rowsOf(t, call.key, high, call.value, -call.point, false)
+    if first.error != null {
+        return first
+    }
+    if (first.value ?? high).compare(high) < 0 {
+        return Answer(flag = true)
+    }
+    var pairs = List<(Bytes, Bytes)>()
+    for (_, row) in first.rows {
+        let before = pairs.count
+        let span = chase.next(row)
+        if span != null {
+            let there = rowsOf(t, span.0, span.1, chase.base, -call.point, false)
+            if there.error != null {
+                return there
+            }
+            if (there.value ?? span.1).compare(span.1) < 0 {
+                return Answer(flag = true)
+            }
+            for (_, other) in there.rows {
+                pairs.add((row, other))
+            }
+        }
+        if chase.lone and pairs.count == before {
+            pairs.add((row, Bytes.empty()))
+        }
+        if pairs.count > call.point {
+            return Answer(flag = true)
+        }
+    }
+    return Answer(rows = pairs)
+}
+
+// The rows under `base` that the entries of a part of
+// `low..<high` name (`Kv.kvScanRows`): at most `point`, or all of `-point`.
+fun rowsOf(t: Txn, low: Bytes, high: Bytes, base: Bytes, point: Int, back: Bool): Answer {
+    let reached = match t.db.reach(low, high, if point < 0 { -point } else { point }, back) {
+        Ok(v)  -> v
+        Err(e) -> return Answer(error = e)
+    }
+    let all = if back { reached.compare(low) <= 0 } else { reached.compare(high) >= 0 }
+    if point < 0 and not all {
         return Answer(value = reached)
     }
     let named = NamedIds()
-    for (k, v) in entries {
+    let failed = t.scanEach(if back { reached } else { low }, if back { high } else { reached }) { k, v ->
         _ = named.add(k, v)
+        true
+    }.err()
+    if failed != null {
+        return Answer(error = failed)
     }
-    let base = call.value
-    var rows = List<(Bytes, Bytes)>()
-    if named.isDense and entries.count >= 8 {
+    if named.isDense and named.ids.count >= 8 {
         // Rows that lie together are read by one scan.
-        let found = Rows()
-        for _ in named.least..named.greatest {
-            found.rows.add(null)
-        }
+        let found = Rows(named)
         let failed = t.scanEach(base.add(beKey(named.least)), after(base.add(beKey(named.greatest)))) { k, v ->
-            found.rows[k.readI64(k.count - 8, bigEndian = true) - named.least] = (k, v)
+            found.meet(k, v)
             true
         }.err()
         if failed != null {
             return Answer(error = failed)
         }
-        for id in named.ids {
-            rows.add(found.rows[id - named.least] ?? continue)
-        }
-        return Answer(value = reached, rows = rows)
+        return Answer(value = reached, rows = found.inOrder())
     }
+    var rows = List<(Bytes, Bytes)>()
     for id in named.ids {
         let key = base.add(beKey(id))
         match t.get(key) {
@@ -1989,6 +2067,12 @@ pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: 
         let a = call(if back { Op.PartBack } else { Op.Part }, low, high, base, if whole { -n } else { n })
         let e = a.error
         return if e != null { Err(e) } else { Ok((a.rows, a.value ?? low)) }
+    }
+
+    pub override fun kvScanPairs(low: Bytes, high: Bytes, base: Bytes, most: Int, chase: Chase): Result<List<(Bytes, Bytes)>?, DbError>? {
+        let a = ask(Call(Op.Part, id, isolation, low, high, base, most, chase = chase, reply = Channel<Answer>(capacity = 1)))
+        let e = a.error
+        return if e != null { Err(e) } else { Ok(if a.flag { null } else { a.rows }) }
     }
 
     pub override fun kvLock(key: Bytes): Result<Unit, DbError> = writable(key, RowLock.Update, LockWait.Block, null)

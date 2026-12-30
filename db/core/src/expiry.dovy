@@ -14,7 +14,7 @@
 import time.{Instant}
 
 const STAMP: Int = -45127041409117669
-const STAMP_BYTES: Int = 16
+internal const STAMP_BYTES: Int = 16
 
 // `value`, expiring at `at` (wall-clock nanoseconds).
 pub fun withExpiry(value: Bytes, at: Int): Bytes {

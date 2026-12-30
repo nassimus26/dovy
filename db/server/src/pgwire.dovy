@@ -250,6 +250,69 @@ internal class Wire(internal tcp: TcpStream) {
         out.addBytes(b)
     }
 
+    // The rows of `rs` that came as they are stored, as `dataRow` sends
+    // others: each value is written from where it lies.
+    internal fun sendStored(rs: ResultSet, types: List<ColumnType>, formats: List<Int>) {
+        let stored = rs.stored ?? return
+        let width = rs.columns.count
+        // What each column is sent as in the binary format, null as text.
+        var binary = List<ColumnType?>()
+        for c in 0..<width {
+            binary.add(if formatOf(formats, c) == 1 and c < types.count { types[c] } else { null })
+        }
+        for i in 0..<stored.count {
+            let row = stored.values(i)
+            out.add(u8(68))
+            let start = out.count
+            out.addU32(0)
+            out.addU16(width, true)
+            for c in 0..<width {
+                let kind = row.next()
+                let sent = binary[c]
+                if sent != null and kind != StoredKind.Null {
+                    value(StoredKind.Other, row, datumOf(kind, row), sent)
+                } else {
+                    value(kind, row, row.other, null)
+                }
+            }
+            out.writeU32(start, out.count - start, true)
+        }
+    }
+
+    // One value of a row: its length and its text, or its binary form as `sent`.
+    fun value(kind: StoredKind, row: StoredValues, other: Datum, sent: ColumnType?) {
+        match kind {
+            StoredKind.Null  -> out.addU32(0xFFFFFFFF, true)
+            StoredKind.Whole -> short("${row.number}")
+            StoredKind.True  -> short("t")
+            StoredKind.False -> short("f")
+            StoredKind.Real  -> short(floatText(__f64FromBits(row.number)))
+            StoredKind.Text  -> {
+                let size = row.until - row.from
+                out.addU32(size, true)
+                if size > 48 {
+                    out.addBytes(row.raw.slice(row.from, row.until))
+                } else {
+                    var at = row.from
+                    while at + 8 <= row.until {
+                        out.addI64(row.raw.readI64(at))
+                        at += 8
+                    }
+                    while at < row.until {
+                        out.add(row.raw[at])
+                        at += 1
+                    }
+                }
+            }
+            StoredKind.Other -> datum(out, other, sent)
+        }
+    }
+
+    fun short(text: String) {
+        out.addU32(text.byteCount, true)
+        out.addText(text)
+    }
+
     // Write what is buffered; false when the client has gone.
     internal fun flush(): Bool {
         if out.count == 0 {
@@ -351,9 +414,16 @@ internal class Prepared(internal statement: Statement?, internal given: List<Col
     internal var described: Description? = null
     // Which catalog, and whose, it was made from (`Session.standsAt`).
     internal var mark: (Int, String)? = null
-    internal let ready = Ready()
+    internal let ready = readyHere()
     // Its `pg_notify`, looked for once.
     internal let notifies = if statement == null { null } else { notifyCall(statement) }
+}
+
+// The rows of a page go to the client as they are stored.
+fun readyHere(): Ready {
+    let r = Ready()
+    r.takesStored = true
+    return r
 }
 
 // A statement bound to its parameters by `Bind`.
@@ -461,38 +531,50 @@ internal fun dataRow(row: List<Datum>, types: List<ColumnType>, formats: List<In
     let b = ByteBuffer()
     b.addU16(row.count, true)
     for i in 0..<row.count {
-        let d = row[i]
-        if d.isNull {
-            b.addU32(0xFFFFFFFF, true)
-            continue
-        }
-        let type = if i < types.count { types[i] } else { ColumnType.Text }
-        if formatOf(formats, i) == 1 {
-            if same(type, ColumnType.Integer) {
-                let n = asInt(d)
-                if n != null {
-                    b.addU32(8, true)
-                    b.addI64(n, true)
-                    continue
-                }
-            } else if same(type, ColumnType.Float) {
-                let x = asReal(d)
-                if x != null {
-                    b.addU32(8, true)
-                    b.addI64(__f64Bits(x), true)
-                    continue
-                }
-            } else if same(type, ColumnType.Boolean) {
-                b.addU32(1, true)
-                b.add(u8(if textOf(d) == "t" { 1 } else { 0 }))
-                continue
-            }
-        }
-        let t = textOf(d).bytes()
-        b.addU32(t.count, true)
-        b.addBytes(t)
+        datum(b, row[i], if formatOf(formats, i) == 1 and i < types.count { types[i] } else { null })
     }
     return b.toBytes()
+}
+
+// The length and the bytes of `d`: its binary form as a `sent`, or its text.
+internal fun datum(b: ByteBuffer, d: Datum, sent: ColumnType?) {
+    if d.isNull {
+        b.addU32(0xFFFFFFFF, true)
+        return
+    }
+    if same(sent, ColumnType.Integer) {
+        let n = asInt(d)
+        if n != null {
+            b.addU32(8, true)
+            b.addI64(n, true)
+            return
+        }
+    } else if same(sent, ColumnType.Float) {
+        let x = asReal(d)
+        if x != null {
+            b.addU32(8, true)
+            b.addI64(__f64Bits(x), true)
+            return
+        }
+    } else if same(sent, ColumnType.Boolean) {
+        b.addU32(1, true)
+        b.add(u8(if textOf(d) == "t" { 1 } else { 0 }))
+        return
+    }
+    let t = textOf(d)
+    b.addU32(t.byteCount, true)
+    b.addText(t)
+}
+
+// The value `row` read last, by itself.
+fun datumOf(kind: StoredKind, row: StoredValues): Datum = match kind {
+    StoredKind.Null  -> Datum.Null
+    StoredKind.Whole -> Datum.I(row.number)
+    StoredKind.Real  -> Datum.F(__f64FromBits(row.number))
+    StoredKind.True  -> Datum.B(true)
+    StoredKind.False -> Datum.B(false)
+    StoredKind.Text  -> Datum.S(row.raw.slice(row.from, row.until).decodeUtf8() ?? "")
+    StoredKind.Other -> row.other
 }
 
 // A parameter sent in the binary format, by its type.
@@ -727,6 +809,7 @@ internal class Client(internal wire: Wire, internal session: Session, internal n
             for r in rs.rows {
                 wire.send(68, dataRow(r, rs.types, []))
             }
+            wire.sendStored(rs, rs.types, [])
         }
         complete(rs.tag)
     }
@@ -1328,6 +1411,7 @@ internal class Client(internal wire: Wire, internal session: Session, internal n
             for row in rs.rows {
                 wire.send(68, dataRow(row, types, portal.formats))
             }
+            wire.sendStored(rs, types, portal.formats)
             complete(rs.tag)
         } else if kind == 67 {
             // Close.

@@ -22,7 +22,9 @@ import json
 import json.{JsonValue}
 import time.{Instant}
 
-pub value ResultSet(pub columns: List<String>, pub types: List<ColumnType>, pub rows: List<List<Datum>>, pub tag: String)
+// `stored` holds the rows in place of `rows` for a caller that asked for
+// them so (`Ready.takesStored`).
+pub value ResultSet(pub columns: List<String>, pub types: List<ColumnType>, pub rows: List<List<Datum>>, pub tag: String, pub stored: StoredRows? = null)
 
 // The index model of the catalog.
 pub shared class Indexes() : DataModel {
