@@ -435,7 +435,7 @@ internal shared class PeerBook(first: List<RaftPeer>) {
         leaving.add(node)
     }
 
-    internal fun leavingNodes(): List<Int> = peers.map { it.id }.filter { leaving.contains(it) }
+    internal fun leavingNodes(): List<Int> = leaving.toList().sorted()
 
     // Missing from the members now, or lost past the grace.
     internal fun gone(node: Int): Bool = absent.contains(node) or leaving.contains(node)
@@ -512,8 +512,6 @@ internal shared class Replication(
     internal fun liveBrokers(): List<BrokerAddress> = state.brokerList().filter { not book.gone(it.node) }
 
     internal fun knows(node: Int): Bool = book.all().any { it.id == node }
-
-    internal fun peerIds(): List<Int> = book.all().map { it.id }
 
     // Whether each of `nodes` can hold batches. One of an older version
     // would pass over the command, and its copy would miss the records.
@@ -1802,21 +1800,38 @@ internal fun learnPlaces(link: Replication) {
     }
 }
 
-// The peers this node has not met since it started, and since when it
-// waits for each. Such a node was lost before this one started, so no
-// member is ever seen to go: past the grace it counts as lost too.
+// The nodes that keep a replica or vote on the metadata, as the metadata
+// has it.
+internal fun namedNodes(b: Broker, link: Replication): List<Int> {
+    var out = Set<Int>()
+    for n in link.service.status(META_GROUP)?.membership?.voters ?? [] {
+        out.add(n)
+    }
+    for t in b.topics.list() {
+        for p in t.partitions {
+            for n in p.replicaList() {
+                out.add(n)
+            }
+        }
+    }
+    return out.toList()
+}
+
+// The nodes this node has met since it started. One that the metadata names
+// and that it never met was lost before this node started, so no member is
+// seen to go: past the grace it counts as lost too.
 internal shared class NeverMet(began: Int) {
     var met = Set<Int>()
 
-    internal fun lost(peers: List<Int>, here: List<Int>, now: Int, grace: Int): List<Int> {
+    internal fun meet(here: List<Int>) {
         for n in here {
             met.add(n)
         }
-        if now - began < grace {
-            return []
-        }
-        return peers.filter { not met.contains(it) }
     }
+
+    internal fun isDue(now: Int, grace: Int): Bool = now - began >= grace
+
+    internal fun of(named: List<Int>): List<Int> = named.filter { not met.contains(it) }
 }
 
 // Every live node votes on the metadata, and a lost one no longer does
@@ -1857,8 +1872,11 @@ internal fun watchMembers(b: Broker, link: Replication, grace: Duration) {
         // (An earlier self of a node that restarted is not missed.)
         let here = on.nodes(STREAM_LABEL).map { streamNodeId(it) ?? 0 }
         link.setAbsent(view.missingNodes().filter { not here.contains(it) })
-        for lost in unmet.lost(link.peerIds(), here, __monotonicNanos(), grace.nanos) {
-            link.leave(lost)
+        unmet.meet(here)
+        if round % 10 == 9 and unmet.isDue(__monotonicNanos(), grace.nanos) {
+            for lost in unmet.of(namedNodes(b, link)) {
+                link.leave(lost)
+            }
         }
         if b.disk.isRefusing {
             _ = handOverLeads(b, link)

@@ -164,7 +164,7 @@ fun simChaos(seed: Int, restart: Bool = false, away: Int = 400): String {
         put(live, 2, simBroker(sim, 2, 4, back, [peers[0], peers[1], peers[2], RaftPeer(4, back.node)], true))
         if restart {
             // Node 1 restarts while node 3's replicas are being moved: it
-            // never met node 3, and the others hear of its new address
+            // knows nothing of node 3, and the others hear of its new address
             // while they wait for partitions that need it.
             sleep(Duration(300000000))
             sim.crash(0)
@@ -173,7 +173,7 @@ fun simChaos(seed: Int, restart: Bool = false, away: Int = 400): String {
             sleep(Duration(100000000))
             let again = sim.restart(0, labels = streamLabels(1)).ok() ?? fail("restart node 1")
             assert soon({ again.nodes().count == 3 })
-            put(live, 0, simBroker(sim, 0, 1, again, [RaftPeer(1, again.node), peers[1], peers[2], RaftPeer(4, back.node)], false))
+            put(live, 0, simBroker(sim, 0, 1, again, [RaftPeer(1, again.node), peers[1], RaftPeer(4, back.node)], false))
         }
         scope.join()
         scope.close()
