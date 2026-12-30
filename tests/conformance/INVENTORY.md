@@ -95,7 +95,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 10.1 Summary | none |
 | 10.2 Layout | none |
 | 10.3 Copies | run/field_assign_values.dovy |
-| 10.4 Optimized reference counting | run/chars_cursor.dovy, run/counting.dovy, run/element_kept.dovy, run/element_lent.dovy, run/elements_compared_in_place.dovy, run/loop_variable_lent.dovy, run/memory_freed_elsewhere.dovy, run/memory_freed_in_bursts.dovy, run/pool.dovy, run/return_moves.dovy, run/self_returning.dovy, run/short_texts.dovy, run/solo_counts.dovy, run/sort_strings.dovy |
+| 10.4 Optimized reference counting | run/chars_cursor.dovy, run/counting.dovy, run/element_kept.dovy, run/element_lent.dovy, run/elements_compared_in_place.dovy, run/lambda_in_frame.dovy, run/loop_variable_lent.dovy, run/memory_freed_elsewhere.dovy, run/memory_freed_in_bursts.dovy, run/pool.dovy, run/return_moves.dovy, run/self_returning.dovy, run/short_texts.dovy, run/solo_counts.dovy, run/sort_strings.dovy |
 | 10.5 Cycles | run/c_structs.dovy, run/cycles_large_tree.dovy, run/http2_limits.dovy, run/weak_last_use.dovy, errors/c_structs.dovy |
 | 10.6 Lifetime of resources | none |
 | 10.7 Safety guarantees | run/memory_safety.dovy, errors/memory_safety.dovy |
@@ -386,4 +386,4 @@ with no program is a gap of the suite (chapter 25.10).
 | 7.2 Database schema versioning (24.6): 100% | none |
 | 7.3 Monitoring and profiling (20.6, 20.9, 20.10): 85% | run/compound_fields.dovy, run/float_math.dovy, run/generic_pow.dovy |
 
-198 of 379 sections named; 232 programs name no section.
+198 of 379 sections named; 233 programs name no section.
