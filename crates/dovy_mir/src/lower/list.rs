@@ -10,6 +10,8 @@
 //! prelude declares `List`; the members whose body is `intrinsic()` are
 //! made here, and the runtime grows and copies blocks.
 
+use std::collections::HashSet;
+
 use dovy_hir as hir;
 use dovy_hir::{ExprId, ExprKind, FuncKind, Ty};
 
@@ -53,6 +55,89 @@ impl FnLower<'_, '_> {
             self.assign(Place { base: Base::Deref(block), offset: LIST_LEN, ty: MTy::I64 }, Rvalue::Use(n));
         }
         self.own(Val::Op(Operand::Copy(slot)), ty)
+    }
+
+    /// `[1, 2, 4]`, a list of numbers, `Bool`s or `Char`s written there: a
+    /// constant block that is never counted, which the first change copies.
+    /// Nothing is made each time it is read.
+    pub(super) fn fixed_list(&mut self, body: &hir::Body, elems: &[ExprId], ty: Ty) -> Option<Val> {
+        let elem = self.l.list_elem(ty)?;
+        let emty = self.l.mty(elem)?;
+        if self.l.program.ptr_bytes != 8 || elems.is_empty() || emty.is_agg() || emty == MTy::Ptr {
+            return None;
+        }
+        let size = self.l.program.size_of(emty) as usize;
+        let mut data = crate::IMMORTAL.to_le_bytes().to_vec();
+        data.extend_from_slice(&[0; 8]);
+        data.extend_from_slice(&(elems.len() as i64).to_le_bytes());
+        data.extend_from_slice(&(elems.len() as i64).to_le_bytes());
+        for e in elems {
+            let ExprKind::Lit(lit) = &body.expr(*e).kind else { return None };
+            if matches!(lit, hir::Lit::Str(_) | hir::Lit::Unit | hir::Lit::Null) {
+                return None;
+            }
+            let bits = match self.lit(lit, elem) {
+                Val::Op(Operand::Const(Const::Int(v, _))) => v.to_le_bytes(),
+                Val::Op(Operand::Const(Const::F32(v))) => u64::from(v.to_bits()).to_le_bytes(),
+                Val::Op(Operand::Const(Const::F64(v))) => v.to_bits().to_le_bytes(),
+                _ => return None,
+            };
+            data.extend_from_slice(&bits[..size]);
+        }
+        let slot = self.temp(MTy::Ptr);
+        let block = Operand::Const(Const::DataAt(self.l.program.add_data(data), 0));
+        self.assign(slot, Rvalue::Use(block));
+        self.literals.insert(self.local_of(slot));
+        Some(Val::Op(Operand::Copy(slot)))
+    }
+
+    /// Whether the list written at `e` is only read where it stands: the
+    /// value of a `let`, or what a function that makes no object is called
+    /// with. One that a `var`, a field or another list holds is most likely
+    /// changed there, and is made as a block of its own.
+    pub(super) fn read_only_list(&mut self, e: ExprId) -> bool {
+        if self.read_only.is_none() {
+            let mut found = HashSet::new();
+            for x in &self.body.exprs {
+                match &x.kind {
+                    ExprKind::Block { stmts, .. } => {
+                        for s in stmts {
+                            if let hir::Stmt::Let { local, init: Some(e) } = s
+                                && !self.body.local(*local).mutable
+                            {
+                                found.insert(*e);
+                            }
+                        }
+                    }
+                    ExprKind::Call { func, receiver, args, .. }
+                        if !matches!(self.l.hir.func(*func).kind, FuncKind::Ctor { .. }) =>
+                    {
+                        found.extend(receiver.iter().chain(args.iter().map(|(_, a)| a)));
+                    }
+                    _ => {}
+                }
+            }
+            self.read_only = Some(found);
+        }
+        self.read_only.as_ref().is_some_and(|f| f.contains(&e))
+    }
+
+    /// The list a call of `func`, a constant such as `const T: List<Int> =
+    /// [3, 1, 4]`, gives: its own block, without the call.
+    pub(super) fn constant_list(&mut self, e: ExprId, ty: Ty) -> Option<Val> {
+        let ExprKind::Call { func, receiver: None, ref args, ref targs, .. } = self.body.expr(e).kind else {
+            return None;
+        };
+        let def = self.l.hir.func(func);
+        if !args.is_empty() || !targs.is_empty() || !def.params.is_empty() || !matches!(def.kind, FuncKind::Free) {
+            return None;
+        }
+        let body = def.body.as_ref()?;
+        let ExprKind::ListLit(ref elems) = body.expr(body.root?).kind else { return None };
+        if self.l.array_of(ty).is_some() {
+            return None;
+        }
+        self.fixed_list(body, elems, ty)
     }
 
     /// A new empty list: one constant block that is never counted, with no

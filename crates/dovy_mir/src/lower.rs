@@ -1747,6 +1747,10 @@ struct FnLower<'l, 'a> {
     /// The `var` fields this function, or one it calls, may assign, once
     /// asked for (`keeps_field`): `None` inside when it may be any.
     written: Option<borrow::Written>,
+    /// While `find_borrowers` runs: the assignments that take nothing from
+    /// some locals, which `written` leaves out, and the local it decides on.
+    last_writes: Vec<borrow::Last>,
+    deciding: Option<hir::LocalId>,
     /// What the checker proved of this body is not taken (`others_change`).
     doubted: bool,
     /// Temporaries that hold a string literal, which is never counted.
@@ -1819,6 +1823,9 @@ struct FnLower<'l, 'a> {
     /// The `s + x` whose result goes back into the local `s`, a String:
     /// its text may be joined in the room left in `s`'s block.
     growing: Option<ExprId>,
+    /// The lists written in the body that it only reads, once one is
+    /// asked for ([`Self::read_only_list`]).
+    read_only: Option<HashSet<ExprId>>,
     /// Set for the one concatenation that `growing` names.
     grow: bool,
     /// The text of an integer that the call being lowered only copies, so
@@ -1965,6 +1972,8 @@ impl<'l, 'a> FnLower<'l, 'a> {
             cells: body.locals.iter().map(|x| x.boxed).collect(),
             borrowed: Vec::new(),
             written: None,
+            last_writes: Vec::new(),
+            deciding: None,
             doubted: false,
             literals: HashSet::new(),
             origins: Vec::new(),
@@ -1991,6 +2000,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             quiet: false,
             dropped: None,
             growing: None,
+            read_only: None,
             grow: false,
             framed: None,
         };
@@ -2420,6 +2430,12 @@ impl<'l, 'a> FnLower<'l, 'a> {
             ExprKind::Builtin(hir::Builtin::Convert | hir::Builtin::ByteCount | hir::Builtin::CharCount, a) => {
                 a.iter().any(|e| self.may_write(*e))
             }
+            // `if big { -size } else { size }`, a number either way.
+            ExprKind::If { cond, then, els: Some(els) } => {
+                let ty = self.ty(e);
+                self.l.managed(ty) || self.may_write(*cond) || self.may_write(*then) || self.may_write(*els)
+            }
+            ExprKind::Block { stmts, tail: Some(x) } if stmts.is_empty() => self.may_write(*x),
             // A call of a `closed` function, such as a getter or a method
             // that only computes, changes no variable of the caller.
             ExprKind::Call { func, receiver, args, targs, .. } => {
@@ -2694,6 +2710,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 self.foreign_call(*func, args, ty)
             }
             ExprKind::Call { .. } if self.known_count(e).is_some() => Val::Op(self.known_count(e).unwrap()),
+            ExprKind::Call { .. } if let Some(v) = self.constant_list(e, ty) => v,
             ExprKind::Call { .. } if let Some(v) = self.read_text(e) => v,
             ExprKind::Call { .. } if let Some(v) = self.proven_access(e) => v,
             ExprKind::Call { .. } if let Some(v) = self.carried_least(e, ty) => v,
@@ -2825,8 +2842,16 @@ impl<'l, 'a> FnLower<'l, 'a> {
             ExprKind::Block { stmts, tail } => {
                 self.open_scope();
                 let stmts = if self.skip_last == Some(e) { &stmts[..stmts.len() - 1] } else { &stmts[..] };
-                for s in stmts {
-                    self.stmt(s);
+                let mut left = stmts;
+                while let Some(s) = left.first() {
+                    let done = if self.swaps(left) {
+                        left[..3].iter().for_each(|s| self.swap_step(s));
+                        3
+                    } else {
+                        self.stmt(s);
+                        1
+                    };
+                    left = &left[done..];
                 }
                 let v = match tail {
                     Some(t) => self.expr(*t),
@@ -2856,7 +2881,12 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 let adt = self.l.hir.array.expect("an array");
                 self.new_instance(adt, ty, elems)
             }
-            ExprKind::ListLit(elems) => self.list_lit(elems, ty),
+            ExprKind::ListLit(elems) => {
+                match self.read_only_list(e).then(|| self.fixed_list(self.body, elems, ty)).flatten() {
+                    Some(v) => v,
+                    None => self.list_lit(elems, ty),
+                }
+            }
             ExprKind::ForEach { var, list, body } => {
                 self.for_each(*var, *list, *body);
                 Val::None
@@ -5183,6 +5213,70 @@ impl<'l, 'a> FnLower<'l, 'a> {
     }
 
     // ---------------------------------------------------------- statements
+
+    /// Whether `stmts` begin with `let t = a; a = b; b = t`, two variables
+    /// that trade what they refer to: each reference then only moves, and
+    /// none is counted. Nothing else reads `t`.
+    fn swaps(&mut self, stmts: &[hir::Stmt]) -> bool {
+        let [
+            hir::Stmt::Let { local: t, init: Some(first) },
+            hir::Stmt::Assign { target: a, value: second },
+            hir::Stmt::Assign { target: b, value: last },
+            ..,
+        ] = stmts
+        else {
+            return false;
+        };
+        let body = self.body;
+        let local = |e: &ExprId| match body.expr(*e).kind {
+            ExprKind::Local(l) => Some(l),
+            _ => None,
+        };
+        let (Some(x), Some(y)) = (local(a), local(b)) else { return false };
+        if x == y || local(first) != Some(x) || local(second) != Some(y) || local(last) != Some(*t) {
+            return false;
+        }
+        let ty = self.local_tys[t.0 as usize];
+        let plain = |l: hir::LocalId| {
+            let i = l.0 as usize;
+            self.local_tys[i] == ty
+                && !body.local(l).boxed
+                && !self.cells[i]
+                && !self.borrowed.contains(&l)
+                && self.locals[i].is_some()
+        };
+        if !plain(*t) || !plain(x) || !plain(y) || !self.l.managed(ty) || self.l.mty(ty) != Some(MTy::Ptr) {
+            return false;
+        }
+        let mut read = 0;
+        for e in &body.exprs {
+            match &e.kind {
+                ExprKind::Local(l) if l == t => read += 1,
+                ExprKind::Lambda { captures, .. } if captures.contains(t) => return false,
+                _ => {}
+            }
+        }
+        read == 1
+    }
+
+    /// One of the three statements of a swap ([`Self::swaps`]).
+    fn swap_step(&mut self, s: &hir::Stmt) {
+        let (to, from, at_) = match s {
+            hir::Stmt::Let { local, init: Some(e) } => {
+                let l = self.locals[local.0 as usize].expect("a local");
+                (Place::local(l, MTy::Ptr), *e, *e)
+            }
+            hir::Stmt::Assign { target, value } => (self.place(*target).expect("a variable"), *value, *target),
+            _ => unreachable!("checked by `swaps`"),
+        };
+        let outer = std::mem::replace(&mut self.loc, self.l.loc(self.body.expr(at_).span));
+        let v = self.expr(from);
+        self.store(to, v);
+        if let hir::Stmt::Let { local, .. } = s {
+            self.start_text(*local);
+        }
+        self.loc = outer;
+    }
 
     fn stmt(&mut self, s: &hir::Stmt) {
         // The whole statement, its final store included, is at the position

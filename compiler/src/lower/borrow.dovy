@@ -12,13 +12,21 @@
 // when it ends or takes another. That holds for a `let` as for the `var`
 // that walks a list or a tree. A `var` field is as good as a `let` one
 // where neither the function nor any it calls assigns it, except in a
-// `shared class`, whose fields other fibers assign too.
+// `shared class`, whose fields other fibers assign too. An assignment
+// after which nothing reads the local, nor what is read through it, takes
+// nothing from it: `insert` in a tree walks down counting no node, though
+// it hangs the new one at the end (`Last`).
 
 import check.{Body}
-import check.{E_LIT, E_LOCAL, E_FIELD, E_CALL, E_CALL_VALUE, E_CALL_C, E_ASYNC, E_AWAIT, E_BLOCK, E_IF, E_NON_NULL, E_UPCAST, E_DOWNCAST, E_LIFT, E_ELVIS, E_SAFE_ACCESS, E_TO_DYN, E_BINARY, S_LET, S_ASSIGN, S_COMPOUND, S_USE, L_NULL, L_INT, E_NEW, E_INTERP, E_BUILTIN, BI_PRINT}
+import check.children
+import check.{E_LIT, E_LOCAL, E_FIELD, E_CALL, E_CALL_VALUE, E_CALL_C, E_ASYNC, E_AWAIT, E_BLOCK, E_IF, E_NON_NULL, E_UPCAST, E_DOWNCAST, E_LIFT, E_ELVIS, E_SAFE_ACCESS, E_TO_DYN, E_BINARY, E_LAMBDA, E_WHILE, E_FOR_RANGE, E_RETURN, S_LET, S_ASSIGN, S_COMPOUND, S_USE, S_EXPR, L_NULL, L_INT, E_NEW, E_INTERP, E_BUILTIN, BI_PRINT}
 import hir.{AdtKind, FuncKind}
 import types.{Bind, Type, TypeKind, adtType}
 import mir.{Kept, MTy, Operand, Place, Terminator}
+
+// An assignment of a field, as a statement of its own, and the locals that
+// code which may run after it names.
+internal class Last(internal let target: Int, internal var fields: Set<String>, internal var after: Set<Int>)
 
 // Above this many functions reached, a function may assign any field.
 const REACHED: Int = 256
@@ -186,14 +194,20 @@ extend Lower {
     }
 
     // What `body`, with the type arguments `subst`, assigns and calls.
-    internal fun changesIn(body: Body, subst: List<Bind>): Changes {
+    internal fun changesIn(body: Body, subst: List<Bind>): Changes = changesBut(body, subst, [])
+
+    // `changesIn` without the fields that the assignments `but` change
+    // themselves. What letting go of the old value runs is in it.
+    internal fun changesBut(body: Body, subst: List<Bind>, but: List<Last>): Changes {
         let out = Changes()
         var targets: List<Int> = []
         for x in body.exprs {
             if x.kind == E_BLOCK {
                 for s in x.stmts {
                     if s.kind == S_ASSIGN or s.kind == S_COMPOUND {
-                        targets.add(s.a)
+                        if not but.any({ it.target == s.a }) {
+                            targets.add(s.a)
+                        }
                         // What was there may end.
                         out.end(endsOf(tys.subst(body.exprs[s.a].ty, subst)))
                     } else if s.kind == S_USE {
@@ -247,6 +261,13 @@ extend Lower {
                 }
             }
         }
+        assignedFields(body, subst, targets, out)
+        return out
+    }
+
+    // The fields that an assignment of each of `first` changes.
+    internal fun assignedFields(body: Body, subst: List<Bind>, first: List<Int>, out: Changes) {
+        var targets = first
         while true {
             let t = targets.removeLast() ?? break
             let x = body.exprs[t]
@@ -268,7 +289,6 @@ extend Lower {
                 targets.add(x.c)
             }
         }
-        return out
     }
 
     // What the instance of `f0` with `targs0` assigns and calls itself.
@@ -441,11 +461,17 @@ extend FnLower {
             }
             i += 1
         }
+        let lasts = if out.contains(true) then findLastWrites(given) else []
+        if not lasts.isEmpty {
+            written = l.writtenBy(l.changesBut(body, subst, lasts), false)
+        }
+        lastWrites = lasts
         while true {
             var changed = false
             i = 0
             while i < count {
                 if out[i] {
+                    deciding = i
                     let element = given[i].count == 1 and not body.locals[i].mutable and borrowsElement(given[i][0], out)
                     let nullable = instance(localTys[i])
                     let lent = element or given[i].all { lends(it, nullable, out) }
@@ -460,7 +486,151 @@ extend FnLower {
                 break
             }
         }
+        deciding = -1
+        lastWrites = []
+        if not lasts.isEmpty {
+            written = null
+        }
         borrowed = out
+    }
+
+    // The assignments of a field after which some locals are not read
+    // again. `given`: the values each local is given. A local is read as
+    // long as one that a value of it was read through.
+    fun findLastWrites(given: List<List<Int>>): List<Last> {
+        if body.root < 0 {
+            return []
+        }
+        var assigns = false
+        var lets: Set<Int> = Set()
+        for p in params {
+            lets.add(p)
+        }
+        for x in body.exprs {
+            if x.kind != E_BLOCK {
+                continue
+            }
+            for s in x.stmts {
+                if s.kind == S_LET {
+                    lets.add(s.a)
+                } else if s.kind == S_ASSIGN and body.exprs[s.a].kind == E_FIELD {
+                    assigns = true
+                }
+            }
+        }
+        if not assigns {
+            return []
+        }
+        var found: List<Last> = []
+        findLast(body.root, Set(), true, &found)
+        var out: List<Last> = []
+        for one in found {
+            var after = one.after
+            var queue = after.elements
+            var all = true
+            while true {
+                let v = queue.removeLast() ?? break
+                // A name that a pattern or a loop gives holds a part of
+                // something else: what that is, is not followed.
+                if not lets.contains(v) {
+                    all = false
+                }
+                for e in given[v] {
+                    var read: Set<Int> = Set()
+                    addNames(e, &read)
+                    for n in read {
+                        if after.add(n) {
+                            queue.add(n)
+                        }
+                    }
+                }
+            }
+            if all {
+                let changes = Changes()
+                l.assignedFields(body, subst, [one.target], changes)
+                if not changes.unknown {
+                    out.add(Last(one.target, changes.fields, after))
+                }
+            }
+        }
+        return out
+    }
+
+    // Collects the assignments of a field in `e` with the locals named by
+    // what may run after each. `after`: those named after `e`; `alone`: `e`
+    // is a statement, not a part of an expression that holds other values
+    // meanwhile. A block that ends with `return` is one wherever it is:
+    // what waits outside it is not used any more.
+    fun findLast(e: Int, after: Set<Int>, alone: Bool, found: inout List<Last>) {
+        let x = body.exprs[e]
+        if x.kind == E_LAMBDA or x.kind == E_ASYNC {
+            return
+        }
+        if x.kind == E_BLOCK {
+            var end = x.a
+            if end < 0 and not x.stmts.isEmpty and x.stmts[x.stmts.count - 1].kind == S_EXPR {
+                end = x.stmts[x.stmts.count - 1].a
+            }
+            let leaves = end >= 0 and body.exprs[end].kind == E_RETURN
+            let own = alone or leaves
+            var later: Set<Int> = if leaves then Set() else after
+            if x.a >= 0 {
+                findLast(x.a, later, own, &found)
+                addNames(x.a, &later)
+            }
+            var i = x.stmts.count - 1
+            while i >= 0 {
+                let s = x.stmts[i]
+                if s.kind == S_LET {
+                    if s.b >= 0 {
+                        findLast(s.b, later, false, &found)
+                        addNames(s.b, &later)
+                    }
+                } else if s.kind == S_USE {
+                    addNames(s.b, &later)
+                } else if s.kind == S_EXPR {
+                    findLast(s.a, later, own, &found)
+                    addNames(s.a, &later)
+                } else {
+                    if s.kind == S_ASSIGN and own and body.exprs[s.a].kind == E_FIELD {
+                        found.add(Last(s.a, Set(), later))
+                    }
+                    findLast(s.b, later, false, &found)
+                    addNames(s.a, &later)
+                    addNames(s.b, &later)
+                }
+                i -= 1
+            }
+        } else if x.kind == E_IF {
+            findLast(x.a, after, false, &found)
+            findLast(x.b, after, alone, &found)
+            if x.c >= 0 {
+                findLast(x.c, after, alone, &found)
+            }
+        } else if x.kind == E_WHILE or x.kind == E_FOR_RANGE {
+            // The next turn runs after this one.
+            var later = after
+            addNames(e, &later)
+            let inner = if x.kind == E_WHILE then x.b else x.d
+            for c in children(body, e) {
+                findLast(c, later, alone and c == inner, &found)
+            }
+        } else {
+            for c in children(body, e) {
+                findLast(c, after, false, &found)
+            }
+        }
+    }
+
+    // Adds the locals that `e` names to `out`.
+    fun addNames(e: Int, out: inout Set<Int>) {
+        let x = body.exprs[e]
+        if x.kind == E_LOCAL {
+            out.add(x.a)
+        }
+        for c in children(body, e) {
+            addNames(c, &out)
+        }
     }
 
     internal fun borrows(local: Int): Bool = local < borrowed.count and borrowed[local]
@@ -544,7 +714,8 @@ extend FnLower {
         }
         let w = written ?? l.writtenBy(l.changesIn(body, subst), false)
         written = w
-        return not w.all and not w.fields.contains("${l.topOf(adt)}.$index")
+        let key = "${l.topOf(adt)}.$index"
+        return not w.all and not w.fields.contains(key) and not lastWrites.any { it.fields.contains(key) and (deciding < 0 or it.after.contains(deciding)) }
     }
 
     // Whether `e` is a local that nothing reassigns, or an `inout` one, or
@@ -631,10 +802,11 @@ extend FnLower {
         return expr(e)
     }
 
-    // Whether `v` is a string literal, which is never counted.
+    // Whether `v` is a string literal or a list of numbers written in the
+    // program, which are never counted.
     internal fun literal(v: Val): Bool = match v {
-        Val.Mem(p) -> not p.deref and p.offset == 0 and literals.contains(p.local)
-        else       -> false
+        Val.Mem(p) | Val.Op(Operand.Copy(p)) -> not p.deref and p.offset == 0 and literals.contains(p.local)
+        else                                 -> false
     }
 
     // Remember that `v` is the value of `e`.

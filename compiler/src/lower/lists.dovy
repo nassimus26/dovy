@@ -13,12 +13,12 @@
 // made here, and the runtime grows and copies blocks.
 
 import check.{E_LIT, E_LOCAL, E_LAMBDA, E_SIZE_PARAM, E_FIELD, E_CALL, E_BUILTIN, E_UNARY, E_BINARY, E_LOGIC, E_BLOCK, E_IF, E_WHILE, E_RETURN, E_BREAK, E_CONTINUE, E_INTERP, E_NEW, E_LIFT, E_NON_NULL, E_IS_NULL, E_UPCAST, E_VARIANT, E_FOR_EACH, E_FOR_RANGE, E_LIST_LIT, E_DOWNCAST, E_TRY, E_CAST, E_ELVIS}
-import check.{Body}
+import check.{Body, Expr, L_STR, L_UNIT, L_NULL}
 import check.{S_LET, S_EXPR, S_USE}
 import hir.{AdtKind, FuncKind, FuncDef}
 import types.{Type, TypeKind}
 import mir.{BinOp, Callee, Const, MTy, Num, Operand, Place, Rvalue, RuntimeFn, Stmt, Terminator, TrapKind}
-import mir.{localPlace, runtimeSymbol, hexOf, LIST_LEN, LIST_ELEMS}
+import mir.{localPlace, runtimeSymbol, hexOf, littleHex, LIST_LEN, LIST_ELEMS}
 
 // The bits of a block's count that say how many hold it.
 const LIST_UNIQUE_MASK: Int = -4035225266123964417
@@ -389,6 +389,83 @@ extend FnLower {
             assign(Place(true, block, LIST_LEN, MTy.I64), Rvalue.Use(intOp(elems.count, MTy.I64)))
         }
         return own(Val.Op(Operand.Copy(slot)), t)
+    }
+
+    // `[1, 2, 4]`, a list of numbers, `Bool`s or `Char`s written there: a
+    // constant block that is never counted, which the first change copies.
+    // Nothing is made each time it is read.
+    internal fun fixedList(from: Body, elems: List<Int>, t: Type): Val? {
+        let elem = l.listElem(t) ?? return null
+        let emty = l.mty(elem) ?? return null
+        if l.program.ptrBytes != 8 or elems.count == 0 or isAgg(emty) or emty == MTy.Ptr {
+            return null
+        }
+        let size = l.program.sizeOf(emty)
+        var data = StringBuilder()
+        data.append("x00000000000000800000000000000000")
+        data.append(littleHex(elems.count, 8))
+        data.append(littleHex(elems.count, 8))
+        for e in elems {
+            let x = from.exprs[e]
+            if x.kind != E_LIT or x.lit.kind == L_STR or x.lit.kind == L_UNIT or x.lit.kind == L_NULL {
+                return null
+            }
+            let bits = match self.lit(x, elem) {
+                Val.Op(Operand.Const(Const.Int(v, _))) -> v
+                Val.Op(Operand.Const(Const.F32(b)))    -> lowBits(b)
+                Val.Op(Operand.Const(Const.F64(b)))    -> lowBits(b)
+                else                                   -> return null
+            }
+            data.append(littleHex(bits, size))
+        }
+        let slot = temp(MTy.Ptr)
+        assign(slot, Rvalue.Use(Operand.Const(Const.DataAt(l.addData(data.build()), 0))))
+        literals.add(slot.local)
+        return Val.Op(Operand.Copy(slot))
+    }
+
+    // Whether the list written at `e` is only read where it stands: the
+    // value of a `let`, or what a function that makes no object is called
+    // with. One that a `var`, a field or another list holds is most likely
+    // changed there, and is made as a block of its own.
+    internal fun readOnlyList(e: Int): Bool {
+        let known = readOnly
+        if known != null {
+            return known.contains(e)
+        }
+        var found: Set<Int> = Set()
+        for x in body.exprs {
+            if x.kind == E_BLOCK {
+                for s in x.stmts {
+                    if s.kind == S_LET and s.b >= 0 and not body.locals[s.a].mutable {
+                        found.add(s.b)
+                    }
+                }
+            } else if x.kind == E_CALL and l.hir.funcs[x.a].kind != FuncKind.Ctor {
+                if x.b >= 0 {
+                    found.add(x.b)
+                }
+                for a in x.items {
+                    found.add(a)
+                }
+            }
+        }
+        readOnly = found
+        return found.contains(e)
+    }
+
+    // The list a call of a function, a constant such as `const T: List<Int>
+    // = [3, 1, 4]`, gives: its own block, without the call.
+    internal fun constantList(x: Expr, t: Type): Val? {
+        let def = l.hir.funcs[x.a]
+        if x.b >= 0 or x.items.count > 0 or x.tys.count > 0 or def.params.count > 0 or def.kind != FuncKind.Free {
+            return null
+        }
+        let b = l.bodyOf(x.a) ?? return null
+        if b.root < 0 or b.exprs[b.root].kind != E_LIST_LIT or l.arrayLen(t) >= 0 {
+            return null
+        }
+        return fixedList(b, b.exprs[b.root].items, t)
     }
 
     // A new empty list: one constant block that is never counted, with no
@@ -1257,6 +1334,7 @@ extend FnLower {
         if place != null and locals[local] >= 0 {
             let id = locals[local]
             store(localPlace(id, func.locals[id]), at(place))
+            self.startText(local)
         }
     }
 

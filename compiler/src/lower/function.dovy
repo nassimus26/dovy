@@ -327,6 +327,10 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
     // The `var` fields this function, or one it calls, may assign, once
     // asked for (`keepsField`).
     internal var written: Written? = null
+    // While `findBorrowers` runs: the assignments that take nothing from
+    // some locals, which `written` leaves out, and the local it decides on.
+    internal var lastWrites: List<Last> = []
+    internal var deciding: Int = -1
     // What the checker proved of this body is not taken (`othersChange`).
     internal var doubted: Bool = false
     // Temporaries that hold a string literal, which is never counted.
@@ -385,6 +389,9 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
     pub var retDyn: Type? = null
     pub var dropped: Int = -1
     pub var growing: Int = -1
+    // The lists written in the body that it only reads, once one is asked
+    // for (`readOnlyList`).
+    internal var readOnly: Set<Int>? = null
     pub var grow: Bool = false
     // The text of an integer that the call being lowered only copies, so
     // that it may stay in this function's memory.
@@ -1206,6 +1213,13 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
             }
             return false
         }
+        if k == E_IF and x.c >= 0 {
+            // `if big { -size } else { size }`, a number either way.
+            return l.managed(ty(e)) or mayWrite(x.a) or mayWrite(x.b) or mayWrite(x.c)
+        }
+        if k == E_BLOCK and x.stmts.isEmpty and x.a >= 0 {
+            return mayWrite(x.a)
+        }
         if k == E_CALL {
             // A call of a `closed` function, such as a getter or a method
             // that only computes, changes no variable of the caller.
@@ -1529,6 +1543,12 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         if k == E_LIST_LIT {
             if l.arrayLen(t) >= 0 {
                 return self.newInstance(l.array, t, x.items)
+            }
+            if self.readOnlyList(e) {
+                let fixed = self.fixedList(body, x.items, t)
+                if fixed != null {
+                    return fixed
+                }
             }
             return self.listLit(x.items, t)
         }
@@ -1967,6 +1987,10 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         let count = self.knownCount(e)
         if count != null {
             return Val.Op(count)
+        }
+        let table = self.constantList(x, retTy)
+        if table != null {
+            return table
         }
         let byte = self.readText(e)
         if byte != null {
@@ -2743,8 +2767,15 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         let count = if skipLast == e then x.stmts.count - 1 else x.stmts.count
         var i = 0
         while i < count {
-            stmt(x.stmts[i])
-            i += 1
+            if swaps(x.stmts, i, count) {
+                for k in 0..<3 {
+                    swapStep(x.stmts[i + k])
+                }
+                i += 3
+            } else {
+                stmt(x.stmts[i])
+                i += 1
+            }
         }
         var v = Val.None
         if x.a >= 0 {
@@ -2759,6 +2790,59 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
     }
 
     // ------------------------------------------------------------ statements
+
+    // Whether the statements from `at` on are `let t = a; a = b; b = t`,
+    // two variables that trade what they refer to: each reference then
+    // only moves, and none is counted. Nothing else reads `t`.
+    fun swaps(stmts: List<HStmt>, at: Int, count: Int): Bool {
+        if at + 3 > count or stmts[at].kind != S_LET or stmts[at + 1].kind != S_ASSIGN or stmts[at + 2].kind != S_ASSIGN {
+            return false
+        }
+        let t = stmts[at].a
+        let x = localAt(stmts[at + 1].a)
+        let y = localAt(stmts[at + 2].a)
+        if x < 0 or y < 0 or x == y or localAt(stmts[at].b) != x or localAt(stmts[at + 1].b) != y or localAt(stmts[at + 2].b) != t {
+            return false
+        }
+        let kind = localTys[t]
+        for v in [t, x, y] {
+            if not (localTys[v] == kind) or body.locals[v].boxed or cells[v] or self.borrows(v) or locals[v] < 0 {
+                return false
+            }
+        }
+        if not l.managed(kind) or l.mty(kind) != MTy.Ptr {
+            return false
+        }
+        var read = 0
+        for e in body.exprs {
+            if e.kind == E_LOCAL and e.a == t {
+                read += 1
+            } else if e.kind == E_LAMBDA and e.places.contains(t) {
+                return false
+            }
+        }
+        return read == 1
+    }
+
+    // The variable `e` names, or -1.
+    fun localAt(e: Int): Int = if e >= 0 and body.exprs[e].kind == E_LOCAL then body.exprs[e].a else -1
+
+    // One of the three statements of a swap (`swaps`).
+    fun swapStep(s: HStmt) {
+        let outer = loc
+        loc = locOf(if s.kind == S_LET then s.b else s.a)
+        if s.kind == S_LET {
+            store(localPlace(locals[s.a], MTy.Ptr), expr(s.b))
+            self.startText(s.a)
+        } else {
+            let to = place(s.a)
+            let v = expr(s.b)
+            if to != null {
+                store(to, v)
+            }
+        }
+        loc = outer
+    }
 
     fun stmt(s: HStmt) {
         // The whole statement, its final store included, is at the

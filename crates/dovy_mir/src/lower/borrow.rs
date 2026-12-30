@@ -11,7 +11,10 @@
 //! when it ends or takes another. That holds for a `let` as for the `var`
 //! that walks a list or a tree. A `var` field is as good as a `let` one
 //! where neither the function nor any it calls assigns it, except in a
-//! `shared class`, whose fields other fibers assign too.
+//! `shared class`, whose fields other fibers assign too. An assignment
+//! after which nothing reads the local, nor what is read through it, takes
+//! nothing from it: `insert` in a tree walks down counting no node, though
+//! it hangs the new one at the end ([`Last`]).
 
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -26,6 +29,14 @@ use crate::{Base, MTy, Operand, Place, Terminator};
 /// The `var` fields a function may assign, each by the topmost class of its
 /// line and its index; `None` when it may be any.
 pub(super) type Written = Option<Rc<HashSet<(hir::AdtId, usize)>>>;
+
+/// An assignment of a field, as a statement of its own, and the locals
+/// that code which may run after it names.
+pub(super) struct Last {
+    target: ExprId,
+    fields: HashSet<(hir::AdtId, usize)>,
+    after: HashSet<hir::LocalId>,
+}
 
 /// Above this many functions reached, a function may assign any field.
 const REACHED: usize = 256;
@@ -175,6 +186,12 @@ impl Lower<'_> {
 
     /// What `body`, with the type arguments `subst`, assigns and calls.
     fn changes_in(&mut self, body: &hir::Body, subst: &[(hir::ParamId, Ty)]) -> Changes {
+        self.changes_but(body, subst, &[])
+    }
+
+    /// [`Self::changes_in`] without the fields that the assignments `but`
+    /// change themselves. What letting go of the old value runs is in it.
+    fn changes_but(&mut self, body: &hir::Body, subst: &[(hir::ParamId, Ty)], but: &[Last]) -> Changes {
         let mut out = Changes::default();
         let mut targets: Vec<ExprId> = Vec::new();
         for x in &body.exprs {
@@ -183,7 +200,9 @@ impl Lower<'_> {
                     for s in stmts {
                         match s {
                             hir::Stmt::Assign { target, .. } | hir::Stmt::CompoundAssign { target, .. } => {
-                                targets.push(*target);
+                                if !but.iter().any(|l| l.target == *target) {
+                                    targets.push(*target);
+                                }
                                 // What was there may end.
                                 let ty = self.tys.subst(body.expr(*target).ty, subst);
                                 out.end(&self.ends_of(ty));
@@ -235,6 +254,18 @@ impl Lower<'_> {
                 _ => {}
             }
         }
+        self.assigned_fields(body, subst, targets, &mut out);
+        out
+    }
+
+    /// The fields that an assignment of each of `targets` changes.
+    fn assigned_fields(
+        &mut self,
+        body: &hir::Body,
+        subst: &[(hir::ParamId, Ty)],
+        mut targets: Vec<ExprId>,
+        out: &mut Changes,
+    ) {
         while let Some(t) = targets.pop() {
             match body.expr(t).kind {
                 ExprKind::Field { base, index } => {
@@ -256,7 +287,6 @@ impl Lower<'_> {
                 _ => {}
             }
         }
-        out
     }
 
     /// What the instance of `f` with `targs` assigns and calls itself.
@@ -335,6 +365,16 @@ impl Lower<'_> {
     }
 }
 
+/// Adds the locals that `e` names to `out`.
+fn names(body: &hir::Body, e: ExprId, out: &mut HashSet<hir::LocalId>) {
+    if let ExprKind::Local(l) = body.expr(e).kind {
+        out.insert(l);
+    }
+    for x in hir::expr_children(body, e) {
+        names(body, x, out);
+    }
+}
+
 impl FnLower<'_, '_> {
     /// Finds the locals that borrow: those of which every value does, the
     /// largest such set.
@@ -395,12 +435,21 @@ impl FnLower<'_, '_> {
                 && self.l.managed(ty)
                 && (!def.mutable || self.instance(ty));
         }
+        let lasts = if out.contains(&true) { self.last_writes(&given) } else { Vec::new() };
+        let less = !lasts.is_empty();
+        if less {
+            let subst = self.subst.clone();
+            let own = self.l.changes_but(self.body, &subst, &lasts);
+            self.written = Some(self.l.written_by(own, false));
+        }
+        self.last_writes = lasts;
         loop {
             let mut changed = false;
             for i in 0..out.len() {
                 if !out[i] {
                     continue;
                 }
+                self.deciding = Some(hir::LocalId(i as u32));
                 let element = matches!(given[i][..], [e] if !body.locals[i].mutable && self.element(e, &out));
                 let null = self.instance(self.local_tys[i]);
                 if !element && !given[i].iter().all(|e| self.lends(*e, null, &out)) {
@@ -411,6 +460,11 @@ impl FnLower<'_, '_> {
             if !changed {
                 break;
             }
+        }
+        self.deciding = None;
+        self.last_writes = Vec::new();
+        if less {
+            self.written = None;
         }
         self.borrowed = (0..out.len()).filter(|i| out[*i]).map(|i| hir::LocalId(i as u32)).collect();
     }
@@ -483,8 +537,148 @@ impl FnLower<'_, '_> {
             let own = self.l.changes_in(self.body, &subst);
             self.written = Some(self.l.written_by(own, false));
         }
-        let top = self.l.top_of(adt);
-        self.written.iter().flatten().any(|w| !w.contains(&(top, index)))
+        let key = (self.l.top_of(adt), index);
+        self.written.iter().flatten().any(|w| !w.contains(&key))
+            && !self
+                .last_writes
+                .iter()
+                .any(|l| l.fields.contains(&key) && self.deciding.is_none_or(|x| l.after.contains(&x)))
+    }
+
+    /// The assignments of a field after which some locals are not read
+    /// again. `given`: the values each local is given. A local is read as
+    /// long as one that a value of it was read through.
+    fn last_writes(&mut self, given: &[Vec<ExprId>]) -> Vec<Last> {
+        let body = self.body;
+        let Some(root) = body.root else { return Vec::new() };
+        let mut assigns = false;
+        let mut lets: HashSet<hir::LocalId> = self.params.iter().copied().collect();
+        for x in &body.exprs {
+            let ExprKind::Block { stmts, .. } = &x.kind else { continue };
+            for s in stmts {
+                match s {
+                    hir::Stmt::Let { local, .. } => {
+                        lets.insert(*local);
+                    }
+                    hir::Stmt::Assign { target, .. } => {
+                        assigns |= matches!(body.expr(*target).kind, ExprKind::Field { .. });
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if !assigns {
+            return Vec::new();
+        }
+        let mut found = Vec::new();
+        self.find_last(root, &HashSet::new(), true, &mut found);
+        let mut out = Vec::new();
+        for (target, mut after) in found {
+            let mut queue: Vec<hir::LocalId> = after.iter().copied().collect();
+            let mut all = true;
+            while let Some(l) = queue.pop() {
+                // A name that a pattern or a loop gives holds a part of
+                // something else: what that is, is not followed.
+                all &= lets.contains(&l);
+                for e in &given[l.0 as usize] {
+                    let mut read = HashSet::new();
+                    names(body, *e, &mut read);
+                    queue.extend(read.into_iter().filter(|x| after.insert(*x)));
+                }
+            }
+            if all {
+                let mut changes = Changes::default();
+                let subst = self.subst.clone();
+                self.l.assigned_fields(body, &subst, vec![target], &mut changes);
+                if !changes.unknown {
+                    out.push(Last { target, fields: changes.fields, after });
+                }
+            }
+        }
+        out
+    }
+
+    /// Collects the assignments of a field in `e` with the locals named by
+    /// what may run after each. `after`: those named after `e`; `alone`:
+    /// `e` is a statement, not a part of an expression that holds other
+    /// values meanwhile. A block that ends with `return` is one wherever it
+    /// is: what waits outside it is not used any more.
+    fn find_last(
+        &self,
+        e: ExprId,
+        after: &HashSet<hir::LocalId>,
+        alone: bool,
+        found: &mut Vec<(ExprId, HashSet<hir::LocalId>)>,
+    ) {
+        let body = self.body;
+        match &body.expr(e).kind {
+            ExprKind::Lambda { .. } | ExprKind::Async(_) => {}
+            ExprKind::Block { stmts, tail } => {
+                let end = tail.or(match stmts.last() {
+                    Some(hir::Stmt::Expr(x)) => Some(*x),
+                    _ => None,
+                });
+                let leaves = end.is_some_and(|x| matches!(body.expr(x).kind, ExprKind::Return(_)));
+                let alone = alone || leaves;
+                let mut after = if leaves { HashSet::new() } else { after.clone() };
+                if let Some(t) = tail {
+                    self.find_last(*t, &after, alone, found);
+                    names(body, *t, &mut after);
+                }
+                for s in stmts.iter().rev() {
+                    match s {
+                        hir::Stmt::Assign { target, value } => {
+                            if alone && matches!(body.expr(*target).kind, ExprKind::Field { .. }) {
+                                found.push((*target, after.clone()));
+                            }
+                            self.find_last(*value, &after, false, found);
+                            names(body, *target, &mut after);
+                            names(body, *value, &mut after);
+                        }
+                        hir::Stmt::CompoundAssign { target, value, .. } => {
+                            self.find_last(*value, &after, false, found);
+                            names(body, *target, &mut after);
+                            names(body, *value, &mut after);
+                        }
+                        hir::Stmt::Let { init, .. } => {
+                            if let Some(x) = init {
+                                self.find_last(*x, &after, false, found);
+                                names(body, *x, &mut after);
+                            }
+                        }
+                        hir::Stmt::Use { init, .. } => names(body, *init, &mut after),
+                        hir::Stmt::Expr(x) => {
+                            self.find_last(*x, &after, alone, found);
+                            names(body, *x, &mut after);
+                        }
+                    }
+                }
+            }
+            ExprKind::If { cond, then, els } => {
+                self.find_last(*cond, after, false, found);
+                self.find_last(*then, after, alone, found);
+                if let Some(x) = els {
+                    self.find_last(*x, after, alone, found);
+                }
+            }
+            // The next turn runs after this one.
+            ExprKind::While { .. } | ExprKind::ForRange { .. } => {
+                let mut after = after.clone();
+                names(body, e, &mut after);
+                let inner = match body.expr(e).kind {
+                    ExprKind::While { body, .. } | ExprKind::ForRange { body, .. } => body,
+                    _ => unreachable!(),
+                };
+                for x in hir::expr_children(body, e) {
+                    self.find_last(x, &after, alone && x == inner, found);
+                }
+            }
+            _ => {
+                for x in hir::expr_children(body, e) {
+                    self.find_last(x, after, false, found);
+                }
+            }
+        }
     }
 
     /// Whether the value that this function changes in place, its `self` or
@@ -585,9 +779,11 @@ impl FnLower<'_, '_> {
         }
     }
 
-    /// Whether `v` is a string literal, which is never counted.
+    /// Whether `v` is a string literal or a list of numbers written in the
+    /// program, which are never counted.
     pub(super) fn literal(&self, v: Val) -> bool {
-        matches!(v, Val::Mem(Place { base: Base::Local(l), offset: 0, .. }) if self.literals.contains(&l))
+        let (Val::Mem(p) | Val::Op(Operand::Copy(p))) = v else { return false };
+        matches!(p, Place { base: Base::Local(l), offset: 0, .. } if self.literals.contains(&l))
     }
 
     /// Remember that `v` is the value of `e`.
