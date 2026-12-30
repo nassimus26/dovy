@@ -1010,7 +1010,7 @@ internal fun serve(db: Db, calls: Channel<Call>, commits: Commits, catalog: Cata
                 Ok(at) -> Answer(value = at)
                 Err(e) -> Answer(error = e)
             }
-            Op.Part | Op.PartBack -> if not call.value.isEmpty {
+            Op.Part | Op.PartBack -> if not call.value.isEmpty or call.chase != null {
                 let chase = call.chase
                 keepSpan(t, reader, call.key, call.high, call.value)
                 if chase != null and chase.next == null {
@@ -1129,6 +1129,9 @@ fun valuesOf(t: Txn, call: Call, quick: Bool): Answer {
     let high = call.high ?? Bytes.empty()
     let base = call.value
     let back = call.op == Op.PartBack
+    if base.isEmpty {
+        return rowsIn(t, low, high, call.point, back)
+    }
     if quick {
         let reached = match t.db.reach(low, high, if call.point < 0 { -call.point } else { call.point }, back) {
             Ok(v)  -> v
@@ -1210,10 +1213,35 @@ fun pairsOf(t: Txn, reader: Txn, call: Call, chase: Chase): Answer {
     return Answer(rows = pairs)
 }
 
+// The rows of `low..<high` themselves, without their keys: at most `point`,
+// or all of `-point`.
+fun rowsIn(t: Txn, low: Bytes, high: Bytes, point: Int, back: Bool): Answer {
+    let reached = match t.db.reach(low, high, if point < 0 { -point } else { point }, back) {
+        Ok(v)  -> v
+        Err(e) -> return Answer(error = e)
+    }
+    if point < 0 and (if back { reached.compare(low) > 0 } else { reached.compare(high) < 0 }) {
+        return Answer(value = reached)
+    }
+    let found = Values()
+    let failed = t.scanEach(if back { reached } else { low }, if back { high } else { reached }) { _, v ->
+        found.rows.add((Bytes.empty(), v))
+        true
+    }.err()
+    return if failed != null { Answer(error = failed) } else { Answer(value = reached, rows = found.rows) }
+}
+
 // With `bare`, the keys are left out where that is cheaper.
 // The rows under `base` that the entries of a part of
 // `low..<high` name (`Kv.kvScanRows`): at most `point`, or all of `-point`.
 fun rowsOf(t: Txn, low: Bytes, high: Bytes, base: Bytes, point: Int, back: Bool, bare: Bool = false): Answer {
+    if base.isEmpty {
+        // The span is the key of the one row it may lead to.
+        return match t.get(low) {
+            Ok(v)  -> Answer(value = high, rows = if v == null { [] } else { [(Bytes.empty(), v)] })
+            Err(e) -> Answer(error = e)
+        }
+    }
     let reached = match t.db.reach(low, high, if point < 0 { -point } else { point }, back) {
         Ok(v)  -> v
         Err(e) -> return Answer(error = e)
@@ -1286,6 +1314,10 @@ fun keepSpan(t: Txn, reader: Txn, low: Bytes, high: Bytes?, base: Bytes?) {
     }
     if high == null or after(low) != high {
         db.asked.never(low)
+        return
+    }
+    if base != null and base.isEmpty {
+        _ = readNow(db, t, low)
         return
     }
     if not inIndex(low) {
@@ -2195,6 +2227,16 @@ pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: 
     // The rows of them under `base`; the caller looks whether `turn` moved.
     fun heldRows(low: Bytes, high: Bytes, base: Bytes, now: Int): List<(Bytes, Bytes)>? {
         var out = List<(Bytes, Bytes)>()
+        if base.isEmpty {
+            // The span may be the key of one row.
+            let row = db.rows.get(low) ?? return null
+            if after(low) != high {
+                return null
+            }
+            let shown = visibleAt(row.stored ?? return out, now) ?? return out
+            out.add((Bytes.empty(), shown))
+            return out
+        }
         if not inIndex(low) {
             let id = heldId(low, high) ?? return null
             let row = db.rows.get(base.add(id)) ?? return null

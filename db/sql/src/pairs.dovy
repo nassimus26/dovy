@@ -126,7 +126,7 @@ extend Session {
             return Ok(null)
         }
         let tbl = tableNamed(t, name)?
-        return Ok(if tbl.storage != Storage.Rows or tbl.spread != 1 or tbl.key >= 0 or tbl.columns.any({ it.sealing != Sealing.Plain }) { null } else { tbl })
+        return Ok(if tbl.storage != Storage.Rows or tbl.spread != 1 or tbl.columns.any({ it.sealing != Sealing.Plain }) { null } else { tbl })
     }
 
     // The index or the key that leads from a value of `column` to rows.
@@ -134,6 +134,10 @@ extend Session {
         let type = tbl.columns[column].type
         if type != ColumnType.Integer and type != ColumnType.Text {
             return Ok(null)
+        }
+        let own = ownKeys(name, tbl, column)
+        if own != null {
+            return Ok(own)
         }
         return Ok((spanKeys(t, name, tbl)?).find({ it.column == column }) ?? (indexesOf(t, name)?).find({ it.column == column and it.blind == null and it.spread == 1 }))
     }
@@ -145,7 +149,7 @@ extend Session {
         let low = one.ix.prefix(v)
         let ix = p.other.ix
         let by = p.by
-        let found = lift(one.table.rowsPaired(t, low, after(low), SPAN_ROWS, p.other.table, p.lone) { row ->
+        let found = lift(one.table.rowsPaired(t, low, after(low), SPAN_ROWS, p.other.table, p.lone, one.ix.own, ix.own) { row ->
             let to = by.read(row)[0]
             if to.isNull {
                 null

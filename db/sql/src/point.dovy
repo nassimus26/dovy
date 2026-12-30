@@ -203,7 +203,7 @@ extend Session {
             return Ok(null)
         }
         let tbl = tableNamed(t, from)?
-        if tbl.spread != 1 or tbl.key >= 0 or tbl.columns.any({ it.sealing != Sealing.Plain }) {
+        if tbl.spread != 1 or tbl.columns.any({ it.sealing != Sealing.Plain }) {
             return Ok(null)
         }
         let p = self.pagePlan(t, s, from, tbl)? ?? return Ok(null)

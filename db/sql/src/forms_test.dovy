@@ -200,3 +200,45 @@ test "rows that do not lie in the order of their key are found by it" {
     ok(s, "rollback")
     db.close()
 }
+
+test "rows kept by their key are paged and joined as the plain way does, below zero too" {
+    let db = open("forms-own")
+    let s = Session(db)
+    let plain = Session(db)
+    ok(s, "create table t (id bigint primary key, who bigint, name text)")
+    ok(s, "create index t_who on t (who)")
+    ok(s, "create table u (id bigint primary key, name text)")
+    for i in 0..<40 {
+        ok(s, "insert into t values (${i - 12}, ${i % 9 - 2}, 'n$i')")
+    }
+    for i in 0..<6 {
+        ok(s, "insert into u values (${i - 2}, 'u$i')")
+    }
+    for a in [
+        "select id, name from t where id > # order by id limit 3",
+        "select id from t where id > -# order by id limit 5",
+        "select id from t where id < # order by id desc limit 4",
+        "select id from t where id < # order by id desc limit 14",
+        "select id, who from t order by id desc limit #",
+        "select id, who from t order by id limit #",
+        "select id, who from t order by id desc limit 2 offset #",
+        "select * from t where id between -# and #",
+        "select * from t where id between -# and -2",
+        "select * from t where id between # and 11",
+        "select id, name from t where who = #",
+        "select id from t where who = -#",
+        "select t.id, u.name from t join u on u.id = t.who where t.id = #",
+        "select t.id, u.name from t left join u on u.id = t.who where t.id = -#",
+        "select u.name, t.id from u join t on t.who = u.id where u.id = #",
+        "select u.name, t.name from u left join t on t.id = u.id where u.id = -#",
+    ] {
+        // Twice over the values: the second time the rows may be held.
+        for i in 0..<22 {
+            let text = a.replace("#", "${i * 3 % 11}")
+            let answer = s.runForm(text) ?? continue
+            assert told(answer) == told(ran(plain, text)), text
+        }
+        ok(s, "update t set name = 'again', who = who + 1 where id = 3")
+    }
+    db.close()
+}

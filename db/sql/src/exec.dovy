@@ -179,7 +179,7 @@ pub shared class Schema() {
 // of its values too, which hold the id of the row. As an index of spans
 // (`Session.spanKeys`), `head` is what their keys begin with; `filled` says
 // that the column is never null, so that every row has an entry.
-internal value IndexDef(name: String, table: String, column: Int, blind: FieldKey? = null, spread: Int = 1, head: Bytes? = null, filled: Bool = false) {
+internal value IndexDef(name: String, table: String, column: Int, blind: FieldKey? = null, spread: Int = 1, head: Bytes? = null, filled: Bool = false, own: Bool = false) {
     // What the keys of all its entries begin with.
     internal fun all(): Bytes = head ?? "I/$name/".bytes()
 
@@ -187,7 +187,11 @@ internal value IndexDef(name: String, table: String, column: Int, blind: FieldKe
     internal fun prefix(value: Datum): Bytes {
         let key = head
         if key != null {
-            return key.add(indexBytes(value))
+            // The keys of rows end in the number as it is.
+            return key.add(match value {
+                Datum.I(n) if own -> beKey(n)
+                else              -> indexBytes(value)
+            })
         }
         let plain = indexBytes(value)
         let secret = blind
@@ -1970,6 +1974,15 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
     }
 
     internal fun indexesOf(t: any StoreTxn, table: String): Result<List<IndexDef>, SqlError> = Ok((self.allIndexes(t, table, false)?).0)
+
+    // The keys of the rows of `tbl` themselves, as an index on `column`, when
+    // they are kept by it.
+    internal fun ownKeys(name: String, tbl: Table, column: Int): IndexDef? {
+        if tbl.key != column or tbl.spread != 1 {
+            return null
+        }
+        return IndexDef(name, name, column, head = tbl.ownKeys() ?? return null, filled = true, own = true)
+    }
 
     // The unique constraints of `tbl` that serve spans of values as an index
     // does.

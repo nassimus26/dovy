@@ -2199,14 +2199,23 @@ pub shared class Table(pub name: String, pub columns: List<Column>, pub storage:
     pub fun rowsNamed(kv: any Kv, low: Bytes, high: Bytes, n: Int, back: Bool, whole: Bool = false): Result<(List<(Bytes, Bytes)>, Bytes), DbError>? =
         kv.kvScanRows(low, high, base, n, back, whole)
 
+    // What the key of a row begins with, before its id, in a table whose rows
+    // are kept by a column of theirs; null for another table.
+    pub fun ownKeys(): Bytes? = if key >= 0 and storage == Storage.Rows { base } else { null }
+
+    // The rows from `low` to `high`, spans of such keys, without their keys.
+    pub fun valuesIn(kv: any Kv, low: Bytes, high: Bytes, n: Int, back: Bool, whole: Bool): Result<NamedValues, DbError>? =
+        kv.kvValuesNamed(low, high, Bytes.empty(), n, back, whole, false)
+
     // The same without the keys of the rows (`Kv.kvValuesNamed`).
     pub fun valuesNamed(kv: any Kv, low: Bytes, high: Bytes, n: Int, back: Bool, whole: Bool, quick: Bool): Result<NamedValues, DbError>? =
         kv.kvValuesNamed(low, high, base, n, back, whole, quick)
 
     // The rows that the entries of `low..<high` name, with those that `next`
     // finds for each (`Kv.kvScanPairs`): the span of the entries in `other`.
-    pub fun rowsPaired(kv: any Kv, low: Bytes, high: Bytes, most: Int, other: Table, lone: Bool, next: shared (Bytes) -> (Bytes, Bytes)?): Result<List<(Bytes, Bytes)>?, DbError>? =
-        kv.kvScanPairs(low, high, base, most, Chase(other.base, lone, next))
+    // With `own`, the span is the key of a row here; with `ofOther`, there.
+    pub fun rowsPaired(kv: any Kv, low: Bytes, high: Bytes, most: Int, other: Table, lone: Bool, own: Bool, ofOther: Bool, next: shared (Bytes) -> (Bytes, Bytes)?): Result<List<(Bytes, Bytes)>?, DbError>? =
+        kv.kvScanPairs(low, high, if own { Bytes.empty() } else { base }, most, Chase(if ofOther { Bytes.empty() } else { other.base }, lone, next))
 
     // The rows of `ids`, each at its place, null for one that is not there:
     // rows that lie close together are read by one scan, which costs far

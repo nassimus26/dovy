@@ -42,7 +42,7 @@ internal class PagePlan(
     internal let shown = PickedColumns(table.columns, picked)
     // Whether the rows of a key lie in the order of its values, as far as the
     // runs so far tell: then they are read without its entries.
-    internal var inTurn = ix.head != null
+    internal var inTurn = ix.head != null and not ix.own
 }
 
 extend Session {
@@ -88,9 +88,9 @@ extend Session {
         if type != ColumnType.Integer and (only == null or type != ColumnType.Text) {
             return Ok(null)
         }
-        let ix = (if filter == null { null } else { (indexesOf(t, from)?).find({ it.column == column and it.blind == null and it.spread == 1 }) }) ?? (spanKeys(t, from, tbl)?).find({ it.column == column and (it.filled or filter != null) }) ?? return Ok(null)
+        let ix = ownKeys(from, tbl, column) ?? (if filter == null { null } else { (indexesOf(t, from)?).find({ it.column == column and it.blind == null and it.spread == 1 }) }) ?? (spanKeys(t, from, tbl)?).find({ it.column == column and (it.filled or filter != null) }) ?? return Ok(null)
         let counts = not s.items.isEmpty and countsOnly(s)
-        if counts and s.limit != null {
+        if counts and (s.limit != null or ix.own) {
             return Ok(null)
         }
         if not s.orderBy.isEmpty and columnOf(firstTerm(s) ?? return Ok(null), tbl, s.alias) != column {
@@ -103,7 +103,7 @@ extend Session {
         } else {
             (picked, names) = pickedOf(s, tbl) ?? return Ok(null)
         }
-        let held = picked.all({ it == column or it == tbl.key })
+        let held = not ix.own and picked.all({ it == column or it == tbl.key })
         // An entry tells of its row only when both end at one time.
         if held and not self.isSteady(t, from, tbl)? {
             return Ok(null)
@@ -128,6 +128,7 @@ extend Session {
             most += skip
         }
         var only: Datum? = null
+        var partly = false
         var low = Bytes.empty()
         var high = low
         let one = p.only
@@ -137,8 +138,17 @@ extend Session {
             low = ix.prefix(v)
             high = after(low)
         } else {
-            let (first, last) = wholeSpan(p.bounds, params) ?? return Ok(null)
-            if p.bounds.isEmpty {
+            var (first, last) = wholeSpan(p.bounds, params) ?? return Ok(null)
+            if ix.own and first < 0 and last >= 0 {
+                // The keys of rows below zero come after the others. The
+                // greatest are read alone, when they are enough.
+                if most < 0 or not p.descending {
+                    return Ok(null)
+                }
+                first = 0
+                partly = true
+            }
+            if p.bounds.isEmpty and not ix.own {
                 low = ix.all()
                 high = after(low)
             } else {
@@ -154,7 +164,11 @@ extend Session {
             let n = if most >= 0 { most } else if named { SPAN_ROWS + 1 } else { ENTRIES + 1 }
             var found = List<(Bytes, Bytes)>()
             var reached = low
-            if named {
+            if ix.own {
+                let r = lift(tbl.valuesIn(t, low, high, n, p.descending, most < 0) ?? return Ok(null))?
+                found = r.rows
+                reached = r.reached
+            } else if named {
                 var r = lift(tbl.valuesNamed(t, low, high, n, p.descending, most < 0, p.inTurn) ?? return Ok(null))?
                 if not r.sure and not self.areNamed(ix, r, low, high, p.descending) {
                     p.inTurn = false
@@ -166,7 +180,7 @@ extend Session {
                 (found, reached) = lift(t.kvScanPart(low, high, n, p.descending) ?? return Ok(null))?
             }
             let whole = if p.descending { reached.compare(low) <= 0 } else { reached.compare(high) >= 0 }
-            if not whole and (most < 0 or found.count < most) {
+            if (partly or not whole) and (most < 0 or found.count < most) {
                 return Ok(null)
             }
             entries = found
