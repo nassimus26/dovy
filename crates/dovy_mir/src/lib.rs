@@ -1113,6 +1113,12 @@ pub enum RuntimeFn {
     OrderStrs,
     /// How many times a string holds another, counted as `split` cuts.
     StrCuts,
+    /// `(s: *String, part: *String, at) -> i64`: 1 when `part` is in `s`
+    /// from byte `at`, otherwise 0.
+    StrHasAt,
+    /// `(out: *String, list, separator: *String)`: the strings of a list
+    /// block in one.
+    StrJoin,
     /// The pieces of a string between a separator, put at the end of a
     /// list block of strings that has room for them.
     SplitInto,
@@ -1123,6 +1129,10 @@ pub enum RuntimeFn {
     StrToFloat,
     /// `(to: pointer, from: pointer, count)`: copy bytes that do not overlap.
     CopyBytes,
+    /// `(at: pointer, count, by)`: turn `count` bytes round by `by` bytes,
+    /// the last ones to the start, or the first ones to the end where `by`
+    /// is below 0.
+    TurnBytes,
     /// `(size, align) -> pointer`
     Alloc,
     /// `(a: f64, b: f64) -> f64`: the remainder, with the sign of `a`.
@@ -1457,9 +1467,12 @@ impl RuntimeFn {
             RuntimeFn::Crc32c => "dovy_rt_crc32c",
             RuntimeFn::OrderStrs => "dovy_rt_order_strs",
             RuntimeFn::StrCuts => "dovy_rt_str_cuts",
+            RuntimeFn::StrHasAt => "dovy_rt_str_has_at",
+            RuntimeFn::StrJoin => "dovy_rt_str_join",
             RuntimeFn::SplitInto => "dovy_rt_split_into",
             RuntimeFn::Rehash => "dovy_rt_rehash",
             RuntimeFn::CopyBytes => "dovy_rt_copy_bytes",
+            RuntimeFn::TurnBytes => "dovy_rt_turn_bytes",
             RuntimeFn::Alloc => "dovy_rt_alloc",
             RuntimeFn::RemF64 => "dovy_rt_rem_f64",
             RuntimeFn::RemF32 => "dovy_rt_rem_f32",
@@ -1611,9 +1624,12 @@ impl RuntimeFn {
             RuntimeFn::Crc32c => (&[Ptr, I64], Some(I64)),
             RuntimeFn::OrderStrs => (&[Ptr, Ptr], None),
             RuntimeFn::StrCuts => (&[Ptr, Ptr], Some(I64)),
+            RuntimeFn::StrHasAt => (&[Ptr, Ptr, I64], Some(I64)),
+            RuntimeFn::StrJoin => (&[Ptr, Ptr, Ptr], None),
             RuntimeFn::SplitInto => (&[Ptr, Ptr, Ptr], None),
             RuntimeFn::Rehash => (&[Ptr, Ptr], None),
             RuntimeFn::CopyBytes => (&[Ptr, Ptr, I64], None),
+            RuntimeFn::TurnBytes => (&[Ptr, I64, I64], None),
             RuntimeFn::Alloc => (&[Ptr, Ptr], Some(Ptr)),
             RuntimeFn::RemF64 => (&[F64, F64], Some(F64)),
             RuntimeFn::RemF32 => (&[F32, F32], Some(F32)),

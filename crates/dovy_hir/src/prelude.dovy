@@ -232,6 +232,10 @@ pub value List<T>() : Growable<T>, Buildable<T> {
     /// sorted order, equal keys in the order they have (`sortedBy`, 10.4).
     pub mut fun __orderByStrings(keys: List<String>): Unit = intrinsic()
 
+    /// For a list of `String`: all of them in one, `separator` between
+    /// each two (`join`).
+    pub fun __joinStrings(separator: String): String = intrinsic()
+
     /// For a list of `String` with room for them: the pieces of `text`
     /// between each `separator`, which is not empty, added at the end
     /// (`split`, 17.4).
@@ -292,6 +296,32 @@ pub value List<T>() : Growable<T>, Buildable<T> {
     // in one copy of memory. For numbers only, in range (`__setRun`).
     internal mut fun copyRunRaw(at: Int, from: List<T>, start: Int, n: Int): Unit = intrinsic()
 
+    // The elements from `from`, which the list has, turned round by one:
+    // the last one goes to `from` and the others move up (`up`), or the
+    // one at `from` goes to the end and the others move down. Their memory
+    // moves as it is, and no reference is counted.
+    internal mut fun turnRaw(from: Int, up: Bool): Unit = intrinsic()
+
+    // The `n` elements of `from` from `start`, which it has, at the end:
+    // one reservation, and one copy of memory for numbers.
+    mut fun __addRun(from: List<T>, start: Int, n: Int) {
+        if n <= 0 {
+            return
+        }
+        if __countsNothing<T>() {
+            let at = count
+            appendUnset(n)
+            copyRunRaw(at, from, start, n)
+            return
+        }
+        reserve(n)
+        var i = start
+        while i < start + n {
+            add(from.get(i))
+            i += 1
+        }
+    }
+
     /// The elements `at..<at + n` replaced by those of `from` from
     /// `start`, in order: one copy of memory for numbers and `Bool`, as
     /// the tensors of `std/tensor` need to put parts together. Fails
@@ -314,9 +344,7 @@ pub value List<T>() : Growable<T>, Buildable<T> {
 
     /// Adds every element of `elements` at the end, in order.
     pub mut fun addAll(elements: List<T>) {
-        for e in elements {
-            add(e)
-        }
+        __addRun(elements, 0, elements.count)
     }
 
     /// Removes the last element and returns it, or null when empty.
@@ -363,12 +391,9 @@ pub value List<T>() : Growable<T>, Buildable<T> {
     pub override mut fun insert(index: Int, element: T) {
         require(index >= 0 and index <= count, "index $index is out of range for a list of $count")
         add(element)
-        var i = count - 1
-        while i > index {
-            set(i, get(i - 1))
-            i -= 1
+        if index < count - 1 {
+            turnRaw(index, true)
         }
-        set(index, element)
     }
 
     /// Exchanges the elements at `i` and `j` (3.4: what `swap(&xs[i],
@@ -386,10 +411,8 @@ pub value List<T>() : Growable<T>, Buildable<T> {
     /// Removes and returns the element at `index`, moving the later elements down: O(n).
     pub override mut fun removeAt(index: Int): T {
         let removed = get(index)
-        var i = index
-        while i < count - 1 {
-            set(i, get(i + 1))
-            i += 1
+        if index < count - 1 {
+            turnRaw(index, false)
         }
         removeLast()
         return removed
@@ -562,33 +585,28 @@ pub value List<T>() : Growable<T>, Buildable<T> {
             return self
         }
         var out: List<T> = []
-        out.reserve(end - from)
-        var i = from
-        while i < end {
-            out.add(get(i))
-            i += 1
-        }
+        out.__addRun(self, from, end - from)
         return out
     }
 
     /// The first `n` elements, or all of them when there are fewer.
     pub fun take(n: Int): List<T> {
-        var out: List<T> = []
-        var i = 0
-        while i < n and i < count {
-            out.add(get(i))
-            i += 1
+        if n >= count {
+            return self
         }
+        var out: List<T> = []
+        out.__addRun(self, 0, n)
         return out
     }
 
     /// All but the first `n` elements.
     pub fun drop(n: Int): List<T> {
+        if n <= 0 {
+            return self
+        }
         var out: List<T> = []
-        var i = if n < 0 then 0 else n
-        while i < count {
-            out.add(get(i))
-            i += 1
+        if n < count {
+            out.__addRun(self, n, count - n)
         }
         return out
     }
@@ -642,6 +660,7 @@ pub value List<T>() : Growable<T>, Buildable<T> {
     /// The elements in reverse order.
     pub fun reversed(): List<T> {
         var out: List<T> = []
+        out.reserve(count)
         var i = count - 1
         while i >= 0 {
             out.add(get(i))
@@ -840,16 +859,19 @@ pub value List<T>() : Growable<T>, Buildable<T> {
     pub fun join(separator: String = ", "): String {
         // One buffer grown in place: adding to a String copies it, which
         // made a join of n parts take time in n squared.
-        let out = StringBuilder()
+        if __sameType<T, String>() {
+            return __joinStrings(separator)
+        }
+        var out: List<u8> = []
         var i = 0
         while i < count {
             if i > 0 {
-                _ = out.append(separator)
+                out.__appendString(separator)
             }
-            _ = out.append("${get(i)}")
+            out.__appendString("${get(i)}")
             i += 1
         }
-        return out.build()
+        return __string(out)
     }
 }
 
@@ -1600,6 +1622,12 @@ pub fun List<T>.min<T: Ord>(): T? {
         return null
     }
     var best = self[0]
+    if __sameType<T, Int>() {
+        for item in self {
+            best = if item < best { item } else { best }
+        }
+        return best
+    }
     for i in 1..<count {
         let item = self[i]
         if item.compare(best) < 0 {
@@ -1615,6 +1643,12 @@ pub fun List<T>.max<T: Ord>(): T? {
         return null
     }
     var best = self[0]
+    if __sameType<T, Int>() {
+        for item in self {
+            best = if item > best { item } else { best }
+        }
+        return best
+    }
     for i in 1..<count {
         let item = self[i]
         if item.compare(best) > 0 {
@@ -9074,6 +9108,10 @@ pub fun String.__find(needle: String, from: Int): Int = intrinsic()
 /// starts after the last one found.
 pub fun String.__count(needle: String): Int = intrinsic()
 
+/// 1 when the bytes from byte `at` start with those of `part`, otherwise 0,
+/// also where there are not so many.
+pub fun String.__hasAt(part: String, at: Int): Int = intrinsic()
+
 /// What changing the case of the text takes (`which`: 0 upper, otherwise
 /// lower): 0 when a byte is not ASCII, so that the tables decide; 1 when
 /// all are ASCII and a letter changes; 2 when all are and none does.
@@ -9108,9 +9146,12 @@ fun __utf8Width(b: Int): Int = if b < 0x80 { 1 } else if b < 0xE0 { 2 } else if 
 // The scalar value of the character starting at byte `at`.
 fun __decodeAt(s: String, at: Int): Int {
     let b = s.__byte(at)
-    if b < 0x80 {
-        return b
-    }
+    return if b < 0x80 { b } else { __decodeWide(s, at, b) }
+}
+
+// The character of several bytes at byte `at`, the first of which is `b`.
+@NoInline
+fun __decodeWide(s: String, at: Int, b: Int): Int {
     if b < 0xE0 {
         return (b & 0x1F) << 6 | s.__byte(at + 1) & 0x3F
     }
@@ -9616,6 +9657,7 @@ fun __normalize(s: String, compose: Bool, compat: Bool): String {
 pub value Chars(text: String, at: Int = 0) : Iterator<Char> {
     pub fun iterator(): Chars = self
 
+    @Inline
     pub mut fun next(): Char? {
         if at >= text.byteCount {
             return null
@@ -9625,7 +9667,9 @@ pub value Chars(text: String, at: Int = 0) : Iterator<Char> {
             at += 1
             return Char(b)
         }
-        let c = __decodeAt(text, at)
+        // Apart, so that a loop over text that is mostly ASCII is small
+        // enough for the compiler to look only once where the bytes are.
+        let c = __decodeWide(text, at, b)
         at += __utf8Width(b)
         return Char(c)
     }
@@ -10260,9 +10304,15 @@ pub class ByteBuffer(capacity: Int = 0) {
         return self
     }
 
-    pub fun addBytes(bytes: Bytes): ByteBuffer {
-        ready(bytes.count)
-        data.__appendBytes(bytes.data, 0, bytes.data.count)
+    /// The bytes of `bytes`, or those from `from` to `until`, without the
+    /// copy that a slice of them would be first.
+    pub fun addBytes(bytes: Bytes, from: Int = 0, until: Int? = null): ByteBuffer {
+        let end = until ?? bytes.data.count
+        if from < 0 or from > end or end > bytes.data.count {
+            fail("bytes $from..<$end of ${bytes.data.count}")
+        }
+        ready(end - from)
+        data.__appendBytes(bytes.data, from, end)
         return self
     }
 
@@ -10496,8 +10546,10 @@ extend String {
 
     pub fun contains(needle: String): Bool = __find(needle, 0) >= 0
 
+    @Inline
     pub fun startsWith(prefix: String): Bool = __sameBytes(self, 0, prefix)
 
+    @Inline
     pub fun endsWith(suffix: String): Bool =
         suffix.byteCount <= byteCount and __sameBytes(self, byteCount - suffix.byteCount, suffix)
 
@@ -10575,7 +10627,11 @@ extend String {
     /// Without whitespace at either end, at the start, or at the end.
     pub fun trim(): String {
         let start = __spaceEnd(self)
-        return if start == byteCount { "" } else { __slice(start, __spaceStart(self)) }
+        if start == byteCount {
+            return ""
+        }
+        let end = __spaceStart(self)
+        return if start == 0 and end == byteCount { self } else { __slice(start, end) }
     }
 
     pub fun trimStart(): String = __slice(__spaceEnd(self), byteCount)
@@ -10706,6 +10762,29 @@ extend String {
         if radix != 0 {
             return __toIntIn(radix)
         }
+        // A sign and up to 18 digits, which cannot overflow: most numbers.
+        let first = if byteCount > 0 { __byte(0) } else { 0 }
+        let sign = if first == 0x2D or first == 0x2B { 1 } else { 0 }
+        if byteCount - sign > 0 and byteCount - sign <= 18 {
+            var total = 0
+            var at = sign
+            while at < byteCount {
+                let d = __byte(at) - 0x30
+                if d < 0 or d > 9 {
+                    break
+                }
+                total = total * 10 + d
+                at += 1
+            }
+            if at == byteCount {
+                return if first == 0x2D { -total } else { total }
+            }
+        }
+        return __toIntAny()
+    }
+
+    // Every form of a whole number: a base of its own, `_`, 19 digits.
+    fun __toIntAny(): Int? {
         var i = 0
         let negative = byteCount > 0 and __byte(0) == 0x2D
         if byteCount > 0 and (__byte(0) == 0x2D or __byte(0) == 0x2B) {
@@ -10759,10 +10838,52 @@ extend String {
     /// an optional fraction and exponent, `_` only between digits; integer
     /// literals are accepted too. Rounds to nearest. Null for anything else.
     pub fun toFloat(): f64? {
-        let out = StringBuilder(byteCount)
+        // A sign, digits, a point and digits, 15 of them at most: the
+        // digits as a whole number and the power of ten of the fraction are
+        // both exact, so their quotient is rounded once, to the nearest.
+        let first = if byteCount > 0 { __byte(0) } else { 0 }
+        var at = if first == 0x2D or first == 0x2B { 1 } else { 0 }
+        if byteCount - at <= 16 {
+            var total = 0
+            var scale = 1.0
+            let whole = at
+            while at < byteCount {
+                let d = __byte(at) - 0x30
+                if d < 0 or d > 9 {
+                    break
+                }
+                total = total * 10 + d
+                at += 1
+            }
+            var ended = at > whole
+            if ended and at + 1 < byteCount and __byte(at) == 0x2E {
+                at += 1
+                while at < byteCount {
+                    let d = __byte(at) - 0x30
+                    if d < 0 or d > 9 {
+                        break
+                    }
+                    total = total * 10 + d
+                    scale *= 10.0
+                    at += 1
+                }
+            } else {
+                // Without a point there may be 16 digits.
+                ended = ended and at - whole <= 15
+            }
+            if ended and at == byteCount {
+                let value = f64(total) / scale
+                return if first == 0x2D { -value } else { value }
+            }
+        }
+        return __toFloatAny()
+    }
+
+    // Every form of a float: an exponent, `_`, any number of digits.
+    fun __toFloatAny(): f64? {
+        var plain = true
         var i = 0
         if byteCount > 0 and (__byte(0) == 0x2D or __byte(0) == 0x2B) {
-            out.append(__slice(0, 1))
             i = 1
         }
         // 0: digits before the point, 1: after it, 2: in the exponent.
@@ -10775,24 +10896,21 @@ extend String {
             if b >= 0x30 and b <= 0x39 {
                 digits += 1
                 previousDigit = true
-                out.appendChar(Char(b))
             } else if b == 0x5F {
                 if not previousDigit or i >= byteCount or __digit(__byte(i)) < 0 or __digit(__byte(i)) > 9 {
                     return null
                 }
+                plain = false
             } else if b == 0x2E and part == 0 and previousDigit {
                 if i >= byteCount or __digit(__byte(i)) < 0 or __digit(__byte(i)) > 9 {
                     return null
                 }
                 part = 1
                 previousDigit = false
-                out.appendChar('.')
             } else if (b | 0x20) == 0x65 and part < 2 and previousDigit {
                 part = 2
                 previousDigit = false
-                out.appendChar('e')
                 if i < byteCount and (__byte(i) == 0x2D or __byte(i) == 0x2B) {
-                    out.appendChar(Char(__byte(i)))
                     i += 1
                 }
                 if i >= byteCount {
@@ -10805,7 +10923,7 @@ extend String {
         if digits == 0 or not previousDigit {
             return null
         }
-        return __parseFloat(out.build())
+        return __parseFloat(if plain { self } else { replace("_", "") })
     }
 }
 
@@ -10822,12 +10940,19 @@ fun __digit(b: Int): Int {
 }
 
 // Whether `s` has the bytes of `part` starting at byte `at`.
+// Inlined, so that a short literal is compared a byte or a word at a time
+// where it is, with no call.
+@Inline
 fun __sameBytes(s: String, at: Int, part: String): Bool {
-    if at < 0 or at + part.byteCount > s.byteCount {
+    let n = part.byteCount
+    if at < 0 or n > s.byteCount - at {
         return false
     }
+    if n > 7 {
+        return s.__hasAt(part, at) != 0
+    }
     var i = 0
-    while i < part.byteCount {
+    while i < n {
         if s.__byte(at + i) != part.__byte(i) {
             return false
         }
@@ -10861,8 +10986,19 @@ fun __charsBack(s: String, n: Int): Int {
 // The first byte that is not whitespace, or the end.
 fun __spaceEnd(s: String): Int {
     var i = 0
-    while i < s.byteCount and __isSpace(__decodeAt(s, i)) {
-        i += __utf8Width(s.__byte(i))
+    while i < s.byteCount {
+        let b = s.__byte(i)
+        if b < 0x80 {
+            if b > 0x20 or not __isSpace(b) {
+                break
+            }
+            i += 1
+        } else {
+            if not __isSpace(__decodeWide(s, i, b)) {
+                break
+            }
+            i += __utf8Width(b)
+        }
     }
     return i
 }
@@ -10871,6 +11007,14 @@ fun __spaceEnd(s: String): Int {
 fun __spaceStart(s: String): Int {
     var i = s.byteCount
     while i > 0 {
+        let b = s.__byte(i - 1)
+        if b < 0x80 {
+            if b > 0x20 or not __isSpace(b) {
+                break
+            }
+            i -= 1
+            continue
+        }
         let before = __charBefore(s, i)
         if not __isSpace(__decodeAt(s, before)) {
             break

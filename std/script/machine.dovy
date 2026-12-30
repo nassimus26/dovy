@@ -793,6 +793,52 @@ internal class Machine(
         }
     }
 
+    // The strings of `list` in one, `separator` between each two.
+    fun joinTexts(out: Int, list: Int, separator: Int) {
+        let n = if list == 0 { 0 } else { len(list + 16) }
+        if n > 0 and not holds(list + 32, n * 16) {
+            return
+        }
+        let between = len(separator + 8)
+        var size = if n > 0 { between * (n - 1) } else { 0 }
+        for i in 0..<n {
+            size += len(list + 40 + 16 * i)
+        }
+        var at = room(out, size)
+        for i in 0..<n {
+            if i > 0 {
+                copy(at, ptr(ld(separator)), between)
+                at += between
+            }
+            let k = len(list + 40 + 16 * i)
+            copy(at, ptr(ld(list + 32 + 16 * i)), k)
+            at += k
+        }
+    }
+
+    // The `n` bytes at `at` turned round by `by`: the last ones to the
+    // start, or the first ones to the end where `by` is below 0.
+    fun turn(at: Int, n: Int, by: Int) {
+        let k = if by < 0 { (0).wrappingSub(by) } else { by }
+        if k <= 0 or k > n or not holds(at, n) {
+            return
+        }
+        // The part that goes to the other end waits in a list of its own.
+        var kept: List<u8> = []
+        kept.__addUnset(k, u8(0))
+        unsafe {
+            if by < 0 {
+                copyBytes(pointerOf(kept), mem.offset(at), k)
+                copyBytes(mem.offset(at), mem.offset(at + k), n - k)
+                copyBytes(mem.offset(at + n - k), pointerOf(kept), k)
+            } else {
+                copyBytes(pointerOf(kept), mem.offset(at + n - k), k)
+                copyBytes(mem.offset(at + k), mem.offset(at), n - k)
+                copyBytes(mem.offset(at), pointerOf(kept), k)
+            }
+        }
+    }
+
     fun grow(need: Int) {
         let words = (need + 7) / 8
         var more = max(words - memory.count, min(memory.count, 65536))
@@ -975,6 +1021,15 @@ internal class Machine(
     }
 
     // Where the `n` bytes at `needle` are in the `m` at `hay`, from `from`.
+    // 1 when the `n` bytes at `part` are in the `m` bytes at `text` from
+    // byte `at`, otherwise 0.
+    fun hasAt(text: Int, m: Int, part: Int, n: Int, at: Int): Int {
+        if at < 0 or n > m or at > m - n {
+            return 0
+        }
+        return if n == 0 or order(text + at, n, part, n) == 0 { 1 } else { 0 }
+    }
+
     fun find(hay: Int, m: Int, needle: Int, n: Int, from: Int): Int {
         if n == 0 {
             return if from <= m then from else -1
@@ -3016,6 +3071,9 @@ internal class Machine(
                 retired.add(ptr(if a < 0 { (0).wrappingSub(a) } else { a }))
                 flush()
             }
+            101  -> return hasAt(ptr(ld(ptr(a))), len(ptr(a) + 8), ptr(ld(ptr(b))), len(ptr(b) + 8), c)
+            102  -> turn(ptr(a), b, c)
+            103  -> joinTexts(ptr(a), ptr(b), ptr(c))
             else -> {
                 if id >= HOSTED_AT {
                     let k = id - HOSTED_AT

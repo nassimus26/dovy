@@ -170,6 +170,9 @@ fn runtime(r: RuntimeFn) -> Option<i32> {
         R::EpochEnter => 98,
         R::EpochLeave => 99,
         R::WordRetire => 100,
+        R::StrHasAt => 101,
+        R::TurnBytes => 102,
+        R::StrJoin => 103,
         _ => return None,
     })
 }

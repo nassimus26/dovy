@@ -2067,6 +2067,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
                             | "String.__slice"
                             | "String.__find"
                             | "String.__count"
+                            | "String.__hasAt"
                             | "String.__asciiState"
                             | "String.__asciiCased"
                             | "__string"

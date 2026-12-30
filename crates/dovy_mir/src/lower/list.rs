@@ -694,6 +694,18 @@ impl FnLower<'_, '_> {
                 });
                 Val::Op(Operand::Copy(out))
             }
+            // `strings.__joinStrings(separator)`: a new string of them all.
+            "__joinStrings" => {
+                let p = current(self);
+                let separator = param(self, 0);
+                let out = self.temp(self.func.ret.unwrap());
+                self.push(Stmt::Call {
+                    dest: None,
+                    callee: Callee::Runtime(RuntimeFn::StrJoin),
+                    args: vec![Operand::Addr(out), p, Operand::Addr(separator)],
+                });
+                at(out)
+            }
             // `strings.__sortStrings()`: the strings change places in the
             // list's own block, so no count changes (10.4).
             "__sortStrings" => {
@@ -844,6 +856,36 @@ impl FnLower<'_, '_> {
                     });
                 }
                 self.term_to(Terminator::Goto(done), done);
+                Val::None
+            }
+            "turnRaw" => {
+                // The elements from `from` turned round by one, as bytes:
+                // the list made unique, then one move of memory.
+                let from = Operand::Copy(param(self, 0));
+                let up = Operand::Copy(param(self, 1));
+                let site = self.l.program.add_data(Vec::new());
+                let num = Num::Int { bits: 64, signed: true };
+                self.reserve(slot, lt, 0);
+                let p = current(self);
+                let n = self.list_len(p);
+                if let Some(at) = self.elem_place(p, from, elem) {
+                    let size = self.l.program.size_of(at.ty) as i64;
+                    let bytes = self.int(size, MTy::I64);
+                    let count = self.compute(MTy::I64, Rvalue::Bin(BinOp::Sub, num, n, from, site));
+                    let count = self.compute(MTy::I64, Rvalue::Bin(BinOp::Mul, num, count, bytes, site));
+                    let by = self.temp(MTy::I64);
+                    let down = self.int(-size, MTy::I64);
+                    self.assign(by, Rvalue::Use(down));
+                    let (yes, join) = (self.new_block(), self.new_block());
+                    self.term_to(Terminator::Branch { cond: up, then: yes, els: join }, yes);
+                    self.assign(by, Rvalue::Use(bytes));
+                    self.term_to(Terminator::Goto(join), join);
+                    self.push(Stmt::Call {
+                        dest: None,
+                        callee: Callee::Runtime(RuntimeFn::TurnBytes),
+                        args: vec![Operand::Addr(at), count, Operand::Copy(by)],
+                    });
+                }
                 Val::None
             }
             "appendUnset" => {

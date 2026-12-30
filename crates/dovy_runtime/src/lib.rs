@@ -278,7 +278,7 @@ pub unsafe extern "C" fn dovy_rt_err_trace(out: *mut Str) {
         }
     });
     // SAFETY: guaranteed by the caller.
-    unsafe { out.write(text) };
+    put(out, text);
 }
 
 // ------------------------------------------------------ reference counting
@@ -724,6 +724,40 @@ unsafe fn destroy_one(block: *mut u8, work: Option<(*mut cycles::Blocks, *mut bo
 /// the caller gives up.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dovy_rt_release(block: *mut u8) {
+    // SAFETY: guaranteed by the caller.
+    unsafe {
+        if !block.is_null() && !gave_one_up(block.cast()) {
+            release_rest(block);
+        }
+    }
+}
+
+/// Give up a reference where that is only one less in the count: the block
+/// stays and nobody has to know. Whether it was so. The common case, and
+/// small enough to need no stack frame.
+///
+/// # Safety
+/// `h` must point to a block's header with a reference to give up.
+#[inline(always)]
+unsafe fn gave_one_up(h: *mut Header) -> bool {
+    let c = load(h);
+    if c & IMMORTAL != 0 {
+        return true;
+    }
+    // SAFETY: guaranteed by the caller; only this thread uses the block.
+    unsafe {
+        if c & STRONG == 1 || atomic(c) || !(*h).info.is_null() {
+            return false;
+        }
+        (*h).count = c - 1;
+    }
+    true
+}
+
+/// # Safety
+/// As for `dovy_rt_release`.
+#[inline(never)]
+unsafe extern "C" fn release_rest(block: *mut u8) {
     // SAFETY: guaranteed by the caller.
     unsafe { release(block, core::ptr::null_mut()) }
 }
@@ -1560,7 +1594,7 @@ pub unsafe extern "C" fn dovy_rt_concat(out: *mut Str, a: *const Str, b: *const 
         buf[a.len()..].copy_from_slice(b);
     });
     // SAFETY: guaranteed by the caller.
-    unsafe { out.write(s) };
+    put(out, s);
 }
 
 /// `a + b` where the result takes `a`'s place in a local (`s += b`). When
@@ -1643,7 +1677,7 @@ unsafe fn concat_grow<const N: usize>(out: *mut Str, a: *const Str, more: &[&[u8
             }
         });
         // SAFETY: guaranteed by the caller.
-        unsafe { out.write(s) };
+        put(out, s);
         return;
     }
     let block = dovy_rt_alloc(16 + len + len.max(16), 8);
@@ -1704,6 +1738,42 @@ unsafe fn copy_short(dst: *mut u8, src: *const u8, n: usize) {
     }
 }
 
+/// The strings of the list block `list` in one, with `separator` between
+/// them (`List.join`).
+///
+/// # Safety
+/// `list` must be null or a list block of strings, `separator` a valid
+/// string, and `out` writable memory.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_str_join(out: *mut Str, list: *const u8, separator: *const Str) {
+    // SAFETY: guaranteed by the caller.
+    let (parts, between) = unsafe {
+        let parts: &[Str] = if list.is_null() {
+            &[]
+        } else {
+            let count = list.add(16).cast::<usize>().read();
+            core::slice::from_raw_parts(list.add(32).cast(), count)
+        };
+        (parts, (*separator).bytes())
+    };
+    let size = parts.iter().map(|p| p.len).sum::<usize>() + between.len() * parts.len().saturating_sub(1);
+    let s = new_str(size, |buf| {
+        let mut at = 0;
+        for (i, p) in parts.iter().enumerate() {
+            // SAFETY: the buffer holds the parts and what is between them.
+            unsafe {
+                if i > 0 {
+                    copy_short(buf.as_mut_ptr().add(at), between.as_ptr(), between.len());
+                    at += between.len();
+                }
+                copy_short(buf.as_mut_ptr().add(at), p.bytes().as_ptr(), p.len);
+            }
+            at += p.len;
+        }
+    });
+    put(out, s);
+}
+
 /// `a + b + c` in one allocation: an interpolation's parts.
 ///
 /// # Safety
@@ -1711,7 +1781,7 @@ unsafe fn copy_short(dst: *mut u8, src: *const u8, n: usize) {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dovy_rt_concat3(out: *mut Str, a: *const Str, b: *const Str, c: *const Str) {
     // SAFETY: guaranteed by the caller.
-    unsafe { out.write(joined(&[(*a).bytes(), (*b).bytes(), (*c).bytes()])) };
+    unsafe { put(out, joined(&[(*a).bytes(), (*b).bytes(), (*c).bytes()])) };
 }
 
 /// `a + b + c + d` in one allocation.
@@ -1721,7 +1791,7 @@ pub unsafe extern "C" fn dovy_rt_concat3(out: *mut Str, a: *const Str, b: *const
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dovy_rt_concat4(out: *mut Str, a: *const Str, b: *const Str, c: *const Str, d: *const Str) {
     // SAFETY: guaranteed by the caller.
-    unsafe { out.write(joined(&[(*a).bytes(), (*b).bytes(), (*c).bytes(), (*d).bytes()])) };
+    unsafe { put(out, joined(&[(*a).bytes(), (*b).bytes(), (*c).bytes(), (*d).bytes()])) };
 }
 
 /// A text of at most 64 bytes; writing more to it fails.
@@ -1770,7 +1840,7 @@ fn format(out: StrOut, value: &dyn core::fmt::Display) {
         let text = &short.buf[..short.len];
         let s = new_str(text.len(), |buf| buf.copy_from_slice(text));
         // SAFETY: compiled code passes a writable string slot.
-        unsafe { out.write(s) };
+        put(out, s);
         return;
     }
     let mut c = Counter(0);
@@ -1779,7 +1849,7 @@ fn format(out: StrOut, value: &dyn core::fmt::Display) {
         let _ = write!(Filler(buf, 0), "{value}");
     });
     // SAFETY: compiled code passes a writable string slot.
-    unsafe { out.write(s) };
+    put(out, s);
 }
 
 /// The decimal digits of `v` at the end of `buf`, with `-` before them
@@ -1815,9 +1885,23 @@ fn decimal(mut v: u64, negative: bool, buf: &mut [u8; 21]) -> usize {
 }
 
 /// Give compiled code the string it asked for.
+#[inline(always)]
 fn put(out: *mut Str, s: Str) {
+    // Written as one: compiled code mostly copies the string next with one
+    // read of 16 bytes, which would have to wait until two writes of 8 have
+    // left the processor's store buffer.
+    #[cfg(target_arch = "x86_64")]
+    // SAFETY: compiled code passes a writable string slot; every x86-64
+    // processor has SSE2.
+    unsafe {
+        use core::arch::x86_64::{_mm_set_epi64x, _mm_storeu_si128};
+        _mm_storeu_si128(out.cast(), _mm_set_epi64x(s.len as i64, s.ptr as i64));
+    }
+    #[cfg(not(target_arch = "x86_64"))]
     // SAFETY: compiled code passes a writable string slot.
-    unsafe { out.write(s) };
+    unsafe {
+        out.write(s)
+    };
 }
 
 #[unsafe(no_mangle)]
@@ -1880,7 +1964,71 @@ pub extern "C" fn dovy_rt_fmt_hex(out: *mut Str, v: u64) {
 /// without a fraction when they are whole: `30`, `0.1`, `1.5`.
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_fmt_f64(out: *mut Str, v: f64) {
-    format(out, &v)
+    let mut buf = [0u8; 24];
+    match few_digits(v, &mut buf) {
+        Some(at) => put(out, new_str(buf.len() - at, |to| to.copy_from_slice(&buf[at..]))),
+        None => format(out, &v),
+    }
+}
+
+/// The text of a float that has up to 15 digits, at most 9 of them after
+/// the point, at the end of `buf`; returns where it starts. Most floats of
+/// a program are so: amounts, measures, whole numbers. Such a decimal is a
+/// whole number divided by a power of ten, both exact, so one division
+/// tells whether it is this float; and as no two decimals of 15 digits are
+/// the same float, no shorter text is.
+fn few_digits(v: f64, buf: &mut [u8; 24]) -> Option<usize> {
+    const MOST: f64 = 1e15;
+    let size = v.abs();
+    // Whether it is NaN is asked here too.
+    if !(size < MOST) {
+        return None;
+    }
+    let mut digits = size as u64;
+    let mut places = 0;
+    if digits as f64 != size {
+        for (more, power) in [(3, 1e3), (9, 1e9)] {
+            let scaled = size * power + 0.5;
+            if scaled >= MOST {
+                return None;
+            }
+            digits = scaled as u64;
+            if digits as f64 / power == size {
+                places = more;
+                break;
+            }
+        }
+        if places == 0 {
+            return None;
+        }
+        while digits % 10 == 0 {
+            digits /= 10;
+            places -= 1;
+        }
+    }
+    let mut at = buf.len();
+    let mut digit = |d: u8| {
+        at -= 1;
+        buf[at] = d;
+    };
+    for _ in 0..places {
+        digit(b'0' + (digits % 10) as u8);
+        digits /= 10;
+    }
+    if places > 0 {
+        digit(b'.');
+    }
+    loop {
+        digit(b'0' + (digits % 10) as u8);
+        digits /= 10;
+        if digits == 0 {
+            break;
+        }
+    }
+    if v.is_sign_negative() {
+        digit(b'-');
+    }
+    Some(at)
 }
 
 #[unsafe(no_mangle)]
@@ -1890,12 +2038,15 @@ pub extern "C" fn dovy_rt_fmt_f32(out: *mut Str, v: f32) {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_fmt_bool(out: *mut Str, v: u8) {
-    format(out, &(v != 0))
+    let text: &[u8] = if v != 0 { b"true" } else { b"false" };
+    put(out, new_str(text.len(), |to| to.copy_from_slice(text)));
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_fmt_char(out: *mut Str, v: u32) {
-    format(out, &char::from_u32(v).unwrap_or(char::REPLACEMENT_CHARACTER))
+    let mut buf = [0u8; 4];
+    let text = char::from_u32(v).unwrap_or(char::REPLACEMENT_CHARACTER).encode_utf8(&mut buf);
+    put(out, new_str(text.len(), |to| to.copy_from_slice(text.as_bytes())));
 }
 
 /// `a == b` on strings.
@@ -2424,10 +2575,23 @@ pub unsafe extern "C" fn dovy_rt_str_slice(out: *mut Str, s: *const Str, start: 
     // SAFETY: guaranteed by the caller.
     let bytes = unsafe { (*s).bytes() };
     let part = &bytes[start as usize..end as usize];
+    // All of it (a `trim` with nothing to take away) is the same text, but
+    // for one that is not counted: it may be a number's digits, which last
+    // as long as a caller's stack frame.
+    // SAFETY: guaranteed by the caller.
+    let block = str_block(unsafe { (*s).ptr });
+    if part.len() == bytes.len() && !block.is_null() && load(block.cast()) & IMMORTAL == 0 {
+        // SAFETY: guaranteed by the caller.
+        unsafe {
+            dovy_rt_retain(block);
+            put(out, core::ptr::read(s));
+        }
+        return;
+    }
     // SAFETY: the buffer is as long as the part.
     let s = new_str(part.len(), |buf| unsafe { copy_short(buf.as_mut_ptr(), part.as_ptr(), part.len()) });
     // SAFETY: guaranteed by the caller.
-    unsafe { out.write(s) };
+    put(out, s);
 }
 
 /// The top bit of each byte of `w` that equals the byte `pattern` repeats,
@@ -2510,6 +2674,19 @@ fn each_piece(hay: &[u8], needle: &[u8], mut piece: impl FnMut(usize, usize)) {
 #[inline(never)]
 fn find_long(hay: &[u8], needle: &[u8], from: usize) -> i64 {
     search::find(hay, needle, from).map_or(-1, |at| at as i64)
+}
+
+/// 1 when the bytes of `s` from `at` start with those of `part`, otherwise
+/// 0, also where `s` has not so many.
+///
+/// # Safety
+/// Both must point to valid strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_str_has_at(s: *const Str, part: *const Str, at: i64) -> i64 {
+    // SAFETY: guaranteed by the caller.
+    let (s, part) = unsafe { ((*s).bytes(), (*part).bytes()) };
+    let from = usize::try_from(at).ok().and_then(|at| s.get(at..));
+    i64::from(from.is_some_and(|s| s.starts_with(part)))
 }
 
 /// How many times `s` holds `needle`, each search starting after the last
@@ -2681,7 +2858,7 @@ pub unsafe extern "C" fn dovy_rt_str_ascii_case(out: *mut Str, s: *const Str, wh
         });
     });
     // SAFETY: guaranteed by the caller.
-    unsafe { out.write(s) };
+    put(out, s);
 }
 
 /// A new string of `count` bytes at `bytes`, which are UTF-8.
@@ -2697,7 +2874,7 @@ pub unsafe extern "C" fn dovy_rt_str_from_bytes(out: *mut Str, bytes: *const u8,
         buf.copy_from_slice(unsafe { core::slice::from_raw_parts(bytes, n) })
     });
     // SAFETY: guaranteed by the caller.
-    unsafe { out.write(s) };
+    put(out, s);
 }
 
 /// The nearest `f64` to the float literal in `s`, which the caller
@@ -2722,6 +2899,23 @@ pub unsafe extern "C" fn dovy_rt_copy_bytes(to: *mut u8, from: *const u8, count:
         // SAFETY: guaranteed by the caller. Usually a few bytes (a word
         // appended to a text), which need no call.
         unsafe { copy_short(to, from, count as usize) };
+    }
+}
+
+/// Turn `count` bytes round by `by`: the last ones go to the start, or the
+/// first ones to the end where `by` is below 0 (`List.insert`,
+/// `List.removeAt`).
+///
+/// # Safety
+/// `at` must point to `count` bytes, readable and writable, and `by` be at
+/// most as far as they reach.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_turn_bytes(at: *mut u8, count: i64, by: i64) {
+    if count > 0 {
+        // SAFETY: guaranteed by the caller.
+        let bytes = unsafe { core::slice::from_raw_parts_mut(at, count as usize) };
+        let k = by.unsigned_abs() as usize;
+        if by < 0 { bytes.rotate_left(k) } else { bytes.rotate_right(k) }
     }
 }
 

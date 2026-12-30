@@ -1,0 +1,109 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Lists whose elements move as memory (`insert`, `removeAt`, `take`, `drop`,
+// `slice`, `addAll`), checked against the plain definition for elements of
+// every kind, and texts at their edges: `trim`, `startsWith`, `join`, and
+// numbers read and shown.
+
+value P(a: String, b: Int)
+fun slowInsert<T>(xs: List<T>, at: Int, x: T): List<T> {
+    var o: List<T> = []
+    for i in 0..<at { o.add(xs[i]) }
+    o.add(x)
+    for i in at..<xs.count { o.add(xs[i]) }
+    return o
+}
+fun slowRemove<T>(xs: List<T>, at: Int): List<T> {
+    var o: List<T> = []
+    for i in 0..<xs.count { if i != at { o.add(xs[i]) } }
+    return o
+}
+fun part<T>(xs: List<T>, from: Int, until: Int): List<T> {
+    var o: List<T> = []
+    for i in 0..<xs.count { if i >= from and i < until { o.add(xs[i]) } }
+    return o
+}
+fun lists<T>(make: (Int) -> T) {
+    for n in 0..<12 {
+        var xs: List<T> = []
+        for i in 0..<n { xs.add(make(i)) }
+        let kept = xs
+        for at in 0..n {
+            var ys = xs
+            ys.insert(at, make(100))
+            require("$ys" == "${slowInsert(xs, at, make(100))}")
+            if at < n {
+                var zs = xs
+                let gone = zs.removeAt(at)
+                require("$gone" == "${xs[at]}")
+                require("$zs" == "${slowRemove(xs, at)}")
+            }
+            require("${xs.take(at)}" == "${part(xs, 0, at)}")
+            require("${xs.drop(at)}" == "${part(xs, at, n)}")
+            for until in at..n { require("${xs.slice(at, until)}" == "${part(xs, at, until)}") }
+        }
+        require(xs.take(-1).count == 0 and xs.drop(-1).count == n and xs.take(99).count == n and xs.drop(99).count == 0)
+        var both = xs
+        both.addAll(xs)
+        require("$both" == "${xs.map { it }.fold(xs) { a, b -> slowInsert(a, a.count, b) }}")
+        both.addAll([])
+        require(both.count == 2 * n and "$xs" == "$kept")
+        require("${xs.reversed().reversed()}" == "$xs")
+    }
+}
+fun main() {
+    lists { it * 3 }
+    lists { f64(it) / 2.0 }
+    lists { it % 2 == 0 }
+    lists { u8(it) }
+    lists { "text number $it" }
+    lists { "$it" }
+    lists { P("the text $it", it) }
+    lists { (it, "pair with $it") }
+    lists { [it, it + 1] }
+    for sep in ["", ",", " and then "] {
+        for n in 0..<6 {
+            var texts: List<String> = []
+            var want = ""
+            for i in 0..<n {
+                let t = if i % 3 == 0 { "" } else if i % 3 == 1 { "ab$i" } else { "a longer text $i" }
+                texts.add(t)
+                want = if i == 0 { t } else { want + sep + t }
+            }
+            require(texts.join(sep) == want)
+            require([1, 2, 3].join(sep) == "1${sep}2${sep}3")
+        }
+    }
+    let texts = ["", " ", "a", " a", "a ", "  ab  ", "\t\n x y \r\n", "\u{3000}é\u{A0}", "éé", "ab\u{85}", "a much longer text here", "  a much longer text here "]
+    for t in texts { print("[${t.trim()}] [${t.trimStart()}] [${t.trimEnd()}] ${t.chars().toList().count}".replace("\r", "<CR>")) }
+    for t in texts { for p in ["", "a", " ", "é", "a much ", "a much longer", "here", "x y \r\n"] {
+        let a = t.startsWith(p)
+        let b = t.endsWith(p)
+        require(a == (t.byteCount >= p.byteCount and t.__slice(0, p.byteCount) == p))
+        require(b == (t.byteCount >= p.byteCount and t.reversedBytes().startsWithBytes(p.reversedBytes())))
+    } }
+    for t in ["", "+", "-", "0", "-0", "+7", "007", "-12", "12a", "1_000", "_1", "1_", "0x1F", "-0b101", "0o17", "123456789012345678", "1234567890123456789", "9223372036854775807", "9223372036854775808", "-9223372036854775808", "-9223372036854775809", "1 ", "--1", "é"] {
+        print("$t: ${t.toInt()}")
+    }
+    for t in ["", ".", "1.", ".5", "-", "0", "-0", "-0.0", "1.5", "+1.25", "0.1", "0.3", "123456789012345", "1234567890123456", "12345678901.2345", "0.000000000000001", "9007199254740993", "1e3", "1.5e-3", "1_0.5", "1._5", "1.5.2", "3.14159265358979", "0.1234567890123456789", "1.5x", "NaN"] {
+        print("$t: ${t.toFloat()}")
+    }
+    print("${[3, 9, -2, 9].max()} ${[3, 9, -2].min()} ${["b", "a"].max()}")
+    print("${"héllo".chars().toList()}")
+    for v in [0.0, -0.0, 30.0, 0.1, 0.1 + 0.2, 1.5, -2.25, 1234.567, 0.001, 0.000000001, 0.0000000001, 999999999999999.0, 1000000000000000.0, 123456.123456789, 1e21, 5e-324, 1.0 / 3.0] {
+        print("$v ${"$v".toFloat() == v}")
+    }
+    let some = Bytes([1, 2, 3, 4, 5])
+    print("${ByteBuffer().addBytes(some, 1, 4).addBytes(some, 5).addBytes(some, 3).addBytes(some).toBytes().toList()}")
+    print("${true} ${false} ${'é'} ${'\u{1F600}'}")
+}
+fun String.reversedBytes(): List<Int> {
+    var o: List<Int> = []
+    for i in 0..<byteCount { o.add(__byte(byteCount - 1 - i)) }
+    return o
+}
+fun List<Int>.startsWithBytes(p: List<Int>): Bool {
+    for i in 0..<p.count { if self[i] != p[i] { return false } }
+    return true
+}

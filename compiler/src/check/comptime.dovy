@@ -1113,6 +1113,37 @@ internal class Interp(internal ck: Checker) {
                 }
             }
             changed = true
+        } else if short == "appendUnset" {
+            for _ in 0..<index(arg1) {
+                list.add(unitV())
+            }
+            changed = true
+        } else if short == "copyRunRaw" {
+            let old = arg2 ?? return fail(at, "a list to copy from")
+            if old.kind != V_LIST {
+                return fail(at, "a list to copy from")
+            }
+            let to = index(arg1)
+            let start = if args.count > 3 then index(args[3]) else 0
+            let n = if args.count > 4 then index(args[4]) else 0
+            if to < 0 or start < 0 or to + n > list.count or start + n > old.items.count {
+                return fail(at, "index out of range")
+            }
+            for k in 0..<n {
+                list[to + k] = old.items[start + k]
+            }
+            changed = true
+        } else if short == "turnRaw" {
+            let from = index(arg1)
+            if from >= 0 and from < list.count {
+                if (arg2?.int ?? 0) != 0 {
+                    list.insert(from, list[list.count - 1])
+                    _ = list.removeLast()
+                } else {
+                    list.add(list.removeAt(from))
+                }
+            }
+            changed = true
         } else if short == "__crc32c" {
             var c = (index(arg1) & 4294967295) ^ 4294967295
             for b in list {
@@ -1194,6 +1225,14 @@ internal class Interp(internal ck: Checker) {
                 i += 1
             }
             result = vInt(order, I64)
+        } else if short == "__joinStrings" {
+            var texts: List<String> = []
+            for v in list {
+                if v.kind == V_STR {
+                    texts.add(v.text)
+                }
+            }
+            result = vStr(texts.join(arg1?.text ?? ""))
         } else if short == "__splitInto" {
             let t = arg1 ?? unitV()
             let s = arg2 ?? unitV()
@@ -1336,6 +1375,9 @@ internal class Interp(internal ck: Checker) {
         if name == "String.__count" {
             let needle = textOf(a1)
             return vInt(if needle == "" then 0 else s.__count(needle), I64)
+        }
+        if name == "String.__hasAt" {
+            return vInt(s.__hasAt(textOf(a1), index(a2)), I64)
         }
         if name == "String.__asciiState" {
             return vInt(s.__asciiState(index(a1)), I64)
