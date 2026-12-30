@@ -68,7 +68,10 @@ const STUBS: &str = "shared class Stubs(): crm {\n    var tags: List<String> = [
 /// `dovy ARGS` in `dir`: whether it succeeded, and what it printed.
 fn dovy(dir: &std::path::Path, args: &[&str]) -> (bool, String) {
     let out = Command::new(env!("CARGO_BIN_EXE_dovy")).args(args).current_dir(dir).output().expect("runs dovy");
-    (out.status.success(), format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
+    // What a debug build of the compiler says of its own check.
+    let errors = String::from_utf8_lossy(&out.stderr);
+    let errors = errors.split_inclusive('\n').filter(|l| !l.starts_with("warning: the MIR verifier stopped after "));
+    (out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned() + &errors.collect::<String>())
 }
 
 #[test]
