@@ -495,8 +495,17 @@ internal class AggCell {
     internal var fsum = 0.0
     internal var ints = true
     internal var best = Datum.Null
-    // The bytes of `best` when it is a text and `addText` found it.
+    // The best so far is the text in these bytes, and not yet `best`, which
+    // `settle` makes of it.
     internal var bestText: Bytes? = null
+    internal var bestFrom = 0
+    internal var bestTo = 0
+
+    internal fun settle() {
+        let b = bestText ?? return
+        best = Datum.S(b.slice(bestFrom, bestTo).decodeUtf8() ?? "")
+        bestText = null
+    }
 
     internal fun add(kind: AggKind, v: Datum) {
         if kind == AggKind.CountAll {
@@ -523,14 +532,13 @@ internal class AggCell {
             return
         }
         count += 1
+        settle()
         if kind == AggKind.Min {
             if best.isNull or compareDatums(v, best) < 0 {
-                bestText = null
                 best = v
             }
         } else if kind == AggKind.Max {
             if best.isNull or compareDatums(v, best) > 0 {
-                bestText = null
                 best = v
             }
         }
@@ -546,6 +554,7 @@ internal class AggCell {
         }
         count += 1
         if kind == AggKind.Min or kind == AggKind.Max {
+            settle()
             let better = match best {
                 Datum.I(b) -> if kind == AggKind.Min { i < b } else { i > b }
                 Datum.Null -> true
@@ -553,7 +562,6 @@ internal class AggCell {
             }
             if better {
                 best = Datum.I(i)
-                bestText = null
             }
         }
     }
@@ -567,36 +575,42 @@ internal class AggCell {
             return
         }
         let b = bestText
+        if b == null and not best.isNull {
+            add(kind, Datum.S(v.slice(from, to).decodeUtf8() ?? ""))
+            return
+        }
+        count += 1
         if b != null {
-            let c = comparePart(v, from, to, b)
+            let c = comparePart(v, from, to, b, bestFrom, bestTo)
             if (if kind == AggKind.Min { c >= 0 } else { c <= 0 }) {
-                count += 1
                 return
             }
         }
-        add(kind, Datum.S(v.slice(from, to).decodeUtf8() ?? ""))
-        bestText = match best {
-            Datum.S(x) -> x.bytes()
-            else       -> null
-        }
+        bestText = v
+        bestFrom = from
+        bestTo = to
     }
 
-    internal fun state(): AggState = AggState(count, isum, fsum, ints, best)
+    internal fun state(): AggState {
+        settle()
+        return AggState(count, isum, fsum, ints, best)
+    }
 }
 
-// `v`'s bytes `from..<to` against `b`, as `compareBytes`.
-internal fun comparePart(v: Bytes, from: Int, to: Int, b: Bytes): Int {
-    let n = min(to - from, b.count)
+// `v`'s bytes `from..<to` against those of `b` at `start..<end`, as
+// `compareBytes`.
+internal fun comparePart(v: Bytes, from: Int, to: Int, b: Bytes, start: Int, end: Int): Int {
+    let n = min(to - from, end - start)
     var i = 0
     while i < n {
         let x = v[from + i]
-        let y = b[i]
+        let y = b[start + i]
         if x != y {
             return if x < y { -1 } else { 1 }
         }
         i += 1
     }
-    return to - from - b.count
+    return to - from - (end - start)
 }
 
 internal fun mergeStates(kind: AggKind, a: AggState, b: AggState): AggState {
