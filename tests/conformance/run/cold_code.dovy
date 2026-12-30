@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // `@Cold` functions, and those that only they call, are compiled for size
 // in a release build: they count, take memory and fail as any other code,
 // and the trace of a failure names them all.

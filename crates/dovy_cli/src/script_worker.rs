@@ -174,8 +174,11 @@ struct Compiled {
 pub fn run(cache: Option<&Path>) -> Result<(), String> {
     // Every call changes fibers only at polls, as in `dovy interpret`.
     dovy_mir::opt::poll_every_turn();
-    let dir = std::env::temp_dir().join(format!("dovy-script-{}", std::process::id()));
+    let temp = std::env::temp_dir();
+    remove_left(&temp);
+    let dir = temp.join(format!("dovy-script-{}", std::process::id()));
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    let held = hold(&dir);
     // By its real name, as the system gives the current folder: with one
     // that goes through a link (macOS), paths would be shown whole.
     let dir = if cfg!(unix) { dir.canonicalize().unwrap_or(dir) } else { dir };
@@ -255,9 +258,40 @@ pub fn run(cache: Option<&Path>) -> Result<(), String> {
         };
         reply(&answer);
     }
+    // A confined worker may not remove its folder: the next one does.
     let _ = std::env::set_current_dir(std::env::temp_dir());
-    let _ = std::fs::remove_dir_all(&dir);
+    if !confined.landlock && !confined.sandbox {
+        drop(held);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
     Ok(())
+}
+
+/// Marks a worker's folder as in use while the file is open. It gets its
+/// name once it is locked, so nobody finds it unlocked before.
+fn hold(dir: &Path) -> Option<std::fs::File> {
+    let new = dir.join("lock.new");
+    let file = std::fs::File::create(&new).ok()?;
+    file.try_lock().ok()?;
+    std::fs::rename(&new, dir.join("lock")).ok()?;
+    Some(file)
+}
+
+/// Removes the folders of workers that have ended: one that is stopped by
+/// its host, or that the system confines, leaves its own.
+fn remove_left(temp: &Path) {
+    for e in std::fs::read_dir(temp).into_iter().flatten().flatten() {
+        let name = e.file_name();
+        let number = name.to_str().and_then(|n| n.strip_prefix("dovy-script-"));
+        if !number.is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())) {
+            continue;
+        }
+        let Ok(file) = std::fs::File::open(e.path().join("lock")) else { continue };
+        if file.try_lock().is_ok() {
+            drop(file);
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
 }
 
 /// The loaded script that `req` calls, loaded again with the function that
