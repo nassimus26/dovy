@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Summarises the raw output of run.sh and draws the Dovy-Stream vs Kafka chart.
+"""Summarises the raw output of run.sh and draws the Dovy-Broker vs Kafka chart.
 
 Usage: chart.py summary RAW_DIR > SUMMARY.json
        chart.py svg SUMMARY.json > snippet.html
@@ -105,7 +105,7 @@ def svg(path, version):
             parts += p
             height = max(height, h)
     print(f'<svg class="cache-chart" viewBox="0 0 1020 {height}" role="img" '
-          f'aria-label="Dovy-Stream throughput and latency as a share of Apache Kafka {version}, per case">'
+          f'aria-label="Dovy-Broker throughput and latency as a share of Apache Kafka {version}, per case">'
           + "".join(parts) + "</svg>")
 
 

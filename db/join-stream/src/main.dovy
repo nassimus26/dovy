@@ -1,9 +1,9 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// `dovy-join-stream`: the adapter beside Dovy-Stream's nodes.
+// `dovy-join-broker`: the adapter beside Dovy-Broker's nodes.
 //
-//     dovy-join-stream --nodes stream1:9092,stream2:9092 \
+//     dovy-join-broker --nodes stream1:9092,stream2:9092 \
 //         --secret-file secret.txt --listen 0.0.0.0:7443 --tls-cert c.pem --tls-key k.pem
 //
 // With sign-in on the nodes, --user NAME:FILE names a user with the rights
@@ -21,7 +21,7 @@ value UsageError(text: String) : Error {
 }
 
 const USAGE: String =
-    "usage: dovy-join-stream --nodes HOST:PORT,... --secret-file FILE [--user NAME:FILE] [--listen HOST:PORT] [--tls-cert FILE --tls-key FILE] [--name NAME]"
+    "usage: dovy-join-broker --nodes HOST:PORT,... --secret-file FILE [--user NAME:FILE] [--listen HOST:PORT] [--tls-cert FILE --tls-key FILE] [--name NAME]"
 
 fun main(args: List<String>): Result<Unit> {
     var given = Map<String, String>()

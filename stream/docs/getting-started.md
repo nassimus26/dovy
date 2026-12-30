@@ -1,21 +1,21 @@
 # Getting started
 
-This page runs the Dovy-Stream broker, then produces and consumes with Kafka's own tools and from a Dovy program with the `kafka` package.
+This page runs the Dovy-Broker, then produces and consumes with Kafka's own tools and from a Dovy program with the `kafka` package.
 
 ## Run the broker
 
 From 0.3.0 the broker is an image (on ghcr.io, quay.io and docker.io, for amd64 and arm64):
 
 ```sh
-docker run -d -p 9092:9092 -v stream:/data ghcr.io/nassimus26/dovy-stream
+docker run -d -p 9092:9092 -v stream:/data ghcr.io/nassimus26/dovy-broker
 ```
 
-Or build the `dovy-stream` command from the repository, then start it on a data directory:
+Or build the `dovy-broker` command from the repository, then start it on a data directory:
 
 ```sh
 ./build.sh stream
-dovy build stream/server --release -o dovy-stream
-./dovy-stream --data /var/lib/dovy-stream --listen 127.0.0.1:9092
+dovy build stream/server --release -o dovy-broker
+./dovy-broker --data /var/lib/dovy-broker --listen 127.0.0.1:9092
 ```
 
 | Option | Effect |
@@ -136,9 +136,9 @@ test "a producer's records reach a consumer group, keyed and in order" {
 Three nodes, each with its own id and cluster port, joined through the first:
 
 ```sh
-dovy-stream --data /var/lib/ds1 --listen 0.0.0.0:9092 --node-id 1 --cluster 10.0.0.1:7000
-dovy-stream --data /var/lib/ds2 --listen 0.0.0.0:9092 --node-id 2 --cluster 10.0.0.2:7000 --seeds 10.0.0.1:7000
-dovy-stream --data /var/lib/ds3 --listen 0.0.0.0:9092 --node-id 3 --cluster 10.0.0.3:7000 --seeds 10.0.0.1:7000
+dovy-broker --data /var/lib/ds1 --listen 0.0.0.0:9092 --node-id 1 --cluster 10.0.0.1:7000
+dovy-broker --data /var/lib/ds2 --listen 0.0.0.0:9092 --node-id 2 --cluster 10.0.0.2:7000 --seeds 10.0.0.1:7000
+dovy-broker --data /var/lib/ds3 --listen 0.0.0.0:9092 --node-id 3 --cluster 10.0.0.3:7000 --seeds 10.0.0.1:7000
 kafka-topics.sh --bootstrap-server 10.0.0.1:9092 --create --topic orders --partitions 6 --replication-factor 3
 ```
 
@@ -146,4 +146,4 @@ kafka-topics.sh --bootstrap-server 10.0.0.1:9092 --create --topic orders --parti
 
 ---
 
-This document is licensed under [CC BY-NC-ND 4.0](../../LICENSE-DOCS), like the rest of Dovy-Stream's documentation.
+This document is licensed under [CC BY-NC-ND 4.0](../../LICENSE-DOCS), like the rest of Dovy-Broker's documentation.

@@ -34,7 +34,7 @@
 //   --lost-after SECS      how long a node may be missing before its
 //                          ranges get new replicas on the others (10)
 //
-// Topics can be handed over to Dovy-Stream nodes, which run in processes of
+// Topics can be handed over to Dovy-Broker nodes, which run in processes of
 // their own and go on serving when this one stops (topics.md):
 //
 //   --stream HOST:PORT,... some of the nodes; the others are found

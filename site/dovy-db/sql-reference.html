@@ -120,7 +120,7 @@
 <p class="side-group">Ecosystem products</p>
 <ul>
 <li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
-<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-broker/index.html">Dovy-Broker documentation</a></li>
 <li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
 <li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
 <li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
@@ -135,7 +135,7 @@
 </header>
 <h2 id="statements">Statements</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>SQL</em></div><pre><code class="sql">create table t (c type [column constraint ...], ... [, table constraint ...])
-  [with (storage = rows | columns [, expire_after = 'time' | expire_at = c] [, fillfactor = n, ...])]
+  [with (storage = rows | columns [, expire_after = 'time' | expire_at = c] [, spread = n] [, fillfactor = n, ...])]
 alter table t set storage = rows | columns
 alter table t set history = on | off
 alter table t set (expire_after = 'time' | expire_at = c) | reset (expire_after)
@@ -202,14 +202,28 @@ copy t [(c, ...)] from stdin [with (format text | csv, delimiter 'c', null 's', 
 <p><code>from</code> and <code>join</code> also take a table function: <code>from vector_search('v', '[1, 0]', 5) v</code>. The functions are listed in <a href="data-models.html#mixing-models-in-sql">Data models</a>; those of job queues, <code>queue_add</code>, <code>queue_claim</code> and the others, in <a href="jobs.html#from-sql">Background jobs</a>. <code>counter_add</code>, <code>counter_get</code> and <code>counters</code> are in <a href="queues-expiry-counters.html#counters">Counters</a>. <code>alter table t set node_group = 'g'</code> keeps a table on a group of a cluster's nodes (<a href="queues-expiry-counters.html#on-nodes-of-their-own">On nodes of their own</a>).</p>
 <p>Outside <code>begin ... commit</code>, each statement (over the wire, each <code>Sync</code>) runs in its own transaction.</p>
 <details class="deep"><summary>Read more</summary>
-<p>A filter that sets every column of a primary key or unique constraint equal to a value reads that one row through the key, whatever else the filter holds; a filter on a column with an index reads through the index; any other filter scans the table.</p>
-<p><code>expire_after</code> and <code>expire_at</code> make the rows of a table expire: see <a href="queues-expiry-counters.html#rows-that-expire">Queues, expiry and counters</a>.</p>
+<p>A filter that sets every column of a primary key or unique constraint equal to a value reads that one row through the key, whatever else the filter holds; a filter <code>column = value</code> on a column with an index reads through the index.</p>
+<p>The rest reads these parts of a table, and else all of it:</p>
+<ul>
+<li><strong>A span of a whole number primary key</strong> (<code>id between a and b</code>, <code>id &gt; a</code>, <code>id in (...)</code>) reads the rows of the span: a new table keeps its rows in the order of that key (<a href="storage-format.html#rows-and-their-keys">Rows and their keys</a>).</li>
+<li><strong><code>order by id limit n</code></strong> on such a key, also <code>desc</code> and with a filter, reads from that end until it has its rows. A page is best asked for with <code>where id &gt; last order by id limit n</code>, not with <code>offset</code>, which reads the rows it skips.</li>
+<li><strong>A span of an indexed column</strong> (integer or text) reads through the index when it holds at most about 1,000 rows, else all rows at once, which is then quicker.</li>
+<li><strong>A join</strong> reads its first table by the conditions on that table, and the rows of the next through its key or index when few values are asked for.</li>
+</ul>
+<p>What a condition can compute without a row (<code>2 * 3</code>, <code>lower('A')</code>, <code>now()</code>) is computed once, before the first row.</p>
+<p>A table created with a primary key of one whole number column keeps each row under that key, so a read by it takes one step instead of two, and an insert writes one entry instead of two. Any whole number will do, negative ones too.</p>
+<p>If the primary key is dropped or its column changes to another type, the rows stay and the table goes on in the ordinary form; that is refused with <code>0A000</code> when a key is larger than 9223370937343148031, since no room is left to number the rows after it.</p>
+<p>See <a href="storage-format.html#rows-and-their-keys">Rows and their keys</a>.</p>
+<p><code>expire_after</code> and <code>expire_at</code> make the rows of a table expire: see <a href="queues-expiry-counters.html#rows-that-expire">Queues, expiry and counters</a>. <code>spread</code> keeps the rows and the keys in several parts, for tables that grow on a cluster: see <a href="clusters.html#keys-that-grow">Keys that grow</a>.</p>
+<p>A role may do what it was granted, and <code>42501</code> answers the rest: the rights, and the views <code>dovy_roles</code> and <code>dovy_grants</code>, are in <a href="user-rights.html">Users and their rights</a>.</p>
 <p>A role may do what it was granted, and <code>42501</code> answers the rest: the rights, and the views <code>dovy_roles</code> and <code>dovy_grants</code>, are in <a href="user-rights.html">Users and their rights</a>.</p>
 <p><code>create replication</code> keeps a table of another database equal to a query over this one; its options, the <code>dovy_replications</code> view and its guarantees are in <a href="cross-database-replication.html">Replicating between databases</a>.</p>
 <p><code>truncate</code> removes every row of its tables in the statement's transaction (it is a <code>delete</code> without a filter, so it rolls back with the transaction).</p>
 <p><code>vacuum</code> merges the segments of full-text indexes; <code>analyze</code> and <code>checkpoint</code> are accepted and do nothing: compaction and statistics run by themselves. Storage parameters PostgreSQL tunes its heap with (<code>fillfactor</code>, <code>autovacuum_enabled</code>, ...) are accepted and ignored.</p>
 <p><code>set default_transaction_isolation</code> (or <code>set session characteristics</code>) sets the level of the session's later transactions; <code>set transaction isolation level</code> changes the open block's level until its first query (25001 after).</p>
-<p><code>set lock_timeout = '5s'</code> (or a number of milliseconds; 0, the default, is no limit) ends a statement that waits longer for a lock, with 55P03. Other parameters (<code>application_name</code>, <code>extra_float_digits</code>, <code>search_path</code>, ...) are kept for <code>show</code> and change nothing else.</p>
+<p><code>set lock_timeout = '5s'</code> (or a number of milliseconds; 0, the default, is no limit) ends a statement that waits longer for a lock, with 55P03.</p>
+<p><code>set synchronous_commit = off</code> makes the session's commits answer before they are on disk: a crash may lose those of the last 200 ms, never part of one (on a cluster it changes nothing).</p>
+<p>Other parameters (<code>application_name</code>, <code>extra_float_digits</code>, <code>search_path</code>, ...) are kept for <code>show</code> and change nothing else.</p>
 <p><code>show</code> also answers <code>server_version</code>, <code>server_encoding</code>, <code>client_encoding</code>, <code>standard_conforming_strings</code>, <code>datestyle</code>, <code>timezone</code> and <code>integer_datetimes</code>, as PostgreSQL 16 does; an unknown name is 42704.</p>
 <p><code>copy ... from stdin</code> takes the rows the client sends after it (the wire protocol's CopyData), in PostgreSQL's text format (tab-separated, <code>\N</code> for null, backslash escapes) or CSV (<code>"</code> quoting, an empty unquoted field is null), and inserts them in the statement's transaction: a bad row or a duplicate key loads none of them.</p>
 <p><code>copy ... to</code> and binary copies are not supported yet. <code>pgbench -i</code> loads its tables this way.</p>
@@ -237,7 +251,9 @@ copy t [(c, ...)] from stdin [with (format text | csv, delimiter 'c', null 's', 
 <p>A table that keeps its history refuses both (0A000) until <code>set history = off</code>, as does one that a replication or publication reads until that is dropped, and the column <code>expire_at</code> names. At least one column stays.</p>
 <p><code>serial</code>, <code>bigserial</code> and <code>smallserial</code> are integer columns whose default is <code>nextval</code> of a sequence <code>&lt;table&gt;_&lt;column&gt;_seq</code> that the table owns and drops. An identity column <code>generated always</code> refuses a value given by <code>insert</code> or <code>update</code> (428C9).</p>
 <p><code>nextval('s')</code>, <code>currval('s')</code> (the last value this session took, 55000 before any) and <code>setval('s', n)</code> work in <code>values</code>, defaults, <code>set</code> and a <code>select</code> without <code>from</code>.</p>
-<p>A sequence's value belongs to the transaction that took it: unlike PostgreSQL, a rolled-back <code>nextval</code> gives its value again, and two transactions taking values wait for each other.</p>
+<p>As in PostgreSQL, a value is given for good: a rolled-back <code>nextval</code> leaves a gap, and two transactions taking values do not wait for each other.</p>
+<p>A server takes values in blocks, 32 or more at a time: one that is killed leaves a gap of at most what it had taken, one that is closed leaves none.</p>
+<p>In a <a href="clusters.html">cluster</a> each node has its own block, so every value is given once, but rows inserted on two nodes are not numbered in the order they came. <code>setval</code> counts for the others from its commit on.</p>
 <p>A view runs its query each time it is read and can be joined, filtered and read by other views. A materialized view keeps the rows its query gave when it was created or last refreshed; <code>refresh materialized view</code> replaces them in one transaction.</p>
 <p>A table or view that a view reads, or a table another table's foreign key points at, cannot be dropped (2BP01).</p>
 <p><code>insert</code>, <code>update</code> and <code>delete</code> on a view that shows the rows of one table, or of one such view, become the same statement on the table: its defaults, constraints, indexes and history apply as they are, and a column the view leaves out gets its default.</p>
@@ -255,7 +271,7 @@ copy t [(c, ...)] from stdin [with (format text | csv, delimiter 'c', null 's', 
 <h2 id="types">Types</h2>
 <div class="table"><table>
 <tr><th>SQL</th><th>Dovy-DB</th></tr>
-<tr><td><code>int</code>, <code>integer</code>, <code>bigint</code></td><td>64-bit integer</td></tr>
+<tr><td><code>smallint</code>, <code>int</code>, <code>integer</code>, <code>bigint</code></td><td>64-bit integer, whichever name is used: a <code>smallint</code> column holds larger numbers than in PostgreSQL, and clients see a <code>bigint</code></td></tr>
 <tr><td><code>serial</code>, <code>bigserial</code></td><td>64-bit integer with a sequence default</td></tr>
 <tr><td><code>float</code>, <code>real</code>, <code>double precision</code></td><td>64-bit float</td></tr>
 <tr><td><code>text</code>, <code>varchar</code></td><td>text (UTF-8)</td></tr>

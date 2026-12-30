@@ -1,11 +1,11 @@
 # Copyright (c) 2026 Nassim MOUALEK
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-# Dovy-Stream takes part in the transactions of Dovy-DB
+# Dovy-Broker takes part in the transactions of Dovy-DB
 # (db/docs/join-protocol.md), for topics that are not the database's own:
 # this program stands beside the nodes and speaks the join protocol.
 [package]
-name = "dovy-join-stream"
+name = "dovy-join-broker"
 version = "0.1.0"
 license = "MIT OR Apache-2.0"
 

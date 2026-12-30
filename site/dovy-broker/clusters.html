@@ -3,17 +3,17 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Clusters · Dovy-Stream documentation</title>
-<meta name="description" content="A Dovy-Stream cluster is a set of identical nodes running one binary. Each partition is a Raft group placed on some of them; partitions and replicas move by themselves when a node joins or is lost.">
-<link rel="canonical" href="https://dovy.cc/dovy-stream/clusters.html">
-<link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-stream/clusters.md">
+<title>Clusters · Dovy-Broker documentation</title>
+<meta name="description" content="A Dovy-Broker cluster is a set of identical nodes running one binary. Each partition is a Raft group placed on some of them; partitions and replicas move by themselves when a node joins or is lost.">
+<link rel="canonical" href="https://dovy.cc/dovy-broker/clusters.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-broker/clusters.md">
 <link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
-<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy-Stream documentation, Clusters">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy-Broker documentation, Clusters">
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
-<meta property="og:title" content="Clusters · Dovy-Stream documentation">
-<meta property="og:description" content="A Dovy-Stream cluster is a set of identical nodes running one binary. Each partition is a Raft group placed on some of them; partitions and replicas move by themselves when a node joins or is lost.">
-<meta property="og:url" content="https://dovy.cc/dovy-stream/clusters.html">
+<meta property="og:title" content="Clusters · Dovy-Broker documentation">
+<meta property="og:description" content="A Dovy-Broker cluster is a set of identical nodes running one binary. Each partition is a Raft group placed on some of them; partitions and replicas move by themselves when a node joins or is lost.">
+<meta property="og:url" content="https://dovy.cc/dovy-broker/clusters.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <meta property="og:image:type" content="image/png">
 <meta property="og:image:width" content="512">
@@ -27,15 +27,15 @@
   "@graph": [{
   "@type": "TechArticle",
   "headline": "Clusters",
-  "description": "A Dovy-Stream cluster is a set of identical nodes running one binary. Each partition is a Raft group placed on some of them; partitions and replicas move by themselves when a node joins or is lost.",
-  "url": "https://dovy.cc/dovy-stream/clusters.html",
+  "description": "A Dovy-Broker cluster is a set of identical nodes running one binary. Each partition is a Raft group placed on some of them; partitions and replicas move by themselves when a node joins or is lost.",
+  "url": "https://dovy.cc/dovy-broker/clusters.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
   "license": "https://creativecommons.org/licenses/by-nc-nd/4.0/",
-  "about": {"@type": "SoftwareApplication", "name": "Dovy-Stream", "url": "https://dovy.cc/dovy-stream/index.html"}
+  "about": {"@type": "SoftwareApplication", "name": "Dovy-Broker", "url": "https://dovy.cc/dovy-broker/index.html"}
   }, {
   "@type": "BreadcrumbList",
-  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Dovy-Stream documentation", "item": "https://dovy.cc/dovy-stream/index.html"}, {"@type": "ListItem", "position": 3, "name": "Clusters", "item": "https://dovy.cc/dovy-stream/clusters.html"}]
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Dovy-Broker documentation", "item": "https://dovy.cc/dovy-broker/index.html"}, {"@type": "ListItem", "position": 3, "name": "Clusters", "item": "https://dovy.cc/dovy-broker/clusters.html"}]
   }]
 }
 </script>
@@ -68,10 +68,10 @@
   </nav>
 </header>
 <div class="docs-shell">
-<aside class="side" aria-label="Dovy-Stream documentation">
+<aside class="side" aria-label="Dovy-Broker documentation">
 <nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html">Docs</a><a href="../tutorials/index.html">Tutorials</a><a href="../ecosystem.html" aria-current="page">Products</a></nav>
 <details class="side-menu" open>
-<summary>Dovy-Stream</summary>
+<summary>Dovy-Broker</summary>
 <a class="side-home" href="index.html">Overview</a>
 <p class="side-group">Start here</p>
 <ul>
@@ -108,9 +108,9 @@
 </aside>
 <main class="doc">
 <header class="hero-card">
-<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="../dovy-stream.html">Dovy-Stream</a> / <a href="index.html">Documentation</a></p>
+<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="../dovy-broker.html">Dovy-Broker</a> / <a href="index.html">Documentation</a></p>
 <h1>Clusters</h1>
-<p class="hero-lead">A Dovy-Stream cluster is a set of identical nodes running one binary. Each partition is a Raft group placed on some of them; partitions and replicas move by themselves when a node joins or is lost.</p>
+<p class="hero-lead">A Dovy-Broker cluster is a set of identical nodes running one binary. Each partition is a Raft group placed on some of them; partitions and replicas move by themselves when a node joins or is lost.</p>
 </header>
 <details class="deep status"><summary>Implementation status</summary>
 <div class="note"><p><strong>Status.</strong> Replication works: each partition is a Raft group on its replicas, the metadata is a Raft group on every node, a lost leader is replaced by another replica, a restarted node catches up from its log, replicas move by themselves when a node joins or is lost, and partitions' Raft logs are replaced by snapshots, so a replica that falls behind installs one. Zones, leadership moved for balance and leaders balanced by load are planned. See <a href="status.html">Status</a>.</p>
@@ -118,11 +118,11 @@
 </details>
 <h2 id="running-a-cluster">Running a cluster</h2>
 <p>Each node runs the same command with its own id, its own cluster port, and the address of a node already running; it waits until <code>--nodes</code> nodes have joined, then serves:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy-stream --data /var/lib/ds1 --listen 0.0.0.0:9092 --node-id 1 --cluster 10.0.0.1:7000
-dovy-stream --data /var/lib/ds2 --listen 0.0.0.0:9092 --node-id 2 --cluster 10.0.0.2:7000 --seeds 10.0.0.1:7000
-dovy-stream --data /var/lib/ds3 --listen 0.0.0.0:9092 --node-id 3 --cluster 10.0.0.3:7000 --seeds 10.0.0.1:7000</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy-broker --data /var/lib/ds1 --listen 0.0.0.0:9092 --node-id 1 --cluster 10.0.0.1:7000
+dovy-broker --data /var/lib/ds2 --listen 0.0.0.0:9092 --node-id 2 --cluster 10.0.0.2:7000 --seeds 10.0.0.1:7000
+dovy-broker --data /var/lib/ds3 --listen 0.0.0.0:9092 --node-id 3 --cluster 10.0.0.3:7000 --seeds 10.0.0.1:7000</code></pre></div>
 <p>A node added later to a running cluster starts the same way with <code>--join</code>, and <code>--nodes</code> counting it:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy-stream --data /var/lib/ds4 --listen 0.0.0.0:9092 --node-id 4 --cluster 10.0.0.4:7000 --seeds 10.0.0.1:7000 --nodes 4 --join</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy-broker --data /var/lib/ds4 --listen 0.0.0.0:9092 --node-id 4 --cluster 10.0.0.4:7000 --seeds 10.0.0.1:7000 --nodes 4 --join</code></pre></div>
 <p>The node id is also the node's id in Kafka's metadata. Topics take their replication factor from the request (<code>--replication-factor 3</code>), or 3 (at most the nodes there are) when it is left out. Inside a Dovy program, <code>StreamServer.startCluster(db, cluster, id, peers, dir)</code> does the same on a cluster the program joined.</p>
 <h2 id="what-is-replicated-and-how">What is replicated, and how</h2>
 <div class="table"><table>
@@ -138,7 +138,7 @@ dovy-stream --data /var/lib/ds3 --listen 0.0.0.0:9092 --node-id 3 --cluster 10.0
 <p>A node that keeps no replica of a partition learns its leader from the leaders themselves, which say every half second which groups they lead, so any node answers metadata for every partition.</p>
 </details>
 <h2 id="no-separate-controller">No separate controller</h2>
-<p>Kafka needs a controller quorum (KRaft, or ZooKeeper before it) to hold metadata. In Dovy-Stream, the cluster's metadata (topics, partitions, their placement and configuration) is itself a replicated state machine (<code>consensus.replicated</code>) on the cluster runtime, run by the same nodes. Membership comes from SWIM, so nodes find each other and notice failures without a coordinator.</p>
+<p>Kafka needs a controller quorum (KRaft, or ZooKeeper before it) to hold metadata. In Dovy-Broker, the cluster's metadata (topics, partitions, their placement and configuration) is itself a replicated state machine (<code>consensus.replicated</code>) on the cluster runtime, run by the same nodes. Membership comes from SWIM, so nodes find each other and notice failures without a coordinator.</p>
 <h2 id="placement">Placement</h2>
 <p>A topic's partitions are spread so that every node leads about the same number of them, and each partition's replicas are on different nodes, and on different zones when the nodes carry zone labels (<code>zones = 3</code>). Leaders are balanced by load, not only by count: a partition that takes more writes counts for more.</p>
 <h2 id="rebalancing">Rebalancing</h2>
@@ -161,6 +161,10 @@ dovy-stream --data /var/lib/ds3 --listen 0.0.0.0:9092 --node-id 3 --cluster 10.0
 <details class="deep"><summary>Read more</summary>
 <ul>
 <li><strong>A lost node that was only frozen or cut off</strong> comes back by itself and catches up from its log. If another node was started under its id meanwhile, the first one stays out.</li>
+<li><strong>A disk that is full or fails.</strong> What the nodes agreed on is never passed over: a node whose database cannot write a record waits and tries again, and hands its leaderships to the others meanwhile.<details class="more"><summary>Read more</summary>
+<p>It goes on by itself once a full disk has room. When the disk fails otherwise for more than two seconds, the node ends with an error, and the partitions go on with the other replicas.</p>
+<p>If the node's Raft log cannot be written, start the node again once the disk is repaired.</p>
+</details></li>
 <li><strong>A partition with no leader does not move.</strong> Changing a Raft group's voters needs its leader, so a partition that lost a majority of its replicas keeps them until enough are back.<details class="more"><summary>Read more</summary>
 <p>With two replicas, losing either one stops the partition; three replicas keep serving through the loss of one, which is why 3 is the default.</p>
 </details></li>
@@ -181,7 +185,7 @@ dovy-stream --data /var/lib/ds3 --listen 0.0.0.0:9092 --node-id 3 --cluster 10.0
 <tr><td>A network partition</td><td>Only the side with a majority of a partition's replicas can elect its leader; an old leader cut off stops serving when its lease ends</td></tr>
 </table></div>
 <h2 id="tested-like-the-database">Tested like the database</h2>
-<p>Today the cluster is tested by <code>stream/broker/src/cluster_test.dovy</code> (a fourth node joining and receiving replicas with their whole logs; a node lost for good, its replicas moved to the three left) and by four <code>dovy-stream</code> processes driven by Kafka 4.4's tools: one killed with <code>kill -9</code> under load, its replicas moved within the grace, all 60,000 records still read, then the node restarted and given replicas again.</p>
+<p>Today the cluster is tested by <code>stream/broker/src/cluster_test.dovy</code> (a fourth node joining and receiving replicas with their whole logs; a node lost for good, its replicas moved to the three left) and by four <code>dovy-broker</code> processes driven by Kafka 4.4's tools: one killed with <code>kill -9</code> under load, its replicas moved within the grace, all 60,000 records still read, then the node restarted and given replicas again.</p>
 <p>It is also tested by deterministic simulations replayable from a seed.</p>
 <p>Three brokers run in one process on <code>cluster.simulate</code>: a network that loses 2% of messages and delays and reorders the rest, and a simulated disk per node that tears unsynced writes on a crash.</p>
 <p>Under <code>deterministic(seed)</code> they share a virtual clock, so a minute of cluster time passes in about a second. Two producers write 120 numbered values into three partitions. Meanwhile one node is cut off and healed, then crashed, and a new node joins in its place.</p>
@@ -195,7 +199,7 @@ dovy-stream --data /var/lib/ds3 --listen 0.0.0.0:9092 --node-id 3 --cluster 10.0
 <li>a Raft leader probing a returning node from what that node held before it left.</li>
 </ul>
 <details class="deep"><summary>Read more</summary>
-<p>Kafka clients' own test suites run against three <code>dovy-stream</code> processes (see <a href="compatibility.html">Compatibility</a>): librdkafka's suite passes whole on three nodes, and passes again with a node killed partway through and a fourth node joining later, apart from the two tests that ask for three replicas while only two nodes are alive, which Kafka refuses too. franz-go's suite passes there too.</p>
+<p>Kafka clients' own test suites run against three <code>dovy-broker</code> processes (see <a href="compatibility.html">Compatibility</a>): librdkafka's suite passes whole on three nodes, and passes again with a node killed partway through and a fourth node joining later, apart from the two tests that ask for three replicas while only two nodes are alive, which Kafka refuses too. franz-go's suite passes there too.</p>
 <p>Those runs found what follows, all fixed:</p>
 <ul>
 <li>a topic created in the seconds after a node died could be placed on it: new replicas now go only to nodes the membership sees, and <code>Metadata</code> and <code>DescribeCluster</code> leave a missing node out, as Kafka leaves out a fenced broker, and list a replica on it as offline;</li>

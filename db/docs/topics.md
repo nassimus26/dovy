@@ -33,7 +33,7 @@ Messages with the same key go to the same partition and keep their order. Two co
 
 ## Serve many readers: stream nodes
 
-A database alone keeps its topics itself, and that is enough for many programs. When many programs read, or when messages must be readable while the database is down, give it [Dovy-Stream](../../stream/docs/overview.md) nodes:
+A database alone keeps its topics itself, and that is enough for many programs. When many programs read, or when messages must be readable while the database is down, give it [Dovy-Broker](../../stream/docs/overview.md) nodes:
 
 ```sh
 dovy-db --data shop --stream node1:9092,node2:9092,node3:9092
@@ -95,7 +95,7 @@ You don't need this to use topics.
 
 ## Limits
 
-- `commit` needs Dovy-Stream nodes. Kafka's own brokers cannot hold a message back, so with them only `later` works; the error says so.
+- `commit` needs Dovy-Broker nodes. Kafka's own brokers cannot hold a message back, so with them only `later` works; the error says so.
 - With `commit` and sign-in on the nodes, the user of `--stream-user` needs the right `ClusterAction` on their cluster, beside `Write` on the topics.
 - With `commit`, create the topic in an earlier transaction than the first message.
 - A topic can get more partitions, never fewer.

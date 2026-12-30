@@ -54,7 +54,7 @@ pub const ERR_FENCED_INSTANCE_ID: Int = 82
 pub const API_SASL_HANDSHAKE: Int = 17
 pub const API_SASL_AUTHENTICATE: Int = 36
 
-// Dovy-Stream's own requests: records held back for a transaction of
+// Dovy-Broker's own requests: records held back for a transaction of
 // another system (stream/broker/src/held.dovy).
 pub const API_HOLD: Int = 10001
 pub const API_RELEASE: Int = 10002

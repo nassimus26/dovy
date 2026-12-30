@@ -120,7 +120,7 @@
 <p class="side-group">Ecosystem products</p>
 <ul>
 <li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
-<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-broker/index.html">Dovy-Broker documentation</a></li>
 <li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
 <li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
 <li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
@@ -184,9 +184,9 @@ dovy.commit()</code></pre></div>
 update stock set count = count - 1 where sku = 7;
 xa end 'dovy-...';
 xa prepare 'dovy-...';</code></pre></div>
-<h2 id="dovy-stream">Dovy-Stream</h2>
-<p>A topic of Dovy-DB is already part of its transactions: use <a href="topics.html">topics</a>. For a topic of Dovy-Stream that other programs write too, there is <code>dovy-join-stream</code>:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy-join-stream --nodes stream1:9092,stream2:9092 --secret-file secret.txt</code></pre></div>
+<h2 id="dovy-broker">Dovy-Broker</h2>
+<p>A topic of Dovy-DB is already part of its transactions: use <a href="topics.html">topics</a>. For a topic of Dovy-Broker that other programs write too, there is <code>dovy-join-broker</code>:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy-join-broker --nodes stream1:9092,stream2:9092 --secret-file secret.txt</code></pre></div>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>SQL</em></div><pre><code class="sql">select * from join_transaction('stream', '{"topic": "orders", "key": "42", "value": "paid"}');</code></pre></div>
 <p>With sign-in on the nodes, name a user with <code>--user NAME:FILE</code>. It needs the rights <code>ClusterAction</code> on the cluster and <code>Write</code> on the topics.</p>
 <p>The work can also name a <code>partition</code> and <code>headers</code>. Without a partition, a key goes where Kafka's Java client puts it.</p>
@@ -245,7 +245,7 @@ FAIL commit may come twice: it answered different to commit: I don't know dovy-t
 <li><a href="#use-a-participant">Use a participant</a></li>
 <li><a href="#postgresql">PostgreSQL</a></li>
 <li><a href="#mysql">MySQL</a></li>
-<li><a href="#dovy-stream">Dovy-Stream</a></li>
+<li><a href="#dovy-broker">Dovy-Broker</a></li>
 <li><a href="#write-a-participant">Write a participant</a></li>
 <li><a href="#test-it">Test it</a></li>
 <li><a href="#answer-the-participants">Answer the participants</a></li>

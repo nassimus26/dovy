@@ -2521,8 +2521,9 @@ internal fun createReplication(p: Parser): Result<Statement, SqlError> {
         }
     }
     p.expectWord("into")?
-    // A topic of Dovy-Stream (or any Kafka cluster): `into topic name`.
-    if not local and (target.startsWith("dovy-stream://") or target.startsWith("kafka://")) {
+    // A topic of Dovy-Broker (or any Kafka cluster): `into topic name`.
+    // `dovy-stream://` is its name before 0.6, which catalogs still hold.
+    if not local and ["dovy-broker://", "dovy-stream://", "kafka://"].any({ target.startsWith(it) }) {
         p.expectWord("topic")?
     }
     let table = p.name()?

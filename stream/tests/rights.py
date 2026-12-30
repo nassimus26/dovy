@@ -1,13 +1,13 @@
 # Copyright (c) 2026 Nassim MOUALEK
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""User rights against Dovy-Stream, with confluent-kafka (librdkafka).
+"""User rights against Dovy-Broker, with confluent-kafka (librdkafka).
 
 Run a broker with an administrator, or a cluster whose nodes all have the
 same one, then this script:
 
     printf 'admin-secret' > /tmp/admin.password
-    dovy-stream --data /tmp/ds --listen 127.0.0.1:19092 --user admin:/tmp/admin.password &
+    dovy-broker --data /tmp/ds --listen 127.0.0.1:19092 --user admin:/tmp/admin.password &
     python3 stream/tests/rights.py 127.0.0.1:19092 admin admin-secret
 
 The administrator makes two users and gives them rights; each then does

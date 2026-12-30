@@ -1,6 +1,6 @@
 # Clusters
 
-A Dovy-Stream cluster is a set of identical nodes running one binary. Each partition is a Raft group placed on some of them; partitions and replicas move by themselves when a node joins or is lost.
+A Dovy-Broker cluster is a set of identical nodes running one binary. Each partition is a Raft group placed on some of them; partitions and replicas move by themselves when a node joins or is lost.
 
 > **Status.** Replication works: each partition is a Raft group on its replicas, the metadata is a Raft group on every node, a lost leader is replaced by another replica, a restarted node catches up from its log, replicas move by themselves when a node joins or is lost, and partitions' Raft logs are replaced by snapshots, so a replica that falls behind installs one. Zones, leadership moved for balance and leaders balanced by load are planned. See [Status](status.md).
 
@@ -9,15 +9,15 @@ A Dovy-Stream cluster is a set of identical nodes running one binary. Each parti
 Each node runs the same command with its own id, its own cluster port, and the address of a node already running; it waits until `--nodes` nodes have joined, then serves:
 
 ```sh
-dovy-stream --data /var/lib/ds1 --listen 0.0.0.0:9092 --node-id 1 --cluster 10.0.0.1:7000
-dovy-stream --data /var/lib/ds2 --listen 0.0.0.0:9092 --node-id 2 --cluster 10.0.0.2:7000 --seeds 10.0.0.1:7000
-dovy-stream --data /var/lib/ds3 --listen 0.0.0.0:9092 --node-id 3 --cluster 10.0.0.3:7000 --seeds 10.0.0.1:7000
+dovy-broker --data /var/lib/ds1 --listen 0.0.0.0:9092 --node-id 1 --cluster 10.0.0.1:7000
+dovy-broker --data /var/lib/ds2 --listen 0.0.0.0:9092 --node-id 2 --cluster 10.0.0.2:7000 --seeds 10.0.0.1:7000
+dovy-broker --data /var/lib/ds3 --listen 0.0.0.0:9092 --node-id 3 --cluster 10.0.0.3:7000 --seeds 10.0.0.1:7000
 ```
 
 A node added later to a running cluster starts the same way with `--join`, and `--nodes` counting it:
 
 ```sh
-dovy-stream --data /var/lib/ds4 --listen 0.0.0.0:9092 --node-id 4 --cluster 10.0.0.4:7000 --seeds 10.0.0.1:7000 --nodes 4 --join
+dovy-broker --data /var/lib/ds4 --listen 0.0.0.0:9092 --node-id 4 --cluster 10.0.0.4:7000 --seeds 10.0.0.1:7000 --nodes 4 --join
 ```
 
 The node id is also the node's id in Kafka's metadata. Topics take their replication factor from the request (`--replication-factor 3`), or 3 (at most the nodes there are) when it is left out. Inside a Dovy program, `StreamServer.startCluster(db, cluster, id, peers, dir)` does the same on a cluster the program joined.
@@ -36,7 +36,7 @@ An entry is applied only once a majority stored it, so everything a fetch can re
 
 ## No separate controller
 
-Kafka needs a controller quorum (KRaft, or ZooKeeper before it) to hold metadata. In Dovy-Stream, the cluster's metadata (topics, partitions, their placement and configuration) is itself a replicated state machine (`consensus.replicated`) on the cluster runtime, run by the same nodes. Membership comes from SWIM, so nodes find each other and notice failures without a coordinator.
+Kafka needs a controller quorum (KRaft, or ZooKeeper before it) to hold metadata. In Dovy-Broker, the cluster's metadata (topics, partitions, their placement and configuration) is itself a replicated state machine (`consensus.replicated`) on the cluster runtime, run by the same nodes. Membership comes from SWIM, so nodes find each other and notice failures without a coordinator.
 
 ## Placement
 
@@ -68,7 +68,7 @@ Committed offsets live in the metadata, so consumer groups keep them when the pa
 
 ## Tested like the database
 
-Today the cluster is tested by `stream/broker/src/cluster_test.dovy` (a fourth node joining and receiving replicas with their whole logs; a node lost for good, its replicas moved to the three left) and by four `dovy-stream` processes driven by Kafka 4.4's tools: one killed with `kill -9` under load, its replicas moved within the grace, all 60,000 records still read, then the node restarted and given replicas again.
+Today the cluster is tested by `stream/broker/src/cluster_test.dovy` (a fourth node joining and receiving replicas with their whole logs; a node lost for good, its replicas moved to the three left) and by four `dovy-broker` processes driven by Kafka 4.4's tools: one killed with `kill -9` under load, its replicas moved within the grace, all 60,000 records still read, then the node restarted and given replicas again.
 
 It is also tested by deterministic simulations replayable from a seed (`stream/broker/src/sim_test.dovy`). Three brokers run in one process on `cluster.simulate`: a network that loses 2% of messages and delays and reorders the rest, and a simulated disk per node that tears unsynced writes on a crash. Under `deterministic(seed)` they share a virtual clock, so a minute of cluster time passes in about a second. Two producers write 120 numbered values into three partitions. Meanwhile one node is cut off and healed, then crashed, and a new node joins in its place. The test then checks that the replicas moved to the new node, that every replica ends with the same log, and that every acknowledged value is read back once, at the offset its producer was told. A value whose produce failed may be there or not, but only once. The same seed replays the same run to the millisecond in the same process. Across processes it does too, given the same `DOVY_HASH_SEED`, which fixes the order of hashed collections. The test runs six seeds, and a sweep of 36 more runs passed. The seeds found four bugs before this was written, all fixed:
 
@@ -77,7 +77,7 @@ It is also tested by deterministic simulations replayable from a seed (`stream/b
 - a voter change reported done before its final configuration committed;
 - a Raft leader probing a returning node from what that node held before it left.
 
-Kafka clients' own test suites run against three `dovy-stream` processes (see [Compatibility](compatibility.md)): librdkafka's suite passes whole on three nodes, and passes again with a node killed partway through and a fourth node joining later, apart from the two tests that ask for three replicas while only two nodes are alive, which Kafka refuses too. franz-go's suite passes there too. Those runs found what follows, all fixed:
+Kafka clients' own test suites run against three `dovy-broker` processes (see [Compatibility](compatibility.md)): librdkafka's suite passes whole on three nodes, and passes again with a node killed partway through and a fourth node joining later, apart from the two tests that ask for three replicas while only two nodes are alive, which Kafka refuses too. franz-go's suite passes there too. Those runs found what follows, all fixed:
 
 - a topic created in the seconds after a node died could be placed on it: new replicas now go only to nodes the membership sees, and `Metadata` and `DescribeCluster` leave a missing node out, as Kafka leaves out a fenced broker, and list a replica on it as offline;
 - a node's applier held the Raft service when it fell behind, so groups lost their leaders under load: partitions' records are applied without a sync of their own (their Raft log, synced before they commit, keeps them, and the database is synced before a snapshot drops that log), in a lane of their own beside the metadata's, and every leader lookup reads a book the service keeps rather than waiting for its loop;
@@ -93,4 +93,4 @@ Kafka clients' own test suites run against three `dovy-stream` processes (see [C
 
 ---
 
-This document is licensed under [CC BY-NC-ND 4.0](../../LICENSE-DOCS), like the rest of Dovy-Stream's documentation.
+This document is licensed under [CC BY-NC-ND 4.0](../../LICENSE-DOCS), like the rest of Dovy-Broker's documentation.

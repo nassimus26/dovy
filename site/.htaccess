@@ -15,6 +15,11 @@
   RewriteRule ^dovy-db$ /dovy-db.html [R=302,L]
   # The GENTA page moved from /dovy-genta.html to /genta.html; old links keep working.
   RewriteRule ^dovy-genta\.html$ /genta.html [R=301,L]
+  # Dovy-Broker was named Dovy-Stream before 0.6; old links keep working. The
+  # old pages may still be on the host, so this comes before them.
+  RewriteRule ^dovy-stream\.html$ /dovy-broker.html [R=301,L]
+  RewriteRule ^dovy-(?:stream|broker)$ /dovy-broker.html [R=301,L]
+  RewriteRule ^dovy-stream/(.*)$ /dovy-broker/$1 [R=301,L]
 </IfModule>
 
 # Browsers that have seen the site over HTTPS keep using it for a year.
@@ -40,6 +45,8 @@
 # The GENTA page moved; mod_alias redirect as well, for hosts where the rewrite rule above is skipped.
 <IfModule mod_alias.c>
   Redirect 301 /dovy-genta.html https://dovy.cc/genta.html
+  Redirect 301 /dovy-stream.html https://dovy.cc/dovy-broker.html
+  Redirect 301 /dovy-stream/ https://dovy.cc/dovy-broker/
   # The work roadmap and the decision log are not pages of the site any more.
   RedirectMatch 301 ^/spec/roadmap\.(html|md)$ https://dovy.cc/roadmap.html
   RedirectMatch 301 ^/spec/decisions\.(html|md)$ https://dovy.cc/spec/design-foundations.html

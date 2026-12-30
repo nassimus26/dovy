@@ -26,7 +26,7 @@ fun readPayment(registry: SchemaRegistry, value: Bytes): Result<Payment, avro.Av
     avro.deserialize<Payment>(registry, value)
 ```
 
-`SchemaRegistry("http://localhost:8081")` is a client of the Confluent Schema Registry API, so these messages are the ones Kafka's Avro serializers in Java, Python and Go write and read. Without a registry, `avro.encode(p)` and `avro.decode<Payment>(bytes)` write and read the bare Avro bytes, and `avro.decodeAs<Payment>(bytes, writerSchema)` reads what another version wrote. Dovy-Stream does not serve the registry API itself yet; run a registry beside it.
+`SchemaRegistry("http://localhost:8081")` is a client of the Confluent Schema Registry API, so these messages are the ones Kafka's Avro serializers in Java, Python and Go write and read. Without a registry, `avro.encode(p)` and `avro.decode<Payment>(bytes)` write and read the bare Avro bytes, and `avro.decodeAs<Payment>(bytes, writerSchema)` reads what another version wrote. Dovy-Broker does not serve the registry API itself yet; run a registry beside it.
 
 ### Records only their writers and readers can read
 
@@ -80,4 +80,4 @@ for t in admin.topics()? {
 
 ---
 
-This document is licensed under [CC BY-NC-ND 4.0](../../LICENSE-DOCS), like the rest of Dovy-Stream's documentation.
+This document is licensed under [CC BY-NC-ND 4.0](../../LICENSE-DOCS), like the rest of Dovy-Broker's documentation.

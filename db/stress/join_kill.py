@@ -9,8 +9,8 @@ half give the work to Dovy-DB, half prepare it on their own connection.
 Some transactions are refused by a check in PostgreSQL. Each round kills
 the database, the adapter or PostgreSQL with SIGKILL.
 
-With --stream DOVY_STREAM DOVY_JOIN_STREAM, each transaction also sends a
-message to a Dovy-Stream node, which is killed too.
+With --stream DOVY_BROKER DOVY_JOIN_BROKER, each transaction also sends a
+message to a Dovy-Broker node, which is killed too.
 
 At the end all must have the same rows, once each, all those acknowledged, none
 of those refused, and nothing may be left prepared.
@@ -27,7 +27,7 @@ ap.add_argument("adapter")
 ap.add_argument("pg")
 ap.add_argument("--rounds", type=int, default=6)
 ap.add_argument("--seed", type=int, default=1)
-ap.add_argument("--stream", nargs=2, metavar=("DOVY_STREAM", "DOVY_JOIN_STREAM"))
+ap.add_argument("--stream", nargs=2, metavar=("DOVY_BROKER", "DOVY_JOIN_BROKER"))
 ap.add_argument("--clients", type=int, default=6)
 a = ap.parse_args()
 rng = random.Random(a.seed)

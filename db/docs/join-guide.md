@@ -88,12 +88,12 @@ xa end 'dovy-...';
 xa prepare 'dovy-...';
 ```
 
-## Dovy-Stream
+## Dovy-Broker
 
-A topic of Dovy-DB is already part of its transactions: use [topics](topics.md). For a topic of Dovy-Stream that other programs write too, there is `dovy-join-stream`:
+A topic of Dovy-DB is already part of its transactions: use [topics](topics.md). For a topic of Dovy-Broker that other programs write too, there is `dovy-join-broker`:
 
 ```sh
-dovy-join-stream --nodes stream1:9092,stream2:9092 --secret-file secret.txt
+dovy-join-broker --nodes stream1:9092,stream2:9092 --secret-file secret.txt
 ```
 
 ```sql

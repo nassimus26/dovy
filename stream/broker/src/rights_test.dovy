@@ -355,11 +355,11 @@ test "the metrics name groups and topics only to who may describe the cluster" {
     assert s.addScramUser("eve", "evil").ok() == true
     let basic = { user: String, password: String -> "Basic ${"$user:$password".bytes().base64()}" }
     let anyone = s.metricsFor(null) ?? fail("no text")
-    assert anyone.contains("dovystream_partitions 1") and not anyone.contains("secret") and not anyone.contains("hidden-group")
+    assert anyone.contains("dovybroker_partitions 1") and not anyone.contains("secret") and not anyone.contains("hidden-group")
     let eve = s.metricsFor(basic("eve", "evil")) ?? fail("no text")
     assert not eve.contains("secret")
     let root = s.metricsFor(basic("root", "pw:1")) ?? fail("no text")
-    assert root.contains("dovystream_consumer_group_lag{group=\"hidden-group\",topic=\"secret\"")
+    assert root.contains("dovybroker_consumer_group_lag{group=\"hidden-group\",topic=\"secret\"")
     assert s.metricsFor(basic("root", "wrong")) == null
     assert s.metricsFor("Bearer x") == null
     s.close()

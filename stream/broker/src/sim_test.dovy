@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// Dovy-Stream inside `deterministic { }` (19.9, 29.11): three brokers
+// Dovy-Broker inside `deterministic { }` (19.9, 29.11): three brokers
 // over a simulated network that loses and delays messages, on simulated
 // disks that tear what a crash left unsynced, on a virtual clock, with
 // the order of fibers picked by the seed. Producers write while a node is

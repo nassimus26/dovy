@@ -2,10 +2,10 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 """Topics handed over to stream nodes, with every side killed under load.
 
-    python3 topics_kill.py DOVY_DB DOVY_STREAM [--rounds N] [--seed N] [--db-nodes 1|3]
+    python3 topics_kill.py DOVY_DB DOVY_BROKER [--rounds N] [--seed N] [--db-nodes 1|3]
                           [--delivery commit|later|mixed]
 
-Three `dovy-stream` nodes and the database run as processes. Clients commit
+Three `dovy-broker` nodes and the database run as processes. Clients commit
 transactions that write a row and send a message with the same id, and roll
 some back. Each round kills one side with SIGKILL, or freezes it with
 SIGSTOP: the database, a stream node, or both. While the database is dead,

@@ -120,7 +120,7 @@
 <p class="side-group">Ecosystem products</p>
 <ul>
 <li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
-<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-broker/index.html">Dovy-Broker documentation</a></li>
 <li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
 <li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
 <li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
@@ -258,7 +258,17 @@ db.keepOn(COUNTER_KEYS.bytes(), after(COUNTER_KEYS.bytes()), "side")?   // every
 <p><img src="../img/jobs/cache.svg" alt="Cache operations a second: Dovy-DB over SQL 10,375 and in the program 66,130, PostgreSQL 190,739, Redis 189,742, Dovy-Cache 166,702" loading="lazy"></p>
 <p>PostgreSQL's queue is three times faster than Dovy-DB's, and its cache in an unlogged table 18 times faster than an expiring table over SQL. These runs came before the log got <a href="log-sync.html">a fiber of its own</a>: until then reads waited for each sync.</p>
 <p>That change <a href="https://github.com/nassimus26/dovy/blob/main/bench/results/2026-12-24-log-sync-before-after-linux-arm64.md">doubled the cache over SQL</a> and made the queue no faster. The next day a <code>select</code> by key came down to <a href="statement-cost.html">one round trip to the engine</a>, which <a href="https://github.com/nassimus26/dovy/blob/main/bench/results/2026-12-25-statement-cost-before-after-linux-arm64.md">doubled the cache over SQL again</a>, in runs of before and after.</p>
-<p>Ten thousand jobs or cache operations a second are enough for most services. For a busier cache, use Dovy-Cache, or Dovy-DB inside the program.</p>
+<p><strong>Since 29 December</strong> jobs ended are level with PostgreSQL, and the cache nearly. On another machine, 2 cores a server, PostgreSQL 17 tuned (<a href="https://github.com/nassimus26/dovy/blob/main/bench/results/2026-12-29-dovy-db-vs-postgres-linux-x64.md">every number</a>):</p>
+<div class="table"><table>
+<tr><th></th><th>Dovy-DB</th><th>PostgreSQL</th></tr>
+<tr><td>Jobs taken and ended a second</td><td>18,681</td><td>19,546</td></tr>
+<tr><td>Jobs added a second</td><td>30,137</td><td>38,895</td></tr>
+<tr><td>From an added job to its worker, median</td><td>1.2 ms</td><td>1.0 ms</td></tr>
+<tr><td>Cache operations a second, each write on disk</td><td>56,535</td><td>63,527</td></tr>
+<tr><td>Cache operations a second, not waiting for the disk</td><td>61,658</td><td>69,724</td></tr>
+<tr><td>One counter raised by 64 clients, a second</td><td>34,136</td><td>4,499</td></tr>
+</table></div>
+<p>The same machine does not run both tables: compare the columns, not this table with the figures above.</p>
 </details>
 <h2 id="licence">Licence</h2>
 <p>This documentation is licensed under <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">CC BY-NC-ND 4.0</a>, like Dovy's specification and documentation.</p>

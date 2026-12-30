@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// Dovy-Stream as a participant. Its work is a message:
+// Dovy-Broker as a participant. Its work is a message:
 //
 //     {"topic": "orders", "key": "42", "value": "paid", "headers": {"by": "shop"}}
 //
@@ -66,7 +66,7 @@ pub shared class Streams(lines: List<Channel<Errand>>, scope: TaskScope, ages: A
     pub static fun open(nodes: StreamNodes): Result<Streams, Refused> {
         use client = StreamClient(nodes)
         if not client.canHold().mapErr({ later(it) })? {
-            return Err(Refused("these nodes cannot hold messages back: Dovy-Stream 0.6 or later can"))
+            return Err(Refused("these nodes cannot hold messages back: Dovy-Broker 0.6 or later can"))
         }
         let scope = TaskScope()
         var lines = List<Channel<Errand>>()
