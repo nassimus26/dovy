@@ -1360,26 +1360,47 @@ fun __radixPacked<T>(list: List<T>, keys: List<Int>, out: inout List<T>, offsets
         src.add(((((keys[i] ^ sign) >> low) & kept) << places) | i)
     }
     var dst = src.copy()
-    let mask = (1 << width) - 1
     var pass = 0
-    while pass < passes - 1 {
-        let base = pass << width
-        let shift = places + pass * width
-        for v in src {
-            let d = base + ((v >> shift) & mask)
-            let at = offsets[d]
-            dst[at] = v
-            offsets[d] = at + 1
+    while true {
+        if pass == passes - 1 {
+            __radixPlacePacked(list, &out, src, &offsets, width, pass, places)
+            return
         }
-        let sorted = dst
-        dst = src
-        src = sorted
+        __radixPassPacked(src, &dst, &offsets, width, pass, places)
+        pass += 1
+        if pass == passes - 1 {
+            __radixPlacePacked(list, &out, dst, &offsets, width, pass, places)
+            return
+        }
+        __radixPassPacked(dst, &src, &offsets, width, pass, places)
         pass += 1
     }
+}
+
+// One pass of `__radixPacked`: `from` in the order of the digit `pass`,
+// into `to`.
+@Inline
+fun __radixPassPacked(from: List<Int>, to: inout List<Int>, offsets: inout List<Int>, width: Int, pass: Int, places: Int) {
+    let mask = (1 << width) - 1
+    let base = pass << width
+    let shift = places + pass * width
+    for v in from {
+        let d = base + ((v >> shift) & mask)
+        let at = offsets[d]
+        to[at] = v
+        offsets[d] = at + 1
+    }
+}
+
+// The last pass of `__radixPacked`: each element of `list` in its place in
+// `out`.
+@Inline
+fun __radixPlacePacked<T>(list: List<T>, out: inout List<T>, from: List<Int>, offsets: inout List<Int>, width: Int, pass: Int, places: Int) {
+    let mask = (1 << width) - 1
     let base = pass << width
     let shift = places + pass * width
     let place = (1 << places) - 1
-    for v in src {
+    for v in from {
         let d = base + ((v >> shift) & mask)
         let at = offsets[d]
         out[at] = list[v & place]
