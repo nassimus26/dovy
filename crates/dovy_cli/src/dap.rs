@@ -19,8 +19,9 @@ use serde_json::{Value, json};
 
 /// lldb commands run before the program starts: readable Dovy values.
 const INIT_COMMANDS: &[&str] = &[
-    // A string is UTF-8 bytes and a length, not terminated by zero.
-    "type summary add --category dovy -x \"^String$\" --python-script \"p = valobj.GetChildMemberWithName('ptr').GetValueAsUnsigned(); n = valobj.GetChildMemberWithName('len').GetValueAsUnsigned(); e = lldb.SBError(); b = valobj.GetProcess().ReadMemory(p, n, e) if n else b''; return chr(34) + (b or b'').decode('utf-8', 'replace') + chr(34)\"",
+    // A string is UTF-8 bytes and a length, not terminated by zero; one of up to 7
+    // bytes may lie in the pointer's own word, whose lowest bit is then set.
+    "type summary add --category dovy -x \"^String$\" --python-script \"p = valobj.GetChildMemberWithName('ptr').GetValueAsUnsigned(); n = valobj.GetChildMemberWithName('len').GetValueAsUnsigned(); e = lldb.SBError(); b = (p.to_bytes(8, 'little')[1:n + 1] if p & 1 else valobj.GetProcess().ReadMemory(p, n, e)) if n else b''; return chr(34) + (b or b'').decode('utf-8', 'replace') + chr(34)\"",
     "type category enable dovy",
 ];
 

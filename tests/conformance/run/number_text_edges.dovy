@@ -31,7 +31,7 @@ fun slowSplit(text: String, by: String): List<String> {
     return out
 }
 
-fun main() {
+fun texts() {
     var numbers = [0, 9223372036854775807, -9223372036854775807 - 1]
     var ten = 1
     for _ in 0..<19 {
@@ -56,7 +56,9 @@ fun main() {
 
     let most: u64 = 18446744073709551615
     print("$most ${most / 2 + 1} ${most / 10} ${most / 2 * 2 - 9}")
+}
 
+fun fewPieces(): Int {
     var splits = 0
     for word in ["", "a", "seven77", "eight888", "a longer piece of text"] {
         for by in [",", "::", "é"] {
@@ -73,7 +75,12 @@ fun main() {
             }
         }
     }
-    // Many separators, close together and far apart.
+    return splits
+}
+
+// Many separators, close together and far apart.
+fun manyPieces(): Int {
+    var splits = 0
     for n in [30, 31, 32, 33, 247, 248, 249, 250, 495, 496, 497, 5000] {
         for word in ["", "a", "abcdefg", "abcdefghijklm"] {
             let text = "$word,".repeat(n)
@@ -85,5 +92,10 @@ fun main() {
             splits += 1
         }
     }
-    print("$splits splits")
+    return splits
+}
+
+fun main() {
+    texts()
+    print("${fewPieces() + manyPieces()} splits")
 }
