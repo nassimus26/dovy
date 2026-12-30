@@ -16,7 +16,7 @@ lazy let CONTEXT_CELL: String = hexOf("ContextCell.")
 lazy let LIST_PARTS: Set<String> = ["take", "drop", "filter", "reversed", "sortedBy", "sortedWith", "copy"]
 // Those of the prelude that put the elements of a list in another order or
 // another place, by themselves or for the methods of `List` after them.
-lazy let ORDERS: Set<String> = ["__mergeSort", "__mergeSortOrd", "__mergeSortCompare", "__mergePass", "__mergePassOrd", "__radixBy", "__radixPlace", "__gather", "List<T>.min", "List<T>.max"]
+lazy let ORDERS: Set<String> = ["__mergeSort", "__mergeSortOrd", "__mergeSortCompare", "__mergePass", "__mergePassOrd", "__radixBy", "__radixPacked", "__radixPlace", "__gather", "List<T>.min", "List<T>.max"]
 lazy let LIST_ORDERS: Set<String> = ["insert", "removeAt", "__sortedInto", "__sortNumbers", "sort", "sortWith", "sortDescending", "sortBy"]
 lazy let LIST_KEYS: Set<String> = ["sortedBy", "minBy", "maxBy"]
 lazy let LIST_SORTS: Set<String> = ["swap", "sort", "sortBy", "sortDescending", "sortWith"]

@@ -1318,7 +1318,8 @@ fun __radixBy<T>(list: List<T>, keys: List<Int>): List<T> {
         places += 1
     }
     if digits + places <= 64 and places < 32 {
-        return __radixPacked(list, keys, &out, &offsets, low, width, passes, places)
+        __radixPacked(list, keys, &out, &offsets, low, width, passes, places)
+        return out
     }
     var ks = keys.copy()
     var kd = keys.copy()
@@ -1349,7 +1350,7 @@ fun __radixBy<T>(list: List<T>, keys: List<Int>): List<T> {
 
 // `__radixBy` with each key's digits above the `places` bits of the position
 // of its element.
-fun __radixPacked<T>(list: List<T>, keys: List<Int>, out: inout List<T>, offsets: inout List<Int>, low: Int, width: Int, passes: Int, places: Int): List<T> {
+fun __radixPacked<T>(list: List<T>, keys: List<Int>, out: inout List<T>, offsets: inout List<Int>, low: Int, width: Int, passes: Int, places: Int) {
     let sign = -9223372036854775807 - 1
     let digits = passes * width
     let kept = if digits >= 64 { -1 } else { (1 << digits) - 1 }
@@ -1384,7 +1385,6 @@ fun __radixPacked<T>(list: List<T>, keys: List<Int>, out: inout List<T>, offsets
         out[at] = list[v & place]
         offsets[d] = at + 1
     }
-    return out
 }
 
 // One pass of `__radixBy`: the keys and their positions in the order of the

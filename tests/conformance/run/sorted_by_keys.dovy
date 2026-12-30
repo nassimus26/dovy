@@ -19,11 +19,13 @@ fun main() {
                     var key = 0
                     for _ in 0..<3 {
                         x = x * 48271 % 2147483647
-                        key = (key << 30) ^ x
+                        key = key.wrappingMul(1 << 30) ^ x
                     }
-                    key = if bits + low >= 64 { key >> low << low } else { (
-                        (key & ((1 << bits) - 1)) - (1 << (bits - 1))
-                    ) << low }
+                    key = if bits + low >= 62 {
+                        key & -(1 << low)
+                    } else {
+                        ((key & ((1 << bits) - 1)) - (1 << (bits - 1))) * (1 << low)
+                    }
                     items.add(Item(key, i))
                 }
                 let sorted = items.sortedBy { it.key }
