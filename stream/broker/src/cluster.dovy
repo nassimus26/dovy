@@ -50,7 +50,7 @@
 
 import cluster
 import cluster.{Cluster, Node, Request, MemberChange}
-import cluster.consensus.{RaftService, RaftPeer, RaftConfig, Committed}
+import cluster.consensus.{RaftService, RaftPeer, RaftConfig, Committed, Proposed}
 import encoding.binary
 import dovydb.{Database, DbError, Change}
 
@@ -393,7 +393,17 @@ internal shared class Replication(
     // Propose `data` to `group` on this node, which leads it, and wait for
     // what its apply answered.
     internal fun proposeHere(group: Int, data: Bytes, limit: Duration): Result<Bytes, String> {
-        let p = service.propose(group, data, limit = limit)
+        return outcomeOf(group, service.offer(group, data), limit)
+    }
+
+    // What the apply of an entry offered to `group` on this node answered.
+    internal fun outcomeOf(group: Int, offered: Channel<Proposed>?, limit: Duration): Result<Bytes, String> {
+        let reply = offered ?? return Err("the service stopped")
+        let until = __monotonicNanos() + limit.nanos
+        let p = select {
+            x from reply -> x
+            after limit -> Proposed(0, "no agreement within $limit", unknown = true)
+        }
         let e = p.error
         if e != null {
             return Err(e)
@@ -401,7 +411,7 @@ internal shared class Replication(
         let ch = outcomes.expect(group, p.index)
         let got = select {
             b from ch -> b
-            after limit -> Bytes.empty()
+            after Duration(max(until - __monotonicNanos(), 1)) -> Bytes.empty()
         }
         if got.isEmpty {
             outcomes.forget(group, p.index)

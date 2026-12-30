@@ -627,6 +627,15 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
         return got ?? Proposed(0, "no agreement within $limit", unknown = true)
     }
 
+    // Hands `data` over as `propose` does, without waiting: the outcome
+    // arrives on the channel given back, which is closed when the service
+    // stops first; null when it has stopped. Entries offered one after
+    // another by one fiber are taken in that order.
+    pub fun offer(group: Int, data: Bytes, term: Int = 0): Channel<Proposed>? {
+        let reply = Channel<Proposed>(capacity = 1)
+        return if post(inbox, ServiceCommand.Propose(group, data, term, reply)) { reply } else { null }
+    }
+
     // A linearizable read of `group` on its leader: the index the state
     // machine must have applied before it answers. At once while the
     // leader holds its lease, else after a round a majority acknowledged;
