@@ -979,9 +979,17 @@ internal fun serve(db: Db, calls: Channel<Call>, commits: Commits, catalog: Cata
             }
             Op.TableAggregate -> {
                 let req = call.tableScan ?? fail("a table aggregate call without its scan")
-                match req.table.aggregate(t, req.query ?? fail("a table aggregate call without its query"), req.ranges) {
-                    Ok(groups) -> Answer(groups = groups)
-                    Err(e) -> Answer(error = e)
+                let high = call.high
+                if high != null {
+                    match req.table.foldNamed(t, req.query ?? fail("a table aggregate call without its query"), req.ranges, call.key, high) {
+                        Ok(groups) -> Answer(groups = groups ?? [], flag = groups == null)
+                        Err(e) -> Answer(error = e)
+                    }
+                } else {
+                    match req.table.aggregate(t, req.query ?? fail("a table aggregate call without its query"), req.ranges) {
+                        Ok(groups) -> Answer(groups = groups)
+                        Err(e) -> Answer(error = e)
+                    }
                 }
             }
             Op.Versions -> match t.versions(call.key, call.high) {
@@ -1066,15 +1074,43 @@ internal fun serve(db: Db, calls: Channel<Call>, commits: Commits, catalog: Cata
     }
 }
 
+// Rows at the place of their id among those from the least.
+class Rows {
+    internal var rows = List<(Bytes, Bytes)?>()
+}
+
 // The rows under `call.value` that `entries` name (`Kv.kvScanRows`).
 fun rowsOf(t: Txn, call: Call, entries: List<(Bytes, Bytes)>, reached: Bytes): Answer {
     let all = if call.op == Op.PartBack { reached.compare(call.key) <= 0 } else { reached.compare(call.high ?? Bytes.empty()) >= 0 }
     if call.point < 0 and not all {
         return Answer(value = reached)
     }
-    var rows = List<(Bytes, Bytes)>()
+    let named = NamedIds()
     for (k, v) in entries {
-        let key = call.value.add(if v.isEmpty { k.slice(k.count - 8, k.count) } else { v })
+        _ = named.add(k, v)
+    }
+    let base = call.value
+    var rows = List<(Bytes, Bytes)>()
+    if named.isDense and entries.count >= 8 {
+        // Rows that lie together are read by one scan.
+        let found = Rows()
+        for _ in named.least..named.greatest {
+            found.rows.add(null)
+        }
+        let failed = t.scanEach(base.add(beKey(named.least)), after(base.add(beKey(named.greatest)))) { k, v ->
+            found.rows[k.readI64(k.count - 8, bigEndian = true) - named.least] = (k, v)
+            true
+        }.err()
+        if failed != null {
+            return Answer(error = failed)
+        }
+        for id in named.ids {
+            rows.add(found.rows[id - named.least] ?? continue)
+        }
+        return Answer(value = reached, rows = rows)
+    }
+    for id in named.ids {
+        let key = base.add(beKey(id))
         match t.get(key) {
             Ok(raw) -> {
                 if raw != null {
@@ -1989,6 +2025,15 @@ pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: 
             return Err(e)
         }
         return Ok(a.groups)
+    }
+
+    pub override fun kvAggregateNamed(table: Table, query: AggQuery, ranges: List<Range>, low: Bytes, high: Bytes): Result<List<AggGroup>?, DbError>? {
+        let a = ask(Call(Op.TableAggregate, id, isolation, low, high, tableScan = TableScanCall(table, null, ranges, query), reply = Channel<Answer>(capacity = 1)))
+        let e = a.error
+        if e != null {
+            return Err(e)
+        }
+        return Ok(if a.flag { null } else { a.groups })
     }
 
     // A table scan runs in the engine in one call, which streams the rows
