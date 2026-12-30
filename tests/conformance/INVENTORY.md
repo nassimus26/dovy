@@ -139,7 +139,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 13.6 Annotations that act | run/annotation_implement.dovy, run/composed_annotations.dovy, run/composed_built_in.dovy, run/composed_routes.dovy, run/named_facts.dovy, run/named_facts_branches.dovy, run/named_facts_given.dovy, run/named_facts_members.dovy, run/named_facts_through.dovy, run/reflect_wrapped.dovy, run/type_condition_wrapped.dovy, run/type_wraps.dovy, run/wrap_call_site.dovy, run/wrapping.dovy, run/wrapping_everywhere.dovy, run/wrapping_methods.dovy, errors/annotation_implement.dovy, errors/composed_built_in.dovy, errors/named_facts.dovy, errors/named_facts_given.dovy, errors/named_facts_kept.dovy, errors/named_facts_members.dovy, errors/named_facts_through.dovy, errors/type_wraps.dovy, errors/wrapping.dovy, errors/wrapping_refused.dovy |
 | 13.7 `@Derive` | none |
 | 13.8 Migration mapping | none |
-| 13.9 Writing your own annotations | run/annotation_checks.dovy, run/annotation_finish.dovy, run/annotation_generic.dovy, run/quote_enum.dovy, run/quote_methods.dovy, run/quote_types.dovy, errors/annotation_checks.dovy, errors/annotation_finish.dovy, errors/annotation_generic.dovy, errors/annotation_reads.dovy |
+| 13.9 Writing your own annotations | run/annotation_checks.dovy, run/annotation_finish.dovy, run/annotation_generic.dovy, run/quote_enum.dovy, run/quote_methods.dovy, run/quote_types.dovy, run/registry_same_name.dovy, errors/annotation_checks.dovy, errors/annotation_finish.dovy, errors/annotation_generic.dovy, errors/annotation_reads.dovy |
 | 14.1 Goals | none |
 | 14.2 Operator overloading | run/matmul_operator.dovy |
 | 14.3 Indexing and slicing | none |

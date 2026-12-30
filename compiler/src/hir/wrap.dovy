@@ -1496,7 +1496,8 @@ extend Collector {
     }
 
     fun registry(r: RegistryDecl, uses: List<AnnotationUse>) {
-        let prelude = isPrelude(r.file)
+        // Another package may have a registry of the same name.
+        let pkg = pkgs.pkgOf(r.file)
         var entries: List<String> = []
         var n = 0
         while n < uses.count {
@@ -1509,7 +1510,7 @@ extend Collector {
             var i = 0
             while i < applies.count {
                 let a = applies[i]
-                if a.ann == u.ann and not a.isWrap and a.registry == r.name and isPrelude(a.file) == prelude {
+                if a.ann == u.ann and not a.isWrap and a.registry == r.name and pkgs.pkgOf(a.file) == pkg {
                     found = i
                     break
                 }
