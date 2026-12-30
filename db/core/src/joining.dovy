@@ -158,8 +158,22 @@ pub fun dropParticipant(kv: any Kv, name: String): Result<Unit, DbError> {
     return kv.kvDelete(participantKey(name))
 }
 
+// What `participant` calls its part of the transaction `id`: a name of its
+// own, since two participants may stand before the same product. Each could
+// otherwise take the part of the other for its own.
+pub fun partName(id: String, participant: String): String = "$id-${tagOf(participant)}"
+
+pub fun tagOf(participant: String): String = crypto.sha256(participant.bytes()).hex().take(12)
+
+// The transaction and the tag of a name that `partName` made; a tag of ""
+// when it is the transaction's id.
+pub fun partOf(name: String): (String, String) {
+    let words = name.split("-")
+    return if words.count == 4 { (words.take(3).join("-"), words[3]) } else { (name, "") }
+}
+
 // Have `name` take part in the transaction `kv`, with `work` to do when it
-// is given; the transaction's id, the same for all of its participants.
+// is given; what it calls its part.
 pub fun joinTransaction(kv: any Kv, name: String, work: String? = null): Result<String, DbError> {
     let p = participant(kv, name)? ?? return Err(schemaError("participant \"$name\" does not exist", "42704"))
     if work != null and json.parse(work).ok() == null {
@@ -192,7 +206,7 @@ pub fun joinTransaction(kv: any Kv, name: String, work: String? = null): Result<
     parts.add(mine.copy(later = p.later and not mine.work.isEmpty))
     kv.kvPut(key, json.encode(record.copy(parts = parts)).bytes())?
     kv.kvPut(waitingKey(id), Bytes([u8(1)]))?
-    return Ok(id)
+    return Ok(partName(id, name))
 }
 
 pub fun joinRecord(kv: any Kv, id: String): Result<JoinRecord?, DbError> {
@@ -259,16 +273,16 @@ pub fun tellUndone(hook: JoinHook?, record: JoinRecord) {
     h.ended(record, false)
 }
 
-// What was decided for the part of `participant` in the transaction `id`,
-// which it has no more after a rollback to a savepoint. One that is neither committed
+// What was decided for the part `name` (`partName`). The transaction has it
+// no more after a rollback to a savepoint. One that is neither committed
 // nor under way is marked, so that it never is: ask only for one that has
 // waited long enough. Undecided while it still runs.
-pub fun decideJoined(store: any Store, id: String, participant: String): Result<Outcome, DbError> {
+pub fun decideJoined(store: any Store, name: String): Result<Outcome, DbError> {
     var tries = 0
     while true {
         let t = store.beginTxn(Isolation.Serializable)
         t.txnSendLater(true)
-        let r = decideIn(t, id, participant)
+        let r = decideIn(t, name)
         let e = match r {
             Ok(_)  -> t.txnCommit().err() ?? return r
             Err(e) -> {
@@ -285,21 +299,22 @@ pub fun decideJoined(store: any Store, id: String, participant: String): Result<
     fail("unreachable")
 }
 
-fun decideIn(t: any StoreTxn, id: String, participant: String): Result<Outcome, DbError> {
+fun decideIn(t: any StoreTxn, name: String): Result<Outcome, DbError> {
+    let (id, tag) = partOf(name)
     if not t.kvTryLock(joinKey(id))? {
         return Ok(Outcome.Undecided)
     }
     let r = joinRecord(t, id)?
     if r != null {
-        return Ok(if r.aborted or not r.parts.any({ it.participant == participant }) { Outcome.Aborted } else { Outcome.Committed })
+        return Ok(if r.aborted or not r.parts.any({ tagOf(it.participant) == tag }) { Outcome.Aborted } else { Outcome.Committed })
     }
     t.kvPut(joinKey(id), json.encode(JoinRecord(id, __wallNanos(), aborted = true)).bytes())?
     return Ok(Outcome.Aborted)
 }
 
-// What is written of the transaction `id`, as a look.
+// What is written of the transaction `id`, or that of a part, as a look.
 pub fun outcomeOf(kv: any Kv, id: String): Result<Outcome, DbError> {
-    let r = joinRecord(kv, id)? ?? return Ok(Outcome.Undecided)
+    let r = joinRecord(kv, partOf(id).0)? ?? return Ok(Outcome.Undecided)
     return Ok(if r.aborted { Outcome.Aborted } else { Outcome.Committed })
 }
 
@@ -339,7 +354,8 @@ pub fun keepReady(store: any Store, id: String, names: List<String>): Result<Uni
 
 // Somebody looked, and put right what `participant` has of `id`: it is not
 // told of the commit any more. False when it does not wait for that.
-pub fun closeJoined(kv: any Kv, id: String, participant: String): Result<Bool, DbError> {
+pub fun closeJoined(kv: any Kv, name: String, participant: String): Result<Bool, DbError> {
+    let id = partOf(name).0
     kv.kvLock(joinKey(id))?
     let r = joinRecord(kv, id)? ?? return Ok(false)
     if r.aborted or not r.parts.any({ it.participant == participant and not it.done }) {

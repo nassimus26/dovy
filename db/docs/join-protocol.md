@@ -31,7 +31,7 @@ Each call is a `POST` of a JSON object to `/dovy-join/v1/<name>`, answered with 
 
 - **`options`**: `work` means that it takes work. `never-waits` means that its `prepare` never waits for another transaction, as it would for a locked row. `batch` means that it takes several calls in one, which saves time when many transactions commit at once.
 - **In a `batch`**, each part is done as if it came alone, beside the others: one that is refused changes nothing for the rest. What a single call answers with another status than 200 has the state `later` here. Dovy-DB puts prepares together only for a participant that never waits.
-- **The transaction id** is `dovy-`, the database's own name, `-` and 32 more characters: at most 64, small letters, digits and `-`.
+- **The transaction id** is `dovy-`, the database's own name, and more: at most 64 characters, small letters, digits and `-`. Each participant gets another one for the same transaction, so two of them may store their parts in the same product.
 - **`work`** is a list. Each element is what the program gave, in any shape the participant understands.
 - **An empty `work`** means that the program prepared the part itself, under the transaction id. The participant answers whether it is there.
 - **`seconds`** says for how long the part has been prepared.

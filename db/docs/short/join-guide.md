@@ -14,4 +14,4 @@ Answer four calls over HTTPS, and keep the work on disk between the first and th
 
 ## Test it
 
-`dovy-join-check` runs 19 checks against your product, a crash included, and names each rule that is broken.
+`dovy-join-check` runs 23 checks against your product, a crash included, and names each rule that is broken.

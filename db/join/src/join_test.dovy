@@ -24,6 +24,7 @@ shared class Stock() : Joins {
     var calls = 0
     var deaf = 0
     var liar = false
+    var onlyAborts = false
     // How long it has had its parts, when it does not say the truth.
     var age: Int? = null
 
@@ -39,7 +40,7 @@ shared class Stock() : Joins {
     }
 
     pub fun finish(transaction: String, commit: Bool): Result<Unit, Refused> {
-        if deaf > 0 {
+        if deaf > 0 or onlyAborts and commit {
             deaf -= 1
             return Err(Refused("not now", again = true))
         }
@@ -66,6 +67,10 @@ shared class Stock() : Joins {
 
     fun lie(on: Bool) {
         liar = on
+    }
+
+    fun hearOnlyAborts(on: Bool) {
+        onlyAborts = on
     }
 
     fun ignore(n: Int) {
@@ -166,7 +171,9 @@ test "a transaction is made everywhere, or nowhere when one refuses or does not 
     // Told before the commit answered.
     assert a.stock.all() == (0, 1) and b.stock.all() == (0, 1)
     let id = a.stock.sold[0]
-    assert b.stock.sold == [id]
+    // The same transaction, each with a name of its own for its part.
+    let other = b.stock.sold[0]
+    assert other != id and other.dropLast(12) == id.dropLast(12) and id.byteCount <= 64
     assert ok(s, "select * from join_outcome('$id')") == ["committed"]
     soon("confirmed") { ok(s, "select * from join_waiting()") == [] }
 
@@ -301,20 +308,20 @@ test "what a program prepared itself is dropped when it goes back" {
     let second = ok(s, "select * from join_transaction('a')")[0]
     _ = a.stock.prepare(second, [])
     ok(s, "rollback to savepoint p")
-    assert ok(s, "select * from join_transaction('b', '1')") == [second]
+    let third = ok(s, "select * from join_transaction('b', '1')")[0]
     ok(s, "commit")
     assert b.stock.all() == (0, 1)
     soon("a dropped the part it had left") { a.stock.all().0 == 0 }
     assert a.stock.all() == (0, 0)
 
-    // Whoever asks for the outcome with a secret that both have is told of
-    // both.
+    // Whoever asks for the outcome of a part is told of that part.
     let on = http.Server(host = "127.0.0.1", port = 0).bind().ok() ?? fail("no port")
     let scope = TaskScope()
     let app = joining.router()
     scope.spawn { _ = on.serve(app) }
     let caller = join.Caller("http://127.0.0.1:${on.port}", SECRET)
-    assert caller.call<join.Ask, join.OutcomeReply>("outcome", join.Ask(second)).ok()?.outcome == "commit"
+    assert caller.call<join.Ask, join.OutcomeReply>("outcome", join.Ask(third)).ok()?.outcome == "commit"
+    assert caller.call<join.Ask, join.OutcomeReply>("outcome", join.Ask(second)).ok()?.outcome == "abort"
     assert caller.call<join.Ask, join.OutcomeReply>("outcome", join.Ask("dovy-none")).ok()?.outcome == "undecided"
     caller.close()
     on.close()
@@ -439,6 +446,36 @@ test "a participant replaced by an older one is asked again what it is" {
     assert shared.load() == before
     joining.close()
     b.close()
+    db.close()
+}
+
+test "two participants before one product never take the part of the other" {
+    let db = Database.open(folder("two")).ok() ?? fail("no database")
+    let joining = Joining.start(db)
+    let a = Shop.open()
+    let b = Shop.open(0, a.stock)
+    let s = Session(db)
+    ok(s, "create table orders (id int primary key)")
+    for (name, shop) in [("a", a), ("b", b)] {
+        ok(s, "create participant $name with (url = 'http://127.0.0.1:${shop.port}', secret = '$SECRET')")
+    }
+    // Each does its own work.
+    assert sell(s, 1, ["a", "b"]) == "ok"
+    assert a.stock.all() == (0, 2)
+    // The commit reaches `b` late. Meanwhile `a` lists that part too, and
+    // it is not for `a` to drop.
+    a.stock.hearOnlyAborts(true)
+    assert sell(s, 2, ["b"]) == "ok"
+    sleep(8s)
+    a.stock.hearOnlyAborts(false)
+    soon("b was told") { a.stock.all() == (0, 3) }
+    // Nor are parts of a name that is gone left there.
+    let mine = a.stock.sold[0].split("-")[1]
+    _ = a.stock.prepare("dovy-$mine-0123-456", [])
+    soon("it was dropped") { a.stock.all() == (0, 3) }
+    joining.close()
+    b.close()
+    a.close()
     db.close()
 }
 

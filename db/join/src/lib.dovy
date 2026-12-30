@@ -11,7 +11,7 @@
 // participant is asked now and then what it still has prepared, which is
 // then decided from the record.
 
-import dovydb.{Store, Kv, DbError, DbErrorKind, Isolation, Outcome, Participant, JoinRecord, JoinPart, JoinHook, participants, waitingJoined, decideJoined, keepAnswers, keepReady, cleanJoined, joinName, joinRecord}
+import dovydb.{Store, Kv, DbError, DbErrorKind, Isolation, Outcome, Participant, JoinRecord, JoinPart, JoinHook, participants, waitingJoined, decideJoined, keepAnswers, keepReady, cleanJoined, joinName, joinRecord, partName, partOf, tagOf}
 import http
 import http.{Response, Router}
 import join
@@ -322,8 +322,12 @@ shared class Desk(store: shared () -> any Store, leftAfter: Duration, warn: shar
         scope.join()
     }
 
-    // Send an errand; its answer comes on the channel.
-    fun send(p: Participant, name: String, id: String, work: List<JsonValue> = []): Channel<Said> {
+    // Send an errand about the transaction `id`; its answer comes on the
+    // channel.
+    fun send(p: Participant, name: String, id: String, work: List<JsonValue> = []): Channel<Said> = sendAs(p, name, partName(id, p.name), work)
+
+    // `id` is what the participant calls it.
+    fun sendAs(p: Participant, name: String, id: String, work: List<JsonValue> = []): Channel<Said> {
         let reply = Channel<Said>(capacity = 1)
         let (line, new) = lines.to(p)
         if new {
@@ -689,6 +693,9 @@ shared class Desk(store: shared () -> any Store, leftAfter: Duration, warn: shar
             caller.call<join.Listing, join.ListReply>("list", join.Listing(mine))
         }
         let list = got?.ok() ?? return true
+        // Others may stand before the same product: each settles its own,
+        // and what nobody has a name for is settled by all.
+        let others = (looked(store(), { kv -> participants(kv) }).ok() ?? return true).filter({ it.name != p.name }).map({ tagOf(it.name) }).toSet()
         var open = false
         for w in list.transactions {
             if ended.load() != 0 {
@@ -697,14 +704,18 @@ shared class Desk(store: shared () -> any Store, leftAfter: Duration, warn: shar
             if not w.transaction.startsWith("dovy-$mine-") {
                 continue
             }
+            let (id, tag) = partOf(w.transaction)
+            if others.contains(tag) {
+                continue
+            }
             // What it says may be any number.
             if w.seconds < leftAfter.nanos / 1000000000 {
                 open = true
                 continue
             }
-            let commit = match decideJoined(store(), w.transaction, p.name).ok() {
+            let commit = match decideJoined(store(), w.transaction).ok() {
                 Outcome.Committed -> {
-                    if keepReady(store(), w.transaction, [p.name]).ok() == null {
+                    if keepReady(store(), id, [p.name]).ok() == null {
                         open = true
                         continue
                     }
@@ -716,7 +727,12 @@ shared class Desk(store: shared () -> any Store, leftAfter: Duration, warn: shar
                     continue
                 }
             }
-            if not finish(w.transaction, [JoinPart(p.name)], commit) {
+            let reached = if tag == tagOf(p.name) {
+                finish(id, [JoinPart(p.name)], commit)
+            } else {
+                (sendAs(p, if commit { "commit" } else { "abort" }, w.transaction).receive() ?? STOPPING).reached
+            }
+            if not reached {
                 return true
             }
         }
@@ -731,10 +747,11 @@ shared class Desk(store: shared () -> any Store, leftAfter: Duration, warn: shar
         let some = all.filter({ join.read<join.Ask>(request, it.secret).ok() != null })
         for p in some.take(1) {
             let ask = join.read<join.Ask>(request, p.secret).ok() ?? continue
-            let found = looked(store(), { kv -> joinRecord(kv, ask.transaction) }).ok() ?? return Response.text("the database does not answer", 503)
+            let (id, tag) = partOf(ask.transaction)
+            let found = looked(store(), { kv -> joinRecord(kv, id) }).ok() ?? return Response.text("the database does not answer", 503)
             let what = if found == null {
                 "undecided"
-            } else if found.aborted or not found.parts.any({ part -> some.any({ it.name == part.participant }) }) {
+            } else if found.aborted or not found.parts.any({ tagOf(it.participant) == tag }) {
                 "abort"
             } else {
                 "commit"

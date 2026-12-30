@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 """Transactions of Dovy-DB with parts in other products, under every fault.
 
-    python3 join_chaos.py --bin DIR [--with pg,my,stream,py] [--db-nodes 1|3]
+    python3 join_chaos.py --bin DIR [--with pg,my,stream,stream2,py] [--db-nodes 1|3]
                           [--seconds N] [--seed N] [--faults kill,freeze,net,step,power,disk]
 
 DIR holds dovy-db, dovy-stream, dovy-join-postgres, dovy-join-mysql and
@@ -37,7 +37,7 @@ import psycopg
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--bin", required=True)
-ap.add_argument("--with", dest="products", default="pg,my,stream,py")
+ap.add_argument("--with", dest="products", default="pg,my,stream,stream2,py")
 ap.add_argument("--db-nodes", type=int, default=1)
 ap.add_argument("--seconds", type=int, default=30)
 ap.add_argument("--seed", type=int, default=1)
@@ -284,6 +284,9 @@ if "stream" in products:
     sp = port()
     procs["stream"] = Proc("stream", [f"{a.bin}/dovy-stream", "--data", home("s", 250), "--listen", f"127.0.0.1:{sp}", "--no-auto-create"])
     beside("stream-adapter", [f"{a.bin}/dovy-join-stream", "--nodes", f"127.0.0.1:{sp}"], "stream")
+    # A second adapter before the same topic, for messages of its own.
+    if "stream2" in products:
+        beside("stream2-adapter", [f"{a.bin}/dovy-join-stream", "--nodes", f"127.0.0.1:{sp}"], "stream2")
 if "py" in products:
     wh = home("wh", 60) if len(disks) else f"{root}/wh"
     os.mkdir(wh)
@@ -420,8 +423,8 @@ def client(n):
                         k.execute("update hot set n = n + 1 where id = %s", (hot,))
                         k.execute(f"xa end '{name}'")
                         k.execute(f"xa prepare '{name}'")
-                elif q == "stream":
-                    d.execute("select * from join_transaction('stream', %s)", (json.dumps({"topic": "sold", "key": str(hot), "value": str(x)}),))
+                elif q in ("stream", "stream2"):
+                    d.execute("select * from join_transaction(%s, %s)", (q, json.dumps({"topic": "sold", "key": str(hot), "value": str(x if q == "stream" else -x)})))
                 else:
                     d.execute("select * from join_transaction(%s, %s)", ("late" if hot == 0 else "py", json.dumps({"sku": hot + 1, "count": 1, "id": x})))
             if r.random() < 0.05:
@@ -487,7 +490,7 @@ def fault():
     else:
         to = rng.choice([l for l in links.values() if l.http])
         name = to.name[3:]
-        sides = dbs + [q for q in procs.values() if q.name in (f"{name}-adapter", {"pg": "postgres", "my": "mysql", "stream": "stream", "py": "warehouse"}[name])]
+        sides = dbs + [q for q in procs.values() if q.name in (f"{name}-adapter", {"pg": "postgres", "my": "mysql", "stream": "stream", "stream2": "stream", "py": "warehouse"}[name])]
         victim = rng.choice(sides)
         where, call = rng.choice(["before", "after"]), rng.choice(["prepare", "finish"])
         done = threading.Event()
@@ -655,7 +658,10 @@ try:
         if any(hot[k] != want[k] for k in range(HOT)):
             failed.append(f"the shared rows of MySQL count {hot}, not {dict(want)}")
     if "stream" in products:
-        there["stream"] = when("Dovy-Stream", sent)
+        messages = when("Dovy-Stream", sent)
+        there["stream"] = [x for x in messages if x > 0]
+        if "stream2" in products:
+            there["stream2"] = [-x for x in messages if x < 0]
     if "py" in products:
         w = sqlite3.connect(wh, timeout=5)
         there["py"] = [one["id"] for (work,) in w.execute("select work from parts where state = 'committed'") for one in json.loads(work)]
