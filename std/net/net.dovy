@@ -85,8 +85,10 @@ const UDP_BIND: Int = 51
 const SEND_TO: Int = 52
 const RECEIVE_FROM: Int = 53
 
-// How much a read asks the system for at a time.
+// How much a read asks the system for at a time, and one that expects a
+// small message.
 const CHUNK: Int = 65536
+const SMALL: Int = 8192
 
 fun failure(status: Int, address: String): NetError {
     if status / 10000 == 31 {
@@ -221,6 +223,11 @@ pub fun resolve(host: String): Result<List<String>, NetError> {
 // or text; `reader()` reads lines. It may be used from several fibers at
 // once, one reading while another writes. `use` closes it.
 pub shared class TcpStream(internal handle: Int, pub address: String) : Closeable {
+    // What names it to the runtime, and the same with the room of a small
+    // read, as a server says them for every request.
+    internal let named: String = "$handle"
+    internal let smallRead: String = "$handle $SMALL"
+
     // Connect to `port` on `host`, a name or an IP address; a name's
     // addresses are tried in turn, IPv4 first.
     pub static fun connect(host: String, port: Int): Result<TcpStream, NetError> {
@@ -245,7 +252,7 @@ pub shared class TcpStream(internal handle: Int, pub address: String) : Closeabl
     }
 
     internal fun call(op: Int, extra: String = "", b: String = ""): Result<String, NetError> {
-        let a = if extra == "" { "$handle" } else { "$handle $extra" }
+        let a = if extra == "" { named } else { "$handle $extra" }
         return answer(op, a, b, address)
     }
 
@@ -259,7 +266,8 @@ pub shared class TcpStream(internal handle: Int, pub address: String) : Closeabl
 
     /// What `read` gives, before it is copied into `Bytes`: bytes, that need
     /// not be UTF-8.
-    pub fun __readRaw(max: Int = CHUNK): Result<String, NetError> = call(READ, "$max")
+    pub fun __readRaw(max: Int = CHUNK): Result<String, NetError> =
+        answer(READ, if max == SMALL { smallRead } else { "$handle $max" }, "", address)
 
     /// What arrives, chunk by chunk, until the peer closes its side, as a
     /// sequence (chapter 28.10). Closing the sequence leaves the stream open.
@@ -302,15 +310,23 @@ pub shared class TcpStream(internal handle: Int, pub address: String) : Closeabl
     // Send all of `data`.
     @Live
     pub fun write(data: Bytes): Result<Unit, NetError> {
-        answered(__fsLent(WRITE, "$handle", data.toList(), 0, data.count), address)?
+        answered(__fsLent(WRITE, named, data.toList(), 0, data.count), address)?
         return Ok(Unit)
     }
 
-    /// `write` of an answer to a client: the answers that other fibers have
-    /// ready, or will in a moment, leave together with it.
-    pub fun __answer(data: Bytes): Result<Unit, NetError> {
-        answered(__fsLent(WRITE + 16000, "$handle", data.toList(), 0, data.count), address)?
+    /// Sends the bytes of `data` from `from` to `until`, an answer to a
+    /// client: the answers that other fibers have ready, or will in a moment,
+    /// leave together with it.
+    pub fun __answer(data: List<u8>, from: Int, until: Int): Result<Unit, NetError> {
+        answered(__fsLent(WRITE + 16000, named, data, from, until), address)?
         return Ok(Unit)
+    }
+
+    /// The same, as far as the system takes them without waiting: how many
+    /// left.
+    pub fun __answerNow(data: List<u8>, from: Int, until: Int): Result<Int, NetError> {
+        let left = answered(__fsLent(WRITE + 48000, named, data, from, until), address)?
+        return Ok(until - from - (if left == "" { 0 } else { left.toInt() ?? 0 }))
     }
 
     // Send `text` as UTF-8.

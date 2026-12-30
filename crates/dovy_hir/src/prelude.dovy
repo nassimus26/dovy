@@ -4241,14 +4241,23 @@ pub fun __collect<R>(into: __Collected, body: () -> R): R = __collecting.with(in
 /// must survive a bug in the code they run, such as a server handling one
 /// request, not for control flow.
 pub fun catchFailure<T>(body: () -> T): Result<T, Failure> {
+    // Room for one alone: most of what is given is small.
     var out = List<T>()
-    let told = __collecting.get()
-    let was = if told == null then null else __notedIn(told)
-    let failure = runCaught { out.add(body()) } ?? return Ok(out[0])
-    if told != null and was != null {
-        __forgetSince(told, was)
-    }
+    out.reserve(1)
+    let failure = __caught { out.add(body()) } ?? return Ok(out.removeAt(0))
     return Err(failure)
+}
+
+// The failure that ended `body`, or null, as `catchFailure` finds it.
+fun __caught(body: () -> Unit): Failure? {
+    let told = __collecting.get()
+    if told == null {
+        return runCaught(body)
+    }
+    let was = __notedIn(told)
+    let failure = runCaught(body) ?? return null
+    __forgetSince(told, was)
+    return failure
 }
 
 // Context values (chapter 11.9). Each fiber has a chain of frames, the
@@ -4258,14 +4267,12 @@ pub fun catchFailure<T>(body: () -> T): Result<T, Failure> {
 // fiber may read it, so that a read takes no lock; a plain object is kept
 // by its key instead, under the frame's number, and the key forgets it
 // when the last fiber holding the frame lets it go.
-shared class ContextFrame(
+open shared class ContextFrame(
     key: Int,
     id: Int,
     parent: ContextFrame?,
     held: ContextHeldValue?,
-    // Null when the frame holds its value itself.
-    forget: (shared (FrameForgotten) -> Unit)?,
-) : Closeable {
+) {
     internal fun keyId(): Int = key
     internal fun frameId(): Int = id
     internal fun outer(): ContextFrame? = parent
@@ -4278,10 +4285,17 @@ shared class ContextFrame(
         }
         return parent?.find(a, b, c)
     }
+}
 
+// One whose value its key keeps, and forgets with it.
+shared class ContextKeptFrame(
+    key: Int,
+    id: Int,
+    parent: ContextFrame?,
+    forget: shared (FrameForgotten) -> Unit,
+) : ContextFrame(key, id, parent, null), Closeable {
     pub fun close() {
-        let f = forget ?? return
-        f(FrameForgotten(id))
+        forget(FrameForgotten(frameId()))
     }
 }
 
@@ -4460,13 +4474,13 @@ pub shared class ContextKey<T>(travel: ContextTravel<T>? = null, fixed: Int = 0,
             // The frame holds the value: nothing asks for its number but
             // what a test sets for its own frame.
             let number = if id <= __ARRIVED_KEY { __contextIds.next() } else { 0 }
-            return ContextRestore(__contextSwap(ContextFrame(id, number, __contextGet(), ContextHeld<T>(value), null)))
+            return ContextRestore(__contextSwap(ContextFrame(id, number, __contextGet(), ContextHeld<T>(value))))
         }
         let frame = __contextIds.next()
         let values = store
         let forget: shared (FrameForgotten) -> Unit = { f -> values.forget(f.frame) }
         store.put(frame, value)
-        let saved = __contextSwap(ContextFrame(id, frame, __contextGet(), null, forget))
+        let saved = __contextSwap(ContextKeptFrame(id, frame, __contextGet(), forget))
         // A plain value is let go by its own fiber, now: a task still
         // running may hold the frame, and would let it go on another.
         return ContextRestore(saved, frame, forget)
@@ -4476,7 +4490,7 @@ pub shared class ContextKey<T>(travel: ContextTravel<T>? = null, fixed: Int = 0,
     // answers, and it holds no value.
     internal fun enterNone(): ContextRestore {
         let forget: shared (FrameForgotten) -> Unit = { _ -> }
-        return ContextRestore(__contextSwap(ContextFrame(id, __contextIds.next(), __contextGet(), null, forget)))
+        return ContextRestore(__contextSwap(ContextKeptFrame(id, __contextIds.next(), __contextGet(), forget)))
     }
 
     /// The value of the innermost `with` around the caller, or null.
@@ -7925,14 +7939,23 @@ pub enum Scope {
 /// message or fiber (chapter 24.4): they live as long as it does, and its
 /// end closes them, in reverse order of creation.
 pub shared class ComponentScope() : Closeable {
-    let id: Int = __contextIds.next()
+    // Its number, once something asks for it.
+    var id: Int = 0
     var closers: List<shared () -> Unit> = []
 
-    internal fun scopeId(): Int = id
+    internal fun scopeId(): Int {
+        if id == 0 {
+            id = __contextIds.next()
+        }
+        return id
+    }
 
     internal fun onClose(closer: shared () -> Unit) {
         closers.add(closer)
     }
+
+    // Whether it has a component to close.
+    internal fun isUsed(): Bool = not closers.isEmpty
 
     internal fun takeClosers(): List<shared () -> Unit> {
         let out = closers
@@ -7944,7 +7967,11 @@ pub shared class ComponentScope() : Closeable {
     /// for this lock.
     @ParksLocked
     pub fun close() {
-        for c in takeClosers().reversed() {
+        let last = takeClosers()
+        if last.isEmpty {
+            return
+        }
+        for c in last.reversed() {
             c()
         }
     }
@@ -7963,6 +7990,26 @@ fun __fiberScopeSwap(scope: ComponentScope?): ComponentScope? = intrinsic()
 pub fun inRequest<R>(body: () -> R): R {
     use scope = ComponentScope()
     return __requestScope.with(scope, body)
+}
+
+/// `catchFailure { inRequest(body) }` for a body that keeps what it makes
+/// itself: the failure that ended it, or null. A server that answers one
+/// request after another gives it the same body each time.
+pub fun __caughtRequest(body: () -> Unit): Failure? {
+    let scope = ComponentScope()
+    let saved = __contextSwap(ContextFrame(__requestScope.keyNumber(), 0, __contextGet(), ContextHeld<ComponentScope>(scope)))
+    let failure = __caught(body)
+    let _ = __contextSwap(saved)
+    if not scope.isUsed() {
+        return failure
+    }
+    // Its components close as a `use` closes them, after a failure too.
+    return __caught {
+        use _scope = scope
+        if failure != null {
+            __raise(failure)
+        }
+    }
 }
 
 /// The instances of one component of scope `Request` or `Fiber` in one

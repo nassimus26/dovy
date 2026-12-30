@@ -2161,6 +2161,11 @@ fn inline_decimal(v: u64, negative: bool) -> Option<Str> {
     Some(Str { ptr: (text << 8 | 1) as usize as *const u8, len: n })
 }
 
+/// The text of `v` in decimal digits.
+pub(crate) fn number_text(v: u64) -> Str {
+    whole(v, false)
+}
+
 /// The text of a whole number.
 #[inline(always)]
 fn whole(v: u64, negative: bool) -> Str {

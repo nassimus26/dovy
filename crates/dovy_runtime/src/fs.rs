@@ -119,6 +119,9 @@ const LENT: i64 = 8;
 /// On what is sent: it may leave with what the other ready fibers send
 /// ([`fiber::let_ready_go_first`]).
 const TOGETHER: i64 = 16;
+/// On what is sent: only what the system takes without waiting; the result
+/// is how many bytes are left, or empty when none are.
+const NOW: i64 = 32;
 const DIRECT_ALIGN: usize = 4096;
 
 /// `IoErrorKind` in the package, counted from 1.
@@ -626,6 +629,12 @@ pub unsafe extern "C" fn dovy_rt_fs(out: *mut Str, op: i64, a: *const Str, b: *c
         }
         count_io(op, 0, sent);
         b = &b[sent..];
+        if flags & NOW != 0 {
+            // SAFETY: `out` is writable.
+            unsafe { out.write(crate::number_text(b.len() as u64)) };
+            fiber::set_fs_status(0);
+            return;
+        }
     }
     let mut job = Job {
         op,

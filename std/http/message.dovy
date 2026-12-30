@@ -188,21 +188,23 @@ pub value Request(
         Request(method, path, query, headers, body, found, version, clientCertificate)
 }
 
+// The headers of most answers, made once.
+const AS_TEXT = Headers([Header("Content-Type", "text/plain; charset=utf-8")])
+const AS_HTML = Headers([Header("Content-Type", "text/html; charset=utf-8")])
+const AS_JSON = Headers([Header("Content-Type", "application/json")])
+
 // A response: its status, headers and body.
 pub value Response(pub status: Int = 200, pub headers: Headers = Headers(), pub body: Bytes = Bytes.empty(), pub trailers: Headers = Headers()) {
-    pub static fun text(text: String, status: Int = 200): Response =
-        Response(status, Headers().with("Content-Type", "text/plain; charset=utf-8"), text.bytes())
+    pub static fun text(text: String, status: Int = 200): Response = Response(status, AS_TEXT, text.bytes())
 
-    pub static fun html(html: String, status: Int = 200): Response =
-        Response(status, Headers().with("Content-Type", "text/html; charset=utf-8"), html.bytes())
+    pub static fun html(html: String, status: Int = 200): Response = Response(status, AS_HTML, html.bytes())
 
     // A body already written as JSON text.
     // `value` encoded as JSON by its derived `Json` implementation.
     pub static fun json<T>(value: T, status: Int = 200): Response = jsonText(jsonFormat.encode(value), status)
 
     // A body that is already JSON text.
-    pub static fun jsonText(text: String, status: Int = 200): Response =
-        Response(status, Headers().with("Content-Type", "application/json"), text.bytes())
+    pub static fun jsonText(text: String, status: Int = 200): Response = Response(status, AS_JSON, text.bytes())
 
     pub static fun bytes(body: Bytes, contentType: String = "application/octet-stream", status: Int = 200): Response =
         Response(status, Headers().with("Content-Type", contentType), body)
