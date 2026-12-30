@@ -1,0 +1,173 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `select a, b from t where id > $1 order by id limit 20`: columns of the
+// rows of one table kept by its key, for a span of that key. The span says
+// which rows they are and in which order, so the columns are read from the
+// bytes in the store, and nothing is compared, sorted or cut afterwards.
+
+import dovydb.*
+
+extend Session {
+    // What `s` shows when it is such a page, null when it asks for more.
+    internal fun pageOf(t: any StoreTxn, s: Select, params: List<Datum>): Result<ResultSet?, SqlError> {
+        let from = s.from ?? return Ok(null)
+        if s.fromArgs != null or not s.joins.isEmpty or s.distinct or not s.groupBy.isEmpty or s.having != null or s.lock != null or s.orderBy.count > 1 or s.limit == null and s.offset != null {
+            return Ok(null)
+        }
+        if s.items.any({ it.star == null and not isColumn(it.expr) }) {
+            return Ok(null)
+        }
+        if (viewQuery(t, from)?) != null or (collectionNamed(t, from)?) != null {
+            return Ok(null)
+        }
+        let tbl = tableFor(t, from, TableLock.AccessShare)?
+        if tbl.key < 0 or tbl.spread != 1 or tbl.columns.any({ it.sealing != Sealing.Plain }) {
+            return Ok(null)
+        }
+        let (low, high) = keySpan(s.filter, tbl, s.alias, params) ?? return Ok(null)
+        var most = -1
+        var skip = 0
+        if s.limit != null {
+            most = rowsWanted(s, params)? ?? return Ok(null)
+            skip = match eval(s.offset ?? Expr.Lit(Datum.I(0)), [], Scope([]), params)? {
+                Datum.I(n) -> n
+                else       -> return Ok(null)
+            }
+            if skip < 0 or most <= skip {
+                return Ok(null)
+            }
+        }
+        var descending = false
+        if not s.orderBy.isEmpty {
+            if columnOf(firstTerm(s) ?? return Ok(null), tbl, s.alias) != tbl.key {
+                return Ok(null)
+            }
+            descending = s.orderBy[0].descending
+        }
+        var picked = List<Int>()
+        var names = List<String>()
+        for item in s.items {
+            let star = item.star
+            if star != null {
+                if star != "" and star != s.alias {
+                    return Ok(null)
+                }
+                for (i, c) in tbl.columns.indexed() {
+                    picked.add(i)
+                    names.add(c.name)
+                }
+                continue
+            }
+            picked.add(columnOf(item.expr ?? return Ok(null), tbl, s.alias) ?? return Ok(null))
+            names.add(label(item))
+        }
+        let shown = PickedColumns(tbl.columns, picked)
+        var rows = List<List<Datum>>()
+        // Ids from 0 up lie before the ones below 0.
+        var spans = List<(Bytes, Bytes)>()
+        if low < 0 and low <= high {
+            spans.add((tbl.rowKey(low), after(tbl.rowKey(min(high, -1)))))
+        }
+        if high >= 0 and low <= high {
+            spans.add((tbl.rowKey(max(low, 0)), after(tbl.rowKey(high))))
+        }
+        if descending {
+            spans = spans.reversed()
+        }
+        for (first, end) in spans {
+            if most < 0 {
+                if low == high {
+                    let raw = lift(t.kvGet(first))?
+                    if raw != null {
+                        rows.add(shown.read(raw))
+                    }
+                    continue
+                }
+                let found = lift(t.kvScan(first, end))?
+                for i in 0..<found.count {
+                    rows.add(shown.read(found[if descending { found.count - 1 - i } else { i }].1))
+                }
+                continue
+            }
+            var from = first
+            var to = end
+            while rows.count < most and from.compare(to) < 0 {
+                let (found, reached) = lift(
+                    t.kvScanPart(from, to, max(most - rows.count, 16), descending) ?? return Ok(null),
+                )?
+                if descending {
+                    to = reached
+                } else {
+                    from = reached
+                }
+                for i in 0..<min(found.count, most - rows.count) {
+                    rows.add(shown.read(found[if descending { found.count - 1 - i } else { i }].1))
+                }
+            }
+        }
+        if skip > 0 {
+            rows = rows.drop(skip)
+        }
+        return Ok(ResultSet(names, picked.map({ tbl.columns[it].type }), rows, "SELECT ${rows.count}"))
+    }
+}
+
+fun isColumn(e: Expr?): Bool = match e {
+    Expr.Col(_, _) -> true
+    else           -> false
+}
+
+// The least and the greatest key that `filter` lets pass, when it asks
+// for nothing but whole numbers around the key of `tbl`; null when it does.
+internal fun keySpan(filter: Expr?, tbl: Table, alias: String, params: List<Datum>): (Int, Int)? {
+    let least = -9223372036854775807 - 1
+    let greatest = 9223372036854775807
+    var low = least
+    var high = greatest
+    var conjuncts = List<Expr>()
+    if filter != null {
+        flatten(filter, &conjuncts)
+    }
+    for c in conjuncts {
+        let (op, args) = match c {
+            Expr.Op(o, a) -> (o, a)
+            else          -> return null
+        }
+        if args.count < 2 or columnOf(args[0], tbl, alias) != tbl.key {
+            return null
+        }
+        let n = wholeOf(args[1], params) ?? return null
+        match op {
+            "="       -> {
+                low = max(low, n)
+                high = min(high, n)
+            }
+            ">="      -> { low = max(low, n) }
+            "<="      -> { high = min(high, n) }
+            ">"       -> {
+                if n == greatest {
+                    return null
+                }
+                low = max(low, n + 1)
+            }
+            "<"       -> {
+                if n == least {
+                    return null
+                }
+                high = min(high, n - 1)
+            }
+            "between" -> {
+                low = max(low, n)
+                high = min(high, wholeOf(args[2], params) ?? return null)
+            }
+            else      -> return null
+        }
+    }
+    return (low, high)
+}
+
+fun wholeOf(e: Expr, params: List<Datum>): Int? = match constant(e, params) {
+    Datum.I(n) -> n
+    else       -> null
+}

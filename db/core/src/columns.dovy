@@ -238,6 +238,35 @@ pub trait Kv {
         return null
     }
 
+    // Scan the first part of `low..<high` with about `n` keys, or, `back`,
+    // the last one: what it holds, and where it ends, or begins. Only that
+    // part counts as read. Null from a store that cannot start at the end.
+    fun kvScanPart(low: Bytes, high: Bytes, n: Int, back: Bool): Result<(List<(Bytes, Bytes)>, Bytes), DbError>? {
+        let reach = kvReach(low, high, n, back)
+        var at = high
+        if reach != null {
+            at = match reach {
+                Ok(v)  -> v
+                Err(e) -> return Err(e)
+            }
+        } else {
+            if back {
+                return null
+            }
+            let next = match kvPeek(low, high, n) {
+                Ok(rows) -> rows
+                Err(e)   -> return Err(e)
+            }
+            if next.count == n {
+                at = next[n - 1].0.add(Bytes([u8(0)]))
+            }
+        }
+        return match if back { kvScan(at, high) } else { kvScan(low, at) } {
+            Ok(rows) -> Ok((rows, at))
+            Err(e)   -> Err(e)
+        }
+    }
+
     // When the value of `key` expires, in wall-clock nanoseconds; 0 for
     // one that does not (expiry.dovy).
     fun kvExpiry(key: Bytes): Result<Int, DbError> {
@@ -849,6 +878,42 @@ internal fun decodeSome(b: Bytes, columns: List<Column>, used: List<Bool>, last:
         }
     }
     return out
+}
+
+fun ascends(numbers: List<Int>): Bool {
+    for i in 1..<numbers.count {
+        if numbers[i - 1] >= numbers[i] {
+            return false
+        }
+    }
+    return true
+}
+
+// Some columns of stored rows, in the order asked for.
+pub class PickedColumns(internal let columns: List<Column>, internal let picked: List<Int>) {
+    let last = picked.max() ?? -1
+    // They are asked for in the order they are stored in, each once.
+    let inOrder = ascends(picked)
+    let used = columns.indexed().map({ picked.contains(it.0) })
+
+    // Their values in the row stored as `raw`, whose columns are plain.
+    pub fun read(raw: Bytes): List<Datum> {
+        if not inOrder {
+            let row = decodeSome(raw, columns, used, last, false)
+            return picked.map({ row[it] })
+        }
+        let r = Reader(raw)
+        let stored = r.varint()
+        var out = List<Datum>()
+        for c in 0..<last + 1 {
+            if used[c] {
+                out.add(if c < stored { readDatum(r) } else { columns[c].missing })
+            } else if c < stored {
+                skipDatum(r)
+            }
+        }
+        return out
+    }
 }
 
 // Integer encodings of a column chunk.

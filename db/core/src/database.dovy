@@ -18,7 +18,7 @@
 // once with a serialization failure, as PostgreSQL's "could not serialize
 // access due to concurrent update".
 
-internal enum Op { Stats, Begin, Get, Scan, Put, Delete, Changed, Savepoint, Rollback, RollbackTo, Commit, Close, BackupStart, BackupEnd, Rotate, Flush, RotateKey, Rewrap, Prepare, Apply, Follow, TableScan, TableAggregate, PutMany, BeginAt, Slot, DropSlot, Slots, Versions, CommitAt, Peek, Reach, ReachBack, Step, Synced, Through, GetAll }
+internal enum Op { Stats, Begin, Get, Scan, Put, Delete, Changed, Savepoint, Rollback, RollbackTo, Commit, Close, BackupStart, BackupEnd, Rotate, Flush, RotateKey, Rewrap, Prepare, Apply, Follow, TableScan, TableAggregate, PutMany, BeginAt, Slot, DropSlot, Slots, Versions, CommitAt, Peek, Reach, ReachBack, Part, PartBack, Step, Synced, Through, GetAll }
 
 internal value Call(
     internal op: Op,
@@ -924,6 +924,11 @@ internal fun serve(db: Db, calls: Channel<Call>, commits: Commits, catalog: Cata
                 Ok(at) -> Answer(value = at)
                 Err(e) -> Answer(error = e)
             }
+            Op.Part | Op.PartBack -> match t.kvScanPart(call.key, call.high ?? Bytes.empty(), call.point, call.op == Op.PartBack) {
+                Ok(part) -> Answer(value = part.1, rows = part.0)
+                Err(e) -> Answer(error = e)
+                null -> Answer(error = DbError(DbErrorKind.Schema, "no part to scan", "XX000"))
+            }
             Op.Scan -> match if call.point == 2 { t.scanStored(call.key, call.high) } else { t.scan(call.key, call.high) } {
                 Ok(rows) -> Answer(rows = rows)
                 Err(e) -> Answer(error = e)
@@ -1014,7 +1019,7 @@ fun getAll(t: Txn, asked: List<Change>): Answer {
 
 // Whether `op` reads what is committed now and leaves nothing behind.
 fun onlyReads(op: Op): Bool = match op {
-    Op.Get | Op.GetAll | Op.Through | Op.Scan | Op.Peek | Op.Reach | Op.ReachBack | Op.TableScan | Op.TableAggregate | Op.Versions | Op.CommitAt -> true
+    Op.Get | Op.GetAll | Op.Through | Op.Scan | Op.Peek | Op.Reach | Op.ReachBack | Op.Part | Op.PartBack | Op.TableScan | Op.TableAggregate | Op.Versions | Op.CommitAt -> true
     else -> false
 }
 
@@ -1671,6 +1676,12 @@ pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: 
         let a = call(if back { Op.ReachBack } else { Op.Reach }, low, high, point = n)
         let e = a.error
         return if e != null { Err(e) } else { Ok(a.value ?? low) }
+    }
+
+    pub override fun kvScanPart(low: Bytes, high: Bytes, n: Int, back: Bool): Result<(List<(Bytes, Bytes)>, Bytes), DbError>? {
+        let a = call(if back { Op.PartBack } else { Op.Part }, low, high, point = n)
+        let e = a.error
+        return if e != null { Err(e) } else { Ok((a.rows, a.value ?? low)) }
     }
 
     pub override fun kvLock(key: Bytes): Result<Unit, DbError> = writable(key, RowLock.Update, LockWait.Block, null)
