@@ -116,6 +116,9 @@ const BINARY: i64 = 1;
 const DIRECT: i64 = 2;
 const SECRET: i64 = 4;
 const LENT: i64 = 8;
+/// On what is sent: it may leave with what the other ready fibers send
+/// ([`fiber::let_ready_go_first`]).
+const TOGETHER: i64 = 16;
 const DIRECT_ALIGN: usize = 4096;
 
 /// `IoErrorKind` in the package, counted from 1.
@@ -147,6 +150,8 @@ pub(crate) struct Job {
     direct: bool,
     /// `b` is the program's own bytes: no NUL after them, and not to free.
     lent: bool,
+    /// Whether what is sent may leave with what other fibers send.
+    pub(crate) together: bool,
     /// The block of the string `out` is in, or null when `out` is a buffer
     /// ([`Job::string_room`]).
     string: *mut u8,
@@ -171,6 +176,7 @@ impl Job {
             binary: true,
             direct: false,
             lent: false,
+            together: false,
             string: core::ptr::null_mut(),
             kept_only: false,
         }
@@ -412,6 +418,7 @@ pub(crate) fn own_file(op: i64, path: &[u8], data: &[u8], result: &mut dyn FnMut
         binary: true,
         direct: false,
         lent: false,
+        together: false,
         string: core::ptr::null_mut(),
         kept_only: false,
     };
@@ -593,6 +600,33 @@ pub unsafe extern "C" fn dovy_rt_fs(out: *mut Str, op: i64, a: *const Str, b: *c
             Recorded::Computed => {}
         }
     }
+    // The two steps of every small request to a server, without the memory
+    // that other operations keep their arguments and results in.
+    let (mut b, mut flags) = (b, flags);
+    if op == crate::net::READ_OP && noted.is_none() && !crate::record::on() {
+        if let Some((status, text)) = crate::net::read_small(a) {
+            count_io(op, text.len, 0);
+            // SAFETY: `out` is writable.
+            unsafe { out.write(text) };
+            fiber::set_fs_status(status);
+            return;
+        }
+    } else if op == crate::net::WRITE_OP && !b.is_empty() && noted.is_none() && !crate::record::on() {
+        if flags & TOGETHER != 0 {
+            fiber::let_ready_go_first();
+            flags -= TOGETHER;
+        }
+        let (status, sent) = crate::net::send_small(a, b);
+        if status != 0 || sent == b.len() {
+            count_io(op, 0, sent);
+            // SAFETY: `out` is writable.
+            unsafe { out.write(Str { ptr: core::ptr::null(), len: 0 }) };
+            fiber::set_fs_status(status);
+            return;
+        }
+        count_io(op, 0, sent);
+        b = &b[sent..];
+    }
     let mut job = Job {
         op,
         a: c_copy(a),
@@ -605,6 +639,7 @@ pub unsafe extern "C" fn dovy_rt_fs(out: *mut Str, op: i64, a: *const Str, b: *c
         binary: flags & BINARY != 0 || crate::net::binary(op) || crate::crypto::owns(op),
         direct: flags & DIRECT != 0,
         lent: flags & LENT != 0,
+        together: flags & TOGETHER != 0,
         string: core::ptr::null_mut(),
         kept_only: false,
     };

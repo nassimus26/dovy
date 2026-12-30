@@ -40,7 +40,7 @@ pub value Header(pub name: String, pub value: String)
 // line feed or NUL.
 internal fun isOneLine(text: String): Bool {
     for i in 0..<text.byteCount {
-        let b = text.byteAt(i)
+        let b = text.__byte(i)
         if b == 13 or b == 10 or b == 0 {
             return false
         }
@@ -185,7 +185,7 @@ pub value Request(
 
     // The same request with `params` set.
     internal fun withParams(found: Map<String, String>): Request =
-        Request(method, path, query, headers, body, found, version)
+        Request(method, path, query, headers, body, found, version, clientCertificate)
 }
 
 // A response: its status, headers and body.

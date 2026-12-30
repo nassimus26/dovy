@@ -4003,7 +4003,8 @@ shared class ContextFrame(
     id: Int,
     parent: ContextFrame?,
     held: ContextHeldValue?,
-    forget: shared (FrameForgotten) -> Unit,
+    // Null when the frame holds its value itself.
+    forget: (shared (FrameForgotten) -> Unit)?,
 ) : Closeable {
     internal fun keyId(): Int = key
     internal fun frameId(): Int = id
@@ -4019,7 +4020,8 @@ shared class ContextFrame(
     }
 
     pub fun close() {
-        forget(FrameForgotten(id))
+        let f = forget ?? return
+        f(FrameForgotten(id))
     }
 }
 
@@ -4194,18 +4196,20 @@ pub shared class ContextKey<T>(travel: ContextTravel<T>? = null, fixed: Int = 0,
 
     // Sets this key to `value` until the result closes.
     internal fun enter(value: T): ContextRestore {
+        if __shareable<T>() {
+            // The frame holds the value: nothing asks for its number but
+            // what a test sets for its own frame.
+            let number = if id <= __ARRIVED_KEY { __contextIds.next() } else { 0 }
+            return ContextRestore(__contextSwap(ContextFrame(id, number, __contextGet(), ContextHeld<T>(value), null)))
+        }
         let frame = __contextIds.next()
         let values = store
         let forget: shared (FrameForgotten) -> Unit = { f -> values.forget(f.frame) }
-        let held: ContextHeldValue? = if __shareable<T>() { ContextHeld<T>(value) } else { null }
-        if not __shareable<T>() {
-            store.put(frame, value)
-        }
-        let top = ContextFrame(id, frame, __contextGet(), held, forget)
-        let saved = __contextSwap(top)
+        store.put(frame, value)
+        let saved = __contextSwap(ContextFrame(id, frame, __contextGet(), null, forget))
         // A plain value is let go by its own fiber, now: a task still
         // running may hold the frame, and would let it go on another.
-        return if __shareable<T>() { ContextRestore(saved) } else { ContextRestore(saved, frame, forget) }
+        return ContextRestore(saved, frame, forget)
     }
 
     // Sets this key to nothing until the result closes: the innermost frame
