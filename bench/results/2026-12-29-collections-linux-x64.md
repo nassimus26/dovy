@@ -21,6 +21,16 @@ Through `bench/gate.sh`, all 46 benchmarks against 0.5.5: three were slower, and
 - `interpreter` 13% and `regex` 7%: the build was split into other parts, which moved their code. `interpreter` takes 574 ms where its busiest function starts on a multiple of 64 bytes and 645 ms 48 bytes after one. Release builds for x86-64 now start each function on such a multiple, for 1% more machine code. After it, best and median of 50: `interpreter` 584 and 595 ms against 572 and 584 (2% more), `regex` 493 and 502 against 467 and 481 (4 to 5% more; 0.5.5 itself takes 479 to 502 ms by the number of parts, and the processor time differs by 1%).
 - `tls-handshake` 5%: each program asked the system for its barrier (`membarrier`) at the start, after which each thread that wakes costs more. Only a program that uses the lock-free collections asks now. After it, best and median of 50: 375 and 418 ms against 370 and 434.
 
+On the joined 0.6.0 (30 December, `3f5287c36`), default builds, median of 40 runs of each in turn, against 0.5.5:
+
+| Program | This machine | GitHub's Linux (AMD EPYC 9V45) |
+|---|---|---|
+| `interpreter` | 581 against 573 ms, 1.4% more | 394 against 389 ms, 1.3% more |
+| `regex` | 501 against 475 ms, 5.5% more | 365 against 354 ms, 3.1% more |
+| `tls-handshake` | 423 against 410 ms, 3% more | 292 against 287 ms, 1.7% more |
+
+Built in 1, 2 or 8 parts, `regex` takes 488 to 505 ms with 0.5.5 and 485 to 500 with 0.6.0: the parts of 0.5.5's default build happened to suit it.
+
 ## `ConcurrentMap` against `Map`
 
 `get` with no contention, nanoseconds a read; the target is 1.3 times a plain `Map`.
