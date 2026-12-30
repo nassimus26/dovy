@@ -226,24 +226,20 @@ impl Job {
     /// the result as it is, with no copy. Not for the usual reads of up to
     /// 64 KiB from a socket, which mostly find much less.
     fn string_room(&mut self) {
-        // SAFETY: `a` and `b` are NUL-terminated, but for lent bytes, which
-        // no read has.
-        let most = unsafe {
-            match self.op {
-                crate::net::READ_OP => {
-                    let [_, max] = numbers::<2>(self.a);
-                    max
-                }
-                READ_FD => {
-                    let [max] = numbers::<1>(self.b);
-                    max
-                }
-                READ_AT => {
-                    let [_, count] = numbers::<2>(self.b);
-                    count
-                }
-                _ => return,
+        let most = match self.op {
+            crate::net::READ_OP => {
+                let [_, max] = numbers::<2>(self.a);
+                max
             }
+            READ_FD => {
+                let [max] = numbers::<1>(self.b);
+                max
+            }
+            READ_AT => {
+                let [_, count] = numbers::<2>(self.b);
+                count
+            }
+            _ => return,
         };
         if self.direct || most > 16 << 20 || most < if self.op == READ_AT { 1024 } else { (64 << 10) + 1 } {
             return;

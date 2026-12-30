@@ -114,6 +114,15 @@ impl FnLower<'_, '_> {
                     args: vec![Operand::Addr(s), Operand::Addr(needle)],
                 });
             }
+            "String.__hasAt" => {
+                let (s, part) = (self.string_param(0), self.string_param(1));
+                let at = Operand::Copy(self.string_param(2));
+                self.push(Stmt::Call {
+                    dest: Some(ret.expect("a result")),
+                    callee: Callee::Runtime(RuntimeFn::StrHasAt),
+                    args: vec![Operand::Addr(s), Operand::Addr(part), at],
+                });
+            }
             "String.__asciiState" => {
                 let s = self.string_param(0);
                 let which = Operand::Copy(self.string_param(1));

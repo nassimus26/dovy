@@ -269,6 +269,18 @@ impl<'h> Interp<'h> {
                 let x = args.into_iter().next().unwrap_or(V::Unit);
                 return Ok((V::List(Rc::new(vec![x; n])), Vec::new(), f));
             }
+            // What the prelude's collections ask about their types.
+            let about = match (kind, name.as_str(), targs.as_slice()) {
+                (FuncKind::Free, "__sameType", [a, b]) => Some(V::Bool(a == b)),
+                // Values made here are copied, and none is closed.
+                (FuncKind::Free, "__countsNothing", _) => Some(V::Bool(true)),
+                (FuncKind::Free, "__mayClose", _) => Some(V::Bool(false)),
+                (FuncKind::Free, "__as", _) => args.first().cloned(),
+                _ => None,
+            };
+            if let Some(v) = about {
+                return Ok((v, args, f));
+            }
             return self.intrinsic(f, &name, kind, args, at).map(|(v, s)| (v, s, f));
         }
         let mut frame = Frame { func: f, locals: vec![None; body.locals.len()], subst };
@@ -390,6 +402,7 @@ impl<'h> Interp<'h> {
             let arg1 = args.get(1).cloned();
             let arg2 = args.get(2).cloned();
             let arg3 = args.get(3).cloned();
+            let args_n = args.get(4).map_or(0, index).max(0) as usize;
             let V::List(list) = &mut args[0] else { return self.fail(at, "a list method on something else") };
             let result = match short {
                 "count" => V::Int(list.len() as i128, IntTy::I64),
@@ -440,6 +453,33 @@ impl<'h> Interp<'h> {
                             }
                             i = (i + 1) & (size - 1);
                         }
+                    }
+                    V::Unit
+                }
+                "appendUnset" => {
+                    let n = arg1.as_ref().map_or(0, index).max(0) as usize;
+                    let l = Rc::make_mut(list);
+                    l.resize(l.len() + n, V::Unit);
+                    V::Unit
+                }
+                "copyRunRaw" => {
+                    let (at_, from) = (arg1.as_ref().map_or(0, index).max(0) as usize, arg2);
+                    let start = arg3.as_ref().map_or(0, index).max(0) as usize;
+                    let n = args_n;
+                    let Some(V::List(from)) = from else { return self.fail(at, "a list to copy from") };
+                    let l = Rc::make_mut(list);
+                    for k in 0..n {
+                        match (l.get_mut(at_ + k), from.get(start + k)) {
+                            (Some(to), Some(v)) => *to = v.clone(),
+                            _ => return self.fail(at, "index out of range"),
+                        }
+                    }
+                    V::Unit
+                }
+                "turnRaw" => {
+                    let from = arg1.as_ref().map_or(0, index).max(0) as usize;
+                    if let Some(part) = Rc::make_mut(list).get_mut(from..).filter(|p| !p.is_empty()) {
+                        if matches!(arg2, Some(V::Bool(true))) { part.rotate_right(1) } else { part.rotate_left(1) }
                     }
                     V::Unit
                 }
@@ -540,6 +580,15 @@ impl<'h> Interp<'h> {
                         },
                         IntTy::I64,
                     )
+                }
+                "__joinStrings" => {
+                    let texts: Vec<&str> =
+                        list.iter().filter_map(|v| if let V::Str(s) = v { Some(&**s) } else { None }).collect();
+                    let between = match &arg1 {
+                        Some(V::Str(s)) => s.to_string(),
+                        _ => String::new(),
+                    };
+                    V::Str(texts.join(&between).into())
                 }
                 "__splitInto" => {
                     if let (Some(V::Str(text)), Some(V::Str(separator))) = (&arg1, &arg2)
@@ -699,6 +748,11 @@ impl<'h> Interp<'h> {
                 let (s, needle) = (text(args.first()).unwrap_or_default(), text(args.get(1)).unwrap_or_default());
                 let n = if needle.is_empty() { 0 } else { s.matches(&*needle).count() };
                 V::Int(n as i128, IntTy::I64)
+            }
+            "String.__hasAt" => {
+                let (s, part) = (text(args.first()).unwrap_or_default(), text(args.get(1)).unwrap_or_default());
+                let from = usize::try_from(int(args.get(2))).ok().and_then(|at| s.as_bytes().get(at..));
+                V::Int(from.is_some_and(|s| s.starts_with(part.as_bytes())).into(), IntTy::I64)
             }
             "String.__asciiState" => {
                 let s = text(args.first()).unwrap_or_default();

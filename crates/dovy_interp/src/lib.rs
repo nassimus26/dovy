@@ -1741,6 +1741,24 @@ impl<'p> Machine<'p> {
                 let (hay, needle) = (self.str_bytes(arg(0)?)?, self.str_bytes(arg(1)?)?);
                 Some(pieces(&hay, &needle).len() as u64 - 1)
             }
+            R::StrHasAt => {
+                let (s, part) = (self.str_bytes(arg(0)?)?, self.str_bytes(arg(1)?)?);
+                let from = usize::try_from(arg(2)? as i64).ok();
+                Some(u64::from(from.and_then(|at| s.get(at..)).is_some_and(|s| s.starts_with(&part))))
+            }
+            R::StrJoin => {
+                let (block, between) = (arg(1)?, self.str_bytes(arg(2)?)?);
+                let n = if block == 0 { 0 } else { self.load(block + 16, MTy::I64)? };
+                let mut text = Vec::new();
+                for i in 0..n {
+                    if i > 0 {
+                        text.extend_from_slice(&between);
+                    }
+                    text.extend_from_slice(&self.str_bytes(block + 32 + 16 * i)?);
+                }
+                self.new_str(arg(0)?, &text)?;
+                None
+            }
             R::SplitInto => {
                 let block = arg(0)?;
                 let (hay, needle) = (self.str_bytes(arg(1)?)?, self.str_bytes(arg(2)?)?);
@@ -1897,6 +1915,15 @@ impl<'p> Machine<'p> {
                 if n > 0 {
                     let t = self.bytes(arg(1)?, n)?.to_vec();
                     self.bytes_mut(arg(0)?, n)?.copy_from_slice(&t);
+                }
+                None
+            }
+            R::TurnBytes => {
+                let (n, by) = (arg(1)? as usize, arg(2)? as i64);
+                if n > 0 {
+                    let bytes = self.bytes_mut(arg(0)?, n)?;
+                    let k = by.unsigned_abs() as usize;
+                    if by < 0 { bytes.rotate_left(k) } else { bytes.rotate_right(k) }
                 }
                 None
             }

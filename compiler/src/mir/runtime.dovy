@@ -64,10 +64,13 @@ pub enum RuntimeFn {
     Crc32c
     OrderStrs
     StrCuts
+    StrHasAt
+    StrJoin
     SplitInto
     Rehash
     StrToFloat
     CopyBytes
+    TurnBytes
     Alloc
     RemF64
     RemF32
@@ -227,10 +230,13 @@ pub fun runtimeSymbol(rt: RuntimeFn): String = match rt {
     RuntimeFn.Crc32c -> "dovy_rt_crc32c"
     RuntimeFn.OrderStrs -> "dovy_rt_order_strs"
     RuntimeFn.StrCuts -> "dovy_rt_str_cuts"
+    RuntimeFn.StrHasAt -> "dovy_rt_str_has_at"
+    RuntimeFn.StrJoin -> "dovy_rt_str_join"
     RuntimeFn.SplitInto -> "dovy_rt_split_into"
     RuntimeFn.Rehash -> "dovy_rt_rehash"
     RuntimeFn.StrToFloat -> "dovy_rt_str_to_f64"
     RuntimeFn.CopyBytes -> "dovy_rt_copy_bytes"
+    RuntimeFn.TurnBytes -> "dovy_rt_turn_bytes"
     RuntimeFn.Alloc -> "dovy_rt_alloc"
     RuntimeFn.RemF64 -> "dovy_rt_rem_f64"
     RuntimeFn.RemF32 -> "dovy_rt_rem_f32"
@@ -388,10 +394,13 @@ fun symbolTable(): Map<String, RuntimeFn> {
     out["dovy_rt_crc32c"] = RuntimeFn.Crc32c
     out["dovy_rt_order_strs"] = RuntimeFn.OrderStrs
     out["dovy_rt_str_cuts"] = RuntimeFn.StrCuts
+    out["dovy_rt_str_has_at"] = RuntimeFn.StrHasAt
+    out["dovy_rt_str_join"] = RuntimeFn.StrJoin
     out["dovy_rt_split_into"] = RuntimeFn.SplitInto
     out["dovy_rt_rehash"] = RuntimeFn.Rehash
     out["dovy_rt_str_to_f64"] = RuntimeFn.StrToFloat
     out["dovy_rt_copy_bytes"] = RuntimeFn.CopyBytes
+    out["dovy_rt_turn_bytes"] = RuntimeFn.TurnBytes
     out["dovy_rt_alloc"] = RuntimeFn.Alloc
     out["dovy_rt_rem_f64"] = RuntimeFn.RemF64
     out["dovy_rt_rem_f32"] = RuntimeFn.RemF32
@@ -558,10 +567,13 @@ fun signatureTable(): Map<String, Signature> {
     out["dovy_rt_crc32c"] = signature([MTy.Ptr, MTy.I64], MTy.I64)
     out["dovy_rt_order_strs"] = signature([MTy.Ptr, MTy.Ptr], null)
     out["dovy_rt_str_cuts"] = signature([MTy.Ptr, MTy.Ptr], MTy.I64)
+    out["dovy_rt_str_has_at"] = signature([MTy.Ptr, MTy.Ptr, MTy.I64], MTy.I64)
+    out["dovy_rt_str_join"] = signature([MTy.Ptr, MTy.Ptr, MTy.Ptr], null)
     out["dovy_rt_split_into"] = signature([MTy.Ptr, MTy.Ptr, MTy.Ptr], null)
     out["dovy_rt_rehash"] = signature([MTy.Ptr, MTy.Ptr], null)
     out["dovy_rt_str_to_f64"] = signature([MTy.Ptr], MTy.F64)
     out["dovy_rt_copy_bytes"] = signature([MTy.Ptr, MTy.Ptr, MTy.I64], null)
+    out["dovy_rt_turn_bytes"] = signature([MTy.Ptr, MTy.I64, MTy.I64], null)
     out["dovy_rt_alloc"] = signature([MTy.Ptr, MTy.Ptr], MTy.Ptr)
     out["dovy_rt_rem_f64"] = signature([MTy.F64, MTy.F64], MTy.F64)
     out["dovy_rt_rem_f32"] = signature([MTy.F32, MTy.F32], MTy.F32)

@@ -552,6 +552,40 @@ pub extern "C" fn dovy_rt_str_find(s: W, needle: W, from: i64) -> i64 {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_str_has_at(s: W, part: W, at: i64) -> i64 {
+    let (s, part) = (Str::at(s).bytes(), Str::at(part).bytes());
+    let from = usize::try_from(at).ok().and_then(|at| s.get(at..));
+    i64::from(from.is_some_and(|s| s.starts_with(part)))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_str_join(out: W, block: W, separator: W) {
+    let parts: &[Str] = if block == 0 { &[] } else { elements::<Str>(block) };
+    let between = Str::at(separator).bytes();
+    let size = parts.iter().map(|p| p.len as usize).sum::<usize>() + between.len() * parts.len().saturating_sub(1);
+    new_str(out, size, |buf| {
+        let mut at = 0;
+        for (i, p) in parts.iter().enumerate() {
+            for b in [if i > 0 { between } else { &[] }, p.bytes()] {
+                // SAFETY: the buffer holds the parts and what is between them.
+                unsafe { copy_short(buf.as_mut_ptr().add(at), b.as_ptr(), b.len()) };
+                at += b.len();
+            }
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_turn_bytes(at: W, count: i64, by: i64) {
+    if count > 0 {
+        // SAFETY: compiled code passes `count` bytes.
+        let bytes = unsafe { core::slice::from_raw_parts_mut(at as usize as *mut u8, count as usize) };
+        let k = by.unsigned_abs() as usize;
+        if by < 0 { bytes.rotate_left(k) } else { bytes.rotate_right(k) }
+    }
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_str_cuts(s: W, needle: W) -> i64 {
     let mut n = -1;
     text::each_piece(Str::at(s).bytes(), Str::at(needle).bytes(), |_, _| n += 1);
