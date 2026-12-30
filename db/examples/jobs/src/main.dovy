@@ -2,16 +2,16 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 // A shop that needs a queue, sessions and counters, and runs no second
-// system for them (db/docs/jobs.md, db/docs/queues-expiry-counters.md).
+// system for them (packages/flow/docs/jobs.md, db/docs/queues-expiry-counters.md).
 //
 //     cd db/examples/jobs && dovy run
 
 import dovydb.{Database}
-import dovydb_jobs
+import dovydb_flow
 import dovydb_sql.{Session}
 import fs
-import jobs
-import jobs.{Job}
+import dovyflow
+import dovyflow.{Job}
 
 @Derive(Json)
 value Mail(to: String, subject: String)
@@ -38,7 +38,7 @@ fun open(): Result<Database> {
 // Refused the first time: the job runs again after its backoff.
 @Job(queue = "mail", attempts = 8, backoff = 50ms)
 fun sendMail(mail: Mail): Result<Unit> {
-    let attempt = jobs.current()?.attempt ?? 1
+    let attempt = dovyflow.current()?.attempt ?? 1
     if attempt == 1 {
         return Err(MailServerBusy())
     }
@@ -52,7 +52,7 @@ fun sendMail(mail: Mail): Result<Unit> {
 fun giveCredit(c: Credit): Result<Unit> {
     db.transact<Unit> { tx ->
         db.counters().addIn(tx, "points:${c.account}", c.points)?
-        dovydb_jobs.finishIn(tx)
+        dovydb_flow.finishIn(tx)
     }?
     return Ok(Unit)
 }
@@ -61,13 +61,13 @@ fun main(): Result<Unit> {
     // The order and its jobs are saved together, or not at all.
     db.transact<Unit> { tx ->
         tx.put("orders/1".bytes(), "ada@example.com".bytes())?
-        dovydb_jobs.enqueue(tx, Mail("ada@example.com", "Your order"), sendMail)?
-        dovydb_jobs.enqueue(tx, Credit("ada", 25), giveCredit)?
+        dovydb_flow.enqueue(tx, Mail("ada@example.com", "Your order"), sendMail)?
+        dovydb_flow.enqueue(tx, Credit("ada", 25), giveCredit)?
         Ok(Unit)
     }?
 
-    let queue = dovydb_jobs.backend(db)
-    let workers = jobs.Workers(queue, concurrency = 8)
+    let queue = dovydb_flow.backend(db)
+    let workers = dovyflow.Workers(queue, concurrency = 8)
     let running = async { workers.run() }
     while workers.report().done < 2 {
         sleep(10ms)

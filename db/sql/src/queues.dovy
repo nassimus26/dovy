@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// Job queues and counters from SQL (db/docs/jobs.md): the steps of `dovydb.Queue` as
+// Job queues and counters from SQL (packages/flow/docs/jobs.md): the steps of `dovydb.Queue` as
 // table functions, for programs in any language that speak PostgreSQL's
 // protocol. Each runs in the statement's transaction, so a job is added,
 // or ended, with the other writes of a block or not at all.

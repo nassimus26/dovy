@@ -1,12 +1,14 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// The workers of `dovydb_jobs`'s tests with their queue in Dovy-Cache:
-// the same functions, another backend.
+// Workers on one database: jobs added in transactions, retried, taken
+// over from workers that died, ended with their handler's own writes, and
+// never run twice at once.
 
-import dovycache.{CacheClient, CacheOptions, CacheServer, Reply, send}
-import jobs
-import jobs.{Backend, Job, NewJob, Workers}
+import dovydb.{Database, DbError}
+import fs
+import dovyflow
+import dovyflow.{Backend, Job, Workers}
 
 @Derive(Json)
 value Task1(tag: String, n: Int)
@@ -16,6 +18,7 @@ shared class Seen() {
     var ran: Map<String, List<Int>> = Map()
     var now: Map<String, Int> = Map()
     var most: Map<String, Int> = Map()
+    var store: Database? = null
 
     fun add(tag: String, n: Int) {
         var list = ran[tag] ?? []
@@ -38,6 +41,16 @@ shared class Seen() {
 
     fun atMost(key: String): Int = most[key] ?? 0
 
+    // Gives back the database it no longer keeps: the last to hold one
+    // waits for its tasks, which must not happen under this lock.
+    fun use(db: Database): Database? {
+        let old = store
+        store = db
+        return old
+    }
+
+    fun used(): Database? = store
+
     fun until(tag: String, count: Int) {
         waitUntil { (ran[tag] ?? []).count >= count }
     }
@@ -46,6 +59,11 @@ shared class Seen() {
 lazy let seen: Seen = Seen()
 
 internal fun Result<T>.must<T>(): T = match self {
+    Ok(v)  -> v
+    Err(e) -> fail(e.message)
+}
+
+internal fun Result<T, DbError>.done<T>(): T = match self {
     Ok(v)  -> v
     Err(e) -> fail(e.message)
 }
@@ -71,7 +89,7 @@ fun work(t: Task1): Result<Unit> {
 
 @Job(queue = "flaky", attempts = 3, backoff = 10ms)
 fun flaky(t: Task1): Result<Unit> {
-    seen.add(t.tag, (jobs.current() ?? fail("no job")).attempt)
+    seen.add(t.tag, (dovyflow.current() ?? fail("no job")).attempt)
     if t.n == 0 {
         fail("a bug")
     }
@@ -86,9 +104,28 @@ fun slow(t: Task1): Result<Unit> {
     return Ok(Unit)
 }
 
-fun server(): CacheServer = CacheServer.start(CacheOptions(port = 0)).ok() ?? fail("start")
+@Job(queue = "inside", backoff = 10ms)
+fun inside(t: Task1): Result<Unit> {
+    let db = seen.used() ?? fail("no database")
+    db.transact { tx ->
+        let k = "R/balance".bytes()
+        let old = tx.get(k)?
+        let before = (old?.decodeUtf8() ?? "0").toInt() ?? 0
+        tx.put(k, "${before + t.n}".bytes())?
+        finishIn(tx)
+    }?
+    seen.add(t.tag, t.n)
+    return Ok(Unit)
+}
 
-fun client(s: CacheServer): CacheClient = CacheClient.connect("127.0.0.1", s.port)
+fun openDb(name: String): Database {
+    let dir = ".dovy-build/jobs-test-$name-${__wallNanos()}"
+    _ = fs.createDir(dir, parents = true)
+    return match Database.open(dir) {
+        Ok(db) -> db
+        Err(e) -> fail(e.message)
+    }
+}
 
 // The queue `q` of `b` has nothing left that is not dead.
 fun drained(b: Backend, q: String): Bool {
@@ -108,13 +145,38 @@ fun awaitDrained(b: Backend, q: String) {
     fail("the queue $q still has ${counts(q).must()}")
 }
 
+test "a job added in a transaction runs once it commits, and never if it does not" {
+    let db = openDb("txn")
+    let b = backend(db)
+    let w = Workers(b, queues = ["work"])
+    let running = async { w.run() }
+    let t = db.begin()
+    _ = dovyflow.enqueue(within(t), Task1("txn", 1), work).must()
+    t.rollback()
+    let u = db.begin()
+    _ = dovyflow.enqueue(within(u), Task1("txn", 2), work).must()
+    sleep(100ms)
+    assert seen.of("txn").isEmpty
+    _ = u.commit().done()
+    seen.until("txn", 1)
+    awaitDrained(b, "work")
+    w.stop()
+    let r = await running
+    assert r.done == 1
+    assert seen.of("txn") == [2]
+    db.close()
+}
+
 test "workers of several processes never run one job at the same time, nor twice" {
-    let s = server()
-    let b = backend(client(s))
-    for i in 0..<400 {
-        _ = jobs.enqueue(b, Task1("many", i), work).must()
-    }
-    var runs = List<Task<jobs.WorkerReport>>()
+    let db = openDb("many")
+    let b = backend(db)
+    db.transact { tx ->
+        for i in 0..<400 {
+            _ = enqueue(tx, Task1("many", i), work)?
+        }
+        Ok(Unit)
+    }.done()
+    var runs = List<Task<dovyflow.WorkerReport>>()
     var workers = List<Workers>()
     for _ in 0..<4 {
         let w = Workers(b, concurrency = 25, queues = ["work"])
@@ -138,17 +200,17 @@ test "workers of several processes never run one job at the same time, nor twice
         assert seen.atMost("many/$n") == 1
     }
     assert each.count == 400
-    s.close()
+    db.close()
 }
 
 test "a failed job runs again, later each time, and is dead after its last attempt" {
-    let s = server()
-    let b = backend(client(s))
+    let db = openDb("flaky")
+    let b = backend(db)
     let w = Workers(b, queues = ["flaky"])
     let running = async { w.run() }
-    _ = jobs.enqueue(b, Task1("twice", 2), flaky).must()
-    _ = jobs.enqueue(b, Task1("never", 9), flaky).must()
-    _ = jobs.enqueue(b, Task1("bug", 0), flaky).must()
+    _ = dovyflow.enqueue(b, Task1("twice", 2), flaky).must()
+    _ = dovyflow.enqueue(b, Task1("never", 9), flaky).must()
+    _ = dovyflow.enqueue(b, Task1("bug", 0), flaky).must()
     awaitDrained(b, "flaky")
     w.stop()
     _ = await running
@@ -160,13 +222,13 @@ test "a failed job runs again, later each time, and is dead after its last attem
     assert left.count == 2
     assert left.any({ it.error == "refused 9" })
     assert left.any({ it.error.contains("a bug") })
-    s.close()
+    db.close()
 }
 
 test "a dead worker's job is taken over, and its late end is refused" {
-    let s = server()
-    let b = backend(client(s))
-    _ = jobs.enqueue(b, Task1("killed", 7), work).must()
+    let db = openDb("killed")
+    let b = backend(db)
+    _ = dovyflow.enqueue(b, Task1("killed", 7), work).must()
     // A process that claims the job, then dies: it never renews.
     let claim = b.claim
     let lost = claim("work", 300ms, 1).must()[0]
@@ -181,15 +243,15 @@ test "a dead worker's job is taken over, and its late end is refused" {
     w.stop()
     _ = await running
     assert seen.of("killed") == [7]
-    s.close()
+    db.close()
 }
 
 test "a handler longer than the lease keeps its job" {
-    let s = server()
-    let b = backend(client(s))
+    let db = openDb("slow")
+    let b = backend(db)
     // The lease is renewed at each third of it: a machine that stands still
     // for two of them loses the job, so it is not a short one.
-    _ = jobs.enqueue(b, Task1("slow", 2500), slow).must()
+    _ = dovyflow.enqueue(b, Task1("slow", 2500), slow).must()
     let one = Workers(b, queues = ["slow"], lease = 1s)
     let two = Workers(b, queues = ["slow"], lease = 1s)
     let first = async { one.run() }
@@ -201,13 +263,13 @@ test "a handler longer than the lease keeps its job" {
     let done = (await first).done + (await second).done
     assert done == 1
     assert seen.of("slow") == [0, 1]
-    s.close()
+    db.close()
 }
 
 test "workers told to stop give back what they cannot end in time" {
-    let s = server()
-    let b = backend(client(s))
-    _ = jobs.enqueue(b, Task1("stop", 60000), slow).must()
+    let db = openDb("stop")
+    let b = backend(db)
+    _ = dovyflow.enqueue(b, Task1("stop", 60000), slow).must()
     let w = Workers(b, queues = ["slow"])
     let running = async { w.run(grace = 50ms) }
     seen.until("stop", 1)
@@ -219,12 +281,31 @@ test "workers told to stop give back what they cannot end in time" {
     assert seen.of("stop") == [0]
     let claim = b.claim
     assert claim("slow", 1s, 1).must()[0].attempt == 1
-    s.close()
+    db.close()
+}
+
+test "a job ended with its handler's writes counts exactly once" {
+    let db = openDb("inside")
+    let b = backend(db)
+    _ = seen.use(db)
+    for i in 1..20 {
+        _ = dovyflow.enqueue(b, Task1("inside", i), inside).must()
+    }
+    let w = Workers(b, queues = ["inside"])
+    let running = async { w.run() }
+    awaitDrained(b, "inside")
+    w.stop()
+    _ = await running
+    let t = db.begin()
+    let total = t.get("R/balance".bytes()).done()
+    assert (total?.decodeUtf8() ?? "") == "210"
+    t.rollback()
+    db.close()
 }
 
 test "a schedule adds one job a tick, however many processes run it" {
-    let s = server()
-    let b = backend(client(s))
+    let db = openDb("schedule")
+    let b = backend(db)
     var a = Workers(b, queues = ["work"])
     a.every(200ms, Task1("schedule", 1), work)
     var c = Workers(b, queues = ["work"])
@@ -241,90 +322,43 @@ test "a schedule adds one job a tick, however many processes run it" {
     _ = await second
     let ticks = (__wallNanos() - began) / 200000000 + 1
     assert seen.of("schedule").count <= ticks
-    s.close()
+    db.close()
 }
 
-test "a worker that waits is woken by a job, by a delay that ends and by a lease that ends" {
-    let s = server()
-    let b = backend(client(s))
-    _ = jobs.enqueue(b, Task1("woken", 0), woken).must()
+test "a worker that waits is woken by the commit that adds a job, by a delay that ends and by a lease that ends" {
+    let db = openDb("woken")
+    let b = backend(db)
+    // A job another worker took and died with.
+    _ = dovyflow.enqueue(b, Task1("woken", 0), woken).must()
     let claim = b.claim
     assert claim("woken", 400ms, 1).must().count == 1
+    // It looks again only after an hour, unless woken.
     let w = Workers(b, queues = ["woken"], poll = 1h)
     let run = async { w.run() }
     seen.until("woken", 1)
     sleep(50ms)
+    var slowest = 0
     for i in 1..20 {
         let start = __monotonicNanos()
-        _ = jobs.enqueue(b, Task1("woken", i), woken).must()
+        _ = db.transact { tx -> enqueue(tx, Task1("woken", i), woken) }.done()
         seen.until("woken", i + 1)
-        assert __monotonicNanos() - start < 500000000
+        let took = __monotonicNanos() - start
+        slowest = if took > slowest { took } else { slowest }
         sleep(3ms)
     }
+    assert slowest < 500000000
     let start = __monotonicNanos()
-    _ = jobs.enqueue(b, Task1("woken", 21), woken, after = 200ms).must()
+    _ = dovyflow.enqueue(b, Task1("woken", 21), woken, after = 200ms).must()
     seen.until("woken", 22)
     let took = __monotonicNanos() - start
     assert took >= 190000000 and took < 900000000
+    // A transaction that does not commit wakes no one.
+    let before = db.wakes.mark("woken")
+    let t = db.begin()
+    _ = enqueue(t, Task1("woken", 99), woken).done()
+    t.rollback()
+    assert db.wakes.mark("woken") == before
     w.stop()
-    // The wait ends with a job, not with the stop: `poll` is an hour here.
-    _ = jobs.enqueue(b, Task1("woken", 22), woken).must()
     _ = await run
-    s.close()
-}
-
-test "a queue takes by priority, then time, keeps one job per key, and leaves nothing of a finished one" {
-    let s = server()
-    let c = client(s)
-    let b = backend(c)
-    let add = b.add
-    let claim = b.claim
-    let finish = b.finish
-    let raw = Bytes([u8(0), u8(255), u8(10), u8(34)])
-    let low = add(NewJob("q", "low", raw, priority = 1)).must() ?? fail("low")
-    _ = add(NewJob("q", "one", raw)).must()
-    _ = add(NewJob("q", "two", raw)).must()
-    _ = add(NewJob("q", "high", raw, priority = 255)).must()
-    _ = add(NewJob("q", "later", raw, priority = 255, runAt = __wallNanos() + 3600000000000)).must()
-    assert add(NewJob("q", "keyed", raw, priority = 0, key = "k")).must() != null
-    assert add(NewJob("q", "keyed", raw, priority = 0, key = "k")).must() == null
-    let counts = b.counts
-    let n = counts("q").must()
-    assert (n.ready, n.delayed, n.held, n.dead) == (5, 1, 0, 0)
-    let got = claim("q", 10s, 10).must()
-    assert got.map({ it.name }) == ["high", "one", "two", "low", "keyed"]
-    assert got.all({ it.payload == raw and it.attempt == 1 })
-    assert got[3].id == low
-    for i in 1..4 {
-        assert got[i].fence > got[i - 1].fence
-    }
-    for j in got {
-        assert finish(j).must()
-        assert not finish(j).must()
-    }
-    assert add(NewJob("q", "keyed", raw, key = "k")).must() != null
-    let again = claim("q", 10s, 1).must()[0]
-    // Failed for good, queued again, then removed.
-    let kill = b.kill
-    assert kill(again, "no such mailbox").must()
-    let dead = b.dead
-    let d = dead("q", 5).must()
-    assert d.map({ it.error }) == ["no such mailbox"]
-    let revive = b.revive
-    assert revive("q", again.id).must()
-    assert not revive("q", again.id).must()
-    let remove = b.remove
-    assert remove("q", again.id).must()
-    let end = counts("q").must()
-    assert (end.ready, end.delayed, end.held, end.dead) == (0, 1, 0, 0)
-    let key = "jobs:{q}:j".bytes()
-    match send(c, ["HLEN".bytes(), key], key) {
-        Reply.Integer(left) -> require(left == 1, "$left jobs are left")
-        else                -> fail("HLEN")
-    }
-    match add(NewJob("a{b}", "x", raw)) {
-        Ok(_)  -> fail("a queue name with braces")
-        Err(_) -> {}
-    }
-    s.close()
+    db.close()
 }

@@ -9,13 +9,13 @@ name     = "dovydb_documents"
 source   = "path+../../documents"
 
 [[package]]
-name     = "dovydb_jobs"
-source   = "path+../../jobs"
+name     = "dovydb_flow"
+source   = "path+../../flow"
 
 [[package]]
 name     = "dovydb_sql"
 source   = "path+../../sql"
 
 [[package]]
-name     = "jobs"
-source   = "path+../../../packages/jobs"
+name     = "dovyflow"
+source   = "path+../../../packages/flow"
