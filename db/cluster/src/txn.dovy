@@ -56,18 +56,105 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) : 
         if reply.error != "" {
             return Err(DbError(DbErrorKind.Io, reply.error))
         }
+        wasRead(key, k, reply.version, reply.expires)?
+        return Ok(if reply.present { reply.value } else { null })
+    }
+
+    // Remember that `key` was read at `version`, for the commit to check.
+    fun wasRead(key: Bytes, k: String, version: Int, expires: Int): Result<Unit, DbError> {
         let before = reads[k]
         if before == null {
-            reads[k] = ReadMark(key, reply.version)
+            reads[k] = ReadMark(key, version)
             note(k)
-        } else if before.version != reply.version {
+        } else if before.version != version {
             // Changed since this transaction read it: the commit checks the
             // first version only, so what follows from this one is refused.
             return Err(conflict())
         }
-        expiries[k] = reply.expires
-        return Ok(if reply.present { reply.value } else { null })
+        expiries[k] = expires
+        return Ok(Unit)
     }
+
+    // The keys of each range in one trip to its leader, all ranges at once.
+    override fun kvGetAll(keys: List<Bytes>): Result<List<Bytes?>, DbError> {
+        var out: List<Bytes?> = keys.map({ null })
+        let layout = node.layout()
+        var places = Map<Int, List<Int>>()
+        for (i, key) in keys.indexed() {
+            let own = writes[key.hex()]
+            if own != null {
+                out[i] = shownNow(own.value)
+                continue
+            }
+            let range = layout.rangeOf(key).id
+            var at = places.remove(range) ?? []
+            at.add(i)
+            places[range] = at
+        }
+        var asks = List<GetAllRequest>()
+        var asked = List<List<Int>>()
+        for (range, at) in places {
+            if at.count == 1 {
+                out[at[0]] = get(keys[at[0]])?
+                continue
+            }
+            asks.add(GetAllRequest(range, at.map({ keys[it] })))
+            asked.add(at)
+        }
+        let answers = Channel<ScanPart>(capacity = asks.count + 1)
+        let scope = TaskScope()
+        let cluster = node
+        for i in 0..<asks.count {
+            let ask = asks[i]
+            scope.spawn {
+                answers.send(match cluster.callLeader(ask.range, "dovydb.getall", binary.encode(ask)) {
+                    Ok(bytes) -> ScanPart(i, bytes, null)
+                    Err(e) -> ScanPart(i, Bytes.empty(), e)
+                })
+            }
+        }
+        var parts = List<ScanPart>()
+        for _ in 0..<asks.count {
+            parts.add(answers.receive() ?? break)
+        }
+        scope.join()
+        scope.close()
+        if parts.count < asks.count {
+            return Err(DbError(DbErrorKind.Io, "a range did not answer"))
+        }
+        for part in parts {
+            let at = asked[part.index]
+            let e = part.error
+            if e != null {
+                if e.code != UNKNOWN_ASK {
+                    return Err(e)
+                }
+                for i in at {
+                    out[i] = get(keys[i])?
+                }
+                continue
+            }
+            let reply = binary.decode<GetAllReply>(part.bytes).ok() ?? return Err(DbError(DbErrorKind.Io, "a reply that does not decode"))
+            if reply.error == PENDING {
+                return Err(conflict())
+            }
+            if reply.error != "" {
+                return Err(DbError(DbErrorKind.Io, reply.error))
+            }
+            if reply.values.count != at.count {
+                return Err(DbError(DbErrorKind.Io, "a reply for ${reply.values.count} keys of ${at.count}"))
+            }
+            for (j, i) in at.indexed() {
+                wasRead(keys[i], keys[i].hex(), reply.versions[j], reply.expires[j])?
+                if reply.present[j] {
+                    out[i] = reply.values[j]
+                }
+            }
+        }
+        return Ok(out)
+    }
+
+    override fun kvAtOnce(): Int = 1024
 
     // What the last read of `key`, or this transaction's write, says.
     override fun kvExpiry(key: Bytes): Result<Int, DbError> {

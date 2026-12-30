@@ -30,7 +30,7 @@
 // the last entry applied, written with the entry.
 
 import cluster
-import cluster.{Cluster, MemberChange, Node, Request}
+import cluster.{Cluster, MemberChange, Node, Request, RemoteErrorKind}
 import cluster.consensus.{RaftService, RaftPeer, RaftConfig, Committed}
 import encoding.binary
 import crypto
@@ -203,6 +203,13 @@ internal value LeaveRequest(range: Int, node: Int, last: Int)
 internal value GetRequest(range: Int, key: Bytes)
 
 internal value GetReply(leader: Int, served: Bool, present: Bool, value: Bytes, version: Int, error: String = "", expires: Int = 0)
+
+// Many keys of one range, asked in one trip.
+internal value GetAllRequest(range: Int, keys: List<Bytes>)
+
+// For each key of the request whether it has a value, the value, its
+// version and when it expires.
+internal value GetAllReply(leader: Int, served: Bool, present: List<Bool>, values: List<Bytes>, versions: List<Int>, expires: List<Int>, error: String = "")
 
 internal value ProposeRequest(range: Int, entry: RangeEntry)
 
@@ -681,6 +688,7 @@ pub shared class ClusterDatabase(
         on.handle("dovydb.drop") { r -> node.serveDrop(r) }
         on.handle("dovydb.mayleave") { r -> node.serveMayLeave(r) }
         on.handle("dovydb.get") { r -> node.serveGet(r) }
+        on.handle("dovydb.getall") { r -> node.serveGetAll(r) }
         on.handle("dovydb.propose") { r -> node.serveProposal(r) }
         on.handle("dovydb.status") { r -> node.serveStatus(r) }
         on.handle("dovydb.scan") { r -> node.serveScan(r) }
@@ -863,6 +871,59 @@ pub shared class ClusterDatabase(
         let s = decodeNow(raw)
         let at = if s.present { expiryOf(decodeStored(raw).value) } else { 0 }
         return Ok(binary.encode(GetReply(id, true, s.present, s.value, s.version, expires = at)))
+    }
+
+    // `serveGet` for many keys, all of one moment.
+    internal fun serveGetAll(r: Request): Result<Bytes, String> {
+        let req = binary.decode<GetAllRequest>(r.payload).ok() ?? return Err("not a request for keys")
+        for k in req.keys {
+            load.record(req.range, k)
+        }
+        let no = GetAllReply(id, true, [], [], [], [])
+        let leader = readLeader(req.range)
+        if leader != id {
+            return Ok(binary.encode(no.copy(leader = leader, served = false)))
+        }
+        let def = layout().range(req.range)
+        if def == null or not req.keys.all({ def.holds(it) }) {
+            return Ok(binary.encode(no.copy(error = MOVED)))
+        }
+        // As for one key: what other transactions intend there is decided
+        // first.
+        let look = local.begin(Isolation.ReadCommitted)
+        let intents = look.kvGetAll(req.keys.map({ intentKey(it) }))
+        look.rollback()
+        let until = __monotonicNanos() + SETTLE_WAIT
+        for (i, intent) in (match intents {
+            Ok(v) -> v
+            Err(e) -> return Ok(binary.encode(no.copy(served = false, error = e.message)))
+        }).indexed() {
+            if intent != null and not settle(req.range, req.keys[i], until) {
+                return Ok(binary.encode(no.copy(error = PENDING)))
+            }
+        }
+        let t = local.begin(Isolation.ReadCommitted)
+        let got = t.kvGetAll(req.keys.map({ dataKey(it) }))
+        t.rollback()
+        let raws = match got {
+            Ok(v) -> v
+            Err(e) -> return Ok(binary.encode(no.copy(served = false, error = e.message)))
+        }
+        if raws.any({ it == null }) and not holdsBounds(local, req.range) {
+            return Ok(binary.encode(no.copy(leader = 0, served = false)))
+        }
+        var present = List<Bool>()
+        var values = List<Bytes>()
+        var versions = List<Int>()
+        var expires = List<Int>()
+        for raw in raws {
+            let s = decodeNow(raw)
+            present.add(s.present)
+            values.add(s.value)
+            versions.add(s.version)
+            expires.add(if s.present { expiryOf(decodeStored(raw).value) } else { 0 })
+        }
+        return Ok(binary.encode(GetAllReply(id, true, present, values, versions, expires)))
     }
 
     // The first rows of a span of a range this node leads, whatever
@@ -2819,7 +2880,14 @@ pub shared class ClusterDatabase(
                     }
                     leaders.set(range, if hint.leader != target { hint.leader } else { 0 })
                 }
-                Err(_) -> leaders.set(range, 0)
+                Err(e) -> {
+                    // A node of an earlier version, while the nodes are
+                    // upgraded one by one: the caller asks as it did.
+                    if e.kind == RemoteErrorKind.Gone and name == "dovydb.getall" {
+                        return Err(DbError(DbErrorKind.Io, "node $target does not know $name", UNKNOWN_ASK))
+                    }
+                    leaders.set(range, 0)
+                }
             }
             if leaders.get(range) == 0 {
                 sleep(Duration(30000000))
@@ -2828,6 +2896,9 @@ pub shared class ClusterDatabase(
         return Err(DbError(DbErrorKind.Io, "range $range has no reachable leader", "08006"))
     }
 }
+
+// The code of an ask that the node asked does not know.
+internal const UNKNOWN_ASK: String = "0A000"
 
 // The end of a task's span is always given: tasks run over a prefix.
 internal value TaskRequest(range: Int, start: Bytes, end: Bytes, name: String, input: Bytes)
@@ -2877,6 +2948,10 @@ internal fun leaderIn(name: String, bytes: Bytes): Hint {
     }
     if name == "dovydb.get" {
         let r = binary.decode<GetReply>(bytes).ok() ?? return Hint(0, false)
+        return Hint(r.leader, r.served, r.error == MOVED)
+    }
+    if name == "dovydb.getall" {
+        let r = binary.decode<GetAllReply>(bytes).ok() ?? return Hint(0, false)
         return Hint(r.leader, r.served, r.error == MOVED)
     }
     let r = binary.decode<VoteReply>(bytes).ok() ?? return Hint(0, false)

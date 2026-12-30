@@ -2619,7 +2619,8 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
 
     // The rows a unique key or an index of `tbl` names for one of the
     // conditions, some of which the others may not keep; null when none
-    // does, or when an index names so many that reading all is quicker.
+    // does, or when an index names so many that reading all is quicker. With
+    // `most`, only whether there are no more than that: no row is read.
     internal fun namedRows(t: any StoreTxn, tbl: Table, tableName: String, alias: String, conjuncts: List<Expr>, params: List<Datum>, most: Int? = null, spans: Bool = true): Result<NamedRows?, SqlError> {
         // `column = value` on every column of a primary key or unique
         // constraint: the one row the key names, read through the key's
@@ -2647,6 +2648,9 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                     if checked.keyOf(k.name, values) == null {
                         continue
                     }
+                    if most != null {
+                        return Ok(NamedRows([]))
+                    }
                     let (id, row) = lift(checked.rowOf(t, tbl, k, values))? ?? return Ok(NamedRows([]))
                     return Ok(NamedRows([Row(id, row)]))
                 }
@@ -2661,6 +2665,9 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                         if checked.keyOf(k.name, values) == null {
                             read = false
                             break
+                        }
+                        if most != null {
+                            continue
                         }
                         let found = lift(checked.rowOf(t, tbl, k, values))?
                         if found != null {
@@ -2682,29 +2689,38 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
             return Ok(null)
         }
         // `column = value` on an indexed column, then a span of its values.
+        var lows = List<Bytes>()
         for c in conjuncts {
             let (col, value) = equality(c, tbl, alias, params) ?? continue
             for ix in indexes {
                 if ix.column == col {
-                    let low = indexPrefix(ix, value)
-                    if most != null and (lift(t.kvPeek(low, after(low), most + 1))?).count > most {
-                        return Ok(null)
-                    }
-                    return Ok(NamedRows(rowsAt(t, tbl, lift(t.kvScan(low, after(low)))?)?))
+                    lows.add(indexPrefix(ix, value))
+                    break
                 }
             }
+        }
+        if not lows.isEmpty {
+            let low = self.fewest(t, lows)?
+            if most == null {
+                return Ok(NamedRows(rowsAt(t, tbl, lift(t.kvScan(low, after(low)))?)?))
+            }
+            return Ok(if (lift(t.kvPeek(low, after(low), most + 1))?).count > most { null } else { NamedRows([]) })
         }
         // `column in (values)` on an indexed column.
         for ix in indexes {
             let (_, wanted) = namedValues([ix.column], Map(), conjuncts, tbl, alias, params) ?? continue
             var out = List<Row>()
             var many = false
+            var left = most ?? NAMED_ROWS
             for v in wanted {
                 let low = indexPrefix(ix, v)
-                let left = (most ?? NAMED_ROWS) - out.count
-                if left < 0 or (lift(t.kvPeek(low, after(low), left + 1))?).count > left {
+                left -= (lift(t.kvPeek(low, after(low), left + 1))?).count
+                if left < 0 {
                     many = true
                     break
+                }
+                if most != null {
+                    continue
                 }
                 out.addAll(rowsAt(t, tbl, lift(t.kvScan(low, after(low)))?)?)
             }
@@ -2732,9 +2748,38 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                     continue
                 }
             }
+            if most != null {
+                return Ok(NamedRows([]))
+            }
             return Ok(NamedRows(rowsAt(t, tbl, lift(t.kvScan(low, high))?)?))
         }
         return Ok(null)
+    }
+
+    // Of the prefixes `lows`, each of the entries of one value in an index,
+    // the one with the fewest entries, near enough: a look at a few of each,
+    // then at more while all have more.
+    fun fewest(t: any StoreTxn, lows: List<Bytes>): Result<Bytes, SqlError> {
+        if lows.count > 1 {
+            for few in [32, 1024] {
+                var best = few + 1
+                var at = lows[0]
+                for low in lows {
+                    let n = (lift(t.kvPeek(low, after(low), best))?).count
+                    if n < best {
+                        best = n
+                        at = low
+                    }
+                    if best == 0 {
+                        break
+                    }
+                }
+                if best <= few {
+                    return Ok(at)
+                }
+            }
+        }
+        return Ok(lows[0])
     }
 
     // The rows, as they are stored, that a span of a key or an index names

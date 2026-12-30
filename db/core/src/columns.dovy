@@ -242,6 +242,11 @@ pub trait Kv {
         return Ok(out)
     }
 
+    // How many keys a reader of many asks for in one `kvGetAll`: a store
+    // near by keeps what so few reads find, one away from here answers more
+    // in one trip.
+    fun kvAtOnce(): Int = 64
+
     // Each key in `low..<high` with its value, in order, given to `visit`
     // until it gives false; a store that can streams them.
     fun kvScanEach(low: Bytes, high: Bytes?, visit: (Bytes, Bytes) -> Bool): Result<Unit, DbError> {
@@ -2213,6 +2218,9 @@ pub shared class Table(pub name: String, pub columns: List<Column>, pub storage:
         }
         order.sortWith({ a, b -> if ids[a] < ids[b] { -1 } else if ids[a] > ids[b] { 1 } else { 0 } })
         var out: List<List<Datum>?> = ids.map({ null })
+        // The places of the rows with too few beside them for a scan: many
+        // are read in one trip.
+        var alone = List<Int>()
         var from = 0
         while from < order.count {
             // As far as at least one row in four is wanted.
@@ -2221,8 +2229,13 @@ pub shared class Table(pub name: String, pub columns: List<Column>, pub storage:
             while to < order.count and to - from < 512 and (ids[order[to]] < 0) == (first < 0) and ids[order[to]] - first < 4 * (to - from + 1) {
                 to += 1
             }
-            if to - from < 8 or storage != Storage.Rows {
+            if storage != Storage.Rows {
                 out[order[from]] = get(kv, first, packed)?
+                from += 1
+                continue
+            }
+            if to - from < 8 {
+                alone.add(order[from])
                 from += 1
                 continue
             }
@@ -2241,6 +2254,18 @@ pub shared class Table(pub name: String, pub columns: List<Column>, pub storage:
                 }
             }
             from = to
+        }
+        let most = kv.kvAtOnce()
+        var start = 0
+        while start < alone.count {
+            let end = if start + most < alone.count { start + most } else { alone.count }
+            let places = alone.slice(start, end)
+            start = end
+            for (i, raw) in (kv.kvGetAll(places.map({ keyOf("", ids[it]) }))?).indexed() {
+                if raw != null {
+                    out[places[i]] = openRow(kv, decodeRow(raw, packed), null)?
+                }
+            }
         }
         return Ok(out)
     }
