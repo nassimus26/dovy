@@ -1138,6 +1138,9 @@ fun retried(store: any Store, isolation: Isolation, body: shared (any Kv) -> Res
 pub trait StoreTxn : Kv {
     fun txnLockRow(table: String, key: Bytes, mode: RowLock, wait: LockWait, limit: Duration?): Result<Bool, DbError>
     fun txnLockTable(table: String, mode: TableLock, wait: LockWait, limit: Duration?): Result<Bool, DbError>
+    // Lock the keys, for a step that will write them (`txnStep`): all, or
+    // none and false when another transaction holds one of them.
+    fun txnHoldKeys(keys: List<Bytes>): Bool = false
     // Whether every node that reads this store knows the tables of 0.6:
     // those whose rows are kept by their key, or spread.
     fun txnNewTables(): Bool = true
@@ -1154,8 +1157,9 @@ pub trait StoreTxn : Kv {
     fun txnRollback()
     // Run `body` whole in the engine, as `Store.runStep` does, and wait for
     // the disk with `sync`. The locks this transaction holds stand, and the
-    // rows `body` holds are locked for it (`Kv.kvHoldRow`); nothing else was
-    // done in it, and `txnRollback` ends it. False when nothing was done: a
+    // rows `body` holds are locked for it (`Kv.kvHoldRow`): each row and key
+    // that others may write too must be, until the answer, since readers see
+    // the commit only once it is on disk. Nothing else was done in it, and `txnRollback` ends it. False when nothing was done: a
     // row is held by another transaction, or the store has no such steps.
     fun txnStep(body: shared (any Kv) -> Result<Unit, DbError>, sync: Bool): Result<Bool, DbError> = Ok(false)
 }
@@ -1494,6 +1498,11 @@ pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: 
     fun txnLockRow(table: String, key: Bytes, mode: RowLock, wait: LockWait, limit: Duration?): Result<Bool, DbError> = lockRow(table, key, mode, wait, limit)
 
     fun txnLockTable(table: String, mode: TableLock, wait: LockWait, limit: Duration?): Result<Bool, DbError> = lockTable(table, mode, wait, limit)
+
+    override fun txnHoldKeys(keys: List<Bytes>): Bool {
+        end.willLock()
+        return db.locks.lockRows(id, keys, RowLock.Update)
+    }
 
     fun txnSavepoint(): Mark = savepoint()
 
