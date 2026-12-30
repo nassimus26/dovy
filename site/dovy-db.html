@@ -101,7 +101,7 @@
             <source src="https://itappslab.com/videos/Dovy-DB.mp4?v=20261229h" type="video/mp4">
             <track kind="subtitles" srclang="en" label="English" src="data/dovy-db-video.vtt?v=20261229h">
           </video>
-          <p class="video-note">Messages inside Dovy-DB, transactions with other products and the newest products of the last scene come with a later version; they are not in 0.5.5.</p>
+          <p class="video-note">Messages inside Dovy-DB, transactions with other products and the newest products of the last scene come with a later version; they are not released yet.</p>
         </div>
         <div id="player-dovy-broker" hidden>
           <h2>Dovy-Broker</h2>
@@ -110,13 +110,13 @@
             <source src="https://itappslab.com/videos/Dovy-Broker.mp4?v=20261230b" type="video/mp4">
             <track kind="subtitles" srclang="en" label="English" src="data/dovy-broker-video.vtt?v=20261230b">
           </video>
-          <p class="video-note">Dovy-Broker is the new name of Dovy-Stream. Transactions shared with Dovy-DB and some other parts of this video come with a later version; they are not in 0.5.5.</p>
+          <p class="video-note">Dovy-Broker is the new name of Dovy-Stream. Transactions shared with Dovy-DB, Dovy-Streaming and some other parts of this video come with a later version; they are not released yet.</p>
         </div>
         <script src="video.js?v=20261229d" defer></script>
       </div>
       <ul class="caps">
         <li class="done"><strong>Seven data models, mixed</strong><span>Row and column tables, documents, key-value, vectors (HNSW), geo, graphs and time series, joined in one SQL statement and one transaction.</span></li>
-        <li class="wip"><strong>Messages, with Dovy-Stream</strong><span>Messages as one more kind of data, kept and served by the database and read with SQL. Add Dovy-Stream when many services or Kafka clients read them, or when they must stay readable while the database is down. This comes with a later version; it is not in 0.5.5.</span></li>
+        <li class="wip"><strong>Messages, with Dovy-Stream</strong><span>Messages as one more kind of data, kept and served by the database and read with SQL. Add Dovy-Stream when many services or Kafka clients read them, or when they must stay readable while the database is down. This comes with a later version; it is not released yet.</span></li>
         <li class="done"><strong>ACID transactions, on one node and across nodes</strong><span>One transaction can read and write tables, documents, key-value, vectors, geo, graphs and time series, and commits or rolls back as a whole. On one node: three isolation levels (serializable, repeatable read, read committed), PostgreSQL's row and table lock modes, <code>skip locked</code>, deadlock detection. On a cluster: every transaction is serializable, even when it spans ranges on many nodes (two-phase commit over Raft-replicated ranges).</span></li>
         <li class="done"><strong>Distributed by default</strong><span>Ranges replicated by Raft, multi-node ACID transactions (serializable), automatic splits and rebalancing as nodes join or are lost. No shard key.</span></li>
         <li class="done"><strong>Reactive</strong><span>Live SQL queries, live documents and aggregates, change feeds and <code>LISTEN</code>/<code>NOTIFY</code>, resumable from a commit token.</span></li>
