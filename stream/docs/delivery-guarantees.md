@@ -7,7 +7,7 @@ What happens to a record when a producer retries, a broker fails or a consumer c
 | At least once | `acks=all`, producer retries, consumer commits after processing | The `kafka` package today |
 | No duplicates from a producer | Idempotent producer: on by default in the `kafka` package | The `kafka` package today |
 | Atomic writes to several partitions | Transactional producer: `transactional.id` and `transaction { }` | The `kafka` package today |
-| Exactly once from input to output | Transactions with the consumer's offsets inside, read with `isolation.level=read_committed` | The `kafka` package and the Dovy-Stream broker today, on one node and in a cluster |
+| Exactly once from input to output | Transactions with the consumer's offsets inside, read with `isolation.level=read_committed` | The `kafka` package and the Dovy-Broker today, on one node and in a cluster |
 
 ## Idempotent producers
 
@@ -61,4 +61,4 @@ These requests are not part of Kafka's protocol. They need the right `ClusterAct
 
 ---
 
-This document is licensed under [CC BY-NC-ND 4.0](../../LICENSE-DOCS), like the rest of Dovy-Stream's documentation.
+This document is licensed under [CC BY-NC-ND 4.0](../../LICENSE-DOCS), like the rest of Dovy-Broker's documentation.

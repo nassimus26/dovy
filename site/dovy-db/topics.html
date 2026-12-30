@@ -120,7 +120,7 @@
 <p class="side-group">Ecosystem products</p>
 <ul>
 <li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
-<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-broker/index.html">Dovy-Broker documentation</a></li>
 <li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
 <li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
 <li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
@@ -160,7 +160,7 @@ commit;</code></pre></div>
 <p>Messages with the same key go to the same partition and keep their order. Two consumers of the same name share the partitions.</p>
 </details>
 <h2 id="serve-many-readers-stream-nodes">Serve many readers: stream nodes</h2>
-<p>A database alone keeps its topics itself, and that is enough for many programs. When many programs read, or when messages must be readable while the database is down, give it <a href="../dovy-stream/overview.html">Dovy-Stream</a> nodes:</p>
+<p>A database alone keeps its topics itself, and that is enough for many programs. When many programs read, or when messages must be readable while the database is down, give it <a href="../dovy-broker/overview.html">Dovy-Broker</a> nodes:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy-db --data shop --stream node1:9092,node2:9092,node3:9092</code></pre></div>
 <p>The nodes are processes of their own. They get each message at the same position as in the database, any Kafka client reads them there, and they go on serving when the database stops.</p>
 <h2 id="when-the-nodes-have-the-message">When the nodes have the message</h2>
@@ -200,7 +200,7 @@ pub fun place(order: Order): Result&lt;Unit&gt; { ... }</code></pre></div>
 </details>
 <h2 id="limits">Limits</h2>
 <ul>
-<li><code>commit</code> needs Dovy-Stream nodes. Kafka's own brokers cannot hold a message back, so with them only <code>later</code> works; the error says so.</li>
+<li><code>commit</code> needs Dovy-Broker nodes. Kafka's own brokers cannot hold a message back, so with them only <code>later</code> works; the error says so.</li>
 <li>With <code>commit</code> and sign-in on the nodes, the user of <code>--stream-user</code> needs the right <code>ClusterAction</code> on their cluster, beside <code>Write</code> on the topics.</li>
 <li>With <code>commit</code>, create the topic in an earlier transaction than the first message.</li>
 <li>A topic can get more partitions, never fewer.</li>

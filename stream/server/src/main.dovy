@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// `dovy-stream --listen HOST:PORT --data DIR`: serve the topics kept in
+// `dovy-broker --listen HOST:PORT --data DIR`: serve the topics kept in
 // DIR to Kafka clients until the process is stopped.
 //
 //   --listen HOST:PORT     where to listen (default 127.0.0.1:9092)
@@ -59,7 +59,7 @@ import dovystream.{StreamServer, StreamOptions, TierStore, streamLabels, saslMec
 import objectstore.{StoreAt}
 
 fun usage(): String = r"""
-usage: dovy-stream --data DIR [--listen HOST:PORT] [options]
+usage: dovy-broker --data DIR [--listen HOST:PORT] [options]
 
 Serve the topics kept in DIR to Kafka clients until the process is stopped.
 
@@ -149,7 +149,7 @@ fun main(args: List<String>): Result<Unit> {
                 return Ok(())
             }
             "--version" -> {
-                print("dovy-stream ${runtime.stats().build.version}")
+                print("dovy-broker ${runtime.stats().build.version}")
                 return Ok(())
             }
             "--listen" -> {
@@ -282,7 +282,7 @@ fun main(args: List<String>): Result<Unit> {
         }
         i += 1
     }
-    let dir = data ?? return Err(UsageError("usage: dovy-stream --data DIR [--listen HOST:PORT]"))
+    let dir = data ?? return Err(UsageError("usage: dovy-broker --data DIR [--listen HOST:PORT]"))
     _ = fs.createDir(dir, parents = true)
     // A broker's records arrive in order and are read back mostly once: a
     // larger memtable and more tables before a merge rewrite them fewer
@@ -319,11 +319,13 @@ fun main(args: List<String>): Result<Unit> {
         let server = StreamServer.start(db, options)?
         let tasks = TaskScope()
         let served = setUp(server, scramUsers, metricsAt, tasks)?
-        print("dovy-stream listening on ${server.bootstrap}${if tls != null { " (TLS)" } else { "" }}, data in $dir")
+        print("dovy-broker listening on ${server.bootstrap}${if tls != null { " (TLS)" } else { "" }}, data in $dir")
         _ = os.awaitShutdown()
         stop(server, db, drainSecs, served, tasks)
         return Ok(())
     }
+    // The other nodes may still be of a release named Dovy-Stream: what they
+    // read of each other keeps that name.
     let on = match cluster.join(ClusterConfig(name = "dovy-stream-$nodeId", host = clusterHost, port = clusterPort, seeds = seeds, labels = streamLabels(nodeId), startAlone = true)) {
         Ok(c) -> c
         Err(e) -> return Err(UsageError("could not join the cluster: ${e.message}"))
@@ -354,7 +356,7 @@ fun main(args: List<String>): Result<Unit> {
     let server = StreamServer.startCluster(db, on, nodeId, peers, dir, options)?
     let tasks = TaskScope()
     let served = setUp(server, scramUsers, metricsAt, tasks)?
-    print("dovy-stream node $nodeId listening on ${server.bootstrap}${if tls != null { " (TLS)" } else { "" }}, data in $dir")
+    print("dovy-broker node $nodeId listening on ${server.bootstrap}${if tls != null { " (TLS)" } else { "" }}, data in $dir")
     while os.shutdownAsked() == null {
         let why = server.failure
         if why != null {
@@ -382,7 +384,7 @@ fun setUp(server: StreamServer, users: List<(String, String)>, metricsAt: (Strin
         let s = server
         let router = Router().get("/metrics", { r ->
             let text = s.metricsFor(r.header("authorization"))
-            if text == null { Response.text("wrong user or password\n", status = 401).withHeader("WWW-Authenticate", "Basic realm=\"dovy-stream\"") } else { Response.text(text) }
+            if text == null { Response.text("wrong user or password\n", status = 401).withHeader("WWW-Authenticate", "Basic realm=\"dovy-broker\"") } else { Response.text(text) }
         })
         let listening = match Server(host = mhost, port = mport).bind() {
             Ok(l) -> l

@@ -5,8 +5,8 @@
     python3 join_chaos.py --bin DIR [--with pg,my,stream,stream2,py] [--db-nodes 1|3]
                           [--seconds N] [--seed N] [--faults kill,freeze,net,step,power,disk]
 
-DIR holds dovy-db, dovy-stream, dovy-join-postgres, dovy-join-mysql and
-dovy-join-stream. `py` is the example of db/join-kit/examples. Clients write
+DIR holds dovy-db, dovy-broker, dovy-join-postgres, dovy-join-mysql and
+dovy-join-broker. `py` is the example of db/join-kit/examples. Clients write
 one row, under the same id, in Dovy-DB and in a random choice of the products,
 and count it in one of five rows that all of them share. Some work breaks a
 rule of its product, some transactions are rolled back.
@@ -296,11 +296,11 @@ if "stream" in products:
     from confluent_kafka.admin import AdminClient, NewTopic
 
     sp = port()
-    procs["stream"] = Proc("stream", [f"{a.bin}/dovy-stream", "--data", home("s", 250), "--listen", f"127.0.0.1:{sp}", "--no-auto-create"])
-    beside("stream-adapter", [f"{a.bin}/dovy-join-stream", "--nodes", f"127.0.0.1:{sp}"], "stream")
+    procs["stream"] = Proc("stream", [f"{a.bin}/dovy-broker", "--data", home("s", 250), "--listen", f"127.0.0.1:{sp}", "--no-auto-create"])
+    beside("stream-adapter", [f"{a.bin}/dovy-join-broker", "--nodes", f"127.0.0.1:{sp}"], "stream")
     # A second adapter before the same topic, for messages of its own.
     if "stream2" in products:
-        beside("stream2-adapter", [f"{a.bin}/dovy-join-stream", "--nodes", f"127.0.0.1:{sp}"], "stream2")
+        beside("stream2-adapter", [f"{a.bin}/dovy-join-broker", "--nodes", f"127.0.0.1:{sp}"], "stream2")
 if "py" in products:
     wh = home("wh", 60) if len(disks) else f"{root}/wh"
     os.mkdir(wh)
@@ -676,7 +676,7 @@ try:
         if any(hot[k] != want[k] for k in range(HOT)):
             failed.append(f"the shared rows of MySQL count {hot}, not {dict(want)}")
     if "stream" in products:
-        messages = when("Dovy-Stream", sent)
+        messages = when("Dovy-Broker", sent)
         there["stream"] = [x for x in messages if x > 0]
         if "stream2" in products:
             there["stream2"] = [-x for x in messages if x < 0]

@@ -3,17 +3,17 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>API reference · Dovy-Stream documentation</title>
+<title>API reference · Dovy-Broker documentation</title>
 <meta name="description" content="The kafka package, which works today. Its source is packages/kafka, with a comment on every public declaration. It binds librdkafka's C API and waits on librdkafka's event queues by parking the fiber, so a fiber that sends or receives never blocks its carrier thread and no Dovy code runs on librd…">
-<link rel="canonical" href="https://dovy.cc/dovy-stream/api-reference.html">
-<link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-stream/api-reference.md">
+<link rel="canonical" href="https://dovy.cc/dovy-broker/api-reference.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-broker/api-reference.md">
 <link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
-<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy-Stream documentation, API reference">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy-Broker documentation, API reference">
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
-<meta property="og:title" content="API reference · Dovy-Stream documentation">
+<meta property="og:title" content="API reference · Dovy-Broker documentation">
 <meta property="og:description" content="The kafka package, which works today. Its source is packages/kafka, with a comment on every public declaration. It binds librdkafka's C API and waits on librdkafka's event queues by parking the fiber, so a fiber that sends or receives never blocks its carrier thread and no Dovy code runs on librd…">
-<meta property="og:url" content="https://dovy.cc/dovy-stream/api-reference.html">
+<meta property="og:url" content="https://dovy.cc/dovy-broker/api-reference.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <meta property="og:image:type" content="image/png">
 <meta property="og:image:width" content="512">
@@ -28,14 +28,14 @@
   "@type": "TechArticle",
   "headline": "API reference",
   "description": "The kafka package, which works today. Its source is packages/kafka, with a comment on every public declaration. It binds librdkafka's C API and waits on librdkafka's event queues by parking the fiber, so a fiber that sends or receives never blocks its carrier thread and no Dovy code runs on librd…",
-  "url": "https://dovy.cc/dovy-stream/api-reference.html",
+  "url": "https://dovy.cc/dovy-broker/api-reference.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
   "license": "https://creativecommons.org/licenses/by-nc-nd/4.0/",
-  "about": {"@type": "SoftwareApplication", "name": "Dovy-Stream", "url": "https://dovy.cc/dovy-stream/index.html"}
+  "about": {"@type": "SoftwareApplication", "name": "Dovy-Broker", "url": "https://dovy.cc/dovy-broker/index.html"}
   }, {
   "@type": "BreadcrumbList",
-  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Dovy-Stream documentation", "item": "https://dovy.cc/dovy-stream/index.html"}, {"@type": "ListItem", "position": 3, "name": "API reference", "item": "https://dovy.cc/dovy-stream/api-reference.html"}]
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Dovy-Broker documentation", "item": "https://dovy.cc/dovy-broker/index.html"}, {"@type": "ListItem", "position": 3, "name": "API reference", "item": "https://dovy.cc/dovy-broker/api-reference.html"}]
   }]
 }
 </script>
@@ -68,10 +68,10 @@
   </nav>
 </header>
 <div class="docs-shell">
-<aside class="side" aria-label="Dovy-Stream documentation">
+<aside class="side" aria-label="Dovy-Broker documentation">
 <nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html">Docs</a><a href="../tutorials/index.html">Tutorials</a><a href="../ecosystem.html" aria-current="page">Products</a></nav>
 <details class="side-menu" open>
-<summary>Dovy-Stream</summary>
+<summary>Dovy-Broker</summary>
 <a class="side-home" href="index.html">Overview</a>
 <p class="side-group">Start here</p>
 <ul>
@@ -108,7 +108,7 @@
 </aside>
 <main class="doc">
 <header class="hero-card">
-<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="../dovy-stream.html">Dovy-Stream</a> / <a href="index.html">Documentation</a></p>
+<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="../dovy-broker.html">Dovy-Broker</a> / <a href="index.html">Documentation</a></p>
 <h1>API reference</h1>
 <p class="hero-lead">The <code>kafka</code> package, which works today. Its source is <a href="https://github.com/nassimus26/dovy/tree/main/packages/kafka">packages/kafka</a>, with a comment on every public declaration. It binds librdkafka's C API and waits on librdkafka's event queues by parking the fiber, so a fiber that sends or receives never blocks its carrier thread and no Dovy code runs on librdkafka's threads. Settings are librdkafka's configuration properties, by name.</p>
 </header>

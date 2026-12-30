@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>The Dovy ecosystem: Dovy-DB, Dovy-Cache, Dovy-Stream, Dovy-AI and Dovy-UI</title>
-<meta name="description" content="Five products written in Dovy that prove the language on real workloads: Dovy-DB, a distributed multi-model database; Dovy-Cache, a Redis-compatible cache; Dovy-Stream, a Kafka-compatible broker; Dovy-AI, a deep-learning stack; and Dovy-UI, one toolkit for every screen. And the packages you add with dovy add.">
+<title>The Dovy ecosystem: Dovy-DB, Dovy-Cache, Dovy-Broker, Dovy-AI and Dovy-UI</title>
+<meta name="description" content="Five products written in Dovy that prove the language on real workloads: Dovy-DB, a distributed multi-model database; Dovy-Cache, a Redis-compatible cache; Dovy-Broker, a Kafka-compatible broker; Dovy-AI, a deep-learning stack; and Dovy-UI, one toolkit for every screen. And the packages you add with dovy add.">
 <meta property="og:title" content="Built in Dovy: the Dovy ecosystem">
 <meta property="og:description" content="A distributed database, a cache, a message broker, a deep-learning stack and a UI toolkit, all written in Dovy.">
 <meta property="og:type" content="website">
@@ -22,7 +22,7 @@
 <script>
   // Each product has a page of its own: an old link to its section goes there.
   (function () {
-    var page = {db: "dovy-db.html", cache: "dovy-cache.html", stream: "dovy-stream.html", ai: "dovy-ai.html", ui: "dovy-ui.html", interop: "interop.html"}[location.hash.slice(1)];
+    var page = {db: "dovy-db.html", cache: "dovy-cache.html", stream: "dovy-broker.html", ai: "dovy-ai.html", ui: "dovy-ui.html", interop: "interop.html"}[location.hash.slice(1)];
     if (page) location.replace(page);
   })();
 </script>
@@ -52,7 +52,7 @@
     <div class="links">
       <a href="dovy-db.html" class="p-db p-name">DB</a>
       <a href="dovy-cache.html" class="p-cache p-name">Cache</a>
-      <a href="dovy-stream.html" class="p-stream p-name">Stream</a>
+      <a href="dovy-broker.html" class="p-stream p-name">Broker</a>
       <a href="dovy-ai.html" class="p-ai p-name">AI</a>
       <a href="dovy-ui.html" class="p-ui p-name">UI</a>
       <a href="docs/index.html">Documentation</a>
@@ -74,7 +74,7 @@
       <p class="poc-chips">
         <a class="poc-chip p-db" href="dovy-db.html">Dovy-DB</a>
         <a class="poc-chip p-cache" href="dovy-cache.html">Dovy-Cache</a>
-        <a class="poc-chip p-stream" href="dovy-stream.html">Dovy-Stream</a>
+        <a class="poc-chip p-stream" href="dovy-broker.html">Dovy-Broker</a>
         <a class="poc-chip p-ai" href="dovy-ai.html">Dovy-AI</a>
         <a class="poc-chip p-ui" href="dovy-ui.html">Dovy-UI</a>
         <a class="poc-chip p-db" href="#packages">All packages</a>
@@ -122,7 +122,7 @@
           <h2><span class="p-grad">Dovy-DB</span></h2>
           <p class="tagline">Every data model, one transaction, any number of nodes.</p>
           <p class="pitch">A transactional database that is relational, document, key-value, vector, geospatial, graph and time series at once, on one node, embedded in your program, or across a self-balancing cluster. Existing PostgreSQL drivers and tools connect to it as they are.</p>
-          <p class="pitch">It works together with <a href="dovy-stream.html">Dovy-Stream</a>, a message broker that Kafka clients connect to unchanged. Each is a product of its own that works alone, and both are built on the same storage engine.</p>
+          <p class="pitch">It works together with <a href="dovy-broker.html">Dovy-Broker</a>, a message broker that Kafka clients connect to unchanged. Each is a product of its own that works alone, and both are built on the same storage engine.</p>
         </div>
         <dl class="facts">
           <div><dt>Status</dt><dd><div class="poc-meter"><span class="track"><i style="width:100%"></i></span>Done</div></dd></div>
@@ -141,7 +141,7 @@
       </div>
       <ul class="caps">
         <li class="done"><strong>Seven data models, mixed</strong><span>Row and column tables, documents, key-value, vectors (HNSW), geo, graphs and time series, joined in one SQL statement and one transaction.</span></li>
-        <li class="wip"><strong>Messages, with Dovy-Stream</strong><span>Messages as one more kind of data, kept and served by the database and read with SQL. Add Dovy-Stream when many services or Kafka clients read them, or when they must stay readable while the database is down. This comes with a later version; it is not in 0.5.5.</span></li>
+        <li class="wip"><strong>Messages, with Dovy-Broker</strong><span>Messages as one more kind of data, kept and served by the database and read with SQL. Add Dovy-Broker when many services or Kafka clients read them, or when they must stay readable while the database is down. This comes with a later version; it is not in 0.5.5.</span></li>
         <li class="done"><strong>ACID transactions, on one node and across nodes</strong><span>One transaction can read and write tables, documents, key-value, vectors, geo, graphs and time series, and commits or rolls back as a whole. On one node: three isolation levels (serializable, repeatable read, read committed), PostgreSQL's row and table lock modes, <code>skip locked</code>, deadlock detection. On a cluster: every transaction is serializable, even when it spans ranges on many nodes (two-phase commit over Raft-replicated ranges).</span></li>
         <li class="done"><strong>Distributed by default</strong><span>Ranges replicated by Raft, multi-node ACID transactions (serializable), automatic splits and rebalancing as nodes join or are lost. No shard key.</span></li>
         <li class="done"><strong>Reactive</strong><span>Live SQL queries, live documents and aggregates, change feeds and <code>LISTEN</code>/<code>NOTIFY</code>, resumable from a commit token.</span></li>
@@ -202,15 +202,15 @@
     </div>
   </section>
 
-  <!-- Dovy-Stream -->
+  <!-- Dovy-Broker -->
   <section class="product p-stream" id="stream">
     <div class="wrap">
       <div class="product-head">
         <div>
           <span class="kicker">5.3 · Message broker</span>
-          <h2><span class="p-grad">Dovy-Stream</span></h2>
+          <h2><span class="p-grad">Dovy-Broker</span></h2>
           <p class="tagline">Kafka's protocol, without the operations burden.</p>
-          <p class="pitch">Dovy-Stream is a message broker that Kafka clients connect to unchanged. It works alone, beside any database, and it works together with <a href="dovy-db.html">Dovy-DB</a>, whose storage engine it shares. Topics are partitioned logs on Dovy-DB's write-ahead log, replicated by Raft, rebalanced automatically when nodes come and go, and tiered to object storage.</p>
+          <p class="pitch">Dovy-Broker is a message broker that Kafka clients connect to unchanged. It works alone, beside any database, and it works together with <a href="dovy-db.html">Dovy-DB</a>, whose storage engine it shares. Topics are partitioned logs on Dovy-DB's write-ahead log, replicated by Raft, rebalanced automatically when nodes come and go, and tiered to object storage.</p>
         </div>
         <dl class="facts">
           <div><dt>Status</dt><dd><div class="poc-meter"><span class="track"><i style="width:100%"></i></span>Done</div></dd></div>
@@ -231,10 +231,10 @@
         <p><strong>librdkafka's and franz-go's own test suites pass against it.</strong> It runs secured as Kafka does (TLS, SASL with SCRAM or PLAIN, ACLs on every request), exports Prometheus metrics and stops in order for rolling upgrades.</p>
       </div>
       <div class="product-links">
-        <a class="btn primary more-page" href="dovy-stream.html">More on Dovy-Stream</a>
-        <a class="btn" href="dovy-stream/index.html">Documentation</a>
-        <a class="btn" href="dovy-stream/overview.html">Overview</a>
-        <a class="btn" href="dovy-stream/getting-started.html">Getting started</a>
+        <a class="btn primary more-page" href="dovy-broker.html">More on Dovy-Broker</a>
+        <a class="btn" href="dovy-broker/index.html">Documentation</a>
+        <a class="btn" href="dovy-broker/overview.html">Overview</a>
+        <a class="btn" href="dovy-broker/getting-started.html">Getting started</a>
       </div>
     </div>
   </section>
@@ -425,7 +425,7 @@
       <p class="section-lead">The products share their foundations, so every improvement to the language, the runtime or the cluster lifts all of them at once.</p>
       <div class="stack" aria-label="How the products are layered">
         <div class="stack-row products">
-          <div class="p-db">Dovy-DB</div><div class="p-cache">Dovy-Cache</div><div class="p-stream">Dovy-Stream</div><div class="p-ai">Dovy-AI</div><div class="p-ui">Dovy-UI</div>
+          <div class="p-db">Dovy-DB</div><div class="p-cache">Dovy-Cache</div><div class="p-stream">Dovy-Broker</div><div class="p-ai">Dovy-AI</div><div class="p-ui">Dovy-UI</div>
         </div>
         <div class="stack-row base">
           <div class="span3">Cluster runtime<small>Membership, Raft consensus, write-ahead log, rebalancing, deterministic simulation</small></div>

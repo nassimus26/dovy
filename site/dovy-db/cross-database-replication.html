@@ -120,7 +120,7 @@
 <p class="side-group">Ecosystem products</p>
 <ul>
 <li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
-<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-broker/index.html">Dovy-Broker documentation</a></li>
 <li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
 <li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
 <li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
@@ -143,7 +143,7 @@
 </details>
 <div class="note"><p><strong>What works today.</strong> <code>create replication</code> copies whole tables, columns, computed columns, filters, joins and groups to another Dovy-DB database or a PostgreSQL server, exactly once through crashes of either side.</p>
 <details class="more"><summary>Read more</summary>
-<p>Publications speak PostgreSQL's logical replication protocol, so <strong>PostgreSQL's own <code>CREATE SUBSCRIPTION</code></strong> and <strong>Debezium</strong> can follow a Dovy-DB publication. A replication can also feed a Dovy-Stream or Kafka topic.</p>
+<p>Publications speak PostgreSQL's logical replication protocol, so <strong>PostgreSQL's own <code>CREATE SUBSCRIPTION</code></strong> and <strong>Debezium</strong> can follow a Dovy-DB publication. A replication can also feed a Dovy-Broker or Kafka topic.</p>
 <p><code>@Replicated</code> and <code>@Published</code> declare both sides on types, checked against each other at compile time. <a href="status.html">Status</a> keeps the full list.</p>
 </details>
 </div>
@@ -164,7 +164,7 @@
 <tr><td>A <strong>source</strong></td><td>The database the replication is created in and reads from: a Dovy-DB database, embedded or served</td></tr>
 <tr><td>A <strong>query</strong></td><td>A <code>select</code> over the source's tables: the whole table (<code>select * from t</code>), a few columns, computed columns, a filter, joins of several tables, or groups with aggregates</td></tr>
 <tr><td>A <strong>key</strong></td><td>The columns of the query's result that name each of its rows (<code>key (id)</code>); every row of the result has a different key</td></tr>
-<tr><td>A <strong>target</strong></td><td>A table in another database: a Dovy-DB database, in this program or reached over PostgreSQL's protocol, or a PostgreSQL database. Other kinds of target (a Dovy-Stream topic, a Dovy-Cache, a program's own code) implement one trait</td></tr>
+<tr><td>A <strong>target</strong></td><td>A table in another database: a Dovy-DB database, in this program or reached over PostgreSQL's protocol, or a PostgreSQL database. Other kinds of target (a Dovy-Broker topic, a Dovy-Cache, a program's own code) implement one trait</td></tr>
 </table></div>
 <p>Whatever the query, the guarantee is the same: after each commit on the target, the target table holds the result the query gave on the source at one of the source's commits, and the commits it shows only move forward.</p>
 <h2 id="kinds-of-copy">Kinds of copy</h2>
@@ -437,7 +437,7 @@ table.include.list=public.customers_v1</code></pre></div>
 <p>How Dovy-DB's model maps onto it: a publication version is a PostgreSQL publication named <code>&lt;name&gt;_v&lt;version&gt;</code>, its key the replica identity; a commit token is the LSN (the token itself, as a 64-bit position, so it only grows); a batch is one <code>Begin</code> ...</p>
 <p><code>Commit</code>, holding the rows the recomputation found, sent as <code>Insert</code> for a new key, <code>Update</code> for a changed row and <code>Delete</code> for a key that left; a slot is a PostgreSQL logical replication slot (<code>pg_create_logical_replication_slot</code>, <code>pg_replication_slots</code> list them).</p>
 <p>A Dovy-DB source sends results, so a subscriber never sees a source table's own rows, only the publication's.</p>
-<p>For one source and many consumers, or consumers that want to replay from the start, the target can be <strong>a Dovy-Stream topic</strong> or any Kafka topic: <code>to 'dovy-stream://broker:9092' into topic customers_v1 as select ...</code> (or <code>kafka://</code>).</p>
+<p>For one source and many consumers, or consumers that want to replay from the start, the target can be <strong>a Dovy-Broker topic</strong> or any Kafka topic: <code>to 'dovy-broker://broker:9092' into topic customers_v1 as select ...</code> (or <code>kafka://</code>).</p>
 <ul>
 <li>Each key of the result is one record: the key's columns as JSON for the key, the row as a JSON object for the value, and a tombstone when a key leaves the result.</li>
 <li>The topic is compacted, so it always holds the whole current result and any Kafka consumer can rebuild a copy from it.</li>
@@ -639,7 +639,7 @@ fun main(): Result&lt;Unit&gt; {
 <ul>
 <li><strong>Not two-way.</strong> A target table is written by its replication only; a write to it from its own service is overwritten when the source changes that key. A service that must change shared data asks the owner's service to change it.</li>
 <li><strong>Not distributed transactions.</strong> The target follows the source a short time behind, consistently; a transaction on the target never waits for the source, and the source never waits for the target.</li>
-<li><strong>Not a message queue.</strong> It keeps a table equal to a query. To react to each event, follow the source's <a href="reactive.html">change feed</a> or publish to Dovy-Stream.</li>
+<li><strong>Not a message queue.</strong> It keeps a table equal to a query. To react to each event, follow the source's <a href="reactive.html">change feed</a> or publish to Dovy-Broker.</li>
 </ul>
 <h2 id="later">Later</h2>
 <ul>

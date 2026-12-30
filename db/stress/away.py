@@ -3,7 +3,7 @@
 """Nodes that go away and come back: frozen, cut off, or very slow.
 
     python3 away.py db DOVY_DB [--faults LIST] [--seed N] [--lost-after S]
-    python3 away.py stream DOVY_STREAM [--faults LIST] [--seed N] [--lost-after S]
+    python3 away.py stream DOVY_BROKER [--faults LIST] [--seed N] [--lost-after S]
 
 Three nodes run as processes while clients write. A fault is `freeze`
 (SIGSTOP), `cut` (its packets to and from the other nodes are dropped, with

@@ -16,7 +16,7 @@
 // lose one whose transaction was kept. A sender that comes back after a
 // crash asks what is still held (`HELD`), and decides then.
 //
-// Kafka has no such requests: these three are Dovy-Stream's own, found
+// Kafka has no such requests: these three are Dovy-Broker's own, found
 // among its API versions by whoever knows them. A batch held for ever stops
 // the readers of its partition, and whoever releases one decides another's
 // transaction: so all three need `ClusterAction` on the cluster, as Kafka

@@ -116,7 +116,7 @@
 <ul>
 <li><a href="../dovy-db/index.html">Dovy-DB documentation</a></li>
 <li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
-<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-broker/index.html">Dovy-Broker documentation</a></li>
 <li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
 <li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
 <li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
@@ -132,7 +132,7 @@
 <p>They are very small: a program built with Dovy runs in an empty image, with nothing else inside.</p>
 <details class="deep"><summary>Read more</summary>
 <p>Dovy and each of its products are published as container images for linux/amd64 and linux/arm64, with every release from 0.3.0. They are on three registries: the GitHub Container Registry, Quay.io and Docker Hub.</p>
-<p><strong>Every build of Dovy and of its products runs on the smallest Linux image</strong>: built on musl, <code>dovy</code>, Dovy-DB, Dovy-Cache, Dovy-Stream and the programs you build with <code>dovy</code> are fully static, so they run on Alpine, or on an empty image (<code>FROM scratch</code>) that holds nothing but the program: no shell, no package manager, nothing to patch but the program itself.</p>
+<p><strong>Every build of Dovy and of its products runs on the smallest Linux image</strong>: built on musl, <code>dovy</code>, Dovy-DB, Dovy-Cache, Dovy-Broker and the programs you build with <code>dovy</code> are fully static, so they run on Alpine, or on an empty image (<code>FROM scratch</code>) that holds nothing but the program: no shell, no package manager, nothing to patch but the program itself.</p>
 <p>The images are OCI images: Docker, Podman, containerd, Kubernetes and every other OCI runtime run them.</p>
 </details>
 <h2 id="the-images">The images</h2>
@@ -142,7 +142,7 @@
 <tr><td><code>dovy:alpine</code></td><td>The same on Alpine, with a static <code>dovy</code> built on musl; the programs it builds are static</td><td><code>alpine</code>, <code>0.5.2-alpine</code></td></tr>
 <tr><td><code>dovy-db</code></td><td><a href="../dovy-db/index.html">Dovy-DB</a>, for PostgreSQL clients, alone or as a cluster</td><td>5432, cluster 7700</td><td><code>latest</code>, each version</td></tr>
 <tr><td><code>dovy-cache</code></td><td><a href="../dovy-cache/index.html">Dovy-Cache</a>, for Redis clients</td><td>6379, metrics 9121</td><td><code>latest</code>, each version</td></tr>
-<tr><td><code>dovy-stream</code></td><td><a href="../dovy-stream/index.html">Dovy-Stream</a>, for Kafka clients</td><td>9092, metrics 9308</td><td><code>latest</code>, each version</td></tr>
+<tr><td><code>dovy-broker</code></td><td><a href="../dovy-broker/index.html">Dovy-Broker</a>, for Kafka clients</td><td>9092, metrics 9308</td><td><code>latest</code>, each version</td></tr>
 </table></div>
 <p>The three servers are static programs on an empty image with only CA certificates (for TLS to other services, such as S3). Each runs as an unprivileged user (65532), keeps its data in the volume <code>/data</code>, and takes its usual options after the image name, which replace the defaults.</p>
 <h2 id="registries">Registries</h2>
@@ -200,15 +200,16 @@ redis-cli -a secret PING</code></pre></div>
 <p>Options follow Redis's names: <code>--maxmemory 512mb --maxmemory-policy allkeys-lru</code>, TLS with <code>--tls-port</code>, <code>--tls-cert-file</code> and <code>--tls-key-file</code>.</p>
 <p>A cluster gives each node <code>--node-id</code>, <code>--cluster HOST:PORT</code>, <code>--seeds</code> and <code>--nodes</code>, with <code>--dir /data</code> to keep its logs across restarts (<a href="../dovy-cache/operations.html">Operations</a>, <a href="../dovy-cache/clusters.html">Clusters</a>).</p>
 </details>
-<h2 id="dovy-stream">Dovy-Stream</h2>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">docker run -d -p 9092:9092 -v stream:/data ghcr.io/nassimus26/dovy-stream</code></pre></div>
+<h2 id="dovy-broker">Dovy-Broker</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">docker run -d -p 9092:9092 -v stream:/data ghcr.io/nassimus26/dovy-broker</code></pre></div>
+<p>Before 0.6 this image was named <code>dovy-stream</code>. That name still gives the same image.</p>
 <p>The default command is <code>--listen 0.0.0.0:9092 --advertise localhost --data /data --metrics 0.0.0.0:9308</code>.</p>
 <details class="more"><summary>Read more</summary>
 <p>Kafka clients connect to the address the broker advertises, so publish the same port on the host (<code>-p 9092:9092</code>), and on any other network set <code>--advertise</code> to the host name clients use.</p>
-<p>SASL (<code>--sasl</code>, <code>--scram-user NAME:FILE</code>), TLS (<code>--tls-cert</code>, <code>--tls-key</code>), tiered storage (<code>--tier-s3 s3://bucket/prefix</code>) and clusters (<code>--node-id</code>, <code>--cluster</code>, <code>--seeds</code>, <code>--nodes</code>) are in <a href="../dovy-stream/operations.html">Operations</a> and <a href="../dovy-stream/clusters.html">Clusters</a>.</p>
+<p>SASL (<code>--sasl</code>, <code>--scram-user NAME:FILE</code>), TLS (<code>--tls-cert</code>, <code>--tls-key</code>), tiered storage (<code>--tier-s3 s3://bucket/prefix</code>) and clusters (<code>--node-id</code>, <code>--cluster</code>, <code>--seeds</code>, <code>--nodes</code>) are in <a href="../dovy-broker/operations.html">Operations</a> and <a href="../dovy-broker/clusters.html">Clusters</a>.</p>
 </details>
 <h2 id="without-containers">Without containers</h2>
-<p>The same static servers are attached to each <a href="https://github.com/nassimus26/dovy/releases/latest">release</a> as <code>dovy-db-linux-x64.tar.gz</code>, <code>dovy-cache-linux-x64.tar.gz</code> and <code>dovy-stream-linux-x64.tar.gz</code> (and <code>-arm64</code>), each with its software bill of materials; they run on any Linux. The static <code>dovy</code> for Alpine and other musl systems is <code>dovy-linux-x64-musl.tar.gz</code> (and <code>-arm64-musl</code>).</p>
+<p>The same static servers are attached to each <a href="https://github.com/nassimus26/dovy/releases/latest">release</a> as <code>dovy-db-linux-x64.tar.gz</code>, <code>dovy-cache-linux-x64.tar.gz</code> and <code>dovy-broker-linux-x64.tar.gz</code> (and <code>-arm64</code>), each with its software bill of materials; they run on any Linux. The static <code>dovy</code> for Alpine and other musl systems is <code>dovy-linux-x64-musl.tar.gz</code> (and <code>-arm64-musl</code>).</p>
 <h2 id="how-they-are-made">How they are made</h2>
 <p>The release workflow builds <code>dovy</code> and the servers on Alpine on an x64 and an Arm runner (<code>tools/packaging/build-musl.sh</code>), checks that each server is static and starts on an empty image, attaches them to the release, then packs them into the images without compiling again (<code>tools/packaging/server.Dockerfile</code>, <code>Dockerfile</code>, <code>Dockerfile.alpine</code>) and pushes them to the three registries.</p>
 <aside class="licence" aria-label="Licence">
@@ -225,7 +226,7 @@ redis-cli -a secret PING</code></pre></div>
 <li><a href="#your-program-on-an-empty-image">Your program on an empty image</a></li>
 <li><a href="#dovy-db">Dovy-DB</a></li>
 <li><a href="#dovy-cache">Dovy-Cache</a></li>
-<li><a href="#dovy-stream">Dovy-Stream</a></li>
+<li><a href="#dovy-broker">Dovy-Broker</a></li>
 <li><a href="#without-containers">Without containers</a></li>
 <li><a href="#how-they-are-made">How they are made</a></li>
 </ul>

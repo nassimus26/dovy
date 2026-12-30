@@ -116,7 +116,7 @@
 <ul>
 <li><a href="../dovy-db/index.html">Dovy-DB documentation</a></li>
 <li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
-<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-broker/index.html">Dovy-Broker documentation</a></li>
 <li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
 <li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
 <li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
@@ -145,7 +145,7 @@
 <details class="deep"><summary>Read more</summary>
 <div class="table"><table>
 <tr><th>Module</th><th>Directory</th><th>What it is</th><th>Built by</th></tr>
-<tr><td><code>stream</code></td><td><code>stream/</code></td><td>Dovy-Stream (<a href="../dovy-stream/index.html">docs</a>), Phase 5: <code>stream/broker</code> (the broker: Kafka's wire protocol over partitions stored in Dovy-DB), <code>stream/server</code> (the <code>dovy-stream</code> command)</td><td><code>dovy</code></td></tr>
+<tr><td><code>stream</code></td><td><code>stream/</code></td><td>Dovy-Broker (<a href="../dovy-broker/index.html">docs</a>), Phase 5: <code>stream/broker</code> (the broker: Kafka's wire protocol over partitions stored in Dovy-DB), <code>stream/server</code> (the <code>dovy-broker</code> command)</td><td><code>dovy</code></td></tr>
 <tr><td><code>ui</code></td><td><code>ui/</code></td><td>Dovy-UI (<a href="../spec/30-user-interfaces.html">chapter 30</a>), Phase 5</td><td><code>dovy</code></td></tr>
 <tr><td><code>ai</code></td><td><code>ai/</code></td><td>Dovy-AI, Phase 5</td><td><code>dovy</code></td></tr>
 <tr><td><code>3d</code></td><td><code>3d/</code></td><td>Dovy-3D (<a href="../dovy-3d/index.html">docs</a>): <code>3d</code> (the <code>dovy3d</code> package: meshes, transforms, PLY, OBJ, glTF and STL, a CPU rasterizer), <code>3d/ui</code> (<code>dovy3dui</code>, the <code>Viewport3D</code> widget), <code>3d/examples/viewer</code> (a model viewer)</td><td><code>dovy</code></td></tr>
@@ -162,7 +162,7 @@
 <div class="table"><table>
 <tr><th>Module</th><th>May depend on</th></tr>
 <tr><td><code>db-drivers</code></td><td><code>core</code></td></tr>
-<tr><td><code>db</code></td><td><code>db-drivers</code>, and of <code>packages</code>: the Kafka client (only <code>db/replicate-stream</code>, so only programs that use it link librdkafka), <code>jobs</code> (<code>db/jobs</code>), <code>join</code> (transactions with other products) and <code>stream-client</code>, which talks to Dovy-Stream's nodes; its tests also use <code>stream</code></td></tr>
+<tr><td><code>db</code></td><td><code>db-drivers</code>, and of <code>packages</code>: the Kafka client (only <code>db/replicate-stream</code>, so only programs that use it link librdkafka), <code>jobs</code> (<code>db/jobs</code>), <code>join</code> (transactions with other products) and <code>stream-client</code>, which talks to Dovy-Broker's nodes; its tests also use <code>stream</code></td></tr>
 <tr><td><code>stream</code></td><td><code>db</code>, whose storage engine keeps the records, and <code>stream-client</code> of <code>packages</code>; its tests also use the Kafka client</td></tr>
 <tr><td><code>ai</code></td><td><code>db</code></td></tr>
 <tr><td><code>cache</code></td><td>The <code>jobs</code> package of <code>packages</code> (only <code>cache/jobs</code>)</td></tr>

@@ -1,11 +1,11 @@
 # Copyright (c) 2026 Nassim MOUALEK
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Fetch sessions (KIP-227) against Dovy-Stream, request by request.
+"""Fetch sessions (KIP-227) against Dovy-Broker, request by request.
 
 Run a broker, then this script:
 
-    dovy-stream --data /tmp/ds --listen 127.0.0.1:19092 &
+    dovy-broker --data /tmp/ds --listen 127.0.0.1:19092 &
     python3 stream/tests/sessions.py 127.0.0.1:19092
 
 It speaks Fetch version 7 on a socket of its own: a full fetch that opens

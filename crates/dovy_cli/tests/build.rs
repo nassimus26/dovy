@@ -1668,7 +1668,7 @@ const MODULE_DEPENDENCIES: &[(&str, &[&str])] = &[
 
 /// The modules a module's tests may use besides those: only as
 /// `[dev-dependencies]`, so that building the module never builds them.
-/// Dovy-Stream is built on Dovy-DB; what the database sends to its nodes
+/// Dovy-Broker is built on Dovy-DB; what the database sends to its nodes
 /// (topics, joined transactions, replication) is tested against them. The
 /// database itself uses only their client, `packages/stream-client`.
 const MODULE_TEST_DEPENDENCIES: &[(&str, &[&str])] = &[("db", &["stream"])];

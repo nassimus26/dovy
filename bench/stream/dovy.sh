@@ -1,10 +1,10 @@
 #!/bin/bash
-# Start dovy-stream for run.sh: `dovy.sh 1 [FLAGS]` one node on
+# Start dovy-broker for run.sh: `dovy.sh 1 [FLAGS]` one node on
 # 127.0.0.1:9101, `dovy.sh 3` three nodes on 9101-9103 (cluster ports
-# 7101-7103), data in /tmp/dbench. `dovy.sh stop` stops them. DOVY_STREAM
+# 7101-7103), data in /tmp/dbench. `dovy.sh stop` stops them. DOVY_BROKER
 # names the binary (`dovy build -o` in stream/server).
 set -e
-B=${DOVY_STREAM:-/tmp/dovy-stream}
+B=${DOVY_BROKER:-${DOVY_STREAM:-/tmp/dovy-broker}}
 if [ "$1" = stop ]; then
   # SIGTERM: each node hands its leadership to the others and stops in
   # order (up to --drain-timeout); wait for that, then make sure.

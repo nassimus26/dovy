@@ -4,7 +4,7 @@
 // The client that hands records over to stream nodes at offsets the
 // sender already gave them: Dovy-DB's topics are handed over with it
 // (db/handover). It speaks Kafka's protocol, so the nodes may be
-// Dovy-Stream's or a Kafka cluster's.
+// Dovy-Broker's or a Kafka cluster's.
 //
 // A record goes at its own offset or nowhere. The sender keeps one
 // producer id for a topic, and a batch's sequence is the offset of its
