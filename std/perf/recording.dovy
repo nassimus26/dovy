@@ -625,7 +625,7 @@ pub fun quoted(text: String): String {
 // field finds functions.
 pub fun flameGraph(r: Recording, title: String): String {
     let safe = title.replace("&", "&amp;").replace("<", "&lt;")
-    return PAGE.replace("@TITLE@", safe).replace("@STYLE@", FLAME_STYLE).replace("@SCRIPT@", FLAME_SCRIPT).replace("@TREE@", flameTree(r))
+    return PAGE.replace("@TITLE@", safe).replace("@STYLE@", __FLAME_STYLE).replace("@SCRIPT@", __FLAME_SCRIPT).replace("@TREE@", flameTree(r))
 }
 
 // The tree of the flame graph as JSON: `n` a function, `v` its count, `c`
@@ -647,7 +647,7 @@ pub fun flameTree(r: Recording): String {
 
 // The boxes of a flame graph, for a page that has `--bg`, `--ink` and
 // `--dim`.
-pub const FLAME_STYLE: String = r"""
+pub const __FLAME_STYLE: String = r"""
 .info{color:var(--dim);height:1.5em;margin:6px 0;overflow:hidden}
 .flame{position:relative;overflow:hidden}
 .flame div{position:absolute;height:18px;box-sizing:border-box;border:1px solid var(--bg);border-radius:3px;padding:0 4px;font:11px/16px ui-monospace,monospace;color:#1c1c1a;white-space:nowrap;overflow:hidden;cursor:pointer}
@@ -658,7 +658,7 @@ pub const FLAME_STYLE: String = r"""
 // on; `show(tree)` gives it a tree, `find(text)` dims the rest, `whole()`
 // goes back to the root. The frame that was opened stays open when a new
 // tree has it.
-pub const FLAME_SCRIPT: String = r"""
+pub const __FLAME_SCRIPT: String = r"""
 function flame(g,info,unit){
  let tree={n:'all',v:0,c:[]},open=[],word='';
  const amount=v=>unit=='bytes'?bytes(v):unit=='ns'?(v/1e6).toLocaleString(undefined,{maximumFractionDigits:1})+' ms':v.toLocaleString()+' samples';

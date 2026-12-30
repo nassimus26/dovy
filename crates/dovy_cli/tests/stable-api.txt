@@ -3704,37 +3704,6 @@ perf/Costs.liveBytes	pub get liveBytes : Int
 perf/Costs.since	pub fun since ( earlier : Costs ) : Costs
 perf/Event	pub value Event ( pub what : String , pub count : Int , pub amount : Int , pub frames : List < Frame > )
 perf/Event.site	pub get site : String
-perf/FLAME_SCRIPT	pub const FLAME_SCRIPT : String = r"""
-function flame(g,info,unit){
- let tree={n:'all',v:0,c:[]},open=[],word='';
- const amount=v=>unit=='bytes'?bytes(v):unit=='ns'?(v/1e6).toLocaleString(undefined,{maximumFractionDigits:1})+' ms':v.toLocaleString()+' samples';
- function bytes(v){for(const u of ['B','KiB','MiB','GiB']){if(v<1024)return v.toFixed(u=='B'?0:1)+' '+u;v/=1024}return v.toFixed(1)+' TiB'}
- function shade(s){let h=0;for(const c of s)h=(h*31+c.charCodeAt(0))>>>0;return `hsl(${20+h%30} 85% ${66+h%12}%)`}
- function say(n){info.textContent=`${n.n}: ${amount(n.v)}, ${(100*n.v/Math.max(tree.v,1)).toFixed(1)}%`}
- function draw(){
-  g.textContent='';const w=g.clientWidth;let deep=0;
-  const path=[tree];for(const name of open){const next=path[path.length-1].c.find(c=>c.n==name);if(!next)break;path.push(next)}
-  function box(n,x,width,y,way){
-   deep=Math.max(deep,y);
-   const d=document.createElement('div');d.textContent=width>30?n.n:'';d.title=`${n.n} (${amount(n.v)})`;
-   d.style.cssText=`left:${x}px;width:${width}px;top:${y*18}px;background:${shade(n.n)}`;
-   if(word&&!n.n.toLowerCase().includes(word))d.className='off';
-   d.onmouseenter=()=>say(n);d.onclick=()=>{open=way;draw()};g.append(d);
-  }
-  path.slice(0,-1).forEach((n,i)=>box(n,0,w,i,open.slice(0,i)));
-  (function lay(n,x,width,y,way){if(width<1)return;box(n,x,width,y,way);let at=x;for(const c of n.c){const cw=width*c.v/Math.max(n.v,1);lay(c,at,cw,y+1,[...way,c.n]);at+=cw}})(path[path.length-1],0,w,path.length-1,open.slice(0,path.length-1));
-  g.style.height=(deep+1)*18+'px';
- }
- addEventListener('resize',draw);
- return{show(t,u){if(u)unit=u;tree=t;draw();say(t)},find(t){word=t.toLowerCase();draw()},whole(){open=[];draw()}};
-}
-"""
-perf/FLAME_STYLE	pub const FLAME_STYLE : String = r"""
-.info{color:var(--dim);height:1.5em;margin:6px 0;overflow:hidden}
-.flame{position:relative;overflow:hidden}
-.flame div{position:absolute;height:18px;box-sizing:border-box;border:1px solid var(--bg);border-radius:3px;padding:0 4px;font:11px/16px ui-monospace,monospace;color:#1c1c1a;white-space:nowrap;overflow:hidden;cursor:pointer}
-.flame div:hover{outline:2px solid var(--ink);z-index:1}.flame div.off{opacity:.3}
-"""
 perf/Flight	pub value Flight ( pub ran : Int , pub dropped : Int , pub span : Int , pub cpu : Recording , pub waits : List < Event > , pub cycles : List < Event > , pub memory : List < Event > , pub figures : List < List < Int > > )
 perf/Frame	pub value Frame ( pub name : String , pub place : String )
 perf/Heap	pub value Heap ( pub pause : Int , pub blocks : Int , pub bytes : Int , pub whole : Bool , pub held : List < Event > )

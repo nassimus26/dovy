@@ -4,7 +4,7 @@
 // `dovy monitor PID --web`: the live console as a page of this machine.
 
 import http.{Server, Router, Response, Request}
-import perf.recording.{FLAME_SCRIPT, FLAME_STYLE, flameTree, heapStacks, parseHeap, quoted}
+import perf.recording.{__FLAME_SCRIPT, __FLAME_STYLE, flameTree, heapStacks, parseHeap, quoted}
 import time.{Instant}
 
 const ROWS: Int = 40
@@ -15,7 +15,7 @@ pub fun web(console: Console, port: Int): Result<Unit, any Error> {
             WEB.replace(
                 "@NAME@",
                 titled(console.target),
-            ).replace("@STYLE@", FLAME_STYLE).replace("@FLAME@", FLAME_SCRIPT),
+            ).replace("@STYLE@", __FLAME_STYLE).replace("@FLAME@", __FLAME_SCRIPT),
         ) }
         .get("/stats") { r -> reply(r) { console.ask("stats") } }
         .get("/stacks") { r -> reply(r) { console.ask("stacks") } }

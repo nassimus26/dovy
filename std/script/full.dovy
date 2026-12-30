@@ -1113,7 +1113,7 @@ internal fun failureOf(kind: FailureKind, printed: String, parts: List<SourcePar
                 if colon != null {
                     let line = place.__slice(colon.byte + 1, place.byteCount).toInt() ?? 0
                     // The worker keeps the script in a folder of its own.
-                    let kept = place.__slice(0, colon.byte)
+                    let kept = place.__slice(0, colon.byte).replace("\\", "/")
                     let own = if name != "" and kept.endsWith("/$name") { name } else { kept }
                     let (file, at) = if kept.startsWith("<std>") { (kept, line) } else { placeOf(parts, own, line) }
                     trace.add(TraceLine(words[0], file, at))
