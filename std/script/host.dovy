@@ -15,6 +15,7 @@
 
 import fs
 import script.component.{ComponentEngine}
+import sync.Atomic
 
 // A function the host gives scripts. `params` are written as in Dovy
 // (`"id: String"`); arguments are checked against them on every call.
@@ -32,6 +33,10 @@ internal fun shortName(name: String): String {
     return name.__slice(dot.byte + 1, name.byteCount)
 }
 
+lazy let stamps: Atomic<Int> = Atomic(0)
+
+internal fun nextStamp(): Int = stamps.update { it + 1 }
+
 // What the host lets scripts call, by the name they import it with.
 pub value ScriptApi(
     pub name: String,
@@ -41,6 +46,9 @@ pub value ScriptApi(
     internal older: Map<Int, ScriptApi> = [:],
     // What its functions and types are for, by name; "" for the API.
     internal docs: Map<String, String> = [:],
+    // Another number for each API that is made: two with the same one have
+    // the same functions and types, so a script kept for one serves both.
+    internal stamp: Int = 0,
 ) {
     // Also serves `old`, an earlier version of this API: a script whose
     // first lines name that version (`// script: crm 1`) is checked against
@@ -60,7 +68,7 @@ pub value ScriptApi(
         }
         let none: Map<Int, ScriptApi> = [:]
         all[old.version] = old.copy(older = none)
-        return self.copy(older = all)
+        return self.copy(older = all, stamp = nextStamp())
     }
 
     // The versions scripts may be written for, the current one last.
@@ -87,7 +95,7 @@ pub value ScriptApi(
             types.add(parseTypeText(typeText))
         }
         fns[name] = HostFunction(name, params, result, types, call)
-        return self.copy(functions = fns)
+        return self.copy(functions = fns, stamp = nextStamp())
     }
 
     // Says what a function or a type is for, or the API itself (`""`): the
@@ -111,7 +119,7 @@ pub value ScriptApi(
     pub fun record(name: String, fields: List<String>): ScriptApi {
         var ts = types
         ts[name] = TypeDecl(name, false, fields, [])
-        return self.copy(types = ts)
+        return self.copy(types = ts, stamp = nextStamp())
     }
 
     // Declares an enum: cases without values (`"Won"`, used as `Stage.Won`)
@@ -119,7 +127,7 @@ pub value ScriptApi(
     pub fun enumType(name: String, cases: List<String>): ScriptApi {
         var ts = types
         ts[name] = TypeDecl(name, true, [], cases.map { caseDeclOf(it) })
-        return self.copy(types = ts)
+        return self.copy(types = ts, stamp = nextStamp())
     }
 
     // A host value as the script value of `type` (written as in Dovy),
@@ -133,7 +141,7 @@ pub value ScriptApi(
     pub fun handle(name: String): ScriptApi {
         var ts = types
         ts[name] = TypeDecl(name, false, ["$HANDLE_FIELD: Int"], [], handle = true)
-        return self.copy(types = ts)
+        return self.copy(types = ts, stamp = nextStamp())
     }
 
     // Adds a function to the handles of the type `type`, called as
@@ -405,7 +413,9 @@ pub value ScriptHost(
     pub limits: Limits = Limits(),
     // The folder file grants are relative to; "" for the working directory.
     pub root: String = "",
-    // Whether scripts are kept once checked.
+    // Whether scripts are kept once checked. A copy of this host keeps
+    // them in the same place, each for the API, the grants and the limits
+    // that it was loaded with.
     pub cache: Bool = true,
     // Which interpreter runs the scripts (31.10).
     pub engine: Engine = Engine.Auto,
@@ -564,12 +574,12 @@ pub value ScriptHost(
         if not inProcess and not inputs.isEmpty {
             return Err(onlyHere(name, "a script with inputs"))
         }
-        let key = sourceKey(source, inputs, cfg) + "\u{0}" + "${engine} $inProcess"
+        let key = sourceKey(name, source, inputs, cfg) + "\u{0}" + "${engine} $inProcess"
         let hash = sourceHash(source)
         if cache {
             let kept = store.get(key)
             if kept != null {
-                return Ok(kept.copy(name = name))
+                return Ok(kept)
             }
         }
         if engine is Full or not inProcess {
@@ -823,16 +833,16 @@ internal fun servedText(a: ScriptApi): String {
     return "versions $head and ${a.version}"
 }
 
-// The key a checked script is kept under: everything its check depends on,
-// the source included, so two sources never share a key.
-fun sourceKey(source: String, inputs: List<String>, cfg: HostConfig): String {
+// The key a checked script is kept under: everything its check and its
+// traces depend on, the source included, so two sources never share a key.
+fun sourceKey(name: String, source: String, inputs: List<String>, cfg: HostConfig): String {
     let sb = StringBuilder()
     sb.append(INTERPRETER_VERSION)
-    sb.append("\u{0}")
+    sb.append("\u{0}$name\u{0}")
     sb.append(inputs.join(","))
     sb.append("\u{0}")
     for (n, a) in cfg.apis {
-        sb.append("$n:${a.version}:${a.functions.keys.join(",")};")
+        sb.append("$n:${a.version}:${a.stamp};")
     }
     sb.append(cfg.allow.packages.join(","))
     sb.append(if cfg.allow.clock { "c" } else { "n" })
@@ -840,16 +850,16 @@ fun sourceKey(source: String, inputs: List<String>, cfg: HostConfig): String {
         sb.append("|${g.path}:${g.write}")
     }
     sb.append("|${cfg.allow.connect.join(",")}")
-    sb.append("|${cfg.root}\u{0}")
+    sb.append("|${cfg.root}|${cfg.limits}\u{0}")
     sb.append(source)
     return sb.build()
 }
 
-// FNV-1a over the source, in hex: the version a trace or a log names.
 @Cold
 fun onlyHere(name: String, what: String): ScriptError =
     ScriptError(name, [Diagnostic(name, 0, "$what runs in the program's own process, which `inProcess = false` forbids")])
 
+// FNV-1a over the source, in hex: the version a trace or a log names.
 pub fun sourceHash(source: String): String {
     var h = -3750763034362895579
     for b in source.bytes() {
@@ -873,7 +883,9 @@ pub value ReloadChange(pub loaded: List<String>, pub rejected: List<ScriptError>
 // A folder of scripts, checked again when a file changes (31.6). A file
 // whose new version fails its check keeps its old version, so a typo in a
 // rule never takes the rule away. It may be shared by every fiber: the
-// files are read and checked outside its lock.
+// files are read and checked outside its lock. A copy holds the same loaded
+// scripts, with the host that loaded them: another host watches the folder
+// itself (`host.watch`).
 pub value ScriptFolder(pub host: ScriptHost, pub dir: String, pub inputs: List<String> = [], internal state: FolderState = FolderState()) {
     // Looks at every `.dovy` file of the folder and its subfolders, and
     // loads what is new or changed since the last look.

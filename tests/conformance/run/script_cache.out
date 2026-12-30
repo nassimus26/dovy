@@ -16,5 +16,9 @@ for the worker: 0
 for the worker: 0
 8
 for the worker: 1
+-- a file made from another script is not read
+16
+8
+16
 -- past its limit, the folder keeps the newest
 entries: 1, for the worker: 0

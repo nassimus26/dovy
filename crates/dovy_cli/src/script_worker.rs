@@ -415,7 +415,7 @@ fn built_nonce(source: &str) -> String {
     format!("{:07x}{:016x}", part(0) & 0x0fff_ffff, part(1))
 }
 
-const CACHE_MAGIC: &[u8] = b"dovy-script-cache 1\n";
+const CACHE_MAGIC: &[u8] = b"dovy-script-cache 2\n";
 
 /// Whether the host's process runs the script: a request that says `keep`
 /// only loads it here, for a call that process cannot run.
@@ -425,7 +425,8 @@ fn for_host(req: &Value) -> bool {
 
 /// `compile`, reading the checked program from the cache folder when the
 /// same script, API and grants were checked by this build before, and
-/// writing it there when not. A script with errors is never kept.
+/// writing it there when not. A script with errors is never kept. The file
+/// holds what it was made from: two scripts can have the same hash.
 fn cached_compile(
     req: &Value,
     dir: &Path,
@@ -437,16 +438,10 @@ fn cached_compile(
         return compile(req, dir, id);
     };
     let text = |k: &str| req[k].to_string();
-    let key = fnv(&[
-        build.as_bytes(),
-        text("name").as_bytes(),
-        text("source").as_bytes(),
-        text("api").as_bytes(),
-        text("apis").as_bytes(),
-        text("allow").as_bytes(),
-    ]);
+    let asked = [build.to_string(), text("name"), text("source"), text("api"), text("apis"), text("allow")].join("\n");
+    let key = fnv(&[asked.as_bytes()]);
     let file = cache.join(format!("{key:016x}.mir"));
-    if let Some(hit) = std::fs::read(&file).ok().and_then(|b| read_entry(&b)) {
+    if let Some(hit) = std::fs::read(&file).ok().and_then(|b| read_entry(&b, &asked)) {
         return Ok(hit);
     }
     let (c, functions) = compile(req, dir, id)?;
@@ -455,7 +450,7 @@ fn cached_compile(
     if for_host(req) {
         return Ok((c, functions));
     }
-    let bytes = write_entry(&c, &functions);
+    let bytes = write_entry(&c, &functions, &asked);
     let tmp = cache.join(format!("{key:016x}.{}.tmp", std::process::id()));
     if std::fs::write(&tmp, &bytes).is_ok() && std::fs::rename(&tmp, &file).is_err() {
         let _ = std::fs::remove_file(&tmp);
@@ -463,26 +458,36 @@ fn cached_compile(
     Ok((c, functions))
 }
 
-fn write_entry(c: &Compiled, functions: &Value) -> Vec<u8> {
+fn write_entry(c: &Compiled, functions: &Value, asked: &str) -> Vec<u8> {
     let mut out = CACHE_MAGIC.to_vec();
     let lines = c.lines.to_string();
     let functions = functions.to_string();
     let program = c.program.to_bytes();
-    for part in [&c.marker[..], c.path.as_bytes(), c.name.as_bytes(), lines.as_bytes(), functions.as_bytes(), &program]
-    {
+    for part in [
+        &c.marker[..],
+        c.path.as_bytes(),
+        c.name.as_bytes(),
+        lines.as_bytes(),
+        functions.as_bytes(),
+        &program,
+        asked.as_bytes(),
+    ] {
         out.extend_from_slice(&(part.len() as u64).to_le_bytes());
         out.extend_from_slice(part);
     }
     out
 }
 
-fn read_entry(bytes: &[u8]) -> Option<(Compiled, Value)> {
+fn read_entry(bytes: &[u8], asked: &str) -> Option<(Compiled, Value)> {
     let mut rest = bytes.strip_prefix(CACHE_MAGIC)?;
     let mut parts: Vec<&[u8]> = Vec::new();
-    for _ in 0..6 {
+    for _ in 0..7 {
         let n = u64::from_le_bytes(rest.get(..8)?.try_into().ok()?) as usize;
         parts.push(rest.get(8..8 + n)?);
         rest = &rest[8 + n..];
+    }
+    if parts[6] != asked.as_bytes() {
+        return None;
     }
     let s = |b: &[u8]| String::from_utf8(b.to_vec()).ok();
     let c = Compiled {

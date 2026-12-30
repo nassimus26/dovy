@@ -3895,7 +3895,7 @@ script/FailureKind.Failure	Failure
 script/FailureKind.Limit	Limit ( kind : LimitKind )
 script/FetchRequest	pub value FetchRequest ( pub method : String , pub url : String , pub headers : Map < String , String > = [ : ] , pub body : String = " " )
 script/FetchResponse	pub value FetchResponse ( pub status : Int , pub headers : Map < String , String > = [ : ] , pub body : String = " " )
-script/Fetcher	pub value Fetcher ( internal fetch : shared ( FetchRequest ) -> Result < FetchResponse , String > )
+script/Fetcher	pub value Fetcher ( internal fetch : shared ( FetchRequest ) -> Result < FetchResponse , String > , internal stamp : Int = nextStamp ( ) )
 script/FileGrant	pub value FileGrant ( pub path : String , pub write : Bool = false )
 script/FolderState	pub shared class FolderState ( )
 script/FolderState.all	pub fun all ( ) : List < Script >
@@ -3945,7 +3945,7 @@ script/Script.functions	pub get functions : List < String >
 script/Script.has	pub fun has ( name : String ) : Bool
 script/Script.run	pub fun run ( inputs : List < ScriptValue > = [ ] , run : RunState = RunState ( ) ) : Result < ScriptValue , ScriptFailure >
 script/Script.runsInProcess	pub fun runsInProcess ( name : String ) : Bool
-script/ScriptApi	pub value ScriptApi ( pub name : String , pub version : Int = 1 , internal functions : Map < String , HostFunction > = [ : ] , internal types : Map < String , TypeDecl > = [ : ] , internal older : Map < Int , ScriptApi > = [ : ] , internal docs : Map < String , String > = [ : ] )
+script/ScriptApi	pub value ScriptApi ( pub name : String , pub version : Int = 1 , internal functions : Map < String , HostFunction > = [ : ] , internal types : Map < String , TypeDecl > = [ : ] , internal older : Map < Int , ScriptApi > = [ : ] , internal docs : Map < String , String > = [ : ] , internal stamp : Int = 0 )
 script/ScriptApi.declarations	@ Cold pub fun declarations ( ) : String
 script/ScriptApi.documented	pub fun documented ( name : String , text : String ) : ScriptApi
 script/ScriptApi.encode	pub fun encode < T > ( x : T , type : String ) : ScriptValue

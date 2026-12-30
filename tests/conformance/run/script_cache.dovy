@@ -80,6 +80,21 @@ fun main() {
     print(d.call("both", [ScriptValue.int(8)]).ok()?.show() ?? "failed")
     print("for the worker: ${forWorker(dir)}")
 
+    print("-- a file made from another script is not read")
+    let doubles = tasks.replace("half(n)", "half(n * 2)")
+    let g = second.compile("tasks.dovy", doubles).ok() ?? fail("loads")
+    print(g.call("both", [ScriptValue.int(8)]).ok()?.show() ?? "failed")
+    let files = (fs.list(dir).ok() ?? []).filter { it.endsWith(".mir") }
+    let texts = files.map { fs.readBytes(fs.join(dir, it)).ok() ?? fail("read") }
+    for i in 0..<files.count {
+        _ = fs.writeBytes(fs.join(dir, files[i]), texts[files.count - 1 - i]).ok() ?? fail("written")
+    }
+    let third = ScriptHost(api = api, engine = Engine.Full, diskCache = dir)
+    for text in [tasks, doubles] {
+        let s = third.compile("tasks.dovy", text).ok() ?? fail("loads")
+        print(s.call("both", [ScriptValue.int(8)]).ok()?.show() ?? "failed")
+    }
+
     print("-- past its limit, the folder keeps the newest")
     let small = ScriptHost(api = api, engine = Engine.Full, diskCache = dir, diskCacheLimit = 1000)
     _ = small.compile("last.dovy", "fun last(): Int = 1\n").ok() ?? fail("loads")

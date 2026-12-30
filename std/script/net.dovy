@@ -29,7 +29,11 @@ pub value FetchResponse(
 )
 
 // The host's function that makes the requests of scripts.
-pub value Fetcher(internal fetch: shared (FetchRequest) -> Result<FetchResponse, String>)
+pub value Fetcher(
+    internal fetch: shared (FetchRequest) -> Result<FetchResponse, String>,
+    // Another number for each, as an API's.
+    internal stamp: Int = nextStamp(),
+)
 
 // The name scripts import the network with.
 pub const NET_API: String = "http"
@@ -117,7 +121,7 @@ internal fun netApi(connect: List<String>, fetcher: Fetcher?, memory: Int): Scri
             FetchRequest(method, argument<String>(call, 1)?, headers, argument<String>(call, 3)?),
         )
     }
-    return api
+    return api.copy(stamp = f.stamp)
 }
 
 // One request of a script: refused (the script stops) when its host is

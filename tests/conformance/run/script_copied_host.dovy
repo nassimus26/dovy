@@ -1,0 +1,62 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A copy of a host (chapter 31.5) keeps checked scripts with the first one,
+// but a script is given back only for what it was loaded with: the copy's
+// scripts call the copy's functions, under the copy's limits and types.
+
+import script.{ScriptHost, ScriptApi, ScriptValue, Engine, Limits, Allow, Fetcher, FetchRequest, FetchResponse}
+
+fun shop(owner: String): ScriptApi =
+    ScriptApi("shop").function("owner", [], result = "String") { _ -> Ok(ScriptValue.text(owner)) }
+
+fun answers(text: String): Fetcher = Fetcher { r: FetchRequest -> Ok(FetchResponse(200, body = text)) }
+
+fun main() {
+    let source = """
+        import shop
+
+        fun owner(): String = shop.owner()
+
+        fun endless(): Int {
+            var n = 0
+            while true {
+                n = 1 - n
+            }
+            return n
+        }
+        """
+    for engine in [Engine.Compact, Engine.Full] {
+        print("-- $engine")
+        let anna = ScriptHost(api = shop("anna"), engine = engine, limits = Limits(time = 200ms))
+        let bob = anna.copy(api = shop("bob"), limits = Limits(time = 100ms))
+        for host in [anna, bob, anna, bob] {
+            let s = host.compile("shop.dovy", source).ok() ?? fail("loads")
+            print(s.call("owner", []))
+            match s.call("endless", []) {
+                Ok(_)  -> print("ended?!")
+                Err(e) -> print(e.text)
+            }
+        }
+        // Each was checked once.
+        print(anna.stats())
+        // A trace names the script it is of, whatever its text.
+        for name in ["one.dovy", "two.dovy"] {
+            let s = anna.compile(name, "fun broken(): Int = [1][5]\n").ok() ?? fail("loads")
+            match s.call("broken", []) {
+                Ok(_)  -> print("ended?!")
+                Err(e) -> print(e.trace.map { it.script })
+            }
+        }
+        anna.close()
+    }
+
+    print("-- what fetches")
+    let ask = "import http\n\nfun page(): String = match http.get(\"http://a.example/\") {\n    Ok(r)  -> r.body\n    Err(e) -> e\n}\n"
+    let one = ScriptHost(allow = Allow(connect = ["a.example"]), fetcher = answers("one"), engine = Engine.Compact)
+    let two = one.copy(fetcher = answers("two"))
+    for host in [one, two, one] {
+        print((host.compile("page.dovy", ask).ok() ?? fail("loads")).call("page", []))
+    }
+    print(one.stats())
+}
