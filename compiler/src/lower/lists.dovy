@@ -1100,6 +1100,23 @@ extend FnLower {
         return if isNone(rowVal) then null else op(rowVal, MTy.Ptr)
     }
 
+    // Whether `a` and `b` are the sides of a comparison of texts such as
+    // `names[i] == name`, whose elements are read where they are: neither
+    // side runs code that could let go of one, nor does the comparison.
+    internal fun textsInPlace(a: Int, b: Int): Bool {
+        if ty(a).kind != TypeKind.Str {
+            return false
+        }
+        let first = glances(a)
+        let second = glances(b)
+        return (first or second) and (first or quietSide(a)) and (second or quietSide(b))
+    }
+
+    fun quietSide(e: Int): Bool = body.exprs[e].kind == E_LIT or body.exprs[e].kind == E_LOCAL
+
+    // `e`, read where it is when it is such an element.
+    internal fun lentSide(e: Int): Val = if glances(e) then glance(e) else expr(e)
+
     // The element `e` that `glances`, checked and lent, for a use before any
     // code runs that could let go of it.
     internal fun glance(e: Int): Val {

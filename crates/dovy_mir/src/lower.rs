@@ -2823,6 +2823,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 let vt = self.ty(*value);
                 let v = match self.peek(*value) {
                     Some(v) => v,
+                    None if self.glances(*value) => self.glance(*value).expect("elements take space"),
                     None => self.expr(*value),
                 };
                 if vt == Ty::Null {
@@ -2847,7 +2848,10 @@ impl<'l, 'a> FnLower<'l, 'a> {
             ExprKind::Builtin(b, args) => self.builtin(e, *b, args),
             ExprKind::Unary(op, a) => self.unary(e, *op, *a),
             ExprKind::Binary(op, a, b) => {
-                let vals = self.eval_list(&[*a, *b]);
+                let vals = match self.texts_in_place(*op, *a, *b) {
+                    Some(lent) => lent,
+                    None => self.eval_list(&[*a, *b]),
+                };
                 let operand_ty = self.ty(*a);
                 let site = self.site_of(e, e);
                 self.grow = self.growing == Some(e);

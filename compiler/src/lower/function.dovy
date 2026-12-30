@@ -1484,7 +1484,8 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
             return unary(e, x)
         }
         if k == E_BINARY {
-            let vals = evalArgs([x.a, x.b], 0, false)
+            let texts = (x.c == B_EQ or x.c == B_NE) and self.textsInPlace(x.a, x.b)
+            let vals = if texts then [self.lentSide(x.a), self.lentSide(x.b)] else evalArgs([x.a, x.b], 0, false)
             let s = siteOf(e, e)
             grow = growing == e
             let r = binary(s, x.c, ty(x.a), vals[0], vals[1])
@@ -1630,7 +1631,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         }
         if k == E_IS_NULL {
             let vt = ty(x.a)
-            let v = self.peek(x.a) ?? expr(x.a)
+            let v = self.peek(x.a) ?? self.lentSide(x.a)
             if vt.kind == TypeKind.Null {
                 return Val.Op(intOp(if x.flag then 0 else 1, MTy.I8))
             }

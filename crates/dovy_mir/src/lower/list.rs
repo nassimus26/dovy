@@ -451,6 +451,21 @@ impl FnLower<'_, '_> {
         Some(self.op(row, MTy::Ptr))
     }
 
+    /// The sides of a comparison of texts such as `names[i] == name`, the
+    /// elements read where they are: neither side runs code that could let
+    /// go of one, nor does the comparison.
+    pub(super) fn texts_in_place(&mut self, op: hir::BinOp, a: ExprId, b: ExprId) -> Option<Vec<Val>> {
+        if !matches!(op, hir::BinOp::Eq | hir::BinOp::Ne) || self.ty(a) != Ty::Str {
+            return None;
+        }
+        let sides = [a, b].map(|e| (e, self.glances(e)));
+        let quiet = |e: ExprId| matches!(self.body.expr(e).kind, hir::ExprKind::Lit(_) | hir::ExprKind::Local(_));
+        if !sides.iter().any(|s| s.1) || !sides.iter().all(|s| s.1 || quiet(s.0)) {
+            return None;
+        }
+        sides.into_iter().map(|(e, peeked)| if peeked { self.glance(e) } else { Some(self.expr(e)) }).collect()
+    }
+
     /// The element `e` of [`Self::glances`], checked and lent, for a use
     /// before any code runs that could let go of it.
     pub(super) fn glance(&mut self, e: ExprId) -> Option<Val> {
