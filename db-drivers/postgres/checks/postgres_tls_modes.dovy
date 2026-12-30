@@ -55,5 +55,18 @@ fun main(): Result<Unit> {
             print("  '$mode': $refused; the server was told who connects: ${await server}")
         }
     }
+    // Bytes sent along with the server's yes came in the clear, from anybody:
+    // they are not read as the first of the encrypted ones.
+    let early = async {
+        let stream = listener.accept().ok() ?? return false
+        let _ = stream.read(8)
+        let _ = stream.write("Sin the clear".bytes())
+        let wentOn = (stream.read(64).ok()?.count ?? 0) > 0
+        stream.close()
+        wentOn
+    }
+    let config = Config.url("postgres://ana:s3cret@127.0.0.1:$port/shop?sslmode=require")?
+    let said = postgres.Connection.open(config).err()?.message ?? "connected"
+    print("data before TLS: $said; the server was told who connects: ${await early}")
     return Ok(())
 }

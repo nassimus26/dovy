@@ -1075,6 +1075,8 @@ pub struct Worker {
     /// When a fiber was last about to answer a client here
     /// ([`let_ready_go_first`]).
     answered: u64,
+    /// How often it looked at the sockets itself ([`look_at_parts`]).
+    looks: u32,
     /// `SMALL` bytes for a read of the running fiber ([`scratch`]), or null.
     scratch: *mut u8,
     /// The time as last read for it, by the fiber that queued one here or
@@ -1659,6 +1661,7 @@ unsafe fn new_worker(w: *mut Worker) {
             due: AtomicU64::new(u64::MAX),
             slice_start: 0,
             answered: 0,
+            looks: 0,
             scratch: null_mut(),
             time: AtomicU64::new(0),
             preempt: false,
@@ -7568,10 +7571,20 @@ const FD_PARTS: usize = 64;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 static FD_PART: [AtomicI64; FD_PARTS] = [const { AtomicI64::new(-1) }; FD_PARTS];
 
+/// Among how many the sockets are shared out: as many as there are carriers
+/// when the first comes, and always so many from then on.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+static FD_PARTS_MADE: AtomicUsize = AtomicUsize::new(0);
+
 /// How many of another carrier's sockets one with nothing to do takes at
 /// once: that carrier may be back for the rest in a moment.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 const FD_PART_TAKEN: usize = 8;
+
+/// Once in so many looks a carrier begins with the others' sockets: one of
+/// them may be busy for long, while this one always finds something.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+const FD_LOOKS: u32 = 32;
 
 /// Watch `fd` in the part it falls to; false if the system refuses. `LOCK`
 /// held.
@@ -7579,7 +7592,12 @@ const FD_PART_TAKEN: usize = 8;
 fn add_to_part(fd: usize) -> bool {
     use crate::net::poll;
     // SAFETY: `LOCK` is held.
-    let (top, parts) = unsafe { (POLLER, COUNT.min(FD_PARTS)) };
+    let (top, parts) = unsafe {
+        if FD_PARTS_MADE.load(Ordering::Relaxed) == 0 {
+            FD_PARTS_MADE.store(COUNT.clamp(1, FD_PARTS), Ordering::Release);
+        }
+        (POLLER, FD_PARTS_MADE.load(Ordering::Relaxed))
+    };
     if parts < 2 {
         return poll::add(top, fd);
     }
@@ -7603,11 +7621,14 @@ fn add_to_part(fd: usize) -> bool {
 fn look_at_parts(w: *mut Worker, others: bool) -> bool {
     use crate::net::poll;
     let mut events = [(0usize, false, false); 64];
-    // SAFETY: `COUNT`, `WORKERS` and `POLLER` stay once sockets are watched.
-    let (parts, own, top) = unsafe {
+    // SAFETY: this thread's worker; `WORKERS` and `POLLER` stay once sockets
+    // are watched.
+    let (own, top, begins) = unsafe {
+        (*w).looks = (*w).looks.wrapping_add(1);
         let at = (w as usize).wrapping_sub(WORKERS as usize) / core::mem::size_of::<Worker>();
-        (COUNT.min(FD_PARTS), at, POLLER)
+        (at, POLLER, (*w).looks % FD_LOOKS == 0)
     };
+    let parts = FD_PARTS_MADE.load(Ordering::Acquire);
     if parts < 2 {
         let n = poll::wait_now(top, &mut events);
         if n > 0 {
@@ -7615,15 +7636,20 @@ fn look_at_parts(w: *mut Worker, others: bool) -> bool {
         }
         return n > 0;
     }
+    // A carrier beyond the parts, one that stands in for another, has none.
+    let has_own = own < parts;
+    let first = if has_own { own } else { 0 };
     for i in 0..parts {
-        let (at, most) = if own < parts { ((own + i) % parts, if i == 0 { 64 } else { FD_PART_TAKEN }) } else { (i, FD_PART_TAKEN) };
-        if i > 0 && !others {
+        let at = (first + i + usize::from(begins)) % parts;
+        let is_own = has_own && at == own;
+        if !is_own && !others && !begins {
             return false;
         }
         let handle = FD_PART[at].load(Ordering::Acquire);
         if handle < 0 {
             continue;
         }
+        let most = if is_own { events.len() } else { FD_PART_TAKEN };
         let n = poll::wait_now(handle, &mut events[..most]);
         if n > 0 {
             deliver_to(&events[..n], w);

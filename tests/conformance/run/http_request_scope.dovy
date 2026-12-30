@@ -1,0 +1,73 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Components of scope `Request` (chapter 24.4) on one connection that
+// sends several requests: each request has its own, which ends before the
+// next begins, after a handler that failed too; one that fails as it ends
+// is reported, and neither the answer nor the connection suffers.
+
+import http.{Server, HttpError}
+import net.TcpStream
+import web
+
+shared class Counter() {
+    var n = 0
+
+    pub fun next(): Int {
+        n = n + 1
+        return n
+    }
+}
+
+@Provides
+fun counter(): Counter = Counter()
+
+@Component(scope = Request)
+class Visit(counter: Counter) {
+    pub let id: Int = counter.next()
+    pub var endsBadly = false
+
+    @Destroy
+    pub fun end() {
+        print("visit $id ends")
+        if endsBadly {
+            fail("visit $id could not end")
+        }
+    }
+}
+
+@Controller("/v")
+shared class Visits(visit: Provider<Visit>) {
+    @Get("/plain")
+    fun plain(): String = "visit ${visit.get().id}, still ${visit.get().id}"
+
+    @Get("/none")
+    fun none(): String = "no visit"
+
+    @Get("/fails")
+    fun fails(): String {
+        fail("in visit ${visit.get().id}")
+    }
+
+    @Get("/bad")
+    fun bad(): String {
+        visit.get().endsBadly = true
+        return "never sent"
+    }
+}
+
+fun main(): Result<Unit, HttpError> {
+    let server = Server(host = "127.0.0.1", port = 0, workers = 2).bind()?
+    let port = server.port
+    let serving = async { server.serve(wire<Visits>(), connections = 1) }
+    let conn = TcpStream.connect("127.0.0.1", port).ok() ?? fail("no connection")
+    for path in ["plain", "none", "fails", "plain", "bad", "none", "plain"] {
+        _ = conn.write("GET /v/$path HTTP/1.1\r\nHost: x\r\n\r\n".bytes())
+        let answer = (conn.read().ok() ?? Bytes.empty()).decodeUtf8() ?? ""
+        let lines = answer.split("\r\n")
+        print("$path: ${lines[0].drop(9)}, ${lines[lines.count - 1]}")
+    }
+    conn.close()
+    (await serving)?
+    return Ok(())
+}

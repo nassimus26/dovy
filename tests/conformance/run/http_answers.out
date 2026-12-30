@@ -1,0 +1,31 @@
+GET /first/fixed: 200 OK; Content-Length: 15; 'parameter fixed'
+GET /first/7: 200 OK; Content-Length: 11; 'parameter 7'
+GET /second/fixed: 200 OK; Content-Length: 5; 'fixed'
+GET /second/7: 200 OK; Content-Length: 11; 'parameter 7'
+GET /second//fixed/: 200 OK; Content-Length: 5; 'fixed'
+GET /twice: 200 OK; Content-Length: 9; 'the first'
+GET /both: 200 OK; Content-Length: 11; 'both, outer'
+GET /inner: 200 OK; Content-Length: 5; 'inner'
+GET /tail/x: 200 OK; Content-Length: 6; 'tail x'
+GET /none: 404 Not Found; Content-Length: 9; 'not found'
+GET /only: 405 Method Not Allowed; Allow: POST, Content-Length: 18; 'method not allowed'
+GET /json: 200 OK; Content-Length: 7; '{"a":1}'
+HEAD /second/fixed: 200 OK; Content-Length: 5; ''
+POST /second/fixed: 200 OK; Content-Length: 6; 'posted'
+DELETE /second/fixed: 405 Method Not Allowed; Allow: GET, GET, POST, Content-Length: 18; 'method not allowed'
+HEAD /second/7: 200 OK; Content-Length: 11; ''
+POST /second/7: 405 Method Not Allowed; Allow: GET, Content-Length: 18; 'method not allowed'
+DELETE /second/7: 405 Method Not Allowed; Allow: GET, Content-Length: 18; 'method not allowed'
+HEAD /only: 405 Method Not Allowed; Allow: POST, Content-Length: 18; ''
+POST /only: 200 OK; Content-Length: 9; 'only post'
+DELETE /only: 405 Method Not Allowed; Allow: POST, Content-Length: 18; 'method not allowed'
+HEAD /none: 404 Not Found; Content-Length: 9; ''
+POST /none: 404 Not Found; Content-Length: 9; 'not found'
+DELETE /none: 404 Not Found; Content-Length: 9; 'not found'
+[200, 500, 200, 404, 200, 200]
+true
+GET /twice: 200 OK; Content-Length: 9; 'the first'
+4 parts
+[true, true, true]
+true
+GET /twice: 200 OK; Content-Length: 9; 'the first'
