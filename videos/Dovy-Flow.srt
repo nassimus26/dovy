@@ -1,0 +1,199 @@
+1
+00:00:00,496 --> 00:00:03,415
+Every night, a program adds up the sales of the day.
+
+2
+00:00:03,415 --> 00:00:06,483
+It downloads them, adds them up, and sends a report.
+
+3
+00:00:06,781 --> 00:00:08,694
+One night, the machine dies in the middle.
+
+4
+00:00:08,942 --> 00:00:13,348
+Which steps were done? Which ones must run again? In the morning, nobody knows.
+
+5
+00:00:14,980 --> 00:00:18,874
+So teams install a workflow platform. A scheduler, an executor,
+
+6
+00:00:18,874 --> 00:00:22,669
+workers, and a web server, all running beside your program.
+
+7
+00:00:22,966 --> 00:00:26,026
+It works. But now, you must keep the platform running too.
+
+8
+00:00:27,778 --> 00:00:29,049
+Meet Dovy-Flow.
+
+9
+00:00:29,396 --> 00:00:33,392
+Your work becomes a graph of steps, and each step waits for the ones before it.
+
+10
+00:00:33,689 --> 00:00:37,299
+There is no server to install. It runs inside your own program,
+
+11
+00:00:37,299 --> 00:00:39,797
+and keeps its state in your own database.
+
+12
+00:00:41,436 --> 00:00:42,983
+You write the steps in Dovy.
+
+13
+00:00:42,983 --> 00:00:46,835
+Each one gets the results of the steps before it, with their types.
+
+14
+00:00:47,133 --> 00:00:51,647
+Misspell a step, and it does not compile. And a flow can never wait for itself.
+
+15
+00:00:53,274 --> 00:00:56,522
+It runs at three in the morning, or when something happens:
+
+16
+00:00:56,522 --> 00:01:00,028
+a new file, a new row, a message, or the end of another flow.
+
+17
+00:01:00,325 --> 00:01:03,913
+Each event starts one run, and only one, even after a crash.
+
+18
+00:01:05,543 --> 00:01:08,788
+One step can run for every item of a list. Every shop,
+
+19
+00:01:08,788 --> 00:01:12,122
+or every file, on all your machines at the same time.
+
+20
+00:01:12,420 --> 00:01:15,342
+And if an old server can only take three calls at once,
+
+21
+00:01:15,342 --> 00:01:17,883
+you say so, and all your machines respect it.
+
+22
+00:01:19,531 --> 00:01:23,453
+A step fails? It is tried again, after a delay that grows each time.
+
+23
+00:01:23,453 --> 00:01:25,622
+The other steps keep their results.
+
+24
+00:01:27,269 --> 00:01:30,688
+A machine dies in the middle of a step. Thirty seconds later,
+
+25
+00:01:30,688 --> 00:01:33,527
+another one takes the step, and the run goes on.
+
+26
+00:01:33,824 --> 00:01:36,420
+And when the step writes to that same database,
+
+27
+00:01:36,420 --> 00:01:40,268
+its work and its end can be saved together. One payment, never two.
+
+28
+00:01:41,918 --> 00:01:46,859
+Some steps need a person. The flow asks its question, and waits for a yes or a no.
+
+29
+00:01:47,157 --> 00:01:50,211
+It can wait for days, and no worker is held meanwhile.
+
+30
+00:01:51,838 --> 00:01:54,953
+Already have a script? A step can be a Python program,
+
+31
+00:01:54,953 --> 00:01:58,563
+or any other program. The last line it prints is its result.
+
+32
+00:02:00,106 --> 00:02:01,979
+You follow everything in your browser:
+
+33
+00:02:01,979 --> 00:02:04,790
+what is running, what is waiting, and what has failed.
+
+34
+00:02:05,087 --> 00:02:08,894
+Open a run, and every step shows its time, its result, or its error.
+
+35
+00:02:09,191 --> 00:02:12,102
+And you decide who may look, and who may press the buttons.
+
+36
+00:02:13,829 --> 00:02:17,180
+A whole week was missed? Run the past dates, several at once.
+
+37
+00:02:17,477 --> 00:02:20,239
+You corrected a mistake? Start again from that step.
+
+38
+00:02:20,239 --> 00:02:22,193
+Everything done before it is kept.
+
+39
+00:02:23,816 --> 00:02:27,707
+Two hundred tiny steps, side by side, take less than half a second.
+
+40
+00:02:27,707 --> 00:02:32,154
+Airflow needs more than thirty, because it starts a process for each step.
+
+41
+00:02:32,451 --> 00:02:35,150
+When your steps run for minutes, the difference is small.
+
+42
+00:02:36,878 --> 00:02:40,175
+And we do our best to break it. Workers killed, networks cut,
+
+43
+00:02:40,175 --> 00:02:42,970
+and clocks that are wrong, over hundreds of runs.
+
+44
+00:02:43,268 --> 00:02:45,917
+Nothing was lost, and nothing was saved twice.
+
+45
+00:02:47,560 --> 00:02:52,407
+Dovy-Flow is one block of a whole ecosystem, all built on the Dovy language.
+
+46
+00:02:52,704 --> 00:02:57,388
+Dovy-DB keeps every kind of data, and Dovy-Cache answers Redis clients.
+
+47
+00:02:57,686 --> 00:03:01,809
+Dovy-Broker carries the messages, and Dovy-Streaming calculates on them.
+
+48
+00:03:02,106 --> 00:03:06,068
+Dovy-AI trains the models, and Dovy-UI draws the screens.
+
+49
+00:03:07,798 --> 00:03:10,818
+Dovy-Flow. Work that finishes, whatever crashes.
+
+50
+00:03:11,066 --> 00:03:14,762
+It is in development now. Follow it, at dovy.cc.
