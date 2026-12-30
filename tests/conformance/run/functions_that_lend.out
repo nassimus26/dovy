@@ -1,0 +1,21 @@
+18
+n2 true n0 n3 6
+close n0
+n0 new
+close new
+close n1
+close n2
+taken n3
+ab
+c
+p0p2p1
+p1 2
+close p0
+close p2
+refused: the handle is stale: its element was removed
+end
+close p1
+close c
+close b
+close a
+close n3

@@ -405,13 +405,13 @@ impl FnLower<'_, '_> {
         self.quiet_index(idx) && (self.row(r) || self.row_holder(r))
     }
 
-    /// Whether `e` is such an element, of a type that is counted, which
-    /// [`Self::glance`] can lend.
+    /// Whether `e` is such an element, of a type that is counted, or a call
+    /// of a function that lends one, which [`Self::glance`] can lend.
     pub(super) fn glances(&mut self, e: ExprId) -> bool {
-        self.quiet_get(e) && self.l.managed(self.ty(e))
+        (self.quiet_get(e) && self.l.managed(self.ty(e))) || self.quiet_lent(e)
     }
 
-    fn row_holder(&self, e: ExprId) -> bool {
+    pub(super) fn row_holder(&self, e: ExprId) -> bool {
         match self.body.expr(e).kind {
             hir::ExprKind::Local(_) => true,
             hir::ExprKind::Field { base, .. } => self.row_holder(base),
@@ -469,7 +469,7 @@ impl FnLower<'_, '_> {
     /// The element `e` of [`Self::glances`], checked and lent, for a use
     /// before any code runs that could let go of it.
     pub(super) fn glance(&mut self, e: ExprId) -> Option<Val> {
-        let (r, idx) = self.list_get(e)?;
+        let Some((r, idx)) = self.list_get(e) else { return Some(self.lent_call(e)) };
         let elem = self.l.list_elem(self.ty(r))?;
         let list = if self.row(r) {
             self.lend_row(r)?

@@ -1063,11 +1063,11 @@ extend FnLower {
         return r >= 0 and quietIndex(body.exprs[e].items[0]) and (row(r) or rowHolder(r))
     }
 
-    // Whether `e` is such an element, of a type that is counted, which
-    // `glance` can lend.
-    internal fun glances(e: Int): Bool = quietGet(e) and l.managed(ty(e))
+    // Whether `e` is such an element, of a type that is counted, or a call
+    // of a function that lends one, which `glance` can lend.
+    internal fun glances(e: Int): Bool = (quietGet(e) and l.managed(ty(e))) or self.quietLent(e)
 
-    fun rowHolder(e: Int): Bool {
+    internal fun rowHolder(e: Int): Bool {
         let x = body.exprs[e]
         if x.kind == E_LOCAL {
             return true
@@ -1122,7 +1122,7 @@ extend FnLower {
     internal fun glance(e: Int): Val {
         let r = listGet(e)
         if r < 0 {
-            return Val.None
+            return self.lentCall(e)
         }
         let elem = l.listElem(ty(r)) ?? return Val.None
         var list: Operand? = null

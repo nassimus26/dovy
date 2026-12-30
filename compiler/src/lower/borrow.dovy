@@ -535,7 +535,7 @@ extend FnLower {
             let t = localTys[i]
             // A `var` of another type could be changed in place.
             if out[i] {
-                out[i] = not def.boxed and not def.isInout and not cells[i] and not isParam(i) and l.managed(t) and (not def.mutable or instance(t))
+                out[i] = not def.boxed and not def.isInout and not cells[i] and not isParam(i) and l.managed(t) and (not def.mutable or l.instance(t))
             }
             i += 1
         }
@@ -551,7 +551,7 @@ extend FnLower {
                 if out[i] {
                     deciding = i
                     let element = given[i].count == 1 and not body.locals[i].mutable and borrowsElement(given[i][0], out)
-                    let nullable = instance(localTys[i])
+                    let nullable = l.instance(localTys[i])
                     let lent = element or given[i].all { lends(it, nullable, out) }
                     if not lent {
                         out[i] = false
@@ -790,15 +790,6 @@ extend FnLower {
 
     internal fun borrows(local: Int): Bool = local < borrowed.count and borrowed[local]
 
-    // Whether `t` is a class, or one that may be null: one pointer.
-    fun instance(t: Type): Bool {
-        if l.isClass(t) {
-            return true
-        }
-        let inner = l.tys.inner(t) ?? return false
-        return l.isClass(inner) and l.niche(t)
-    }
-
     // Whether `e` gives a reference that lives until the function returns,
     // when the locals of `ok` hold such ones; `nullable` when it may be null.
     fun lends(e: Int, nullable: Bool, ok: List<Bool>): Bool {
@@ -814,10 +805,22 @@ extend FnLower {
             return ty(x.b).kind == TypeKind.Never and l.niche(t) and l.tys.inner(t) == ty(e) and lends(x.a, nullable, ok)
         }
         if x.kind == E_IF and x.c >= 0 {
-            return instance(ty(e)) and lends(x.b, nullable, ok) and lends(x.c, nullable, ok)
+            return l.instance(ty(e)) and lends(x.b, nullable, ok) and lends(x.c, nullable, ok)
         }
         if x.kind == E_BLOCK and x.a >= 0 {
             return x.stmts.isEmpty and lends(x.a, nullable, ok)
+        }
+        if x.kind == E_CALL {
+            let kept = self.lentParts(e)
+            if kept.from.isEmpty {
+                return keptPath(e, ok)
+            }
+            for p in kept.from {
+                if not keptPath(p, ok) {
+                    return false
+                }
+            }
+            return kept.through.all { keepsField(it.0, it.1) }
         }
         return keptPath(e, ok)
     }
@@ -836,21 +839,27 @@ extend FnLower {
         return keptPath(r, ok)
     }
 
-    // Whether `e` reads a local that holds such a reference, or fields
-    // that keep theirs from one.
+    // Whether `e` reads a local that holds such a reference, fields that
+    // keep theirs from one, or elements of a list found so.
     fun keptPath(e: Int, ok: List<Bool>): Bool {
         let x = body.exprs[e]
         if x.kind == E_LOCAL {
             return lasts(x.a, ok)
         }
         if x.kind == E_NON_NULL or x.kind == E_UPCAST {
-            return instance(ty(x.a)) and keptPath(x.a, ok)
+            return l.instance(ty(x.a)) and keptPath(x.a, ok)
         }
         if x.kind == E_FIELD {
             let t = ty(x.a)
-            return l.isClass(t) and keptPath(x.a, ok) and keepsField(l.adtOf(t), x.b)
+            let adt = l.adtOf(t)
+            if adt < 0 {
+                return false
+            }
+            // A field of a value is a part of what holds the value.
+            let part = l.hir.adts[adt].kind == AdtKind.Value
+            return (part or l.isClass(t)) and keptPath(x.a, ok) and (part or keepsField(adt, x.b))
         }
-        return false
+        return x.kind == E_CALL and borrowsElement(e, ok)
     }
 
     // Whether field `index` of the class `adt` holds the same reference
@@ -979,7 +988,10 @@ extend FnLower {
         if x.kind == E_BLOCK and x.a >= 0 and x.stmts.isEmpty {
             return borrowValue(x.a)
         }
-        return expr(e)
+        if self.glances(e) {
+            return self.glance(e)
+        }
+        return if x.kind == E_CALL and not self.lentParts(e).from.isEmpty then self.lentCall(e) else expr(e)
     }
 
     // Whether `v` is a string literal or a list of numbers written in the

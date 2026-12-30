@@ -78,7 +78,7 @@ impl<'a> FnLower<'_, 'a> {
 
     /// The receiver and the arguments of `e` when it calls `name`, a member
     /// of the prelude.
-    fn map_call(&self, e: ExprId, name: &str) -> Option<(ExprId, &'a [(usize, ExprId)])> {
+    pub(super) fn map_call(&self, e: ExprId, name: &str) -> Option<(ExprId, &'a [(usize, ExprId)])> {
         let body: &'a hir::Body = self.body;
         let ExprKind::Call { func, receiver: Some(r), args, defaults, .. } = &body.expr(e).kind else { return None };
         let def = self.l.hir.func(*func);
@@ -87,7 +87,7 @@ impl<'a> FnLower<'_, 'a> {
 
     /// Whether `a` and `b` are one variable, one path of fields from it, or
     /// one literal.
-    fn same_path(&self, a: ExprId, b: ExprId) -> bool {
+    pub(super) fn same_path(&self, a: ExprId, b: ExprId) -> bool {
         match (&self.body.expr(a).kind, &self.body.expr(b).kind) {
             (ExprKind::Lit(hir::Lit::Int(x)), ExprKind::Lit(hir::Lit::Int(y))) => x == y,
             (ExprKind::Lit(hir::Lit::Str(x)), ExprKind::Lit(hir::Lit::Str(y))) => x == y,
@@ -101,7 +101,7 @@ impl<'a> FnLower<'_, 'a> {
 
     /// The variable that the path `e` starts at, when every object on the
     /// way is of a class no other fiber can reach.
-    fn path_root(&mut self, e: ExprId) -> Option<hir::LocalId> {
+    pub(super) fn path_root(&mut self, e: ExprId) -> Option<hir::LocalId> {
         match self.body.expr(e).kind {
             ExprKind::Local(l) => (!self.body.local(l).boxed && !self.cells[l.0 as usize]).then_some(l),
             ExprKind::Field { base, index } => {
@@ -175,12 +175,16 @@ impl<'a> FnLower<'_, 'a> {
     }
 
     /// Whether the call `e` on a value of type `ty` adds to it and runs no
-    /// code of the program.
-    fn adds(&self, e: ExprId, ty: Ty) -> bool {
-        let keyed = || self.l.tys.adt_of(ty).is_some_and(|(_, targs)| Self::plain_type(targs[0]));
-        self.map_call(e, "List.add").is_some()
-            || self.map_call(e, "List.addAll").is_some()
-            || (keyed() && (self.map_call(e, "Set.add").is_some() || self.map_call(e, "Map.set").is_some()))
+    /// code of the program, not even for a value that a map had before.
+    pub(super) fn adds(&mut self, e: ExprId, ty: Ty) -> bool {
+        if self.map_call(e, "List.add").is_some() || self.map_call(e, "List.addAll").is_some() {
+            return true;
+        }
+        let Some((_, targs)) = self.l.tys.adt_of(ty) else { return false };
+        let (key, value) = (targs.first().copied(), targs.get(1).copied());
+        key.is_some_and(Self::plain_type)
+            && (self.map_call(e, "Set.add").is_some()
+                || (self.map_call(e, "Map.set").is_some() && value.is_some_and(|v| self.l.ends_quietly(v, 0))))
     }
 
     /// Whether evaluating `e` runs no code of the program, reads neither

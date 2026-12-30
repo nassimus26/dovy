@@ -19,6 +19,7 @@ mod borrow;
 mod close;
 mod closure;
 mod counter;
+mod element;
 mod eq;
 mod foreign;
 mod fuse;
@@ -26,6 +27,7 @@ mod half;
 mod idiom;
 mod inplace;
 mod lazy;
+mod lending;
 mod list;
 mod marks;
 mod range;
@@ -101,6 +103,7 @@ pub fn lower_for(
         nullables: HashMap::new(),
         funcs: HashMap::new(),
         boxed_funcs: HashMap::new(),
+        lending: HashMap::new(),
         self_returning: HashMap::new(),
         unchecked: None,
         queue: VecDeque::new(),
@@ -350,6 +353,10 @@ struct Shim {
     /// by its name ([`Lower::given`]). It owns the reference of each such
     /// argument, so the caller's last use moves the object into it.
     given: bool,
+    /// Not a table entry: a function that lends its result, as called
+    /// where the object is only looked at ([`Lower::lends`]). It counts no
+    /// reference for it.
+    lent: bool,
 }
 
 /// See [`FnLower::kept_subject`].
@@ -434,6 +441,8 @@ struct Lower<'a> {
     boxed_funcs: HashMap<(hir::FuncId, Vec<Ty>, Shim), FuncId>,
     /// What [`Lower::returns_self`] found, by method.
     self_returning: HashMap<hir::FuncId, bool>,
+    /// What [`Lower::lends`] found, by function instance.
+    lending: HashMap<(hir::FuncId, Vec<Ty>), Option<lending::Kept<hir::LocalId>>>,
     /// `List.getUnchecked` and `List.__setUnchecked`, once a proved index
     /// has asked for them.
     unchecked: Option<[hir::FuncId; 2]>,
@@ -554,7 +563,10 @@ impl<'a> Lower<'a> {
     /// `self` (see [`Shim::quiet`]).
     fn quiet_id(&mut self, f: hir::FuncId, targs: Vec<Ty>) -> FuncId {
         let (f, targs) = self.expanded(f, targs);
-        let shim = Shim { quiet: true, ..Shim::default() };
+        self.shim_id(f, targs, Shim { quiet: true, ..Shim::default() })
+    }
+
+    fn shim_id(&mut self, f: hir::FuncId, targs: Vec<Ty>, shim: Shim) -> FuncId {
         let key = (f, targs, shim);
         if let Some(id) = self.boxed_funcs.get(&key) {
             return *id;
@@ -566,13 +578,7 @@ impl<'a> Lower<'a> {
 
     /// The version of `f` that owns what it is given (see [`Shim::given`]).
     fn given_id(&mut self, f: hir::FuncId, targs: Vec<Ty>) -> FuncId {
-        let key = (f, targs, Shim { given: true, ..Shim::default() });
-        if let Some(id) = self.boxed_funcs.get(&key) {
-            return *id;
-        }
-        let id = self.new_func(Work::Boxed(key.0, key.1.clone(), key.2));
-        self.boxed_funcs.insert(key, id);
-        id
+        self.shim_id(f, targs, Shim { given: true, ..Shim::default() })
     }
 
     /// Which parameters of `f` take the reference of their argument
@@ -1784,6 +1790,9 @@ struct FnLower<'l, 'a> {
     /// failed: no chain is fused, and these expressions, computed before
     /// the loop, are not computed again (see `fuse`).
     stage_by_stage: Vec<(ExprId, Val)>,
+    /// The variable that stands for an element of a list, changed where it
+    /// is: its local has the element's address ([`element`]).
+    viewed: Option<hir::LocalId>,
     /// The range of the elements of the function's local lists of `Int`,
     /// computed when first asked for (`range`).
     elem_ranges: Option<HashMap<hir::LocalId, (i64, i64)>>,
@@ -1818,6 +1827,10 @@ struct FnLower<'l, 'a> {
     /// This function is the version of a method returning `self` that
     /// is called where the result is dropped (see [`Shim::quiet`]).
     quiet: bool,
+    /// This is the version that lends its result (see [`Shim::lent`]).
+    lent_result: bool,
+    /// The call evaluated next is to lend its result.
+    asks_lent: bool,
     /// The receiver of the call that the statement being lowered is: its
     /// result is dropped.
     dropped: Option<ExprId>,
@@ -1912,6 +1925,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             match (shim.recv, shim.ret.is_some()) {
                 (false, false) if shim.quiet => format!("{symbol}$quiet"),
                 (false, false) if shim.given => format!("{symbol}$given"),
+                (false, false) if shim.lent => format!("{symbol}$lent"),
                 (false, false) => symbol,
                 (true, false) => format!("{symbol}$boxed"),
                 (false, true) => format!("{symbol}$dyn"),
@@ -1987,6 +2001,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             uses: HashMap::new(),
             forced_unwind: None,
             stage_by_stage: Vec::new(),
+            viewed: None,
             elem_ranges: None,
             list_counts: HashMap::new(),
             texts: HashSet::new(),
@@ -1999,6 +2014,8 @@ impl<'l, 'a> FnLower<'l, 'a> {
             wrap: false,
             counters: HashSet::new(),
             quiet: false,
+            lent_result: false,
+            asks_lent: false,
             dropped: None,
             growing: None,
             read_only: None,
@@ -2020,6 +2037,8 @@ impl<'l, 'a> FnLower<'l, 'a> {
             if shim.quiet {
                 // Null comes back: no reference for the caller to give up.
                 f.quiet = true;
+            } else if shim.lent {
+                f.lent_result = true;
             } else {
                 f.func.ret_refs = f.l.refs_of(rt);
                 f.note_refs(r, rt);
@@ -2134,7 +2153,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             }
             f.counters = f.bounded_counters();
             f.close_once();
-            let v = f.expr(root);
+            let v = if f.lent_result { f.borrow_value(root) } else { f.expr(root) };
             // The implicit return stops at the end of the body.
             f.loc = f.l.end_loc(f.body.expr(root).span);
             f.store_ret(v);
@@ -2243,7 +2262,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
     /// `self` in a `mut fun` on a value, or an `inout` parameter.
     pub(crate) fn by_ref(&self, l: hir::LocalId) -> bool {
         let def = self.body.local(l);
-        def.inout || (def.is_self && self.self_by_ref)
+        def.inout || (def.is_self && self.self_by_ref) || self.viewed == Some(l)
     }
 
     /// Where the variable `l` lives: its local, or the cell or caller's
@@ -2886,6 +2905,11 @@ impl<'l, 'a> FnLower<'l, 'a> {
                         self.move_update(&update);
                         self.close_temps();
                         n
+                    } else if let Some(change) = self.element_change(left, *tail) {
+                        self.open_temps();
+                        self.change_element(&change);
+                        self.close_temps();
+                        3
                     } else {
                         self.stmt(s);
                         1
@@ -2944,7 +2968,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
                     }
                 } else if let Some(v) = value {
                     let ty = self.ty(*v);
-                    let v = self.expr(*v);
+                    let v = if self.lent_result { self.borrow_value(*v) } else { self.expr(*v) };
                     if self.task_vars(0).is_empty() {
                         self.store_ret(v);
                     } else {
@@ -3398,6 +3422,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
         {
             self.framed = Some(*text);
         }
+        let lent = std::mem::take(&mut self.asks_lent);
         // Whether this is the call a statement is made of.
         let dropped = receiver.is_some() && self.dropped == receiver;
         if dropped {
@@ -3661,6 +3686,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
         let callee = match indirect {
             Some(slot) => Callee::Indirect(slot),
             None if quiet => Callee::Func(self.l.quiet_id(func, targs)),
+            None if lent => Callee::Func(self.l.lent_id(func, targs)),
             None if owns => Callee::Func(self.l.given_id(func, targs)),
             None => Callee::Func(self.l.func_id(func, targs)),
         };
@@ -3672,6 +3698,9 @@ impl<'l, 'a> FnLower<'l, 'a> {
             return Val::None;
         }
         let v = self.result_of(dest);
+        if lent {
+            return v;
+        }
         let v = self.own(v, ret_ty);
         match boxed_as {
             Some(t) => self.box_val(v, ret_ty, t),
@@ -3713,6 +3742,8 @@ impl<'l, 'a> FnLower<'l, 'a> {
         if let Some(r) = self.func.ret_local {
             let t = self.func.ret.unwrap();
             let v = match self.ret_dyn {
+                // Its list or its object keeps it.
+                _ if self.lent_result => v,
                 Some(d) => {
                     let b = self.box_val(v, self.ret_ty, d);
                     self.take(b, d)

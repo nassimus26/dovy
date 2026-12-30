@@ -49,7 +49,7 @@ extend FnLower {
             let s = stmts[i]
             if s.kind == S_EXPR {
                 let to = mapCall(s.a, "Map.set")
-                if to >= 0 and samePath(to, map) {
+                if to >= 0 and onePath(to, map) {
                     break
                 }
             }
@@ -62,7 +62,7 @@ extend FnLower {
         let store = stmts[i].a
         let again = argOf(store, 0)
         let stored = argOf(store, 1)
-        if again < 0 or stored < 0 or not samePath(update.key, again) {
+        if again < 0 or stored < 0 or not onePath(update.key, again) {
             return null
         }
         let l = update.local
@@ -105,11 +105,11 @@ extend FnLower {
         return if canMove(update, it) then update else null
     }
 
-    fun names(e: Int, x: Int): Bool = body.exprs[e].kind == E_LOCAL and body.exprs[e].a == x
+    internal fun names(e: Int, x: Int): Bool = body.exprs[e].kind == E_LOCAL and body.exprs[e].a == x
 
     // The receiver of `e` when it calls `name`, a member of the prelude;
     // -1 otherwise.
-    fun mapCall(e: Int, name: String): Int {
+    internal fun mapCall(e: Int, name: String): Int {
         let x = body.exprs[e]
         if x.kind != E_CALL or x.b < 0 or x.more.count > 0 or l.hir.funcs[x.a].name != name or l.cx.source(x.a).file != l.preludeFile {
             return -1
@@ -118,7 +118,7 @@ extend FnLower {
     }
 
     // The argument of the call `e` for the parameter `p`, or -1.
-    fun argOf(e: Int, p: Int): Int {
+    internal fun argOf(e: Int, p: Int): Int {
         let x = body.exprs[e]
         for (i, at) in x.places.indexed() {
             if at == p {
@@ -130,7 +130,7 @@ extend FnLower {
 
     // Whether `a` and `b` are one variable, one path of fields from it, or
     // one literal.
-    fun samePath(a: Int, b: Int): Bool {
+    internal fun onePath(a: Int, b: Int): Bool {
         let x = body.exprs[a]
         let y = body.exprs[b]
         if x.kind != y.kind {
@@ -142,12 +142,12 @@ extend FnLower {
         if x.kind == E_LOCAL {
             return x.a == y.a
         }
-        return x.kind == E_FIELD and x.b == y.b and samePath(x.a, y.a)
+        return x.kind == E_FIELD and x.b == y.b and onePath(x.a, y.a)
     }
 
     // The variable that the path `e` starts at, when every object on the
     // way is of a class no other fiber can reach; -1 otherwise.
-    fun pathRoot(e: Int): Int {
+    internal fun pathRoot(e: Int): Int {
         let x = body.exprs[e]
         if x.kind == E_LOCAL {
             return if body.locals[x.a].boxed or cells[x.a] then -1 else x.a
@@ -232,8 +232,8 @@ extend FnLower {
     }
 
     // Whether the call `e` on a value of type `t` adds to it and runs no
-    // code of the program.
-    fun adds(e: Int, t: Type): Bool {
+    // code of the program, not even for a value that a map had before.
+    internal fun adds(e: Int, t: Type): Bool {
         if mapCall(e, "List.add") >= 0 or mapCall(e, "List.addAll") >= 0 {
             return true
         }
@@ -241,7 +241,7 @@ extend FnLower {
         if l.adtOf(t) < 0 or args.count == 0 or not plainType(args[0]) {
             return false
         }
-        return mapCall(e, "Set.add") >= 0 or mapCall(e, "Map.set") >= 0
+        return mapCall(e, "Set.add") >= 0 or (mapCall(e, "Map.set") >= 0 and l.endsQuietly(args[1], 0))
     }
 
     // Whether evaluating `e` runs no code of the program, reads neither the

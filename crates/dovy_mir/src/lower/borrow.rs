@@ -523,7 +523,7 @@ impl FnLower<'_, '_> {
                 && !self.cells[i]
                 && !self.params.contains(&hir::LocalId(i as u32))
                 && self.l.managed(ty)
-                && (!def.mutable || self.instance(ty));
+                && (!def.mutable || self.l.instance(ty));
         }
         let lasts = if out.contains(&true) { self.last_writes(&given) } else { Vec::new() };
         let less = !lasts.is_empty();
@@ -541,7 +541,7 @@ impl FnLower<'_, '_> {
                 }
                 self.deciding = Some(hir::LocalId(i as u32));
                 let element = matches!(given[i][..], [e] if !body.locals[i].mutable && self.element(e, &out));
-                let null = self.instance(self.local_tys[i]);
+                let null = self.l.instance(self.local_tys[i]);
                 if !element && !given[i].iter().all(|e| self.lends(*e, null, &out)) {
                     out[i] = false;
                     changed = true;
@@ -559,11 +559,6 @@ impl FnLower<'_, '_> {
         self.borrowed = (0..out.len()).filter(|i| out[*i]).map(|i| hir::LocalId(i as u32)).collect();
     }
 
-    /// Whether `ty` is a class, or one that may be null: one pointer.
-    fn instance(&mut self, ty: Ty) -> bool {
-        self.l.is_class(ty) || self.l.tys.inner(ty).is_some_and(|t| self.l.is_class(t) && self.l.niche(ty))
-    }
-
     /// Whether `e` gives a reference that lives until the function returns,
     /// when the locals of `ok` hold such ones; `null` when it may be null.
     fn lends(&mut self, e: ExprId, null: bool, ok: &[bool]) -> bool {
@@ -579,9 +574,14 @@ impl FnLower<'_, '_> {
                     && self.lends(value, null, ok)
             }
             ExprKind::If { then, els: Some(els), .. } => {
-                self.instance(self.ty(e)) && self.lends(then, null, ok) && self.lends(els, null, ok)
+                self.l.instance(self.ty(e)) && self.lends(then, null, ok) && self.lends(els, null, ok)
             }
             ExprKind::Block { ref stmts, tail: Some(x) } => stmts.is_empty() && self.lends(x, null, ok),
+            ExprKind::Call { .. } => {
+                let Some(kept) = self.lent_parts(e) else { return self.path(e, ok) };
+                kept.from.into_iter().all(|x| self.path(x, ok))
+                    && kept.through.into_iter().all(|(adt, index)| self.keeps_field(adt, index))
+            }
             _ => self.path(e, ok),
         }
     }
@@ -596,17 +596,20 @@ impl FnLower<'_, '_> {
         }
     }
 
-    /// Whether `e` reads a local that holds such a reference, or `let`
-    /// fields from one.
+    /// Whether `e` reads a local that holds such a reference, `let` fields
+    /// from one, or elements of a list found so.
     fn path(&mut self, e: ExprId, ok: &[bool]) -> bool {
         match self.body.expr(e).kind {
             ExprKind::Local(l) => self.lasts(l, ok),
-            ExprKind::NonNull(x) | ExprKind::Upcast(x) => self.instance(self.ty(x)) && self.path(x, ok),
+            ExprKind::NonNull(x) | ExprKind::Upcast(x) => self.l.instance(self.ty(x)) && self.path(x, ok),
             ExprKind::Field { base, index } => {
                 let ty = self.ty(base);
                 let Some((adt, _)) = self.l.tys.adt_of(ty) else { return false };
-                self.l.is_class(ty) && self.path(base, ok) && self.keeps_field(adt, index)
+                // A field of a value is a part of what holds the value.
+                let part = self.l.hir.adt(adt).kind == hir::AdtKind::Value;
+                (part || self.l.is_class(ty)) && self.path(base, ok) && (part || self.keeps_field(adt, index))
             }
+            ExprKind::Call { .. } => self.element(e, ok),
             _ => false,
         }
     }
@@ -935,6 +938,8 @@ impl FnLower<'_, '_> {
                 Val::Op(Operand::Copy(out))
             }
             ExprKind::Block { ref stmts, tail: Some(x) } if stmts.is_empty() => self.borrow_value(x),
+            _ if self.glances(e) => self.glance(e).expect("elements take space"),
+            ExprKind::Call { .. } if self.lent_parts(e).is_some() => self.lent_call(e),
             _ => self.expr(e),
         }
     }
