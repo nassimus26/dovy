@@ -200,3 +200,83 @@ test "rows that do not lie in the order of their key are found by it" {
     ok(s, "rollback")
     db.close()
 }
+
+test "a span of keys is read right with gaps, deleted rows and rows on disk" {
+    let db = open("forms-gaps")
+    let s = Session(db)
+    let plain = Session(db)
+    ok(s, "create table t (id bigint primary key, name text)")
+    fun compare(why: String) {
+        for (a, b) in [(1, 20), (250, 262), (255, 255), (240, 300), (290, 400), (0, 5)] {
+            for text in [
+                "select id, name from t where id between $a and $b",
+                "select id, name from t where id >= $a order by id limit 7",
+                "select id, name from t where id <= $b order by id desc limit 7",
+                "select id, name from t order by id desc limit 9",
+                "select id, name from t where id > $a order by id limit 30",
+                "select id, name from t where id between $a and $b order by id desc",
+            ] {
+                // The later times the rows may be held.
+                for _ in 0..<3 {
+                    let answer = s.runForm(text) ?? continue
+                    assert told(answer) == told(ran(plain, text)), "$why: $text"
+                }
+            }
+        }
+    }
+    for i in 1..300 {
+        ok(s, "insert into t values ($i, 'n$i')")
+    }
+    compare("whole")
+    compare("whole again")
+    ok(s, "delete from t where id = 255 or id = 299 or id = 3")
+    compare("deleted")
+    ok(s, "insert into t values (310, 'far')")
+    ok(s, "update t set name = 'new' where id = 256")
+    compare("gap at the end")
+    assert db.flush().err() == null
+    compare("on disk")
+    ok(s, "insert into t values (3, 'back'), (311, 'last')")
+    ok(s, "delete from t where id = 258")
+    compare("on disk and in memory")
+    let other = Session(db)
+    ok(other, "begin")
+    ok(other, "delete from t where id = 310")
+    ok(other, "insert into t values (312, 'mine')")
+    compare("beside an open transaction")
+    ok(other, "commit")
+    compare("after it")
+    db.close()
+}
+
+test "spans of keys reach the greatest number there is" {
+    let db = open("forms-far")
+    let s = Session(db)
+    let plain = Session(db)
+    ok(s, "create table t (id bigint primary key, n bigint unique, w bigint)")
+    ok(s, "create index t_w on t (w)")
+    let far = "9223372036854775807"
+    ok(s, "insert into t values (0, 0, 1), ($far, $far, 1), (9223372036854775806, 5, 1), (4611686018427387904, 6, 1), (-9223372036854775807, 7, 1)")
+    for text in [
+        "select id, w from t where id >= 9223372036854775806",
+        "select id, w from t where id >= 9223372036854775806 order by id limit 2",
+        "select id, w from t where id >= 9223372036854775807 order by id limit 2",
+        "select id, w from t where id > 5 order by id limit 3",
+        "select id, w from t where id >= 0 order by id limit 9",
+        "select id, w from t where id >= 0",
+        "select id, w from t where id between 0 and $far",
+        "select id, w from t where id <= $far order by id desc limit 2",
+        "select id, w from t order by id desc limit 2",
+        "select id, w from t order by id desc limit 5",
+        "select id, w from t where n >= 0",
+        "select id, w from t where n between 0 and $far order by n limit 4",
+        "select id, n from t where w = 1",
+        "select count(*) from t where w = 1",
+    ] {
+        for _ in 0..<5 {
+            let answer = s.runForm(text) ?? continue
+            assert told(answer) == told(ran(plain, text)), text
+        }
+    }
+    db.close()
+}

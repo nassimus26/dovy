@@ -1058,7 +1058,7 @@ fun valuesOf(t: Txn, call: Call, quick: Bool): Answer {
             _ = ids.add(ends.first.0, ends.first.1)
             _ = ids.add(ends.last.0, ends.last.1)
             let (from, to) = (ids.ids[0], ids.ids[1])
-            if from >= 0 and to - from + 1 == ends.count {
+            if from >= 0 and to >= from and to - from == ends.count - 1 {
                 let along = t.rowsAlong(base, from, to)
                 if along != null {
                     return Answer(value = reached, rows = along, number = 1)
