@@ -14,6 +14,52 @@ internal class MemChunk(internal var keys: List<Bytes>, internal var places: Lis
 
 internal value MemKey(internal key: Bytes, internal place: Int)
 
+// A key to sort. `head` is its eight bytes from `from` on, a number that is
+// in the order of the keys as long as they are the same before `from`. It
+// is the key at `at` of those sorted: two numbers, cheap to move.
+value SortKey(head: Int, at: Int)
+
+fun headOf(key: Bytes, from: Int): Int requires 0 <= from {
+    if from + 8 <= key.count {
+        return key.readI64(from, bigEndian = true) ^ (1 << 63)
+    }
+    var head = 0
+    for i in from..<from + 8 {
+        head = (head << 8) | (if i < key.count { Int(key[i]) } else { 0 })
+    }
+    return head ^ (1 << 63)
+}
+
+// How many bytes `a` and `b` have in common at the start, `most` at most.
+fun commonBytes(a: Bytes, b: Bytes, most: Int): Int ensures 0 <= result {
+    let end = max(min(most, min(a.count, b.count)), 0)
+    var i = 0
+    while i < end and a[i] == b[i] {
+        i += 1
+    }
+    return i
+}
+
+// `keys` in order. The keys of a table begin alike: they are compared by
+// the first bytes that differ somewhere, as one number, and whole only when
+// these are the same.
+internal fun inOrder(keys: List<MemKey>): List<MemKey> {
+    if keys.count < 2 {
+        return keys
+    }
+    let first = keys[0].key
+    var same = first.count
+    for k in keys {
+        same = commonBytes(first, k.key, same)
+    }
+    let from = same
+    var all = List.generate(keys.count) { i -> SortKey(headOf(keys[i].key, from), i) }
+    all.sortWith({ a, b ->
+        if a.head != b.head { a.head.compare(b.head) } else { keys[a.at].key.compare(keys[b.at].key) }
+    })
+    return all.map { keys[it.at] }
+}
+
 internal class MemTable() {
     // By place: the key, and its newest version. A place without a version
     // (`NOTHING`) had its key removed.
@@ -171,7 +217,7 @@ internal class MemTable() {
             return
         }
         if not sorted {
-            fresh.sortWith { a, b -> a.key.compare(b.key) }
+            fresh = inOrder(fresh)
         }
         if fresh.count * 8 > had {
             merge(fresh)
