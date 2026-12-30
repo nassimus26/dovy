@@ -218,6 +218,7 @@ internal shared class Partition(internal db: Database, internal topic: String, i
     // its last snapshot.
     var sinceSnapshot = 0
     var sinceSnapshotBytes = 0
+    var refused: DbError? = null
 
     internal get logEnd: Int = next
     // Where readers find the end: before the first batch held.
@@ -257,6 +258,15 @@ internal shared class Partition(internal db: Database, internal topic: String, i
             start = s
         }
         producers = ps
+    }
+
+    // Why the database did not take the last write tried here, or null.
+    internal fun refusal(): DbError? = refused
+
+    @ParksLocked
+    fun store(writes: List<Change>, sync: Bool = true): Bool {
+        refused = if writes.isEmpty { null } else { db.applyWrites(writes, sync).err() }
+        return refused == null
     }
 
     // Whether `batch` is held at its own offset for `txn`, byte for byte.
@@ -412,10 +422,7 @@ internal shared class Partition(internal db: Database, internal topic: String, i
             out = batches.map { Appended(ERR_OUT_OF_ORDER_SEQUENCE_NUMBER) }
         }
         if writes.isEmpty {
-            if not extra.isEmpty {
-                _ = db.applyWrites(extra, sync)
-            }
-            return out
+            return if store(extra, sync) { out } else { batches.map { Appended(ERR_KAFKA_STORAGE_ERROR) } }
         }
         for e in extra {
             writes.add(e)
@@ -423,9 +430,8 @@ internal shared class Partition(internal db: Database, internal topic: String, i
         for (id, s) in changed {
             writes.add(Change(producerKey(topic, index, id), encodeProducer(s)))
         }
-        match db.applyWrites(writes, sync) {
-            Ok(_) -> {}
-            Err(_) -> return batches.map { Appended(ERR_KAFKA_STORAGE_ERROR) }
+        if not store(writes, sync) {
+            return batches.map { Appended(ERR_KAFKA_STORAGE_ERROR) }
         }
         for e in added {
             entries.add(e)
@@ -452,7 +458,13 @@ internal shared class Partition(internal db: Database, internal topic: String, i
         for d in done {
             let h = left.find({ it.base == d.base }) ?? continue
             if not d.keep {
-                let batch = readKey(db, batchKey(topic, index, h.base)).ok() ?? return false
+                let batch = match readKey(db, batchKey(topic, index, h.base)) {
+                    Ok(b)  -> b
+                    Err(e) -> {
+                        refused = e
+                        return false
+                    }
+                }
                 if batch != null {
                     let empty = rebuilt(batch, [])
                     let e = Entry(h.base, h.last, empty.readI64(35, true), empty.count)
@@ -464,10 +476,7 @@ internal shared class Partition(internal db: Database, internal topic: String, i
             writes.add(Change(heldKey(topic, index, h.base), null))
             left = left.filter({ it.base != d.base })
         }
-        if writes.isEmpty {
-            return true
-        }
-        if db.applyWrites(writes, sync).ok() == null {
+        if not store(writes, sync) {
             return false
         }
         if not changed.isEmpty {
@@ -787,16 +796,13 @@ internal shared class Partition(internal db: Database, internal topic: String, i
     @ParksLocked
     internal fun recordTiered(seg: Segment, extra: List<Change>): Bool {
         if seg.base < tieredTo or seg.last < start {
-            if not extra.isEmpty {
-                _ = db.applyWrites(extra)
-            }
+            _ = store(extra)
             return false
         }
         var writes = extra
         writes.add(Change(segmentKey(topic, index, seg.base), encodeSegment(seg)))
-        match db.applyWrites(writes) {
-            Ok(_) -> {}
-            Err(_) -> return false
+        if not store(writes) {
+            return false
         }
         tiered.add(seg)
         tieredBytes += seg.size

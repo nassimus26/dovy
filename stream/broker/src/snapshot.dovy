@@ -17,7 +17,7 @@
 // large the partition grows, and nothing holds the partition in memory.
 
 import encoding.binary
-import dovydb.{Database, Change}
+import dovydb.{Database, Change, DbError}
 import sync.{add, sub}
 import cluster.consensus.{Committed}
 
@@ -105,8 +105,18 @@ internal fun maybeSnapshot(b: Broker, link: Replication, c: Committed) {
 // `cancel` returns.
 internal shared class Install(internal group: Int) {
     var cancelled = false
+    var refused: DbError? = null
 
     internal get stopped: Bool = cancelled
+
+    // Why the database did not take the last write, or null.
+    internal fun refusal(): DbError? = refused
+
+    @ParksLocked
+    fun store(db: Database, changes: List<Change>): Bool {
+        refused = db.applyWrites(changes).err()
+        return refused == null
+    }
 
     internal fun cancel() {
         cancelled = true
@@ -118,7 +128,7 @@ internal shared class Install(internal group: Int) {
         if cancelled {
             return false
         }
-        return changes.isEmpty or db.applyWrites(changes).ok() != null
+        return changes.isEmpty or store(db, changes)
     }
 
     // The last write, after which the partition is what the snapshot says.
@@ -126,7 +136,7 @@ internal shared class Install(internal group: Int) {
     // a `cancel`, it would make the node pass over entries of its next stay.
     @ParksLocked
     internal fun finish(db: Database, state: ClusterState, index: Int, part: Partition, changes: List<Change>, entries: List<Entry>, bounds: (Int, Int), producers: Map<Int, ProducerState>, snap: PartSnapshot): Bool {
-        if cancelled or db.applyWrites(changes).ok() == null {
+        if cancelled or not store(db, changes) {
             return false
         }
         part.restore(entries, bounds, producers, snap.aborted, snap.segments, snap.held)
@@ -147,7 +157,7 @@ internal shared class Install(internal group: Int) {
     // A snapshot of a partition this node does not know: passed over.
     @ParksLocked
     internal fun skip(db: Database, state: ClusterState, index: Int): Bool {
-        if cancelled or db.applyWrites([appliedWrite(group, index)]).ok() == null {
+        if cancelled or not store(db, [appliedWrite(group, index)]) {
             return false
         }
         state.reached(group, index)

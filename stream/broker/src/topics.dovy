@@ -200,7 +200,7 @@ internal fun partitionsOf(db: Database, name: String, partitions: Int, placement
 // Delete every key of a topic, a range at a time.
 internal fun dropTopic(db: Database, name: String): Result<Unit, DbError> {
     db.applyWrites([Change(topicKey(name), null)])?
-    for kind in ["b", "i", "p", "s", "A", "R"] {
+    for kind in ["b", "i", "p", "s", "A", "R", "h"] {
         let (low, high) = topicRange(kind, name)
         let keys = scanKeys(db, low, high)?
         var writes = List<Change>()

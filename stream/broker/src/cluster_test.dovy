@@ -8,6 +8,7 @@
 
 import dovydb.{Database}
 import fs
+import fs.{SimDisk, DiskFaults}
 import cluster
 import cluster.{Cluster, ClusterConfig, Node, MemberChange}
 import cluster.consensus.{RaftPeer, RaftConfig, Committed}
@@ -28,7 +29,8 @@ internal fun soon(ready: () -> Bool, tries: Int = 600): Bool {
 
 internal value Ring(nodes: List<Cluster>, dbs: List<Database>, servers: List<StreamServer>)
 
-internal fun ring(name: String, count: Int = 3, options: StreamOptions = StreamOptions()): Ring {
+// `last`: the disk that keeps the last node's database (not its Raft log).
+internal fun ring(name: String, count: Int = 3, options: StreamOptions = StreamOptions(), last: SimDisk? = null): Ring {
     let first = cluster.join(ClusterConfig(name = "$name-1", labels = streamLabels(1))).ok() ?? fail("node 1")
     let seed = "127.0.0.1:${first.node.port}"
     var nodes = [first]
@@ -44,7 +46,7 @@ internal fun ring(name: String, count: Int = 3, options: StreamOptions = StreamO
     var dbs = List<Database>()
     var servers = List<StreamServer>()
     for i in 0..<count {
-        let (db, s) = startNode(name, i, nodes[i], peers, options)
+        let (db, s) = startNode(name, i, nodes[i], peers, options, if i == count - 1 { last } else { null })
         dbs.add(db)
         servers.add(s)
     }
@@ -52,10 +54,10 @@ internal fun ring(name: String, count: Int = 3, options: StreamOptions = StreamO
     return Ring(nodes, dbs, servers)
 }
 
-internal fun startNode(name: String, i: Int, on: Cluster, peers: List<RaftPeer>, options: StreamOptions): (Database, StreamServer) {
+internal fun startNode(name: String, i: Int, on: Cluster, peers: List<RaftPeer>, options: StreamOptions, disk: SimDisk? = null): (Database, StreamServer) {
     let dir = ".dovy-build/stream-cluster-$name-$i-${__wallNanos()}"
     _ = fs.createDir(dir, parents = true)
-    let db = Database.open("$dir/db").ok() ?? fail("db $i")
+    let db = (if disk == null { Database.open("$dir/db").ok() } else { disk.run({ Database.open("db").ok() }) }) ?? fail("db $i")
     let s = match StreamServer.startCluster(db, on, i + 1, peers, dir, options, config = RaftConfig(seed = i + 1)) {
         Ok(s) -> s
         Err(e) -> fail(e.detail)
@@ -1099,4 +1101,63 @@ test "a node that stops hands its groups over, and all of them stopping at once 
     assert done.receive() == 0 and done.receive() == 0
     assert __monotonicNanos() - started < 5s.nanos
     stopAll(r)
+}
+
+// Records one after the other, each once it is acknowledged.
+fun give(p: Producer, from: Int, count: Int) {
+    for i in from..<(from + count) {
+        assert mustOk(p.send("kept", "r$i", partition = 0)).offset == i
+    }
+}
+
+test "a node whose disk takes nothing for a while misses no agreed record, and gives its leaderships away" {
+    let disk = SimDisk()
+    let r = ring("disk", options = StreamOptions(snapshotEvery = 20), last = disk)
+    let admin = mustOk(Admin.open(base(r)))
+    mustOk(admin.createTopic("kept", 1, replication = 3))
+    admin.close()
+    let link = r.servers[2].broker.link() ?? fail("no link")
+    let group = r.servers[0].broker.topics.get("kept")?.partitions?.first?.group ?? fail("no partition")
+    fun leader(): Int = (0..<3).toList().find({ r.servers[it].leads("kept", 0) }) ?? -1
+    fun lead(to: Int) {
+        assert soon({
+            let at = leader()
+            if at >= 0 and at != to {
+                r.servers[at].broker.link()?.service?.transferLeader(group, to + 1)
+            }
+            at == to
+        }, tries = 1200)
+    }
+    lead(2)
+    var sure = base(r)
+    sure["enable.idempotence"] = "true"
+    let p = mustOk(Producer.open(sure))
+    give(p, 0, 10)
+    // Its database takes nothing, its Raft log does: it leads no more.
+    disk.setFaults(DiskFaults(writeError = 1.0))
+    give(p, 10, 1)
+    assert soon({ leader() == 0 or leader() == 1 }, tries = 1200)
+    give(p, 11, 30)
+    assert r.servers[2].broker.disk.isRefusing
+    // It says that its disk fails, and still goes on if that ends.
+    assert soon({ r.servers[2].failure != null })
+    disk.setFaults(DiskFaults())
+    assert soon({ r.servers[2].logEnd("kept", 0) == 41 })
+    assert not r.servers[2].broker.disk.isRefusing
+    lead(2)
+    give(p, 41, 5)
+    p.close()
+    assert consumeAll(r, "g", "kept", 46) == 46
+    // A node may also be closed while an entry waits.
+    disk.setFaults(DiskFaults(writeError = 1.0))
+    assert link.meta(MetaCommand.Broker(9, "h", 1)).ok() != null
+    assert soon({ r.servers[2].broker.disk.isRefusing })
+    let started = __monotonicNanos()
+    r.servers[2].close()
+    assert __monotonicNanos() - started < 5s.nanos
+    disk.setFaults(DiskFaults())
+    r.nodes[2].close()
+    r.dbs[2].close()
+    stopNode(r, 0)
+    stopNode(r, 1)
 }
