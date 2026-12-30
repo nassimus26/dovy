@@ -644,7 +644,7 @@ collections/SortedSet.show	pub fun show ( ) : String
 collections/SortedSet.tailSet	pub fun tailSet ( start : T ) : SortedSet < T >
 collections/SortedSet.toList	pub fun toList ( ) : List < T >
 collections/SortedSet.withOrder	pub static fun withOrder ( order : ( T , T ) -> Int ) : SortedSet < T >
-collections/SortedTree	pub value SortedTree < K , V > ( ks : List < K > = [ ] , vs : List < V > = [ ] , lt : List < Int > = [ ] , rt : List < Int > = [ ] , ht : List < Int > = [ ] , sz : List < Int > = [ ] , root : Int = - 1 , )
+collections/SortedTree	pub value SortedTree < K , V > ( ks : List < List < K > > = [ ] , vs : List < List < V > > = [ ] , firsts : List < K > = [ ] , sums : List < Int > = [ ] , size : Int = 0 , )
 collections/SortedTree.above	pub fun above ( order : ( K , K ) -> Int , key : K , inclusive : Bool ) : Int
 collections/SortedTree.below	pub fun below ( order : ( K , K ) -> Int , key : K , inclusive : Bool ) : Int
 collections/SortedTree.ceiling	pub fun ceiling ( order : ( K , K ) -> Int , key : K ) : ( K , V ) ?
@@ -671,7 +671,6 @@ collections/SortedTree.keyAt	pub fun keyAt ( n : Int ) : K
 collections/SortedTree.keys	pub get keys : List < K >
 collections/SortedTree.last	pub get last : ( K , V ) ?
 collections/SortedTree.lastKey	pub get lastKey : K ?
-collections/SortedTree.link	pub mut fun link ( start : Int , end : Int ) : Int
 collections/SortedTree.lower	pub fun lower ( order : ( K , K ) -> Int , key : K ) : ( K , V ) ?
 collections/SortedTree.lowerKey	pub fun lowerKey ( order : ( K , K ) -> Int , key : K ) : K ?
 collections/SortedTree.nodeAt	pub fun nodeAt ( index : Int ) : Int
