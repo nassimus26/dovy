@@ -137,7 +137,7 @@ unsafe fun symOptions(lib: Ptr<u8>?, name: c.Str): (@Convention(C) (c.Int, Ptr<u
 @Foreign("GetProcAddress")
 unsafe fun symOptions(lib: Ptr<u8>?, name: c.Str): (@Convention(C) (c.Int, Ptr<u8>?, Ptr<u8>?) -> Unit)?
 
-// Whether LLVM was given the option of `movesKept`: it takes its options once.
+// Whether LLVM was given the options of `giveOptions`: it takes its options once.
 lazy let optionsGiven: Atomic<Bool> = Atomic(false)
 
 // The functions of LLVM's C API that the compiler calls.
@@ -423,20 +423,25 @@ fun loadLlvm(major: Int?): LlvmC? {
     return null
 }
 
-// Give LLVM the option of `movesKept`, which only the X86 target reads.
-// False when the library cannot take it.
-fun keepMoves(lib: Ptr<u8>?): Bool {
+// Give LLVM the options of `movesKept`, which only the X86 target reads,
+// and of `inlined`. False when the library cannot take them.
+fun giveOptions(lib: Ptr<u8>?): Bool {
     if optionsGiven.swap(true) {
         return true
     }
     let parse = unsafe { symOptions(lib, "LLVMParseCommandLineOptions".toC()) } ?? return false
-    let arguments = unsafe { malloc(16) } ?? return false
+    let arguments = unsafe { malloc(32) } ?? return false
     unsafe {
         let name = "dovyc".toC()
-        let option = KEEP_MOVES.toC()
-        arguments.cast<Ptr<u8>?>().write(name.bytes())
-        arguments.cast<Ptr<u8>?>().offset(1).write(option.bytes())
-        parse(i32(2), arguments, "".toC().bytes())
+        let moves = KEEP_MOVES.toC()
+        let inlining = INLINED.toC()
+        let cold = INLINED_COLD.toC()
+        let slots = arguments.cast<Ptr<u8>?>()
+        slots.write(name.bytes())
+        slots.offset(1).write(moves.bytes())
+        slots.offset(2).write(inlining.bytes())
+        slots.offset(3).write(cold.bytes())
+        parse(i32(4), arguments, "".toC().bytes())
         free(arguments)
     }
     return true
@@ -452,7 +457,7 @@ fun bind(lib: Ptr<u8>?, major: Int): LlvmC? {
             unsafe { f() }
         }
     }
-    if not keepMoves(lib) {
+    if not giveOptions(lib) {
         return null
     }
     return unsafe {

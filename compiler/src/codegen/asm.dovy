@@ -274,6 +274,7 @@ fun buildIn(program: Program, irText: String, triple: String, options: BuildOpti
     var optimize = ["-target", triple, "-x", "ir", "-S", opt]
     optimize.addAll(wholeFunctions(triple))
     optimize.addAll(movesKept(triple))
+    optimize.addAll(inlined())
     optimize.addAll(cpu)
     let rec = options.profileRecord
     let use = options.profileUse
@@ -388,6 +389,14 @@ internal fun wholeFunctions(triple: String): List<String> = if triple.contains("
 // long, a branch in three being mispredicted.
 internal const KEEP_MOVES: String = "-x86-cmov-converter=false"
 internal fun movesKept(triple: String): List<String> = if triple.startsWith("x86_64") then ["-mllvm", KEEP_MOVES] else []
+
+// A function is written into its callers up to a size of 450, where LLVM
+// stops at 250: LLVM counts the code of each check's failure, which never
+// runs in a program that works, as much as the rest, and a check is a third
+// of the size of a small function of Dovy. Cold functions keep LLVM's limit.
+internal const INLINED: String = "-inline-threshold=450"
+internal const INLINED_COLD: String = "-inlinecold-threshold=45"
+internal fun inlined(): List<String> = ["-mllvm", INLINED, "-mllvm", INLINED_COLD]
 
 // The arguments of clang compiling IR `input` to `out`, an object or
 // assembly text, with the optimizer off (the IR is optimized already).
