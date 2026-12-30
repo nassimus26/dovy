@@ -231,6 +231,13 @@ const MAX_FRAMES: usize = 64;
 const ERR_SITES: usize = 16;
 const THRESHOLD: usize = 10_000;
 
+/// How many candidates start the next collection, after one that started at
+/// `limit` looked at `marked` blocks and freed `freed` of them: as in the
+/// runtime (`cycles.rs`).
+fn next_limit(limit: usize, marked: usize, freed: usize) -> usize {
+    if freed >= marked / 8 { THRESHOLD } else { (2 * limit).min(marked - freed).max(THRESHOLD) }
+}
+
 // The count word of a block, as the runtime lays it out.
 const STRONG: u64 = 0xFFFF_FFFF;
 const WEAK_ONE: u64 = 1 << 32;
@@ -933,8 +940,9 @@ impl<'p> Machine<'p> {
                 self.weak_release(b)?;
             }
         }
+        let mut marked = 0;
         for &c in &candidates {
-            self.mark_gray(c)?;
+            marked += self.mark_gray(c)?;
         }
         for &c in &candidates {
             self.scan(c)?;
@@ -974,7 +982,10 @@ impl<'p> Machine<'p> {
                 self.weak_release(b)?;
             }
         }
-        self.cycles.limit = if self.cycles.waiting { THRESHOLD.max(2 * self.cycles.roots.len()) } else { THRESHOLD };
+        self.cycles.limit = next_limit(self.cycles.limit, marked, white.len());
+        if self.cycles.waiting {
+            self.cycles.limit = self.cycles.limit.max(2 * self.cycles.roots.len());
+        }
         let nanos = begun.elapsed().as_nanos() as u64;
         self.counted.cycle_runs += 1;
         self.counted.cycles_examined += candidates.len() as u64;
@@ -1010,20 +1021,22 @@ impl<'p> Machine<'p> {
         Ok(found)
     }
 
-    fn mark_gray(&mut self, root: u64) -> Result<(), Raise> {
+    fn mark_gray(&mut self, root: u64) -> Result<usize, Raise> {
+        let mut marked = 0;
         let mut stack = vec![root];
         while let Some(b) = stack.pop() {
             if self.color(b)? == GRAY {
                 continue;
             }
             self.set_color(b, GRAY)?;
+            marked += 1;
             let kids = self.children(b)?;
             for &k in &kids {
                 self.adjust(k, -1)?;
             }
             stack.extend(kids);
         }
-        Ok(())
+        Ok(marked)
     }
 
     fn scan(&mut self, root: u64) -> Result<(), Raise> {
