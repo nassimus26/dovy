@@ -46,14 +46,18 @@ DATABASE='postgres://flow@db1:5432,db2:5432,db3:5432/flow' PASSWORD=... ./flow-s
 
 | What stops | What happens |
 |---|---|
-| An instance, killed or cut off from the network | Another runs its steps again from their start, once `lease` has passed. What waited goes on at once |
+| An instance, killed or cut off from the network | Another runs its steps again from their start, about 5 seconds later. What waited goes on at once |
 | An instance you stop | It takes no more steps, lets its own end for as long as `run(grace = 8s)` says, and hands over what is left at once |
 | A machine of the database | The instances connect to one that is left, and go on |
 | The whole database | Everything waits, and goes on when it is back |
 
 A step can so run twice. What it writes in the flows' database is still [written once](flows.md#do-something-exactly-once); give other services `run.run` and `run.step` as a key.
 
-`lease` is 30 seconds unless `Flows(lease = ...)` says otherwise. Keep it longer than your database takes to go over to its other machine: else a step that is still running may start again elsewhere.
+An instance says every 2 seconds or so that it lives. One that has said nothing for `lease`, 5 seconds unless `Flows(lease = ...)` says otherwise, has lost its steps to the others.
+
+- **The database is away for longer than that:** nobody could say anything, so once it is back, each instance keeps its steps.
+- **An instance stands still for longer than that,** or only it is cut off: its steps start elsewhere, and what it still writes for them is refused.
+- **A step may take hours:** `lease` has nothing to do with how long it runs. `limit` stops one that takes too long.
 
 ### The database
 

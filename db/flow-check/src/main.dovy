@@ -8,6 +8,9 @@
 //     flow-check start DATABASE N    ask for N runs
 //     flow-check work DATABASE [LEASE]  a worker, until it is killed or
 //                                    asked to stop; LEASE in ms
+//     flow-check wait DATABASE       a worker of flow_takeover.py's steps, with
+//                                    the lease that `Flows` has by itself
+//     flow-check long DATABASE FROM TO  ask for its runs of these numbers
 //     flow-check copy DATABASE TO    the flows and their history
 //     flow-check check DATABASE N    every run ended, each item saved once
 //
@@ -70,6 +73,20 @@ fun load(at: String): Flow {
     }
     f.step("never", after = [sum], whenever = When.AnyFailed) { _ -> Ok(1) }
     f.step("last", after = [sum], whenever = When.Ended, attempts = 1000) { run -> Ok(run.result(sum) + 1) }
+    return f
+}
+
+// A step of three seconds, whose work is written with its end.
+fun long(at: String): Flow {
+    let f = Flow("long", runsAtOnce = 100)
+    f.step("one", attempts = 50) { run ->
+        sleep(3s)
+        let db = open(at)?
+        run.commit(db) {
+            db.execute("insert into saved (run, item, x) values (?, 0, ?)", [SqlValue.Text(run.run), SqlValue.Integer(run.attempt)])?
+            Ok(1)
+        }
+    }
     return f
 }
 
@@ -302,6 +319,21 @@ fun main(args: List<String>): Result<Unit> {
                 control.stop()
             }
             flows.run()
+        }
+        "wait" -> {
+            let flows = Flows(db, [long(at)], concurrency = 6)
+            let control = flows.control
+            async {
+                os.awaitShutdown()
+                control.stop()
+            }
+            flows.run()
+        }
+        "long" -> {
+            let flows = Flows(db, [long(at)])
+            for i in args[2].toInt() ?? 0..<args[3].toInt() ?? 0 {
+                again({ flows.start(long(at), 0, key = "$i") })?
+            }
         }
         "copy" -> {
             let to = open(args[2])?

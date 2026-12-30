@@ -11,6 +11,7 @@ Everything the guide describes works. This page says where it is tested.
 | Flows on Dovy-DB and SQLite with several workers | `db/flow-check/src/databases_test.dovy` |
 | Flows on PostgreSQL, MySQL, SQLite and Dovy-DB while workers and the database are killed at random | `db/flow-check/flow_kill.py` |
 | The same with the workers on machines of their own, cut off from the network at random, with clocks that differ | `db/flow-check/flow_cut.py` |
+| How soon a killed program's steps go on elsewhere, and that a busy processor or a database that stands still moves none | `db/flow-check/flow_takeover.py` |
 | The database loses machines: each node of a Dovy-DB cluster in turn, and a PostgreSQL primary whose standby takes over | `db/flow-check/flow_failover.py` |
 | One program killed and away for a while; two asked to stop in turn while they work | `db/flow-check/flow_stop.py` |
 | The script of a drawing: random drawings and their scripts give the same steps and results, and back | `packages/flow-studio/src/code_test.dovy` |

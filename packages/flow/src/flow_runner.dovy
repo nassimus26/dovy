@@ -201,6 +201,7 @@ value Given(
 
 // A step that runs here, and the channel that closes when it must stop.
 value Mine(
+    internal flow: String,
     internal run: String,
     internal step: String,
     internal item: Int,
@@ -217,8 +218,8 @@ pub class Flows(
     let flows: List<Flow>,
     // The steps that run at once in this process.
     let concurrency: Int = 16,
-    // How long a step stays with a process that died.
-    let lease: Duration = 30s,
+    // How long a step stays with a process that died, or that is cut off.
+    let lease: Duration = 5s,
     // How often the database is asked for work others made.
     let poll: Duration = 1s,
     // How many steps may use a thing at once, over all processes, by the
@@ -245,10 +246,14 @@ pub class Flows(
     var held: Map<String, Mine> = Map()
     // Ended here, and not written yet: the database could not be reached.
     var unsaved: List<Note> = []
+    // The flows whose steps ended here since the last look for room.
+    var freed: List<String> = []
     var known = false
     var served = false
     var looked = 0
     var renewed = 0
+    // Since when the leases here are renewed in time.
+    var steady = 0
     var purged = 0
     // How far the clock of the database is ahead of this machine's.
     var ahead = 0
@@ -309,25 +314,28 @@ pub class Flows(
         let patience = if lease.nanos > 10000000000 { lease } else { 10s }
         let did = timeout(patience) { work(scope, take) } ?? Err(TookTooLong(patience))
         match did {
-            Ok(more) -> hear(if more { 0s } else { most })
+            Ok(more) -> hear(if more { 0s } else { rest(most) })
             Err(e)   -> {
                 log.logger("flow").warn("the database refused", [field("error", e.message)])
-                hear(if most.nanos > 1000000000 { 1s } else { most })
+                hear(rest(if most.nanos > 1000000000 { 1s } else { most }))
             }
         }
+    }
+
+    // `most`, but no longer than until the leases are to be renewed.
+    fun rest(most: Duration): Duration {
+        if held.isEmpty and watching.isEmpty {
+            return most
+        }
+        return 1ms * clamp(renewed + lease.millis / 3 - nowMillis(), 10, max(most.millis, 10))
     }
 
     // Whether there may be more to do at once.
     fun work(scope: TaskScope, take: Bool): Result<Bool> {
         ready(serves = true)?
+        keep()?
         let ended = saveAll()?
-        // Of this machine, which may be set while the program runs.
-        let here = nowMillis()
-        if here - renewed >= lease.millis / 3 or here < renewed {
-            agree()?
-            renew(clock())?
-            renewed = here
-        }
+        keep()?
         let now = clock()
         if not take {
             return Ok(false)
@@ -337,6 +345,7 @@ pub class Flows(
             looked = now
             refresh()?
             expired(now)?
+            keep()?
             if serving.any({ it.bodies.any({ b -> b.node.wait > 0 }) }) {
                 dueLate(db, now)?
             }
@@ -350,11 +359,36 @@ pub class Flows(
             purge(now)?
         }
         if looks or ended {
+            // One of these may have ended a run, which makes room.
+            let eased = freed
+            freed = []
             for f in serving {
+                if not looks and not eased.contains(f.name) {
+                    continue
+                }
                 _ = startWaiting(db, now, f.name, f.runsAtOnce)?
             }
         }
         return takeSteps(scope)
+    }
+
+    // Renew the leases of what runs here, at each third of their time.
+    // Asked between all that takes a while, so that a slow database does not
+    // make them late.
+    fun keep(): Result<Unit> {
+        // Of this machine, which may be set while the program runs.
+        let here = nowMillis()
+        if here - renewed < lease.millis / 3 and here >= renewed {
+            return Ok(Unit)
+        }
+        agree()?
+        renew(clock())?
+        let since = nowMillis() - renewed
+        if renewed > 0 and (since < 0 or since > lease.millis * 2 / 3) {
+            steady = nowMillis()
+        }
+        renewed = here
+        return Ok(Unit)
     }
 
     // The time on the database's clock.
@@ -556,13 +590,18 @@ pub class Flows(
     // Steps whose worker did not renew its lease: tried again, or failed
     // after their last attempt. One whose work is committed has succeeded.
     fun expired(now: Int): Result<Unit> {
-        let found = db.query("select $COLUMNS from dovy_flow_steps where state in ('running', 'ending') and due < ? limit 100", [num(now)])?
+        // Where the database could not be reached, or this machine stood
+        // still, nobody may have been able to renew: those that live have
+        // time to. A database slow for good does not put it off for ever.
+        let late = if nowMillis() - steady >= lease.millis { 0 } else { lease.millis * 4 }
+        let found = db.query("select $COLUMNS from dovy_flow_steps where state in ('running', 'ending') and due < ? limit 100", [num(now - late)])?
         for r in found.rows.map({ rowOf(it) }) {
+            keep()?
             // This process still has it: only its renewal is late.
             if held[keyOf(r.run, r.step, r.item)]?.fence == r.fence and r.state == "running" {
                 continue
             }
-            settle(r.run, r.step, r.item, r.fence, failed(LeaseLost("${r.run}/${r.step}")))?
+            settle(r.run, r.step, r.item, r.fence, Ending.Lost(LeaseLost("${r.run}/${r.step}").message))?
         }
         return Ok(Unit)
     }
@@ -629,8 +668,9 @@ pub class Flows(
         // Items of one step are given the same things.
         var known: Map<String, Given> = Map()
         for (r, fence) in mine {
+            keep()?
             let lost = Channel<Unit>(capacity = 1)
-            held[keyOf(r.run, r.step, r.item)] = Mine(r.run, r.step, r.item, fence, lost)
+            held[keyOf(r.run, r.step, r.item)] = Mine(r.flow, r.run, r.step, r.item, fence, lost)
             let f = flowAt(r.flow, r.version) ?? continue
             let b = f.body(r.step) ?? continue
             let key = "${r.run}/${r.step}"
@@ -707,10 +747,12 @@ pub class Flows(
         for (i, n) in lines.indexed() {
             unsaved = lines.drop(i)
             unsaved.addAll(ended)
+            keep()?
             store(n)?
         }
         unsaved = ended
         for (run, ends) in runs {
+            keep()?
             match settleAll(run, ends) {
                 Ok(_)  -> {}
                 Err(e) -> {
@@ -736,7 +778,11 @@ pub class Flows(
 
     fun letGo(run: String, step: String, item: Int, fence: Int) {
         let key = keyOf(run, step, item)
-        if held[key]?.fence == fence {
+        let m = held[key]
+        if m != null and m.fence == fence {
+            if not freed.contains(m.flow) {
+                freed.add(m.flow)
+            }
             held.remove(key)
         }
     }
@@ -831,6 +877,11 @@ pub class Flows(
                 db.execute("update dovy_flow_steps set state = 'ready', attempt = attempt - 1, due = ?, error = ? where run = ? and step = ? and item = ?", [num(now + after), str(reason), str(run), str(step), num(item)])?
                 return Ok(false)
             }
+            Ending.Lost(message)         -> {
+                why = message
+                state = if r.attempt < (node?.attempts ?? 1) { "ready" } else { "failed" }
+                due = if state == "ready" { now } else { 0 }
+            }
             Ending.Failed(message, last) -> {
                 why = message
                 state = "failed"
@@ -853,15 +904,11 @@ pub class Flows(
     }
 
     fun renew(now: Int): Result<Unit> {
-        for (key, m) in held {
-            let kept = db.execute(
-                "update dovy_flow_steps set due = ? where run = ? and step = ? and item = ? and fence = ? and state = 'running'",
-                [num(now + lease.millis), str(m.run), str(m.step), num(m.item), num(m.fence)],
-            )?
-            if kept.rows == 0 {
-                // Canceled, or another has it.
-                m.lost.close()
-            }
+        // Together, or each would wait for the disk.
+        let gone = if held.count > 1 { db.whole { renewAll(now) }? } else { renewAll(now)? }
+        for key in gone {
+            // Canceled, or another has it.
+            held[key]?.lost?.close()
         }
         for f in serving {
             for w in f.watches {
@@ -870,6 +917,21 @@ pub class Flows(
             }
         }
         return Ok(Unit)
+    }
+
+    // Those that are no longer this process's.
+    fun renewAll(now: Int): Result<List<String>> {
+        var gone: List<String> = []
+        for (key, m) in held {
+            let kept = db.execute(
+                "update dovy_flow_steps set due = ? where run = ? and step = ? and item = ? and fence = ? and state = 'running'",
+                [num(now + lease.millis), str(m.run), str(m.step), num(m.item), num(m.fence)],
+            )?
+            if kept.rows == 0 {
+                gone.add(key)
+            }
+        }
+        return Ok(gone)
     }
 
     // Stop what still runs here and give it back.
@@ -1224,7 +1286,7 @@ pub class Flows(
             }
             db.execute("delete from dovy_flow_watches where flow = ?", [str(flow)])?
             let now = clock()
-            for r in (db.query("select id from dovy_flow_runs where flow = ? and state = 'waiting'", [str(flow)])?).rows {
+            for r in (db.query("select id from dovy_flow_runs where state = 'waiting' and flow = ?", [str(flow)])?).rows {
                 db.execute("update dovy_flow_steps set state = 'canceled', ended = ? where run = ?", [num(now), r[0]])?
                 db.execute("update dovy_flow_runs set state = 'canceled', ended = ? where id = ?", [num(now), r[0]])?
             }
