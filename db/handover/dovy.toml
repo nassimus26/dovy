@@ -1,0 +1,17 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# Hands the messages of Dovy-DB's topics over to stream nodes, which run
+# in their own processes (db/docs/topics.md).
+[package]
+name = "dovydb_handover"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+dovydb = { path = "../core" }
+dovystream = { path = "../../stream/broker" }
+
+[dev-dependencies]
+kafka = { path = "../../packages/kafka" }
+dovydb_cluster = { path = "../cluster" }

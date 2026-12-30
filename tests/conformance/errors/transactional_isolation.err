@@ -1,9 +1,9 @@
-error: `@Transactional` on `read`: `isolation` and `timeout` are for a transaction, and `Supports` starts none; use `Required`, `Nested` or `Mandatory`
+error: `@Transactional` on `read`: `isolation`, `timeout` and `delivery` are for a transaction, and `Supports` starts none; use `Required`, `Nested` or `Mandatory`
   --> transactional_isolation.dovy:11:13
    |
 11 |     pub fun read(): Result<Unit> = Ok(())
    |             ^^^^
-error: `@Transactional` on `outside`: `isolation` and `timeout` are for a transaction, and `Never` starts none; use `Required`, `Nested` or `Mandatory`
+error: `@Transactional` on `outside`: `isolation`, `timeout` and `delivery` are for a transaction, and `Never` starts none; use `Required`, `Nested` or `Mandatory`
   --> transactional_isolation.dovy:14:13
    |
 14 |     pub fun outside(): Result<Unit> = Ok(())

@@ -1,0 +1,71 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `dovy-join-stream`: the adapter beside Dovy-Stream's nodes.
+//
+//     dovy-join-stream --nodes stream1:9092,stream2:9092 \
+//         --secret-file secret.txt --listen 0.0.0.0:7443 --tls-cert c.pem --tls-key k.pem
+//
+// With sign-in on the nodes, --user NAME:FILE names a user with the rights
+// to describe and to write the topics.
+
+import dovystream.{StreamNodes}
+import fs
+import http
+import join
+import net.tls.{TlsServerConfig}
+import os
+
+value UsageError(text: String) : Error {
+    pub get message: String = text
+}
+
+const USAGE: String =
+    "usage: dovy-join-stream --nodes HOST:PORT,... --secret-file FILE [--user NAME:FILE] [--listen HOST:PORT] [--tls-cert FILE --tls-key FILE] [--name NAME]"
+
+fun main(args: List<String>): Result<Unit> {
+    var given = Map<String, String>()
+    var i = 0
+    while i < args.count {
+        if not ["--nodes", "--user", "--secret-file", "--listen", "--tls-cert", "--tls-key", "--name"].contains(args[i]) or i + 1 >= args.count {
+            return Err(UsageError(USAGE))
+        }
+        given[args[i].drop(2)] = args[i + 1]
+        i += 2
+    }
+    let nodes = given["nodes"] ?? return Err(UsageError(USAGE))
+    let file = given["secret-file"] ?? return Err(UsageError(USAGE))
+    let secret = (fs.readText(file)?).trim()
+    if secret.byteCount < 16 {
+        return Err(UsageError("the secret in $file has fewer than 16 characters"))
+    }
+    let at = (given["listen"] ?? "127.0.0.1:7443").split(":")
+    let port = (at.last ?? "").toInt() ?? return Err(UsageError("--listen takes HOST:PORT"))
+    let cert = given["tls-cert"]
+    let key = given["tls-key"]
+    let tls = if cert != null and key != null { TlsServerConfig.fromPem(fs.readText(cert)?, fs.readText(key)?).mapErr({ UsageError(it) })? } else { null }
+    if tls == null and at[0] != "127.0.0.1" {
+        return Err(UsageError("--tls-cert and --tls-key are needed to listen on ${at[0]}"))
+    }
+    var to = StreamNodes(nodes.split(","), patience = 3s)
+    let user = given["user"]
+    if user != null {
+        let at = user.split(":")
+        if at.count != 2 {
+            return Err(UsageError("--user takes NAME:FILE, the file with the password"))
+        }
+        to = to.copy(user = at[0], password = (fs.readText(at[1])?).trim())
+    }
+    let streams = Streams.open(to)?
+    // Each server of a cluster keeps up to 48 connections open.
+    let on = http.Server(host = at[0], port = port, workers = 1024, tls = tls).bind()?
+    print("listening on ${at[0]}:${on.port}")
+    let app = join.participant(streams, given["name"] ?? "stream", secret, [join.NEVER_WAITS])
+    let scope = TaskScope()
+    scope.spawn { _ = on.serve(app) }
+    _ = os.awaitShutdown()
+    on.close()
+    scope.join()
+    streams.close()
+    return Ok(())
+}

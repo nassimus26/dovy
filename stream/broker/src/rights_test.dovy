@@ -369,3 +369,52 @@ test "an IPv4 client is named the same on an IPv6 socket" {
     assert plainHost("192.0.2.1") == "192.0.2.1"
     assert plainHost("2001:db8::1") == "2001:db8::1"
 }
+
+test "who may only write to a topic holds nothing, and decides nothing that is held" {
+    let s = rightsServer("holds")
+    assert s.createTopic("t", 1).ok() != null
+    let tx = "tx".bytes()
+    fun first(b: Bytes): Int {
+        let r = Reader(b, 0)
+        assert r.arrayCount() == 1
+        return r.int16()
+    }
+    fun hold(who: String, txn: Bytes): Int = first(askAs(s, who, API_HOLD, 0) { w ->
+        w.arrayCount(1)
+        w.string("t")
+        w.int32(0)
+        w.arrayCount(1)
+        w.bytes(txn)
+        w.bytes(placed(oneRecord(), -1, 0))
+    })
+    fun release(who: String, txn: Bytes): Int = first(askAs(s, who, API_RELEASE, 0) { w ->
+        w.arrayCount(1)
+        w.string("t")
+        w.int32(0)
+        w.arrayCount(1)
+        w.int64(0)
+        w.bool(false)
+        w.bytes(txn)
+    })
+    fun held(who: String): Int = first(askAs(s, who, API_HELD, 0) { w ->
+        w.arrayCount(1)
+        w.string("t")
+        w.int32(0)
+    })
+    let writer = "User:writer"
+    allow(s, writer, RES_TOPIC, "t", OP_ALL)
+    assert produceAs(s, writer, "t") == ERR_NONE
+    assert [hold(writer, tx), release(writer, tx), held(writer)] == [ERR_CLUSTER_AUTHORIZATION_FAILED, ERR_CLUSTER_AUTHORIZATION_FAILED, ERR_CLUSTER_AUTHORIZATION_FAILED]
+    // The right on the cluster opens no topic by itself.
+    let db = "User:db"
+    allow(s, db, RES_CLUSTER, CLUSTER_NAME, OP_CLUSTER_ACTION)
+    assert [hold(db, tx), release(db, tx), held(db)] == [ERR_TOPIC_AUTHORIZATION_FAILED, ERR_TOPIC_AUTHORIZATION_FAILED, ERR_TOPIC_AUTHORIZATION_FAILED]
+    allow(s, db, RES_TOPIC, "t", OP_WRITE)
+    assert [hold(db, tx), held(db)] == [ERR_NONE, ERR_NONE]
+    // No name is nobody's.
+    assert [hold(db, Bytes.empty()), release(db, Bytes.empty())] == [ERR_INVALID_REQUEST, ERR_INVALID_REQUEST]
+    assert release(writer, tx) == ERR_CLUSTER_AUTHORIZATION_FAILED
+    assert (s.broker.topics.get("t") ?? fail("t")).partitions[0].heldList().count == 1
+    assert release(db, tx) == ERR_NONE
+    s.close()
+}

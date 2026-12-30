@@ -1,0 +1,162 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Commits whose messages stream nodes have first (db/handover).
+//
+// The nodes hold the messages, unseen, at the positions they will have
+// here. The commit then puts them at those very positions: whether it was
+// made decides what becomes of them on the nodes. Between the moment the
+// positions are given and the end of those commits, nobody else sends to
+// the same partitions (`SendGate`), so positions still follow the order of
+// the commits.
+
+// The partitions a transaction sent messages to, by `OnItsWay.next`.
+internal shared class SentTo() {
+    var parts = Set<Bytes>()
+    var late = Set<Bytes>()
+    var choice: Bool? = null
+
+    internal fun add(next: Bytes) {
+        parts.add(next)
+    }
+
+    internal fun addLater(next: Bytes) {
+        late.add(next)
+    }
+
+    internal fun choose(later: Bool?) {
+        choice = later
+    }
+
+    internal fun chosen(): Bool? = choice
+
+    // Its id with the other products that take part in it.
+    var joined: String? = null
+
+    // The participants where the program prepared its part itself: they are
+    // told of a rollback, since nobody else would.
+    var own = List<String>()
+
+    internal fun join(id: String?, own: String? = null) {
+        joined = id
+        if own != null {
+            self.own.add(own)
+        }
+    }
+
+    // For a rollback: what to tell, once.
+    internal fun left(): JoinRecord? {
+        let id = joined ?? return null
+        joined = null
+        return if own.isEmpty { null } else { JoinRecord(id, 0, own.map({ JoinPart(it) })) }
+    }
+
+    internal fun joinedAs(): String? = joined
+
+    internal fun all(): List<Bytes> = parts.toList()
+
+    // Whether the commit waits for the nodes.
+    internal fun waits(): Bool {
+        let later = choice
+        return if later != null { not later } else { all().any({ not late.contains(it) }) }
+    }
+}
+
+// Who may give positions: the commits inside, or whoever closed the
+// partition.
+pub shared class SendGate() {
+    var closed = Set<Bytes>()
+    var inside = Map<Bytes, Int>()
+
+    internal fun enter(parts: List<Bytes>) {
+        waitUntil { not parts.any({ closed.contains(it) }) }
+        for p in parts {
+            inside[p] = (inside[p] ?? 0) + 1
+        }
+    }
+
+    internal fun leave(parts: List<Bytes>) {
+        for p in parts {
+            let n = (inside[p] ?? 1) - 1
+            if n == 0 {
+                inside.remove(p)
+            } else {
+                inside[p] = n
+            }
+        }
+    }
+
+    internal fun isClosed(next: Bytes): Bool = closed.contains(next)
+
+    // Keep other commits out of `parts`, once those inside are made. By
+    // one task at a time.
+    pub fun close(parts: List<Bytes>) {
+        for p in parts {
+            closed.add(p)
+        }
+        waitUntil { not parts.any({ inside.containsKey(it) }) }
+    }
+
+    pub fun open() {
+        closed = Set()
+    }
+}
+
+// A commit under way (`Transaction.commitAt`).
+pub value Committing(txn: Transaction, reply: Channel<Answer>) {
+    // Its end: the commit is durable, or was refused.
+    pub fun wait(): Result<Int, DbError> {
+        let a =
+            reply.receive() ?? Answer(error = DbError(DbErrorKind.Closed, "the database is closed"))
+        txn.ended()
+        let e = a.error ?? return Ok(a.number)
+        return Err(e)
+    }
+}
+
+// What a cluster asks before it commits a transaction with messages
+// (`Store.holdThrough`).
+pub shared class Holds() {
+    var ask: (shared (List<Outgoing>) -> Result<Placing, DbError>)? = null
+
+    // Gives back the one before, let go of outside the lock.
+    pub fun set(
+        c: (shared (List<Outgoing>) -> Result<Placing, DbError>)?,
+    ): (shared (List<Outgoing>) -> Result<Placing, DbError>)? {
+        let before = ask
+        ask = c
+        return before
+    }
+
+    pub fun get(): (shared (List<Outgoing>) -> Result<Placing, DbError>)? = ask
+}
+
+// On a cluster: where the messages of a transaction go, held by the stream
+// nodes already. It commits them there itself, provided `owner` still has
+// their partitions (`takenKey`), gives the outcome to `made`, and ends
+// with what `reply` says.
+pub value Placing(
+    pub places: List<(Bytes, Int)>,
+    pub owner: Bytes,
+    pub made: Channel<Result<Int, DbError>>,
+    pub reply: Channel<Result<Int, DbError>>,
+)
+
+// A message a transaction is about to commit: the topic's `physical` name,
+// and the message, whose position is not given yet (0).
+pub value Outgoing(pub next: Bytes, pub physical: String, pub message: Message)
+
+// The messages among the writes of `Transaction.prepare`: those of each
+// partition together, in the order they will have there.
+pub fun outgoing(writes: List<Change>): Result<List<Outgoing>, DbError> {
+    var out = List<Outgoing>()
+    for w in writes {
+        let on = onItsWay(w.key) ?? continue
+        let value = w.value ?? continue
+        let p = on.partition
+        // `L/`, the name, `/m` and the partition.
+        let name = p.slice(2, p.count - 6).decodeUtf8() ?? ""
+        out.add(Outgoing(on.next, name, decodeMessage(fixedAt(p, p.count - 4, 4), 0, value)?))
+    }
+    return Ok(out)
+}

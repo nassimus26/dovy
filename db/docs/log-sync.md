@@ -62,7 +62,7 @@ When the fiber cannot write the records, nothing is lost: the engine still has t
 
 When the sync fails, it is different. After a failed sync, Linux may mark the lost pages as clean, and the next sync then succeeds without having written them. So the engine never syncs that segment again to save its commits. It writes the memtable, which has all of them, as a table, and starts a new segment. If that works, the commits are durable and are answered as usual.
 
-If it does not work, the commits not yet durable are *in doubt*. Their clients get the error, and the outcome is unknown, as when a connection breaks during a commit. Until a flush succeeds:
+If it does not work, the commits not yet durable are *in doubt*. Their clients get the error `08007`: the outcome is unknown, as when a connection breaks during a commit. Until a flush succeeds:
 
 - snapshots still work, and stop before the commits in doubt;
 - a `ReadCommitted` transaction reads the commits before them too, but cannot commit writes (`40001`), because it may hold the lock of a row that one of them wrote;

@@ -1,0 +1,139 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Topics on a cluster: positions follow the commits of each partition
+// whichever node a message came from, and a partition stays in one range.
+
+import dovydb.*
+import dovydb_sql.{Session, SqlError}
+import crypto
+
+fun ints(rows: List<String>): List<Int> = rows.map { it.toInt() ?? -1 }
+
+// One transaction, again after a conflict; the first column of its rows.
+fun committed(s: Session, body: () -> Result<List<Int>, SqlError>): List<Int> {
+    for i in 0..<400 {
+        ok(s, "begin")
+        match body() {
+            Ok(v)  -> if code(s, "commit") == "ok" {
+                return v
+            }
+            Err(_) -> {}
+        }
+        _ = s.execute("rollback")
+        sleep(Duration(1000000 * (1 + Int(crypto.random(1)[0]) % 20)))
+    }
+    fail("no commit in 400 tries")
+}
+
+test "messages sent from every node are placed once, in order, and read once" {
+    let r = ring("topics1")
+    let a = Session(r.dbs[0])
+    ok(a, "create topic events with (partitions = 3)")
+    ok(a, "create table sent (id int primary key)")
+    ok(a, "create table done (id int primary key)")
+    let scope = TaskScope()
+    let dbs = r.dbs
+    for n in 0..<6 {
+        scope.spawn {
+            let s = Session(dbs[n % 3])
+            for i in 0..<20 {
+                let id = n * 100 + i
+                _ = committed(s) {
+                    s.execute("insert into sent values ($id)")?
+                    s.execute("insert into events (key, value) values ('k$n', '$id')")?
+                    Ok(List<Int>())
+                }
+            }
+        }
+    }
+    for n in 0..<3 {
+        scope.spawn {
+            let s = Session(dbs[n])
+            var quiet = 0
+            while quiet < 30 {
+                let got = committed(s) {
+                    var ids = List<Int>()
+                    for row in (s.execute("select value from topic_poll('events', 'work', 10)")?).rows {
+                        let id = show(row[0]).toInt() ?? -1
+                        s.execute("insert into done values ($id)")?
+                        ids.add(id)
+                    }
+                    Ok(ids)
+                }
+                quiet = if got.isEmpty { quiet + 1 } else { 0 }
+                if got.isEmpty {
+                    sleep(100ms)
+                }
+            }
+        }
+    }
+    scope.join()
+    let b = Session(r.dbs[1])
+    assert q(b, "select count(*) from sent") == ["120"]
+    assert q(b, "select count(*) from done") == ["120"]
+    assert q(b, "select sum(next) from topic_partitions('events')") == ["120"]
+    for p in 0..<3 {
+        let positions = ints(q(b, "select position from events where partition = $p order by position"))
+        assert positions == (0..<positions.count).toList()
+    }
+    for n in 0..<6 {
+        // One sender's messages keep its order.
+        assert ints(q(b, "select value from events where key = 'k$n' order by partition, position")) == (0..<20).toList().map({ n * 100 + it })
+    }
+    stop(r)
+}
+
+test "a partition is never split, and splits beside it lose nothing" {
+    let r = ring("topics2")
+    let a = Session(r.dbs[0])
+    ok(a, "create topic events with (partitions = 2)")
+    ok(a, "begin")
+    ok(a, "create topic other")
+    ok(a, "insert into other (value) values ('first')")
+    ok(a, "commit")
+    assert q(a, "select position, value from other") == ["0|first"]
+    for i in 0..<40 {
+        ok(a, "insert into events (value) values ('$i')")
+    }
+    let key = "L/events/m".bytes() + Bytes([u8(0), u8(0), u8(0), u8(0), u8(0), u8(0), u8(0), u8(0), u8(0), u8(0), u8(0), u8(9)])
+    for _ in 0..<3 {
+        let range = r.dbs[0].layout().rangeOf(key)
+        _ = r.dbs[0].split(range.id, key).must()
+    }
+    for d in r.dbs[0].layout().ranges {
+        assert wholePartition(d.start) == d.start
+    }
+    for i in 40..<60 {
+        ok(Session(r.dbs[i % 3]), "insert into events (value) values ('$i')")
+    }
+    assert ints(q(a, "select value from events")).sorted() == (0..<60).toList()
+    assert q(a, "select sum(next) from topic_partitions('events')") == ["60"]
+    ok(a, "drop topic events")
+    assert code(a, "insert into events (value) values ('x')") == "42P01"
+    stop(r)
+}
+
+test "topics outlive the node that led them" {
+    let r = ring("topics3", factor = 3)
+    let b = Session(r.dbs[1])
+    ok(b, "create topic events")
+    for i in 0..<30 {
+        ok(b, "insert into events (value) values ('$i')")
+    }
+    r.dbs[0].close()
+    r.nodes[0].close()
+    for i in 30..<50 {
+        _ = committed(b) {
+            b.execute("insert into events (value) values ('$i')")?
+            Ok(List<Int>())
+        }
+    }
+    let c = Session(r.dbs[2])
+    assert ints(q(c, "select position from events order by position")) == (0..<50).toList()
+    assert ints(q(c, "select value from topic_poll('events', 'g', 100)")).sorted() == (0..<50).toList()
+    for i in 1..2 {
+        r.dbs[i].close()
+        r.nodes[i].close()
+    }
+}

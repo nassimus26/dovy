@@ -1,0 +1,261 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The Dovy join protocol, version 1 (db/docs/join-protocol.md): how another
+// product takes part in a transaction of Dovy-DB. Dovy-DB asks each one to
+// prepare its part, commits, and tells them what was decided.
+//
+// A participant written in Dovy gives its three functions and is served:
+//
+//     class Warehouse(...) : Joins {
+//         fun prepare(transaction: String, work: List<JsonValue>): Result<Unit, Refused> { ... }
+//         fun finish(transaction: String, commit: Bool): Result<Unit, Refused> { ... }
+//         fun waiting(): List<Waiting> { ... }
+//     }
+//     http.Server(port = 7443, tls = tls).serve(join.participant(warehouse, "warehouse", secret))
+
+import crypto
+import http
+import http.{Headers, Request, Response, Router}
+import json
+import json.{JsonValue}
+
+pub const PATH: String = "/dovy-join/v1/"
+pub const VERSION: Int = 1
+
+// The option, in the answer to `hello`, of a participant whose prepare never
+// waits for another transaction, as it would for the lock of a row.
+pub const NEVER_WAITS: String = "never-waits"
+
+// The option of a participant that takes several calls in one (`batch`).
+pub const BATCH: String = "batch"
+pub const SIGNATURE: String = "Dovy-Join-Signature"
+
+// How far the clocks of both sides may be apart, in seconds.
+const CLOCKS: Int = 300
+
+// What the calls carry: always a JSON object, so that a later version can
+// add a field. A receiver ignores the fields it does not know.
+@Derive(Json)
+pub value Hello(pub database: String, pub versions: List<Int> = [])
+
+@Derive(Json)
+pub value HelloReply(pub name: String, pub version: Int = 0, pub options: List<String> = [])
+
+@Derive(Json)
+pub value Prepare(pub transaction: String, pub work: List<JsonValue> = [])
+
+@Derive(Json)
+pub value Finish(pub transaction: String, pub outcome: String)
+
+// `state` is "ready" or "refused" for a prepare, "done" or "different" for
+// a finish.
+@Derive(Json)
+pub value Answer(pub state: String, pub reason: String = "")
+
+// Several calls in one, for a participant with the option `batch`. Each is
+// done as if it came alone, beside the others.
+@Derive(Json)
+@AsObject
+pub value Batch(pub prepares: List<Prepare> = [], pub finishes: List<Finish> = [])
+
+// The answers in the order of the calls. The state "later" stands for what
+// a call alone is told with the status 503.
+@Derive(Json)
+@AsObject
+pub value BatchReply(pub prepares: List<Answer> = [], pub finishes: List<Answer> = [])
+
+@Derive(Json)
+@AsObject
+pub value Listing(pub database: String = "")
+
+// A part that is prepared, and for how many seconds.
+@Derive(Json)
+pub value Waiting(pub transaction: String, pub seconds: Int = 0)
+
+@Derive(Json)
+@AsObject
+pub value ListReply(pub transactions: List<Waiting> = [])
+
+@Derive(Json)
+@AsObject
+pub value Ask(pub transaction: String)
+
+// "commit", "abort" or "undecided".
+@Derive(Json)
+@AsObject
+pub value OutcomeReply(pub outcome: String)
+
+// Why a participant does not do what it is asked. With `again`, it could
+// not say now, and is to be asked later.
+pub value Refused(pub reason: String, pub again: Bool = false) : Error {
+    pub get message: String = reason
+}
+
+// What a participant does. Each may be called again with the same
+// transaction, and gives the same answer.
+pub trait Joins {
+    // Store the part of `transaction`, hidden from readers, so that it
+    // survives a crash and can always be committed; or refuse. With no
+    // `work`, say whether the program prepared a part of that name itself.
+    fun prepare(transaction: String, work: List<JsonValue>): Result<Unit, Refused>
+
+    // Show the part, or drop it. A transaction it does not know is done
+    // when it is dropped. Refused with `again` when that is not possible
+    // now, and without when somebody decided the other way by hand.
+    fun finish(transaction: String, commit: Bool): Result<Unit, Refused>
+
+    // The parts prepared and not finished.
+    fun waiting(): List<Waiting>
+}
+
+// The signature of a call: the time, and the HMAC-SHA256 of the time, the
+// path and the body.
+pub fun signed(
+    secret: String,
+    path: String,
+    body: Bytes,
+    at: Int = __wallNanos() / 1000000000,
+): String =
+    "t=$at,v1=${crypto.hmac(secret.bytes(), "$at\n$path\n".bytes() + body).hex()}"
+
+// Whether `signature` is right, and recent.
+pub fun isSigned(secret: String, path: String, body: Bytes, signature: String): Bool {
+    let at = (signature.split(",")[0]).drop(2).toInt() ?? return false
+    let apart = __wallNanos() / 1000000000 - at
+    if apart > CLOCKS or apart < -CLOCKS {
+        return false
+    }
+    return crypto.equal(signed(secret, path, body, at).bytes(), signature.bytes())
+}
+
+// The signature of an answer, which also stands for the call it answers.
+pub fun signedReply(secret: String, call: String, body: Bytes): String =
+    crypto.hmac(secret.bytes(), "$call\n".bytes() + body).hex()
+
+// An answer to `request`, signed.
+pub fun reply<T>(request: Request, secret: String, value: T, status: Int = 200): Response {
+    let body = json.encode(value).bytes()
+    return Response(
+        status,
+        Headers().with("Content-Type", "application/json").with(
+            SIGNATURE,
+            signedReply(secret, request.header(SIGNATURE) ?? "", body),
+        ),
+        body,
+    )
+}
+
+// The call in `request`, when it is signed with `secret`; else the answer
+// to give.
+pub fun read<T>(request: Request, secret: String): Result<T, Response> {
+    // The product may serve them under a path of its own.
+    let path = "$PATH${request.path.split(PATH).last ?? ""}"
+    if not isSigned(secret, path, request.body, request.header(SIGNATURE) ?? "") {
+        return Err(Response.text("the signature is missing, wrong or too old", 401))
+    }
+    return json.decode<T>(request.body.decodeUtf8() ?? "").mapErr(
+        { Response.text("the call does not decode: ${it.message}", 400) },
+    )
+}
+
+// The server of a participant, for `http.Server.serve`. `options` is what it
+// says of itself, as `[NEVER_WAITS]`.
+pub fun participant<J: Joins>(joins: J, name: String, secret: String, options: List<String> = []): Router {
+    var all = ["work", BATCH]
+    all.addAll(options)
+    let said = all
+    let secret = secret
+    let name = name
+    return Router()
+        .post("${PATH}hello", { r -> match read<Hello>(r, secret) {
+            Ok(h)  -> if h.versions.contains(VERSION) {
+                reply(r, secret, HelloReply(name, VERSION, said))
+            } else {
+                reply(r, secret, HelloReply(name))
+            }
+            Err(e) -> e
+        } })
+        .post("${PATH}prepare", { r -> match read<Prepare>(r, secret) {
+            Ok(p)  -> match joins.prepare(p.transaction, p.work) {
+                Ok(_)  -> reply(r, secret, Answer("ready"))
+                Err(e) -> reply(r, secret, Answer("refused", e.reason))
+            }
+            Err(e) -> e
+        } })
+        .post("${PATH}finish", { r -> match read<Finish>(r, secret) {
+            Ok(f)  -> if f.outcome != "commit" and f.outcome != "abort" {
+                Response.text("the outcome is commit or abort", 400)
+            } else {
+                match joins.finish(f.transaction, f.outcome == "commit") {
+                    Ok(_)  -> reply(r, secret, Answer("done"))
+                    Err(e) -> if e.again { Response.text(e.reason, 503) } else { reply(
+                        r,
+                        secret,
+                        Answer("different", e.reason),
+                    ) }
+                }
+            }
+            Err(e) -> e
+        } })
+        .post("${PATH}batch", { r -> match read<Batch>(r, secret) {
+            Ok(b)  -> {
+                let prepares = b.prepares.map({ p -> async { answerOf(joins.prepare(p.transaction, p.work), "ready", "refused") } })
+                let finishes = b.finishes.map({ f -> async {
+                    if f.outcome != "commit" and f.outcome != "abort" {
+                        Answer("later", "the outcome is commit or abort")
+                    } else {
+                        answerOf(joins.finish(f.transaction, f.outcome == "commit"), "done", "different")
+                    }
+                } })
+                reply(r, secret, BatchReply(prepares.map({ await it }), finishes.map({ await it })))
+            }
+            Err(e) -> e
+        } })
+        .post("${PATH}list", { r -> match read<Listing>(r, secret) {
+            Ok(_)  -> reply(r, secret, ListReply(joins.waiting()))
+            Err(e) -> e
+        } })
+}
+
+fun answerOf(r: Result<Unit, Refused>, good: String, bad: String): Answer = match r {
+    Ok(_)  -> Answer(good)
+    Err(e) -> Answer(if e.again { "later" } else { bad }, e.reason)
+}
+
+// A side of the protocol that calls the other one, at `url`.
+pub class Caller(url: String, secret: String, client: http.Client = http.Client()) : Closeable {
+    // One call. It is sent again once when a kept connection was closed:
+    // every call may be repeated.
+    pub fun call<A, B>(name: String, value: A): Result<B, Refused> {
+        let base = if url.endsWith("/") { url.dropLast(1) } else { url }
+        let path = "$PATH$name"
+        let body = json.encode(value).bytes()
+        let signature = signed(secret, path, body)
+        let headers = Headers().with("Content-Type", "application/json").with(SIGNATURE, signature)
+        var got = client.send("POST", "$base$path", body, headers)
+        if got.ok() == null {
+            got = client.send("POST", "$base$path", body, headers)
+        }
+        let r = match got {
+            Ok(r)  -> r
+            Err(e) -> return Err(Refused("no answer: ${e.message}"))
+        }
+        if r.status != 200 {
+            return Err(Refused("answered ${r.status}: ${(r.body.decodeUtf8() ?? "").take(200)}"))
+        }
+        if not crypto.equal(
+            signedReply(secret, signature, r.body).bytes(),
+            (r.headers.get(SIGNATURE) ?? "").bytes(),
+        ) {
+            return Err(Refused("its answer is not signed with the secret"))
+        }
+        return json.decode<B>(r.body.decodeUtf8() ?? "").mapErr(
+            { Refused("its answer does not decode: ${it.message}") },
+        )
+    }
+
+    pub fun close() {
+        client.close()
+    }
+}

@@ -1,0 +1,227 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Records held until their sender says what becomes of them.
+
+import dovydb.{Database}
+import kafka.{Consumer, Admin}
+
+fun one(offset: Int, text: String): List<PlacedRecord> =
+    [PlacedRecord(offset, null, text.bytes(), [], 1000)]
+
+// What a client reads of partition 0 now, from the start.
+fun shown(server: StreamServer, committed: Bool): List<String> {
+    var out = List<String>()
+    match Consumer.open(
+        [
+            "bootstrap.servers": server.bootstrap,
+            "group.id": "g",
+            "isolation.level": if committed { "read_committed" } else { "read_uncommitted" },
+            "enable.partition.eof": "true",
+            "broker.address.family": "v4",
+        ],
+    ) {
+        Ok(c)  -> {
+            assert c.assign([("t", 0, -2)]).ok() != null
+            var quiet = 0
+            while quiet < 4 {
+                let m = c.poll(300ms).ok() ?? null
+                if m == null {
+                    quiet += 1
+                    continue
+                }
+                out.add(m.value.decodeUtf8() ?? "")
+            }
+            c.close()
+        }
+        Err(e) -> fail(e.message)
+    }
+    return out
+}
+
+test "nobody reads what is held, nor anything after it, until it is released" {
+    let dir = freshDir("held")
+    var (db, server) = startOn(dir, StreamOptions(autoCreateTopics = false))
+    var client = StreamClient(StreamNodes([server.bootstrap], patience = 5s))
+    assert client.canHold().given()
+    client.createTopic("t", 1).given()
+    let id = client.newProducer().given()
+    assert client.hand(id, [Handing("t", 0, 0, one(0, "a"))]) == [HandOutcome.Stored]
+    let x = "x".bytes()
+    let y = "y".bytes()
+    let z = "z".bytes()
+    let some = Holding(
+        "t",
+        0,
+        1,
+        [(x, one(1, "b")), (y, one(2, "c")), (z, [one(3, "d")[0], one(4, "e")[0]])],
+    )
+    assert client.hold(id, [some]) == [HandOutcome.Stored]
+    // Asked again: nothing is stored twice.
+    assert client.hold(id, [some]) == [HandOutcome.Stored]
+    // One that comes too early, or again under other offsets.
+    assert client.hold(id, [Holding("t", 0, 9, [(x, one(9, "late"))])]) == [HandOutcome.Elsewhere]
+    assert client.hand(id, [Handing("t", 0, 5, one(5, "f"))]) == [HandOutcome.Stored]
+    let all = HeldState(6, [HeldRecords(1, 1, x), HeldRecords(2, 2, y), HeldRecords(3, 4, z)])
+    assert client.held("t", 0).given() == all
+    assert client.end("t", 0).given() == 1
+    assert shown(server, false) == ["a"]
+    assert shown(server, true) == ["a"]
+    // A node that starts again still holds them.
+    client.close()
+    server.close()
+    db.close()
+    let (db2, server2) = startOn(dir, StreamOptions(autoCreateTopics = false))
+    db = db2
+    server = server2
+    client = StreamClient(StreamNodes([server.bootstrap], patience = 5s))
+    assert client.held("t", 0).given() == all
+    // The second is kept first: the first still hides it.
+    client.release([("t", 0, [(2, true, y)])])[0].given()
+    assert shown(server, false) == ["a"]
+    client.release([("t", 0, [(1, true, x)])])[0].given()
+    assert shown(server, false) == ["a", "b", "c"]
+    // The last is not kept; the same order twice changes nothing.
+    for _ in 1..2 {
+        client.release([("t", 0, [(3, false, z), (77, false, z)])])[0].given()
+    }
+    assert client.held("t", 0).given() == HeldState(6, [])
+    assert shown(server, false) == ["a", "b", "c", "f"]
+    assert shown(server, true) == ["a", "b", "c", "f"]
+    assert client.end("t", 0).given() == 6
+    client.close()
+    server.close()
+    db.close()
+}
+
+fun leaderOf(r: Ring, topic: String, skip: Int = -1): Int {
+    var at = -1
+    assert soon({
+        at = (0..<3).toList().find({ it != skip and r.servers[it].leads(topic, 0) }) ?? -1
+        at >= 0
+    }, tries = 1200)
+    return at
+}
+
+// Asked again while a new leader is found.
+fun patiently<T>(ask: () -> Result<T, StreamFault>): T {
+    for _ in 0..<100 {
+        let got = ask().ok()
+        if got != null {
+            return got
+        }
+        sleep(100ms)
+    }
+    return ask().given()
+}
+
+test "what is held survives its leader, and goes to a new replica with the snapshot" {
+    let r = ring(
+        "held",
+        options = StreamOptions(retentionCheck = 1h, cleanerBackoff = 1h, snapshotEvery = 5),
+    )
+    let admin = mustOk(Admin.open(base(r)))
+    mustOk(admin.createTopic("moved", 1, replication = 2))
+    mustOk(admin.createTopic("lost", 1, replication = 3))
+    admin.close()
+    let client = StreamClient(StreamNodes(r.servers.map({ it.bootstrap }), patience = 10s))
+    let id = client.newProducer().given()
+    let x = "x".bytes()
+    let y = "y".bytes()
+    let all = HeldState(4, [HeldRecords(1, 1, x), HeldRecords(2, 3, y)])
+    for topic in ["moved", "lost"] {
+        _ = leaderOf(r, topic)
+        assert patiently(
+            { if client.hand(id, [Handing(topic, 0, 0, one(0, "a"))]) == [HandOutcome.Stored] { Ok(Unit) } else { Err(StreamFault("not yet")) } },
+        ) == Unit
+        assert client.hold(id, [Holding(topic, 0, 1, [(x, one(1, "b")), (y, [one(2, "c")[0], one(3, "d")[0]])])]) == [HandOutcome.Stored]
+        assert client.held(topic, 0).given() == all
+    }
+    // Entries enough for a snapshot.
+    for _ in 0..<8 {
+        client.release([("moved", 0, [(77, false, x)])])[0].given()
+    }
+    // Both replicas are replaced, one by the node that had none and which
+    // starts from the snapshot.
+    let leader = leaderOf(r, "moved") + 1
+    let holders = r.servers[leader - 1].replicas("moved", 0)
+    let follower = holders.find({ it != leader }) ?? fail("one replica")
+    let spare = [1, 2, 3].find({ not holders.contains(it) }) ?? fail("no spare")
+    assert r.servers[leader - 1].moveReplica("moved", 0, follower, spare).ok() != null
+    assert soon({ r.servers[spare - 1].logEnd("moved", 0) == 1 }, tries = 1200)
+    assert soon({ not r.servers[spare - 1].replicas("moved", 0).contains(follower) }, tries = 1200)
+    assert r.servers[spare - 1].moveReplica("moved", 0, leader, follower).ok() != null
+    assert soon({ not r.servers[spare - 1].replicas("moved", 0).contains(leader) }, tries = 1200)
+    assert patiently({ client.held("moved", 0) }) == all
+    assert patiently({ client.end("moved", 0) }) == 1
+    _ = patiently({ client.release([("moved", 0, [(1, true, x), (2, false, y)])])[0] })
+    assert patiently({ client.held("moved", 0) }) == HeldState(4, [])
+    assert consumeAll(r, "g1", "moved", 2) == 2
+
+    // The leader dies between the hold and the release.
+    let dead = leaderOf(r, "lost")
+    stopNode(r, dead)
+    _ = leaderOf(r, "lost", skip = dead)
+    assert patiently({ client.held("lost", 0) }) == all
+    assert patiently({ client.end("lost", 0) }) == 1
+    _ = patiently({ client.release([("lost", 0, [(1, false, x), (2, true, y)])])[0] })
+    assert consumeAll(r, "g2", "lost", 3, skip = dead) == 3
+    client.close()
+    for i in 0..<3 {
+        if i != dead {
+            stopNode(r, i)
+        }
+    }
+}
+
+test "a sender that is not the only one holds where the partition ends" {
+    let dir = freshDir("held-among")
+    let (db, server) = startOn(dir, StreamOptions(autoCreateTopics = false))
+    let client = StreamClient(StreamNodes([server.bootstrap], patience = 5s))
+    client.createTopic("t", 1).given()
+    let x = "x".bytes()
+    let y = "y".bytes()
+    // Each names the end it saw; the one that comes second looks again.
+    assert client.hold(-1, [Holding("t", 0, 0, [(x, one(0, "a"))])]) == [HandOutcome.Stored]
+    assert client.hold(-1, [Holding("t", 0, 0, [(y, one(0, "b"))])]) == [HandOutcome.Elsewhere]
+    let id = client.newProducer().given()
+    assert client.hold(id, [Holding("t", 0, 1, [(x, one(1, "c"))])]) == [HandOutcome.Stored]
+    assert client.hold(-1, [Holding("t", 0, 2, [(y, one(2, "b"))])]) == [HandOutcome.Stored]
+    let state = client.held("t", 0).given()
+    assert state.end == 3
+    assert state.held.map({ it.txn }) == [x, x, y]
+    client.release([("t", 0, [(0, false, x), (1, true, x), (2, true, y)])])[0].given()
+    assert shown(server, false) == ["c", "b"]
+    // Or it does not name an end at all, and gets its place. Held twice is
+    // held once, and only its own name releases it.
+    let v = "v".bytes()
+    let z = "z".bytes()
+    assert client.holdAtEnd([HoldAtEnd(v, "t", 0, one(0, "d"))])[0].given() == 3
+    assert client.holdAtEnd([HoldAtEnd(z, "t", 0, one(0, "e"))])[0].given() == 4
+    assert client.holdAtEnd([HoldAtEnd(v, "t", 0, one(0, "d"))])[0].given() == 3
+    client.releaseAt([HeldAt(z, "t", 0, 3, true)])[0].given()
+    assert client.held("t", 0).given().held.map({ it.txn }) == [v, z]
+    client.releaseAt([HeldAt(z, "t", 0, 4, true)])[0].given()
+    client.releaseAt([HeldAt(v, "t", 0, 3, true)])[0].given()
+    client.releaseAt([HeldAt(v, "t", 0, 3, false)])[0].given()
+    // A hold that comes after its release, late, changes nothing.
+    assert client.holdAtEnd([HoldAtEnd(v, "t", 0, one(0, "d"))])[0].given() == -1
+    assert client.held("t", 0).given().held.isEmpty
+    assert shown(server, false) == ["c", "b", "d", "e"]
+    // Several transactions in one request, over two partitions; one of them
+    // is late, and one holds already.
+    client.createTopic("u", 2).given()
+    let k = "k".bytes()
+    let m = "m".bytes()
+    assert client.holdAtEnd([HoldAtEnd(m, "u", 1, one(0, "m"))])[0].given() == 0
+    let places = client.holdAtEnd([HoldAtEnd(k, "t", 0, one(0, "f")), HoldAtEnd(m, "u", 1, one(0, "m")), HoldAtEnd(v, "t", 0, one(0, "d")), HoldAtEnd(m, "t", 0, one(0, "g")), HoldAtEnd(k, "u", 1, one(0, "k"))])
+    assert places.map({ it.given() }) == [5, 0, -1, 6, 1]
+    for r in client.releaseAt([HeldAt(k, "t", 0, 5, true), HeldAt(m, "t", 0, 6, true), HeldAt(m, "u", 1, 0, false), HeldAt(k, "u", 1, 1, true)]) {
+        _ = r.given()
+    }
+    assert client.held("t", 0).given().held.isEmpty and client.held("u", 1).given().held.isEmpty
+    assert shown(server, false) == ["c", "b", "d", "e", "f", "g"]
+    client.close()
+    server.close()
+    db.close()
+}

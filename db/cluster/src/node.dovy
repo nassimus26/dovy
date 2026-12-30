@@ -733,6 +733,8 @@ pub shared class ClusterDatabase(
     let load = RangeLoad()
     internal let archiving = ArchiveDir()
     let counting = CountersHome()
+    internal let holding = Holds()
+    internal let joins = JoinHooks()
     // How far this node's wall clock is from the true time: what it
     // stamps on intents and compares their age with (`setClockSkew`,
     // for tests of clocks that disagree).
@@ -1002,6 +1004,15 @@ pub shared class ClusterDatabase(
         return Ok(q)
     }
 
+    override fun joinThrough(h: JoinHook?) {
+        let _ = joins.set(h)
+    }
+
+    // The holding of messages by stream nodes (`Store.holdThrough`).
+    override fun holdThrough(c: (shared (List<Outgoing>) -> Result<Placing, DbError>)?) {
+        let _ = holding.set(c)
+    }
+
     // Start a transaction, run from this node over every range.
     pub fun begin(): ClusterTransaction = ClusterTransaction(self, "${id}-${ids.boot}-${ids.take()}")
 
@@ -1034,7 +1045,16 @@ pub shared class ClusterDatabase(
     // range on the same replicas, which serves them at once, since every
     // replica already holds them. Refused (false) while a transaction holds
     // intents in the part that moves, or when `at` is not inside the range.
-    pub fun split(range: Int, at: Bytes): Result<Int?, DbError> {
+    //
+    // A partition of a topic is never split, as one range gives its
+    // messages their positions: the cut is made at one of its ends.
+    pub fun split(range: Int, near: Bytes): Result<Int?, DbError> {
+        let def = layout().range(range)
+        let at = if def == null { wholePartition(near) } else { cutNear(
+            near,
+            def.start,
+            def.end,
+        ) ?? return Ok(null) }
         let raw = crypto.random(4)
         var newId = 0
         for b in raw {
@@ -1483,12 +1503,21 @@ pub shared class ClusterDatabase(
 
     internal fun serveProposal(r: Request): Result<Bytes, String> {
         let req = binary.decode<ProposeRequest>(r.payload).ok() ?? return Err("not a proposal")
-        let status = service.status(req.range) ?? return Ok(binary.encode(VoteReply(0, false, false, "no range ${req.range} here")))
+        let status = service.status(req.range) ?? return Ok(
+            binary.encode(VoteReply(0, false, false, "no range ${req.range} here")),
+        )
         if status.leader != id or not isReady(req.range) {
-            return Ok(binary.encode(VoteReply(if status.leader != id { status.leader } else { 0 }, false, false)))
+            return Ok(
+                binary.encode(
+                    VoteReply(if status.leader != id { status.leader } else { 0 }, false, false),
+                ),
+            )
         }
         let prep = req.entry.prepare
-        load.record(req.range, if prep != null and not prep.writes.isEmpty { prep.writes[0].key } else { null })
+        load.record(
+            req.range,
+            if prep != null and not prep.writes.isEmpty { prep.writes[0].key } else { null },
+        )
         if prep != null and not fits(layout().range(req.range), prep) {
             return Ok(binary.encode(VoteReply(id, true, false, MOVED)))
         }
@@ -1628,7 +1657,11 @@ pub shared class ClusterDatabase(
                 let outcome = statusOf(i.txn, i.anchor) ?? return false
                 if outcome == "C" or outcome == "A" {
                     let d = DecideEntry(i.txn, outcome == "C", range == i.anchor, [], [key], wall())
-                    _ = callLeader(range, "dovydb.propose", binary.encode(ProposeRequest(range, RangeEntry(2, decide = d)))).ok() ?? return false
+                    _ = callLeader(
+                        range,
+                        "dovydb.propose",
+                        binary.encode(ProposeRequest(range, RangeEntry(2, decide = d))),
+                    ).ok() ?? return false
                     return true
                 }
                 now = __monotonicNanos()
@@ -1738,7 +1771,11 @@ pub shared class ClusterDatabase(
         for (_, st) in stale {
             let outcome = outcomeOf(st.txn, st.anchor) ?? continue
             let d = DecideEntry(st.txn, outcome, st.range == st.anchor, st.reads, st.writes, wall())
-            _ = callLeader(st.range, "dovydb.propose", binary.encode(ProposeRequest(st.range, RangeEntry(2, decide = d))))
+            _ = callLeader(
+                st.range,
+                "dovydb.propose",
+                binary.encode(ProposeRequest(st.range, RangeEntry(2, decide = d))),
+            )
         }
     }
 
@@ -1749,7 +1786,11 @@ pub shared class ClusterDatabase(
         let before = wall() - keep.nanos
         for r in layout().rangesOf(id) {
             if leads(r.id) {
-                _ = callLeader(r.id, "dovydb.propose", binary.encode(ProposeRequest(r.id, RangeEntry(6, before = before))))
+                _ = callLeader(
+                    r.id,
+                    "dovydb.propose",
+                    binary.encode(ProposeRequest(r.id, RangeEntry(6, before = before))),
+                )
             }
         }
     }
@@ -1797,7 +1838,11 @@ pub shared class ClusterDatabase(
             }
             if not keys.isEmpty {
                 let entry = RangeEntry(7, expired = ExpireEntry(keys, versions))
-                if callLeader(range, "dovydb.propose", binary.encode(ProposeRequest(range, entry))).ok() == null {
+                if callLeader(
+                    range,
+                    "dovydb.propose",
+                    binary.encode(ProposeRequest(range, entry)),
+                ).ok() == null {
                     return
                 }
             }
@@ -1834,7 +1879,11 @@ pub shared class ClusterDatabase(
     }
 
     internal fun statusOf(txn: String, anchor: Int): String? {
-        let bytes = callLeader(anchor, "dovydb.status", binary.encode(StatusRequest(anchor, txn))).ok() ?? return null
+        let bytes = callLeader(
+            anchor,
+            "dovydb.status",
+            binary.encode(StatusRequest(anchor, txn)),
+        ).ok() ?? return null
         let reply = binary.decode<StatusReply>(bytes).ok() ?? return null
         return reply.state
     }
@@ -3772,6 +3821,84 @@ internal fun putStored(t: Transaction, key: Bytes, value: Bytes?, index: Int): R
     return t.put(dataKey(key), encodeStored(Stored(value != null, value ?? Bytes.empty(), index)))
 }
 
+// `writes`, the topics' messages after the rest: a topic made in the same
+// transaction comes before its messages.
+internal fun messagesLast(writes: List<Change>): List<Change> {
+    let first = writes.filter({ onItsWay(it.key) == null })
+    if first.count == writes.count {
+        return writes
+    }
+    var all = first
+    all.addAll(writes.filter({ onItsWay(it.key) != null }))
+    return all
+}
+
+// Write a change of a commit; the changes made. A topic's message on its
+// way gets the next position of its partition here, in the order of the
+// range's log, the same on every replica.
+internal fun putChange(t: Transaction, w: Change, index: Int): Result<List<Change>, DbError> {
+    let message = onItsWay(w.key)
+    if message == null or w.value == null {
+        let left = leaving(w.key, w.value)
+        if left != null {
+            return putLeaving(t, w.key, left, index)
+        }
+        putStored(t, w.key, w.value, index)?
+        return Ok([w])
+    }
+    let next = decodeStored(t.get(dataKey(message.next))?)
+    if not next.present or next.value.count != 8 {
+        // The topic was dropped since the vote.
+        return Ok([])
+    }
+    if decodeStored(t.get(dataKey(takenKey(message.next)))?).present {
+        // A server gives positions of the partition: this message gets its
+        // own when that server leaves it.
+        putStored(t, w.key, w.value, index)?
+        return Ok([w])
+    }
+    let position = fixed8At(next.value, 0)
+    let out = ByteBuffer()
+    putFixed8(out, position + message.count)
+    let made = [Change(message.placed(position), w.value), Change(message.next, out.toBytes())]
+    for c in made {
+        putStored(t, c.key, c.value, index)?
+    }
+    return Ok(made)
+}
+
+// A server leaves the partition whose positions it gave: the messages that
+// waited get theirs, in the order they were sent, the same on every
+// replica.
+internal fun putLeaving(t: Transaction, key: Bytes, left: Leaving, index: Int): Result<List<Change>, DbError> {
+    let next = decodeStored(t.get(dataKey(left.next))?)
+    var made = List<Change>()
+    if next.present and next.value.count == 8 {
+        var position = max(fixed8At(next.value, 0), left.end)
+        for (k, v) in t.scan(dataKey(left.low), dataKey(left.high))? {
+            let waiting = decodeStored(v)
+            let at = k.drop(2)
+            t.delete(k)?
+            let message = onItsWay(at) ?? continue
+            if waiting.present {
+                made.add(Change(message.placed(position), waiting.value))
+                position += message.count
+            }
+            made.add(Change(at, null))
+        }
+        let out = ByteBuffer()
+        putFixed8(out, position)
+        made.add(Change(left.next, out.toBytes()))
+    }
+    made.add(Change(key, null))
+    for c in made {
+        if onItsWay(c.key) == null {
+            putStored(t, c.key, c.value, index)?
+        }
+    }
+    return Ok(made)
+}
+
 internal fun encodeStored(s: Stored): Bytes {
     let out = ByteBuffer()
     putFixed8(out, s.version)
@@ -4002,11 +4129,12 @@ internal fun applyIn(t: Transaction, e: RangeEntry, range: Int, index: Int, arch
         return Ok(false)
     }
     if e.kind == 3 {
-        for w in p.writes {
-            putStored(t, w.key, w.value, index)?
+        var made = List<Change>()
+        for w in messagesLast(p.writes) {
+            made.addAll(putChange(t, w, index)?)
         }
-        if archiving and not p.writes.isEmpty {
-            keepForArchive(t, range, ArchiveRecord(p.txn, p.wall, index, p.writes))?
+        if archiving and not made.isEmpty {
+            keepForArchive(t, range, ArchiveRecord(p.txn, p.wall, index, made))?
         }
         t.put(stateKey(range, p.txn), record("C", p.wall))?
         return Ok(true)
@@ -4027,6 +4155,13 @@ internal fun applyIn(t: Transaction, e: RangeEntry, range: Int, index: Int, arch
 // Whether `p` may go on: every key it read is still at the version it
 // read, and no other transaction holds a conflicting intent.
 internal fun valid(t: Transaction, p: PrepareEntry): Result<Bool, DbError> {
+    for w in p.writes {
+        let message = onItsWay(w.key) ?? continue
+        if not decodeStored(t.get(dataKey(message.next))?).present and not p.writes.any({ it.key == message.next }) {
+            // The message's topic is gone.
+            return Ok(false)
+        }
+    }
     for m in p.reads {
         if decodeStored(t.get(dataKey(m.key))?).version != m.version {
             return Ok(false)
@@ -4109,17 +4244,21 @@ internal fun decide(t: Transaction, d: DecideEntry, range: Int, index: Int, arch
         // whatever intents this entry names.
         commit = now == "C"
     }
-    for k in d.writes {
+    // A topic made in the same transaction comes before its messages.
+    var ordered = d.writes.filter({ onItsWay(it) == null })
+    if ordered.count < d.writes.count {
+        ordered.addAll(d.writes.filter({ onItsWay(it) != null }))
+    }
+    for k in ordered {
         let raw = t.get(intentKey(k))? ?? continue
         let i = binary.decode<Intent>(raw).ok() ?? continue
         if i.txn != d.txn {
             continue
         }
         if commit {
-            let v = i.change.value
-            putStored(t, k, v, index)?
+            let made = putChange(t, i.change, index)?
             if archiving {
-                archived.add(i.change)
+                archived.addAll(made)
             }
         }
         t.delete(intentKey(k))?

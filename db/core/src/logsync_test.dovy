@@ -428,7 +428,7 @@ test "while commits are in doubt the held catalog is not used, and what read com
         _ = makeTable(db, "a").must()
         assert tableThere(db, "a") and not tableThere(db, "b")
         disk.setFaults(DiskFaults(writeError = 1.0))
-        assert makeTable(db, "b").ok() == null
+        assert makeTable(db, "b").err()?.sqlState == "08007"
         // Whether `b` is there is not known: nobody holds an answer.
         assert db.catalog.at == -1 and tableThere(db, "a") and not tableThere(db, "b")
         let t = db.beginTxn(Isolation.ReadCommitted)

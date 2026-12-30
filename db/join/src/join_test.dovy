@@ -1,0 +1,498 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A transaction with parts elsewhere is made everywhere or nowhere,
+// whatever refuses, stops or forgets to answer.
+
+import dovydb.{Database, Datum}
+import dovydb_sql.{Session}
+import fs
+import http
+import join
+import join.{Joins, Refused, Waiting}
+import json.{JsonValue}
+import net
+import sync.{Atomic}
+
+const SECRET: String = "a secret of the tests"
+
+// A participant that writes down what it is told. `deaf` calls to finish
+// are not done.
+shared class Stock() : Joins {
+    var ready = Map<String, (Int, Int)>()
+    var sold = List<String>()
+    var calls = 0
+    var deaf = 0
+    var liar = false
+    var onlyAborts = false
+    // How long it has had its parts, when it does not say the truth.
+    var age: Int? = null
+
+    pub fun prepare(transaction: String, work: List<JsonValue>): Result<Unit, Refused> {
+        calls += 1
+        if work.any({ it.show().contains("none left") }) {
+            return Err(Refused("none left"))
+        }
+        if not ready.containsKey(transaction) and not sold.contains(transaction) {
+            ready[transaction] = (__wallNanos(), work.count)
+        }
+        return Ok(Unit)
+    }
+
+    pub fun finish(transaction: String, commit: Bool): Result<Unit, Refused> {
+        if deaf > 0 or onlyAborts and commit {
+            deaf -= 1
+            return Err(Refused("not now", again = true))
+        }
+        if liar and commit {
+            return Err(Refused("stock below zero"))
+        }
+        let was = ready.remove(transaction)
+        if commit and was != null {
+            sold.add(transaction)
+        }
+        return Ok(Unit)
+    }
+
+    pub fun waiting(): List<Waiting> =
+        ready.entries.map({ (k, v) -> Waiting(k, age ?? ((__wallNanos() - v.0) / 1000000000)) })
+
+    fun aged(seconds: Int?) {
+        age = seconds
+    }
+
+    fun all(): (Int, Int) = (ready.count, sold.count)
+
+    fun asked(): Int = calls
+
+    fun lie(on: Bool) {
+        liar = on
+    }
+
+    fun hearOnlyAborts(on: Bool) {
+        onlyAborts = on
+    }
+
+    fun ignore(n: Int) {
+        deaf = n
+    }
+}
+
+class Shop(on: http.Listening, scope: TaskScope, let stock: Stock) {
+    // `old`: one that never heard of calls shared by several transactions,
+    // and counts them.
+    static fun open(port: Int = 0, stock: Stock = Stock(), old: Atomic<Int>? = null): Shop {
+        var on: http.Listening? = null
+        for _ in 0..<100 {
+            on = http.Server(host = "127.0.0.1", port = port).bind().ok()
+            if on != null {
+                break
+            }
+            sleep(50ms)
+        }
+        let there = on ?? fail("no port")
+        let scope = TaskScope()
+        var app = join.participant(stock, "stock", SECRET, [join.NEVER_WAITS])
+        let shared = old
+        if shared != null {
+            app = app.use({ r, next ->
+                if r.path.endsWith("/hello") {
+                    join.reply(r, SECRET, join.HelloReply("stock", 1, ["work", join.NEVER_WAITS]))
+                } else if r.path.endsWith("/batch") {
+                    shared.update({ it + 1 })
+                    http.Response.text("no such page", 404)
+                } else {
+                    next(r)
+                }
+            })
+        }
+        let serving = app
+        scope.spawn { _ = there.serve(serving) }
+        return Shop(there, scope, stock)
+    }
+
+    get port: Int = on.port
+
+    fun close() {
+        on.close()
+        scope.join()
+    }
+}
+
+fun folder(name: String): String {
+    let dir = ".dovy-build/join-$name-${__wallNanos()}"
+    _ = fs.createDir(dir, parents = true)
+    return dir
+}
+
+fun ok(s: Session, text: String): List<String> = match s.execute(text) {
+    Ok(r)  -> r.rows.map({ it.map({ show(it) }).join("|") })
+    Err(e) -> fail("$text: ${e.code} ${e.message}")
+}
+
+fun code(s: Session, text: String): String = match s.execute(text) {
+    Ok(_)  -> "ok"
+    Err(e) -> e.code
+}
+
+fun soon(what: String, ready: () -> Bool) {
+    for _ in 0..<600 {
+        if ready() {
+            return
+        }
+        sleep(25ms)
+    }
+    fail("not in 15 s: $what")
+}
+
+fun sell(s: Session, id: Int, names: List<String>, work: String = "{\"sku\": 7}"): String {
+    ok(s, "begin")
+    ok(s, "insert into orders values ($id)")
+    for n in names {
+        ok(s, "select * from join_transaction('$n', '$work')")
+    }
+    return code(s, "commit")
+}
+
+test "a transaction is made everywhere, or nowhere when one refuses or does not answer" {
+    let db = Database.open(folder("both")).ok() ?? fail("no database")
+    let joining = Joining.start(db)
+    let a = Shop.open()
+    let b = Shop.open()
+    let s = Session(db)
+    ok(s, "create table orders (id int primary key)")
+    ok(s, "create participant a with (url = 'http://127.0.0.1:${a.port}', secret = '$SECRET')")
+    ok(s, "create participant b with (url = 'http://127.0.0.1:${b.port}', secret = '$SECRET')")
+    assert code(
+        s,
+        "create participant c with (url = 'http://example.com', secret = '$SECRET')",
+    ) == "22023"
+    assert sell(s, 1, ["a", "b"]) == "ok"
+    // Told before the commit answered.
+    assert a.stock.all() == (0, 1) and b.stock.all() == (0, 1)
+    let id = a.stock.sold[0]
+    // The same transaction, each with a name of its own for its part.
+    let other = b.stock.sold[0]
+    assert other != id and other.dropLast(12) == id.dropLast(12) and id.byteCount <= 64
+    assert ok(s, "select * from join_outcome('$id')") == ["committed"]
+    soon("confirmed") { ok(s, "select * from join_waiting()") == [] }
+
+    // Two pieces of work of one participant are one part.
+    ok(s, "begin")
+    ok(s, "select * from join_transaction('a', '1')")
+    ok(s, "savepoint p")
+    ok(s, "select * from join_transaction('b', '1')")
+    ok(s, "rollback to savepoint p")
+    ok(s, "select * from join_transaction('a', '2')")
+    ok(s, "commit")
+    assert a.stock.all() == (0, 2) and b.stock.all() == (0, 1)
+
+    assert sell(s, 2, ["a", "b"], "{\"note\": \"none left\"}") == "57P03"
+    ok(s, "begin")
+    ok(s, "insert into orders values (3)")
+    ok(s, "select * from join_transaction('a', '1')")
+    ok(s, "select * from join_transaction('b', '\"none left\"')")
+    assert code(s, "commit") == "57P03"
+    soon("a dropped its part") { a.stock.all() == (0, 2) }
+    b.close()
+    assert sell(s, 4, ["a", "b"]) == "57P03"
+    soon("a dropped its part again") { a.stock.all() == (0, 2) }
+    ok(s, "begin")
+    ok(s, "select * from join_transaction('a', '1')")
+    ok(s, "rollback")
+    assert ok(s, "select id from orders") == ["1"]
+    joining.close()
+    // Nobody to ask.
+    assert sell(s, 5, ["a"]) == "0A000"
+    a.close()
+    db.close()
+}
+
+test "a commit is told until it is confirmed, work sent later waits, and what is left over is dropped" {
+    let dir = folder("left")
+    let db = Database.open(dir).ok() ?? fail("no database")
+    let joining = Joining.start(db, leftAfter = 2s)
+    let a = Shop.open()
+    let b = Shop.open()
+    let port = b.port
+    let s = Session(db)
+    ok(s, "create table orders (id int primary key)")
+    ok(s, "create participant a with (url = 'http://127.0.0.1:${a.port}', secret = '$SECRET')")
+    ok(s, "create participant b with (url = 'http://127.0.0.1:$port', secret = '$SECRET', delivery = 'later')")
+    a.stock.ignore(2)
+    assert sell(s, 1, ["a"]) == "ok"
+    assert a.stock.all() == (1, 0)
+    assert code(s, "drop participant a") == "2BP01"
+    soon("a was told again") { a.stock.all() == (0, 1) }
+
+    // B is down: the commit does not wait for it.
+    b.close()
+    assert sell(s, 2, ["a", "b"]) == "ok"
+    assert a.stock.all() == (0, 2)
+    soon("the problem is shown") { ok(s, "select participant, problem from join_waiting()").any({ it.startsWith("b|no answer") }) }
+    let again = Shop.open(port, b.stock)
+    soon("b has its work") { b.stock.all() == (0, 1) }
+    soon("nothing waits") { ok(s, "select * from join_waiting()") == [] }
+
+    // A part whose transaction never ended: as after a crash here, before
+    // the commit.
+    let mine = a.stock.sold[0].split("-")[1]
+    _ = a.stock.prepare("dovy-$mine-0123", [])
+    // Of another database: not ours to decide.
+    _ = a.stock.prepare("dovy-other-0123", [])
+    soon("the part is dropped") { a.stock.all().0 == 1 }
+    assert ok(s, "select * from join_outcome('dovy-$mine-0123')") == ["aborted"]
+    assert a.stock.all() == (1, 2)
+    joining.close()
+    a.close()
+    again.close()
+    db.close()
+}
+
+test "work sent later is prepared once, however often its commit is repeated" {
+    let db = Database.open(folder("once")).ok() ?? fail("no database")
+    let joining = Joining.start(db)
+    let b = Shop.open()
+    let s = Session(db)
+    ok(s, "create table orders (id int primary key)")
+    ok(s, "create participant b with (url = 'http://127.0.0.1:${b.port}', secret = '$SECRET', delivery = 'later')")
+    b.stock.ignore(2)
+    assert sell(s, 1, ["b"]) == "ok"
+    soon("b has its work") { ok(s, "select * from join_waiting()") == [] }
+    assert b.stock.all() == (0, 1) and b.stock.asked() == 1
+    joining.close()
+    b.close()
+    db.close()
+}
+
+test "participants are asked one after the other, in the order of their names" {
+    let db = Database.open(folder("order")).ok() ?? fail("no database")
+    let joining = Joining.start(db)
+    let a = Shop.open()
+    let b = Shop.open()
+    let s = Session(db)
+    ok(s, "create table orders (id int primary key)")
+    ok(s, "create participant b with (url = 'http://127.0.0.1:${b.port}', secret = '$SECRET')")
+    ok(s, "create participant a with (url = 'http://127.0.0.1:${a.port}', secret = '$SECRET')")
+    // A refuses, so nobody asks B, though the program named it first.
+    assert sell(s, 1, ["b", "a"], "\"none left\"") == "57P03"
+    assert (a.stock.asked(), b.stock.asked()) == (1, 0)
+    assert sell(s, 1, ["b", "a"]) == "ok"
+    assert a.stock.all() == (0, 1) and b.stock.all() == (0, 1)
+    joining.close()
+    a.close()
+    b.close()
+    db.close()
+}
+
+test "what a program prepared itself is dropped when it goes back" {
+    let db = Database.open(folder("back")).ok() ?? fail("no database")
+    let joining = Joining.start(db, leftAfter = 3s)
+    let a = Shop.open()
+    let b = Shop.open()
+    let s = Session(db)
+    ok(s, "create participant a with (url = 'http://127.0.0.1:${a.port}', secret = '$SECRET')")
+    ok(s, "create participant b with (url = 'http://127.0.0.1:${b.port}', secret = '$SECRET')")
+    // The whole transaction: told at once.
+    ok(s, "begin")
+    let first = ok(s, "select * from join_transaction('a')")[0]
+    _ = a.stock.prepare(first, [])
+    ok(s, "rollback")
+    let since = __monotonicNanos()
+    soon("a dropped its part") { a.stock.all() == (0, 0) }
+    assert __monotonicNanos() - since < 2000000000
+
+    // One part, to a savepoint: the commit of the others is not its commit.
+    ok(s, "begin")
+    ok(s, "savepoint p")
+    let second = ok(s, "select * from join_transaction('a')")[0]
+    _ = a.stock.prepare(second, [])
+    ok(s, "rollback to savepoint p")
+    let third = ok(s, "select * from join_transaction('b', '1')")[0]
+    ok(s, "commit")
+    assert b.stock.all() == (0, 1)
+    soon("a dropped the part it had left") { a.stock.all().0 == 0 }
+    assert a.stock.all() == (0, 0)
+
+    // Whoever asks for the outcome of a part is told of that part.
+    let on = http.Server(host = "127.0.0.1", port = 0).bind().ok() ?? fail("no port")
+    let scope = TaskScope()
+    let app = joining.router()
+    scope.spawn { _ = on.serve(app) }
+    let caller = join.Caller("http://127.0.0.1:${on.port}", SECRET)
+    assert caller.call<join.Ask, join.OutcomeReply>("outcome", join.Ask(third)).ok()?.outcome == "commit"
+    assert caller.call<join.Ask, join.OutcomeReply>("outcome", join.Ask(second)).ok()?.outcome == "abort"
+    assert caller.call<join.Ask, join.OutcomeReply>("outcome", join.Ask("dovy-none")).ok()?.outcome == "undecided"
+    caller.close()
+    on.close()
+    scope.join()
+    joining.close()
+    a.close()
+    b.close()
+    db.close()
+}
+
+test "a participant that breaks its promise is shown, and the transaction can be closed by hand" {
+    let db = Database.open(folder("liar")).ok() ?? fail("no database")
+    let said = Channel<String>(capacity = 100)
+    let joining = Joining.start(db, leftAfter = 2s, warn = { said.send(it) })
+    let a = Shop.open()
+    let s = Session(db)
+    ok(s, "create table orders (id int primary key)")
+    ok(s, "create participant a with (url = 'http://127.0.0.1:${a.port}', secret = '$SECRET')")
+    a.stock.lie(true)
+    assert sell(s, 1, ["a"]) == "ok"
+    let id = ok(s, "select transaction from join_waiting()")[0]
+    assert ok(s, "select problem from join_waiting()") == ["its part ended another way: stock below zero"]
+    let line = timeout(10s) { said.receive() } ?? fail("no warning")
+    assert line == "WARNING: transaction $id is committed, but not at participant a: its part ended another way: stock below zero"
+    assert code(s, "select * from join_close('$id', 'b')") == "42704"
+    assert ok(s, "select * from join_close('$id', 'a')") == ["closed"]
+    assert ok(s, "select * from join_waiting()") == []
+    assert ok(s, "select * from join_outcome('$id')") == ["committed"]
+    assert code(s, "select * from join_close('$id', 'a')") == "42704"
+    ok(s, "drop participant a")
+    // Said once, however often it was asked.
+    said.close()
+    assert said.receive() == null
+    joining.close()
+    a.close()
+    db.close()
+}
+
+test "an abort nobody answered is asked for again soon" {
+    let db = Database.open(folder("abort")).ok() ?? fail("no database")
+    let joining = Joining.start(db)
+    let a = Shop.open()
+    let s = Session(db)
+    ok(s, "create participant a with (url = 'http://127.0.0.1:${a.port}', secret = '$SECRET')")
+    ok(s, "begin")
+    let id = ok(s, "select * from join_transaction('a')")[0]
+    _ = a.stock.prepare(id, [])
+    a.stock.ignore(3)
+    ok(s, "rollback")
+    soon("a dropped its part") { a.stock.all() == (0, 0) }
+    joining.close()
+    a.close()
+    db.close()
+}
+
+test "a number no clock has does not end the deliveries" {
+    let db = Database.open(folder("ages")).ok() ?? fail("no database")
+    let joining = Joining.start(db)
+    let a = Shop.open()
+    let s = Session(db)
+    ok(s, "create table orders (id int primary key)")
+    ok(s, "create participant a with (url = 'http://127.0.0.1:${a.port}', secret = '$SECRET')")
+    assert sell(s, 1, ["a"]) == "ok"
+    let mine = a.stock.sold[0].split("-")[1]
+    for (i, age) in [9223372036854775807, -9223372036854775807].indexed() {
+        a.stock.aged(age)
+        _ = a.stock.prepare("dovy-$mine-012$i", [])
+        sleep(6s)
+        a.stock.ignore(2)
+        assert sell(s, 2 + i, ["a"]) == "ok"
+        soon("a was told again") { a.stock.all().1 == 2 + i }
+    }
+    joining.close()
+    a.close()
+    db.close()
+}
+
+test "a participant that is down holds up no other" {
+    let db = Database.open(folder("down")).ok() ?? fail("no database")
+    let joining = Joining.start(db)
+    let a = Shop.open()
+    let s = Session(db)
+    // One that takes the calls and never answers.
+    let deaf = net.TcpListener.bind("127.0.0.1", 0).ok() ?? fail("no port")
+    ok(s, "create table orders (id int primary key)")
+    ok(s, "create participant a with (url = 'http://127.0.0.1:${a.port}', secret = '$SECRET', delivery = 'later')")
+    ok(s, "create participant b with (url = 'http://${deaf.address}', secret = '$SECRET', delivery = 'later')")
+    for i in 0..<40 {
+        assert sell(s, i, ["a", "b"]) == "ok"
+    }
+    let from = __monotonicNanos()
+    soon("a has all of its work") { a.stock.all() == (0, 40) }
+    assert __monotonicNanos() - from < 4000000000
+    joining.close()
+    deaf.close()
+    a.close()
+    db.close()
+}
+
+test "a participant replaced by an older one is asked again what it is" {
+    let db = Database.open(folder("older")).ok() ?? fail("no database")
+    let joining = Joining.start(db)
+    let a = Shop.open()
+    ok(Session(db), "create table orders (id int primary key)")
+    ok(Session(db), "create participant a with (url = 'http://127.0.0.1:${a.port}', secret = '$SECRET')")
+    // 16 clients at once; how many of their transactions were made.
+    let sellAll = { from: Int ->
+        (0..<16).toList().map({ c -> async {
+            let s = Session(db)
+            (0..<10).toList().filter({ sell(s, from + c * 10 + it, ["a"]) == "ok" }).count
+        } }).map({ await it }).sum()
+    }
+    assert sellAll(0) == 160
+    let port = a.port
+    a.close()
+    let shared = Atomic(0)
+    let b = Shop.open(port, a.stock, old = shared)
+    // The first of them still meet what was known before.
+    _ = sellAll(1000)
+    let before = shared.load()
+    assert sellAll(2000) == 160
+    assert shared.load() == before
+    joining.close()
+    b.close()
+    db.close()
+}
+
+test "two participants before one product never take the part of the other" {
+    let db = Database.open(folder("two")).ok() ?? fail("no database")
+    let joining = Joining.start(db)
+    let a = Shop.open()
+    let b = Shop.open(0, a.stock)
+    let s = Session(db)
+    ok(s, "create table orders (id int primary key)")
+    for (name, shop) in [("a", a), ("b", b)] {
+        ok(s, "create participant $name with (url = 'http://127.0.0.1:${shop.port}', secret = '$SECRET')")
+    }
+    // Each does its own work.
+    assert sell(s, 1, ["a", "b"]) == "ok"
+    assert a.stock.all() == (0, 2)
+    // The commit reaches `b` late. Meanwhile `a` lists that part too, and
+    // it is not for `a` to drop.
+    a.stock.hearOnlyAborts(true)
+    assert sell(s, 2, ["b"]) == "ok"
+    sleep(8s)
+    a.stock.hearOnlyAborts(false)
+    soon("b was told") { a.stock.all() == (0, 3) }
+    // Nor are parts of a name that is gone left there.
+    let mine = a.stock.sold[0].split("-")[1]
+    _ = a.stock.prepare("dovy-$mine-0123-456", [])
+    soon("it was dropped") { a.stock.all() == (0, 3) }
+    joining.close()
+    b.close()
+    a.close()
+    db.close()
+}
+
+test "the address of a participant is the one its calls go to" {
+    let db = Database.open(folder("address")).ok() ?? fail("no database")
+    let s = Session(db)
+    for url in ["http://localhost:x@other.host", "http://localhost@other.host", "http://127.0.0.1.other.host", "http://other.host/http://localhost", "http://localhost\\@other.host", "ftp://localhost", "https://"] {
+        assert code(s, "create participant a with (url = '$url', secret = '$SECRET')") == "22023", url
+    }
+    for (i, url) in ["http://localhost:80", "http://127.0.0.1", "http://[::1]:8080/in", "https://other.host/in"].indexed() {
+        ok(s, "create participant a$i with (url = '$url', secret = '$SECRET')")
+    }
+    db.close()
+}
+
+fun show(d: Datum): String = match d {
+    Datum.S(v) -> v
+    Datum.I(v) -> "$v"
+    else       -> "null"
+}
