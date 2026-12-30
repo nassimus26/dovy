@@ -382,7 +382,7 @@ pub shared class StreamServer(internal listener: TcpListener?, internal broker: 
     pub fun tierNow(): Tiered = tierAll(broker, __clockWallNanos() / 1000000, force = true)
 
     // In a cluster, every second: partitions that hold the Raft log past
-    // the node's budget are snapshotted.
+    // the node's budget, or get no writes any more, are snapshotted.
     internal fun keepLogsSettled() {
         while not stopped() {
             sleep(1s)
