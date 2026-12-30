@@ -1,35 +1,35 @@
-error: `text` is `@NoAlloc`, but may allocate: text → a new string (no_alloc_given.dovy:19)
-  --> no_alloc_given.dovy:19:5
+error: `text` is `@NoAlloc`, but may allocate: text → a new string (no_alloc_given.dovy:20)
+  --> no_alloc_given.dovy:20:5
    |
-19 | fun text(): Int = Cell(1).change { "$it".byteCount }
+20 | fun text(): Int = Cell(1).change { "$it".byteCount }
    |     ^^^^
    |
 help: move what allocates out of it, or remove `@NoAlloc`
-error: `fails` is `@NoFail`, but may fail: fails → an integer overflow (no_alloc_given.dovy:22)
-  --> no_alloc_given.dovy:22:5
+error: `fails` is `@NoFail`, but may fail: fails → an integer overflow (no_alloc_given.dovy:23)
+  --> no_alloc_given.dovy:23:5
    |
-22 | fun fails(): Int = twice(1) { it + 1 }
+23 | fun fails(): Int = twice(1) { it + 1 }
    |     ^^^^^
    |
 help: handle the case that fails (or use `wrappingAdd` and the like for arithmetic), or remove `@NoFail`
-error: `captures` is `@NoAlloc`, but may allocate: captures → a new block (no_alloc_given.dovy:25)
-  --> no_alloc_given.dovy:25:5
+error: `captures` is `@NoAlloc`, but may allocate: captures → a new block (no_alloc_given.dovy:30)
+  --> no_alloc_given.dovy:29:5
    |
-25 | fun captures(k: Int): Int = twice(1) { it.wrappingAdd(k) }
+29 | fun captures(k: Int): Int {
    |     ^^^^^^^^
    |
 help: move what allocates out of it, or remove `@NoAlloc`
-error: `chosen` is `@NoAlloc`, but may allocate: chosen → twice → a call through `f`, whose type is not `@NoAlloc` (no_alloc_given.dovy:12)
-  --> no_alloc_given.dovy:28:5
+error: `chosen` is `@NoAlloc`, but may allocate: chosen → twice → a call through `f`, whose type is not `@NoAlloc` (no_alloc_given.dovy:13)
+  --> no_alloc_given.dovy:35:5
    |
-28 | fun chosen(first: Bool): Int {
+35 | fun chosen(first: Bool): Int {
    |     ^^^^^^
    |
 help: move what allocates out of it, or remove `@NoAlloc`
-error: `forwards` is `@NoAlloc`, but may allocate: forwards → Cell.change → twice → a call through `f`, whose type is not `@NoAlloc` (no_alloc_given.dovy:12)
-  --> no_alloc_given.dovy:37:5
+error: `forwards` is `@NoAlloc`, but may allocate: forwards → Cell.change → twice → a call through `f`, whose type is not `@NoAlloc` (no_alloc_given.dovy:13)
+  --> no_alloc_given.dovy:44:5
    |
-37 | fun forwards(f: (Int) -> Int): Int = Cell(2).change(f)
+44 | fun forwards(f: (Int) -> Int): Int = Cell(2).change(f)
    |     ^^^^^^^^
    |
 help: write `@NoAlloc` before the function type of `f`, or remove it from `forwards`

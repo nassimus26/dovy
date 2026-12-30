@@ -3730,13 +3730,18 @@ fun mapTag<K: Hash>(key: K): Int {
         }
         // The keys of each stretch of 2^30 lie as those from 0 do, from a
         // place that is the stretch's own.
-        let near = (n & 1073741823).hash()
-        let far = (n >> 30).hash().wrappingMul(-7046029254386353131) >> 34
+        let near = hashOf(n & 1073741823)
+        let far = hashOf(n >> 30).wrappingMul(-7046029254386353131) >> 34
         return ((near ^ (near >> 32)) + far) & 1073741823
     }
     let spread = if __sameType<K, String>() { h } else { h.wrappingMul(-7046029254386353131) }
     return ((spread >> 32) & 2147483646) - 2147483648
 }
+
+// The hash of `x`, asked of a type parameter: which `hash` runs, and whether
+// it may wait, is then known of each use alone (11.6).
+@Inline
+fun hashOf<T: Hash>(x: T): Int = x.hash()
 
 // Where the probing of a key with the tag `tag` starts in a table of `size`
 // slots: the uppermost of the tag's 30 bits, the best mixed of the hash, as
