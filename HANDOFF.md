@@ -54,6 +54,21 @@ These come from Nassim MOUALEK (GitHub `nassimus26`), and they hold for every se
   detailed roadmap are not pages of the site (`work_page` in
   `crates/dovy_cli/tests/tutorials.rs`).
 
+## Release 0.5.6 (30 December 2026)
+
+- Released from `main` c8be7af20, with 23 downloads. It is 0.5.5 with repairs of Dovy-DB (values of different types, savepoints, full
+  disks, restarts under load), Dovy-Stream (full disks) and the script host (`host.copy`). The 0.6.0 code needs these repairs too.
+- No language package got a new number. `postgres` and `mysql` 0.2.1 still wait for the owner's yes.
+- The steps are those of 0.5.5, below. `editors/release-intellij.sh` also publishes to the JetBrains Marketplace when the Keychain has
+  the token. For 0.5.6 only `gradlew buildPlugin` ran, and the zip was attached by hand: the plugin's page there needs the owner's look first.
+- Probes started one after the other on the same branch cancel each other, unless `ci.yml` there gives each run a group of its own.
+
+Left for later:
+
+- Scripts: `ScriptFolder.copy(host = other)` on a watched folder shares the loaded scripts with the first folder.
+- Dovy-DB: a cluster's node whose disk returns errors (not a full one) may try again and again. It should end with a message.
+- Dovy-DB: column tables written up to 0.5.5 can miss a row that holds NaN in a search for NaN or for numbers above a value.
+
 ## Release 0.5.5 (29 December 2026)
 
 - Released from `main` ec70b7761, with 23 downloads. No language package got a new number. `postgres` and `mysql` 0.2.1 wait for the
