@@ -534,6 +534,11 @@ pub class Lower(pub cx: Collected, pub ck: Checker, pub package: List<String>) {
     // `Map.__updateAlone`, an `update` nothing can change the map in.
     internal lazy let mapUpdateAlone: Int = findInMap("Map.__updateAlone")
 
+    // `Map.__lift` and `Map.__lower`: a value moved out of its entry, and
+    // one put back.
+    internal lazy let mapLift: Int = findInMap("Map.__lift")
+    internal lazy let mapLower: Int = findInMap("Map.__lower")
+
     fun findInMap(name: String): Int {
         for (i, def) in hir.funcs.indexed() {
             if def.name == name and cx.source(i).file == preludeFile {

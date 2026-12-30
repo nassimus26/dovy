@@ -2878,11 +2878,12 @@ pub value Map<K: Hash, V>(
     /// compiler writes `map[k] = ... map[k] ...` as this call when nothing
     /// else in the expression mentions `map` (chapter 27.4).
     ///
-    /// The map holds the value while `change` runs, so a list changed
-    /// there is copied first. To add to a list a map holds, leave another
-    /// in its place: `var l = m[k] ?? []`, `m[k] = []`, `l.add(x)`,
-    /// `m[k] = l`. When `change` changes this map itself, through the
-    /// object that holds it, the result is stored in the map as it is then.
+    /// To add to a list, a set, a map or a text that a map holds:
+    /// `groups.update(k) { var l = it ?? []; l.add(x); l }` changes the list
+    /// where it is, without a copy (chapter 27.4). A `change` that does more
+    /// than add works on a copy, since the map holds the value meanwhile.
+    /// When `change` changes this map itself, through the object that holds
+    /// it, the result is stored in the map as it is then.
     pub mut fun update(key: K, change: (V?) -> V) {
         if slots.count == 0 {
             if __sameType<K, Int>() {
@@ -2955,6 +2956,20 @@ pub value Map<K: Hash, V>(
             entryLive.add(true)
         }
         live += 1
+    }
+
+    // The value of the entry at `at`, moved out of it. `__lower` puts one
+    // back before anything else reads the map: both compilers write
+    // `update` so when `change` only adds to a collection or a text.
+    mut fun __lift(at: Int): V = __secondOf<K, V>(&pairs, at)
+
+    // `value` for `key`, whose entry is at `at`, or which has none yet.
+    mut fun __lower(at: Int, key: K, value: V) {
+        if at >= 0 {
+            pairs.__setSecond(at, value)
+        } else {
+            set(key, value)
+        }
     }
 
     // `update` with a `change` that only computes with numbers, which both

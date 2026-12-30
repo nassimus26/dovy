@@ -39,6 +39,7 @@ mod task;
 mod texts;
 mod typetest;
 pub(crate) mod unwind;
+mod update;
 
 use rc::at;
 
@@ -2781,6 +2782,14 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 if let Some(v) = self.seq_fused(e) {
                     return v;
                 }
+                if let Some((update, change)) = self.update_lambda(e) {
+                    self.give_lambda_locals(change);
+                    self.open_scope();
+                    self.open_temps();
+                    self.move_update(&update);
+                    self.close_temps();
+                    return self.close_scope(Val::None, ty);
+                }
                 let targs: Vec<Ty> = targs.iter().map(|t| self.l.tys.subst(*t, &self.subst)).collect();
                 // `super.m()` runs exactly the member it names.
                 let direct = self.body.direct.contains(&e);
@@ -2872,6 +2881,11 @@ impl<'l, 'a> FnLower<'l, 'a> {
                     let done = if self.swaps(left) {
                         left[..3].iter().for_each(|s| self.swap_step(s));
                         3
+                    } else if let Some((update, n)) = self.update_steps(left) {
+                        self.open_temps();
+                        self.move_update(&update);
+                        self.close_temps();
+                        n
                     } else {
                         self.stmt(s);
                         1
