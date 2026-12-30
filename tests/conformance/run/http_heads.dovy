@@ -66,6 +66,8 @@ fun main() {
         "GET /a/é HTTP/1.1\r\nHost: x\r\n$end",
         "POST /a/b HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\n${end}hello",
         "POST /a/b HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n${end}3\r\nabc\r\n0\r\n\r\n",
+        // A ticket of a sign-in may be long.
+        "GET /late HTTP/1.1\r\nHost: x\r\nCookie: ${"c".repeat(60000)}\r\n$end",
         // Refused, and why.
         "GET /a/b HTTP/1.1\r\nHost : x\r\n$end",
         "GET /a/b HTTP/1.1\r\nHost: x\r\n folded\r\n$end",
@@ -80,7 +82,7 @@ fun main() {
         "POST /a/b HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\nTransfer-Encoding: chunked\r\n$end",
         "POST /a/b HTTP/1.1\r\nHost: x\r\nContent-Length: 5, 6\r\n$end",
         "GET /a/b HTTP/1.1\r\n${(0..<201).toList().map { "H$it: v\r\n" }.join("")}$end",
-        "GET /${"a".repeat(17000)} HTTP/1.1\r\nHost: x\r\n$end",
+        "GET /${"a".repeat(70000)} HTTP/1.1\r\nHost: x\r\n$end",
     ]
     for h in heads {
         let bytes = h.bytes()

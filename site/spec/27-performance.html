@@ -272,8 +272,11 @@
 <li><strong>Lists of numbers written in the program.</strong> <code>const T: List&lt;Int&gt; = [3, 1, 4]</code>, or such a list in a <code>let</code> or as the argument of a function, is part of the program's constant data: reading it makes nothing, so <code>T[i]</code> in a loop costs one load.<details class="more"><summary>Read more</summary>
 <p>The first change of a variable that holds it makes a copy, as for any shared list.</p>
 </details></li>
-<li><strong>A row of a list of lists.</strong> <code>for e in rows[i]</code> counts no reference to the row while <code>rows</code> is a variable of the function that no lambda captures and the loop only reads elements or counts of it, or a parameter that nothing reassigns: the list keeps the row until the loop ends.<details class="more"><summary>Read more</summary>
-<p>A loop that changes <code>rows</code> walks the row as it was when it started, as any <code>for</code> does.</p>
+<li><strong>A list that a loop goes through.</strong> <code>for x in list</code> and <code>for x in rows[i]</code> count no reference to the list or the row while the loop leaves the variable that has it as it is: a local variable that no lambda captures, <code>self</code> in a <code>mut fun</code>, an <code>inout</code> parameter, or a field of a value in one of these.<details class="more"><summary>Read more</summary>
+<p>The loop may read the list (<code>list[j]</code>, <code>list.contains(x)</code>) and change other variables and other fields. A loop that changes the list goes through it as it was when it started, as any <code>for</code> does.</p>
+</details></li>
+<li><strong>A list that a loop fills with numbers.</strong> <code>for i in 0..&lt;n { xs.add(i) }</code>, and the same loop over a list, make room once for all the elements and write them without a check, several at a time.<details class="more"><summary>Read more</summary>
+<p>The body only adds, once to each list, and what it adds is a number that cannot fail to be computed: a literal, a variable, a field, or <code>+</code>, <code>-</code>, <code>*</code> and <code>/</code> on floating-point numbers. Other loops add one element after another.</p>
 </details></li>
 <li><strong>Elements with their places.</strong> <code>for (i, x) in xs.indexed()</code> over a list walks the list itself and counts the places; the list of pairs that <code>indexed()</code> gives is not made.</li>
 <li><strong>What a <code>match</code> reads.</strong> <code>match e { ... }</code> counts no reference to <code>e</code> when <code>e</code> is a parameter that nothing reassigns, the variable of a loop over a list, or an element or field that something else keeps while the arms run.<details class="more"><summary>Read more</summary>

@@ -18,6 +18,7 @@ HTTP/1.1 200 OK | GET /a/b? HTTP/1.1 [Host=x][Accent=é][Connection=close] 0 | s
 HTTP/1.1 200 OK | id é | same
 HTTP/1.1 200 OK | POST /a/b? HTTP/1.1 [Host=x][Content-Length=5][Connection=close] 5 | same
 HTTP/1.1 200 OK | POST /a/b? HTTP/1.1 [Host=x][Transfer-Encoding=chunked][Connection=close] 3 | same
+HTTP/1.1 200 OK | late | same
 HTTP/1.1 400 Bad Request | malformed HTTP: the header line `Host : x` | same
 HTTP/1.1 400 Bad Request | malformed HTTP: the header line ` folded` | same
 HTTP/1.1 400 Bad Request | malformed HTTP: the header line `No colon` | same
@@ -31,7 +32,7 @@ HTTP/1.1 400 Bad Request | malformed HTTP: the request line `GET /a/b` | same
 HTTP/1.1 400 Bad Request | malformed HTTP: a Transfer-Encoding beside a Content-Length | same
 HTTP/1.1 400 Bad Request | malformed HTTP: the Content-Length `5, 6` | same
 HTTP/1.1 413 Content Too Large | too large: more than 200 headers | same
-HTTP/1.1 413 Content Too Large | too large: a line of more than 16384 bytes | same
+HTTP/1.1 413 Content Too Large | too large: a line of more than 65536 bytes | same
 50 answers, in order: true
 300 one after the other
 Ok(())

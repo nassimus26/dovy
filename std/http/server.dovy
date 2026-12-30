@@ -166,8 +166,12 @@ internal const DRAINED: Duration = 2s
 const KEPT_ANSWER: Int = 8192
 
 // The largest request line or header line, and the most header lines.
-const MAX_LINE: Int = 16384
+const MAX_LINE: Int = 65536
 const MAX_HEADERS: Int = 200
+
+// The largest head that is read in one step: a longer one is read line by
+// line.
+const QUICK_HEAD: Int = 16384
 
 // Reads one connection's messages, keeping what it read past the last.
 // It belongs to the fiber that made it.
@@ -268,7 +272,7 @@ internal class Wire(stream: Connection, internal limit: Int) {
         if pending.count == at and not fill()? {
             return Ok(null)
         }
-        let end = min(pending.count, at + MAX_LINE)
+        let end = min(pending.count, at + QUICK_HEAD)
         // Where the line being read starts.
         var start = at
         var i = at
@@ -518,7 +522,7 @@ internal fun readHead(wire: Wire): Result<Head?, HttpError> {
     // Most requests are what one read gives, whole and alone.
     let fresh = wire.fresh()?
     if fresh != null {
-        let head = if fresh.byteCount <= MAX_LINE { parsedHead(fresh) } else { null }
+        let head = if fresh.byteCount <= QUICK_HEAD { parsedHead(fresh) } else { null }
         if head != null {
             if head.bytes < fresh.byteCount {
                 wire.keep(fresh, head.bytes)
