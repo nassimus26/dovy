@@ -531,18 +531,39 @@ pub value BigInt(internal negative: Bool, internal limbs: List<Int>)
         if limbs.isEmpty {
             return "0"
         }
-        let out = StringBuilder(limbs.count * 9 + 1)
-        if negative {
-            out.append("-")
+        let top = "${limbs[limbs.count - 1]}"
+        if limbs.count == 1 {
+            return if negative { "-$top" } else { top }
         }
-        out.append("${limbs[limbs.count - 1]}")
+        var out = List<u8>.withCapacity(limbs.count * 9 + 1)
+        if negative {
+            out.add(u8(45))
+        }
+        for i in 0..<top.byteCount {
+            out.add(u8(top.__byte(i)))
+        }
         var i = limbs.count - 2
         while i >= 0 {
-            out.append("${limbs[i]}".padStart(9, '0'))
+            let limb = limbs[i]
+            // Three times three digits.
+            let high = limb / 1000000
+            let rest = limb - high * 1000000
+            let middle = rest / 1000
+            threeDigits(&out, high)
+            threeDigits(&out, middle)
+            threeDigits(&out, rest - middle * 1000)
             i -= 1
         }
-        return out.build()
+        return __string(out)
     }
+}
+
+fun threeDigits(out: inout List<u8>, n: Int) {
+    let tens = n / 10
+    let hundreds = n / 100
+    out.add(u8(48 + hundreds))
+    out.add(u8(48 + tens - hundreds * 10))
+    out.add(u8(48 + n - tens * 10))
 }
 
 // `a` plus the magnitude of `b` with the sign `negative`.
