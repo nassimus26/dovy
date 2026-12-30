@@ -34,6 +34,10 @@ const REMEMBERED: Int = 100000
 // The outcomes kept, in days.
 const KEPT_DAYS: Int = 7
 
+// How often old records are looked for, and how many go at a time.
+const CLEANED_EVERY: Duration = 1h
+const CLEANED: Int = 1000
+
 // What a connection for each kind of errand is told first. Dovy-DB does not
 // wait longer for the answer to a prepare. A finish waits only for a part
 // that is being prepared at this moment.
@@ -45,6 +49,22 @@ const FINISHING: List<String> = ["set innodb_lock_wait_timeout = 1"]
 // exactly from its commit on, in the one write to disk of the commit.
 shared class Own() {
     var ids = Set<String>()
+    var next: Int = 0
+
+    // Whether old records are due to be looked for. Says so once.
+    internal fun isDue(): Bool {
+        let now = __monotonicNanos()
+        if now < next {
+            return false
+        }
+        next = now + CLEANED_EVERY.nanos
+        return true
+    }
+
+    // There are more of them.
+    internal fun goOn() {
+        next = 0
+    }
 
     internal fun add(id: String) {
         if ids.count >= REMEMBERED {
@@ -206,6 +226,9 @@ fun act(c: Connection, work: Bool, todo: Todo, own: Own): Result<List<Waiting>, 
         Todo.Prepare(id, all)   -> prepareIn(c, work, checked(id)?, all, own)?
         Todo.Finish(id, commit) -> finishIn(c, checked(id)?, commit, own)?
         Todo.Look               -> {
+            if own.isDue() and clean(c).ok() == CLEANED {
+                own.goOn()
+            }
             return Ok((prepared(c)?).map({ Waiting(it) }))
         }
     }
@@ -316,13 +339,19 @@ fun numberOf(text: String): SqlValue {
 fun decide(c: Connection, id: String, commit: Bool): Result<Unit, Refused> =
     done(c, "insert ignore into dovy_joined (id, committed) values (?, ?)", [SqlValue.Text(id), SqlValue.Integer(if commit { 1 } else { 0 })])
 
+// Removes some records of long ago: found first, without a lock, then removed
+// by their key, so that no part waits for it.
+fun clean(c: Connection): Result<Int, Refused> {
+    let old = (asked(c, "select id from dovy_joined where at < now() - interval $KEPT_DAYS day limit $CLEANED")?).map({ textOf(it[0]) })
+    if not old.isEmpty {
+        done(c, "delete from dovy_joined where id in (${old.map({ "'$it'" }).join(", ")})")?
+    }
+    return Ok(old.count)
+}
+
 fun finishIn(c: Connection, id: String, commit: Bool, own: Own): Result<Unit, Refused> {
     let mine = own.take(id)
     if commit and mine and done(c, "xa commit '$id'").ok() != null {
-        if id.endsWith("77") {
-            // Now and then.
-            done(c, "delete from dovy_joined where at < now() - interval $KEPT_DAYS day")?
-        }
         return Ok(Unit)
     }
     let there = isPrepared(c, id)?
