@@ -82,7 +82,7 @@ extend FnLower {
             return x.c == y.c and sameIndex(x.a, y.a) and sameIndex(x.b, y.b)
         }
         if x.kind == E_UNARY and y.kind == E_UNARY {
-            return x.c == y.c and sameIndex(x.a, y.a)
+            return x.b == y.b and sameIndex(x.a, y.a)
         }
         return self.onePath(a, b)
     }
