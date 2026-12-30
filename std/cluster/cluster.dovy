@@ -650,7 +650,9 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, port: Port) : Cl
     }
 
     // Makes `name` callable, its posts run one after another, in the order
-    // each node sent them (`post`); those of `handle` run side by side.
+    // each node sent them (`post`); those of `handle` run side by side. When
+    // 256 of a node wait, those that come are dropped: what must arrive is
+    // sent again, or called.
     pub fun handleInOrder(name: String, run: shared (Request) -> Result<Bytes, String>): Unit {
         handlers[name] = Handler(run, inOrder = true)
     }
@@ -1131,7 +1133,10 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, port: Port) : Cl
                     line = made
                     posts = made
                 }
-                posts?.send(Post(caller, f.name, f.payload))
+                // Waiting here would keep the connection from being read,
+                // and the node's probes from being answered: when so many
+                // wait, a post is dropped, as one the network lost.
+                _ = posts?.trySend(Post(caller, f.name, f.payload))
                 continue
             }
             if f.kind == POST {
