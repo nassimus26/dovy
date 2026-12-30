@@ -1,0 +1,10 @@
+Err(`box` ensures `result != null`: result is null)
+b
+Ok(true)
+Err(`number` ensures `result is Ok`: result is Err)
+Ok(3)
+Err(`boxed` ensures `result is Ok`: result is Err)
+n2
+Err(Wrong(n=0))
+Err(`judged` ensures `held(result)`)
+Ok(4)
