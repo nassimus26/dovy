@@ -3942,7 +3942,7 @@ script/Script.has	pub fun has ( name : String ) : Bool
 script/Script.run	pub fun run ( inputs : List < ScriptValue > = [ ] , run : RunState = RunState ( ) ) : Result < ScriptValue , ScriptFailure >
 script/Script.runsInProcess	pub fun runsInProcess ( name : String ) : Bool
 script/ScriptApi	pub value ScriptApi ( pub name : String , pub version : Int = 1 , internal functions : Map < String , HostFunction > = [ : ] , internal types : Map < String , TypeDecl > = [ : ] , internal older : Map < Int , ScriptApi > = [ : ] , internal docs : Map < String , String > = [ : ] )
-script/ScriptApi.declarations	pub fun declarations ( ) : String
+script/ScriptApi.declarations	@ Cold pub fun declarations ( ) : String
 script/ScriptApi.documented	pub fun documented ( name : String , text : String ) : ScriptApi
 script/ScriptApi.encode	pub fun encode < T > ( x : T , type : String ) : ScriptValue
 script/ScriptApi.enumType	pub fun enumType ( name : String , cases : List < String > ) : ScriptApi
@@ -3952,7 +3952,7 @@ script/ScriptApi.method	pub fun method ( type : String , name : String , params 
 script/ScriptApi.record	pub fun record ( name : String , fields : List < String > ) : ScriptApi
 script/ScriptApi.serving	pub fun serving ( old : ScriptApi ) : ScriptApi
 script/ScriptApi.versions	pub get versions : List < Int >
-script/ScriptApi.writeDovyi	pub fun writeDovyi ( dir : String , allow : Allow = Allow ( ) ) : Result < String , String >
+script/ScriptApi.writeDovyi	@ Cold pub fun writeDovyi ( dir : String , allow : Allow = Allow ( ) ) : Result < String , String >
 script/ScriptError	pub value ScriptError ( pub script : String , pub problems : List < Diagnostic > ) : Error
 script/ScriptError.message	pub get message : String
 script/ScriptFailure	pub value ScriptFailure ( pub kind : FailureKind , pub text : String , pub trace : List < TraceLine > = [ ] ) : Error
@@ -3966,19 +3966,19 @@ script/ScriptFolder.refresh	pub fun refresh ( ) : ReloadChange
 script/ScriptFunction	pub class ScriptFunction ( pub name : String , internal decl : Node , internal envs : List < List < Cell ? > > , internal script : String )
 script/ScriptHandle	pub trait ScriptHandle
 script/ScriptHost	pub value ScriptHost ( pub api : ScriptApi ? = null , pub apis : List < ScriptApi > = [ ] , pub allow : Allow = Allow ( ) , pub limits : Limits = Limits ( ) , pub root : String = " " , pub cache : Bool = true , pub engine : Engine = Engine . Auto , pub dovy : String = " " , pub diskCache : String = " " , pub inProcess : Bool = true , pub fetcher : Fetcher ? = null , pub diskCacheLimit : Int = 64_000_000 , pub sources : Bool = true , pub wasm : ComponentEngine ? = null , internal store : ScriptStore = ScriptStore ( ) , internal worker : ScriptWorker = ScriptWorker ( ) , internal end : HostEnd = HostEnd ( ) , internal token : Channel < Int > = workerToken ( ) )
-script/ScriptHost.build	pub fun build ( name : String , source : String ) : Result < String , ScriptError >
-script/ScriptHost.check	pub fun check ( source : String , name : String = " script " , inputs : List < String > = [ ] ) : List < Diagnostic >
-script/ScriptHost.close	pub fun close ( )
-script/ScriptHost.compile	pub fun compile ( name : String , source : String , inputs : List < String > = [ ] ) : Result < Script , ScriptError >
+script/ScriptHost.build	@ Cold pub fun build ( name : String , source : String ) : Result < String , ScriptError >
+script/ScriptHost.check	@ Cold pub fun check ( source : String , name : String = " script " , inputs : List < String > = [ ] ) : List < Diagnostic >
+script/ScriptHost.close	@ Cold pub fun close ( )
+script/ScriptHost.compile	@ Cold pub fun compile ( name : String , source : String , inputs : List < String > = [ ] ) : Result < Script , ScriptError >
 script/ScriptHost.compileAs	pub fun compileAs < I > ( name : String , source : String ) : Result < I , ScriptError >
-script/ScriptHost.compiled	pub fun compiled ( name : String , data : Bytes ) : Result < Script , ScriptError >
-script/ScriptHost.complete	pub fun complete ( source : String , offset : Int ) : List < Completion >
-script/ScriptHost.componentSource	pub fun componentSource ( name : String , source : String ) : Result < String , ScriptError >
+script/ScriptHost.compiled	@ Cold pub fun compiled ( name : String , data : Bytes ) : Result < Script , ScriptError >
+script/ScriptHost.complete	@ Cold pub fun complete ( source : String , offset : Int ) : List < Completion >
+script/ScriptHost.componentSource	@ Cold pub fun componentSource ( name : String , source : String ) : Result < String , ScriptError >
 script/ScriptHost.eval	pub fun eval ( expression : String , vars : Map < String , ScriptValue > = [ : ] , run : RunState = RunState ( ) ) : Result < ScriptValue , ScriptFailure >
-script/ScriptHost.load	pub fun load ( path : String ) : Result < Script , ScriptError >
+script/ScriptHost.load	@ Cold pub fun load ( path : String ) : Result < Script , ScriptError >
 script/ScriptHost.loadAs	pub fun loadAs < I > ( path : String ) : Result < I , ScriptError >
 script/ScriptHost.stats	pub fun stats ( ) : ScriptStats
-script/ScriptHost.watch	pub fun watch ( dir : String , inputs : List < String > = [ ] ) : Result < ScriptFolder , ScriptError >
+script/ScriptHost.watch	@ Cold pub fun watch ( dir : String , inputs : List < String > = [ ] ) : Result < ScriptFolder , ScriptError >
 script/ScriptKey	pub value ScriptKey ( pub kind : Int , pub n : Int , pub s : String )
 script/ScriptList	pub class ScriptList ( pub var items : List < ScriptValue > )
 script/ScriptList.shared	pub var shared : Bool

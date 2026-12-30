@@ -214,7 +214,7 @@ fun annotated(
     if name == "Deprecated" and added {
         return Change(COMPATIBLE, path, what, "its callers get a warning")
     }
-    if name == "Deprecated" or name == "Suppress" {
+    if name in ["Deprecated", "Suppress", "Cold", "Inline", "NoInline"] {
         return Change(COMPATIBLE, path, what)
     }
     if name == "Live" {
