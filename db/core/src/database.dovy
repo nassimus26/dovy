@@ -2358,12 +2358,18 @@ pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: 
         var rows = List<(Bytes, Bytes)>()
         var id = if back { end - 1 } else { from }
         var tried = 0
+        var held = List<HeldRow?>()
+        var at = -1
         while id >= from and id < end and (whole or rows.count < n) {
             tried += 1
             if tried > 2 * RUN_ROWS {
                 return null
             }
-            let row = db.rows.get(base.add(beKey(id))) ?? return null
+            if id / BLOCK_IDS != at {
+                at = id / BLOCK_IDS
+                held = (db.rows.block(base, at * BLOCK_IDS) ?? return null).rows
+            }
+            let row = held[id % BLOCK_IDS] ?? return null
             let stored = row.stored
             let shown = if stored == null { null } else { visibleAt(stored, now) }
             if shown != null {

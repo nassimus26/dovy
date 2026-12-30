@@ -21,9 +21,17 @@ import sync.{Atomic}
 const ROW_PARTS: Int = 64
 // What a value held takes besides its bytes.
 const ROW_OVERHEAD: Int = 96
+// What the place of a row in a block takes.
+const SLOT_BYTES: Int = 16
 
 // The value of a key as it is stored, null when it has none.
 internal value HeldRow(internal stored: Bytes?)
+
+// Rows with ids side by side are held together, so that a span of them takes
+// few looks: `BLOCK_IDS` ids each. Null for one that is not held.
+internal value HeldBlock(internal rows: List<HeldRow?>, internal count: Int)
+
+internal const BLOCK_IDS: Int = 8
 
 // The entries of one value in an index: where they end, and the ids of the
 // rows they name, in order.
@@ -37,9 +45,56 @@ const SPANS_ASKED: Int = 8192
 shared class RowPart() {
     var known: Map<Bytes, HeldRow> = Map()
     var spans: Map<Bytes, HeldSpan> = Map()
+    var blocks: Map<Bytes, HeldBlock> = Map()
     var bytes = 0
 
     internal fun get(key: Bytes): HeldRow? = known[key]
+
+    internal fun block(first: Bytes): HeldBlock? = blocks[first]
+
+    // Hold `row`, the one at `at` of the block that begins at `first`.
+    internal fun keepIn(first: Bytes, at: Int, row: HeldRow, budget: Int) {
+        let size = (row.stored?.count ?? 0) + ROW_OVERHEAD
+        let whole = first.count + BLOCK_IDS * SLOT_BYTES + ROW_OVERHEAD
+        if size + whole > budget {
+            return
+        }
+        if bytes + size + whole > budget {
+            clear()
+        }
+        dropIn(first, at)
+        let had = blocks.remove(first)
+        var rows = had?.rows ?? List.generate(BLOCK_IDS) { null }
+        rows[at] = row
+        blocks[first] = HeldBlock(rows, (had?.count ?? 0) + 1)
+        bytes += size + if had == null { whole } else { 0 }
+    }
+
+    fun dropIn(first: Bytes, at: Int) {
+        let had = blocks[first] ?? return
+        let row = had.rows[at] ?? return
+        bytes -= (row.stored?.count ?? 0) + ROW_OVERHEAD
+        if had.count == 1 {
+            _ = blocks.remove(first)
+            bytes -= first.count + BLOCK_IDS * SLOT_BYTES + ROW_OVERHEAD
+            return
+        }
+        var rows = had.rows
+        rows[at] = null
+        blocks[first] = HeldBlock(rows, had.count - 1)
+    }
+
+    internal fun changeIn(first: Bytes, at: Int, row: HeldRow?, budget: Int) {
+        let held = (blocks[first] ?? return).rows[at]
+        if held == null {
+            return
+        }
+        if row == null {
+            dropIn(first, at)
+        } else {
+            keepIn(first, at, row, budget)
+        }
+    }
 
     internal fun span(low: Bytes): HeldSpan? = spans[low]
 
@@ -97,6 +152,7 @@ shared class RowPart() {
     internal fun clear() {
         known = Map()
         spans = Map()
+        blocks = Map()
         bytes = 0
     }
 }
@@ -114,14 +170,41 @@ internal shared class RowCache(internal budget: Int) {
 
     internal fun now(): Int = turn.load()
 
-    internal fun get(key: Bytes): HeldRow? = part(key).get(key)
+    internal fun get(key: Bytes): HeldRow? {
+        if isOfRow(key) {
+            let first = blockOf(key)
+            return (part(first).block(first) ?? return null).rows[placeIn(key)]
+        }
+        return part(key).get(key)
+    }
+
+    // The rows whose keys begin with `base` and end with `id`, a multiple of
+    // `BLOCK_IDS`, and those after it.
+    internal fun block(base: Bytes, id: Int): HeldBlock? {
+        let first = base.add(beKey(id))
+        return if isOfRow(first) { part(first).block(first) } else { null }
+    }
+
+    fun change(key: Bytes, row: HeldRow?) {
+        if isOfRow(key) {
+            let first = blockOf(key)
+            part(first).changeIn(first, placeIn(key), row, budget / ROW_PARTS)
+        } else {
+            part(key).change(key, row)
+        }
+    }
 
     // From the engine's fiber only, as the rest below.
     internal fun keep(key: Bytes, stored: Bytes?) {
         if budget <= 0 {
             return
         }
-        part(key).keep(key, HeldRow(stored), budget / ROW_PARTS)
+        if isOfRow(key) {
+            let first = blockOf(key)
+            part(first).keepIn(first, placeIn(key), HeldRow(stored), budget / ROW_PARTS)
+        } else {
+            part(key).keep(key, HeldRow(stored), budget / ROW_PARTS)
+        }
         if not used.load() {
             used.store(true)
         }
@@ -170,7 +253,7 @@ internal shared class RowCache(internal budget: Int) {
         turn.store(at + 1)
         let spans = spanned.load()
         for c in changes {
-            part(c.key).change(c.key, if plain { HeldRow(c.value) } else { null })
+            change(c.key, if plain { HeldRow(c.value) } else { null })
             if spans {
                 leave(c.key)
             }
@@ -182,7 +265,7 @@ internal shared class RowCache(internal budget: Int) {
         if used.load() {
             let spans = spanned.load()
             for c in changes {
-                part(c.key).change(c.key, null)
+                change(c.key, null)
                 if spans {
                     leave(c.key)
                 }
@@ -242,3 +325,11 @@ internal class SpansAsked {
         places[sum & (SPANS_ASKED - 1)] = -sum
     }
 }
+
+// The key of the first id of the block that holds the row with `key`.
+fun blockOf(key: Bytes): Bytes {
+    let last = Int(key[key.count - 1])
+    return if last % BLOCK_IDS == 0 { key } else { key.slice(0, key.count - 1).add(Bytes([u8(last - last % BLOCK_IDS)])) }
+}
+
+fun placeIn(key: Bytes): Int = Int(key[key.count - 1]) % BLOCK_IDS
