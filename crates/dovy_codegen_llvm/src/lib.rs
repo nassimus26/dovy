@@ -2143,16 +2143,19 @@ impl<'m, 'p> FnGen<'m, 'p> {
             return Ok(());
         }
         // A function the backend computes its own way keeps its body under
-        // another name, for the cases its own way leaves to it.
+        // another name, for the cases its own way leaves to it. Such names
+        // are linked as the function's own is: the trace table is an object
+        // of its own (`asm.rs` `joined`), which can name no local symbol,
+        // and a part with one would be compiled a second time.
         let own_way = self.dot_accumulate(linkage, &ret_text);
-        let (linkage, symbol) = match &own_way {
-            Some(body) => ("internal ", body.clone()),
+        let symbol = match &own_way {
+            Some(body) => body.clone(),
             None if self.form == Form::Base => {
                 self.choose(linkage, &ret_text, &params);
-                ("internal ", format!("{}.base", func.symbol))
+                format!("{}.base", func.symbol)
             }
-            None if self.form == Form::Wide => ("internal ", format!("{}.wide", func.symbol)),
-            None => (linkage, func.symbol.clone()),
+            None if self.form == Form::Wide => format!("{}.wide", func.symbol),
+            None => func.symbol.clone(),
         };
         let _ = writeln!(
             self.out,
