@@ -1,0 +1,156 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Topics through SQL.
+
+import dovydb.*
+
+test "a message is inserted with rows, and polled with the rows made from it" {
+    let db = open("topics")
+    let s = Session(db)
+    ok(s, "create table orders (id int, mail text, cents int)")
+    ok(s, "create table invoices (id int, cents int)")
+    ok(s, "create topic order_events with (partitions = 4, retention = '7 days')")
+    ok(s, "begin")
+    ok(s, "insert into orders values (41, 'x@example.com', 1)")
+    ok(s, "insert into order_events (key, value) values ('41', 'given up')")
+    ok(s, "rollback")
+    ok(s, "begin")
+    ok(s, "insert into orders values (42, 'ada@example.com', 1999)")
+    ok(
+        s,
+        "insert into order_events (key, value) values ('42', '{\"order\": 42, \"state\": \"paid\"}')",
+    )
+    assert q(s, "select value from order_events") == []
+    ok(s, "commit")
+    assert q(s, "select key, value, position from order_events") == ["42|{\"order\": 42, \"state\": \"paid\"}|0"]
+    assert q(s, "select lag from topic_groups('order_events')") == []
+    // A consumer that stops half way, then one that ends.
+    ok(s, "begin")
+    assert q(s, "select key, value from topic_poll('order_events', 'billing', 100)") == ["42|{\"order\": 42, \"state\": \"paid\"}"]
+    ok(s, "insert into invoices values (42, 1999)")
+    ok(s, "rollback")
+    ok(s, "begin")
+    assert q(s, "select key from topic_poll('order_events', 'billing', 100)") == ["42"]
+    ok(s, "insert into invoices values (42, 1999)")
+    ok(s, "commit")
+    assert q(s, "select key from topic_poll('order_events', 'billing')") == []
+    assert q(s, "select * from invoices") == ["42|1999"]
+    assert q(s, "select consumer, lag from topic_groups('order_events')") == ["billing|0"]
+    db.close()
+}
+
+test "a topic reads as a table: by partition and position, counted, joined and in a view" {
+    let db = open("topicreads")
+    let s = Session(db)
+    ok(s, "create topic t with (partitions = 2)")
+    for i in 0..<10 {
+        ok(s, "insert into t (value, partition, headers) values ('m$i', ${i % 2}, '{\"n\": \"$i\", \"k\": 7}')")
+    }
+    assert q(s, "select value from t where partition = 1 and position >= 2 and position < 4") == ["m5", "m7"]
+    assert q(s, "select value from t where partition = 0 and position between 1 and 2") == ["m2", "m4"]
+    assert q(s, "select value from t where partition = 0 and position >= 1 limit 2") == ["m2", "m4"]
+    assert q(s, "select value from t where partition in (1) and value > 'm5' limit 1") == ["m7"]
+    assert q(s, "select value from t where partition = 0 and position > 0 limit 1") == ["m2"]
+    assert q(s, "select count(*), max(position) from t") == ["10|4"]
+    assert q(s, "select partition, count(*) from t group by partition order by partition") == ["0|5", "1|5"]
+    assert q(s, "select value from t order by value desc limit 2") == ["m9", "m8"]
+    assert q(s, "select headers from t where partition = 0 limit 1") == ["{\"n\":\"0\",\"k\":\"7\"}"]
+    assert q(s, "select count(*) from t where sent_at > '2020-01-01' and sent_at < '2099-01-01'") == ["10"]
+    ok(s, "create table names (m text, name text)")
+    ok(s, "insert into names values ('m3', 'three')")
+    assert q(s, "select n.name, e.position from names n join t e on e.value = n.m") == ["three|1"]
+    assert q(s, "select n.name from t e join names n on e.value = n.m") == ["three"]
+    ok(s, "create view evens as select value from t where partition = 0")
+    assert q(s, "select count(*) from evens") == ["5"]
+    assert q(s, "drop topic t")[0].startsWith("error")
+    ok(s, "drop view evens")
+    ok(s, "drop topic t")
+    assert q(s, "select * from t") == ["error 42P01"]
+    db.close()
+}
+
+test "a group goes back, waits, and the topic's own rules hold" {
+    let db = open("topicrules")
+    let s = Session(db)
+    ok(s, "create topic if not exists t with (max_messages = 2)")
+    ok(s, "create topic if not exists t")
+    ok(s, "insert into t values ('a', '1'), ('a', '2'), (null, '3')")
+    assert q(s, "select value from topic_poll('t', 'g', 2)") == ["1", "2"]
+    assert q(s, "select * from topic_seek('t', 'g', 'start')") == ["0|0"]
+    assert q(s, "select due from topic_wait('t', 'g', 1)") == ["t"]
+    assert q(s, "select value from topic_poll('t', 'g')") == ["1", "2", "3"]
+    assert q(s, "select due from topic_wait('t', 'g', 0.05)") == ["f"]
+    assert q(s, "select * from topic_seek('t', 'g', 1, 0)") == ["0|1"]
+    assert q(s, "select * from topic_seek('t', 'g', '2020-01-01')") == ["0|0"]
+    assert q(s, "select * from topic_seek('t', 'g', '2099-01-01 10:00:00')") == ["0|3"]
+    assert q(s, "select * from topic_seek('t', 'g', 'soon')") == ["error 22023"]
+    ok(s, "vacuum")
+    assert q(s, "select * from topic_partitions('t')") == ["0|1|3|null|null"]
+    ok(s, "alter topic t set (partitions = 3, max_messages = unlimited, retention = '1 day')")
+    assert q(s, "select * from topic_partitions('t')") == ["0|1|3|null|null", "1|0|0|null|null", "2|0|0|null|null"]
+    assert q(s, "alter topic t set (partitions = 1)") == ["error 0A000"]
+    assert q(s, "alter topic t set (colour = 1)") == ["error 22023"]
+    assert q(s, "insert into t (position) values (1)") == ["error 428C9"]
+    assert q(s, "insert into t (nothing) values (1)") == ["error 42703"]
+    assert q(s, "insert into t (value, partition) values ('x', 9)") == ["error 22023"]
+    assert q(s, "insert into t (value, headers) values ('x', '[1]')") == ["error 22023"]
+    assert q(s, "insert into t (value) values ('x') returning position") == ["error 0A000"]
+    assert q(s, "update t set value = 'x'") == ["error 42809"]
+    assert q(s, "delete from t") == ["error 42809"]
+    assert q(s, "create table t (id int)") == ["error 42P07"]
+    assert q(s, "create topic \"a/b\"") == ["error 42602"]
+    assert q(s, "select * from topic_poll('gone', 'g')") == ["error 42P01"]
+    ok(s, "create topic latest with (compact = true)")
+    assert q(s, "insert into latest (value) values ('x')") == ["error 23502"]
+    let d = s.describe(parse("insert into t (key, value) values (\$1, \$2)").ok() ?? fail("parse")).ok() ?? fail("describe")
+    assert d.params == [ColumnType.Text, ColumnType.Text]
+    let r = s.describe(parse("select position, value from t where position >= \$1").ok() ?? fail("parse")).ok() ?? fail("describe")
+    assert r.params == [ColumnType.Integer] and r.types == [ColumnType.Integer, ColumnType.Text]
+    ok(s, "drop topic if exists t")
+    ok(s, "drop topic if exists t")
+    db.close()
+}
+
+test "a transaction waits for the stream nodes unless its topics or itself say later" {
+    let db = open("delivery")
+    let s = Session(db)
+    ok(s, "create topic now")
+    ok(s, "create topic slow with (delivery = 'later')")
+    ok(s, "create table t (id int)")
+    // Nodes that take nothing.
+    db.sendThrough({ t ->
+        t.rollback()
+        Err(DbError(DbErrorKind.Schema, "no node", "57P03"))
+    })
+    let refused = ["error 57P03"]
+    ok(s, "insert into t values (1)")
+    ok(s, "insert into slow (value) values ('1')")
+    assert q(s, "insert into now (value) values ('1')") == refused
+    ok(s, "begin")
+    ok(s, "insert into slow (value) values ('2')")
+    ok(s, "insert into now (value) values ('2')")
+    assert q(s, "commit") == refused
+    // One transaction says it for all it sends, and no other.
+    ok(s, "begin")
+    ok(s, "insert into now (value) values ('3')")
+    ok(s, "set local dovydb.delivery = 'later'")
+    ok(s, "commit")
+    assert q(s, "insert into now (value) values ('4')") == refused
+    ok(s, "begin")
+    ok(s, "set local dovydb.delivery = 'commit'")
+    ok(s, "insert into slow (value) values ('5')")
+    assert q(s, "commit") == refused
+    // A session says it for all of its transactions.
+    ok(s, "set dovydb.delivery = 'later'")
+    assert q(s, "show dovydb.delivery") == ["later"]
+    ok(s, "insert into now (value) values ('6')")
+    ok(s, "reset dovydb.delivery")
+    ok(s, "alter topic now set (delivery = 'later')")
+    ok(s, "insert into now (value) values ('7')")
+    assert q(s, "set dovydb.delivery = 'never'") == ["error 22023"]
+    assert q(s, "create topic odd with (delivery = 'never')") == ["error 22023"]
+    assert q(s, "select value from now order by position") == ["3", "6", "7"]
+    assert q(s, "select value from slow order by position") == ["1"]
+    db.close()
+}

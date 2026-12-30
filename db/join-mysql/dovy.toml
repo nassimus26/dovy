@@ -1,0 +1,14 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# A MySQL server takes part in the transactions of Dovy-DB
+# (db/docs/join-protocol.md): this program stands beside it and speaks the
+# join protocol for it, with its XA transactions.
+[package]
+name = "dovy-join-mysql"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+join = { path = "../../packages/join" }
+mysql = { path = "../../db-drivers/mysql" }

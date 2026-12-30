@@ -1,0 +1,59 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `dovy-join-check`: what a participant must do, asked over the protocol.
+//
+//     dovy-join-check http://127.0.0.1:7443 --secret-file secret.txt \
+//         --work '{"sku": {n}, "count": 1}' --restart './kill-and-start.sh'
+//
+// `{n}` in the work is a number, another one for each part.
+// `--restart` is a command that kills the participant without warning and
+// starts it again. It ends with an error when a rule is broken.
+
+import fs
+import join
+import os
+
+value UsageError(text: String) : Error {
+    pub get message: String = text
+}
+
+const USAGE: String =
+    "usage: dovy-join-check URL --secret-file FILE --work JSON [--restart COMMAND]"
+
+fun main(args: List<String>): Result<Unit> {
+    var given = Map<String, String>()
+    var i = 1
+    while i < args.count {
+        if not ["--secret-file", "--work", "--restart"].contains(args[i]) or i + 1 >= args.count {
+            return Err(UsageError(USAGE))
+        }
+        given[args[i].drop(2)] = args[i + 1]
+        i += 2
+    }
+    let file = given["secret-file"] ?? return Err(UsageError(USAGE))
+    let work = given["work"] ?? return Err(UsageError(USAGE))
+    let secret = (fs.readText(file)?).trim()
+    let command = given["restart"]
+    let found = if command == null {
+        join.check(args[0], secret, work)?
+    } else {
+        join.check(args[0], secret, work, { _ = os.run("sh", ["-c", command], inherit = true) })?
+    }
+    var bad = 0
+    for f in found {
+        print(
+            "${if f.ok { "ok  " } else { "FAIL" }} ${f.rule}${if f.ok { "" } else { ": ${f.detail}" }}",
+        )
+        if not f.ok {
+            bad += 1
+        }
+    }
+    if command == null {
+        print("not checked: that a prepared part survives a crash (give --restart)")
+    }
+    if bad > 0 {
+        return Err(UsageError("$bad of ${found.count} rules are broken"))
+    }
+    return Ok(())
+}

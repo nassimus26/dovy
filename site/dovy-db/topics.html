@@ -1,0 +1,245 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Topics: messages in your transactions · Dovy-DB documentation</title>
+<meta name="description" content="A topic is a list of messages. In Dovy-DB it is one more kind of data: one transaction changes a row and sends a message, and both happen or neither does.">
+<link rel="canonical" href="https://dovy.cc/dovy-db/topics.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-db/topics.md">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy-DB documentation, Topics: messages in your transactions">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="Topics: messages in your transactions · Dovy-DB documentation">
+<meta property="og:description" content="A topic is a list of messages. In Dovy-DB it is one more kind of data: one transaction changes a row and sends a message, and both happen or neither does.">
+<meta property="og:url" content="https://dovy.cc/dovy-db/topics.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "Topics: messages in your transactions",
+  "description": "A topic is a list of messages. In Dovy-DB it is one more kind of data: one transaction changes a row and sends a message, and both happen or neither does.",
+  "url": "https://dovy.cc/dovy-db/topics.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-nd/4.0/",
+  "about": {"@type": "SoftwareApplication", "name": "Dovy-DB", "url": "https://dovy.cc/dovy-db/index.html"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Dovy-DB documentation", "item": "https://dovy.cc/dovy-db/index.html"}, {"@type": "ListItem", "position": 3, "name": "Topics: messages in your transactions", "item": "https://dovy.cc/dovy-db/topics.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../ecosystem.html" aria-current="page">Ecosystem</a>
+      <a href="../interop.html">Interop</a>
+      <a href="../faq.html">FAQ</a>
+      <a href="../benchmarks.html">Benchmarks</a>
+      <a href="../docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="Dovy-DB documentation">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html">Docs</a><a href="../tutorials/index.html">Tutorials</a><a href="../ecosystem.html" aria-current="page">Products</a></nav>
+<details class="side-menu" open>
+<summary>Dovy-DB</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="overview.html">Overview</a></li>
+<li><a href="getting-started.html">Getting started</a></li>
+<li><a href="building.html">Building</a></li>
+</ul>
+<p class="side-group">Concepts</p>
+<ul>
+<li><a href="data-models.html">Data models</a></li>
+<li><a href="full-text-search.html">Full-text search</a></li>
+<li><a href="geospatial.html">Geospatial data</a></li>
+<li><a href="transactions.html">Transactions</a></li>
+<li><a href="storage-format.html">Storage format</a></li>
+<li><a href="log-sync.html">How the log is synced</a></li>
+<li><a href="statement-cost.html">What a statement costs</a></li>
+</ul>
+<p class="side-group">Guides</p>
+<ul>
+<li><a href="jobs.html">Background jobs</a></li>
+<li><a href="queues-expiry-counters.html">Queues, expiry and counters</a></li>
+<li><a href="reactive.html">Reactive API</a></li>
+<li><a href="history.html">History</a></li>
+<li><a href="backup-and-restore.html">Backup and restore</a></li>
+<li><a href="security.html">Security: encryption at rest</a></li>
+<li><a href="user-rights.html">Users and their rights</a></li>
+<li><a href="replication.html">Replication and distribution</a></li>
+<li><a href="sharing-tables-between-services.html">Sharing a table between services</a></li>
+<li><a href="cross-database-replication.html">Replicating between databases</a></li>
+<li><a href="clusters.html">Clusters</a></li>
+<li><a href="operations.html">Operations</a></li>
+</ul>
+<p class="side-group">Reference</p>
+<ul>
+<li><a href="sql-reference.html">SQL reference</a></li>
+<li><a href="api-reference.html">API reference</a></li>
+<li><a href="testing.html">Testing</a></li>
+<li><a href="status.html">Status</a></li>
+</ul>
+<p class="side-group">More</p>
+<ul>
+<li><a href="join-guide.html">Make your product join a transaction</a></li>
+<li><a href="join-protocol.html">The Dovy join protocol, version 1</a></li>
+<li><a href="topics.html" aria-current="page">Topics: messages in your transactions</a></li>
+</ul>
+<p class="side-group">Ecosystem products</p>
+<ul>
+<li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
+<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
+<li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="../dovy-db.html">Dovy-DB</a> / <a href="index.html">Documentation</a></p>
+<h1>Topics: messages in your transactions</h1>
+<p class="hero-lead">A topic is a list of messages. In Dovy-DB it is one more kind of data: one transaction changes a row and sends a message, and both happen or neither does.</p>
+</header>
+<details class="deep"><summary>Read more</summary>
+<p>A topic is a list of messages that programs send and read in order. In Dovy-DB it is one more kind of data, beside tables and documents, so <strong>one transaction can change a row and send a message</strong>: both happen, or neither does.</p>
+</details>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>SQL</em></div><pre><code class="sql">create topic order_events with (partitions = 4, retention = '7 days');
+
+begin;
+update orders set state = 'paid' where id = 42;
+insert into order_events (key, value) values ('42', '{"state": "paid"}');
+commit;</code></pre></div>
+<h2 id="read-the-messages">Read the messages</h2>
+<p>A consumer reads with a name of its own and gets what it has not read yet.</p>
+<details class="deep"><summary>Read more</summary>
+<p>A consumer reads with a name of its own. It gets the messages it has not read yet, and its place moves when the transaction commits: work and place are kept together.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>SQL</em></div><pre><code class="sql">begin;
+select key, value from topic_poll('order_events', 'billing', 100);
+insert into invoices (order_id) values (42);
+commit;</code></pre></div>
+<div class="table"><table>
+<tr><th>To</th><th>Write</th></tr>
+<tr><td>Wait for a message, 5 seconds at most</td><td><code>select due from topic_wait('order_events', 'billing', 5)</code></td></tr>
+<tr><td>Go back to the start, or to a date</td><td><code>select * from topic_seek('order_events', 'billing', 'start')</code>, or <code>'2026-12-01'</code></td></tr>
+<tr><td>See how far each consumer is</td><td><code>select consumer, lag from topic_groups('order_events')</code></td></tr>
+<tr><td>Look at the messages as a table</td><td><code>select * from order_events where key = '42'</code></td></tr>
+</table></div>
+<p>Messages with the same key go to the same partition and keep their order. Two consumers of the same name share the partitions.</p>
+</details>
+<h2 id="serve-many-readers-stream-nodes">Serve many readers: stream nodes</h2>
+<p>A database alone keeps its topics itself, and that is enough for many programs. When many programs read, or when messages must be readable while the database is down, give it <a href="../dovy-stream/overview.html">Dovy-Stream</a> nodes:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy-db --data shop --stream node1:9092,node2:9092,node3:9092</code></pre></div>
+<p>The nodes are processes of their own. They get each message at the same position as in the database, any Kafka client reads them there, and they go on serving when the database stops.</p>
+<h2 id="when-the-nodes-have-the-message">When the nodes have the message</h2>
+<p>By default a commit succeeds only when the stream nodes have the messages too. With <code>delivery = 'later'</code> it does not wait for them.</p>
+<details class="deep"><summary>Read more</summary>
+<p>You choose what a commit waits for.</p>
+<div class="table"><table>
+<tr><th></th><th><code>commit</code> (the default)</th><th><code>later</code></th></tr>
+<tr><td>The commit succeeds when</td><td>the nodes have the messages too</td><td>the database has the transaction</td></tr>
+<tr><td>No node can be reached</td><td>the transaction is rolled back, with the error <code>57P03</code></td><td>it commits, and the nodes get the messages when they are back</td></tr>
+<tr><td>Choose it when</td><td>a message nobody can read yet is a failure</td><td>the database must go on whatever happens to the nodes</td></tr>
+</table></div>
+<p>In both cases a message is sent if and only if its transaction commits, once, whatever crashes in between.</p>
+<p>Say it for a topic, or for one transaction, which then decides for all it sends:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>SQL</em></div><pre><code class="sql">create topic audit with (delivery = 'later');
+
+begin;
+set local dovydb.delivery = 'later';
+insert into order_events (key, value) values ('43', 'new');
+commit;</code></pre></div>
+<p>In Dovy, on the method:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">@Transactional(delivery = Delivery.Later)
+pub fun place(order: Order): Result&lt;Unit&gt; { ... }</code></pre></div>
+<p>A method that joins a transaction can make it wait for the nodes (<code>Delivery.Commit</code>). It cannot stop it from waiting.</p>
+</details>
+<h2 id="watch-the-handover">Watch the handover</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>SQL</em></div><pre><code class="sql">select partition, next, handed_over, problem from topic_partitions('order_events');</code></pre></div>
+<p><code>next</code> is the position the next message gets, <code>handed_over</code> how far the nodes are, and <code>problem</code> says why they are behind.</p>
+<h2 id="how-it-works">How it works</h2>
+<p>You don't need this to use topics.</p>
+<p><strong>With <code>commit</code>,</strong> the server first asks the nodes to hold the messages, where no reader sees them. It then commits, and tells the nodes to show the messages or to drop them. The commit in the database's log is the only decision. If anything stops in between, the server asks the nodes what they still hold and looks each transaction up: committed ones are shown, the others dropped.</p>
+<details class="deep"><summary>Read more</summary>
+<p><strong>With <code>later</code>,</strong> the message is committed in the database with the other writes, and handed to the nodes afterwards, in order.</p>
+<p><strong>Positions.</strong> A message has the same position on both sides. Positions grow, but some may be missing: those of transactions that were refused.</p>
+<p><strong>On a cluster of database servers,</strong> each server does this for its own transactions. It reserves the partitions for the moment it takes. Messages other servers send meanwhile commit without waiting and get their positions right after.</p>
+<p>If the server stops, its reservation ends after 15 seconds, and until then nobody reads newer messages of those partitions from the database.</p>
+</details>
+<h2 id="limits">Limits</h2>
+<ul>
+<li><code>commit</code> needs Dovy-Stream nodes. Kafka's own brokers cannot hold a message back, so with them only <code>later</code> works; the error says so.</li>
+<li>With <code>commit</code> and sign-in on the nodes, the user of <code>--stream-user</code> needs the right <code>ClusterAction</code> on their cluster, beside <code>Write</code> on the topics.</li>
+<li>With <code>commit</code>, create the topic in an earlier transaction than the first message.</li>
+<li>A topic can get more partitions, never fewer.</li>
+<li>One commit waits for the nodes about as long as one write to them takes. Transactions committed at the same time share that wait.</li>
+</ul>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page is the author's creative work, licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">Creative Commons Attribution-NonCommercial-NoDerivatives 4.0</a> (CC BY-NC-ND 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Language models may learn from it, but no book, article or other publication may be based on it, written by a person or generated by a model, without written permission. Commercial use needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Its code examples may be used in your programs under MIT or Apache 2.0. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="join-protocol.html"><small>Previous</small>The Dovy join protocol, version 1</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#read-the-messages">Read the messages</a></li>
+<li><a href="#serve-many-readers-stream-nodes">Serve many readers: stream nodes</a></li>
+<li><a href="#when-the-nodes-have-the-message">When the nodes have the message</a></li>
+<li><a href="#watch-the-handover">Watch the handover</a></li>
+<li><a href="#how-it-works">How it works</a></li>
+<li><a href="#limits">Limits</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-nd/4.0/">CC BY-NC-ND 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../newsletter.html">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="../llms.txt">llms.txt</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

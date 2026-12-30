@@ -31,7 +31,31 @@ internal value PartSnapshot(
     internal segments: List<Segment>,
     internal entries: List<Entry>,
     internal batches: List<Bytes>,
+    internal held: List<Held> = [],
 )
+
+// A snapshot as nodes up to 0.5.5 write and read it: one that holds
+// nothing is still written so, since they may be asked to install it.
+value PlainSnapshot(
+    start: Int,
+    next: Int,
+    producers: List<SnapProducer>,
+    aborted: List<AbortedTxn>,
+    segments: List<Segment>,
+    entries: List<Entry>,
+    batches: List<Bytes>,
+)
+
+internal fun writeSnapshot(s: PartSnapshot): Bytes =
+    if s.held.isEmpty { binary.encode(PlainSnapshot(s.start, s.next, s.producers, s.aborted, s.segments, s.entries, s.batches)) } else { binary.encode(s) }
+
+internal fun readSnapshot(data: Bytes): PartSnapshot? {
+    let p = binary.decode<PlainSnapshot>(data).ok()
+    if p != null {
+        return PartSnapshot(p.start, p.next, p.producers, p.aborted, p.segments, p.entries, p.batches)
+    }
+    return binary.decode<PartSnapshot>(data).ok()
+}
 
 // After entry `c` of a partition's group: a snapshot when one is due and
 // small enough.
@@ -62,13 +86,13 @@ internal fun maybeSnapshot(b: Broker, link: Replication, c: Committed) {
             batches.add(v ?? return)
         }
     }
-    let snap = PartSnapshot(view.start, view.next, view.producers.map { SnapProducer(it.0, it.1) }, view.aborted, view.segments, view.entries, batches)
+    let snap = PartSnapshot(view.start, view.next, view.producers.map { SnapProducer(it.0, it.1) }, view.aborted, view.segments, view.entries, batches, view.held)
     // Entries are applied without a sync of their own (the Raft log keeps
     // them): before the log drops them, the database must keep them.
     if b.db.applyWrites([], sync = true).ok() == null {
         return
     }
-    link.service.compact(c.group, c.index, binary.encode(snap))
+    link.service.compact(c.group, c.index, writeSnapshot(snap))
     _ = b.raftLogBytes.sub(part.snapshotTaken())
 }
 
@@ -105,7 +129,7 @@ internal shared class Install(internal group: Int) {
         if cancelled or db.applyWrites(changes).ok() == null {
             return false
         }
-        part.restore(entries, bounds, producers, snap.aborted, snap.segments)
+        part.restore(entries, bounds, producers, snap.aborted, snap.segments, snap.held)
         state.reached(group, index)
         return true
     }
@@ -183,7 +207,7 @@ internal fun cancelInstall(link: Replication, group: Int) {
 internal fun installSnapshot(b: Broker, link: Replication, c: Committed, job: Install): Bool {
     let applied = appliedWrite(c.group, c.index)
     let part = b.topics.ofGroup(c.group)
-    let snap = binary.decode<PartSnapshot>(c.data).ok()
+    let snap = readSnapshot(c.data)
     let pull = snap != null and snap.batches.isEmpty and not snap.entries.isEmpty
     if part == null or snap == null or (not pull and snap.entries.count != snap.batches.count) {
         return job.skip(b.db, link.state, c.index)
@@ -233,6 +257,12 @@ internal fun installSnapshot(b: Broker, link: Replication, c: Committed, job: In
     }
     for s in snap.segments {
         writes.add(Change(segmentKey(topic, index, s.base), encodeSegment(s)))
+    }
+    for h in part.heldList() {
+        writes.add(Change(heldKey(topic, index, h.base), null))
+    }
+    for h in snap.held {
+        writes.add(Change(heldKey(topic, index, h.base), encodeHeld(h)))
     }
     writes.add(applied)
     if not job.finish(b.db, link.state, c.index, part, writes, entries, (start, snap.next), producers, snap) {

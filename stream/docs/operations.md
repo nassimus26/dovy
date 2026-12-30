@@ -89,11 +89,13 @@ The console tools take the same kind of file: `--producer.config bob.properties`
 | `Alter` | Add partitions | | Change rights and passwords: an administrator's right |
 | `Describe` | See the topic | See the group | See all groups, rights and users |
 | `DescribeConfigs`, `AlterConfigs` | See or change its settings | | See or change broker and group settings |
+| `ClusterAction` | | | Hold messages for a transaction of another system, and decide them |
 | `All` | All of these | All of these | All of these |
 
 - **What no rule names is closed.** A user with no rights sees no topic, group or transaction, and each request that names one is refused, whether it exists or not.
 - **Transactions** need `Write` on the transactional id too (`kafka-acls.sh --add --allow-principal User:bob --operation Write --transactional-id my-id`).
 - **A `--deny-principal` rule wins** over any rule that allows.
+- **Dovy-DB's user** (`--stream-user`), and the one of `dovy-join-stream`, need `ClusterAction` on the cluster and `Write` on the topics they send to: `kafka-acls.sh --add --allow-principal User:shop --operation ClusterAction --cluster`. Give it to no one else: who holds a message stops the readers behind it.
 - **`Read`, `Write`, `Delete` and `Alter` include `Describe`.** `AlterConfigs` includes `DescribeConfigs`.
 - **Refusals** carry Kafka's codes: `TOPIC_AUTHORIZATION_FAILED`, `GROUP_AUTHORIZATION_FAILED`, `CLUSTER_AUTHORIZATION_FAILED`, `TRANSACTIONAL_ID_AUTHORIZATION_FAILED`.
 

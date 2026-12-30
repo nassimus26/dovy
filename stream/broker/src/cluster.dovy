@@ -84,7 +84,10 @@ internal enum MetaCommand {
 // naming its node id.
 pub const STREAM_LABEL: String = "dovy-stream"
 
-pub fun streamLabels(id: Int): List<String> = [STREAM_LABEL, "dovy-stream-node=$id"]
+// A node that knows the commands of held.dovy.
+const HOLDS_LABEL: String = "dovy-stream-holds"
+
+pub fun streamLabels(id: Int): List<String> = [STREAM_LABEL, "dovy-stream-node=$id", HOLDS_LABEL]
 
 internal fun streamNodeId(n: Node): Int? {
     for l in n.labels {
@@ -105,6 +108,9 @@ internal enum PartCommand {
     // Snapshot the partition now: a node's Raft logs are past their budget
     // and this partition holds some of it (`settleLogs`).
     Settle
+    // Batches to hold, each for the transaction in `txns` (held.dovy).
+    Hold(batches: List<Bytes>, now: Int, txns: List<Bytes>)
+    Release(done: List<Released>)
 }
 
 // A broker's address, as clients reach it.
@@ -409,6 +415,13 @@ internal shared class Replication(
     internal fun liveBrokers(): List<BrokerAddress> = state.brokerList().filter { not book.gone(it.node) }
 
     internal fun knows(node: Int): Bool = book.all().any { it.id == node }
+
+    // Whether each of `nodes` can hold batches. One of an older version
+    // would pass over the command, and its copy would miss the records.
+    internal fun canHold(nodes: List<Int>): Bool {
+        let peers = book.all()
+        return nodes.all { n -> n == id or peers.any { it.id == n and it.node.labels.contains(HOLDS_LABEL) } }
+    }
 
     internal fun leavingNodes(): List<Int> = book.leavingNodes()
 
@@ -940,6 +953,21 @@ internal fun applyPart(b: Broker, link: Replication, c: Committed): Bytes {
             // the entry committed, keeps it until a snapshot, and the
             // database is synced before one is taken.
             return encodeAppended(part.append(parsed, now, false, [applied]))
+        }
+        Hold(batches, now, txns) -> {
+            var parsed = List<(BatchHeader, Bytes)>()
+            for raw in batches {
+                parsed.add((readHeader(raw, 0, verifyCrc = false).ok() ?? break, raw))
+            }
+            if parsed.count != batches.count or txns.count != batches.count {
+                _ = b.db.applyWrites([applied])
+                return encodeAppended([Appended(ERR_CORRUPT_MESSAGE)])
+            }
+            return encodeAppended(part.append(parsed, now, false, [applied], holds = txns))
+        }
+        Release(done) -> {
+            let ok = part.release(done, false, [applied])
+            return encodeAppended([Appended(if ok { ERR_NONE } else { ERR_KAFKA_STORAGE_ERROR }, -1, part.logStart)])
         }
         Marker(batch, now, serial) -> {
             let h = match readHeader(batch, 0, verifyCrc = false) {

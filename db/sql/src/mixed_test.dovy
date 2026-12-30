@@ -6,9 +6,10 @@
 // documents in one SQL statement, in one transaction.
 
 import dovydb.*
-import dovydb_vectors.{VectorSearch, createVectorIndex, VectorConfig, Vectors}
+import dovydb_documents
+import dovydb_vectors.{VectorSearch, vectorIndex, createVectorIndex, VectorConfig, Vectors}
 import dovydb_geo.{GeoWithin, GeoNearest, ShapesContaining, ShapesInBox, createGeoIndex, createShapeIndex, Places, Shapes, GeoPoint, GeoBox, Shape}
-import dovydb_graph.{GraphMatch, GraphNeighbours, createGraph, Graphs}
+import dovydb_graph.{graph, GraphMatch, GraphNeighbours, createGraph, Graphs}
 import dovydb_timeseries.{SeriesRange, SeriesBuckets, createTimeSeries, TimeSeriesModel}
 
 internal fun Result<T, DbError>.sure<T>(): T = match self {
@@ -97,6 +98,47 @@ test "time series joined with tables, and table functions refuse bad arguments" 
     assert code(s, "select * from vector_search('missing', '[1, 0, 0]', 1)") == "42P01"
     assert code(s, "select * from graph_neighbours('social', 'ada', 'knows', 'up')") == "22023"
     assert code(s, "select * from geo_within('stores', 48.0, 2.0, 1000) for update") == "0A000"
+}
+
+test "one transaction over a row, a document, a vector, graph links and a message" {
+    let s = mixedSession("mixed-all")
+    ok(s, "create table orders (id bigint primary key, total bigint check (total > 0))")
+    ok(s, "create topic order_events")
+    let catalog = Catalog([Tables(), Buckets(), Vectors(), Places(), Shapes(), Graphs(), TimeSeriesModel(), dovydb_documents.Documents()])
+    ok(s, "begin")
+    _ = dovydb_documents.createCollection(catalog, s.transaction() ?? fail("no open transaction"), "notes").sure()
+    ok(s, "commit")
+    fun write(id: Int, total: Int): Bool {
+        let t = s.transaction() ?? fail("no open transaction")
+        ok(s, "insert into notes values ('{\"_id\": \"n$id\", \"order\": $id}')")
+        vectorIndex(catalog, t, "products_v").sure().add(t, "order$id", [0.5, 0.5, f64(id)]).sure()
+        let g = graph(catalog, t, "social").sure()
+        g.addNode(t, "order$id", ["Order"]).sure()
+        _ = g.addEdge(t, "ada", "placed", "order$id").sure()
+        ok(s, "insert into order_events (key, value) values ('$id', 'paid')")
+        return s.execute("insert into orders values ($id, $total)").ok() != null
+    }
+    fun held(): List<String> = [
+        q(s, "select count(*) from orders")[0],
+        q(s, "select count(*) from notes")[0],
+        q(s, "select count(*) from vector_search('products_v', '[0, 0, 1]', 100)")[0],
+        q(s, "select count(*) from graph_neighbours('social', 'ada', 'placed')")[0],
+        q(s, "select count(*) from order_events")[0],
+    ]
+    let before = held()
+    ok(s, "begin")
+    assert write(1, 1999)
+    ok(s, "rollback")
+    assert held() == before
+    // The row is refused, so nothing of the rest stays.
+    ok(s, "begin")
+    assert not write(2, -5)
+    ok(s, "commit")
+    assert held() == before
+    ok(s, "begin")
+    assert write(3, 1999)
+    ok(s, "commit")
+    assert held() == ["1", "1", "5", "1", "1"] and before == ["0", "0", "4", "0", "0"]
 }
 
 test "the functions of the other models read what the role may read" {

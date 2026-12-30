@@ -191,12 +191,14 @@ kafka-acls.sh --bootstrap-server localhost:9092 --command-config admin.propertie
 <tr><td><code>Alter</code></td><td>Add partitions</td><td>Change rights and passwords: an administrator's right</td></tr>
 <tr><td><code>Describe</code></td><td>See the topic</td><td>See the group</td><td>See all groups, rights and users</td></tr>
 <tr><td><code>DescribeConfigs</code>, <code>AlterConfigs</code></td><td>See or change its settings</td><td>See or change broker and group settings</td></tr>
+<tr><td><code>ClusterAction</code></td><td></td><td>Hold messages for a transaction of another system, and decide them</td></tr>
 <tr><td><code>All</code></td><td>All of these</td><td>All of these</td><td>All of these</td></tr>
 </table></div>
 <ul>
 <li><strong>What no rule names is closed.</strong> A user with no rights sees no topic, group or transaction, and each request that names one is refused, whether it exists or not.</li>
 <li><strong>Transactions</strong> need <code>Write</code> on the transactional id too (<code>kafka-acls.sh --add --allow-principal User:bob --operation Write --transactional-id my-id</code>).</li>
 <li><strong>A <code>--deny-principal</code> rule wins</strong> over any rule that allows.</li>
+<li><strong>Dovy-DB's user</strong> (<code>--stream-user</code>), and the one of <code>dovy-join-stream</code>, need <code>ClusterAction</code> on the cluster and <code>Write</code> on the topics they send to: <code>kafka-acls.sh --add --allow-principal User:shop --operation ClusterAction --cluster</code>. Give it to no one else: who holds a message stops the readers behind it.</li>
 <li><strong><code>Read</code>, <code>Write</code>, <code>Delete</code> and <code>Alter</code> include <code>Describe</code>.</strong> <code>AlterConfigs</code> includes <code>DescribeConfigs</code>.</li>
 <li><strong>Refusals</strong> carry Kafka's codes: <code>TOPIC_AUTHORIZATION_FAILED</code>, <code>GROUP_AUTHORIZATION_FAILED</code>, <code>CLUSTER_AUTHORIZATION_FAILED</code>, <code>TRANSACTIONAL_ID_AUTHORIZATION_FAILED</code>.</li>
 </ul>

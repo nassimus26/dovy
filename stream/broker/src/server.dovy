@@ -241,7 +241,7 @@ pub shared class StreamServer(internal listener: TcpListener?, internal broker: 
     // The end of this node's copy of `topic`'s `partition`.
     pub fun logEnd(topic: String, partition: Int): Int {
         let p = broker.topics.get(topic)?.partitions?.getOrNull(partition) ?? return -1
-        return p.logEnd
+        return p.readEnd
     }
 
     // The first offset of `topic`'s `partition` still on this node's
@@ -855,6 +855,9 @@ internal fun handle(b: Broker, h: Header, r: Reader, peer: String): Bytes? = mat
     API_END_TXN -> endTxn(b, h, r)
     API_TXN_OFFSET_COMMIT -> txnOffsetCommit(b, h, r)
     API_DESCRIBE_CLUSTER -> describeCluster(b, h, r)
+    API_HOLD -> holdBatches(b, h, r)
+    API_RELEASE -> releaseBatches(b, h, r)
+    API_HELD -> heldBatches(b, h, r)
     API_CREATE_PARTITIONS -> createPartitions(b, h, r)
     API_ALTER_CONFIGS -> alterConfigs(b, h, r)
     API_INCREMENTAL_ALTER_CONFIGS -> incrementalAlterConfigs(b, h, r)
@@ -1323,7 +1326,7 @@ internal fun listOffsets(b: Broker, h: Header, r: Reader): Bytes {
             // -4 is the earliest offset kept locally, -5 the latest
             // offset in tiered storage (-1 when none is).
             let (offset, stamp) = match lp.timestamp {
-                -1 -> (if committed { part.lastStable() } else { part.logEnd }, -1)
+                -1 -> (if committed { part.lastStable() } else { part.readEnd }, -1)
                 -2 -> (part.logStart, -1)
                 -3 -> localMaxTimestamp(b, lt.name, part)
                 -4 -> (part.localStart, -1)
@@ -1484,8 +1487,8 @@ internal fun deleteRecordsIn(b: Broker, part: Partition?, index: Int, offset: In
     if part == null {
         return DeleteRecordsResponseDeleteRecordsPartitionResult(index, -1, ERR_UNKNOWN_TOPIC_OR_PARTITION)
     }
-    let target = if offset == -1 { part.logEnd } else { offset }
-    if target > part.logEnd or target < 0 {
+    let target = if offset == -1 { part.readEnd } else { offset }
+    if target > part.readEnd or target < 0 {
         return DeleteRecordsResponseDeleteRecordsPartitionResult(index, part.logStart, ERR_OFFSET_OUT_OF_RANGE)
     }
     let link = b.link()

@@ -161,7 +161,7 @@ internal fun brokerMetricsText(b: Broker, names: Bool = true): String {
         for group in b.offsets.groupNames() {
             for (topic, index, c) in b.offsets.ofGroup(group) {
                 let p = b.topics.get(topic)?.partitions?.getOrNull(index) ?? continue
-                let lag = if c.offset < 0 { p.logEnd - p.logStart } else { p.logEnd - c.offset }
+                let lag = if c.offset < 0 { p.readEnd - p.logStart } else { p.readEnd - c.offset }
                 out += "dovystream_consumer_group_lag{group=\"${labelValue(group)}\",topic=\"${labelValue(topic)}\",partition=\"$index\"} ${if lag < 0 { 0 } else { lag }}\n"
             }
         }

@@ -1,0 +1,271 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Records held for a sender that decides later.
+//
+// Dovy-DB commits a transaction with messages only once the stream nodes
+// have them, and nobody may read them before it has committed. So it asks
+// a partition's leader to hold a batch: the batch gets its offsets and a
+// majority of the replicas, like any other, but no consumer reads it, nor
+// anything after it, whatever its isolation level. Then the sender says
+// what becomes of it: kept, it is read from now on; not kept, its offsets
+// stay empty.
+//
+// There is no time limit. Only the sender knows what was decided, and a
+// node that guessed could show a message whose transaction was undone, or
+// lose one whose transaction was kept. A sender that comes back after a
+// crash asks what is still held (`HELD`), and decides then.
+//
+// Kafka has no such requests: these three are Dovy-Stream's own, found
+// among its API versions by whoever knows them. A batch held for ever stops
+// the readers of its partition, and whoever releases one decides another's
+// transaction: so all three need `ClusterAction` on the cluster, as Kafka
+// asks it of who ends transactions (WriteTxnMarkers), beside the right to
+// write to the topic, or to describe it.
+
+import encoding.binary
+
+internal const API_HOLD: Int = 10001
+internal const API_RELEASE: Int = 10002
+internal const API_HELD: Int = 10003
+
+// A batch held: its offsets, and the sender's name for the transaction.
+internal value Held(internal base: Int, internal last: Int, internal txn: Bytes)
+
+// What becomes of the batch held at `base`, by the transaction `txn` (by any
+// when it is empty).
+internal value Released(internal base: Int, internal keep: Bool, internal txn: Bytes = Bytes.empty())
+
+internal fun heldKey(topic: String, partition: Int, offset: Int): Bytes {
+    let b = partitionPrefix("h", topic, partition)
+    be8(b, offset)
+    return b.toBytes()
+}
+
+internal fun encodeHeld(h: Held): Bytes {
+    let w = Writer()
+    w.int64(h.last)
+    w.raw(h.txn)
+    return w.toBytes()
+}
+
+internal fun decodeHeld(base: Int, b: Bytes): Held? =
+    if b.count < 8 { null } else { Held(base, b.readI64(0, true), b.drop(8)) }
+
+// The partition a request may use here, or why not.
+fun heldPart(b: Broker, h: Header, topic: String, index: Int, right: Int): Result<Partition, Int> {
+    if not permitsCluster(b, h, OP_CLUSTER_ACTION) {
+        return Err(ERR_CLUSTER_AUTHORIZATION_FAILED)
+    }
+    if not permits(b, h, RES_TOPIC, topic, right) {
+        return Err(ERR_TOPIC_AUTHORIZATION_FAILED)
+    }
+    let part = b.topics.get(topic)?.partitions?.getOrNull(index) ?? return Err(
+        ERR_UNKNOWN_TOPIC_OR_PARTITION,
+    )
+    return if b.leads(part) { Ok(part) } else { Err(ERR_NOT_LEADER_OR_FOLLOWER) }
+}
+
+// Runs the changes of a request's partitions at the same time, each in its
+// own Raft group; an error code and the offsets of its batches for each.
+fun heldAnswers(work: List<Result<Task<List<Appended>>, Int>>): Bytes {
+    let w = Writer()
+    w.arrayCount(work.count)
+    for one in work {
+        let all = match one {
+            Ok(t)  -> await t
+            Err(e) -> [Appended(e)]
+        }
+        let wrong = all.find({ it.error != ERR_NONE })?.error
+        w.int16(wrong ?? ERR_NONE)
+        w.arrayCount(if wrong == null { all.count } else { 0 })
+        if wrong == null {
+            for a in all {
+                w.int64(a.baseOffset)
+            }
+        }
+    }
+    return w.toBytes()
+}
+
+fun changePart(b: Broker, part: Partition, cmd: PartCommand, here: shared () -> List<Appended>): List<Appended> {
+    let link = b.link() ?? return here()
+    let answer = link.proposeHere(
+        part.group,
+        binary.encode(cmd),
+        10s,
+    ).ok() ?? return [Appended(ERR_NOT_LEADER_OR_FOLLOWER)]
+    return decodeAppended(answer) ?? [Appended(ERR_UNKNOWN_SERVER_ERROR)]
+}
+
+// Hold (10001): for each partition named, batches with the transaction of
+// each. They are stored together or not at all.
+internal fun holdBatches(b: Broker, h: Header, r: Reader): Bytes {
+    let now = __clockWallNanos() / 1000000
+    var work = List<Result<Task<List<Appended>>, Int>>()
+    for _ in 0..<r.arrayCount() {
+        let topic = r.string()
+        let index = r.int32()
+        var txns = List<Bytes>()
+        var batches = List<(BatchHeader, Bytes)>()
+        var problem = ERR_NONE
+        for _ in 0..<r.arrayCount() {
+            let txn = r.bytes()
+            if txn.isEmpty {
+                problem = ERR_INVALID_REQUEST
+            }
+            txns.add(txn)
+            let raw = r.bytes()
+            if r.bad {
+                return Bytes.empty()
+            }
+            match readHeader(raw, 0) {
+                Ok(head) -> {
+                    if head.size != raw.count or head.control or head.transactional {
+                        problem = ERR_INVALID_RECORD
+                    } else if raw.count > (
+                        b.topics.get(topic)?.maxMessageBytes ?? DEFAULT_MAX_MESSAGE_BYTES
+                    ) {
+                        problem = ERR_MESSAGE_TOO_LARGE
+                    }
+                    batches.add((head, raw))
+                }
+                Err(p)   -> {
+                    problem = problemCode(p)
+                }
+            }
+        }
+        if r.bad {
+            return Bytes.empty()
+        }
+        if problem != ERR_NONE or batches.isEmpty {
+            work.add(Err(if problem == ERR_NONE { ERR_INVALID_RECORD } else { problem }))
+            continue
+        }
+        match heldPart(b, h, topic, index, OP_WRITE) {
+            Ok(part) -> {
+                let link = b.link()
+                if link != null and not link.canHold(part.replicaList()) {
+                    work.add(Err(ERR_UNSUPPORTED_VERSION))
+                    continue
+                }
+                if b.topics.get(topic)?.compacted ?? false and not (keylessRecords(batches, topic, index)?.isEmpty ?? false) {
+                    work.add(Err(ERR_INVALID_RECORD))
+                    continue
+                }
+                let sync = b.options.syncWrites
+                // One that comes after its release holds nothing more.
+                var some = List<(BatchHeader, Bytes)>()
+                var names = List<Bytes>()
+                var late = List<Bool>()
+                for (i, one) in batches.indexed() {
+                    let passed = one.0.baseOffset < 0 and part.wasReleased(txns[i])
+                    late.add(passed)
+                    if not passed {
+                        some.add(one)
+                        names.add(txns[i])
+                    }
+                }
+                let left = some
+                let of = names
+                let over = late
+                work.add(Ok(async {
+                    let done = if left.isEmpty { [] } else {
+                        changePart(b, part, PartCommand.Hold(left.map({ it.1 }), now, of), { part.append(left, now, sync, holds = of) })
+                    }
+                    if done.any({ it.error != ERR_NONE }) { done } else {
+                        var out = List<Appended>()
+                        var next = 0
+                        for passed in over {
+                            if passed {
+                                out.add(Appended(ERR_NONE))
+                            } else {
+                                out.add(done.getOrNull(next) ?? Appended(ERR_UNKNOWN_SERVER_ERROR))
+                                next += 1
+                            }
+                        }
+                        out
+                    }
+                }))
+            }
+            Err(e)   -> work.add(Err(e))
+        }
+    }
+    return heldAnswers(work)
+}
+
+// Release (10002): for each partition named, what becomes of the batches
+// held at some offsets, each with its transaction. One that is not held changes nothing, so the same
+// order may come twice.
+internal fun releaseBatches(b: Broker, h: Header, r: Reader): Bytes {
+    var work = List<Result<Task<List<Appended>>, Int>>()
+    for _ in 0..<r.arrayCount() {
+        let topic = r.string()
+        let index = r.int32()
+        var done = List<Released>()
+        var nameless = false
+        for _ in 0..<r.arrayCount() {
+            let one = Released(r.int64(), r.bool(), r.bytes())
+            if r.bad {
+                return Bytes.empty()
+            }
+            nameless = nameless or one.txn.isEmpty
+            done.add(one)
+        }
+        if r.bad {
+            return Bytes.empty()
+        }
+        if nameless {
+            work.add(Err(ERR_INVALID_REQUEST))
+            continue
+        }
+        match heldPart(b, h, topic, index, OP_WRITE) {
+            Ok(part) -> {
+                let sync = b.options.syncWrites
+                let all = done
+                work.add(Ok(async {
+                    changePart(
+                        b,
+                        part,
+                        PartCommand.Release(all),
+                        { [Appended(if part.release(all, sync) { ERR_NONE } else { ERR_KAFKA_STORAGE_ERROR })] },
+                    )
+                }))
+            }
+            Err(e)   -> work.add(Err(e))
+        }
+    }
+    return heldAnswers(work)
+}
+
+// Held (10003): for each partition named, where its log ends, what is held
+// counted in, and the batches held.
+internal fun heldBatches(b: Broker, h: Header, r: Reader): Bytes {
+    let w = Writer()
+    let n = r.arrayCount()
+    w.arrayCount(n)
+    for _ in 0..<n {
+        match heldPart(b, h, r.string(), r.int32(), OP_DESCRIBE) {
+            Ok(part) -> {
+                w.int16(ERR_NONE)
+                w.int64(part.logEnd)
+                let all = part.heldList()
+                w.arrayCount(all.count)
+                for one in all {
+                    w.int64(one.base)
+                    w.int64(one.last)
+                    w.bytes(one.txn)
+                }
+            }
+            Err(e)   -> {
+                w.int16(e)
+                w.int64(-1)
+                w.arrayCount(0)
+            }
+        }
+        if r.bad {
+            return Bytes.empty()
+        }
+    }
+    return w.toBytes()
+}

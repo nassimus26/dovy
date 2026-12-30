@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The Dovy join protocol, version 1 · Dovy-DB documentation</title>
+<meta name="description" content="An open protocol, in JSON over HTTPS. Any product that answers its four calls can take part in a transaction of Dovy-DB.">
+<link rel="canonical" href="https://dovy.cc/dovy-db/join-protocol.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-db/join-protocol.md">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy-DB documentation, The Dovy join protocol, version 1">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="The Dovy join protocol, version 1 · Dovy-DB documentation">
+<meta property="og:description" content="An open protocol, in JSON over HTTPS. Any product that answers its four calls can take part in a transaction of Dovy-DB.">
+<meta property="og:url" content="https://dovy.cc/dovy-db/join-protocol.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "The Dovy join protocol, version 1",
+  "description": "An open protocol, in JSON over HTTPS. Any product that answers its four calls can take part in a transaction of Dovy-DB.",
+  "url": "https://dovy.cc/dovy-db/join-protocol.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-nd/4.0/",
+  "about": {"@type": "SoftwareApplication", "name": "Dovy-DB", "url": "https://dovy.cc/dovy-db/index.html"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Dovy-DB documentation", "item": "https://dovy.cc/dovy-db/index.html"}, {"@type": "ListItem", "position": 3, "name": "The Dovy join protocol, version 1", "item": "https://dovy.cc/dovy-db/join-protocol.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../ecosystem.html" aria-current="page">Ecosystem</a>
+      <a href="../interop.html">Interop</a>
+      <a href="../faq.html">FAQ</a>
+      <a href="../benchmarks.html">Benchmarks</a>
+      <a href="../docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="Dovy-DB documentation">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html">Docs</a><a href="../tutorials/index.html">Tutorials</a><a href="../ecosystem.html" aria-current="page">Products</a></nav>
+<details class="side-menu" open>
+<summary>Dovy-DB</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="overview.html">Overview</a></li>
+<li><a href="getting-started.html">Getting started</a></li>
+<li><a href="building.html">Building</a></li>
+</ul>
+<p class="side-group">Concepts</p>
+<ul>
+<li><a href="data-models.html">Data models</a></li>
+<li><a href="full-text-search.html">Full-text search</a></li>
+<li><a href="geospatial.html">Geospatial data</a></li>
+<li><a href="transactions.html">Transactions</a></li>
+<li><a href="storage-format.html">Storage format</a></li>
+<li><a href="log-sync.html">How the log is synced</a></li>
+<li><a href="statement-cost.html">What a statement costs</a></li>
+</ul>
+<p class="side-group">Guides</p>
+<ul>
+<li><a href="jobs.html">Background jobs</a></li>
+<li><a href="queues-expiry-counters.html">Queues, expiry and counters</a></li>
+<li><a href="reactive.html">Reactive API</a></li>
+<li><a href="history.html">History</a></li>
+<li><a href="backup-and-restore.html">Backup and restore</a></li>
+<li><a href="security.html">Security: encryption at rest</a></li>
+<li><a href="user-rights.html">Users and their rights</a></li>
+<li><a href="replication.html">Replication and distribution</a></li>
+<li><a href="sharing-tables-between-services.html">Sharing a table between services</a></li>
+<li><a href="cross-database-replication.html">Replicating between databases</a></li>
+<li><a href="clusters.html">Clusters</a></li>
+<li><a href="operations.html">Operations</a></li>
+</ul>
+<p class="side-group">Reference</p>
+<ul>
+<li><a href="sql-reference.html">SQL reference</a></li>
+<li><a href="api-reference.html">API reference</a></li>
+<li><a href="testing.html">Testing</a></li>
+<li><a href="status.html">Status</a></li>
+</ul>
+<p class="side-group">More</p>
+<ul>
+<li><a href="join-guide.html">Make your product join a transaction</a></li>
+<li><a href="join-protocol.html" aria-current="page">The Dovy join protocol, version 1</a></li>
+<li><a href="topics.html">Topics: messages in your transactions</a></li>
+</ul>
+<p class="side-group">Ecosystem products</p>
+<ul>
+<li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
+<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
+<li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="../dovy-db.html">Dovy-DB</a> / <a href="index.html">Documentation</a></p>
+<h1>The Dovy join protocol, version 1</h1>
+<p class="hero-lead">An open protocol, in JSON over HTTPS. Any product that answers its four calls can take part in a transaction of Dovy-DB.</p>
+</header>
+<details class="deep"><summary>Read more</summary>
+<p>Any product can take part in a transaction of Dovy-DB: its part is saved together with the rows, or not at all. This page is the contract between the two sides. To write a participant, start with the guide, <a href="join-guide.html">Make your product join</a>.</p>
+</details>
+<ul>
+<li><strong>Dovy-DB</strong> decides. It asks every participant, commits, and tells them.</li>
+<li><strong>A participant</strong> is any product, or a small program beside it, that answers four calls over HTTPS.</li>
+</ul>
+<h2 id="how-a-commit-goes">How a commit goes</h2>
+<p>Dovy-DB asks everyone to prepare. When all are ready it commits, and then tells them. If one refuses, nothing is saved anywhere.</p>
+<details class="deep"><summary>Read more</summary>
+<ol>
+<li>The program works in Dovy-DB and names the participants. All share one transaction id.</li>
+<li>At the commit, Dovy-DB sends <code>prepare</code> to every participant, one after the other in the order of their names. Each stores its part safely, hidden from readers, and answers <code>ready</code>.</li>
+<li>When all are ready, Dovy-DB commits its rows together with the record of the transaction. <strong>That commit is the decision.</strong></li>
+<li>Dovy-DB sends <code>finish</code> to every participant, and repeats it until each has confirmed.</li>
+</ol>
+<p>The order matters: two transactions over the same rows of two products then wait one behind the other, and never for each other. A participant that said <code>never-waits</code> is asked beside the others.</p>
+<p>If one participant refuses, or gives no answer in 5 seconds, nothing is committed anywhere. The program gets the error <code>57P03</code> and can try again.</p>
+</details>
+<h2 id="the-calls">The calls</h2>
+<p>Each call is a <code>POST</code> of a JSON object to <code>/dovy-join/v1/&lt;name&gt;</code>, answered with status 200 and a JSON object. The product may put its own path in front. Any other status means: not now, ask again.</p>
+<div class="table"><table>
+<tr><th>Call</th><th>Sent by</th><th>Body</th><th>Answer</th></tr>
+<tr><td><code>hello</code></td><td>Dovy-DB or a tool</td><td><code>{"database": "1f2e3d4c", "versions": [1]}</code></td><td><code>{"name": "warehouse", "version": 1, "options": ["work"]}</code>, with version 0 when none fits</td></tr>
+<tr><td><code>prepare</code></td><td>Dovy-DB</td><td><code>{"transaction": "dovy-...", "work": [...]}</code></td><td><code>{"state": "ready"}</code> or <code>{"state": "refused", "reason": "none left"}</code></td></tr>
+<tr><td><code>finish</code></td><td>Dovy-DB</td><td><code>{"transaction": "dovy-...", "outcome": "commit"}</code> or <code>"abort"</code></td><td><code>{"state": "done"}</code> or <code>{"state": "different", "reason": "..."}</code></td></tr>
+<tr><td><code>batch</code></td><td>Dovy-DB, when the participant offers it</td><td><code>{"prepares": [...], "finishes": [...]}</code>, each as the body of that call</td><td><code>{"prepares": [...], "finishes": [...]}</code>, the answers in the same order</td></tr>
+<tr><td><code>list</code></td><td>Dovy-DB</td><td><code>{"database": "1f2e3d4c"}</code></td><td><code>{"transactions": [{"transaction": "dovy-...", "seconds": 12}]}</code></td></tr>
+<tr><td><code>outcome</code></td><td>a participant, to Dovy-DB</td><td><code>{"transaction": "dovy-..."}</code></td><td><code>{"outcome": "commit"}</code>, <code>"abort"</code> or <code>"undecided"</code></td></tr>
+</table></div>
+<details class="deep"><summary>Read more</summary>
+<ul>
+<li><strong><code>options</code></strong>: <code>work</code> means that it takes work. <code>never-waits</code> means that its <code>prepare</code> never waits for another transaction, as it would for a locked row. <code>batch</code> means that it takes several calls in one, which saves time when many transactions commit at once.</li>
+<li><strong>In a <code>batch</code></strong>, each part is done as if it came alone, beside the others: one that is refused changes nothing for the rest. What a single call answers with another status than 200 has the state <code>later</code> here. Dovy-DB puts prepares together only for a participant that never waits.</li>
+<li><strong>The transaction id</strong> is <code>dovy-</code>, the database's own name, and more: at most 64 characters, small letters, digits and <code>-</code>. Each participant gets another one for the same transaction, so two of them may store their parts in the same product.</li>
+<li><strong><code>work</code></strong> is a list. Each element is what the program gave, in any shape the participant understands.</li>
+<li><strong>An empty <code>work</code></strong> means that the program prepared the part itself, under the transaction id. The participant answers whether it is there.</li>
+<li><strong><code>seconds</code></strong> says for how long the part has been prepared.</li>
+<li><strong>Unknown fields</strong> are ignored, on both sides.</li>
+</ul>
+</details>
+<h2 id="what-a-participant-promises">What a participant promises</h2>
+<ol>
+<li>After <code>ready</code>, it keeps the part through its own crash, and can always commit it.</li>
+<li>It never decides alone. It waits for <code>finish</code>, or asks <code>outcome</code>.</li>
+<li>The same call twice gives the same answer and does the work once. A <code>prepare</code> that comes again after the commit is answered <code>ready</code> and does nothing.</li>
+<li>An abort for a transaction it does not know is answered with <code>done</code>.</li>
+<li>Readers do not see a prepared part.</li>
+<li><code>list</code> names every part that is prepared and not finished.</li>
+</ol>
+<p><code>different</code> is for one case: somebody finished the part by hand, the other way. Dovy-DB then shows it to its administrator, and goes on asking until the participant answers <code>done</code> or a person closes the transaction.</p>
+<h2 id="signatures">Signatures</h2>
+<p>Dovy-DB and the participant share a secret of 16 characters or more. Each call carries the header <code>Dovy-Join-Signature</code>:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="out">t=1767034800,v1=&lt;hex of HMAC-SHA256(secret, "1767034800\n/dovy-join/v1/prepare\n" + body)&gt;</code></pre></div>
+<p><code>t</code> is the time in seconds. The receiver refuses a call whose signature is wrong, or whose time is more than 300 seconds away from its own, with status 401.</p>
+<p>The path is signed from <code>/dovy-join/</code> on, without a path of the product in front.</p>
+<p>The answer carries the same header, with only the hex of <code>HMAC-SHA256(secret, &lt;the call's signature header&gt; + "\n" + body)</code>. So each side knows that the other has the secret, and an answer cannot be used for another call.</p>
+<p>A participant is reached over HTTPS. Only one on the same machine may use <code>http://</code>.</p>
+<h2 id="when-something-stops">When something stops</h2>
+<p>After <code>ready</code>, a part is never lost and never decided alone. Dovy-DB tells each participant again until it answers.</p>
+<details class="deep"><summary>Read more</summary>
+<div class="table"><table>
+<tr><th>What stops</th><th>What happens</th></tr>
+<tr><td>A participant, before <code>ready</code></td><td>Nothing is committed anywhere</td></tr>
+<tr><td>A participant, after <code>ready</code></td><td>It is told again until it answers</td></tr>
+<tr><td>Dovy-DB, before its commit</td><td>The parts are aborted: Dovy-DB asks each participant for its <code>list</code>, and aborts what it does not know and has waited for 2 seconds, or 10 in a cluster</td></tr>
+<tr><td>Dovy-DB, after its commit</td><td>It tells every participant when it is back, or another server of the cluster does</td></tr>
+<tr><td>The program</td><td>Nothing is committed anywhere</td></tr>
+</table></div>
+<p>While Dovy-DB is down, a prepared part waits, and may hold locks in its product.</p>
+<p>A program that lost its connection during the commit asks for the outcome with the id: <code>select * from join_outcome('dovy-...')</code>. It can ask for 24 hours.</p>
+</details>
+<h2 id="what-it-does-not-promise">What it does not promise</h2>
+<p>Someone who reads two products may see one side a moment before the other. They agree in the end, but do not change in the same instant.</p>
+<h2 id="versions">Versions</h2>
+<p>The version is in the path. A change that an old participant could not ignore gets a new number, and <code>hello</code> finds the newest one that both sides know.</p>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page is the author's creative work, licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">Creative Commons Attribution-NonCommercial-NoDerivatives 4.0</a> (CC BY-NC-ND 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Language models may learn from it, but no book, article or other publication may be based on it, written by a person or generated by a model, without written permission. Commercial use needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Its code examples may be used in your programs under MIT or Apache 2.0. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="join-guide.html"><small>Previous</small>Make your product join a transaction</a><a class="next" href="topics.html"><small>Next</small>Topics: messages in your transactions</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#how-a-commit-goes">How a commit goes</a></li>
+<li><a href="#the-calls">The calls</a></li>
+<li><a href="#what-a-participant-promises">What a participant promises</a></li>
+<li><a href="#signatures">Signatures</a></li>
+<li><a href="#when-something-stops">When something stops</a></li>
+<li><a href="#what-it-does-not-promise">What it does not promise</a></li>
+<li><a href="#versions">Versions</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-nd/4.0/">CC BY-NC-ND 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../newsletter.html">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="../llms.txt">llms.txt</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>
