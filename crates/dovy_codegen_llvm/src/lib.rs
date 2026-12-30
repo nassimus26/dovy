@@ -860,30 +860,45 @@ impl<'p> Module<'p> {
         let (name, body) = match rt {
             RuntimeFn::Retain => (
                 "@\"dovy.rc.retain\"",
+                // Neither IMMORTAL nor ATOMIC; the colour goes, as the block
+                // is in use again.
                 "  %c = load atomic i64, ptr %p monotonic, align 8\n\
-                 \x20 %hi = lshr i64 %c, 59\n\
+                 \x20 %hi = and i64 %c, -8646911284551352320\n\
                  \x20 %s = and i64 %c, 4294967295\n\
                  \x20 %plain = icmp eq i64 %hi, 0\n\
                  \x20 %alive = icmp ne i64 %s, 0\n\
                  \x20 %ok = and i1 %plain, %alive\n\
                  \x20 br i1 %ok, label %fast, label %slow, !prof !LIKELY\n\
                  fast:\n\
-                 \x20 %n = add i64 %c, 1\n\
+                 \x20 %b = and i64 %c, -3458764513820540929\n\
+                 \x20 %n = add i64 %b, 1\n\
                  \x20 store atomic i64 %n, ptr %p monotonic, align 8\n\
                  \x20 ret void\n\
                  slow:\n\
                  \x20 call void @\"dovy_rt_retain\"(ptr %p)\n\
                  \x20 ret void\n",
             ),
+            // A block that can be in a cycle waits for the collector from its
+            // first release on (BUFFERED, 8 in `hi`): in use again or already
+            // a candidate (14), it only has to be made one.
             RuntimeFn::Release | RuntimeFn::ReleaseInto => (
                 if rt == RuntimeFn::Release { "@\"dovy.rc.release\"" } else { "@\"dovy.rc.release_into\"" },
                 "  %c = load atomic i64, ptr %p monotonic, align 8\n\
                  \x20 %hi = lshr i64 %c, 59\n\
                  \x20 %s = and i64 %c, 4294967295\n\
-                 \x20 %plain = icmp eq i64 %hi, 0\n\
                  \x20 %more = icmp ugt i64 %s, 1\n\
-                 \x20 %ok = and i1 %plain, %more\n\
-                 \x20 br i1 %ok, label %info, label %slow, !prof !LIKELY\n\
+                 \x20 br i1 %more, label %kept, label %slow, !prof !LIKELY\n\
+                 kept:\n\
+                 \x20 switch i64 %hi, label %slow [\n\
+                 \x20   i64 0, label %info\n\
+                 \x20   i64 8, label %waits\n\
+                 \x20   i64 14, label %waits\n\
+                 \x20 ]\n\
+                 waits:\n\
+                 \x20 %w = sub i64 %c, 1\n\
+                 \x20 %cand = or i64 %w, 3458764513820540928\n\
+                 \x20 store atomic i64 %cand, ptr %p monotonic, align 8\n\
+                 \x20 ret void\n\
                  info:\n\
                  \x20 %ip = getelementptr i8, ptr %p, i64 8\n\
                  \x20 %i = load ptr, ptr %ip, align 8\n\
