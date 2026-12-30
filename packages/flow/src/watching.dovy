@@ -1,0 +1,111 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What starts runs besides a schedule: new files, new rows, and the runs of
+// another flow. Each look is given where the last one ended, as text, and
+// says where it ends (Flow.on in flows.dovy).
+
+import fs
+import json
+import sql.{Database}
+
+// The files that started a run and are still there, and the size of the
+// others at the last look.
+@Derive(Json)
+value FilesSeen(started: List<String> = [], sizes: Map<String, Int> = Map())
+
+internal fun newFiles(dir: String, endsWith: String, position: String): Result<Found<String>> {
+    let last = if position == "" { FilesSeen() } else { json.decode<FilesSeen>(position)? }
+    let before = last.started.toSet()
+    var events: List<Event<String>> = []
+    var started: List<String> = []
+    var sizes: Map<String, Int> = Map()
+    for name in fs.list(dir)? {
+        if name.startsWith(".") or not name.endsWith(endsWith) {
+            continue
+        }
+        if before.contains(name) {
+            started.add(name)
+            continue
+        }
+        // Gone since: not an error.
+        let info = fs.info("$dir/$name").ok() ?? continue
+        if info.isDirectory {
+            continue
+        }
+        if last.sizes[name] == info.size {
+            started.add(name)
+            events.add(Event("$dir/$name"))
+        } else {
+            sizes[name] = info.size
+        }
+    }
+    return Ok(Found(events, json.encode(FilesSeen(started, sizes))))
+}
+
+// A number is given out before its transaction commits, so a smaller one
+// can appear after a larger one. The rows after `low` are read again at
+// each look, and `low` passes only those seen first a minute ago.
+@Derive(Json)
+value RowsSeen(low: Int, recent: List<Int> = [], times: List<Int> = [])
+
+const SETTLED: Int = 60000
+
+internal fun newRows(db: Database, table: String, key: String, position: String): Result<Found<Int>> {
+    if position == "" {
+        let top = (db.query("select max($key) from $table")?).rows
+        return Ok(Found([], json.encode(RowsSeen(if top.isEmpty { 0 } else { wholeIn(top[0][0]) }))))
+    }
+    let last = json.decode<RowsSeen>(position)?
+    let now = nowMillis()
+    var known: Map<Int, Int> = Map()
+    for (i, k) in last.recent.indexed() {
+        known[k] = last.times[i]
+    }
+    var events: List<Event<Int>> = []
+    var low = last.low
+    var recent: List<Int> = []
+    var times: List<Int> = []
+    for r in (db.query("select $key from $table where $key > ? order by $key limit ?", [num(last.low), num(last.recent.count + 1000)])?).rows {
+        let k = wholeIn(r[0])
+        let since = known[k]
+        if since == null {
+            events.add(Event(k))
+        }
+        let first = since ?? now
+        if recent.isEmpty and now - first >= SETTLED {
+            low = k
+        } else {
+            recent.add(k)
+            times.add(first)
+        }
+    }
+    return Ok(Found(events, json.encode(RowsSeen(low, recent, times))))
+}
+
+// The runs that ended since, and those of the last minute that were seen.
+@Derive(Json)
+value RunsSeen(since: Int, seen: List<String> = [])
+
+internal fun newRuns(db: Database, now: Int, flow: String, position: String): Result<Found<String>> {
+    if position == "" {
+        return Ok(Found([], json.encode(RunsSeen(now))))
+    }
+    let last = json.decode<RunsSeen>(position)?
+    let rows = (db.query("select id, at, ended from dovy_flow_runs where flow = ? and state = 'succeeded' and cause <> 'Trial' and ended >= ? order by ended, id limit ?", [str(flow), num(last.since), num(last.seen.count + 1000)])?).rows
+    let since = max(last.since, if rows.count == last.seen.count + 1000 { wholeIn(rows[rows.count - 1][2]) } else { now - SETTLED })
+    var events: List<Event<String>> = []
+    var seen: List<String> = []
+    for r in rows {
+        // A run that is run again ends again.
+        let id = textIn(r[0])
+        let mark = "${wholeIn(r[2])} $id"
+        if not last.seen.contains(mark) {
+            events.add(Event(json.encode<String>(id), at = momentOf(wholeIn(r[1]))))
+        }
+        if wholeIn(r[2]) >= since {
+            seen.add(mark)
+        }
+    }
+    return Ok(Found(events, if events.isEmpty and since - last.since < SETTLED { position } else { json.encode(RunsSeen(since, seen)) }))
+}

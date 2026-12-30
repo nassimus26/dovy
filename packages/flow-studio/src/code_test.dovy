@@ -1,0 +1,143 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The script of a drawing does what the drawing does: the same steps, in
+// the same order, with the same settings and the same results.
+
+import json
+import math.{Random}
+
+const NAMES: List<String> = ["orders", "total", "s1", "Best", "runTotal", "x_2", "mail", "sum", "last"]
+
+fun edges(names: List<String>): String = names.sorted().join(",")
+
+// Compare what each of them plans, step by step.
+fun samePlan(s: Studio, d: Design, code: String) {
+    let after = waits(d)
+    let seen = s.check("f", Design("script", script = code))
+    assert seen.problems.isEmpty, "${seen.problems}\n$code"
+    let order = inOrder(d.steps.map({ it.name }), after)
+    assert seen.steps.map({ it.name }) == order, code
+    for p in seen.steps {
+        let b = d.steps.find({ it.name == p.name }) ?? fail("no ${p.name}")
+        assert edges(p.after) == edges(after[b.name] ?? []), "${p.name}\n$code"
+        assert p.each == b.each and p.whenever == b.whenever and p.attempts == b.attempts, "${p.name}\n$code"
+        assert p.onlyIf == b.onlyIf, "${p.name}\n$code"
+        if b.kind == "ask" {
+            assert p.question == b.fields["question"] and p.role == (b.fields["role"] ?? "")
+            assert p.seconds == ((b.fields["hours"] ?? "").toInt() ?? 0) * 3600
+        } else {
+            assert p.seconds == b.seconds, "${p.name}\n$code"
+        }
+    }
+}
+
+fun sameRuns(s: Studio, d: Design, input: String) {
+    let code = codeOf(s, d)
+    samePlan(s, d, code)
+    let a = ran(s, json.encode(d), input).ok() ?? fail("the drawing does not run")
+    let b = ran(s, json.encode(Design("script", script = code)), input).ok() ?? fail("the script does not run: $code")
+    for (k, v) in a {
+        // A failure says where it was, which is not the same place.
+        let same = if v.startsWith("Failed ") { (b[k] ?? "").startsWith("Failed ") } else { b[k] == v }
+        assert same, "$k: $v, and by the script ${b[k]}\n$code"
+    }
+    assert a.count == b.count, code
+    // And back: the same drawing, or one that does the same when nobody
+    // knows what it was written from.
+    let steps = s.check("f", Design("script", script = code)).steps
+    let known = drawingOf(s, code, steps, d)
+    assert known.lost.isEmpty, "${known.lost}\n$code"
+    for b in known.steps {
+        let was = d.steps.find({ it.name == b.name }) ?? fail("no ${b.name}")
+        assert b.kind == was.kind and b.each == was.each and b.attempts == was.attempts and b.whenever == was.whenever, "$b\n$was"
+        for (k, v) in was.fields {
+            assert b.fields[k] == v or k == "script", "${b.fields[k]}\n$v"
+        }
+    }
+    let unknown = drawingOf(s, code, steps, Design())
+    let c = ran(s, json.encode(Design(steps = unknown.steps)), input).ok() ?? fail("the drawing of the script does not run: ${unknown.steps}")
+    for (k, v) in a {
+        let same = if v.startsWith("Failed ") { (c[k] ?? "").startsWith("Failed ") } else { c[k] == v }
+        assert same, "$k: $v, and drawn again ${c[k]}\n$code\n${unknown.steps}"
+    }
+}
+
+// A drawing nobody would make, to find what differs.
+fun anyDesign(r: Random): Design {
+    let names = r.sample(NAMES, 2 + r.below(5))
+    var steps: List<Block> = []
+    // The steps that give a list.
+    var lists: List<String> = []
+    for n in names {
+        let earlier = steps.filter({ it.kind != "ask" }).map { it.name }
+        var after = earlier.filter { _ -> r.below(3) == 0 }
+        var each = ""
+        if not lists.isEmpty and r.below(3) == 0 {
+            each = r.pick(lists) ?? ""
+        }
+        var known = ["input.n", "input.word", "input.list", "1 + 2", "null", "2.5", "\"q\\\"\\\\\""]
+        known.addAll(after)
+        if each != "" {
+            known.addAll(["item", each])
+        }
+        let values = known
+        fun value(): String = r.pick(values) ?? "1"
+        fun text(): String {
+            var t = ""
+            for _ in 0..r.below(4) {
+                t += r.pick(["a \"b\" \$c", "\\n", "\n  x", "é ", "it's ", "{{ ${value()} }}", "{{ ${value()} }}", "\ttab \${d}"]) ?? ""
+            }
+            return if t.trim() == "" { "z" } else { t }
+        }
+        let kind = r.pick(["query", "task:greet", "script", "script", "task:greet", "run:sh", "ask", "list"]) ?? ""
+        let fields: Map<String, String> = match kind {
+            "query"  -> ["database": "sales", "statement": "select {{ ${value()} }} as a, 'x\"\$y' as b, {{ ${value()} }} as c from sold limit 1"]
+            "script" -> ["script": r.pick(["return ${value()}", "let a = ${value()}\n\nprint(\"got \$a\")\nif a == null {\n    return 0\n}\nreturn [\"a\": a, \"b\": [1, \"z\"]]", "// says only\nprint(\"hello\")", "fun twice(n: Int): Int = n * 2\nreturn twice(4)", "import math\nreturn math.sqrt(9.0)"]) ?? ""]
+            "list"   -> ["script": "return [3, \"b\", ${value()}]"]
+            "run:sh" -> ["text": "echo '\"it costs \$5\"'\necho 7"]
+            "ask"    -> ["question": text(), "role": if r.bool() { "boss" } else { "" }, "hours": if r.bool() { "3" } else { "" }]
+            else     -> ["who": text(), "times": if r.bool() { "" } else { "{{ ${value()} }}" }]
+        }
+        if kind == "ask" {
+            each = ""
+        }
+        if kind == "list" and each == "" {
+            lists.add(n)
+        }
+        steps.add(Block(
+            n,
+            if kind == "list" { "script" } else { kind },
+            after,
+            each,
+            if after.isEmpty or r.below(3) > 0 { "Succeeded" } else { r.pick(["Ended", "NoneFailed", "AnySucceeded", "AnyFailed"]) ?? "" },
+            if r.below(5) == 0 { r.pick(["input.n > 3", "input.word == \"no\""]) ?? "" } else { "" },
+            1 + r.below(2),
+            r.below(2) * 30,
+            fields = fields,
+        ))
+    }
+    return Design(steps = steps)
+}
+
+test "the script of any drawing does the same" {
+    let r = Random(seed = 5)
+    for i in 1..40 {
+        sameRuns(tools(), anyDesign(r), "{\"n\": ${r.below(8)}, \"word\": \"a \\\"b\\\"\", \"list\": [1, {\"x\": null}]}")
+    }
+}
+
+test "a script made by hand becomes a drawing" {
+    let s = tools()
+    let code = "import flow\n\n// The shops.\nconst SHOPS: List<String> = [\"paris\", \"lyon\"]\n\nfun size(text: String): Int = text.byteCount\n\nfun read(shop: String): Any {\n    // letters\n    return size(shop)\n}\n\nfor shop in SHOPS {\n    flow.step(shop, \"read\").with(shop)\n}\n\nfun add(): Any {\n    var sum = 0\n    for shop in SHOPS {\n        sum += flow.result(shop)\n    }\n    return sum\n}\n\nflow.step(\"total\", \"add\").after(SHOPS).tries(5)\nflow.ask(\"ok\", \"Is {{ total }} right?\").after(\"total\").within(60)\n\nfun never(): Any = 1\n"
+    let seen = s.check("f", Design("script", script = code))
+    assert seen.problems.isEmpty, "${seen.problems}"
+    let back = drawingOf(s, code, seen.steps, Design())
+    assert back.lost == ["the 60 seconds to answer `ok`, which become an hour", "a comment", "the loop that makes steps (the steps it made stay)", "what no step runs: `never`"]
+    assert back.steps.map({ it.name }) == ["paris", "lyon", "total", "ok"]
+    assert back.steps[0].fields["script"] == "fun size(text: String): Int = text.byteCount\n\nlet shop = \"paris\"\n// letters\nreturn size(shop)"
+    assert back.steps[2].attempts == 5
+    let got = ran(s, json.encode(Design(steps = back.steps)))?
+    assert got["total"] == "Succeeded 9"
+    assert got["ok"] == "Asking \"Is 9 right?\""
+}

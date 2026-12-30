@@ -1,0 +1,651 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Pages that show the flows of a program and their runs, and let people
+// start, cancel, restart and backfill them (packages/flow/docs/web.md).
+//
+//     let pages = flowPages(look = Rule.withRole("ops"), change = Rule.withRole("ops")) {
+//         Flows(pool.database(), [sales()])
+//     }
+//     Server(port = 8080).serveUntilShutdown(Security([...]).protect(pages))?
+//
+// They are plain HTML forms and links: without JavaScript they work, and
+// with it a page of something that runs is brought up to date by itself.
+
+import dovyflow.{ActionInfo, Again, Cause, Flow, FlowInfo, Flows, RunInfo, State, StepInfo}
+import http.{Request, Response, percentEncode}
+import json
+import security.{Decision, Principal, Routes, Rule}
+import time.{Instant}
+
+value BadForm(pub message: String) : Error
+
+value NoSuch(pub message: String) : Error
+
+value NotAllowed(pub message: String) : Error
+
+// The role that may read and change the flows unless `flowPages` is told
+// otherwise.
+pub const OPERATORS: String = "flow-operator"
+
+// The pages, as routes for `Security.protect`. `look` says who may read
+// them, `change` who may press the buttons: without them, only someone with
+// the role `OPERATORS`. `reads` and `changes` then say so flow by flow: a
+// flow that the caller may not read does not exist for them. `flows` makes
+// a `Flows` for each request, on a database of its own, with the flows
+// people may start. `making` says who may make flows, on the pages that
+// `dovyflow_studio` adds under `/make`. `at` is where the pages are, such as `/flows`, when the
+// program serves other things too.
+pub fun flowPages(
+    look: Rule = Rule.withRole(OPERATORS),
+    change: Rule = Rule.withRole(OPERATORS),
+    at: String = "",
+    reads: shared (Principal?, String) -> Bool = { _, _ -> true },
+    changes: shared (Principal?, String) -> Bool = { _, _ -> true },
+    making: (shared () -> Bool)? = null,
+    flows: shared () -> Flows,
+): Routes {
+    require(
+        at == "" or (at.startsWith("/") and not at.endsWith("/")),
+        "`at` begins with `/` and does not end with it",
+    )
+    let root = if at == "" { "/" } else { at }
+    let make: shared (Request) -> Desk = { r -> Desk(at, r, flows(), change, reads, changes, makes(making)) }
+    return Routes()
+        .get(root, look) { r -> shown(at) { homePage(make(r)) } }
+        .get("$at/flow", look) { r -> shown(at) { flowPage(make(r), r.queryParam("name") ?? "") } }
+        .get("$at/run", look) { r -> shown(at) { runPage(
+            make(r),
+            r.queryParam("id") ?? "",
+            r.queryParam("step") ?? "",
+        ) } }
+        .post("$at/start", change) { r -> done(at) { startRun(make(r), fields(r)?) } }
+        .post("$at/pause", change) { r -> done(at) { pause(make(r), fields(r)?) } }
+        .post("$at/backfill", change) { r -> done(at) { backfill(make(r), fields(r)?) } }
+        .post("$at/cancel", change) { r -> done(at) {
+            let d = make(r)
+            let id = d.mine(field(fields(r)?, "id"))?
+            d.flows.cancel(id)?
+            Ok(runLink(at, id))
+        } }
+        .post("$at/restart", change) { r -> done(at) {
+            let d = make(r)
+            let id = d.mine(field(fields(r)?, "id"))?
+            d.flows.restart(id, from = field(fields(r)?, "from"))?
+            Ok(runLink(at, id))
+        } }
+        .post("$at/answer", change) { r -> done(at) { answer(make(r), fields(r)?) } }
+}
+
+fun makes(making: (shared () -> Bool)?): Bool {
+    let ask = making ?? return false
+    return ask()
+}
+
+// A page of another package in the frame of these: with their menu, whose
+// link to `here` is marked, their style and `style` after it, and `script`
+// instead of what keeps a page up to date.
+pub fun framed(d: Desk, title: String, here: String, body: String, style: String, script: String): Result<String> =
+    Ok(page(d.at, title, side(d, here)?, body, false, style, script))
+
+// One request: who asks, and what they may do.
+pub class Desk(
+    pub let at: String,
+    pub let request: Request,
+    pub let flows: Flows,
+    let change: Rule,
+    let reads: shared (Principal?, String) -> Bool,
+    let changes: shared (Principal?, String) -> Bool,
+    internal let makes: Bool = false,
+) {
+    pub let who: Principal? = Principal.current()
+
+    init {
+        flows.who = who?.id ?? "someone"
+    }
+
+    internal get name: String = who?.id ?? "someone"
+
+    pub fun mayRead(flow: String): Bool {
+        let ask = reads
+        return ask(who, flow)
+    }
+
+    pub fun mayChange(flow: String): Bool {
+        let ask = changes
+        return change.check() == Decision.Allowed and mayRead(flow) and ask(who, flow)
+    }
+
+    internal fun mayAnswer(flow: String, role: String): Bool =
+        mayChange(flow) and (role == "" or (who?.hasRole(role) ?? false))
+
+    // `flow`, when the caller may change it.
+    internal fun ours(flow: String): Result<String> = match {
+        not mayRead(flow)   -> Err(NoSuch("There is no flow `$flow`."))
+        not mayChange(flow) -> Err(NotAllowed("You may not change `$flow`."))
+        else                -> Ok(flow)
+    }
+
+    // The run `id`, when the caller may change its flow.
+    internal fun mine(id: String): Result<String> {
+        let r = flows.info(id)?
+        if r == null or not mayRead(r.flow) {
+            return Err(NoSuch("There is no run `$id`."))
+        }
+        _ = ours(r.flow)?
+        return Ok(id)
+    }
+}
+
+// ------------------------------------------------------------- requests
+
+// The fields of a form, which come as a query does.
+fun fields(r: Request): Result<Request> = Ok(Request("GET", "/", query = r.bodyText()?))
+
+fun field(form: Request, name: String): String = (form.queryParam(name) ?? "").trim()
+
+fun startRun(d: Desk, form: Request): Result<String> {
+    let flow = known(d, field(form, "name"))?
+    let input = field(form, "input")
+    return Ok(runLink(d.at, d.flows.startJson(flow, if input == "" { "null" } else { input })?))
+}
+
+fun pause(d: Desk, form: Request): Result<String> {
+    let name = d.ours(field(form, "name"))?
+    if field(form, "to") == "paused" {
+        d.flows.pause(name)?
+    } else {
+        d.flows.resume(name)?
+    }
+    return Ok(flowLink(d.at, name))
+}
+
+// Whoever may answer has the role the step asks for.
+fun answer(d: Desk, form: Request): Result<String> {
+    let id = d.mine(field(form, "id"))?
+    let step = field(form, "step")
+    let info = d.flows.info(id)? ?? return Err(NoSuch("There is no run `$id`."))
+    let asks = d.flows.steps(id)?
+        .find(
+            { it.step == step and it.state == State.Asking },
+        ) ?? return Err(BadForm("Step `$step` asks nothing any more."))
+    if not d.mayAnswer(info.flow, asks.role) {
+        return Err(NotAllowed("This needs the role `${asks.role}`."))
+    }
+    let yes = match field(form, "answer") {
+        "yes" -> true
+        "no"  -> false
+        else  -> return Err(BadForm("The answer is yes or no."))
+    }
+    d.flows.answer(id, step, yes, d.name, field(form, "note"))?
+    return Ok(runLink(d.at, id))
+}
+
+fun backfill(d: Desk, form: Request): Result<String> {
+    let flow = known(d, field(form, "name"))?
+    let from = moment(field(form, "from"), "00:00:00")?
+    let to = moment(field(form, "to"), "23:59:59")?
+    let again = match field(form, "again") {
+        "failed" -> Again.Failed
+        "all"    -> Again.All
+        else     -> Again.Missing
+    }
+    let most = field(form, "most").toInt() ?? 1
+    if most < 1 {
+        return Err(BadForm("At least one run at once."))
+    }
+    let ids = d.flows.backfill(flow, from, to, again, most, dryRun = true)?
+    if ids.count > 10000 {
+        return Err(BadForm("These dates have ${ids.count} runs. Choose fewer: 10,000 at most."))
+    }
+    if ids.isEmpty {
+        return Err(BadForm("Nothing to run between these dates."))
+    }
+    d.flows.backfill(flow, from, to, again, most)?
+    return Ok(flowLink(d.at, flow.name))
+}
+
+fun moment(day: String, hour: String): Result<Instant> =
+    match Instant.parse("${day}T${hour}Z") {
+        null -> Err(BadForm("`$day` is not a date, such as 2026-12-31."))
+        t    -> Ok(t)
+    }
+
+fun known(d: Desk, name: String): Result<Flow> = match d.flows.named(d.ours(name)?) {
+    null -> Err(BadForm("This program has no flow `$name`."))
+    f    -> Ok(f)
+}
+
+fun shown(at: String, page: () -> Result<String>): Response = match page() {
+    Ok(html) -> Response.html(html)
+    Err(e)   -> refusal(at, e, 404)
+}
+
+fun done(at: String, change: () -> Result<String>): Response = match change() {
+    // 303: the browser reads the page, and reloading it changes nothing.
+    Ok(to) -> Response.redirect(to, 303)
+    Err(e) -> refusal(at, e, if e is NotAllowed { 403 } else if e is NoSuch { 404 } else { 400 })
+}
+
+fun refusal(at: String, e: any Error, status: Int): Response =
+    Response.html(
+        page(
+            at,
+            "Not done",
+            "",
+            "<h1>Not done</h1><p class=\"error\">${esc(e.message)}</p><p><a href=\"${home(at)}\">All flows</a></p>",
+            false,
+        ),
+        status,
+    )
+
+// ------------------------------------------------------------- pages
+
+const SHOWN: Int = 25
+
+fun homePage(d: Desk): Result<String> {
+    let (at, flows) = (d.at, d.flows)
+    let all = (flows.all()?).filter { d.mayRead(it.name) }
+    let asks = (flows.asking()?).filter { d.mayRead(it.flow) }
+    let going = flows.going()?
+    var rows = ""
+    var (over, good, bad) = (0, 0, 0)
+    let these = paged(d, "flows", 5, all)
+    for f in all {
+        let runs = flows.runs(f.name, limit = SHOWN)?
+        over += runs.filter({ it.state.isOver }).count
+        good += runs.filter({ it.state == State.Succeeded }).count
+        bad += runs.filter({ it.state == State.Failed }).count
+        if not these.contains(f) {
+            continue
+        }
+        let next = nextTick(flows, f)
+        rows += "<div class=\"flow\"><div><a class=\"name\" href=\"${flowLink(at, f.name)}\">${esc(f.name)}</a><p class=\"note\">${timing(f, not (flows.watches(f.name)?).isEmpty)}${if next == "" { "" } else { "<br>Next run $next" }}</p></div>${bars(at, runs, SHOWN)}<div class=\"right\">${startForm(d, f.name, false)}</div></div>"
+    }
+    if all.isEmpty {
+        rows = "<p class=\"empty\">No flow yet. A flow appears here once a program has served it.</p>"
+    }
+    let new = if d.makes { "<div class=\"actions\"><a class=\"button main\" href=\"$at/make\">New flow</a></div>" } else { "" }
+    var html = "<div class=\"top\"><div><p class=\"up\">Overview</p><h1>${headline(bad, asks.count)}</h1><p class=\"note\">${counted(all.count, "flow")}, and the last $SHOWN runs of each</p></div>$new</div>"
+    let now = all.map({ going[it.name] ?? 0 }).sum()
+    let busy = all.filter({ (going[it.name] ?? 0) > 0 }).count
+    html += "<div class=\"tiles\">"
+    html += tile("Going on now", "$now", "s-running", if now == 0 { "no run at the moment" } else { "in ${counted(busy, "flow")}" })
+    html += tile("Waiting for an answer", "${asks.count}", "s-asking", if asks.isEmpty { "no question is open" } else { "the oldest asked ${away(asks[0].since)}" })
+    html += tile("Failed", "$bad", "s-failed", "of the last ${counted(over, "run")}", if over == 0 { 0 } else { bad * 1000 / over })
+    html += "${tile("Succeeded", if over == 0 { "-" } else { "${good * 100 / over}%" }, "s-succeeded", "of the last ${counted(over, "run")}", if over == 0 { 0 } else { good * 1000 / over })}</div>"
+    html += "<div class=\"split\"><div>"
+    if not asks.isEmpty {
+        html += "<section class=\"card asks\" id=\"asks\"><h2>Waiting for an answer</h2>"
+        for a in paged(d, "asks", 3, asks) {
+            html += "<a class=\"row\" href=\"${runLink(at, a.run)}\"><span><b>${esc(short(a.question))}</b><span class=\"note\">${esc(a.flow)}, ${label(a.run, a.flow)}</span></span><span class=\"note\">${away(a.since)}</span></a>"
+        }
+        html += "${pager(d, "asks", 3, asks.count)}</section>"
+    }
+    html += "<section class=\"card\" id=\"flows\"><h2>Flows</h2>$rows${pager(d, "flows", 5, all.count)}${legend()}</section></div><div>"
+    let latest = (flows.runs(limit = 200)?).filter({ d.mayRead(it.flow) }).sortedBy({ 0 - (it.started?.nanos ?? 0) })
+    html += "<section class=\"card\" id=\"runs\"><h2>Latest runs</h2>"
+    for r in paged(d, "runs", 7, latest) {
+        html += "<a class=\"row\" href=\"${runLink(at, r.id)}\"><span><b>${esc(r.flow)}</b><span class=\"note\">${label(r.id, r.flow)}</span></span><span class=\"right\">${badge(r.state)}<span class=\"note\">${took(r.started, r.ended)}</span></span></a>"
+    }
+    if latest.isEmpty {
+        html += "<p class=\"empty\">No run yet.</p>"
+    }
+    html += "${pager(d, "runs", 7, latest.count)}</section>${didWhat(d, (flows.actions(limit = 200)?).filter({ d.mayRead(it.flow) }), true, all.map({ it.name }))}</div></div>"
+    return Ok(page(at, "Overview", side(d, "")?, html, true))
+}
+
+fun flowPage(d: Desk, name: String): Result<String> {
+    let (at, flows) = (d.at, d.flows)
+    let may = d.mayChange(name)
+    let f = flows.all()?
+        .find({ it.name == name and d.mayRead(name) }) ?? return Err(BadForm("There is no flow `$name`."))
+    let runs = flows.runs(name, limit = SHOWN)?
+    let watches = flows.watches(name)?
+    let next = nextTick(flows, f)
+    var html = "<p class=\"up\"><a href=\"${home(at)}\">Overview</a></p><div class=\"top\"><div><h1>${esc(name)}</h1><p class=\"note\">${timing(f, not watches.isEmpty)}${if f.version == 0 { "" } else { ", version ${f.version}, made in these pages" }}</p></div><div class=\"actions\">"
+    if d.makes and f.version > 0 and may {
+        html += "<a class=\"button\" href=\"$at/make?name=${percentEncode(name)}\">Edit this flow</a>"
+    }
+    html += startForm(d, name, true)
+    if may and (f.timing != "" or not watches.isEmpty) {
+        html += "<form method=\"post\" action=\"$at/pause\">${hidden("name", name)}${hidden("to", if f.paused { "running" } else { "paused" })}<button>${if f.paused { "Resume" } else { "Pause" }} ${if f.timing == "" { "this flow" } else { "the schedule" }}</button></form>"
+    }
+    html += "</div></div>"
+    let over = runs.filter { it.state.isOver }
+    let good = over.filter({ it.state == State.Succeeded }).count
+    let times = runs.filter({ it.state == State.Succeeded }).map({ span(it.started, it.ended) }).sorted()
+    let now = (flows.going()?)[name] ?? 0
+    html += "<div class=\"tiles\">"
+    html += tile("Next run", if next == "" { "-" } else { next }, "s-ready", timing(f, not watches.isEmpty))
+    html += tile("Going on now", "$now", "s-running", if now == 0 { "no run at the moment" } else { counted(now, "run") })
+    html += tile("Usual time", if times.isEmpty { "-" } else { lasting(times[times.count / 2]) }, "s-canceled", if times.isEmpty { "no run succeeded yet" } else { "from ${lasting(times[0])} to ${lasting(times[times.count - 1])}" })
+    html += "${tile("Succeeded", if over.isEmpty { "-" } else { "${good * 100 / over.count}%" }, "s-succeeded", "of the last ${counted(over.count, "run")}", if over.isEmpty { 0 } else { good * 1000 / over.count })}</div>"
+    // Each step in a row, each run in a column, under how long it took.
+    var names: List<String> = []
+    var cells: Map<String, String> = Map()
+    for r in runs.reversed() {
+        for s in flows.steps(r.id)? {
+            if s.item >= 0 {
+                continue
+            }
+            if not names.contains(s.step) {
+                names.add(s.step)
+            }
+            cells["${r.id}/${s.step}"] = "<a class=\"dot ${css(s.state)}\" href=\"${runLink(at, r.id)}&amp;step=${percentEncode(s.step)}\" title=\"${esc(s.step)}, ${esc(r.id)}: ${word(s.state)}\"><span>${word(s.state)}</span></a>"
+        }
+    }
+    var chart = ""
+    if not runs.isEmpty {
+        let longest = max(runs.map({ span(it.started, it.ended) }).max() ?? 1, 1)
+        var spare = ""
+        for _ in runs.count..<SHOWN {
+            spare += "<td><i class=\"dot none\"></i></td>"
+        }
+        chart += "<section class=\"card\"><h2>Last runs, step by step</h2><div class=\"wide\"><table class=\"grid\"><tbody><tr class=\"tall\"><th scope=\"row\">time<span class=\"note\">up to ${lasting(longest)}</span></th>"
+        for r in runs.reversed() {
+            chart += "<td>${bar(at, r, longest)}</td>"
+        }
+        chart += "${spare.replace("<i class=\"dot none\"></i>", "")}</tr>"
+        for n in names {
+            chart += "<tr><th scope=\"row\">${esc(n)}</th>"
+            for r in runs.reversed() {
+                chart += "<td>${cells["${r.id}/$n"] ?? "<i class=\"dot none\"></i>"}</td>"
+            }
+            chart += "$spare</tr>"
+        }
+        chart += "</tbody></table></div>${legend()}</section>"
+    }
+    let many = flows.runCount(name)?
+    var table = "<section class=\"card\" id=\"runs\"><h2>Runs</h2><div class=\"wide\"><table class=\"runs\"><thead><tr><th>Run</th><th>State</th><th>Why</th><th>Started</th><th>Took</th></tr></thead><tbody>"
+    for r in flows.runs(name, limit = ROWS, skip = pageOf(d, "runs", ROWS, many) * ROWS)? {
+        table += "<tr><td><a href=\"${runLink(at, r.id)}\" title=\"${esc(r.id)}\">${label(r.id, r.flow)}</a></td><td>${badge(r.state)}</td><td>${why(r)}</td><td>${away(r.started)}</td><td>${took(r.started, r.ended)}</td></tr>"
+    }
+    if runs.isEmpty {
+        table += "<tr><td colspan=\"5\">No run yet.</td></tr>"
+    }
+    table += "</tbody></table></div>${pager(d, "runs", ROWS, many)}</section>"
+    var beside = ""
+    if not watches.isEmpty {
+        beside += "<section class=\"card\"><h2>What starts it</h2>"
+        for w in watches {
+            beside += "<div class=\"row\"><span><b>New ${esc(w.name)}</b>${if w.error == "" { "" } else { "<span class=\"error\">${esc(short(w.error))}</span>" }}</span><span class=\"note\">${if w.name.startsWith("runs ") { "at once" } else { "looks ${away(w.next)}" }}</span></div>"
+        }
+        beside += "</section>"
+    }
+    if may and f.timing != "" and flows.named(name) != null {
+        beside += "<section class=\"card\"><h2>Run past dates</h2><form class=\"fields\" method=\"post\" action=\"$at/backfill\">${hidden("name", name)}<label>From <input type=\"date\" name=\"from\" required></label><label>To <input type=\"date\" name=\"to\" required></label><label>Dates <select name=\"again\"><option value=\"missing\">without a run</option><option value=\"failed\">without a run, or failed</option><option value=\"all\">all of them</option></select></label><label>At once <input type=\"number\" name=\"most\" value=\"1\" min=\"1\" max=\"1000\"></label><button>Run them</button></form></section>"
+    }
+    beside += didWhat(d, flows.actions(name, limit = 200)?, false, [name])
+    html += if chart == "" or beside == "" { "$chart$beside$table" } else { "<div class=\"split\"><div>$chart</div><div>$beside</div></div>$table" }
+    return Ok(page(at, name, side(d, name)?, html, true))
+}
+
+fun runPage(d: Desk, id: String, picked: String): Result<String> {
+    let (at, flows) = (d.at, d.flows)
+    let r = flows.info(id)? ?? return Err(NoSuch("There is no run `$id`."))
+    if not d.mayRead(r.flow) {
+        return Err(NoSuch("There is no run `$id`."))
+    }
+    let may = d.mayChange(r.flow)
+    let steps = flows.steps(id)?
+    let mine = may and flows.named(r.flow) != null
+    var html = "<p class=\"up\"><a href=\"${home(at)}\">Overview</a> / <a href=\"${if d.makes and r.cause == Cause.Trial { "$at/make?name=${percentEncode(r.flow)}" } else { flowLink(at, r.flow) }}\">${esc(r.flow)}</a></p><div class=\"top\"><div><h1>${label(id, r.flow)} ${badge(r.state)}</h1><p class=\"note\">${why(r)}, ${away(r.started)}. ${if r.state.isOver { "Took" } else { "Going on for" }} ${took(r.started, r.ended)}. <span class=\"id\">${esc(id)}</span></p></div><div class=\"actions\">"
+    if may and not r.state.isOver {
+        html += "<form method=\"post\" action=\"$at/cancel\">${hidden("id", id)}<button>Cancel this run</button></form>"
+    } else if mine and (r.state == State.Failed or r.state == State.Canceled) {
+        html += "<form method=\"post\" action=\"$at/restart\">${hidden("id", id)}<button class=\"main\">Restart what did not succeed</button></form>"
+    }
+    html += "</div></div>"
+    for s in steps {
+        if s.state == State.Asking {
+            html += question(d, id, r.flow, s)
+        }
+    }
+    html += "<section class=\"card\"><h2>Graph</h2>${graph(at, id, steps, picked)}${legend()}</section>"
+    let tries = (flows.tries(id)?).filter({ (picked == "" or it.step == picked) and it.state == State.Failed })
+    let lines = (flows.lines(id)?).filter({ picked == "" or it.step == picked })
+    html += "<section class=\"card\" id=\"steps\"><h2>Steps${if picked == "" { "" } else { " <a class=\"note\" href=\"${runLink(at, id)}\">All steps</a>" }}</h2><div class=\"wide\"><table><thead><tr><th>Step</th><th>State</th><th>Tries</th><th class=\"when\">When, and how long</th><th>Result or error</th><th></th></tr></thead><tbody>"
+    let mineOnly = steps.filter { picked == "" or it.step == picked }
+    for s in paged(d, "steps", ROWS, mineOnly) {
+        let name = if s.item < 0 { esc(s.step) } else { "<span class=\"item\">item ${s.item}</span>" }
+        let said = if s.error != "" { "<span class=\"error\">${esc(short(s.error))}</span>" } else { "<code${if picked == "" { " class=\"brief\"" } else { "" }}>${esc(short(s.result ?? ""))}</code>" }
+        let again = if r.state.isOver and mine and s.item < 0 { "<form method=\"post\" action=\"$at/restart\">${hidden("id", id)}${hidden("from", s.step)}<button class=\"small\">Restart from here</button></form>" } else { "" }
+        html += "<tr><td>$name</td><td>${badge(s.state)}</td><td>${s.attempt}</td><td class=\"when\">${line(r, s)}${if s.started == null { "" } else { "<span class=\"note\">${took(s.started, s.ended)}</span>" }}</td><td>$said</td><td class=\"right\">$again</td></tr>"
+    }
+    html += "</tbody></table></div>${pager(d, "steps", ROWS, mineOnly.count)}</section>"
+    if not tries.isEmpty {
+        html += "<section class=\"card\" id=\"tries\"><h2>Failed attempts</h2><div class=\"wide\"><table><thead><tr><th>Step</th><th>Attempt</th><th>Ended</th><th>Error</th></tr></thead><tbody>"
+        for t in paged(d, "tries", 5, tries.reversed()) {
+            html += "<tr><td>${place(t.step, t.item)}</td><td>${t.attempt}</td><td>${time(t.ended)}</td><td class=\"error\">${esc(short(t.error))}</td></tr>"
+        }
+        html += "</tbody></table></div>${pager(d, "tries", 5, tries.count)}</section>"
+    }
+    html += "<section class=\"card\"><h2>Log</h2><pre>"
+    for l in if lines.count > 1000 { lines.drop(lines.count - 1000) } else { lines } {
+        html += "<i>${clock(l.at).drop(11)}</i> <b>${place(l.step, l.item)}</b> ${esc(l.line)}\n"
+    }
+    html += "${if lines.isEmpty { "<i>Nothing was logged.</i>" } else { "" }}</pre></section>"
+    return Ok(page(at, id, side(d, r.flow)?, html, not r.state.isOver))
+}
+
+// The flows, down the side of each page, with what goes on in them.
+fun side(d: Desk, here: String): Result<String> {
+    let going = d.flows.going()?
+    var asks: Map<String, Int> = Map()
+    for a in d.flows.asking()? {
+        asks[a.flow] = (asks[a.flow] ?? 0) + 1
+    }
+    var html = "<a href=\"${home(d.at)}\"${if here == "" { " aria-current=\"page\"" } else { "" }}>$HOME<span>Overview</span></a><h2>Flows</h2>"
+    for f in d.flows.all()? {
+        if d.mayRead(f.name) {
+            let waits = asks[f.name] ?? 0
+            let mark = if waits > 0 { "<em title=\"waiting for an answer\">$waits</em>" } else if (going[f.name] ?? 0) > 0 { "<i class=\"dot s-running\" title=\"running\"></i>" } else { "" }
+            html += "<a href=\"${flowLink(d.at, f.name)}\"${if here == f.name { " aria-current=\"page\"" } else { "" }}>$FLOW<span>${esc(f.name)}</span>$mark</a>"
+        }
+    }
+    if d.makes {
+        html += "<h2>Make</h2><a href=\"${d.at}/make\"${if here == "+" { " aria-current=\"page\"" } else { "" }}>$PLUS<span>New flow</span></a><a href=\"${d.at}/made\"${if here == "*" { " aria-current=\"page\"" } else { "" }}>$PEN<span>Made here</span></a>"
+    }
+    return Ok("$html<p>${if d.who == null { "" } else { "Signed in as ${esc(d.name)}. " }}Times are in UTC.</p>")
+}
+
+// `there` are the flows that have a page: one made here may be taken off.
+fun didWhat(d: Desk, actions: List<ActionInfo>, all: Bool, there: List<String>): String {
+    let at = d.at
+    if actions.isEmpty {
+        return ""
+    }
+    var html = "<section class=\"card\" id=\"actions\"><h2>Who did what</h2>"
+    for a in paged(d, "actions", 4, actions) {
+        let to = if a.run == "" and d.makes and not there.contains(a.flow) { "$at/make?name=${percentEncode(a.flow)}" } else if a.run == "" { flowLink(at, a.flow) } else { runLink(at, a.run) }
+        html += "<a class=\"row\" href=\"$to\"><span><b>${esc(a.who)} ${esc(a.what)} ${esc(short(a.detail))}</b><span class=\"note\">${if all or a.run == "" { "${esc(a.flow)} " } else { "" }}${if a.run == "" { "" } else { label(a.run, a.flow) }}</span></span><span class=\"note\">${away(a.at)}</span></a>"
+    }
+    return "$html${pager(d, "actions", 4, actions.count)}</section>"
+}
+
+// ------------------------------------------------------------- long lists
+
+// What an address of a page may say: which flow, run or step, and the page
+// of each of its long lists, as in `?runs=2&asks=3`.
+const PARTS: List<String> = ["name", "id", "step", "asks", "flows", "runs", "steps", "tries", "actions"]
+
+// How many rows a table shows.
+const ROWS: Int = 10
+
+// The page of the list `list` that is asked for, from 0: the last one when
+// there are fewer.
+fun pageOf(d: Desk, list: String, size: Int, total: Int): Int =
+    clamp(d.request.queryParam(list)?.toInt() ?? 1, 1, max((total + size - 1) / size, 1)) - 1
+
+fun paged<T>(d: Desk, list: String, size: Int, all: List<T>): List<T> =
+    all.drop(pageOf(d, list, size, all.count) * size).take(size)
+
+// `11 to 20 of 243`, with the links to the pages before and after. Nothing
+// when all fits on one.
+fun pager(d: Desk, list: String, size: Int, total: Int): String {
+    if total <= size {
+        return ""
+    }
+    let now = pageOf(d, list, size, total)
+    let last = (total - 1) / size
+    fun to(page: Int, text: String, name: String): String =
+        if page < 0 or page > last or page == now { "<span aria-hidden=\"true\">$text</span>" } else { "<a href=\"${pageLink(d, list, page)}\" aria-label=\"$name\">$text</a>" }
+    return "<div class=\"pager\"><span>${now * size + 1} to ${min((now + 1) * size, total)} of $total</span><span class=\"turn\">${to(if now == 0 { -1 } else { 0 }, "«", "First page")}${to(now - 1, "‹", "Previous page")}<b>${now + 1} / ${last + 1}</b>${to(now + 1, "›", "Next page")}${to(if now == last { -1 } else { last }, "»", "Last page")}</span></div>"
+}
+
+// This page with another part of `list`, and all else as it is.
+fun pageLink(d: Desk, list: String, page: Int): String {
+    var parts: List<String> = []
+    for name in PARTS {
+        let now = if name == list { "${page + 1}" } else { d.request.queryParam(name) ?? "" }
+        if now != "" {
+            parts.add("$name=${percentEncode(now)}")
+        }
+    }
+    return "?${parts.join("&amp;")}#$list"
+}
+
+// ------------------------------------------------------------- words
+
+pub fun home(at: String): String = if at == "" { "/" } else { at }
+
+pub fun flowLink(at: String, name: String): String = "$at/flow?name=${percentEncode(name)}"
+
+pub fun runLink(at: String, id: String): String = "$at/run?id=${percentEncode(id)}"
+
+fun hidden(name: String, content: String): String = "<input type=\"hidden\" name=\"$name\" value=\"${esc(content)}\">"
+
+// What a step asks, with the buttons for those who may answer.
+fun question(d: Desk, id: String, flow: String, s: StepInfo): String {
+    let text = json.decode<String>(s.result ?? "").ok() ?? ""
+    var html = "<section class=\"ask\"><h2>${esc(s.step)} waits for an answer</h2><p>${esc(text)}</p>"
+    if d.mayAnswer(flow, s.role) {
+        html += "<form class=\"fields\" method=\"post\" action=\"${d.at}/answer\">${hidden("id", id)}${hidden("step", s.step)}<label>Note, if any <input name=\"note\" maxlength=\"1000\"></label><button class=\"main\" name=\"answer\" value=\"yes\">Approve</button><button name=\"answer\" value=\"no\">Refuse</button></form>"
+    } else {
+        html += "<p class=\"note\">${if s.role == "" { "You may not answer it." } else { "Someone with the role ${esc(s.role)} answers it." }}</p>"
+    }
+    return "$html</section>"
+}
+
+fun startForm(d: Desk, name: String, asks: Bool): String {
+    if not d.mayChange(name) {
+        return ""
+    }
+    let (at, flows) = (d.at, d.flows)
+    if flows.named(name) == null {
+        return "<span class=\"note\">not in this program</span>"
+    }
+    let input = if asks { "<input name=\"input\" placeholder=\"input, as JSON\" aria-label=\"Input, as JSON\">" } else { "" }
+    return "<form method=\"post\" action=\"$at/start\">${hidden("name", name)}$input<button${if asks { " class=\"main\"" } else { "" }}>Start a run</button></form>"
+}
+
+fun timing(f: FlowInfo, watched: Bool): String {
+    let text = if f.timing == "" and watched { "On an event" } else if f.timing == "" { "When asked" } else if f.timing.startsWith("cron ") { "Cron ${f.timing.replace("cron ", "")}" } else { "Every ${spelled(f.timing.replace("every ", ""))}" }
+    return if f.paused { "${esc(text)} <b>(paused)</b>" } else { esc(text) }
+}
+
+// `PT1H30M` as `1 h 30 min`.
+fun spelled(iso: String): String {
+    var out = ""
+    for c in iso.chars() {
+        out += match c {
+            'P'  -> ""
+            'T'  -> ""
+            'D'  -> " days "
+            'H'  -> " h "
+            'M'  -> " min "
+            'S'  -> " s "
+            else -> "$c"
+        }
+    }
+    return out.trim()
+}
+
+fun nextTick(flows: Flows, f: FlowInfo): String {
+    if f.paused {
+        return "none, paused"
+    }
+    let next = flows.named(f.name)?.next(Instant.now())
+    return if next == null { "" } else { away(next) }
+}
+
+fun why(r: RunInfo): String = match r.cause {
+    Cause.Schedule -> "Scheduled"
+    Cause.Asked    -> "Started by hand or by a program"
+    Cause.Backfill -> "Past date"
+    Cause.Event    -> "Started by an event"
+    Cause.Trial    -> "Trial of version ${r.version}"
+}
+
+pub fun word(s: State): String = "$s".lower()
+
+internal fun css(s: State): String = "s-${word(s)}"
+
+fun badge(s: State): String = "<span class=\"badge ${css(s)}\">${word(s)}</span>"
+
+fun legend(): String {
+    var out = "<p class=\"legend\">"
+    for s in [State.Waiting, State.Running, State.Asking, State.Succeeded, State.Failed, State.Blocked, State.Skipped, State.Canceled] {
+        out += "<span><i class=\"dot ${css(s)}\"></i>${word(s)}</span>"
+    }
+    return "$out</p>"
+}
+
+fun place(step: String, item: Int): String = if item < 0 { esc(step) } else { "${esc(step)} [$item]" }
+
+fun short(s: String): String = if s.charCount() > 500 { "${s.take(500)}…" } else { s }
+
+// `2026-12-31 03:00:00`, in UTC.
+fun time(t: Instant?): String = if t == null { "" } else { "<time datetime=\"${t.iso()}\">${t.iso().take(19).replace("T", " ")}</time>" }
+
+fun clock(t: Instant): String = t.iso().take(19).replace("T", " ")
+
+// How far from now, with the date on hover: `in 14 h`, `3 min ago`.
+pub fun away(t: Instant?): String {
+    if t == null {
+        return "not started"
+    }
+    let ms = (t.nanos - Instant.now().nanos) / 1000000
+    let far = if ms < 0 { -ms } else { ms }
+    let text = match {
+        far < 60000     -> "${far / 1000} s"
+        far < 3600000   -> "${far / 60000} min"
+        far < 172800000 -> "${far / 3600000} h"
+        else            -> "${far / 86400000} days"
+    }
+    return "<time datetime=\"${t.iso()}\" title=\"${clock(t)} UTC\">${if ms < 0 { "$text ago" } else { "in $text" }}</time>"
+}
+
+// A run without the name of its flow, which is written beside it.
+fun label(run: String, flow: String): String {
+    let end = if run.startsWith(flow) { run.drop(flow.charCount()) } else { run }
+    if not end.startsWith("@") {
+        return esc(end)
+    }
+    let own = end.split("Z")
+    return "${esc(own[0].drop(1).replace("T", " ").take(16))}${if own.count > 1 and own[1] != "" { " <small>${esc(own[1].drop(1))}</small>" } else { "" }}"
+}
+
+// What to look at first, as the title of the first page.
+fun headline(bad: Int, asks: Int): String = match {
+    bad > 0 and asks > 0 -> "${counted(asks, "question")} to answer, ${counted(bad, "failed run")} to look at"
+    asks > 0             -> "${counted(asks, "question")} to answer"
+    bad > 0              -> "${counted(bad, "failed run")} to look at"
+    else                 -> "Nothing needs you"
+}
+
+pub fun counted(n: Int, what: String): String = if n == 1 { "1 $what" } else { "$n ${what}s" }
+
+internal fun span(from: Instant?, to: Instant?): Int = if from == null { 0 } else { max(((to ?? Instant.now()).nanos - from.nanos) / 1000000, 0) }
+
+internal fun took(from: Instant?, to: Instant?): String = if from == null { "no time yet" } else { lasting(span(from, to)) }
+
+internal fun lasting(ms: Int): String = match {
+    ms < 1000    -> "$ms ms"
+    ms < 60000   -> "${ms / 1000}.${ms % 1000 / 100} s"
+    ms < 3600000 -> "${ms / 60000} min ${ms % 60000 / 1000} s"
+    else         -> "${ms / 3600000} h ${ms % 3600000 / 60000} min"
+}
+
+pub fun esc(s: String): String = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;")

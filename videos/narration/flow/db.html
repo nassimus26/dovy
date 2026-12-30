@@ -1,0 +1,15 @@
+<!doctype html><meta charset="utf-8">
+<!-- The Dovy-Flow video (30 December 2026). Every scene is a function of the time that returns the picture as SVG, so a
+frame depends on nothing before it. film.mjs calls draw(scene, t). The programs and results on screen are real:
+the code is the guide's, the message the compiler's, the pages those of db/examples/flows. -->
+<style>
+@font-face { font-family: Disp; src: url(fonts/RedHatDisplay.ttf); font-weight: 300 900 }
+@font-face { font-family: Mono; src: url(fonts/RedHatMono.ttf); font-weight: 300 700 }
+* { margin: 0 } body { width: 1920px; height: 1080px; overflow: hidden; background: #050B16 }
+svg { position: absolute; inset: 0 } text { font-family: Disp; white-space: pre } .m { font-family: Mono }
+</style>
+<svg id="v" width="1920" height="1080" viewBox="0 0 1920 1080" xmlns="http://www.w3.org/2000/svg"></svg>
+<script src="timing.js"></script>
+<script src="kit.js"></script>
+<script src="rec.js"></script>
+<script src="scenes.js"></script>

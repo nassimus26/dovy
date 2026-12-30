@@ -1,0 +1,16 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# The sales of each day, in steps, with the pages that show them
+# (packages/flow/docs/flows.md).
+[package]
+name = "shop_flows"
+version = "1.0.0"
+edition = "2027"
+
+[dependencies]
+dovydb = { path = "../../core" }
+dovydb_migrate = { path = "../../migrate" }
+dovydb_sql = { path = "../../sql" }
+dovyflow = { path = "../../../packages/flow" }
+dovyflow_studio = { path = "../../../packages/flow-studio" }

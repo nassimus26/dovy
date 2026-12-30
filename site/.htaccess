@@ -13,6 +13,9 @@
   # dovy.cc/dovy-db, the address given with the video, is the product's page;
   # without this it is the folder of its documentation (dovy-db/index.html).
   RewriteRule ^dovy-db$ /dovy-db.html [R=302,L]
+  # Dovy-Broker, and Dovy-Streaming shown in the same video, have no page yet:
+  # their addresses open the video.
+  RewriteRule ^(?:dovy-broker|dovy-streaming)(?:\.html|/)?$ /dovy-broker-video.html [R=302,L]
   # The GENTA page moved from /dovy-genta.html to /genta.html; old links keep working.
   RewriteRule ^dovy-genta\.html$ /genta.html [R=301,L]
 </IfModule>
@@ -40,6 +43,9 @@
 # The GENTA page moved; mod_alias redirect as well, for hosts where the rewrite rule above is skipped.
 <IfModule mod_alias.c>
   Redirect 301 /dovy-genta.html https://dovy.cc/genta.html
+  # Background jobs have a product of their own since 0.6, Dovy-Flow.
+  Redirect 301 /dovy-db/jobs.html https://dovy.cc/dovy-flow/jobs.html
+  Redirect 301 /dovy-cache/jobs.html https://dovy.cc/dovy-flow/on-dovy-cache.html
   # The work roadmap and the decision log are not pages of the site any more.
   RedirectMatch 301 ^/spec/roadmap\.(html|md)$ https://dovy.cc/roadmap.html
   RedirectMatch 301 ^/spec/decisions\.(html|md)$ https://dovy.cc/spec/design-foundations.html

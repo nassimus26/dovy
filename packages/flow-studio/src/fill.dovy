@@ -1,0 +1,245 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The `{{ expression }}` pieces of what people type in a step, and the
+// values that go between JSON, scripts and SQL.
+
+import http.{percentEncode}
+import json
+import json.{JsonMember, JsonValue}
+import script.{ScriptHost, ScriptValue}
+import sql.{Rows, SqlValue}
+
+internal value Wrong(pub message: String) : Error
+
+internal enum Piece {
+    Plain(text: String)
+    // An expression, and the line it begins at.
+    Asked(expression: String, line: Int)
+}
+
+// The pieces of `text`, or the line of a `{{` that does not end.
+internal fun piecesOf(text: String): Result<List<Piece>, Int> {
+    var out: List<Piece> = []
+    var rest = text
+    var line = 1
+    while true {
+        let open = rest.indexOf("{{") ?? break
+        let before = rest.__slice(0, open.byte)
+        line += before.split("\n").count - 1
+        let inside = rest.__slice(open.byte + 2, rest.byteCount)
+        let close = inside.indexOf("}}") ?? return Err(line)
+        if before != "" {
+            out.add(Piece.Plain(before))
+        }
+        let expression = inside.__slice(0, close.byte)
+        out.add(Piece.Asked(expression.trim(), line))
+        line += expression.split("\n").count - 1
+        rest = inside.__slice(close.byte + 2, inside.byteCount)
+    }
+    if rest != "" {
+        out.add(Piece.Plain(rest))
+    }
+    return Ok(out)
+}
+
+// Where a text goes, which decides how a value is written in it: so that no
+// value can be more than a value there.
+internal enum Into {
+    // As it is.
+    Text
+    // A part of an address.
+    Path
+    // A JSON document; inside its quotes, a part of the string.
+    Json
+}
+
+internal fun isJson(text: String): Bool = text.trim().startsWith("{") or text.trim().startsWith("[")
+
+// `text` with each expression replaced by its value.
+internal fun filled(
+    host: ScriptHost,
+    text: String,
+    vars: Map<String, ScriptValue>,
+    into: Into,
+): Result<String> {
+    let pieces = match piecesOf(text) {
+        Ok(p)     -> p
+        Err(line) -> return Err(Wrong("line $line: `{{` has no `}}`"))
+    }
+    let out = StringBuilder()
+    var quoted = false
+    for p in pieces {
+        match p {
+            Piece.Plain(t)    -> {
+                out.append(t)
+                quoted = inQuotes(t, quoted)
+            }
+            Piece.Asked(e, _) -> {
+                let v = valueOf(host, e, vars)?
+                out.append(match into {
+                    Into.Text -> plain(v)?
+                    Into.Path -> percentEncode(plain(v)?)
+                    Into.Json -> if quoted { inside(plain(v)?) } else { jsonText(v)? }
+                })
+            }
+        }
+    }
+    return Ok(out.build())
+}
+
+// Whether the end of `t` is inside a JSON string.
+internal fun inQuotes(t: String, before: Bool): Bool {
+    var quoted = before
+    var escaped = false
+    for i in 0..<t.byteCount {
+        let b = t.byteAt(i)
+        if escaped {
+            escaped = false
+        } else if quoted and b == 92 {
+            escaped = true
+        } else if b == 34 {
+            quoted = not quoted
+        }
+    }
+    return quoted
+}
+
+fun inside(s: String): String {
+    let q = json.encode<String>(s)
+    return q.__slice(1, q.byteCount - 1)
+}
+
+internal fun valueOf(
+    host: ScriptHost,
+    expression: String,
+    vars: Map<String, ScriptValue>,
+): Result<ScriptValue> =
+    match host.eval(expression, vars) {
+        Ok(v)  -> Ok(v)
+        Err(e) -> Err(Wrong("{{ $expression }}: ${e.text.replace("<eval>:1: error: ", "")}"))
+    }
+
+// A statement whose expressions are parameters, never parts of it.
+internal fun statement(
+    host: ScriptHost,
+    text: String,
+    vars: Map<String, ScriptValue>,
+): Result<(String, List<SqlValue>)> {
+    let pieces = match piecesOf(text) {
+        Ok(p)     -> p
+        Err(line) -> return Err(Wrong("line $line: `{{` has no `}}`"))
+    }
+    let out = StringBuilder()
+    var params: List<SqlValue> = []
+    for p in pieces {
+        match p {
+            Piece.Plain(t)    -> out.append(t)
+            Piece.Asked(e, _) -> {
+                out.append("?")
+                params.add(sqlOf(valueOf(host, e, vars)?)?)
+            }
+        }
+    }
+    return Ok((out.build(), params))
+}
+
+internal fun sqlOf(v: ScriptValue): Result<SqlValue> = Ok(match v {
+    ScriptValue.Null       -> SqlValue.Null
+    ScriptValue.Bool(b)    -> SqlValue.Boolean(b)
+    ScriptValue.Integer(n) -> SqlValue.Integer(n)
+    ScriptValue.Number(x)  -> SqlValue.Real(x)
+    ScriptValue.Str(s)     -> SqlValue.Text(s)
+    else                   -> SqlValue.Text(jsonText(v)?)
+})
+
+fun fromSql(v: SqlValue): JsonValue = match v {
+    SqlValue.Null       -> JsonValue.Null
+    SqlValue.Integer(n) -> JsonValue.Integer(n)
+    SqlValue.Real(x)    -> JsonValue.Number(x)
+    SqlValue.Text(s)    -> JsonValue.Str(s)
+    SqlValue.Boolean(b) -> JsonValue.Bool(b)
+    else                -> JsonValue.Str(v.show())
+}
+
+const MOST_ROWS: Int = 10000
+
+// The rows as a list of objects.
+internal fun rowsJson(found: Rows): Result<JsonValue> {
+    if found.count > MOST_ROWS {
+        return Err(
+            Wrong(
+                "the query gives ${found.count} rows, more than $MOST_ROWS: add a `limit`, or have the database add them up",
+            ),
+        )
+    }
+    var out: List<JsonValue> = []
+    for row in found.rows {
+        var members: List<JsonMember> = []
+        for (i, c) in found.columns.indexed() {
+            members.add(JsonMember(c, fromSql(row[i])))
+        }
+        out.add(JsonValue.Object(members))
+    }
+    return Ok(JsonValue.Array(out))
+}
+
+// ------------------------------------------------------------- values
+
+// JSON as a script sees it: the members of an object are read as
+// `order.total`.
+internal fun toScript(j: JsonValue): ScriptValue = match j {
+    JsonValue.Null            -> ScriptValue.Null
+    JsonValue.Bool(b)         -> ScriptValue.Bool(b)
+    JsonValue.Integer(n)      -> ScriptValue.Integer(n)
+    JsonValue.Number(x)       -> ScriptValue.Number(x)
+    JsonValue.Str(s)          -> ScriptValue.Str(s)
+    JsonValue.Array(items)    -> ScriptValue.list(items.map { toScript(it) })
+    JsonValue.Object(members) -> ScriptValue.Record("Object", members.map { it.key }, members.map { toScript(it.value) })
+}
+
+internal fun scriptOf(text: String): ScriptValue = match json.parse(text) {
+    Ok(j)  -> toScript(j)
+    Err(_) -> ScriptValue.Null
+}
+
+internal fun toJson(v: ScriptValue): Result<JsonValue> = Ok(match v {
+    ScriptValue.Null                         -> JsonValue.Null
+    ScriptValue.Bool(b)                      -> JsonValue.Bool(b)
+    ScriptValue.Integer(n)                   -> JsonValue.Integer(n)
+    ScriptValue.Number(x)                    -> if x - x != 0.0 { return Err(Wrong("$x cannot be kept: it is no number of JSON")) } else { JsonValue.Number(x) }
+    ScriptValue.Str(s)                       -> JsonValue.Str(s)
+    ScriptValue.ListOf(_)                    -> {
+        var items: List<JsonValue> = []
+        for x in v.asList() ?? [] {
+            items.add(toJson(x)?)
+        }
+        JsonValue.Array(items)
+    }
+    ScriptValue.MapOf(_)                     -> {
+        var members: List<JsonMember> = []
+        for (k, x) in v.asMap() ?? Map() {
+            members.add(JsonMember(k, toJson(x)?))
+        }
+        JsonValue.Object(members)
+    }
+    ScriptValue.Record(_, names, values)     -> {
+        var members: List<JsonMember> = []
+        for (i, name) in names.indexed() {
+            members.add(JsonMember(name, toJson(values[i])?))
+        }
+        JsonValue.Object(members)
+    }
+    ScriptValue.Variant(_, "Ok", _, values)  -> if values.isEmpty { JsonValue.Null } else { toJson(values[0])? }
+    ScriptValue.Variant(_, "Err", _, values) -> return Err(Wrong(if values.isEmpty { "it failed" } else { plain(values[0])? }))
+    ScriptValue.Variant(_, name, _, _)       -> JsonValue.Str(name)
+    else                                     -> return Err(Wrong("a ${v.typeName} cannot be the result of a step"))
+})
+
+internal fun jsonText(v: ScriptValue): Result<String> = Ok(json.encode<JsonValue>(toJson(v)?))
+
+// A text as it is, anything else as JSON.
+internal fun plain(v: ScriptValue): Result<String> = match v {
+    ScriptValue.Str(s) -> Ok(s)
+    else               -> jsonText(v)
+}

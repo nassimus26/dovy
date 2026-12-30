@@ -1,0 +1,61 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Objects of the host that a script holds without seeing into them
+// (chapter 31.3): `ScriptApi.handle` and `method`, `RunState.hold` and
+// `held`.
+
+import script.{Allow, Engine, HostCall, RunState, ScriptApi, ScriptHandle, ScriptHost, ScriptValue}
+
+class Basket(internal var items: List<String> = []) : ScriptHandle {
+    internal fun add(item: String): Int {
+        items.add(item)
+        return items.count
+    }
+}
+
+fun basket(c: HostCall): Result<Basket, String> {
+    let h = c.run.held(c.args[0])?
+    return if h is Basket { Ok(h) } else { Err("not a basket") }
+}
+
+fun main() {
+    let api = ScriptApi("shop", version = 1)
+        .handle("Basket")
+        .function("basket", [], result = "Basket") { c -> Ok(c.run.hold("Basket", Basket())) }
+        .method("Basket", "add", ["item: String"], result = "Int") { c -> Ok(ScriptValue.int((basket(c)?).add(c.string(1)?))) }
+        .function("count", ["of: Basket"], result = "Int") { c -> Ok(ScriptValue.int((basket(c)?).items.count)) }
+    let host = ScriptHost(api = api, allow = Allow(), engine = Engine.Compact)
+    let s = match host.compile("fill.dovy", """
+        // script: shop 1
+        import shop
+
+        pub fun fill(): Int {
+            let a = shop.basket()
+            let b = shop.basket()
+            print(a.add("tea"))
+            print(a.add("milk"))
+            print(b.add("salt"))
+            print(a)
+            return shop.count(a) * 10 + shop.count(b)
+        }
+
+        pub fun give(): Basket = shop.basket()
+
+        pub fun take(b: Basket): Int = b.add("late")
+        """) {
+        Ok(s)  -> s
+        Err(e) -> fail(e.message)
+    }
+    print(s.call("fill"))
+    let run = RunState()
+    let kept = s.call("give", [], run).ok() ?? fail("no basket")
+    print(s.call("take", [kept], run))
+    print("-- after its run a handle names nothing")
+    print(s.call("take", [kept], RunState()).err()?.text)
+    print("-- checked before it runs")
+    for src in ["shop.basket().drop(1)", "Basket(1)"] {
+        print(host.check("// script: shop 1\nimport shop\nfun f() {\n    $src\n}\n").map { it.message })
+    }
+    print(host.complete("import shop\nlet b = shop.basket()\nb.", 36).map { it.detail })
+}

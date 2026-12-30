@@ -1,0 +1,449 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The state of flows in a SQL database. A run's rows change only in a
+// transaction that first writes the run's own row, so two processes that end
+// two steps of a run do it one after the other, and the second sees what the
+// first did: no step is started twice, and none is forgotten.
+//
+//     dovy_flow_flows     a flow: its graph, its schedule, its last tick
+//     dovy_flow_runs      a run, with the graph it started with
+//     dovy_flow_steps     a step of a run; item -1, or one of its items
+//     dovy_flow_tries     each attempt, with how it ended
+//     dovy_flow_lines     what `StepRun.log` kept
+//     dovy_flow_pools     what steps share, held while one is taken
+//     dovy_flow_watches   what a flow watches, and up to where it has seen
+//     dovy_flow_actions   who started, stopped or answered something
+//     dovy_flow_made      each version of the flows made in the pages
+//     dovy_flow_backfills how many runs of a backfill go on at once
+
+import json
+import json.{JsonValue}
+import sql
+import sql.{Database, SqlValue}
+import time.{Instant}
+
+internal fun str(s: String): SqlValue = SqlValue.Text(s)
+internal fun num(n: Int): SqlValue = SqlValue.Integer(n)
+
+internal fun nowMillis(): Int = Instant.now().nanos / 1000000
+
+internal fun textIn(v: SqlValue): String = match v {
+    SqlValue.Text(s) -> s
+    SqlValue.Null -> ""
+    else -> v.show()
+}
+
+internal fun wholeIn(v: SqlValue): Int = match v {
+    SqlValue.Integer(n) -> n
+    SqlValue.Text(s) -> s.toInt() ?? 0
+    else -> 0
+}
+
+internal fun prepareFlows(db: Database): Result<Unit> {
+    // MySQL's `text` ends at 64 KB.
+    let long = if db.dialect() == "mysql" { "longtext" } else { "text" }
+    let key = "varchar(200) not null"
+    db.execute("create table if not exists dovy_flow_runs (id varchar(200) primary key, flow $key, version bigint not null, at bigint not null, since bigint not null, cause text not null, backfill $key, state varchar(20) not null, input $long not null, shape $long not null, place bigint not null, made bigint not null, started bigint not null, ended bigint not null, turns bigint not null)")?
+    db.execute("create table if not exists dovy_flow_steps (run $key, step $key, item bigint not null, flow $key, version bigint not null, state varchar(20) not null, pool $key, attempt bigint not null, fence bigint not null, worker text not null, due bigint not null, result $long, error $long not null, started bigint not null, ended bigint not null, primary key (run, step, item))")?
+    db.execute("create table if not exists dovy_flow_tries (run $key, step $key, item bigint not null, fence bigint not null, attempt bigint not null, state varchar(20) not null, worker text not null, started bigint not null, ended bigint not null, error $long not null, primary key (run, step, item, fence))")?
+    db.execute("create table if not exists dovy_flow_lines (run $key, step $key, item bigint not null, attempt bigint not null, at bigint not null, n bigint not null, line $long not null)")?
+    db.execute("create table if not exists dovy_flow_pools (pool varchar(200) primary key, turns bigint not null)")?
+    db.execute("create table if not exists dovy_flow_backfills (id varchar(200) primary key, flow $key, most bigint not null)")?
+    db.execute("create table if not exists dovy_flow_watches (flow $key, name $key, position $long not null, due bigint not null, fence bigint not null, error $long not null, primary key (flow, name))")?
+    db.execute("create table if not exists dovy_flow_actions (at bigint not null, who $key, what $key, flow $key, run $key, detail $long not null)")?
+    db.execute("create table if not exists dovy_flow_made (flow $key, version bigint not null, source $long not null, plan $long not null, who $key, at bigint not null, note $long not null, primary key (flow, version))")?
+    index(db, "dovy_flow_steps", "state", "due")?
+    index(db, "dovy_flow_runs", "state", "flow")?
+    index(db, "dovy_flow_runs", "flow", "at")?
+    index(db, "dovy_flow_lines", "run", "at")?
+    // The last: where it is, all are.
+    db.execute("create table if not exists dovy_flow_flows (flow varchar(200) primary key, version bigint not null, shape $long not null, timing text not null, tick bigint not null, paused bigint not null, turns bigint not null)")?
+    return Ok(Unit)
+}
+
+fun index(db: Database, table: String, first: String, second: String): Result<Unit> {
+    let name = "${table}_$first"
+    if db.dialect() == "mysql" {
+        if sql.number(db, "select count(*) from information_schema.statistics where table_schema = database() and index_name = ?", [str(name)])? == 0 {
+            db.execute("create index $name on $table ($first, $second)")?
+        }
+        return Ok(Unit)
+    }
+    if db.execute("create index if not exists $name on $table ($first, $second)").ok() == null {
+        // Dovy-DB has indexes of one column, but for unique ones, and reads
+        // a key of several columns only when all are given.
+        db.execute("create index if not exists $name on $table ($first)")?
+        db.execute("create index if not exists dovy_flow_steps_run on dovy_flow_steps (run)")?
+        db.execute("create index if not exists dovy_flow_tries_run on dovy_flow_tries (run)")?
+    }
+    return Ok(Unit)
+}
+
+value NotEmpty(pub message: String) : Error
+
+const PAGE: Int = 100
+
+// Each table, and an order of its rows that stays while they are read.
+lazy let TABLES: List<(String, String)> = [
+    ("dovy_flow_runs", "id"),
+    ("dovy_flow_steps", "run, step, item"),
+    ("dovy_flow_tries", "run, step, item, fence"),
+    ("dovy_flow_lines", "run, step, item, attempt, at, n"),
+    ("dovy_flow_pools", "pool"),
+    ("dovy_flow_backfills", "id"),
+    ("dovy_flow_watches", "flow, name"),
+    ("dovy_flow_actions", "at, who, what, flow, run"),
+    ("dovy_flow_made", "flow, version"),
+    ("dovy_flow_flows", "flow"),
+]
+
+// Copy the flows made in the pages, every run with its history, and where
+// each schedule and each watch stands, to another database, such as from
+// SQLite to a cluster. Stop the programs that serve the flows first, and
+// start them on `to` after: they go on where they were. `to` has no flows
+// yet. How many rows were copied; all of them, or none when it fails.
+pub fun copyFlows(from: Database, to: Database): Result<Int> {
+    prepareFlows(from)?
+    prepareFlows(to)?
+    return to.transaction {
+        for (table, _) in TABLES {
+            if sql.number(to, "select count(*) from $table", [])? > 0 {
+                return Err(NotEmpty("the database to copy to has flows already"))
+            }
+        }
+        var copied = 0
+        for (table, order) in TABLES {
+            var at = 0
+            while true {
+                let page = from.query("select * from $table order by $order limit $PAGE offset $at")?
+                if page.rows.isEmpty {
+                    break
+                }
+                let row = "(${page.columns.map({ "?" }).join(", ")})"
+                to.execute("insert into $table (${page.columns.join(", ")}) values ${page.rows.map({ row }).join(", ")}", page.rows.flatMap { it })?
+                at += page.rows.count
+            }
+            copied += at
+        }
+        Ok(copied)
+    }
+}
+
+// A step of a run as the table has it. `due` is when it may be taken (the
+// one that waits longest goes first, so a steady flow of new steps does not
+// keep one that is tried again out), or, while it runs, when its lease
+// ends.
+internal value Row(
+    internal run: String,
+    internal step: String,
+    internal item: Int,
+    internal flow: String,
+    internal state: String,
+    internal attempt: Int,
+    internal fence: Int,
+    internal due: Int,
+    internal result: String?,
+    internal started: Int,
+    internal worker: String,
+    internal version: Int,
+)
+
+internal const COLUMNS: String = "run, step, item, flow, state, attempt, fence, due, result, started, worker, version"
+
+internal fun rowOf(r: List<SqlValue>): Row {
+    let result = match r[8] {
+        SqlValue.Null -> null
+        else -> textIn(r[8])
+    }
+    return Row(textIn(r[0]), textIn(r[1]), wholeIn(r[2]), textIn(r[3]), textIn(r[4]), wholeIn(r[5]), wholeIn(r[6]), wholeIn(r[7]), result, wholeIn(r[9]), textIn(r[10]), wholeIn(r[11]))
+}
+
+internal fun rowsOf(db: Database, run: String): Result<List<Row>> =
+    Ok((db.query("select $COLUMNS from dovy_flow_steps where run = ? order by step, item", [str(run)])?).rows.map { rowOf(it) })
+
+// Change what `body` changes in one transaction, again when another process
+// was in the way.
+internal fun Database.whole<R>(body: () -> Result<R>): Result<R> {
+    if inTransaction {
+        return runRetrying(Propagation.Required, false, 12, 5ms, 1.5, [], body = body)
+    }
+    let done = runRetrying(Propagation.Required, false, 12, 5ms, 1.5, []) {
+        guard(self)?
+        body()
+    }
+    // Only once the transaction is over: a machine cut off just before its
+    // commit would keep its rows for hours. A pool gives the connection it
+    // used last; another one would close when idle, and be opened again.
+    if dialect() == "mysql" {
+        _ = self.execute(NO_GUARD)
+    }
+    return done
+}
+
+// What takes the limit of `guard` away on MySQL, where it is the session's.
+internal const NO_GUARD: String = "set session wait_timeout = default"
+
+// Have the server end the transaction that is open, and give its rows to
+// others, when this machine is cut off from it: else they wait until the
+// server finds out, which can take hours.
+internal fun guard(db: Database): Result<Unit> {
+    match db.dialect() {
+        "postgres" -> db.execute("set local idle_in_transaction_session_timeout = '5s'")?
+        "dovydb" -> db.execute("set local idle_in_transaction_session_timeout = '5s'")?
+        "mysql" -> db.execute("set session wait_timeout = 5")?
+        else -> {}
+    }
+    return Ok(Unit)
+}
+
+// The database's clock, in milliseconds; null for one on this machine.
+// Leases and schedules go by it, so machines whose clocks differ agree.
+internal fun clockOf(db: Database): Result<Int?> {
+    let ask = match db.dialect() {
+        "postgres" -> "select cast(extract(epoch from clock_timestamp()) * 1000 as bigint)"
+        "dovydb" -> "select clock_timestamp()"
+        "mysql" -> "select timestampdiff(microsecond, '1970-01-01', utc_timestamp(3)) div 1000"
+        else -> return Ok(null)
+    }
+    let said = (db.query(ask)?).rows[0][0]
+    if db.dialect() == "dovydb" {
+        // `2026-12-30 09:13:22.711768691+00`
+        let at = Instant.parse(textIn(said).replace(" ", "T").replace("+00", "Z")) ?? return Ok(null)
+        return Ok(at.nanos / 1000000)
+    }
+    return Ok(wholeIn(said))
+}
+
+// Hold a run until the transaction ends.
+internal fun hold(db: Database, run: String): Result<Bool> =
+    Ok((db.execute("update dovy_flow_runs set turns = turns + 1 where id = ?", [str(run)])?).rows == 1)
+
+internal fun holdFlow(db: Database, flow: String): Result<Unit> {
+    db.execute("update dovy_flow_flows set turns = turns + 1 where flow = ?", [str(flow)])?
+    return Ok(Unit)
+}
+
+// Put a run with its steps in the history, all waiting; false when a run
+// with this id is there.
+internal fun insertRun(db: Database, now: Int, f: Flow, id: String, at: Int, since: Int, cause: Cause, backfill: String, input: String, place: Int): Result<Bool> {
+    if sql.number(db, "select count(*) from dovy_flow_runs where id = ?", [str(id)])? > 0 {
+        return Ok(false)
+    }
+    db.execute(
+        "insert into dovy_flow_runs (id, flow, version, at, since, cause, backfill, state, input, shape, place, made, started, ended, turns) values (?, ?, ?, ?, ?, ?, ?, 'waiting', ?, ?, ?, ?, 0, 0, 0)",
+        [str(id), str(f.name), num(f.version), num(at), num(since), str("$cause"), str(backfill), str(input), str(f.shape()), num(place), num(now)],
+    )?
+    insertSteps(db, f, id)?
+    return Ok(true)
+}
+
+internal fun insertSteps(db: Database, f: Flow, run: String): Result<Unit> {
+    for b in f.bodies {
+        insertStep(db, f, run, b.node, -1, "waiting")?
+    }
+    return Ok(Unit)
+}
+
+internal fun insertStep(db: Database, f: Flow, run: String, n: Node, item: Int, state: String): Result<Unit> {
+    db.execute(
+        "insert into dovy_flow_steps (run, step, item, flow, version, state, pool, attempt, fence, worker, due, result, error, started, ended) values (?, ?, ?, ?, ?, ?, ?, 0, 0, '', 0, null, '', 0, 0)",
+        [str(run), str(n.name), num(item), str(f.name), num(f.version), str(state), str(n.uses)],
+    )?
+    return Ok(Unit)
+}
+
+// The items of a step made by `each`, many in a statement.
+fun insertItems(db: Database, flow: String, version: Int, run: String, n: Node, count: Int, now: Int): Result<Unit> {
+    var from = 0
+    while from < count {
+        let to = min(from + 200, count)
+        var params: List<SqlValue> = []
+        for i in from..<to {
+            let ready = n.most == 0 or i < n.most
+            for p in [str(run), str(n.name), num(i), str(flow), num(version), str(if ready { "ready" } else { "waiting" }), str(n.uses), num(if ready { now } else { 0 })] {
+                params.add(p)
+            }
+        }
+        let rows = (from..<to).toList().map({ _ -> "(?, ?, ?, ?, ?, ?, ?, 0, 0, '', ?, null, '', 0, 0)" }).join(", ")
+        db.execute("insert into dovy_flow_steps (run, step, item, flow, version, state, pool, attempt, fence, worker, due, result, error, started, ended) values $rows", params)?
+        from = to
+    }
+    return Ok(Unit)
+}
+
+// Start the runs of `flow` whose turn it is, oldest first: `most` at once
+// of the scheduled and asked ones, and as many as it says of each backfill.
+// How many were started.
+internal fun startWaiting(db: Database, now: Int, flow: String, most: Int): Result<Int> {
+    if sql.number(db, "select count(*) from dovy_flow_runs where flow = ? and state = 'waiting'", [str(flow)])? == 0 {
+        return Ok(0)
+    }
+    return db.whole {
+        holdFlow(db, flow)?
+        var started = 0
+        let groups = (db.query("select backfill from dovy_flow_runs where flow = ? and state = 'waiting' group by backfill", [str(flow)])?).rows.map { textIn(it[0]) }
+        for g in groups {
+            let limit = if g == "" { most } else { sql.number(db, "select max(most) from dovy_flow_backfills where id = ?", [str(g)])? }
+            let going = sql.number(db, "select count(*) from dovy_flow_runs where flow = ? and backfill = ? and state = 'running'", [str(flow), str(g)])?
+            if going >= limit {
+                continue
+            }
+            let next = db.query("select id from dovy_flow_runs where flow = ? and backfill = ? and state = 'waiting' order by place, id limit ?", [str(flow), str(g), num(limit - going)])?
+            for r in next.rows {
+                let id = textIn(r[0])
+                hold(db, id)?
+                db.execute("update dovy_flow_runs set state = 'running', started = ? where id = ?", [num(now), str(id)])?
+                advance(db, now, id)?
+                started += 1
+            }
+        }
+        Ok(started)
+    }
+}
+
+// What the steps before decide of one that waits: null while one of them
+// has not ended.
+internal fun decide(whenever: String, before: List<State>): State? {
+    if not before.all({ it.isOver }) {
+        return null
+    }
+    let bad = before.any({ it.isBad })
+    let good = before.any({ it == State.Succeeded })
+    let skipped = before.any({ it == State.Skipped })
+    return match whenever {
+        "Ended" -> State.Ready
+        "AnyFailed" -> if bad { State.Ready } else { State.Skipped }
+        "AnySucceeded" -> if good { State.Ready } else if bad { State.Blocked } else { State.Skipped }
+        "NoneFailed" -> if bad { State.Blocked } else { State.Ready }
+        else -> if bad { State.Blocked } else if skipped { State.Skipped } else { State.Ready }
+    }
+}
+
+// Let the steps of a run whose turn has come be taken, and end the run once
+// all have ended. The caller holds the run.
+internal fun advance(db: Database, now: Int, run: String): Result<Unit> {
+    let head = db.query("select flow, shape, state, version from dovy_flow_runs where id = ?", [str(run)])?
+    if head.rows.isEmpty or textIn(head.rows[0][2]) != "running" {
+        return Ok(Unit)
+    }
+    let flow = textIn(head.rows[0][0])
+    let nodes = nodesOf(textIn(head.rows[0][1]))?
+    var state: Map<String, State> = Map()
+    for r in (db.query("select step, state from dovy_flow_steps where run = ? and item = -1", [str(run)])?).rows {
+        state[textIn(r[0])] = stateOf(textIn(r[1]))
+    }
+    // The nodes are in an order where each comes after those it waits for,
+    // so one pass sees every change.
+    for n in nodes {
+        let was = state[n.name] ?? State.Waiting
+        if n.wait > 0 {
+            continue
+        }
+        if was == State.Waiting {
+            let next = decide(n.whenever, n.after.map { state[it] ?? State.Waiting }) ?? continue
+            if next == State.Ready and n.over != "" {
+                let list = (db.query("select result from dovy_flow_steps where run = ? and step = ? and item = -1", [str(run), str(n.over)])?).rows
+                let count = match json.parse(if list.isEmpty { "[]" } else { textIn(list[0][0]) }) {
+                    Ok(JsonValue.Array(list)) -> list.count
+                    _ -> 0
+                }
+                if count == 0 {
+                    state[n.name] = State.Succeeded
+                    end(db, run, n.name, State.Succeeded, "[]", "", now, now)?
+                } else {
+                    // Its items run; its own row waits for them.
+                    state[n.name] = State.Running
+                    db.execute("update dovy_flow_steps set state = 'items', started = ? where run = ? and step = ? and item = -1", [num(now), str(run), str(n.name)])?
+                    insertItems(db, flow, wholeIn(head.rows[0][3]), run, n, count, now)?
+                }
+            } else {
+                state[n.name] = next
+                if next == State.Ready {
+                    db.execute("update dovy_flow_steps set state = 'ready', due = ? where run = ? and step = ? and item = -1", [num(now), str(run), str(n.name)])?
+                } else {
+                    end(db, run, n.name, next, null, "", now, now)?
+                }
+            }
+        } else if n.over != "" and not was.isOver {
+            var counts: Map<String, Int> = Map()
+            for r in (db.query("select state, count(*) from dovy_flow_steps where run = ? and step = ? and item >= 0 group by state", [str(run), str(n.name)])?).rows {
+                counts[textIn(r[0])] = wholeIn(r[1])
+            }
+            // Those that waited because `most` of them ran.
+            let waiting = counts["waiting"] ?? 0
+            let going = (counts["ready"] ?? 0) + (counts["running"] ?? 0) + (counts["ending"] ?? 0)
+            let room = if n.most == 0 { waiting } else { min(waiting, n.most - going) }
+            if room > 0 {
+                for r in (db.query("select item from dovy_flow_steps where run = ? and step = ? and item >= 0 and state = 'waiting' order by item limit ?", [str(run), str(n.name), num(room)])?).rows {
+                    db.execute("update dovy_flow_steps set state = 'ready', due = ? where run = ? and step = ? and item = ?", [num(now), str(run), str(n.name), r[0]])?
+                }
+            }
+            if waiting == 0 and going == 0 {
+                let mine = (db.query("select result, started from dovy_flow_steps where run = ? and step = ? and item >= 0 order by item", [str(run), str(n.name)])?).rows
+                let failed = counts.entries.filter({ stateOf(it.0).isBad }).map({ it.1 }).sum()
+                let started = mine.map({ wholeIn(it[1]) }).min() ?? now
+                if failed > 0 {
+                    state[n.name] = State.Failed
+                    end(db, run, n.name, State.Failed, null, "$failed of ${mine.count} items failed", started, now)?
+                } else {
+                    let list = "[${mine.map({ if textIn(it[0]) == "" { "null" } else { textIn(it[0]) } }).join(",")}]"
+                    state[n.name] = State.Succeeded
+                    end(db, run, n.name, State.Succeeded, list, "", started, now)?
+                }
+            }
+        }
+    }
+    // What tells of a late run: it waits for its time, which `dueLate`
+    // sees, and is not needed once the rest has ended.
+    let inTime = nodes.all({ it.wait > 0 or (state[it.name] ?? State.Waiting).isOver })
+    for n in nodes {
+        if n.wait == 0 or (state[n.name] ?? State.Waiting) != State.Waiting {
+            continue
+        }
+        if inTime {
+            state[n.name] = State.Skipped
+            end(db, run, n.name, State.Skipped, null, "", now, now)?
+        } else {
+            db.execute("update dovy_flow_steps set due = ? where run = ? and step = ? and item = -1 and due = 0", [num(now + n.wait), str(run), str(n.name)])?
+        }
+    }
+    if nodes.all({ (state[it.name] ?? State.Waiting).isOver }) {
+        let bad = nodes.any({ (state[it.name] ?? State.Waiting).isBad })
+        db.execute("update dovy_flow_runs set state = ?, ended = ? where id = ?", [str(if bad { "failed" } else { "succeeded" }), num(now), str(run)])?
+    }
+    return Ok(Unit)
+}
+
+// Fail the steps that ask a person who did not answer in time.
+internal fun unanswered(db: Database, now: Int): Result<Unit> {
+    for r in (db.query("select run, step from dovy_flow_steps where state = 'asking' and due > 0 and due <= ? limit 100", [num(now)])?).rows {
+        let (run, step) = (textIn(r[0]), textIn(r[1]))
+        db.whole {
+            if hold(db, run)? {
+                db.execute("update dovy_flow_steps set state = 'failed', result = null, error = 'nobody answered in time', ended = ? where run = ? and step = ? and item = -1 and state = 'asking'", [num(now), r[0], r[1]])?
+                advance(db, now, run)?
+            }
+            Ok(Unit)
+        }?
+    }
+    return Ok(Unit)
+}
+
+// Let the steps that tell of a late run be taken once it is late.
+internal fun dueLate(db: Database, now: Int): Result<Unit> {
+    for r in (db.query("select run, step from dovy_flow_steps where state = 'waiting' and due > 0 and due <= ? limit 100", [num(now)])?).rows {
+        db.whole {
+            _ = hold(db, textIn(r[0]))?
+            db.execute("update dovy_flow_steps set state = 'ready', due = ? where run = ? and step = ? and item = -1 and state = 'waiting' and due > 0", [num(now), r[0], r[1]])?
+            Ok(Unit)
+        }?
+    }
+    return Ok(Unit)
+}
+
+fun end(db: Database, run: String, step: String, state: State, result: String?, error: String, started: Int, ended: Int): Result<Unit> {
+    let out = if result == null { SqlValue.Null } else { str(result) }
+    db.execute("update dovy_flow_steps set state = ?, result = ?, error = ?, started = ?, ended = ? where run = ? and step = ? and item = -1", [str(state.text()), out, str(error), num(started), num(ended), str(run), str(step)])?
+    return Ok(Unit)
+}

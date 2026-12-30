@@ -25,6 +25,11 @@ assert {a["name"] for a in r030["assets"]} == {"dovy-linux-x64.tar.gz", "dovy-ma
 assert all(len(a["sha256"]) == 64 and a["url"].startswith("https://github.com/") for a in r030["assets"])
 assert ri.sort_key("0.4.0") > ri.sort_key("0.4.0-rc.2") > ri.sort_key("0.4.0-rc.1") > ri.sort_key("0.3.9")
 
+# A version above GitHub's latest one still lacks files: it is left out; pre-releases stay.
+ready = ri.without_unfinished(recorded, "v0.2.0")
+assert [r["version"] for r in ri.build(ready, 0, "/nonexistent", fetch=lambda url: b"")["releases"]] == \
+    ["0.4.0-rc.1", "0.2.0", "0.1.1", "0.1.0"]
+
 # Mirroring: the archive is copied and checked, its URL becomes relative.
 data = b"an archive"
 sha = hashlib.sha256(data).hexdigest()

@@ -1,0 +1,81 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Runs the flows, and serves the pages that show them and where more are
+// made. Start as many of it as you want, all on the same DATABASE, behind a
+// load balancer that asks `/health`.
+//
+//     DATABASE   postgres://flow@db1:5432,db2:5432,db3:5432/flow
+//     PORT       of the pages, 8080
+//     PASSWORD   of the one user, `ops`
+//     HTTP       `plain` on a machine of your own, without HTTPS
+
+import dovyflow.{Flows}
+import dovyflow_studio.{Field, Studio, studioOf, studioPages, task}
+import dovyflow_web.{sessionsIn}
+import http.{Request, Response, Router, Server}
+import os
+import security.{Account, PasswordSignIn, Passwords, Principal, Routes, Rule, Security, Sessions, SignIn}
+import shop_flows.{Order, charge, database, flows}
+
+// What the flows made in the pages may use.
+fun studio(): Studio = studioOf(
+    tasks = [
+        task("charge", [Field("order"), Field("amount")]) { run, form ->
+            charge(
+                Order((form["order"] ?? "").toInt() ?? 0, (form["amount"] ?? "").toInt() ?? 0),
+                "${run.run}/${run.step}",
+            )
+        },
+    ],
+)
+
+fun served(): Flows = Flows(database().orFail("the database"), flows(), maker = studio().maker())
+
+const FORM: String = "<form method=post><input name=name placeholder=name><input name=password type=password><button>Sign in</button></form>"
+
+fun pages(): Router {
+    let kept = sessionsIn { database() }
+    let sessions = Sessions(kept, secure = os.env("HTTP") != "plain")
+    let stored = Passwords().hash(os.env("PASSWORD") ?? fail("set PASSWORD"))
+    let ops = Principal("ops", roles = Set.of(["ops"]))
+    let door = PasswordSignIn({ name -> if name == "ops" { Account(ops, stored) } else { null } }, kept)
+    let rule = Rule.withRole("ops")
+    let app = Routes()
+        .get("/health", Rule.public()) { _ -> health() }
+        .get("/sign-in", Rule.public()) { _ -> Response.html(FORM) }
+        .post("/sign-in", Rule.public()) { r -> signedIn(r, door, sessions) }
+        .add(studioPages(studio(), rule, rule, draw = rule, write = rule, at = "/flows") { served() })
+    return Security([sessions.authenticator()]).protect(app)
+}
+
+fun health(): Response {
+    let answers = timeout(2s) { database().orFail("the database").query("select 1").ok() != null } ?? false
+    return if answers { Response.text("ok") } else { Response.text("no database", 503) }
+}
+
+fun signedIn(r: Request, door: PasswordSignIn, sessions: Sessions): Response {
+    let form = Request("GET", "/", query = r.bodyText().ok() ?? "")
+    return match door.check(form.queryParam("name") ?? "", form.queryParam("password") ?? "") {
+        SignIn.Accepted(who) -> sessions.signIn(r, who, Response.redirect("/flows", 303))
+        SignIn.Wrong         -> Response.html("Wrong name or password. $FORM", 401)
+        SignIn.Locked        -> Response.html("Too many attempts: try later.", 429)
+    }
+}
+
+fun main(): Result<Unit> {
+    let here = served()
+    let control = here.control
+    let app = pages()
+    let port = (os.env("PORT") ?? "").toInt() ?? 8080
+    let server = async { Server(port = port).serveUntilShutdown(app) }
+    async {
+        os.awaitShutdown()
+        control.stop()
+    }
+    // A step that runs when the service is asked to stop has eight seconds:
+    // what is left then goes to another machine.
+    here.run(grace = 8s)
+    (await server)?
+    return Ok(Unit)
+}

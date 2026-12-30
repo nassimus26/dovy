@@ -1,0 +1,209 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Flows that people make while the program runs: their versions, which one
+// new runs start with, and what becomes of those that have started.
+
+import sql
+import sql.{Database}
+import sync.{Atomic}
+
+value Odd(message: String) : Error
+
+// `say one` is a flow of one step that says `one`; `say one, two` has two,
+// one after the other; `after x ...` follows the flow `x`; `every ...` runs
+// each millisecond; `hold ...` waits for the gate.
+fun makerOf(gate: Atomic<Int>): shared (MadeVersion) -> Result<Flow> = { v ->
+    let words = v.source.split(" ")
+    if words[0] == "bad" {
+        return Err(Odd("it is bad"))
+    }
+    let f = Flow(v.flow, every = if words[0] == "every" { 1ms } else { 0s }, runsAtOnce = 2)
+    if words[0] == "after" {
+        f.onRunOf(words[1])
+    }
+    var last: List<any Upstream> = []
+    for (i, w) in words.drop(1).indexed() {
+        let holds = words[0] == "hold"
+        last = [f.step<String>("s$i", after = last) { _ ->
+            if holds and gate.load() == 0 { Err(Later(5ms)) } else { Ok("${v.version} $w") }
+        }]
+    }
+    Ok(f)
+}
+
+fun open(db: Database, gate: Atomic<Int> = Atomic(1), own: List<Flow> = []): Flows =
+    Flows(db, own, poll = 1ms, maker = makerOf(gate))
+
+fun said(flows: Flows, run: String): Result<List<String>> =
+    Ok((flows.steps(run)?).map { "${it.step} ${it.result ?? "$it"}" })
+
+test "a saved flow runs only once it is published, with its newest live version" {
+    let flows = open(sql.memory())
+    flows.who = "ana"
+    assert flows.save("greet", "say one")? == 1
+    assert flows.named("greet") == null
+    flows.publish("greet", 1)?
+    let f = flows.named("greet") ?? fail("no flow")
+    let a = flows.start(f, 0)?
+    assert flows.finish(a)? == State.Succeeded
+    assert said(flows, a)? == ["s0 \"1 one\""]
+
+    assert flows.save("greet", "say uno dos", base = 1, note = "in Spanish")? == 2
+    // The same again is no version.
+    assert flows.save("greet", "say uno dos", base = 2)? == 2
+    assert flows.finish(flows.start(flows.named("greet") ?? fail(""), 0)?)? == State.Succeeded
+    assert (flows.runs("greet")?).all({ it.version == 1 })
+    flows.publish("greet", 2)?
+    let b = flows.start(flows.named("greet") ?? fail(""), 0)?
+    assert flows.finish(b)? == State.Succeeded
+    assert said(flows, b)? == ["s0 \"2 uno\"", "s1 \"2 dos\""]
+    // And back.
+    flows.publish("greet", 1)?
+    assert flows.finish(flows.start(flows.named("greet") ?? fail(""), 0)?)? == State.Succeeded
+
+    let versions = flows.versions("greet")?
+    assert versions.map { "${it.version} ${it.by} ${it.note} ${it.live}" } == [
+        "2 ana in Spanish false",
+        "1 ana  true",
+    ]
+    assert (flows.made()?).map { "${it.flow} ${it.newest} ${it.live}" } == ["greet 2 1"]
+    assert (flows.actions("greet")?).any({ it.what == "published" and it.detail == "version 2" })
+}
+
+test "a run ends with the version it started with, in another process too" {
+    let db = sql.memory()
+    let gate = Atomic(0)
+    let flows = open(db, gate)
+    let other = open(db, gate)
+    flows.save("slow", "hold one two")?
+    flows.publish("slow", 1)?
+    let old = flows.start(flows.named("slow") ?? fail(""), 0)?
+    assert flows.finish(old, 50ms)? == State.Running
+    flows.save("slow", "say new", base = 1)?
+    flows.publish("slow", 2)?
+    let new = other.start(other.named("slow") ?? fail(""), 0)?
+    assert other.finish(new)? == State.Succeeded
+    assert said(other, new)? == ["s0 \"2 new\""]
+    gate.store(1)
+    assert other.finish(old)? == State.Succeeded
+    assert said(other, old)? == ["s0 \"1 one\"", "s1 \"1 two\""]
+    // Run again, it takes the version that is live now.
+    other.restart(old, from = "s0")?
+    assert other.finish(old)? == State.Succeeded
+    assert said(other, old)? == ["s0 \"2 new\""]
+}
+
+test "a version is tried without being published, and starts nothing else" {
+    let flows = open(sql.memory())
+    flows.save("a", "say one")?
+    flows.publish("a", 1)?
+    flows.save("b", "after a go")?
+    flows.publish("b", 1)?
+    _ = flows.finish(flows.start(flows.named("a") ?? fail(""), 0)?)?
+    flows.save("a", "say other", base = 1)?
+    let t = flows.tryOut("a", 2, "{\"n\": 1}")?
+    assert flows.finish(t)? == State.Succeeded
+    let info = flows.info(t)? ?? fail("no run")
+    assert info.cause == Cause.Trial and info.version == 2
+    assert (flows.named("a") ?? fail("")).stepNames == ["s0"]
+    flows.restart(t, from = "s0")?
+    assert flows.finish(t)? == State.Succeeded
+    assert said(flows, t)? == ["s0 \"2 other\""]
+    _ = flows.finish("none", 50ms).ok()
+    for _ in 1..20 {
+        _ = flows.finish(t, 5ms)?
+        sleep(2ms)
+    }
+    assert (flows.runs("b")?).all({ it.cause == Cause.Event })
+    assert flows.runCount("b")? <= 1
+    // One that nobody published can be tried as well.
+    flows.save("c", "say three")?
+    assert flows.finish(flows.tryOut("c", 1)?)? == State.Succeeded
+    assert flows.tryOut("c", 1, "{").ok() == null
+}
+
+test "what cannot run is not published, and says why" {
+    let flows = open(sql.memory(), own = [Flow("mine")])
+    flows.save("x", "bad idea")?
+    assertThat(flows.publish("x", 1)).isErr()
+    assert "${flows.publish("x", 1)}".contains("it is bad")
+    assert "${flows.tryOut("x", 1)}".contains("it is bad")
+    assert "${flows.publish("x", 9)}".contains("no version 9")
+    assert "${flows.publish("nobody", 0)}".contains("no version 0")
+    assert "${flows.save("Mine", "say one")}".contains("there is a flow `mine`")
+    assert "${flows.save("X", "say one")}".contains("choose another name")
+    // Two people who change the same version.
+    flows.who = "ana"
+    flows.save("x", "say one", base = 1)?
+    flows.who = "bob"
+    assert "${flows.save("x", "say two", base = 1)}".contains("ana saved version 2")
+}
+
+test "flows that would start each other are refused" {
+    let flows = open(sql.memory())
+    flows.save("a", "after c go")?
+    flows.publish("a", 1)?
+    flows.save("b", "after a go")?
+    flows.publish("b", 1)?
+    flows.save("c", "after b go")?
+    assert "${flows.publish("c", 1)}".contains("c, then a, then b, then c")
+    flows.save("d", "after d go")?
+    assert "${flows.publish("d", 1)}".contains("d, then d")
+}
+
+test "a flow that is taken off starts no more runs, and comes back" {
+    let db = sql.memory()
+    let flows = open(db)
+    flows.save("tick", "every one")?
+    flows.publish("tick", 1)?
+    for _ in 1..20 {
+        if flows.runCount("tick")? < 3 {
+            nudge(db)
+        }
+    }
+    assert flows.runCount("tick")? >= 3
+    flows.takeOff("tick")?
+    assert flows.named("tick") == null
+    assert (flows.all()?).isEmpty
+    assert (flows.made()?).map { "${it.newest} ${it.live}" } == ["1 0"]
+    nudge(db)
+    let there = flows.runCount("tick")?
+    nudge(db)
+    assert flows.runCount("tick")? == there
+    assert (flows.runs("tick")?).all({ it.state != State.Waiting })
+    assertThat(flows.takeOff("tick")).isErr()
+    flows.publish("tick", 1)?
+    assert flows.named("tick") != null
+}
+
+// A few rounds of a program that serves the flows.
+fun nudge(db: Database) {
+    let flows = open(db)
+    let control = flows.control
+    let t = async {
+        sleep(40ms)
+        control.stop()
+    }
+    flows.run(0s)
+    await t
+}
+
+test "flows go on in another database, with their history" {
+    let old = sql.memory()
+    let gate = Atomic(1)
+    let before = open(old, gate)
+    for source in ["say one, two", "say three"] {
+        before.publish("words", before.save("words", source, base = (before.versions("words")?).count)?)?
+        before.start(before.named("words") ?? fail("not live"), 0, key = source)?
+    }
+    before.finish("words#say one, two")?
+    let new = sql.memory()
+    let rows = copyFlows(old, new)?
+    assert rows > 5, "$rows rows"
+    let after = open(new, gate)
+    assert after.finish("words#say three")? == State.Succeeded
+    assert said(after, "words#say one, two")? == said(before, "words#say one, two")?
+    assert after.versions("words")? == before.versions("words")?
+    assert (copyFlows(old, new).err()?.message ?? "").contains("has flows already")
+}

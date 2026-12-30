@@ -56,6 +56,7 @@ Models may learn from the documentation, the specification and the source code (
 - [Dovy-Stream](https://dovy.cc/dovy-stream.html): Dovy-Stream is an event-streaming broker written in Dovy that Kafka producers and consumers connect to unchanged: Raft-replicated partitions, exactly-once delivery and tiered storage, benchmarked against Apache Kafka.
 - [Dovy-AI](https://dovy.cc/dovy-ai.html): Dovy-AI is Dovy's own deep-learning stack, not a PyTorch wrapper: native tensors, compiled automatic differentiation, layers, optimizers and GPU kernels, shipped as one native binary and benchmarked against PyTorch.
 - [Dovy-UI](https://dovy.cc/dovy-ui.html): Dovy-UI is a reactive UI toolkit written in Dovy that draws the same responsive interface on macOS, Windows, Linux, the web, iOS and Android, on its own GPU renderer, with each platform's accessibility.
+- [Dovy-Flow](https://dovy.cc/dovy-flow.html): Dovy-Flow runs workflows and background jobs written in Dovy: steps that wait for each other, schedules, retries, past dates, a history and web pages, kept in PostgreSQL, MySQL, SQLite or Dovy-DB, on any number of machines.
 - [Native cross-platform](https://dovy.cc/cross-platform.html): One Dovy codebase builds native executables for macOS, Windows and Linux on x64 and arm64, cross-compiled from any machine, one small file each with the same behaviour everywhere; WebAssembly, iOS, Android and embedded next.
 - [The Dovy language](https://dovy.cc/language.html): What Dovy gives you: type inference and null safety, native code through Cranelift and LLVM, memory without garbage-collector pauses, millions of fibers, C at full speed, services in a few lines, tensors and GPU kernels.
 - [Dovy benchmarks](https://dovy.cc/benchmarks.html): Thirty programs written the same way in Dovy, C, Rust, Go, Zig, Mk, Java, C#, JavaScript, PHP and Python: run time, peak memory and build time, with every result and every loss published.
@@ -97,7 +98,6 @@ Models may learn from the documentation, the specification and the source code (
 - [Storage format](https://dovy.cc/dovy-db/storage-format.md): How Dovy-DB keeps data on disk, why it is built this way, what else was considered, and when the choice should be looked at again.
 - [How the log is synced](https://dovy.cc/dovy-db/log-sync.md): A commit is on disk when the write-ahead log is synced after its record.
 - [What a statement costs](https://dovy.cc/dovy-db/statement-cost.md): One fiber runs the engine of a database, and every session asks it for what it needs.
-- [Background jobs](https://dovy.cc/dovy-db/jobs.md): Work a program wants done later, once, whatever crashes: an email, an invoice, a thumbnail, a call to a slow service.
 - [Queues, expiry and counters](https://dovy.cc/dovy-db/queues-expiry-counters.md): Job queues, caches, sessions and counters are hard on a database made for rows that live long.
 - [Reactive API](https://dovy.cc/dovy-db/reactive.md): Dovy-DB pushes what changes to the programs that read it.
 - [History](https://dovy.cc/dovy-db/history.md): Dovy-DB can keep every version of a table's rows: what each row held, from which commit to which, and when.
@@ -124,7 +124,6 @@ Models may learn from the documentation, the specification and the source code (
 - [Clusters](https://dovy.cc/dovy-cache/clusters.md): A Dovy-Cache cluster spreads its keys over its nodes by hash slot, keeps each slot range on several nodes with Raft, and moves slots by itself when a node joins or is lost.
 - [Persistence](https://dovy.cc/dovy-cache/persistence.md): A cache can lose its data on a restart, and most do.
 - [Caching in services](https://dovy.cc/dovy-cache/caching-in-services.md): Most caching in an application is a function whose results are worth keeping.
-- [Background jobs on the cache](https://dovy.cc/dovy-cache/jobs.md): The jobs package runs background work from a queue.
 - [Commands](https://dovy.cc/dovy-cache/commands.md): The Redis commands Dovy-Cache answers, by group.
 - [API reference](https://dovy.cc/dovy-cache/api-reference.md): The cache package of the standard library, which works today.
 - [Status](https://dovy.cc/dovy-cache/status.md): Dovy-Cache works today, on one machine or as a cluster.
@@ -175,6 +174,19 @@ Models may learn from the documentation, the specification and the source code (
 - [Testing and tools](https://dovy.cc/dovy-ui/testing-and-tools.md): A fast loop while building an interface, and two kinds of tests: component tests that need no running application, and application tests that launch the real application and use it as a person would.
 - [API reference](https://dovy.cc/dovy-ui/api-reference.md): The ui package as it is specified in chapter 30 of the specification and used in the user interfaces guide.
 - [Status](https://dovy.cc/dovy-ui/status.md): Dovy-UI is being built.
+
+## Dovy-Flow documentation
+
+- [Overview](https://dovy.cc/dovy-flow/overview.md): Dovy-Flow runs the work a program wants done later or regularly: an email, an invoice, a nightly report.
+- [Getting started](https://dovy.cc/dovy-flow/getting-started.md): A program that saves an order and sends its email a moment later, whatever crashes in between.
+- [Flows](https://dovy.cc/dovy-flow/flows.md): A flow is a graph of steps: each waits for others, gets their results, and is tried again alone.
+- [From one program to several machines](https://dovy.cc/dovy-flow/service.md): The same flows run in two setups.
+- [Web pages](https://dovy.cc/dovy-flow/web.md): The dovyflow_web package shows your flows in a browser: their runs, the graph of each, results, errors and logs, with buttons to start, cancel, restart, backfill and approve.
+- [Make flows in the browser](https://dovy.cc/dovy-flow/studio.md): The dovyflow_studio package adds an editor to the web pages of your flows.
+- [Jobs](https://dovy.cc/dovy-flow/jobs.md): Work a program wants done later, once, whatever crashes: an email, an invoice, a thumbnail, a call to a slow service.
+- [Jobs on Dovy-Cache](https://dovy.cc/dovy-flow/on-dovy-cache.md): The dovyflow package runs background work from a queue.
+- [API reference](https://dovy.cc/dovy-flow/api-reference.md): The packages dovyflow, dovyflow_web and dovyflow_studio.
+- [Status](https://dovy.cc/dovy-flow/status.md): Everything the guide describes works.
 
 ## Dovy-3D documentation
 

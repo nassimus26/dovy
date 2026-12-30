@@ -4,9 +4,9 @@
 
 // file: shop/src/handlers.dovy
 import dovydb.{DbError, DbErrorKind}
-import dovydb_jobs
-import jobs
-import jobs.{Job}
+import dovydb_flow
+import dovyflow
+import dovyflow.{Job}
 
 @Derive(Json)
 internal value Mail(to: String, subject: String)
@@ -25,8 +25,8 @@ internal fun giveCredit(credit: Credit): Result<Unit> {
     let key = "points:${credit.account}"
     db.transact<Unit> { tx ->
         db.counters().addIn(tx, key, credit.points)?
-        dovydb_jobs.finishIn(tx)?
-        if jobs.current()?.attempt == 1 {
+        dovydb_flow.finishIn(tx)?
+        if dovyflow.current()?.attempt == 1 {
             return Err(DbError(DbErrorKind.Io, "the disk is full"))
         }
         Ok(Unit)

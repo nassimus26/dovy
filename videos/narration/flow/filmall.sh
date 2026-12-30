@@ -1,0 +1,1 @@
+rm -f film.done; for b in want,meet,draw,home,close kinds,try,air,ask,node web,start,code,pay,many both,script,back,eco; do node film.mjs $PWD $b > film-${b%%,*}.log 2>&1 & done; wait; echo ok > film.done

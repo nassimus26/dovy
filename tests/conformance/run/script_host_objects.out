@@ -1,0 +1,12 @@
+1
+2
+1
+Basket
+Ok(21)
+Ok(1)
+-- after its run a handle names nothing
+`shop.Basket.add` failed: the `Basket` was held by a run that is over
+-- checked before it runs
+[]
+[a `Basket` is given by the host: a script cannot make one]
+[add(item: String): Int]

@@ -11,10 +11,10 @@
 // embedded (Dovy-DB in this process, its files under HOST).
 
 import dovycache.{CacheClient, Reply, send}
-import dovycache_jobs
+import dovycache_flow
 import dovydb.{Buckets, Catalog, Database, Tables, createBucket}
-import dovydb_jobs
-import jobs.{Backend, Claimed, NewJob}
+import dovydb_flow
+import dovyflow.{Backend, Claimed, NewJob}
 import postgres.{Config, Connection}
 import sql.{SqlValue, Statement}
 
@@ -235,8 +235,8 @@ fun embedded(t: Target): Database = must(Database.open(t.host), "open")
 fun queueOf(t: Target, db: Database?, bell: Bell? = null): any Queue = match t.kind {
     "postgres" -> PgQueue(connect(t), bell)
     "dovydb" -> DovyQueue(connect(t))
-    "redis" -> PackageQueue(dovycache_jobs.backend(CacheClient.connect(t.host, t.port)))
-    else -> PackageQueue(dovydb_jobs.backend(db ?? fail("no database")))
+    "redis" -> PackageQueue(dovycache_flow.backend(CacheClient.connect(t.host, t.port)))
+    else -> PackageQueue(dovydb_flow.backend(db ?? fail("no database")))
 }
 
 fun prepare(t: Target) {

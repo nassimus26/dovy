@@ -1,0 +1,197 @@
+WEBVTT
+
+1
+00:00:00.496 --> 00:00:03.287
+A customer pays. Your database saves the order,
+
+2
+00:00:03.287 --> 00:00:06.167
+and a message broker tells the other services.
+
+3
+00:00:06.464 --> 00:00:09.679
+But they are two systems. If one of them fails in between,
+
+4
+00:00:09.679 --> 00:00:12.376
+the order is saved, and nobody hears about it.
+
+5
+00:00:12.673 --> 00:00:15.773
+Or everybody hears about an order that was never saved.
+
+6
+00:00:17.394 --> 00:00:21.232
+Many teams add an outbox. The message is saved in the database,
+
+7
+00:00:21.232 --> 00:00:23.635
+in the same transaction as the order.
+
+8
+00:00:23.933 --> 00:00:26.206
+Then another program, such as Debezium,
+
+9
+00:00:26.206 --> 00:00:29.036
+reads the database log, and sends the message.
+
+10
+00:00:29.333 --> 00:00:34.268
+Nothing is lost. But it is one more program to run, and a message can arrive twice.
+
+11
+00:00:36.012 --> 00:00:37.371
+Meet Dovy-Broker.
+
+12
+00:00:37.718 --> 00:00:41.308
+It keeps your messages in order, and copies them to several machines.
+
+13
+00:00:41.605 --> 00:00:45.001
+Every service reads the same messages, at its own pace.
+
+14
+00:00:46.627 --> 00:00:50.377
+With Dovy-DB, the order and its message are one transaction.
+
+15
+00:00:50.675 --> 00:00:52.228
+Commit, and both are saved.
+
+16
+00:00:52.476 --> 00:00:55.388
+If anything fails, neither is. No message is lost,
+
+17
+00:00:55.388 --> 00:00:58.331
+and none speaks of an order that does not exist.
+
+18
+00:01:00.053 --> 00:01:02.247
+Already using Kafka clients? Keep them.
+
+19
+00:01:02.247 --> 00:01:05.152
+Change the address, and your code stays the same.
+
+20
+00:01:06.699 --> 00:01:10.109
+Too many messages for one reader? Start more copies of your service,
+
+21
+00:01:10.109 --> 00:01:11.461
+and they share the work.
+
+22
+00:01:11.759 --> 00:01:14.388
+One of them stops? The others take over its part,
+
+23
+00:01:14.388 --> 00:01:16.415
+from the last message it confirmed.
+
+24
+00:01:17.943 --> 00:01:22.391
+When the broker says yes, your message is already on disk, on most of its copies.
+
+25
+00:01:22.688 --> 00:01:25.354
+So a power cut takes nothing that was confirmed.
+
+26
+00:01:26.905 --> 00:01:31.617
+A machine dies. Another one takes over, and every confirmed message is still there.
+
+27
+00:01:31.915 --> 00:01:35.822
+If the machine does not come back, its copies are made again on the others.
+
+28
+00:01:37.453 --> 00:01:41.512
+Need more room? Add a machine. It takes its share of the copies by itself,
+
+29
+00:01:41.512 --> 00:01:43.909
+while everyone keeps reading and writing.
+
+30
+00:01:45.456 --> 00:01:48.603
+A service crashes in the middle of its work, and starts again.
+
+31
+00:01:48.901 --> 00:01:52.576
+With transactions, every message counts, and counts only once.
+
+32
+00:01:54.219 --> 00:01:58.440
+You choose how long messages are kept: seven days, a year, or forever.
+
+33
+00:01:58.738 --> 00:02:01.500
+A new service can start from the oldest message kept.
+
+34
+00:02:01.798 --> 00:02:04.465
+And old messages can move to cheap storage,
+
+35
+00:02:04.465 --> 00:02:07.467
+such as S3. Your services read them as before.
+
+36
+00:02:09.001 --> 00:02:12.564
+Dovy-Streaming calculates on your messages while they arrive.
+
+37
+00:02:12.564 --> 00:02:15.107
+It is a library, inside your own program.
+
+38
+00:02:15.405 --> 00:02:18.688
+The results are in Dovy-DB, and you read them with SQL.
+
+39
+00:02:18.688 --> 00:02:21.643
+After a crash, another copy goes on from there.
+
+40
+00:02:23.287 --> 00:02:26.874
+One program to run on each machine, with nothing else beside it.
+
+41
+00:02:27.172 --> 00:02:29.879
+Use it alone, or together with Dovy-DB.
+
+42
+00:02:31.521 --> 00:02:36.431
+Dovy-Broker is one block of a whole ecosystem, all built on the Dovy language.
+
+43
+00:02:36.728 --> 00:02:41.412
+Dovy-DB keeps every kind of data, and Dovy-Cache answers Redis clients.
+
+44
+00:02:41.709 --> 00:02:44.824
+Dovy-Flow runs your background and scheduled jobs.
+
+45
+00:02:45.122 --> 00:02:48.572
+Dovy-Streaming counts and joins messages while they arrive.
+
+46
+00:02:48.870 --> 00:02:52.833
+Dovy-AI trains the models, and Dovy-UI draws the screens.
+
+47
+00:02:53.181 --> 00:02:56.370
+One single language, from the screen all the way to the data.
+
+48
+00:02:58.108 --> 00:03:00.874
+Dovy-Broker. Your messages, safe and in order.
+
+49
+00:03:01.122 --> 00:03:03.312
+Try it today, at dovy.cc.

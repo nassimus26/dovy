@@ -1,0 +1,17 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# Dovy-Flow's flows on real databases, from several processes that are
+# killed at random: `flow_kill.py` starts them, then counts what was done.
+[package]
+name = "dovydb_flow_check"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+dovydb = { path = "../core" }
+dovydb_server = { path = "../server" }
+dovyflow = { path = "../../packages/flow" }
+mysql = { path = "../../db-drivers/mysql" }
+postgres = { path = "../../db-drivers/postgres" }
+sqlite = { path = "../../db-drivers/sqlite" }

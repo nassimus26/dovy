@@ -1,0 +1,1627 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What runs flows. One fiber has the database: it adds the runs whose time
+// has come, takes steps, keeps their leases, and writes how they ended.
+// Each step runs on a fiber of its own, which has no connection and no
+// transaction, and speaks to the first through a channel. Any number of
+// processes do this on the same database, each with its own `Flows`.
+
+import json
+import json.{JsonValue}
+import log
+import log.{field}
+import math.{Random}
+import sql
+import sql.{Database, SqlValue}
+import time.{Instant}
+import uuid.{Uuid}
+
+// Ends `Flows.run` from any fiber.
+pub shared class FlowControl() {
+    var stopping = false
+
+    pub get isStopping: Bool = stopping
+
+    pub fun stop() {
+        stopping = true
+    }
+}
+
+// Which past runs `backfill` runs again.
+pub enum Again {
+    // None: only the dates with no run get one.
+    Missing
+    // Those that failed or were canceled, too.
+    Failed
+    // All that are over.
+    All
+}
+
+// A run, as the history has it.
+pub value RunInfo(
+    pub id: String,
+    pub flow: String,
+    pub at: Instant,
+    pub since: Instant,
+    pub cause: Cause,
+    pub state: State,
+    pub backfill: String,
+    // Null until it starts, and until it ends.
+    pub started: Instant?,
+    pub ended: Instant?,
+    // Of a flow made in the pages, the version it runs; 0 for the others.
+    pub version: Int = 0,
+)
+
+// A step of a run, or one of its items. `result` is JSON.
+pub value StepInfo(
+    pub step: String,
+    pub item: Int,
+    pub state: State,
+    pub attempt: Int,
+    pub result: String?,
+    pub error: String,
+    pub started: Instant?,
+    pub ended: Instant?,
+    pub after: List<String>,
+    // The role of those who may answer, for one made by `approval`.
+    pub role: String = "",
+)
+
+// An attempt of a step.
+pub value TryInfo(
+    pub step: String,
+    pub item: Int,
+    pub attempt: Int,
+    pub state: State,
+    pub worker: String,
+    pub started: Instant,
+    pub ended: Instant,
+    pub error: String,
+)
+
+// A line kept by `StepRun.log`.
+pub value LineInfo(
+    pub step: String,
+    pub item: Int,
+    pub attempt: Int,
+    pub at: Instant,
+    pub line: String,
+)
+
+// A flow, as the database knows it.
+pub value FlowInfo(
+    pub name: String,
+    pub timing: String,
+    pub paused: Bool,
+    // The live version of a flow made in the pages; 0 for one of a program.
+    pub version: Int = 0,
+)
+
+// Something a flow watches: when it is looked at next, and why the last look
+// failed, or empty.
+pub value WatchInfo(pub name: String, pub next: Instant, pub error: String)
+
+// What someone did, such as `started` or `approved`.
+pub value ActionInfo(
+    pub at: Instant,
+    pub who: String,
+    pub what: String,
+    pub flow: String,
+    pub run: String,
+    pub detail: String,
+)
+
+// A step that waits for a person, what it asks, since when, and the role of
+// those who may answer.
+pub value AskInfo(
+    pub run: String,
+    pub flow: String,
+    pub step: String,
+    pub question: String,
+    pub role: String,
+    pub since: Instant?,
+)
+
+// A version of a flow that someone made in the pages: `source` says what it
+// does to the `maker` of `Flows`, and `plan` is what the maker needs to have
+// found out when it was saved. Versions are never changed: each save makes one.
+pub value MadeVersion(
+    pub flow: String,
+    pub version: Int,
+    pub source: String,
+    pub plan: String = "",
+    pub by: String = "",
+    pub at: Instant = Instant(0),
+    pub note: String = "",
+    // Whether new runs start with it.
+    pub live: Bool = false,
+)
+
+// A flow made in the pages: its newest version, and the live one, 0 when it
+// was never published or was taken off.
+pub value MadeInfo(pub flow: String, pub newest: Int, pub live: Int, pub by: String, pub at: Instant)
+
+pub value NameTaken(pub flow: String) : Error {
+    pub get message: String = "there is a flow `$flow` already: choose another name"
+}
+
+pub value ChangedMeanwhile(pub flow: String, pub by: String, pub version: Int) : Error {
+    pub get message: String = "$by saved version $version of `$flow` meanwhile: open it, and make your change there"
+}
+
+pub value NoSuchVersion(pub flow: String, pub version: Int) : Error {
+    pub get message: String = "flow `$flow` has no version $version"
+}
+
+pub value NotReady(pub flow: String, pub version: Int, pub why: String) : Error {
+    pub get message: String = "version $version of `$flow` cannot run: $why"
+}
+
+// Two flows that start after each other would never stop.
+pub value GoesRound(pub flows: List<String>) : Error {
+    pub get message: String = "these flows would start each other for good: ${flows.join(", then ")}"
+}
+
+pub value NotAsking(pub run: String, pub step: String) : Error {
+    pub get message: String = "step `$step` of run `$run` asks nothing now"
+}
+
+pub value NoSuchRun(pub run: String) : Error {
+    pub get message: String = "no run `$run`"
+}
+
+pub value NoSuchFlow(pub flow: String) : Error {
+    pub get message: String = "this program has no flow `$flow`"
+}
+
+pub value NoSuchStep(pub flow: String, pub step: String) : Error {
+    pub get message: String = "flow `$flow` has no step `$step`"
+}
+
+pub value StillRunning(pub run: String) : Error {
+    pub get message: String = "run `$run` has not ended: cancel it first"
+}
+
+pub value NoSchedule(pub flow: String) : Error {
+    pub get message: String = "flow `$flow` has no schedule, so no past dates to run"
+}
+
+// What a step is given, but for what differs between its items.
+value Given(
+    internal at: Instant,
+    internal since: Instant,
+    internal cause: Cause,
+    internal input: String,
+    internal results: Map<String, String>,
+    internal errors: Map<String, String>,
+    internal items: List<JsonValue>,
+)
+
+// A step that runs here, and the channel that closes when it must stop.
+value Mine(
+    internal run: String,
+    internal step: String,
+    internal item: Int,
+    internal fence: Int,
+    internal lost: Channel<Unit>,
+)
+
+// The flows of a program over `db`, whose tables it makes when they are
+// missing. `run` serves them; the other methods start, stop and read runs,
+// from any process, with or without `run`. Used by one fiber: another
+// makes its own, with a `Database` of its own.
+pub class Flows(
+    let db: Database,
+    let flows: List<Flow>,
+    // The steps that run at once in this process.
+    let concurrency: Int = 16,
+    // How long a step stays with a process that died.
+    let lease: Duration = 30s,
+    // How often the database is asked for work others made.
+    let poll: Duration = 1s,
+    // How many steps may use a thing at once, over all processes, by the
+    // name the steps give in `uses`.
+    let limits: Map<String, Int> = Map(),
+    pub let control: FlowControl = FlowControl(),
+    // Makes a flow of a version that someone wrote in the pages: such flows
+    // run beside those of the program. Null when there are none.
+    let maker: (shared (MadeVersion) -> Result<Flow>)? = null,
+) {
+    // Who starts, stops and answers through this object: with a name, what
+    // they do is kept for `actions`.
+    pub var who: String = ""
+    let worker = Uuid.v4().show()
+    // The program's flows and the live ones made in the pages.
+    var serving: List<Flow> = []
+    // Versions made into flows here, and why others could not be, by name
+    // and version.
+    var built: Map<String, Flow> = Map()
+    var broken: Map<String, String> = Map()
+    // The looks that go on here, with their fence.
+    var watching: Map<String, Int> = Map()
+    let notes = Channel<Note>(capacity = 1024)
+    var held: Map<String, Mine> = Map()
+    // Ended here, and not written yet: the database could not be reached.
+    var unsaved: List<Note> = []
+    var known = false
+    var served = false
+    var looked = 0
+    var renewed = 0
+    var purged = 0
+    // How far the clock of the database is ahead of this machine's.
+    var ahead = 0
+    var written = 0
+
+    init {
+        require(concurrency > 0, "`concurrency` is at least 1")
+        require(lease.millis >= 100, "`lease` is at least 100 ms")
+        for (i, f) in flows.indexed() {
+            require(
+                flows.take(i).all({ it.name.lower() != f.name.lower() }),
+                "two flows are named ${f.name}, but for their case",
+            )
+            let problem = unlimited(f, limits)
+            require(problem == "", problem)
+        }
+        serving = flows
+    }
+
+    // ---------------------------------------------------------- serving
+
+    // Serve the flows until `control.stop()`, then let the steps that run
+    // here end, for `grace` at most: those that did not go to another
+    // process, without counting the attempt.
+    pub fun run(grace: Duration = 30s) {
+        let scope = TaskScope()
+        while not control.isStopping {
+            turn(scope, poll)
+        }
+        let until = nowMillis() + grace.millis
+        while not held.isEmpty and nowMillis() < until {
+            turn(scope, 100ms, take = false)
+        }
+        leaveAll(scope)
+    }
+
+    // Serve the flows until the run `id` is over, for `most` at most: for
+    // tests and small programs. How it stands then.
+    pub fun finish(id: String, most: Duration = 1min): Result<State> {
+        let scope = TaskScope()
+        let until = nowMillis() + most.millis
+        while true {
+            let state = (info(id)? ?? return Err(NoSuchRun(id))).state
+            if state.isOver or nowMillis() >= until {
+                leaveAll(scope)
+                return Ok(state)
+            }
+            turn(scope, 20ms)
+        }
+        return Err(NoSuchRun(id))
+    }
+
+    // One round: write what ended, keep the leases, look for work, and wait
+    // for news, `most` at the longest. A database that cannot be reached
+    // is tried again at the next.
+    fun turn(scope: TaskScope, most: Duration, take: Bool = true) {
+        // A machine cut off from its database gets no answer and no error.
+        let patience = if lease.nanos > 10000000000 { lease } else { 10s }
+        let did = timeout(patience) { work(scope, take) } ?? Err(TookTooLong(patience))
+        match did {
+            Ok(more) -> hear(if more { 0s } else { most })
+            Err(e)   -> {
+                log.logger("flow").warn("the database refused", [field("error", e.message)])
+                hear(if most.nanos > 1000000000 { 1s } else { most })
+            }
+        }
+    }
+
+    // Whether there may be more to do at once.
+    fun work(scope: TaskScope, take: Bool): Result<Bool> {
+        ready(serves = true)?
+        let ended = saveAll()?
+        // Of this machine, which may be set while the program runs.
+        let here = nowMillis()
+        if here - renewed >= lease.millis / 3 or here < renewed {
+            agree()?
+            renew(clock())?
+            renewed = here
+        }
+        let now = clock()
+        if not take {
+            return Ok(false)
+        }
+        let looks = now - looked >= poll.millis or now < looked
+        if looks {
+            looked = now
+            refresh()?
+            expired(now)?
+            if serving.any({ it.bodies.any({ b -> b.node.wait > 0 }) }) {
+                dueLate(db, now)?
+            }
+            if serving.any({ it.bodies.any({ b -> b.node.asks }) }) {
+                unanswered(db, now)?
+            }
+            for f in serving {
+                tick(f, now)?
+            }
+            watch(scope, now)?
+            purge(now)?
+        }
+        if looks or ended {
+            for f in serving {
+                _ = startWaiting(db, now, f.name, f.runsAtOnce)?
+            }
+        }
+        return takeSteps(scope)
+    }
+
+    // The time on the database's clock.
+    fun clock(): Int = nowMillis() + ahead
+
+    // Learn how far that clock is from this machine's. A small difference
+    // is left out: it is not told from the way there and back.
+    fun agree(): Result<Unit> {
+        let before = nowMillis()
+        let there = clockOf(db)? ?? return Ok(Unit)
+        let apart = there - (before + nowMillis()) / 2
+        ahead = if apart > -250 and apart < 250 { 0 } else { apart }
+        return Ok(Unit)
+    }
+
+    // Take in what the steps say, waiting for the first word.
+    fun hear(most: Duration) {
+        var first = if most.nanos > 0 { timeout(most) { notes.receive() } ?? null } else { null }
+        while true {
+            let n = first ?? notes.tryReceive() ?? return
+            unsaved.add(n)
+            first = null
+        }
+    }
+
+    // The tables, and a row for each flow. What serves the flows writes
+    // their schedules there too; what only asks for runs or reads them does
+    // not, since it may be an older or a newer program.
+    fun ready(serves: Bool = false): Result<Unit> {
+        if known and (served or not serves) {
+            return Ok(Unit)
+        }
+        // Processes that start together make the same tables and rows: one
+        // that comes second looks again.
+        for i in 1..5 {
+            match prepared(serves) {
+                Ok(_)  -> break
+                Err(e) -> {
+                    if i == 5 {
+                        return Err(e)
+                    }
+                    sleep(20ms * i)
+                }
+            }
+        }
+        if not known {
+            agree()?
+        }
+        known = true
+        served = serves
+        return Ok(Unit)
+    }
+
+    fun prepared(serves: Bool): Result<Unit> {
+        let all = "select flow, shape, timing, version from dovy_flow_flows"
+        let there = match db.query(all) {
+            Ok(r)  -> r
+            Err(_) -> {
+                prepareFlows(db)?
+                db.query(all)?
+            }
+        }
+        let now = clock()
+        for f in flows {
+            let row = there.rows.find { textIn(it[0]) == f.name }
+            if row == null {
+                let from = f.from
+                let first = if from != null { from.nanos / 1000000 - 1 } else { now }
+                let tick = if f.scheduled { lastTick(f, first) ?? first } else { 0 }
+                db.execute("insert into dovy_flow_flows (flow, version, shape, timing, tick, paused, turns) values (?, 0, ?, ?, ?, 0, 0)", [str(f.name), str(f.shape()), str(f.timing()), num(tick)])?
+            } else if serves and (textIn(row[2]) != f.timing() or wholeIn(row[3]) != 0) {
+                let anew = if f.scheduled { lastTick(f, now) ?? now } else { 0 }
+                db.execute("update dovy_flow_flows set version = 0, shape = ?, timing = ?, tick = ? where flow = ? and timing = ?", [str(f.shape()), str(f.timing()), num(anew), str(f.name), row[2]])?
+            } else if serves and textIn(row[1]) != f.shape() {
+                db.execute("update dovy_flow_flows set shape = ? where flow = ?", [str(f.shape()), str(f.name)])?
+            }
+        }
+        if serves {
+            for f in flows {
+                for w in f.watches {
+                    if sql.number(db, "select count(*) from dovy_flow_watches where flow = ? and name = ?", [str(f.name), str(w.name)])? == 0 {
+                        db.execute("insert into dovy_flow_watches (flow, name, position, due, fence, error) values (?, ?, '', 0, 0, '')", [str(f.name), str(w.name)])?
+                    }
+                }
+            }
+            for (name, _) in limits {
+                if sql.number(db, "select count(*) from dovy_flow_pools where pool = ?", [str(name)])? == 0 {
+                    db.execute("insert into dovy_flow_pools (pool, turns) values (?, 0)", [str(name)])?
+                }
+            }
+        }
+        return Ok(Unit)
+    }
+
+    // Add the runs of `f` whose tick has passed, once however many
+    // processes look.
+    fun tick(f: Flow, now: Int): Result<Unit> {
+        if not f.scheduled {
+            return Ok(Unit)
+        }
+        let ask = "select tick, paused, version from dovy_flow_flows where flow = ?"
+        let seen = db.query(ask, [str(f.name)])?
+        if seen.rows.isEmpty or wholeIn(seen.rows[0][1]) != 0 or wholeIn(seen.rows[0][2]) != f.version {
+            return Ok(Unit)
+        }
+        let next = f.tickAfter(wholeIn(seen.rows[0][0])) ?? return Ok(Unit)
+        if next > now {
+            return Ok(Unit)
+        }
+        return db.whole {
+            holdFlow(db, f.name)?
+            let row = (db.query(ask, [str(f.name)])?).rows
+            var last = if row.isEmpty { now } else { wholeIn(row[0][0]) }
+            if row.isEmpty or wholeIn(row[0][1]) != 0 or wholeIn(row[0][2]) != f.version {
+                return Ok(Unit)
+            }
+            // A hundred at a time: the rest come at the next look.
+            for _ in 1..100 {
+                let due = f.tickAfter(last) ?? break
+                if due > now {
+                    break
+                }
+                let at = if f.catchUp { due } else { lastTick(f, now) ?? due }
+                _ = insertRun(db, now, f, runId(f.name, at), at, lastTick(f, at - 1) ?? last, Cause.Schedule, "", "null", at)?
+                last = at
+            }
+            db.execute("update dovy_flow_flows set tick = ? where flow = ?", [num(last), str(f.name)])?
+            Ok(Unit)
+        }
+    }
+
+    // Look at what the flows watch, once however many processes there are.
+    fun watch(scope: TaskScope, now: Int): Result<Unit> {
+        for f in serving {
+            if f.watches.isEmpty {
+                continue
+            }
+            if sql.number(db, "select count(*) from dovy_flow_flows where flow = ? and version = ? and paused = 0", [str(f.name), num(f.version)])? == 0 {
+                continue
+            }
+            for r in (db.query("select name, position, fence from dovy_flow_watches where flow = ? and due <= ?", [str(f.name), num(now)])?).rows {
+                let name = textIn(r[0])
+                let w = f.watches.find({ it.name == name }) ?? continue
+                let key = "${f.name}/$name"
+                if watching[key] != null {
+                    continue
+                }
+                let position = textIn(r[1])
+                if w.follows != "" {
+                    let found = newRuns(db, now, w.follows, position)?
+                    if found.position != position {
+                        saw(f.name, name, wholeIn(r[2]), found.events, found.position, "")?
+                    }
+                    continue
+                }
+                let fence = max(wholeIn(r[2]) + 1, now)
+                if (db.execute("update dovy_flow_watches set fence = ?, due = ? where flow = ? and name = ? and fence = ?", [num(fence), num(now + lease.millis), str(f.name), str(name), r[2]])?).rows == 1 {
+                    watching[key] = fence
+                    let (flow, to) = (f.name, notes)
+                    scope.spawn { to.send(lookNow(flow, w, fence, position)) }
+                }
+            }
+        }
+        return Ok(Unit)
+    }
+
+    // Add a run for each event, and keep the position with them.
+    fun saw(flow: String, name: String, fence: Int, events: List<Event<String>>, position: String, error: String): Result<Unit> {
+        let f = serving.find({ it.name == flow }) ?? return Ok(Unit)
+        let now = clock()
+        let next = now + (f.watches.find({ it.name == name })?.every ?? 0s).millis
+        if error != "" {
+            // Said once, however long it lasts.
+            let last = (db.query("select error from dovy_flow_watches where flow = ? and name = ?", [str(flow), str(name)])?).rows
+            if last.isEmpty or textIn(last[0][0]) != error {
+                log.logger("flow").warn("a look failed", [field("flow", flow), field("name", name), field("error", error)])
+            }
+            db.execute("update dovy_flow_watches set due = ?, error = ? where flow = ? and name = ? and fence = ?", [num(next), str(error), str(flow), str(name), num(fence)])?
+            return Ok(Unit)
+        }
+        if events.isEmpty {
+            db.execute("update dovy_flow_watches set position = ?, due = ?, error = '' where flow = ? and name = ? and fence = ?", [str(position), num(next), str(flow), str(name), num(fence)])?
+            return Ok(Unit)
+        }
+        return db.whole {
+            holdFlow(db, flow)?
+            let kept = db.execute("update dovy_flow_watches set position = ?, due = ?, error = '', fence = fence + 1 where flow = ? and name = ? and fence = ?", [str(position), num(next), str(flow), str(name), num(fence)])?
+            if kept.rows == 1 {
+                for e in events {
+                    let when = e.at
+                    let at = if when == null { now } else { when.nanos / 1000000 }
+                    _ = insertRun(db, now, f, idFor(flow, e.key, at), at, at, Cause.Event, "", e.input, now)?
+                }
+            }
+            Ok(Unit)
+        }
+    }
+
+    // Steps whose worker did not renew its lease: tried again, or failed
+    // after their last attempt. One whose work is committed has succeeded.
+    fun expired(now: Int): Result<Unit> {
+        let found = db.query("select $COLUMNS from dovy_flow_steps where state in ('running', 'ending') and due < ? limit 100", [num(now)])?
+        for r in found.rows.map({ rowOf(it) }) {
+            // This process still has it: only its renewal is late.
+            if held[keyOf(r.run, r.step, r.item)]?.fence == r.fence and r.state == "running" {
+                continue
+            }
+            settle(r.run, r.step, r.item, r.fence, failed(LeaseLost("${r.run}/${r.step}")))?
+        }
+        return Ok(Unit)
+    }
+
+    // Take ready steps of this program's flows, as many as there is room.
+    fun takeSteps(scope: TaskScope): Result<Bool> {
+        let room = concurrency - held.count
+        if room <= 0 or (flows.isEmpty and maker == null) {
+            return Ok(false)
+        }
+        let now = clock()
+        var params = [num(now)]
+        for f in flows {
+            params.add(str(f.name))
+        }
+        // Of the program, and of any version made in the pages but for those
+        // that cannot be made here.
+        var whose = if flows.isEmpty { "version > 0" } else { "version = 0 and flow in (${flows.map({ _ -> "?" }).join(", ")})" }
+        if maker != null {
+            whose = if flows.isEmpty { whose } else { "(($whose) or version > 0)" }
+            for (key, _) in broken {
+                let cut = key.lastIndexOf("/") ?? continue
+                whose += " and not (flow = ? and version = ?)"
+                params.add(str(key.__slice(0, cut.byte)))
+                params.add(num(key.__slice(cut.byte + 1, key.byteCount).toInt() ?? 0))
+            }
+        }
+        // Those that wait for a place are left out, or they would hide the
+        // others.
+        var full: List<String> = []
+        for (name, most) in limits {
+            if inUse(name)? >= most {
+                full.add(name)
+                params.add(str(name))
+            }
+        }
+        let but = if full.isEmpty { "" } else { "and pool not in (${full.map({ _ -> "?" }).join(", ")})" }
+        params.add(num(room * 2))
+        let found = db.query("select $COLUMNS from dovy_flow_steps where state = 'ready' and due <= ? and $whose $but order by due, run, step, item limit ?", params)?
+        // In one transaction, or each taking would wait for the disk.
+        let mine = db.whole {
+            var won: List<(Row, Int)> = []
+            for r in found.rows.map({ rowOf(it) }) {
+                if won.count == room {
+                    break
+                }
+                // A newer or an older program has it, as during an upgrade.
+                let b = flowAt(r.flow, r.version)?.body(r.step) ?? continue
+                let uses = b.node.uses
+                if uses != "" {
+                    // One process at a time counts, and takes.
+                    db.execute("update dovy_flow_pools set turns = turns + 1 where pool = ?", [str(uses)])?
+                    if inUse(uses)? >= (limits[uses] ?? 1) {
+                        continue
+                    }
+                }
+                let fence = max(r.fence + 1, now)
+                if takeOne(r, fence)? == 1 {
+                    won.add((r, fence))
+                }
+            }
+            Ok(won)
+        }?
+        // Items of one step are given the same things.
+        var known: Map<String, Given> = Map()
+        for (r, fence) in mine {
+            let lost = Channel<Unit>(capacity = 1)
+            held[keyOf(r.run, r.step, r.item)] = Mine(r.run, r.step, r.item, fence, lost)
+            let f = flowAt(r.flow, r.version) ?? continue
+            let b = f.body(r.step) ?? continue
+            let key = "${r.run}/${r.step}"
+            let g = known[key] ?? match given(r, f, b) {
+                Ok(g)  -> g
+                Err(e) -> {
+                    unsaved.add(Note.Over(r.run, r.step, r.item, fence, failed(e)))
+                    continue
+                }
+            }
+            known[key] = g
+            let run = StepRun(r.flow, r.run, r.step, r.item, g.at, g.since, g.cause, r.attempt + 1, g.input, g.results, g.errors, fence, notes)
+            let item = if r.item < 0 or r.item >= g.items.count { "" } else { json.encode<JsonValue>(g.items[r.item]) }
+            scope.spawn { perform(b, run, item, lost) }
+        }
+        return Ok(not unsaved.isEmpty)
+    }
+
+    fun takeOne(r: Row, fence: Int): Result<Int> {
+        let now = clock()
+        let done = db.execute(
+            "update dovy_flow_steps set state = 'running', worker = ?, fence = ?, attempt = ?, started = ?, due = ? where run = ? and step = ? and item = ? and fence = ? and state = 'ready'",
+            [str(worker), num(fence), num(r.attempt + 1), num(now), num(now + lease.millis), str(r.run), str(r.step), num(r.item), num(r.fence)],
+        )?
+        return Ok(done.rows)
+    }
+
+    fun inUse(name: String): Result<Int> = Ok(sql.number(db, "select count(*) from dovy_flow_steps where state in ('running', 'ending') and pool = ?", [str(name)])?)
+
+    fun given(r: Row, f: Flow, b: Body): Result<Given> {
+        let head = (db.query("select at, since, cause, input from dovy_flow_runs where id = ?", [str(r.run)])?).rows
+        if head.isEmpty {
+            return Err(NoSuchRun(r.run))
+        }
+        var results: Map<String, String> = Map()
+        var errors: Map<String, String> = Map()
+        if not b.node.after.isEmpty {
+            let before = f.earlier(r.step)
+            for x in (db.query("select step, state, result, error from dovy_flow_steps where run = ? and item = -1", [str(r.run)])?).rows {
+                let (step, state, error) = (textIn(x[0]), textIn(x[1]), textIn(x[3]))
+                if not before.contains(step) {
+                    continue
+                }
+                if state == "succeeded" {
+                    results[step] = textIn(x[2])
+                } else if b.node.after.contains(step) and stateOf(state).isBad {
+                    errors[step] = if error == "" { state } else { error }
+                }
+            }
+        }
+        let items = if r.item < 0 { [] } else { match json.parse(results[b.node.over] ?? "[]")? {
+            JsonValue.Array(list) -> list
+            else                  -> []
+        } }
+        return Ok(Given(momentOf(wholeIn(head[0][0])), momentOf(wholeIn(head[0][1])), causeOf(textIn(head[0][2])), textIn(head[0][3]), results, errors, items))
+    }
+
+    // Write what the steps said, a run at a time. Whether some ended.
+    fun saveAll(): Result<Bool> {
+        var lines: List<Note> = []
+        var runs: Map<String, List<Note>> = Map()
+        for n in unsaved {
+            match n {
+                Note.Line(_, _, _, _, _, _) -> lines.add(n)
+                Note.Saw(_, _, _, _, _, _)  -> lines.add(n)
+                Note.Over(run, _, _, _, _)  -> {
+                    var list = runs[run] ?? []
+                    list.add(n)
+                    runs[run] = list
+                }
+            }
+        }
+        let ended = unsaved.filter { it.isOver }
+        for (i, n) in lines.indexed() {
+            unsaved = lines.drop(i)
+            unsaved.addAll(ended)
+            store(n)?
+        }
+        unsaved = ended
+        for (run, ends) in runs {
+            match settleAll(run, ends) {
+                Ok(_)  -> {}
+                Err(e) -> {
+                    if not refused(e) {
+                        return Err(e)
+                    }
+                    // Alone, to find which.
+                    for n in ends {
+                        store(n)?
+                    }
+                }
+            }
+            unsaved = unsaved.filter { it.of != run }
+            for n in ends {
+                match n {
+                    Note.Over(_, step, item, fence, _) -> letGo(run, step, item, fence)
+                    else                               -> {}
+                }
+            }
+        }
+        return Ok(not runs.isEmpty or lines.any({ it.of == "" }))
+    }
+
+    fun letGo(run: String, step: String, item: Int, fence: Int) {
+        let key = keyOf(run, step, item)
+        if held[key]?.fence == fence {
+            held.remove(key)
+        }
+    }
+
+    // `saveNote`, but for what the database will never take, such as a result
+    // over its limits: the step fails instead of trying for good.
+    fun store(n: Note): Result<Unit> = match saveNote(n) {
+        Ok(_)  -> Ok(Unit)
+        Err(e) -> match n {
+            Note.Line(_, _, _, _, _, _)          -> if refused(e) { Ok(Unit) } else { Err(e) }
+            Note.Saw(flow, name, fence, _, _, _) -> if refused(e) { saveNote(Note.Saw(flow, name, fence, [], "", clean(e.message))) } else { Err(e) }
+            Note.Over(run, step, item, fence, _) -> if refused(e) {
+                saveNote(Note.Over(run, step, item, fence, Ending.Failed("the database refused its end: ${clean(e.message)}", true)))
+            } else {
+                Err(e)
+            }
+        }
+    }
+
+    fun saveNote(n: Note): Result<Unit> {
+        match n {
+            Note.Line(run, step, item, attempt, at, text)        -> {
+                written += 1
+                db.execute("insert into dovy_flow_lines (run, step, item, attempt, at, n, line) values (?, ?, ?, ?, ?, ?, ?)", [str(run), str(step), num(item), num(attempt), num(at), num(written), str(text)])?
+            }
+            Note.Over(run, step, item, fence, ending)            -> {
+                settle(run, step, item, fence, ending)?
+                letGo(run, step, item, fence)
+            }
+            Note.Saw(flow, name, fence, events, position, error) -> {
+                saw(flow, name, fence, events, position, error)?
+                watching.remove("$flow/$name")
+            }
+        }
+        return Ok(Unit)
+    }
+
+    // Write how an attempt ended, and let the run go on. Nothing is written
+    // when the step is no longer this attempt's.
+    fun settle(run: String, step: String, item: Int, fence: Int, given: Ending): Result<Unit> = settleAll(run, [Note.Over(run, step, item, fence, given)])
+
+    fun settleAll(run: String, ends: List<Note>): Result<Unit> = db.whole {
+        if not hold(db, run)? {
+            return Ok(Unit)
+        }
+        let head = (db.query("select shape from dovy_flow_runs where id = ?", [str(run)])?).rows
+        let nodes = nodesOf(textIn(head[0][0]))?
+        var over = false
+        for n in ends {
+            match n {
+                Note.Over(_, step, item, fence, ending) -> {
+                    over = settleOne(run, nodes, step, item, fence, ending)? or over
+                }
+                else                                    -> {}
+            }
+        }
+        if over {
+            advance(db, clock(), run)?
+        }
+        Ok(Unit)
+    }
+
+    // Whether the step is over, and not to be tried again.
+    fun settleOne(run: String, nodes: List<Node>, step: String, item: Int, fence: Int, given: Ending): Result<Bool> {
+        let found = (db.query("select $COLUMNS from dovy_flow_steps where run = ? and step = ? and item = ?", [str(run), str(step), num(item)])?).rows
+        if found.isEmpty {
+            return Ok(false)
+        }
+        let r = rowOf(found[0])
+        if r.fence != fence or (r.state != "running" and r.state != "ending") {
+            return Ok(false)
+        }
+        // Its result was committed with its work.
+        let ending = if r.state == "ending" { Ending.Done(r.result ?? "null") } else { given }
+        let now = clock()
+        let node = nodes.find { it.name == step }
+        var state = "skipped"
+        var why = ""
+        var out = SqlValue.Null
+        var due = 0
+        match ending {
+            Ending.Done(text)            -> {
+                state = "succeeded"
+                out = str(text)
+                if node?.asks ?? false {
+                    state = "asking"
+                    due = if (node?.within ?? 0) > 0 { now + (node?.within ?? 0) } else { 0 }
+                }
+            }
+            Ending.Skipped               -> {}
+            Ending.Later(after, reason)  -> {
+                db.execute("update dovy_flow_steps set state = 'ready', attempt = attempt - 1, due = ?, error = ? where run = ? and step = ? and item = ?", [num(now + after), str(reason), str(run), str(step), num(item)])?
+                return Ok(false)
+            }
+            Ending.Failed(message, last) -> {
+                why = message
+                state = "failed"
+                if not last and r.attempt < (node?.attempts ?? 1) {
+                    state = "ready"
+                    let b = flows.find({ it.name == r.flow })?.body(step)
+                    due = now + delayAfter(r.attempt, b?.backoff ?? 1s, Random().double()).millis
+                }
+            }
+        }
+        db.execute(
+            "insert into dovy_flow_tries (run, step, item, fence, attempt, state, worker, started, ended, error) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            [str(run), str(step), num(item), num(fence), num(r.attempt), str(if state == "ready" { "failed" } else if state == "asking" { "succeeded" } else { state }), str(r.worker), num(r.started), num(now), str(why)],
+        )?
+        db.execute(
+            "update dovy_flow_steps set state = ?, result = ?, error = ?, due = ?, ended = ? where run = ? and step = ? and item = ?",
+            [str(state), out, str(why), num(due), num(if state == "ready" or state == "asking" { 0 } else { now }), str(run), str(step), num(item)],
+        )?
+        return Ok(state != "ready" and state != "asking")
+    }
+
+    fun renew(now: Int): Result<Unit> {
+        for (key, m) in held {
+            let kept = db.execute(
+                "update dovy_flow_steps set due = ? where run = ? and step = ? and item = ? and fence = ? and state = 'running'",
+                [num(now + lease.millis), str(m.run), str(m.step), num(m.item), num(m.fence)],
+            )?
+            if kept.rows == 0 {
+                // Canceled, or another has it.
+                m.lost.close()
+            }
+        }
+        for f in serving {
+            for w in f.watches {
+                let fence = watching["${f.name}/${w.name}"] ?? continue
+                db.execute("update dovy_flow_watches set due = ? where flow = ? and name = ? and fence = ?", [num(now + lease.millis), str(f.name), str(w.name), num(fence)])?
+            }
+        }
+        return Ok(Unit)
+    }
+
+    // Stop what still runs here and give it back.
+    fun leaveAll(scope: TaskScope) {
+        for (_, m) in held {
+            _ = db.execute(
+                "update dovy_flow_steps set state = 'ready', due = 0, attempt = attempt - 1 where run = ? and step = ? and item = ? and fence = ? and state = 'running'",
+                [str(m.run), str(m.step), num(m.item), num(m.fence)],
+            )
+            m.lost.close()
+        }
+        for f in serving {
+            for w in f.watches {
+                let fence = watching["${f.name}/${w.name}"] ?? continue
+                _ = db.execute("update dovy_flow_watches set due = 0 where flow = ? and name = ? and fence = ?", [str(f.name), str(w.name), num(fence)])
+            }
+        }
+        watching = Map()
+        // Each says a last word, which frees its place in the channel.
+        let until = nowMillis() + 5000
+        while not held.isEmpty and nowMillis() < until {
+            hear(100ms)
+            for n in unsaved {
+                _ = saveNote(n)
+                match n {
+                    Note.Over(run, step, item, _, _) -> {
+                        held.remove(keyOf(run, step, item))
+                    }
+                    else                             -> {}
+                }
+            }
+            unsaved = []
+        }
+        scope.close()
+    }
+
+    // Forget the runs that are over for longer than their flow keeps them.
+    fun purge(now: Int): Result<Unit> {
+        if now - purged < 60000 {
+            return Ok(Unit)
+        }
+        purged = now
+        // What was only tried is of use for a week.
+        let over = "select id from dovy_flow_runs where state in ('succeeded', 'failed', 'canceled')"
+        if maker != null {
+            forget(db.query("$over and cause = 'Trial' and ended < ? limit 100", [num(now - TRIED)])?)?
+        }
+        for f in serving {
+            if f.keep.nanos > 0 {
+                forget(db.query("$over and flow = ? and ended < ? limit 100", [str(f.name), num(now - f.keep.millis)])?)?
+            }
+        }
+        return Ok(Unit)
+    }
+
+    fun forget(old: sql.Rows): Result<Unit> {
+        for r in old.rows {
+            let id = r[0]
+            db.whole {
+                for table in ["dovy_flow_lines", "dovy_flow_tries", "dovy_flow_steps"] {
+                    db.execute("delete from $table where run = ?", [id])?
+                }
+                db.execute("delete from dovy_flow_runs where id = ?", [id])?
+                Ok(Unit)
+            }?
+        }
+        return Ok(Unit)
+    }
+
+    // --------------------------------------------------------- runs
+
+    // Ask for a run of `flow` now, whose steps read `input` with
+    // `run.input<T>()`: its id. In a transaction that is open on the
+    // database, the run exists only if that commits. With a `key`, a second
+    // call changes nothing and gives the first one's id.
+    pub fun start<T>(flow: Flow, input: T, key: String = ""): Result<String> = startJson(flow, json.encode<T>(input), key)
+
+    // The same with an input that is JSON already.
+    pub fun startJson(flow: Flow, input: String, key: String = ""): Result<String> {
+        json.parse(input)?
+        require(key.byteCount <= 80, "a run's key has at most 80 bytes")
+        ready()?
+        let now = clock()
+        let id = idFor(flow.name, key, now)
+        db.whole {
+            holdFlow(db, flow.name)?
+            acted("started", flow.name, id, "")?
+            insertRun(db, now, flow, id, now, now, Cause.Asked, "", input, now)
+        }?
+        return Ok(id)
+    }
+
+    // Give each tick of the schedule from `from` to `to`, both included,
+    // its run: `most` at once, beside the scheduled ones, oldest first
+    // unless `newestFirst`. The ids of the runs to come; with `dryRun`,
+    // nothing is changed.
+    pub fun backfill(flow: Flow, from: Instant, to: Instant, again: Again = Again.Missing, most: Int = 1, newestFirst: Bool = false, dryRun: Bool = false): Result<List<String>> {
+        require(most > 0, "`most` is at least 1")
+        if not flow.scheduled {
+            return Err(NoSchedule(flow.name))
+        }
+        ready()?
+        let batch = Uuid.v7().show()
+        var ids: List<String> = []
+        var last = lastTick(flow, from.nanos / 1000000 - 1) ?? (from.nanos / 1000000 - 1)
+        let end = to.nanos / 1000000
+        while true {
+            let at = flow.tickAfter(last) ?? break
+            if at > end {
+                break
+            }
+            let id = runId(flow.name, at)
+            let since = last
+            last = at
+            let there = info(id)?
+            let wanted = there == null or (there.state.isOver and (again == Again.All or (again == Again.Failed and there.state.isBad)))
+            if not wanted {
+                continue
+            }
+            ids.add(id)
+            if dryRun {
+                continue
+            }
+            if ids.count == 1 {
+                acted("asked for past dates", flow.name, "", "${from.iso()} to ${to.iso()}, $again")?
+                db.execute("insert into dovy_flow_backfills (id, flow, most) values (?, ?, ?)", [str(batch), str(flow.name), num(most)])?
+            }
+            let place = if newestFirst { 0 - at } else { at }
+            db.whole {
+                holdFlow(db, flow.name)?
+                if there == null {
+                    _ = insertRun(db, clock(), flow, id, at, since, Cause.Backfill, batch, "null", place)?
+                } else {
+                    _ = hold(db, id)?
+                    let anew = db.execute("update dovy_flow_runs set state = 'waiting', version = ?, cause = ?, backfill = ?, place = ?, shape = ?, started = 0, ended = 0 where id = ? and state in ('succeeded', 'failed', 'canceled')", [num(flow.version), str("${Cause.Backfill}"), str(batch), num(place), str(flow.shape()), str(id)])?
+                    if anew.rows == 1 {
+                        db.execute("delete from dovy_flow_steps where run = ?", [str(id)])?
+                        insertSteps(db, flow, id)?
+                    }
+                }
+                Ok(Unit)
+            }?
+        }
+        return Ok(ids)
+    }
+
+    // Run again the steps of `run` that failed, and those that were blocked
+    // by them; with `from`, that step and all that come after it. The rest
+    // keep their results. The run goes on with the graph this program has.
+    pub fun restart(run: String, from: String = ""): Result<Unit> {
+        ready()?
+        let head = info(run)? ?? return Err(NoSuchRun(run))
+        if not head.state.isOver {
+            return Err(StillRunning(run))
+        }
+        // One that was only tried has no other version to go on with.
+        let flow = (if head.cause == Cause.Trial { flowAt(head.flow, head.version) } else { named(head.flow) }) ?? return Err(NoSuchFlow(head.flow))
+        if from != "" and flow.body(from) == null {
+            return Err(NoSuchStep(flow.name, from))
+        }
+        return db.whole {
+            _ = hold(db, run)?
+            acted("restarted", flow.name, run, if from == "" { "what did not succeed" } else { "from $from" })?
+            let rows = rowsOf(db, run)?
+            var again: Set<String> = Set()
+            for b in flow.bodies {
+                let n = b.node
+                let mine = rows.find { it.step == n.name and it.item < 0 }
+                let bad = if from != "" { n.name == from } else { mine == null or stateOf(mine.state).isBad }
+                let follows = n.after.any({ again.contains(it) })
+                if not bad and not follows {
+                    continue
+                }
+                again.add(n.name)
+                if mine == null {
+                    insertStep(db, flow, run, n, -1, "waiting")?
+                    continue
+                }
+                // The items that succeeded keep their results, unless the
+                // list they come from is made again.
+                let items = rows.filter { it.step == n.name and it.item >= 0 }
+                if not follows and from == "" and not items.isEmpty {
+                    db.execute("update dovy_flow_steps set state = 'waiting', attempt = 0, error = '', ended = 0 where run = ? and step = ? and item >= 0 and state in ('failed', 'canceled')", [str(run), str(n.name)])?
+                    db.execute("update dovy_flow_steps set state = 'items', error = '', ended = 0 where run = ? and step = ? and item = -1", [str(run), str(n.name)])?
+                } else {
+                    db.execute("delete from dovy_flow_steps where run = ? and step = ? and item >= 0", [str(run), str(n.name)])?
+                    db.execute("update dovy_flow_steps set state = 'waiting', attempt = 0, due = 0, result = null, error = '', started = 0, ended = 0 where run = ? and step = ? and item = -1", [str(run), str(n.name)])?
+                }
+            }
+            for r in rows {
+                if r.item < 0 and flow.body(r.step) == null {
+                    db.execute("delete from dovy_flow_steps where run = ? and step = ?", [str(run), str(r.step)])?
+                }
+            }
+            db.execute("update dovy_flow_runs set state = 'running', version = ?, shape = ?, ended = 0 where id = ?", [num(flow.version), str(flow.shape()), str(run)])?
+            db.execute("update dovy_flow_steps set version = ? where run = ?", [num(flow.version), str(run)])?
+            advance(db, clock(), run)
+        }
+    }
+
+    // End `run` now. Its steps that run are stopped at the next renewal of
+    // their lease, and their results are not taken.
+    pub fun cancel(run: String): Result<Unit> {
+        ready()?
+        return db.whole {
+            if not hold(db, run)? {
+                return Err(NoSuchRun(run))
+            }
+            let now = clock()
+            acted("canceled", flowOf(run)?, run, "")?
+            db.execute("update dovy_flow_steps set state = 'canceled', ended = ? where run = ? and state in ('waiting', 'ready', 'running', 'items', 'asking')", [num(now), str(run)])?
+            db.execute("update dovy_flow_runs set state = 'canceled', ended = ? where id = ? and state in ('waiting', 'running')", [num(now), str(run)])?
+            Ok(Unit)
+        }
+    }
+
+    // While a flow is paused its schedule adds no runs. At `resume` the
+    // ticks it missed count as if no process had run.
+    pub fun pause(flow: String): Result<Unit> = setPaused(flow, 1)
+
+    pub fun resume(flow: String): Result<Unit> = setPaused(flow, 0)
+
+    fun setPaused(flow: String, to: Int): Result<Unit> {
+        ready()?
+        if (db.execute("update dovy_flow_flows set paused = ? where flow = ?", [num(to), str(flow)])?).rows == 0 {
+            return Err(NoSuchFlow(flow))
+        }
+        return acted(if to == 1 { "paused" } else { "resumed" }, flow, "", "")
+    }
+
+    // Answer a step made by `approval`: a yes gives the steps after it an
+    // `Answer`, a no skips them. The caller has checked who `by` is, and
+    // that they have the step's role.
+    pub fun answer(run: String, step: String, yes: Bool, by: String, note: String = ""): Result<Unit> {
+        ready()?
+        return db.whole {
+            _ = hold(db, run)?
+            let now = clock()
+            let said = clean(note)
+            let done = if yes {
+                db.execute("update dovy_flow_steps set state = 'succeeded', result = ?, due = 0, ended = ? where run = ? and step = ? and item = -1 and state = 'asking'", [str(json.encode(Answer(clean(by), said))), num(now), str(run), str(step)])?
+            } else {
+                db.execute("update dovy_flow_steps set state = 'skipped', result = null, error = ?, due = 0, ended = ? where run = ? and step = ? and item = -1 and state = 'asking'", [str("refused by ${clean(by)}${if said == "" { "" } else { ": $said" }}"), num(now), str(run), str(step)])?
+            }
+            if done.rows == 0 {
+                return Err(NotAsking(run, step))
+            }
+            acted(if yes { "approved" } else { "refused" }, flowOf(run)?, run, "$step${if said == "" { "" } else { ": $said" }}")?
+            advance(db, now, run)
+        }
+    }
+
+    fun flowOf(run: String): Result<String> {
+        let rows = (db.query("select flow from dovy_flow_runs where id = ?", [str(run)])?).rows
+        return Ok(if rows.isEmpty { "" } else { textIn(rows[0][0]) })
+    }
+
+    // Keep what `who` did.
+    fun acted(what: String, flow: String, run: String, detail: String): Result<Unit> {
+        if who != "" {
+            db.execute("insert into dovy_flow_actions (at, who, what, flow, run, detail) values (?, ?, ?, ?, ?, ?)", [num(clock()), str(clean(who).take(200)), str(what), str(flow), str(run), str(detail)])?
+        }
+        return Ok(Unit)
+    }
+
+    // ------------------------------------------------ made in the pages
+
+    // Keep `source` as the next version of `flow`, which changes nothing in
+    // what runs until `publish`. `base` is the version the change was made
+    // from, 0 for a new flow: when someone saved another since, it is an
+    // error. The number of the version; the same source makes no new one.
+    pub fun save(flow: String, source: String, plan: String = "", base: Int = 0, note: String = ""): Result<Int> {
+        ready()?
+        let mine = flows.find { it.name.lower() == flow.lower() }
+        if mine != null {
+            return Err(NameTaken(mine.name))
+        }
+        return db.whole {
+            for r in (db.query("select flow, version from dovy_flow_flows")?).rows {
+                if textIn(r[0]).lower() == flow.lower() and (wholeIn(r[1]) == 0 or textIn(r[0]) != flow) {
+                    return Err(NameTaken(textIn(r[0])))
+                }
+            }
+            for r in (db.query("select flow from dovy_flow_made group by flow")?).rows {
+                if textIn(r[0]).lower() == flow.lower() and textIn(r[0]) != flow {
+                    return Err(NameTaken(textIn(r[0])))
+                }
+            }
+            let last = (db.query("select version, who, source, plan from dovy_flow_made where flow = ? order by version desc limit 1", [str(flow)])?).rows
+            let newest = if last.isEmpty { 0 } else { wholeIn(last[0][0]) }
+            if newest != base {
+                return Err(ChangedMeanwhile(flow, textIn(last[0][1]), newest))
+            }
+            if newest > 0 and textIn(last[0][2]) == source and textIn(last[0][3]) == plan {
+                return Ok(newest)
+            }
+            db.execute("insert into dovy_flow_made (flow, version, source, plan, who, at, note) values (?, ?, ?, ?, ?, ?, ?)", [str(flow), num(newest + 1), str(clean(source)), str(clean(plan)), str(clean(who).take(200)), num(clock()), str(clean(note))])?
+            acted("saved", flow, "", "version ${newest + 1}")?
+            Ok(newest + 1)
+        }
+    }
+
+    // Make `version` the one new runs start with, in every process within
+    // its `poll`. Runs that have started end with the version they have.
+    pub fun publish(flow: String, version: Int): Result<Unit> {
+        ready()?
+        let f = playable(flow, version)?
+        refresh()?
+        let round = goesRound(f)
+        if not round.isEmpty {
+            return Err(GoesRound(round))
+        }
+        return db.whole {
+            let now = clock()
+            let tick = if f.scheduled { lastTick(f, now) ?? now } else { 0 }
+            holdFlow(db, flow)?
+            let row = (db.query("select version, timing from dovy_flow_flows where flow = ?", [str(flow)])?).rows
+            if row.isEmpty {
+                db.execute("insert into dovy_flow_flows (flow, version, shape, timing, tick, paused, turns) values (?, ?, ?, ?, ?, 0, 0)", [str(flow), num(version), str(f.shape()), str(f.timing()), num(tick)])?
+            } else if wholeIn(row[0][0]) == 0 {
+                return Err(NameTaken(flow))
+            } else {
+                db.execute("update dovy_flow_flows set version = ?, shape = ? where flow = ?", [num(version), str(f.shape()), str(flow)])?
+                if textIn(row[0][1]) != f.timing() {
+                    db.execute("update dovy_flow_flows set timing = ?, tick = ? where flow = ?", [str(f.timing()), num(tick), str(flow)])?
+                }
+            }
+            let there = (db.query("select name from dovy_flow_watches where flow = ?", [str(flow)])?).rows.map { textIn(it[0]) }
+            for name in there {
+                if not f.watches.any({ it.name == name }) {
+                    db.execute("delete from dovy_flow_watches where flow = ? and name = ?", [str(flow), str(name)])?
+                }
+            }
+            for w in f.watches {
+                if not there.contains(w.name) {
+                    db.execute("insert into dovy_flow_watches (flow, name, position, due, fence, error) values (?, ?, '', 0, 0, '')", [str(flow), str(w.name)])?
+                }
+            }
+            acted("published", flow, "", "version $version")
+        }
+    }
+
+    // Start no more runs of a flow made in the pages. Those that have
+    // started end; its versions and its history stay, and `publish` brings
+    // it back.
+    pub fun takeOff(flow: String): Result<Unit> {
+        ready()?
+        return db.whole {
+            holdFlow(db, flow)?
+            if (db.execute("delete from dovy_flow_flows where flow = ? and version > 0", [str(flow)])?).rows == 0 {
+                return Err(NoSuchFlow(flow))
+            }
+            db.execute("delete from dovy_flow_watches where flow = ?", [str(flow)])?
+            let now = clock()
+            for r in (db.query("select id from dovy_flow_runs where flow = ? and state = 'waiting'", [str(flow)])?).rows {
+                db.execute("update dovy_flow_steps set state = 'canceled', ended = ? where run = ?", [num(now), r[0]])?
+                db.execute("update dovy_flow_runs set state = 'canceled', ended = ? where id = ?", [num(now), r[0]])?
+            }
+            acted("took off", flow, "", "")
+        }
+    }
+
+    // Run `version` once, live or not, with an input as JSON: the id of the
+    // run, which starts at once and starts no other flow.
+    pub fun tryOut(flow: String, version: Int, input: String = "null"): Result<String> {
+        json.parse(input)?
+        ready()?
+        let f = playable(flow, version)?
+        let now = clock()
+        let id = idFor(flow, "", now)
+        db.whole {
+            acted("tried", flow, id, "version $version")?
+            _ = insertRun(db, now, f, id, now, now, Cause.Trial, "", input, now)?
+            db.execute("update dovy_flow_runs set state = 'running', started = ? where id = ?", [num(now), str(id)])?
+            advance(db, now, id)
+        }?
+        return Ok(id)
+    }
+
+    // The versions of a flow, the newest first.
+    pub fun versions(flow: String, limit: Int = 100): Result<List<MadeVersion>> {
+        ready()?
+        let live = liveOf(flow)?
+        return Ok((db.query("select $MADE from dovy_flow_made where flow = ? order by version desc limit ?", [str(flow), num(limit)])?).rows.map { madeOf(it, live) })
+    }
+
+    // One version, the newest when `version` is 0; null when there is none.
+    pub fun version(flow: String, version: Int = 0): Result<MadeVersion?> {
+        ready()?
+        let rows = if version == 0 {
+            db.query("select $MADE from dovy_flow_made where flow = ? order by version desc limit 1", [str(flow)])?
+        } else {
+            db.query("select $MADE from dovy_flow_made where flow = ? and version = ?", [str(flow), num(version)])?
+        }
+        return Ok(if rows.rows.isEmpty { null } else { madeOf(rows.rows[0], liveOf(flow)?) })
+    }
+
+    // Every flow made in the pages, those that were never published or were
+    // taken off too.
+    pub fun made(): Result<List<MadeInfo>> {
+        ready()?
+        var live: Map<String, Int> = Map()
+        for r in (db.query("select flow, version from dovy_flow_flows where version > 0")?).rows {
+            live[textIn(r[0])] = wholeIn(r[1])
+        }
+        var out: List<MadeInfo> = []
+        for r in (db.query("select flow, version, who, at from dovy_flow_made order by flow, version desc")?).rows {
+            let name = textIn(r[0])
+            if out.isEmpty or out[out.count - 1].flow != name {
+                out.add(MadeInfo(name, wholeIn(r[1]), live[name] ?? 0, textIn(r[2]), momentOf(wholeIn(r[3]))))
+            }
+        }
+        return Ok(out)
+    }
+
+    fun liveOf(flow: String): Result<Int> {
+        let rows = (db.query("select version from dovy_flow_flows where flow = ?", [str(flow)])?).rows
+        return Ok(if rows.isEmpty { 0 } else { wholeIn(rows[0][0]) })
+    }
+
+    // The version as a flow, or why it cannot run here.
+    fun playable(flow: String, version: Int): Result<Flow> {
+        if version < 1 or self.version(flow, version)? == null {
+            return Err(NoSuchVersion(flow, version))
+        }
+        return match flowAt(flow, version) {
+            null -> Err(NotReady(flow, version, broken["$flow/$version"] ?? "the database did not answer"))
+            f    -> Ok(f)
+        }
+    }
+
+    // The flow a run was started with; null when this program cannot make it.
+    fun flowAt(name: String, version: Int): Flow? {
+        if version == 0 {
+            return flows.find { it.name == name }
+        }
+        let make = maker ?? return null
+        let key = "$name/$version"
+        let there = built[key]
+        if there != null or broken[key] != null {
+            return there
+        }
+        let rows = (db.query("select $MADE from dovy_flow_made where flow = ? and version = ?", [str(name), num(version)]).ok() ?? return null).rows
+        if rows.isEmpty {
+            return null
+        }
+        let v = madeOf(rows[0], 0)
+        let why = match catchFailure({ make(v) }) {
+            Ok(Ok(f))  -> {
+                f.version = version
+                let problem = if f.name != name { "it makes the flow `${f.name}`" } else { unlimited(f, limits) }
+                if problem == "" {
+                    built[key] = f
+                    return f
+                }
+                problem
+            }
+            Ok(Err(e)) -> e.message
+            Err(f)     -> f.message
+        }
+        broken[key] = why
+        log.logger("flow").warn("a flow cannot be made", [field("flow", name), field("version", version), field("error", why)])
+        return null
+    }
+
+    // Learn which versions are live now.
+    fun refresh(): Result<Unit> {
+        if maker == null {
+            return Ok(Unit)
+        }
+        if built.count > 500 or broken.count > 100 {
+            built = Map()
+            broken = Map()
+        }
+        var all = flows
+        for r in (db.query("select flow, version from dovy_flow_flows where version > 0 order by flow")?).rows {
+            let name = textIn(r[0])
+            if not flows.any({ it.name == name }) {
+                all.add(flowAt(name, wholeIn(r[1])) ?? continue)
+            }
+        }
+        serving = all
+        return Ok(Unit)
+    }
+
+    // The flows on a way from `f` back to it, each started by the one
+    // before; empty when there is none.
+    fun goesRound(f: Flow): List<String> {
+        var way: Map<String, List<String>> = [f.name: [f.name]]
+        var next = [f.name]
+        var all = serving.filter { it.name != f.name }
+        all.add(f)
+        while not next.isEmpty {
+            let from = next[0]
+            next = next.drop(1)
+            for g in all {
+                if not g.watches.any({ it.follows == from }) {
+                    continue
+                }
+                var path = way[from] ?? []
+                path.add(g.name)
+                if g.name == f.name {
+                    return path
+                }
+                if way[g.name] == null {
+                    way[g.name] = path
+                    next.add(g.name)
+                }
+            }
+        }
+        return []
+    }
+
+    // --------------------------------------------------------- history
+
+    // The flow with that name: of this program, or the live version of one
+    // made in the pages.
+    pub fun named(flow: String): Flow? {
+        let mine = flows.find { it.name == flow }
+        if mine != null or maker == null or ready().ok() == null {
+            return mine
+        }
+        let row = (db.query("select version from dovy_flow_flows where flow = ? and version > 0", [str(flow)]).ok() ?? return null).rows
+        return if row.isEmpty { null } else { flowAt(flow, wholeIn(row[0][0])) }
+    }
+
+    // Every flow this database has seen.
+    pub fun all(): Result<List<FlowInfo>> {
+        ready()?
+        return Ok((db.query("select flow, timing, paused, version from dovy_flow_flows order by flow")?).rows.map { FlowInfo(textIn(it[0]), textIn(it[1]), wholeIn(it[2]) != 0, wholeIn(it[3])) })
+    }
+
+    // What `flow` watches.
+    pub fun watches(flow: String): Result<List<WatchInfo>> {
+        ready()?
+        return Ok((db.query("select name, due, error from dovy_flow_watches where flow = ? order by name", [str(flow)])?).rows.map { WatchInfo(textIn(it[0]), momentOf(wholeIn(it[1])), textIn(it[2])) })
+    }
+
+    // What people did to `flow` and its runs, or to all, the newest first
+    // (`who`).
+    pub fun actions(flow: String = "", limit: Int = 50): Result<List<ActionInfo>> {
+        ready()?
+        let found = if flow == "" {
+            db.query("select at, who, what, flow, run, detail from dovy_flow_actions order by at desc limit ?", [num(limit)])?
+        } else {
+            db.query("select at, who, what, flow, run, detail from dovy_flow_actions where flow = ? order by at desc limit ?", [str(flow), num(limit)])?
+        }
+        return Ok(found.rows.map {
+            ActionInfo(momentOf(wholeIn(it[0])), textIn(it[1]), textIn(it[2]), textIn(it[3]), textIn(it[4]), textIn(it[5]))
+        })
+    }
+
+    // The steps that wait for a person, the oldest first.
+    pub fun asking(limit: Int = 100): Result<List<AskInfo>> {
+        ready()?
+        var out: List<AskInfo> = []
+        for r in (db.query("select run, flow, step, result, started from dovy_flow_steps where state = 'asking' order by started limit ?", [num(limit)])?).rows {
+            let head = (db.query("select shape from dovy_flow_runs where id = ?", [r[0]])?).rows
+            if head.isEmpty {
+                continue
+            }
+            let role = nodesOf(textIn(head[0][0]))?
+                .find({ it.name == textIn(r[2]) })?.role ?? ""
+            out.add(AskInfo(textIn(r[0]), textIn(r[1]), textIn(r[2]), json.decode<String>(textIn(r[3])).ok() ?? "", role, maybe(r[4])))
+        }
+        return Ok(out)
+    }
+
+    // How many runs of each flow are not over.
+    pub fun going(): Result<Map<String, Int>> {
+        ready()?
+        var out: Map<String, Int> = Map()
+        for r in (db.query("select flow, count(*) from dovy_flow_runs where state in ('waiting', 'running') group by flow", [])?).rows {
+            out[textIn(r[0])] = wholeIn(r[1])
+        }
+        return Ok(out)
+    }
+
+    // The newest runs, of `flow` or of all.
+    pub fun runs(flow: String = "", limit: Int = 50, skip: Int = 0): Result<List<RunInfo>> {
+        ready()?
+        let found = if flow == "" {
+            db.query("select $HEAD from dovy_flow_runs order by at desc, id desc limit ? offset ?", [num(limit), num(skip)])?
+        } else {
+            db.query("select $HEAD from dovy_flow_runs where flow = ? order by at desc, id desc limit ? offset ?", [str(flow), num(limit), num(skip)])?
+        }
+        return Ok(found.rows.map { infoOf(it) })
+    }
+
+    // How many runs of a flow the history has.
+    pub fun runCount(flow: String): Result<Int> {
+        ready()?
+        return Ok(wholeIn((db.query("select count(*) from dovy_flow_runs where flow = ?", [str(flow)])?).rows[0][0]))
+    }
+
+    pub fun info(run: String): Result<RunInfo?> {
+        ready()?
+        let found = (db.query("select $HEAD from dovy_flow_runs where id = ?", [str(run)])?).rows
+        return Ok(if found.isEmpty { null } else { infoOf(found[0]) })
+    }
+
+    // The steps of a run in the order of its graph, each followed by its
+    // items.
+    pub fun steps(run: String): Result<List<StepInfo>> {
+        ready()?
+        let head = (db.query("select shape from dovy_flow_runs where id = ?", [str(run)])?).rows
+        if head.isEmpty {
+            return Err(NoSuchRun(run))
+        }
+        let rows = (db.query("select step, item, state, attempt, result, error, started, ended from dovy_flow_steps where run = ? order by item", [str(run)])?).rows
+        var out: List<StepInfo> = []
+        for n in nodesOf(textIn(head[0][0]))? {
+            for r in rows {
+                if textIn(r[0]) == n.name {
+                    let result = match r[4] {
+                        SqlValue.Null -> null
+                        else          -> textIn(r[4])
+                    }
+                    out.add(StepInfo(n.name, wholeIn(r[1]), stateOf(textIn(r[2])), wholeIn(r[3]), result, textIn(r[5]), maybe(r[6]), maybe(r[7]), n.after, n.role))
+                }
+            }
+        }
+        return Ok(out)
+    }
+
+    // Every attempt of a run's steps, oldest first.
+    pub fun tries(run: String): Result<List<TryInfo>> {
+        ready()?
+        return Ok((db.query("select step, item, attempt, state, worker, started, ended, error from dovy_flow_tries where run = ? order by started, fence", [str(run)])?).rows.map {
+            TryInfo(textIn(it[0]), wholeIn(it[1]), wholeIn(it[2]), stateOf(textIn(it[3])), textIn(it[4]), momentOf(wholeIn(it[5])), momentOf(wholeIn(it[6])), textIn(it[7]))
+        })
+    }
+
+    // The lines the steps of a run logged, oldest first.
+    pub fun lines(run: String): Result<List<LineInfo>> {
+        ready()?
+        return Ok((db.query("select step, item, attempt, at, line from dovy_flow_lines where run = ? order by at, n", [str(run)])?).rows.map {
+            LineInfo(textIn(it[0]), wholeIn(it[1]), wholeIn(it[2]), momentOf(wholeIn(it[3])), textIn(it[4]))
+        })
+    }
+}
+
+// How long a run that was only tried is kept, in milliseconds.
+const TRIED: Int = 604800000
+
+const HEAD: String = "id, flow, at, since, cause, state, backfill, started, ended, version"
+
+fun infoOf(r: List<SqlValue>): RunInfo =
+    RunInfo(textIn(r[0]), textIn(r[1]), momentOf(wholeIn(r[2])), momentOf(wholeIn(r[3])), causeOf(textIn(r[4])), stateOf(textIn(r[5])), textIn(r[6]), maybe(r[7]), maybe(r[8]), wholeIn(r[9]))
+
+internal fun momentOf(millis: Int): Instant = Instant(millis * 1000000)
+
+fun maybe(v: SqlValue): Instant? = if wholeIn(v) == 0 { null } else { momentOf(wholeIn(v)) }
+
+fun causeOf(text: String): Cause = match text {
+    "Asked"    -> Cause.Asked
+    "Backfill" -> Cause.Backfill
+    "Event"    -> Cause.Event
+    "Trial"    -> Cause.Trial
+    else       -> Cause.Schedule
+}
+
+fun runId(flow: String, at: Int): String = "$flow@${momentOf(at).iso()}"
+
+// The id of a run that is not of the schedule.
+fun idFor(flow: String, key: String, at: Int): String = if key != "" { "$flow#$key" } else { "${runId(flow, at)}-${Uuid.v4().show().take(8)}" }
+
+// One look, on its own fiber.
+fun lookNow(flow: String, w: Watch, fence: Int, position: String): Note {
+    let ask = w.look
+    return match catchFailure({ ask(position) }) {
+        Ok(Ok(found)) -> if found.events.any({ it.key.byteCount > 80 }) {
+            Note.Saw(flow, w.name, fence, [], "", "an event's key has at most 80 bytes")
+        } else {
+            Note.Saw(flow, w.name, fence, found.events.map { Event(clean(it.input), clean(it.key), it.at) }, clean(found.position), "")
+        }
+        Ok(Err(e))    -> Note.Saw(flow, w.name, fence, [], "", clean(e.message))
+        Err(f)        -> Note.Saw(flow, w.name, fence, [], "", clean(f.message))
+    }
+}
+
+fun keyOf(run: String, step: String, item: Int): String = "$run/$step/$item"
+
+// The last tick at or before `t`; null when there is none in the four
+// years before it.
+internal fun lastTick(f: Flow, t: Int): Int? {
+    if f.every.nanos > 0 {
+        let step = f.every.nanos / 1000000
+        return t / step * step
+    }
+    var back = 60000
+    while back < 130000000000 {
+        var at = f.tickAfter(t - back) ?? return null
+        if at <= t {
+            while true {
+                let next = f.tickAfter(at) ?? return at
+                if next > t {
+                    return at
+                }
+                at = next
+            }
+        }
+        back *= 4
+    }
+    return null
+}
+
+// Whether the database will answer the same however often it is asked: the
+// data is not one it can keep (SQLSTATE classes 22 and 54).
+fun refused(e: any Error): Bool = e.message.contains("[22") or e.message.contains("[54") or e.kindName == "Constraint"
+
+fun failed(e: any Error): Ending = if e is Later { Ending.Later(max(e.after.millis, 1), clean(e.reason)) } else { Ending.Failed(clean(e.message), e is Abandon) }
+
+// One attempt, on its own fiber.
+fun perform(b: Body, run: StepRun, item: String, lost: Channel<Unit>) {
+    let ending = race({ attempted(b, run, item) }, {
+        _ = lost.receive()
+        failed(LeaseLost("${run.run}/${run.step}"))
+    })
+    run.notes.send(Note.Over(run.run, run.step, run.item, run.fence, ending))
+}
+
+// A failure of the body is an error of its step. The limit is inside: it
+// stops the body with a failure of its own.
+fun attempted(b: Body, run: StepRun, item: String): Ending = match catchFailure({
+    if b.limit.nanos <= 0 { called(b, run, item) } else { timeout(b.limit) { called(b, run, item) } ?? Err(TookTooLong(b.limit)) }
+}) {
+    Ok(Ok(ending)) -> ending
+    Ok(Err(e))     -> failed(e)
+    Err(f)         -> failed(f)
+}
+
+fun called(b: Body, run: StepRun, item: String): Result<Ending> {
+    let asks = b.onlyIf
+    if not asks(run)? {
+        return Ok(Ending.Skipped)
+    }
+    let does = b.run
+    return Ok(Ending.Done(does(run, item)?))
+}
+
+const MADE: String = "flow, version, source, plan, who, at, note"
+
+fun madeOf(r: List<SqlValue>, live: Int): MadeVersion =
+    MadeVersion(textIn(r[0]), wholeIn(r[1]), textIn(r[2]), textIn(r[3]), textIn(r[4]), momentOf(wholeIn(r[5])), textIn(r[6]), wholeIn(r[1]) == live)
+
+// What `f` shares that `limits` does not have, or empty.
+fun unlimited(f: Flow, limits: Map<String, Int>): String {
+    for b in f.bodies {
+        if b.node.uses != "" and (limits[b.node.uses] ?? 0) <= 0 {
+            return "step ${b.node.name} of flow ${f.name} uses `${b.node.uses}`: say how many may at once, in `limits`"
+        }
+    }
+    return ""
+}

@@ -48,7 +48,7 @@ bucket.put(tx, "session:42", bytes, ttl = 30min)?
 
 ## Waits woken by a commit
 
-A worker with nothing to do does not ask again and again. It waits, and the commit that adds a job ends the wait, once the job is on disk. So does the time of a delayed job, and the end of the lease of a worker that died. `jobs.Workers` does this by itself; from Dovy, any `Store` has it:
+A worker with nothing to do does not ask again and again. It waits, and the commit that adds a job ends the wait, once the job is on disk. So does the time of a delayed job, and the end of the lease of a worker that died. `dovyflow.Workers` does this by itself; from Dovy, any `Store` has it:
 
 ```dovy
 let due = db.awaitJob("mail", 5s)?       // false when the time passed first
@@ -133,11 +133,11 @@ The ranges move while they are in use. From then on repairs, rebalancing and dra
 | All nodes of `side` are down | Every other table | Queues, counters and the tables kept there: an error, after the time a call may take. A transaction that adds a job |
 | All other nodes are down | Queues and counters, from Dovy and from SQL | Every table, also those on `side`: a statement reads the list of tables, which is with the others |
 
-A transaction that adds a job and writes a row needs both groups: that is the price of having both or neither. If the row must be saved even when the queue cannot be reached, or the two must not share even their software, keep the queue in [Dovy-Cache](../../cache/docs/jobs.md).
+A transaction that adds a job and writes a row needs both groups: that is the price of having both or neither. If the row must be saved even when the queue cannot be reached, or the two must not share even their software, keep the queue in [Dovy-Cache](../../packages/flow/docs/on-dovy-cache.md).
 
 ## When to use Dovy-Cache instead
 
-A database and a cache in one process fail together. When a cache or a queue must keep working while the database is down, or must not take its memory and disk, run [Dovy-Cache](../../cache/docs/README.md) beside it: the `jobs` package has the same API on both.
+A database and a cache in one process fail together. When a cache or a queue must keep working while the database is down, or must not take its memory and disk, run [Dovy-Cache](../../cache/docs/README.md) beside it: the `dovyflow` package has the same API on both.
 
 ## Measured
 

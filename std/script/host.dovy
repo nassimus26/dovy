@@ -25,6 +25,12 @@ pub value HostFunction(
     internal call: shared (HostCall) -> Result<ScriptValue, String>,
 )
 
+// `files` of `Folder.files`, the function of a handle.
+internal fun shortName(name: String): String {
+    let dot = name.indexOf(".") ?? return name
+    return name.__slice(dot.byte + 1, name.byteCount)
+}
+
 // What the host lets scripts call, by the name they import it with.
 pub value ScriptApi(
     pub name: String,
@@ -101,6 +107,33 @@ pub value ScriptApi(
     // `@ScriptApi` generates give their results with (31.3).
     pub fun encode<T>(x: T, type: String): ScriptValue = encodeFor(self, x, type)
 
+    // Declares `name`, an object of the host that scripts hold without
+    // seeing into it: its functions are those `method` adds. The host gives
+    // one with `call.run.hold(name, object)`.
+    pub fun handle(name: String): ScriptApi {
+        var ts = types
+        ts[name] = TypeDecl(name, false, ["$HANDLE_FIELD: Int"], [], handle = true)
+        return self.copy(types = ts)
+    }
+
+    // Adds a function to the handles of the type `type`, called as
+    // `folder.files()`. `call.args[0]` is the handle, whose object
+    // `call.run.held` gives, and the arguments follow it.
+    pub fun method(
+        type: String,
+        name: String,
+        params: List<String>,
+        result: String = "Unit",
+        call: shared (HostCall) -> Result<ScriptValue, String>,
+    ): ScriptApi {
+        if types[type]?.handle != true {
+            fail("`$type` is not a handle of `${self.name}`: declare it with `handle(\"$type\")` first")
+        }
+        var all = ["$HANDLE_FIELD: $type"]
+        all.addAll(params)
+        return function("$type.$name", all, result, call)
+    }
+
     // The declarations file of this API for script writers and editors
     // (31.7), Dovy that `dovy check` reads through a folder's
     // `script.toml`: its records and enums, and the API as a trait of the
@@ -110,6 +143,9 @@ pub value ScriptApi(
         sb.append("// The `$name` API, version $version, for scripts (chapter 31.7).\n")
         sb.append("// script: $name $version\n\n")
         for (_, t) in types {
+            if t.handle {
+                continue
+            }
             if t.isEnum {
                 sb.append("pub enum ${t.name} { ${t.cases.map { it.show() }.join(", ")} }\n")
             } else {
@@ -121,11 +157,38 @@ pub value ScriptApi(
         }
         sb.append("pub trait $name {\n")
         for (_, f) in functions {
-            let r = if f.result == "Unit" or f.result == "" { "" } else { ": ${f.result}" }
-            sb.append("    fun ${f.name}(${f.params.join(", ")})$r\n")
+            if not f.name.contains(".") {
+                sb.append(functionLines(f, f.name, f.params))
+            }
         }
         sb.append("}\n")
+        // What scripts hold of the host: a trait that the functions name.
+        for (_, t) in types {
+            if t.handle {
+                sb.append("\npub trait ${t.name} {\n")
+                for (_, f) in methodsOf(t.name) {
+                    sb.append(functionLines(f, shortName(f.name), f.params.drop(1)))
+                }
+                sb.append("}\n")
+            }
+        }
         return sb.build()
+    }
+
+    // The functions of the handles of the type `type`.
+    internal fun methodsOf(type: String): Map<String, HostFunction> {
+        var out: Map<String, HostFunction> = [:]
+        for (k, f) in functions {
+            if k.startsWith("$type.") {
+                out[k] = f
+            }
+        }
+        return out
+    }
+
+    fun functionLines(f: HostFunction, name: String, params: List<String>): String {
+        let r = if f.result == "Unit" or f.result == "" { "" } else { ": ${f.result}" }
+        return "    fun $name(${params.join(", ")})$r\n"
     }
 
     // Writes `declarations()` to `<name>-v<version>.dovyi` in `dir`, with a
@@ -425,7 +488,7 @@ pub value ScriptHost(
         if engine is Full {
             let s = fullCompile(self, cfg, name, source, hash)?
             if cache {
-                store.put(key, s)
+                _ = store.put(key, s)
             }
             return Ok(s)
         }
@@ -449,7 +512,7 @@ pub value ScriptHost(
             if true {
                 let s = fullCompile(self, cfg, name, source, hash)?
                 if cache {
-                    store.put(key, s)
+                    _ = store.put(key, s)
                 }
                 return Ok(s)
             }
@@ -470,7 +533,7 @@ pub value ScriptHost(
             match fullCompile(self, cfg, name, source, hash) {
                 Ok(s)  -> {
                     if cache {
-                        store.put(key, s)
+                        _ = store.put(key, s)
                     }
                     return Ok(s)
                 }
@@ -479,7 +542,7 @@ pub value ScriptHost(
         }
         let script = compact?
         if cache and script.files.isEmpty {
-            store.put(key, script)
+            _ = store.put(key, script)
         }
         return Ok(script)
     }
@@ -613,7 +676,17 @@ pub shared class ScriptStore(capacity: Int = 1024) {
         return s
     }
 
-    pub fun put(hash: String, s: Script) {
+    // Keeps `s`, and gives back what it takes the place of. A script holds
+    // the functions of its host, and through them what those hold, such as
+    // a database: letting go of the last one may wait, so it is the caller
+    // who does, without the lock. Nothing is let go of here.
+    @ParksLocked
+    pub fun put(hash: String, s: Script): List<Script> {
+        var out: List<Script> = []
+        let same = kept.remove(hash)
+        if same != null {
+            out.add(same)
+        }
         if kept.count >= capacity {
             var first: String? = null
             for (k, _) in kept {
@@ -621,11 +694,13 @@ pub shared class ScriptStore(capacity: Int = 1024) {
                 break
             }
             let f = first
-            if f != null {
-                _ = kept.remove(f)
+            let oldest = if f == null { null } else { kept.remove(f) }
+            if oldest != null {
+                out.add(oldest)
             }
         }
         kept[hash] = s
+        return out
     }
 
     pub fun stats(): ScriptStats = ScriptStats(kept.count, hits, misses)

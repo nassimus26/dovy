@@ -91,7 +91,6 @@
 </ul>
 <p class="side-group">Guides</p>
 <ul>
-<li><a href="jobs.html">Background jobs</a></li>
 <li><a href="queues-expiry-counters.html">Queues, expiry and counters</a></li>
 <li><a href="reactive.html">Reactive API</a></li>
 <li><a href="history.html">History</a></li>
@@ -117,6 +116,7 @@
 <li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
 <li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
 <li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-flow/index.html">Dovy-Flow documentation</a></li>
 <li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
 </ul>
 </details>
@@ -195,7 +195,7 @@ g = g.declareEdge(catalog, t, EdgeType("KNOWS", from = "Person", to = "Person", 
 <p>A missing property fails with <code>23502</code>, a node of the wrong label at an edge's end with <code>23514</code>, and a second edge of a unique type between two nodes with <code>23505</code>. Labels and edge types that are not declared stay free. A <code>Graph</code> checks the types it knew when it was opened: open it again after they change.</p>
 <h2 id="time-series">Time series</h2>
 <p><code>append</code> or <code>appendAll</code> points <code>(ts, value)</code> to a named series. Points are kept in a head, then sealed into compressed chunks of 1,024 points. <code>range(t, series, from, to)</code> returns <code>[from, to)</code>. <code>aggregate(..., bucket, Aggregate.Avg)</code> (also <code>Min Max Sum Count First Last</code>), <code>downsample</code> into another series, and <code>dropBefore(t, ts)</code> for retention.</p>
-<p>A store can keep this policy itself: <code>createTimeSeries(catalog, t, "metrics", retention = 90d, rollups = [Rollup(1h, Aggregate.Avg, keep = 365d)])</code>. <code>maintain(t, now)</code> then makes each rollup, a series of its own such as <code>cpu@1h.avg</code>, from the buckets that are over, and drops the points past their time. Nothing calls it for you: run it from a <a href="jobs.html">scheduled job</a>. A point that comes late is counted while its whole bucket is still kept.</p>
+<p>A store can keep this policy itself: <code>createTimeSeries(catalog, t, "metrics", retention = 90d, rollups = [Rollup(1h, Aggregate.Avg, keep = 365d)])</code>. <code>maintain(t, now)</code> then makes each rollup, a series of its own such as <code>cpu@1h.avg</code>, from the buckets that are over, and drops the points past their time. Nothing calls it for you: run it from a <a href="../dovy-flow/jobs.html">scheduled job</a>. A point that comes late is counted while its whole bucket is still kept.</p>
 <h2 id="changing-a-schema">Changing a schema</h2>
 <p>The <code>dovydb_migrate</code> package versions every model with the SQL tables, in one history: step files, rollback, checks at startup, and migrations written from your annotated types. See <a href="../docs/12-data-and-repositories.html#dovy-dbs-documents-and-other-models">Dovy-DB's documents and other models</a>.</p>
 <h2 id="mixing-models-in-sql">Mixing models in SQL</h2>

@@ -1,0 +1,17 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# Dovy-Flow's web pages: the flows of a program, their runs, and the
+# buttons to start, stop and restart them (packages/flow/docs/web.md).
+[package]
+name = "dovyflow_web"
+version = "0.1.0"
+description = "Web pages for Dovy-Flow: watch flows and their runs, start, cancel, restart and backfill them"
+keywords = ["flow", "workflow", "jobs", "dashboard"]
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+dovyflow = { path = "../flow" }
+
+[dev-dependencies]
+sqlite = { path = "../../db-drivers/sqlite" }

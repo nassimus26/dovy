@@ -1,0 +1,33 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A shop: each `POST /orders` starts a run. It runs the flows itself with
+// `FLOWS=here`; without it, the flow service does, on other machines.
+
+import dovyflow.{FlowControl, Flows}
+import http.{Request, Response, Router, Server}
+import os
+import shop_flows.{Order, database, flows, ordered}
+
+fun order(r: Request): Response {
+    let order = r.json<Order>().ok() ?? return Response.text("not an order", 400)
+    let db = database().ok() ?? return Response.text("no database", 503)
+    // The key makes a request that is sent again start nothing more.
+    return match Flows(db, flows()).start(ordered(), order, key = "${order.id}") {
+        Ok(run) -> Response.text(run, 201)
+        Err(_)  -> Response.text("try again", 503)
+    }
+}
+
+fun main(): Result<Unit> {
+    if os.env("FLOWS") == "here" {
+        let control = FlowControl()
+        async {
+            os.awaitShutdown()
+            control.stop()
+        }
+        async { Flows(database().orFail("the database"), flows(), control = control).run(grace = 8s) }
+    }
+    Server(port = 8000).serveUntilShutdown(Router().post("/orders", order))?
+    return Ok(Unit)
+}

@@ -1,0 +1,396 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What the editor's pages let each person do, whatever their browser sends.
+
+import dovyflow.{Flows, State}
+import fs
+import http.{Headers, Request, Response, Router}
+import json
+import os
+import script.{Limits}
+import security.{Principal, Rule, Security, everyRoute, routerAs}
+import sqlite
+import uuid.{Uuid}
+
+fun kit(): Studio = studioOf(
+    services = [
+        Service("shop", "https://shop.example.com/api", ["Authorization": "Bearer hidden"]),
+    ],
+    tasks = [task("greet", [Field("who")]) { _, form -> Ok("hello ${form["who"] ?? ""}") }],
+    runners = [Runner("sh", ["sh", "-c"])],
+    limits = Limits(time = 600ms),
+)
+
+// The pages on a database of their own, as each person sees them.
+value House(path: String, twoPeople: Bool = false, secret: String = "") {
+    fun flows(): Flows =
+        Flows(sqlite.open(path).ok() ?? fail("no database"), [], poll = 1ms, maker = kit().maker())
+
+    fun seenBy(id: String, roles: List<String> = []): Router {
+        let me = self
+        let hidden = secret
+        let pages = studioPages(
+            kit(),
+            Rule.signedIn(),
+            Rule.signedIn(),
+            twoPeople = twoPeople,
+            at = "/ops",
+            reads = { who, flow -> flow != hidden or who?.id == "ana" },
+        ) { me.flows() }
+        return routerAs(
+            Security([]),
+            pages,
+            if id == "" { null } else { Principal(id, roles = roles.toSet()) },
+        )
+    }
+}
+
+fun housed(
+    run: (House) -> Result<Unit>,
+    twoPeople: Bool = false,
+    secret: String = "",
+): Result<Unit> {
+    let path = "${os.tempDir()}/flow-studio-${Uuid.v4().show()}.db"
+    let done = run(House(path, twoPeople, secret))
+    fs.removeAll(path)?
+    return done
+}
+
+fun opens(app: Router, path: String): Response {
+    let at = path.split("?")
+    return app.handle(Request("GET", at[0], query = if at.count > 1 { at[1] } else { "" }))
+}
+
+fun sends(app: Router, what: String, body: String, site: String = "same-origin"): Response =
+    app.handle(
+        Request(
+            "POST",
+            "/ops/make/${what.split("?")[0]}",
+            query = what.split("?").drop(1).join(""),
+            headers = Headers().with("Sec-Fetch-Site", site).with(
+                "Content-Type",
+                "application/json",
+            ),
+            body = body.bytes(),
+        ),
+    )
+
+fun words(r: Response): String = r.body.decodeUtf8() ?? ""
+
+fun design(kind: String, field: String, text: String): Design =
+    Design(steps = [Block("one", kind, fields = [field: text])])
+
+fun packed(name: String, d: Design, base: Int = 0): String = json.encode(Drawn(name, d, base))
+
+const AUTHOR: List<String> = ["flow-author"]
+
+test "a flow is drawn, tried and published from the pages" {
+    housed({ house ->
+        let app = house.seenBy("ana", AUTHOR)
+        let page = words(opens(app, "/ops/make"))
+        assert page.contains("id=\"palette\"")
+        // Neither an address nor a secret, nor what this person may not use.
+        for no in [
+            "shop.example.com",
+            "hidden\"",
+            "Bearer",
+            "\"command\":true",
+            "\"write\":true",
+            "data-mode",
+        ] {
+            assert not page.split("id=\"studio\"")[1].split("</script>")[0].contains(no) and (
+                no != "data-mode" or not page.contains("data-mode=\"script\"")
+            ), no
+        }
+        let bad = design("task:greet", "who", "{{ nobody }}")
+        assert words(sends(app, "check", packed("hi", bad))).contains("nobody")
+        // Kept with its mistake, and run by nothing.
+        assert words(sends(app, "save", packed("hi", bad))).contains("\"version\":1")
+        assert sends(app, "try", "{\"name\":\"hi\",\"version\":1}").status == 400
+        assert sends(app, "publish", "{\"name\":\"hi\",\"version\":1}").status == 400
+        let good = design("task:greet", "who", "{{ input.name }}")
+        // Made from what someone else has changed since.
+        assert words(sends(app, "save", packed("hi", good))).contains("meanwhile")
+        assert sends(app, "save", packed("hi", good, 1)).status == 200
+        let tried = json.decode<Tried>(
+            words(
+                sends(
+                    app,
+                    "try",
+                    "{\"name\":\"hi\",\"version\":2,\"input\":\"{\\\"name\\\":\\\"Ada\\\"}\"}",
+                ),
+            ),
+        )?
+        assert house.flows().finish(tried.id, 5s)? == State.Succeeded
+        assert words(sends(app, "state", json.encode(Of(tried.id)))).contains("hello Ada")
+        assert not words(opens(app, "/ops")).contains("href=\"/ops/flow?name=hi\"")
+        assert sends(app, "publish", "{\"name\":\"hi\",\"version\":2}").status == 200
+        assert words(opens(app, "/ops")).contains("href=\"/ops/flow?name=hi\"")
+        assert words(opens(app, "/ops/flow?name=hi")).contains("/ops/make?name=hi")
+        assert words(opens(app, "/ops/made")).contains("version 2 is live")
+        assert words(opens(app, "/ops/make?name=hi&version=1")).contains("nobody")
+        assert sends(app, "off", "{\"name\":\"hi\"}").status == 200
+        assert not words(opens(app, "/ops")).contains("href=\"/ops/flow?name=hi\"")
+        Ok(Unit)
+    })?
+}
+
+test "a script and a program of the server each need their own right" {
+    housed({ house ->
+        let author = house.seenBy("ana", AUTHOR)
+        let scripter = house.seenBy("bob", ["flow-author", "flow-scripter"])
+        let commander = house.seenBy("cleo", ["flow-author", "flow-commander"])
+        let boxed = design("script", "script", "return 1")
+        let whole = Design(
+            "script",
+            script = "import flow\nflow.step(\"a\", \"work\")\nfun work(): Any {\n    return 1\n}",
+        )
+        let shell = design("run:sh", "text", "echo 1")
+        var n = 0
+        for (d, may, others) in [
+            (boxed, scripter, [author, commander]),
+            (whole, scripter, [author, commander]),
+            (shell, commander, [author, scripter]),
+        ] {
+            n += 1
+            let call = "{\"name\":\"f$n\",\"version\":1}"
+            for no in others {
+                assert sends(no, "check", packed("f$n", d)).status == 403
+                assert sends(no, "save", packed("f$n", d)).status == 403
+            }
+            assert sends(may, "save", packed("f$n", d)).status == 200, words(
+                sends(may, "save", packed("f$n", d)),
+            )
+            for no in others {
+                assert sends(no, "try", call).status == 403
+                assert sends(no, "publish", call).status == 403
+            }
+            assert sends(may, "try", call).status == 200
+            assert sends(may, "publish", call).status == 200
+        }
+        assert sends(
+            author,
+            "complete",
+            "{\"source\":\"import flow\\nflow.\",\"offset\":17}",
+        ).status == 403
+        assert words(
+            sends(scripter, "complete", "{\"source\":\"import flow\\nflow.\",\"offset\":17}"),
+        ).contains("\"step\"")
+        Ok(Unit)
+    })?
+}
+
+test "who may not make flows reaches none of it" {
+    housed({ house ->
+        let ana = house.seenBy("ana", AUTHOR)
+        assert sends(ana, "save", packed("hi", design("task:greet", "who", "x"))).status == 200
+        for (who, status) in [(house.seenBy("eve"), 403), (house.seenBy(""), 401)] {
+            for path in ["/ops/make", "/ops/made", "/ops/make?name=hi", "/ops/make/export?name=hi"] {
+                assert opens(who, path).status == status, path
+            }
+            for what in ["check", "save", "try", "state", "complete", "publish", "off", "import"] {
+                assert sends(who, what, "{\"name\":\"hi\",\"version\":1}").status == status, what
+            }
+        }
+        assert not words(opens(house.seenBy("eve"), "/ops")).contains("New flow")
+        // From the page of another site, with this person's session.
+        for what in ["save", "try", "publish", "off", "import"] {
+            assert sends(
+                ana,
+                what,
+                "{\"name\":\"hi\",\"version\":1}",
+                site = "cross-site",
+            ).status == 403, what
+        }
+        // Stops at a route that lets in someone its rule refuses.
+        assert everyRoute(
+            Security([]),
+            studioPages(kit(), Rule.signedIn(), Rule.signedIn()) { house.flows() },
+            open = [],
+        ).count == 21
+        Ok(Unit)
+    })?
+}
+
+test "a flow someone may not read does not exist for them" {
+    housed({ house ->
+        let ana = house.seenBy("ana", AUTHOR)
+        let bob = house.seenBy("bob", AUTHOR)
+        assert sends(
+            ana,
+            "save",
+            packed("pay", design("task:greet", "who", "salaries")),
+        ).status == 200
+        assert sends(ana, "publish", "{\"name\":\"pay\",\"version\":1}").status == 200
+        let run = json.decode<Tried>(words(sends(ana, "try", "{\"name\":\"pay\",\"version\":1}")))?
+        assert opens(bob, "/ops/make?name=pay").status == 404
+        assert not words(opens(bob, "/ops/made")).contains("name=pay")
+        assert not words(opens(bob, "/ops/make")).contains("\"pay\"")
+        assert sends(bob, "state", json.encode(Of(run.id))).status == 400
+        for what in ["try", "publish", "off"] {
+            assert sends(bob, what, "{\"name\":\"pay\",\"version\":1}").status == 403
+        }
+        assert sends(bob, "save", packed("pay", design("task:greet", "who", "x"), 1)).status == 403
+        assert opens(bob, "/ops/make/export?name=pay").status == 403
+        let file = words(opens(ana, "/ops/make/export?name=pay"))
+        assert sends(bob, "import", file).status == 403
+        Ok(Unit)
+    }, secret = "pay")?
+}
+
+test "with two people, nobody publishes what they saved" {
+    housed({ house ->
+        let ana = house.seenBy("ana", AUTHOR)
+        assert sends(ana, "save", packed("hi", design("task:greet", "who", "x"))).status == 200
+        assert sends(ana, "publish", "{\"name\":\"hi\",\"version\":1}").status == 403
+        assert sends(
+            house.seenBy("bob", AUTHOR),
+            "publish",
+            "{\"name\":\"hi\",\"version\":1}",
+        ).status == 200
+        Ok(Unit)
+    }, twoPeople = true)?
+}
+
+test "what a browser should not send is refused, and written out as text" {
+    housed({ house ->
+        let app = house.seenBy("ana", AUTHOR)
+        for body in ["", "{", "[]", "null", "{\"name\":\"a\",\"design\":3}", "{\"name\":\"a\"}"] {
+            assert sends(app, "save", body).status == 400, body
+        }
+        assert sends(
+            app,
+            "save",
+            packed("a", design("task:greet", "who", "x".repeat(1100000))),
+        ).status == 400
+        for name in ["", "a b", "../a", "<b>", "a".repeat(101)] {
+            assert sends(
+                app,
+                "save",
+                packed(name, design("task:greet", "who", "x")),
+            ).status == 400, name
+        }
+        assert sends(
+            app,
+            "save",
+            packed("hi", design("task:greet", "who", "</script><script>alert(1)</script><!--")),
+        ).status == 200
+        let page = words(opens(app, "/ops/make?name=hi"))
+        assert not page.contains("<script>alert") and not page.contains("<!--")
+        assert page.contains("\\u003cscript>alert(1)")
+        assert opens(app, "/ops/make?name=nothing").status == 404
+        assert opens(app, "/ops/make?name=hi&version=9").status == 404
+        assert not words(opens(app, "/ops/make?name=%3Cscript%3Ealert")).contains("<script>alert")
+        Ok(Unit)
+    })?
+}
+
+test "a flow goes in a file to another program, and waits there" {
+    housed({ house ->
+        let ana = house.seenBy("ana", ["flow-author", "flow-scripter", "flow-commander"])
+        let made = Design(
+            timing = Timing(mode = "every", minutes = 5),
+            steps = [
+                Block("one", "task:greet", fields = ["who": "Ada"], x = 40),
+                Block("two", "script", after = ["one"], fields = ["script": "return one"], attempts = 7),
+                Block("three", "run:sh", after = ["two"], fields = ["text": "echo 1"]),
+            ],
+        )
+        assert sends(ana, "save", packed("hi", made)).status == 200
+        assert sends(ana, "publish", "{\"name\":\"hi\",\"version\":1}").status == 200
+        let file = words(opens(ana, "/ops/make/export?name=hi"))
+        assert json.encode((unpackedFlow(file)?).1) == json.encode(made)
+        // Neither who made it nor what the program keeps to itself.
+        for no in ["ana", "example.com", "Bearer"] {
+            assert not file.contains(no), no
+        }
+        housed({ other ->
+            let bob = other.seenBy("bob", ["flow-author", "flow-scripter", "flow-commander"])
+            assert json.decode<Brought>(words(sends(bob, "import", file)))? == Brought("hi", 1)
+            assert (other.flows().made()?)[0].live == 0
+            assert (other.flows().runs("hi")?).isEmpty
+            assert ((other.flows().version("hi")?) ?? fail("none")).source == json.encode(made)
+            // Again: it is asked first, then a version that is not live either.
+            assert sends(bob, "publish", "{\"name\":\"hi\",\"version\":1}").status == 200
+            assert json.decode<Taken>(words(sends(bob, "import", file)))? == Taken("hi", 1)
+            assert json.decode<Taken>(words(sends(bob, "import?onto=4", file)))? == Taken("hi", 1)
+            assert words(sends(bob, "import?onto=1", file)).contains("\"version\"")
+            assert json.decode<Brought>(words(sends(bob, "import?name=hi_2", file)))? == Brought("hi_2", 1)
+            assert (other.flows().made()?).map({ it.live }) == [1, 0]
+            Ok(Unit)
+        })?
+        // Who may not write scripts or programs brings none in either.
+        let eve = house.seenBy("eve", AUTHOR)
+        assert sends(eve, "import?name=x", file).status == 403
+        assert sends(eve, "import?name=x", packedFlow("x", Design("script", script = "import flow"))?).status == 403
+        assert sends(eve, "import?name=x", packedFlow("x", design("run:sh", "text", "id"))?).status == 403
+        Ok(Unit)
+    })?
+}
+
+test "with two people, who imports a flow does not publish it" {
+    housed({ house ->
+        let ana = house.seenBy("ana", AUTHOR)
+        assert sends(ana, "import", packedFlow("hi", design("task:greet", "who", "x"))?).status == 200
+        assert sends(ana, "publish", "{\"name\":\"hi\",\"version\":1}").status == 403
+        Ok(Unit)
+    }, twoPeople = true)?
+}
+
+test "a file that is no flow is refused" {
+    housed({ house ->
+        let ana = house.seenBy("ana", AUTHOR)
+        let file = packedFlow("hi", design("task:greet", "who", "x"))?
+        for bad in ["", "{", "[]", "null", "{\"format\":\"other\"}", file.replace("dovy-flow", "x"), file.replace("\"version\": 1", "\"version\": 2"), file.replace("\"hi\"", "\"../a\""), file.take(200)] {
+            assert sends(ana, "import", bad).status == 400, bad
+        }
+        assert sends(ana, "import", packedFlow("hi", design("task:greet", "who", "x".repeat(1100000)))?).status == 400
+        assert (house.flows().made()?).isEmpty
+        Ok(Unit)
+    })?
+}
+
+test "what a flow needs and this program has not is named" {
+    let boxes = Design(
+        timing = Timing(mode = "after", follows = "sales"),
+        steps = [
+            Block("a", "service", fields = ["service": "stock"]),
+            Block("b", "service", fields = ["service": "shop"]),
+            Block("c", "query", fields = ["database": "reports"]),
+            Block("d", "task:send_mail"),
+            Block("e", "run:Python"),
+            Block("f", "script", fields = ["script": "// flow.get(\"no\", 1)\nreturn flow.query(\"old\", \"\", [])"]),
+        ],
+    )
+    assert lacking(kit(), boxes, []) == ["the flow `sales`", "the service `stock`", "the database `reports`", "the task `send_mail`", "the program `Python`", "the database `old`"]
+    let script = Design("script", script = "fun a(): Any = flow.task( \"greet\", 1)\nfun b(): Any = flow.send(\"stock\", 1)")
+    assert lacking(kit(), script, []) == ["the service `stock`"]
+}
+
+test "a password typed in a step does not leave in a file" {
+    for bad in [
+        "postgres://ana:s3cret@db/shop",
+        "Authorization: Bearer abcdefghijklmnop1234",
+        "/orders?api_key=81723",
+        "let password = \"hunter2\"",
+        "{\"token\": \"abc123\"}",
+        "ghp_abcdefghijklmnopqrstuvwx",
+        "AKIAABCDEFGHIJKLMNOP",
+        "a\n-----BEGIN PRIVATE KEY-----",
+    ] {
+        assert packedFlow("x", design("script", "script", bad)).ok() == null, bad
+        assert packedFlow("x", Design("script", script = bad)).ok() == null, bad
+    }
+    for good in [
+        "/orders?token={{ input.token }}&day={{ at }}",
+        "let password = flow.input().password",
+        "let key = \"amount\"",
+        "https://shop.example.com:8080/a@b",
+        "return [\"token\": login.token]",
+        "select secret from things where n = 1",
+    ] {
+        assert packedFlow("x", design("script", "script", good)).ok() != null, good
+    }
+    assert packedFlow("x", design("task:login", "user_password", "hunter2")).ok() == null
+}

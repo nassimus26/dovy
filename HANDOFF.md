@@ -54,6 +54,21 @@ These come from Nassim MOUALEK (GitHub `nassimus26`), and they hold for every se
   detailed roadmap are not pages of the site (`work_page` in
   `crates/dovy_cli/tests/tutorials.rs`).
 
+## Release 0.5.6 (30 December 2026)
+
+- Released from `main` c8be7af20, with 23 downloads. It is 0.5.5 with repairs of Dovy-DB (values of different types, savepoints, full
+  disks, restarts under load), Dovy-Stream (full disks) and the script host (`host.copy`). The 0.6.0 code needs these repairs too.
+- No language package got a new number. `postgres` and `mysql` 0.2.1 still wait for the owner's yes.
+- The steps are those of 0.5.5, below. `editors/release-intellij.sh` also publishes to the JetBrains Marketplace when the Keychain has
+  the token. For 0.5.6 only `gradlew buildPlugin` ran, and the zip was attached by hand: the plugin's page there needs the owner's look first.
+- Probes started one after the other on the same branch cancel each other, unless `ci.yml` there gives each run a group of its own.
+
+Left for later:
+
+- Scripts: `ScriptFolder.copy(host = other)` on a watched folder shares the loaded scripts with the first folder.
+- Dovy-DB: a cluster's node whose disk returns errors (not a full one) may try again and again. It should end with a message.
+- Dovy-DB: column tables written up to 0.5.5 can miss a row that holds NaN in a search for NaN or for numbers above a value.
+
 ## Release 0.5.5 (29 December 2026)
 
 - Released from `main` ec70b7761, with 23 downloads. No language package got a new number. `postgres` and `mysql` 0.2.1 wait for the
@@ -5016,12 +5031,12 @@ returns, and plain objects captured by the closures of a `Seq` handed to
 
 ### Jobs, expiry and counters lane (24 Dec), roadmap 5.6
 
-`packages/jobs` (the API), `db/jobs` (on Dovy-DB), `cache/jobs` (on
+`packages/flow` (the API), `db/flow` (on Dovy-DB), `cache/flow` (on
 Dovy-Cache or Redis, Lua scripts); in `db/core` `expiry.dovy`,
 `queue.dovy`, `counters.dovy`; SQL in `db/sql/src/queues.dovy`; groups of
 nodes (`keepOn`, `databaseLabels(id, group)`) in `db/cluster`. Guides:
-`db/docs/jobs.md`, `db/docs/queues-expiry-counters.md`,
-`cache/docs/jobs.md`. Tutorial: `tutorials/18-background-jobs.md`
+`packages/flow/docs/jobs.md`, `db/docs/queues-expiry-counters.md`,
+`packages/flow/docs/on-dovy-cache.md`. Tutorial: `tutorials/18-background-jobs.md`
 (`DOVY_TUTORIAL_ONLY=18-` runs it alone). A whole program: `db/examples/jobs`. Benchmark:
 `bench/jobs`.
 
@@ -6018,3 +6033,20 @@ project, under 90 forks, 90 watchers or 225 stars. Revisit then.
   second is refused. A parameter that can hold a `Principal` or a `Request`,
   and `@Allow`, `@Body`, `@Validated` and `@RequestHeader`, are refused too:
   `the_mcp_package_refuses_what_an_agent_must_not_give`.
+- **Dovy-Flow** (`packages/flow` = `dovyflow`, `packages/flow-web` =
+  `dovyflow_web`; the sample program is `db/examples/flows`). Jobs were there;
+  flows of steps, history, past dates, restart, shared limits and the web pages
+  are new. One fiber owns the database and the steps speak to it through a
+  channel; every change of a run first raises its `turns`, and a step is taken
+  by compare-and-set on its `fence`. `db/flow-check/flow_kill.py` kills workers
+  and the database at random and counts what was saved: run it on PostgreSQL,
+  MySQL, SQLite and Dovy-DB after any change to `flow_store` or `flow_runner`.
+  Each item of a list costs about 1.3 ms on PostgreSQL; most of it is taking
+  the step, where the planner prefers the index on `(state, due)` to the key.
+  Publish `dovyflow`, then `dovyflow_web`, then `jobs` 0.2.0. Runs
+  also start from files, rows, other flows and events (`watching.dovy`: how far
+  a look got is saved with the runs it starts), a step can wait for a person,
+  and a step can be a program (`program.dovy`). `flow_cut.py`, as root, gives
+  each worker a network of its own, cuts it off and sets its clock wrong; the
+  database's clock is the one that counts, equal between machines to a few
+  milliseconds. Not done: ready-made operators.

@@ -13,6 +13,10 @@ name     = "dovycache"
 source   = "path+cache/core"
 
 [[package]]
+name     = "dovycache_flow"
+source   = "path+cache/flow"
+
+[[package]]
 name     = "dovydb"
 source   = "path+db/core"
 
@@ -25,6 +29,10 @@ name     = "dovydb_documents"
 source   = "path+db/documents"
 
 [[package]]
+name     = "dovydb_flow"
+source   = "path+db/flow"
+
+[[package]]
 name     = "dovydb_geo"
 source   = "path+db/geo"
 
@@ -35,6 +43,10 @@ source   = "path+db/graph"
 [[package]]
 name     = "dovydb_hybrid"
 source   = "path+db/hybrid"
+
+[[package]]
+name     = "dovydb_jobs"
+source   = "path+db/jobs"
 
 [[package]]
 name     = "dovydb_keyspaces"
@@ -63,6 +75,14 @@ source   = "path+db/timeseries"
 [[package]]
 name     = "dovydb_vectors"
 source   = "path+db/vectors"
+
+[[package]]
+name     = "dovyflow"
+source   = "path+packages/flow"
+
+[[package]]
+name     = "dovyflow_web"
+source   = "path+packages/flow-web"
 
 [[package]]
 name     = "dovylua"

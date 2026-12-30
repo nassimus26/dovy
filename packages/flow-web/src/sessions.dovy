@@ -1,0 +1,89 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+import cache.{Cache, CacheStore}
+import log
+import sql
+import sql.{Database, SqlValue}
+import time.{Instant}
+
+const YEARS: Int = 315360000000
+
+// Who is signed in, kept in the database of the flows, so that any instance
+// of the program knows them and nothing more has to run. For `Sessions` and
+// `PasswordSignIn`. `open` gives a database for each use, of a pool.
+//
+//     let kept = sessionsIn { Ok(pool.database()) }
+//     let sessions = Sessions(kept)
+pub fun sessionsIn(open: shared () -> Result<Database>): CacheStore {
+    let swept = Cache<String, Bool>(ttl = 1min)
+    return CacheStore(
+        { key -> tried("read") { found(open()?, key.hex()) } ?? null },
+        { key, value, ttl ->
+            let ends = now() + (ttl?.millis ?? YEARS)
+            _ = tried("written") { keep(open()?, key.hex(), value.hex(), ends) }
+            if swept.get("") == null {
+                swept.put("", true)
+                _ = tried("cleaned") { sweep(open()?) }
+            }
+        },
+        { key -> tried("ended") { ended(open()?, key.hex()) } ?? false },
+    )
+}
+
+fun now(): Int = Instant.now().nanos / 1000000
+
+fun tried<T>(what: String, body: () -> Result<T>): T? = match body() {
+    Ok(x)  -> x
+    Err(e) -> {
+        log.logger("flow").warn("a session could not be $what", [log.field("error", e.message)])
+        null
+    }
+}
+
+fun found(db: Database, key: String): Result<Bytes?> {
+    prepare(db)?
+    let rows = (db.query("select kept, ends from dovy_flow_sessions where id = ?", [SqlValue.Text(key)])?).rows
+    if rows.isEmpty or sql.fromValue<Int>(rows[0][1], "ends")? <= now() {
+        return Ok(null)
+    }
+    return Ok(Bytes.fromHex(sql.fromValue<String>(rows[0][0], "kept")?))
+}
+
+fun keep(db: Database, key: String, value: String, ends: Int): Result<Unit> {
+    prepare(db)?
+    let fields = [SqlValue.Text(value), SqlValue.Integer(ends), SqlValue.Text(key)]
+    if (db.execute("update dovy_flow_sessions set kept = ?, ends = ? where id = ?", fields)?).rows > 0 {
+        return Ok(Unit)
+    }
+    if db.execute("insert into dovy_flow_sessions (kept, ends, id) values (?, ?, ?)", fields).ok() == null {
+        // Another instance was first.
+        db.execute("update dovy_flow_sessions set kept = ?, ends = ? where id = ?", fields)?
+    }
+    return Ok(Unit)
+}
+
+fun ended(db: Database, key: String): Result<Bool> {
+    prepare(db)?
+    return Ok((db.execute("delete from dovy_flow_sessions where id = ?", [SqlValue.Text(key)])?).rows > 0)
+}
+
+fun sweep(db: Database): Result<Unit> {
+    db.execute("delete from dovy_flow_sessions where ends <= ?", [SqlValue.Integer(now())])?
+    return Ok(Unit)
+}
+
+lazy let READY = Cache<String, Bool>(ttl = 1min)
+
+// The table, looked for once a minute.
+fun prepare(db: Database): Result<Unit> {
+    if READY.get("") != null {
+        return Ok(Unit)
+    }
+    if db.query("select id from dovy_flow_sessions where id = ''").ok() == null {
+        let long = if db.dialect() == "mysql" { "longtext" } else { "text" }
+        db.execute("create table if not exists dovy_flow_sessions (id varchar(200) primary key, kept $long not null, ends bigint not null)")?
+    }
+    READY.put("", true)
+    return Ok(Unit)
+}

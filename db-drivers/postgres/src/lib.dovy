@@ -47,9 +47,17 @@ pub value Config(
     // `database` opens a logical replication connection
     // (`startReplication`); empty for an ordinary one.
     pub replication: String = "",
+    // More servers, asked in turn when one does not answer: the nodes of a
+    // cluster, or a standby that takes over.
+    pub others: List<Address> = [],
+    // Pass over a server that only reads, as a standby does.
+    pub writable: Bool = false,
 ) {
     // A configuration from a URL:
-    // `postgres://user:password@host:port/database?sslmode=require`.
+    // `postgres://user:password@host:port/database?sslmode=require`. With
+    // several servers, `host1:port1,host2:port2`, a connection goes to one
+    // that answers; `target_session_attrs=read-write` passes over those that
+    // only read.
     pub static fun url(text: String): Result<Config, DbError> {
         var rest = text
         for scheme in ["postgres://", "postgresql://"] {
@@ -58,9 +66,15 @@ pub value Config(
             }
         }
         var mode = TlsMode.Prefer
+        var writable = false
         let q = rest.indexOf("?")
         if q != null {
             for pair in rest.slice(StrIndex(q.byte + 1)).split("&") {
+                if pair == "target_session_attrs=read-write" or pair == "target_session_attrs=primary" {
+                    writable = true
+                } else if pair.startsWith("target_session_attrs=") and pair != "target_session_attrs=any" {
+                    return Err(driverError("`$pair`: this driver has `read-write` and `any`"))
+                }
                 if pair == "sslmode=disable" {
                     mode = TlsMode.Disable
                 } else if ["sslmode=require", "sslmode=verify-ca", "sslmode=verify-full"].contains(pair) {
@@ -89,22 +103,86 @@ pub value Config(
             database = rest.slice(StrIndex(slash.byte + 1))
             rest = rest.slice(StrIndex(0), slash)
         }
-        var host = rest
-        var port = 5432
-        let colon = rest.lastIndexOf(":")
-        if colon != null {
-            host = rest.slice(StrIndex(0), colon)
-            port = rest.slice(StrIndex(colon.byte + 1)).toInt() ?? return Err(
-                DbError(DbErrorKind.Driver, "`$text` has no valid port"),
-            )
-        }
-        if host == "" {
-            host = "127.0.0.1"
+        var servers: List<Address> = []
+        for one in rest.split(",") {
+            servers.add(Address.parse(one, 5432)?)
         }
         return Ok(
-            Config(host, port, user, password, if database == "" { user } else { database }, mode),
+            Config(
+                servers[0].host,
+                servers[0].port,
+                user,
+                password,
+                if database == "" { user } else { database },
+                mode,
+                others = servers.drop(1),
+                writable = writable,
+            ),
         )
     }
+}
+
+// One of the servers of a `Config`.
+pub value Address(pub host: String, pub port: Int) {
+    // `host:port`, or `host` for the port `usual`.
+    internal static fun parse(text: String, usual: Int): Result<Address, DbError> {
+        let colon = text.lastIndexOf(":")
+        let host = if colon == null { text } else { text.slice(StrIndex(0), colon) }
+        var port = usual
+        if colon != null {
+            port = text.slice(StrIndex(colon.byte + 1)).toInt() ?? return Err(
+                driverError("the address has no valid port"),
+            )
+        }
+        return Ok(Address(if host == "" { "127.0.0.1" } else { host }, port))
+    }
+}
+
+// The server that answered last, by the list of addresses it is of: the
+// next connection asks it first.
+shared class Chosen {
+    var last: Map<String, Int> = Map()
+
+    internal fun first(among: String): Int = last[among] ?? 0
+
+    internal fun set(among: String, n: Int) {
+        last[among] = n
+    }
+}
+
+lazy let CHOSEN = Chosen()
+
+// How long one of several servers has to take a connection before the next
+// is asked: a machine that is cut off or stands still says nothing.
+const REACH = 3s
+
+// `open` on the first of the servers of `config` that takes it.
+fun reach(config: Config, open: shared (Config) -> Result<Connection, DbError>): Result<Connection, DbError> {
+    if config.others.isEmpty {
+        return open(config)
+    }
+    var servers = [Address(config.host, config.port)]
+    servers.addAll(config.others)
+    let among = servers.map({ "${it.host}:${it.port}" }).join(",")
+    let first = CHOSEN.first(among)
+    var last: DbError? = null
+    for i in 0..<servers.count {
+        let n = (first + i) % servers.count
+        let s = servers[n]
+        let one = config.copy(host = s.host, port = s.port, others = [])
+        let silent: Result<Connection, DbError> = Err(DbError(DbErrorKind.TimedOut, "${s.host}:${s.port} does not answer"))
+        let got = timeout(REACH) { open(one) } ?? silent
+        match got {
+            Ok(c)  -> {
+                CHOSEN.set(among, n)
+                return Ok(c)
+            }
+            Err(e) -> {
+                last = e
+            }
+        }
+    }
+    return Err(last ?? driverError("no server"))
 }
 
 // A message sent with `NOTIFY` on a channel this connection listens to.
@@ -113,6 +191,21 @@ pub value Notification(pub channel: String, pub payload: String, pub processId: 
 // How long a statement whose caller was cancelled has to end once the
 // server was asked to stop it.
 const SETTLE = 5s
+
+// A connection to the server at `config.host`.
+fun opened(config: Config): Result<Connection, DbError> {
+    let transport = connected(config)?
+    let c = Connection(transport, config)
+    c.startup()?
+    if config.writable {
+        let only = c.run("show transaction_read_only", [])?
+        if only.rows.count == 1 and only.rows.rows[0][0] == SqlValue.Text("on") {
+            c.close()
+            return Err(driverError("the server at ${config.host}:${config.port} only reads"))
+        }
+    }
+    return Ok(c)
+}
 
 // The bytes of a new connection, over TLS as the configuration says.
 fun connected(config: Config): Result<Transport, DbError> {
@@ -142,13 +235,13 @@ fun connected(config: Config): Result<Transport, DbError> {
 }
 
 // What names a connection to its server in a request to stop its statement.
-internal value Session(internal processId: Int, internal secretKey: Int)
+internal value Session(internal processId: Int, internal secretKey: Int, internal server: Address)
 
 // Ask the server to stop the statement `session` runs: a CancelRequest, on
 // a connection of its own, which the server closes once it has passed the
 // request on.
 internal fun stopStatement(config: Config, session: Session) {
-    let transport = connected(config).ok() ?? return
+    let transport = connected(config.copy(host = session.server.host, port = session.server.port, others = [])).ok() ?? return
     let request = ByteBuffer()
     request.addU32(16, true)
     request.addU32(80877102, true)
@@ -199,14 +292,9 @@ pub class Connection(internal transport: Transport, internal config: Config) : C
     pub get isSecure: Bool = transport.isSecure
 
     // Open a connection, authenticate and wait until the server is ready.
-    pub static fun open(config: Config): Result<Connection, DbError> {
-        let transport = connected(config)?
-        let c = Connection(transport, config)
-        c.startup()?
-        return Ok(c)
-    }
+    pub static fun open(config: Config): Result<Connection, DbError> = reach(config, opened)
 
-    fun startup(): Result<Unit, DbError> {
+    internal fun startup(): Result<Unit, DbError> {
         let body = ByteBuffer()
         body.addU32(196608, true)
         cstr(body, "user")
@@ -334,7 +422,7 @@ pub class Connection(internal transport: Transport, internal config: Config) : C
     // Whether the connection can run another statement.
     pub get isOpen: Bool = alive
 
-    internal get session: Session = Session(processId, secretKey)
+    internal get session: Session = Session(processId, secretKey, Address(config.host, config.port))
 
     // The caller was cancelled before the server's answer was read: ask the
     // server to stop, and read up to the end of its answer. A connection
@@ -1566,8 +1654,10 @@ pub shared class Pool(pub config: Config, pub size: Int = 10, pub patience: Dura
                     while true {
                         let job = line.receive() ?? break
                         let out = c.pipeline(job.statements)
-                        job.reply.send(Answer(out, c.isOpen, c.inTransaction))
-                        if not c.isOpen {
+                        // A primary that became a standby.
+                        let stale = settings.writable and (out.err()?.detail ?? "").contains("[25006]")
+                        job.reply.send(Answer(out, c.isOpen and not stale, c.inTransaction))
+                        if not c.isOpen or stale {
                             break
                         }
                     }

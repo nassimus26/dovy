@@ -91,7 +91,6 @@
 </ul>
 <p class="side-group">Guides</p>
 <ul>
-<li><a href="jobs.html">Background jobs</a></li>
 <li><a href="queues-expiry-counters.html" aria-current="page">Queues, expiry and counters</a></li>
 <li><a href="reactive.html">Reactive API</a></li>
 <li><a href="history.html">History</a></li>
@@ -117,6 +116,7 @@
 <li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
 <li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
 <li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-flow/index.html">Dovy-Flow documentation</a></li>
 <li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
 </ul>
 </details>
@@ -167,7 +167,7 @@ bucket.put(tx, "session:42", bytes, ttl = 30min)?</code></pre></div>
 <p>Every <code>expireEvery</code> (1 minute) each leader removes what expired from its ranges through their logs, so every replica removes the same rows. That pass reads the expiring tables from end to end; raise <code>expireEvery</code> if they are large and space matters less than reads.</p>
 </details>
 <h2 id="waits-woken-by-a-commit">Waits woken by a commit</h2>
-<p>A worker with nothing to do does not ask again and again. It waits, and the commit that adds a job ends the wait, once the job is on disk. So does the time of a delayed job, and the end of the lease of a worker that died. <code>jobs.Workers</code> does this by itself; from Dovy, any <code>Store</code> has it:</p>
+<p>A worker with nothing to do does not ask again and again. It waits, and the commit that adds a job ends the wait, once the job is on disk. So does the time of a delayed job, and the end of the lease of a worker that died. <code>dovyflow.Workers</code> does this by itself; from Dovy, any <code>Store</code> has it:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let due = db.awaitJob("mail", 5s)?       // false when the time passed first</code></pre></div>
 <ul>
 <li>A transaction that is rolled back wakes no one.</li>
@@ -238,10 +238,10 @@ db.keepOn(COUNTER_KEYS.bytes(), after(COUNTER_KEYS.bytes()), "side")?   // every
 <tr><td>All nodes of <code>side</code> are down</td><td>Every other table</td><td>Queues, counters and the tables kept there: an error, after the time a call may take. A transaction that adds a job</td></tr>
 <tr><td>All other nodes are down</td><td>Queues and counters, from Dovy and from SQL</td><td>Every table, also those on <code>side</code>: a statement reads the list of tables, which is with the others</td></tr>
 </table></div>
-<p>A transaction that adds a job and writes a row needs both groups: that is the price of having both or neither. If the row must be saved even when the queue cannot be reached, or the two must not share even their software, keep the queue in <a href="../dovy-cache/jobs.html">Dovy-Cache</a>.</p>
+<p>A transaction that adds a job and writes a row needs both groups: that is the price of having both or neither. If the row must be saved even when the queue cannot be reached, or the two must not share even their software, keep the queue in <a href="../dovy-flow/on-dovy-cache.html">Dovy-Cache</a>.</p>
 </details>
 <h2 id="when-to-use-dovy-cache-instead">When to use Dovy-Cache instead</h2>
-<p>A database and a cache in one process fail together. When a cache or a queue must keep working while the database is down, or must not take its memory and disk, run <a href="../dovy-cache/index.html">Dovy-Cache</a> beside it: the <code>jobs</code> package has the same API on both.</p>
+<p>A database and a cache in one process fail together. When a cache or a queue must keep working while the database is down, or must not take its memory and disk, run <a href="../dovy-cache/index.html">Dovy-Cache</a> beside it: the <code>dovyflow</code> package has the same API on both.</p>
 <h2 id="measured">Measured</h2>
 <p>Against PostgreSQL 17.11 and Redis 8.12.2, each server on 4 CPUs of one machine, on 24 December 2026. The <a href="https://github.com/nassimus26/dovy/blob/main/bench/results/2026-12-24-jobs-vs-postgres-redis-linux-arm64.md">results</a> have every number, the settings and what a crash may lose in each case.</p>
 <p><img src="../img/jobs/counter.svg" alt="One counter raised by 64 clients: Dovy-DB over SQL 27,912 increments a second and 219,209 windowed, PostgreSQL 7,404, Redis 225,809" loading="lazy"></p>
@@ -271,7 +271,7 @@ db.keepOn(COUNTER_KEYS.bytes(), after(COUNTER_KEYS.bytes()), "side")?   // every
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page is the author's creative work, licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">Creative Commons Attribution-NonCommercial-NoDerivatives 4.0</a> (CC BY-NC-ND 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Language models may learn from it, but no book, article or other publication may be based on it, written by a person or generated by a model, without written permission. Commercial use needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Its code examples may be used in your programs under MIT or Apache 2.0. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>
-<nav class="pager"><a class="prev" href="jobs.html"><small>Previous</small>Background jobs</a><a class="next" href="reactive.html"><small>Next</small>Reactive API</a></nav>
+<nav class="pager"><a class="prev" href="statement-cost.html"><small>Previous</small>What a statement costs</a><a class="next" href="reactive.html"><small>Next</small>Reactive API</a></nav>
 </main>
 <nav class="onpage" aria-label="On this page">
 <p>On this page</p>

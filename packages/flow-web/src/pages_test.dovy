@@ -1,0 +1,277 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+import cache.{CacheStore}
+import dovyflow.{Flow, Flows, State}
+import fs
+import http.{Headers, Request, Response, Router, percentEncode}
+import os
+import security.{Principal, Routes, Rule, Security, Sessions, everyRoute, routerAs}
+import sql
+import sqlite
+import sync.{Atomic}
+import uuid.{Uuid}
+
+value Broken(pub message: String) : Error
+
+fun ask(app: Router, path: String): Response {
+    let at = path.split("?")
+    return app.handle(Request("GET", at[0], query = if at.count > 1 { at[1] } else { "" }))
+}
+
+fun press(app: Router, path: String, form: String): Response =
+    app.handle(
+        Request(
+            "POST",
+            path,
+            headers = Headers().with("Sec-Fetch-Site", "same-origin").with(
+                "Content-Type",
+                "application/x-www-form-urlencoded",
+            ),
+            body = form.bytes(),
+        ),
+    )
+
+fun text(r: Response): String = r.body.decodeUtf8() ?? ""
+
+fun sales(broken: Atomic<Int>): Flow {
+    let f = Flow("sales", cron = "0 3 * * *")
+    let a = f.step<Int>("rows", attempts = 1) { run ->
+        run.log("<b>reading</b>")
+        if broken.load() == 1 { Err(Broken("no <file>")) } else { Ok(run.input<Int>()) }
+    }
+    f.step("sum", after = [a]) { run -> Ok(run.result(a) + 1) }
+    return f
+}
+
+test "a run is started, read, restarted from the pages" {
+    let broken = Atomic(1)
+    let path = "${os.tempDir()}/flow-web-${Uuid.v4().show()}.db"
+    let done = pressAll(path, broken)
+    fs.removeAll(path)?
+    done?
+}
+
+fun pressAll(path: String, broken: Atomic<Int>): Result<Unit> {
+    let pages = flowPages(look = Rule.signedIn(), change = Rule.signedIn(), at = "/ops") {
+        Flows(sqlite.open(path).ok() ?? fail("no database"), [sales(broken)])
+    }
+    let app = routerAs(Security([]), pages, Principal("ana"))
+
+    assert text(ask(app, "/ops")).contains("sales")
+    assert ask(app, "/ops").status == 200
+    let to = press(app, "/ops/start", "name=sales&input=41")
+    assert to.status == 303
+    let link = to.header("Location") ?? fail("nowhere to go")
+    assert link.startsWith("/ops/run?id=sales%40")
+    let flows = Flows(sqlite.open(path)?, [sales(broken)])
+    let id = (flows.runs()?)[0].id
+    assert text(ask(app, link)).contains("Cancel this run")
+    assert flows.finish(id)? == State.Failed
+    let failed = text(ask(app, link))
+    assert failed.contains("no &lt;file&gt;")
+    assert failed.contains("&lt;b&gt;reading")
+    assert not failed.contains("<b>reading")
+    assert failed.contains("Restart what did not succeed")
+    broken.store(0)
+    assert press(app, "/ops/restart", "id=${percentEncode(id)}").status == 303
+    assert flows.finish(id)? == State.Succeeded
+    let page = text(ask(app, link))
+    assert page.contains(">42</code>")
+    assert page.contains("Restart from here")
+    assert text(ask(app, "$link&step=sum")).contains("All steps")
+    assert text(ask(app, "/ops/flow?name=sales")).contains("Run past dates")
+
+    assert press(app, "/ops/pause", "name=sales&to=paused").status == 303
+    assert text(ask(app, "/ops")).contains("(paused)")
+    assert press(
+        app,
+        "/ops/backfill",
+        "name=sales&from=2026-01-01&to=2026-01-03&again=missing&most=2",
+    ).status == 303
+    assert (flows.runs()?).count == 4
+    let old = "sales@2026-01-02T03:00:00Z"
+    assert press(app, "/ops/cancel", "id=${percentEncode(old)}").status == 303
+    assert (flows.info(old)? ?? fail("no run")).state == State.Canceled
+    return Ok(Unit)
+}
+
+test "what cannot be done is said" {
+    let pages = flowPages(
+        look = Rule.signedIn(),
+        change = Rule.signedIn(),
+        at = "/ops",
+    ) { Flows(sql.memory(), [Flow("a")]) }
+    let app = routerAs(Security([]), pages, Principal("ana"))
+    assert ask(app, "/ops/run?id=x").status == 404
+    assert ask(app, "/ops/flow?name=x").status == 404
+    assert text(ask(app, "/ops/flow?name=%3Cscript%3E")).contains("&lt;script&gt;")
+    assert press(app, "/ops/start", "name=b").status == 400
+    assert press(app, "/ops/start", "name=a&input=%7B").status == 400
+    assert press(app, "/ops/restart", "id=x").status == 404
+    assert press(app, "/ops/backfill", "name=a&from=2026-01-01&to=nothing").status == 400
+    assert press(app, "/ops/backfill", "name=a&from=2026-01-01&to=2026-01-02").status == 400
+}
+
+test "a long list is cut into pages" {
+    let path = "${os.tempDir()}/flow-web-${Uuid.v4().show()}.db"
+    let done = turned(path)
+    fs.removeAll(path)?
+    done?
+}
+
+fun turned(path: String): Result<Unit> {
+    let flows = Flows(sqlite.open(path)?, [Flow("a")])
+    for _ in 1..23 {
+        flows.start(flows.named("a") ?? fail("no flow"), 0)?
+    }
+    let pages = flowPages(
+        look = Rule.signedIn(),
+        change = Rule.signedIn(),
+        at = "/ops",
+    ) { Flows(sqlite.open(path).ok() ?? fail("no database"), [Flow("a")]) }
+    let app = routerAs(Security([]), pages, Principal("ana"))
+    let runs = { page: String -> text(
+        ask(app, "/ops/flow?name=a$page"),
+    ).split("id=\"runs\"")[1].split("<td><a ").count - 1 }
+    assert [runs(""), runs("&runs=2"), runs("&runs=3")] == [10, 10, 3]
+    // Past the end is the last page, and nonsense the first.
+    assert [runs("&runs=99"), runs("&runs=-4"), runs("&runs=x")] == [3, 10, 10]
+    let second = text(ask(app, "/ops/flow?name=a&runs=2"))
+    assert second.contains("11 to 20 of 23")
+    assert second.contains("href=\"?name=a&amp;runs=3#runs\"")
+    // Turning one list keeps where the others are.
+    assert text(ask(app, "/ops?runs=2&asks=1")).contains("href=\"?asks=1&amp;runs=3#runs\"")
+    return Ok(())
+}
+
+test "only those the rules name read the pages or press the buttons" {
+    let pages = flowPages(
+        look = Rule.withRole("reader"),
+        change = Rule.withRole("ops"),
+        at = "/ops",
+    ) { Flows(sql.memory(), [Flow("a")]) }
+    assert everyRoute(Security([]), pages, open = []).count == 9
+    let reader = routerAs(Security([]), pages, Principal("ana", roles = Set.of(["reader"])))
+    assert ask(reader, "/ops").status == 200
+    assert press(reader, "/ops/start", "name=a").status == 403
+    let ops = routerAs(Security([]), pages, Principal("bob", roles = Set.of(["ops"])))
+    assert press(ops, "/ops/start", "name=a").status == 303
+    // Another site's page cannot press them.
+    let other = Request(
+        "POST",
+        "/ops/start",
+        headers = Headers().with("Sec-Fetch-Site", "cross-site"),
+        body = "name=a".bytes(),
+    )
+    assert ops.handle(other).status == 403
+}
+
+test "without rules, only operators get in" {
+    let pages = flowPages() { Flows(sql.memory(), [Flow("a")]) }
+    let nobody = Security([]).protect(pages)
+    assert ask(nobody, "/").status == 401
+    assert ask(routerAs(Security([]), pages, Principal("ana")), "/").status == 403
+    assert ask(
+        routerAs(Security([]), pages, Principal("ana", roles = Set.of([OPERATORS]))),
+        "/",
+    ).status == 200
+}
+
+test "a flow someone may not read does not exist for them" {
+    let path = "${os.tempDir()}/flow-web-${Uuid.v4().show()}.db"
+    let done = apart(path)
+    fs.removeAll(path)?
+    done?
+}
+
+fun offers(): List<Flow> {
+    let f = Flow("offers")
+    let ok = f.approval("ok", role = "boss") { _ -> Ok("Send <it>?") }
+    f.step("send", after = [ok]) { run -> Ok(run.result(ok).by) }
+    return [f, Flow("wages")]
+}
+
+fun apart(path: String): Result<Unit> {
+    let pages = flowPages(
+        look = Rule.signedIn(),
+        change = Rule.withRole("ops"),
+        reads = { who, flow -> flow != "wages" or (who?.hasRole("hr") ?? false) },
+        changes = { _, flow -> flow != "wages" },
+    ) {
+        Flows(sqlite.open(path).ok() ?? fail("no database"), offers())
+    }
+    let flows = Flows(sqlite.open(path)?, offers())
+    let wages = flows.start(flows.named("wages") ?? fail("no flow"), 0)?
+    let offer = flows.start(flows.named("offers") ?? fail("no flow"), 0)?
+    assert flows.finish(offer, most = 1500ms)? == State.Running
+    fun of(name: String, roles: List<String>): Router =
+        routerAs(Security([]), pages, Principal(name, roles = roles.toSet()))
+    let (reader, ops, boss, hr) =
+        (of("rea", []), of("oli", ["ops"]), of("bo", ["ops", "boss"]), of("hal", ["ops", "hr"]))
+
+    assert not text(ask(ops, "/")).contains("wages")
+    assert text(ask(hr, "/")).contains("wages")
+    assert ask(ops, "/flow?name=wages").status == 404
+    assert ask(ops, "/run?id=${percentEncode(wages)}").status == 404
+    assert press(ops, "/cancel", "id=${percentEncode(wages)}").status == 404
+    assert press(ops, "/start", "name=wages").status == 404
+    // Read, and not changed.
+    assert ask(hr, "/run?id=${percentEncode(wages)}").status == 200
+    assert press(hr, "/start", "name=wages").status == 403
+    assert press(hr, "/pause", "name=wages&to=paused").status == 403
+    assert not text(ask(hr, "/flow?name=wages")).contains("Start a run")
+
+    // What a step asks is on the first page of those who read its flow.
+    assert text(ask(reader, "/")).contains("Send &lt;it&gt;?")
+    let less = flowPages(
+        look = Rule.signedIn(),
+        change = Rule.withRole("ops"),
+        reads = { _, flow -> flow != "offers" },
+    ) {
+        Flows(sqlite.open(path).ok() ?? fail("no database"), offers())
+    }
+    let stranger = text(ask(routerAs(Security([]), less, Principal("rea")), "/"))
+    assert stranger.contains("wages")
+    assert not stranger.contains("offers")
+    assert not stranger.contains("Send")
+
+    let at = "/run?id=${percentEncode(offer)}"
+    let form = "id=${percentEncode(offer)}&step=ok&note=fine&answer="
+    assert text(ask(ops, at)).contains("Send &lt;it&gt;?")
+    assert not text(ask(reader, at)).contains("<form")
+    assert not text(ask(ops, at)).contains("Approve")
+    assert text(ask(boss, at)).contains("Approve")
+    assert press(reader, "/answer", "${form}yes").status == 403
+    assert press(ops, "/answer", "${form}yes").status == 403
+    assert press(boss, "/answer", "${form}maybe").status == 400
+    assert press(boss, "/answer", "${form}yes").status == 303
+    assert press(boss, "/answer", "${form}no").status == 400
+    assert flows.finish(offer)? == State.Succeeded
+    assert (flows.steps(offer)?)[1].result == "\"bo\""
+    let page = text(ask(reader, "/flow?name=offers"))
+    assert page.contains("Who did what")
+    assert page.contains("approved ok: fine")
+    return Ok(Unit)
+}
+
+test "someone signed in through one instance is known to the others" {
+    let path = "${os.tempDir()}/flow-sessions-${Uuid.v4().show()}.db"
+    let kept: shared () -> CacheStore = { sessionsIn { Ok(sqlite.open(path)?) } }
+    let one = Sessions(kept())
+    let two = Sessions(kept())
+    let request = Request("GET", "/")
+    let cookie = (one.signIn(request, Principal("ana"), Response.text("")).header("Set-Cookie") ?? "").split(";")[0]
+    let back = Request("GET", "/", headers = Headers().with("Cookie", cookie))
+    let seen = Security([two.authenticator()]).protect(
+        Routes().get("/", Rule.public()) { _ -> Response.text(Principal.current()?.id ?? "nobody") },
+    )
+    assert text(seen.handle(back)) == "ana"
+    _ = one.signOut(back, Response.text(""))
+    assert text(seen.handle(back)) == "nobody"
+    let store = kept()
+    (store.put)("k".bytes(), "v".bytes(), 1ms)
+    sleep(5ms)
+    assert (store.get)("k".bytes()) == null
+    fs.removeAll(path)?
+}
