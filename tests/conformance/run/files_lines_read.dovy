@@ -1,0 +1,52 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `File.readLine` over the parts a file is read in: lines longer than a
+// part, line endings of both kinds, and `read` and `readBytes` in between.
+
+import fs
+
+fun main(): Result<Unit> {
+    let path = "lines.txt"
+    let text = StringBuilder()
+    for i in 0..<20000 {
+        text.append("line $i ${"é".repeat(i % 7)}${if i % 3 == 0 { "\r\n" } else { "\n" }}")
+    }
+    text.append("x".repeat(200000))
+    text.append("\n\n\r\n\r")
+    let all = text.build()
+    fs.writeText(path, all)?
+    let expected = fs.readLines(path)?
+
+    let f = fs.File.open(path)?
+    var n = 0
+    while true {
+        let line = f.readLine()? ?? break
+        // The text ends with a "\r" alone, which `readLines` takes for a
+        // line ending.
+        if n < expected.count - 1 {
+            require(line == expected[n], "line $n")
+        } else {
+            print("last ${line.byteCount}")
+        }
+        n += 1
+    }
+    print("$n ${expected.count} ${f.readLine()? == null} ${f.read()? == ""}")
+
+    // Each line and then some text, and all that is left.
+    let g = fs.File.open(path)?
+    let seen = StringBuilder()
+    for i in 0..<5000 {
+        let line = g.readLine()? ?? break
+        seen.append(line)
+        seen.append("|")
+        seen.append(g.read(5)?)
+        let bytes = g.readBytes(3)?
+        seen.append(bytes.decodeUtf8() ?? "?")
+    }
+    let rest = g.readAll()?
+    let told = seen.build()
+    print("${told.byteCount} ${rest.byteCount} ${all.endsWith(rest)}")
+    fs.remove(path)?
+    return Ok(Unit)
+}
