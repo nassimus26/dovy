@@ -12187,6 +12187,38 @@ class __RegexCode(internal classes: List<List<Int>>, internal slots: Int, intern
     // test of the sign.
     internal fun coded(id: Int): Int = if id == 0 { -2 } else if ends[id] == 1 { -(id * 256) - 3 } else { id * 256 }
 
+    // Reads `text` on from `start` in the state at `state` of `row`, for
+    // threads that began at `begun`, while every next state is built and no
+    // match may end in it: the place reached, its state and where its
+    // threads began. It changes nothing, so it holds both lists as they are.
+    internal fun usual(text: String, start: Int, state: Int, begun: Int): (Int, Int, Int) {
+        let n = text.byteCount
+        let row = self.row
+        let firsts = self.firsts
+        var pos = start
+        var at = state
+        var from = begun
+        while pos < n {
+            let next = row[at + text.__byte(pos)]
+            if next >= 0 {
+                at = next
+                pos += 1
+            } else if next == -2 {
+                // With nothing under way, a byte no match begins with
+                // changes nothing.
+                pos += 1
+                while pos < n and firsts[text.__byte(pos)] == 0 {
+                    pos += 1
+                }
+                from = pos
+                at = 0
+            } else {
+                break
+            }
+        }
+        return (pos, at, from)
+    }
+
     // Where a search of `text` from `start` must begin to find the first
     // match: no match begins before that place. -1 when there is none.
     // `until` is then the first place after it with no thread under way:
@@ -12206,40 +12238,27 @@ class __RegexCode(internal classes: List<List<Int>>, internal slots: Int, intern
         var ending = false
         until = -1
         while true {
-            // The usual bytes in a loop of their own, which calls nothing.
-            var b = 0
-            var next = 0
-            while pos < n {
-                b = text.__byte(pos)
-                next = row[at + b]
-                if next < 0 {
-                    break
-                }
-                pos += 1
-                at = next
-            }
+            let (reached, state, begun) = usual(text, pos, at, from)
+            pos = reached
+            at = state
+            from = begun
             if pos >= n {
                 break
             }
+            let b = text.__byte(pos)
+            var next = row[at + b]
             if next == -1 {
                 next = step(at / 256, b)
                 if next == -1 {
                     return from
                 }
             }
-            pos += 1
-            if next == -2 {
-                while pos < n and firsts[text.__byte(pos)] == 0 {
-                    pos += 1
-                }
-                from = pos
-                at = 0
-            } else if next < 0 {
+            // A state built now is read again from `row`.
+            if next < -2 {
+                pos += 1
                 at = -(next + 3)
                 ending = true
                 break
-            } else {
-                at = next
             }
         }
         if not ending {
@@ -12713,13 +12732,17 @@ class __RegexVM(code: __RegexCode, text: String) {
                     top += 2
                     pc = a
                 } else if op == 5 {
-                    if top + 2 > jobs.count {
-                        jobs.add(0)
-                        jobs.add(0)
+                    // With no choice left open there is no way back that
+                    // would need the mark there was.
+                    if top > 0 {
+                        if top + 2 > jobs.count {
+                            jobs.add(0)
+                            jobs.add(0)
+                        }
+                        jobs[top] = -a - 1
+                        jobs[top + 1] = cur[a]
+                        top += 2
                     }
-                    jobs[top] = -a - 1
-                    jobs[top + 1] = cur[a]
-                    top += 2
                     cur[a] = pos
                     pc += 1
                 } else if op == 7 {
