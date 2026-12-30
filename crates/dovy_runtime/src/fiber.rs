@@ -6355,9 +6355,9 @@ pub unsafe extern "C" fn dovy_rt_monitor_exit_pair(a: *mut u8, b: *mut u8) {
 
 /// How many turns of the processor's pause a fiber waits for a lock another
 /// fiber holds before it queues for it.
-const LOCK_SPINS: usize = 100;
+const LOCK_SPINS: usize = 200;
 /// The most turns of the processor's pause between two such looks.
-const LOCK_PAUSE: usize = 16;
+const LOCK_PAUSE: usize = 64;
 
 /// Wait a moment for the lock `m`, which another fiber holds, without
 /// parking: true when `me` took it. Most methods of a `shared class` hold
