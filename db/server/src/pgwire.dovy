@@ -970,8 +970,8 @@ internal class Client(internal wire: Wire, internal session: Session, internal n
         wire.send(100, "$line\n".bytes())
     }
 
-    // `LISTEN`, `UNLISTEN` or `NOTIFY`: a notification sent inside a
-    // transaction block waits for its commit.
+    // `LISTEN`, `UNLISTEN`, `NOTIFY` or `DEALLOCATE`: a notification sent
+    // inside a transaction block waits for its commit.
     internal fun listenOrNotify(c: NoticeCommand): Result<Unit, SqlError> {
         if session.status == "E" {
             return Err(SqlError("current transaction is aborted, commands ignored until end of transaction block", "25P02"))
@@ -982,9 +982,16 @@ internal class Client(internal wire: Wire, internal session: Session, internal n
                 push()
             }
             "unlisten" -> if c.channel == "*" { notifier.unlistenAll(id) } else { notifier.unlisten(id, c.channel) }
+            "deallocate" -> {
+                if c.channel == "*" {
+                    statements = Map()
+                } else if statements.remove(c.channel) == null {
+                    return Err(SqlError("prepared statement \"${c.channel}\" does not exist", "26000"))
+                }
+            }
             else -> notice(c.channel, c.payload)?
         }
-        complete(c.verb.upper())
+        complete(if c.verb == "deallocate" and c.channel == "*" { "DEALLOCATE ALL" } else { c.verb.upper() })
         return Ok(Unit)
     }
 
@@ -1739,8 +1746,9 @@ internal fun notifyCall(s: Statement): NotifyCall? = match s {
 
 internal value NoticeCommand(internal verb: String, internal channel: String, internal payload: String = "")
 
-// `LISTEN ch`, `UNLISTEN ch` or `UNLISTEN *`, `NOTIFY ch [, 'payload']`;
-// null for any other statement. A channel is an identifier: lowercased
+// `LISTEN ch`, `UNLISTEN ch` or `UNLISTEN *`, `NOTIFY ch [, 'payload']`,
+// `DEALLOCATE [PREPARE] name` or `ALL` (then the name is `*`); null for any
+// other statement. A channel is an identifier: lowercased
 // unless it is quoted.
 internal fun noticeCommand(text: String): Result<NoticeCommand, SqlError>? {
     let t = text.trim()
@@ -1749,14 +1757,22 @@ internal fun noticeCommand(text: String): Result<NoticeCommand, SqlError>? {
         return null
     }
     let verb = words[0].lower()
-    if verb != "listen" and verb != "unlisten" and verb != "notify" {
+    if verb != "listen" and verb != "unlisten" and verb != "notify" and verb != "deallocate" {
         return null
     }
-    let rest = t.drop(words[0].charCount()).trim()
+    var rest = t.drop(words[0].charCount()).trim()
+    if verb == "deallocate" {
+        if rest.lower().startsWith("prepare ") {
+            rest = rest.drop(8).trim()
+        }
+        if rest.lower() == "all" {
+            return Ok(NoticeCommand(verb, "*"))
+        }
+    }
     let comma = rest.indexOf(",")
     let name = (if comma != null { rest.slice(StrIndex(0), comma) } else { rest }).trim()
     if name == "" {
-        return Err(SqlError("${verb.upper()} needs a channel", "42601"))
+        return Err(SqlError("${verb.upper()} needs a ${if verb == "deallocate" { "name" } else { "channel" }}", "42601"))
     }
     let channel = if name.startsWith("\"") and name.endsWith("\"") and name.byteCount > 1 { name.drop(1).take(name.charCount() - 2) } else if name == "*" and verb == "unlisten" { "*" } else { name.lower() }
     if comma == null {
