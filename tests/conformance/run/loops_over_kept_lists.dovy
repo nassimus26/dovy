@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // `for x in list` goes through the list as it was when the loop started,
 // whether the loop keeps a reference of its own or the variable does
 // (chapter 27.4).
