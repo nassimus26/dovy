@@ -1072,7 +1072,7 @@ fun valuesOf(t: Txn, call: Call, quick: Bool): Answer {
             }
         }
     }
-    return rowsOf(t, low, high, base, call.point, back)
+    return rowsOf(t, low, high, base, call.point, back, bare = true)
 }
 
 class Values {
@@ -1084,7 +1084,7 @@ class Values {
 fun pairsOf(t: Txn, call: Call, chase: Chase): Answer {
     let next = chase.next ?? return Answer(flag = true)
     let high = call.high ?? Bytes.empty()
-    let first = rowsOf(t, call.key, high, call.value, -call.point, false)
+    let first = rowsOf(t, call.key, high, call.value, -call.point, false, bare = true)
     if first.error != null {
         return first
     }
@@ -1096,7 +1096,7 @@ fun pairsOf(t: Txn, call: Call, chase: Chase): Answer {
         let before = pairs.count
         let span = next(row)
         if span != null {
-            let there = rowsOf(t, span.0, span.1, chase.base, -call.point, false)
+            let there = rowsOf(t, span.0, span.1, chase.base, -call.point, false, bare = true)
             if there.error != null {
                 return there
             }
@@ -1117,9 +1117,10 @@ fun pairsOf(t: Txn, call: Call, chase: Chase): Answer {
     return Answer(rows = pairs)
 }
 
+// With `bare`, the keys are left out where that is cheaper.
 // The rows under `base` that the entries of a part of
 // `low..<high` name (`Kv.kvScanRows`): at most `point`, or all of `-point`.
-fun rowsOf(t: Txn, low: Bytes, high: Bytes, base: Bytes, point: Int, back: Bool): Answer {
+fun rowsOf(t: Txn, low: Bytes, high: Bytes, base: Bytes, point: Int, back: Bool, bare: Bool = false): Answer {
     let reached = match t.db.reach(low, high, if point < 0 { -point } else { point }, back) {
         Ok(v)  -> v
         Err(e) -> return Answer(error = e)
@@ -1149,7 +1150,15 @@ fun rowsOf(t: Txn, low: Bytes, high: Bytes, base: Bytes, point: Int, back: Bool)
         return Answer(value = reached, rows = found.inOrder())
     }
     var rows = List<(Bytes, Bytes)>()
-    for id in named.ids {
+    let near = if bare { t.rowsNear(base, named.ids) } else { null }
+    for (i, id) in named.ids.indexed() {
+        if near != null {
+            let v = near[i]
+            if v != null {
+                rows.add((Bytes.empty(), v))
+                continue
+            }
+        }
         let key = base.add(beKey(id))
         match t.get(key) {
             Ok(raw) -> {

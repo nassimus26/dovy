@@ -26,6 +26,17 @@ class MemModel(internal var held: List<Entry>) {
     }
 }
 
+// The key of a row of one of three tables: near the others, or far from them.
+fun someRow(rng: CrashRng, keys: Int): Bytes {
+    let id = match rng.next(6) {
+        0    -> rng.next(keys) * 1000
+        1    -> -rng.next(keys)
+        2    -> 9223372036854775807 - rng.next(5)
+        else -> 3000 + rng.next(keys)
+    }
+    return "R/t${rng.next(3)}/".bytes().add(beKey(id))
+}
+
 test "a memtable holds what a sorted map of its writes does, whatever the order they come in" {
     for seed in 1..12 {
         let rng = CrashRng(7000 + seed)
@@ -36,8 +47,8 @@ test "a memtable holds what a sorted map of its writes does, whatever the order 
         let keys = if seed % 3 == 0 { 8 } else { 400 }
         for step in 0..<600 {
             ts += 1
-            let key = "k${rng.next(keys)}".bytes()
-            let newest = "J/${rng.next(20)}".bytes()
+            let key = if seed % 2 == 0 { "k${rng.next(keys)}".bytes() } else { someRow(rng, keys) }
+            let newest = if seed % 4 == 1 { someRow(rng, 20) } else { "J/${rng.next(20)}".bytes() }
             let value: Bytes? = if rng.next(4) == 0 { null } else { "v$step".bytes() }
             match rng.next(8) {
                 0    -> {
@@ -53,6 +64,12 @@ test "a memtable holds what a sorted map of its writes does, whatever the order 
                     let at = rng.next(ts + 2)
                     assert table.find(key, at) == model.find(key, at)
                     assert table.find(newest, ts) == model.find(newest, ts)
+                    let ids = [2999, 3000, 3000 + rng.next(keys), rng.next(keys) * 1000]
+                    for (i, v) in (table.valuesNear("R/t1/".bytes(), ids, at) ?? []).indexed() {
+                        if v != null {
+                            assert model.find("R/t1/".bytes().add(beKey(ids[i])), at) == Slot(v)
+                        }
+                    }
                 }
                 3    -> {
                     let low = "k${rng.next(9)}".bytes()

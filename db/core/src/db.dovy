@@ -928,7 +928,7 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
     fun passing(key: Bytes): Bool = key.count > 1 and Int(key[0]) == 81 and Int(key[1]) == 47 and not keeps(key)
 
     // Whether a version of `key` may be under the memtable.
-    internal fun below(key: Bytes): Bool = (frozen?.memtable?.placeOf?.containsKey(key) ?? false) or tables.any({ it.mayHold(key) })
+    internal fun below(key: Bytes): Bool = (frozen?.memtable?.has(key) ?? false) or tables.any({ it.mayHold(key) })
 
     internal fun finished(readTs: Int, beganAt: Int) {
         var at = -1
@@ -2485,6 +2485,16 @@ pub class Txn(internal db: Db, pub readTs: Int, pub isolation: Isolation = Isola
         let own = writes.get(key)
         let v = if own != null { own.value } else { db.read(key, snapshotOf(key))? }
         return Ok(if v == null { 0 } else { expiryOf(v) })
+    }
+
+    // The stored values of the rows `ids` whose keys begin with `base`, null for
+    // each that takes a read of its own (`get`): one that is not in memory,
+    // was changed after this snapshot, or expires. Null when none can be told.
+    internal fun rowsNear(base: Bytes, ids: List<Int>): List<Bytes?>? {
+        if newest or writes.count != 0 or isolation == Isolation.Serializable or db.doubt != null or not db.objectKeys.entries.isEmpty {
+            return null
+        }
+        return db.memtable.valuesNear(base, ids, if isolation == Isolation.ReadCommitted { db.visible } else { readTs })
     }
 
     // The clock expired rows are told by: read committed looks at it each
