@@ -161,6 +161,11 @@ internal class MemTable() {
     // Whether a key may have ended: a deletion was written.
     internal var mayEnd = false
     internal var gone = List<Int>()
+    // The key sought last and where it would be: a read of a span looks for
+    // its beginning several times. No chunk (-1) once the order changed.
+    var sought = Bytes.empty()
+    var soughtChunk = -1
+    var soughtAt = 0
 
     // Where a log holds the value of a version, for the newest version of a
     // key that came with such a place (`Options.logValues`).
@@ -434,6 +439,7 @@ internal class MemTable() {
     // Put the keys that came, and went, since the last time in order.
     internal fun settle() {
         if not gone.isEmpty {
+            soughtChunk = -1
             for place in gone {
                 takeOut(place)
             }
@@ -452,6 +458,7 @@ internal class MemTable() {
                 fresh.add(MemKey(keys[i], i))
             }
         }
+        soughtChunk = -1
         let had = settled
         settled = keys.count
         if fresh.isEmpty {
@@ -499,6 +506,17 @@ internal class MemTable() {
         if not next.keys.isEmpty {
             chunks.add(next)
         }
+    }
+
+    // Find where the first key at or after `key` is, for `soughtChunk` and
+    // `soughtAt`; the keys are in order.
+    fun seek(key: Bytes) {
+        if soughtChunk >= 0 and sought == key {
+            return
+        }
+        sought = key
+        soughtChunk = chunkOf(key)
+        soughtAt = if soughtChunk < chunks.count { within(chunks[soughtChunk], key) } else { 0 }
     }
 
     // The first chunk that has a key at or after `key`.
@@ -608,11 +626,12 @@ internal class MemTable() {
     // The `n`th key from `low` on, null when fewer lie in `low..<high`.
     internal fun ahead(low: Bytes, high: Bytes, n: Int): Bytes? {
         settle()
-        var i = chunkOf(low)
+        seek(low)
+        var i = soughtChunk
         if i >= chunks.count {
             return null
         }
-        var at = within(chunks[i], low) + n - 1
+        var at = soughtAt + n - 1
         while at >= chunks[i].keys.count {
             at -= chunks[i].keys.count
             i += 1
@@ -645,8 +664,9 @@ internal class MemTable() {
     // `ts`.
     internal fun ends(low: Bytes, high: Bytes, ts: Int): Ends? {
         settle()
-        var i = chunkOf(low)
-        var at = if i < chunks.count { within(chunks[i], low) } else { 0 }
+        seek(low)
+        var i = soughtChunk
+        var at = soughtAt
         var count = 0
         var first = -1
         var last = -1
@@ -688,8 +708,9 @@ internal class MemTable() {
     // `now` is the time values expire by (-1: they are given as stored).
     internal fun each(low: Bytes, high: Bytes?, ts: Int, now: Int, visit: (Bytes, Bytes) -> Bool) {
         settle()
-        var i = chunkOf(low)
-        var at = if i < chunks.count { within(chunks[i], low) } else { 0 }
+        seek(low)
+        var i = soughtChunk
+        var at = soughtAt
         while i < chunks.count {
             let c = chunks[i]
             let names = c.keys
@@ -733,11 +754,11 @@ internal class MemTable() {
             return false
         }
         settle()
-        let i = chunkOf(low)
-        if i >= chunks.count {
+        seek(low)
+        if soughtChunk >= chunks.count {
             return false
         }
-        return high == null or chunks[i].keys[within(chunks[i], low)].compare(high) < 0
+        return high == null or chunks[soughtChunk].keys[soughtAt].compare(high) < 0
     }
 
     internal get entries: List<Entry> = range(Bytes.empty(), null)
