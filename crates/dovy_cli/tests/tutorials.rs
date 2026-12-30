@@ -1959,7 +1959,7 @@ const SECTION_PAGES: &[SectionPage] = &[
         source: "ecosystem.html",
         id: "flow",
         title: "Dovy-Flow: workflows and background jobs for Dovy programs",
-        description: "Dovy-Flow runs workflows written in Dovy: steps that wait for each other, schedules, events, retries, past dates, approvals, a history and web pages, kept in PostgreSQL, MySQL, SQLite or Dovy-DB, on any number of machines. Not released yet.",
+        description: "Dovy-Flow runs workflows written in Dovy: steps that wait for each other, schedules, events, retries, past dates, approvals, a history and screens to follow them, kept in PostgreSQL, MySQL, SQLite or Dovy-DB, on any number of machines. Not released yet.",
         product: None,
     },
     SectionPage {
