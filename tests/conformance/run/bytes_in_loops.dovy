@@ -1,0 +1,84 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A loop that reads a string byte by byte finds where the bytes are once,
+// before the loop (chapter 27.4). Short strings, which hold their bytes,
+// long ones and parts of others read the same, and an index outside the
+// string is found at the same place.
+// spec: 27.4, 2.3
+
+fun total(s: String): Int {
+    var sum = 0
+    for i in 0..<s.byteCount {
+        sum = sum * 31 % 1000003 + Int(s.byteAt(i))
+    }
+    return sum
+}
+
+// Two strings, each read in a loop inside the other's.
+fun same(a: String, b: String): Int {
+    var n = 0
+    for i in 0..<a.byteCount {
+        for j in 0..<b.byteCount {
+            if a.byteAt(i) == b.byteAt(j) {
+                n += 1
+            }
+        }
+    }
+    return n
+}
+
+// One that changes is read anew each time.
+fun growing(): Int {
+    var s = "ab"
+    var sum = 0
+    for i in 0..<20 {
+        s += "c"
+        sum += Int(s.byteAt(i))
+    }
+    return sum
+}
+
+// One made in the loop, and one captured by a lambda.
+fun made(words: List<String>): Int {
+    var sum = 0
+    for w in words {
+        let doubled = w + w
+        for i in 0..<doubled.byteCount {
+            sum += Int(doubled.byteAt(i))
+        }
+        let at = { i: Int -> Int(doubled.byteAt(i)) }
+        for i in 0..<w.byteCount {
+            sum += at(i)
+        }
+    }
+    return sum
+}
+
+// An empty string, whose loop never turns.
+fun none(s: String): Int {
+    var i = 0
+    while i < 3 and s.byteCount > 0 {
+        i += Int(s.byteAt(0))
+    }
+    return i
+}
+
+fun beyond(s: String): Int {
+    var sum = 0
+    for i in 0..s.byteCount {
+        sum += Int(s.byteAt(i))
+    }
+    return sum
+}
+
+fun main() {
+    let long = "the quick brown fox jumps over the lazy dog"
+    for s in ["", "a", "seven77", "eight888", long, long.split(" ")[1], long + long] {
+        print("${total(s)} ${same(s, long)} ${same(long, s)}")
+    }
+    print(growing())
+    print(made(["x", "seven77", "a longer word"]))
+    print(none(""))
+    print(beyond("short"))
+}

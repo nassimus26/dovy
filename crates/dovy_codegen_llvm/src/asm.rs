@@ -27,6 +27,15 @@ fn whole_functions(target: &str) -> &'static [&'static str] {
     if target.contains("-apple-") { &["-mllvm", "-hotcoldsplit-threshold=1000000"] } else { &[] }
 }
 
+/// On x86-64, a `min`, a `max` or an `if` between two numbers that LLVM made
+/// a conditional move stays one. A pass of its own turns those of a loop back
+/// into branches when it finds the loop waiting for them, without knowing
+/// how the numbers fall: the rows of an edit distance then take 1.8 times as
+/// long, a branch in three being mispredicted.
+fn moves_kept(target: &str) -> &'static [&'static str] {
+    if target.starts_with("x86_64") { &["-mllvm", "-x86-cmov-converter=false"] } else { &[] }
+}
+
 /// The `clang` the backend runs: `DOVY_CLANG`, or `clang` on the `PATH`,
 /// version 15 or later (opaque pointers).
 pub fn find_clang() -> Result<PathBuf, Error> {
@@ -260,6 +269,7 @@ pub fn build(program: &Program, ir: &str, triple: &Triple, options: &Options) ->
         let mut optimize = Command::new(&clang);
         optimize.args(["-target", &target, "-x", "ir", "-S", if release { "-O3" } else { "-O1" }]);
         optimize.args(whole_functions(&target));
+        optimize.args(moves_kept(&target));
         optimize.args(&cpu);
         match &options.profile {
             dovy_codegen::Profile::None => {}
@@ -297,6 +307,7 @@ pub fn build(program: &Program, ir: &str, triple: &Triple, options: &Options) ->
                 if object { "-c" } else { "-S" },
                 if release { "-O3" } else { "-O1" },
             ])
+            .args(moves_kept(&target))
             .args(&cpu)
             .args(stamp)
             .args(["-Xclang", "-disable-llvm-passes"])

@@ -1,0 +1,83 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `for x in rows[i]`: the list of rows keeps the row while the loop walks
+// it, so the loop counts no reference (chapter 27.4). A loop that changes
+// the rows walks the row as it was when it started.
+// spec: 27.4, 10.4
+
+value Edge(to: Int, weight: Int)
+
+class Holder(pub var rows: List<List<String>>)
+
+fun read(rows: List<List<String>>, i: Int): String {
+    var out = ""
+    for s in rows[i] {
+        out += s + rows[0][0]
+    }
+    return out
+}
+
+fun main() {
+    var adj: List<List<Edge>> = []
+    for i in 0..<5 {
+        adj.add([Edge((i + 1) % 5, i), Edge((i + 3) % 5, 2 * i)])
+    }
+    // Only read in the loop.
+    var sum = 0
+    for i in 0..<5 {
+        for e in adj[i] {
+            sum += e.weight * adj[e.to].count + adj[e.to][0].weight
+        }
+    }
+    print(sum)
+
+    // Changed in the loop, in each way.
+    var rows = [["a", "b"], ["c"], ["d", "e", "f"]]
+    for s in rows[0] {
+        rows[0].add(s + "!")
+        rows[0][0] = "changed"
+    }
+    print(rows)
+    for s in rows[2] {
+        rows[2] = ["gone", s]
+    }
+    print(rows)
+    for s in rows[0] {
+        rows = [[s]]
+    }
+    print(rows)
+    let other = rows
+    for s in rows[0] {
+        rows.clear()
+        print("$s ${rows.count} ${other.count}")
+    }
+
+    // Another holder of the rows, and a lambda that changes them.
+    var kept = [["x", "y"], ["z"]]
+    let copy = kept
+    for s in kept[0] {
+        print("$s ${kept[1].count} ${copy[0].count}")
+    }
+    var free = [["l", "m"], ["n"]]
+    let drop = { -> free = [] }
+    for s in free[0] {
+        drop()
+        print("$s ${free.count}")
+    }
+
+    let h = Holder([["p", "q"], ["r"]])
+    for s in h.rows[0] {
+        h.rows = [["new"]]
+        print("$s ${h.rows}")
+    }
+    print(read([["1", "2"], ["3"]], 0))
+    // The last use of the list is the loop itself.
+    var last = [["end", "of"], ["it"]]
+    for s in last[0] {
+        print(s)
+    }
+    for s in last[5] {
+        print(s)
+    }
+}

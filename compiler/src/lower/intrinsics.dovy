@@ -171,7 +171,7 @@ extend FnLower {
         return localPlace(r, func.locals[r])
     }
 
-    fun failUnless(ok: Operand, kind: TrapKind) {
+    internal fun failUnless(ok: Operand, kind: TrapKind) {
         let good = newBlock()
         let bad = newBlock()
         termTo(Terminator.Branch(ok, good, bad), bad)

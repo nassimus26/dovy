@@ -46,7 +46,7 @@ impl FnLower<'_, '_> {
         Operand::Copy(out)
     }
 
-    fn fail_unless(&mut self, ok: Operand, kind: TrapKind) {
+    pub(super) fn fail_unless(&mut self, ok: Operand, kind: TrapKind) {
         let (good, bad) = (self.new_block(), self.new_block());
         self.term_to(Terminator::Branch { cond: ok, then: good, els: bad }, bad);
         let site = self.site_here();

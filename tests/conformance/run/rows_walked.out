@@ -1,0 +1,14 @@
+80
+[[changed, b, a!, b!], [c], [d, e, f]]
+[[changed, b, a!, b!], [c], [gone, f]]
+[[b!]]
+b! 0 1
+x 1 2
+y 1 2
+l 0
+m 0
+p [[new]]
+q [[new]]
+1121
+end
+of
