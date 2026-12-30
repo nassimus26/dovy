@@ -3765,18 +3765,13 @@ fn park_counted() {
                 stats::count(Stat::SimJump);
                 continue;
             }
-            // Once per park: a queue with only fibers that cannot move
-            // would keep a spinning carrier from ever sleeping.
-            if STARTED > 1 && !spun && !kept && (!(*w).spare || (*w).lent) {
-                spun = true;
-                // Work may have come while `LOCK` was free: look again.
-                spin(w);
-                continue;
-            }
-            // Nor sleep on the stack of a fiber that could run elsewhere:
+            // Neither look for work nor sleep on the stack of a fiber that
+            // could run elsewhere:
             // who wakes it could not take it along, and two fibers that
             // hand each other values would wake each other's threads for
-            // each one, for as long as they run. One that waits for the
+            // each one, for as long as they run (the four stages of
+            // `bench/compare/channels.dovy` took twice as long whenever two
+            // carriers had come to share them). One that waits for the
             // network or for a time is woken by no fiber: it stays, and the
             // carrier saves two switches and the fiber a cold cache.
             if STARTED > 1
@@ -3793,6 +3788,14 @@ fn park_counted() {
                 unlock();
                 switch_to(w, me, next);
                 return;
+            }
+            // Once per park: a queue with only fibers that cannot move
+            // would keep a spinning carrier from ever sleeping.
+            if STARTED > 1 && !spun && !kept && (!(*w).spare || (*w).lent) {
+                spun = true;
+                // Work may have come while `LOCK` was free: look again.
+                spin(w);
+                continue;
             }
             // A carrier that makes a fiber ready without `LOCK` wakes this
             // one only if it finds it idle: with the queue's lock held,
