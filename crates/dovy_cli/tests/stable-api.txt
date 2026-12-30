@@ -417,7 +417,7 @@ collections/PersistentSet.iterator	pub fun iterator ( ) : ListCursor < T >
 collections/PersistentSet.of	pub static fun of ( list : List < T > ) : PersistentSet < T >
 collections/PersistentSet.remove	pub mut fun remove ( element : T ) : Bool
 collections/PersistentSet.show	pub fun show ( ) : String
-collections/Pool	pub value Pool < T > ( items : List < T ? > = [ ] , gens : List < Int > = [ ] , nexts : List < Int > = [ ] , free : Int = - 1 , size : Int = 0 , ) : Buildable < T >
+collections/Pool	pub value Pool < T > ( slots : List < PoolSlot < T > > = [ ] , free : List < Int > = [ ] , ) : Buildable < T >
 collections/Pool.capacity	pub get capacity : Int
 collections/Pool.clear	pub mut fun clear ( )
 collections/Pool.contains	pub fun contains ( at : Handle < T > ) : Bool
@@ -435,7 +435,7 @@ collections/Pool.remove	pub mut fun remove ( at : Handle < T > ) : T
 collections/Pool.set	pub mut fun set ( at : Handle < T > , element : T )
 collections/Pool.show	pub fun show ( ) : String
 collections/Pool.toList	pub fun toList ( ) : List < T >
-collections/PoolCursor	pub value PoolCursor < T > ( items : List < T ? > , at : Int ) : Iterator < T >
+collections/PoolCursor	pub value PoolCursor < T > ( slots : List < PoolSlot < T > > , at : Int ) : Iterator < T >
 collections/PoolCursor.next	pub mut fun next ( ) : T ?
 collections/PriorityQueue	pub value PriorityQueue < T > ( order : ( ( T , T ) -> Int ) ? = null , heap : List < T > = [ ] ) : Queue < T > , Buildable < T >
 collections/PriorityQueue.add	pub mut fun add ( element : T )
