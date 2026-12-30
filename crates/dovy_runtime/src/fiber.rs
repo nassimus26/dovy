@@ -197,10 +197,22 @@ unsafe fn own_give(w: *mut Worker, stack: *mut u8) {
 }
 
 fn kept_lock() {
+    let mut looks = 0;
     while KEPT_LOCK.compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
-        core::hint::spin_loop();
+        // It is held for a few instructions. When it is held for longer, its
+        // holder has lost its processor: with more work than processors,
+        // the others would look for it for the whole of their time.
+        looks += 1;
+        if looks < KEPT_LOOKS {
+            core::hint::spin_loop();
+        } else {
+            sys::yield_thread();
+        }
     }
 }
+
+/// How often `kept_lock` looks before it lets another thread run.
+const KEPT_LOOKS: u32 = 100;
 
 /// A stack of `STACK_SIZE` bytes for a new fiber, null when there is no
 /// memory for one: the last one a finished fiber gave back, or a new
@@ -239,27 +251,35 @@ fn stack_take() -> *mut u8 {
         return kept;
     }
     // SAFETY: `KEPT_LOCK` is held.
-    let stack = unsafe { checked_take() };
+    let (stack, guard) = unsafe { checked_take() };
     KEPT_LOCK.store(false, Ordering::Release);
+    #[cfg(windows)]
+    let _ = guard;
+    #[cfg(not(windows))]
+    if guard {
+        // SAFETY: the stack is this function's alone.
+        unsafe { sys::stack_guard(stack) };
+    }
     stack
 }
 
-/// A checked stack: one whose memory went back, or the next reserved.
+/// A checked stack: one whose memory went back, or the next reserved; and
+/// whether it is still to get its guard page, which needs no lock.
 ///
 /// # Safety
 /// `KEPT_LOCK` must be held.
 #[cfg(not(windows))]
-unsafe fn checked_take() -> *mut u8 {
+unsafe fn checked_take() -> (*mut u8, bool) {
     // SAFETY: the lock guards these; an idle stack is no one's.
     unsafe {
         if IDLE_COUNT > 0 {
             IDLE_COUNT -= 1;
-            return IDLE.add(IDLE_COUNT).read();
+            return (IDLE.add(IDLE_COUNT).read(), false);
         }
         if SLAB_LEFT == 0 {
             let slab = sys::stacks_reserve(STACK_SIZE, SLAB_STACKS);
             if slab.is_null() {
-                return null_mut();
+                return (null_mut(), false);
             }
             SLAB_NEXT = slab;
             SLAB_LEFT = SLAB_STACKS;
@@ -268,17 +288,14 @@ unsafe fn checked_take() -> *mut u8 {
         let stack = SLAB_NEXT;
         SLAB_NEXT = stack.add(STACK_SIZE);
         SLAB_LEFT -= 1;
-        if SLAB_USED < GUARDED_STACKS {
-            sys::stack_guard(stack);
-        }
         SLAB_USED += 1;
-        stack
+        (stack, SLAB_USED <= GUARDED_STACKS)
     }
 }
 
 #[cfg(windows)]
-unsafe fn checked_take() -> *mut u8 {
-    null_mut()
+unsafe fn checked_take() -> (*mut u8, bool) {
+    (null_mut(), false)
 }
 
 /// A stack of `STACK_SIZE` bytes that is not a fiber's and is never given
@@ -290,8 +307,15 @@ pub(crate) fn stack_forever() -> *mut u8 {
     }
     kept_lock();
     // SAFETY: `KEPT_LOCK` is held.
-    let stack = unsafe { checked_take() };
+    let (stack, guard) = unsafe { checked_take() };
     KEPT_LOCK.store(false, Ordering::Release);
+    #[cfg(windows)]
+    let _ = guard;
+    #[cfg(not(windows))]
+    if guard {
+        // SAFETY: the stack is this function's alone.
+        unsafe { sys::stack_guard(stack) };
+    }
     stack
 }
 
