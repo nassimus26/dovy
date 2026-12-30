@@ -287,6 +287,37 @@ test "MONITOR shows each command, those Lua scripts call too" {
     s.close()
 }
 
+test "MONITOR shows every command sent once its OK is out, in their order, until RESET" {
+    let s = started()
+    let c = connect(s)
+    for i in 0..<300 {
+        let mon = connect(s)
+        assert mon.call(["MONITOR"]) == "OK"
+        assert c.call(["SET", "n", "$i"]) == "OK"
+        let line = showReply(mon.next())
+        assert line.endsWith(" \"SET\" \"n\" \"$i\""), "turn $i showed: $line"
+        mon.tcp.close()
+    }
+    let mon = connect(s)
+    assert mon.call(["MONITOR"]) == "OK"
+    assert mon.call(["RESET"]) == "RESET"
+    assert c.call(["SET", "n", "1"]) == "OK"
+    assert mon.call(["PING"]) == "PONG"
+    // CLIENT REPLY OFF holds through MONITOR.
+    let quiet = connect(s)
+    _ = quiet.tcp.write(request(["CLIENT", "REPLY", "OFF"]))
+    _ = quiet.tcp.write(request(["MONITOR"]))
+    _ = quiet.tcp.write(request(["PING"]))
+    sleep(50ms)
+    assert c.call(["SET", "n", "2"]) == "OK"
+    var line = showReply(quiet.next())
+    while line.contains("\"PING\"") {
+        line = showReply(quiet.next())
+    }
+    assert line.endsWith(" \"SET\" \"n\" \"2\""), "showed: $line"
+    s.close()
+}
+
 test "CLIENT KILL by address and by filters" {
     let s = started()
     let a = connect(s)
