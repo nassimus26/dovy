@@ -115,7 +115,7 @@ pub fun dotFeatures(cpu: String?, triple: String): DotFeatures {
         }
     }
     let vnni = defined.contains("__AVX512VNNI__")
-    return DotFeatures(vnni, (vnni and defined.contains("__AVX512VL__")) or defined.contains("__AVXVNNI__"), defined.contains("__ARM_FEATURE_DOTPROD"), named = cpu != null)
+    return DotFeatures(vnni, (vnni and defined.contains("__AVX512VL__")) or defined.contains("__AVXVNNI__"), defined.contains("__ARM_FEATURE_DOTPROD"), named = cpu != null, avx2 = defined.contains("__AVX2__"))
 }
 
 // The instruction-set features of code built for `triple` and `cpu`, as

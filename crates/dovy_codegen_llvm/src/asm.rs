@@ -107,6 +107,8 @@ pub struct DotFeatures {
     pub vnni256: bool,
     /// Arm `sdot`.
     pub sdot: bool,
+    /// x86 integer arithmetic on 256-bit vectors.
+    pub avx2: bool,
 }
 
 /// What clang defines for the target and `--cpu`; nothing if clang cannot
@@ -124,6 +126,7 @@ pub fn dot_features(cpu: Option<&str>, triple: &Triple) -> DotFeatures {
         vnni512: vnni,
         vnni256: (vnni && has("__AVX512VL__")) || has("__AVXVNNI__"),
         sdot: has("__ARM_FEATURE_DOTPROD"),
+        avx2: has("__AVX2__"),
     }
 }
 

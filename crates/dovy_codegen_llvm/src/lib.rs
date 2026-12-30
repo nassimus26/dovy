@@ -1006,7 +1006,32 @@ impl<'p> Module<'p> {
             && func.idiom.is_none()
             && self.is_export(index).is_none()
             && self.part.as_ref().is_none_or(|(fs, _)| fs[index])
-            && wide::worth(func)
+            && wide::worth(func, |f| self.dot_wide(self.program.function(f)))
+    }
+
+    /// The bytes `dotAccumulate` (27.5) takes at once when `func` is it.
+    /// In memory, the lanes are side by side: three parameters and a
+    /// result of the same size, four bytes a lane.
+    fn dot_bytes(&self, func: &Function) -> Option<u32> {
+        if func.idiom != Some(dovy_mir::Idiom::DotAccumulate) || func.abi != Abi::Dovy {
+            return None;
+        }
+        let size = |t: MTy| t.is_agg().then(|| self.program.size_of(t));
+        let [acc, a, b] = func.params.as_slice() else { return None };
+        let bytes = size(func.locals[acc.0 as usize])?;
+        let same = size(func.locals[a.0 as usize]) == Some(bytes)
+            && size(func.locals[b.0 as usize]) == Some(bytes)
+            && func.ret.and_then(size) == Some(bytes);
+        (same && bytes.is_power_of_two() && (4..=256).contains(&bytes)).then_some(bytes)
+    }
+
+    /// Whether `func` is `dotAccumulate` with a second form for AVX2, which
+    /// the second code of a function compiled twice calls.
+    fn dot_wide(&self, func: &Function) -> bool {
+        self.triple.architecture == target_lexicon::Architecture::X86_64
+            && self.cpu.is_none()
+            && !self.small
+            && self.dot_bytes(func).is_some_and(|bytes| bytes >= 32)
     }
 
     fn is_export(&self, index: usize) -> Option<&dovy_mir::Export> {
@@ -1286,7 +1311,9 @@ impl<'p> Module<'p> {
         let _ = writeln!(out, "attributes #6 = {{ cold noinline {base} }}");
         out += "attributes #7 = { noreturn }\n";
         // The second code of a function compiled twice.
-        let _ = writeln!(out, "attributes #10 = {{ noinline {base} \"target-features\"=\"{}\" }}\n", wide::FEATURES);
+        let _ = writeln!(out, "attributes #10 = {{ noinline {base} \"target-features\"=\"{}\" }}", wide::FEATURES);
+        // What it calls that has a form for the same processor.
+        let _ = writeln!(out, "attributes #11 = {{ {base} \"target-features\"=\"{}\" }}\n", wide::FEATURES);
         let _ = writeln!(out, "!llvm.dbg.cu = !{{!{}}}", self.unit);
         let dwarf = if self.darwin { 4 } else { 5 };
         let flags = self.meta.len();
@@ -1581,24 +1608,10 @@ impl<'m, 'p> FnGen<'m, 'p> {
     /// has not the shape expected.
     fn dot_accumulate(&mut self, linkage: &str, ret_text: &str) -> Option<String> {
         let func = self.func;
-        if func.idiom != Some(dovy_mir::Idiom::DotAccumulate) || func.abi != Abi::Dovy || self.c_plan.is_some() {
+        if self.c_plan.is_some() || ret_text != "ptr" {
             return None;
         }
-        // In memory, the lanes side by side: three parameters and a result
-        // of the same size, four bytes a lane.
-        let size = |t: MTy| t.is_agg().then(|| self.m.program.size_of(t));
-        let [acc, a, b] = func.params.as_slice() else { return None };
-        let bytes = size(func.locals[acc.0 as usize])?;
-        if size(func.locals[a.0 as usize]) != Some(bytes)
-            || size(func.locals[b.0 as usize]) != Some(bytes)
-            || func.ret.and_then(size) != Some(bytes)
-            || ret_text != "ptr"
-            || !bytes.is_power_of_two()
-            || !(4..=256).contains(&bytes)
-        {
-            return None;
-        }
-        let n = bytes / 4;
+        let n = self.m.dot_bytes(func)? / 4;
         let features = match self.m.dot {
             Some(f) => f,
             None => {
@@ -1613,15 +1626,25 @@ impl<'m, 'p> FnGen<'m, 'p> {
             dot::Way::Vnni
         } else if arm && features.sdot && n >= 4 {
             dot::Way::Sdot
+        } else if x86 && features.avx2 && n >= 8 {
+            dot::Way::Pairs(32)
+        } else if x86 && n >= 4 {
+            dot::Way::Pairs(16)
         } else {
             dot::Way::Any
         };
         let body = format!("{}.lanes", func.symbol);
-        let (text, declares) = dot::wrapper(&sym(&func.symbol), &sym(&body), linkage, n, way, self.m.likely);
-        for (name, line) in declares {
-            self.m.declare(&name, line);
+        let mut forms = vec![(sym(&func.symbol), 0, way)];
+        if self.m.dot_wide(func) {
+            forms.push((sym(&format!("{}.wide", func.symbol)), 11, dot::Way::Pairs(32)));
         }
-        self.out += &text;
+        for (symbol, attrs, way) in forms {
+            let (text, declares) = dot::wrapper(&symbol, attrs, &sym(&body), linkage, n, way, self.m.likely);
+            for (name, line) in declares {
+                self.m.declare(&name, line);
+            }
+            self.out += &text;
+        }
         Some(body)
     }
 
@@ -1711,6 +1734,10 @@ impl<'m, 'p> FnGen<'m, 'p> {
         if !held {
             // Another part of a mixed build compiles it.
             let _ = writeln!(self.out, "declare {ret_text} {}({}) #0\n", sym(&func.symbol), params.join(", "));
+            if self.m.dot_wide(func) {
+                let wide = sym(&format!("{}.wide", func.symbol));
+                let _ = writeln!(self.out, "declare {ret_text} {wide}({}) #11\n", params.join(", "));
+            }
             return Ok(());
         }
         // A function the backend computes its own way keeps its body under
@@ -2332,7 +2359,11 @@ impl<'m, 'p> FnGen<'m, 'p> {
             Callee::Func(f) => {
                 let func = p.function(*f);
                 let params = func.params.iter().map(|l| ty(func.locals[l.0 as usize])).collect();
-                (sym(&func.symbol), Some(params))
+                if self.form == Form::Wide && self.m.dot_wide(func) {
+                    (sym(&format!("{}.wide", func.symbol)), Some(params))
+                } else {
+                    (sym(&func.symbol), Some(params))
+                }
             }
             Callee::Indirect(place) => (self.load(*place).text, None),
             _ => unreachable!("a Dovy call"),

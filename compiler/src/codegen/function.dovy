@@ -336,15 +336,8 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
     // gets. None when the function is not it or has not the shape
     // expected.
     fun dotAccumulate(linkage: String, retText: String): String? {
-        if not func.dotAccumulate or func.abi != Abi.Dovy or cPlan != null {
-            return null
-        }
-        if func.params.count != 3 {
-            return null
-        }
-        let bytes = aggSize(func.locals[func.params[0]])
-        let r = func.ret
-        if bytes < 0 or aggSize(func.locals[func.params[1]]) != bytes or aggSize(func.locals[func.params[2]]) != bytes or r == null or aggSize(r) != bytes or retText != "ptr" or (bytes & (bytes - 1)) != 0 or bytes < 4 or bytes > 256 {
+        let bytes = if cPlan == null and retText == "ptr" then m.dotBytes(func) else -1
+        if bytes < 0 {
             return null
         }
         let n = bytes / 4
@@ -357,17 +350,25 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
             lanes.add(b)
         }
         let body = symBytes(lanes)
-        let made = wrapper(symHex(func.symbol), body, linkage, n, way, m.likely)
-        for (name, line) in made.1 {
-            m.declare(name, line)
+        var forms = [(symHex(func.symbol), 0, way)]
+        if m.dotWide(func) {
+            forms.add((formName("wide"), 11, Way.Pairs32))
         }
-        out.append(made.0)
+        for (symbol, attrs, how) in forms {
+            let made = wrapper(symbol, attrs, body, linkage, n, how, m.likely)
+            for (name, line) in made.1 {
+                m.declare(name, line)
+            }
+            out.append(made.0)
+        }
         return body
     }
 
     // The name of one of the two codes of a function compiled twice.
-    fun formName(form: String): String {
-        var name = bytesOfHex(func.symbol)
+    fun formName(form: String): String = nameWith(form, func)
+
+    fun nameWith(form: String, of: Function): String {
+        var name = bytesOfHex(of.symbol)
         name.addAll(bytesOfText(".$form"))
         return symBytes(name)
     }
@@ -382,8 +383,6 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
         }
         out.append("}\n\n")
     }
-
-    fun aggSize(t: MTy): Int = if isAgg(t) then m.program.sizeOf(t) else -1
 
     pub fun body(): Result<Unit, String> {
         let export = m.isExport(index)
@@ -437,6 +436,9 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
         if not held {
             // Another part of the build compiles it.
             out.append("declare $retText ${symHex(func.symbol)}(${joined(params, ", ")}) #0\n\n")
+            if m.dotWide(func) {
+                out.append("declare $retText ${formName("wide")}(${joined(params, ", ")}) #11\n\n")
+            }
             return Ok(())
         }
         // A function the backend computes its own way keeps its body under
@@ -1095,7 +1097,7 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
                 for l in c.params {
                     ps.add(ty(c.locals[l]))
                 }
-                target = symHex(c.symbol)
+                target = if form == Form.Wide and m.dotWide(c) then nameWith("wide", c) else symHex(c.symbol)
                 params = ps
                 ret = c.ret
             }

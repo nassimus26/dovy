@@ -8,9 +8,11 @@
 //!
 //! It is worth its second copy where LLVM will compute several turns of a
 //! loop at once and the loop runs often: a loop inside another one, whose
-//! turn computes floats and stores them, and calls nothing.
+//! turn computes floats and stores them, and calls nothing. So is a loop
+//! that adds products of bytes with `dotAccumulate` (27.5), 32 bytes or
+//! more at once.
 
-use dovy_mir::{Base, BinOp, Function, MTy, Num, Rvalue, Stmt, Terminator};
+use dovy_mir::{Base, BinOp, Callee, FuncId, Function, MTy, Num, Rvalue, Stmt, Terminator};
 
 /// Whether the processor has AVX2, FMA and BMI, set before `main`.
 pub const FLAG: &str = "dovy_rt_wide";
@@ -18,13 +20,15 @@ pub const FLAG: &str = "dovy_rt_wide";
 /// The features of the second copy.
 pub const FEATURES: &str = "+avx,+avx2,+bmi,+bmi2,+fma,+lzcnt,+popcnt,+sse3,+sse4.1,+sse4.2,+ssse3";
 
-/// Whether `func` has a loop worth compiling twice.
-pub fn worth(func: &Function) -> bool {
+/// Whether `func` has a loop worth compiling twice; `dots` says which
+/// functions it calls are `dotAccumulate` with a form for AVX2.
+pub fn worth(func: &Function, dots: impl Fn(FuncId) -> bool) -> bool {
     let float = |t: MTy| matches!(t, MTy::F32 | MTy::F64);
     // What each block has: arithmetic on floats, a float stored, a call.
     let mut computes = vec![false; func.blocks.len()];
     let mut stores = vec![false; func.blocks.len()];
     let mut calls = vec![false; func.blocks.len()];
+    let mut adds = vec![false; func.blocks.len()];
     for (i, b) in func.blocks.iter().enumerate() {
         for s in &b.stmts {
             match &s.kind {
@@ -36,14 +40,21 @@ pub fn worth(func: &Function) -> bool {
                     );
                 }
                 Stmt::Copy { .. } => {}
-                Stmt::Call { .. } => calls[i] = true,
+                Stmt::Call { callee, .. } => {
+                    calls[i] = true;
+                    adds[i] |= matches!(callee, Callee::Func(f) if dots(*f));
+                }
             }
         }
     }
-    if !computes.contains(&true) || !stores.contains(&true) {
+    let dots = adds.contains(&true);
+    if !dots && (!computes.contains(&true) || !stores.contains(&true)) {
         return false;
     }
     let loops = loops(func);
+    if dots && loops.iter().any(|(_, own)| own.iter().zip(&adds).any(|(o, a)| *o && *a)) {
+        return true;
+    }
     loops.iter().enumerate().any(|(i, (_, own))| {
         let has = |what: &[bool]| own.iter().zip(what).any(|(o, w)| *o && *w);
         let inside = |(j, (head, _)): (usize, &(usize, Vec<bool>))| j != i && own[*head];

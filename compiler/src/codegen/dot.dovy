@@ -14,6 +14,9 @@ internal enum Way {
     Vnni
     // `sdot` (Arm's dot product of signed bytes).
     Sdot
+    // x86 `pmaddwd` on vectors of 16 bytes, and of 32 (AVX2).
+    Pairs16
+    Pairs32
     // Widening multiplies any target has.
     Any
 }
@@ -48,10 +51,45 @@ fun pick(start: Int, step: Int, count: Int): String {
     return out.build()
 }
 
+// Part `i`, a vector of `size` bytes, of the accumulator and of both sides.
+fun partOf(i: Int, n: Int, size: Int): String {
+    var out = StringBuilder()
+    for (name, from, count) in [
+        ("acc", "<$n x i32>", size / 4),
+        ("a", "<${4 * n} x i8>", size),
+        ("b", "<${4 * n} x i8>", size),
+    ] {
+        out.append(
+            "  %$name$i = shufflevector $from %$name, $from poison, <$count x i32> ${pick(count * i, 1, count)}\n",
+        )
+    }
+    return out.build()
+}
+
+// The results of the parts, `each` lanes in one, joined two by two, back
+// to one vector of `n` lanes.
+fun joinedParts(n: Int, each: Int): String {
+    var out = StringBuilder()
+    var width = 1
+    var count = n / each
+    while count > 1 {
+        let lanes = each * width
+        for k in 0..<count / 2 {
+            out.append("  %r${k}w${2 * width} = shufflevector <$lanes x i32> %r${2 * k}w$width, <$lanes x i32> %r${2 * k + 1}w$width, <${2 * lanes} x i32> ${pick(0, 1, 2 * lanes)}\n")
+        }
+        width *= 2
+        count /= 2
+    }
+    out.append("  %r = add <$n x i32> %r0w$width, zeroinitializer\n")
+    return out.build()
+}
+
 // The function `symbol`, which calls `body` for the cases it leaves to
 // it, and the declarations it needs, by name.
+// `attrs` is its attribute group.
 internal fun wrapper(
     symbol: String,
+    attrs: Int,
     body: String,
     linkage: String,
     n: Int,
@@ -63,7 +101,7 @@ internal fun wrapper(
     let wide = "<$n x i32>"
     let narrow = "<$bytes x i8>"
     var o = StringBuilder()
-    o.append("define ${linkage}ptr $symbol(ptr %out, ptr %accp, ptr %ap, ptr %bp) #0 {\n")
+    o.append("define ${linkage}ptr $symbol(ptr %out, ptr %accp, ptr %ap, ptr %bp) #$attrs {\n")
     o.append("entry:\n")
     for name in ["out", "acc", "a", "b"] {
         o.append("  %$name.m = alloca $narrow, align 8\n")
@@ -87,7 +125,7 @@ internal fun wrapper(
     o.append("  ret ptr %f\n")
     o.append("fast:\n")
     match way {
-        Way.Vnni -> {
+        Way.Vnni                  -> {
             let dp = "@llvm.x86.avx512.vpdpbusd.${bytes * 8}"
             declares.add((dp, "declare $wide $dp($wide, $wide, $wide)"))
             o.append("  %au = xor $narrow %a, ${all("i8", -128, bytes)}\n")
@@ -99,35 +137,43 @@ internal fun wrapper(
             o.append("  %over = shl $wide %d2, ${all("i32", 7, n)}\n")
             o.append("  %r = sub $wide %d1, %over\n")
         }
-        Way.Sdot -> {
+        Way.Sdot                  -> {
             let dp = "@llvm.aarch64.neon.sdot.v4i32.v16i8"
             declares.add((dp, "declare <4 x i32> $dp(<4 x i32>, <16 x i8>, <16 x i8>)"))
-            let parts = n / 4
-            var i = 0
-            while i < parts {
-                o.append(
-                    "  %acc$i = shufflevector $wide %acc, $wide poison, <4 x i32> ${pick(4 * i, 1, 4)}\n",
-                )
-                o.append("  %a$i = shufflevector $narrow %a, $narrow poison, <16 x i32> ${pick(16 * i, 1, 16)}\n")
-                o.append("  %b$i = shufflevector $narrow %b, $narrow poison, <16 x i32> ${pick(16 * i, 1, 16)}\n")
+            for i in 0..<bytes / 16 {
+                o.append(partOf(i, n, 16))
                 o.append("  %r${i}w1 = call <4 x i32> $dp(<4 x i32> %acc$i, <16 x i8> %a$i, <16 x i8> %b$i)\n")
-                i += 1
             }
-            var width = 1
-            var count = parts
-            while count > 1 {
-                let lanes = 4 * width
-                var k = 0
-                while k < count / 2 {
-                    o.append("  %r${k}w${2 * width} = shufflevector <$lanes x i32> %r${2 * k}w$width, <$lanes x i32> %r${2 * k + 1}w$width, <${2 * lanes} x i32> ${pick(0, 1, 2 * lanes)}\n")
-                    k += 1
-                }
-                width *= 2
-                count /= 2
-            }
-            o.append("  %r = add $wide %r0w$width, zeroinitializer\n")
+            o.append(joinedParts(n, 4))
         }
-        Way.Any  -> {
+        Way.Pairs16 | Way.Pairs32 -> {
+            // `pmaddwd` multiplies 16-bit numbers and adds the products two
+            // by two. Each 16 bits hold two bytes: the even one moved up
+            // and down again, and the odd one moved down, are both with
+            // their sign.
+            let size = if way == Way.Pairs32 then 32 else 16
+            let each = size / 4
+            let words = size / 2
+            let dp = if size == 16 then "@llvm.x86.sse2.pmadd.wd" else "@llvm.x86.avx2.pmadd.wd"
+            let h = "<$words x i16>"
+            let eight = all("i16", 8, words)
+            declares.add((dp, "declare <$each x i32> $dp($h, $h)"))
+            for i in 0..<bytes / size {
+                o.append(partOf(i, n, size))
+                for name in ["a", "b"] {
+                    o.append("  %${name}h$i = bitcast <$size x i8> %$name$i to $h\n")
+                    o.append("  %${name}l$i = shl $h %${name}h$i, $eight\n")
+                    o.append("  %${name}e$i = ashr $h %${name}l$i, $eight\n")
+                    o.append("  %${name}o$i = ashr $h %${name}h$i, $eight\n")
+                }
+                o.append("  %pe$i = call <$each x i32> $dp($h %ae$i, $h %be$i)\n")
+                o.append("  %po$i = call <$each x i32> $dp($h %ao$i, $h %bo$i)\n")
+                o.append("  %s$i = add <$each x i32> %pe$i, %po$i\n")
+                o.append("  %r${i}w1 = add <$each x i32> %acc$i, %s$i\n")
+            }
+            o.append(joinedParts(n, each))
+        }
+        Way.Any                   -> {
             let n2 = 2 * n
             let half = "<$n2 x i32>"
             let h16 = "<$n2 x i16>"

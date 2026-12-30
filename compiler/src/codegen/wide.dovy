@@ -9,9 +9,11 @@
 //
 // It is worth its second copy where LLVM will compute several turns of a
 // loop at once and the loop runs often: a loop inside another one, whose
-// turn computes floats and stores them, and calls nothing.
+// turn computes floats and stores them, and calls nothing. So is a loop
+// that adds products of bytes with `dotAccumulate` (27.5), 32 bytes or
+// more at once.
 
-import mir.{BinOp, Function, MTy, Num, Rvalue, Stmt, Terminator}
+import mir.{BinOp, Callee, Function, MTy, Num, Rvalue, Stmt, Terminator}
 
 // Whether the processor has AVX2, FMA and BMI, set before `main`.
 internal const WIDE_FLAG = "dovy_rt_wide"
@@ -27,34 +29,46 @@ internal enum Form { Only, Base, Wide }
 // A loop: the block it starts at, and which blocks are in it.
 class Loop(pub head: Int, pub own: List<Bool>)
 
-// Whether `func` has a loop worth compiling twice.
-internal fun worthTwice(func: Function): Bool {
+// Whether `func` has a loop worth compiling twice; `dots` says which
+// functions it calls are `dotAccumulate` with a form for AVX2.
+internal fun worthTwice(func: Function, dots: (Int) -> Bool): Bool {
     // What each block has: arithmetic on floats, a float stored, a call.
     var computes: List<Bool> = []
     var stores: List<Bool> = []
     var calls: List<Bool> = []
+    var adds: List<Bool> = []
     for b in func.blocks {
         var (some, kept, called) = (false, false, false)
+        var sums = false
         for s in b.stmts {
             match s.kind {
-                Stmt.Assign(dst, rv) -> {
+                Stmt.Assign(dst, rv)    -> {
                     some = some or onFloats(rv)
                     kept = kept or (dst.deref and oneFloat(dst.ty))
                 }
-                Stmt.Copy(_, _)      -> {}
-                Stmt.Call(_, _, _)   -> {
+                Stmt.Copy(_, _)         -> {}
+                Stmt.Call(_, callee, _) -> {
                     called = true
+                    sums = sums or match callee {
+                        Callee.Func(f) -> dots(f)
+                        else           -> false
+                    }
                 }
             }
         }
         computes.add(some)
         stores.add(kept)
         calls.add(called)
+        adds.add(sums)
     }
-    if not computes.contains(true) or not stores.contains(true) {
+    let some = adds.contains(true)
+    if not some and (not computes.contains(true) or not stores.contains(true)) {
         return false
     }
     let all = loops(func)
+    if some and (all.any { both(it.own, adds) }) {
+        return true
+    }
     for i in 0..<all.count {
         let one = all[i]
         if not both(one.own, computes) or not both(one.own, stores) or both(one.own, calls) {
