@@ -1270,8 +1270,9 @@ internal class Machine(
                 weakRelease(b)
             }
         }
+        var marked = 0
         for c in candidates {
-            markGray(c)
+            marked += markGray(c)
         }
         for c in candidates {
             scan(c)
@@ -1318,7 +1319,11 @@ internal class Machine(
                 weakRelease(b)
             }
         }
-        rootLimit = if waiting and 2 * roots.count > THRESHOLD then 2 * roots.count else THRESHOLD
+        // As the runtime's collector (`next_limit` in cycles.rs).
+        rootLimit = if white.count >= marked / 8 then THRESHOLD else max(min(2 * rootLimit, marked - white.count), THRESHOLD)
+        if waiting {
+            rootLimit = max(rootLimit, 2 * roots.count)
+        }
         collecting = false
         if roots.count >= rootLimit and stop == MachineStop.Going {
             collect(closes)
@@ -1344,7 +1349,8 @@ internal class Machine(
         return has
     }
 
-    fun markGray(root: Int) {
+    fun markGray(root: Int): Int {
+        var marked = 0
         var stack = [root]
         while true {
             let b = stack.removeLast() ?? break
@@ -1352,11 +1358,13 @@ internal class Machine(
                 continue
             }
             paint(b, GRAY)
+            marked += 1
             for k in children(b) {
                 st(k, ld(k) - 1)
                 stack.add(k)
             }
         }
+        return marked
     }
 
     fun scan(root: Int) {

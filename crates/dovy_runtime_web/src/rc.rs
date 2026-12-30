@@ -286,6 +286,14 @@ const WHITE: u64 = 2;
 const PURPLE: u64 = 3;
 /// Candidates that start a collection.
 const THRESHOLD: usize = 10_000;
+
+/// How many candidates start the next collection, after one that started at
+/// `limit` looked at `marked` blocks and freed `freed` of them: as in the
+/// runtime (`cycles.rs`).
+fn next_limit(limit: usize, marked: usize, freed: usize) -> usize {
+    if freed >= marked / 8 { THRESHOLD } else { (2 * limit).min(marked - freed).max(THRESHOLD) }
+}
+
 const PURGE_EVERY: usize = 1024;
 
 static mut ROOTS: Vec<W> = Vec::new();
@@ -298,7 +306,7 @@ static mut COLLECT: Option<fn(bool)> = None;
 /// place where a `close()` may run ([`close_waiting`]).
 static mut WAITING: bool = false;
 /// How many candidates start a collection: more than `THRESHOLD` when that
-/// many wait.
+/// many wait, or when the last ones freed little ([`next_limit`]).
 static mut LIMIT: usize = THRESHOLD;
 
 fn roots() -> &'static mut Vec<W> {
@@ -353,7 +361,9 @@ fn candidate(b: W) {
     if collecting {
         return;
     }
-    if roots().len() % PURGE_EVERY == 0 {
+    // The more there are, the more must have come since the last time.
+    let n = roots().len();
+    if n % PURGE_EVERY == 0 && (n <= THRESHOLD || n % (n.next_power_of_two() / 8) == 0) {
         roots().retain(|&b| {
             if color(b) == PURPLE && strong(b) > 0 {
                 return true;
@@ -436,8 +446,9 @@ fn collect(closes: bool) {
             unbuffer(b);
         }
     }
+    let mut marked = 0;
     for &b in &candidates {
-        mark_gray(b, &mut stack);
+        marked += mark_gray(b, &mut stack);
     }
     for &b in &candidates {
         scan(b, &mut stack);
@@ -484,7 +495,10 @@ fn collect(closes: bool) {
     // SAFETY: one thread.
     unsafe {
         WAITING = waiting;
-        LIMIT = if waiting { THRESHOLD.max(2 * roots().len()) } else { THRESHOLD };
+        LIMIT = next_limit(LIMIT, marked, white.len());
+        if waiting {
+            LIMIT = LIMIT.max(2 * roots().len());
+        }
         COLLECTING = false;
         if roots().len() >= LIMIT {
             collect(closes);
@@ -513,19 +527,22 @@ fn keep_closing(root: W, stack: &mut Vec<W>) -> bool {
     found
 }
 
-fn mark_gray(root: W, stack: &mut Vec<W>) {
+fn mark_gray(root: W, stack: &mut Vec<W>) -> usize {
+    let mut marked = 0;
     stack.push(root);
     while let Some(b) = stack.pop() {
         if color(b) == GRAY {
             continue;
         }
         paint(b, GRAY);
+        marked += 1;
         let start = stack.len();
         children(b, stack);
         for &c in &stack[start..] {
             adjust(c, -1);
         }
     }
+    marked
 }
 
 fn scan(root: W, stack: &mut Vec<W>) {
