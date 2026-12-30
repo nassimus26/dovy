@@ -13,6 +13,7 @@
 
 import encoding.binary
 import dovydb.{Database, Change, DbError, DbErrorKind}
+import streamclient.*
 
 internal const RES_ANY: Int = 1
 internal const RES_TOPIC: Int = 2

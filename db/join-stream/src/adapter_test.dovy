@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 import dovydb.{Database}
-import dovystream.{StreamClient, StreamNodes, StreamOptions, StreamServer}
+import dovystream.{StreamOptions, StreamServer}
+import streamclient.{StreamClient, StreamNodes}
 import fs
 import json
 import json.{JsonValue}

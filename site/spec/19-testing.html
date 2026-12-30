@@ -656,7 +656,14 @@ test "no lock waits under load" {
 <li><code>measure</code> returns a value with the median, mean, percentiles and spread of the time…<details class="more"><summary>Read more</summary>
 <p>…and per run the bytes and objects allocated, the peak live bytes (<code>peakLiveBytes</code>: the most one run allocated and held at once, seen in the last warm-up run; null without one, and where programs cannot record themselves), the cycle-collector time and the lock waits; <code>measureFibers(n)</code> runs the block from that many fibers at once.</p>
 </details></li>
-<li><code>assertNoAllocation</code>, <code>assertMaxAllocations(n)</code>, <code>memoryDelta</code> and <code>@NoAlloc</code> (<a href="23-targets-and-execution.html">23.8</a>) check allocation; <code>assertFasterThan(other, m, by = 10.0)</code> compares two measurements of one run rather than a time with a fixed figure, which holds across machines; saved results are compared by <code>dovy bench --check</code>.</li>
+<li><code>assertNoAllocation</code>, <code>assertMaxAllocations(n)</code>, <code>memoryDelta</code> and <code>@NoAlloc</code> (<a href="23-targets-and-execution.html">23.8</a>) check allocation.<details class="more"><summary>Read more</summary>
+<ul>
+<li>The first two count what the block's own fiber allocates and the tasks the block starts, and nothing of what runs beside it;</li>
+<li><code>memoryDelta</code> and <code>measure</code> count the whole program, a fiber started earlier that works for the block included, so a test that uses them is marked <code>@Serial</code>;</li>
+<li><code>assertFasterThan(other, m, by = 10.0)</code> compares two measurements of one run rather than a time with a fixed figure, which holds across machines;</li>
+<li>saved results are compared by <code>dovy bench --check</code>.</li>
+</ul>
+</details></li>
 <li>A failing assertion on allocations prints the counts and the places, recorded while the block ran, those with the most bytes first: <code>3 blocks, 192 bytes: labels (src/main.dovy:4)</code>.<details class="more"><summary>Read more</summary>
 <p>One check records at a time; when two overlap, or one runs inside <code>profile(memory = true)</code>, the check gives its counts without the places.</p>
 </details></li>

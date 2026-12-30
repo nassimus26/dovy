@@ -1,0 +1,77 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `assertNoAllocation` and `assertMaxAllocations` (chapter 19.14) count
+// what their block allocates and the tasks it starts, not what other
+// fibers do at the same time.
+
+import perf.{assertMaxAllocations, assertNoAllocation}
+import sync.Atomic
+
+fun labels(n: Int): List<String> {
+    var out: List<String> = []
+    for i in 0..<n {
+        out.add("a label that is too long to be stored in its place $i")
+    }
+    return out
+}
+
+fun slowly(n: Int): Int {
+    sleep(100us)
+    return labels(n).count
+}
+
+fun main() {
+    let done = Atomic(false)
+    let beside = (0..<8).toList().map { _ ->
+        async {
+            var n = 0
+            while not done.load() {
+                n += labels(20).count
+                sleep(1us)
+            }
+            n
+        }
+    }
+    let checks = (0..<8).toList().map { _ ->
+        async {
+            var sum = 0
+            for i in 0..<200 {
+                assertNoAllocation { sum += i }
+                assertNoAllocation {
+                    if i % 20 == 0 {
+                        sleep(10us)
+                    }
+                    sum += 1
+                }
+                _ = assertMaxAllocations(4) { labels(2) }
+            }
+            sum
+        }
+    }
+    for c in checks {
+        print(await c)
+    }
+    // The tasks of a block are part of it, on whichever thread they run.
+    let r = catchFailure {
+        assertNoAllocation {
+            let tasks = (0..<8).toList().map { _ -> async { slowly(4) } }
+            var all = 0
+            for t in tasks {
+                all += await t
+            }
+            all
+        }
+    }
+    match r {
+        Ok(_)  -> print("nothing counted")
+        Err(e) -> {
+            let n = e.message.split("allocated ")[1].split(" ")[0].toInt() ?? 0
+            print("the tasks' blocks count: ${n >= 40 and n < 80}")
+        }
+    }
+    done.store(true)
+    for b in beside {
+        _ = await b
+    }
+}

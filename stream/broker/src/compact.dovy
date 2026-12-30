@@ -22,6 +22,7 @@
 // the same everywhere.
 
 import dovydb.{Database}
+import streamclient.*
 
 internal const DEFAULT_DIRTY_RATIO: f64 = 0.5
 internal const DEFAULT_DELETE_RETENTION_MS: Int = 86400000

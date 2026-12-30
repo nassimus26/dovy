@@ -11,8 +11,9 @@ license = "MIT OR Apache-2.0"
 
 [dependencies]
 join = { path = "../../packages/join" }
-dovystream = { path = "../../stream/broker" }
+streamclient = { path = "../../packages/stream-client" }
 
 [dev-dependencies]
+dovystream = { path = "../../stream/broker" }
 dovydb = { path = "../core" }
 kafka = { path = "../../packages/kafka" }

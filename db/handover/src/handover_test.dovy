@@ -5,7 +5,8 @@
 // at its own position, whatever stops and comes back.
 
 import dovydb.*
-import dovystream.{StreamServer, StreamOptions, StreamNodes, StreamClient, Handing, Holding, HandOutcome, PlacedRecord}
+import dovystream.{StreamServer, StreamOptions}
+import streamclient.{StreamNodes, StreamClient, Handing, Holding, HandOutcome, PlacedRecord}
 import fs
 import kafka.{Consumer}
 

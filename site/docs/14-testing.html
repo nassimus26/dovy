@@ -546,6 +546,7 @@ test "the hot path does not allocate" {
     assertNoAllocation { total(xs) }          // if it does, the failure says where
 }
 
+@Serial
 test "parsing stays lean" {
     let r = measure(runs = 200) { parse(text) }
     assert(r.allocationsPerRun &lt;= 12)         // exact, in every build
@@ -553,6 +554,7 @@ test "parsing stays lean" {
     print(r.summary())                        // median, mean ± spread, p99, allocations
 }
 
+@Serial
 test "a thousand requests leak nothing" {
     let d = memoryDelta { for _ in 0..&lt;1000 { app.handle(request) } }
     assert(d.liveBlocks == 0)                 // after a cycle collection
@@ -583,7 +585,9 @@ bench "sorting" { size: Int -&gt;
 <li><code>@Forks(5)</code> on a benchmark, <code>dovy bench --forks 5</code>, or <code>forks = 5</code> under <code>[bench]</code> in <code>dovy.toml</code> runs it in five processes one after the other and reports them together, so that the luck of one process weighs less.</li>
 <li><code>dovy bench making</code> runs the benchmarks whose name contains <code>making</code>; <code>--dev</code> builds without optimizing, to check them quickly.</li>
 <li><code>consume(x)</code> keeps a result from being optimized away, as JMH's <code>Blackhole</code> does.</li>
-<li>Counts cover the whole program, so a test that measures runs nothing else meanwhile. Times depend on the machine: assert on them in release builds (<code>dovy test --release</code>).</li>
+<li><code>assertNoAllocation</code> and <code>assertMaxAllocations</code> count what their block allocates and the tasks it starts, so they hold beside other tests.<details class="more"><summary>Read more</summary>
+<p>The counts of <code>measure</code> and <code>memoryDelta</code> cover the whole program: mark a test that uses them <code>@Serial</code>, so that nothing runs meanwhile. Times depend on the machine: assert on them in release builds (<code>dovy test --release</code>).</p>
+</details></li>
 <li><code>measureFor(1s) { ... }</code> runs a block for a time instead of a count, and times short ones in batches; <code>measureFibers(64, runs = 10_000) { cache.get(key) }</code> runs it from 64 fibers at once and shows what its locks cost.</li>
 <li><code>assertWithin(200us, m)</code> puts a limit on a measurement's median, and <code>assertFasterThan(old, new, by = 10.0)</code> compares two.<details class="more"><summary>Read more</summary>
 <p><code>assertRunsWithin(200us) { Json.parse(text) }</code> measures the block itself, and names the functions the time goes to when it is too slow. All three check in release builds, and say in a dev build that they did not.</p>

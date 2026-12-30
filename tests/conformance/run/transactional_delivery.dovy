@@ -6,8 +6,9 @@
 // transaction makes it wait for them, and never keeps it from waiting;
 // any other database refuses it, and the method does not run.
 
+import resilience.{Retry}
 import sql
-import sql.{DbError, Driver, Exec, MemoryDriver, Rows, SqlValue}
+import sql.{DbError, DbErrorKind, Driver, Exec, MemoryDriver, Rows, SqlValue}
 
 // The database in memory behind a driver of the given kind, which says
 // what it is asked.
@@ -51,6 +52,19 @@ class Shop(db: sql.Database) {
     @Transactional(delivery = Delivery.Later)
     pub fun firstInLater(n: Int): Result<Unit> = first(n)
 
+    // Each attempt is a transaction, which says it again.
+    pub var tries: Int = 0
+
+    @Transactional(delivery = Delivery.Later, timeout = 1min)
+    @Retry(times = 3, delay = 1ms, on = ["Driver"])
+    pub fun again(n: Int): Result<Unit> {
+        tries += 1
+        if tries < 3 {
+            return Err(DbError(DbErrorKind.Driver, "try $tries"))
+        }
+        return add(n)
+    }
+
     @Transactional
     pub fun laterInside(n: Int): Result<Unit> = later(n)
 }
@@ -71,6 +85,15 @@ fun main() {
     print(shop.firstInLater(5))
     print("later joins")
     print(shop.laterInside(6))
+    print("tried again")
+    print("${shop.again(7)}, tries: ${shop.tries}")
+    print("without names")
+    let body: () -> Result<Int> = { Ok(8) }
+    print(db.run(Propagation.Required, false, Isolation.Default, null, body))
+    print(
+        db.runRetrying(Propagation.Required, false, 2, 1ms, 1.0, [], Isolation.Default, null, body),
+    )
+    print(db.runDelivering(Propagation.Supports, false, Delivery.Later, 1, 0ms, 1.0, []) { Ok(9) })
     let other = sql.Database(Asked(MemoryDriver(), "postgres"))
     _ = other.execute("create table t (id int)", [])
     print("another database")

@@ -17,6 +17,7 @@
 // lock but the histogram's own; the rest is read when scraped.
 
 import metrics.{Registry, Histogram, Counter}
+import streamclient.*
 import sync.{Atomic, add, sub}
 
 internal fun apiName(key: Int): String = match key {

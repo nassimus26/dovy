@@ -5,6 +5,7 @@
 
 import dovydb.{Database}
 import encoding.binary
+import streamclient.*
 
 fun alone(name: String): (Database, Partition) {
     let db = Database.open(freshDir(name)).ok() ?? fail("db")

@@ -64,9 +64,11 @@ pub value Costs(
 }
 
 // What the program has cost so far; with `collect`, after a run of the
-// cycle collector, so that garbage cycles count as freed.
-internal fun costsNow(collect: Bool): Costs {
-    let text = __fs(81, if collect { "collect" } else { "" }, "")
+// cycle collector, so that garbage cycles count as freed. With `own`, the
+// blocks and bytes are those of this fiber and of the fibers it starts: a
+// difference of two such counts has nothing of what runs beside it.
+internal fun costsNow(collect: Bool, own: Bool = false): Costs {
+    let text = __fs(81, if collect { "collect" } else if own { "own" } else { "" }, "")
     let n = text.split(" ")
     if n.count < 11 {
         return Costs()
@@ -90,10 +92,10 @@ internal fun costsNow(collect: Bool): Costs {
 // counters are the program's: what another thread does between two reads, or
 // what the first read makes once, only adds to it, so the smallest of a few
 // is the cost. A larger one would hide as many blocks of what is measured.
-internal fun overhead(collect: Bool): Costs {
-    var least = emptyCost(collect)
+internal fun overhead(collect: Bool, own: Bool = false): Costs {
+    var least = emptyCost(collect, own)
     for _ in 0..<3 {
-        let cost = emptyCost(collect)
+        let cost = emptyCost(collect, own)
         if cost.allocatedBlocks + cost.freedBlocks < least.allocatedBlocks + least.freedBlocks {
             least = cost
         }
@@ -101,11 +103,11 @@ internal fun overhead(collect: Bool): Costs {
     return least
 }
 
-fun emptyCost(collect: Bool): Costs {
+fun emptyCost(collect: Bool, own: Bool): Costs {
     let empty = { -> Unit }
-    let before = costsNow(collect)
+    let before = costsNow(collect, own)
     empty()
-    return costsNow(collect).since(before)
+    return costsNow(collect, own).since(before)
 }
 
 // The counts only, without the times, which the overhead cannot take off.
@@ -464,7 +466,9 @@ pub fun assertFasterThan(other: Measurement, m: Measurement, by: f64 = 0.0) {
 }
 
 // Runs `body` and fails if it allocated a heap block: a hot path that
-// must not allocate. Gives `body`'s result.
+// must not allocate. Gives `body`'s result. What counts is what this fiber
+// allocates and what the tasks that `body` starts do, not the tests that run
+// at the same time, nor fibers started before.
 pub fun assertNoAllocation<T>(body: () -> T): T = assertMaxAllocations(0, body)
 
 // Runs `body` and fails if it allocated more than `n` heap blocks.

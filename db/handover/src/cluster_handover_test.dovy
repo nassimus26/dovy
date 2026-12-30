@@ -10,7 +10,7 @@ import cluster.consensus.{RaftPeer, RaftConfig}
 import cluster.{Cluster, ClusterConfig}
 import dovydb.*
 import dovydb_cluster.{ClusterDatabase, Layout}
-import dovystream.{StreamClient, Holding, HandOutcome, PlacedRecord}
+import streamclient.{StreamClient, Holding, HandOutcome, PlacedRecord}
 
 value Three(nodes: List<Cluster>, dbs: List<ClusterDatabase>) {
     fun stop() {

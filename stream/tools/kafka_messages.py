@@ -1,7 +1,7 @@
 # Copyright (c) 2026 Nassim MOUALEK
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Generate stream/broker/src/messages.dovy from Kafka's message schemas.
+"""Generate packages/stream-client/src/messages.dovy from Kafka's message schemas.
 
 Kafka describes every request and response of its protocol in JSON files
 (`clients/src/main/resources/common/message/*.json`, also inside the
@@ -217,7 +217,7 @@ class Gen:
 
     def reader(self, dn, fields, top):
         L = []
-        sig = f"internal fun read{dn}(r: Reader, v: Int" + ("" if top else ", flex: Bool") + f"): {dn} {{"
+        sig = f"pub fun read{dn}(r: Reader, v: Int" + ("" if top else ", flex: Bool") + f"): {dn} {{"
         L.append(sig)
         if top:
             c = self.flex.cond()
@@ -327,7 +327,7 @@ class Gen:
 
     def writer(self, dn, fields, top):
         L = []
-        sig = f"internal fun write{dn}(w: Writer, v: Int" + ("" if top else ", flex: Bool") + f", m: {dn}) {{"
+        sig = f"pub fun write{dn}(w: Writer, v: Int" + ("" if top else ", flex: Bool") + f", m: {dn}) {{"
         L.append(sig)
         if top:
             c = self.flex.cond()
@@ -375,11 +375,11 @@ class Gen:
         return L
 
     def value(self, dn, fields):
-        L = [f"internal value {dn}("]
+        L = [f"pub value {dn}("]
         for f in fields:
             if Versions(f.get("versions")).empty():
                 continue
-            L.append(f"    {camel(f['name'])}: {self.dtype(f)} = {self.default(f)},")
+            L.append(f"    pub {camel(f['name'])}: {self.dtype(f)} = {self.default(f)},")
         L.append(")")
         return L
 
@@ -402,7 +402,7 @@ class Gen:
 def main():
     src = sys.argv[1]
     here = os.path.dirname(os.path.abspath(__file__))
-    target = os.path.join(here, "..", "broker", "src", "messages.dovy")
+    target = os.path.join(here, "..", "..", "packages", "stream-client", "src", "messages.dovy")
     out = [
         "// Copyright (c) 2026 Nassim MOUALEK",
         "// SPDX-License-Identifier: MIT OR Apache-2.0",

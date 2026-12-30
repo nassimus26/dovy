@@ -4,6 +4,7 @@
 // Topics, their configuration, and what the broker loads when it starts.
 
 import dovydb.{Database, DbError, Change}
+import streamclient.*
 
 // The settings of a topic that the broker reads; any other setting a
 // client gives is kept and shown, not used.

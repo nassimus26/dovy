@@ -24,33 +24,33 @@
 // The CRC does not cover the base offset or the leader epoch, so the
 // broker sets both without computing it again.
 
-internal const HEADER_BYTES: Int = 61
+pub const HEADER_BYTES: Int = 61
 
 // What the broker needs from a batch's header.
-internal value BatchHeader(
-    internal baseOffset: Int,
+pub value BatchHeader(
+    pub baseOffset: Int,
     // The whole batch, header included.
-    internal size: Int,
-    internal attributes: Int,
-    internal lastOffsetDelta: Int,
-    internal baseTimestamp: Int,
-    internal maxTimestamp: Int,
-    internal producerId: Int,
-    internal producerEpoch: Int,
-    internal baseSequence: Int,
-    internal recordCount: Int,
+    pub size: Int,
+    pub attributes: Int,
+    pub lastOffsetDelta: Int,
+    pub baseTimestamp: Int,
+    pub maxTimestamp: Int,
+    pub producerId: Int,
+    pub producerEpoch: Int,
+    pub baseSequence: Int,
+    pub recordCount: Int,
 ) {
-    internal get transactional: Bool = (attributes & 16) != 0
-    internal get control: Bool = (attributes & 32) != 0
-    internal get compression: Int = attributes & 7
-    internal get lastSequence: Int = if baseSequence < 0 { -1 } else { (baseSequence + lastOffsetDelta) % 2147483648 }
+    pub get transactional: Bool = (attributes & 16) != 0
+    pub get control: Bool = (attributes & 32) != 0
+    pub get compression: Int = attributes & 7
+    pub get lastSequence: Int = if baseSequence < 0 { -1 } else { (baseSequence + lastOffsetDelta) % 2147483648 }
 
     // Whether the batch takes the offset `delta` past its first one.
-    internal fun holds(delta: Int): Bool = delta >= 0 and delta <= lastOffsetDelta
+    pub fun holds(delta: Int): Bool = delta >= 0 and delta <= lastOffsetDelta
 
     // The time of a record `delta` past the batch's base time. A client
     // writes both, so the sum stays within the range of Int.
-    internal fun timeOf(delta: Int): Int {
+    pub fun timeOf(delta: Int): Int {
         if delta > 0 and baseTimestamp > LARGEST_INT - delta {
             return LARGEST_INT
         }
@@ -61,7 +61,7 @@ internal value BatchHeader(
     }
 }
 
-internal enum BatchProblem {
+pub enum BatchProblem {
     // Too short, or a length past the end.
     Truncated,
     // Not message format 2.
@@ -73,7 +73,7 @@ internal enum BatchProblem {
 }
 
 // The header of the batch at `at` in `data`, checked.
-internal fun readHeader(data: Bytes, at: Int, verifyCrc: Bool = true): Result<BatchHeader, BatchProblem> {
+pub fun readHeader(data: Bytes, at: Int, verifyCrc: Bool = true): Result<BatchHeader, BatchProblem> {
     if at + HEADER_BYTES > data.count {
         return Err(BatchProblem.Truncated)
     }
@@ -110,7 +110,7 @@ internal fun readHeader(data: Bytes, at: Int, verifyCrc: Bool = true): Result<Ba
 }
 
 // The batches of a produce request's records, each checked.
-internal fun splitBatches(data: Bytes): Result<List<(BatchHeader, Bytes)>, BatchProblem> {
+pub fun splitBatches(data: Bytes): Result<List<(BatchHeader, Bytes)>, BatchProblem> {
     var out = List<(BatchHeader, Bytes)>()
     var at = 0
     while at < data.count {
@@ -122,7 +122,7 @@ internal fun splitBatches(data: Bytes): Result<List<(BatchHeader, Bytes)>, Batch
 }
 
 // `batch` with its base offset and leader epoch set.
-internal fun placed(batch: Bytes, baseOffset: Int, leaderEpoch: Int): Bytes {
+pub fun placed(batch: Bytes, baseOffset: Int, leaderEpoch: Int): Bytes {
     let b = ByteBuffer()
     b.addBytes(batch)
     b.writeI64(0, baseOffset, true)
@@ -133,7 +133,7 @@ internal fun placed(batch: Bytes, baseOffset: Int, leaderEpoch: Int): Bytes {
 // `batch` given the broker's time, for a topic with LogAppendTime: the
 // timestamp type set in its attributes, `now` as its newest timestamp, and
 // its CRC computed again, as Kafka's broker does.
-internal fun stampedAt(h: BatchHeader, batch: Bytes, now: Int): (BatchHeader, Bytes) {
+pub fun stampedAt(h: BatchHeader, batch: Bytes, now: Int): (BatchHeader, Bytes) {
     let b = ByteBuffer()
     b.addBytes(batch)
     let attributes = h.attributes | 8
@@ -149,7 +149,7 @@ internal fun stampedAt(h: BatchHeader, batch: Bytes, now: Int): (BatchHeader, By
 // A batch the broker writes itself: no records but a control record
 // (the end of a transaction), or plain records for tests. Records are
 // (key, value, timestamp delta); attributes as in the header.
-internal fun buildBatch(
+pub fun buildBatch(
     baseOffset: Int,
     timestamp: Int,
     producerId: Int,
@@ -211,14 +211,14 @@ internal fun buildBatch(
 
 // A record read back from a batch the broker wrote uncompressed (log
 // compaction and tests read records this way).
-internal value StoredRecord(internal offset: Int, internal timestamp: Int, internal key: Bytes?, internal value: Bytes?)
+pub value StoredRecord(pub offset: Int, pub timestamp: Int, pub key: Bytes?, pub value: Bytes?)
 
 // The records of an uncompressed batch; null when it is compressed or
 // malformed.
 // The first record of `batch` whose timestamp is at or after `timestamp`:
 // its offset and timestamp. With LogAppendTime every record has the
 // batch's time.
-internal fun recordAtTime(batch: Bytes, timestamp: Int): (Int, Int)? {
+pub fun recordAtTime(batch: Bytes, timestamp: Int): (Int, Int)? {
     let h = readHeader(batch, 0, verifyCrc = false).ok() ?? return null
     if (h.attributes & 8) != 0 {
         return if h.maxTimestamp >= timestamp { (h.baseOffset, h.maxTimestamp) } else { null }
@@ -241,7 +241,7 @@ internal fun recordAtTime(batch: Bytes, timestamp: Int): (Int, Int)? {
     return null
 }
 
-internal fun recordsOf(batch: Bytes): List<StoredRecord>? {
+pub fun recordsOf(batch: Bytes): List<StoredRecord>? {
     let h = readHeader(batch, 0, verifyCrc = false).ok() ?? return null
     if h.compression != 0 {
         return null

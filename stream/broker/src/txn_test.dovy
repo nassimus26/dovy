@@ -11,6 +11,7 @@ import dovydb.{Database, Change}
 import fs
 import fs.{SimDisk, DiskFaults}
 import kafka.{Producer, Consumer, Admin, KafkaError}
+import streamclient.*
 
 fun Result<T, KafkaError>.ok2<T>(): T = match self {
     Ok(v) -> v

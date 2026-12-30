@@ -8,6 +8,7 @@
 // which Raft makes by itself.
 
 import dovydb.{Change, DbError}
+import streamclient.*
 
 // The topic settings Kafka 4.4 defines. Any other name is refused with
 // INVALID_CONFIG, as Kafka does; the broker reads the ones `Topic` names

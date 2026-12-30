@@ -5,6 +5,7 @@
 
 import dovydb.{Database}
 import kafka.{Consumer}
+import streamclient.*
 
 internal fun Result<T, StreamFault>.given<T>(): T = match self {
     Ok(v)  -> v

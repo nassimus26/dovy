@@ -12,7 +12,6 @@
 // does not start where the partition ends, and knows one it already has.
 // Two senders at once, or one that repeats after a crash, change nothing.
 
-import collections
 import compress
 import crypto
 import crypto.{Hash}
@@ -125,7 +124,7 @@ fun fault(what: String, code: Int): StreamFault = StreamFault("$what: ${faultTex
 // The batch of `h`, whose offsets run from `h.from` to its last record.
 // Offsets with no record are allowed in a compressed batch only, where a
 // node does not count the records.
-internal fun handingBatch(h: Handing, producer: Int): Bytes {
+pub fun handingBatch(h: Handing, producer: Int): Bytes {
     let body = Writer()
     let first = h.records[0].sentAt
     var newest = first

@@ -9,13 +9,13 @@
 import compress
 
 
-internal value CodecError(internal text: String) : Error {
-    internal get message: String = text
+pub value CodecError(pub text: String) : Error {
+    pub get message: String = text
 }
 
 // The records part of a batch with codec `codec` (the low three bits of
 // its attributes), decompressed.
-internal fun decompress(codec: Int, data: Bytes): Result<Bytes, CodecError> = match codec {
+pub fun decompress(codec: Int, data: Bytes): Result<Bytes, CodecError> = match codec {
     0 -> Ok(data)
     1 -> match compress.gunzip(data) {
         Ok(b) -> Ok(b)
@@ -33,7 +33,7 @@ internal fun decompress(codec: Int, data: Bytes): Result<Bytes, CodecError> = ma
 // --- LZ4 ---
 
 // An LZ4 frame: its blocks, decompressed one after another.
-internal fun unlz4Frame(data: Bytes): Result<Bytes, CodecError> {
+pub fun unlz4Frame(data: Bytes): Result<Bytes, CodecError> {
     if data.count < 7 or data.readU32(0) != 0x184D2204 {
         return Err(CodecError("not an LZ4 frame"))
     }
@@ -77,7 +77,7 @@ internal fun unlz4Frame(data: Bytes): Result<Bytes, CodecError> {
 }
 
 // One LZ4 block, from `from` to `until` of `data`, added to `out`.
-internal fun unlz4Block(data: Bytes, from: Int, until: Int, out: inout List<u8>): Result<Unit, CodecError> {
+pub fun unlz4Block(data: Bytes, from: Int, until: Int, out: inout List<u8>): Result<Unit, CodecError> {
     var at = from
     while at < until {
         let token = data.readU8(at)
@@ -139,11 +139,11 @@ internal fun unlz4Block(data: Bytes, from: Int, until: Int, out: inout List<u8>)
 
 // --- Snappy ---
 
-internal fun xerialMagic(): Bytes = Bytes.of([u8(0x82), u8(0x53), u8(0x4E), u8(0x41), u8(0x50), u8(0x50), u8(0x59), u8(0)])
+pub fun xerialMagic(): Bytes = Bytes.of([u8(0x82), u8(0x53), u8(0x4E), u8(0x41), u8(0x50), u8(0x50), u8(0x59), u8(0)])
 
 // Snappy as Kafka's clients write it: xerial's framing (a magic header,
 // then chunks each with its length) or one raw Snappy block.
-internal fun unsnappyAny(data: Bytes): Result<Bytes, CodecError> {
+pub fun unsnappyAny(data: Bytes): Result<Bytes, CodecError> {
     if not data.startsWith(xerialMagic()) {
         return unsnappy(data, 0, data.count)
     }
@@ -168,7 +168,7 @@ internal fun unsnappyAny(data: Bytes): Result<Bytes, CodecError> {
 }
 
 // One raw Snappy block, from `from` to `until` of `data`.
-internal fun unsnappy(data: Bytes, from: Int, until: Int): Result<Bytes, CodecError> {
+pub fun unsnappy(data: Bytes, from: Int, until: Int): Result<Bytes, CodecError> {
     var at = from
     var expected = 0
     var shift = 0

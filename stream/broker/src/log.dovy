@@ -24,6 +24,7 @@
 // the batches are read only by fetches.
 
 import dovydb.{Database, DbError, Isolation, Change}
+import streamclient.*
 
 internal fun be4(out: ByteBuffer, v: Int) {
     out.addU32(v, true)

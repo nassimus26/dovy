@@ -16,9 +16,7 @@
 
 import crypto
 import crypto.{Hash}
-
-internal const API_SASL_HANDSHAKE: Int = 17
-internal const API_SASL_AUTHENTICATE: Int = 36
+import streamclient.*
 
 internal const ERR_ILLEGAL_SASL_STATE: Int = 34
 internal const ERR_SASL_AUTHENTICATION_FAILED: Int = 58

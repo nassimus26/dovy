@@ -1066,6 +1066,10 @@ core/DefaultKey.to	pub fun to ( value : T ) : ContextBinding
 core/DefaultKey.with	pub fun with < R > ( value : T , body : ( ) -> R ) : R
 core/Delete	pub annotation Delete ( path : String = " " ) on Function
 core/DeletedAt	pub annotation DeletedAt on Field
+core/Delivery	pub enum Delivery
+core/Delivery.Commit	Commit
+core/Delivery.Default	Default
+core/Delivery.Later	Later
 core/Deprecated	pub annotation Deprecated ( message : String = " " )
 core/Destroy	pub annotation Destroy on Function
 core/Digits	pub annotation Digits ( integer : Int , fraction : Int = 0 , message : String = " " , messageKey : String = " " , groups : List < Group > = [ ] ) on Field , TypeArgument
@@ -1688,7 +1692,7 @@ core/TestKit.realClock	pub fun realClock ( )
 core/TestNetwork	pub shared class TestNetwork ( )
 core/TestNetwork.allow	pub fun allow ( target : String )
 core/TestNetwork.refuse	pub fun refuse ( target : String )
-core/Transactional	pub annotation Transactional ( propagation : Propagation = Propagation . Required , isolation : Isolation = Isolation . Default , readOnly : Bool = false , timeout : Duration ? = null ) on Function
+core/Transactional	pub annotation Transactional ( propagation : Propagation = Propagation . Required , isolation : Isolation = Isolation . Default , readOnly : Bool = false , timeout : Duration ? = null , delivery : Delivery = Delivery . Default ) on Function
 core/TypeKind	pub enum TypeKind
 core/TypeKind.Class	Class
 core/TypeKind.Enum	Enum
@@ -4274,6 +4278,7 @@ sql/Database.pipeline	pub fun pipeline ( statements : List < Statement > ) : Res
 sql/Database.primary	pub fun primary ( ) : any Driver
 sql/Database.query	pub fun query ( given : String , params : List < SqlValue > = [ ] ) : Result < Rows , DbError >
 sql/Database.run	pub fun run < R > ( propagation : Propagation , readOnly : Bool , isolation : Isolation = Isolation . Default , timeout : Duration ? = null , body : ( ) -> Result < R > ) : Result < R >
+sql/Database.runDelivering	pub fun runDelivering < R > ( propagation : Propagation , readOnly : Bool , delivery : Delivery , times : Int , delay : Duration , backoff : f64 , on : List < String > , isolation : Isolation = Isolation . Default , timeout : Duration ? = null , body : ( ) -> Result < R > ) : Result < R >
 sql/Database.runRetrying	pub fun runRetrying < R > ( propagation : Propagation , readOnly : Bool , times : Int , delay : Duration , backoff : f64 , on : List < String > , isolation : Isolation = Isolation . Default , timeout : Duration ? = null , body : ( ) -> Result < R > ) : Result < R >
 sql/Database.transaction	@ Binds ( openTransaction ) pub fun transaction < R > ( body : ( ) -> Result < R > ) : Result < R >
 sql/Database.without	pub fun without < R > ( name : String , body : ( ) -> R ) : R

@@ -32,6 +32,26 @@ later joins
   insert into t values (?)
   commit
 Ok(())
+tried again
+  begin
+  set local dovydb.delivery = 'later'
+  rollback
+  begin
+  set local dovydb.delivery = 'later'
+  rollback
+  begin
+  set local dovydb.delivery = 'later'
+  insert into t values (?)
+  commit
+Ok(()), tries: 3
+without names
+  begin
+  commit
+Ok(8)
+  begin
+  commit
+Ok(8)
+Err(`delivery` is for a transaction, and `Supports` starts none)
 another database
   begin
   rollback

@@ -10,8 +10,9 @@ license = "MIT OR Apache-2.0"
 
 [dependencies]
 dovydb = { path = "../core" }
-dovystream = { path = "../../stream/broker" }
+streamclient = { path = "../../packages/stream-client" }
 
 [dev-dependencies]
+dovystream = { path = "../../stream/broker" }
 kafka = { path = "../../packages/kafka" }
 dovydb_cluster = { path = "../cluster" }

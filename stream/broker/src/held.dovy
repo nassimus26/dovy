@@ -24,10 +24,7 @@
 // write to the topic, or to describe it.
 
 import encoding.binary
-
-internal const API_HOLD: Int = 10001
-internal const API_RELEASE: Int = 10002
-internal const API_HELD: Int = 10003
+import streamclient.*
 
 // A batch held: its offsets, and the sender's name for the transaction.
 internal value Held(internal base: Int, internal last: Int, internal txn: Bytes)

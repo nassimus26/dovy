@@ -213,7 +213,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 19.11 Benchmarks | none |
 | 19.12 Running tests | none |
 | 19.13 Migrated tests | none |
-| 19.14 Performance and profiling tests | run/assert_allocations.dovy, run/perf_measure.dovy, run/perf_profile.dovy |
+| 19.14 Performance and profiling tests | run/assert_allocations.dovy, run/perf_measure.dovy, run/perf_own_allocations.dovy, run/perf_profile.dovy |
 | 20.1 Debug information | none |
 | 20.2 The debugger | none |
 | 20.3 Fibers in the debugger | none |

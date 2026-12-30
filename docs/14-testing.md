@@ -496,6 +496,7 @@ test "the hot path does not allocate" {
     assertNoAllocation { total(xs) }          // if it does, the failure says where
 }
 
+@Serial
 test "parsing stays lean" {
     let r = measure(runs = 200) { parse(text) }
     assert(r.allocationsPerRun <= 12)         // exact, in every build
@@ -503,6 +504,7 @@ test "parsing stays lean" {
     print(r.summary())                        // median, mean ± spread, p99, allocations
 }
 
+@Serial
 test "a thousand requests leak nothing" {
     let d = memoryDelta { for _ in 0..<1000 { app.handle(request) } }
     assert(d.liveBlocks == 0)                 // after a cycle collection
@@ -542,7 +544,7 @@ bench "sorting" { size: Int ->
 - `@Forks(5)` on a benchmark, `dovy bench --forks 5`, or `forks = 5` under `[bench]` in `dovy.toml` runs it in five processes one after the other and reports them together, so that the luck of one process weighs less.
 - `dovy bench making` runs the benchmarks whose name contains `making`; `--dev` builds without optimizing, to check them quickly.
 - `consume(x)` keeps a result from being optimized away, as JMH's `Blackhole` does.
-- Counts cover the whole program, so a test that measures runs nothing else meanwhile. Times depend on the machine: assert on them in release builds (`dovy test --release`).
+- `assertNoAllocation` and `assertMaxAllocations` count what their block allocates and the tasks it starts, so they hold beside other tests. The counts of `measure` and `memoryDelta` cover the whole program: mark a test that uses them `@Serial`, so that nothing runs meanwhile. Times depend on the machine: assert on them in release builds (`dovy test --release`).
 - `measureFor(1s) { ... }` runs a block for a time instead of a count, and times short ones in batches; `measureFibers(64, runs = 10_000) { cache.get(key) }` runs it from 64 fibers at once and shows what its locks cost.
 - `assertWithin(200us, m)` puts a limit on a measurement's median, and `assertFasterThan(old, new, by = 10.0)` compares two. `assertRunsWithin(200us) { Json.parse(text) }` measures the block itself, and names the functions the time goes to when it is too slow. All three check in release builds, and say in a dev build that they did not.
 

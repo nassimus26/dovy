@@ -7,6 +7,7 @@
 
 import dovydb.{Database}
 import fs
+import streamclient.*
 
 fun bytesOf(write: (Writer) -> Unit): Bytes {
     let w = Writer()

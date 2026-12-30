@@ -324,13 +324,29 @@ test "the log keeps every entry whose rows are not on disk yet" {
 fun fillParts(db: ClusterDatabase, value: String) {
     let row = value.repeat(20000)
     for i in 0..<5 {
-        _ = db.transact<Unit> { t ->
-            for j in 0..<30 {
-                t.put(ck("a/${i * 30 + j}"), ck(row))
+        // On a slow disk no majority may answer in time: the same rows again
+        // change nothing.
+        var tries = 1
+        while tries > 0 {
+            let done = db.transact<Unit> { t ->
+                for j in 0..<30 {
+                    t.put(ck("a/${i * 30 + j}"), ck(row))
+                }
+                Ok(Unit)
             }
-            Ok(Unit)
-        }.must()
+            tries = if done.isOk() or tries == 5 { 0 } else { tries + 1 }
+            if tries == 0 {
+                done.must()
+            }
+        }
     }
+}
+
+// The node that leads range 1, once one does: big writes can keep a slow
+// disk from its heartbeats, and the others then choose again.
+fun leaderOf(r: Ring): ClusterDatabase {
+    assert soon { r.dbs.any { it.leads(1) } }
+    return r.dbs.find({ it.leads(1) }) ?? fail("no leader")
 }
 
 fun full(db: ClusterDatabase, value: String): Bool {
@@ -341,7 +357,7 @@ fun full(db: ClusterDatabase, value: String): Bool {
 test "a range of several parts is copied to a new replica while it is written to" {
     let r = ring("parts")
     fillParts(r.dbs[0], "x")
-    let leader = r.dbs.find({ it.leads(1) }) ?? fail("no leader")
+    let leader = leaderOf(r)
     let other = r.dbs.find({ not (it.layout().range(1)?.replicas?.contains(it.id) ?? true) }) ?? fail("no node without it")
     let first = binary.decode<CopyReply>(leader.serveCopy(Request(leader.on.node, binary.encode(CopyRequest(1)))).ok() ?? fail("no copy")).ok() ?? fail("no copy")
     assert first.parts == 3
@@ -365,7 +381,7 @@ test "a range of several parts is copied to a new replica while it is written to
 test "a leader keeps one copy of a range for each node that asks, however often it asks" {
     let r = ring("parts-asked")
     fillParts(r.dbs[0], "x")
-    let leader = r.dbs.find({ it.leads(1) }) ?? fail("no leader")
+    let leader = leaderOf(r)
     let ask = { who: Int ->
         let request = Request(leader.on.node, binary.encode(CopyRequest(1, asker = who)))
         binary.decode<CopyReply>(leader.serveCopy(request).ok() ?? fail("no copy")).ok() ?? fail("no copy")
@@ -385,10 +401,10 @@ test "a leader keeps one copy of a range for each node that asks, however often 
 
 test "a replica far behind fetches a copy of several parts apart from the applier, and the entries held meanwhile follow" {
     let r = ring("parts-behind", factor = 3)
-    let leader = r.dbs.find({ it.leads(1) }) ?? fail("no leader")
-    let other = r.dbs.find({ not it.leads(1) }) ?? fail("no follower")
-    fillParts(leader, "x")
-    fillParts(leader, "y")
+    fillParts(r.dbs[0], "x")
+    fillParts(r.dbs[0], "y")
+    let leader = leaderOf(r)
+    let other = r.dbs.find({ it.id != leader.id }) ?? fail("no follower")
     assert soon { full(other, "y") }
     // Its rows are from before the second half of its log.
     let t = other.local.begin(Isolation.ReadCommitted)
