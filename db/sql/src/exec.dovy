@@ -3068,7 +3068,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
         let ranges = exactRanges(s.filter, tbl, s.alias, params) ?? return Ok(null)
         // Few rows that an index names are not worth a scan.
         let given = s.filter
-        var within: List<(Bytes, Bytes)>? = null
+        var within = List<(Bytes, Bytes)>()
         if given != null and tbl.storage == Storage.Rows {
             var conjuncts = List<Expr>()
             flatten(given, &conjuncts)
@@ -3076,7 +3076,11 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                 return Ok(null)
             }
             if db.oneDatabase() != null and tbl.key < 0 and tbl.spread == 1 and tbl.columns.all({ it.sealing == Sealing.Plain }) {
-                within = self.rowsWithin(t, tbl, from, s.alias, conjuncts, params)?
+                for ix in allOf(spanKeys(t, from, tbl)?, indexesOf(t, from)?) {
+                    if ix.blind == null and ix.spread == 1 {
+                        within.add(indexSpan(ix, tbl, s.alias, conjuncts, params) ?? continue)
+                    }
+                }
             }
         }
         var specs = List<AggSpec>()
@@ -3099,8 +3103,11 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
             }
         }
         let query = AggQuery(groupBy, specs)
-        let read = within
-        return Ok(AggPlan(query, calls, averages, lift(if read == null { tbl.aggregate(t, query, ranges) } else { tbl.aggregateOf(read, query, ranges) })?))
+        for (low, high) in within {
+            let groups = lift(tbl.aggregateNamed(t, query, ranges, low, high))? ?? continue
+            return Ok(AggPlan(query, calls, averages, groups))
+        }
+        return Ok(AggPlan(query, calls, averages, lift(tbl.aggregate(t, query, ranges))?))
     }
 
     internal fun query(t: any StoreTxn, s: Select, params: List<Datum>): Result<ResultSet, SqlError> {
