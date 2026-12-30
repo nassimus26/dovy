@@ -23,7 +23,7 @@ fun main(args: List<String>): Result<Unit> {
     let host = ScriptHost(
         engine = engine,
         cache = false,
-        inProcess = args[0] == "fast",
+        inProcess = args[0] != "full",
         limits = Limits(time = 600s, depth = 100000),
     )
     var best = 1.0e18

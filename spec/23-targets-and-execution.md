@@ -414,7 +414,7 @@ The footprint targets above are checked by the benchmark suite on every merge fr
 - For each runtime component it says which Dovy function first calls into it.
 - A release build over `size-budget` fails and names the report.
 - The compiler leaves out the runtime components the program cannot reach: preemption polls when no fiber starts, and the cycle collector when no reached type can form a cycle.
-- Hello world is 471 KB on disk on Linux x86-64 in a release build, under the 500 KB target. About 155 KB of it answer `dovy monitor` and `dovy profile`, which every program can.
+- Hello world is 485 KB on disk on Linux x86-64 in a release build, under the 500 KB target. About 155 KB of it answer `dovy monitor` and `dovy profile`, which every program can.
 
 ## 23.8 Embedded and freestanding programs
 
