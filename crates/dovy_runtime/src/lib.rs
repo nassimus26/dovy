@@ -778,6 +778,20 @@ pub unsafe extern "C" fn dovy_rt_release_exact(
     unsafe { release(block, list.cast()) }
 }
 
+/// Give back the memory of `block`, whose fields its drop function has read
+/// and will release, where another drop function called that one and leaves
+/// it to it: where `depth` is not 0 (`RuntimeFn::FreeEarly`).
+///
+/// # Safety
+/// As for `dovy_rt_free_class`, where `depth` is not 0.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_free_early(block: *mut u8, depth: i64, class: usize) {
+    if depth != 0 {
+        // SAFETY: guaranteed by the caller.
+        unsafe { dovy_rt_free_class(block, class) }
+    }
+}
+
 /// Free a block in a run that checks for leaks: another one, freed
 /// earlier, is given back in its place ([`freed`]).
 ///

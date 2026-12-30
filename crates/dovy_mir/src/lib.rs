@@ -1162,8 +1162,17 @@ pub enum RuntimeFn {
     /// when they are too large to have one. The
     /// release backend destroys a block with one plain reference in
     /// place, calling `drop` directly, while the depth is small; anything
-    /// else is `ReleaseInto` (chapter 10.12).
+    /// else is `ReleaseInto` (chapter 10.12). A `class` below 0 says that
+    /// `drop` gives the block's memory back itself (`FreeEarly`), and minus
+    /// it is the size class.
     ReleaseExact,
+    /// `(block, depth, class)`, from the drop function of a class whose few
+    /// references are all read by then: gives the memory of the block back
+    /// before its fields are released, where a drop function called this
+    /// one (`depth` is not 0) and so leaves that to it. The blocks of a
+    /// tree so come back in the order it asked for them, and the next one
+    /// is built through memory in order.
+    FreeEarly,
     /// `Retain` on the block of a string's bytes.
     RetainStr,
     ReleaseStr,
@@ -1489,6 +1498,7 @@ impl RuntimeFn {
             RuntimeFn::Release => "dovy_rt_release",
             RuntimeFn::ReleaseInto => "dovy_rt_release_into",
             RuntimeFn::ReleaseExact => "dovy_rt_release_exact",
+            RuntimeFn::FreeEarly => "dovy_rt_free_early",
             RuntimeFn::RetainStr => "dovy_rt_retain_str",
             RuntimeFn::ReleaseStr => "dovy_rt_release_str",
             RuntimeFn::RetainDyn => "dovy_rt_retain_dyn",
@@ -1656,6 +1666,7 @@ impl RuntimeFn {
             RuntimeFn::WeakRetain | RuntimeFn::WeakRelease => (&[Ptr], None),
             RuntimeFn::ReleaseInto => (&[Ptr, Ptr], None),
             RuntimeFn::ReleaseExact => (&[Ptr, Ptr, I64, Ptr, I64], None),
+            RuntimeFn::FreeEarly => (&[Ptr, I64, I64], None),
             RuntimeFn::WeakLoad | RuntimeFn::WeakPeek => (&[Ptr], Some(Ptr)),
             RuntimeFn::Identity => (&[Ptr], Some(I64)),
             RuntimeFn::FiberStart => (&[Ptr, Ptr, Ptr], Some(Ptr)),

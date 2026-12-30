@@ -303,14 +303,23 @@ internal class Module(pub program: Program, pub triple: String, pub dot: DotFeat
             declare(name, "define internal void $name(ptr %data, ptr %table) #3 {\nentry:\n  %none = icmp eq ptr %table, null\n  br i1 %none, label %done, label %go\ndone:\n  ret void\ngo:\n  %op = getelementptr i8, ptr %table, i64 8\n  %off = load i64, ptr %op, align 8\n  %neg = sub i64 0, %off\n  %p = getelementptr i8, ptr %data, i64 %neg\n  call void $inner(ptr %p)\n  ret void\n}")
             return name
         }
+        // The memory of a block whose drop function was called by another
+        // one, before its fields are released.
+        if rt == "dovy_rt_free_early" {
+            runtime("dovy_rt_free_class", ["ptr", "i64"], null, false)
+            let name = "@\"dovy.rc.free_early\""
+            let push = pushDead()
+            declare(name, "define internal void $name(ptr %p, i64 %depth, i64 %class) #3 {\nentry:\n  %top = icmp eq i64 %depth, 0\n  br i1 %top, label %done, label %free\ndone:\n  ret void\nfree:\n$push  call void @\"dovy_rt_free_class\"(ptr %p, i64 %class)\n  ret void\n}")
+            return name
+        }
         if rt == "dovy_rt_release_exact" {
             runtime("dovy_rt_release_into", ["ptr", "ptr"], null, false)
             runtime("dovy_rt_free_dead", ["ptr"], null, false)
             runtime("dovy_rt_free_class", ["ptr", "i64"], null, false)
             let inner = counting("dovy_rt_release_into") ?? fail("a counting helper")
             let name = "@\"dovy.rc.release_exact\""
-            let push = if poolSlot and not program.recorded then "  %h = $POOL_SLOT\n  %noh = icmp eq ptr %h, null\n  br i1 %noh, label %call, label %push\npush:\n  %slot = getelementptr inbounds ptr, ptr %h, i64 %class\n  %head = load ptr, ptr %slot, align 8\n  store ptr %head, ptr %p, align 8\n  store ptr %p, ptr %slot, align 8\n  %fi = add i64 %class, 68\n  %fc = getelementptr inbounds i64, ptr %h, i64 %fi\n  %fn = load i64, ptr %fc, align 8\n  %fn1 = add i64 %fn, 1\n  store i64 %fn1, ptr %fc, align 8\n  ret void\ncall:\n" else ""
-            declare(name, "define internal void $name(ptr %p, ptr %list, i64 %depth, ptr %drop, i64 %class) #3 {\nentry:\n  %null = icmp eq ptr %p, null\n  br i1 %null, label %done, label %load\ndone:\n  ret void\nload:\n  %c = load i64, ptr %p, align 8\n  %one = icmp eq i64 %c, 1\n  %shallow = icmp ult i64 %depth, 48\n  %ok = and i1 %one, %shallow\n  br i1 %ok, label %direct, label %generic\ndirect:\n  %none = icmp eq ptr %drop, null\n  br i1 %none, label %free, label %fields\nfields:\n  %d = add i64 %depth, 1\n  call void %drop(ptr %p, ptr %list, i64 %d)\n  br label %free\nfree:\n  %sized = icmp ne i64 %class, 0\n  br i1 %sized, label %pooled, label %any\npooled:\n$push  call void @\"dovy_rt_free_class\"(ptr %p, i64 %class)\n  ret void\nany:\n  call void @\"dovy_rt_free_dead\"(ptr %p)\n  ret void\ngeneric:\n  call void $inner(ptr %p, ptr %list)\n  ret void\n}")
+            let push = pushDead()
+            declare(name, "define internal void $name(ptr %p, ptr %list, i64 %depth, ptr %drop, i64 %class) #3 {\nentry:\n  %null = icmp eq ptr %p, null\n  br i1 %null, label %done, label %load\ndone:\n  ret void\nload:\n  %c = load i64, ptr %p, align 8\n  %one = icmp eq i64 %c, 1\n  %shallow = icmp ult i64 %depth, 48\n  %ok = and i1 %one, %shallow\n  br i1 %ok, label %direct, label %generic\ndirect:\n  %none = icmp eq ptr %drop, null\n  br i1 %none, label %free, label %fields\nfields:\n  %d = add i64 %depth, 1\n  call void %drop(ptr %p, ptr %list, i64 %d)\n  %gone = icmp slt i64 %class, 0\n  br i1 %gone, label %done, label %free\nfree:\n  %sized = icmp ne i64 %class, 0\n  br i1 %sized, label %pooled, label %any\npooled:\n$push  call void @\"dovy_rt_free_class\"(ptr %p, i64 %class)\n  ret void\nany:\n  call void @\"dovy_rt_free_dead\"(ptr %p)\n  ret void\ngeneric:\n  call void $inner(ptr %p, ptr %list)\n  ret void\n}")
             return name
         }
         var name = ""
@@ -329,6 +338,11 @@ internal class Module(pub program: Program, pub triple: String, pub dot: DotFeat
         declare(name, "define internal void $name($params) #3 {\nentry:\n  %null = icmp eq ptr %p, null\n  br i1 %null, label %done, label %load\ndone:\n  ret void\nload:\n$body}")
         return name
     }
+
+    // Where the thread's pool is at hand: the dead block `%p` of the size
+    // class `%class` put back on its free list, and the function left. What
+    // follows is for a thread that has none.
+    fun pushDead(): String = if poolSlot and not program.recorded then "  %h = $POOL_SLOT\n  %noh = icmp eq ptr %h, null\n  br i1 %noh, label %call, label %push\npush:\n  %slot = getelementptr inbounds ptr, ptr %h, i64 %class\n  %head = load ptr, ptr %slot, align 8\n  store ptr %head, ptr %p, align 8\n  store ptr %p, ptr %slot, align 8\n  %fi = add i64 %class, 68\n  %fc = getelementptr inbounds i64, ptr %h, i64 %fi\n  %fn = load i64, ptr %fc, align 8\n  %fn1 = add i64 %fn, 1\n  store i64 %fn1, ptr %fc, align 8\n  ret void\ncall:\n" else ""
 
     fun listTag(what: String, lists: Int): Int {
         let node = md("!{!\"list $what\", !$lists, i64 0}")

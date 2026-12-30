@@ -1972,6 +1972,8 @@ impl<'p> Machine<'p> {
                 self.release(arg(0)?)?;
                 None
             }
+            // It frees a block when its drop function returns.
+            R::FreeEarly => None,
             R::RetainStr => {
                 let p = arg(0)?;
                 if p != 0 {

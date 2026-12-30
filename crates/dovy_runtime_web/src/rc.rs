@@ -163,6 +163,13 @@ pub extern "C" fn dovy_rt_free_class(b: W, _class: i64) {
     gone(b)
 }
 
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_free_early(b: W, depth: i64, _class: i64) {
+    if depth != 0 {
+        gone(b)
+    }
+}
+
 fn release(b: W, listed: bool) {
     if b == 0 {
         return;

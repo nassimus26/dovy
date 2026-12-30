@@ -80,6 +80,7 @@ pub enum RuntimeFn {
     Release
     ReleaseInto
     ReleaseExact
+    FreeEarly
     RetainStr
     ReleaseStr
     RetainDyn
@@ -248,6 +249,7 @@ pub fun runtimeSymbol(rt: RuntimeFn): String = match rt {
     RuntimeFn.Release -> "dovy_rt_release"
     RuntimeFn.ReleaseInto -> "dovy_rt_release_into"
     RuntimeFn.ReleaseExact -> "dovy_rt_release_exact"
+    RuntimeFn.FreeEarly -> "dovy_rt_free_early"
     RuntimeFn.RetainStr -> "dovy_rt_retain_str"
     RuntimeFn.ReleaseStr -> "dovy_rt_release_str"
     RuntimeFn.RetainDyn -> "dovy_rt_retain_dyn"
@@ -414,6 +416,7 @@ fun symbolTable(): Map<String, RuntimeFn> {
     out["dovy_rt_release"] = RuntimeFn.Release
     out["dovy_rt_release_into"] = RuntimeFn.ReleaseInto
     out["dovy_rt_release_exact"] = RuntimeFn.ReleaseExact
+    out["dovy_rt_free_early"] = RuntimeFn.FreeEarly
     out["dovy_rt_retain_str"] = RuntimeFn.RetainStr
     out["dovy_rt_release_str"] = RuntimeFn.ReleaseStr
     out["dovy_rt_retain_dyn"] = RuntimeFn.RetainDyn
@@ -589,6 +592,7 @@ fun signatureTable(): Map<String, Signature> {
     out["dovy_rt_release"] = signature([MTy.Ptr], null)
     out["dovy_rt_release_into"] = signature([MTy.Ptr, MTy.Ptr], null)
     out["dovy_rt_release_exact"] = signature([MTy.Ptr, MTy.Ptr, MTy.I64, MTy.Ptr, MTy.I64], null)
+    out["dovy_rt_free_early"] = signature([MTy.Ptr, MTy.I64, MTy.I64], null)
     out["dovy_rt_retain_str"] = signature([MTy.Ptr], null)
     out["dovy_rt_release_str"] = signature([MTy.Ptr], null)
     out["dovy_rt_retain_dyn"] = signature([MTy.Ptr, MTy.Ptr], null)
