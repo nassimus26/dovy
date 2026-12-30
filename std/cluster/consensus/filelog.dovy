@@ -258,11 +258,7 @@ internal fun putEntries(out: ByteBuffer, entries: List<Entry>) {
     for e in entries {
         putInt(out, e.term)
         putInt(out, e.index)
-        out.add(u8(match e.kind {
-            EntryKind.Command -> 0
-            EntryKind.Noop -> 1
-            EntryKind.Config -> 2
-        }))
+        out.add(kindByte(e.kind))
         putInt(out, e.data.count)
         out.addBytes(e.data)
     }
@@ -366,6 +362,47 @@ internal fun entriesFrame(g: Int?, entries: List<Entry>): Bytes {
     putEntries(out, entries)
     return sealFrame(out)
 }
+
+// `entriesFrame` in parts: the data of a large entry is a part of its own,
+// not a copy.
+internal fun entriesParts(g: Int, entries: List<Entry>): List<Bytes> {
+    if entries.all({ it.data.count < LARGE_PART }) {
+        return [entriesFrame(g, entries)]
+    }
+    let out = Parts()
+    out.int(g)
+    putEntriesHead(out, entries.count)
+    for e in entries {
+        out.int(e.term)
+        out.int(e.index)
+        out.add(kindByte(e.kind))
+        putBytes(out, e.data)
+    }
+    let payload = out.finish()
+    var count = 0
+    var sum = 0
+    for p in payload {
+        count += p.count
+        sum = p.crc32c(sum)
+    }
+    let head = ByteBuffer(capacity = 8)
+    putFixed(head, count, 4)
+    putFixed(head, sum, 4)
+    var all = [head.toBytes()]
+    all.addAll(payload)
+    return all
+}
+
+internal fun putEntriesHead(out: Parts, count: Int) {
+    out.add(u8(RECORD_ENTRIES))
+    out.int(count)
+}
+
+internal fun kindByte(kind: EntryKind): u8 = u8(match kind {
+    EntryKind.Command -> 0
+    EntryKind.Noop -> 1
+    EntryKind.Config -> 2
+})
 
 internal fun frame(payload: Bytes): Bytes {
     let out = ByteBuffer()

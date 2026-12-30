@@ -1637,10 +1637,18 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
             if merge == null and (tables.count > options.maxTables or oldestEmptied()) {
                 startMerge()
             } else if tables.count > 3 * options.maxTables {
-                // Merges fall behind the flushes: wait for this one, then
-                // merge here, so reads never step over too many tables.
-                finishMerge()?
-                compactTiers()?
+                // Merges fall behind the flushes. A merge here, or the wait
+                // for one of gigabytes, would stop every reader and writer
+                // for its whole time, so each flush waits a little more
+                // instead, until the merges keep up.
+                let over = tables.count - 3 * options.maxTables
+                if over <= 7 * options.maxTables {
+                    sleep(Duration(min(over, 20) * 10000000))
+                } else {
+                    // Reads never step over more tables than this.
+                    finishMerge()?
+                    startMerge()
+                }
             }
         } else if tables.count > options.maxTables {
             compactTiers()?

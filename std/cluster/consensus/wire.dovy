@@ -10,18 +10,28 @@
 internal const WIRE_VERSION = 1
 
 pub fun encodeBatch(batch: Batch): Bytes {
-    let out = ByteBuffer()
+    let all = ByteBuffer()
+    for p in encodeParts(batch) {
+        all.addBytes(p)
+    }
+    return all.toBytes()
+}
+
+// `encodeBatch` in parts: the data of a large entry is a part of its own,
+// not a copy.
+internal fun encodeParts(batch: Batch): List<Bytes> {
+    let out = Parts()
     out.add(u8(WIRE_VERSION))
-    putInt(out, batch.from)
-    putInt(out, batch.to)
-    putInt(out, batch.envelopes.count)
+    out.int(batch.from)
+    out.int(batch.to)
+    out.int(batch.envelopes.count)
     for e in batch.envelopes {
-        putInt(out, e.group)
-        putInt(out, e.from)
-        putInt(out, e.to)
+        out.int(e.group)
+        out.int(e.from)
+        out.int(e.to)
         putMessage(out, e.message)
     }
-    return out.toBytes()
+    return out.finish()
 }
 
 pub fun decodeBatch(raw: Bytes): Batch? {
@@ -51,103 +61,135 @@ pub fun decodeBatch(raw: Bytes): Batch? {
     return Batch(from, to, envelopes)
 }
 
-internal fun putBool(out: ByteBuffer, b: Bool) = out.add(u8(if b { 1 } else { 0 }))
+// Bytes written in turn, kept as parts: small ones joined, large ones as
+// they were given.
+internal class Parts {
+    var done = List<Bytes>()
+    var last = ByteBuffer()
 
-internal fun putBytes(out: ByteBuffer, b: Bytes) {
-    putInt(out, b.count)
-    out.addBytes(b)
+    internal fun add(b: u8) {
+        last.add(b)
+    }
+
+    internal fun int(v: Int) {
+        putInt(last, v)
+    }
+
+    internal fun bytes(b: Bytes) {
+        if b.count < LARGE_PART {
+            last.addBytes(b)
+            return
+        }
+        done.add(last.toBytes())
+        last = ByteBuffer()
+        done.add(b)
+    }
+
+    internal fun finish(): List<Bytes> {
+        if last.count > 0 {
+            done.add(last.toBytes())
+            last = ByteBuffer()
+        }
+        return done
+    }
 }
 
-internal fun putMessage(out: ByteBuffer, m: Message) {
+// From this size on, one more call of the system costs less than a copy.
+internal const LARGE_PART = 32768
+
+internal fun putBool(out: Parts, b: Bool) = out.add(u8(if b { 1 } else { 0 }))
+
+internal fun putBytes(out: Parts, b: Bytes) {
+    out.int(b.count)
+    out.bytes(b)
+}
+
+internal fun putMessage(out: Parts, m: Message) {
     match m {
         Message.PreVote(term, lastIndex, lastTerm) -> {
             out.add(u8(1))
-            putInt(out, term)
-            putInt(out, lastIndex)
-            putInt(out, lastTerm)
+            out.int(term)
+            out.int(lastIndex)
+            out.int(lastTerm)
         }
         Message.PreVoteReply(term, granted) -> {
             out.add(u8(2))
-            putInt(out, term)
+            out.int(term)
             putBool(out, granted)
         }
         Message.Vote(term, lastIndex, lastTerm, transfer) -> {
             out.add(u8(3))
-            putInt(out, term)
-            putInt(out, lastIndex)
-            putInt(out, lastTerm)
+            out.int(term)
+            out.int(lastIndex)
+            out.int(lastTerm)
             putBool(out, transfer)
         }
         Message.VoteReply(term, granted) -> {
             out.add(u8(4))
-            putInt(out, term)
+            out.int(term)
             putBool(out, granted)
         }
         Message.Append(term, prevIndex, prevTerm, entries, commit, seq) -> {
             out.add(u8(5))
-            putInt(out, term)
-            putInt(out, prevIndex)
-            putInt(out, prevTerm)
-            putInt(out, entries.count)
+            out.int(term)
+            out.int(prevIndex)
+            out.int(prevTerm)
+            out.int(entries.count)
             for e in entries {
-                putInt(out, e.term)
-                putInt(out, e.index)
-                out.add(u8(match e.kind {
-                    EntryKind.Command -> 0
-                    EntryKind.Noop -> 1
-                    EntryKind.Config -> 2
-                }))
+                out.int(e.term)
+                out.int(e.index)
+                out.add(kindByte(e.kind))
                 putBytes(out, e.data)
             }
-            putInt(out, commit)
-            putInt(out, seq)
+            out.int(commit)
+            out.int(seq)
         }
         Message.AppendReply(term, success, index, seq) -> {
             out.add(u8(6))
-            putInt(out, term)
+            out.int(term)
             putBool(out, success)
-            putInt(out, index)
-            putInt(out, seq)
+            out.int(index)
+            out.int(seq)
         }
         Message.InstallSnapshot(term, snapshot, seq) -> {
             out.add(u8(7))
-            putInt(out, term)
-            putInt(out, snapshot.index)
-            putInt(out, snapshot.term)
+            out.int(term)
+            out.int(snapshot.index)
+            out.int(snapshot.term)
             putBytes(out, snapshot.membership.encode())
             putBytes(out, snapshot.data)
-            putInt(out, seq)
+            out.int(seq)
         }
         Message.TimeoutNow(term) -> {
             out.add(u8(8))
-            putInt(out, term)
+            out.int(term)
         }
         Message.Quiesce(term, commit) -> {
             out.add(u8(9))
-            putInt(out, term)
-            putInt(out, commit)
+            out.int(term)
+            out.int(commit)
         }
         Message.Alive(seq) -> {
             out.add(u8(10))
-            putInt(out, seq)
+            out.int(seq)
         }
         Message.SnapshotChunk(term, index, snapshotTerm, membership, offset, total, data, seq) -> {
             out.add(u8(11))
-            putInt(out, term)
-            putInt(out, index)
-            putInt(out, snapshotTerm)
+            out.int(term)
+            out.int(index)
+            out.int(snapshotTerm)
             putBytes(out, membership.encode())
-            putInt(out, offset)
-            putInt(out, total)
+            out.int(offset)
+            out.int(total)
             putBytes(out, data)
-            putInt(out, seq)
+            out.int(seq)
         }
         Message.SnapshotAck(term, index, offset, seq) -> {
             out.add(u8(12))
-            putInt(out, term)
-            putInt(out, index)
-            putInt(out, offset)
-            putInt(out, seq)
+            out.int(term)
+            out.int(index)
+            out.int(offset)
+            out.int(seq)
         }
     }
 }
