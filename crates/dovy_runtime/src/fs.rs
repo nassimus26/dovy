@@ -2141,6 +2141,27 @@ mod imp {
         }
     }
 
+    /// Everything left of `h`. A function of its own for the size of its
+    /// buffer: a write must fit the stack of a worker's idle fiber.
+    ///
+    /// # Safety
+    /// `h` must be open.
+    #[inline(never)]
+    unsafe fn read_all(job: &mut Job, h: Handle) {
+        let mut buf = [0u8; 64 * 1024];
+        loop {
+            // SAFETY: guaranteed by the caller; `buf` is as long as said.
+            match unsafe { read_some(h, buf.as_mut_ptr(), buf.len(), -1) } {
+                None => {
+                    job.status = failed();
+                    break;
+                }
+                Some(0) => break,
+                Some(n) => job.push(&buf[..n]),
+            }
+        }
+    }
+
     fn on_path(job: &mut Job) {
         let Some(a) = Wide::new(job.a) else {
             job.status = INVALID_DATA * 10000;
@@ -2155,17 +2176,7 @@ mod imp {
                         job.status = failed_at(Some(&a));
                         return;
                     }
-                    let mut buf = [0u8; 64 * 1024];
-                    loop {
-                        match read_some(h, buf.as_mut_ptr(), buf.len(), -1) {
-                            None => {
-                                job.status = failed();
-                                break;
-                            }
-                            Some(0) => break,
-                            Some(n) => job.push(&buf[..n]),
-                        }
-                    }
+                    read_all(job, h);
                     CloseHandle(h);
                 }
                 WRITE | APPEND => {
