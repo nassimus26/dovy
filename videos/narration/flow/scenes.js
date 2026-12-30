@@ -304,7 +304,7 @@ const SCENES = {
      r += O(clamp(q * 1.6), T(fx, fy, k, glow(0, 0, 300, c, 0.25 + 0.55 * on) + rect(-W / 2, -Hh / 2, W, Hh, { r: 24, c, sw: 2.5 + 1.5 * on, f: "#0A1626" }) + T(-W / 2 + 68, 0, 1, pic) + tx(-W / 2 + 126, tag ? -14 : 2, n, { s: n.length > 12 ? 35 : 38, w: 800 }) + tx(-W / 2 + 127, tag ? 22 : 40, d, { s: 23, c: C.mut }) + (tag ? pill(-W / 2 + 126, 34, tag, c, { s: 18 }) : ""))) })
    return r } },
 
- close: { label: "DOVY-FLOW", tint: F, cap: [["name", "Dovy-Flow. Work that finishes, whatever crashes."], ["try", "It is in development now. Follow it, at dovy.cc."]],
+ close: { label: "DOVY-FLOW", tint: F, cap: [["name", "Dovy-Flow. Work that finishes, whatever crashes."], ["try", "Follow it, at dovy.cc."]],
   draw(t, A) {
    const tr = A.try[0]; let r = ""
    for (let m = 0; m < 6; m++) { const y = 262 + m * 122, v = (m % 2 ? -1 : 1) * (0.32 + 0.07 * m), W = 250, s = t * v + m * 3.7, f = Math.floor(s); r += O(0.21 * fade(t, 0.05 * m), Array.from({ length: 11 }, (_, i) => { const n = f + i, x = (n - s) * W - 60, k = KIND[((n % 3) + 3) % 3]; const s0 = (((n * 7 + m * 3) % 9) + 9) % 9, st = s0 > 6 ? "run" : s0 > 4 ? "wait" : "ok"; return step(x, y, 210, NAMES[(((n * 5 + m) % 7) + 7) % 7], st, t, { h: 84, s: 27 }) }).join("")) }

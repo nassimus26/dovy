@@ -55,7 +55,7 @@ S = {
   ("none", "Nothing was lost, and nothing was saved twice.", 0)]),
  "eco": (0.5, 1.3, [("alone", "Dovy-Flow is one block of a whole ecosystem, all built on the Dovy language.", 0.45),
   ("db", "Dovy-DB keeps every kind of data, and Dovy-Cache answers Redis clients.", 0.45), ("msg", "Dovy-Broker carries the messages, and Dovy-Streaming calculates on them.", 0.45), ("ai", "Dovy-AI trains the models, and Dovy-UI draws the screens.", 0)]),
- "close": (0.6, 2.6, [("name", "Dovy-Flow. Work that finishes, whatever crashes.", 0.4), ("try", "It is in development now. Follow it, at dovy dot c c.", 0)]) }
+ "close": (0.6, 2.6, [("name", "Dovy-Flow. Work that finishes, whatever crashes.", 0.4), ("try", "Follow it, at dovy dot c c.", 0)]) }
 timing, T = {}, f"{out}/timing.js"
 if only and os.path.exists(T): timing = json.loads(open(T).read()[len("const TIMING = "):])
 for scene, (before, after, L) in S.items():

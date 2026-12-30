@@ -9,5 +9,4 @@ Made like the Dovy-DB and Dovy-Broker videos (see `../db/README.md` for the tool
 
 `ui/` holds the pictures of the real pages (1600 x 900, twice the size).
 
-Dovy-Flow is not released yet. On the day it is: `DEV = false` in `kit.js`, a new last line (`try`, scene `close`) in
-`make_flow.py` and in `scenes.js`, then steps 1, 3 and 4 again.
+`DEV = true` in `kit.js` shows an "in development" mark in every scene; the owner had it taken out on 30 December 2026.
