@@ -280,7 +280,9 @@ pub fn build(program: &Program, ir: &str, triple: &Triple, options: &Options) ->
         optimize.args(["-target", &target, "-x", "ir", "-S", if release { "-O3" } else { "-O1" }]);
         optimize.args(whole_functions(&target));
         optimize.args(moves_kept(&target));
-        optimize.args(INLINED);
+        if release {
+            optimize.args(INLINED);
+        }
         optimize.args(&cpu);
         match &options.profile {
             dovy_codegen::Profile::None => {}

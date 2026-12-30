@@ -353,11 +353,11 @@ internal value LlvmC(
 
 // LLVM's C API, loaded once, of the same major version as `clang`, or
 // null when it is not to be used.
-internal fun llvmC(clang: String): LlvmC? {
+internal fun llvmC(clang: String, release: Bool): LlvmC? {
     if (os.env("DOVY_LLVM") ?? "") == "clang" {
         return null
     }
-    return loadLlvm(clangMajor(clang))
+    return loadLlvm(clangMajor(clang), release)
 }
 
 // The major version `clang --version` gives.
@@ -406,7 +406,7 @@ fun llvmCandidates(major: Int?): List<String> {
     return out
 }
 
-fun loadLlvm(major: Int?): LlvmC? {
+fun loadLlvm(major: Int?, release: Bool): LlvmC? {
     for path in llvmCandidates(major) {
         if not fs.exists(path) {
             continue
@@ -415,7 +415,7 @@ fun loadLlvm(major: Int?): LlvmC? {
         if lib == null {
             continue
         }
-        let made = bind(lib, major ?? 0)
+        let made = bind(lib, major ?? 0, release)
         if made != null {
             return made
         }
@@ -424,8 +424,9 @@ fun loadLlvm(major: Int?): LlvmC? {
 }
 
 // Give LLVM the options of `movesKept`, which only the X86 target reads,
-// and of `inlined`. False when the library cannot take them.
-fun giveOptions(lib: Ptr<u8>?): Bool {
+// and, in a release build, those of `inlined`. False when the library cannot
+// take them.
+fun giveOptions(lib: Ptr<u8>?, release: Bool): Bool {
     if optionsGiven.swap(true) {
         return true
     }
@@ -441,14 +442,14 @@ fun giveOptions(lib: Ptr<u8>?): Bool {
         slots.offset(1).write(moves.bytes())
         slots.offset(2).write(inlining.bytes())
         slots.offset(3).write(cold.bytes())
-        parse(i32(4), arguments, "".toC().bytes())
+        parse(i32(if release then 4 else 2), arguments, "".toC().bytes())
         free(arguments)
     }
     return true
 }
 
 // Each function the compiler calls, or null if the library lacks one.
-fun bind(lib: Ptr<u8>?, major: Int): LlvmC? {
+fun bind(lib: Ptr<u8>?, major: Int, release: Bool): LlvmC? {
     // The x86 and Arm targets, with their assemblers for the trace
     // table's module-level assembly.
     for arch in ["X86", "AArch64"] {
@@ -457,7 +458,7 @@ fun bind(lib: Ptr<u8>?, major: Int): LlvmC? {
             unsafe { f() }
         }
     }
-    if not giveOptions(lib) {
+    if not giveOptions(lib, release) {
         return null
     }
     return unsafe {
