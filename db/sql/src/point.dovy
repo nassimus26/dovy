@@ -2,10 +2,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 // `select a, b from t where key = $1` on all the columns of a primary key
-// or unique constraint, run again and again: what the table is, which key
-// is read and which columns are given is worked out once and kept with the
-// prepared statement, for as long as the catalog does not change. Any other
-// query, and any value that needs a conversion, goes the ordinary way.
+// or unique constraint, or a page of an index (indexpages.dovy), run again
+// and again: what the table is, which key is read and which columns are
+// given is worked out once and kept with the prepared statement, or with the
+// form of its text (forms.dovy), for as long as the catalog does not change.
+// Any other query, and any value that needs a conversion, goes the ordinary
+// way.
 
 import dovydb.*
 
@@ -16,6 +18,7 @@ pub class Ready() {
     // The role it was made for: another one may have other rights.
     internal var role = ""
     internal var plan: KeyPlan? = null
+    internal var page: PagePlan? = null
     // The same for an `insert` (upsert.dovy).
     internal var writePlan: WritePlan? = null
 }
@@ -40,7 +43,7 @@ extend Session {
         let open = txn
         if failed or (
             if open == null { isolation } else { level }
-        ) != Isolation.ReadCommitted or not mayBeByKey(s) or db.oneDatabase() == null {
+        ) != Isolation.ReadCommitted or not mayBeByKey(s) and not mayBePage(s) or db.oneDatabase() == null {
             return null
         }
         if open == null {
@@ -83,16 +86,39 @@ extend Session {
         if before.at != ready.at or ready.role != roleNow {
             // An error is left to the ordinary way, which gives it, and so
             // is a table the role may not read.
-            let made = self.keyPlan(t, s).ok() ?? null
+            let made = if mayBeByKey(s) { self.keyPlan(t, s).ok() ?? null } else { null }
             ready.plan = if made != null and mayKeep(t, made.from, SELECT) { made } else { null }
+            let page = if made == null { self.pageKept(t, s).ok() ?? null } else { null }
+            ready.page = if page != null and mayKeep(t, page.from, SELECT) { page } else { null }
             ready.at = before.at
             ready.role = roleNow
+        }
+        let page = ready.page
+        if page != null {
+            if not alone {
+                match self.sharesTable(t, page.from, ready) {
+                    Ok(same) -> {
+                        if not same {
+                            return null
+                        }
+                    }
+                    Err(e)   -> return Err(e)
+                }
+            }
+            let read = self.readPage(t, page, params)
+            if alone and t.kvCatalog()?.at != ready.at {
+                return null
+            }
+            return match read {
+                Ok(rows) -> if rows == null { null } else { Ok(rows) }
+                Err(e)   -> Err(e)
+            }
         }
         let p = ready.plan ?? return null
         var values = List<Datum>()
         for i in 0..<p.wanted.count {
             // The expression is not taken out of its list, which would copy it.
-            let v = constant(p.wanted[i], params) ?? return null
+            let v = givenNow(p.wanted[i], params) ?? return null
             if not sameType(p.keyTypes[i], v) {
                 return null
             }
@@ -102,13 +128,13 @@ extend Session {
             values.add(v)
         }
         if not alone {
-            match t.txnLockTable(p.from, TableLock.AccessShare, LockWait.Block, null) {
-                Ok(_)  -> {}
-                Err(e) -> return Err(sqlErr(e))
-            }
-            // The lock may have waited for a change of the table.
-            if t.kvCatalog()?.at != ready.at {
-                return null
+            match self.sharesTable(t, p.from, ready) {
+                Ok(same) -> {
+                    if not same {
+                        return null
+                    }
+                }
+                Err(e)   -> return Err(e)
             }
         }
         var rows = List<List<Datum>>()
@@ -131,6 +157,35 @@ extend Session {
         )
     }
 
+    // Lock the table `name` for a read; false when it changed meanwhile.
+    fun sharesTable(t: any StoreTxn, name: String, ready: Ready): Result<Bool, SqlError> {
+        match t.txnLockTable(name, TableLock.AccessShare, LockWait.Block, null) {
+            Ok(_)  -> {}
+            Err(e) -> return Err(sqlErr(e))
+        }
+        return Ok(t.kvCatalog()?.at == ready.at)
+    }
+
+    // How `s` is read as a page of an index, null when it is more than that.
+    fun pageKept(t: any StoreTxn, s: Select): Result<PagePlan?, SqlError> {
+        let from = s.from ?? return Ok(null)
+        let entry = lift(catalog.find(t, from))? ?? return Ok(null)
+        if not mayBePage(s) or entry.model != "table" {
+            return Ok(null)
+        }
+        let tbl = tableNamed(t, from)?
+        if tbl.spread != 1 or tbl.key >= 0 or tbl.columns.any({ it.sealing != Sealing.Plain }) {
+            return Ok(null)
+        }
+        let p = self.pagePlan(t, s, from, tbl)? ?? return Ok(null)
+        // A column of an extension's type is shown its own way.
+        let checked = checkedFor(t, from, tbl)?
+        if checked != null and (checked.declared(tbl.columns[p.ix.column].name) != null or p.picked.any({ checked.declared(tbl.columns[it].name) != null })) {
+            return Ok(null)
+        }
+        return Ok(p)
+    }
+
     // How `s` is read by key, null when it is more than that.
     fun keyPlan(t: any StoreTxn, s: Select): Result<KeyPlan?, SqlError> {
         let from = s.from ?? return Ok(null)
@@ -150,7 +205,7 @@ extend Session {
         flatten(filter, &conjuncts)
         var equal = Map<Int, Expr>()
         for c in conjuncts {
-            let (col, value) = sidesOf(c, tbl, s.alias) ?? return Ok(null)
+            let (col, value) = givenTo(c, tbl, s.alias) ?? return Ok(null)
             let type = tbl.columns[col].type
             if equal.containsKey(col) or checked.declared(tbl.columns[col].name) != null or type != ColumnType.Integer and type != ColumnType.Text {
                 return Ok(null)
@@ -185,6 +240,9 @@ extend Session {
 
 // Whether `s` reads one relation with a condition, and nothing else.
 fun mayBeByKey(s: Select): Bool = s.from != null and s.filter != null and s.fromArgs == null and s.joins.isEmpty and not s.distinct and s.groupBy.isEmpty and s.having == null and s.orderBy.isEmpty and s.offset == null and s.limit == null and s.lock == null
+
+// Whether `s` may be a page of an index.
+fun mayBePage(s: Select): Bool = s.from != null and (s.filter != null or s.limit != null) and s.fromArgs == null and s.joins.isEmpty and not s.distinct and s.groupBy.isEmpty and s.having == null and s.orderBy.count <= 1 and (s.limit != null or s.offset == null) and s.lock == null
 
 // The column and the given value of `column = value`.
 internal fun sidesOf(e: Expr, tbl: Table, alias: String): (Int, Expr)? {

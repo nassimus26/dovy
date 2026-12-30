@@ -342,9 +342,15 @@ internal fun typeOfOid(oid: Int): ColumnType? {
     return null
 }
 
+// The longest text kept with what was made of it, and how many a client has.
+const PARSED_BYTES: Int = 4000
+const PARSED: Int = 256
+
 // A statement prepared by `Parse`: null for an empty query.
 internal class Prepared(internal statement: Statement?, internal given: List<ColumnType?>, internal text: String = "", internal canned: Bool = false, internal notice: NoticeCommand? = null) {
     internal var described: Description? = null
+    // Which catalog, and whose, it was made from (`Session.standsAt`).
+    internal var mark: (Int, String)? = null
     internal let ready = Ready()
     // Its `pg_notify`, looked for once.
     internal let notifies = if statement == null { null } else { notifyCall(statement) }
@@ -558,6 +564,8 @@ internal class Client(internal wire: Wire, internal session: Session, internal n
     internal var pending = List<(String, String)>()
     internal var statements: Map<String, Prepared> = Map()
     internal var portals: Map<String, Portal> = Map()
+    // The statements last parsed, by their text.
+    internal var parsed: Map<String, Prepared> = Map()
     // Whether the statements since the last `Sync` run in a transaction
     // this connection opened for them.
     internal var implicit = false
@@ -712,8 +720,35 @@ internal class Client(internal wire: Wire, internal session: Session, internal n
         return Ok("DEALLOCATE")
     }
 
+    // The answer of a statement that came as `Q`.
+    internal fun sendResult(rs: ResultSet) {
+        if not rs.columns.isEmpty or rs.tag.startsWith("SELECT") {
+            wire.send(84, rowDescription(rs.columns, rs.types, []))
+            for r in rs.rows {
+                wire.send(68, dataRow(r, rs.types, []))
+            }
+        }
+        complete(rs.tag)
+    }
+
     // `Q`: each statement in turn, until one fails.
     internal fun simple(text: String) {
+        if not implicit {
+            let quick = session.runForm(text)
+            if quick != null {
+                var failed = false
+                match quick {
+                    Ok(rs) -> sendResult(rs)
+                    Err(e) -> {
+                        fail(e)
+                        failed = true
+                    }
+                }
+                settle(failed)
+                ready()
+                return
+            }
+        }
         let pieces = splitStatements(text)
         if pieces.isEmpty {
             wire.send(73, Bytes.empty())
@@ -796,13 +831,7 @@ internal class Client(internal wire: Wire, internal session: Session, internal n
             }
             match run(statement, [], alone = pieces.count == 1 and not implicit) {
                 Ok(rs) -> {
-                    if not rs.columns.isEmpty or rs.tag.startsWith("SELECT") {
-                        wire.send(84, rowDescription(rs.columns, rs.types, []))
-                        for r in rs.rows {
-                            wire.send(68, dataRow(r, rs.types, []))
-                        }
-                    }
-                    complete(rs.tag)
+                    sendResult(rs)
                 }
                 Err(e) -> {
                     fail(e)
@@ -1146,6 +1175,15 @@ internal class Client(internal wire: Wire, internal session: Session, internal n
             for _ in 0..<count {
                 given.add(typeOfOid(r.int32()))
             }
+            // The same text again, as drivers send it that name no statement:
+            // what was made of it still holds while the catalog stands.
+            let mark = session.standsAt()
+            let known = parsed[text]
+            if known != null and known.mark == mark and mark != null and known.given == given {
+                statements[name] = known
+                wire.send(49, Bytes.empty())
+                return Ok(Unit)
+            }
             let pieces = splitStatements(text)
             if pieces.count > 1 {
                 return Err(SqlError("cannot insert multiple commands into a prepared statement", "42601"))
@@ -1164,7 +1202,15 @@ internal class Client(internal wire: Wire, internal session: Session, internal n
                 return Ok(Unit)
             }
             let statement: Statement? = if pieces.isEmpty { null } else { parse(pieces[0])? }
-            statements[name] = Prepared(statement, given)
+            let made = Prepared(statement, given)
+            statements[name] = made
+            if mark != null and text.byteCount <= PARSED_BYTES {
+                if parsed.count >= PARSED {
+                    parsed = Map()
+                }
+                made.mark = mark
+                parsed[text] = made
+            }
             wire.send(49, Bytes.empty())
         } else if kind == 66 {
             // Bind.

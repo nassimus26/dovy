@@ -1,0 +1,130 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A statement run by the form of its text answers as the same text does when
+// it is parsed and planned on its own.
+
+import dovydb.*
+
+fun told(r: Result<ResultSet, SqlError>): String = match r {
+    Ok(rs) -> "${rs.tag} ${rs.columns} ${rs.types} " + rs.rows.map({ it.map({ show(it) }).join("|") }).join(";")
+    Err(e) -> "${e.code} ${e.message}"
+}
+
+fun ran(s: Session, text: String): Result<ResultSet, SqlError> = parse(text).andThen({ s.run(it) })
+
+test "a form answers as its text does" {
+    let db = open("forms1")
+    let s = Session(db)
+    let plain = Session(db)
+    ok(s, "create table t (id bigserial primary key, who bigint, name text, n int not null default 5, f float, at timestamptz)")
+    ok(s, "create index t_who on t (who)")
+    ok(s, "create index t_name on t (name)")
+    for i in 0..<60 {
+        ok(s, "insert into t (who, name, n, f) values (${if i % 9 == 0 { "null" } else { "${i % 7}" }}, 'n${i % 5}', $i, $i.5)")
+    }
+    // With whole numbers and texts in their places, and what a form cannot
+    // answer, which is left to the ordinary way.
+    let asked = [
+        "select id, name from t where id = #",
+        "select * from t where id = # % 40 + 1",
+        "select name from t where id = -#",
+        "select id, name from t where id = '#'",
+        "select id from t where id = # / 0",
+        "select id, who, name from t where who = # order by who",
+        "select count(*) from t where who = #",
+        "select who from t where who between # and # + 2",
+        "select id, name from t where who between # % 3 and # % 5 and who > #",
+        "select id, name from t where id > # order by id limit 3",
+        "select id, name from t where id > # order by id limit # offset 2",
+        "select id, name from t where id < # order by id desc limit #",
+        "select id, name from t order by id desc limit #",
+        "select id, name from t order by id limit 4 offset #",
+        "select id n from t where id <= # order by n limit 3",
+        "select id, name from t where id >= # order by 2 limit 3",
+        "select name, id from t where id >= # order by 2 limit 3",
+        "select id from t where name = 'n#' order by id",
+        "select id from t where name = 'it''s #'",
+        "select id, # from t where id = #",
+        "select 'x#' as x from t where id = 3",
+        "select id from t where f = #",
+        "select id from t where f = #.5",
+        "select id from t where who = #.0",
+        "select id from t where who = #e0",
+        "select id from t where id in (#, 3)",
+        "select max(n), count(*) from t where id between # and 30",
+        "select id from t where id = # -- a remark",
+        "select id from t where id = # /* a remark */",
+        "select id from t where id = #; select id from t where id = 1",
+        "select id from t where id = #;  ",
+        "select \"id\" from t where id = #",
+        "select t.id from t where t.id = #",
+        "select x.id from t x where x.who = # order by x.who",
+        "select id from missing where id = #",
+        "select missing from t where id = #",
+        "select id from t where id = 99999999999999999999",
+        "select id from t where who = 9223372036854775807",
+        "select id from t where who > # and name = 'n1'",
+        "select at from t where at > timestamp '2026-01-0#' and id = 1",
+        "select id from t where id = # for update",
+    ]
+    for a in asked {
+        var quick = 0
+        for i in 0..<12 {
+            let text = a.replace("#", "${i * 3 % 11}")
+            let answer = s.runForm(text)
+            if answer == null {
+                continue
+            }
+            quick += 1
+            let full = ran(plain, text)
+            assert told(answer) == told(full), text
+        }
+        // What the plans are for goes this way from the second on.
+        if a.startsWith("select id, name from t where id > # order by id limit 3") or a.startsWith("select * from t where id = #") or a.startsWith("select count(*)") or a == "select id from t where id = #;  " {
+            assert quick == 11, "$a: $quick"
+        }
+    }
+    db.close()
+}
+
+test "forms write as their text does, and see each change of a table" {
+    let db = open("forms2")
+    let s = Session(db)
+    ok(s, "create table c (id bigint primary key, n bigint not null, v text)")
+    fun quick(text: String): String {
+        let r = s.runForm(text)
+        return if r == null { told(ran(s, text)) } else { told(r) }
+    }
+    for i in 0..<6 {
+        assert quick("insert into c (id, n, v) values ($i, 0, 'v$i')").startsWith("INSERT 0 1")
+        assert quick("insert into c (id, n, v) values ($i, 0, 'again')").startsWith("23505")
+        for j in 0..<4 {
+            assert quick("update c set n = n + $j, v = 'w$j' where id = $i") .startsWith("UPDATE 1")
+        }
+        assert quick("update c set n = null where id = $i").startsWith("23502")
+    }
+    assert q(s, "select id, n, v from c order by id") == ["0|6|w3", "1|6|w3", "2|6|w3", "3|6|w3", "4|6|w3", "5|6|w3"]
+    // Every change of the table is seen by the forms made before it.
+    fun look(): String {
+        return quick("select * from c where id = 2")
+    }
+    _ = look()
+    assert look().contains("w3")
+    ok(s, "alter table c add column z int default 7")
+    assert look().contains("7") and look().contains("z")
+    ok(s, "alter table c drop column v")
+    ok(s, "alter table c add column w text default 'w3'")
+    assert not look().contains("\"v\"") and look().contains("w3")
+    ok(s, "begin")
+    ok(s, "update c set w = 'mine' where id = 2")
+    assert look().contains("mine")
+    ok(s, "rollback")
+    assert look().contains("w3")
+    ok(s, "drop table c")
+    assert look().startsWith("42P01")
+    ok(s, "create table c (id text primary key, k int)")
+    ok(s, "insert into c values ('2', 9)")
+    assert look() == told(ran(s, "select * from c where id = 2"))
+    db.close()
+}

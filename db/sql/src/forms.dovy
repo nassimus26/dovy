@@ -1,0 +1,197 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Statements that come as text, again and again with other values: `select v
+// from t where id = 7`, then the same with 8. What is read of the text is its
+// form, which is the text with a mark in place of each value. From the second
+// one of a form on, its values are the parameters of one statement that is
+// kept with its plan (point.dovy, upsert.dovy), so it is neither parsed nor
+// planned again. A statement without such a plan is run as it came.
+
+import dovydb.*
+
+internal class Form() {
+    internal var statement: Statement? = null
+    internal let ready = Ready()
+    // How often it was left to the ordinary way since it last had a plan.
+    internal var missed = 0
+}
+
+// The longest text looked at, and how many forms a session keeps.
+const FORM_BYTES: Int = 2000
+const FORMS: Int = 256
+
+// After so many runs without a plan, a form is looked at no more.
+const MISSES: Int = 8
+
+extend Session {
+    // The answer of the one statement in `text`, when one of its form came
+    // before and has a plan; null when it is to be run as it is.
+    pub fun runForm(text: String): Result<ResultSet, SqlError>? {
+        if failed {
+            return null
+        }
+        let (name, values) = formOf(text) ?? return null
+        let form = forms[name]
+        if form == null {
+            if forms.count >= FORMS {
+                forms = Map()
+            }
+            forms[name] = Form()
+            return null
+        }
+        if form.missed >= MISSES {
+            return null
+        }
+        if form.statement == null {
+            form.statement = formStatement(text, values.count)
+            if form.statement == null {
+                form.missed = MISSES
+                return null
+            }
+        }
+        let statement = form.statement ?? return null
+        actingBefore = acting
+        everythingBefore = everything
+        openedBefore = opened
+        running = true
+        let done = self.planned(statement, values, form.ready)
+        running = false
+        form.missed = if done == null { form.missed + 1 } else { 0 }
+        return done
+    }
+
+    // The commit of the catalog that statements see now, and the role they
+    // run as: what was worked out of a text holds while both stay. Null when
+    // it is not known, or the open transaction changed the catalog.
+    pub fun standsAt(): (Int, String)? {
+        let t = txn ?? looker ?? return null
+        return (t.kvCatalog()?.at ?? return null, roleNow)
+    }
+
+    // The answer of `statement` by its plan, null when it has none.
+    internal fun planned(statement: Statement, params: List<Datum>, ready: Ready): Result<ResultSet, SqlError>? {
+        match statement {
+            Statement.Query(select) -> return self.byKey(ready, select, params)
+            Statement.Insert(name, columns, rows, conflict, returning) -> {
+                let done = self.writeByKey(ready, statement, params)
+                if done != null or conflict != null {
+                    return done
+                }
+                return self.insertAtOnce(name, columns, rows, returning, params)
+            }
+            Statement.Update(name, sets, filter, returning) -> {
+                if filter == null or not returning.isEmpty {
+                    return null
+                }
+                return self.changeByKey(name, sets, filter, params)
+            }
+            else -> return null
+        }
+    }
+}
+
+// The form of `text` and its values; null when it is no statement that may
+// have a plan, or holds what is read more closely (a parameter, a comment, a
+// quoted name, a number that is not whole).
+fun formOf(text: String): (String, List<Datum>)? {
+    let b = text.bytes()
+    if b.count < 12 or b.count > FORM_BYTES {
+        return null
+    }
+    // `s`, `i` or `u`, in either case.
+    let first = Int(b[0]) | 32
+    if first != 115 and first != 105 and first != 117 {
+        return null
+    }
+    let out = ByteBuffer(capacity = b.count)
+    var values = List<Datum>()
+    // What came since the last value is copied together.
+    var from = 0
+    var i = 0
+    while i < b.count {
+        let c = Int(b[i])
+        if isWordByte(c) and (c < 48 or c > 57) {
+            i += 1
+            while i < b.count and isWordByte(Int(b[i])) {
+                i += 1
+            }
+            continue
+        }
+        if c >= 48 and c <= 57 {
+            var n = 0
+            let start = i
+            while i < b.count and Int(b[i]) >= 48 and Int(b[i]) <= 57 {
+                if i - start >= 18 {
+                    return null
+                }
+                n = n * 10 + Int(b[i]) - 48
+                i += 1
+            }
+            if i < b.count and (Int(b[i]) == 46 or isWordByte(Int(b[i]))) or start > 0 and Int(b[start - 1]) == 46 {
+                return null
+            }
+            out.addBytes(b.slice(from, start))
+            out.add(u8(35))
+            values.add(Datum.I(n))
+            from = i
+            continue
+        }
+        if c == 39 {
+            let end = b.indexOf(b[i], i + 1) ?? return null
+            if end + 1 < b.count and Int(b[end + 1]) == 39 {
+                return null
+            }
+            out.addBytes(b.slice(from, i))
+            out.add(u8(39))
+            values.add(Datum.S(text.__slice(i + 1, end)))
+            i = end + 1
+            from = i
+            continue
+        }
+        // `"`, `$`, `#`, `\\` and `;` with more after it; `--` and `/*`.
+        if c == 34 or c == 36 or c == 35 or c == 92 {
+            return null
+        }
+        if c == 59 {
+            var rest = i + 1
+            while rest < b.count and Int(b[rest]) <= 32 {
+                rest += 1
+            }
+            if rest < b.count {
+                return null
+            }
+            break
+        }
+        if (c == 45 and i + 1 < b.count and Int(b[i + 1]) == 45) or (c == 47 and i + 1 < b.count and Int(b[i + 1]) == 42) {
+            return null
+        }
+        i += 1
+    }
+    out.addBytes(b.slice(from, i))
+    return (out.toBytes().decodeUtf8() ?? return null, values)
+}
+
+// The statement in `text` with a parameter in place of each of its `count`
+// values, null when it cannot have them there.
+fun formStatement(text: String, count: Int): Statement? {
+    let (toks, _) = lexAt(text).ok() ?? return null
+    var marked = List<Tok>()
+    var n = 0
+    for (i, t) in toks.indexed() {
+        match t {
+            Tok.Num(_) | Tok.Str(_) -> {
+                n += 1
+                marked.add(Tok.Param(n))
+            }
+            Tok.Sym(";") -> {}
+            else -> marked.add(t)
+        }
+    }
+    if n != count {
+        return null
+    }
+    let p = Parser(marked, 0, marked.map({ 0 }), text)
+    let s = statement(p).ok() ?? return null
+    return if p.ended() { s } else { null }
+}
