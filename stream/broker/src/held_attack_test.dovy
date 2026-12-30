@@ -1,0 +1,123 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What may go wrong around records that are held.
+
+import dovydb.{Database}
+import encoding.binary
+
+fun alone(name: String): (Database, Partition) {
+    let db = Database.open(freshDir(name)).ok() ?? fail("db")
+    return (db, Partition(db, "t", 0))
+}
+
+fun batchOf(from: Int, texts: List<String>, at: Int = 1000): (BatchHeader, Bytes) {
+    var records = List<PlacedRecord>()
+    for (i, text) in texts.indexed() {
+        records.add(PlacedRecord(from + i, null, text.bytes(), [], at))
+    }
+    let raw = handingBatch(Handing("t", 0, from, records), 7)
+    return (readHeader(raw, 0).ok() ?? fail("a batch"), raw)
+}
+
+test "holding again under an offset that has another batch is refused" {
+    let (db, p) = alone("held-other")
+    let x = "x".bytes()
+    assert p.append([batchOf(0, ["old"])], 1, false, holds = [x])[0].error == ERR_NONE
+    // The very same again: it is held already.
+    assert p.append([batchOf(0, ["old"])], 1, false, holds = [x])[0].error == ERR_NONE
+    // A sender that lost its memory gives the offset to something else.
+    assert p.append([batchOf(0, ["new"])], 1, false, holds = ["y".bytes()])[0].error != ERR_NONE
+    assert p.append([batchOf(0, ["new"])], 1, false, holds = [x])[0].error != ERR_NONE
+    assert p.heldList() == [Held(0, 0, x)]
+    // Once it is decided, a late copy must not pass for held.
+    assert p.release([Released(0, false)], false)
+    assert p.append([batchOf(0, ["old"])], 1, false, holds = [x])[0].error != ERR_NONE
+    db.close()
+}
+
+test "batches held together are all held, or none is" {
+    let (db, p) = alone("held-together")
+    let done = p.append([batchOf(0, ["a"]), batchOf(5, ["b"])], 1, false, holds = ["x".bytes(), "y".bytes()])
+    assert done.any({ it.error != ERR_NONE })
+    assert p.heldList().isEmpty
+    assert p.logEnd == 0
+    db.close()
+}
+
+test "a read planned before a batch is held does not return it" {
+    let (db, p) = alone("held-race")
+    _ = p.append([batchOf(0, ["a"])], 1, false)
+    let plan = p.plan(0, 1000000)
+    let before = readPlan(db, plan).count
+    _ = p.append([batchOf(1, ["secret"])], 1, false, holds = ["x".bytes()])
+    assert readPlan(db, plan).count == before
+    db.close()
+}
+
+test "a lookup by time does not tell of what is held" {
+    let (db, p) = alone("held-time")
+    _ = p.append([batchOf(0, ["a"], at = 1000)], 1, false)
+    _ = p.append([batchOf(1, ["b"], at = 9000)], 1, false, holds = ["x".bytes()])
+    assert p.batchForTime(5000) == -1
+    assert p.offsetForTime(5000).0 == -1
+    assert p.maxTimestamp().1 == 1000
+    db.close()
+}
+
+value OldSnapshot(start: Int, next: Int, producers: List<SnapProducer>, aborted: List<AbortedTxn>, segments: List<Segment>, entries: List<Entry>, batches: List<Bytes>)
+
+test "snapshots go between nodes that hold records and nodes that do not know how" {
+    // From a node of 0.5.5.
+    let old = binary.encode(OldSnapshot(3, 9, [], [], [], [], []))
+    let read = readSnapshot(old) ?? fail("an older snapshot is not read")
+    assert read.next == 9 and read.held.isEmpty
+    // To one, while nothing is held.
+    let snap = PartSnapshot(3, 9, [], [], [], [], [])
+    assert binary.decode<OldSnapshot>(writeSnapshot(snap)).ok()?.next == 9
+    let full = snap.copy(held = [Held(3, 4, "x".bytes())])
+    assert readSnapshot(writeSnapshot(full)) == full
+}
+
+test "a partition a node gives up holds nothing at its next stay" {
+    let (db, p) = alone("held-forget")
+    _ = p.append([batchOf(0, ["a"])], 1, false, holds = ["x".bytes()])
+    p.forgetAll()
+    assert p.heldList().isEmpty
+    assert p.logEnd == 0 and p.readEnd == 0
+    db.close()
+}
+
+test "a held batch outlives retention, the cleaner and deletion, and a thousand are released quickly" {
+    let (db, p) = alone("held-keeps")
+    _ = p.append([batchOf(0, ["a"], at = 1)], 1, false)
+    _ = p.append([batchOf(1, ["b"], at = 1)], 1, false, holds = ["x".bytes()])
+    _ = p.append([batchOf(2, ["c"], at = 1)], 1, false)
+    _ = db.applyWrites(p.trim(10, -1, 0, 1000000))
+    assert p.logStart == 1 and p.heldList().count == 1 and p.batchCount == 2
+    _ = db.applyWrites(p.trimTo(3))
+    assert p.logStart == 1 and p.batchCount == 2
+    let t = Topic("t", [p], ["cleanup.policy": "compact", "min.cleanable.dirty.ratio": "0"])
+    _ = compactPartition(db, t, p, 1000000, force = true)
+    assert p.batchCount == 2 and p.heldList().count == 1
+    assert p.release([Released(1, true)], false)
+    var next = p.logEnd
+    let first = next
+    var batches = List<(BatchHeader, Bytes)>()
+    var names = List<Bytes>()
+    var done = List<Released>()
+    for i in 0..<5000 {
+        batches.add(batchOf(next, ["r"]))
+        names.add("n$i".bytes())
+        done.add(Released(next, i % 2 == 0))
+        next += 1
+    }
+    assert p.append(batches, 1, false, holds = names).all({ it.error == ERR_NONE })
+    let started = __monotonicNanos()
+    assert p.release(done, false)
+    let one = (__monotonicNanos() - started) / 1000000
+    print("5000 released in $one ms")
+    assert one < 1500
+    assert p.heldList().isEmpty and p.readEnd == first + 5000
+    db.close()
+}

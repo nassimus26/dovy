@@ -254,6 +254,18 @@ internal fun loadTopics(db: Database): Result<List<Topic>, DbError> {
                 aborted[p] = l
             }
         }
+        var held = List<List<Held>>()
+        for _ in 0..<n {
+            held.add([])
+        }
+        let (hl, hh) = topicRange("h", name)
+        for (hk, hv) in scanKeys(db, hl, hh)? {
+            let p = keyPartition(hk, name)
+            let one = decodeHeld(keyOffset(hk, name), hv)
+            if p < n and one != null {
+                held[p].add(one)
+            }
+        }
         let (rl, rh) = topicRange("R", name)
         for (rk, rv) in scanKeys(db, rl, rh)? {
             let p = keyPartition(rk, name)
@@ -291,7 +303,7 @@ internal fun loadTopics(db: Database): Result<List<Topic>, DbError> {
         }
         let ps = partitionsOf(db, name, n, stored.placement)
         for i in 0..<n {
-            ps[i].restore(entries[i], bounds[i], producers[i], aborted[i], segs[i])
+            ps[i].restore(entries[i], bounds[i], producers[i], aborted[i], segs[i], held[i])
         }
         out.add(Topic(name, ps, configs, stored.placement?.factor ?? 0))
     }

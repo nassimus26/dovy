@@ -851,7 +851,7 @@ test "a snapshot's batches are not taken for deleted because a replica lacks the
     let index = (r.servers[leader].broker.link() ?? fail("a cluster")).state.appliedOf(whole.group)
     let done = Channel<Bool>(capacity = 1)
     let job = link.installs.begin(whole.group)
-    let c = Committed(whole.group, index, binary.encode(snap), snapshot = true)
+    let c = Committed(whole.group, index, writeSnapshot(snap), snapshot = true)
     let scope = TaskScope()
     scope.spawn { done.send(installSnapshot(b, link, c, job)) }
     sleep(1500ms)
