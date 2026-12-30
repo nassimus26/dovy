@@ -1012,7 +1012,9 @@ internal fun serve(db: Db, calls: Channel<Call>, commits: Commits, catalog: Cata
             }
             Op.Part | Op.PartBack -> if not call.value.isEmpty {
                 let chase = call.chase
-                if chase == null { rowsOf(t, call.key, call.high ?? Bytes.empty(), call.value, call.point, call.op == Op.PartBack) } else { pairsOf(t, call, chase) }
+                if chase != null and chase.next == null {
+                    valuesOf(t, call, chase.lone)
+                } else if chase == null { rowsOf(t, call.key, call.high ?? Bytes.empty(), call.value, call.point, call.op == Op.PartBack) } else { pairsOf(t, call, chase) }
             } else {
                 match t.kvScanPart(call.key, call.high ?? Bytes.empty(), call.point, call.op == Op.PartBack) {
                     Ok(part) -> Answer(value = part.1, rows = part.0)
@@ -1118,9 +1120,55 @@ class Rows(named: NamedIds) {
     }
 }
 
+// The rows that a part of a span names, without their keys
+// (`Kv.kvValuesNamed`): `number` is 1 when they are not sure.
+fun valuesOf(t: Txn, call: Call, quick: Bool): Answer {
+    let low = call.key
+    let high = call.high ?? Bytes.empty()
+    let base = call.value
+    let back = call.op == Op.PartBack
+    if quick {
+        let reached = match t.db.reach(low, high, if call.point < 0 { -call.point } else { call.point }, back) {
+            Ok(v)  -> v
+            Err(e) -> return Answer(error = e)
+        }
+        let all = if back { reached.compare(low) <= 0 } else { reached.compare(high) >= 0 }
+        if call.point < 0 and not all {
+            return Answer(value = reached)
+        }
+        let ends = t.kvEnds(if back { reached } else { low }, if back { high } else { reached })
+        if ends != null and ends.count > 1 {
+            let ids = NamedIds()
+            _ = ids.add(ends.first.0, ends.first.1)
+            _ = ids.add(ends.last.0, ends.last.1)
+            let (from, to) = (ids.ids[0], ids.ids[1])
+            if from >= 0 and to - from + 1 == ends.count {
+                let found = Values()
+                found.rows.reserve(ends.count)
+                let failed = t.scanEach(base.add(beKey(from)), after(base.add(beKey(to)))) { _, v ->
+                    found.rows.add((Bytes.empty(), v))
+                    true
+                }.err()
+                if failed != null {
+                    return Answer(error = failed)
+                }
+                if found.rows.count == ends.count {
+                    return Answer(value = reached, rows = found.rows, number = 1)
+                }
+            }
+        }
+    }
+    return rowsOf(t, low, high, base, call.point, back)
+}
+
+class Values {
+    internal var rows = List<(Bytes, Bytes)>()
+}
+
 // The rows of a span and those each leads on to (`Kv.kvScanPairs`), `flag` when
 // there are too many.
 fun pairsOf(t: Txn, call: Call, chase: Chase): Answer {
+    let next = chase.next ?? return Answer(flag = true)
     let high = call.high ?? Bytes.empty()
     let first = rowsOf(t, call.key, high, call.value, -call.point, false)
     if first.error != null {
@@ -1132,7 +1180,7 @@ fun pairsOf(t: Txn, call: Call, chase: Chase): Answer {
     var pairs = List<(Bytes, Bytes)>()
     for (_, row) in first.rows {
         let before = pairs.count
-        let span = chase.next(row)
+        let span = next(row)
         if span != null {
             let there = rowsOf(t, span.0, span.1, chase.base, -call.point, false)
             if there.error != null {
@@ -2067,6 +2115,12 @@ pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: 
         let a = call(if back { Op.PartBack } else { Op.Part }, low, high, base, if whole { -n } else { n })
         let e = a.error
         return if e != null { Err(e) } else { Ok((a.rows, a.value ?? low)) }
+    }
+
+    pub override fun kvValuesNamed(low: Bytes, high: Bytes, base: Bytes, n: Int, back: Bool, whole: Bool, quick: Bool): Result<NamedValues, DbError>? {
+        let a = ask(Call(if back { Op.PartBack } else { Op.Part }, id, isolation, low, high, base, if whole { -n } else { n }, chase = Chase(base, quick, null), reply = Channel<Answer>(capacity = 1)))
+        let e = a.error
+        return if e != null { Err(e) } else { Ok(NamedValues(a.rows, a.value ?? low, a.number == 0)) }
     }
 
     pub override fun kvScanPairs(low: Bytes, high: Bytes, base: Bytes, most: Int, chase: Chase): Result<List<(Bytes, Bytes)>?, DbError>? {

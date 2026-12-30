@@ -76,6 +76,8 @@ internal class MemTable() {
     // in `gone` still to take out.
     internal var chunks = List<MemChunk>()
     internal var settled = 0
+    // Whether a key may have ended: a deletion was written.
+    internal var mayEnd = false
     internal var gone = List<Int>()
 
     // Where a log holds the value of a version, for the newest version of a
@@ -95,6 +97,9 @@ internal class MemTable() {
 
     // Add the version of `key` written at `ts`.
     internal fun set(key: Bytes, ts: Int, value: Bytes?, ref: ValueRef? = null) {
+        if value == null {
+            mayEnd = true
+        }
         if ref != null {
             refs[key] = (ts, ref)
         }
@@ -143,6 +148,9 @@ internal class MemTable() {
 
     // Make the version written at `ts` the only one of `key`.
     internal fun replace(key: Bytes, ts: Int, value: Bytes?) {
+        if value == null {
+            mayEnd = true
+        }
         let had = placeOf[key]
         if had == null {
             set(key, ts, value)
@@ -438,7 +446,7 @@ internal class MemTable() {
                 if stamps[place] > ts {
                     return null
                 }
-                if values[place] != null {
+                if not mayEnd or values[place] != null {
                     if first < 0 {
                         first = place
                     }
@@ -507,8 +515,12 @@ internal class MemTable() {
         if isEmpty {
             return false
         }
-        let e = from(IKey(low, NEWEST)).peek() ?? return false
-        return high == null or compareBytes(e.ikey.key, high) < 0
+        settle()
+        let i = chunkOf(low)
+        if i >= chunks.count {
+            return false
+        }
+        return high == null or chunks[i].keys[within(chunks[i], low)].compare(high) < 0
     }
 
     internal get entries: List<Entry> = range(Bytes.empty(), null)

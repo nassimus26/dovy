@@ -44,8 +44,31 @@ pub enum Datum {
 }
 
 // From a stored row to rows of another table: the entries that name them, and
-// what the keys of those rows begin with.
-pub shared class Chase(internal let base: Bytes, internal let lone: Bool, internal let next: shared (Bytes) -> (Bytes, Bytes)?)
+// what the keys of those rows begin with. Without `next`, the rows are given
+// without their keys (`Kv.kvValuesNamed`).
+pub shared class Chase(internal let base: Bytes, internal let lone: Bool, internal let next: (shared (Bytes) -> (Bytes, Bytes)?)?)
+
+// The rows a span of entries names, as stored, and how far the span was read.
+// `sure` is false when they are only as many as the entries, and lie between
+// the first and the last of them: they are the ones named if each has an entry
+// in the span, which the reader can tell from its values.
+pub value NamedValues(pub rows: List<(Bytes, Bytes)>, pub reached: Bytes, pub sure: Bool)
+
+// The whole number in column `column` of the row stored as `raw`, null when it
+// is something else. The columns are plain.
+pub fun wholeIn(raw: Bytes, column: Int): Int? {
+    if column == 0 and raw.count >= 10 and Int(raw[0]) > 0 and Int(raw[0]) < 128 {
+        return if raw[1] == u8(1) { raw.readI64(2) } else { null }
+    }
+    let r = Reader(raw)
+    if column >= r.varint() {
+        return null
+    }
+    for _ in 0..<column {
+        skipDatum(r)
+    }
+    return if r.byte() == 1 { r.i64() } else { null }
+}
 
 // The first and the last of some keys, with their values, and how many there
 // are.
@@ -350,6 +373,12 @@ pub trait Kv {
         return null
     }
 
+    // `kvScanRows` for a reader that asks for no keys: the first of each pair
+    // is empty. With `quick` they may come unsure (`NamedValues`).
+    fun kvValuesNamed(low: Bytes, high: Bytes, base: Bytes, n: Int, back: Bool, whole: Bool, quick: Bool): Result<NamedValues, DbError>? {
+        return null
+    }
+
     // The rows that the entries of `low..<high` name under `base`, each with
     // each row that `chase` leads on to from it, both as stored; one that
     // leads to none comes with empty bytes when `chase.lone`. Null for more
@@ -556,14 +585,18 @@ internal class AggCell {
     internal var best = Datum.Null
     // The best so far is the text in these bytes, and not yet `best`, which
     // `settle` makes of it.
-    internal var bestText: Bytes? = null
+    internal var bestText = Bytes.empty()
+    internal var isText = false
     internal var bestFrom = 0
     internal var bestTo = 0
 
     internal fun settle() {
-        let b = bestText ?? return
-        best = Datum.S(b.slice(bestFrom, bestTo).decodeUtf8() ?? "")
-        bestText = null
+        if not isText {
+            return
+        }
+        best = Datum.S(bestText.slice(bestFrom, bestTo).decodeUtf8() ?? "")
+        bestText = Bytes.empty()
+        isText = false
     }
 
     internal fun add(kind: AggKind, v: Datum) {
@@ -633,18 +666,19 @@ internal class AggCell {
             count += if kind == AggKind.Sum { 0 } else { 1 }
             return
         }
-        if bestText == null and not best.isNull {
+        if not isText and not best.isNull {
             add(kind, Datum.S(v.slice(from, to).decodeUtf8() ?? ""))
             return
         }
         count += 1
-        if bestText != null {
-            let c = comparePart(v, from, to, bestText ?? Bytes.empty(), bestFrom, bestTo)
+        if isText {
+            let c = comparePart(v, from, to, bestText, bestFrom, bestTo)
             if (if kind == AggKind.Min { c >= 0 } else { c <= 0 }) {
                 return
             }
         }
         bestText = v
+        isText = true
         bestFrom = from
         bestTo = to
     }
@@ -997,16 +1031,16 @@ pub class StoredRows(internal let rows: List<Bytes>, internal let shown: PickedC
 
     pub fun row(i: Int): List<Datum> = shown.read(rows[i])
 
-    // The values shown of row `i`, one after another.
-    pub fun values(i: Int): StoredValues = StoredValues(rows[i], shown)
+    // For the values shown of each row, one after another (`StoredValues.of`).
+    pub fun values(): StoredValues = StoredValues(rows, shown)
 }
 
 // What a value read by `StoredValues` is.
 pub enum StoredKind { Null, Whole, Real, Text, True, False, Other }
 
-// The values shown of one stored row, one after another.
-pub class StoredValues(pub let raw: Bytes, shown: PickedColumns) {
-    let r = Reader(raw)
+// The values shown of a stored row, one after another.
+pub class StoredValues(rows: List<Bytes>, shown: PickedColumns) {
+    let r = Reader(Bytes.empty())
     var column = -1
     var stored = 0
     // The value read last: a number (the bits of a real one), or where its
@@ -1017,10 +1051,17 @@ pub class StoredValues(pub let raw: Bytes, shown: PickedColumns) {
     // One that is not in the row, or is no plain value.
     pub var other = Datum.Null
 
+    // The row at hand.
+    pub get raw: Bytes = r.data
+
+    // Go to the first value of row `i`.
+    pub fun of(i: Int) {
+        r.reset(rows[i])
+        column = -1
+        stored = r.varint()
+    }
+
     pub fun next(): StoredKind {
-        if column < 0 {
-            stored = r.varint()
-        }
         column += 1
         while not shown.used[column] {
             if column < stored {
@@ -2140,6 +2181,10 @@ pub shared class Table(pub name: String, pub columns: List<Column>, pub storage:
     // `low..<high` name (`Kv.kvScanRows`).
     pub fun rowsNamed(kv: any Kv, low: Bytes, high: Bytes, n: Int, back: Bool, whole: Bool = false): Result<(List<(Bytes, Bytes)>, Bytes), DbError>? =
         kv.kvScanRows(low, high, base, n, back, whole)
+
+    // The same without the keys of the rows (`Kv.kvValuesNamed`).
+    pub fun valuesNamed(kv: any Kv, low: Bytes, high: Bytes, n: Int, back: Bool, whole: Bool, quick: Bool): Result<NamedValues, DbError>? =
+        kv.kvValuesNamed(low, high, base, n, back, whole, quick)
 
     // The rows that the entries of `low..<high` name, with those that `next`
     // finds for each (`Kv.kvScanPairs`): the span of the entries in `other`.

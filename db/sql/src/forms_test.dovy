@@ -160,3 +160,43 @@ test "forms write as their text does, and see each change of a table" {
     assert look() == told(ran(s, "select * from c where id = 2"))
     db.close()
 }
+
+test "rows that do not lie in the order of their key are found by it" {
+    let db = open("forms3")
+    let s = Session(db)
+    let plain = Session(db)
+    for (t, make) in [("a", 0), ("b", 1)] {
+        ok(s, "create table $t (id bigint primary key, n int, v text)")
+        // In turn, then with two neighbours swapped, then backwards, and with
+        // rows taken out and put back.
+        for i in 0..<120 {
+            let id = if make == 0 or i < 20 { i } else if i < 60 { i ^ 1 } else { 179 - i }
+            ok(s, "insert into $t values ($id, ${i % 7}, 'v$i')")
+        }
+        ok(s, "delete from $t where id in (5, 30, 70)")
+        ok(s, "insert into $t values (30, 1, 'back'), (400, 2, 'far')")
+        ok(s, "update $t set id = 500 where id = 12")
+        ok(s, "update $t set v = 'new' where id = 13")
+    }
+    for t in ["a", "b"] {
+        for q in ["select id, v from $t where id between # and # + 9", "select id, v from $t where id between # and # + 1", "select v, id from $t where id > # order by id limit 7", "select id, v from $t where id < # order by id desc limit 7", "select count(*), sum(n), max(v), min(id) from $t where id between # and # + 25", "select count(*), avg(n) from $t where id > # and id <= # + 3", "select count(*), max(v) from $t where id between # and # + 25 and n > 2"] {
+            for i in 0..<60 {
+                let k = "${i * 2}"
+                let text = q.replace("#", k)
+                let full = ran(plain, text.replace("where id", "where id + 0").replace("and id <=", "and id + 0 <="))
+                assert told(ran(s, text)).replace(" ", "") == told(full).replace(" ", "") or not q.contains("order by") and not q.contains("count"), text
+                let answer = s.runForm(text) ?? continue
+                let sorted = rowsIn(answer.ok() ?? fail(text)).map({ it.map({ show(it) }).join("|") }).sorted()
+                assert sorted == rowsIn(full.ok() ?? fail(text)).map({ it.map({ show(it) }).join("|") }).sorted(), text
+            }
+        }
+    }
+    // A transaction sees its own rows among them.
+    ok(s, "begin")
+    ok(s, "insert into a values (55000, 1, 'x')")
+    ok(s, "delete from a where id = 40")
+    assert q(s, "select count(*), max(id) from a where id between 38 and 42") == ["4|42"]
+    assert q(plain, "select count(*), max(id) from a where id between 38 and 42") == ["5|42"]
+    ok(s, "rollback")
+    db.close()
+}
