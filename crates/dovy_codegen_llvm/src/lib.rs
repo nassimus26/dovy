@@ -1006,7 +1006,16 @@ impl<'p> Module<'p> {
             && func.idiom.is_none()
             && self.is_export(index).is_none()
             && self.part.as_ref().is_none_or(|(fs, _)| fs[index])
-            && wide::worth(func, |f| self.dot_wide(self.program.function(f)))
+            && wide::worth(func, |f| {
+                let f = self.program.function(f);
+                if self.dot_wide(f) {
+                    wide::Called { vectors: true, ..wide::Called::default() }
+                } else if wide::placed(f) {
+                    wide::called(f)
+                } else {
+                    wide::Called::default()
+                }
+            })
     }
 
     /// The bytes `dotAccumulate` (27.5) takes at once when `func` is it.

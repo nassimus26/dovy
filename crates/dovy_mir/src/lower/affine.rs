@@ -693,7 +693,8 @@ impl<'a> FnLower<'_, 'a> {
 
     /// For `while j < end { ..; j += 1 }` with accesses that
     /// [`Self::affine_plan`] can prove in range, or `while j + 4 <= end
-    /// { ..; j += 4 }`, where `end` may also be a list's `count`.
+    /// { ..; j += 4 }`, where `end` may also be a list's `count`, or
+    /// `while j <= end`, whatever the step.
     /// `j` is an `Int` variable that only the last statement changes and
     /// `end` a literal or a variable the body does not change, so the
     /// loop is `for j in j..<end` on the variable itself: after it, and
@@ -704,13 +705,15 @@ impl<'a> FnLower<'_, 'a> {
         }
         const WIDEST: i128 = 1 << 20;
         let some = |x: i128| (1..=WIDEST).contains(&x).then_some(x as i64);
-        let (a, end, width) = match self.body.expr(cond).kind {
+        let (a, end, mut width) = match self.body.expr(cond).kind {
             ExprKind::Binary(hir::BinOp::Lt, a, end) => (a, end, None),
-            ExprKind::Binary(hir::BinOp::Le, sum, end) => {
-                let ExprKind::Binary(hir::BinOp::Add, a, n) = self.body.expr(sum).kind else { return None };
-                let ExprKind::Lit(hir::Lit::Int(n)) = self.body.expr(n).kind else { return None };
-                (a, end, Some(some(n)?))
-            }
+            ExprKind::Binary(hir::BinOp::Le, sum, end) => match self.body.expr(sum).kind {
+                ExprKind::Binary(hir::BinOp::Add, a, n) => {
+                    let ExprKind::Lit(hir::Lit::Int(n)) = self.body.expr(n).kind else { return None };
+                    (a, end, Some(some(n)?))
+                }
+                _ => (sum, end, Some(0)),
+            },
             _ => return None,
         };
         let ExprKind::Local(j) = self.body.expr(a).kind else { return None };
@@ -732,8 +735,9 @@ impl<'a> FnLower<'_, 'a> {
             }
             _ => return None,
         };
+        // `j < end` by several at a time is `j + 1 <= end`.
         if width.is_none() && step != 1 {
-            return None;
+            width = Some(1);
         }
         self.skip_last = Some(body);
         let plan = self.affine_plan(j, None, end, body, Some(step), false);

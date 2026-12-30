@@ -417,7 +417,15 @@ internal class Module(pub program: Program, pub triple: String, pub dot: DotFeat
             Inline.Default | Inline.Lambda -> true
             else                           -> false
         }
-        return plain and triple.startsWith("x86_64") and not dot.named and not quick and func.abi == Abi.Dovy and not func.dotAccumulate and isExport(index) == null and holds(index) and worthTwice(func) { dotWide(program.functions[it]) }
+        return plain and triple.startsWith("x86_64") and not dot.named and not quick and func.abi == Abi.Dovy and not func.dotAccumulate and isExport(index) == null and holds(index) and worthTwice(func) { doneBy(program.functions[it]) }
+    }
+
+    // What `func` does where a loop calls it.
+    fun doneBy(func: Function): Called {
+        if dotWide(func) {
+            return Called(true, false, false)
+        }
+        return if placed(func) then called(func) else Called(false, false, false)
     }
 
     // The bytes `dotAccumulate` (27.5) takes at once when `func` is it, -1

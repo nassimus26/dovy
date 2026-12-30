@@ -212,8 +212,8 @@ internal class OkCell(pub var op: Operand)
 internal class Begun(pub ok: Operand, pub proven: List<Proven>)
 
 // `while j < end { ..; j += 1 }`, or `while j + width <= end { ..;
-// j += step }` (`width` is 0 in the first form), whose accesses can be
-// proven in range before it.
+// j += step }` (`width` is -1 in the first form, and 0 for
+// `while j <= end`), whose accesses can be proven in range before it.
 internal class Counted(pub j: Int, pub end: Int, pub width: Int, pub step: Int, pub plan: List<Access>)
 
 // What a call does to an element of a list: the list and the index,
@@ -797,7 +797,8 @@ extend FnLower {
 
     // For `while j < end { ..; j += 1 }` with accesses that `affinePlan`
     // can prove in range, or `while j + 4 <= end { ..; j += 4 }`, where
-    // `end` may also be a list's `count`. `j` is an `Int`
+    // `end` may also be a list's `count`, or `while j <= end`, whatever
+    // the step. `j` is an `Int`
     // variable that only the last statement changes and `end` a literal
     // or a variable the body does not change, so the loop is
     // `for j in j..<end` on the variable itself: after it, and at a
@@ -811,17 +812,17 @@ extend FnLower {
             return null
         }
         var a = cx.a
-        var width = 0
+        var width = -1
         if cx.c == B_LE {
             let sum = body.exprs[cx.a]
-            if sum.kind != E_BINARY or sum.c != B_ADD {
-                return null
+            width = 0
+            if sum.kind == E_BINARY and sum.c == B_ADD {
+                width = smallLit(sum.b)
+                if width == 0 {
+                    return null
+                }
+                a = sum.a
             }
-            width = smallLit(sum.b)
-            if width == 0 {
-                return null
-            }
-            a = sum.a
         } else if cx.c != B_LT {
             return null
         }
@@ -835,7 +836,7 @@ extend FnLower {
         let end = body.exprs[cx.b]
         let literal = end.kind == E_LIT and end.lit.kind == L_INT
         let variable = end.kind == E_LOCAL and end.a != j and ty(cx.b) == INT and self.plainLocal(end.a)
-        let count = width > 0 and listMemberName(body, cx.b) == "count"
+        let count = width >= 0 and listMemberName(body, cx.b) == "count"
         if not (literal or variable or count) {
             return null
         }
@@ -848,8 +849,12 @@ extend FnLower {
             return null
         }
         let step = smallLit(last.b)
-        if step == 0 or (width == 0 and step != 1) {
+        if step == 0 {
             return null
+        }
+        // `j < end` by several at a time is `j + 1 <= end`.
+        if width < 0 and step != 1 {
+            width = 1
         }
         skipLast = loopBody0
         let plan = affinePlan(j, -1, cx.b, loopBody0, step, false)
@@ -1595,7 +1600,7 @@ extend FnLower {
         let restore = self.beginInPlace([loopBody0], [])
         let e = op(ev, MTy.I64)
         let last = temp(MTy.I64)
-        let wide = c.width > 0
+        let wide = c.width >= 0
         let inside = OkCell(intOp(1, MTy.I8))
         if wide {
             assign(last, Rvalue.Bin(BinOp.SubWrap, num, e, intOp(c.width - 1, MTy.I64), l.noSite()))

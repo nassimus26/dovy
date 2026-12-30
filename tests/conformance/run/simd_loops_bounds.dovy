@@ -1,0 +1,98 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// spec: 27.4 27.5
+// Loops that go on by whole vectors up to `j < n` or `j <= n`, past which
+// the last vector reads and writes: tested once, before the loop, where
+// the lists have room, and at the turn that goes too far where they have
+// none. Products added with one rounding are the same numbers whatever the
+// processor has.
+
+fun ones(xs: List<i32>, out: inout List<i32>, n: Int): Int {
+    let one: Simd<i32, 8> = Simd.splat(1)
+    var j = 0
+    while j < n {
+        let x: Simd<i32, 8> = Simd.load(xs, j)
+        out.store(j, x.wrappingAdd(one))
+        j += 8
+    }
+    return j
+}
+
+fun smallest(row: inout List<i32>, n: Int): Int {
+    var left: Simd<i32, 8> = Simd.splat(100)
+    var j = 1
+    while j <= n {
+        let x: Simd<i32, 8> = Simd.load(row, j)
+        let y = x.min(left)
+        row.store(j, y)
+        left = y.shuffle([7, 7, 7, 7, 7, 7, 7, 7])
+        j += 8
+    }
+    return j
+}
+
+fun upTo(xs: List<Int>, n: Int): Int {
+    var sum = 0
+    var i = 1
+    while i <= n {
+        sum += xs[i] * xs[i - 1]
+        i += 1
+    }
+    return sum * 100 + i
+}
+
+fun everyThird(xs: inout List<Int>, n: Int): Int {
+    var i = 0
+    while i < n {
+        xs[i] = xs[i + 1] + 1
+        i += 3
+    }
+    return i
+}
+
+fun dot(a: List<f64>, b: List<f64>): f64 {
+    var sum: Simd<f64, 4> = Simd.splat(0.0)
+    var i = 0
+    while i + 4 <= a.count {
+        sum = Simd<f64, 4>.load(a, i).fma(Simd.load(b, i), sum)
+        i += 4
+    }
+    return sum.sum()
+}
+
+fun dotHalves(a: List<f32>, b: List<f32>): f32 {
+    var sum: Simd<f32, 4> = Simd.splat(0.0)
+    var i = 0
+    while i + 4 <= a.count {
+        sum = Simd<f32, 4>.load(a, i).fma(Simd.load(b, i), sum)
+        i += 4
+    }
+    return sum.sum()
+}
+
+fun main() {
+    let xs: List<i32> = List.generate(40) { i32(it * 3 % 17) }
+    var out: List<i32> = List.generate(40) { 0 }
+    print("${ones(xs, &out, 29)} $out")
+    print("${ones(xs, &out, 0)} ${ones(xs, &out, -5)}")
+    print("${smallest(&out, 23)} $out")
+
+    let whole: List<Int> = List.generate(10) { it }
+    print("${upTo(whole, 9)} ${upTo(whole, 0)}")
+    var thirds = whole.copy()
+    print("${everyThird(&thirds, 8)} $thirds")
+
+    let a: List<f64> = List.generate(33) { f64(it) * 0.1 + 0.3 }
+    let b: List<f64> = List.generate(33) { 1.0 / f64(it + 3) }
+    print(dot(a, b))
+    let c: List<f32> = List.generate(33) { f32(it) * 0.1 + 0.3 }
+    let d: List<f32> = List.generate(33) { 1.0 / f32(it + 3) }
+    print(dotHalves(c, d))
+
+    // The bound is inside the list and the last vector is not.
+    print(ones(xs, &out, 33))
+    var short: List<i32> = List.generate(20) { i32(it) }
+    let n = smallest(&short, 17)
+    print("not reached $n")
+}
