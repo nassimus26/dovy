@@ -736,3 +736,4 @@ details.vs-more[open]>summary::before{content:"▼ ";font-size:.85em;color:var(-
 .books-shops p { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px 18px; margin: 12px auto 0; max-width: 760px; }
 @media (max-width: 960px) { .books { grid-template-columns: 1fr; } }
 @media (max-width: 520px) { .book { grid-template-columns: 1fr; } .book img { max-width: 170px; margin: 0 auto; } }
+.books-support { margin: -14px 0 28px; padding-left: 14px; border-left: 4px solid var(--cyan-deep); font-size: 1.15rem; }
