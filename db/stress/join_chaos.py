@@ -61,10 +61,24 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 given = []
 
 
+def claimed():
+    """A hundred ports that no run beside this one takes, while the file is open."""
+    for n in range(200):
+        f = open(f"{tempfile.gettempdir()}/join-chaos-ports-{n}", "w")
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return f, 11000 + n * 100
+        except OSError:
+            f.close()
+    sys.exit("200 runs at once are too many")
+
+
+claim, first_port = claimed()
+
+
 def port():
     while True:
-        # Runs beside this one look elsewhere.
-        p = 11000 + os.getpid() % 200 * 100 + len(given)
+        p = first_port + len(given)
         given.append(p)
         with socket.socket() as s:
             try:
