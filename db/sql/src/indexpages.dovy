@@ -40,6 +40,9 @@ internal class PagePlan(
     internal let types: List<ColumnType>,
 ) {
     internal let shown = PickedColumns(table.columns, picked)
+    // Whether the rows of a key lie in the order of its values, as far as the
+    // runs so far tell: then they are read without its entries.
+    internal var inTurn = ix.head != null
 }
 
 extend Session {
@@ -149,8 +152,19 @@ extend Session {
             // More than a few rows cost less by a scan of the table; an entry
             // by itself costs less than a row there.
             let n = if most >= 0 { most } else if named { SPAN_ROWS + 1 } else { ENTRIES + 1 }
-            let (found, reached) =
-                lift(if named { tbl.rowsNamed(t, low, high, n, p.descending, whole = most < 0) } else { t.kvScanPart(low, high, n, p.descending) } ?? return Ok(null))?
+            var found = List<(Bytes, Bytes)>()
+            var reached = low
+            if named {
+                var r = lift(tbl.valuesNamed(t, low, high, n, p.descending, most < 0, p.inTurn) ?? return Ok(null))?
+                if not r.sure and not self.areNamed(ix, r, low, high, p.descending) {
+                    p.inTurn = false
+                    r = lift(tbl.valuesNamed(t, low, high, n, p.descending, most < 0, false) ?? return Ok(null))?
+                }
+                found = r.rows
+                reached = r.reached
+            } else {
+                (found, reached) = lift(t.kvScanPart(low, high, n, p.descending) ?? return Ok(null))?
+            }
             let whole = if p.descending { reached.compare(low) <= 0 } else { reached.compare(high) >= 0 }
             if not whole and (most < 0 or found.count < most) {
                 return Ok(null)
@@ -198,6 +212,23 @@ extend Session {
             rows = rows.drop(skip)
         }
         return Ok(ResultSet(p.names, p.types, rows, "SELECT ${rows.count}"))
+    }
+
+    // Whether each of `r.rows` has a value of its own, in order, whose entry
+    // of the key `ix` is in the part that was read.
+    fun areNamed(ix: IndexDef, r: NamedValues, low: Bytes, high: Bytes, back: Bool): Bool {
+        var least = 0
+        var greatest = 0
+        for i in 0..<r.rows.count {
+            let n = wholeIn(r.rows[i].1, ix.column) ?? return false
+            if i == 0 {
+                least = n
+            } else if n <= greatest {
+                return false
+            }
+            greatest = n
+        }
+        return ix.prefix(Datum.I(least)).compare(if back { r.reached } else { low }) >= 0 and ix.prefix(Datum.I(greatest)).compare(if back { high } else { r.reached }) < 0
     }
 
     // Whether the rows of `tbl` never expire: an entry of its indexes is

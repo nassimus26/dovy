@@ -257,8 +257,9 @@ internal class Wire(internal tcp: TcpStream) {
         for c in 0..<width {
             binary.add(if formatOf(formats, c) == 1 and c < types.count { types[c] } else { null })
         }
+        let row = stored.values()
         for i in 0..<stored.count {
-            let row = stored.values(i)
+            row.of(i)
             out.add(u8(68))
             let start = out.count
             out.addU32(0)
