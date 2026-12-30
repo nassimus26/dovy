@@ -72,12 +72,12 @@ cd "$root"
 
 # Videos that are served from the video host too: they are sent there, and the
 # site is published without them (its host has no room).
-elsewhere="site/videos/presentation-mobile.mp4 videos/Dovy-Broker.mp4"
+elsewhere="site/videos/presentation-mobile.mp4 videos/Dovy-Broker.mp4 videos/Dovy-Flow.mp4"
 
 # Videos whose new version waits for a step by hand on the hosts, which have no
 # room for two of them: until then neither host gets them, and the site keeps
 # the versions it plays. Empty when nothing waits.
-held="site/videos/presentation-mobile.mp4"
+held=""
 
 # Sends the video to its host (see above), from the folder deployed from: the
 # one of the settings, or the one named, when there are settings.
