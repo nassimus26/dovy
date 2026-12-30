@@ -49,6 +49,7 @@
 // node's other partitions go on (`Installs`). Not yet: reads from followers.
 
 import cluster
+import fs
 import cluster.{Cluster, Node, Request, MemberChange}
 import cluster.consensus.{RaftService, RaftPeer, RaftConfig, Committed, Proposed}
 import encoding.binary
@@ -100,6 +101,40 @@ internal fun streamNodeId(n: Node): Int? {
         }
     }
     return null
+}
+
+// The nodes of `on` that serve the broker's topics, each once: of a node that
+// restarted, its newest self.
+internal fun peersOn(on: Cluster): List<RaftPeer> {
+    var out = List<RaftPeer>()
+    for n in on.nodes(STREAM_LABEL) {
+        let id = streamNodeId(n) ?? 0
+        if id > 0 {
+            out = out.filter { it.id != id }
+            out.add(RaftPeer(id, n))
+        }
+    }
+    return out
+}
+
+// How long a node that was in the cluster before waits for the others when
+// it starts.
+internal const START_WAIT: Duration = 3s
+
+// Whether the node that kept `db`, and its Raft logs below `dir`, was in a
+// cluster that had a leader. Its logs then say who votes, so it can start
+// with any of the others missing.
+internal fun wasInCluster(db: Database, dir: String): Bool {
+    let logs = (fs.list("$dir/raft").ok() ?? []).any { it.startsWith("shared") and (fs.size("$dir/raft/$it").ok() ?? 0) > 0 }
+    if not logs {
+        return false
+    }
+    for (k, v) in scanKeys(db, "a".bytes(), "b".bytes()).ok() ?? [] {
+        if k.count == 9 and k.readI64(1, true) == META_GROUP {
+            return bytesInt(v) > 0
+        }
+    }
+    return false
 }
 
 internal enum PartCommand {
@@ -534,6 +569,8 @@ internal shared class Replication(
     internal fun metaTerm(): Int = service.term(META_GROUP)
 
     internal fun liveBrokers(): List<BrokerAddress> = state.brokerList().filter { not book.gone(it.node) }
+
+    internal fun firstPeers(): List<RaftPeer> = book.all()
 
     internal fun knows(node: Int): Bool = book.all().any { it.id == node }
 
@@ -1816,8 +1853,9 @@ internal fun syncVoters(b: Broker, link: Replication, before: Map<Int, List<Int>
 // know where a restarted one is.
 internal fun learnPlaces(link: Replication) {
     var met = Set<String>()
-    for n in link.on.nodes(STREAM_LABEL) {
-        met.add(n.id)
+    // Those Raft started with; one that came since is told below.
+    for p in link.firstPeers() {
+        met.add(p.node.id)
     }
     while true {
         sleep(500ms)

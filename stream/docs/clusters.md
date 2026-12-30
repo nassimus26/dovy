@@ -6,7 +6,7 @@ A Dovy-Broker cluster is a set of identical nodes running one binary. Each parti
 
 ## Running a cluster
 
-Each node runs the same command with its own id, its own cluster port, and the address of a node already running; it waits until `--nodes` nodes have joined, then serves:
+Each node runs the same command with its own id, its own cluster port, and the address of a node already running; the first time, it waits until `--nodes` nodes have joined, then serves. A node that restarts does not wait for nodes that are down: two of three nodes go on without the third, whichever of them restarts:
 
 ```sh
 dovy-broker --data /var/lib/ds1 --listen 0.0.0.0:9092 --node-id 1 --cluster 10.0.0.1:7000

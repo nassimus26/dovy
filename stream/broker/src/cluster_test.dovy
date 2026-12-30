@@ -169,6 +169,41 @@ test "a topic replicated on three brokers serves producers and a consumer group"
     }
 }
 
+test "a node that restarts while another is down starts, and the cluster goes on" {
+    let r = ring("two-left")
+    let admin = mustOk(Admin.open(base(r)))
+    mustOk(admin.createTopic("orders", 1, replication = 3))
+    admin.close()
+    assert soon({ r.servers.all({ it.replicas("orders", 0).count == 3 }) })
+    let dir = r.dbs[0].directory.dropLast(3)
+    stopNode(r, 2)
+    stopNode(r, 0)
+    let on = cluster.join(ClusterConfig(name = "two-left-again", seeds = ["127.0.0.1:${r.nodes[1].node.port}"], labels = streamLabels(1))).ok() ?? fail("join")
+    let db = Database.open("$dir/db", testStorage(dir, 0)).ok() ?? fail("db")
+    let peers = StreamServer.awaitPeers(on, db, dir, 3) ?? fail("stopped")
+    assert peers.map({ it.id }).sorted() == [1, 2]
+    let back = StreamServer.startCluster(db, on, 1, peers, dir, StreamOptions(), config = RaftConfig(seed = 9)).ok() ?? fail("start")
+    assert soon({ back.leads("orders", 0) or r.servers[1].leads("orders", 0) })
+    var m: Map<String, String> = Map()
+    m["bootstrap.servers"] = "${back.bootstrap},${r.servers[1].bootstrap}"
+    m["broker.address.family"] = "v4"
+    m["message.timeout.ms"] = "20000"
+    let producer = mustOk(Producer.open(m))
+    assert mustOk(producer.sendAll([Outgoing("orders", "after".bytes(), partition = 0)])).count == 1
+    producer.close()
+    // A node with nothing on its disk does wait: it does not know who votes.
+    let empty = ".dovy-build/stream-cluster-two-left-empty-${__wallNanos()}"
+    _ = fs.createDir(empty, parents = true)
+    let none = Database.open("$empty/db").ok() ?? fail("db")
+    let until = __monotonicNanos() + 4000000000
+    assert StreamServer.awaitPeers(on, none, empty, 3, { __monotonicNanos() > until }) == null
+    none.close()
+    back.close()
+    on.close()
+    db.close()
+    stopNode(r, 1)
+}
+
 // A request frame of version 9, as a client sends it.
 fun requestFrame(api: Int, version: Int, correlation: Int, body: Bytes): Bytes {
     let w = Writer()
