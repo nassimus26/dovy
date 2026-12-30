@@ -516,9 +516,22 @@ fun putBody<T>(x: T, out: ByteBuffer) {
 
 fun damaged(what: String): ProtoError = ProtoError(what)
 
+// What an error calls a field: `Order.id`, or `id` alone. Joined only then.
+value Where(of: String, name: String) {
+    pub fun show(): String = if of.isEmpty { name } else { "$of.$name" }
+}
+
 // A place in the data.
 class In(internal let data: Bytes, internal var at: Int, internal var end: Int) {
     internal fun varint(): Result<Int, ProtoError> {
+        // Most take one byte.
+        if at < end {
+            let first = Int(data[at])
+            if first < 128 {
+                at += 1
+                return Ok(first)
+            }
+        }
         var v = 0
         var shift = 0
         while true {
@@ -580,13 +593,12 @@ class In(internal let data: Bytes, internal var at: Int, internal var end: Int) 
 
 // The fields of a message: for each, its number above 33 bits, and the
 // place of its tag (a message holds 2 GB at most). By number, and for one
-// number in the order written.
-class Fields(internal let data: Bytes, internal let depth: Int) {
-    internal var keys: List<Int> = []
+// number in the order written. One `reader` serves the message and those
+// inside it: a value is read before the next is asked for.
+class Fields(internal let data: Bytes, internal let depth: Int, reader: In) {
+    internal var keys: List<Int> = List.withCapacity(6)
     internal var ordered: Bool = true
     var next: Int = 0
-    // Reads each field in turn: a value is read before the next is asked for.
-    let reader: In = In(data, 0, data.count)
 
     internal fun scan(from: Int, until: Int): Result<Unit, ProtoError> {
         let r = reader
@@ -647,7 +659,7 @@ class Fields(internal let data: Bytes, internal let depth: Int) {
         if depth >= 512 {
             return Err(damaged("the message is nested more than 512 deep"))
         }
-        let out = Fields(data, depth + 1)
+        let out = Fields(data, depth + 1, reader)
         for i in from..<until {
             let (r, wire) = at(i)?
             expect(wire, DELIMITED, keys[i] >> 33)?
@@ -668,7 +680,7 @@ fun expect(wire: Int, wanted: Int, n: Int): Result<Unit, ProtoError> {
 
 // The value of type `T` that `data` holds, its constraints checked (24.1).
 pub fun decode<T>(data: Bytes): Result<T, ProtoError> {
-    let fields = Fields(data, 0)
+    let fields = Fields(data, 0, In(data, 0, data.count))
     fields.scan(0, data.count)?
     let out = validation.decode<T, ProtoError>({ found -> ProtoError(ValidationErrors(found).message) }) { takeWhole(fields) }?
     return Ok(out)
@@ -679,7 +691,7 @@ fun takeWhole<T>(m: Fields): Result<T, ProtoError> {
         return takeBody(m)
     } else {
         m.sort()
-        return takeField(m, 1, "value")
+        return takeField(m, 1, Where("", "value"))
     }
 }
 
@@ -740,7 +752,7 @@ fun ranged(n: Int, low: Int, high: Int): Result<Int, ProtoError> {
     return Ok(n)
 }
 
-fun takeBytes(r: In, wire: Int, name: String): Result<Bytes, ProtoError> {
+fun takeBytes(r: In, wire: Int, name: Where): Result<Bytes, ProtoError> {
     if wire != DELIMITED {
         return Err(damaged("`$name` has wire type $wire, not $DELIMITED"))
     }
@@ -749,16 +761,16 @@ fun takeBytes(r: In, wire: Int, name: String): Result<Bytes, ProtoError> {
     return Ok(r.data.slice(start, start + n))
 }
 
-fun takeText(r: In, wire: Int, name: String): Result<String, ProtoError> =
+fun takeText(r: In, wire: Int, name: Where): Result<String, ProtoError> =
     Ok((takeBytes(r, wire, name)?).decodeUtf8() ?? return Err(damaged("`$name` is not UTF-8")))
 
 // The field `n` of the message `m`, which `name` calls it in an error.
-fun takeField<T>(m: Fields, n: Int, name: String): Result<T, ProtoError> {
+fun takeField<T>(m: Fields, n: Int, name: Where): Result<T, ProtoError> {
     let (from, until) = m.span(n)
     return takeRun(m, from, until, name)
 }
 
-fun takeRun<T>(m: Fields, from: Int, until: Int, name: String): Result<T, ProtoError> {
+fun takeRun<T>(m: Fields, from: Int, until: Int, name: Where): Result<T, ProtoError> {
     comptime if T.hasCodec(Format.Proto) {
         return coded(T.readWith(Format.Proto, codec.Reader(Format.Proto, takeShaped(m, from, until, T.codecShape(Format.Proto), name)?)), name)
     } else if T.kind == Nullable {
@@ -870,7 +882,7 @@ fun takeZero<T>(): Result<T, ProtoError> {
     }
 }
 
-fun takeItem<T>(m: Fields, from: Int, until: Int, name: String): Result<T, ProtoError> {
+fun takeItem<T>(m: Fields, from: Int, until: Int, name: Where): Result<T, ProtoError> {
     comptime if several<T>() {
         let own = m.inside(from, until)?
         own.sort()
@@ -889,14 +901,14 @@ fun readOf<T>(r: Result<T, ProtoError>, of: String, name: String, hidden: Bool):
     Err(e) -> Err(if hidden and e.reason != "`$of.$name` is missing" then damaged("`$of.$name` cannot be read") else e)
 }
 
-fun coded<T>(r: Result<T, codec.CodecError>, name: String): Result<T, ProtoError> = match r {
+fun coded<T>(r: Result<T, codec.CodecError>, name: Where): Result<T, ProtoError> = match r {
     Ok(x)  -> Ok(x)
     Err(e) -> Err(damaged("`$name`: ${e.reason}"))
 }
 
 // What a codec that writes `shape` reads of the fields from `from` until
 // `until`, all of one number.
-fun takeShaped(m: Fields, from: Int, until: Int, shape: codec.Shape, name: String): Result<codec.Datum, ProtoError> {
+fun takeShaped(m: Fields, from: Int, until: Int, shape: codec.Shape, name: Where): Result<codec.Datum, ProtoError> {
     match shape {
         codec.Shape.Optional(of) -> return if from == until { Ok(codec.Datum.Null) } else { takeShapedItem(m, from, until, of, name) }
         codec.Shape.List(of)     -> {
@@ -930,7 +942,7 @@ fun takeShaped(m: Fields, from: Int, until: Int, shape: codec.Shape, name: Strin
             var parts: List<codec.DatumField> = []
             for (k, f) in fields.indexed() {
                 let (a, b) = own.span(codec.__number(f, k))
-                parts.add(codec.DatumField(f.name, f.id, takeShaped(own, a, b, f.shape, "$name.${f.name}")?))
+                parts.add(codec.DatumField(f.name, f.id, takeShaped(own, a, b, f.shape, Where("$name", f.name))?))
             }
             return Ok(codec.Datum.Record(parts))
         }
@@ -946,7 +958,7 @@ fun takeShaped(m: Fields, from: Int, until: Int, shape: codec.Shape, name: Strin
     return shapedNumber(r, shape)
 }
 
-fun takeShapedItem(m: Fields, from: Int, until: Int, shape: codec.Shape, name: String): Result<codec.Datum, ProtoError> {
+fun takeShapedItem(m: Fields, from: Int, until: Int, shape: codec.Shape, name: Where): Result<codec.Datum, ProtoError> {
     if severalOf(shape) {
         let own = m.inside(from, until)?
         own.sort()
@@ -973,8 +985,8 @@ fun shapedNumber(r: In, shape: codec.Shape): Result<codec.Datum, ProtoError> = m
 fun takeBody<T>(m: Fields): Result<T, ProtoError> {
     comptime if timed<T>() {
         m.sort()
-        let seconds: Int = takeField(m, 1, "seconds")?
-        let nanos: i32 = takeField(m, 2, "nanos")?
+        let seconds: Int = takeField(m, 1, Where("", "seconds"))?
+        let nanos: i32 = takeField(m, 2, Where("", "nanos"))?
         // Of one sign, so that no sum on the way passes the ends.
         var s = clamp(seconds, -10000000000, 10000000000) + Int(nanos) / 1000000000
         var n = Int(nanos) % 1000000000
@@ -1001,14 +1013,14 @@ fun takeBody<T>(m: Fields): Result<T, ProtoError> {
                 comptime if not v.hasFields {
                     return Ok(v.value)
                 } else if v.fields.count == 1 {
-                    return Ok(v.construct { f -> takeItem(m, from, until, f.name)? })
+                    return Ok(v.construct { f -> takeItem(m, from, until, Where("", f.name))? })
                 } else {
                     let own = m.inside(from, until)?
                     own.sort()
                     var k = 0
                     return Ok(v.construct { f ->
                         k += 1
-                        takeField(own, k, f.name)?
+                        takeField(own, k, Where("", f.name))?
                     })
                 }
             }
@@ -1027,17 +1039,17 @@ fun takeBody<T>(m: Fields): Result<T, ProtoError> {
                     if from == until and f.hasDefault and not severalOf(f.codecShape(Format.Proto)) {
                         comptime if f.hasDefault { f.default } else { return Err(damaged("`${T.name}.${f.name}` is missing")) }
                     } else {
-                        let given = readOf(takeShaped(m, from, until, f.codecShape(Format.Proto), "${T.name}.${f.name}"), T.name, f.name, f.annotation<Hidden>() != null)?
-                        readOf(coded(f.readWith(Format.Proto, codec.Reader(Format.Proto, given)), "${T.name}.${f.name}"), T.name, f.name, f.annotation<Hidden>() != null)?
+                        let given = readOf(takeShaped(m, from, until, f.codecShape(Format.Proto), Where(T.name, f.name)), T.name, f.name, f.annotation<Hidden>() != null)?
+                        readOf(coded(f.readWith(Format.Proto, codec.Reader(Format.Proto, given)), Where(T.name, f.name)), T.name, f.name, f.annotation<Hidden>() != null)?
                     }
                 } else if f.hasDefault and not several<f.type>() {
                     if from == until {
                         f.default
                     } else {
-                        readOf(takeRun<f.type>(m, from, until, "${T.name}.${f.name}"), T.name, f.name, f.annotation<Hidden>() != null)?
+                        readOf(takeRun<f.type>(m, from, until, Where(T.name, f.name)), T.name, f.name, f.annotation<Hidden>() != null)?
                     }
                 } else {
-                    readOf(takeRun<f.type>(m, from, until, "${T.name}.${f.name}"), T.name, f.name, f.annotation<Hidden>() != null)?
+                    readOf(takeRun<f.type>(m, from, until, Where(T.name, f.name)), T.name, f.name, f.annotation<Hidden>() != null)?
                 }
             }
         })
