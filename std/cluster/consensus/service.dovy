@@ -26,6 +26,10 @@ pub value RaftPeer(pub id: Int, pub node: Node, pub learner: Bool = false)
 // `unknown` means no answer came in time: the entry may still commit.
 pub value Proposed(pub index: Int, pub error: String? = null, pub unknown: Bool = false)
 
+// The service stopped with the entry in its log: other nodes may have it
+// too and commit it.
+const LEFT: Proposed = Proposed(0, "the service stopped", unknown = true)
+
 // A committed command of `group`, at `index`, in the order of the group's
 // log. An entry with empty `data` from `propose` is delivered too.
 // A committed command; or, with `snapshot`, a snapshot the leader sent
@@ -46,6 +50,8 @@ internal enum ServiceCommand {
     Open(group: Int, voters: List<Int>)
     Drop(group: Int, erase: Bool)
     Compact(group: Int, index: Int, data: Bytes)
+    // The log could not be synced, for the reason given.
+    SyncFailed(why: String)
     CompactKeeping(group: Int, index: Int, keepBytes: Int, last: Int?)
     Transfer(group: Int, to: Int)
     // Sync every group's log (`syncEvery`).
@@ -53,6 +59,30 @@ internal enum ServiceCommand {
     // The sync running beside the loop has ended (see `SyncRun`).
     Synced
     Stop
+}
+
+// Those who wait for the serving loop: proposals for their entry, by group
+// and index, and linearizable reads for their index, by read id.
+internal class Waiters() {
+    internal var proposals = Map<(Int, Int), List<Channel<Proposed>>>()
+    internal var reads = Map<Int, Channel<Int>>()
+    // The last proposal taken: writing its entry may end the loop.
+    internal var taken: Channel<Proposed>? = null
+
+    // The loop ended: nobody waits for it any more.
+    internal fun close() {
+        taken?.close()
+        for ws in proposals.values {
+            for reply in ws {
+                reply.close()
+            }
+        }
+        for reply in reads.values {
+            reply.close()
+        }
+        proposals = Map()
+        reads = Map()
+    }
 }
 
 // The log syncs of a serving loop. At most one runs at a time, in a task,
@@ -118,6 +148,8 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
     let book = LeaderBook()
     // Closed when the serving loop has stopped and answered every caller.
     let finished = Channel<Unit>(capacity = 1)
+    // Why the serving loop ended by itself (`failure`).
+    let broke = Channel<String>(capacity = 1)
 
     // Run the groups `groups` of node `id` on `on`, each bootstrapped with
     // `peers` as its voters and logs in memory, and send each committed
@@ -202,7 +234,21 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
                     _ = host.open(g, if join { MemoryLog() } else { MemoryLog.bootstrap(gv, gl) })
                 }
             }
-            service.serve(on, host, peers, committed, shared, watch)
+            let waiters = Waiters()
+            match catchFailure({ service.serve(on, host, peers, committed, waiters, shared, watch) }) {
+                Ok(_) -> service.broke.close()
+                Err(e) -> {
+                    // The groups go on without this node: it sends nothing
+                    // any more, and nobody waits for it.
+                    inbox.close()
+                    refuse(inbox)
+                    waiters.close()
+                    _ = service.broke.trySend(e.message)
+                    service.broke.close()
+                    service.finished.close()
+                    __raise(e)
+                }
+            }
         }
         service.scope.every(tick) { _ = inbox.trySend(ServiceCommand.Tick) }
         let period = syncEvery
@@ -212,7 +258,7 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
         return Ok(service)
     }
 
-    internal fun serve(on: Cluster, host: RaftHost, first: List<RaftPeer>, committed: Channel<Committed>, shared: SharedLog? = null, watch: ClockWatch? = null) {
+    internal fun serve(on: Cluster, host: RaftHost, first: List<RaftPeer>, committed: Channel<Committed>, waiters: Waiters, shared: SharedLog? = null, watch: ClockWatch? = null) {
         var peers = first
         // Whether this node's leaders may answer reads under their lease,
         // checked against the clock watch once a second of ticks.
@@ -220,14 +266,9 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
         var ticks = 0
         // Nodes cut off by `partition`, for fault-injection tests.
         var cut = List<Int>()
-        // Proposals waiting for their entry, by group and index: looked up
-        // once per committed entry, not walked.
-        var waiting = Map<(Int, Int), List<Channel<Proposed>>>()
         // Without `syncEntries`: the term each group's log was last synced in.
         var syncedTerm = Map<Int, Int>()
         var stopping = false
-        // Linearizable reads waiting for their index, by read id.
-        var reading = Map<Int, Channel<Int>>()
         var readIds = 0
         // The index of the last command handed to the program, per group:
         // a read waits for that, since other entries change nothing there.
@@ -299,6 +340,7 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
                             _ = raft.compactKeeping(index, keepBytes, Bytes.empty(), last)
                         }
                     }
+                    ServiceCommand.SyncFailed(why) -> fail("the Raft log cannot be synced: $why")
                     ServiceCommand.SyncAll -> {
                         for g in host.ids() {
                             let raft = host.group(g) ?? continue
@@ -336,11 +378,12 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
                         } else if term != 0 and raft.status().term != term {
                             reply.send(Proposed(0, "the term is no longer $term"))
                         } else {
+                            waiters.taken = reply
                             match raft.propose(data) {
                                 Ok(index) -> {
-                                    var ws = waiting[(group, index)] ?? []
+                                    var ws = waiters.proposals[(group, index)] ?? []
                                     ws.add(reply)
-                                    waiting[(group, index)] = ws
+                                    waiters.proposals[(group, index)] = ws
                                 }
                                 Err(e) -> reply.send(Proposed(0, match e {
                                     RaftError.NotLeader(leader) -> "not the leader; the leader is $leader"
@@ -362,13 +405,13 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
                                     // Reads a lost leadership never answers
                                     // are dropped now and then; their
                                     // callers have given up already.
-                                    if reading.count >= 4096 {
-                                        for old in reading.values {
+                                    if waiters.reads.count >= 4096 {
+                                        for old in waiters.reads.values {
                                             old.close()
                                         }
-                                        reading = Map()
+                                        waiters.reads = Map()
                                     }
-                                    reading[readIds] = reply
+                                    waiters.reads[readIds] = reply
                                 }
                                 Err(_) -> reply.close()
                             }
@@ -380,11 +423,12 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
                         if raft == null {
                             reply.send(Proposed(0, "no group $group on node $id"))
                         } else {
+                            waiters.taken = reply
                             match raft.changeMembership(voters, learners) {
                                 Ok(index) -> {
-                                    var ws = waiting[(group, index)] ?? []
+                                    var ws = waiters.proposals[(group, index)] ?? []
                                     ws.add(reply)
-                                    waiting[(group, index)] = ws
+                                    waiters.proposals[(group, index)] = ws
                                 }
                                 Err(e) -> reply.send(Proposed(0, match e {
                                     RaftError.NotLeader(leader) -> "not the leader; the leader is $leader"
@@ -504,7 +548,7 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
                             }
                         }
                         // A proposal is answered once it is committed and applied.
-                        let ws = waiting.remove((g.group, e.index))
+                        let ws = waiters.proposals.remove((g.group, e.index))
                         if ws != null {
                             for w in ws {
                                 w.send(Proposed(e.index))
@@ -513,7 +557,7 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
                     }
                     // Every command up to a read's index was handed over above.
                     for rs in g.ready.reads {
-                        let reply = reading.remove(rs.id)
+                        let reply = waiters.reads.remove(rs.id)
                         if reply != null {
                             let upTo = lastCommand[g.group] ?? 0
                             reply.send(if rs.index < upTo { rs.index } else { upTo })
@@ -531,24 +575,8 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
         inbox.close()
         host.closeAll()
         shared?.close()
-        while true {
-            let left = inbox.tryReceive() ?? break
-            match left {
-                ServiceCommand.Propose(_, _, _, reply) -> reply.close()
-                ServiceCommand.Status(_, reply) -> reply.close()
-                ServiceCommand.Read(_, reply) -> reply.close()
-                ServiceCommand.Members(_, _, _, reply) -> reply.close()
-                else -> {}
-            }
-        }
-        for ws in waiting.values {
-            for reply in ws {
-                reply.close()
-            }
-        }
-        for reply in reading.values {
-            reply.close()
-        }
+        refuse(inbox)
+        waiters.close()
         finished.close()
     }
 
@@ -572,7 +600,17 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
         let box = inbox
         scope.spawn {
             if h != null {
-                sure(h.run())
+                match h.run() {
+                    Ok(_) -> {}
+                    Err(e) -> {
+                        // Never tried again: the system may call the pages
+                        // it lost clean, so that a second sync succeeds
+                        // without them.
+                        finished.close()
+                        _ = post(box, ServiceCommand.SyncFailed(e.message))
+                        return
+                    }
+                }
             }
             finished.send(gen)
             _ = post(box, ServiceCommand.Synced)
@@ -621,9 +659,9 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
             return Proposed(0, "the service stopped")
         }
         if limit == null {
-            return reply.receive() ?? Proposed(0, "the service stopped")
+            return reply.receive() ?? LEFT
         }
-        let got = timeout(limit) { reply.receive() ?? Proposed(0, "the service stopped") }
+        let got = timeout(limit) { reply.receive() ?? LEFT }
         return got ?? Proposed(0, "no agreement within $limit", unknown = true)
     }
 
@@ -666,7 +704,7 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
         if not post(inbox, ServiceCommand.Members(group, voters, learners, reply)) {
             return Proposed(0, "the service stopped")
         }
-        return reply.receive() ?? Proposed(0, "the service stopped")
+        return reply.receive() ?? LEFT
     }
 
     // The nodes of the groups' members from now on, by Raft id.
@@ -723,12 +761,31 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
     // lag what an earlier leader answered.
     pub fun readyAt(group: Int): Int = book.ready(group)
 
+    // Waits until the service can go on no longer because its log cannot be
+    // kept, and says why; null when it was closed. A program that runs it
+    // should end then: started again, it reads what the disk really holds.
+    pub fun failure(): String? = broke.receive()
+
     pub fun close() {
         if post(inbox, ServiceCommand.Stop) {
             // Let the loop answer its callers before its tasks are cancelled.
             _ = timeout(Duration(2000000000)) { finished.receive() }
         }
         scope.close()
+    }
+}
+
+// Nobody waits for an answer to what is left in `inbox`, which is closed.
+internal fun refuse(inbox: Channel<ServiceCommand>) {
+    while true {
+        let left = inbox.tryReceive() ?? break
+        match left {
+            ServiceCommand.Propose(_, _, _, reply) -> reply.send(Proposed(0, "the service stopped"))
+            ServiceCommand.Status(_, reply) -> reply.close()
+            ServiceCommand.Read(_, reply) -> reply.close()
+            ServiceCommand.Members(_, _, _, reply) -> reply.send(Proposed(0, "the service stopped"))
+            else -> {}
+        }
     }
 }
 

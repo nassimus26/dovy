@@ -142,8 +142,9 @@ pub extern "C" fn dovy_rt_callback_enter() -> u8 {
 /// For a library that keeps a stack of its own per thread, such as the
 /// autorelease pools of Objective-C: until `dovy_rt_stay_leave` the fiber
 /// stays on this thread and is not preempted, so what it opens there and
-/// what other fibers open there nest. It should not wait meanwhile: another
-/// fiber then runs on the thread. Returns 0 on a thread Dovy did not start,
+/// what other fibers open there nest. Should it wait meanwhile, the thread
+/// runs no other fiber but those that cannot run elsewhere: `main`, and
+/// one that keeps the thread as well. Returns 0 on a thread Dovy did not start,
 /// where there is nothing to leave.
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_stay_enter() -> u8 {

@@ -8,7 +8,7 @@
 //     assert p.share("json.Lexer") > 50.0
 //
 // They record the whole program, so a test that profiles runs nothing else
-// meanwhile. Linux and macOS have them; elsewhere, and in a program built
+// meanwhile. Linux, macOS and Windows have them; elsewhere, and in a program built
 // without the monitor (`[profile] monitor = false`), the block runs and
 // nothing is recorded: `canProfile()` says which.
 

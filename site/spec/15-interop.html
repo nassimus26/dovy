@@ -487,7 +487,8 @@ fun count(text: String): Result&lt;Int, RustError&lt;tokenizers.Error&gt;&gt; {
 <p>The installed release is used when it is the pinned one. With no <code>[rust] version</code>, the installed Rust is used, or a release <code>dovy</code> fetches when there is none. <code>"system"</code> uses the installed <code>cargo</code> and <code>rustc</code> when their version is new enough.</p>
 </details></li>
 <li><strong>Cargo builds it.</strong> <code>dovy</code> writes one bridge crate for the whole program in <code>target/rust/bridge</code>, which depends on every crate of <code>[rust-dependencies]</code> (of the project and of its Dovy dependencies), and runs Cargo on it with <code>--locked --offline</code> after fetching…<details class="more"><summary>Read more</summary>
-<p>…one build, one copy of <code>std</code>, one copy of each shared crate, linked into the program as a static library, so the result is still one executable (F4). Build scripts and procedural macros run in the build sandbox of 12.11, with no network.</p>
+<p>…one build, one copy of <code>std</code>, one copy of each shared crate, linked into the program as a static library, so the result is still one executable (F4).</p>
+<p>For WebAssembly, Rust's own <code>std</code> is built too: the first build fetches the crates that it needs, and later ones need no network. Build scripts and procedural macros run in the build sandbox of 12.11, with no network.</p>
 </details></li>
 </ul>
 </details>

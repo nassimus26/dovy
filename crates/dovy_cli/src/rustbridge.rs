@@ -454,6 +454,10 @@ fn run(cmd: &mut Command, what: &str) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+/// For WebAssembly, Rust's standard library is built with the crates.
+const BUILD_STD: &str = "build-std=std,panic_unwind";
+const STD_CRATES: &str = "the crates that Rust's standard library is built from for WebAssembly";
+
 /// A hash of the text, for the stamp.
 fn hash(text: &str) -> String {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
@@ -922,6 +926,27 @@ pub fn add_bindings(unit: &mut Unit) -> Result<(), String> {
             )?;
             resolve()?;
         }
+        // Rust's own library is compiled too, and needs crates of its own.
+        // Asked for without the network first: they are fetched only once.
+        if wasm {
+            let fetch = |alone: bool| {
+                let mut c = cargo_cmd(&["fetch", "--locked", "--target", triple, "-Z", BUILD_STD]);
+                if alone && !offline {
+                    c.arg("--offline");
+                }
+                run(c.env("RUSTC_BOOTSTRAP", "1"), "`cargo fetch`")
+            };
+            if let Err(e) = fetch(true) {
+                if offline {
+                    return Err(wrap(format!(
+                        "{STD_CRATES} are not on this machine, and --offline does not fetch them: build once without it\n{e}"
+                    )));
+                }
+                fetch(false).map_err(|e| {
+                    wrap(format!("{STD_CRATES} could not be fetched, which needs the network the first time\n{e}"))
+                })?;
+            }
+        }
         // What the bill of materials lists (18.12).
         let shown = run(
             confined_cmd(&["metadata", "--format-version", "1", "--locked", "--filter-platform", triple])
@@ -998,7 +1023,7 @@ pub fn add_bindings(unit: &mut Unit) -> Result<(), String> {
             c.args(["--target", triple]);
         }
         if wasm {
-            c.args(["-Z", "build-std=std,panic_unwind"]).env("RUSTC_BOOTSTRAP", "1");
+            c.args(["-Z", BUILD_STD]).env("RUSTC_BOOTSTRAP", "1");
         }
         let built = dir.join("bridge.ll");
         c.args(["--", "--print", "native-static-libs"]).arg(format!("--emit=llvm-ir={}", built.display()));

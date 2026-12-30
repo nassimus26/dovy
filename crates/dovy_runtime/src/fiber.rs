@@ -422,6 +422,10 @@ pub struct Fiber {
     /// runs meanwhile is a callback's: it is not preempted (see
     /// `dovy_rt_preempt_poll`). Also counts [`stay_enter`].
     foreign: usize,
+    /// Calls of [`stay_enter`] that [`stay_leave`] has not ended.
+    stays: usize,
+    /// It counts in its worker's `stays` now.
+    stay_parked: bool,
     /// When it was last made ready, on `sys::now`'s clock.
     ready_at: u64,
     /// The same while waits are recorded, for the time until it runs; 0
@@ -915,6 +919,9 @@ pub struct Worker {
     idler: *mut Fiber,
     /// Its idle fiber runs because a fiber finished.
     ended: bool,
+    /// Its idle fiber runs in place of a fiber that looked for work already
+    /// (`spin`), and goes to sleep without another look.
+    looked: bool,
     /// The timeouts of this worker's fibers.
     timers: Due<Timer>,
     /// No sooner than the first of `sleepers` and `timers` is due, on
@@ -936,6 +943,8 @@ pub struct Worker {
     /// [`c_stack_top`]), and how many C calls run on it now (chapter 15.8).
     ffi_stack: *mut u8,
     ffi_depth: usize,
+    /// Its fibers that parked between [`stay_enter`] and [`stay_leave`].
+    stays: usize,
     /// When the outermost of them started, in [`sys::ticks`].
     ffi_since: u64,
     /// Where the running fiber's stack was when it called C.
@@ -1062,6 +1071,8 @@ const fn thread_fiber() -> Fiber {
         c_strings: null_mut(),
         pins: 0,
         foreign: 0,
+        stays: 0,
+        stay_parked: false,
         ready_at: 0,
         woken_at: 0,
         fs_status: 0,
@@ -1439,6 +1450,7 @@ unsafe fn new_worker(w: *mut Worker) {
             previous: null_mut(),
             idler: null_mut(),
             ended: false,
+            looked: false,
             timers: Due::new(),
             due: AtomicU64::new(u64::MAX),
             slice_start: 0,
@@ -1446,6 +1458,7 @@ unsafe fn new_worker(w: *mut Worker) {
             preempt: false,
             ffi_stack: null_mut(),
             ffi_depth: 0,
+            stays: 0,
             ffi_since: 0,
             ffi_sp: 0,
             idle_sp: AtomicUsize::new(0),
@@ -1495,7 +1508,8 @@ unsafe fn new_worker(w: *mut Worker) {
 // - Its fiber parked in a callback. The foreign frames below may hold a
 //   lock the runtime cannot see, and a fiber that then wanted it here would
 //   block the only thread that can let it go: until the foreign call
-//   returns, the carrier runs only fibers that cannot run elsewhere.
+//   returns, the carrier runs only fibers that cannot run elsewhere. So
+//   it does while a fiber is parked that keeps its thread ([`stay_enter`]).
 //
 // Fibers under foreign frames never move; only those that could be stolen
 // go to the replacement.
@@ -1522,13 +1536,17 @@ fn carriers() -> impl Iterator<Item = *mut Worker> {
     unsafe { (0..STARTED).map(|i| WORKERS.add(i)).chain((0..SPARE_COUNT).map(|i| SPARES[i])) }
 }
 
-/// Whether foreign frames are on `w`'s stacks, so that it runs only fibers
-/// that cannot run elsewhere. Exact on the thread of `w`, and for an idle
+/// Whether foreign frames are on `w`'s stacks, or a fiber parked that keeps
+/// the thread to itself ([`stay_enter`]), so that `w` runs only fibers that
+/// cannot run elsewhere. Exact on the thread of `w`, and for an idle
 /// carrier; otherwise a hint.
 #[inline]
 unsafe fn under_foreign(w: *mut Worker) -> bool {
     // SAFETY: a worker lives as long as the program.
-    unsafe { core::ptr::read_volatile(&raw const (*w).ffi_depth) > 0 && !(*w).pinned }
+    unsafe {
+        (core::ptr::read_volatile(&raw const (*w).ffi_depth) > 0 || core::ptr::read_volatile(&raw const (*w).stays) > 0)
+            && !(*w).pinned
+    }
 }
 
 /// Whether `w` is lost to the fibers that wait for a carrier. A hint
@@ -2699,14 +2717,19 @@ pub(crate) fn callback_leave() {
 }
 
 /// The running fiber keeps its thread to itself until [`stay_leave`]: it
-/// stays on its carrier and is not preempted, so no other fiber runs there
-/// unless it waits. Returns false on a thread Dovy did not start.
+/// stays on its carrier and is not preempted. While it waits, the carrier
+/// runs only fibers that cannot run elsewhere, as under a callback that
+/// waits. Returns false on a thread Dovy did not start.
 pub(crate) fn stay_enter() -> bool {
     if !callback_enter() {
         return false;
     }
     // SAFETY: this thread's worker and its running fiber.
-    unsafe { (*(*worker()).current).foreign += 1 }
+    unsafe {
+        let me = (*worker()).current;
+        (*me).foreign += 1;
+        (*me).stays += 1;
+    }
     true
 }
 
@@ -2714,7 +2737,11 @@ pub(crate) fn stay_leave() {
     let w = worker();
     if !w.is_null() {
         // SAFETY: this thread's worker and its running fiber.
-        unsafe { (*(*w).current).foreign -= 1 }
+        unsafe {
+            let me = (*w).current;
+            (*me).foreign -= 1;
+            (*me).stays -= 1;
+        }
     }
     callback_leave();
 }
@@ -3434,7 +3461,8 @@ fn park_counted() {
         if (*me).done {
             (*w).zombie = me;
         }
-        let mut spun = false;
+        stay_parks(w, me);
+        let mut spun = core::mem::replace(&mut (*w).looked, false);
         loop {
             let mut next = pop_ready(w);
             let kept = under_foreign(w);
@@ -3491,7 +3519,9 @@ fn park_counted() {
             // Nor sleep on the stack of a fiber that could run elsewhere:
             // who wakes it could not take it along, and two fibers that
             // hand each other values would wake each other's threads for
-            // each one, for as long as they run.
+            // each one, for as long as they run. One that waits for the
+            // network or for a time is woken by no fiber: it stays, and the
+            // carrier saves two switches and the fiber a cold cache.
             if STARTED > 1
                 && !kept
                 && (*w).sim.is_null()
@@ -3499,7 +3529,9 @@ fn park_counted() {
                 && me != (*w).idler
                 && !(*me).stack.is_null()
                 && (*me).pins == 0
+                && !matches!((*me).parked, Park::Io(..) | Park::Sleep)
             {
+                (*w).looked = spun;
                 next = idler(w);
                 unlock();
                 switch_to(w, me, next);
@@ -3613,6 +3645,10 @@ unsafe fn switch_to(w: *mut Worker, me: *mut Fiber, next: *mut Fiber) {
 unsafe fn runs_again(me: *mut Fiber) {
     // SAFETY: only the running fiber reads and clears its own field.
     unsafe {
+        if (*me).stay_parked {
+            (*me).stay_parked = false;
+            (*(*me).worker).stays -= 1;
+        }
         if (*me).waits || !(*me).lent_next.is_null() {
             (*me).waits = false;
             (*me).lent = core::mem::replace(&mut (*me).lent_next, null_mut());
@@ -3620,6 +3656,21 @@ unsafe fn runs_again(me: *mut Fiber) {
         if (*me).woken_at != 0 {
             let since = core::mem::replace(&mut (*me).woken_at, 0);
             crate::watch::waited_for_carrier(since);
+        }
+    }
+}
+
+/// The fiber `me` of `w` parks: one that keeps the thread to itself keeps
+/// other fibers from it meanwhile. [`runs_again`] ends it.
+///
+/// # Safety
+/// `w` is this thread's worker and `me` its running fiber.
+unsafe fn stay_parks(w: *mut Worker, me: *mut Fiber) {
+    // SAFETY: guaranteed by the caller; only this thread writes these.
+    unsafe {
+        if (*me).stays > 0 && !(*me).stay_parked {
+            (*me).stay_parked = true;
+            (*w).stays += 1;
         }
     }
 }
@@ -3633,6 +3684,8 @@ fn park_free() {
     let w = worker();
     let me = current();
     group_park(me, false);
+    // SAFETY: this thread's worker and its current fiber.
+    unsafe { stay_parks(w, me) };
     let next = pop_ready(w);
     if next.is_null() {
         lock();
@@ -3939,7 +3992,9 @@ fn idler(w: *mut Worker) -> *mut Fiber {
     }
 }
 
-const IDLE_STACK: usize = 64 * 1024;
+/// Room for what a worker does with no fiber to run, the end of the program
+/// included: a function of `fs` or `process` has a buffer of 64 KB there.
+const IDLE_STACK: usize = 256 * 1024;
 
 /// The idle fiber: waits for work, and is never made ready itself.
 extern "C" fn idle_main(_: *mut u8) {

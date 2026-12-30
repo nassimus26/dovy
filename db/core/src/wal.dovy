@@ -138,6 +138,18 @@ internal fun cutSegment(path: String, whole: Int): Result<Unit, IoError> {
     return Ok(Unit)
 }
 
+// Make sure that what a segment holds is on the disk: the same bytes are
+// written over themselves, which needs no room and changes nothing when it
+// is cut short, then synced. A sync alone may skip them (`Db.open`).
+internal fun settleSegment(path: String): Result<Unit, IoError> {
+    let data = fs.readBytes(path)?
+    let file = File.update(path)?
+    file.writeBytesAt(0, data)?
+    file.syncData()?
+    file.finish()?
+    return Ok(Unit)
+}
+
 // Bytes to write at `offset` of a segment.
 internal value LogWrite(internal offset: Int, internal bytes: Bytes)
 

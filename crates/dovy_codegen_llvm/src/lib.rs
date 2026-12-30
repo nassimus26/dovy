@@ -292,6 +292,8 @@ struct Module<'p> {
     program: &'p Program,
     arch: cabi::Arch,
     darwin: bool,
+    /// Not Android.
+    linux: bool,
     /// A release for a microcontroller, whose size comes first.
     small: bool,
     /// x86-64 Linux, where generated code reads the thread's pool of small
@@ -375,7 +377,19 @@ impl<'p> Module<'p> {
     /// barrier that spares it one. The slot is the runtime's `epoch::Slot`.
     /// In a replay no thread has a slot, and the runtime is called.
     fn epoch(&mut self, rt: RuntimeFn) -> Option<&'static str> {
-        if !self.pool_slot || dovy_codegen::recorded_build() {
+        if dovy_codegen::recorded_build() {
+            return None;
+        }
+        if self.linux && rt == RuntimeFn::EpochEnter {
+            // The barrier is asked for before the program has a second
+            // thread, and only by a program that uses it.
+            self.runtime("dovy_rt_epoch_prepare", &[], None, false);
+            self.declare(
+                "llvm.global_ctors",
+                "@llvm.global_ctors = appending global [1 x { i32, ptr, ptr }] [{ i32, ptr, ptr } { i32 65535, ptr @\"dovy_rt_epoch_prepare\", ptr null }]".to_string(),
+            );
+        }
+        if !self.pool_slot {
             return None;
         }
         let likely = self.likely;
@@ -385,13 +399,6 @@ impl<'p> Module<'p> {
                 self.declare(
                     "dovy_rt_epoch_barrier",
                     "@\"dovy_rt_epoch_barrier\" = external hidden global i8".to_string(),
-                );
-                // The barrier is asked for before the program has a second
-                // thread, and only by a program that uses it.
-                self.runtime("dovy_rt_epoch_prepare", &[], None, false);
-                self.declare(
-                    "llvm.global_ctors",
-                    "@llvm.global_ctors = appending global [1 x { i32, ptr, ptr }] [{ i32, ptr, ptr } { i32 65535, ptr @\"dovy_rt_epoch_prepare\", ptr null }]".to_string(),
                 );
                 (
                     "@\"dovy.epoch.enter\"",
@@ -515,16 +522,17 @@ impl<'p> Module<'p> {
     }
 
     fn new(program: &'p Program, triple: &Triple, options: &Options) -> Module<'p> {
+        let linux = triple.operating_system == target_lexicon::OperatingSystem::Linux
+            && triple.environment != target_lexicon::Environment::Android;
         let mut m = Module {
             program,
             arch: dovy_codegen::c_arch(triple),
             darwin: triple.operating_system.is_like_darwin(),
+            linux,
             small: is_board(triple) && options.opt == dovy_codegen::OptLevel::Release,
             // Not Android: its programs are shared libraries, where the
             // executable's static TLS block is not theirs.
-            pool_slot: triple.operating_system == target_lexicon::OperatingSystem::Linux
-                && triple.environment != target_lexicon::Environment::Android
-                && triple.architecture == target_lexicon::Architecture::X86_64,
+            pool_slot: linux && triple.architecture == target_lexicon::Architecture::X86_64,
             triple: triple.clone(),
             cpu: options.cpu.clone(),
             dot: None,

@@ -5,7 +5,9 @@
 //! project of `rustkit/`, with one of everything the bridge binds, built by
 //! `dovy` and by the compiler written in Dovy, and run by Node as a page's
 //! program and under WASI. What Rust's own library does not have there (its
-//! threads; in a page its files) is left out or fails as it says.
+//! threads; in a page its files) is left out or fails as it says. Cargo
+//! starts with an empty home, as on a new machine: the crates of Rust's own
+//! library are fetched by the first build, and later ones need no network.
 //!
 //! The test runs when this `dovy` carries the two runtimes and `wasm-ld`,
 //! Cargo and Node 25 or later are installed; `DOVY_WEB_REQUIRED`, as in CI,
@@ -89,20 +91,42 @@ fn programs_for_webassembly_use_rust_crates() {
     let o = dovy(&["build", "-o", dovyc.to_str().unwrap(), root().join("compiler").to_str().unwrap()]);
     assert!(o.status.success(), "{}", text(&o.stderr));
 
-    let expected = include_str!("rustkit/expected.txt");
-    for (side, target) in [("dovy", "wasm32-web"), ("dovy", "wasm32-wasi"), ("dovyc", "wasm32-web")] {
-        let app = dir.join(side);
-        project(&app);
-        let what = format!("{side} for {target}");
-        let out = dir.join(format!("{side}-{target}.wasm"));
+    let cargo_home = dir.join("cargo-home");
+    let build = |side: &str, target: &str, out: &Path, more: &[&str]| {
         let mut c = Command::new(if side == "dovy" { Path::new(env!("CARGO_BIN_EXE_dovy")) } else { &dovyc });
-        c.args(["build", ".", "--target", target, "-o"]).arg(&out).current_dir(&app).env("NO_COLOR", "1");
+        c.args(["build", ".", "--target", target, "-o"]).arg(out).args(more).current_dir(dir.join(side));
+        c.env("NO_COLOR", "1").env("CARGO_HOME", &cargo_home);
         if side == "dovyc" {
             c.env("DOVY_STD", root().join("std"))
                 .env("DOVY_PRELUDE", root().join("crates/dovy_hir/src"))
                 .env("DOVY_RUNTIME_DIR", dir.join(".dovy-build").join(target));
         }
+        c
+    };
+    // Without a network, the first build says what it needs one for.
+    for side in ["dovy", "dovyc"] {
+        project(&dir.join(side));
+        let out = dir.join("none.wasm");
+        let o = build(side, "wasm32-web", &out, &["--offline"]).output().unwrap();
+        let e = text(&o.stderr);
+        assert!(
+            !o.status.success() && e.contains("are not on this machine, and --offline does not fetch"),
+            "{side}: {e}"
+        );
+        let mut c = build(side, "wasm32-web", &out, &[]);
+        c.env("CARGO_HTTP_PROXY", "http://127.0.0.1:9").env("CARGO_NET_RETRY", "0");
         let o = c.output().unwrap();
+        let e = text(&o.stderr);
+        assert!(!o.status.success() && e.contains("which needs the network the first time"), "{side}: {e}");
+    }
+
+    let expected = include_str!("rustkit/expected.txt");
+    for (side, target, more) in
+        [("dovy", "wasm32-web", None), ("dovy", "wasm32-wasi", None), ("dovyc", "wasm32-web", Some("--offline"))]
+    {
+        let what = format!("{side} for {target}");
+        let out = dir.join(format!("{side}-{target}.wasm"));
+        let o = build(side, target, &out, more.as_slice()).output().unwrap();
         assert!(o.status.success(), "{what}: {}", text(&o.stderr));
         let web = target == "wasm32-web";
         let mut c = Command::new("node");

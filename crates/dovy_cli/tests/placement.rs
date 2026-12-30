@@ -37,6 +37,8 @@ fn called_first(exe: &str) -> Option<u64> {
 const PLAIN: &str = "@NoInline\nfun twice(n: Int): Int = n * 2\n\n@NoInline\nfun longer(n: Int): Int {\n    var t = 0\n    for i in 0..<n {\n        t += twice(i) % 7\n    }\n    return t\n}\n\nfun main() {\n    print(longer(10))\n}\n";
 const SHARED: &str = "import sync.{ConcurrentMap}\n\nfun main() {\n    let m: ConcurrentMap<Int, Int> = ConcurrentMap()\n    m[1] = 2\n    print(m[1])\n}\n";
 
+const FIRST: &str = "import sync.{Atomic}\nimport time.{Instant}\n\nfun main() {\n    let other = async { sleep(1ms) }\n    await other\n    let start = Instant.now()\n    let n = Atomic(1)\n    n.store(2)\n    print((Instant.now() - start).micros)\n}\n";
+
 #[test]
 fn functions_start_on_a_cache_line() {
     let dir = tempfile::tempdir().unwrap();
@@ -57,4 +59,21 @@ fn only_a_program_that_needs_the_barrier_asks_for_it() {
     let shared = built(dir.path(), "shared", SHARED);
     let (Some(plain), Some(shared)) = (called_first(&plain), called_first(&shared)) else { return };
     assert_eq!(shared, plain + 8);
+}
+
+/// Asked for once the program has threads, the system answers after 9 to 30
+/// milliseconds: a build that does not ask before `main` goes without.
+#[test]
+fn the_first_use_of_an_atomic_does_not_wait_for_the_system() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("first.dovy");
+    std::fs::write(&file, FIRST).unwrap();
+    for args in [&["--release"][..], &[]] {
+        let exe = dir.path().join("first");
+        let (exe, file) = (exe.to_str().unwrap(), file.to_str().unwrap());
+        output(env!("CARGO_BIN_EXE_dovy"), &[&["build"], args, &[file, "-o", exe]].concat());
+        // The least of some runs, as the machine may be busy.
+        let least = (0..20).map(|_| output(exe, &[]).unwrap().trim().parse::<u64>().unwrap()).min().unwrap();
+        assert!(least < 2_000, "{args:?}: {least} microseconds");
+    }
 }

@@ -1,0 +1,98 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Nodes whose disks fail for a while. db/stress/full_disk.py and
+// failing_disk.py do the same to real processes.
+
+import cluster
+import cluster.{Cluster, ClusterConfig}
+import cluster.consensus.{RaftConfig, RaftPeer}
+import dovydb.*
+import encoding.binary
+import fs.{SimDisk, DiskFaults}
+
+// Three nodes with one range on all of them, each on a disk of its own.
+internal value DiskRing(internal nodes: List<Cluster>, internal peers: List<RaftPeer>, internal disks: List<SimDisk>, internal dbs: List<ClusterDatabase>)
+
+internal fun diskRing(name: String): DiskRing {
+    let a = cluster.join(ClusterConfig(name = "$name-a")).ok() ?? fail("a")
+    let seed = "127.0.0.1:${a.node.port}"
+    let b = cluster.join(ClusterConfig(name = "$name-b", seeds = [seed])).ok() ?? fail("b")
+    let c = cluster.join(ClusterConfig(name = "$name-c", seeds = [seed])).ok() ?? fail("c")
+    let nodes = [a, b, c]
+    assert soon { nodes.all({ it.nodes().count == 3 }) }
+    let peers = [RaftPeer(1, a.node), RaftPeer(2, b.node), RaftPeer(3, c.node)]
+    let disks = [SimDisk(), SimDisk(), SimDisk()]
+    var dbs = List<ClusterDatabase>()
+    for i in 0..2 {
+        dbs.add(disks[i].run { ClusterDatabase.start("node", nodes[i], i + 1, peers, Layout.spread([], [1, 2, 3], factor = 3), config = RaftConfig(seed = i + 1)).must() })
+    }
+    assert soon { dbs.any({ it.leads(1) }) }
+    return DiskRing(nodes, peers, disks, dbs)
+}
+
+test "a node whose disk is full waits, the others go on, and it catches up once there is room" {
+    let r = diskRing("full")
+    // First the leader's disk, then the disk of a node that follows.
+    for round in 0..1 {
+        let at = (0..2).toList().find({ r.dbs[it].leads(1) == (round == 0) }) ?? fail("no such node")
+        let other = r.dbs[(at + 1) % 3]
+        write(other, "before$round", "1")
+        assert soon { kept(r.dbs[at], "before$round") == "1" }
+        r.disks[at].setFaults(DiskFaults(capacity = 1))
+        assert soon { tryWrite(other, "during$round", "1") }
+        assert soon { tryWrite(other, "later$round", "1") }
+        assert kept(r.dbs[at], "later$round") == "-"
+        r.disks[at].setFaults(DiskFaults())
+        for key in ["during$round", "later$round"] {
+            assert soon { kept(r.dbs[at], key) == "1" }
+        }
+        assert soon { tryWrite(r.dbs[at], "after$round", "1") }
+        assert soon { r.dbs.any({ it.leads(1) }) }
+    }
+    for i in 0..2 {
+        r.dbs[i].close()
+        r.nodes[i].close()
+    }
+}
+
+test "a node whose disk fails says why, the others go on, and it comes back" {
+    let r = diskRing("fails")
+    let (nodes, peers, disks) = (r.nodes, r.peers, r.disks)
+    var dbs = r.dbs
+    // First the leader's disk, then the disk of a node that follows.
+    for round in 0..1 {
+        let at = (0..2).toList().find({ dbs[it].leads(1) == (round == 0) }) ?? fail("no such node")
+        let node = dbs[at]
+        let other = dbs[(at + 1) % 3]
+        write(other, "before$round", "1")
+        disks[at].setFaults(DiskFaults(writeError = 1.0))
+        if round == 0 {
+            // Whoever waits for its Raft service is answered. (The entry
+            // changes nothing, should the others agree on it.)
+            let def = node.layout().ranges[0]
+            let entry = binary.encode(RangeEntry(5, replicas = def.replicas, before = def.leaving))
+            let said = timeout(5s, { node.service.propose(1, entry) }) ?? fail("no answer")
+            // It was in the log already: the others may agree on it.
+            assert said.error == "the service stopped" and said.unknown
+        }
+        assert soon { tryWrite(other, "during$round", "1") }
+        let why = node.failure() ?? fail("closed")
+        assert why.contains("input/output error") or fail(why)
+        node.close()
+        write(other, "after$round", "1")
+        // What the disk had not kept is gone, as when the machine stops.
+        disks[at].crash()
+        disks[at].setFaults(DiskFaults())
+        dbs[at] = disks[at].run { ClusterDatabase.start("node", nodes[at], at + 1, peers, other.layout(), config = RaftConfig(seed = at + 1)).must() }
+        for key in ["before$round", "during$round", "after$round"] {
+            assert soon { kept(dbs[at], key) == "1" }
+        }
+        assert soon { dbs.any({ it.leads(1) }) }
+    }
+    for i in 0..2 {
+        dbs[i].close()
+        nodes[i].close()
+    }
+    assert dbs[0].failure() == null
+}

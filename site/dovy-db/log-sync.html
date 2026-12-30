@@ -204,6 +204,8 @@
 <li>nothing is written after them: each transaction that begins, and each commit, first tries the flush again.</li>
 </ul>
 <p>When the disk works again, the commits in doubt become visible with that flush, and work goes on without a restart.</p>
+<p><code>dovy-db</code> waits this way only for a full disk. When the disk returns errors, the server ends with a message and exit code 1, so that a supervisor can start it again. A program of yours gets the same from <code>db.failure()</code>, which waits and then says why.</p>
+<p>When a database opens, it writes the log it found over itself and syncs it before it shows a commit: after a kill or a failed sync, what it reads may be only in memory.</p>
 </details>
 <h2 id="tested">Tested</h2>
 <p><code>db/core/src/logsync_test.dovy</code>:</p>

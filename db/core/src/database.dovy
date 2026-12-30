@@ -120,6 +120,7 @@ pub shared class Database(internal calls: Channel<Call>, pub locks: Locks, inter
     pub let wakes = Wakes()
     let hooks = Hooks()
     let scope = TaskScope()
+    let broke = Channel<String>(capacity = 1)
 
     // Open the database in `dir` and start the fiber that serves it.
     pub static fun open(dir: String, options: Options = Options()): Result<Database, DbError> {
@@ -130,10 +131,12 @@ pub shared class Database(internal calls: Channel<Call>, pub locks: Locks, inter
             match Db.open(dir, options) {
                 Ok(engine) -> {
                     ready.send(Answer())
-                    let now = Serving()
+                    let now = Serving(db.broke)
                     match catchFailure({ serve(engine, calls, db.commits, db.catalog, db.locks, db.wakes, now) }) {
-                        Ok(_) -> {}
+                        Ok(_) -> db.broke.close()
                         Err(e) -> {
+                            _ = db.broke.trySend(e.message)
+                            db.broke.close()
                             // Nothing serves the database any more: every
                             // call is refused, and none waits.
                             db.ids.close()
@@ -161,6 +164,13 @@ pub shared class Database(internal calls: Channel<Call>, pub locks: Locks, inter
         }
         return Ok(db)
     }
+
+    // Waits until the disk no longer keeps what is committed, and says why;
+    // null when the database was closed. Nothing acknowledged is lost: the
+    // commits it could not keep were refused. A full disk is not told
+    // here, since commits go on once there is room. A server should end
+    // then: started again, it reads what the disk really holds.
+    pub fun failure(): String? = broke.receive()
 
     // Start a transaction.
     //
@@ -509,7 +519,7 @@ class StepKv(internal t: Txn, internal locks: Locks) : Kv {
 
 // What the engine works on: the call it serves, and the answers that wait
 // for a sync. When the engine fails, these are the ones to refuse.
-internal class Serving() {
+internal class Serving(internal broke: Channel<String>) {
     internal var call: Call? = null
     internal var parked = List<Parked>()
 
@@ -559,6 +569,10 @@ internal fun serve(db: Db, calls: Channel<Call>, commits: Commits, catalog: Cata
         if not grouped or db.mustSync {
             db.startSync()
             grouped = false
+        }
+        let doubt = db.doubt
+        if doubt != null and doubt.sqlState != "53100" {
+            _ = now.broke.trySend(doubt.message)
         }
         if db.visible != shown or db.durable != saved or (db.doubt != null and not now.parked.isEmpty) {
             // What the log may have lost, or not, is held by nobody.

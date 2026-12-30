@@ -58,6 +58,8 @@ Each node joins the cluster with `labels = databaseLabels(id)` (the label `dovyd
 - **A node joins.** Every node learns its address (`addNode`), and the coordinating node, the live database node with the smallest id, rebalances by `by` (`Balance.Ranges` by default), so the new node takes its share of the ranges.
 - **A node is lost** for `grace` (10 seconds by default) without coming back. The coordinating node drains it: each range it held gets a new replica on the live node holding the fewest ranges and drops the lost one, so every range has its replication factor again. A node that restarts, or is cut off for less than `grace`, moves nothing. A node cut off or frozen for more than about a second can stay excluded by the others after it returns: restart it to bring it back.
 
+To restart every node, stop and start one after the other, each once the one before serves again. To replace nodes, also one at a time: start the new node with `--join` and an id no node had, stop the old one, and wait until its copies are made again, which takes `--lost-after` plus the time to copy its data. Stopping the next node sooner can leave a range without a majority; it serves again once that node is started again.
+
 A range keeps serving while it is repaired as long as a majority of its replicas is alive, so a range that must survive a lost node needs three replicas. Until the members' views agree, two nodes may both coordinate; a move already made does nothing, so the work is safe to run twice. The watch is `cluster.rebalancing` of the standard library (29.6), which Dovy-Cache and Dovy-Stream use for their shards and partitions too. Tested by a node that joins under writes and takes its share, then a node lost under writes whose ranges come back to three replicas on the others, with every acknowledged commit on every live node.
 
 A node told about a split or a move after a client used the old layout answers `MOVED`. The client learns the new layout and the transaction fails with `40001`, so `transact` runs it again.
@@ -69,6 +71,8 @@ A node told about a split or a move after a client used the old layout answers `
 - **No majority answers in time.** A commit fails with `08007`: its outcome is unknown, and it may still apply. A leader cut off from the others stops answering reads when its lease ends.
 - **A replica falls behind the trimmed log.** The leader sends a snapshot marker, and the replica copies the range from it.
 - **A node freezes or is cut off, then answers again.** It comes back by itself and catches up from its log, whether it was away for a moment or lost for long enough to be drained; in that case it is given ranges again. A node you drained stays drained, and one whose id another node took meanwhile stays out.
+- **A node's disk is full.** The node waits, the others go on, and it catches up once there is room.
+- **A node's disk returns errors.** The node ends with a message and exit code 1, and the others go on. Let a supervisor start it again: it reads what the disk really holds and takes the rest from the others. In a program of yours, `db.failure()` waits for this and says why.
 - **A node restarts.** It reopens its Raft logs and its engine, skips the entries it had applied, and catches up. A node that comes back under a new address joins as a new member.
 
 These cases are tested on real clusters over loopback, with partitions and crashes injected, and over the simulated network and disks of chapter 29.11 ([What is guaranteed and tested](replication.md#what-is-guaranteed-and-tested)).

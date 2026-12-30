@@ -176,6 +176,9 @@ pub fn run(cache: Option<&Path>) -> Result<(), String> {
     dovy_mir::opt::poll_every_turn();
     let dir = std::env::temp_dir().join(format!("dovy-script-{}", std::process::id()));
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    // By its real name, as the system gives the current folder: with one
+    // that goes through a link (macOS), paths would be shown whole.
+    let dir = if cfg!(unix) { dir.canonicalize().unwrap_or(dir) } else { dir };
     capture_into(&dir);
     let cache = cache.and_then(|c| std::fs::create_dir_all(c).ok().and_then(|()| c.canonicalize().ok()));
     // From inside the folder, a script's path is its name alone: what its

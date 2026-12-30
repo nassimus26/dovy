@@ -415,18 +415,18 @@ pub value ScriptHost(
     // A folder the full engine keeps checked scripts in between runs, so
     // a script loaded again by a later run skips the check; "" for none.
     pub diskCache: String = "",
-    // The bytes the scripts kept there may take: past them the oldest go.
-    pub diskCacheLimit: Int = 64_000_000,
     // Whether scripts run in the host's process, and in the worker only the
     // calls that need it (`runsInProcess`). `false` keeps every script out
     // of the host's process (31.5): the full engine runs them all, in the
     // worker, and what can only run here is refused.
     pub inProcess: Bool = true,
+    // What makes the requests of scripts granted the network.
+    pub fetcher: Fetcher? = null,
+    // The bytes the scripts kept in `diskCache` may take: past them the oldest go.
+    pub diskCacheLimit: Int = 64_000_000,
     // Whether scripts load from source too, or only those built ahead of
     // time (`build`, `dovy build --script`).
     pub sources: Bool = true,
-    // What makes the requests of scripts granted the network.
-    pub fetcher: Fetcher? = null,
     // What runs scripts built as WebAssembly components (31.8):
     // `scripts()` of the package `wasm`.
     pub wasm: ComponentEngine? = null,

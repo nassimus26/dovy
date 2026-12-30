@@ -86,8 +86,22 @@ internal fun costsNow(collect: Bool): Costs {
     )
 }
 
-// What reading the counters twice costs, taken off every measurement.
+// What reading the counters twice costs, taken off every measurement. The
+// counters are the program's: what another thread does between two reads, or
+// what the first read makes once, only adds to it, so the smallest of a few
+// is the cost. A larger one would hide as many blocks of what is measured.
 internal fun overhead(collect: Bool): Costs {
+    var least = emptyCost(collect)
+    for _ in 0..<3 {
+        let cost = emptyCost(collect)
+        if cost.allocatedBlocks + cost.freedBlocks < least.allocatedBlocks + least.freedBlocks {
+            least = cost
+        }
+    }
+    return least
+}
+
+fun emptyCost(collect: Bool): Costs {
     let empty = { -> Unit }
     let before = costsNow(collect)
     empty()

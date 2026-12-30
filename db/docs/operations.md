@@ -41,7 +41,8 @@ A commit is acknowledged once its log record is synced: on one node, by the node
 
 ## Capacity
 
-- **Disk.** Plan for the data, plus the log kept for `keepEntries` entries per range, plus a level of table files being compacted. With an archive, the archive grows with every finished segment until retention removes it.
+- **Disk.** Plan for the data, plus the log kept for `keepEntries` entries per range, plus a level of table files being compacted. With an archive, the archive grows with every finished segment until retention removes it. Commits wait, or fail with `53100`, while the disk is full.
+- **Restarts.** Run `dovy-db` under a supervisor, such as systemd with `Restart=on-failure`: it ends when its disk returns errors.
 - **Memory.** Plan for the memtable, the block cache and, on a cluster, the in-memory tail of each range's Raft log.
 - **Nodes.** Each range needs a majority of its replicas. A factor of 3 survives one lost node per range, and 5 survives two. Readers can be added as read replicas without changing the majority.
 

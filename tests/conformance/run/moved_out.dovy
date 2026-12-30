@@ -165,7 +165,33 @@ fun joined(sides: List<Int>): Int {
     return out.count
 }
 
+// An object looked for in a trait value of a result whose `Err` holds a
+// text at the same place: the trait value goes whole.
+trait Kept {
+    fun kind(): Int = 1
+}
+
+class Shelf(pub let it: any Kept, let label: String) : Kept {}
+
+class Loose(let n: Int) : Kept {
+    override fun kind(): Int = n
+}
+
+fun find(xs: List<any Kept>, i: Int): Result<any Kept, String> =
+    if i < xs.count { Ok(xs[i]) } else { Err("nothing kept at place number $i") }
+
+fun shelved(xs: List<any Kept>, i: Int): Result<any Kept, String> {
+    let held = find(xs, i)? as? Shelf
+    return if held == null { Err("no shelf") } else { Ok(held.it) }
+}
+
 fun main() {
+    for i in 0..2 {
+        match shelved([Shelf(Loose(7), "low"), Loose(3)], i) {
+            Ok(x)  -> print("kept ${x.kind()}")
+            Err(e) -> print("kept: $e")
+        }
+    }
     print("joined ${joined([1, 2, 7, 3, 4])}")
     for n in [1, 2, 3] {
         match askTwice(n) {

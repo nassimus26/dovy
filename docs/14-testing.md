@@ -604,7 +604,7 @@ test "parsing spends its time in the lexer" {
 - `p.waits` lists what the block waited for, and `p.save("target/parse")` writes the recording and its flame graph.
 - With `memory = true` every allocation is recorded, which slows down a block that allocates a lot: look at its time without it.
 - Each profiler makes one recording at a time: a `profile` inside another one runs its block and records nothing.
-- Programs record themselves on Linux and macOS. Elsewhere, or with `monitor = false` under `[profile]`, the block runs and nothing is recorded; `canProfile()` says which.
+- Programs record themselves on Linux, macOS and Windows. Elsewhere, or with `monitor = false` under `[profile]`, the block runs and nothing is recorded; `canProfile()` says which.
 
 </details>
 

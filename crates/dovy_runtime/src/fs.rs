@@ -1611,6 +1611,35 @@ mod imp {
         }
     }
 
+    /// Room for the longest text the system gives, freed when dropped. Not
+    /// on the stack: every use of a file comes through `run`, also that of
+    /// a worker's idle fiber, whose stack is no larger than this.
+    struct Units(*mut u16);
+
+    impl Units {
+        const ROOM: usize = 32768;
+
+        fn new() -> Units {
+            Units(crate::raw_alloc(Self::ROOM * 2).cast())
+        }
+
+        /// The first `n` units.
+        ///
+        /// # Safety
+        /// The system must have written them, `ROOM` at most.
+        unsafe fn first(&self, n: usize) -> &[u16] {
+            // SAFETY: guaranteed by the caller.
+            unsafe { core::slice::from_raw_parts(self.0, n) }
+        }
+    }
+
+    impl Drop for Units {
+        fn drop(&mut self) {
+            // SAFETY: from `raw_alloc`, and freed once.
+            unsafe { crate::raw_free(self.0.cast()) };
+        }
+    }
+
     /// A NUL-terminated UTF-16 copy of a UTF-8 string, freed when dropped.
     struct Wide(*mut u16);
 
@@ -1966,6 +1995,27 @@ mod imp {
         }
     }
 
+    /// Everything left of `h`. A function of its own for the size of its
+    /// buffer: a write must fit the stack of a worker's idle fiber.
+    ///
+    /// # Safety
+    /// `h` must be open.
+    #[inline(never)]
+    unsafe fn read_all(job: &mut Job, h: Handle) {
+        let mut buf = [0u8; 64 * 1024];
+        loop {
+            // SAFETY: guaranteed by the caller; `buf` is as long as said.
+            match unsafe { read_some(h, buf.as_mut_ptr(), buf.len(), -1) } {
+                None => {
+                    job.status = failed();
+                    break;
+                }
+                Some(0) => break,
+                Some(n) => job.push(&buf[..n]),
+            }
+        }
+    }
+
     fn on_path(job: &mut Job) {
         let Some(a) = Wide::new(job.a) else {
             job.status = INVALID_DATA * 10000;
@@ -1980,17 +2030,7 @@ mod imp {
                         job.status = failed_at(Some(&a));
                         return;
                     }
-                    let mut buf = [0u8; 64 * 1024];
-                    loop {
-                        match read_some(h, buf.as_mut_ptr(), buf.len(), -1) {
-                            None => {
-                                job.status = failed();
-                                break;
-                            }
-                            Some(0) => break,
-                            Some(n) => job.push(&buf[..n]),
-                        }
-                    }
+                    read_all(job, h);
                     CloseHandle(h);
                 }
                 WRITE | APPEND => {
@@ -2311,36 +2351,36 @@ mod imp {
                     push_wide(job, path);
                 }
                 CURRENT_DIR => {
-                    let mut buf = [0u16; 32768];
-                    let n = GetCurrentDirectoryW(buf.len() as u32, buf.as_mut_ptr()) as usize;
-                    if n == 0 || n >= buf.len() {
+                    let buf = Units::new();
+                    let n = GetCurrentDirectoryW(Units::ROOM as u32, buf.0) as usize;
+                    if n == 0 || n >= Units::ROOM {
                         job.status = failed();
                         return;
                     }
-                    push_wide(job, &buf[..n]);
+                    push_wide(job, buf.first(n));
                 }
                 EXE_PATH => {
-                    let mut buf = [0u16; 32768];
-                    let n = GetModuleFileNameW(core::ptr::null_mut(), buf.as_mut_ptr(), buf.len() as u32) as usize;
-                    if n == 0 || n >= buf.len() {
+                    let buf = Units::new();
+                    let n = GetModuleFileNameW(core::ptr::null_mut(), buf.0, Units::ROOM as u32) as usize;
+                    if n == 0 || n >= Units::ROOM {
                         job.status = failed();
                         return;
                     }
-                    push_wide(job, &buf[..n]);
+                    push_wide(job, buf.first(n));
                 }
                 ENV => {
+                    let buf = Units::new();
                     SetLastError(0);
-                    let mut buf = [0u16; 32768];
-                    let n = GetEnvironmentVariableW(a.0, buf.as_mut_ptr(), buf.len() as u32) as usize;
+                    let n = GetEnvironmentVariableW(a.0, buf.0, Units::ROOM as u32) as usize;
                     if n == 0 && GetLastError() != 0 {
                         job.status = NOT_FOUND * 10000;
                         return;
                     }
-                    if n >= buf.len() {
+                    if n >= Units::ROOM {
                         job.status = OTHER * 10000;
                         return;
                     }
-                    push_wide(job, &buf[..n]);
+                    push_wide(job, buf.first(n));
                 }
                 _ => job.status = UNSUPPORTED * 10000,
             }

@@ -1,6 +1,6 @@
 archive/ArchiveError	pub value ArchiveError ( pub detail : String ) : Error
 archive/ArchiveError.message	pub get message : String
-archive/TarEntry	pub value TarEntry ( pub path : String , pub kind : TarKind = TarKind . File , pub data : Bytes = Bytes . empty ( ) , pub mode : Int = 0o644 , pub linkTarget : String = " " , pub modified : Int = 0 , )
+archive/TarEntry	pub value TarEntry ( pub path : String , pub kind : TarKind = TarKind . File , pub data : Bytes = Bytes . empty ( ) , pub mode : Int = 0o644 , pub linkTarget : String = " " , pub modified : Int = 0 )
 archive/TarKind	pub enum TarKind
 archive/TarKind.Directory	Directory
 archive/TarKind.File	File
@@ -8,8 +8,8 @@ archive/TarKind.HardLink	HardLink
 archive/TarKind.Link	Link
 archive/TarKind.Other	Other
 archive/readTar	pub fun readTar ( bytes : Bytes ) : Result < List < TarEntry > , ArchiveError >
-archive/unpack	pub fun unpack ( entries : List < TarEntry > , dest : String , strip : Int = 0 , linksOutside : Bool = false , ) : Result < Int , ArchiveError >
-archive/unpackTar	pub fun unpackTar ( bytes : Bytes , dest : String , strip : Int = 0 , linksOutside : Bool = false , ) : Result < Int , ArchiveError >
+archive/unpack	pub fun unpack ( entries : List < TarEntry > , dest : String , strip : Int = 0 , linksOutside : Bool = false ) : Result < Int , ArchiveError >
+archive/unpackTar	pub fun unpackTar ( bytes : Bytes , dest : String , strip : Int = 0 , linksOutside : Bool = false ) : Result < Int , ArchiveError >
 archive/writeTar	pub fun writeTar ( entries : List < TarEntry > ) : Bytes
 avro/AvroError	pub value AvroError ( pub reason : String ) : Error
 avro/AvroError.message	pub get message : String
@@ -85,9 +85,9 @@ cache/Cache.put	pub fun put ( key : K , value : V , ttl : Duration ? = null )
 cache/Cache.resetStats	pub fun resetStats ( )
 cache/Cache.set	pub fun set ( key : K , value : V )
 cache/Cache.stats	pub fun stats ( ) : CacheStats
-cache/CacheStats	pub value CacheStats ( pub hits : Int , pub misses : Int , pub evictions : Int , pub expirations : Int , pub size : Int , )
+cache/CacheStats	pub value CacheStats ( pub hits : Int , pub misses : Int , pub evictions : Int , pub expirations : Int , pub size : Int )
 cache/CacheStats.hitRate	pub get hitRate : f64
-cache/CacheStore	pub value CacheStore ( pub get : shared ( Bytes ) -> Bytes ? , pub put : shared ( Bytes , Bytes , Duration ? ) -> Unit , pub remove : shared ( Bytes ) -> Bool , )
+cache/CacheStore	pub value CacheStore ( pub get : shared ( Bytes ) -> Bytes ? , pub put : shared ( Bytes , Bytes , Duration ? ) -> Unit , pub remove : shared ( Bytes ) -> Bool )
 cache/Cached	@ Switchable pub annotation Cached ( size : Int = 0 , ttl : Duration ? = null , store : String = " " ) on Function
 cache/dropStore	pub fun dropStore ( name : String )
 cache/invalidate	pub fun invalidate < F > ( f : F , @ FunctionName function : String = " " )
@@ -169,7 +169,7 @@ collections/BloomFilter.insertions	pub get insertions : Int
 collections/BloomFilter.mightContain	pub fun mightContain ( element : T ) : Bool
 collections/BloomFilter.show	pub fun show ( ) : String
 collections/BloomFilter.union	pub fun union ( other : BloomFilter < T > ) : BloomFilter < T >
-collections/Cache	pub shared class Cache < K : Hash , V > ( pub maxBytes : Int = 64 * 1024 * 1024 , sizeOf : ( shared ( K , V ) -> Int ) ? = null , budget : Budget ? = null , ) : Buildable < ( K , V ) >
+collections/Cache	pub shared class Cache < K : Hash , V > ( pub maxBytes : Int = 64 * 1024 * 1024 , sizeOf : ( shared ( K , V ) -> Int ) ? = null , budget : Budget ? = null ) : Buildable < ( K , V ) >
 collections/Cache.clear	pub fun clear ( )
 collections/Cache.containsKey	pub fun containsKey ( key : K ) : Bool
 collections/Cache.count	pub get count : Int
@@ -218,7 +218,7 @@ collections/Deque.show	pub fun show ( ) : String
 collections/Deque.toList	pub fun toList ( ) : List < T >
 collections/DequeCursor	pub value DequeCursor < T > ( front : List < T > , back : List < T > , f : Int , b : Int ) : Iterator < T >
 collections/DequeCursor.next	pub mut fun next ( ) : T ?
-collections/EnumMap	pub value EnumMap < E , V > ( slots : List < Int > = [ ] , ks : List < E > = [ ] , vs : List < V > = [ ] , ) : MutableKeyed < E , V > , Buildable < ( E , V ) >
+collections/EnumMap	pub value EnumMap < E , V > ( slots : List < Int > = [ ] , ks : List < E > = [ ] , vs : List < V > = [ ] ) : MutableKeyed < E , V > , Buildable < ( E , V ) >
 collections/EnumMap.clear	pub mut fun clear ( )
 collections/EnumMap.containsKey	pub fun containsKey ( key : E ) : Bool
 collections/EnumMap.count	pub get count : Int
@@ -293,7 +293,7 @@ collections/Link	pub value Link ( slot : Int , generation : Int )
 collections/Link.show	pub fun show ( ) : String
 collections/LinkedCursor	pub value LinkedCursor < T > ( items : List < T ? > , nexts : List < Int > , at : Int ) : Iterator < T >
 collections/LinkedCursor.next	pub mut fun next ( ) : T ?
-collections/LinkedList	pub value LinkedList < T > ( items : List < T ? > = [ ] , nexts : List < Int > = [ ] , prevs : List < Int > = [ ] , gens : List < Int > = [ ] , head : Int = - 1 , tail : Int = - 1 , free : Int = - 1 , size : Int = 0 , ) : DoubleEnded < T > , Buildable < T >
+collections/LinkedList	pub value LinkedList < T > ( items : List < T ? > = [ ] , nexts : List < Int > = [ ] , prevs : List < Int > = [ ] , gens : List < Int > = [ ] , head : Int = - 1 , tail : Int = - 1 , free : Int = - 1 , size : Int = 0 ) : DoubleEnded < T > , Buildable < T >
 collections/LinkedList.add	pub mut fun add ( element : T )
 collections/LinkedList.addFirst	pub mut fun addFirst ( element : T )
 collections/LinkedList.addLast	pub mut fun addLast ( element : T )
@@ -329,7 +329,7 @@ collections/LinkedList.toList	pub fun toList ( ) : List < T >
 collections/LinkedList.toReversedList	pub fun toReversedList ( ) : List < T >
 collections/ListCursor	pub value ListCursor < T > ( items : List < T > , at : Int ) : Iterator < T >
 collections/ListCursor.next	pub mut fun next ( ) : T ?
-collections/MultiMap	pub value MultiMap < K : Hash , V > ( index : Map < K , Int > = Map ( ) , lists : List < List < V > > = [ ] , free : List < Int > = [ ] , total : Int = 0 , ) : MutableCollection < ( K , V ) > , Buildable < ( K , V ) >
+collections/MultiMap	pub value MultiMap < K : Hash , V > ( index : Map < K , Int > = Map ( ) , lists : List < List < V > > = [ ] , free : List < Int > = [ ] , total : Int = 0 ) : MutableCollection < ( K , V ) > , Buildable < ( K , V ) >
 collections/MultiMap.asMap	pub fun asMap ( ) : Map < K , List < V > >
 collections/MultiMap.clear	pub mut fun clear ( )
 collections/MultiMap.containsKey	pub fun containsKey ( key : K ) : Bool
@@ -417,7 +417,7 @@ collections/PersistentSet.iterator	pub fun iterator ( ) : ListCursor < T >
 collections/PersistentSet.of	pub static fun of ( list : List < T > ) : PersistentSet < T >
 collections/PersistentSet.remove	pub mut fun remove ( element : T ) : Bool
 collections/PersistentSet.show	pub fun show ( ) : String
-collections/Pool	pub value Pool < T > ( items : List < T ? > = [ ] , gens : List < Int > = [ ] , nexts : List < Int > = [ ] , free : Int = - 1 , size : Int = 0 , ) : Buildable < T >
+collections/Pool	pub value Pool < T > ( items : List < T ? > = [ ] , gens : List < Int > = [ ] , nexts : List < Int > = [ ] , free : Int = - 1 , size : Int = 0 ) : Buildable < T >
 collections/Pool.capacity	pub get capacity : Int
 collections/Pool.clear	pub mut fun clear ( )
 collections/Pool.contains	pub fun contains ( at : Handle < T > ) : Bool
@@ -487,7 +487,7 @@ collections/RangeSet.ranges	pub get ranges : List < ( K , K ) >
 collections/RangeSet.remove	pub mut fun remove ( start : K , end : K )
 collections/RangeSet.show	pub fun show ( ) : String
 collections/RangeSet.span	pub get span : ( K , K ) ?
-collections/RecencyMap	pub value RecencyMap < K : Hash , V > ( capacity : Int = 0 , onEvict : ( shared ( K , V ) -> Unit ) ? = null , index : Map < K , Int > = Map ( ) , ks : List < K > = [ ] , vs : List < V > = [ ] , prev : List < Int > = [ ] , next : List < Int > = [ ] , oldest : Int = - 1 , newest : Int = - 1 , ) : MutableCollection < ( K , V ) > , Buildable < ( K , V ) >
+collections/RecencyMap	pub value RecencyMap < K : Hash , V > ( capacity : Int = 0 , onEvict : ( shared ( K , V ) -> Unit ) ? = null , index : Map < K , Int > = Map ( ) , ks : List < K > = [ ] , vs : List < V > = [ ] , prev : List < Int > = [ ] , next : List < Int > = [ ] , oldest : Int = - 1 , newest : Int = - 1 ) : MutableCollection < ( K , V ) > , Buildable < ( K , V ) >
 collections/RecencyMap.clear	pub mut fun clear ( )
 collections/RecencyMap.containsKey	pub fun containsKey ( key : K ) : Bool
 collections/RecencyMap.count	pub get count : Int
@@ -508,7 +508,7 @@ collections/RecencyMap.set	pub mut fun set ( key : K , value : V )
 collections/RecencyMap.show	pub fun show ( ) : String
 collections/RecencyMap.values	pub get values : List < V >
 collections/RecencyMap.youngest	pub get youngest : ( K , V ) ?
-collections/SmallList	pub value SmallList < T , N : Int > ( inline : Array < T ? , N > = Array . filled ( null ) , size : Int = 0 , spill : List < T > = [ ] , ) : Growable < T > , Buildable < T >
+collections/SmallList	pub value SmallList < T , N : Int > ( inline : Array < T ? , N > = Array . filled ( null ) , size : Int = 0 , spill : List < T > = [ ] ) : Growable < T > , Buildable < T >
 collections/SmallList.add	pub mut fun add ( value : T )
 collections/SmallList.addAll	pub mut fun addAll ( values : List < T > )
 collections/SmallList.capacity	pub get capacity : Int
@@ -529,7 +529,7 @@ collections/SmallList.removeLast	pub mut fun removeLast ( ) : T ?
 collections/SmallList.set	pub mut fun set ( index : Int , value : T )
 collections/SmallList.show	pub fun show ( ) : String
 collections/SmallList.toList	pub fun toList ( ) : List < T >
-collections/SortedMap	pub value SortedMap < K , V > ( order : ( ( K , K ) -> Int ) ? = null , tree : SortedTree < K , V > = SortedTree ( ) , low : KeyBound < K > ? = null , high : KeyBound < K > ? = null , reversed : Bool = false , ) : MutableSortedKeyed < K , V > , Buildable < ( K , V ) >
+collections/SortedMap	pub value SortedMap < K , V > ( order : ( ( K , K ) -> Int ) ? = null , tree : SortedTree < K , V > = SortedTree ( ) , low : KeyBound < K > ? = null , high : KeyBound < K > ? = null , reversed : Bool = false ) : MutableSortedKeyed < K , V > , Buildable < ( K , V ) >
 collections/SortedMap.by	pub static fun by < P > ( key : ( K ) -> P ) : SortedMap < K , V >
 collections/SortedMap.ceiling	pub fun ceiling ( key : K ) : ( K , V ) ?
 collections/SortedMap.ceilingKey	pub fun ceilingKey ( key : K ) : K ?
@@ -644,7 +644,7 @@ collections/SortedSet.show	pub fun show ( ) : String
 collections/SortedSet.tailSet	pub fun tailSet ( start : T ) : SortedSet < T >
 collections/SortedSet.toList	pub fun toList ( ) : List < T >
 collections/SortedSet.withOrder	pub static fun withOrder ( order : ( T , T ) -> Int ) : SortedSet < T >
-collections/SortedTree	pub value SortedTree < K , V > ( ks : List < K > = [ ] , vs : List < V > = [ ] , lt : List < Int > = [ ] , rt : List < Int > = [ ] , ht : List < Int > = [ ] , sz : List < Int > = [ ] , root : Int = - 1 , )
+collections/SortedTree	pub value SortedTree < K , V > ( ks : List < K > = [ ] , vs : List < V > = [ ] , lt : List < Int > = [ ] , rt : List < Int > = [ ] , ht : List < Int > = [ ] , sz : List < Int > = [ ] , root : Int = - 1 )
 collections/SortedTree.above	pub fun above ( order : ( K , K ) -> Int , key : K , inclusive : Bool ) : Int
 collections/SortedTree.below	pub fun below ( order : ( K , K ) -> Int , key : K , inclusive : Bool ) : Int
 collections/SortedTree.ceiling	pub fun ceiling ( order : ( K , K ) -> Int , key : K ) : ( K , V ) ?
@@ -687,7 +687,7 @@ collections/SortedTree.show	pub fun show ( ) : String
 collections/SortedTree.tailMap	pub fun tailMap ( order : ( K , K ) -> Int , start : K ) : SortedTree < K , V >
 collections/SortedTree.valueAt	pub fun valueAt ( n : Int ) : V
 collections/SortedTree.values	pub get values : List < V >
-collections/Table	pub value Table < R : Hash , C : Hash , V > ( rowIndex : Map < R , Int > = Map ( ) , rowMaps : List < Map < C , V > > = [ ] , rowFree : List < Int > = [ ] , columnIndex : Map < C , Int > = Map ( ) , columnMaps : List < Map < R , V > > = [ ] , columnFree : List < Int > = [ ] , cells : Int = 0 , ) : MutableCollection < ( R , C , V ) > , Buildable < ( R , C , V ) >
+collections/Table	pub value Table < R : Hash , C : Hash , V > ( rowIndex : Map < R , Int > = Map ( ) , rowMaps : List < Map < C , V > > = [ ] , rowFree : List < Int > = [ ] , columnIndex : Map < C , Int > = Map ( ) , columnMaps : List < Map < R , V > > = [ ] , columnFree : List < Int > = [ ] , cells : Int = 0 ) : MutableCollection < ( R , C , V ) > , Buildable < ( R , C , V ) >
 collections/Table.cellList	pub get cellList : List < ( R , C , V ) >
 collections/Table.clear	pub mut fun clear ( )
 collections/Table.column	pub fun column ( column : C ) : Map < R , V >
@@ -710,7 +710,7 @@ collections/Table.set	pub mut fun set ( row : R , column : C , value : V )
 collections/Table.setColumn	pub mut fun setColumn ( column : C , values : Map < R , V > )
 collections/Table.setRow	pub mut fun setRow ( row : R , values : Map < C , V > )
 collections/Table.show	pub fun show ( ) : String
-collections/Trie	pub value Trie < V > ( label : List < String > = [ " " ] , kids : List < List < Int > > = [ [ ] ] , parent : List < Int > = [ - 1 ] , valueAt : List < Int > = [ - 1 ] , vals : List < V > = [ ] , owner : List < Int > = [ ] , free : List < Int > = [ ] , under : List < Int > = [ 0 ] , prefix : String = " " , ) : MutableKeyed < String , V > , Buildable < ( String , V ) >
+collections/Trie	pub value Trie < V > ( label : List < String > = [ " " ] , kids : List < List < Int > > = [ [ ] ] , parent : List < Int > = [ - 1 ] , valueAt : List < Int > = [ - 1 ] , vals : List < V > = [ ] , owner : List < Int > = [ ] , free : List < Int > = [ ] , under : List < Int > = [ 0 ] , prefix : String = " " ) : MutableKeyed < String , V > , Buildable < ( String , V ) >
 collections/Trie.clear	pub mut fun clear ( )
 collections/Trie.containsKey	pub fun containsKey ( key : String ) : Bool
 collections/Trie.count	pub get count : Int
@@ -818,10 +818,11 @@ compress/deflate	pub fun deflate ( data : Bytes ) : Bytes
 compress/gunzip	pub fun gunzip ( file : Bytes , limit : Int ? = null ) : Result < Bytes , CompressError >
 compress/gzip	pub fun gzip ( data : Bytes ) : Bytes
 compress/inflate	pub fun inflate ( stream : Bytes , limit : Int ? = null ) : Result < Bytes , CompressError >
+compress/unxz	pub fun unxz ( data : Bytes , limit : Int ? = null ) : Result < Bytes , CompressError >
 compress/unzlib	pub fun unzlib ( stream : Bytes , limit : Int ? = null ) : Result < Bytes , CompressError >
 compress/unzstd	pub fun unzstd ( data : Bytes , limit : Int ? = null ) : Result < Bytes , CompressError >
 compress/xxh64	pub fun xxh64 ( data : Bytes , seed : u64 = 0 ) : u64
-compress/zip/ZipEntry	pub value ZipEntry ( pub name : String , pub size : Int , pub compressedSize : Int , pub method : Int , pub crc32 : Int , pub modified : Int , pub mode : Int , pub isDirectory : Bool , pub isLink : Bool , pub encrypted : Bool , internal offset : Int , )
+compress/zip/ZipEntry	pub value ZipEntry ( pub name : String , pub size : Int , pub compressedSize : Int , pub method : Int , pub crc32 : Int , pub modified : Int , pub mode : Int , pub isDirectory : Bool , pub isLink : Bool , pub encrypted : Bool , internal offset : Int )
 compress/zip/ZipReader	pub class ZipReader ( internal bytes : Bytes , internal file : fs . File ? , internal length : Int , pub entries : List < ZipEntry > )
 compress/zip/ZipReader.find	pub fun find ( name : String ) : ZipEntry ?
 compress/zip/ZipReader.of	pub static fun of ( bytes : Bytes ) : Result < ZipReader , CompressError >
@@ -836,7 +837,7 @@ compress/zstd	pub fun zstd ( data : Bytes , checksum : Bool = true ) : Bytes
 config/ConfigError	pub value ConfigError ( pub problems : List < String > ) : Error
 config/ConfigError.message	pub get message : String
 config/ConfigError.show	pub fun show ( ) : String
-config/Live	pub value Live < T > ( @ Hidden internal state : LiveState < T > , @ Hidden internal reader : shared ( T ) -> Result < ( T , Bool , List < String > ) , ConfigError > , @ Hidden internal stamper : shared ( ) -> String , )
+config/Live	pub value Live < T > ( @ Hidden internal state : LiveState < T > , @ Hidden internal reader : shared ( T ) -> Result < ( T , Bool , List < String > ) , ConfigError > , @ Hidden internal stamper : shared ( ) -> String )
 config/Live.current	pub get current : T
 config/Live.follow	pub fun follow ( scope : TaskScope , every : Duration = Duration ( 2000000000 ) )
 config/Live.needsRestart	pub get needsRestart : List < String >
@@ -844,7 +845,7 @@ config/Live.onChange	pub fun onChange ( handler : shared ( T , T ) -> Unit )
 config/Live.reload	pub fun reload ( ) : Result < Bool , ConfigError >
 config/Live.reloadIfChanged	pub fun reloadIfChanged ( ) : Result < Bool , ConfigError >
 config/LiveState	pub shared class LiveState < T > ( var value : T , var stamp : String )
-config/Sources	pub value Sources ( pub dir : String = " config " , pub name : String = " app " , pub profile : String = " " , pub prefix : String = " APP " , pub env : Map < String , String > ? = null , pub args : List < String > ? = null , pub dotEnv : String = " .env " , pub files : List < String > = [ ] , pub secrets : String = " " , pub overrides : Map < String , String > = [ : ] , )
+config/Sources	pub value Sources ( pub dir : String = " config " , pub name : String = " app " , pub profile : String = " " , pub prefix : String = " APP " , pub env : Map < String , String > ? = null , pub args : List < String > ? = null , pub dotEnv : String = " .env " , pub files : List < String > = [ ] , pub secrets : String = " " , pub overrides : Map < String , String > = [ : ] )
 config/enabled	pub fun enabled ( key : String , sources : Sources = Sources ( ) ) : Result < Bool , ConfigError >
 config/explain	pub fun explain < T > ( sources : Sources = Sources ( ) ) : Result < String , ConfigError >
 config/load	pub fun load < T > ( sources : Sources = Sources ( ) ) : Result < T , ConfigError >
@@ -997,6 +998,25 @@ core/Chars.take	pub fun take ( n : Int ) : List < Char >
 core/Chars.toList	pub fun toList ( ) : List < Char >
 core/Closeable	pub trait Closeable
 core/Closeable.close	fun close ( )
+core/CodeKind	pub enum CodeKind
+core/CodeKind.Assign	Assign
+core/CodeKind.Async	Async
+core/CodeKind.Await	Await
+core/CodeKind.Call	Call
+core/CodeKind.Field	Field
+core/CodeKind.If	If
+core/CodeKind.Index	Index
+core/CodeKind.Jump	Jump
+core/CodeKind.Lambda	Lambda
+core/CodeKind.Let	Let
+core/CodeKind.Literal	Literal
+core/CodeKind.Loop	Loop
+core/CodeKind.Match	Match
+core/CodeKind.Name	Name
+core/CodeKind.Operator	Operator
+core/CodeKind.Return	Return
+core/CodeKind.Try	Try
+core/CodeKind.Unsafe	Unsafe
 core/Cold	pub annotation Cold on Function
 core/Collection	pub trait Collection < T > : Iterable < T >
 core/Collection.count	get count : Int
@@ -1264,7 +1284,7 @@ core/Load	pub annotation Load ( first : String , second : String = " " , third :
 core/Loaded	pub annotation Loaded ( first : String , second : String = " " , third : String = " " , fourth : String = " " ) on Parameter
 core/ManyToMany	pub annotation ManyToMany ( through : String , by : String = " " , to : String = " " ) on Field
 core/Map	pub annotation Map ( first : String , second : String = " " , third : String = " " , fourth : String = " " , fifth : String = " " , sixth : String = " " , seventh : String = " " , eighth : String = " " ) on Function
-core/Map	pub value Map < K : Hash , V > ( pairs : List < ( K , V ) > = [ ] , gone : List < Int > = [ ] , slots : List < Int > = [ ] , live : Int = 0 , ) : MutableKeyed < K , V > , Buildable < ( K , V ) >
+core/Map	pub value Map < K : Hash , V > ( pairs : List < ( K , V ) > = [ ] , gone : List < Int > = [ ] , slots : List < Int > = [ ] , live : Int = 0 ) : MutableKeyed < K , V > , Buildable < ( K , V ) >
 core/Map.clear	pub mut fun clear ( )
 core/Map.containsKey	@ Inline pub fun containsKey ( key : K ) : Bool
 core/Map.copy	pub fun copy ( ) : Map < K , V >
@@ -1446,7 +1466,7 @@ core/ReplicatedTable	pub value ReplicatedTable ( pub subscription : String , pub
 core/ReportAs	pub annotation ReportAs ( message : String ) on Type , Field , TypeArgument
 core/Repository	pub annotation Repository on Type
 core/RequestHeader	pub annotation RequestHeader ( name : String ) on Parameter
-core/Requires	pub annotation Requires ( key : any ContextBound , second : ( any ContextBound ) ? = null , third : ( any ContextBound ) ? = null , ) on Function
+core/Requires	pub annotation Requires ( key : any ContextBound , second : ( any ContextBound ) ? = null , third : ( any ContextBound ) ? = null ) on Function
 core/Scope	pub enum Scope
 core/Scope.Each	Each
 core/Scope.Fiber	Fiber
@@ -1707,7 +1727,7 @@ core/WhenMissing	pub annotation WhenMissing ( help : String ) on Fact
 core/Wired	pub class Wired < T > ( pub value : T , closers : List < ( ) -> Unit > ) : Closeable
 core/Wired.close	pub fun close ( )
 core/WrapTarget	pub value WrapTarget ( pub name : String , pub qualifiedName : String , pub params : List < String > )
-core/WrappedCall	pub class WrappedCall < A , R > ( pub args : A , names : List < String > = [ ] , shown : ( ( ) -> List < String ? > ) ? = null , pub site : Int = 0 , body : ( A ) -> R , )
+core/WrappedCall	pub class WrappedCall < A , R > ( pub args : A , names : List < String > = [ ] , shown : ( ( ) -> List < String ? > ) ? = null , pub site : Int = 0 , body : ( A ) -> R )
 core/WrappedCall.argument	pub fun argument ( name : String ) : String ?
 core/WrappedCall.proceed	pub fun proceed ( ) : R
 core/WrappedCall.proceedWith	pub fun proceedWith ( args : A ) : R
@@ -1938,7 +1958,7 @@ core/sqrt	pub fun f64 . sqrt ( ) : f64
 core/sum	pub fun List < Int > . sum ( ) : Int
 core/sum	pub fun List < f64 > . sum ( ) : f64
 core/test	pub lazy let test : TestKit
-core/testContext	pub fun testContext < R > ( first : ContextBinding , second : ContextBinding ? = null , third : ContextBinding ? = null , fourth : ContextBinding ? = null , fifth : ContextBinding ? = null , sixth : ContextBinding ? = null , body : ( ) -> R , ) : R
+core/testContext	pub fun testContext < R > ( first : ContextBinding , second : ContextBinding ? = null , third : ContextBinding ? = null , fourth : ContextBinding ? = null , fifth : ContextBinding ? = null , sixth : ContextBinding ? = null , body : ( ) -> R ) : R
 core/timeout	pub fun timeout < T > ( limit : Duration , body : ( ) -> T ) : T ?
 core/toSet	pub fun List < T > . toSet < T : Hash > ( ) : Set < T >
 core/toString	pub fun Int . toString ( radix : Int = 10 ) : String
@@ -1981,7 +2001,7 @@ core/u8.wrappingAdd	pub fun wrappingAdd ( other : u8 ) : u8
 core/u8.wrappingMul	pub fun wrappingMul ( other : u8 ) : u8
 core/u8.wrappingSub	pub fun wrappingSub ( other : u8 ) : u8
 core/windowed	pub fun List < T > . windowed < T > ( size : Int , step : Int = 1 , partial : Bool = false ) : List < List < T > >
-core/with	pub fun with < R > ( first : ContextBinding , second : ContextBinding ? = null , third : ContextBinding ? = null , fourth : ContextBinding ? = null , fifth : ContextBinding ? = null , sixth : ContextBinding ? = null , body : ( ) -> R , ) : R
+core/with	pub fun with < R > ( first : ContextBinding , second : ContextBinding ? = null , third : ContextBinding ? = null , fourth : ContextBinding ? = null , fifth : ContextBinding ? = null , sixth : ContextBinding ? = null , body : ( ) -> R ) : R
 crypto/Aead	pub enum Aead
 crypto/Aead.Aes128Gcm	Aes128Gcm
 crypto/Aead.Aes256Gcm	Aes256Gcm
@@ -2441,7 +2461,7 @@ events/topic	pub fun topic < T > ( ) : Topic < T >
 fs/DIRECT_ALIGNMENT	pub const DIRECT_ALIGNMENT : Int = 4096
 fs/DataSync	pub value DataSync ( internal fd : Int , pub path : String )
 fs/DataSync.run	pub fun run ( ) : Result < Unit , IoError >
-fs/DiskFaults	pub value DiskFaults ( pub readError : f64 = 0.0 , pub writeError : f64 = 0.0 , pub capacity : Int = 0 , pub tornWrites : Bool = false , pub latency : Duration = Duration ( 0 ) , pub seed : Int = 1 , )
+fs/DiskFaults	pub value DiskFaults ( pub readError : f64 = 0.0 , pub writeError : f64 = 0.0 , pub capacity : Int = 0 , pub tornWrites : Bool = false , pub latency : Duration = Duration ( 0 ) , pub seed : Int = 1 )
 fs/EntryKind	pub enum EntryKind
 fs/EntryKind.Directory	Directory
 fs/EntryKind.File	File
@@ -2518,7 +2538,7 @@ fs/Subject<String>.exists	pub fun exists ( ) : Subject < String >
 fs/Subject<String>.hasContent	pub fun hasContent ( text : String ) : Subject < String >
 fs/Subject<String>.isDirectory	pub fun isDirectory ( ) : Subject < String >
 fs/Subject<String>.isFile	pub fun isFile ( ) : Subject < String >
-fs/Walk	pub class Walk ( root : String , maxDepth : Int ? , followLinks : Bool , sameDevice : Bool , skip : ( ( WalkEntry ) -> Bool ) ? , )
+fs/Walk	pub class Walk ( root : String , maxDepth : Int ? , followLinks : Bool , sameDevice : Bool , skip : ( ( WalkEntry ) -> Bool ) ? )
 fs/Walk.iterator	pub fun iterator ( ) : Walk
 fs/Walk.next	pub fun next ( ) : WalkEntry ?
 fs/WalkEntry	pub enum WalkEntry
@@ -2551,7 +2571,7 @@ fs/stdin	pub fun stdin ( ) : File
 fs/stdout	pub fun stdout ( ) : File
 fs/symlink	pub fun symlink ( target : String , path : String ) : Result < Unit , IoError >
 fs/syncDir	pub fun syncDir ( path : String ) : Result < Unit , IoError >
-fs/walk	pub fun walk ( root : String , maxDepth : Int ? = null , followLinks : Bool = false , sameDevice : Bool = false , skip : ( ( WalkEntry ) -> Bool ) ? = null , ) : Walk
+fs/walk	pub fun walk ( root : String , maxDepth : Int ? = null , followLinks : Bool = false , sameDevice : Bool = false , skip : ( ( WalkEntry ) -> Bool ) ? = null ) : Walk
 fs/writeBytes	pub fun writeBytes ( path : String , bytes : Bytes ) : Result < Unit , IoError >
 fs/writeText	pub fun writeText ( path : String , text : String ) : Result < Unit , IoError >
 fs/writeTo	pub fun Seq < Bytes , IoError > . writeTo ( out : File ) : Result < Unit , IoError >
@@ -2695,7 +2715,7 @@ grpc/singleOf	pub fun singleOf ( result : Result < Bytes , any Error > ) : Seq <
 grpc/streamOn	pub fun streamOn ( client : http . Client , target : String , path : String , requests : Seq < Bytes , any Error > , metadata : Headers = Headers ( ) , deadline : Duration ? = null ) : Seq < Bytes , any Error >
 grpc/unframe	pub fun unframe ( body : Bytes ) : Result < List < Bytes > , GrpcStatus >
 grpc/withFirst	pub fun withFirst < T > ( requests : Seq < Bytes , any Error > , decode : ( Bytes ) -> Result < T , ProtoError > , serve : ( T ) -> Seq < Bytes , any Error > ) : Seq < Bytes , any Error >
-http/Call	pub class Call ( pool : Pool , method : String , url : String , headers : Headers , length : Int , body : Channel < Bytes > , replies : Channel < Reply > , ticket : Ticket , faked : Bool , ) : Closeable
+http/Call	pub class Call ( pool : Pool , method : String , url : String , headers : Headers , length : Int , body : Channel < Bytes > , replies : Channel < Reply > , ticket : Ticket , faked : Bool ) : Closeable
 http/Call.close	pub fun close ( )
 http/Call.finish	pub fun finish ( )
 http/Call.receive	pub fun receive ( within : Duration ? = null ) : Result < Bytes ? , HttpError >
@@ -2726,7 +2746,7 @@ http/EventSource.close	pub fun close ( )
 http/EventSource.lastId	pub var lastId : String ?
 http/EventSource.next	@ Live pub fun next ( ) : Result < ServerEvent ? , HttpError >
 http/EventSource.open	pub static fun open ( url : String , headers : Headers = Headers ( ) , tls : TlsConfig = TlsConfig ( ) , proxy : Proxy = Proxy . fromEnvironment ( ) ) : Result < EventSource , HttpError >
-http/Exchange	pub class Exchange ( pub request : Request , internal inbox : Channel < Bytes > , internal out : Channel < H2Done > , internal stream : Int , internal state : ExchangeState = ExchangeState ( ) , internal extra : Headers = Headers ( ) , internal direct : Direct ? = null , pub let maxBody : Int = 16777216 , )
+http/Exchange	pub class Exchange ( pub request : Request , internal inbox : Channel < Bytes > , internal out : Channel < H2Done > , internal stream : Int , internal state : ExchangeState = ExchangeState ( ) , internal extra : Headers = Headers ( ) , internal direct : Direct ? = null , pub let maxBody : Int = 16777216 )
 http/Exchange.abort	@ Consumes pub fun abort ( )
 http/Exchange.finish	@ Consumes pub fun finish ( trailers : Headers = Headers ( ) )
 http/Exchange.isCancelled	pub get isCancelled : Bool
@@ -2765,11 +2785,11 @@ http/Listening	pub shared class Listening ( internal listener : TcpListener , in
 http/Listening.close	pub fun close ( )
 http/Listening.port	pub get port : Int
 http/Listening.serve	pub fun serve < A > ( app : A , connections : Int ? = null ) : Result < Unit , HttpError >
-http/Pool	pub shared class Pool ( pub let tls : TlsConfig = TlsConfig ( ) , pub let maxIdle : Int = 64 , pub let idleFor : Duration = 30s , pub let proxy : Proxy = Proxy . fromEnvironment ( ) , ) : Closeable
+http/Pool	pub shared class Pool ( pub let tls : TlsConfig = TlsConfig ( ) , pub let maxIdle : Int = 64 , pub let idleFor : Duration = 30s , pub let proxy : Proxy = Proxy . fromEnvironment ( ) ) : Closeable
 http/Pool.close	pub fun close ( )
 http/Pool.open	pub fun open ( method : String , url : String , headers : Headers = Headers ( ) , length : Int = 0 , within : Duration ? = null ) : Result < Call , HttpError >
 http/Pool.opened	pub get opened : Int
-http/Pool.send	pub fun send ( method : String , url : String , body : Bytes = Bytes . empty ( ) , headers : Headers = Headers ( ) , maxBody : Int = 268435456 , timeout : Duration ? = null , ) : Result < Response , HttpError >
+http/Pool.send	pub fun send ( method : String , url : String , body : Bytes = Bytes . empty ( ) , headers : Headers = Headers ( ) , maxBody : Int = 268435456 , timeout : Duration ? = null ) : Result < Response , HttpError >
 http/Proxy	pub value Proxy ( pub http : String ? = null , pub https : String ? = null , pub noProxy : String = " " )
 http/Proxy.forUrl	pub fun forUrl ( url : String ) : String ?
 http/Proxy.fromEnvironment	pub static fun fromEnvironment ( ) : Proxy
@@ -2812,12 +2832,12 @@ http/Router.stream	pub fun stream ( method : String , pattern : String , handler
 http/Router.use	pub fun use ( m : shared ( Request , shared ( Request ) -> Response ) -> Response ) : Router
 http/Router.websocket	pub fun websocket ( pattern : String , handler : shared ( WebSocket ) -> Unit , protocols : List < String > = [ ] ) : Router
 http/Router.withProtection	pub fun withProtection ( ) : Router
-http/Server	pub value Server ( pub host : String = " 0.0.0.0 " , pub port : Int = 8080 , pub workers : Int = 64 , pub maxBody : Int = 16777216 , pub tls : TlsServerConfig ? = null , pub metrics : Bool = false , pub requestTimeout : Duration ? = 60s , )
+http/Server	pub value Server ( pub host : String = " 0.0.0.0 " , pub port : Int = 8080 , pub workers : Int = 64 , pub maxBody : Int = 16777216 , pub tls : TlsServerConfig ? = null , pub metrics : Bool = false , pub requestTimeout : Duration ? = 60s )
 http/Server.bind	pub fun bind ( ) : Result < Listening , HttpError >
 http/Server.serve	pub fun serve < A > ( app : A ) : Result < Unit , HttpError >
 http/Server.serveUntilShutdown	pub fun serveUntilShutdown < A > ( app : A ) : Result < Shutdown , HttpError >
 http/ServerEvent	pub value ServerEvent ( pub event : String , pub data : String , pub id : String ? = null )
-http/Tunnel	pub class Tunnel ( pub let answer : Response ? , exchange : Exchange , wire : Wire , toService : Outlet ? , toClient : Outlet , scope : TaskScope , ) : Closeable
+http/Tunnel	pub class Tunnel ( pub let answer : Response ? , exchange : Exchange , wire : Wire , toService : Outlet ? , toClient : Outlet , scope : TaskScope ) : Closeable
 http/Tunnel.close	pub fun close ( )
 http/Tunnel.run	pub fun run ( )
 http/Url	@ EncodedAs ( String ) pub value Url ( pub scheme : String , pub host : String , pub port : Int , pub path : String = " / " , pub query : String = " " )
@@ -2840,7 +2860,7 @@ http/WsMessage.Binary	Binary ( Bytes )
 http/WsMessage.Text	Text ( String )
 http/asksForSocket	pub fun asksForSocket ( request : Request ) : Bool
 http/base64Encode	pub fun base64Encode ( data : Bytes ) : String
-http/compat/Client	pub class Client ( pub baseUrl : String = " " , pub var headers : Map < String , String > = [ : ] , pub params : Map < String , String > = [ : ] , pub auth : ( String , String ) ? = null , pub timeout : f64 ? = null , pub followRedirects : Bool = false , ) : Closeable
+http/compat/Client	pub class Client ( pub baseUrl : String = " " , pub var headers : Map < String , String > = [ : ] , pub params : Map < String , String > = [ : ] , pub auth : ( String , String ) ? = null , pub timeout : f64 ? = null , pub followRedirects : Bool = false ) : Closeable
 http/compat/Client.close	pub fun close ( )
 http/compat/Client.delete	pub fun delete ( url : String , params : Map < String , String > = [ : ] , headers : Map < String , String > = [ : ] , auth : ( String , String ) ? = null , timeout : f64 ? = null , followRedirects : Bool ? = null ) : Result < Response , HTTPError >
 http/compat/Client.get	pub fun get ( url : String , params : Map < String , String > = [ : ] , headers : Map < String , String > = [ : ] , auth : ( String , String ) ? = null , timeout : f64 ? = null , followRedirects : Bool ? = null ) : Result < Response , HTTPError >
@@ -2849,13 +2869,13 @@ http/compat/Client.options	pub fun options ( url : String , params : Map < Strin
 http/compat/Client.patch	pub fun patch ( url : String , data : Map < String , String > = [ : ] , content : Bytes ? = null , json : JsonValue ? = null , params : Map < String , String > = [ : ] , headers : Map < String , String > = [ : ] , auth : ( String , String ) ? = null , timeout : f64 ? = null , followRedirects : Bool ? = null ) : Result < Response , HTTPError >
 http/compat/Client.post	pub fun post ( url : String , data : Map < String , String > = [ : ] , content : Bytes ? = null , json : JsonValue ? = null , params : Map < String , String > = [ : ] , headers : Map < String , String > = [ : ] , auth : ( String , String ) ? = null , timeout : f64 ? = null , followRedirects : Bool ? = null ) : Result < Response , HTTPError >
 http/compat/Client.put	pub fun put ( url : String , data : Map < String , String > = [ : ] , content : Bytes ? = null , json : JsonValue ? = null , params : Map < String , String > = [ : ] , headers : Map < String , String > = [ : ] , auth : ( String , String ) ? = null , timeout : f64 ? = null , followRedirects : Bool ? = null ) : Result < Response , HTTPError >
-http/compat/Client.request	pub fun request ( method : String , url : String , params : Map < String , String > = [ : ] , data : Map < String , String > = [ : ] , content : Bytes ? = null , json : JsonValue ? = null , headers : Map < String , String > = [ : ] , auth : ( String , String ) ? = null , timeout : f64 ? = null , followRedirects : Bool ? = null , ) : Result < Response , HTTPError >
+http/compat/Client.request	pub fun request ( method : String , url : String , params : Map < String , String > = [ : ] , data : Map < String , String > = [ : ] , content : Bytes ? = null , json : JsonValue ? = null , headers : Map < String , String > = [ : ] , auth : ( String , String ) ? = null , timeout : f64 ? = null , followRedirects : Bool ? = null ) : Result < Response , HTTPError >
 http/compat/HTTPError	pub value HTTPError ( pub detail : String , pub timedOut : Bool = false ) : Error
 http/compat/HTTPError.message	pub get message : String
 http/compat/RequestException	pub value RequestException ( pub detail : String , pub timedOut : Bool = false ) : Error
 http/compat/RequestException.message	pub get message : String
-http/compat/Response	pub value Response ( pub statusCode : Int , pub headers : Headers , pub content : Bytes , pub url : String , pub history : List < String > = [ ] , )
-http/compat/Response	pub value Response ( pub statusCode : Int , pub reasonPhrase : String , pub headers : Headers , pub content : Bytes , pub text : String , pub url : String , )
+http/compat/Response	pub value Response ( pub statusCode : Int , pub headers : Headers , pub content : Bytes , pub url : String , pub history : List < String > = [ ] )
+http/compat/Response	pub value Response ( pub statusCode : Int , pub reasonPhrase : String , pub headers : Headers , pub content : Bytes , pub text : String , pub url : String )
 http/compat/Response.isClientError	pub get isClientError : Bool
 http/compat/Response.isError	pub get isError : Bool
 http/compat/Response.isInformational	pub get isInformational : Bool
@@ -2879,7 +2899,7 @@ http/compat/Session.headers	pub var headers : Map < String , String >
 http/compat/Session.patch	pub fun patch ( url : String , data : Map < String , String > = [ : ] , body : Bytes ? = null , json : JsonValue ? = null , params : Map < String , String > = [ : ] , headers : Map < String , String > = [ : ] , auth : ( String , String ) ? = null , timeout : f64 ? = null ) : Result < Response , RequestException >
 http/compat/Session.post	pub fun post ( url : String , data : Map < String , String > = [ : ] , body : Bytes ? = null , json : JsonValue ? = null , params : Map < String , String > = [ : ] , headers : Map < String , String > = [ : ] , auth : ( String , String ) ? = null , timeout : f64 ? = null ) : Result < Response , RequestException >
 http/compat/Session.put	pub fun put ( url : String , data : Map < String , String > = [ : ] , body : Bytes ? = null , json : JsonValue ? = null , params : Map < String , String > = [ : ] , headers : Map < String , String > = [ : ] , auth : ( String , String ) ? = null , timeout : f64 ? = null ) : Result < Response , RequestException >
-http/compat/Session.request	pub fun request ( method : String , url : String , params : Map < String , String > = [ : ] , data : Map < String , String > = [ : ] , body : Bytes ? = null , json : JsonValue ? = null , headers : Map < String , String > = [ : ] , auth : ( String , String ) ? = null , timeout : f64 ? = null , allowRedirects : Bool = true , ) : Result < Response , RequestException >
+http/compat/Session.request	pub fun request ( method : String , url : String , params : Map < String , String > = [ : ] , data : Map < String , String > = [ : ] , body : Bytes ? = null , json : JsonValue ? = null , headers : Map < String , String > = [ : ] , auth : ( String , String ) ? = null , timeout : f64 ? = null , allowRedirects : Bool = true ) : Result < Response , RequestException >
 http/compat/delete	pub fun delete ( url : String , params : Map < String , String > = [ : ] , headers : Map < String , String > = [ : ] , auth : ( String , String ) ? = null , timeout : f64 ? = null ) : Result < Response , RequestException >
 http/compat/delete	pub fun delete ( url : String , params : Map < String , String > = [ : ] , headers : Map < String , String > = [ : ] , auth : ( String , String ) ? = null , timeout : f64 ? = null , followRedirects : Bool = false ) : Result < Response , HTTPError >
 http/compat/get	pub fun get ( url : String , params : Map < String , String > = [ : ] , headers : Map < String , String > = [ : ] , auth : ( String , String ) ? = null , timeout : f64 ? = null , allowRedirects : Bool = true ) : Result < Response , RequestException >
@@ -3023,7 +3043,7 @@ log/Logger.log	pub fun log ( level : Level , message : lazy String , extra : Lis
 log/Logger.trace	pub fun trace ( message : lazy String , extra : List < Field > = [ ] )
 log/Logger.warn	pub fun warn ( message : lazy String , extra : List < Field > = [ ] )
 log/Logger.with	pub fun with ( more : List < Field > ) : Logger
-log/Record	pub value Record ( pub level : Level , pub logger : String , pub message : String , pub fields : List < Field > , pub time : Int , )
+log/Record	pub value Record ( pub level : Level , pub logger : String , pub message : String , pub fields : List < Field > , pub time : Int )
 log/configure	pub fun configure ( spec : String )
 log/debug	pub fun debug ( message : lazy String , fields : List < Field > = [ ] )
 log/enabled	pub fun enabled ( level : Level , logger : String = " " ) : Bool
@@ -3049,12 +3069,12 @@ mail/Address.show	pub fun show ( ) : String
 mail/Attachment	pub value Attachment ( pub filename : String , pub contentType : String , pub data : Bytes , pub inline : Bool = false , pub contentId : String = " " )
 mail/MailError	pub value MailError ( pub code : Int , pub detail : String ) : Error
 mail/MailError.message	pub get message : String
-mail/Message	pub value Message ( pub from : Address , pub to : List < Address > , pub subject : String , pub text : String = " " , pub html : String ? = null , pub cc : List < Address > = [ ] , pub bcc : List < Address > = [ ] , pub replyTo : Address ? = null , pub attachments : List < Attachment > = [ ] , pub headers : List < ( String , String ) > = [ ] , )
+mail/Message	pub value Message ( pub from : Address , pub to : List < Address > , pub subject : String , pub text : String = " " , pub html : String ? = null , pub cc : List < Address > = [ ] , pub bcc : List < Address > = [ ] , pub replyTo : Address ? = null , pub attachments : List < Attachment > = [ ] , pub headers : List < ( String , String ) > = [ ] )
 mail/Security	pub enum Security
 mail/Security.None	None
 mail/Security.StartTls	StartTls
 mail/Security.Tls	Tls
-mail/Smtp	pub value Smtp ( pub host : String , pub port : Int = 587 , pub security : Security = Security . StartTls , pub username : String = " " , @ Hidden pub password : String = " " , pub helo : String = " localhost " , pub tls : TlsConfig = TlsConfig ( ) , pub timeout : Duration = 5min , )
+mail/Smtp	pub value Smtp ( pub host : String , pub port : Int = 587 , pub security : Security = Security . StartTls , pub username : String = " " , @ Hidden pub password : String = " " , pub helo : String = " localhost " , pub tls : TlsConfig = TlsConfig ( ) , pub timeout : Duration = 5min )
 mail/base64	pub fun base64 ( data : Bytes ) : String
 mail/mime	pub fun mime ( message : Message , date : Instant = Instant . now ( ) ) : String
 mail/quotedPrintable	pub fun quotedPrintable ( text : String ) : String
@@ -3164,7 +3184,7 @@ memory/Budget.usedBytes	pub get usedBytes : Int
 memory/BudgetBuffer	pub class BudgetBuffer ( pub bytes : Bytes , pub lease : Lease ) : Closeable
 memory/BudgetError	pub value BudgetError ( pub budget : String , pub requested : Int , pub limit : Int , pub used : Int ) : Error
 memory/BudgetError.message	pub get message : String
-memory/BudgetStats	pub value BudgetStats ( pub name : String , pub limit : Int , pub used : Int , pub peak : Int , pub refusals : Int , pub children : List < BudgetStats > , )
+memory/BudgetStats	pub value BudgetStats ( pub name : String , pub limit : Int , pub used : Int , pub peak : Int , pub refusals : Int , pub children : List < BudgetStats > )
 memory/ByteSize	@ EncodedAs ( String ) pub value ByteSize ( pub bytes : Int ) : Add , Sub , Ord
 memory/ByteSize.gb	pub static fun gb ( n : Int ) : ByteSize
 memory/ByteSize.gib	pub static fun gib ( n : Int ) : ByteSize
@@ -3177,7 +3197,7 @@ memory/ByteSize.show	pub fun show ( ) : String
 memory/FiberMemory	pub value FiberMemory ( pub takenBytes : Int , pub stackBytes : Int )
 memory/Lease	pub class Lease ( pub budget : Budget , pub var bytes : Int ) : Closeable
 memory/Lease.resize	pub fun resize ( newBytes : Int ) : Result < Unit , BudgetError >
-memory/MemoryStats	pub value MemoryStats ( pub chunkBytes : Int , pub classes : List < SizeClass > , pub budgets : List < BudgetStats > = [ ] , pub fiber : FiberMemory = FiberMemory ( 0 , 0 ) , )
+memory/MemoryStats	pub value MemoryStats ( pub chunkBytes : Int , pub classes : List < SizeClass > , pub budgets : List < BudgetStats > = [ ] , pub fiber : FiberMemory = FiberMemory ( 0 , 0 ) )
 memory/MemoryStats.pageBytes	pub get pageBytes : Int
 memory/SizeClass	pub value SizeClass ( pub blockSize : Int , pub bytes : Int )
 memory/release	pub fun release ( )
@@ -3196,7 +3216,7 @@ metrics/Gauge.decrement	pub fun decrement ( )
 metrics/Gauge.increment	pub fun increment ( )
 metrics/Gauge.set	pub fun set ( v : f64 )
 metrics/Gauge.value	pub get value : f64
-metrics/Histogram	pub shared class Histogram ( pub name : String , pub help : String = " " , pub labels : List < ( String , String ) > = [ ] , pub buckets : List < f64 > = defaultBuckets ( ) , )
+metrics/Histogram	pub shared class Histogram ( pub name : String , pub help : String = " " , pub labels : List < ( String , String ) > = [ ] , pub buckets : List < f64 > = defaultBuckets ( ) )
 metrics/Histogram.count	pub get count : Int
 metrics/Histogram.cumulative	pub get cumulative : List < Int >
 metrics/Histogram.exemplars	pub get exemplars : List < Exemplar ? >
@@ -3210,7 +3230,7 @@ metrics/MetricKind.Histogram	Histogram
 metrics/MetricKind.Info	Info
 metrics/MetricKind.Native	Native
 metrics/MetricKind.Summary	Summary
-metrics/MetricSnapshot	pub value MetricSnapshot ( pub kind : MetricKind , pub name : String , pub help : String , pub labels : List < ( String , String ) > , pub count : Int = 0 , pub value : f64 = 0.0 , pub bounds : List < f64 > = [ ] , pub cumulative : List < Int > = [ ] , pub quantiles : List < ( f64 , f64 ) > = [ ] , pub native : NativeBuckets ? = null , pub exemplars : List < Exemplar ? > = [ ] , )
+metrics/MetricSnapshot	pub value MetricSnapshot ( pub kind : MetricKind , pub name : String , pub help : String , pub labels : List < ( String , String ) > , pub count : Int = 0 , pub value : f64 = 0.0 , pub bounds : List < f64 > = [ ] , pub cumulative : List < Int > = [ ] , pub quantiles : List < ( f64 , f64 ) > = [ ] , pub native : NativeBuckets ? = null , pub exemplars : List < Exemplar ? > = [ ] )
 metrics/NativeBuckets	pub value NativeBuckets ( pub schema : Int , pub zeros : Int , pub positive : List < ( Int , Int ) > , pub negative : List < ( Int , Int ) > )
 metrics/NativeHistogram	pub shared class NativeHistogram ( pub name : String , pub help : String = " " , pub labels : List < ( String , String ) > = [ ] )
 metrics/NativeHistogram.buckets	pub fun buckets ( ) : NativeBuckets
@@ -3233,7 +3253,7 @@ metrics/Registry.renderOpenMetrics	@ ParksLocked pub fun renderOpenMetrics ( ) :
 metrics/Registry.renderProtobuf	@ ParksLocked pub fun renderProtobuf ( ) : Bytes
 metrics/Registry.snapshot	@ ParksLocked pub fun snapshot ( ) : List < MetricSnapshot >
 metrics/Registry.summary	pub fun summary ( name : String , help : String = " " , labels : List < ( String , String ) > = [ ] , quantiles : List < f64 > = defaultQuantiles ( ) , maxAge : Duration = 10min ) : Summary
-metrics/Summary	pub shared class Summary ( pub name : String , pub help : String = " " , pub labels : List < ( String , String ) > = [ ] , pub quantiles : List < f64 > = defaultQuantiles ( ) , pub maxAge : Duration = 10min , )
+metrics/Summary	pub shared class Summary ( pub name : String , pub help : String = " " , pub labels : List < ( String , String ) > = [ ] , pub quantiles : List < f64 > = defaultQuantiles ( ) , pub maxAge : Duration = 10min )
 metrics/Summary.count	pub get count : Int
 metrics/Summary.observe	pub fun observe ( v : f64 )
 metrics/Summary.record	pub fun record ( d : Duration )
@@ -3251,9 +3271,9 @@ metrics/info	pub fun info ( name : String , labels : List < ( String , String ) 
 metrics/nativeHistogram	pub fun nativeHistogram ( name : String , help : String = " " , labels : List < ( String , String ) > = [ ] ) : NativeHistogram
 metrics/openMetrics	pub fun openMetrics ( points : List < MetricSnapshot > ) : String
 metrics/protobuf	pub fun protobuf ( points : List < MetricSnapshot > ) : Bytes
-metrics/push/delete	pub fun delete ( gateway : String , job : String , grouping : List < ( String , String ) > = [ ] , ) : Result < Unit , HttpError >
-metrics/push/push	pub fun push ( gateway : String , job : String , grouping : List < ( String , String ) > = [ ] , registry : Registry = metrics . global ( ) , ) : Result < Unit , HttpError >
-metrics/push/pushAdd	pub fun pushAdd ( gateway : String , job : String , grouping : List < ( String , String ) > = [ ] , registry : Registry = metrics . global ( ) , ) : Result < Unit , HttpError >
+metrics/push/delete	pub fun delete ( gateway : String , job : String , grouping : List < ( String , String ) > = [ ] ) : Result < Unit , HttpError >
+metrics/push/push	pub fun push ( gateway : String , job : String , grouping : List < ( String , String ) > = [ ] , registry : Registry = metrics . global ( ) ) : Result < Unit , HttpError >
+metrics/push/pushAdd	pub fun pushAdd ( gateway : String , job : String , grouping : List < ( String , String ) > = [ ] , registry : Registry = metrics . global ( ) ) : Result < Unit , HttpError >
 metrics/push/pushUrl	pub fun pushUrl ( gateway : String , job : String , grouping : List < ( String , String ) > = [ ] ) : String
 metrics/render	pub fun render ( ) : String
 metrics/renderPoints	pub fun renderPoints ( points : List < MetricSnapshot > ) : String
@@ -3534,7 +3554,7 @@ net/tls/pemBlocks	pub fun pemBlocks ( text : String , label : String ) : List < 
 net/tls/quicInitialSecrets	pub fun quicInitialSecrets ( connectionId : Bytes ) : ( Bytes , Bytes )
 net/verifySignature	pub fun verifySignature ( algorithm : Int , key : Bytes , data : Bytes , signature : Bytes ) : Bool
 objectstore/Credentials	pub value Credentials ( pub accessKey : String , @ Hidden pub secretKey : String , pub sessionToken : String = " " )
-objectstore/S3	pub class S3 ( pub endpoint : String , pub bucket : String , pub region : String = " us-east-1 " , internal credentials : Credentials , internal client : Client = Client ( ) , )
+objectstore/S3	pub class S3 ( pub endpoint : String , pub bucket : String , pub region : String = " us-east-1 " , internal credentials : Credentials , internal client : Client = Client ( ) )
 objectstore/S3.delete	pub fun delete ( key : String ) : Result < Unit , StoreError >
 objectstore/S3.get	pub fun get ( key : String ) : Result < Bytes ? , StoreError >
 objectstore/S3.list	pub fun list ( prefix : String = " " ) : Result < List < String > , StoreError >
@@ -3548,8 +3568,8 @@ objectstore/StoreError.message	pub get message : String
 objectstore/amzDateOf	pub fun amzDateOf ( at : Instant ) : String
 objectstore/canonicalQuery	pub fun canonicalQuery ( params : List < ( String , String ) > ) : String
 objectstore/encodePath	pub fun encodePath ( path : String ) : String
-objectstore/signV4	pub fun signV4 ( method : String , path : String , query : String , headers : List < ( String , String ) > , payloadHash : String , credentials : Credentials , region : String , service : String , amzDate : String , ) : String
-os/Output	pub value Output ( pub status : Int , pub stdout : String , pub stderr : String , pub timedOut : Bool = false , )
+objectstore/signV4	pub fun signV4 ( method : String , path : String , query : String , headers : List < ( String , String ) > , payloadHash : String , credentials : Credentials , region : String , service : String , amzDate : String ) : String
+os/Output	pub value Output ( pub status : Int , pub stdout : String , pub stderr : String , pub timedOut : Bool = false )
 os/Output.signal	pub get signal : Int ?
 os/Output.success	pub get success : Bool
 os/Process	pub value Process ( internal handle : Int , pub id : Int , pub program : String )
@@ -3602,13 +3622,13 @@ os/cpuCount	pub fun cpuCount ( ) : Int
 os/currentDir	pub fun currentDir ( ) : String ?
 os/env	pub fun env ( name : String ) : String ?
 os/executablePath	pub fun executablePath ( ) : String ?
-os/run	pub fun run ( program : String , args : List < String > = [ ] , dir : String = " " , env : Map < String , String ? > = [ : ] , clearEnv : Bool = false , stdin : String = " " , timeout : Duration ? = null , inherit : Bool = false , out : Redirect ? = null , err : Redirect ? = null , group : Bool = false , ) : Result < Output , IoError >
+os/run	pub fun run ( program : String , args : List < String > = [ ] , dir : String = " " , env : Map < String , String ? > = [ : ] , clearEnv : Bool = false , stdin : String = " " , timeout : Duration ? = null , inherit : Bool = false , out : Redirect ? = null , err : Redirect ? = null , group : Bool = false ) : Result < Output , IoError >
 os/shutdownAsked	pub fun shutdownAsked ( ) : Shutdown ?
 os/signals	pub fun signals ( signal : Signal ) : SignalEvents
-os/start	pub fun start ( program : String , args : List < String > = [ ] , dir : String = " " , env : Map < String , String ? > = [ : ] , clearEnv : Bool = false , stdin : Stdio = Stdio . Pipe , stdout : Stdio = Stdio . Pipe , stderr : Stdio = Stdio . Inherit , group : Bool = false , ) : Result < Process , IoError >
+os/start	pub fun start ( program : String , args : List < String > = [ ] , dir : String = " " , env : Map < String , String ? > = [ : ] , clearEnv : Bool = false , stdin : Stdio = Stdio . Pipe , stdout : Stdio = Stdio . Pipe , stderr : Stdio = Stdio . Inherit , group : Bool = false ) : Result < Process , IoError >
 os/target	pub fun target ( ) : String
 os/tempDir	pub fun tempDir ( ) : String
-otel/Exporter	pub class Exporter ( pub endpoint : String , pub serviceName : String , pub attributes : List < ( String , String ) > = [ ] , pub headers : List < ( String , String ) > = [ ] , ) : Closeable
+otel/Exporter	pub class Exporter ( pub endpoint : String , pub serviceName : String , pub attributes : List < ( String , String ) > = [ ] , pub headers : List < ( String , String ) > = [ ] ) : Closeable
 otel/Exporter.close	pub fun close ( )
 otel/Exporter.exportLogs	pub fun exportLogs ( records : List < Record > ) : Result < Unit , OtlpError >
 otel/Exporter.exportMetrics	pub fun exportMetrics ( registry : Registry = metrics . global ( ) , since : Int ? = null ) : Result < Unit , OtlpError >
@@ -3617,10 +3637,10 @@ otel/Exporter.exportSpans	pub fun exportSpans ( spans : List < SpanRecord > ) : 
 otel/OtlpError	pub value OtlpError ( pub signal : String , pub detail : String ) : Error
 otel/OtlpError.message	pub get message : String
 otel/OtlpError.show	pub fun show ( ) : String
-otel/Pipeline	pub shared class Pipeline ( endpoint : String , serviceName : String , attributes : List < ( String , String ) > , headers : List < ( String , String ) > , exportMetrics : Bool , limit : Int , exportProfiles : Bool = false , )
+otel/Pipeline	pub shared class Pipeline ( endpoint : String , serviceName : String , attributes : List < ( String , String ) > , headers : List < ( String , String ) > , exportMetrics : Bool , limit : Int , exportProfiles : Bool = false )
 otel/Pipeline.dropped	pub get dropped : Int
 otel/Pipeline.flush	pub fun flush ( ) : Result < Unit , OtlpError >
-otel/install	pub fun install ( endpoint : String , serviceName : String , attributes : List < ( String , String ) > = [ ] , headers : List < ( String , String ) > = [ ] , interval : Duration = 10s , logs : Bool = false , exportMetrics : Bool = true , limit : Int = 10000 , scope : TaskScope = TaskScope . current , profiles : Bool = false , ) : Pipeline
+otel/install	pub fun install ( endpoint : String , serviceName : String , attributes : List < ( String , String ) > = [ ] , headers : List < ( String , String ) > = [ ] , interval : Duration = 10s , logs : Bool = false , exportMetrics : Bool = true , limit : Int = 10000 , scope : TaskScope = TaskScope . current , profiles : Bool = false ) : Pipeline
 otel/logsJson	pub fun logsJson ( records : List < Record > , resource : List < ( String , String ) > ) : String
 otel/metricsJson	pub fun metricsJson ( points : List < MetricSnapshot > , resource : List < ( String , String ) > , start : Int , now : Int ) : String
 otel/tracesJson	pub fun tracesJson ( spans : List < SpanRecord > , resource : List < ( String , String ) > ) : String
@@ -3676,12 +3696,18 @@ parquet/snappyDecode	pub fun snappyDecode ( block : Bytes ) : Result < Bytes , P
 parquet/snappyEncode	pub fun snappyEncode ( data : Bytes ) : Bytes
 parquet/table	pub fun table < T > ( items : List < T > ) : Table
 parquet/write	pub fun write ( table : Table , compression : Compression = Compression . Snappy , rowGroupRows : Int = 65536 ) : Bytes
-perf/Costs	pub value Costs ( pub allocatedBlocks : Int = 0 , pub allocatedBytes : Int = 0 , pub freedBlocks : Int = 0 , pub freedBytes : Int = 0 , pub lockWaits : Int = 0 , pub lockWaitTime : Duration = Duration ( 0 ) , pub conditionWaits : Int = 0 , pub cycleRuns : Int = 0 , pub cycleTime : Duration = Duration ( 0 ) , pub fibersStarted : Int = 0 , pub fibersFinished : Int = 0 , )
+perf/AllocationSite	pub value AllocationSite ( pub place : String , pub blocks : Int , pub bytes : Int )
+perf/Costs	pub value Costs ( pub allocatedBlocks : Int = 0 , pub allocatedBytes : Int = 0 , pub freedBlocks : Int = 0 , pub freedBytes : Int = 0 , pub lockWaits : Int = 0 , pub lockWaitTime : Duration = Duration ( 0 ) , pub conditionWaits : Int = 0 , pub cycleRuns : Int = 0 , pub cycleTime : Duration = Duration ( 0 ) , pub fibersStarted : Int = 0 , pub fibersFinished : Int = 0 )
 perf/Costs.fibers	pub get fibers : Int
 perf/Costs.liveBlocks	pub get liveBlocks : Int
 perf/Costs.liveBytes	pub get liveBytes : Int
 perf/Costs.since	pub fun since ( earlier : Costs ) : Costs
-perf/Measurement	pub value Measurement ( pub runs : Int , pub times : List < Duration > , pub costs : Costs , )
+perf/Event	pub value Event ( pub what : String , pub count : Int , pub amount : Int , pub frames : List < Frame > )
+perf/Event.site	pub get site : String
+perf/Flight	pub value Flight ( pub ran : Int , pub dropped : Int , pub span : Int , pub cpu : Recording , pub waits : List < Event > , pub cycles : List < Event > , pub memory : List < Event > , pub figures : List < List < Int > > )
+perf/Frame	pub value Frame ( pub name : String , pub place : String )
+perf/Heap	pub value Heap ( pub pause : Int , pub blocks : Int , pub bytes : Int , pub whole : Bool , pub held : List < Event > )
+perf/Measurement	pub value Measurement ( pub runs : Int , pub times : List < Duration > , pub costs : Costs , pub peakLiveBytes : Int ? = null )
 perf/Measurement.allocatedBytesPerRun	pub get allocatedBytesPerRun : Int
 perf/Measurement.allocationsPerRun	pub get allocationsPerRun : Int
 perf/Measurement.cycleTime	pub get cycleTime : Duration
@@ -3697,21 +3723,68 @@ perf/Measurement.perSecond	pub get perSecond : f64
 perf/Measurement.percentile	pub fun percentile ( p : f64 ) : Duration
 perf/Measurement.spread	pub get spread : Duration
 perf/Measurement.summary	pub fun summary ( ) : String
-perf/MemoryDelta	pub value MemoryDelta ( pub liveBlocks : Int , pub liveBytes : Int , pub fibers : Int , pub allocatedBlocks : Int , pub allocatedBytes : Int , )
+perf/MemoryDelta	pub value MemoryDelta ( pub liveBlocks : Int , pub liveBytes : Int , pub fibers : Int , pub allocatedBlocks : Int , pub allocatedBytes : Int )
+perf/Profile	pub class Profile ( cpu : Recording ? , cpuText : String , memoryText : String , waitsText : String )
+perf/Profile.allocations	pub get allocations : List < AllocationSite >
+perf/Profile.hottest	pub fun hottest ( most : Int = 10 ) : List < Share >
+perf/Profile.samples	pub get samples : Int
+perf/Profile.save	pub fun save ( path : String ) : Result < Unit , any Error >
+perf/Profile.share	pub fun share ( name : String ) : f64
+perf/Profile.waits	pub get waits : List < WaitSite >
+perf/Recording	pub value Recording ( pub nanos : Int , pub samples : Int , pub lost : Int , pub hz : Int , pub stacks : List < Stack > )
+perf/Recording.kept	pub get kept : Int
+perf/RecordingError	pub value RecordingError ( text : String ) : Error
+perf/RecordingError.message	pub get message : String
+perf/Share	pub value Share ( pub name : String , pub own : Int , pub total : Int )
+perf/Stack	pub value Stack ( pub count : Int , pub frames : List < Frame > )
 perf/Subject<()->T>.allocatesAtMost	pub fun allocatesAtMost ( limit : ByteSize ) : Subject < T >
 perf/Subject<()->T>.allocatesNothing	pub fun allocatesNothing ( ) : Subject < T >
+perf/WaitSite	pub value WaitSite ( pub what : String , pub place : String , pub count : Int , pub time : Duration )
+perf/annotated	pub fun annotated ( r : Recording , only : String , least : Int , read : ( String ) -> String ? ) : String
 perf/assertFasterThan	pub fun assertFasterThan ( other : Measurement , m : Measurement , by : f64 = 0.0 )
 perf/assertMaxAllocations	pub fun assertMaxAllocations < T > ( n : Int , body : ( ) -> T ) : T
 perf/assertNoAllocation	pub fun assertNoAllocation < T > ( body : ( ) -> T ) : T
+perf/assertRunsWithin	pub fun assertRunsWithin < T > ( limit : Duration , runs : Int = 100 , warmup : Int = 10 , body : ( ) -> T )
 perf/assertWithin	pub fun assertWithin ( limit : Duration , m : Measurement )
+perf/canProfile	pub fun canProfile ( ) : Bool
 perf/consume	@ NoInline pub fun consume < T > ( value : T )
 perf/costOf	pub fun costOf < T > ( body : ( ) -> T ) : Costs
+perf/difference	pub fun difference ( before : Recording , after : Recording ) : List < ( String , f64 , f64 ) >
+perf/flameGraph	pub fun flameGraph ( r : Recording , title : String ) : String
+perf/flameTree	pub fun flameTree ( r : Recording ) : String
+perf/folded	pub fun folded ( r : Recording ) : String
+perf/grouped	pub fun grouped ( events : List < Event > , key : ( Event ) -> String ) : List < ( String , Int , Int ) >
+perf/heapStacks	pub fun heapStacks ( h : Heap ) : Recording
+perf/heldBy	pub fun heldBy ( e : Event ) : String
+perf/isFlight	pub fun isFlight ( text : String ) : Bool
+perf/isHeap	pub fun isHeap ( text : String ) : Bool
+perf/isMemory	pub fun isMemory ( text : String ) : Bool
 perf/isRelease	pub fun isRelease ( ) : Bool
+perf/isWaits	pub fun isWaits ( text : String ) : Bool
+perf/load	pub fun load ( path : String ) : Result < Recording , any Error >
 perf/measure	pub fun measure < T > ( label : String = " " , runs : Int = 100 , warmup : Int = 10 , body : ( ) -> T ) : Measurement
-perf/measureFibers	pub fun measureFibers < T > ( fibers : Int , runs : Int = 1000 , label : String = " " , warmup : Int = 10 , body : shared ( ) -> T , ) : Measurement
-perf/measureFor	pub fun measureFor < T > ( time : Duration , label : String = " " , warmup : Duration = 200ms , samples : Int = 100 , body : ( ) -> T , ) : Measurement
+perf/measureFibers	pub fun measureFibers < T > ( fibers : Int , runs : Int = 1000 , label : String = " " , warmup : Int = 10 , body : shared ( ) -> T ) : Measurement
+perf/measureFor	pub fun measureFor < T > ( time : Duration , label : String = " " , warmup : Duration = 200ms , samples : Int = 100 , body : ( ) -> T ) : Measurement
+perf/measureWith	pub fun measureWith < S , T > ( setup : ( ) -> S , cleanup : ( S ) -> Unit = { _ -> Unit } , label : String = " " , runs : Int = 100 , warmup : Int = 10 , body : ( S ) -> T ) : Measurement
 perf/memoryDelta	pub fun memoryDelta < T > ( body : ( ) -> T ) : MemoryDelta
+perf/parseFlight	pub fun parseFlight ( text : String ) : Result < Flight , any Error >
+perf/parseHeap	pub fun parseHeap ( text : String ) : Result < Heap , any Error >
+perf/parseMemory	pub fun parseMemory ( text : String ) : ( List < Event > , List < Event > )
+perf/parseRecording	pub fun parseRecording ( text : String , hz : Int ) : Result < Recording , any Error >
+perf/parseWaits	pub fun parseWaits ( text : String ) : List < Event >
+perf/percent	pub fun percent ( n : Int , of : Int ) : String
+perf/pprof	pub fun pprof ( r : Recording ) : Bytes
+perf/profile	pub fun profile < T > ( cpu : Bool = true , memory : Bool = false , waits : Bool = false , rate : Int = 997 , body : ( ) -> T ) : Profile
+perf/profileTo	pub fun profileTo < T > ( path : String , cpu : Bool = true , memory : Bool = false , waits : Bool = false , rate : Int = 997 , body : ( ) -> T ) : T
+perf/quoted	pub fun quoted ( text : String ) : String
+perf/recordingFile	pub fun recordingFile ( text : String , hz : Int ) : String
+perf/recordingText	pub fun recordingText ( r : Recording ) : String
 perf/reportTo	pub fun reportTo ( on : Bool )
+perf/rootOf	pub fun rootOf ( e : Event ) : String
+perf/save	pub fun save ( path : String , text : String , hz : Int ) : Result < Unit , any Error >
+perf/shares	pub fun shares ( r : Recording , key : ( Frame ) -> String ) : List < Share >
+perf/wallText	pub fun wallText ( looks : List < String > , nanos : Int ) : String
+perf/weighed	pub fun weighed ( events : List < Event > ) : Recording
 proto/decode	pub fun decode < T > ( data : Bytes ) : Result < T , ProtoError >
 proto/encode	pub fun encode < T > ( x : T ) : Bytes
 proto/schemaOf	pub fun schemaOf < T > ( name : String = " " ) : String
@@ -3747,32 +3820,35 @@ resilience/ResilienceErrorKind.TimedOut	TimedOut
 resilience/Retry	pub annotation Retry ( times : Int = 3 , delay : Duration = 200ms , backoff : f64 = 2.0 , maxDelay : Duration = 30s , on : List < String > = [ ] ) on Function
 resilience/Timeout	pub annotation Timeout ( limit : Duration ) on Function
 resilience/backoffDelay	pub fun backoffDelay ( attempt : Int , delay : Duration , backoff : f64 , maxDelay : Duration ) : Duration
-resilience/retry	pub fun retry < T , E : Error > ( times : Int = 3 , delay : Duration = 200ms , backoff : f64 = 2.0 , maxDelay : Duration = 30s , retryOn : ( ( E ) -> Bool ) ? = null , on : List < String > = [ ] , body : ( ) -> Result < T , E > , ) : Result < T , E >
+resilience/retry	pub fun retry < T , E : Error > ( times : Int = 3 , delay : Duration = 200ms , backoff : f64 = 2.0 , maxDelay : Duration = 30s , retryOn : ( ( E ) -> Bool ) ? = null , on : List < String > = [ ] , body : ( ) -> Result < T , E > ) : Result < T , E >
 resilience/withTimeout	pub fun withTimeout < T > ( limit : Duration , body : ( ) -> Result < T > ) : Result < T >
 runtime/BuildInfo	pub value BuildInfo ( pub version : String , pub target : String , pub profile : String = " " , pub backend : String = " " )
 runtime/CycleCounters	pub value CycleCounters ( pub runs : Int , pub examined : Int , pub freed : Int , pub time : Duration , pub longestPause : Duration )
 runtime/FiberCounters	pub value FiberCounters ( pub started : Int , pub finished : Int , pub ready : Int , pub sleeping : Int , pub stackBytes : Int )
 runtime/FiberCounters.live	pub get live : Int
 runtime/IoCounters	pub value IoCounters ( pub bytesRead : Int , pub bytesWritten : Int , pub reactorWakeups : Int , pub openFiles : Int )
-runtime/LockCounters	pub value LockCounters ( pub waits : Int , pub waitTime : Duration , pub conditionWaits : Int , pub channels : WaitCounters = WaitCounters ( ) , pub conditions : WaitCounters = WaitCounters ( ) , pub tasks : WaitCounters = WaitCounters ( ) , pub atomicRetries : Int = 0 , )
-runtime/MemoryCounters	pub value MemoryCounters ( pub allocatedBlocks : Int , pub allocatedBytes : Int , pub freedBlocks : Int , pub freedBytes : Int , pub chunkBytes : Int , pub classes : List < SizeClassCounts > , pub returnedBytes : Int = 0 , )
+runtime/LockCounters	pub value LockCounters ( pub waits : Int , pub waitTime : Duration , pub conditionWaits : Int , pub channels : WaitCounters = WaitCounters ( ) , pub conditions : WaitCounters = WaitCounters ( ) , pub tasks : WaitCounters = WaitCounters ( ) , pub atomicRetries : Int = 0 )
+runtime/MemoryCounters	pub value MemoryCounters ( pub allocatedBlocks : Int , pub allocatedBytes : Int , pub freedBlocks : Int , pub freedBytes : Int , pub chunkBytes : Int , pub classes : List < SizeClassCounts > , pub returnedBytes : Int = 0 )
 runtime/MemoryCounters.liveBlocks	pub get liveBlocks : Int
 runtime/MemoryCounters.liveBytes	pub get liveBytes : Int
-runtime/ProcessCounters	pub value ProcessCounters ( pub userTime : Duration , pub systemTime : Duration , pub residentBytes : Int , pub virtualBytes : Int , pub peakResidentBytes : Int , pub threads : Int , pub minorFaults : Int , pub majorFaults : Int , pub voluntarySwitches : Int , pub involuntarySwitches : Int , pub startWallNanos : Int , )
+runtime/ProcessCounters	pub value ProcessCounters ( pub userTime : Duration , pub systemTime : Duration , pub residentBytes : Int , pub virtualBytes : Int , pub peakResidentBytes : Int , pub threads : Int , pub minorFaults : Int , pub majorFaults : Int , pub voluntarySwitches : Int , pub involuntarySwitches : Int , pub startWallNanos : Int )
 runtime/ProcessCounters.cpuTime	pub get cpuTime : Duration
-runtime/RuntimeStats	pub value RuntimeStats ( pub memory : MemoryCounters , pub cycles : CycleCounters , pub fibers : FiberCounters , pub scheduler : SchedulerCounters , pub locks : LockCounters , pub io : IoCounters , pub process : ProcessCounters , pub build : BuildInfo , pub budgets : List < BudgetStats > = [ ] , )
-runtime/SchedulerCounters	pub value SchedulerCounters ( pub carriers : Int , pub runQueues : List < Int > , pub steals : Int , pub switches : Int , pub preemptions : Int , pub blockingCalls : Int , pub blockingTime : Duration , pub blockingNow : Int , pub ioThreads : Int , pub fdWaiting : Int , pub foreignCalls : Int = 0 , pub foreignTime : Duration = Duration ( 0 ) , )
+runtime/RuntimeStats	pub value RuntimeStats ( pub memory : MemoryCounters , pub cycles : CycleCounters , pub fibers : FiberCounters , pub scheduler : SchedulerCounters , pub locks : LockCounters , pub io : IoCounters , pub process : ProcessCounters , pub build : BuildInfo , pub budgets : List < BudgetStats > = [ ] )
+runtime/SchedulerCounters	pub value SchedulerCounters ( pub carriers : Int , pub runQueues : List < Int > , pub steals : Int , pub switches : Int , pub preemptions : Int , pub blockingCalls : Int , pub blockingTime : Duration , pub blockingNow : Int , pub ioThreads : Int , pub fdWaiting : Int , pub foreignCalls : Int = 0 , pub foreignTime : Duration = Duration ( 0 ) )
 runtime/SizeClassCounts	pub value SizeClassCounts ( pub blockSize : Int , pub allocated : Int , pub freed : Int )
 runtime/SizeClassCounts.live	pub get live : Int
 runtime/WaitCounters	pub value WaitCounters ( pub waits : Int = 0 , pub time : Duration = Duration ( 0 ) )
 runtime/parseStats	pub fun parseStats ( text : String , budgets : List < BudgetStats > = [ ] ) : RuntimeStats
+runtime/remote/PATH	pub const PATH : String = " /dovy/diagnostics "
+runtime/remote/mounted	pub fun mounted ( router : Router , token : String ) : Router
+runtime/remote/serve	pub fun serve ( port : Int , host : String = " 127.0.0.1 " , token : String ? = null , tls : TlsServerConfig ? = null ) : Result < Unit , HttpError >
 runtime/stats	pub fun stats ( ) : RuntimeStats
 runtime/symbolName	pub fun symbolName ( symbol : String ) : String
 schedule/Cron	pub annotation Cron ( expression : String , zone : String = " UTC " ) on Function
 schedule/CronError	pub value CronError ( pub expression : String , pub reason : String ) : Error
 schedule/CronError.message	pub get message : String
 schedule/CronError.show	pub fun show ( ) : String
-schedule/CronExpression	pub value CronExpression ( pub expression : String , internal minutes : u64 , internal hours : u64 , internal days : u64 , internal months : u64 , internal weekdays : u64 , internal anyDay : Bool , internal anyWeekday : Bool , )
+schedule/CronExpression	pub value CronExpression ( pub expression : String , internal minutes : u64 , internal hours : u64 , internal days : u64 , internal months : u64 , internal weekdays : u64 , internal anyDay : Bool , internal anyWeekday : Bool )
 schedule/CronExpression.matches	pub fun matches ( at : DateTime ) : Bool
 schedule/CronExpression.next	pub fun next ( after : DateTime ) : DateTime ?
 schedule/CronExpression.nextInstant	pub fun nextInstant ( after : Instant , zone : TimeZone ) : Instant ?
@@ -3787,13 +3863,22 @@ schedule/Scheduler	pub value Scheduler ( jobs : List < Job > = [ ] , pub control
 schedule/Scheduler.after	pub mut fun after ( delay : Duration , name : String = " " , action : shared ( ) -> Unit )
 schedule/Scheduler.count	pub get count : Int
 schedule/Scheduler.cron	pub mut fun cron ( expression : String , zone : String = " UTC " , name : String = " " , times : Int = 0 , action : shared ( ) -> Unit )
-schedule/Scheduler.every	pub mut fun every ( interval : Duration , name : String = " " , initialDelay : Duration ? = null , times : Int = 0 , action : shared ( ) -> Unit , )
+schedule/Scheduler.every	pub mut fun every ( interval : Duration , name : String = " " , initialDelay : Duration ? = null , times : Int = 0 , action : shared ( ) -> Unit )
 schedule/Scheduler.run	pub fun run ( ) : List < JobReport >
 schedule/Scheduler.start	pub fun start ( scope : TaskScope = TaskScope . current )
 schedule/Scheduler.stop	pub fun stop ( )
 schedule/scheduled	pub fun scheduled ( times : Int = 0 ) : Scheduler
-script/Allow	pub value Allow ( pub packages : List < String > = [ ] , pub clock : Bool = true , pub files : List < FileGrant > = [ ] , pub connect : List < String > = [ ] , )
+script/Allow	pub value Allow ( pub packages : List < String > = [ ] , pub clock : Bool = true , pub files : List < FileGrant > = [ ] , pub connect : List < String > = [ ] )
 script/Completion	pub value Completion ( pub label : String , pub kind : String , pub detail : String = " " )
+script/ComponentCall	pub value ComponentCall ( pub request : String ? , pub time : Duration , pub memory : Int , pub output : Int , pub ask : ( String ) -> String , pub printed : ( Bytes ) -> Unit )
+script/ComponentEnd	pub enum ComponentEnd
+script/ComponentEnd.Depth	Depth
+script/ComponentEnd.Done	Done ( text : String ? )
+script/ComponentEnd.Failed	Failed ( text : String )
+script/ComponentEnd.Memory	Memory
+script/ComponentEnd.Output	Output
+script/ComponentEnd.Time	Time
+script/ComponentEngine	pub value ComponentEngine ( pub load : shared ( Bytes , Int ) -> Result < LoadedComponent , String > )
 script/Diagnostic	pub value Diagnostic ( pub script : String , pub line : Int , pub message : String )
 script/Diagnostic.show	pub fun show ( ) : String
 script/Engine	pub enum Engine
@@ -3804,8 +3889,8 @@ script/FailureKind	pub enum FailureKind
 script/FailureKind.Cancelled	Cancelled
 script/FailureKind.Failure	Failure
 script/FailureKind.Limit	Limit ( kind : LimitKind )
-script/FetchRequest	pub value FetchRequest ( pub method : String , pub url : String , pub headers : Map < String , String > = [ : ] , pub body : String = " " , )
-script/FetchResponse	pub value FetchResponse ( pub status : Int , pub headers : Map < String , String > = [ : ] , pub body : String = " " , )
+script/FetchRequest	pub value FetchRequest ( pub method : String , pub url : String , pub headers : Map < String , String > = [ : ] , pub body : String = " " )
+script/FetchResponse	pub value FetchResponse ( pub status : Int , pub headers : Map < String , String > = [ : ] , pub body : String = " " )
 script/Fetcher	pub value Fetcher ( internal fetch : shared ( FetchRequest ) -> Result < FetchResponse , String > )
 script/FileGrant	pub value FileGrant ( pub path : String , pub write : Bool = false )
 script/FolderState	pub shared class FolderState ( )
@@ -3817,10 +3902,11 @@ script/FolderState.problems	pub fun problems ( ) : List < ScriptError >
 script/FolderState.rejected	pub fun rejected ( path : String , stamp : Int , e : ScriptError )
 script/FolderState.stamp	pub fun stamp ( path : String ) : Int ?
 script/FullFunction	pub value FullFunction ( pub name : String , pub params : List < String > , pub result : String , pub line : Int = 0 )
-script/HostCall	pub class HostCall ( pub args : List < ScriptValue > , pub run : RunState , pub script : String , pub line : Int , )
+script/HostCall	pub class HostCall ( pub args : List < ScriptValue > , pub run : RunState , pub script : String , pub line : Int )
 script/HostCall.int	pub fun int ( i : Int ) : Result < Int , String >
 script/HostCall.string	pub fun string ( i : Int ) : Result < String , String >
-script/HostFunction	pub value HostFunction ( pub name : String , pub params : List < String > , pub result : String , internal types : List < TypeRef > , internal call : shared ( HostCall ) -> Result < ScriptValue , String > , )
+script/HostEnd	pub shared class HostEnd ( )
+script/HostFunction	pub value HostFunction ( pub name : String , pub params : List < String > , pub result : String , internal types : List < TypeRef > , internal call : shared ( HostCall ) -> Result < ScriptValue , String > )
 script/INTERPRETER_VERSION	pub const INTERPRETER_VERSION : String = " dovy-script 1 "
 script/LimitKind	pub enum LimitKind
 script/LimitKind.Depth	Depth
@@ -3828,7 +3914,8 @@ script/LimitKind.Memory	Memory
 script/LimitKind.Output	Output
 script/LimitKind.Tasks	Tasks
 script/LimitKind.Time	Time
-script/Limits	pub value Limits ( pub time : Duration = 1s , pub memory : Int = 64 * 1024 * 1024 , pub tasks : Int = 8 , pub depth : Int = 200 , pub output : Int = 8 * 1024 * 1024 , )
+script/Limits	pub value Limits ( pub time : Duration = 1s , pub memory : Int = 64 * 1024 * 1024 , pub tasks : Int = 8 , pub depth : Int = 200 , pub output : Int = 8 * 1024 * 1024 )
+script/LoadedComponent	pub value LoadedComponent ( pub call : shared ( ComponentCall ) -> ComponentEnd )
 script/NET_API	pub const NET_API : String = " http "
 script/NULL	pub const NULL : ScriptValue = ScriptValue . Null
 script/ReloadChange	pub value ReloadChange ( pub loaded : List < String > , pub rejected : List < ScriptError > , pub removed : List < String > )
@@ -3838,32 +3925,37 @@ script/RunState	pub class RunState ( pub context : ScriptValue = ScriptValue . N
 script/RunState.clearOutput	pub fun clearOutput ( )
 script/RunState.closeResources	pub fun closeResources ( )
 script/RunState.echo	pub var echo : Bool
+script/RunState.held	pub fun held ( handle : ScriptValue ) : Result < any ScriptHandle , String >
+script/RunState.hold	pub fun hold ( type : String , object : any ScriptHandle ) : ScriptValue
 script/RunState.output	pub get output : String
 script/RunState.resources	pub var resources : Map < String , any RunResource >
 script/RunState.values	pub var values : Map < String , ScriptValue >
 script/RunState.write	pub fun write ( text : String ) : Result < Unit , String >
 script/SCRIPT_PACKAGES	pub const SCRIPT_PACKAGES : List < String > = [ " math " , " text " , " json " , " time " , " fs " ]
-script/Script	pub value Script ( pub name : String , pub hash : String , pub version : Int , internal program : Program , internal config : HostConfig , pub files : List < String > = [ ] , internal full : FullScript ? = null , )
+script/Script	pub value Script ( pub name : String , pub hash : String , pub version : Int , internal program : Program , internal config : HostConfig , pub files : List < String > = [ ] , internal full : FullScript ? = null )
 script/Script.arity	pub fun arity ( name : String ) : Int ?
-script/Script.call	pub fun call ( name : String , args : List < ScriptValue > = [ ] , run : RunState = RunState ( ) , ) : Result < ScriptValue , ScriptFailure >
+script/Script.call	pub fun call ( name : String , args : List < ScriptValue > = [ ] , run : RunState = RunState ( ) ) : Result < ScriptValue , ScriptFailure >
 script/Script.engine	pub get engine : Engine
 script/Script.function	pub fun function < F > ( name : String ) : Result < TypedFunction , ScriptError >
 script/Script.functions	pub get functions : List < String >
 script/Script.has	pub fun has ( name : String ) : Bool
-script/Script.run	pub fun run ( inputs : List < ScriptValue > = [ ] , run : RunState = RunState ( ) , ) : Result < ScriptValue , ScriptFailure >
+script/Script.run	pub fun run ( inputs : List < ScriptValue > = [ ] , run : RunState = RunState ( ) ) : Result < ScriptValue , ScriptFailure >
 script/Script.runsInProcess	pub fun runsInProcess ( name : String ) : Bool
-script/ScriptApi	pub value ScriptApi ( pub name : String , pub version : Int = 1 , internal functions : Map < String , HostFunction > = [ : ] , internal types : Map < String , TypeDecl > = [ : ] , internal older : Map < Int , ScriptApi > = [ : ] , )
+script/ScriptApi	pub value ScriptApi ( pub name : String , pub version : Int = 1 , internal functions : Map < String , HostFunction > = [ : ] , internal types : Map < String , TypeDecl > = [ : ] , internal older : Map < Int , ScriptApi > = [ : ] , internal docs : Map < String , String > = [ : ] )
 script/ScriptApi.declarations	pub fun declarations ( ) : String
+script/ScriptApi.documented	pub fun documented ( name : String , text : String ) : ScriptApi
 script/ScriptApi.encode	pub fun encode < T > ( x : T , type : String ) : ScriptValue
 script/ScriptApi.enumType	pub fun enumType ( name : String , cases : List < String > ) : ScriptApi
-script/ScriptApi.function	pub fun function ( name : String , params : List < String > , result : String = " Unit " , call : shared ( HostCall ) -> Result < ScriptValue , String > , ) : ScriptApi
+script/ScriptApi.function	pub fun function ( name : String , params : List < String > , result : String = " Unit " , call : shared ( HostCall ) -> Result < ScriptValue , String > ) : ScriptApi
+script/ScriptApi.handle	pub fun handle ( name : String ) : ScriptApi
+script/ScriptApi.method	pub fun method ( type : String , name : String , params : List < String > , result : String = " Unit " , call : shared ( HostCall ) -> Result < ScriptValue , String > ) : ScriptApi
 script/ScriptApi.record	pub fun record ( name : String , fields : List < String > ) : ScriptApi
 script/ScriptApi.serving	pub fun serving ( old : ScriptApi ) : ScriptApi
 script/ScriptApi.versions	pub get versions : List < Int >
 script/ScriptApi.writeDovyi	pub fun writeDovyi ( dir : String , allow : Allow = Allow ( ) ) : Result < String , String >
 script/ScriptError	pub value ScriptError ( pub script : String , pub problems : List < Diagnostic > ) : Error
 script/ScriptError.message	pub get message : String
-script/ScriptFailure	pub value ScriptFailure ( pub kind : FailureKind , pub text : String , pub trace : List < TraceLine > = [ ] , ) : Error
+script/ScriptFailure	pub value ScriptFailure ( pub kind : FailureKind , pub text : String , pub trace : List < TraceLine > = [ ] ) : Error
 script/ScriptFailure.isLimit	pub get isLimit : Bool
 script/ScriptFailure.message	pub get message : String
 script/ScriptFolder	pub value ScriptFolder ( pub host : ScriptHost , pub dir : String , pub inputs : List < String > = [ ] , internal state : FolderState = FolderState ( ) )
@@ -3871,13 +3963,17 @@ script/ScriptFolder.all	pub fun all ( ) : List < Script >
 script/ScriptFolder.get	pub fun get ( path : String ) : Script ?
 script/ScriptFolder.problems	pub fun problems ( ) : List < ScriptError >
 script/ScriptFolder.refresh	pub fun refresh ( ) : ReloadChange
-script/ScriptFunction	pub class ScriptFunction ( pub name : String , internal decl : Node , internal envs : List < List < Cell ? > > , internal script : String , )
-script/ScriptHost	pub value ScriptHost ( pub api : ScriptApi ? = null , pub apis : List < ScriptApi > = [ ] , pub allow : Allow = Allow ( ) , pub limits : Limits = Limits ( ) , pub root : String = " " , pub cache : Bool = true , pub engine : Engine = Engine . Auto , pub dovy : String = " " , pub diskCache : String = " " , pub inProcess : Bool = true , pub fetcher : Fetcher ? = null , internal store : ScriptStore = ScriptStore ( ) , internal worker : ScriptWorker = ScriptWorker ( ) , internal token : Channel < Int > = workerToken ( ) , )
+script/ScriptFunction	pub class ScriptFunction ( pub name : String , internal decl : Node , internal envs : List < List < Cell ? > > , internal script : String )
+script/ScriptHandle	pub trait ScriptHandle
+script/ScriptHost	pub value ScriptHost ( pub api : ScriptApi ? = null , pub apis : List < ScriptApi > = [ ] , pub allow : Allow = Allow ( ) , pub limits : Limits = Limits ( ) , pub root : String = " " , pub cache : Bool = true , pub engine : Engine = Engine . Auto , pub dovy : String = " " , pub diskCache : String = " " , pub inProcess : Bool = true , pub fetcher : Fetcher ? = null , pub diskCacheLimit : Int = 64_000_000 , pub sources : Bool = true , pub wasm : ComponentEngine ? = null , internal store : ScriptStore = ScriptStore ( ) , internal worker : ScriptWorker = ScriptWorker ( ) , internal end : HostEnd = HostEnd ( ) , internal token : Channel < Int > = workerToken ( ) )
+script/ScriptHost.build	pub fun build ( name : String , source : String ) : Result < String , ScriptError >
 script/ScriptHost.check	pub fun check ( source : String , name : String = " script " , inputs : List < String > = [ ] ) : List < Diagnostic >
 script/ScriptHost.close	pub fun close ( )
-script/ScriptHost.compile	pub fun compile ( name : String , source : String , inputs : List < String > = [ ] , ) : Result < Script , ScriptError >
+script/ScriptHost.compile	pub fun compile ( name : String , source : String , inputs : List < String > = [ ] ) : Result < Script , ScriptError >
 script/ScriptHost.compileAs	pub fun compileAs < I > ( name : String , source : String ) : Result < I , ScriptError >
+script/ScriptHost.compiled	pub fun compiled ( name : String , data : Bytes ) : Result < Script , ScriptError >
 script/ScriptHost.complete	pub fun complete ( source : String , offset : Int ) : List < Completion >
+script/ScriptHost.componentSource	pub fun componentSource ( name : String , source : String ) : Result < String , ScriptError >
 script/ScriptHost.eval	pub fun eval ( expression : String , vars : Map < String , ScriptValue > = [ : ] , run : RunState = RunState ( ) ) : Result < ScriptValue , ScriptFailure >
 script/ScriptHost.load	pub fun load ( path : String ) : Result < Script , ScriptError >
 script/ScriptHost.loadAs	pub fun loadAs < I > ( path : String ) : Result < I , ScriptError >
@@ -3925,19 +4021,19 @@ script/ScriptValue.record	pub static fun record ( type : String , fields : Map <
 script/ScriptValue.show	pub fun show ( ) : String
 script/ScriptValue.text	pub static fun text ( s : String ) : ScriptValue
 script/ScriptValue.typeName	pub get typeName : String
-script/ScriptValue.variant	pub static fun variant ( type : String , name : String , values : List < ScriptValue > = [ ] , fields : List < String > = [ ] , ) : ScriptValue
+script/ScriptValue.variant	pub static fun variant ( type : String , name : String , values : List < ScriptValue > = [ ] , fields : List < String > = [ ] ) : ScriptValue
 script/ScriptWorker	pub shared class ScriptWorker ( )
 script/TraceLine	pub value TraceLine ( pub function : String , pub script : String , pub line : Int )
 script/TraceLine.show	pub fun show ( ) : String
 script/TypeRef	pub value TypeRef ( pub name : String , pub args : List < TypeRef > = [ ] , pub nullable : Bool = false )
 script/TypeRef.show	pub fun show ( ) : String
-script/TypedFunction	pub value TypedFunction ( pub script : Script , pub name : String , pub params : List < String > , pub result : String , )
-script/TypedFunction.call	pub fun call ( args : List < ScriptValue > , run : RunState = RunState ( ) , ) : Result < ScriptValue , ScriptFailure >
+script/TypedFunction	pub value TypedFunction ( pub script : Script , pub name : String , pub params : List < String > , pub result : String )
+script/TypedFunction.call	pub fun call ( args : List < ScriptValue > , run : RunState = RunState ( ) ) : Result < ScriptValue , ScriptFailure >
 script/TypedFunction.call0	pub fun call0 < R > ( run : RunState = RunState ( ) ) : Result < R , ScriptFailure >
 script/TypedFunction.call1	pub fun call1 < A , R > ( a : A , run : RunState = RunState ( ) ) : Result < R , ScriptFailure >
 script/TypedFunction.call2	pub fun call2 < A , B , R > ( a : A , b : B , run : RunState = RunState ( ) ) : Result < R , ScriptFailure >
-script/TypedFunction.call3	pub fun call3 < A , B , C , R > ( a : A , b : B , c : C , run : RunState = RunState ( ) , ) : Result < R , ScriptFailure >
-script/TypedFunction.call4	pub fun call4 < A , B , C , D , R > ( a : A , b : B , c : C , d : D , run : RunState = RunState ( ) , ) : Result < R , ScriptFailure >
+script/TypedFunction.call3	pub fun call3 < A , B , C , R > ( a : A , b : B , c : C , run : RunState = RunState ( ) ) : Result < R , ScriptFailure >
+script/TypedFunction.call4	pub fun call4 < A , B , C , D , R > ( a : A , b : B , c : C , d : D , run : RunState = RunState ( ) ) : Result < R , ScriptFailure >
 script/UNIT	pub const UNIT : ScriptValue = ScriptValue . Null
 script/adapterArgument	pub fun adapterArgument < A > ( source : Script , a : A , type : String ) : ScriptValue
 script/adapterProblems	pub fun adapterProblems ( source : Script , signatures : List < String > ) : List < String >
@@ -3948,6 +4044,7 @@ script/fixedText	pub fun fixedText ( x : f64 , decimals : Int ) : String
 script/fromJson	pub fun fromJson ( j : JsonValue ) : ScriptValue
 script/groupThousands	pub fun groupThousands ( fixed : String , point : String , thousands : String ) : String
 script/newlinesToBr	pub fun newlinesToBr ( s : String ) : String
+script/packageCall	pub fun packageCall ( pkg : String , name : String , args : List < String > ) : String
 script/read	pub fun read ( path : String ) : FileGrant
 script/sameValue	pub fun sameValue ( a : ScriptValue , b : ScriptValue ) : Bool
 script/slug	pub fun slug ( s : String ) : String
@@ -3962,13 +4059,13 @@ security/ApiKeyRecord	@ Derive ( Json ) pub value ApiKeyRecord ( pub id : String
 security/ApiKeys	pub value ApiKeys ( @ Hidden find : shared ( String ) -> ApiKeyRecord ? , pub prefix : String = " key " , pub header : String = " X-API-Key " )
 security/ApiKeys.authenticator	pub fun authenticator ( ) : Authenticator
 security/ApiKeys.create	pub fun create ( owner : String , scopes : Set < String > = Set ( ) , roles : Set < String > = Set ( ) , lasts : Duration ? = null ) : NewApiKey
-security/Auth	pub annotation Auth ( role : String ? = null , scope : String ? = null , permission : String ? = null , ) on Function
+security/Auth	pub annotation Auth ( role : String ? = null , scope : String ? = null , permission : String ? = null ) on Function
 security/Authentication	pub enum Authentication
 security/Authentication.Known	Known ( principal : Principal )
 security/Authentication.Nobody	Nobody
 security/Authentication.Refused	Refused ( reason : String )
 security/Authentication.Unavailable	Unavailable ( reason : String )
-security/Authenticator	pub value Authenticator ( pub name : String , pub check : shared ( Request ) -> Authentication , pub challenge : String = " " , pub ambient : Bool = false , )
+security/Authenticator	pub value Authenticator ( pub name : String , pub check : shared ( Request ) -> Authentication , pub challenge : String = " " , pub ambient : Bool = false )
 security/Caller	pub value Caller ( pub principal : Principal ? , internal isAdmin : Bool , internal on : String )
 security/CodeCheck	pub enum CodeCheck
 security/CodeCheck.Accepted	Accepted
@@ -4056,7 +4153,7 @@ security/Passwords	pub value Passwords ( pub iterations : Int = 600_000 )
 security/Passwords.hash	pub fun hash ( password : String ) : String
 security/Passwords.isOutdated	pub fun isOutdated ( stored : String ) : Bool
 security/Passwords.matches	pub fun matches ( password : String , stored : String ) : Bool
-security/Principal	pub value Principal ( pub id : String , pub name : String = " " , pub roles : Set < String > = Set ( ) , pub scopes : Set < String > = Set ( ) , pub permissions : Set < String > = Set ( ) , pub method : String = " " , pub claims : Map < String , String > = Map ( ) , )
+security/Principal	pub value Principal ( pub id : String , pub name : String = " " , pub roles : Set < String > = Set ( ) , pub scopes : Set < String > = Set ( ) , pub permissions : Set < String > = Set ( ) , pub method : String = " " , pub claims : Map < String , String > = Map ( ) )
 security/Principal.current	pub static fun current ( ) : Principal ?
 security/Principal.hasPermission	pub fun hasPermission ( permission : String ) : Bool
 security/Principal.hasRole	pub fun hasRole ( role : String ) : Bool
@@ -4078,7 +4175,7 @@ security/Routes.router	pub fun router ( ) : Router
 security/Routes.stream	pub fun stream ( method : String , pattern : String , rule : Rule , handler : shared ( Exchange ) -> Unit ) : Routes
 security/Routes.websocket	pub fun websocket ( pattern : String , rule : Rule , handler : shared ( WebSocket ) -> Unit , protocols : List < String > = [ ] ) : Routes
 security/Routes.with	pub fun with < A > ( app : A , rule : Rule ) : Routes
-security/Rule	pub value Rule ( pub isPublic : Bool = false , pub role : String ? = null , pub scope : String ? = null , pub permission : String ? = null , )
+security/Rule	pub value Rule ( pub isPublic : Bool = false , pub role : String ? = null , pub scope : String ? = null , pub permission : String ? = null )
 security/Rule.check	pub fun check ( ) : Decision
 security/Rule.public	pub static fun public ( ) : Rule
 security/Rule.show	pub fun show ( ) : String
@@ -4091,9 +4188,9 @@ security/SameSite.Lax	Lax
 security/SameSite.Strict	Strict
 security/SecondFactor	pub value SecondFactor ( pub totp : Totp , @ Hidden store : CacheStore , pub attempts : Int = 5 , pub lockout : Duration = 15min , @ Hidden internal turns : Turns = Turns ( ) )
 security/SecondFactor.check	pub fun check ( id : String , secret : String , typed : String ) : CodeCheck
-security/Security	pub value Security ( pub authenticators : List < Authenticator > = [ ] , pub adminRole : String = " " , pub impliedRoles : Map < String , List < String > > = Map ( ) , pub permissions : Map < String , List < String > > = Map ( ) , @ Hidden pub onEvent : ( shared ( SecurityEvent ) -> Unit ) ? = null , pub defences : Defences = Defences ( ) , )
+security/Security	pub value Security ( pub authenticators : List < Authenticator > = [ ] , pub adminRole : String = " " , pub impliedRoles : Map < String , List < String > > = Map ( ) , pub permissions : Map < String , List < String > > = Map ( ) , @ Hidden pub onEvent : ( shared ( SecurityEvent ) -> Unit ) ? = null , pub defences : Defences = Defences ( ) )
 security/Security.protect	pub fun protect < A > ( app : A ) : Router
-security/SecurityEvent	pub value SecurityEvent ( pub kind : EventKind , pub principal : String ? , pub on : String , pub reason : String , )
+security/SecurityEvent	pub value SecurityEvent ( pub kind : EventKind , pub principal : String ? , pub on : String , pub reason : String )
 security/SecurityHeaders	pub value SecurityHeaders ( pub contentSecurityPolicy : String = " default-src 'self'; script-src 'self' 'nonce-{nonce}'; style-src 'self' 'nonce-{nonce}'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none' " , pub strictTransport : String = " max-age=31536000 " , pub referrerPolicy : String = " strict-origin-when-cross-origin " , pub frameOptions : String = " DENY " , pub openerPolicy : String = " same-origin " , pub cacheControl : String = " no-store " , pub others : Map < String , String > = Map ( ) )
 security/Sessions	pub value Sessions ( @ Hidden store : CacheStore , pub idle : Duration = 30min , pub absolute : Duration = 12h , pub sameSite : SameSite = SameSite . Lax , pub secure : Bool = true , pub name : String = " session " )
 security/Sessions.authenticator	pub fun authenticator ( ) : Authenticator
@@ -4133,16 +4230,16 @@ security/mutualTls	pub fun mutualTls ( who : shared ( Certificate ) -> Principal
 security/refusedResult	pub fun refusedResult < R > ( refused : Denied ) : R
 security/routerAs	pub fun routerAs < A > ( security : Security , app : A , caller : Principal ? ) : Router
 security/serviceOf	pub fun serviceOf ( certificate : Certificate ) : Principal ?
-security/settings/BearerSettings	pub value BearerSettings ( pub issuer : String = " " , pub audience : String = " " , pub keys : String = " " , pub algorithm : JwtAlgorithm = JwtAlgorithm . Rs256 , pub skew : Duration = 1min , )
-security/settings/CorsSettings	pub value CorsSettings ( pub origins : List < String > = [ ] , pub methods : List < String > = [ " GET " , " HEAD " , " POST " ] , pub headers : List < String > = [ " Authorization " , " Content-Type " ] , pub exposed : List < String > = [ ] , pub credentials : Bool = false , pub maxAge : Duration = 10min , )
-security/settings/HeaderSettings	pub value HeaderSettings ( pub contentSecurityPolicy : String ? = null , pub strictTransport : String ? = null , pub referrerPolicy : String ? = null , pub frameOptions : String ? = null , )
-security/settings/IntrospectionSettings	pub value IntrospectionSettings ( pub url : String = " " , pub clientId : String = " " , @ Hidden pub secret : String = " " , pub audience : String = " " , pub remember : Duration = 30s , )
-security/settings/NodeSettings	pub value NodeSettings ( @ Hidden pub key : String = " " , pub lasts : Duration = 1h , )
-security/settings/OidcSettings	pub value OidcSettings ( pub issuer : String , pub clientId : String , pub redirect : String , @ Hidden pub secret : String = " " , pub scopes : List < String > = [ " openid " , " profile " , " email " ] , )
-security/settings/Secured	pub value Secured ( pub security : Security , pub sessions : Sessions ? , pub logins : Map < String , OidcLogin > , pub settings : SecuritySettings , )
+security/settings/BearerSettings	pub value BearerSettings ( pub issuer : String = " " , pub audience : String = " " , pub keys : String = " " , pub algorithm : JwtAlgorithm = JwtAlgorithm . Rs256 , pub skew : Duration = 1min )
+security/settings/CorsSettings	pub value CorsSettings ( pub origins : List < String > = [ ] , pub methods : List < String > = [ " GET " , " HEAD " , " POST " ] , pub headers : List < String > = [ " Authorization " , " Content-Type " ] , pub exposed : List < String > = [ ] , pub credentials : Bool = false , pub maxAge : Duration = 10min )
+security/settings/HeaderSettings	pub value HeaderSettings ( pub contentSecurityPolicy : String ? = null , pub strictTransport : String ? = null , pub referrerPolicy : String ? = null , pub frameOptions : String ? = null )
+security/settings/IntrospectionSettings	pub value IntrospectionSettings ( pub url : String = " " , pub clientId : String = " " , @ Hidden pub secret : String = " " , pub audience : String = " " , pub remember : Duration = 30s )
+security/settings/NodeSettings	pub value NodeSettings ( @ Hidden pub key : String = " " , pub lasts : Duration = 1h )
+security/settings/OidcSettings	pub value OidcSettings ( pub issuer : String , pub clientId : String , pub redirect : String , @ Hidden pub secret : String = " " , pub scopes : List < String > = [ " openid " , " profile " , " email " ] )
+security/settings/Secured	pub value Secured ( pub security : Security , pub sessions : Sessions ? , pub logins : Map < String , OidcLogin > , pub settings : SecuritySettings )
 security/settings/Secured.login	pub fun login ( name : String ) : OidcLogin
-security/settings/SecuritySettings	@ Derive ( Config ) @ ConfigRoot ( " security " ) pub value SecuritySettings ( pub authentication : List < String > = [ ] , pub adminRole : String = " " , pub roles : Map < String , List < String > > = Map ( ) , pub permissions : Map < String , List < String > > = Map ( ) , pub bearer : BearerSettings = BearerSettings ( ) , pub introspection : IntrospectionSettings = IntrospectionSettings ( ) , pub session : SessionSettings = SessionSettings ( ) , pub oidc : Map < String , OidcSettings > = Map ( ) , pub cors : CorsSettings = CorsSettings ( ) , pub trustedOrigins : List < String > = [ ] , pub headers : HeaderSettings = HeaderSettings ( ) , pub nodes : NodeSettings = NodeSettings ( ) , )
-security/settings/SessionSettings	pub value SessionSettings ( pub store : String = " memory " , pub idle : Duration = 30min , pub absolute : Duration = 12h , pub sameSite : SameSite = SameSite . Lax , pub secure : Bool = true , pub name : String = " session " , )
+security/settings/SecuritySettings	@ Derive ( Config ) @ ConfigRoot ( " security " ) pub value SecuritySettings ( pub authentication : List < String > = [ ] , pub adminRole : String = " " , pub roles : Map < String , List < String > > = Map ( ) , pub permissions : Map < String , List < String > > = Map ( ) , pub bearer : BearerSettings = BearerSettings ( ) , pub introspection : IntrospectionSettings = IntrospectionSettings ( ) , pub session : SessionSettings = SessionSettings ( ) , pub oidc : Map < String , OidcSettings > = Map ( ) , pub cors : CorsSettings = CorsSettings ( ) , pub trustedOrigins : List < String > = [ ] , pub headers : HeaderSettings = HeaderSettings ( ) , pub nodes : NodeSettings = NodeSettings ( ) )
+security/settings/SessionSettings	pub value SessionSettings ( pub store : String = " memory " , pub idle : Duration = 30min , pub absolute : Duration = 12h , pub sameSite : SameSite = SameSite . Lax , pub secure : Bool = true , pub name : String = " session " )
 security/settings/from	pub fun from ( settings : SecuritySettings , more : List < Authenticator > = [ ] ) : Result < Secured , ConfigError >
 security/settings/load	pub fun load ( more : List < Authenticator > = [ ] , sources : Sources = Sources ( ) ) : Result < Secured , ConfigError >
 security/sharedSessions	pub fun sharedSessions ( name : String ) : CacheStore
@@ -4153,7 +4250,7 @@ sql/Column	pub value Column < T > ( pub text : String , pub params : List < SqlV
 sql/ColumnType	pub trait ColumnType
 sql/ColumnType.fromColumn	static fun fromColumn ( v : SqlValue ) : Result < Self , DbError >
 sql/ColumnType.toColumn	fun toColumn ( ) : SqlValue
-sql/DataSourceConfig	@ Derive ( Config ) @ ConfigRoot ( " datasource " ) pub value DataSourceConfig ( pub url : String , pub user : String = " " , @ Hidden pub password : String = " " , @ Range ( 1 .. 10000 ) pub pool : Int = 10 , pub migrate : Bool = false , pub migrations : String = " migrations " , )
+sql/DataSourceConfig	@ Derive ( Config ) @ ConfigRoot ( " datasource " ) pub value DataSourceConfig ( pub url : String , pub user : String = " " , @ Hidden pub password : String = " " , @ Range ( 1 .. 10000 ) pub pool : Int = 10 , pub migrate : Bool = false , pub migrations : String = " migrations " )
 sql/Database	pub class Database ( driver : any Driver , replicas : List < any Driver > = [ ] , stickiness : Duration = 1s )
 sql/Database.afterCommit	pub fun afterCommit ( action : ( ) -> Unit )
 sql/Database.afterRollback	pub fun afterRollback ( action : ( ) -> Unit )
@@ -4219,7 +4316,7 @@ sql/MemoryDriver.execute	pub fun execute ( text : String , params : List < SqlVa
 sql/MemoryDriver.query	pub fun query ( text : String , params : List < SqlValue > ) : Result < Rows , DbError >
 sql/MemoryDriver.returnsKeys	pub fun returnsKeys ( ) : Bool
 sql/Migration	pub value Migration ( pub name : String , pub text : String )
-sql/Query	pub value Query < T > ( internal db : Database , internal table : String , internal columns : String , internal reader : ( Rows ) -> Result < List < T > , DbError > , internal loader : ( List < T > , String ) -> Result < List < T > > , internal conditions : List < String > = [ ] , internal values : List < SqlValue > = [ ] , internal order : List < String > = [ ] , internal orderValues : List < SqlValue > = [ ] , internal paths : List < String > = [ ] , internal most : Int = - 1 , internal skip : Int = 0 , internal version : String = " " , internal stamped : String = " " , internal softDelete : String = " " , internal tenant : String = " " , internal scopedIn : Bool = false , internal sets : List < String > = [ ] , internal setValues : List < SqlValue > = [ ] , internal history : String = " " , internal past : Bool = false , internal owned : ( ) -> String = { " " } , internal owner : ( ) -> Result < SqlValue > = { Ok ( SqlValue . Null ) } , )
+sql/Query	pub value Query < T > ( internal db : Database , internal table : String , internal columns : String , internal reader : ( Rows ) -> Result < List < T > , DbError > , internal loader : ( List < T > , String ) -> Result < List < T > > , internal conditions : List < String > = [ ] , internal values : List < SqlValue > = [ ] , internal order : List < String > = [ ] , internal orderValues : List < SqlValue > = [ ] , internal paths : List < String > = [ ] , internal most : Int = - 1 , internal skip : Int = 0 , internal version : String = " " , internal stamped : String = " " , internal softDelete : String = " " , internal tenant : String = " " , internal scopedIn : Bool = false , internal sets : List < String > = [ ] , internal setValues : List < SqlValue > = [ ] , internal history : String = " " , internal past : Bool = false , internal owned : ( ) -> String = { " " } , internal owner : ( ) -> Result < SqlValue > = { Ok ( SqlValue . Null ) } )
 sql/Query.after	pub fun after ( key : Column < T > ) : Query < T >
 sql/Query.asOf	pub fun asOf ( time : Instant ) : Query < T >
 sql/Query.avg	pub fun avg ( c : Column < T > ) : Result < f64 ? >
@@ -4266,6 +4363,45 @@ sql/Where	pub value Where < T > ( pub text : String , pub params : List < SqlVal
 sql/Window	pub value Window < T > ( pub rows : List < T > , pub next : SqlValue ? )
 sql/Window.hasNext	pub get hasNext : Bool
 sql/changed	pub fun changed ( db : Database , text : String , params : List < SqlValue > ) : Result < Int , DbError >
+sql/compat/ColumnInfo	pub value ColumnInfo ( pub name : String )
+sql/compat/Connection	pub class Connection ( pub driver : any Driver , style : ParamStyle , implicit : Implicit , closing : ( ) -> Unit ) : Closeable
+sql/compat/Connection.autocommit	pub var autocommit : Bool
+sql/compat/Connection.close	pub fun close ( )
+sql/compat/Connection.commit	pub fun commit ( ) : Result < Unit , DbError >
+sql/compat/Connection.cursor	pub fun cursor ( ) : Cursor
+sql/compat/Connection.execute	pub fun execute < P > ( query : String , params : P ) : Result < Cursor , DbError >
+sql/compat/Connection.executemany	pub fun executemany < P > ( query : String , rows : List < P > ) : Result < Cursor , DbError >
+sql/compat/Connection.executescript	pub fun executescript ( script : String ) : Result < Cursor , DbError >
+sql/compat/Connection.inTransaction	pub get inTransaction : Bool
+sql/compat/Connection.rollback	pub fun rollback ( ) : Result < Unit , DbError >
+sql/compat/Connection.transaction	pub fun transaction < R > ( body : ( ) -> Result < R > ) : Result < R >
+sql/compat/Cursor	pub class Cursor ( pub connection : Connection ) : Iterable < Row > , Closeable
+sql/compat/Cursor.arraysize	pub var arraysize : Int
+sql/compat/Cursor.close	pub fun close ( )
+sql/compat/Cursor.description	pub get description : List < ColumnInfo > ?
+sql/compat/Cursor.execute	pub fun execute < P > ( query : String , params : P ) : Result < Cursor , DbError >
+sql/compat/Cursor.executemany	pub fun executemany < P > ( query : String , rows : List < P > ) : Result < Cursor , DbError >
+sql/compat/Cursor.executescript	pub fun executescript ( script : String ) : Result < Cursor , DbError >
+sql/compat/Cursor.fetchall	pub fun fetchall ( ) : List < Row >
+sql/compat/Cursor.fetchmany	pub fun fetchmany ( size : Int ? = null ) : List < Row >
+sql/compat/Cursor.fetchone	pub fun fetchone ( ) : Row ?
+sql/compat/Cursor.iterator	pub fun iterator ( ) : any Iterator < Row >
+sql/compat/Cursor.lastrowid	pub var lastrowid : Int ?
+sql/compat/Cursor.rowcount	pub var rowcount : Int
+sql/compat/Implicit	pub enum Implicit
+sql/compat/Implicit.Always	Always
+sql/compat/Implicit.Never	Never
+sql/compat/Implicit.Writes	Writes
+sql/compat/ParamStyle	pub enum ParamStyle
+sql/compat/ParamStyle.Format	Format
+sql/compat/ParamStyle.QuestionMark	QuestionMark
+sql/compat/Row	pub value Row ( pub columns : List < String > , pub values : List < SqlValue > )
+sql/compat/Row.count	pub get count : Int
+sql/compat/Row.get	pub fun get ( i : Int ) : SqlValue
+sql/compat/Row.named	pub fun named < T > ( name : String ) : Result < T , DbError >
+sql/compat/Row.show	pub fun show ( ) : String
+sql/compat/Row.to	pub fun to < T > ( ) : Result < T , DbError >
+sql/compat/Row.value	pub fun value < T > ( i : Int ) : Result < T , DbError >
 sql/conflict	pub fun TestKit . conflict ( db : Database , writes : Int = 1 )
 sql/database	pub fun TestKit . database ( dir : String = " migrations " ) : Database
 sql/decodeAll	pub fun decodeAll < T > ( rows : Rows ) : Result < List < T > , DbError >
@@ -4561,7 +4697,7 @@ term/Stream	pub enum Stream
 term/Stream.Err	Err
 term/Stream.In	In
 term/Stream.Out	Out
-term/Style	pub value Style ( pub fg : Color ? = null , pub bg : Color ? = null , pub bold : Bool = false , pub dim : Bool = false , pub italic : Bool = false , pub underline : Bool = false , pub inverse : Bool = false , pub strike : Bool = false , )
+term/Style	pub value Style ( pub fg : Color ? = null , pub bg : Color ? = null , pub bold : Bool = false , pub dim : Bool = false , pub italic : Bool = false , pub underline : Bool = false , pub inverse : Bool = false , pub strike : Bool = false )
 term/bold	pub fun bold ( text : String ) : String
 term/colored	pub fun colored ( text : String , color : Color ) : String
 term/colorsWanted	pub fun colorsWanted ( ) : Bool
@@ -4726,7 +4862,7 @@ trace/Span.set	pub fun set < T : Show > ( key : String , value : T )
 trace/Span.span	pub fun span < T > ( name : String , body : ( Span ) -> T ) : T
 trace/Span.spanId	pub let spanId : String
 trace/Span.traceparent	pub get traceparent : String
-trace/SpanRecord	pub value SpanRecord ( pub name : String , pub traceId : String , pub spanId : String , pub parentId : String , pub start : Int , pub duration : Duration , pub fields : List < ( String , String ) > , pub ok : Bool , pub error : String , )
+trace/SpanRecord	pub value SpanRecord ( pub name : String , pub traceId : String , pub spanId : String , pub parentId : String , pub start : Int , pub duration : Duration , pub fields : List < ( String , String ) > , pub ok : Bool , pub error : String )
 trace/SpanRecord.show	pub fun show ( ) : String
 trace/Traced	pub annotation Traced ( fields : List < String > = [ ] ) on Function
 trace/addExporter	pub fun addExporter ( exporter : shared ( SpanRecord ) -> Unit )
@@ -4755,7 +4891,7 @@ validation/Constraint	pub trait Constraint < T >
 validation/Constraint.field	fun field ( ) : String
 validation/Constraint.isValid	fun isValid ( value : T ) : Bool
 validation/Constraint.message	fun message ( ) : String
-validation/Rule	pub value Rule ( pub path : String , pub code : String , pub message : String , pub args : List < ( String , String ) > = [ ] , pub groups : List < Group > = [ ] , pub key : String ? = null , )
+validation/Rule	pub value Rule ( pub path : String , pub code : String , pub message : String , pub args : List < ( String , String ) > = [ ] , pub groups : List < Group > = [ ] , pub key : String ? = null )
 validation/Rule.messageIn	pub fun messageIn ( locale : i18n . Locale ) : String
 validation/Rule.show	pub fun show ( ) : String
 validation/ValidationErrors	pub value ValidationErrors ( pub violations : List < Violation > = [ ] ) : Error
@@ -4765,7 +4901,7 @@ validation/ValidationErrors.isEmpty	pub get isEmpty : Bool
 validation/ValidationErrors.message	pub get message : String
 validation/ValidationErrors.of	pub fun of ( path : String ) : List < String >
 validation/ValidationErrors.show	pub fun show ( ) : String
-validation/Violation	pub value Violation ( pub path : String , pub message : String , pub code : String = " " , pub args : List < ( String , String ) > = [ ] , pub rejected : String ? = null , pub key : String ? = null , )
+validation/Violation	pub value Violation ( pub path : String , pub message : String , pub code : String = " " , pub args : List < ( String , String ) > = [ ] , pub rejected : String ? = null , pub key : String ? = null )
 validation/Violation.messageIn	pub fun messageIn ( locale : Locale ) : String
 validation/Violation.show	pub fun show ( ) : String
 validation/Violation.showIn	pub fun showIn ( locale : Locale ) : String
@@ -4781,8 +4917,8 @@ validation/isUrl	pub fun isUrl ( s : String ) : Bool
 validation/isUuid	pub fun isUuid ( s : String ) : Bool
 validation/located	pub fun located ( found : List < Violation > , root : String ) : ( String , String )
 validation/rules	pub fun rules < T > ( ) : List < Rule >
-validation/validate	pub fun validate < T > ( x : T , groups : List < Group > = [ ] , failFast : Bool = false , only : List < Group > = [ ] , sequence : List < Group > = [ ] , checks : List < any Check < T > > = [ ] , ) : Result < Unit , ValidationErrors >
-validation/violations	pub fun violations < T > ( x : T , groups : List < Group > = [ ] , failFast : Bool = false , only : List < Group > = [ ] , sequence : List < Group > = [ ] , ) : List < Violation >
+validation/validate	pub fun validate < T > ( x : T , groups : List < Group > = [ ] , failFast : Bool = false , only : List < Group > = [ ] , sequence : List < Group > = [ ] , checks : List < any Check < T > > = [ ] ) : Result < Unit , ValidationErrors >
+validation/violations	pub fun violations < T > ( x : T , groups : List < Group > = [ ] , failFast : Bool = false , only : List < Group > = [ ] , sequence : List < Group > = [ ] ) : List < Violation >
 web/Created	pub value Created < T > ( pub value : T )
 web/HttpStatus	pub value HttpStatus ( pub status : Int , pub message : String ) : Error
 web/OpenApi	pub class OpenApi ( pub title : String , pub version : String = " 1.0.0 " )

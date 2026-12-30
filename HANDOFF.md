@@ -5615,10 +5615,12 @@ review, and two of its findings were withdrawn). State:
       on the parked fiber's own stack, whoever woke it could not take it
       along, and one run in fifteen of a channel ping-pong was ten times
       slower. The epochs' `membarrier` is asked for before `main`
-      (`dovy_rt_epoch_prepare`, a constructor beside `dovy.epoch.enter`):
-      asked for later, it stops the thread for 10 to 30 ms. Only programs
-      that use the lock-free collections ask, since after it each thread
-      that wakes costs more (5% of `tls-handshake`).
+      (`dovy_rt_epoch_prepare`, a constructor of release builds for Linux):
+      asked for later, it stops the thread for 10 to 30 ms, so a program
+      that has threads by its first operation and did not ask (dev builds,
+      recorded ones) goes without and pays a fence at each. Only programs that use the
+      lock-free collections ask, since after it each thread that wakes
+      costs more (5% of `tls-handshake`).
     - `bench/gate.sh BEFORE AFTER` times two compilers on one machine, which
       need not be quiet or the same each time. What looks slower is timed
       again, then once more built in one part (`DOVY_UNITS=1`): the place of
@@ -5632,6 +5634,14 @@ review, and two of its findings were withdrawn). State:
       measured. What is left to gain in a rebuild is in `effects::held`,
       `lambdas::ends` and `lockorder::edges`, which still read all functions
       once.
+    - Autorelease pools of Objective-C nest per thread, so code that opens
+      one calls `dovy_rt_stay_enter` first (`Objc.pool` in `ui/metal`,
+      `push`/`pop` in `std/gpu/metal.dovy`): the task then neither changes
+      thread nor is preempted, and while it waits, for the lock of a shared
+      `Font` for example, its thread runs no other task (`Worker::stays` in
+      `fiber.rs`). Without it a program that draws from several tasks ends
+      with "Invalid or prematurely-freed autorelease pool". `main` can still
+      run on a thread where such a task waits. `stay.rs` shows it on Linux.
     - Direct3D 12 on a machine without a graphics card (WARP): its own shader
       compiler crashes when several devices draw at once, so the tests of
       `ui/d3d12` run there with `--jobs 1`.
