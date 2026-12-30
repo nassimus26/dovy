@@ -550,7 +550,7 @@ pub class Lower(pub cx: Collected, pub ck: Checker, pub package: List<String>) {
         let def = hir.funcs[f]
         let method = def.kind == FuncKind.Method or def.kind == FuncKind.MutMethod
         let list = method and (def.name == "List.set" or def.name == "List.__setSecond")
-        let stores = method and (list or def.name == "Map.set" or def.name == "Map.put" or def.name == "Map.insert" or def.name == "Set.add")
+        let stores = method and (list or def.name == "Map.set" or def.name == "Map.put" or def.name == "Map.putOrdered" or def.name == "Map.insert" or def.name == "Set.add")
         if def.kind != FuncKind.Ctor and not (stores and cx.source(f).file == preludeFile) {
             return []
         }
