@@ -2483,6 +2483,40 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
         return Ok(newId)
     }
 
+    // The values, each once, that `column in (...)` names for the one of
+    // `cols` that `equal` has no value for; null when a condition does not
+    // name them all, or when a second column has no value.
+    internal fun namedValues(cols: List<Int>, equal: Map<Int, Datum>, conjuncts: List<Expr>, tbl: Table, alias: String, params: List<Datum>): (Int, List<Datum>)? {
+        let open = cols.filter({ not equal.containsKey(it) })
+        if open.count != 1 {
+            return null
+        }
+        for c in conjuncts {
+            match c {
+                Expr.Op(op, args) -> {
+                    if op != "in" or columnOf(args[0], tbl, alias) != open[0] {
+                        continue
+                    }
+                    var out = List<Datum>()
+                    var seen = Set<String>()
+                    for a in args.drop(1) {
+                        let v = constant(a, params) ?? return null
+                        let typed = coerce(tbl.columns[open[0]], v).ok() ?? return null
+                        if typed.isNull {
+                            return null
+                        }
+                        if seen.add(typed.show()) {
+                            out.add(typed)
+                        }
+                    }
+                    return (open[0], out)
+                }
+                else              -> {}
+            }
+        }
+        return null
+    }
+
     // The rows of one table that `filter` may keep, through an index or
     // with the ranges column tables skip chunks by.
     internal fun candidates(t: any StoreTxn, tbl: Table, tableName: String, alias: String, filter: Expr?, params: List<Datum>): Result<List<Row>, SqlError> {
@@ -2541,6 +2575,27 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                     let (id, row) = lift(checked.rowOf(t, tbl, k, values))? ?? return Ok(NamedRows([]))
                     return Ok(NamedRows([Row(id, row)]))
                 }
+                // `column in (values)` for one of the columns, and `=` for
+                // the others: the row of each value.
+                for (k, cols) in checked.keys {
+                    let (at, wanted) = namedValues(cols, equal, conjuncts, tbl, alias, params) ?? continue
+                    var out = List<Row>()
+                    var read = true
+                    for v in wanted {
+                        let values = cols.map { if it == at { v } else { equal[it] ?? Datum.Null } }
+                        if checked.keyOf(k.name, values) == null {
+                            read = false
+                            break
+                        }
+                        let found = lift(checked.rowOf(t, tbl, k, values))?
+                        if found != null {
+                            out.add(Row(found.0, found.1))
+                        }
+                    }
+                    if read {
+                        return Ok(NamedRows(out.sortedBy({ it.id })))
+                    }
+                }
             }
         }
         if tbl.storage != Storage.Rows or conjuncts.isEmpty {
@@ -2561,6 +2616,24 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                     }
                     return Ok(NamedRows(rowsAt(t, tbl, lift(t.kvScan(low, after(low)))?)?))
                 }
+            }
+        }
+        // `column in (values)` on an indexed column.
+        for ix in indexes {
+            let (_, wanted) = namedValues([ix.column], Map(), conjuncts, tbl, alias, params) ?? continue
+            var out = List<Row>()
+            var many = false
+            for v in wanted {
+                let low = indexPrefix(ix, v)
+                let left = (most ?? NAMED_ROWS) - out.count
+                if left < 0 or (lift(t.kvPeek(low, after(low), left + 1))?).count > left {
+                    many = true
+                    break
+                }
+                out.addAll(rowsAt(t, tbl, lift(t.kvScan(low, after(low)))?)?)
+            }
+            if not many {
+                return Ok(NamedRows(out.sortedBy({ it.id })))
             }
         }
         for ix in indexes {

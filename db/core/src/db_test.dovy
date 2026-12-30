@@ -575,3 +575,24 @@ test "kept versions survive flushes and compaction, with their commit times" {
     t3.rollback()
     again.close()
 }
+
+test "a transaction asks a large recent commit for its keys, and forgets it once it ends" {
+    let db = Db.open(fresh("recent")).must()
+    let early = db.begin(Isolation.RepeatableRead)
+    let large = db.begin()
+    for i in 0..<100 {
+        large.put(b("k$i"), b("1"))
+    }
+    _ = large.commit().must()
+    let late = db.begin(Isolation.RepeatableRead)
+    write(db, "small", "1")
+    assert early.changedSince(b("k0")) and early.changedSince(b("k99")) and early.changedSince(b("small"))
+    assert not early.changedSince(b("k100"))
+    assert not late.changedSince(b("k0"))
+    assert late.changedSince(b("small"))
+    early.rollback()
+    assert db.recentSets.count == 0
+    late.rollback()
+    assert db.recent.isEmpty
+    db.close()
+}

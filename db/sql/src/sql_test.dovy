@@ -1774,3 +1774,26 @@ test "numbers at the edge of what a whole number holds, and with an exponent" {
     assert q(s, "select $least + 1, 5 - 1, 2e2-1") == ["-9223372036854775807|4|199"]
     db.close()
 }
+
+test "a list of values of a key or an index reads those rows and no others" {
+    let db = open("named-values")
+    let s = Session(db)
+    ok(s, "create table t (k text primary key, a int, b int, c text, unique (a, b))")
+    ok(s, "create index t_c on t (c)")
+    for i in 0..<40 {
+        ok(s, "insert into t values ('k$i', ${i % 4}, $i, 'c${i % 5}')")
+    }
+    assert q(s, "select b from t where k in ('k7', 'k3', 'none', 'k7')") == ["3", "7"]
+    assert q(s, "select k from t where k in ('k7', 'k3') and a = 3 and b > 3") == ["k7"]
+    assert q(s, "select k from t where a = 1 and b in (1, 2, 5)") == ["k1", "k5"]
+    assert q(s, "select k from t where b = 5 and a in (0, 1)") == ["k5"]
+    assert q(s, "select count(*) from t where c in ('c1', 'c4', 'c1')") == ["16"]
+    assert q(s, "select k from t where k in ('k1', null)") == ["k1"]
+    assert q(s, "select k from t where k in (c, 'k2')") == ["k2"]
+    ok(s, "update t set a = 9 where k in ('k0', 'k4')")
+    assert q(s, "select k from t where a = 9") == ["k0", "k4"]
+    ok(s, "delete from t where c in ('c0', 'c1', 'c2')")
+    assert q(s, "select count(*) from t") == ["16"]
+    assert q(s, "select k from t where k in ('k0', 'k3')") == ["k3"]
+    db.close()
+}
