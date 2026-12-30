@@ -1,33 +1,33 @@
 {
  "rounds": [
   {
-   "suite": "gin",
-   "measure": "documents or rows loaded",
-   "unit": "/s",
-   "dovydb": [
-    8038,
-    7581,
-    8069
-   ],
-   "postgres": [
-    7252,
-    7469,
-    7427
-   ]
-  },
-  {
    "suite": "plain",
    "measure": "documents or rows loaded",
    "unit": "/s",
    "dovydb": [
-    53908,
-    49290,
-    51662
+    58790,
+    53354,
+    56662
    ],
    "postgres": [
-    73812,
-    68905,
-    80600
+    70761,
+    68030,
+    74595
+   ]
+  },
+  {
+   "suite": "gin",
+   "measure": "documents or rows loaded",
+   "unit": "/s",
+   "dovydb": [
+    7087,
+    6904,
+    7480
+   ],
+   "postgres": [
+    7459,
+    6745,
+    7283
    ]
   },
   {
@@ -35,14 +35,14 @@
    "measure": "operations",
    "unit": "ops/s",
    "dovydb": [
-    55409,
-    56520,
-    53948
+    51329,
+    53889,
+    49674
    ],
    "postgres": [
-    56924,
-    53759,
-    59269
+    59350,
+    55434,
+    52600
    ]
   },
   {
@@ -50,14 +50,14 @@
    "measure": "read p50",
    "unit": "us",
    "dovydb": [
+    530,
+    508,
+    556
+   ],
+   "postgres": [
     496,
-    476,
-    506
-   ],
-   "postgres": [
-    505,
-    558,
-    502
+    542,
+    563
    ]
   },
   {
@@ -65,14 +65,14 @@
    "measure": "read p99",
    "unit": "us",
    "dovydb": [
-    2116,
-    1999,
-    2180
+    2595,
+    2361,
+    2465
    ],
    "postgres": [
-    1506,
-    1458,
-    1292
+    1365,
+    1418,
+    1542
    ]
   },
   {
@@ -80,14 +80,14 @@
    "measure": "write p50",
    "unit": "us",
    "dovydb": [
-    640,
-    629,
-    656
+    660,
+    626,
+    699
    ],
    "postgres": [
-    511,
-    555,
-    505
+    495,
+    539,
+    559
    ]
   },
   {
@@ -95,14 +95,14 @@
    "measure": "write p99",
    "unit": "us",
    "dovydb": [
-    3108,
-    3321,
-    3286
+    3571,
+    3315,
+    3847
    ],
    "postgres": [
-    1451,
-    1470,
-    1372
+    1328,
+    1331,
+    1481
    ]
   },
   {
@@ -110,14 +110,14 @@
    "measure": "operations",
    "unit": "ops/s",
    "dovydb": [
-    48619,
-    43012,
-    50581
+    46352,
+    50443,
+    40386
    ],
    "postgres": [
-    50955,
-    54030,
-    56032
+    50811,
+    46966,
+    48239
    ]
   },
   {
@@ -125,14 +125,14 @@
    "measure": "read p50",
    "unit": "us",
    "dovydb": [
-    424,
-    475,
-    410
+    437,
+    427,
+    510
    ],
    "postgres": [
-    468,
-    444,
-    430
+    475,
+    510,
+    482
    ]
   },
   {
@@ -140,14 +140,14 @@
    "measure": "read p99",
    "unit": "us",
    "dovydb": [
-    1914,
-    2246,
-    1919
+    1989,
+    1549,
+    2110
    ],
    "postgres": [
-    1188,
-    1110,
-    1032
+    1178,
+    1312,
+    1366
    ]
   },
   {
@@ -155,14 +155,14 @@
    "measure": "write p50",
    "unit": "us",
    "dovydb": [
-    1970,
-    2268,
-    1892
+    2103,
+    1957,
+    2486
    ],
    "postgres": [
-    1854,
-    1694,
-    1685
+    1833,
+    1971,
+    1890
    ]
   },
   {
@@ -170,14 +170,14 @@
    "measure": "write p99",
    "unit": "us",
    "dovydb": [
-    5116,
-    6731,
-    4686
+    6268,
+    4839,
+    6593
    ],
    "postgres": [
-    3722,
-    3691,
-    3362
+    3869,
+    4241,
+    4766
    ]
   },
   {
@@ -185,14 +185,14 @@
    "measure": "added",
    "unit": "jobs/s",
    "dovydb": [
-    26516,
-    27859,
-    28111
+    25267,
+    25977,
+    23476
    ],
    "postgres": [
-    35040,
-    33900,
-    35137
+    33495,
+    31324,
+    30652
    ]
   },
   {
@@ -200,25 +200,14 @@
    "measure": "done",
    "unit": "jobs/s",
    "dovydb": [
-    18299,
-    17898,
-    16993
+    16594,
+    15201,
+    13975
    ],
    "postgres": [
-    17259,
-    16385,
-    17044
-   ]
-  },
-  {
-   "suite": "queue",
-   "measure": "left",
-   "unit": "jobs",
-   "dovydb": null,
-   "postgres": [
-    3543,
-    6448,
-    5986
+    17792,
+    15384,
+    15197
    ]
   },
   {
@@ -226,14 +215,14 @@
    "measure": "p50",
    "unit": "us",
    "dovydb": [
-    1416,
-    1312,
-    1417
+    1171,
+    1309,
+    1201
    ],
    "postgres": [
-    935,
-    962,
-    874
+    937,
+    1077,
+    991
    ]
   },
   {
@@ -241,14 +230,14 @@
    "measure": "p99",
    "unit": "us",
    "dovydb": [
-    3210,
-    2316,
-    2793
+    2221,
+    2980,
+    2525
    ],
    "postgres": [
-    2324,
-    2733,
-    1804
+    3371,
+    3264,
+    1777
    ]
   },
   {
@@ -256,14 +245,14 @@
    "measure": "increments",
    "unit": "/s",
    "dovydb": [
-    30976,
-    30332,
-    30039
+    30599,
+    28431,
+    30037
    ],
    "postgres": [
-    3980,
-    3505,
-    3619
+    3353,
+    3314,
+    3309
    ]
   },
   {
@@ -271,14 +260,14 @@
    "measure": "p50",
    "unit": "us",
    "dovydb": [
-    2000,
-    2046,
-    2092
+    2056,
+    2163,
+    2081
    ],
    "postgres": [
-    10310,
-    11694,
-    11209
+    12268,
+    13456,
+    12480
    ]
   },
   {
@@ -286,35 +275,204 @@
    "measure": "p99",
    "unit": "us",
    "dovydb": [
-    3957,
-    3844,
-    3824
+    3729,
+    4561,
+    3699
    ],
    "postgres": [
-    75605,
-    87532,
-    90526
+    85171,
+    91267,
+    93919
    ]
   },
   {
-   "suite": "bm25",
-   "measure": "documents or rows loaded",
+   "suite": "statements",
+   "measure": "a row by its key",
    "unit": "/s",
    "dovydb": [
-    8039,
-    7709,
-    8207
+    19039,
+    15174,
+    16363
    ],
-   "postgres": null
+   "postgres": [
+    17594,
+    18529,
+    17133
+   ]
+  },
+  {
+   "suite": "statements",
+   "measure": "100 rows by a span of keys",
+   "unit": "/s",
+   "dovydb": [
+    6442,
+    5032,
+    4904
+   ],
+   "postgres": [
+    6177,
+    6237,
+    6121
+   ]
+  },
+  {
+   "suite": "statements",
+   "measure": "a count over 1,000 keys",
+   "unit": "/s",
+   "dovydb": [
+    1846,
+    1613,
+    1954
+   ],
+   "postgres": [
+    4695,
+    5662,
+    4629
+   ]
+  },
+  {
+   "suite": "statements",
+   "measure": "a page of 20 after a key",
+   "unit": "/s",
+   "dovydb": [
+    7132,
+    6173,
+    6824
+   ],
+   "postgres": [
+    14007,
+    12722,
+    12873
+   ]
+  },
+  {
+   "suite": "statements",
+   "measure": "the last 20 rows",
+   "unit": "/s",
+   "dovydb": [
+    11513,
+    11020,
+    11509
+   ],
+   "postgres": [
+    13495,
+    12262,
+    13491
+   ]
+  },
+  {
+   "suite": "statements",
+   "measure": "rows by an index",
+   "unit": "/s",
+   "dovydb": [
+    16603,
+    14473,
+    15655
+   ],
+   "postgres": [
+    17314,
+    18221,
+    17432
+   ]
+  },
+  {
+   "suite": "statements",
+   "measure": "a count by an index",
+   "unit": "/s",
+   "dovydb": [
+    16176,
+    12523,
+    15324
+   ],
+   "postgres": [
+    15176,
+    18826,
+    18254
+   ]
+  },
+  {
+   "suite": "statements",
+   "measure": "a span of an index",
+   "unit": "/s",
+   "dovydb": [
+    6808,
+    5774,
+    6090
+   ],
+   "postgres": [
+    8780,
+    9617,
+    9320
+   ]
+  },
+  {
+   "suite": "statements",
+   "measure": "a join for one row",
+   "unit": "/s",
+   "dovydb": [
+    15274,
+    15936,
+    16018
+   ],
+   "postgres": [
+    13859,
+    15251,
+    14378
+   ]
+  },
+  {
+   "suite": "statements",
+   "measure": "a join by an index",
+   "unit": "/s",
+   "dovydb": [
+    14441,
+    15835,
+    15029
+   ],
+   "postgres": [
+    17263,
+    18219,
+    17235
+   ]
+  },
+  {
+   "suite": "statements",
+   "measure": "an insert, `bigserial` and an index",
+   "unit": "/s",
+   "dovydb": [
+    10858,
+    11781,
+    11163
+   ],
+   "postgres": [
+    13955,
+    17786,
+    15514
+   ]
+  },
+  {
+   "suite": "statements",
+   "measure": "an update by key",
+   "unit": "/s",
+   "dovydb": [
+    8334,
+    8619,
+    9023
+   ],
+   "postgres": [
+    14612,
+    17480,
+    16034
+   ]
   }
  ],
  "nodes": [
   {
    "nodes": 1,
    "keys": "random",
-   "inserts_per_s": 4096,
+   "inserts_per_s": 3928,
    "failed": 0,
-   "p50_ms": 15.2,
+   "p50_ms": 15.6,
    "p99_ms": 30.1,
    "cpu_by_node": [
     0.49
@@ -323,77 +481,77 @@
   {
    "nodes": 1,
    "keys": "growing",
-   "inserts_per_s": 4162,
+   "inserts_per_s": 3642,
    "failed": 0,
-   "p50_ms": 15.1,
-   "p99_ms": 29.3,
+   "p50_ms": 17.0,
+   "p99_ms": 33.0,
    "cpu_by_node": [
+    0.5
+   ]
+  },
+  {
+   "nodes": 3,
+   "keys": "random",
+   "inserts_per_s": 1588,
+   "failed": 0,
+   "p50_ms": 38.0,
+   "p99_ms": 97.3,
+   "cpu_by_node": [
+    0.48,
+    0.44,
     0.49
    ]
   },
   {
    "nodes": 3,
-   "keys": "random",
-   "inserts_per_s": 797,
+   "keys": "growing",
+   "inserts_per_s": 1166,
    "failed": 0,
-   "p50_ms": 75.6,
-   "p99_ms": 429.9,
+   "p50_ms": 53.1,
+   "p99_ms": 110.9,
    "cpu_by_node": [
-    0.46,
-    0.43,
-    0.48
+    0.49,
+    0.28,
+    0.28
    ]
   },
   {
-   "nodes": 3,
-   "keys": "growing",
-   "inserts_per_s": 641,
+   "nodes": 5,
+   "keys": "random",
+   "inserts_per_s": 1826,
    "failed": 0,
-   "p50_ms": 94.7,
-   "p99_ms": 290.6,
+   "p50_ms": 30.4,
+   "p99_ms": 120.7,
    "cpu_by_node": [
     0.47,
+    0.46,
+    0.49,
     0.41,
-    0.47
-   ]
-  },
-  {
-   "nodes": 5,
-   "keys": "random",
-   "inserts_per_s": 646,
-   "failed": 0,
-   "p50_ms": 62.2,
-   "p99_ms": 547.6,
-   "cpu_by_node": [
-    0.44,
-    0.22,
-    0.48,
-    0.36,
-    0.43
+    0.27
    ]
   },
   {
    "nodes": 5,
    "keys": "growing",
-   "inserts_per_s": 718,
+   "inserts_per_s": 1097,
    "failed": 0,
-   "p50_ms": 84.1,
-   "p99_ms": 274.8,
+   "p50_ms": 55.9,
+   "p99_ms": 120.2,
    "cpu_by_node": [
-    0.45,
-    0.3,
-    0.48,
-    0.26,
-    0.25
+    0.49,
+    0.27,
+    0.29,
+    0.09,
+    0.09
    ]
   },
   {
    "nodes": 1,
    "keys": "growing spread",
-   "inserts_per_s": 4154,
+   "inserts_per_s": 3694,
    "failed": 0,
-   "p50_ms": 15.1,
-   "p99_ms": 29.9,
+   "p50_ms": 15.7,
+   "p99_ms": 40.4,
    "cpu_by_node": [
     0.49
    ]
@@ -401,29 +559,29 @@
   {
    "nodes": 3,
    "keys": "growing spread",
-   "inserts_per_s": 684,
+   "inserts_per_s": 756,
    "failed": 0,
-   "p50_ms": 93.7,
-   "p99_ms": 320.0,
+   "p50_ms": 77.6,
+   "p99_ms": 411.0,
    "cpu_by_node": [
     0.47,
-    0.47,
-    0.49
+    0.43,
+    0.48
    ]
   },
   {
    "nodes": 5,
    "keys": "growing spread",
-   "inserts_per_s": 337,
+   "inserts_per_s": 687,
    "failed": 0,
-   "p50_ms": 49.6,
-   "p99_ms": 1147.0,
+   "p50_ms": 86.0,
+   "p99_ms": 335.9,
    "cpu_by_node": [
-    0.34,
-    0.16,
-    0.49,
-    0.32,
-    0.25
+    0.42,
+    0.45,
+    0.46,
+    0.28,
+    0.27
    ]
   }
  ]

@@ -155,16 +155,16 @@ Counters and the size of a queue are where the engine's work shows. A transactio
 
 PostgreSQL's queue is three times faster than Dovy-DB's, and its cache in an unlogged table 18 times faster than an expiring table over SQL. These runs came before the log got [a fiber of its own](log-sync.md): until then reads waited for each sync. That change [doubled the cache over SQL](../../bench/results/2026-12-24-log-sync-before-after-linux-arm64.md) and made the queue no faster. The next day a `select` by key came down to [one round trip to the engine](statement-cost.md), which [doubled the cache over SQL again](../../bench/results/2026-12-25-statement-cost-before-after-linux-arm64.md), in runs of before and after.
 
-**Since 29 December** both are level with PostgreSQL. On another machine, 2 cores a server, PostgreSQL 17 tuned ([every number](../../bench/results/2026-12-29-dovy-db-vs-postgres-linux-x64.md)):
+**Since 29 December** jobs ended are level with PostgreSQL, and the cache nearly. On another machine, 2 cores a server, PostgreSQL 17 tuned ([every number](../../bench/results/2026-12-29-dovy-db-vs-postgres-linux-x64.md)):
 
 | | Dovy-DB | PostgreSQL |
 |---|---|---|
-| Jobs taken and ended a second | 17,898 | 17,044 |
-| Jobs added a second | 27,859 | 35,040 |
-| From an added job to its worker, median | 1.4 ms | 0.9 ms |
-| Cache operations a second, each write on disk | 48,619 | 54,030 |
-| Cache operations a second, not waiting for the disk | 55,409 | 56,924 |
-| One counter raised by 64 clients, a second | 30,332 | 3,619 |
+| Jobs taken and ended a second | 15,201 | 15,384 |
+| Jobs added a second | 25,267 | 31,324 |
+| From an added job to its worker, median | 1.2 ms | 1.0 ms |
+| Cache operations a second, each write on disk | 46,352 | 48,239 |
+| Cache operations a second, not waiting for the disk | 51,329 | 55,434 |
+| One counter raised by 64 clients, a second | 30,037 | 3,314 |
 
 The same machine does not run both tables: compare the columns, not this table with the figures above.
 

@@ -11,4 +11,4 @@ What this shows, and what it does not:
 - It shows how the work is shared between the nodes: whether one node carries most of it, and what a node more brings when processors are the limit.
 - It does not show a real network (all messages stay in one computer) nor separate disks (all nodes write to the same one). On machines of their own, commits wait longer for the network and less for the disk. Read the figures against one another, not as what a cluster of machines reaches.
 
-The [latest figures](../results/2026-12-29-dovy-db-vs-postgres-linux-x64.md): one node by itself inserts more than three or five do together, and the order of the keys changes little.
+The [latest figures](../results/2026-12-29-dovy-db-vs-postgres-linux-x64.md): one node by itself inserts more than three or five do together, and on five nodes keys at random insert 1.7 times as fast as keys that grow.

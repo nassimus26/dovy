@@ -29,20 +29,20 @@ let db = ClusterDatabase.start("/var/lib/dovydb", on, 1, peers, layout)?
 
 ## What nodes bring
 
-A cluster keeps the data and goes on answering when a machine is lost. It does not make inserts faster: each one is copied to three nodes, and takes them together about 14 times the processor time it takes one node by itself ([measured](../../bench/results/2026-12-29-dovy-db-vs-postgres-linux-x64.md) on one computer).
+A cluster keeps the data and goes on answering when a machine is lost. It does not make inserts faster: each one is copied to three nodes, and takes them together about 7 times the processor time it takes one node by itself ([measured](../../bench/results/2026-12-29-dovy-db-vs-postgres-linux-x64.md) on one computer).
 
 ## Keys that grow
 
-A table whose primary key is one whole number column keeps its rows in the order of that key. Other tables keep their rows in the order they were inserted, and each key in the order of its values. A table that only grows, or a key that is a counter or a time, is then always written at its end: in one range, on one leader, however many nodes there are. Splitting that range does not help, since the next key goes after the last one again.
+A table whose primary key is one whole number column keeps its rows in the order of that key. Other tables keep their rows in the order they were inserted, and each key in the order of its values. A table that only grows, or a key that is a counter or a time, is then always written at its end: in one range, on one leader, however many nodes there are. Splitting that range does not help, since the next key goes after the last one again. As long as that leader keeps up, this costs nothing. When it does not, keys at random (`uuid`, or a number at random) share the work: on five small nodes [measured on one computer](../../bench/results/2026-12-29-dovy-db-vs-postgres-linux-x64.md), 1,826 inserts a second against 1,097 with growing keys.
 
-Create such a table with `spread`:
+If the keys must grow, a table can be made with `spread`:
 
 ```sql
 create table events (id bigserial primary key, at timestamptz, body text) with (spread = 16);
 ```
 
 - **What it does**: rows go to 16 parts in turn, apart from their primary key, and each entry of a primary key, unique constraint or index to the part a checksum of its value gives. Each part has an end of its own, and busy parts are split onto ranges that different nodes lead.
-- **What it costs**: nothing for a read by key, which finds its part from the value. An insert writes its row and its keys in parts that may be in different ranges, and is then a two-phase commit: on five small nodes [measured on one computer](../../bench/results/2026-12-29-dovy-db-vs-postgres-linux-x64.md), a spread table took half the inserts of one that was not. Measure before you choose it. Rows read without `order by` come part after part, not in the order they were inserted.
+- **What it costs**: nothing for a read by key, which finds its part from the value. An insert writes its row and its keys in parts that may be in different ranges, and is then a two-phase commit: on five small nodes [measured on one computer](../../bench/results/2026-12-29-dovy-db-vs-postgres-linux-x64.md), a spread table took 687 inserts a second where one that was not took 1,097. Measure before you choose it. Rows read without `order by` come part after part, not in the order they were inserted.
 - **How many**: a few times the number of nodes, 64 at most. It is chosen when the table is created and stays. Only row tables can be spread.
 - **When to leave it out**: on one node it brings nothing, and on a cluster nothing as long as one leader keeps up.
 

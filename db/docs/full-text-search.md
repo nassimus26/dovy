@@ -152,7 +152,7 @@ Two things to know when a database made by an earlier version is upgraded: a `gi
 
 ## Measured
 
-On 57,638 posts, with every engine in a container of two processors on a machine that was not idle, `order by ts_rank(...) desc limit 10` takes 6.4 ms for a whole question that matches most of the posts, against PostgreSQL's 22 ms, with the same ten posts for 35 of 36 questions. The `search` index takes 3.4 ms (Elasticsearch 2.2 ms) and finds better answers than `ts_rank`. Loading took 26 s for the `search` index and 31 s for `gin`, where Elasticsearch took 5 s and PostgreSQL 6 s. It has since become [as fast as PostgreSQL's](../../bench/results/2026-12-29-dovy-db-vs-postgres-linux-x64.md): 7.2 s against 7.8 s, on another machine. The conditions, and the rest of what Dovy-DB loses, are in [bench/search](../../bench/search/README.md).
+On 57,638 posts, with every engine in a container of two processors on a machine that was not idle, `order by ts_rank(...) desc limit 10` takes 6.4 ms for a whole question that matches most of the posts, against PostgreSQL's 22 ms, with the same ten posts for 35 of 36 questions. The `search` index takes 3.4 ms (Elasticsearch 2.2 ms) and finds better answers than `ts_rank`. Loading took 26 s for the `search` index and 31 s for `gin`, where Elasticsearch took 5 s and PostgreSQL 6 s. It has since become [as fast as PostgreSQL's](../../bench/results/2026-12-29-dovy-db-vs-postgres-linux-x64.md): 8.1 s against 7.9 s, on another machine. The conditions, and the rest of what Dovy-DB loses, are in [bench/search](../../bench/search/README.md).
 
 ---
 

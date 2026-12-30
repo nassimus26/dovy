@@ -35,7 +35,7 @@ xychart-beta horizontal
 
 ## Loading since then
 
-The table is of 24 December. Five days later, on another machine (4 cores of a cloud server, 2 for each side, PostgreSQL tuned), Dovy-DB loads the same posts at 8,038 a second with the `gin` index and 8,039 with the `search` index, and PostgreSQL at 7,427. The server before that work took 17.0 s there for what now takes 7.5 s. [Every number, also where PostgreSQL leads](../results/2026-12-29-dovy-db-vs-postgres-linux-x64.md).
+The table is of 24 December. Five days later, on another machine (4 cores of a cloud server, 2 for each side, PostgreSQL tuned), Dovy-DB loads the same posts at 7,087 a second with the `gin` index and 7,316 with the `search` index, and PostgreSQL at 7,283. The server before that work took 17.0 s there for what now takes 7.9 s. [Every number, also where PostgreSQL leads](../results/2026-12-29-dovy-db-vs-postgres-linux-x64.md).
 
 ## Where Dovy-DB loses
 

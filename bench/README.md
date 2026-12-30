@@ -107,8 +107,9 @@ xychart-beta horizontal
 
 - **A hot counter: Dovy-DB wins** against PostgreSQL, with 3.8 times the exact increments.
 - **A queue's size after a million jobs: Dovy-DB wins**, 15 MiB against 357.
-- **A queue's speed: Dovy loses.** Dovy-DB ends a third of the jobs PostgreSQL does, and Dovy-Cache fewer still.
-- **A cache over SQL: Dovy loses.** PostgreSQL did 18 times the operations; Dovy-DB's have [doubled since](results/2026-12-24-log-sync-before-after-linux-arm64.md).
+- **A queue's speed: level since 29 December.** Dovy-DB then ended a third of the jobs PostgreSQL did; [now](results/2026-12-29-dovy-db-vs-postgres-linux-x64.md) it ends as many and adds a fifth fewer. Dovy-Cache ended fewer still.
+- **A cache over SQL: PostgreSQL wins narrowly.** It did 18 times the operations on 24 December, and [now](results/2026-12-29-dovy-db-vs-postgres-linux-x64.md) 4 to 8% more. Its slowest answers are faster too: 1.4 ms against 2.5 for 99 reads of 100.
+- **Common statements: PostgreSQL wins most.** [`statements/`](statements/README.md) runs twelve of them: Dovy-DB leads on a join for one row, comes near on rows by a key or an index, and takes about half as many pages, updates and counts.
 
 ## Dovy-AI against PyTorch and scikit-learn
 
@@ -136,4 +137,4 @@ The native [`learn`](../ai/docs/classical-machine-learning.md) package against s
 
 <p align="center"><img alt="scikit-learn's fit time relative to Dovy's learn" src="../assets/bench/learn-fit-time.svg" width="760"></p>
 
-Full-text search in Dovy-DB against PostgreSQL and Elasticsearch, on 57,638 posts and 648 judged questions, is in [`search/`](search/README.md): Dovy-DB's BM25 index ranks as well as Elasticsearch, in similar times and a tenth of its memory, and loads 5 times slower; `ts_rank` over many matches takes a third of PostgreSQL's time, and loading its `gin` index 5 times PostgreSQL's.
+Full-text search in Dovy-DB against PostgreSQL and Elasticsearch, on 57,638 posts and 648 judged questions, is in [`search/`](search/README.md): Dovy-DB's BM25 index ranks as well as Elasticsearch, in similar times and a tenth of its memory, and loaded 5 times slower on 24 December; `ts_rank` over many matches takes a third of PostgreSQL's time, and its `gin` index now loads as fast as PostgreSQL's.
