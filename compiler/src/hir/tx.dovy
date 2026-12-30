@@ -327,11 +327,11 @@ extend Collector {
         if limit != "" and limit != "null" {
             asked = "$asked, timeout = $limit"
         }
-        let delivery = transactionArg(u, "delivery")
-        if delivery != "" and delivery != "Default" and not delivery.endsWith(".Default") {
-            asked = "$asked, delivery = $delivery"
+        var delivery = transactionArg(u, "delivery")
+        if delivery == "Default" or delivery.endsWith(".Default") {
+            delivery = ""
         }
-        if asked != "" {
+        if asked != "" or delivery != "" {
             for none in ["Supports", "NotSupported", "Never"] {
                 if propagation.endsWith(none) {
                     return "`isolation`, `timeout` and `delivery` are for a transaction, and `$none` starts none; use `Required`, `Nested` or `Mandatory`"
@@ -343,6 +343,9 @@ extend Collector {
         // method runs through `runRetrying`, and the annotation's own
         // wrapping is dropped.
         var runner = "run($propagation, $readOnly$asked)"
+        if delivery != "" {
+            runner = "runDelivering($propagation, $readOnly, $delivery, 1, 0ms, 1.0, []$asked)"
+        }
         var k = 0
         while k < program.annotations.count {
             let u2 = program.annotations[k]
@@ -352,7 +355,8 @@ extend Collector {
                 let delay = retryArg(u2, "delay", "200ms")
                 let backoff = retryArg(u2, "backoff", "2.0")
                 let on = retryArg(u2, "on", "[]")
-                runner = "runRetrying($propagation, $readOnly, $times, $delay, $backoff, $on$asked)"
+                let tries = "$times, $delay, $backoff, $on$asked"
+                runner = if delivery == "" then "runRetrying($propagation, $readOnly, $tries)" else "runDelivering($propagation, $readOnly, $delivery, $tries)"
                 program.annotations.removeAt(k)
                 break
             }

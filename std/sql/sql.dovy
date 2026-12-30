@@ -1361,15 +1361,15 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
     // `on`: the kinds of error retried (`@Retry(on = ["Conflict"])`), or
     // with none, the transient ones. `isolation` and `timeout` are each
     // attempt's.
-    pub fun runRetrying<R>(propagation: Propagation, readOnly: Bool, times: Int, delay: Duration, backoff: f64, on: List<String>, isolation: Isolation = Isolation.Default, timeout: Duration? = null, delivery: Delivery = Delivery.Default, body: () -> Result<R>): Result<R> {
+    pub fun runRetrying<R>(propagation: Propagation, readOnly: Bool, times: Int, delay: Duration, backoff: f64, on: List<String>, isolation: Isolation = Isolation.Default, timeout: Duration? = null, body: () -> Result<R>): Result<R> {
         let apart = propagation == Propagation.RequiresNew or propagation == Propagation.NotSupported
         if depth > 0 and not apart {
-            return run(propagation, readOnly, isolation, timeout, delivery, body)
+            return run(propagation, readOnly, isolation, timeout, body)
         }
         var attempt = 1
         var wait = delay
         while true {
-            let out = run(propagation, readOnly, isolation, timeout, delivery, body)
+            let out = run(propagation, readOnly, isolation, timeout, body)
             match out {
                 Ok(_) -> return out
                 Err(e) -> {
@@ -1383,23 +1383,29 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
             wait = Duration(Int(f64(wait.nanos) * backoff))
             attempt += 1
         }
-        return run(propagation, readOnly, isolation, timeout, delivery, body)
+        return run(propagation, readOnly, isolation, timeout, body)
+    }
+
+    // `runRetrying` for a transaction whose messages go to the stream nodes
+    // as `delivery` says, as `@Transactional(delivery = ...)` makes it; one
+    // attempt when `times` is 1.
+    pub fun runDelivering<R>(propagation: Propagation, readOnly: Bool, delivery: Delivery, times: Int, delay: Duration, backoff: f64, on: List<String>, isolation: Isolation = Isolation.Default, timeout: Duration? = null, body: () -> Result<R>): Result<R> {
+        if delivery != Delivery.Default and [Propagation.Never, Propagation.Supports, Propagation.NotSupported].contains(propagation) {
+            return Err(DbError(DbErrorKind.Driver, "`delivery` is for a transaction, and `$propagation` starts none"))
+        }
+        let joins = depth > 0 and propagation != Propagation.RequiresNew
+        return runRetrying(propagation, readOnly, times, delay, backoff, on, isolation, timeout) {
+            delivers(delivery, joins)?
+            body()
+        }
     }
 
     // Run `body` as `@Transactional` asks (24.6): joining the transaction
     // open, in a savepoint of it, in one of its own or in none, as
     // `propagation` says; with `readOnly`, a write inside it is an error. The transaction
     // has the guarantees of `isolation`, or `body` does not run; past
-    // `timeout`, `body` is cancelled and the transaction rolled back. Its
-    // messages go to the stream nodes as `delivery` says.
-    pub fun run<R>(propagation: Propagation, readOnly: Bool, isolation: Isolation = Isolation.Default, timeout: Duration? = null, delivery: Delivery = Delivery.Default, body: () -> Result<R>): Result<R> {
-        if delivery != Delivery.Default and not [Propagation.Never, Propagation.Supports, Propagation.NotSupported].contains(propagation) {
-            let joins = depth > 0 and propagation != Propagation.RequiresNew
-            return run(propagation, readOnly, isolation, timeout) {
-                delivers(delivery, joins)?
-                body()
-            }
-        }
+    // `timeout`, `body` is cancelled and the transaction rolled back.
+    pub fun run<R>(propagation: Propagation, readOnly: Bool, isolation: Isolation = Isolation.Default, timeout: Duration? = null, body: () -> Result<R>): Result<R> {
         match propagation {
             Propagation.Mandatory -> {
                 if depth == 0 {
@@ -1408,8 +1414,8 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
                 return readOnlyIf(readOnly) { joining(isolation, timeout, body) }
             }
             Propagation.Never | Propagation.Supports | Propagation.NotSupported -> {
-                if isolation != Isolation.Default or timeout != null or delivery != Delivery.Default {
-                    return Err(DbError(DbErrorKind.Driver, "`isolation`, `timeout` and `delivery` are for a transaction, and `$propagation` starts none"))
+                if isolation != Isolation.Default or timeout != null {
+                    return Err(DbError(DbErrorKind.Driver, "`isolation` and `timeout` are for a transaction, and `$propagation` starts none"))
                 }
                 if depth == 0 {
                     return if propagation == Propagation.NotSupported { readOnlyAlone(readOnly, body) } else { readOnlyIf(readOnly, body) }

@@ -262,10 +262,8 @@ fn wrap(cx: &mut Cx, id: AdtId, name: &str, f: FuncId) -> Result<(), String> {
     if let Some(limit) = arg("timeout").filter(|t| t != "null") {
         asked.push_str(&format!(", timeout = {limit}"));
     }
-    if let Some(when) = arg("delivery").filter(|t| t.rsplit('.').next() != Some("Default")) {
-        asked.push_str(&format!(", delivery = {when}"));
-    }
-    if !asked.is_empty()
+    let delivery = arg("delivery").filter(|t| t.rsplit('.').next() != Some("Default"));
+    if (!asked.is_empty() || delivery.is_some())
         && let Some(p) = ["Supports", "NotSupported", "Never"].iter().find(|p| propagation.ends_with(*p))
     {
         return Err(format!(
@@ -313,9 +311,13 @@ fn wrap(cx: &mut Cx, id: AdtId, name: &str, f: FuncId) -> Result<(), String> {
     let Some(m) = cx.members[id.0 as usize].remove(name) else { return Err("not a member".into()) };
     cx.members[id.0 as usize].insert(inner.clone(), m);
     cx.member_vis[id.0 as usize].insert(inner.clone(), Vis::Private);
-    let runner = match &retrying {
-        Some(r) => format!("runRetrying({propagation}, {read_only}, {r}{asked})"),
-        None => format!("run({propagation}, {read_only}{asked})"),
+    let runner = match (&retrying, &delivery) {
+        (r, Some(when)) => {
+            let r = r.as_deref().unwrap_or("1, 0ms, 1.0, []");
+            format!("runDelivering({propagation}, {read_only}, {when}, {r}{asked})")
+        }
+        (Some(r), None) => format!("runRetrying({propagation}, {read_only}, {r}{asked})"),
+        (None, None) => format!("run({propagation}, {read_only}{asked})"),
     };
     let text = format!(
         "fun {name}{}({}): {}{} {{\n    return self.{db}.{runner} {{ {inner}{}({}) }}\n}}\n",
