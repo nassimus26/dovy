@@ -312,7 +312,7 @@ internal class Wire(internal tcp: TcpStream) {
         if s != null {
             return s.write(b).ok() != null
         }
-        return tcp.write(b).ok() != null
+        return tcp.__answer(b).ok() != null
     }
 }
 
