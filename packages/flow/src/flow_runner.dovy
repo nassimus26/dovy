@@ -845,6 +845,21 @@ pub class Flows(
         Ok(Unit)
     }
 
+    // Whether `r` had all the attempts it may have, with `lost` more to come.
+    // Those lost with their process do not count, for it is not the step's
+    // fault, unless there are so many that the step may be what ends it. A
+    // step that is to be tried once is never begun again.
+    fun spent(r: Row, most: Int, lost: Int): Result<Bool> {
+        if r.attempt < most {
+            return Ok(false)
+        }
+        if most <= 1 {
+            return Ok(true)
+        }
+        let gone = lost + sql.number(db, "select count(*) from dovy_flow_tries where run = ? and step = ? and item = ? and error = ?", [str(r.run), str(r.step), num(r.item), str(LeaseLost("${r.run}/${r.step}").message)])?
+        return Ok(gone > 20 or r.attempt - gone >= most)
+    }
+
     // Whether the step is over, and not to be tried again.
     fun settleOne(run: String, nodes: List<Node>, step: String, item: Int, fence: Int, given: Ending): Result<Bool> {
         let found = (db.query("select $COLUMNS from dovy_flow_steps where run = ? and step = ? and item = ?", [str(run), str(step), num(item)])?).rows
@@ -879,13 +894,13 @@ pub class Flows(
             }
             Ending.Lost(message)         -> {
                 why = message
-                state = if r.attempt < (node?.attempts ?? 1) { "ready" } else { "failed" }
+                state = if spent(r, node?.attempts ?? 1, 1)? { "failed" } else { "ready" }
                 due = if state == "ready" { now } else { 0 }
             }
             Ending.Failed(message, last) -> {
                 why = message
                 state = "failed"
-                if not last and r.attempt < (node?.attempts ?? 1) {
+                if not last and not spent(r, node?.attempts ?? 1, 0)? {
                     state = "ready"
                     let b = flows.find({ it.name == r.flow })?.body(step)
                     due = now + delayAfter(r.attempt, b?.backoff ?? 1s, Random().double()).millis

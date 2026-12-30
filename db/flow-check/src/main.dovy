@@ -30,7 +30,7 @@ import sync.{ConcurrentMap}
 
 value Wrong(pub message: String) : Error
 
-lazy let LIMITS: Map<String, Int> = ["old server": 5]
+lazy let LIMITS: Map<String, Int> = ["old server": 5, "events": 2]
 
 const ITEMS: Int = 6
 
@@ -94,7 +94,10 @@ fun long(at: String): Flow {
 fun events(at: String): Flow {
     let f = Flow("events", runsAtOnce = 3)
     f.onRows("incoming", every = 100ms) { open(at) }
-    f.step("one", attempts = 1000, backoff = 1ms) { run -> Ok(run.input<Int>()) }
+    f.step("one", attempts = 1000, backoff = 1ms, uses = "events") { run ->
+        sleep(1ms * Random().below(40))
+        Ok(run.input<Int>())
+    }
     return f
 }
 
@@ -238,6 +241,25 @@ fun whole(v: SqlValue): Int = match v {
     else -> 0
 }
 
+// The attempts of a step that were going on when one began: `limits` holds
+// over all processes. An attempt lost with its process ends when its lease
+// did.
+fun inLimits(db: Database, flow: String, step: String, most: Int): Result<Unit> {
+    let begun = db.query("select started, ended from dovy_flow_tries where step = ? and run like ? order by started", [SqlValue.Text(step), SqlValue.Text("$flow#%")])?
+    var ends: List<Int> = []
+    for r in begun.rows {
+        let from = whole(r[0])
+        // Two machines learn the database's time to within a few
+        // milliseconds.
+        ends = ends.filter { it > from + 25 }
+        ends.add(whole(r[1]))
+        if ends.count > most {
+            return Err(Wrong("${ends.count} of $flow/$step at once, not $most"))
+        }
+    }
+    return Ok(Unit)
+}
+
 fun check(db: Database, f: Flow, n: Int): Result<Unit> {
     let flows = Flows(db, [f], limits = LIMITS)
     let runs = flows.runs("load", limit = n * 2)?
@@ -270,21 +292,8 @@ fun check(db: Database, f: Flow, n: Int): Result<Unit> {
     if rows != n * ITEMS {
         return Err(Wrong("$rows rows saved, not ${n * ITEMS}"))
     }
-    // The attempts of `saved` that were going on when one began: `limits`
-    // holds over all processes. An attempt lost with its process ends when
-    // its lease did.
-    let begun = db.query("select started, ended from dovy_flow_tries where step = 'saved' order by started")?
-    var ends: List<Int> = []
-    for r in begun.rows {
-        let from = whole(r[0])
-        // Two machines learn the database's time to within a few
-        // milliseconds.
-        ends = ends.filter { it > from + 25 }
-        ends.add(whole(r[1]))
-        if ends.count > (LIMITS["old server"] ?? 0) {
-            return Err(Wrong("${ends.count} for ${ends.min() ?? 0 - from} ms at once, not ${LIMITS["old server"] ?? 0}"))
-        }
-    }
+    inLimits(db, "load", "saved", LIMITS["old server"] ?? 0)?
+    inLimits(db, "events", "one", LIMITS["events"] ?? 0)?
     let tries = sql.number(db, "select count(*) from dovy_flow_tries", [])?
     let died = sql.number(db, "select count(*) from dovy_flow_tries where error like '%lease%'", [])?
     print("ok: $n runs, $n events heard once, $n runs of a flow whose versions changed, $dates dates of a schedule once, $rows items saved once, $tries attempts, $died of them lost with their process")

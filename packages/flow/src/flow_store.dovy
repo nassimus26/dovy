@@ -168,7 +168,11 @@ internal fun Database.whole<R>(body: () -> Result<R>): Result<R> {
     if inTransaction {
         return runRetrying(Propagation.Required, false, 12, 5ms, 1.5, [], body = body)
     }
-    let done = runRetrying(Propagation.Required, false, 12, 5ms, 1.5, []) {
+    // Each statement must see what others committed before it: a transaction
+    // of MySQL sees only what was there at its first read, which may be before
+    // it holds the row that orders them.
+    let level = if dialect() == "mysql" { Isolation.ReadCommitted } else { Isolation.Default }
+    let done = runRetrying(Propagation.Required, false, 12, 5ms, 1.5, [], isolation = level) {
         guard(self)?
         body()
     }
