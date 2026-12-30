@@ -629,6 +629,7 @@ try:
             failed.append("a client still waits after 60 s")
     began_settling = time.time()
     rest = [("?",)]
+    course = []
     while rest and time.time() - began_settling < a.settle:
         # A trap that closed late may have filled one after it was emptied.
         for d in disks.values():
@@ -638,6 +639,9 @@ try:
             rest = left()
         except Exception as e:
             rest = [("no answer", str(e)[:200])]
+        now = dict(collections.Counter(x[0] if x[0] != "no answer" else " ".join(x) for x in rest))
+        if not course or course[-1][1] != now:
+            course.append((round(time.time() - began_settling, 1), now))
         time.sleep(0.3)
     settled = time.time() - began_settling
     if rest:
@@ -683,6 +687,8 @@ try:
     took.sort()
     slow = took[int(len(took) * 0.99)] if took else 0
     print(json.dumps({"seed": a.seed, "with": a.products, "db_nodes": a.db_nodes, "ok": not failed, "rows": len(here), "acked": len(acked), "undone": len(undone), "doubt": len(doubt), "doubt_kept": len(doubt & set(here)), "settled_s": round(settled, 1), "p50_ms": round(took[len(took) // 2] * 1000) if took else 0, "p99_ms": round(slow * 1000), "faults": dict(faults)}))
+    if settled > 10:
+        print("  left while settling:", course)
     if a.keep or failed:
         for text, n in why.most_common(8):
             print(f"  {n} times: {text}")

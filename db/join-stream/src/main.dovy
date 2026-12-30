@@ -57,7 +57,8 @@ fun main(args: List<String>): Result<Unit> {
         to = to.copy(user = at[0], password = (fs.readText(at[1])?).trim())
     }
     let streams = Streams.open(to)?
-    let on = http.Server(host = at[0], port = port, tls = tls).bind()?
+    // Each server of a cluster keeps up to 48 connections open.
+    let on = http.Server(host = at[0], port = port, workers = 1024, tls = tls).bind()?
     print("listening on ${at[0]}:${on.port}")
     let app = join.participant(streams, given["name"] ?? "stream", secret, [join.NEVER_WAITS])
     let scope = TaskScope()

@@ -55,7 +55,8 @@ fun main(args: List<String>): Result<Unit> {
         return Err(UsageError("--tls-cert and --tls-key are needed to listen on ${at[0]}"))
     }
     let pg = Postgres.open(Config.url(url)?, work)?
-    let on = http.Server(host = at[0], port = port, tls = tls).bind()?
+    // Each server of a cluster keeps up to 48 connections open.
+    let on = http.Server(host = at[0], port = port, workers = 1024, tls = tls).bind()?
     print("listening on ${at[0]}:${on.port}")
     let app = join.participant(pg, given["name"] ?? "postgres", secret)
     let scope = TaskScope()
