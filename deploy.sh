@@ -70,9 +70,9 @@ root="${DOVY_DEPLOY_ROOT:-$(cd "$(dirname "$0")" && pwd)}"
 unset DOVY_DEPLOY_ROOT
 cd "$root"
 
-# Videos of the site's pages that are served from the video host too: they are
-# sent there, and the site is published without them (its host has no room).
-elsewhere="site/videos/presentation-mobile.mp4"
+# Videos that are served from the video host too: they are sent there, and the
+# site is published without them (its host has no room).
+elsewhere="site/videos/presentation-mobile.mp4 videos/Dovy-Broker.mp4"
 
 # Sends the video to its host (see above), from the folder deployed from: the
 # one of the settings, or the one named, when there are settings.
