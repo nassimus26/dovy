@@ -198,6 +198,7 @@ pub shared class StreamServer(internal listener: TcpListener?, internal broker: 
         let _ = server.broker.links.set(link)
         let watched = server.broker
         server.scope.spawn { watchMembers(watched, link, options.reassignAfter) }
+        server.scope.spawn { learnPlaces(link) }
         server.run()
         let me = BrokerAddress(id, server.broker.host, server.broker.port)
         // Tell the cluster where clients reach this node, once the metadata

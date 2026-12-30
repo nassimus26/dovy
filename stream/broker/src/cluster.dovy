@@ -513,6 +513,8 @@ internal shared class Replication(
 
     internal fun knows(node: Int): Bool = book.all().any { it.id == node }
 
+    internal fun peerIds(): List<Int> = book.all().map { it.id }
+
     // Whether each of `nodes` can hold batches. One of an older version
     // would pass over the command, and its copy would miss the records.
     internal fun canHold(nodes: List<Int>): Bool {
@@ -1778,12 +1780,71 @@ internal fun syncVoters(b: Broker, link: Replication, before: Map<Int, List<Int>
     return now
 }
 
+// Tell Raft where a node that joins or restarts is, until the scope this
+// runs in closes. `watchMembers` does it too, but it may wait there for a
+// partition's leader, and the partition may have none until its replicas
+// know where a restarted one is.
+internal fun learnPlaces(link: Replication) {
+    var met = Set<String>()
+    for n in link.on.nodes(STREAM_LABEL) {
+        met.add(n.id)
+    }
+    while true {
+        sleep(500ms)
+        for n in link.on.nodes(STREAM_LABEL) {
+            if met.contains(n.id) {
+                continue
+            }
+            met.add(n.id)
+            let joined = streamNodeId(n) ?? continue
+            link.service.setPeers(link.addPeer(RaftPeer(joined, n)))
+        }
+    }
+}
+
+// The peers this node has not met since it started, and since when it
+// waits for each. Such a node was lost before this one started, so no
+// member is ever seen to go: past the grace it counts as lost too.
+internal shared class NeverMet(began: Int) {
+    var met = Set<Int>()
+
+    internal fun lost(peers: List<Int>, here: List<Int>, now: Int, grace: Int): List<Int> {
+        for n in here {
+            met.add(n)
+        }
+        if now - began < grace {
+            return []
+        }
+        return peers.filter { not met.contains(it) }
+    }
+}
+
+// Every live node votes on the metadata, and a lost one no longer does
+// once three others vote: each node replaced would else leave a dead voter
+// behind, until those that live are no majority. With fewer voters than
+// that the lost one stays, as it may come back.
+internal fun settleMetaVoters(link: Replication) {
+    let voters = link.service.status(META_GROUP)?.membership?.voters ?? return
+    for n in link.nodeIds() {
+        if not voters.contains(n) {
+            _ = changeVoters(link, META_GROUP, n, 0, 5s)
+        }
+    }
+    var left = voters.count
+    for n in link.leavingNodes() {
+        if voters.contains(n) and left > 3 and changeVoters(link, META_GROUP, 0, n, 5s).ok() != null {
+            left -= 1
+        }
+    }
+}
+
 // Watch the members with `STREAM_LABEL` and react to their changes, until
 // the scope this runs in closes.
 internal fun watchMembers(b: Broker, link: Replication, grace: Duration) {
     let on = link.on
     let view = MemberWatch()
     view.start(on.nodes(STREAM_LABEL))
+    let unmet = NeverMet(__monotonicNanos())
     var round = 0
     var apart: Map<Int, List<Int>> = Map()
     while true {
@@ -1796,6 +1857,9 @@ internal fun watchMembers(b: Broker, link: Replication, grace: Duration) {
         // (An earlier self of a node that restarted is not missed.)
         let here = on.nodes(STREAM_LABEL).map { streamNodeId(it) ?? 0 }
         link.setAbsent(view.missingNodes().filter { not here.contains(it) })
+        for lost in unmet.lost(link.peerIds(), here, __monotonicNanos(), grace.nanos) {
+            link.leave(lost)
+        }
         if b.disk.isRefusing {
             _ = handOverLeads(b, link)
         }
@@ -1805,6 +1869,7 @@ internal fun watchMembers(b: Broker, link: Replication, grace: Duration) {
         round += 1
         if round % 10 == 0 {
             if coordinating {
+                settleMetaVoters(link)
                 _ = rebalanceReplicas(b, link)
             }
             apart = syncVoters(b, link, apart)
