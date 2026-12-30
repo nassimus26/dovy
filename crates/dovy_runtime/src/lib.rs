@@ -2113,9 +2113,61 @@ unsafe fn write_digits(to: *mut u8, mut v: u64, n: usize) {
     }
 }
 
+/// The eight digits of `v`, below 100,000,000, as bytes 0 to 9 with the
+/// first digit lowest: halves, then pairs, then digits, each in one step.
+#[inline(always)]
+fn eight_digits(v: u64) -> u64 {
+    debug_assert!(v < 100_000_000);
+    let halves = v / 10_000 | (v % 10_000) << 32;
+    let hundreds = (halves * 10_486 >> 20) & 0x7f_0000_007f;
+    let pairs = hundreds | (halves - hundreds * 100) << 16;
+    let tens = (pairs * 103 >> 10) & 0x000f_000f_000f_000f;
+    tens | (pairs - tens * 10) << 8
+}
+
+/// The digits of `v`, below 100,000,000, as text with the first lowest and
+/// zero bytes after the last, and how many there are.
+#[inline(always)]
+fn first_digits(v: u64) -> (u64, usize) {
+    const ZEROS: u64 = 0x3030_3030_3030_3030;
+    if v < 10_000 {
+        // As `eight_digits`, from its second step on.
+        let hundreds = v * 10_486 >> 20;
+        let pairs = hundreds | (v - hundreds * 100) << 16;
+        let tens = (pairs * 103 >> 10) & 0x000f_000f;
+        let d = tens | (pairs - tens * 10) << 8;
+        // The leading zeros, but for that of 0 itself.
+        let skip = (d | 1 << 24).trailing_zeros() & !7;
+        ((d | ZEROS >> 32) >> skip, 4 - (skip / 8) as usize)
+    } else {
+        let d = eight_digits(v);
+        let skip = d.trailing_zeros() & !7;
+        ((d | ZEROS) >> skip, 8 - (skip / 8) as usize)
+    }
+}
+
+/// The text of a number in the string's own word, where it has room.
+#[cfg(all(target_pointer_width = "64", target_endian = "little"))]
+#[inline(always)]
+fn inline_decimal(v: u64, negative: bool) -> Option<Str> {
+    if v >= 10_000_000 {
+        return None;
+    }
+    let (text, n) = first_digits(v);
+    if negative {
+        let word = text << 16 | u64::from(b'-') << 8 | 1;
+        return (n < INLINE).then_some(Str { ptr: word as usize as *const u8, len: n + 1 });
+    }
+    Some(Str { ptr: (text << 8 | 1) as usize as *const u8, len: n })
+}
+
 /// The text of a whole number.
 #[inline(always)]
 fn whole(v: u64, negative: bool) -> Str {
+    #[cfg(all(target_pointer_width = "64", target_endian = "little"))]
+    if let Some(s) = inline_decimal(v, negative) {
+        return s;
+    }
     let n = digits(v);
     let sign = usize::from(negative);
     new_str(sign + n, |text| {
@@ -2178,17 +2230,51 @@ pub unsafe extern "C" fn dovy_rt_fmt_u64_in(out: *mut Str, v: u64, room: *mut u8
 
 /// # Safety
 /// As for `dovy_rt_fmt_i64_in`.
+#[inline(always)]
 unsafe fn decimal_in(out: *mut Str, v: u64, negative: bool, room: *mut u8) {
-    let n = digits(v);
+    // The text is mostly copied next, with reads as wide as it is. Digits
+    // written two at a time would make them wait until every one has left
+    // the processor's store buffer, so it is made in registers.
+    #[cfg(all(target_pointer_width = "64", target_endian = "little"))]
+    if let Some(s) = inline_decimal(v, negative) {
+        put(out, s);
+        return;
+    }
+    // SAFETY: as here.
+    unsafe { long_decimal_in(out, v, negative, room) }
+}
+
+/// # Safety
+/// As for `dovy_rt_fmt_i64_in`.
+#[inline(never)]
+unsafe fn long_decimal_in(out: *mut Str, v: u64, negative: bool, room: *mut u8) {
+    const HALF: u64 = 100_000_000;
     let sign = usize::from(negative);
     // SAFETY: `room` holds a header and 24 bytes more; a number's text is
     // at most 20 digits and a sign.
     unsafe {
         room.cast::<Header>().write(Header { count: IMMORTAL, info: core::ptr::null() });
-        let text = room.add(16);
-        text.write(b'-');
-        write_digits(text.add(sign), v, n);
-        put(out, Str { ptr: text, len: sign + n });
+        let to = room.add(16);
+        #[cfg(target_arch = "x86_64")]
+        if v < 1_000_000_000_000_000 {
+            use core::arch::x86_64::{_mm_set_epi64x, _mm_storeu_si128};
+            let (text, n) = if v < HALF {
+                let (text, n) = first_digits(v);
+                (u128::from(text), n)
+            } else {
+                let (text, n) = first_digits(v / HALF);
+                let rest = eight_digits(v % HALF) | 0x3030_3030_3030_3030;
+                (u128::from(text) | u128::from(rest) << (8 * n), n + 8)
+            };
+            let text = if negative { text << 8 | u128::from(b'-') } else { text };
+            _mm_storeu_si128(to.cast(), _mm_set_epi64x((text >> 64) as i64, text as i64));
+            put(out, Str { ptr: to, len: sign + n });
+            return;
+        }
+        let n = digits(v);
+        to.write(b'-');
+        write_digits(to.add(sign), v, n);
+        put(out, Str { ptr: to, len: sign + n });
     }
 }
 
