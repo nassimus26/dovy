@@ -707,6 +707,10 @@ extend FnLower {
         poll()
         self.startOwnership()
         self.countLists()
+        self.loopedTexts()
+        for p in params {
+            self.startText(p)
+        }
         counters = boundedCounters()
         closeOnce()
         let v = expr(body.root)

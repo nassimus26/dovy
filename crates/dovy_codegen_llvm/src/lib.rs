@@ -345,6 +345,31 @@ struct Module<'p> {
     /// Whether to copy small functions of other parts for the inliner
     /// (a release build split across cores).
     copy_small: bool,
+    /// The lambdas and functions the program makes values of, by the types
+    /// of what they take, their captures first, and of what they give.
+    values: HashMap<Signature, Vec<dovy_mir::FuncId>>,
+}
+
+/// What a function takes and gives.
+type Signature = (Vec<MTy>, Option<MTy>);
+
+/// The functions `program` makes values of, by signature: what a call
+/// through a function value can reach, but for those that other code made.
+fn function_values(program: &Program) -> HashMap<Signature, Vec<dovy_mir::FuncId>> {
+    let mut out: HashMap<Signature, Vec<dovy_mir::FuncId>> = HashMap::new();
+    for s in program.functions.iter().flat_map(|f| &f.blocks).flat_map(|b| &b.stmts) {
+        let Stmt::Assign(_, Rvalue::Use(Operand::Const(Const::FuncAddr(id)))) = &s.kind else { continue };
+        let f = program.function(*id);
+        if f.abi != Abi::Dovy {
+            continue;
+        }
+        let takes = f.params.iter().map(|p| f.locals[p.0 as usize]).collect();
+        let same = out.entry((takes, f.ret)).or_default();
+        if !same.contains(id) {
+            same.push(*id);
+        }
+    }
+    out
 }
 
 /// The thread's pool of small blocks, read from its thread-local slot on
@@ -451,6 +476,7 @@ impl<'p> Module<'p> {
             list_tags: ListTags::default(),
             part: options.part.as_ref().map(|p| (p.functions.clone(), p.index == 0)),
             copy_small: options.part.as_ref().is_some_and(|p| p.all_release),
+            values: function_values(program),
         };
         m.no_file = m.md("!DIFile(filename: \"<generated>\", directory: \"\")".into());
         for f in &program.files {
@@ -1182,6 +1208,12 @@ struct FnGen<'m, 'p> {
     exits: Vec<(String, String, String)>,
     /// `Int` locals that are never negative ([`non_negative`]).
     non_negative: Vec<bool>,
+    /// While a call that no function known here answers is written: what it
+    /// is given in memory, and its result, are copies in slots of their own.
+    apart: bool,
+    /// Those slots, and where they go in `out`: after the locals'.
+    spare: Vec<String>,
+    slots_end: usize,
 }
 
 /// Which `Int` locals of `func` are never negative: every value they are
@@ -1310,9 +1342,16 @@ impl<'m, 'p> FnGen<'m, 'p> {
             cur: String::new(),
             exits: Vec::new(),
             non_negative: non_negative(func),
+            apart: false,
+            spare: Vec::new(),
+            slots_end: 0,
         };
         g.body()?;
-        let text = std::mem::take(&mut g.out);
+        let mut text = std::mem::take(&mut g.out);
+        if !g.spare.is_empty() {
+            let lines: String = g.spare.iter().map(|s| format!("  {s}\n")).collect();
+            text.insert_str(g.slots_end, &lines);
+        }
         g.m.code += &text;
         Ok(())
     }
@@ -1533,6 +1572,7 @@ impl<'m, 'p> FnGen<'m, 'p> {
                 }
             }
         }
+        self.slots_end = self.out.len();
         // Deep enough to leave room under this frame (chapter 9.6)? The
         // stack's size is a power of two and so is where it starts, so
         // the low bits of an address in it are the bytes left under it.
@@ -2003,7 +2043,7 @@ impl<'m, 'p> FnGen<'m, 'p> {
     fn devirtualize(&mut self, slot: Place, dest: Option<Place>, args: &[Operand]) -> bool {
         const MOST: usize = 4;
         let p = self.m.program;
-        let Base::Deref(l) = slot.base else { return false };
+        let Base::Deref(l) = slot.base else { return self.known_values(slot, dest, args) };
         let Some(key) = self.func.vcalls.get(&l).copied() else { return false };
         let Some(index) = (slot.offset / p.ptr_bytes).checked_sub(VTABLE_HEADER_WORDS) else { return false };
         let mut targets: Vec<dovy_mir::FuncId> = Vec::new();
@@ -2041,6 +2081,52 @@ impl<'m, 'p> FnGen<'m, 'p> {
         true
     }
 
+    /// A call through a function value, when the program makes at most a few
+    /// values of such a function: each is compared and called directly, as
+    /// [`Self::devirtualize`] does, so that the order given to a queue, or
+    /// what a callback does, is compiled into the loop that calls it.
+    fn known_values(&mut self, slot: Place, dest: Option<Place>, args: &[Operand]) -> bool {
+        const MOST: usize = 2;
+        if self.m.small {
+            return false;
+        }
+        let p = self.m.program;
+        let takes: Vec<MTy> = args
+            .iter()
+            .map(|a| match a {
+                Operand::Copy(place) | Operand::Addr(place) => place.ty,
+                Operand::Const(Const::Int(_, t)) => *t,
+                Operand::Const(Const::F32(_)) => MTy::F32,
+                Operand::Const(Const::F64(_)) => MTy::F64,
+                Operand::Const(_) => MTy::Ptr,
+            })
+            .collect();
+        let targets = match self.m.values.get(&(takes, dest.map(|d| d.ty))) {
+            Some(fs) if fs.len() <= MOST => fs.clone(),
+            _ => return false,
+        };
+        let address = self.load(slot).text;
+        let join = self.label();
+        for f in targets {
+            let (direct, next) = (self.label(), self.label());
+            let same = self.ins(format!("icmp eq ptr {address}, {}", sym(&p.function(f).symbol)));
+            self.term_line(format!("br i1 {same}, label %{direct}, label %{next}, !prof !{}", self.m.likely));
+            self.start(&direct);
+            self.dovy_call(&Callee::Func(f), dest, args);
+            self.term_line(format!("br label %{join}"));
+            self.start(&next);
+        }
+        // An argument in memory is given as a copy here: its own address
+        // then goes only to the functions above, and once they are inlined
+        // it stays in registers.
+        self.apart = true;
+        self.dovy_call(&Callee::Indirect(slot), dest, args);
+        self.apart = false;
+        self.term_line(format!("br label %{join}"));
+        self.start(&join);
+        true
+    }
+
     fn dovy_call(&mut self, callee: &Callee, dest: Option<Place>, args: &[Operand]) {
         let p = self.m.program;
         let (target, params): (String, Option<Vec<&str>>) = match callee {
@@ -2058,12 +2144,26 @@ impl<'m, 'p> FnGen<'m, 'p> {
         };
         let sret = ret.is_some_and(MTy::is_agg);
         let mut values = Vec::new();
+        let mut made = None;
         if sret {
-            let d = self.addr(dest.expect("an aggregate result has a destination"));
+            let to = dest.expect("an aggregate result has a destination");
+            let mut d = self.addr(to);
+            if self.apart {
+                let slot = self.spare_slot(to.ty);
+                made = Some((d, slot.clone(), to.ty));
+                d = slot;
+            }
             values.push(format!("ptr {d}"));
         }
         let vals = self.args(args);
-        for (i, v) in vals.into_iter().enumerate() {
+        for (i, mut v) in vals.into_iter().enumerate() {
+            if self.apart
+                && let Operand::Addr(place) = args[i]
+            {
+                let copy = self.spare_slot(place.ty);
+                self.copy(&copy, &v.text, place.ty);
+                v.text = copy;
+            }
             let v = match params.as_ref().and_then(|ps| ps.get(i)) {
                 Some(t) => self.coerce(v, t),
                 None => v,
@@ -2081,8 +2181,20 @@ impl<'m, 'p> FnGen<'m, 'p> {
                     self.store(d, V::new(v, ty(t)));
                 }
             }
-            None => self.check_failure(&r),
+            None => {
+                self.check_failure(&r);
+                if let Some((to, slot, t)) = made {
+                    self.copy(&to, &slot, t);
+                }
+            }
         }
+    }
+
+    /// A slot of its own for a value of type `t`.
+    fn spare_slot(&mut self, t: MTy) -> String {
+        let name = format!("%apart{}", self.spare.len());
+        self.spare.push(format!("{name} = alloca [{} x i8], align 8", self.m.program.size_of(t).max(1)));
+        name
     }
 
     fn runtime_call(&mut self, rt: RuntimeFn, dest: Option<Place>, args: &[Operand]) {

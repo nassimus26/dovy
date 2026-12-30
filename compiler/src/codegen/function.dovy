@@ -6,7 +6,7 @@
 // (LLVM promotes the scalars to registers), every check MIR asks for, and
 // each failure passed to the handler MIR names or out of the function.
 
-import mir.{isComparison, Abi, Lane, BinOp, Callee, Const, CType, Foreign, Function, Inline, Loc, MTy, Num, Operand, Place, Rvalue, Stmt, Terminator, TrapKind, UnOp, LIST_ELEMS, LIST_LEN, VTABLE_HEADER_WORDS, PROVED, localPlace, numTy, runtimeRaises, runtimeSignature, sizeClass, laneSize}
+import mir.{isComparison, Abi, Lane, BinOp, Callee, Const, CType, Foreign, Function, Inline, Loc, MTy, Num, Operand, Place, Program, Rvalue, Stmt, Terminator, TrapKind, UnOp, LIST_ELEMS, LIST_LEN, VTABLE_HEADER_WORDS, PROVED, localPlace, textOf, numTy, runtimeRaises, runtimeSignature, sizeClass, laneSize}
 
 // A value: its text and its LLVM type.
 internal value V(pub text: String, pub ty: String)
@@ -203,7 +203,7 @@ internal fun runFunction(m: Module, func: Function, index: Int): Result<Unit, St
         Ok(_)  -> {}
         Err(e) -> return Err(e)
     }
-    m.code.append(g.out.build())
+    m.code.append(g.text())
     return Ok(())
 }
 
@@ -219,6 +219,12 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
     // Each way out of a function returning a `{ ptr, T }` pair: the block,
     // the failure (or null) and the result, joined in one exit block.
     var exits: List<(String, String, String)> = []
+    // While a call that no function known here answers is written: what it
+    // is given in memory, and its result, are copies in slots of their own.
+    var apart: Bool = false
+    // Those slots, and where they go in `out`: after the locals'.
+    var spare: List<String> = []
+    var slotsEnd: Int = 0
     // The function's maps, by local.
     var fields: Map<Int, Bool> = Map()
     var fieldAt: Map<Int, Int> = Map()
@@ -242,6 +248,29 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
         for x in func.vcalls {
             vcalls[x.local] = x.number
         }
+    }
+
+    // What was written, with the slots found on the way.
+    pub fun text(): String {
+        let all = out.build()
+        if spare.isEmpty {
+            return all
+        }
+        var made = StringBuilder()
+        made.append(all.__slice(0, slotsEnd))
+        for s in spare {
+            made.append("  $s\n")
+        }
+        made.append(all.__slice(slotsEnd, all.byteCount))
+        return made.build()
+    }
+
+    // A slot of its own for a value of type `t`.
+    fun spareSlot(t: MTy): String {
+        let name = "%apart${spare.count}"
+        let size = m.program.sizeOf(t)
+        spare.add("$name = alloca [${if size < 1 then 1 else size} x i8], align 8")
+        return name
     }
 
     fun tmp(): String {
@@ -427,6 +456,7 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
             }
             i += 1
         }
+        slotsEnd = out.byteCount
         // Deep enough to leave room under this frame (chapter 9.6)? The
         // stack's size is a power of two and so is where it starts, so
         // the low bits of an address in it are the bytes left under it.
@@ -916,7 +946,7 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
     fun devirtualize(slot: Place, dest: Place?, args: List<Operand>): Bool {
         let p = m.program
         if not slot.deref {
-            return false
+            return knownValues(slot, dest, args)
         }
         let key = vcalls.get(slot.local)
         if key == null {
@@ -966,6 +996,51 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
         return true
     }
 
+    // A call through a function value, when the program makes at most a few
+    // values of such a function: each is compared and called directly, as
+    // `devirtualize` does, so that the order given to a queue, or what a
+    // callback does, is compiled into the loop that calls it.
+    fun knownValues(slot: Place, dest: Place?, args: List<Operand>): Bool {
+        var takes: List<MTy> = []
+        for a in args {
+            takes.add(match a {
+                Operand.Copy(place) -> place.ty
+                Operand.Addr(place) -> place.ty
+                Operand.Const(c)    -> match c {
+                    Const.Int(_, t) -> t
+                    Const.F32(_)    -> MTy.F32
+                    Const.F64(_)    -> MTy.F64
+                    else            -> MTy.Ptr
+                }
+            })
+        }
+        let targets = m.values.get(signature(takes, if dest != null then dest.ty else null)) ?? return false
+        if targets.count > 2 {
+            return false
+        }
+        let address = load(slot).text
+        let join = label()
+        for f in targets {
+            let direct = label()
+            let nextLabel = label()
+            let same = ins("icmp eq ptr $address, ${symHex(m.program.functions[f].symbol)}")
+            termLine("br i1 $same, label %$direct, label %$nextLabel, !prof !${m.likely}")
+            start(direct)
+            dovyCall(Callee.Func(f), dest, args)
+            termLine("br label %$join")
+            start(nextLabel)
+        }
+        // An argument in memory is given as a copy here: its own address
+        // then goes only to the functions above, and once they are inlined
+        // it stays in registers.
+        apart = true
+        dovyCall(Callee.Indirect(slot), dest, args)
+        apart = false
+        termLine("br label %$join")
+        start(join)
+        return true
+    }
+
     fun dovyCall(callee: Callee, dest: Place?, args: List<Operand>) {
         let p = m.program
         var target = ""
@@ -990,13 +1065,32 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
         }
         let retTy = ret
         var values: List<String> = []
+        var given = ""
+        var made = ""
         if retTy != null and isAgg(retTy) {
-            let d = addr(dest ?? fail("an aggregate result has a destination"))
+            var d = addr(dest ?? fail("an aggregate result has a destination"))
+            if apart {
+                given = d
+                made = spareSlot(retTy)
+                d = made
+            }
             values.add("ptr $d")
         }
         var vals: List<V> = []
         for a in args {
             vals.add(operand(a))
+        }
+        if apart {
+            for k in 0..<args.count {
+                match args[k] {
+                    Operand.Addr(place) -> {
+                        let slot = spareSlot(place.ty)
+                        copy(slot, vals[k].text, place.ty)
+                        vals[k] = V(slot, "ptr")
+                    }
+                    else                -> {}
+                }
+            }
         }
         var i = 0
         while i < vals.count {
@@ -1019,6 +1113,9 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
             }
         } else {
             checkFailure(r)
+            if made != "" and retTy != null {
+                copy(given, made, retTy)
+            }
         }
     }
 
@@ -1763,6 +1860,62 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
             termLine("ret void")
         }
     }
+}
+
+// The functions `program` makes values of, by signature: what a call
+// through a function value can reach, but for those that other code made.
+internal fun functionValues(program: Program): Map<String, List<Int>> {
+    var out: Map<String, List<Int>> = [:]
+    var seen = Set<Int>()
+    for f in program.functions {
+        for b in f.blocks {
+            for s in b.stmts {
+                let made = valueMade(s.kind)
+                if made < 0 or program.functions[made].abi != Abi.Dovy or not seen.add(made) {
+                    continue
+                }
+                let g = program.functions[made]
+                var takes: List<MTy> = []
+                for p in g.params {
+                    takes.add(g.locals[p])
+                }
+                let key = signature(takes, g.ret)
+                var same = out.get(key) ?? []
+                same.add(made)
+                out[key] = same
+            }
+        }
+    }
+    return out
+}
+
+// The function whose address `s` takes, or -1.
+fun valueMade(s: Stmt): Int = match s {
+    Stmt.Assign(_, value) -> match value {
+        Rvalue.Use(o) -> match o {
+            Operand.Const(c) -> match c {
+                Const.FuncAddr(f) -> f
+                else              -> -1
+            }
+            else             -> -1
+        }
+        else          -> -1
+    }
+    else                  -> -1
+}
+
+// What a function takes and gives, as text.
+fun signature(takes: List<MTy>, gives: MTy?): String {
+    var out = StringBuilder()
+    for t in takes {
+        out.append(showMTy(t))
+        out.append(" ")
+    }
+    out.append("-> ")
+    if gives != null {
+        out.append(showMTy(gives))
+    }
+    return out.build()
 }
 
 fun sameRet(a: MTy?, b: MTy?): Bool {

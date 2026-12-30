@@ -164,6 +164,8 @@ impl<'a> Lower<'a> {
             stage_by_stage: Vec::new(),
             elem_ranges: None,
             list_counts: HashMap::new(),
+            texts: HashSet::new(),
+            text_data: HashMap::new(),
             in_place: Vec::new(),
             proven: Vec::new(),
             skip_last: None,

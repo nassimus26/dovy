@@ -109,10 +109,15 @@ impl FnLower<'_, '_> {
         // A list parameter the function never reassigns needs no
         // reference of the loop's own: the caller's keeps the block, and
         // a change inside the loop copies it rather than changing it.
-        let stable = self.stable_list(list);
+        // Nor does an element of a list that stays as it is meanwhile.
+        let lent = self.fixed_element(list).or_else(|| self.element_of_kept(list, body));
+        let stable = lent.is_some() || self.stable_list(list);
         let restore = self.begin_in_place(&[body], &[list]);
         self.open_temps();
-        let v = self.expr(list);
+        let v = match lent {
+            Some((r, idx)) => self.lend_element(r, idx, self.proved(list)).expect("a list is a word"),
+            None => self.expr(list),
+        };
         let snap = self.temp(MTy::Ptr);
         if stable {
             self.store(snap, v);
@@ -140,6 +145,7 @@ impl FnLower<'_, '_> {
             let lty = self.func.locals[l.0 as usize];
             self.store(Place::local(l, lty), at(place));
             self.lent.push(var);
+            self.start_text(var);
         }
         self.loop_body(latch, exit, body);
         self.term_to(Terminator::Goto(latch), latch);
@@ -147,6 +153,26 @@ impl FnLower<'_, '_> {
         self.assign(i, Rvalue::Bin(BinOp::Add, num, Operand::Copy(i), one, site));
         self.term_to(Terminator::Goto(cond), exit);
         self.end_in_place(restore);
+    }
+
+    /// Whether `list` is `rows[i]` with `rows` a variable of this function
+    /// that no lambda captures, of which `body` reads elements at most, and
+    /// `i` only computing. The variable then keeps the block of `rows` until
+    /// the loop ends, and the block keeps the row: a change through another
+    /// holder of either copies it.
+    fn element_of_kept(&self, list: ExprId, body: ExprId) -> Option<(ExprId, ExprId)> {
+        let (r, idx) = self.list_get(list)?;
+        let hir::ExprKind::Local(root) = self.body.expr(r).kind else { return None };
+        let d = self.body.local(root);
+        if d.boxed || d.inout || d.is_self || self.cells[root.0 as usize] || !self.quiet_index(idx) {
+            return None;
+        }
+        let reads = |f: &hir::FuncDef, _: &[(usize, ExprId)]| {
+            matches!(f.kind, hir::FuncKind::Method { adt, .. } if Some(adt) == self.l.hir.list)
+                && matches!(f.name.rsplit('.').next(), Some("get" | "count"))
+                && f.body.as_ref().is_some_and(|b| b.root.is_some_and(|root| super::is_intrinsic(b, root)))
+        };
+        hir::uses::only(self.l.hir, self.body, body, root, false, &reads).then_some((r, idx))
     }
 
     /// `xs.add(v)` on a list variable of this function, an `inout` one or a
@@ -261,6 +287,8 @@ impl FnLower<'_, '_> {
             hir::ExprKind::Unary(_, a) => self.quiet_index(*a),
             hir::ExprKind::Cast { value, .. } => self.quiet_index(*value),
             hir::ExprKind::Binary(_, a, b) => self.quiet_index(*a) && self.quiet_index(*b),
+            // A number in a value or an object that is there already.
+            hir::ExprKind::Field { base, .. } => matches!(self.ty(e), Ty::Int(_)) && self.quiet_index(*base),
             _ => false,
         }
     }

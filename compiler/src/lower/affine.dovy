@@ -22,8 +22,8 @@ import check.children
 import check.{E_LIT, E_LOCAL, E_FIELD, E_CALL, E_BUILTIN, E_UNARY, E_BINARY, E_LOGIC, E_BLOCK, E_IF, E_RETURN, E_BREAK, E_CONTINUE, E_LIFT, E_NON_NULL, E_IS_NULL, E_CAST, E_ELVIS}
 import check.{S_LET, S_EXPR, S_USE, S_ASSIGN, S_COMPOUND, B_ADD, B_SUB, B_MUL, B_LT, L_INT}
 import hir.{AdtKind, FuncKind, SOURCE_NONE}
-import types.{Type, INT}
-import mir.{BinOp, Const, MTy, Num, Operand, Place, Rvalue, Terminator}
+import types.{Type, TypeKind, INT}
+import mir.{BinOp, Callee, Const, MTy, Num, Operand, Place, Rvalue, Stmt, Terminator}
 
 const ST_LIT: Int = 0
 const ST_VAR: Int = 1
@@ -1373,6 +1373,82 @@ extend FnLower {
 }
 
 extend FnLower {
+    // `min(min(a, b), c)` (or `max`) on integers where one of them is made
+    // of an element carried from the turn before: the same number, with
+    // that one compared last. The loop then waits, from turn to turn, for
+    // one comparison and not for all of them. Each is computed where the
+    // program says, so a failure is the same one.
+    internal fun carriedLeast(e: Int, t: Type): Operand? {
+        var carried: List<Int> = []
+        for p in proven {
+            if p.carry != null and not p.carryWrite {
+                carried.add(p.call)
+            }
+        }
+        if carried.isEmpty or t.kind != TypeKind.Int or not leastOf(e) {
+            return null
+        }
+        let f = body.exprs[e].a
+        var parts: List<Int> = []
+        leastParts(e, f, &parts)
+        var late: List<Bool> = []
+        for x in parts {
+            var inside = false
+            for c in carried {
+                inside = inside or within(x, c)
+            }
+            late.add(inside)
+        }
+        if parts.count < 3 or not late.contains(true) {
+            return null
+        }
+        let mty = l.mty(t) ?? return null
+        var values: List<Operand> = []
+        for x in parts {
+            let v = expr(x)
+            values.add(compute(mty, Rvalue.Use(op(v, mty))))
+        }
+        var order: List<Int> = []
+        for i in 0..<parts.count {
+            if not late[i] {
+                order.add(i)
+            }
+        }
+        for i in 0..<parts.count {
+            if late[i] {
+                order.add(i)
+            }
+        }
+        let id = l.funcId(f, [t])
+        var least = values[order[0]]
+        for k in 1..<order.count {
+            let out = temp(mty)
+            push(Stmt.Call(out, Callee.Func(id), [least, values[order[k]]]))
+            least = Operand.Copy(out)
+        }
+        return least
+    }
+
+    // Whether `e` calls the prelude's `min` or `max` of two values.
+    fun leastOf(e: Int): Bool {
+        let x = body.exprs[e]
+        if x.kind != E_CALL or x.b >= 0 or x.items.count != 2 {
+            return false
+        }
+        let f = l.hir.funcs[x.a]
+        // Written `min(b = y, a = x)`, `y` is computed first.
+        return (f.name == "min" or f.name == "max") and l.cx.source(x.a).file == l.preludeFile and x.places[0] == 0 and x.places[1] == 1
+    }
+
+    fun leastParts(e: Int, f: Int, parts: inout List<Int>) {
+        if leastOf(e) and body.exprs[e].a == f {
+            leastParts(body.exprs[e].items[0], f, &parts)
+            leastParts(body.exprs[e].items[1], f, &parts)
+        } else {
+            parts.add(e)
+        }
+    }
+
     // At the start of the loop without checks: each carried element as
     // the first turn reads it.
     internal fun carryStart() {

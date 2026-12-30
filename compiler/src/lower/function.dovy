@@ -345,6 +345,10 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
     // The `use` bindings: per local, the expression that closes it.
     pub var uses: Map<Int, Int> = [:]
     pub var listCounts: Map<Int, Operand> = [:]
+    // The strings a loop reads byte by byte, and where the bytes of those
+    // that have their value already are (lower/texts.dovy).
+    pub var texts: Set<Int> = Set<Int>()
+    pub var textData: Map<Int, Int> = [:]
     pub var wrap: Bool = false
     // Set when a loop could not be told from one written another way:
     // a function it calls has a body this compiler could not check.
@@ -1960,8 +1964,16 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         if count != null {
             return Val.Op(count)
         }
+        let byte = self.readText(e)
+        if byte != null {
+            return Val.Op(byte)
+        }
         if self.provenAccess(e) {
             return provenValue
+        }
+        let least = self.carriedLeast(e, retTy)
+        if least != null {
+            return Val.Op(least)
         }
         if wrap {
             let inl = self.smallCall(e)
@@ -2775,6 +2787,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
                     let local = locals[s.a]
                     if local >= 0 {
                         store(localPlace(local, func.locals[local]), v)
+                        self.startText(s.a)
                     }
                 }
                 return
@@ -2797,6 +2810,9 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
                 v = take(v, lty)
                 store(localPlace(local, func.locals[local]), v)
                 addVar(local, lty)
+                if s.b >= 0 {
+                    self.startText(s.a)
+                }
             }
             return
         }

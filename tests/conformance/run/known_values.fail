@@ -1,0 +1,3 @@
+failure: the number does not fit in the type it is converted to: it is outside its range or has a fraction
+  at main.<lambda:72>  known_values.dovy:72
+  at main              known_values.dovy:76

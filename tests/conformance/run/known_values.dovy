@@ -1,0 +1,80 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A program that makes one or two functions of a type calls them directly
+// where it calls a value of that type (chapter 27.4): the same function
+// runs, with the same arguments, whichever it is and however it is kept.
+// spec: 27.4
+
+import collections.PriorityQueue
+
+value Item(dist: Int, node: Int, weight: Int)
+
+class Rule(pub let apply: (Int, String) -> String)
+
+class Table {
+    pub var rules: List<Rule> = []
+
+    pub fun run(n: Int, s: String): String {
+        var out = s
+        for r in rules {
+            out = r.apply(n, out)
+        }
+        return out
+    }
+}
+
+value Pair(a: Item, b: Item)
+
+// One function of this type: its result is wider than a register.
+class Swap(pub let of: (Item, Item) -> Pair)
+
+// Two that may fail.
+class Test(pub let of: (Float) -> Int)
+
+fun turns(s: Swap, n: Int): Pair {
+    var p = Pair(Item(1, 2, 3), Item(4, 5, 6))
+    for i in 0..<n {
+        p = s.of(p.a, Item(p.b.dist + i, p.b.node, p.b.weight))
+    }
+    return p
+}
+
+fun main() {
+    var queue = PriorityQueue<Item>(order = { a, b -> a.dist - b.dist })
+    var x = 7
+    for i in 0..<50 {
+        x = x * 48271 % 2147483647
+        queue.push(Item(x % 1000, i, 0))
+    }
+    var last = -1
+    var sum = 0
+    while true {
+        let it = queue.pop() ?? break
+        require(it.dist >= last)
+        last = it.dist
+        sum += it.dist * it.node
+    }
+    print("$last $sum")
+
+    let word = "ab"
+    var t = Table()
+    t.rules.add(Rule({ n, s -> "$s$n" }))
+    t.rules.add(Rule({ n, s -> s + word }))
+    print(t.run(5, "x"))
+    // A third function of the type.
+    t.rules.add(Rule({ n, s -> "<$s>" }))
+    print(t.run(6, "y"))
+
+    let p = turns(Swap({ a, b -> Pair(b, a) }), 5)
+    print("${p.a.dist} ${p.a.weight} ${p.b.dist} ${p.b.weight}")
+
+    let tests = [Test({ f -> Int(f * 2.0) }), Test({ f -> 10 / Int(f) })]
+    var all = 0
+    for f in [3.0, 2.0, 0.5] {
+        for t in tests {
+            all += t.of(f)
+            print(all)
+        }
+    }
+}

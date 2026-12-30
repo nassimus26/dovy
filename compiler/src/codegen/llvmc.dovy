@@ -13,6 +13,7 @@
 import fs
 import mir.{Program, textOf}
 import os
+import sync.Atomic
 
 // dlopen and dlsym (macOS and Linux), and their Windows counterparts.
 @When(os != "windows")
@@ -127,6 +128,17 @@ unsafe fun symMap(lib: Ptr<u8>?, name: c.Str): (@Convention(C) (Ptr<u8>?) -> Ptr
 @When(os == "windows")
 @Foreign("GetProcAddress")
 unsafe fun symMap(lib: Ptr<u8>?, name: c.Str): (@Convention(C) (Ptr<u8>?) -> Ptr<u8>?)?
+
+// LLVMParseCommandLineOptions(count, arguments, overview).
+@When(os != "windows")
+@Foreign("dlsym")
+unsafe fun symOptions(lib: Ptr<u8>?, name: c.Str): (@Convention(C) (c.Int, Ptr<u8>?, Ptr<u8>?) -> Unit)?
+@When(os == "windows")
+@Foreign("GetProcAddress")
+unsafe fun symOptions(lib: Ptr<u8>?, name: c.Str): (@Convention(C) (c.Int, Ptr<u8>?, Ptr<u8>?) -> Unit)?
+
+// Whether LLVM was given the option of `movesKept`: it takes its options once.
+lazy let optionsGiven: Atomic<Bool> = Atomic(false)
 
 // The functions of LLVM's C API that the compiler calls.
 internal value LlvmC(
@@ -411,6 +423,25 @@ fun loadLlvm(major: Int?): LlvmC? {
     return null
 }
 
+// Give LLVM the option of `movesKept`, which only the X86 target reads.
+// False when the library cannot take it.
+fun keepMoves(lib: Ptr<u8>?): Bool {
+    if optionsGiven.swap(true) {
+        return true
+    }
+    let parse = unsafe { symOptions(lib, "LLVMParseCommandLineOptions".toC()) } ?? return false
+    let arguments = unsafe { malloc(16) } ?? return false
+    unsafe {
+        let name = "dovyc".toC()
+        let option = KEEP_MOVES.toC()
+        arguments.cast<Ptr<u8>?>().write(name.bytes())
+        arguments.cast<Ptr<u8>?>().offset(1).write(option.bytes())
+        parse(i32(2), arguments, "".toC().bytes())
+        free(arguments)
+    }
+    return true
+}
+
 // Each function the compiler calls, or null if the library lacks one.
 fun bind(lib: Ptr<u8>?, major: Int): LlvmC? {
     // The x86 and Arm targets, with their assemblers for the trace
@@ -420,6 +451,9 @@ fun bind(lib: Ptr<u8>?, major: Int): LlvmC? {
             let f = unsafe { symVoid(lib, "LLVMInitialize$arch$part".toC()) } ?? return null
             unsafe { f() }
         }
+    }
+    if not keepMoves(lib) {
+        return null
     }
     return unsafe {
         LlvmC(
