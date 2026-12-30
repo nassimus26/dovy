@@ -28,41 +28,60 @@ fun inOrder(keys: List<Int>, places: List<Int>): Bool {
     return true
 }
 
+fun plainValues(shape: Int, n: Int) {
+    let plain = List<Plain>.generate(n) { i -> Plain(keyOf(i, n, shape), i) }
+    let a = plain.sortedWith { x, y -> x.key.compare(y.key) }
+    assert n < 2 or inOrder(a.map { it.key }, a.map { it.at }), "plain $shape $n"
+}
+
+fun mixedValues(shape: Int, n: Int) {
+    let mixed = List<Mixed>.generate(n) { i -> Mixed("name $i", keyOf(i, n, shape), ["tag $i"], i) }
+    let b = mixed.sortedWith { x, y -> x.key.compare(y.key) }
+    assert n < 2 or inOrder(b.map { it.key }, b.map { it.at }), "mixed $shape $n"
+    assert b.all { it.name == "name ${it.at}" and it.tags == ["tag ${it.at}"] }
+    assert b.count == n and mixed.indexed().all { p -> p.0 == p.1.at }
+    var here = mixed
+    here.sortWith { x, y -> x.key.compare(y.key) }
+    assert here == b
+}
+
+fun references(shape: Int, n: Int) {
+    let things = List<Thing>.generate(n) { i -> Thing(keyOf(i, n, shape), i) }
+    let c = things.sortedWith { x, y -> x.key.compare(y.key) }
+    assert n < 2 or inOrder(c.map { it.key }, c.map { it.at }), "things $shape $n"
+}
+
+fun texts(shape: Int, n: Int) {
+    let words = List<Word>.generate(n) { i -> Word("word number ${10000 + keyOf(i, n, shape)}", i) }
+    let d = words.sorted()
+    assert n < 2 or inOrder(
+        d.map { it.text.replace("word number ", "").toInt() ?? -1 },
+        d.map { it.at },
+    ), "words $shape $n"
+    var e = words
+    e.sort()
+    assert e == d
+    e.sortDescending()
+    assert e.count == n and (n == 0 or e[0].text == d[n - 1].text)
+}
+
+fun floats(shape: Int, n: Int) {
+    let floats = List<f64>.generate(n) { i -> f64(keyOf(i, n, shape)) / 4.0 - 10.0 }
+    let f = floats.sorted()
+    for i in 1..<n {
+        assert f[i - 1] <= f[i]
+    }
+    assert f == floats.sortedBy { it }
+}
+
 fun main() {
     for shape in 0..4 {
         for n in [0, 1, 2, 15, 16, 17, 32, 33, 100, 1000, 4097] {
-            let plain = List<Plain>.generate(n) { i -> Plain(keyOf(i, n, shape), i) }
-            let a = plain.sortedWith { x, y -> x.key.compare(y.key) }
-            assert n < 2 or inOrder(a.map { it.key }, a.map { it.at }), "plain $shape $n"
-
-            let mixed = List<Mixed>.generate(n) { i -> Mixed("name $i", keyOf(i, n, shape), ["tag $i"], i) }
-            let b = mixed.sortedWith { x, y -> x.key.compare(y.key) }
-            assert n < 2 or inOrder(b.map { it.key }, b.map { it.at }), "mixed $shape $n"
-            assert b.all { it.name == "name ${it.at}" and it.tags == ["tag ${it.at}"] }
-            assert b.count == n and mixed.indexed().all { p -> p.0 == p.1.at }
-            var here = mixed
-            here.sortWith { x, y -> x.key.compare(y.key) }
-            assert here == b
-
-            let things = List<Thing>.generate(n) { i -> Thing(keyOf(i, n, shape), i) }
-            let c = things.sortedWith { x, y -> x.key.compare(y.key) }
-            assert n < 2 or inOrder(c.map { it.key }, c.map { it.at }), "things $shape $n"
-
-            let words = List<Word>.generate(n) { i -> Word("word number ${10000 + keyOf(i, n, shape)}", i) }
-            let d = words.sorted()
-            assert n < 2 or inOrder(d.map { it.text.replace("word number ", "").toInt() ?? -1 }, d.map { it.at }), "words $shape $n"
-            var e = words
-            e.sort()
-            assert e == d
-            e.sortDescending()
-            assert e.count == n and (n == 0 or e[0].text == d[n - 1].text)
-
-            let floats = List<f64>.generate(n) { i -> f64(keyOf(i, n, shape)) / 4.0 - 10.0 }
-            let f = floats.sorted()
-            for i in 1..<n {
-                assert f[i - 1] <= f[i]
-            }
-            assert f == floats.sortedBy { it }
+            plainValues(shape, n)
+            mixedValues(shape, n)
+            references(shape, n)
+            texts(shape, n)
+            floats(shape, n)
         }
     }
     // The comparison changes the list it was given: the sort goes on with
