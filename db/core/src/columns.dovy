@@ -1061,6 +1061,23 @@ pub class StoredValues(rows: List<Bytes>, shown: PickedColumns) {
         stored = r.varint()
     }
 
+    // Add the bytes of the text read last to `out`.
+    pub fun textTo(out: ByteBuffer) {
+        if until - from > 48 {
+            out.addBytes(r.data.slice(from, until))
+            return
+        }
+        var at = from
+        while at + 8 <= until {
+            out.addI64(r.data.readI64(at))
+            at += 8
+        }
+        while at < until {
+            out.add(r.data[at])
+            at += 1
+        }
+    }
+
     pub fun next(): StoredKind {
         column += 1
         while not shown.used[column] {

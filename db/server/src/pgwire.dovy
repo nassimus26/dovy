@@ -289,21 +289,8 @@ internal class Wire(internal tcp: TcpStream) {
             StoredKind.False -> short("f")
             StoredKind.Real  -> short(floatText(__f64FromBits(row.number)))
             StoredKind.Text  -> {
-                let size = row.until - row.from
-                out.addU32(size, true)
-                if size > 48 {
-                    out.addBytes(row.raw.slice(row.from, row.until))
-                } else {
-                    var at = row.from
-                    while at + 8 <= row.until {
-                        out.addI64(row.raw.readI64(at))
-                        at += 8
-                    }
-                    while at < row.until {
-                        out.add(row.raw[at])
-                        at += 1
-                    }
-                }
+                out.addU32(row.until - row.from, true)
+                row.textTo(out)
             }
             StoredKind.Other -> datum(out, other, sent)
         }

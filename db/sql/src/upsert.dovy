@@ -137,7 +137,7 @@ extend Session {
         let table = p.table
         var row = table.columns.map({ Datum.Null })
         for (i, e) in given.indexed() {
-            let v = givenIn(e, params) ?? return null
+            let v = (if isValue(e) { givenIn(e, params) } else { givenNow(e, params) }) ?? return null
             let at = p.positions[i]
             // An error is left to the ordinary way, which gives it.
             row[at] = coerce(table.columns[at], v).ok() ?? return null
@@ -170,7 +170,7 @@ extend Session {
             Statement.Insert(n, c, r, o, back) -> (n, c, r, o, back)
             else                               -> return Ok(null)
         }
-        if rows.isEmpty or rows.count > (if conflict == null { 1 } else { STEP_ROWS }) or not returning.isEmpty or t.kvNode() != 0 or not rows.all({ it.count == rows[0].count and it.all({ isValue(it) }) }) {
+        if rows.isEmpty or rows.count > (if conflict == null { 1 } else { STEP_ROWS }) or not returning.isEmpty or t.kvNode() != 0 or not rows.all({ it.count == rows[0].count and it.all({ isValue(it) or isReckoned(it) }) }) {
             return Ok(null)
         }
         let entry = lift(catalog.find(t, name))? ?? return Ok(null)
