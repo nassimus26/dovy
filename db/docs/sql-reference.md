@@ -14,7 +14,8 @@ set dovy.changed_by = 'name' | reset dovy.changed_by
 alter table t add [column] [if not exists] c type [column constraint ...]
   | add table-constraint | drop constraint c
   | alter [column] c set not null | drop not null | set default e | drop default, ...
-create [unique] index [if not exists] i on t (c, ...)
+create index [if not exists] i on t (c)
+create unique index [if not exists] i on t (c, ...)
 create index [if not exists] i on t using gin | search | gist (c | (e), ...)
   [with (option = value, ...)]
 create extension [if not exists] name
