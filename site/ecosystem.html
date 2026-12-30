@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>The Dovy ecosystem: Dovy-DB, Dovy-Cache, Dovy-Stream, Dovy-AI and Dovy-UI</title>
-<meta name="description" content="Five products written in Dovy that prove the language on real workloads: Dovy-DB, a distributed multi-model database; Dovy-Cache, a Redis-compatible cache; Dovy-Stream, a Kafka-compatible broker; Dovy-AI, a deep-learning stack; and Dovy-UI, one toolkit for every screen. And the packages you add with dovy add.">
+<title>The Dovy ecosystem: Dovy-DB, Dovy-Cache, Dovy-Stream, Dovy-AI, Dovy-UI and Dovy-Flow</title>
+<meta name="description" content="Six products written in Dovy that prove the language on real workloads: Dovy-DB, a distributed multi-model database; Dovy-Cache, a Redis-compatible cache; Dovy-Stream, a Kafka-compatible broker; Dovy-AI, a deep-learning stack; Dovy-UI, one toolkit for every screen; and Dovy-Flow, for workflows. And the packages you add with dovy add.">
 <meta property="og:title" content="Built in Dovy: the Dovy ecosystem">
 <meta property="og:description" content="A distributed database, a cache, a message broker, a deep-learning stack and a UI toolkit, all written in Dovy.">
 <meta property="og:type" content="website">
@@ -34,7 +34,7 @@
   document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
 </script>
 <link rel="stylesheet" href="style.css?v=20261229w">
-<link rel="stylesheet" href="ecosystem.css?v=20261229za">
+<link rel="stylesheet" href="ecosystem.css?v=20261230f">
 <script async src="https://www.googletagmanager.com/gtm.js?id=GTM-T9MTMV98"></script>
 <script>
   window.dataLayer = window.dataLayer || [];
@@ -55,6 +55,7 @@
       <a href="dovy-stream.html" class="p-stream p-name">Stream</a>
       <a href="dovy-ai.html" class="p-ai p-name">AI</a>
       <a href="dovy-ui.html" class="p-ui p-name">UI</a>
+      <a href="dovy-flow.html" class="p-flow p-name">Flow</a>
       <a href="docs/index.html">Documentation</a>
       <a href="interop.html">Interop</a>
       <a href="faq.html">FAQ</a>
@@ -69,14 +70,15 @@
   <section class="poc-hero">
     <div class="wrap">
       <p class="eyebrow">Ecosystem · Phase 5 of the roadmap</p>
-      <h1>Five serious products.<br><span class="grad">All written in Dovy.</span></h1>
-      <p class="lead">A language earns trust by what is built with it. Dovy is proving itself on the hardest workloads there are: a distributed database, a cache, a message broker, a deep-learning stack and a user-interface toolkit. Each is a full product, each speaks the protocols you already use, and each is measured against the leader of its field. For your own programs, there are <a href="#packages">ready-made packages</a> too.</p>
+      <h1>Six serious products.<br><span class="grad">All written in Dovy.</span></h1>
+      <p class="lead">A language earns trust by what is built with it. Dovy is proving itself on the hardest workloads there are: a distributed database, a cache, a message broker, a deep-learning stack, a user-interface toolkit and a workflow engine. Each is a full product, and each is measured against the leader of its field. For your own programs, there are <a href="#packages">ready-made packages</a> too.</p>
       <p class="poc-chips">
         <a class="poc-chip p-db" href="dovy-db.html">Dovy-DB</a>
         <a class="poc-chip p-cache" href="dovy-cache.html">Dovy-Cache</a>
         <a class="poc-chip p-stream" href="dovy-stream.html">Dovy-Stream</a>
         <a class="poc-chip p-ai" href="dovy-ai.html">Dovy-AI</a>
         <a class="poc-chip p-ui" href="dovy-ui.html">Dovy-UI</a>
+        <a class="poc-chip p-flow" href="dovy-flow.html">Dovy-Flow</a>
         <a class="poc-chip p-db" href="#packages">All packages</a>
       </p>
       <div class="poc-overall"><span>Phase 5 overall</span><span class="track"><i style="width:95%"></i></span><b>About 95%</b></div>
@@ -346,6 +348,50 @@
     </div>
   </section>
 
+  <!-- Dovy-Flow -->
+  <section class="product p-flow" id="flow">
+    <div class="wrap">
+      <div class="product-head">
+        <div>
+          <span class="kicker">5.6 · Workflows and jobs</span>
+          <h2><span class="p-grad">Dovy-Flow</span></h2>
+          <p class="tagline">Workflows that finish, whatever crashes.</p>
+          <p class="pitch">A flow is a graph of steps that wait for each other: on a schedule, after an event or when you press a button. Any machine takes the next step, and what dies with its machine runs again. There is no server to install: the state is kept in your database, and the workers are part of your program.</p>
+        </div>
+        <dl class="facts">
+          <div><dt>Status</dt><dd>Not released yet. It works today, and comes with a later version of Dovy.</dd></div>
+          <div><dt>Competes with</dt><dd>Airflow, Celery</dd></div>
+          <div><dt>Keeps its state in</dt><dd>PostgreSQL, MySQL, SQLite, Dovy-DB</dd></div>
+        </dl>
+      </div>
+      <div class="code-card">
+<pre><code class="dovy">fun sales(): Flow {
+    let flow = Flow("sales", cron = "0 3 * * *", zone = "Europe/Paris")
+    let orders = flow.step("orders") { run -> download(run.since, run.at) }
+    let total = flow.step("total", after = [orders]) { run -> Ok(run.result(orders).sum()) }
+    flow.step("mail", after = [total]) { run -> mail(run.result(total)) }
+    return flow
+}</code></pre>
+      </div>
+      <ul class="caps">
+        <li class="done"><strong>Steps the compiler checks</strong><span>Each gets the results of those before it, with their types. A flow has no cycle and no misspelt step.</span></li>
+        <li class="done"><strong>Tried again, taken over</strong><span>A step that fails runs again after a delay. When a machine dies, another takes its work.</span></li>
+        <li class="done"><strong>A schedule or an event</strong><span>A date, a new file, a new row, a message, or the end of another flow.</span></li>
+        <li class="done"><strong>Past dates and restarts</strong><span>Run a schedule for the dates it missed, or a run again from any step.</span></li>
+        <li class="done"><strong>People and Python</strong><span>A step can wait for someone's approval, or be a Python script or any other program.</span></li>
+        <li class="done"><strong>Watched in a browser</strong><span>Every run with its graph, errors and log, and buttons for those you allow.</span></li>
+      </ul>
+      <details class="more"><summary>Read more: beside Apache Airflow</summary>
+        <p>200 empty steps side by side took Dovy-Flow 0.2 seconds and Airflow 3.4.1 between 33 and 38 seconds, on the same machine with 4 cores. Airflow starts a process for each step, so when the steps are long the difference is small.</p>
+        <p>Airflow has ready-made connections to hundreds of services. With Dovy-Flow, a step calls a Dovy package, an HTTP API or a Python program.</p>
+      </details>
+      <div class="product-links">
+        <a class="btn primary more-page" href="dovy-flow.html">More on Dovy-Flow</a>
+        <a class="btn" href="dovy-db/jobs.html">Background jobs, available today</a>
+      </div>
+    </div>
+  </section>
+
   <!-- Dovy-3D -->
   <section class="product p-ui" id="dovy-3d">
     <div class="wrap">
@@ -437,19 +483,20 @@
 
   <section class="foundation band" id="foundation">
     <div class="wrap">
-      <h2>One language under all five</h2>
+      <h2>One language under all six</h2>
       <p class="section-lead">The products share their foundations, so every improvement to the language, the runtime or the cluster lifts all of them at once.</p>
       <div class="stack" aria-label="How the products are layered">
         <div class="stack-row products">
-          <div class="p-db">Dovy-DB</div><div class="p-cache">Dovy-Cache</div><div class="p-stream">Dovy-Stream</div><div class="p-ai">Dovy-AI</div><div class="p-ui">Dovy-UI</div>
+          <div class="p-db">Dovy-DB</div><div class="p-cache">Dovy-Cache</div><div class="p-stream">Dovy-Stream</div><div class="p-ai">Dovy-AI</div><div class="p-ui">Dovy-UI</div><div class="p-flow">Dovy-Flow</div>
         </div>
         <div class="stack-row base">
           <div class="span3">Cluster runtime<small>Membership, Raft consensus, write-ahead log, rebalancing, deterministic simulation</small></div>
           <div>Tensors and autodiff<small>SIMD, MLIR, GPU kernels</small></div>
           <div>Renderer and layout<small>GPU and CPU rasterizers</small></div>
+          <div>Any SQL database<small>One driver interface</small></div>
         </div>
         <div class="stack-row lang">
-          <div class="span5">The Dovy language and standard library<small>Native code on every platform, fibers and structured concurrency, no garbage-collector pauses</small></div>
+          <div class="span6">The Dovy language and standard library<small>Native code on every platform, fibers and structured concurrency, no garbage-collector pauses</small></div>
         </div>
       </div>
       <div class="cta">

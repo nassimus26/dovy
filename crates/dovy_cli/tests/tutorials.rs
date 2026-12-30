@@ -1955,6 +1955,14 @@ const SECTION_PAGES: &[SectionPage] = &[
         product: Some("dovy-ui"),
     },
     SectionPage {
+        file: "dovy-flow.html",
+        source: "ecosystem.html",
+        id: "flow",
+        title: "Dovy-Flow: workflows and background jobs for Dovy programs",
+        description: "Dovy-Flow runs workflows written in Dovy: steps that wait for each other, schedules, events, retries, past dates, approvals, a history and web pages, kept in PostgreSQL, MySQL, SQLite or Dovy-DB, on any number of machines. Not released yet.",
+        product: None,
+    },
+    SectionPage {
         file: "cross-platform.html",
         source: "index.html",
         id: "cross-platform",
