@@ -1,0 +1,29 @@
+-- Compact
+Ok(anna)
+the script ran past its time limit (200ms)
+Ok(bob)
+the script ran past its time limit (100ms)
+Ok(anna)
+the script ran past its time limit (200ms)
+Ok(bob)
+the script ran past its time limit (100ms)
+ScriptStats(kept=1, hits=3, misses=1)
+[one.dovy]
+[two.dovy]
+-- Full
+Ok(anna)
+the script ran past its time limit (200ms)
+Ok(bob)
+the script ran past its time limit (100ms)
+Ok(anna)
+the script ran past its time limit (200ms)
+Ok(bob)
+the script ran past its time limit (100ms)
+ScriptStats(kept=1, hits=3, misses=1)
+[one.dovy]
+[two.dovy]
+-- what fetches
+Ok(one)
+Ok(two)
+Ok(one)
+ScriptStats(kept=1, hits=2, misses=1)
