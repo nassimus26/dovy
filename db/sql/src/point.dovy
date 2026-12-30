@@ -43,8 +43,25 @@ extend Session {
         ) != Isolation.ReadCommitted or not mayBeByKey(s) or db.oneDatabase() == null {
             return null
         }
+        if open == null {
+            // A read alone asks for no lock, and leaves a transaction that
+            // the next one may use.
+            let looks = looker ?? begun(Isolation.ReadCommitted)
+            looker = null
+            if looks.txnLooks() {
+                let r = self.keyed(looks, ready, s, params, true)
+                if looks.txnLooks() {
+                    looker = looks
+                } else {
+                    // The engine had to look for the row, and knows it now.
+                    looks.txnRollback()
+                }
+                return r
+            }
+            looks.txnRollback()
+        }
         let t = open ?? begun(Isolation.ReadCommitted)
-        let r = self.keyed(t, ready, s, params)
+        let r = self.keyed(t, ready, s, params, false)
         if open == null {
             // It only read: there is nothing to commit.
             t.txnRollback()
@@ -60,6 +77,7 @@ extend Session {
         ready: Ready,
         s: Select,
         params: List<Datum>,
+        alone: Bool,
     ): Result<ResultSet, SqlError>? {
         let before = t.kvCatalog() ?? return null
         if before.at != ready.at or ready.role != roleNow {
@@ -72,26 +90,34 @@ extend Session {
         }
         let p = ready.plan ?? return null
         var values = List<Datum>()
-        for (i, e) in p.wanted.indexed() {
-            let v = constant(e, params) ?? return null
+        for i in 0..<p.wanted.count {
+            // The expression is not taken out of its list, which would copy it.
+            let v = constant(p.wanted[i], params) ?? return null
             if not sameType(p.keyTypes[i], v) {
+                return null
+            }
+            if v.isNull {
                 return null
             }
             values.add(v)
         }
-        if values.any({ it.isNull }) {
-            return null
-        }
-        match t.txnLockTable(p.from, TableLock.AccessShare, LockWait.Block, null) {
-            Ok(_)  -> {}
-            Err(e) -> return Err(sqlErr(e))
-        }
-        // The lock may have waited for a change of the table.
-        if t.kvCatalog()?.at != ready.at {
-            return null
+        if not alone {
+            match t.txnLockTable(p.from, TableLock.AccessShare, LockWait.Block, null) {
+                Ok(_)  -> {}
+                Err(e) -> return Err(sqlErr(e))
+            }
+            // The lock may have waited for a change of the table.
+            if t.kvCatalog()?.at != ready.at {
+                return null
+            }
         }
         var rows = List<List<Datum>>()
-        match p.checked.rowOf(t, p.table, p.key, values) {
+        let read = p.checked.rowOf(t, p.table, p.key, values)
+        if alone and t.kvCatalog()?.at != ready.at {
+            // The table changed meanwhile: it is read the ordinary way.
+            return null
+        }
+        match read {
             Ok(found) -> {
                 if found != null {
                     let row = found.1

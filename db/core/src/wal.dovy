@@ -154,7 +154,9 @@ internal value LogCut(internal written: Int, internal tail: Bytes, internal byte
 internal class Wal(internal file: File, internal number: Int, internal ring: Keyring? = null, internal var size: Int = 0) {
     internal var written = size
     internal var held = ByteBuffer()
-    internal var handed: LogCut? = null
+    // The last two cuts: of the write that runs, and of the one that waits
+    // for its end.
+    internal var handed = List<LogCut>()
     // The data keys this segment's records were sealed with.
     internal var keysUsed = List<Int>()
     internal var tail = Bytes.empty()
@@ -253,7 +255,10 @@ internal class Wal(internal file: File, internal number: Int, internal ring: Key
         }
         let bytes = held.toBytes()
         held = ByteBuffer()
-        handed = LogCut(written, tail, bytes)
+        if handed.count > 1 {
+            _ = handed.removeAt(0)
+        }
+        handed.add(LogCut(written, tail, bytes))
         let start = written - tail.count
         written += bytes.count
         if not file.direct {
@@ -275,8 +280,8 @@ internal class Wal(internal file: File, internal number: Int, internal ring: Key
     // The last `cut` was not written: its records are held again, before
     // those that came since.
     internal fun uncut() {
-        let c = handed ?? return
-        handed = null
+        let c = handed.last ?? return
+        _ = handed.removeAt(handed.count - 1)
         let all = ByteBuffer()
         all.addBytes(c.bytes)
         all.addBytes(held.toBytes())

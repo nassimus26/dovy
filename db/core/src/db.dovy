@@ -214,6 +214,8 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
     internal var owed = 0
     // What readers find without asking (rows.dovy), when there are some.
     internal var rows: RowCache? = null
+    // The catalog as readers hold it.
+    internal var catalogs: CatalogCache? = null
     // Records were written that no sync, ended or running, covers.
     internal var unsynced = false
     // When the first of those came: they are synced `LAZY_NANOS` later
@@ -223,6 +225,9 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
     // commit the sync it runs covers (0: it runs none).
     internal var syncer: LogSyncer? = null
     internal var syncing = 0
+    // The newest commit the next sync covers, which starts when the one
+    // that runs ends (0: none waits).
+    internal var queued = 0
     // Someone waits for commits that are visible but not durable yet.
     internal var wanted = false
     // A hidden commit changed what readers of any snapshot use (the keys
@@ -719,7 +724,7 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
 
     internal fun history(since: Int): Result<List<ChangeEvent>, DbError> {
         var out = List<ChangeEvent>()
-        if wal.holds {
+        if wal.holds or syncing != 0 {
             joinSync()
             match wal.writeOut() { Ok(_) -> {}, Err(e) -> return Err(io(e)) }
         }
@@ -1445,6 +1450,11 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
     // Let readers see the commit `h`, the next after `visible`.
     internal fun show(h: Hidden) {
         visible = h.ts
+        if h.catalog {
+            // Before a row of a changed table can be read: who reads one
+            // without a lock asks afterwards whether the catalog changed.
+            catalogs?.changed(-1)
+        }
         if not h.changes.isEmpty {
             rows?.changed(h.changes, objectKeys.entries.isEmpty)
         }
@@ -1486,14 +1496,17 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
     // another in its place only after `joinSync`.
     internal fun syncBeside(ring: shared () -> Unit) {
         let jobs = Channel<SyncJob>(capacity = 1)
-        let done = Channel<SyncEnd>(capacity = 1)
-        let s = LogSyncer(jobs, done)
+        let done = Channel<SyncEnd>(capacity = 2)
+        let next = NextSync()
+        let s = LogSyncer(jobs, done, next)
         s.scope.spawn {
             // Whatever ends this fiber, who waits for its answer gets none.
             use over = SyncOver(done)
             var open: File? = null
+            var ready: SyncJob? = null
             while true {
-                let job = jobs.receive() ?? break
+                let job = ready ?? jobs.receive() ?? break
+                ready = null
                 if open?.path != job.path {
                     open?.close()
                     open = null
@@ -1511,7 +1524,10 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
                     }
                 }
                 open = file
-                done.send(writeAndSync(file, job.write))
+                let end = writeAndSync(file, job.write)
+                // The disk goes on at once; the engine hears of it beside.
+                ready = if end.problem == null { next.take() } else { null }
+                done.send(end)
                 ring()
             }
             open?.close()
@@ -1537,6 +1553,7 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
             return
         }
         if syncing != 0 {
+            queueSync()
             return
         }
         if not unsynced or (hidden.isEmpty and not wanted and lazyLeft > 0) {
@@ -1555,17 +1572,61 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         s.jobs.send(SyncJob(wal.file.path, wal.file.direct, wal.cut()))
     }
 
-    // Take the end of the sync that runs, if it ended.
+    // Have the commits that came since the sync that runs began written and
+    // synced right after it, with those that wait for that already.
+    internal fun queueSync() {
+        if not unsynced or hidden.isEmpty and not wanted {
+            return
+        }
+        let s = syncer ?? return
+        if queued != 0 and not s.next.withdraw(QUEUED_BYTES) {
+            // It runs by now, or is large enough.
+            return
+        }
+        if queued != 0 {
+            wal.uncut()
+        } else {
+            syncCount += 1
+        }
+        unsynced = false
+        wanted = false
+        queued = clock
+        s.next.put(SyncJob(wal.file.path, wal.file.direct, wal.cut()))
+    }
+
+    // Take back the sync that waits, if it did not start; whether it did
+    // not.
+    internal fun unqueue(): Bool {
+        if queued == 0 {
+            return false
+        }
+        if not (syncer?.next?.withdraw(null) ?? true) {
+            return false
+        }
+        queued = 0
+        syncCount -= 1
+        wal.uncut()
+        if not unsynced {
+            unsynced = true
+            unsyncedAt = __monotonicNanos()
+        }
+        // Whoever waited for it still does.
+        wanted = true
+        return true
+    }
+
+    // Take the ends of the syncs that ended.
     internal fun pollSync() {
-        if syncing != 0 {
+        while syncing != 0 {
             let end = syncer?.done?.tryReceive() ?? return
             syncEnded(end)
         }
     }
 
-    // Wait for the sync that runs, if any.
+    // Wait for the sync that runs, if any; the next one does not start.
     internal fun joinSync() {
-        if syncing != 0 {
+        _ = unqueue()
+        while syncing != 0 {
             let end = syncer?.done?.receive() ?? SyncEnd(IoError(IoErrorKind.Closed, wal.file.path))
             syncEnded(end)
         }
@@ -1573,7 +1634,10 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
 
     internal fun syncEnded(end: SyncEnd) {
         let upTo = syncing
-        syncing = 0
+        // The one that waited took its place, or is still there: then the
+        // next takes the commits that came since too.
+        syncing = if unqueue() { 0 } else { queued }
+        queued = 0
         if end.unwritten {
             wal.uncut()
             unsynced = true
@@ -2260,9 +2324,13 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
     internal fun abandon() {
         closed = true
         if syncing != 0 {
-            // The write and the sync that are under way.
+            // The writes and the syncs that are under way.
+            let two = queued != 0 and not (syncer?.next?.withdraw(null) ?? true)
             syncer?.jobs?.close()
             _ = syncer?.done?.receive()
+            if two {
+                _ = syncer?.done?.receive()
+            }
             syncing = 0
         }
         syncer?.close()
@@ -2712,9 +2780,39 @@ internal fun writeAndSync(file: File, write: LogWrite?): SyncEnd {
     return SyncEnd(match file.syncData() { Ok(_) -> null, Err(e) -> e })
 }
 
+// What to write and sync after the sync that runs. The engine puts it here,
+// and may take it back until the syncing fiber takes it.
+internal shared class NextSync() {
+    var job: SyncJob? = null
+
+    internal fun put(j: SyncJob) {
+        job = j
+    }
+
+    internal fun take(): SyncJob? {
+        let j = job
+        job = null
+        return j
+    }
+
+    // Take it back, unless it is gone or writes `most` bytes or more.
+    internal fun withdraw(most: Int?): Bool {
+        let j = job ?? return false
+        if most != null and (j.write?.bytes?.count ?? 0) >= most {
+            return false
+        }
+        job = null
+        return true
+    }
+}
+
+// A sync that waits takes no more commits once it writes so much: each time
+// it does, its bytes are copied.
+internal const QUEUED_BYTES: Int = 262144
+
 // The fiber that writes and syncs the log beside the engine: what to do
 // goes in `jobs`, one at a time, and how it ended comes out of `done`.
-internal class LogSyncer(internal jobs: Channel<SyncJob>, internal done: Channel<SyncEnd>) : Closeable {
+internal class LogSyncer(internal jobs: Channel<SyncJob>, internal done: Channel<SyncEnd>, internal next: NextSync) : Closeable {
     internal let scope = TaskScope()
 
     pub fun close() {

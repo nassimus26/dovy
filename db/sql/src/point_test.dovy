@@ -1,0 +1,116 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Reads by key outside a transaction ask for no table lock (point.dovy):
+// they still wait for a table locked against readers, and never read a row
+// with the columns of an older or a newer table.
+
+import dovydb.*
+import sync.{Atomic}
+
+test "a read by key waits for a table locked against readers" {
+    let db = open("point1")
+    let s = Session(db)
+    let other = Session(db)
+    ok(s, "create table t (id bigint primary key, v text)")
+    ok(s, "insert into t values (1, 'a')")
+    assert q(s, "select v from t where id = 1") == ["a"]
+    for lock in ["lock table t in access exclusive mode", "alter table t add column w int"] {
+        let warm = Atomic<Bool>(false)
+        let locked = Atomic<Bool>(false)
+        let seen = Atomic<Bool>(false)
+        let scope = TaskScope()
+        scope.spawn {
+            let mine = Session(db)
+            for _ in 0..<3 {
+                assert q(mine, "select v from t where id = 1").count == 1
+            }
+            warm.store(true)
+            while not locked.load() {
+                sleep(1ms)
+            }
+            let got = q(mine, "select v from t where id = 1")
+            seen.store(true)
+            assert got.count == 1 and got[0].endsWith("b"), "$got"
+        }
+        while not warm.load() {
+            sleep(1ms)
+        }
+        ok(other, "begin")
+        ok(other, lock)
+        ok(other, "update t set v = v || 'b' where id = 1")
+        locked.store(true)
+        sleep(30ms)
+        assert not seen.load(), lock
+        ok(other, "commit")
+        scope.join()
+        scope.close()
+        assert seen.load()
+    }
+    // A weaker lock lets it read.
+    ok(other, "begin")
+    ok(other, "lock table t in exclusive mode")
+    assert q(s, "select v, w from t where id = 1") == ["abb|null"]
+    ok(other, "rollback")
+    // Its own writes, those of others, and a rolled-back lock.
+    ok(s, "update t set v = 'mine' where id = 1")
+    assert q(s, "select v from t where id = 1") == ["mine"]
+    ok(other, "delete from t where id = 1")
+    assert q(s, "select v from t where id = 1") == []
+    db.close()
+}
+
+test "a read by key beside changes of its table gives a row of one of them" {
+    let db = open("point2")
+    var made = List<String>()
+    for i in 1..20 {
+        made.add("($i, $i, 'b$i')")
+    }
+    let rows = made.join(", ")
+    let s = Session(db)
+    ok(s, "create table t (id bigint primary key, a int, b text)")
+    ok(s, "insert into t values $rows")
+    let done = Atomic<Bool>(false)
+    let reads = Atomic<Int>(0)
+    let scope = TaskScope()
+    for i in 0..<4 {
+        scope.spawn {
+            let mine = Session(db)
+            var x = 7919 * (i + 1)
+            while not done.load() {
+                x = (x * 1103 + 12347) % 1000003
+                let id = x % 20 + 1
+                match mine.execute("select * from t where id = $id") {
+                    Ok(r)  -> {
+                        // Emptied at times, never of another shape: `a` is a
+                        // number or its text, `c` is there or not.
+                        for row in r.rows {
+                            let shown = row.map({ show(it) }).join("|")
+                            assert shown in ["$id|$id|b$id", "$id|$id|b$id|7", "$id|b$id|7", "$id|b$id"], shown
+                            assert row.count == r.columns.count
+                        }
+                        _ = reads.update({ it + 1 })
+                    }
+                    Err(e) -> {
+                        assert e.code == "42P01", "${e.code} ${e.message}"
+                    }
+                }
+            }
+        }
+    }
+    for _ in 0..<12 {
+        ok(s, "alter table t add column c int default 7")
+        ok(s, "alter table t drop column a")
+        ok(s, "truncate t")
+        ok(s, "alter table t drop column c")
+        ok(s, "drop table t")
+        ok(s, "create table t (id bigint primary key, a int, b text)")
+        ok(s, "insert into t values $rows")
+        sleep(5ms)
+    }
+    done.store(true)
+    scope.join()
+    scope.close()
+    assert reads.load() > 0
+    db.close()
+}
