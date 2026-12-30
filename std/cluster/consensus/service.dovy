@@ -26,6 +26,10 @@ pub value RaftPeer(pub id: Int, pub node: Node, pub learner: Bool = false)
 // `unknown` means no answer came in time: the entry may still commit.
 pub value Proposed(pub index: Int, pub error: String? = null, pub unknown: Bool = false)
 
+// The service stopped with the entry in its log: other nodes may have it
+// too and commit it.
+const LEFT: Proposed = Proposed(0, "the service stopped", unknown = true)
+
 // A committed command of `group`, at `index`, in the order of the group's
 // log. An entry with empty `data` from `propose` is delivered too.
 // A committed command; or, with `snapshot`, a snapshot the leader sent
@@ -655,9 +659,9 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
             return Proposed(0, "the service stopped")
         }
         if limit == null {
-            return reply.receive() ?? Proposed(0, "the service stopped")
+            return reply.receive() ?? LEFT
         }
-        let got = timeout(limit) { reply.receive() ?? Proposed(0, "the service stopped") }
+        let got = timeout(limit) { reply.receive() ?? LEFT }
         return got ?? Proposed(0, "no agreement within $limit", unknown = true)
     }
 
@@ -700,7 +704,7 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
         if not post(inbox, ServiceCommand.Members(group, voters, learners, reply)) {
             return Proposed(0, "the service stopped")
         }
-        return reply.receive() ?? Proposed(0, "the service stopped")
+        return reply.receive() ?? LEFT
     }
 
     // The nodes of the groups' members from now on, by Raft id.
@@ -776,10 +780,10 @@ internal fun refuse(inbox: Channel<ServiceCommand>) {
     while true {
         let left = inbox.tryReceive() ?? break
         match left {
-            ServiceCommand.Propose(_, _, _, reply) -> reply.close()
+            ServiceCommand.Propose(_, _, _, reply) -> reply.send(Proposed(0, "the service stopped"))
             ServiceCommand.Status(_, reply) -> reply.close()
             ServiceCommand.Read(_, reply) -> reply.close()
-            ServiceCommand.Members(_, _, _, reply) -> reply.close()
+            ServiceCommand.Members(_, _, _, reply) -> reply.send(Proposed(0, "the service stopped"))
             else -> {}
         }
     }

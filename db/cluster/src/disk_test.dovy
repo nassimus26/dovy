@@ -72,7 +72,9 @@ test "a node whose disk fails says why, the others go on, and it comes back" {
             // changes nothing, should the others agree on it.)
             let def = node.layout().ranges[0]
             let entry = binary.encode(RangeEntry(5, replicas = def.replicas, before = def.leaving))
-            assert timeout(5s, { node.service.propose(1, entry) })?.error == "the service stopped"
+            let said = timeout(5s, { node.service.propose(1, entry) }) ?? fail("no answer")
+            // It was in the log already: the others may agree on it.
+            assert said.error == "the service stopped" and said.unknown
         }
         assert soon { tryWrite(other, "during$round", "1") }
         let why = node.failure() ?? fail("closed")
