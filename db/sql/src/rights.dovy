@@ -574,8 +574,14 @@ extend Session {
             return Ok(Unit)
         }
         if topicFunction(name) != null {
+            // To receive for a group is also to move its place: the others
+            // of the group do not get these messages any more.
+            let moves = name == "topic_poll" or name == "topic_seek"
             for n in argObject(values, 0) {
                 permit(kv, who, n, SELECT)?
+                if moves {
+                    permit(kv, who, n, UPDATE)?
+                }
             }
             return Ok(Unit)
         }

@@ -117,11 +117,12 @@ You need four calls, and one table that survives a crash. [The example](../join-
 3. **`list`:** give the ids that are stored and not finished.
 4. **`hello`:** give your name and the version, 1.
 
-Three mistakes to avoid:
+Four mistakes to avoid:
 
 - **Doing the work in `prepare`.** Readers would see it before the decision.
 - **Forgetting finished ids at once.** The same `finish` may come again. Keep them for a week.
 - **Deciding after a timeout.** A part that has waited for long is still not yours to drop. Ask `outcome`, or wait.
+- **Taking too few connections.** Each Dovy-DB server keeps up to 48 open, so a cluster of three needs 144. With fewer, calls wait for each other.
 
 When you cannot say now, because your own storage does not answer, answer with status 503: Dovy-DB asks again.
 

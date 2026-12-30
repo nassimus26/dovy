@@ -757,6 +757,13 @@ test "topics and participants" {
         assert code(reader, text) == "42501", text
     }
     ok(root, "grant select on sold to reader")
+    // To look takes nothing away from others; to receive does.
+    for f in calls {
+        let moves = f.startsWith("topic_poll") or f.startsWith("topic_seek")
+        assert code(reader, "select * from $f") == (if moves { "42501" } else { "ok" }), f
+    }
+    assert q(reader, "select value from sold") == ["a"]
+    ok(root, "grant update on sold to reader")
     assert q(reader, "select value from topic_poll('sold', 'g', 10)") == ["a"]
     for f in calls {
         ok(reader, "select * from $f")
@@ -797,5 +804,26 @@ test "topics and participants" {
     ok(root, "drop participant shop")
     ok(root, "create participant shop with (url = 'http://127.0.0.1:1', secret = 'a secret of the test')")
     assert joins(reader) == "42501"
+    db.close()
+}
+
+test "a message that waited for a lock is sent only with the right to" {
+    let (db, root) = notes("rights-topic-wait")
+    ok(root, "create topic sold")
+    ok(root, "grant select, insert on sold to other")
+    for text in ["insert into sold (value) values ('late')", "select * from sold"] {
+        ok(root, "begin")
+        ok(root, "alter topic sold set (partitions = 2)")
+        ok(root, "revoke select, insert on sold from other")
+        let waiting = async { code(user(db, "other"), text) }
+        sleep(200ms)
+        ok(root, "commit")
+        assert await waiting == "42501", text
+        assert q(root, "select value from sold") == []
+        ok(root, "grant select, insert on sold to other")
+        ok(root, "drop topic sold")
+        ok(root, "create topic sold")
+        ok(root, "grant select, insert on sold to other")
+    }
     db.close()
 }

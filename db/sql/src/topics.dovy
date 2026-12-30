@@ -336,10 +336,18 @@ extend Session {
         return Ok(ResultSet([], [], [], "DROP TOPIC"))
     }
 
+    // The topic as it is once its lock is held: it may have changed during
+    // the wait, and so may the rights on it.
+    fun lockedTopic(t: any StoreTxn, name: String, mode: TableLock): Result<Topic, SqlError> {
+        _ = lift(t.txnLockTable(name, mode, LockWait.Block, null))?
+        self.permitAgain(t, name)?
+        return lift(dovydb.topic(catalog, t, name))
+    }
+
     // `insert into topic (key, value, headers, partition) values ...`: each
     // row is a message, sent when the transaction commits.
-    internal fun sendRows(t: any StoreTxn, topic: Topic, columns: List<String>, rows: List<List<Expr>>, params: List<Datum>): Result<ResultSet, SqlError> {
-        _ = lift(t.txnLockTable(topic.name, TableLock.RowExclusive, LockWait.Block, null))?
+    internal fun sendRows(t: any StoreTxn, found: Topic, columns: List<String>, rows: List<List<Expr>>, params: List<Datum>): Result<ResultSet, SqlError> {
+        let topic = self.lockedTopic(t, found.name, TableLock.RowExclusive)?
         let all = topicColumns()
         var places = List<Int>()
         for (i, c) in columns.indexed() {
@@ -382,8 +390,8 @@ extend Session {
     // The messages of `topic` that `filter` may want, by partition and then
     // position: only those partitions and positions are read which it names.
     // `most` is how many are enough when every one read is wanted.
-    internal fun messagesOf(t: any StoreTxn, topic: Topic, alias: String, filter: Expr?, params: List<Datum>, most: Int?): Result<List<List<Datum>>, SqlError> {
-        _ = lift(t.txnLockTable(topic.name, TableLock.AccessShare, LockWait.Block, null))?
+    internal fun messagesOf(t: any StoreTxn, found: Topic, alias: String, filter: Expr?, params: List<Datum>, most: Int?): Result<List<List<Datum>>, SqlError> {
+        let topic = self.lockedTopic(t, found.name, TableLock.AccessShare)?
         let shape = Table(topic.name, topicColumns(), Storage.Rows)
         var conjuncts = List<Expr>()
         if filter != null {
