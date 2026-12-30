@@ -13,7 +13,7 @@
 import fs
 import mir.{Program, textOf}
 import os
-import sync.Atomic
+import sync.{Atomic, compareAndSet}
 
 // dlopen and dlsym (macOS and Linux), and their Windows counterparts.
 @When(os != "windows")
@@ -137,8 +137,9 @@ unsafe fun symOptions(lib: Ptr<u8>?, name: c.Str): (@Convention(C) (c.Int, Ptr<u
 @Foreign("GetProcAddress")
 unsafe fun symOptions(lib: Ptr<u8>?, name: c.Str): (@Convention(C) (c.Int, Ptr<u8>?, Ptr<u8>?) -> Unit)?
 
-// Whether LLVM was given the options of `giveOptions`: it takes its options once.
-lazy let optionsGiven: Atomic<Bool> = Atomic(false)
+// The options LLVM was given by `giveOptions`: 0 for none yet, 1 without and
+// 2 with those of `inlined`. It takes its options once.
+lazy let optionsGiven: Atomic<Int> = Atomic(0)
 
 // The functions of LLVM's C API that the compiler calls.
 internal value LlvmC(
@@ -353,11 +354,11 @@ internal value LlvmC(
 
 // LLVM's C API, loaded once, of the same major version as `clang`, or
 // null when it is not to be used.
-internal fun llvmC(clang: String, release: Bool): LlvmC? {
+internal fun llvmC(clang: String, release: Bool, large: Bool): LlvmC? {
     if (os.env("DOVY_LLVM") ?? "") == "clang" {
         return null
     }
-    return loadLlvm(clangMajor(clang), release)
+    return loadLlvm(clangMajor(clang), release and not large)
 }
 
 // The major version `clang --version` gives.
@@ -406,7 +407,7 @@ fun llvmCandidates(major: Int?): List<String> {
     return out
 }
 
-fun loadLlvm(major: Int?, release: Bool): LlvmC? {
+fun loadLlvm(major: Int?, inlines: Bool): LlvmC? {
     for path in llvmCandidates(major) {
         if not fs.exists(path) {
             continue
@@ -415,7 +416,7 @@ fun loadLlvm(major: Int?, release: Bool): LlvmC? {
         if lib == null {
             continue
         }
-        let made = bind(lib, major ?? 0, release)
+        let made = bind(lib, major ?? 0, inlines)
         if made != null {
             return made
         }
@@ -424,11 +425,12 @@ fun loadLlvm(major: Int?, release: Bool): LlvmC? {
 }
 
 // Give LLVM the options of `movesKept`, which only the X86 target reads,
-// and, in a release build, those of `inlined`. False when the library cannot
-// take them.
-fun giveOptions(lib: Ptr<u8>?, release: Bool): Bool {
-    if optionsGiven.swap(true) {
-        return true
+// and, if it `inlines`, those of `inlined`. False when the library cannot
+// take them, or has the others: it takes options once in a process.
+fun giveOptions(lib: Ptr<u8>?, inlines: Bool): Bool {
+    let wanted = if inlines then 2 else 1
+    if not optionsGiven.compareAndSet(0, wanted) {
+        return optionsGiven.load() == wanted
     }
     let parse = unsafe { symOptions(lib, "LLVMParseCommandLineOptions".toC()) } ?? return false
     let arguments = unsafe { malloc(32) } ?? return false
@@ -442,14 +444,14 @@ fun giveOptions(lib: Ptr<u8>?, release: Bool): Bool {
         slots.offset(1).write(moves.bytes())
         slots.offset(2).write(inlining.bytes())
         slots.offset(3).write(cold.bytes())
-        parse(i32(if release then 4 else 2), arguments, "".toC().bytes())
+        parse(i32(if inlines then 4 else 2), arguments, "".toC().bytes())
         free(arguments)
     }
     return true
 }
 
 // Each function the compiler calls, or null if the library lacks one.
-fun bind(lib: Ptr<u8>?, major: Int, release: Bool): LlvmC? {
+fun bind(lib: Ptr<u8>?, major: Int, inlines: Bool): LlvmC? {
     // The x86 and Arm targets, with their assemblers for the trace
     // table's module-level assembly.
     for arch in ["X86", "AArch64"] {
@@ -458,7 +460,7 @@ fun bind(lib: Ptr<u8>?, major: Int, release: Bool): LlvmC? {
             unsafe { f() }
         }
     }
-    if not giveOptions(lib, release) {
+    if not giveOptions(lib, inlines) {
         return null
     }
     return unsafe {

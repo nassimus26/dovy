@@ -262,7 +262,7 @@ fun buildIn(program: Program, irText: String, triple: String, options: BuildOpti
     // LLVM's C API when it is at hand, for what needs no optimization
     // record and no processor of its own (chapter 21.8).
     if not options.viaClang and options.explain == null and options.profileRecord == null and options.profileUse == null and options.cpu == null {
-        let llvm = llvmC(clang, release)
+        let llvm = llvmC(clang, release, ir.byteCount >= LARGE_IR)
         if llvm != null {
             return buildWithC(llvm, program, triple, options, ll, file)
         }
@@ -275,7 +275,7 @@ fun buildIn(program: Program, irText: String, triple: String, options: BuildOpti
     optimize.addAll(wholeFunctions(triple))
     optimize.addAll(movesKept(triple))
     if release {
-        optimize.addAll(inlined())
+        optimize.addAll(inlined(ir.byteCount))
     }
     optimize.addAll(cpu)
     let rec = options.profileRecord
@@ -395,10 +395,13 @@ internal fun movesKept(triple: String): List<String> = if triple.startsWith("x86
 // A function is written into its callers up to a size of 450, where LLVM
 // stops at 250: LLVM counts the code of each check's failure, which never
 // runs in a program that works, as much as the rest, and a check is a third
-// of the size of a small function of Dovy. Cold functions keep LLVM's limit.
+// of the size of a small function of Dovy. Cold functions keep LLVM's limit,
+// and so does a module of `LARGE_IR` bytes of IR text or more: clang 18
+// would optimize the parts of a program that large for half as long again.
 internal const INLINED: String = "-inline-threshold=450"
 internal const INLINED_COLD: String = "-inlinecold-threshold=45"
-internal fun inlined(): List<String> = ["-mllvm", INLINED, "-mllvm", INLINED_COLD]
+internal const LARGE_IR: Int = 8388608
+internal fun inlined(irBytes: Int): List<String> = if irBytes < LARGE_IR then ["-mllvm", INLINED, "-mllvm", INLINED_COLD] else []
 
 // The arguments of clang compiling IR `input` to `out`, an object or
 // assembly text, with the optimizer off (the IR is optimized already).

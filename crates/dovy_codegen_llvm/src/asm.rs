@@ -40,8 +40,14 @@ fn moves_kept(target: &str) -> &'static [&'static str] {
 /// A function is written into its callers up to a size of 450, where LLVM
 /// stops at 250: LLVM counts the code of each check's failure, which never
 /// runs in a program that works, as much as the rest, and a check is a third
-/// of the size of a small function of Dovy. Cold functions keep LLVM's limit.
-const INLINED: [&str; 4] = ["-mllvm", "-inline-threshold=450", "-mllvm", "-inlinecold-threshold=45"];
+/// of the size of a small function of Dovy. Cold functions keep LLVM's limit,
+/// and so does a module of `LARGE_IR` bytes of IR text or more: clang 18
+/// would optimize the parts of a program that large for half as long again.
+fn inlined(ir_bytes: usize) -> &'static [&'static str] {
+    if ir_bytes < LARGE_IR { &["-mllvm", "-inline-threshold=450", "-mllvm", "-inlinecold-threshold=45"] } else { &[] }
+}
+
+const LARGE_IR: usize = 8 << 20;
 
 /// The `clang` the backend runs: `DOVY_CLANG`, or `clang` on the `PATH`,
 /// version 15 or later (opaque pointers).
@@ -213,7 +219,7 @@ pub fn build(program: &Program, ir: &str, triple: &Triple, options: &Options) ->
         };
         let ir = format!("source_filename = \"{source}\"\n{ir}");
         let direct = ir.len() >= std::env::var("DOVY_DIRECT_IR").ok().and_then(|v| v.parse().ok()).unwrap_or(DIRECT_IR);
-        std::fs::write(&ll, ir).map_err(|e| Error(format!("cannot write {}: {e}", ll.display())))?;
+        std::fs::write(&ll, &ir).map_err(|e| Error(format!("cannot write {}: {e}", ll.display())))?;
         let target = super::llvm_triple(triple);
         let record = dir.join("remarks.yaml");
         let cpu = cpu_flag(options.cpu.as_deref(), triple);
@@ -281,7 +287,7 @@ pub fn build(program: &Program, ir: &str, triple: &Triple, options: &Options) ->
         optimize.args(whole_functions(&target));
         optimize.args(moves_kept(&target));
         if release {
-            optimize.args(INLINED);
+            optimize.args(inlined(ir.len()));
         }
         optimize.args(&cpu);
         match &options.profile {
@@ -678,4 +684,15 @@ fn table(
         out += "\t.quad\t0\n";
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LARGE_IR, inlined};
+
+    #[test]
+    fn a_large_module_keeps_the_limit_of_llvm() {
+        assert!(inlined(LARGE_IR - 1).contains(&"-inline-threshold=450"));
+        assert!(inlined(LARGE_IR).is_empty());
+    }
 }

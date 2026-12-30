@@ -47,15 +47,25 @@ fun buildPartsIn(program: Program, irs: List<String>, triple: String, moduleName
     let limit = (os.env("DOVY_DIRECT_IR") ?? "").toInt(10) ?? DIRECT_IR
     // LLVM's C API when it is at hand and no processor is named: each
     // part optimized and compiled in the compiler, on its own context.
-    let llvm = if cpu == null then llvmC(clang, true) else null
+    // The library has one inlining limit for all: parts that need
+    // different ones (`inlined`) are left to clang.
+    let named = { index: Int -> "source_filename = \"$clean.$index\"\n${irs[index]}" }
+    var large = 0
+    for index in 0..<irs.count {
+        if named(index).byteCount >= LARGE_IR {
+            large += 1
+        }
+    }
+    let alike = large == 0 or large == irs.count
+    let llvm = if cpu == null and alike then llvmC(clang, true, large > 0) else null
     let cpuName = defaultCpu(triple)
     // Round one: optimize each part and compile it to a first object.
     var tasks: List<Task<Result<String, String>>> = []
     // The objects the cache has, by part.
     var found: List<String?> = []
     var index = 0
-    for irText in irs {
-        let ir = "source_filename = \"$clean.$index\"\n$irText"
+    for _ in irs {
+        let ir = named(index)
         let direct = ir.byteCount >= limit
         // The first part's table lists every part's.
         let key = if cache.on then cacheKey(["release", cache.salt, triple, cpuFlags.join(" "), "$index", "${if index == 0 then irs.count else 0}", "$direct", "recorder ${program.recorder}", ir]) else ""
@@ -83,7 +93,7 @@ fun buildPartsIn(program: Program, irs: List<String>, triple: String, moduleName
         var optimize = ["-target", triple, "-x", "ir", "-S", "-O3"]
         optimize.addAll(wholeFunctions(triple))
         optimize.addAll(movesKept(triple))
-        optimize.addAll(inlined())
+        optimize.addAll(inlined(ir.byteCount))
         optimize.addAll(cpuFlags)
         var second: List<String> = []
         if direct {
