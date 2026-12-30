@@ -25,7 +25,7 @@ internal class Inserting(
 )
 
 // The most rows of one step: the engine serves nobody else meanwhile.
-const STEP_ROWS: Int = 1000
+internal const STEP_ROWS: Int = 1000
 
 // A row to write: its values, its keys and their constraints' names.
 internal value NewRow(

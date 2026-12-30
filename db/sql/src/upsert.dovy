@@ -2,11 +2,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 // `insert into t values ($1, ...)` of one row, alone or with `on conflict`,
-// into a table whose rows need no more than their one key: what the table
-// asks for is worked out once and kept with the prepared statement, and the
-// row is looked up, written and committed in one step of the engine. The
-// locks are those the ordinary way takes. Whatever does not fit, a row that
-// another transaction holds among it, goes the ordinary way.
+// or of many with it, into a table whose rows need no more than their one key
+// and plain indexes: what the table asks for is worked out once and kept with
+// the prepared statement, and the rows are looked up, written and committed in
+// one step of the engine. The locks are those the ordinary way takes. Whatever
+// does not fit, a row that another transaction holds among it, goes the
+// ordinary way.
 
 import dovydb.*
 
@@ -29,10 +30,16 @@ internal class WritePlan(
     internal let filled: List<Int>,
     // The columns the values are for, in the order given.
     internal let positions: List<Int>,
-    internal let values: List<Expr>,
+    internal let rows: List<List<Expr>>,
     // `on conflict`: null without it, empty for `do nothing`.
     internal let sets: List<(Int, Source)>?,
+    internal let indexes: List<IndexDef>,
+    // No row carries a time, so an entry that stays need not be written.
+    internal let steady: Bool,
 )
+
+// A row to write, its key, and what changes when the key has one.
+internal value Saved(internal key: HeldKey, internal row: List<Datum>, internal changes: List<Change1>)
 
 // A change of a column, with its value.
 internal value Change1(
@@ -76,49 +83,19 @@ extend Session {
         }
         let p = ready.writePlan ?? return null
         let table = p.table
-        var row = table.columns.map({ Datum.Null })
-        for (i, e) in p.values.indexed() {
-            let v = givenIn(e, params) ?? return null
-            let at = p.positions[i]
-            // An error is left to the ordinary way, which gives it.
-            row[at] = coerce(table.columns[at], v).ok() ?? return null
-        }
-        if p.filled.any({ row[it].isNull }) {
-            return null
-        }
-        var changes = List<Change1>()
-        for (column, from) in p.sets ?? [] {
-            changes.add(
-                match from {
-                    Source.Proposed(c)       -> Change1(column, -1, row[c], 0)
-                    Source.Given(e)          -> Change1(
-                        column,
-                        -1,
-                        coerce(
-                            table.columns[column],
-                            givenIn(e, params) ?? return null,
-                        ).ok() ?? return null,
-                        0,
-                    )
-                    Source.Added(c, e, sign) -> match givenIn(e, params) ?? return null {
-                        // Small enough that a sum with any count is no surprise.
-                        Datum.I(n) -> if n > -SMALL and n < SMALL { Change1(
-                            column,
-                            c,
-                            Datum.Null,
-                            sign * n,
-                        ) } else { return null }
-                        else       -> return null
-                    }
-                },
-            )
-        }
-        for c in changes {
-            if c.from < 0 and c.value.isNull and p.filled.contains(c.column) {
-                return null
+        var all = List<Saved>()
+        var taken = Set<Bytes>()
+        for given in p.rows {
+            let one = self.savedOf(p, given, params) ?? return null
+            if p.rows.count > 1 {
+                // A row is not changed twice by one statement.
+                if taken.contains(one.key.key) and p.sets?.isEmpty != true {
+                    return null
+                }
+                taken.add(one.key.key)
             }
+            all.add(one)
         }
-        let key = p.checked.entryOf(p.key, pick(row, p.keyed)) ?? return null
         match t.txnLockTable(p.checked.table, TableLock.RowExclusive, LockWait.Block, null) {
             Ok(_)  -> {}
             Err(e) -> return Err(sqlErr(e))
@@ -127,13 +104,23 @@ extend Session {
         if t.kvCatalog()?.at != ready.at {
             return null
         }
-        let proposed = row
-        let asked = changes
+        let asked = all
         let onConflict = p.sets != null
+        let indexes = p.indexes
+        let steady = p.steady
         // How many rows were written; -1 when it is left to the ordinary way.
         let out = Found<Int>(-1)
         let done = self.stepSoon(t) { kv ->
-            out.set(upsert(kv, table, key, proposed, asked, onConflict)?)
+            var written = 0
+            for one in asked {
+                let n = upsert(kv, table, one, onConflict, indexes, steady)?
+                if n < 0 {
+                    // Those before it are taken back.
+                    return Err(DbError(DbErrorKind.Locked, "left to the ordinary way"))
+                }
+                written += n
+            }
+            out.set(written)
             Ok(Unit)
         }
         match done {
@@ -145,15 +132,45 @@ extend Session {
         }
     }
 
+    // A row given as `given`, null when it is left to the ordinary way.
+    fun savedOf(p: WritePlan, given: List<Expr>, params: List<Datum>): Saved? {
+        let table = p.table
+        var row = table.columns.map({ Datum.Null })
+        for (i, e) in given.indexed() {
+            let v = givenIn(e, params) ?? return null
+            let at = p.positions[i]
+            // An error is left to the ordinary way, which gives it.
+            row[at] = coerce(table.columns[at], v).ok() ?? return null
+        }
+        if p.filled.any({ row[it].isNull }) {
+            return null
+        }
+        var changes = List<Change1>()
+        for (column, from) in p.sets ?? [] {
+            let change = match from {
+                Source.Proposed(c)       -> Change1(column, -1, row[c], 0)
+                Source.Given(e)          -> Change1(column, -1, coerce(table.columns[column], givenIn(e, params) ?? return null).ok() ?? return null, 0)
+                Source.Added(c, e, sign) -> match givenIn(e, params) ?? return null {
+                    // Small enough that a sum with any count is no surprise.
+                    Datum.I(n) -> if n > -SMALL and n < SMALL { Change1(column, c, Datum.Null, sign * n) } else { return null }
+                    else       -> return null
+                }
+            }
+            if change.from < 0 and change.value.isNull and p.filled.contains(column) {
+                return null
+            }
+            changes.add(change)
+        }
+        return Saved(p.checked.entryOf(p.key, pick(row, p.keyed)) ?? return null, row, changes)
+    }
+
     // How `insert` is done in one step, null when it asks for more.
     fun writePlan(t: any StoreTxn, insert: Statement): Result<WritePlan?, SqlError> {
         let (name, columns, rows, conflict, returning) = match insert {
             Statement.Insert(n, c, r, o, back) -> (n, c, r, o, back)
             else                               -> return Ok(null)
         }
-        if rows.count != 1 or not returning.isEmpty or t.kvNode() != 0 or not rows[0].all(
-            { isValue(it) },
-        ) {
+        if rows.isEmpty or rows.count > (if conflict == null { 1 } else { STEP_ROWS }) or not returning.isEmpty or t.kvNode() != 0 or not rows.all({ it.count == rows[0].count and it.all({ isValue(it) }) }) {
             return Ok(null)
         }
         let entry = lift(catalog.find(t, name))? ?? return Ok(null)
@@ -167,7 +184,8 @@ extend Session {
             return Ok(null)
         }
         let (indexes, others) = self.allIndexes(t, name, true)?
-        if not indexes.isEmpty or not others.isEmpty or not (referencing(t, name)?).isEmpty {
+        let steady = not lift(table.mayExpire(t))?
+        if indexes.any({ it.blind != null or it.spread != 1 }) or not indexes.isEmpty and not steady or not others.isEmpty or not (referencing(t, name)?).isEmpty {
             return Ok(null)
         }
         var positions = List<Int>()
@@ -208,7 +226,7 @@ extend Session {
             }
             sets = made
         }
-        return Ok(WritePlan(table, checked, key, keyed, filled, positions, rows[0], sets))
+        return Ok(WritePlan(table, checked, key, keyed, filled, positions, rows, sets, indexes, steady))
     }
 }
 
@@ -252,33 +270,37 @@ internal fun givenIn(e: Expr, params: List<Datum>): Datum? = match e {
     else          -> null
 }
 
-// Write `row`, whose unique key is `key`, or change the row that holds the
-// key: how many rows were written, -1 when it must be done the ordinary way.
+// Write a row, or change the one that holds its key: how many rows were
+// written, -1 when it must be done the ordinary way.
 fun upsert(
     kv: any Kv,
     table: Table,
-    key: HeldKey,
-    row: List<Datum>,
-    changes: List<Change1>,
+    one: Saved,
     onConflict: Bool,
+    indexes: List<IndexDef>,
+    steady: Bool,
 ): Result<Int, DbError> {
+    let key = one.key
     // One value of a key is given by one transaction at a time.
     if not kv.kvHoldRow("", key.lock)? {
         return Err(DbError(DbErrorKind.Locked, "a transaction holds the key"))
     }
     let at = kv.kvGet(key.key)?
     if at == null {
-        let w = table.writer(kv, row)?
-        let id = table.insertWith(w, row, held = true)?
+        let w = table.writer(kv, one.row)?
+        let id = table.insertWith(w, one.row, held = true)?
         if not key.isRow {
             w.kvPutNew(key.key, beKey(id))?
+        }
+        for ix in indexes {
+            w.kvPutNew(ix.entry(one.row[ix.column], id), Bytes.empty())?
         }
         return Ok(1)
     }
     if not onConflict {
         return Ok(-1)
     }
-    if changes.isEmpty {
+    if one.changes.isEmpty {
         return Ok(0)
     }
     let id = key.holder(at)
@@ -286,12 +308,21 @@ fun upsert(
         return Err(DbError(DbErrorKind.Locked, "a transaction holds the row"))
     }
     let current = if key.isRow { table.storedRow(kv, at)? } else { table.get(kv, id)? ?? return Ok(-1) }
-    let next = changed(current, changes) ?? return Ok(-1)
+    let next = changed(current, one.changes) ?? return Ok(-1)
     let w = table.writer(kv, next)?
     if table.updateWith(w, id, next)? == null {
         return Ok(-1)
     }
-    if not key.isRow {
+    for ix in indexes {
+        let old = ix.entry(current[ix.column], id)
+        let entry = ix.entry(next[ix.column], id)
+        if old != entry {
+            kv.kvDelete(old)?
+            w.kvPut(entry, Bytes.empty())?
+        }
+    }
+    if not steady and not key.isRow {
+        // The entry of its key stands, but for the time it expires at.
         w.kvPut(key.key, at)?
     }
     return Ok(1)

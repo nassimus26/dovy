@@ -1355,8 +1355,9 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                 }
             }
             Statement.Insert(name, columns, rows, conflict, returning) -> {
-                if ready != null {
-                    let done = self.writeByKey(ready, statement, params)
+                let kept = ready ?? if conflict != null and rows.count > 1 { Ready() } else { null }
+                if kept != null {
+                    let done = self.writeByKey(kept, statement, params)
                     if done != null {
                         return done
                     }
