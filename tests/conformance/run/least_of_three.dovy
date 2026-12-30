@@ -1,0 +1,61 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A row that a loop fills from the one above it and from the number it has
+// just written: the least or the greatest of three. The numbers are
+// computed in the order they are written, whichever is compared first
+// (chapter 27.4), so the same sum fails in the same place.
+// spec: 27.4
+
+fun zeros(n: Int): List<Int> {
+    var out: List<Int> = []
+    for _ in 0..<n {
+        out.add(0)
+    }
+    return out
+}
+
+fun distance(a: String, b: String): Int {
+    let m = b.byteCount
+    var above = zeros(m + 1)
+    var row = zeros(m + 1)
+    for j in 0..m {
+        above[j] = j
+    }
+    for i in 1..a.byteCount {
+        row[0] = i
+        for j in 1..m {
+            let cost = if a.byteAt(i - 1) == b.byteAt(j - 1) then 0 else 1
+            row[j] = min(min(above[j] + 1, row[j - 1] + 1), above[j - 1] + cost)
+        }
+        let t = above
+        above = row
+        row = t
+    }
+    return above[m]
+}
+
+fun best(xs: List<Int>, ys: List<Int>): List<Int> {
+    var row = zeros(xs.count)
+    for j in 1..<xs.count {
+        row[j] = max(xs[j], max(row[j - 1] - 3, ys[j] * 2))
+    }
+    return row
+}
+
+fun step(row: List<Int>, top: Int, n: Int): Int {
+    var out = row
+    for j in 1..<n {
+        out[j] = min(out[j - 1] + 1, min(row[j] + top, row[j - 1] + 1))
+    }
+    return out[n - 1]
+}
+
+fun main() {
+    print(distance("kitten", "sitting"))
+    print(distance("intention of the writer", "execution of the reader"))
+    print(best([0, 5, 1, 9, -4, 7, 2, 2, 8], [0, 1, 3, -9, 6, 0, 5, 1, 1]))
+    print(step([4, 9, 2, 7], 1, 4))
+    // The sum that does not fit is the second one written.
+    print(step([4, 9, 2, 7], 9223372036854775807, 4))
+}

@@ -21,7 +21,7 @@ use dovy_hir::{ExprId, ExprKind, FuncKind, Ty};
 
 use super::rc::at;
 use super::{FnLower, Val};
-use crate::{BinOp, Const, MTy, Num, Operand, Place, Rvalue, Terminator};
+use crate::{BinOp, Callee, Const, MTy, Num, Operand, Place, Rvalue, Stmt, Terminator};
 
 /// An `Int` that has one value for the whole loop and can be computed
 /// before it without failing.
@@ -1123,6 +1123,66 @@ impl<'a> FnLower<'_, 'a> {
 }
 
 impl FnLower<'_, '_> {
+    /// `min(min(a, b), c)` (or `max`) on integers where one of them is made
+    /// of an element carried from the turn before: the same number, with
+    /// that one compared last. The loop then waits, from turn to turn, for
+    /// one comparison and not for all of them. Each is computed where the
+    /// program says, so a failure is the same one.
+    pub(super) fn carried_least(&mut self, e: ExprId, ty: Ty) -> Option<Val> {
+        let carried: Vec<ExprId> =
+            self.proven.iter().filter(|p| matches!(p.carry, Some((_, false)))).map(|p| p.call).collect();
+        if carried.is_empty() || !matches!(ty, Ty::Int(_)) {
+            return None;
+        }
+        let (func, _) = self.least_of(e)?;
+        let mut parts = Vec::new();
+        self.least_parts(e, func, &mut parts);
+        let late: Vec<bool> = parts.iter().map(|&x| carried.iter().any(|&c| self.within(x, c))).collect();
+        if parts.len() < 3 || !late.contains(&true) {
+            return None;
+        }
+        let mty = self.l.mty(ty)?;
+        let values: Vec<Operand> = parts
+            .iter()
+            .map(|&x| {
+                let v = self.expr(x);
+                let v = self.op(v, mty);
+                self.compute(mty, Rvalue::Use(v))
+            })
+            .collect();
+        let order = (0..parts.len()).filter(|&i| !late[i]).chain((0..parts.len()).filter(|&i| late[i]));
+        let id = self.l.func_id(func, vec![ty]);
+        let least = order.map(|i| values[i]).reduce(|a, b| {
+            let out = self.temp(mty);
+            self.push(Stmt::Call { dest: Some(out), callee: Callee::Func(id), args: vec![a, b] });
+            Operand::Copy(out)
+        })?;
+        Some(Val::Op(least))
+    }
+
+    /// The function and the two arguments of a call of the prelude's `min`
+    /// or `max` of two values.
+    fn least_of(&self, e: ExprId) -> Option<(hir::FuncId, [ExprId; 2])> {
+        let ExprKind::Call { func, receiver: None, ref args, .. } = self.body.expr(e).kind else { return None };
+        let f = self.l.hir.func(func);
+        if !matches!(f.name.as_str(), "min" | "max") || f.span.file != self.l.hir.prelude_file {
+            return None;
+        }
+        // Written `min(b = y, a = x)`, `y` is computed first.
+        let [(0, a), (1, b)] = args.as_slice() else { return None };
+        Some((func, [*a, *b]))
+    }
+
+    fn least_parts(&self, e: ExprId, func: hir::FuncId, parts: &mut Vec<ExprId>) {
+        match self.least_of(e) {
+            Some((f, [a, b])) if f == func => {
+                self.least_parts(a, func, parts);
+                self.least_parts(b, func, parts);
+            }
+            _ => parts.push(e),
+        }
+    }
+
     /// At the start of the loop without checks: each carried element as
     /// the first turn reads it.
     pub(super) fn carry_start(&mut self) {

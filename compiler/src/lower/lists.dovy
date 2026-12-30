@@ -664,10 +664,15 @@ extend FnLower {
         // A list parameter the function never reassigns needs no
         // reference of the loop's own: the caller's keeps the block, and
         // a change inside the loop copies it rather than changing it.
-        let stable = stableList(list)
+        // Nor does an element of a list that stays as it is meanwhile.
+        var lentBy = fixedElement(list)
+        if lentBy < 0 {
+            lentBy = elementOfKept(list, loopE)
+        }
+        let stable = lentBy >= 0 or stableList(list)
         let restore = beginInPlace([loopE], [list])
         openTemps()
-        let lv = expr(list)
+        let lv = if lentBy >= 0 then lendElement(lentBy, body.exprs[list].items[0], isProved(list)) else expr(list)
         let snap = temp(MTy.Ptr)
         if stable {
             store(snap, lv)
@@ -696,12 +701,32 @@ extend FnLower {
             let local = locals[v]
             store(localPlace(local, func.locals[local]), at(place))
             lent.add(v)
+            self.startText(v)
         }
         loopBody(latch, exit, loopE)
         termTo(Terminator.Goto(latch), latch)
         assign(i, Rvalue.Bin(BinOp.Add, num, Operand.Copy(i), intOp(1, MTy.I64), s))
         termTo(Terminator.Goto(cond), exit)
         endInPlace(restore)
+    }
+
+    // The receiver of `list` when it is `rows[i]` with `rows` a variable of
+    // this function that no lambda captures, of which `loopE` reads elements
+    // at most, and `i` only computing; -1 otherwise. The variable then keeps
+    // the block of `rows` until the loop ends, and the block keeps the row:
+    // a change through another holder of either copies it.
+    fun elementOfKept(list: Int, loopE: Int): Int {
+        let r = listGet(list)
+        if r < 0 or body.exprs[r].kind != E_LOCAL {
+            return -1
+        }
+        let root = body.exprs[r].a
+        let d = body.locals[root]
+        if d.boxed or d.isInout or d.isSelf or cells[root] or not quietIndex(body.exprs[list].items[0]) {
+            return -1
+        }
+        let wrote = Flag(false)
+        return if usesOnly(loopE, root, true, wrote) and not wrote.set then r else -1
     }
 
     // Whether `e` reads a list parameter (or a borrowed local) that the
@@ -854,7 +879,8 @@ extend FnLower {
         if x.kind == E_BINARY {
             return quietIndex(x.a) and quietIndex(x.b)
         }
-        return false
+        // A number in a value or an object that is there already.
+        return x.kind == E_FIELD and ty(e).kind == TypeKind.Int and quietIndex(x.a)
     }
 
     // The receiver of `e` when it is `r.get(i)` on a list, by the member

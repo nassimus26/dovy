@@ -36,6 +36,7 @@ mod simd;
 mod small;
 mod string;
 mod task;
+mod texts;
 mod typetest;
 pub(crate) mod unwind;
 
@@ -1781,6 +1782,10 @@ struct FnLower<'l, 'a> {
     /// one read lets the optimizer see that a loop bound and the index
     /// checks against it agree.
     list_counts: HashMap<hir::LocalId, Operand>,
+    /// The strings a loop reads byte by byte, and where the bytes of those
+    /// that have their value already are ([`texts`]).
+    texts: HashSet<hir::LocalId>,
+    text_data: HashMap<hir::LocalId, LocalId>,
     /// Lists the loops being lowered write in place ([`inplace`]).
     in_place: Vec<(hir::LocalId, Operand)>,
     /// Element accesses of the loop being written whose indices a test
@@ -1964,6 +1969,8 @@ impl<'l, 'a> FnLower<'l, 'a> {
             stage_by_stage: Vec::new(),
             elem_ranges: None,
             list_counts: HashMap::new(),
+            texts: HashSet::new(),
+            text_data: HashMap::new(),
             in_place: Vec::new(),
             proven: Vec::new(),
             skip_last: None,
@@ -2097,6 +2104,10 @@ impl<'l, 'a> FnLower<'l, 'a> {
             f.poll();
             f.start_ownership();
             f.count_lists();
+            f.texts = f.looped_texts();
+            for p in f.params.clone() {
+                f.start_text(p);
+            }
             f.counters = f.bounded_counters();
             f.close_once();
             let v = f.expr(root);
@@ -2670,7 +2681,9 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 self.foreign_call(*func, args, ty)
             }
             ExprKind::Call { .. } if self.known_count(e).is_some() => Val::Op(self.known_count(e).unwrap()),
+            ExprKind::Call { .. } if let Some(v) = self.read_text(e) => v,
             ExprKind::Call { .. } if let Some(v) = self.proven_access(e) => v,
+            ExprKind::Call { .. } if let Some(v) = self.carried_least(e, ty) => v,
             ExprKind::Call { .. }
                 if self.wrap
                     && let Some(v) = self.small_call(e) =>
@@ -5167,6 +5180,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 if let (Some(place), Some(l)) = (self.elem_place(list, index, elem), self.locals[local.0 as usize]) {
                     let ty = self.func.locals[l.0 as usize];
                     self.store(Place::local(l, ty), at(place));
+                    self.start_text(*local);
                 }
             }
             // It borrows: no count of its own, nothing to release.
@@ -5178,6 +5192,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 if let Some(l) = self.locals[local.0 as usize] {
                     let ty = self.func.locals[l.0 as usize];
                     self.store(Place::local(l, ty), v);
+                    self.start_text(*local);
                 }
             }
             hir::Stmt::Assign { target, value } if matches!(self.body.expr(*target).kind, ExprKind::Local(l) if self.borrowed.contains(&l)) =>
@@ -5216,6 +5231,9 @@ impl<'l, 'a> FnLower<'l, 'a> {
                     let v = self.take(v, lty);
                     self.store(Place::local(l, ty), v);
                     self.add_var(l, lty);
+                    if init.is_some() {
+                        self.start_text(*local);
+                    }
                 }
             }
             hir::Stmt::Use { local, init, close } => self.use_binding(*local, *init, *close),

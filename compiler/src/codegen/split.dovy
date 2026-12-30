@@ -82,6 +82,7 @@ fun buildPartsIn(program: Program, irs: List<String>, parts: List<List<Bool>>, t
         }
         var optimize = ["-target", triple, "-x", "ir", "-S", "-O3"]
         optimize.addAll(wholeFunctions(triple))
+        optimize.addAll(movesKept(triple))
         optimize.addAll(cpuFlags)
         var second: List<String> = []
         if direct {

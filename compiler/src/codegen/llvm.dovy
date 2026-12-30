@@ -186,6 +186,9 @@ internal class Module(pub program: Program, pub triple: String, pub dot: DotFeat
     // 13.2): what counts references and takes memory is called there
     // instead of written at each place.
     pub var rares: List<Bool> = []
+    // The lambdas and functions the program makes values of, by the types
+    // of what they take, their captures first, and of what they give.
+    pub var values: Map<String, List<Int>> = [:]
     // Whether the function being written is one of them.
     pub var rare = false
 
@@ -815,6 +818,7 @@ pub fun emitPart(program: Program, triple: String, dot: DotFeatures, part: Split
     // Not in a part the build cache keeps, whose IR is of its own functions.
     if dataNames == null {
         m.rares = rarely(program)
+        m.values = functionValues(program)
     }
     m.start()
     m.globals()
