@@ -139,37 +139,57 @@ And old messages can move to cheap storage,
 such as S3. Your services read them as before.
 
 36
-00:02:09,001 --> 00:02:12,588
-One program to run on each machine, with nothing else beside it.
+00:02:09,001 --> 00:02:12,564
+Dovy-Streaming calculates on your messages while they arrive.
 
 37
-00:02:12,886 --> 00:02:15,593
-Use it alone, or together with Dovy-DB.
+00:02:12,564 --> 00:02:15,107
+It is a library, inside your own program.
 
 38
-00:02:17,235 --> 00:02:22,145
-Dovy-Broker is one block of a whole ecosystem, all built on the Dovy language.
+00:02:15,405 --> 00:02:18,688
+The results are in Dovy-DB, and you read them with SQL.
 
 39
-00:02:22,442 --> 00:02:27,126
-Dovy-DB keeps every kind of data, and Dovy-Cache answers Redis clients.
+00:02:18,688 --> 00:02:21,643
+After a crash, another copy goes on from there.
 
 40
-00:02:27,424 --> 00:02:30,539
-Dovy-Flow runs your background and scheduled jobs.
+00:02:23,287 --> 00:02:26,874
+One program to run on each machine, with nothing else beside it.
 
 41
-00:02:30,836 --> 00:02:34,799
-Dovy-AI trains the models, and Dovy-UI draws the screens.
+00:02:27,172 --> 00:02:29,879
+Use it alone, or together with Dovy-DB.
 
 42
-00:02:35,146 --> 00:02:38,336
-One single language, from the screen all the way to the data.
+00:02:31,521 --> 00:02:36,431
+Dovy-Broker is one block of a whole ecosystem, all built on the Dovy language.
 
 43
-00:02:40,086 --> 00:02:42,852
-Dovy-Broker. Your messages, safe and in order.
+00:02:36,728 --> 00:02:41,412
+Dovy-DB keeps every kind of data, and Dovy-Cache answers Redis clients.
 
 44
-00:02:43,100 --> 00:02:45,291
+00:02:41,709 --> 00:02:44,824
+Dovy-Flow runs your background and scheduled jobs.
+
+45
+00:02:45,122 --> 00:02:48,572
+Dovy-Streaming counts and joins messages while they arrive.
+
+46
+00:02:48,870 --> 00:02:52,833
+Dovy-AI trains the models, and Dovy-UI draws the screens.
+
+47
+00:02:53,181 --> 00:02:56,370
+One single language, from the screen all the way to the data.
+
+48
+00:02:58,108 --> 00:03:00,874
+Dovy-Broker. Your messages, safe and in order.
+
+49
+00:03:01,122 --> 00:03:03,312
 Try it today, at dovy.cc.
