@@ -492,7 +492,10 @@ pub value Request(pub from: Node, pub payload: Bytes)
 
 // An entry point: given the request, the reply or the message of a
 // failure.
-internal value Handler(run: shared (Request) -> Result<Bytes, String>)
+internal value Handler(run: shared (Request) -> Result<Bytes, String>, inOrder: Bool = false)
+
+// A post that waits for those before it on its connection.
+internal value Post(internal from: Node, internal name: String, internal payload: Bytes)
 
 // What an entry point's refusal `text` means: no such entry point or
 // object, builds that disagree, or a failure.
@@ -576,6 +579,12 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, port: Port) : Cl
     // Makes `name` callable from every node.
     pub fun handle(name: String, run: shared (Request) -> Result<Bytes, String>): Unit {
         handlers[name] = Handler(run)
+    }
+
+    // Makes `name` callable, its posts run one after another, in the order
+    // each node sent them (`post`); those of `handle` run side by side.
+    pub fun handleInOrder(name: String, run: shared (Request) -> Result<Bytes, String>): Unit {
+        handlers[name] = Handler(run, inOrder = true)
     }
 
     // Runs `body` on `target` and gives back its value (29.4). The
@@ -1018,6 +1027,8 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, port: Port) : Cl
         let reader = FrameReader(wire)
         let writer = Writer(wire)
         var from = Node("?", "", 0)
+        // The posts that run in order, once there is one.
+        var line: Channel<Post>? = null
         while true {
             let f = reader.next() ?? break
             if f.id == 0 and f.name == "cluster.hello" {
@@ -1026,6 +1037,22 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, port: Port) : Cl
                 continue
             }
             let caller = from
+            if f.kind == POST and (handlers[f.name]?.inOrder ?? false) {
+                var posts = line
+                if posts == null {
+                    let made = Channel<Post>(capacity = 256)
+                    _ = later {
+                        while true {
+                            let p = made.receive() ?? break
+                            _ = local(p.from, p.name, p.payload)
+                        }
+                    }
+                    line = made
+                    posts = made
+                }
+                posts?.send(Post(caller, f.name, f.payload))
+                continue
+            }
             if f.kind == POST {
                 later {
                     _ = local(caller, f.name, f.payload)
@@ -1040,6 +1067,7 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, port: Port) : Cl
                 _ = writer.send(reply)
             }
         }
+        line?.close()
         wire.close()
     }
 

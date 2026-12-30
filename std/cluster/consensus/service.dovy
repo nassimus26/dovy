@@ -17,6 +17,7 @@ import cluster
 import cluster.{Cluster, Node, Request}
 import fs
 import fs.{IoError, DataSync}
+import sync.{ConcurrentMap}
 
 // A node of the groups, by the id Raft knows it by; a learner receives
 // every entry but never votes or leads (a read replica).
@@ -113,8 +114,16 @@ pub shared class LeaderBook() {
     }
 }
 
+// Messages on their way to a node.
+internal value Outgoing(internal to: Node, internal parts: List<Bytes>)
+
+// How many wait for a node that is slow to take them, before more are
+// dropped: Raft sends again what a follower lacks.
+const WAITING_FOR_NODE: Int = 1024
+
 pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: Int, internal logs: String? = null, internal entry: String = "raft", internal syncEntries: Bool = true) : Closeable {
     let scope = TaskScope()
+    let lines: ConcurrentMap<Int, Channel<Outgoing>> = ConcurrentMap()
     let book = LeaderBook()
     // Closed when the serving loop has stopped and answered every caller.
     let finished = Channel<Unit>(capacity = 1)
@@ -157,7 +166,7 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
     ): Result<RaftService, IoError> {
         let inbox = Channel<ServiceCommand>(capacity = 1024)
         let service = RaftService(inbox, id, logs, entry, syncEntries)
-        on.handle(entry) { r ->
+        on.handleInOrder(entry) { r ->
             let b = decodeBatch(r.payload) ?? return Err("not a Raft batch")
             _ = post(inbox, ServiceCommand.Step(b))
             return Ok(Bytes.empty())
@@ -549,6 +558,9 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
         for reply in reading.values {
             reply.close()
         }
+        for l in lines.values {
+            l.close()
+        }
         finished.close()
     }
 
@@ -593,6 +605,26 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
         return true
     }
 
+    // Where the messages for node `id` wait. One task sends them, in order:
+    // a follower refuses an append that overtook the one before, and the
+    // leader then stops for a round trip and sends all that followed again.
+    internal fun lineTo(on: Cluster, id: Int): Channel<Outgoing> {
+        let have = lines[id]
+        if have != null {
+            return have
+        }
+        let made = Channel<Outgoing>(capacity = WAITING_FOR_NODE)
+        lines[id] = made
+        let name = entry
+        scope.spawn {
+            while true {
+                let m = made.receive() ?? break
+                _ = on.postParts(m.to, name, m.parts)
+            }
+        }
+        return made
+    }
+
     // Sends the leaders' appends (`early`) or every other message of
     // `batches` to their nodes.
     internal fun sendBatches(on: Cluster, nodes: List<Node>, batches: List<Batch>, peers: List<RaftPeer>, cut: List<Int>, early: Bool) {
@@ -606,8 +638,7 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
             }
             let peer = peers.find { it.id == b.to } ?? continue
             let parts = encodeParts(Batch(b.from, b.to, part))
-            let target = current(nodes, peer.node)
-            scope.spawn { _ = on.postParts(target, entry, parts) }
+            _ = lineTo(on, b.to).trySend(Outgoing(current(nodes, peer.node), parts))
         }
     }
 
