@@ -13,6 +13,9 @@
   # dovy.cc/dovy-db, the address given with the video, is the product's page;
   # without this it is the folder of its documentation (dovy-db/index.html).
   RewriteRule ^dovy-db$ /dovy-db.html [R=302,L]
+  # Dovy-Broker, and Dovy-Streaming shown in the same video, have no page yet:
+  # their addresses open the video.
+  RewriteRule ^(?:dovy-broker|dovy-streaming)(?:\.html|/)?$ /dovy-broker-video.html [R=302,L]
   # The GENTA page moved from /dovy-genta.html to /genta.html; old links keep working.
   RewriteRule ^dovy-genta\.html$ /genta.html [R=301,L]
 </IfModule>
