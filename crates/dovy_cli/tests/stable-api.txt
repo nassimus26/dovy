@@ -3370,7 +3370,7 @@ net/TcpListener.accept	@ Live pub fun accept ( ) : Result < TcpStream , NetError
 net/TcpListener.bind	pub static fun bind ( host : String , port : Int , backlog : Int = 128 ) : Result < TcpListener , NetError >
 net/TcpListener.bindUnix	pub static fun bindUnix ( path : String , backlog : Int = 128 ) : Result < TcpListener , NetError >
 net/TcpListener.localAddress	@ Live pub fun localAddress ( ) : Result < SocketAddress , NetError >
-net/TcpStream	pub shared class TcpStream ( internal handle : Int , pub address : String ) : Closeable
+net/TcpStream	pub shared class TcpStream ( internal handle : Int , pub address : String , internal accepted : TcpStream ? = null ) : Closeable
 net/TcpStream.chunks	@ Live pub fun chunks ( max : Int = CHUNK ) : Seq < Bytes , NetError >
 net/TcpStream.connect	pub static fun connect ( host : String , port : Int ) : Result < TcpStream , NetError >
 net/TcpStream.connectUnix	pub static fun connectUnix ( path : String ) : Result < TcpStream , NetError >
