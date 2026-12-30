@@ -35,6 +35,7 @@ Pass: no anomaly, no broken invariant, no unexpected error. Serialization failur
 - **Kills during flushes and compactions** (`crash --small`): the same kill -9 loop on a server with a 16 KiB memtable, so most kills land in a flush or a compaction.
 - **Hot backups under load** (`backup`): full and incremental backups taken while transfers run, each restored at once. The restored accounts add up, and a row committed just before the backup began is in it.
 - **Schema changes under load** (`ddl`): indexes created and dropped, constraints added and dropped, tables created and dropped, and both tables converted between row and column storage, while the bank runs over the wire. Every acknowledged transfer is still there.
+- **Transactions over several products** (`join_chaos.py`): clients write the same id in Dovy-DB, PostgreSQL, MySQL, Dovy-Stream and the example of the [join guide](join-guide.md), or in some of them, while servers and adapters are killed, frozen, cut off, lose power, or run out of disk space, also at the exact step between `ready` and the commit. At the end each id is in all of its products once, or in none, no part is left prepared, and the counters that all clients share add up.
 - **Lost nodes**: when a node is lost for good, its ranges must be copied back to three replicas on the others within the grace period plus a minute.
 
 The unit tests add a crash at every byte offset of the write-ahead log, a power loss while commits wait for a sync (nothing a commit or a read told may be missing after it) and damaged files on one node, and the simulations of `db/replica` and `db/cluster` add lost, delayed and duplicated messages and slow disks, replayable from a seed.
@@ -84,6 +85,7 @@ Every scenario, and which of the five properties it checks (✓). A scenario che
 | A failing disk: random `EIO` on reads and writes, a full disk (`ENOSPC`), torn unsynced writes at each power loss |  | ✓ | ✓ | ✓ |  | `disk` |
 | A slow disk (every call delayed) under the same faults |  | ✓ | ✓ | ✓ |  | `disk --latency-us 2000` |
 | A database written by an earlier build opened, read whole and written by this one |  | ✓ | ✓ |  |  | `db/stress` upgrade test |
+| Transactions over PostgreSQL, MySQL, Dovy-Stream and Dovy-DB, on one server or three: kills, freezes, cuts, power losses and full disks, 205 runs with 2,056 faults | ✓ | ✓ | ✓ | ✓ |  | `join_chaos.py` |
 | ORM service layer: `@Transactional` transfers, rollbacks half way, `Nested` savepoints, `@Version` conflicts, vanishing clients | ✓ | ✓ | ✓ | ✓ | ✓ | `orm` |
 | ORM service layer through kill -9 of the server |  | ✓ | ✓ |  |  | `orm-crash` |
 | ORM service clients on a churning cluster | ✓ | ✓ | ✓ | ✓ |  | `chaos --orm-clients N` |
