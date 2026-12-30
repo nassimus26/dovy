@@ -79,9 +79,9 @@ Outside `begin ... commit`, each statement (over the wire, each `Sync`) runs in 
 
 A filter that sets every column of a primary key or unique constraint equal to a value reads that one row through the key, whatever else the filter holds; a filter `column = value` on a column with an index reads through the index. The rest reads these parts of a table, and else all of it:
 
-- **A span of a whole number primary key** (`id between a and b`, `id > a`, `id in (...)`) reads the rows of the span: a new table keeps its rows in the order of that key ([Rows and their keys](storage-format.md#rows-and-their-keys)).
+- **A span of a whole number primary key** (`id between a and b`, `id > a`, `id in (...)`) reads the rows of the span: a new table keeps its rows in the order of that key ([Rows and their keys](storage-format.md#rows-and-their-keys)). In an older table, and for a **unique column**, it reads them through the key when the span holds at most about 4,000 rows (10,000 for a `count(*)`), else all rows at once.
 - **`order by id limit n`** on such a key, also `desc` and with a filter, reads from that end until it has its rows. A page is best asked for with `where id > last order by id limit n`, not with `offset`, which reads the rows it skips.
-- **A span of an indexed column** (integer or text) reads through the index when it holds at most about 1,000 rows, else all rows at once, which is then quicker.
+- **A span of an indexed column** (integer or text) reads through the index when it holds at most about 4,000 rows, else all rows at once, which is then quicker.
 - **A join** reads its first table by the conditions on that table, and the rows of the next through its key or index when few values are asked for.
 
 What a condition can compute without a row (`2 * 3`, `lower('A')`, `now()`) is computed once, before the first row.
@@ -89,8 +89,6 @@ What a condition can compute without a row (`2 * 3`, `lower('A')`, `now()`) is c
 A table created with a primary key of one whole number column keeps each row under that key, so a read by it takes one step instead of two, and an insert writes one entry instead of two. Any whole number will do, negative ones too. If the primary key is dropped or its column changes to another type, the rows stay and the table goes on in the ordinary form; that is refused with `0A000` when a key is larger than 9223370937343148031, since no room is left to number the rows after it. See [Rows and their keys](storage-format.md#rows-and-their-keys).
 
 `expire_after` and `expire_at` make the rows of a table expire: see [Queues, expiry and counters](queues-expiry-counters.md#rows-that-expire). `spread` keeps the rows and the keys in several parts, for tables that grow on a cluster: see [Keys that grow](clusters.md#keys-that-grow).
-
-A role may do what it was granted, and `42501` answers the rest: the rights, and the views `dovy_roles` and `dovy_grants`, are in [Users and their rights](user-rights.md).
 
 A role may do what it was granted, and `42501` answers the rest: the rights, and the views `dovy_roles` and `dovy_grants`, are in [Users and their rights](user-rights.md).
 

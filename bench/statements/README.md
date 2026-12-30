@@ -9,4 +9,4 @@ The same command measures PostgreSQL on its own port. Start each server on an em
 
 The client is one Python process. It answers for about 20,000 statements a second here, so two servers that both come near that are not told apart.
 
-The [latest figures](../results/2026-12-29-dovy-db-vs-postgres-linux-x64.md).
+The [latest figures](../results/2026-12-30-dovy-db-0.5.7-vs-postgres-linux-x64.md).

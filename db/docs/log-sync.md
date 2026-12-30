@@ -29,8 +29,6 @@ The engine does not write to the log itself while a sync runs, because the syste
 
 A commit that asks for no sync is visible at once when nothing is hidden. Otherwise it becomes visible with the hidden commit before it. A replica applies all its entries this way, so on a replicated database or a cluster nothing is hidden, except during the sync that comes before the Raft log is trimmed. If a sync runs when such a commit comes, its record is written when the sync ends, some milliseconds later. Until then a killed process loses it, and not only a machine that loses its power.
 
-The fiber runs on a thread of its own, where the write and the sync are made in place. Each database of a program has such a thread. A sync that other threads must start and report costs two hand-offs, which is more than a fast disk takes.
-
 **Room ahead.** A sync of a file that has grown makes the disk write twice: the bytes, then the file's new size. So a small write that goes past the end of the file adds 256 KB of zeros behind its records, and the writes that follow fall on bytes that are there already. Recovery takes zeros after the last record for the end of the log, as it does with `directLog`. A write of 64 KB or more adds none, and neither does one for which the disk has no space. A segment may so be up to 256 KB larger than its records.
 
 ## What each reader sees
