@@ -72,7 +72,7 @@ cd "$root"
 
 # Videos that are served from the video host too: they are sent there, and the
 # site is published without them (its host has no room).
-elsewhere="site/videos/presentation-mobile.mp4 videos/Dovy-Broker.mp4"
+elsewhere="videos/Dovy-Presentation.mp4 site/videos/presentation-mobile.mp4 videos/Dovy-Broker.mp4"
 
 # Sends the video to its host (see above), from the folder deployed from: the
 # one of the settings, or the one named, when there are settings.
@@ -217,6 +217,8 @@ rm -rf "$stage"
 mkdir -p "$stage/img" "$stage/data"
 cp -R site/. "$stage/"
 for f in $elsewhere; do rm -f "$stage/${f#site/}"; done
+# The earlier full video stays on the site's host as it is: no page plays it, and it is never sent again.
+rm -f "$stage/videos/presentation.mp4"
 python3 tools/site/search_index.py "$stage" >/dev/null || echo "warning: search index not written" >&2
 for f in dovy-logo-light.svg dovy-logo-dark.svg dovy-app-icon.svg dovy-favicon.svg \
          dovy-favicon-32.png dovy-app-icon-gradient-512.png; do
