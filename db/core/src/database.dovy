@@ -1216,12 +1216,46 @@ fun pairsOf(t: Txn, reader: Txn, call: Call, chase: Chase): Answer {
 // The rows of `low..<high` themselves, without their keys: at most `point`,
 // or all of `-point`.
 fun rowsIn(t: Txn, low: Bytes, high: Bytes, point: Int, back: Bool): Answer {
+    // Rows that lie in memory without a gap are found by their numbers.
+    let n = low.count - 8
+    var top = high
+    while top.count < low.count {
+        // The same end: `after` drops what follows the byte it counts up.
+        top = top.add(Bytes([u8(0)]))
+    }
+    if n > 0 and top.count == low.count and low.slice(0, n) == top.slice(0, n) {
+        let base = low.slice(0, n)
+        let from = low.readI64(n, bigEndian = true)
+        let end = top.readI64(n, bigEndian = true)
+        // `end` less than `from` would mean ids on both sides of zero.
+        if from >= 0 and end > from {
+            let some = min(end - from, if point < 0 { -point } else { point })
+            if point > 0 or some == end - from {
+                let first = if back { end - some } else { from }
+                let along = t.rowsAlong(base, first, first + some - 1)
+                if along != null {
+                    return Answer(value = if some == end - from { if back { low } else { high } } else { base.add(beKey(if back { first } else { first + some })) }, rows = along)
+                }
+            }
+        }
+    }
     let reached = match t.db.reach(low, high, if point < 0 { -point } else { point }, back) {
         Ok(v)  -> v
         Err(e) -> return Answer(error = e)
     }
     if point < 0 and (if back { reached.compare(low) > 0 } else { reached.compare(high) < 0 }) {
         return Answer(value = reached)
+    }
+    let ends = t.kvEnds(if back { reached } else { low }, if back { high } else { reached })
+    if ends != null and ends.count > 1 and n > 0 and ends.first.0.count == low.count {
+        let from = ends.first.0.readI64(n, bigEndian = true)
+        let to = ends.last.0.readI64(n, bigEndian = true)
+        if from >= 0 and to >= from and to - from + 1 == ends.count {
+            let along = t.rowsAlong(low.slice(0, n), from, to)
+            if along != null {
+                return Answer(value = reached, rows = along)
+            }
+        }
     }
     let found = Values()
     let failed = t.scanEach(if back { reached } else { low }, if back { high } else { reached }) { _, v ->

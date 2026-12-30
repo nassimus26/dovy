@@ -242,3 +242,46 @@ test "rows kept by their key are paged and joined as the plain way does, below z
     }
     db.close()
 }
+
+test "a span of keys is read right with gaps, deleted rows and rows on disk" {
+    let db = open("forms-gaps")
+    let s = Session(db)
+    let plain = Session(db)
+    ok(s, "create table t (id bigint primary key, name text)")
+    fun compare(why: String) {
+        for (a, b) in [(1, 20), (250, 262), (255, 255), (240, 300), (290, 400), (0, 5)] {
+            for text in [
+                "select id, name from t where id between $a and $b",
+                "select id, name from t where id >= $a order by id limit 7",
+                "select id, name from t where id <= $b order by id desc limit 7",
+                "select id, name from t order by id desc limit 9",
+            ] {
+                let answer = s.runForm(text) ?? continue
+                assert told(answer) == told(ran(plain, text)), "$why: $text"
+            }
+        }
+    }
+    for i in 1..300 {
+        ok(s, "insert into t values ($i, 'n$i')")
+    }
+    compare("whole")
+    compare("whole again")
+    ok(s, "delete from t where id = 255 or id = 299 or id = 3")
+    compare("deleted")
+    ok(s, "insert into t values (310, 'far')")
+    ok(s, "update t set name = 'new' where id = 256")
+    compare("gap at the end")
+    assert db.flush().err() == null
+    compare("on disk")
+    ok(s, "insert into t values (3, 'back'), (311, 'last')")
+    ok(s, "delete from t where id = 258")
+    compare("on disk and in memory")
+    let other = Session(db)
+    ok(other, "begin")
+    ok(other, "delete from t where id = 310")
+    ok(other, "insert into t values (312, 'mine')")
+    compare("beside an open transaction")
+    ok(other, "commit")
+    compare("after it")
+    db.close()
+}
