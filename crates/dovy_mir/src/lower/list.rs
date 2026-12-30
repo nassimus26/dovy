@@ -1230,6 +1230,20 @@ impl FnLower<'_, '_> {
         // `i < n` then decides the second, and the first follows from
         // how `i` started and moves, which loop analyses prove.
         let site = self.l.program.add_data(Vec::new());
+        // An index that is a parameter of the function does not move: no
+        // loop here says anything of it, and one unsigned comparison
+        // decides both (a negative index is above every count).
+        if let Operand::Copy(Place { base: Base::Local(i), offset: 0, .. }) = &index
+            && self.func.params.contains(i)
+        {
+            let num = Num::Int { bits: 64, signed: false };
+            let (good, bad) = (self.new_block(), self.new_block());
+            let ok = self.compute(MTy::I8, Rvalue::Bin(BinOp::Lt, num, index, n, site));
+            self.term_to(Terminator::Branch { cond: ok, then: good, els: bad }, bad);
+            let site = self.site_here();
+            self.term_to(Terminator::Trap { kind: TrapKind::IndexOutOfRange, site }, good);
+            return;
+        }
         let num = Num::Int { bits: 64, signed: true };
         let (low, good, bad) = (self.new_block(), self.new_block(), self.new_block());
         let positive = self.compute(MTy::I8, Rvalue::Bin(BinOp::Ge, num, index, self.int(0, MTy::I64), site));

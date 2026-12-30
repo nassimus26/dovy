@@ -292,6 +292,22 @@ extend FnLower {
     // one unsigned, so that a loop's own `i < n` decides the second.
     internal fun checkIndexAgainst(n: Operand, index: Operand) {
         let s = l.noSite()
+        // An index that is a parameter of the function does not move: no
+        // loop here says anything of it, and one unsigned comparison
+        // decides both (a negative index is above every count).
+        let fixed = match index {
+            Operand.Copy(at) -> not at.deref and at.offset == 0 and func.params.contains(at.local)
+            else -> false
+        }
+        if fixed {
+            let good = newBlock()
+            let bad = newBlock()
+            let ok = compute(MTy.I8, Rvalue.Bin(BinOp.Lt, Num.Int(64, false), index, n, s))
+            termTo(Terminator.Branch(ok, good, bad), bad)
+            let here = siteHere()
+            termTo(Terminator.Trap(TrapKind.IndexOutOfRange, here), good)
+            return
+        }
         let num = Num.Int(64, true)
         let low = newBlock()
         let good = newBlock()

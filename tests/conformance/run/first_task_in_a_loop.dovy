@@ -1,0 +1,74 @@
+// The first task starts in the middle of a loop that counts references to
+// texts and lists: counts made while the program had one thread go on being
+// right when several threads change them (chapter 10.4).
+
+fun longest(words: List<String>, times: Int): String {
+    var best = ""
+    for _ in 0..<times {
+        for word in words {
+            let held = word
+            if held.byteCount > best.byteCount {
+                best = held
+            } else if held.byteCount == best.byteCount {
+                best = held
+            }
+        }
+    }
+    return best
+}
+
+fun turned(rows: List<List<Int>>, times: Int): Int {
+    var kept: List<List<Int>> = []
+    var total = 0
+    for i in 0..<times {
+        let row = rows[i % rows.count]
+        kept.add(row)
+        if kept.count > 7 {
+            total += kept[i % 7][0]
+            kept = []
+        }
+    }
+    return total
+}
+
+fun texts(): List<String> {
+    var words: List<String> = []
+    for i in 0..<20 {
+        words.add("word number ${i * 7919 % 100}")
+    }
+    return words
+}
+
+fun numbers(): List<List<Int>> {
+    var rows: List<List<Int>> = []
+    for i in 0..<5 {
+        rows.add([i, i + 1, i + 2])
+    }
+    return rows
+}
+
+fun main() {
+    let words = texts()
+    let rows = numbers()
+    var tasks: List<Task<Int>> = []
+    var held: List<String> = []
+    var sum = 0
+    for i in 0..<4000 {
+        let word = words[i % words.count]
+        held.add(word)
+        let row = rows[i % rows.count]
+        sum += row[1] + word.byteCount
+        if i >= 2000 and i % 100 == 0 {
+            tasks.add(async { longest(words, 200).byteCount + turned(rows, 4000) })
+        }
+        if held.count > 50 {
+            held = []
+        }
+    }
+    for task in tasks {
+        sum += await task
+    }
+    print("$sum ${tasks.count} ${held.count}")
+    print("${words[3]} ${rows[4]}")
+    print("${longest(words, 1)} ${turned(rows, 40)}")
+}

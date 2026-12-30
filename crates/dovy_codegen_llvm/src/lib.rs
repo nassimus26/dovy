@@ -425,6 +425,9 @@ fn function_values(program: &Program) -> HashMap<Signature, Vec<dovy_mir::FuncId
 /// call that parked it, and would push and pop on that thread's lists.
 const POOL_SLOT: &str = "call ptr asm sideeffect \"movq dovy_rt_pool_slot@GOTTPOFF(%rip), $0\\0Amovq %fs:($0), $0\", \"=r,~{dirflag},~{fpsr},~{flags}\"()";
 
+/// The runtime's flag that the program has one thread (`SOLO`), a byte.
+const SOLO_SYMBOL: &str = "dovy_rt_solo";
+
 impl<'p> Module<'p> {
     /// The function that allocates a block of a size class: the runtime's,
     /// or where the thread's pool is at hand a pop from its free list, then
@@ -804,6 +807,37 @@ impl<'p> Module<'p> {
             );
             return Some(name);
         }
+        // A string: its block starts 16 bytes before its bytes, and it has
+        // none when it is empty (null) or kept in the word itself (the low
+        // bit set). Its block is counted as any block is, here, where each
+        // count of a string was a call.
+        if matches!(rt, RuntimeFn::RetainStr | RuntimeFn::ReleaseStr) {
+            let retain = rt == RuntimeFn::RetainStr;
+            let plain = if retain { RuntimeFn::Retain } else { RuntimeFn::Release };
+            self.runtime(plain.symbol(), &["ptr"], None, false);
+            let inner = self.counting(plain)?;
+            let name = if retain { "@\"dovy.rc.retain_str\"" } else { "@\"dovy.rc.release_str\"" };
+            self.declare(
+                name,
+                format!(
+                    "define internal void {name}(ptr %bytes) #3 {{\n\
+                     entry:\n\
+                     \x20 %a = ptrtoint ptr %bytes to i64\n\
+                     \x20 %low = and i64 %a, 1\n\
+                     \x20 %kept = icmp ne i64 %low, 0\n\
+                     \x20 %empty = icmp eq ptr %bytes, null\n\
+                     \x20 %none = or i1 %kept, %empty\n\
+                     \x20 br i1 %none, label %done, label %go\n\
+                     done:\n\
+                     \x20 ret void\n\
+                     go:\n\
+                     \x20 %p = getelementptr i8, ptr %bytes, i64 -16\n\
+                     \x20 call void {inner}(ptr %p)\n\
+                     \x20 ret void\n}}"
+                ),
+            );
+            return Some(name);
+        }
         // A field's instance of a class known exactly, released by a drop
         // function: with one plain reference and nothing else in its count
         // word, it dies here. Its fields are released by its class's own
@@ -868,7 +902,7 @@ impl<'p> Module<'p> {
                  \x20 %plain = icmp eq i64 %hi, 0\n\
                  \x20 %alive = icmp ne i64 %s, 0\n\
                  \x20 %ok = and i1 %plain, %alive\n\
-                 \x20 br i1 %ok, label %fast, label %slow, !prof !LIKELY\n\
+                 \x20 br i1 %ok, label %fast, label %RETAIN_SHARED, !prof !LIKELY\n\
                  fast:\n\
                  \x20 %b = and i64 %c, -3458764513820540929\n\
                  \x20 %n = add i64 %b, 1\n\
@@ -893,7 +927,7 @@ impl<'p> Module<'p> {
                  \x20   i64 0, label %info\n\
                  \x20   i64 8, label %waits\n\
                  \x20   i64 14, label %waits\n\
-                 \x20 ]\n\
+                 RELEASE_SHARED\x20 ]\n\
                  waits:\n\
                  \x20 %w = sub i64 %c, 1\n\
                  \x20 %cand = or i64 %w, 3458764513820540928\n\
@@ -925,6 +959,7 @@ impl<'p> Module<'p> {
         } else {
             ("ptr %p", "call void @\"dovy_rt_release\"(ptr %p)")
         };
+        let body = self.solo(body).replace("!LIKELY", &format!("!{}", self.likely)).replace("SLOW", slow);
         self.declare(
             name,
             format!(
@@ -934,8 +969,7 @@ impl<'p> Module<'p> {
                  \x20 br i1 %null, label %done, label %load\n\
                  done:\n\
                  \x20 ret void\n\
-                 load:\n{}}}",
-                body.replace("!LIKELY", &format!("!{}", self.likely)).replace("SLOW", slow)
+                 load:\n{body}}}"
             ),
         );
         Some(name)
@@ -1142,6 +1176,52 @@ impl<'p> Module<'p> {
             ),
         );
         Some(name)
+    }
+
+    /// The counts of a block that fibers on other threads may hold (a
+    /// string, a list of shareable elements) change as plain words while
+    /// the program has one thread (chapter 10.4). The helpers take such a
+    /// block too, after reading the runtime's flag: without it every count
+    /// of a list or a string was a call. Of the bits above the counts, such
+    /// a block has only the lowest set, and keeps it: a second thread may
+    /// start later. The flag is cleared before one does, by a call, and
+    /// never set again; it is read as an atomic, so that LLVM reads it at
+    /// each count.
+    ///
+    /// Not in a program built for a recorded run, whose runtime puts what
+    /// fibers do to such counts in order, and not on a page or a board,
+    /// whose runtime has no such flag.
+    fn solo(&mut self, body: &str) -> String {
+        if is_wasm(&self.triple) || is_board(&self.triple) || dovy_codegen::recorded_build() {
+            return body.replace("RETAIN_SHARED", "slow").replace("RELEASE_SHARED", "");
+        }
+        self.declare(SOLO_SYMBOL, format!("@{SOLO_SYMBOL} = external global i8"));
+        let read = |then: &str| {
+            format!(
+                "solo:\n\
+                 \x20 %sv = load atomic i8, ptr @{SOLO_SYMBOL} monotonic, align 1\n\
+                 \x20 %single = icmp ne i8 %sv, 0\n\
+                 \x20 br i1 %single, label %{then}, label %slow, !prof !LIKELY\n"
+            )
+        };
+        if body.contains("RETAIN_SHARED") {
+            let shared = format!(
+                "shared:\n\
+                 \x20 %only = icmp eq i64 %hi, 576460752303423488\n\
+                 \x20 %both = and i1 %only, %alive\n\
+                 \x20 br i1 %both, label %solo, label %slow\n\
+                 {}\
+                 marked:\n\
+                 \x20 %m = add i64 %c, 1\n\
+                 \x20 store atomic i64 %m, ptr %p monotonic, align 8\n\
+                 \x20 ret void\n",
+                read("marked")
+            );
+            body.replace("RETAIN_SHARED", "shared").replace("slow:\n", &format!("{shared}slow:\n"))
+        } else {
+            body.replace("RELEASE_SHARED", "    i64 1, label %solo\n")
+                .replace("info:\n", &format!("{}info:\n", read("info")))
+        }
     }
 
     /// The inline fast path of `ListReserve`, defined in the module on

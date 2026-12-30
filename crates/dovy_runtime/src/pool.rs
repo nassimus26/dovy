@@ -656,10 +656,13 @@ pub(crate) unsafe fn dealloc(p: *mut u8) {
     }
 }
 
-/// Free a block from `malloc`, counted.
+/// Free a block from `malloc`, counted. Kept out of `dealloc`: its
+/// bookkeeping needs a large frame, which a small block's way back to its
+/// free list would otherwise set up and take down too.
 ///
 /// # Safety
 /// `p` came from `alloc` with a size past `LARGEST`, and nothing uses it.
+#[inline(never)]
 unsafe fn free_large(p: *mut u8) {
     counters::count(C::LargeFrees);
     // SAFETY: guaranteed by the caller; the block came from `big_alloc`.

@@ -502,6 +502,7 @@ fn count_of(h: *mut Header) -> &'static AtomicU64 {
 /// start another: a count that other threads could reach is then changed
 /// as a plain word (chapter 10.4). Cleared before the first thread starts
 /// and never set again.
+#[unsafe(export_name = "dovy_rt_solo")]
 pub(crate) static SOLO: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
 /// Whether a block with this count word needs atomic steps now.

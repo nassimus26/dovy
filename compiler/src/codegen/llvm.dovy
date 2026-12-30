@@ -39,6 +39,9 @@ internal fun runtimeMain(program: Program, closed: Bool): String {
     }
 }
 pub const PREEMPT_SYMBOL: String = "dovy_rt_preempt"
+
+// The runtime's flag that the program has one thread (`SOLO`), a byte.
+pub const SOLO_SYMBOL: String = "dovy_rt_solo"
 pub const LIST_HEAD: Int = 32
 
 // What the target's processor has for dot products of bytes, which
@@ -314,6 +317,19 @@ internal class Module(pub program: Program, pub triple: String, pub dot: DotFeat
             declare(name, "define internal void $name(ptr %p, i64 %depth, i64 %class) #3 {\nentry:\n  %top = icmp eq i64 %depth, 0\n  br i1 %top, label %done, label %free\ndone:\n  ret void\nfree:\n$push  call void @\"dovy_rt_free_class\"(ptr %p, i64 %class)\n  ret void\n}")
             return name
         }
+        // A string: its block starts 16 bytes before its bytes, and it has
+        // none when it is empty (null) or kept in the word itself (the low
+        // bit set). Its block is counted as any block is, here, where each
+        // count of a string was a call.
+        if rt == "dovy_rt_retain_str" or rt == "dovy_rt_release_str" {
+            let retain = rt == "dovy_rt_retain_str"
+            let plain = if retain then "dovy_rt_retain" else "dovy_rt_release"
+            runtime(plain, ["ptr"], null, false)
+            let inner = counting(plain) ?? fail("a counting helper")
+            let name = if retain then "@\"dovy.rc.retain_str\"" else "@\"dovy.rc.release_str\""
+            declare(name, "define internal void $name(ptr %bytes) #3 {\nentry:\n  %a = ptrtoint ptr %bytes to i64\n  %low = and i64 %a, 1\n  %kept = icmp ne i64 %low, 0\n  %empty = icmp eq ptr %bytes, null\n  %none = or i1 %kept, %empty\n  br i1 %none, label %done, label %go\ndone:\n  ret void\ngo:\n  %p = getelementptr i8, ptr %bytes, i64 -16\n  call void $inner(ptr %p)\n  ret void\n}")
+            return name
+        }
         if rt == "dovy_rt_release_exact" {
             runtime("dovy_rt_release_into", ["ptr", "ptr"], null, false)
             runtime("dovy_rt_free_dead", ["ptr"], null, false)
@@ -326,13 +342,15 @@ internal class Module(pub program: Program, pub triple: String, pub dot: DotFeat
         }
         var name = ""
         var body = ""
+        let counted = countsAlone()
         if rt == "dovy_rt_retain" {
             name = "@\"dovy.rc.retain\""
-            body = "  %c = load atomic i64, ptr %p monotonic, align 8\n  %hi = and i64 %c, -8646911284551352320\n  %s = and i64 %c, 4294967295\n  %plain = icmp eq i64 %hi, 0\n  %alive = icmp ne i64 %s, 0\n  %ok = and i1 %plain, %alive\n  br i1 %ok, label %fast, label %slow, !prof !$likely\nfast:\n  %b = and i64 %c, -3458764513820540929\n  %n = add i64 %b, 1\n  store atomic i64 %n, ptr %p monotonic, align 8\n  ret void\nslow:\n  call void @\"dovy_rt_retain\"(ptr %p)\n  ret void\n"
+            let shared = if counted then "shared:\n  %only = icmp eq i64 %hi, 576460752303423488\n  %both = and i1 %only, %alive\n  br i1 %both, label %solo, label %slow\n${solo("marked")}marked:\n  %m = add i64 %c, 1\n  store atomic i64 %m, ptr %p monotonic, align 8\n  ret void\n" else ""
+            body = "  %c = load atomic i64, ptr %p monotonic, align 8\n  %hi = and i64 %c, -8646911284551352320\n  %s = and i64 %c, 4294967295\n  %plain = icmp eq i64 %hi, 0\n  %alive = icmp ne i64 %s, 0\n  %ok = and i1 %plain, %alive\n  br i1 %ok, label %fast, label %${if counted then "shared" else "slow"}, !prof !$likely\nfast:\n  %b = and i64 %c, -3458764513820540929\n  %n = add i64 %b, 1\n  store atomic i64 %n, ptr %p monotonic, align 8\n  ret void\n${shared}slow:\n  call void @\"dovy_rt_retain\"(ptr %p)\n  ret void\n"
         } else if rt == "dovy_rt_release" or rt == "dovy_rt_release_into" {
             name = if rt == "dovy_rt_release" then "@\"dovy.rc.release\"" else "@\"dovy.rc.release_into\""
             let slow = if rt == "dovy_rt_release_into" then "call void @\"dovy_rt_release_into\"(ptr %p, ptr %list)" else "call void @\"dovy_rt_release\"(ptr %p)"
-            body = "  %c = load atomic i64, ptr %p monotonic, align 8\n  %hi = lshr i64 %c, 59\n  %s = and i64 %c, 4294967295\n  %more = icmp ugt i64 %s, 1\n  br i1 %more, label %kept, label %slow, !prof !$likely\nkept:\n  switch i64 %hi, label %slow [\n    i64 0, label %info\n    i64 8, label %waits\n    i64 14, label %waits\n  ]\nwaits:\n  %w = sub i64 %c, 1\n  %cand = or i64 %w, 3458764513820540928\n  store atomic i64 %cand, ptr %p monotonic, align 8\n  ret void\ninfo:\n  %ip = getelementptr i8, ptr %p, i64 8\n  %i = load ptr, ptr %ip, align 8\n  %none = icmp eq ptr %i, null\n  br i1 %none, label %fast, label %flags\nflags:\n  %fp = getelementptr i8, ptr %i, i64 16\n  %f = load i64, ptr %fp, align 8\n  %cyc = and i64 %f, 1\n  %acyclic = icmp eq i64 %cyc, 0\n  br i1 %acyclic, label %fast, label %slow, !prof !$likely\nfast:\n  %n = sub i64 %c, 1\n  store atomic i64 %n, ptr %p monotonic, align 8\n  ret void\nslow:\n  $slow\n  ret void\n"
+            body = "  %c = load atomic i64, ptr %p monotonic, align 8\n  %hi = lshr i64 %c, 59\n  %s = and i64 %c, 4294967295\n  %more = icmp ugt i64 %s, 1\n  br i1 %more, label %kept, label %slow, !prof !$likely\nkept:\n  switch i64 %hi, label %slow [\n    i64 0, label %info\n    i64 8, label %waits\n    i64 14, label %waits\n${if counted then "    i64 1, label %solo\n" else ""}  ]\nwaits:\n  %w = sub i64 %c, 1\n  %cand = or i64 %w, 3458764513820540928\n  store atomic i64 %cand, ptr %p monotonic, align 8\n  ret void\n${solo("info")}info:\n  %ip = getelementptr i8, ptr %p, i64 8\n  %i = load ptr, ptr %ip, align 8\n  %none = icmp eq ptr %i, null\n  br i1 %none, label %fast, label %flags\nflags:\n  %fp = getelementptr i8, ptr %i, i64 16\n  %f = load i64, ptr %fp, align 8\n  %cyc = and i64 %f, 1\n  %acyclic = icmp eq i64 %cyc, 0\n  br i1 %acyclic, label %fast, label %slow, !prof !$likely\nfast:\n  %n = sub i64 %c, 1\n  store atomic i64 %n, ptr %p monotonic, align 8\n  ret void\nslow:\n  $slow\n  ret void\n"
         } else {
             return null
         }
@@ -345,6 +363,29 @@ internal class Module(pub program: Program, pub triple: String, pub dot: DotFeat
     // class `%class` put back on its free list, and the function left. What
     // follows is for a thread that has none.
     fun pushDead(): String = if poolSlot and not program.recorded then "  %h = $POOL_SLOT\n  %noh = icmp eq ptr %h, null\n  br i1 %noh, label %call, label %push\npush:\n  %slot = getelementptr inbounds ptr, ptr %h, i64 %class\n  %head = load ptr, ptr %slot, align 8\n  store ptr %head, ptr %p, align 8\n  store ptr %p, ptr %slot, align 8\n  %fi = add i64 %class, 68\n  %fc = getelementptr inbounds i64, ptr %h, i64 %fi\n  %fn = load i64, ptr %fc, align 8\n  %fn1 = add i64 %fn, 1\n  store i64 %fn1, ptr %fc, align 8\n  ret void\ncall:\n" else ""
+
+    // The counts of a block that fibers on other threads may hold (a
+    // string, a list of shareable elements) change as plain words while
+    // the program has one thread (chapter 10.4). The helpers take such a
+    // block too, after reading the runtime's flag: without it every count
+    // of a list or a string was a call. Of the bits above the counts, such
+    // a block has only the lowest set, and keeps it: a second thread may
+    // start later. The flag is cleared before one does, by a call, and
+    // never set again; it is read as an atomic, so that LLVM reads it at
+    // each count.
+    //
+    // Not in a program built for a recorded run, whose runtime puts what
+    // fibers do to such counts in order, and not on a page, whose runtime
+    // has no such flag.
+    fun countsAlone(): Bool = not isWasm(triple) and not program.recorded
+
+    fun solo(alone: String): String {
+        if not countsAlone() {
+            return ""
+        }
+        declare(SOLO_SYMBOL, "@$SOLO_SYMBOL = external global i8")
+        return "solo:\n  %sv = load atomic i8, ptr @$SOLO_SYMBOL monotonic, align 1\n  %single = icmp ne i8 %sv, 0\n  br i1 %single, label %$alone, label %slow, !prof !$likely\n"
+    }
 
     fun listTag(what: String, lists: Int): Int {
         let node = md("!{!\"list $what\", !$lists, i64 0}")

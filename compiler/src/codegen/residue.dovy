@@ -68,10 +68,10 @@ fun classify(callee: String, first: Int?): (Kind, String)? {
         }
         return (Kind.Check, what)
     }
-    if callee == "dovy_rt_retain" or callee == "dovy.rc.retain" or callee == "dovy_rt_retain_str" or callee == "dovy_rt_retain_dyn" {
+    if callee == "dovy_rt_retain" or callee == "dovy.rc.retain" or callee == "dovy_rt_retain_str" or callee == "dovy.rc.retain_str" or callee == "dovy_rt_retain_dyn" {
         return (Kind.Count, "retain")
     }
-    if callee == "dovy_rt_release" or callee == "dovy.rc.release" or callee == "dovy_rt_release_into" or callee == "dovy.rc.release_into" or callee == "dovy_rt_release_str" or callee == "dovy_rt_release_dyn" {
+    if callee == "dovy_rt_release" or callee == "dovy.rc.release" or callee == "dovy_rt_release_into" or callee == "dovy.rc.release_into" or callee == "dovy_rt_release_str" or callee == "dovy.rc.release_str" or callee == "dovy_rt_release_dyn" {
         return (Kind.Count, "release")
     }
     if callee == "dovy_rt_weak_retain" {
