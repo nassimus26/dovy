@@ -5,7 +5,10 @@ Dovy-Flow runs the work a program wants done later or regularly: an email, an in
 - A [job](jobs.md) is one function. It waits in [Dovy-DB](../../../db/docs/overview.md) or [Dovy-Cache](../../../cache/docs/overview.md), and a worker on any machine takes it.
 - A [flow](flows.md) is a graph of steps that wait for each other, on a schedule, with a history. Its state is in PostgreSQL, MySQL, SQLite or Dovy-DB.
 
-Both run again what failed or what died with its machine. There is no server to install: the state is kept where your data is, and the workers are part of your program.
+Both run again what failed, and what died with its machine. Two setups run the same flows:
+
+- **On several machines**, as a service of its own with a replicated database: no machine is one that all the others need. [How to set it up](service.md).
+- **Inside your program**, with a SQLite file, for small use: nothing more to install.
 
 ## What jobs do
 
@@ -31,6 +34,7 @@ A job can run more than once, after a crash between its work and its end. The gu
 | **Past dates** | A schedule can be run for the dates it missed, or again for those that failed |
 | **Restart from any step** | The steps before it keep their results |
 | **Exactly once** | What a step writes in the same database is written once, whatever crashes |
+| **On many machines** | Any instance starts what is due, takes steps and serves the pages; when one stops, the others [go on](service.md#when-something-stops) |
 | **People** | A step can wait for someone to approve it |
 | **Python, or any program** | [A program can be a step](flows.md#steps-in-python) |
 | **An editor in the browser** | People [draw flows](studio.md) or write them as Dovy scripts, try them and publish them, without a new program |
@@ -45,7 +49,7 @@ Apache Airflow, the best known tool of this kind, has ready-made operators for h
 | Package | What it is |
 |---|---|
 | `dovyflow` | Flows; and for jobs, `@Job`, `enqueue`, `Workers` and schedules |
-| `dovyflow_web` | The web pages of flows |
+| `dovyflow_web` | The web pages of flows, and `sessionsIn`, which keeps who is signed in |
 | `dovyflow_studio` | The editor, added to these pages |
 | `dovydb_flow` | Jobs kept in Dovy-DB, in one database or a cluster |
 | `dovycache_flow` | Jobs kept in Dovy-Cache, or in Redis |

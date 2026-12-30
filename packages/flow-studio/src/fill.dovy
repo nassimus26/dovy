@@ -89,7 +89,7 @@ internal fun filled(
 }
 
 // Whether the end of `t` is inside a JSON string.
-fun inQuotes(t: String, before: Bool): Bool {
+internal fun inQuotes(t: String, before: Bool): Bool {
     var quoted = before
     var escaped = false
     for i in 0..<t.byteCount {

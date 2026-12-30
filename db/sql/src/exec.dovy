@@ -1428,11 +1428,11 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                 if n == "lock_timeout" and value != "default" and spanOf(value) == null {
                     return Err(SqlError("invalid value for parameter \"lock_timeout\": \"$value\"", "22023"))
                 }
-                if n == IDLE {
+                if n == IDLE or n == "local $IDLE" {
                     if value != "default" and spanOf(value) == null {
-                        return Err(SqlError("invalid value for parameter \"$n\": \"$value\"", "22023"))
+                        return Err(SqlError("invalid value for parameter \"$IDLE\": \"$value\"", "22023"))
                     }
-                    if local {
+                    if n != IDLE {
                         if txn != null {
                             idleHere = if value == "default" { "0" } else { value }
                         }

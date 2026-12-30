@@ -2,7 +2,7 @@
 const at = JSON.parse(document.getElementById('studio').textContent);
 const by = id => document.getElementById(id);
 const WIDE = 176, HIGH = 56, NL = '\n';
-const S = { name: at.name, base: at.base, live: at.live, version: at.version, design: at.design, problems: [], steps: [], picked: null, line: null, trial: null, painted: false, dirty: false, checked: false, versions: at.versions, input: 'null', panel: '', missing: [], ask: [] };
+const S = { name: at.name, base: at.base, live: at.live, version: at.version, design: at.design, problems: [], steps: [], picked: null, line: null, trial: null, painted: false, dirty: false, checked: false, versions: at.versions, input: 'null', panel: '', missing: [], ask: [], code: '' };
 
 function el(tag, props, ...inside) {
   const e = document.createElement(tag);
@@ -68,6 +68,7 @@ function changed(quiet) {
 }
 changed.last = 0;
 function touched() {
+  S.ask = [];
   S.dirty = true; S.painted = false; S.checked = false;
   drawAll();
   soon();
@@ -80,7 +81,7 @@ function undo(from, to) {
   if (S.picked && !find(S.picked)) pick(null);
   touched();
   showPanel();
-  if (S.design.mode === 'script') writer.set(S.design.script);
+  mode(S.design.mode);
 }
 
 function freeName(first) {
@@ -205,7 +206,29 @@ function placed(list) {
   const most = Math.max(0, ...Object.values(high));
   return all.map(s => ({ ...s, x: 24 + s.c * (WIDE + 64), y: 24 + (s.row + (most - high[s.c]) / 2) * (HIGH + 22) }));
 }
-const shown = () => S.design.mode === 'script' ? placed(S.steps) : steps();
+// A step that was drawn before stays where it was.
+function kept_places(list) {
+  const out = [];
+  for (const s of list) {
+    const was = find(s.name);
+    if (was) { out.push({ ...s, x: was.x, y: was.y }); continue; }
+    const before = s.after.map(a => out.find(o => o.name === a) || find(a)).filter(Boolean);
+    let x = before.length ? Math.max(...before.map(b => b.x)) + WIDE + 64 : 40, y = before.length ? before[0].y : 40;
+    while (out.concat(steps()).some(o => Math.abs(o.x - x) < WIDE && Math.abs(o.y - y) < HIGH + 10)) y += HIGH + 24;
+    out.push({ ...s, x, y });
+  }
+  return out;
+}
+const shown = () => S.design.mode !== 'script' ? steps() : S.steps.some(s => find(s.name)) ? kept_places(S.steps) : placed(S.steps);
+// What a function of the script does first shows on its box.
+function kindIn(s) {
+  if (s.ask) return 'ask';
+  if (s.kind.includes(':')) return kindOf(s.kind);
+  const from = S.design.script.search(new RegExp('^fun ' + s.kind + '\\(', 'm'));
+  const body = from < 0 ? '' : S.design.script.slice(from).split(/\n(?=\S)(?!\})/)[0];
+  const does = body.match(/\bflow\.(get|send|query|task)\(/);
+  return does ? { get: 'service', send: 'service', query: 'query', task: 'task' }[does[1]] : 'script';
+}
 
 function wrongs(name) { return S.problems.filter(p => p.step === name); }
 
@@ -226,12 +249,12 @@ function drawAll() {
     b.style.top = s.y + 'px';
     const state = S.painted && S.trial && S.trial.steps[s.name];
     const wrong = own ? wrongs(s.name) : [];
-    const kind = own ? kindOf(s.kind) : s.ask ? 'ask' : 'script';
+    const kind = own ? kindOf(s.kind) : kindIn(s);
     b.className = 'box k-' + kind + (state ? ' s-' + state.state : '') + (S.picked === s.name ? ' picked' : '') + (own ? ' own' : '') + (s.each ? ' many' : '') + (wrong.length && S.checked ? ' wrong' : '');
     const mark = b.querySelector('.mark');
     if (mark.dataset.kind !== kind) { mark.dataset.kind = kind; mark.replaceChildren(icon(ICONS[kind])); }
     b.querySelector('b').textContent = s.name || 'no name';
-    b.querySelector('small').textContent = state ? state.items && !state.took ? `${state.over} of ${state.items} done` : (state.items ? state.items + ' items' : state.state === 'succeeded' && state.took ? 'done' : state.state) + (state.took ? ', ' + state.took : '') : own ? titleOf(s.kind) + (s.each ? ', each item' : '') : s.ask ? 'Question' : s.kind + '()' + (s.each ? ', each item' : '');
+    b.querySelector('small').textContent = state ? state.items && !state.took ? `${state.over} of ${state.items} done` : (state.items ? state.items + ' items' : state.state === 'succeeded' && state.took ? 'done' : state.state) + (state.took ? ', ' + state.took : '') : own ? titleOf(s.kind) + (s.each ? ', each item' : '') : s.ask ? 'Question' : (/:|^script$/.test(s.kind) ? titleOf(s.kind) : s.kind + '()') + (s.each ? ', each item' : '');
     const em = b.querySelector('em');
     em.textContent = wrong.length && S.checked ? '!' : '';
     em.title = wrong.map(p => p.message).join(NL);
@@ -519,6 +542,88 @@ function showWrongs() {
   }
 }
 
+// ------------------------------------------------ the script beside it
+
+// The lines of `now` that `was` does not have.
+function newLines(was, now) {
+  let a = 0, z = 0;
+  while (a < was.length && a < now.length && was[a] === now[a]) a++;
+  while (z < was.length - a && z < now.length - a && was[was.length - 1 - z] === now[now.length - 1 - z]) z++;
+  const p = was.slice(a, was.length - z), q = now.slice(a, now.length - z), out = new Set();
+  if (p.length * q.length > 250000) { q.forEach((_, i) => out.add(a + i)); return out; }
+  const best = Array.from({ length: p.length + 1 }, () => new Uint16Array(q.length + 1));
+  for (let i = p.length - 1; i >= 0; i--) for (let k = q.length - 1; k >= 0; k--) best[i][k] = p[i] === q[k] ? best[i + 1][k + 1] + 1 : Math.max(best[i + 1][k], best[i][k + 1]);
+  for (let i = 0, k = 0; k < q.length;) if (i < p.length && p[i] === q[k]) { i++; k++; } else if (i < p.length && best[i + 1][k] >= best[i][k + 1]) i++; else out.add(a + k++);
+  return out;
+}
+// The lines that make the step `name`, and those of its function.
+function linesOf(name, all) {
+  const out = new Set(), at = all.findIndex(l => new RegExp('^(let \\w+ = )?flow\\.\\w+\\("' + name + '"').test(l));
+  if (at < 0) return out;
+  const whole = i => { out.add(i); while (i + 1 < all.length && /^[ }]/.test(all[i + 1])) out.add(++i); };
+  whole(at);
+  const f = all[at].match(/flow\.step\("\w+", "(\w+)"/), from = f ? all.findIndex(l => l.startsWith('fun ' + f[1] + '(')) : -1;
+  if (from >= 0) whole(from);
+  return out;
+}
+let written = null;
+function showCode(code) {
+  if (code === written && showCode.of === S.picked) return;
+  const box = by('code'), all = code.trimEnd().split(NL), was = written === null || !written ? null : written.trimEnd().split(NL);
+  const fresh = code === written || !was ? new Set() : newLines(was, all), mine = S.picked ? linesOf(S.picked, all) : new Set();
+  const moved = showCode.of !== S.picked;
+  showCode.of = S.picked;
+  if (!steps().length) { box.replaceChildren(el('p', {}, 'Each step you draw is written here, as a script that does the same.')); written = ''; return; }
+  // Painted as a whole, then cut into its lines: a text may hold a sign of the language.
+  box.replaceChildren(el('ol', {}, all.map((l, i) => { const p = painted(l, 'dovy'); p.lastChild.textContent = p.lastChild.textContent.replace(/\n$/, ''); return el('li', { 'data-n': i + 1, class: (mine.has(i) ? 'mine' : '') + (fresh.has(i) ? ' new' : '') }, p); })));
+  written = code;
+  const to = fresh.size ? [...fresh] : moved ? [...mine] : [];
+  if (!to.length) return;
+  // The last piece of what is new: the function, when it has one.
+  // What is new of an older step: the line that makes it.
+  if (fresh.size && !to.some(i => all[i].startsWith('fun '))) to.reverse();
+  let first = to.length - 1;
+  while (first > 0 && Math.abs(to[first - 1] - to[first]) === 1) first--;
+  const top = Math.min(to[first], to[to.length - 1]) * 18, low = (Math.max(to[first], to[to.length - 1]) + 1) * 18;
+  if (top < box.scrollTop || low > box.scrollTop + box.clientHeight) box.scrollTop = Math.max(0, Math.min(top - 36, low - box.clientHeight + 36 < top - 36 ? top - 36 : low - box.clientHeight + 36));
+}
+// From the drawing into the script that does the same, to go on there.
+async function openCode() {
+  if (steps().length) {
+    const now = JSON.stringify(steps());
+    if (!S.same || S.same.steps !== now) { await check(); S.same = { steps: now, script: S.code }; }
+    S.design.script = S.same.script;
+  }
+  mode('script');
+  if (steps().length) say('This script does what you drew. The drawing follows it now, and Undo brings yours back.');
+}
+
+// From the script back to a drawing. What has no place in one is named
+// first, and the script stays in a version when the flow has a name.
+async function openDrawing() {
+  if (S.same && S.same.script === S.design.script || !S.design.script.trim() || S.design.script === FIRST) { mode('steps'); return; }
+  const script = S.design.script, r = await act('draw', { name: S.name || 'new', design: S.design });
+  if (r.problems.some(p => p.field === 'script')) { say('Fix the script first: then its steps can be drawn.', true); return; }
+  if (script !== S.design.script) return;
+  const at = new Map(shown().map(s => [s.name, s]));
+  const go = async () => {
+    S.ask = [];
+    if (r.lost.length && S.dirty && by('name').value.trim()) await save();
+    for (const b of r.steps) { const p = at.get(b.name); if (p) { b.x = Math.round(p.x); b.y = Math.round(p.y); } }
+    S.design.steps = r.steps;
+    S.same = { steps: JSON.stringify(r.steps), script };
+    S.design.mode = 'steps';
+    S.picked = null; S.panel = '';
+    changed();
+    mode('steps');
+    fit();
+    say(!r.lost.length ? 'These are the steps of your script.' : S.dirty && !S.base ? 'Undo brings your script back.' : 'Your script is version ' + S.version + '. Undo brings it back too.');
+  };
+  if (!r.lost.length) { await go(); return; }
+  S.ask = [el('span', { class: 'asks' }, el('b', {}, 'A drawing has no place for:'), el('span', {}, named(r.lost.join(', ') + '.')), el('button', { type: 'button', class: 'main', onclick: () => go().catch(() => { }) }, 'Draw it anyway'), el('button', { type: 'button', onclick: () => { S.ask = []; drawFoot(); } }, 'Stay in the script'))];
+  drawFoot();
+}
+
 // ------------------------------------------------------ writing a script
 
 const WORDS = { dovy: 'and|as|break|const|continue|else|enum|false|for|fun|if|import|in|is|let|match|not|null|or|return|then|true|value|var|while', sql: 'select|from|where|and|or|not|in|is|null|insert|into|values|update|set|delete|join|left|right|inner|outer|on|group|by|order|having|limit|offset|as|distinct|count|sum|min|max|avg|case|when|then|else|end|with|union|all|asc|desc|between|like|returning|exists', json: 'true|false|null', text: '' };
@@ -630,6 +735,8 @@ function mode(to) {
   by('edit').classList.toggle('script', script);
   by('palette').hidden = script;
   by('writer').hidden = !script;
+  by('same').hidden = script;
+  if (script && writer) writer.set(S.design.script);
   if (script && !writer) { writer = coder(S.design.script, 'dovy', v => { S.design.script = v; changed(true); }); by('writer').append(writer.root); }
   for (const b of document.querySelectorAll('.modes button')) b.setAttribute('aria-pressed', String(b.dataset.mode === to));
   drawAll();
@@ -648,7 +755,7 @@ async function act(what, body) {
   try { return await send(what, body); } catch (e) { say(e.message, true); throw e; }
 }
 let later = 0, asked = 0;
-function soon() { clearTimeout(later); later = setTimeout(check, 350); }
+function soon() { clearTimeout(later); later = setTimeout(check, 160); }
 async function check() {
   clearTimeout(later);
   const mine = ++asked;
@@ -658,6 +765,7 @@ async function check() {
 }
 let drawn = '';
 function checked(r) {
+  if (S.design.mode !== 'script' && r.code !== undefined) S.code = r.code;
   S.problems = r.problems; S.missing = r.missing; S.checked = true;
   // What was drawn stays while a script has a mistake.
   if (S.design.mode === 'script' && (r.steps.length || !S.problems.length || !S.design.script.trim())) S.steps = r.steps;
@@ -695,6 +803,7 @@ function drawBar() {
   const t = S.design.timing;
   by('when').textContent = { asked: 'Runs when asked', every: 'Every ' + t.minutes + ' min', cron: (USUAL.find(u => u[0] === t.cron) || ['', t.cron ? 'cron ' + t.cron : 'at set times'])[1].replace(/^./, c => c.toUpperCase()), after: 'After ' + (t.follows || 'a flow') }[t.mode];
   by('when').classList.toggle('wrong', S.checked && S.problems.some(p => !p.step && ['mode', 'cron', 'zone', 'minutes', 'follows', 'atOnce', 'keep'].includes(p.field)));
+  if (S.design.mode !== 'script') showCode(S.code);
   drawFoot();
 }
 // What a trial asks, answered beside the drawing by those who may.
@@ -806,7 +915,8 @@ const toggle = what => () => { S.picked = null; S.line = null; S.panel = S.panel
 by('when').addEventListener('click', toggle('flow'));
 by('versions').addEventListener('click', toggle('versions'));
 by('name').addEventListener('input', e => { S.name = e.target.value.trim(); S.dirty = true; soon(); });
-for (const b of document.querySelectorAll('.modes button')) b.addEventListener('click', () => mode(b.dataset.mode));
+for (const b of document.querySelectorAll('.modes button')) b.addEventListener('click', () => { if (b.dataset.mode === S.design.mode) return; (b.dataset.mode === 'script' ? openCode() : openDrawing()).catch(() => { }); });
+if (by('open')) by('open').addEventListener('click', () => { openCode().catch(() => { }); });
 document.addEventListener('keydown', e => {
   const typing = e.target.matches('input, textarea, select');
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); by('save').click(); return; }

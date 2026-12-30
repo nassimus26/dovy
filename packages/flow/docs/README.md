@@ -7,6 +7,7 @@ The documentation of Dovy-Flow, background jobs and workflows for Dovy programs,
 | [Overview](overview.md) | What Dovy-Flow does, what it does not do yet, and its name before 0.6 | Written |
 | [Getting started](getting-started.md) | A first job, saved with your data and run by workers | Written |
 | [Flows](flows.md) | Steps that wait for each other: schedules, failures, branches, past dates, history | Written |
+| [From one program to several machines](service.md) | Inside your program, or as a service of its own that no single machine can stop; moving from one to the other | Written |
 | [Web pages](web.md) | Watch and restart flows in a browser | Written |
 | [Make flows in the browser](studio.md) | Draw flows or write them as scripts, try them, publish them; who may do what | Written |
 | [Jobs](jobs.md) | The guide: guarantees, failures, delays, schedules, upgrades, SQL, clusters | Written |

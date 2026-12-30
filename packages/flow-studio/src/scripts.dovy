@@ -7,6 +7,7 @@
 // saved; the functions they name run later, on any worker.
 
 import dovyflow.{StepRun}
+import http.{percentEncode}
 import json
 import json.{JsonValue}
 import script.{Allow, Engine, HostCall, Limits, RunResource, RunState, Script, ScriptApi, ScriptFailure, ScriptHandle, ScriptHost, ScriptValue}
@@ -97,15 +98,18 @@ internal fun apiOf(services: List<Service>, databases: List<Store>, tasks: List<
     }
     return ScriptApi("flow", version = 1)
         .handle("Step")
-        .documented("Step", "A step of the flow.")
         .function("step", ["name: String", "run: String"], result = "Step", call = { c ->
             make(c, Planned(c.string(0)?, run = c.string(1)?))
         })
-        .documented("step", "Makes a step that runs the function `run` of this script.")
         .function("ask", ["name: String", "question: String"], result = "Step", call = { c ->
             make(c, Planned(c.string(0)?, question = c.string(1)?))
         })
-        .documented("ask", "Makes a step that waits until a person says yes.")
+        .function("program", ["name: String", "runner: String", "text: String"], result = "Step", call = { c ->
+            make(c, Planned(c.string(0)?, kind = "run:${c.string(1)?}", text = c.string(2)?))
+        })
+        .function("script", ["name: String", "text: String"], result = "Step", call = { c ->
+            make(c, Planned(c.string(0)?, kind = "script", text = c.string(1)?))
+        })
         .method("Step", "after", ["steps: Any"], result = "Step", call = { c ->
             let names = namesOf(c, c.args[1])?
             change(c) { it.copy(after = joined(it.after, names)) }
@@ -123,7 +127,7 @@ internal fun apiOf(services: List<Service>, databases: List<Store>, tasks: List<
             change(c) { it.copy(attempts = n) }
         })
         .method("Step", "within", ["seconds: Int"], result = "Step", call = { c ->
-            let n = whole(c, 1, 1, 2592000)?
+            let n = whole(c, 1, 1, 315360000)?
             change(c) { it.copy(seconds = n) }
         })
         .method("Step", "whenever", ["state: String"], result = "Step", call = { c ->
@@ -133,14 +137,16 @@ internal fun apiOf(services: List<Service>, databases: List<Store>, tasks: List<
             }
             change(c) { it.copy(whenever = w) }
         })
+        .method("Step", "onlyIf", ["expression: String"], result = "Step", call = { c ->
+            let e = c.string(1)?
+            change(c) { it.copy(onlyIf = e) }
+        })
         .method("Step", "by", ["role: String"], result = "Step", call = { c ->
             let role = c.string(1)?
             change(c) { it.copy(role = role) }
         })
         .function("get", ["service: String", "path: String"], result = "Any", call = { c -> call(c, c.string(0)?, "GET", c.string(1)?, ScriptValue.Null) })
-        .documented("get", "Reads `path` of a service.")
         .function("send", ["service: String", "method: String", "path: String", "body: Any"], result = "Any", call = { c -> call(c, c.string(0)?, c.string(1)?, c.string(2)?, c.args[3]) })
-        .documented("send", "Sends `body` to `path` of a service.")
         .function("query", ["database: String", "statement: String", "params: List<Any>"], result = "Any", call = { c ->
             _ = doingOf(c)?
             let name = c.string(0)?
@@ -151,7 +157,6 @@ internal fun apiOf(services: List<Service>, databases: List<Store>, tasks: List<
             }
             Ok(toScript(said(query(s, c.string(1)?, params))?))
         })
-        .documented("query", "Runs a statement, whose `?` are the `params`.")
         .function("task", ["name: String", "fields: Any"], result = "Any", call = { c ->
             let d = doingOf(c)?
             let name = c.string(0)?
@@ -171,19 +176,21 @@ internal fun apiOf(services: List<Service>, databases: List<Store>, tasks: List<
             let does = t.run
             Ok(toScript(said(does(d.run, fields))?))
         })
-        .documented("task", "Runs a task of the program with these fields.")
         .function("result", ["step: String"], result = "Any", call = { c ->
             let d = doingOf(c)?
             let name = c.string(0)?
             Ok(scriptOf(d.run.resultsJson[name] ?? return Err("no result of `$name` here: it must come before this step, and have succeeded")))
         })
-        .documented("result", "The result of a step before this one.")
+        .function("find", ["step: String"], result = "Any", call = { c ->
+            let d = doingOf(c)?
+            Ok(scriptOf(d.run.resultsJson[c.string(0)?] ?? "null"))
+        })
+        .function("text", ["x: Any"], result = "String", call = { c -> Ok(ScriptValue.text(said(plain(c.args[0]))?)) })
+        .function("json", ["x: Any"], result = "String", call = { c -> Ok(ScriptValue.text(said(jsonText(c.args[0]))?)) })
+        .function("part", ["x: Any"], result = "String", call = { c -> Ok(ScriptValue.text(percentEncode(said(plain(c.args[0]))?))) })
         .function("input", [], result = "Any", call = { c -> Ok(scriptOf((doingOf(c)?).run.inputJson)) })
-        .documented("input", "What the run was started with.")
         .function("at", [], result = "String", call = { c -> Ok(ScriptValue.text((doingOf(c)?).run.at.iso())) })
-        .documented("at", "The date the run is for.")
         .function("since", [], result = "String", call = { c -> Ok(ScriptValue.text((doingOf(c)?).run.since.iso())) })
-        .documented("since", "The date of the run before.")
 }
 
 internal fun hostOf(api: ScriptApi?, limits: Limits): ScriptHost =

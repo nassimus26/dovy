@@ -994,7 +994,10 @@ internal fun statement(p: Parser): Result<Statement, SqlError> {
         if not p.eatSym("=") {
             p.expectWord("to")?
         }
-        return Ok(Statement.SetParameter(name, parameterValue(p)))
+        // The one setting whose `local` is kept apart: it lasts as long as
+        // the transaction, for a client that may go away.
+        let own = local and name == "idle_in_transaction_session_timeout"
+        return Ok(Statement.SetParameter(if own { "local $name" } else { name }, parameterValue(p)))
     }
     if p.eatWord("reset") {
         if p.eatWord("all") {

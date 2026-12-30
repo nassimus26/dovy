@@ -208,7 +208,7 @@ test "who may not make flows reaches none of it" {
             Security([]),
             studioPages(kit(), Rule.signedIn(), Rule.signedIn()) { house.flows() },
             open = [],
-        ).count == 20
+        ).count == 21
         Ok(Unit)
     })?
 }

@@ -27,6 +27,8 @@ The packages `dovyflow`, `dovyflow_web` and `dovyflow_studio`. The guides explai
 | `flows.who` | Who acts through this object: kept for `actions` |
 | `flows.all()`, `runs(name, limit, skip)`, `runCount(name)`, `info(id)`, `steps(id)`, `tries(id)`, `lines(id)`, `watches(name)`, `actions(name, limit)` | The history |
 | `flows.asking(limit)`, `flows.going()` | The questions that wait for an answer, and how many runs of each flow go on |
+| `copyFlows(from, to)` | Copies all flows and their history to an empty database: [moving](service.md#move-to-another-database) |
+| `dovyflow_web.sessionsIn { database }` | Keeps sessions with the flows, for `Sessions` and `PasswordSignIn`, so that every instance knows them |
 | `dovyflow_web.flowPages(look, change, at, reads, changes) { flows }` | The [web pages](web.md), as routes |
 
 ### Flows made while the program runs

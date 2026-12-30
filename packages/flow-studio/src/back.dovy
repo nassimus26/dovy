@@ -1,0 +1,195 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The drawing of a script, to go on by hand: the steps it made, with their
+// lines and settings. What a function does becomes the step of the form it
+// was written from, when it has not changed since, or a Dovy script.
+
+import json
+import json.{JsonValue}
+
+// `lost` names what a drawing has no place for.
+internal value Redrawn(internal steps: List<Block>, internal lost: List<String>)
+
+// A declaration or a statement of a script, with the lines it holds.
+// `blank` is how many empty lines follow it.
+internal value Part(internal first: String, internal lines: List<String>, internal blank: Int) {
+    // Of `fun NAME(`, `const NAME`, `let NAME` and the like, or empty.
+    internal get name: String = NAMED.find(first)?.group(3) ?? ""
+
+    internal get isFunction: Bool = first.startsWith("fun ")
+
+    internal get text: String = lines.join("\n")
+}
+
+lazy let NAMED: Regex = Regex(r"^((lazy let|fun|const|let|var|value|enum|class|trait|type|extend) )+([A-Za-z_][A-Za-z0-9_]*)")
+
+// A line that makes a step.
+lazy let MAKES: Regex = Regex(r"\bflow\.(step|ask|program|script)\(")
+
+lazy let GIVEN: Regex = Regex(r"^let ([A-Za-z0-9_]+) = flow\.(input|at|since|result|find)\((\x22([A-Za-z0-9_]+)\x22)?\)$")
+
+// The parts of a script: each begins at a line without a space before it.
+internal fun partsOf(script: String): List<Part> {
+    var out: List<Part> = []
+    var lines: List<String> = []
+    var inText = false
+    for l in script.split("\n") {
+        let more = inText or l == "" or l.startsWith(" ") or l.startsWith("\t") or l.startsWith("}") or l.startsWith(")") or l.startsWith("]") or l.startsWith(".")
+        if not more and not lines.isEmpty {
+            out.add(partOf(lines))
+            lines = []
+        }
+        if not lines.isEmpty or not more {
+            lines.add(l)
+        }
+        if l.split("\"\"\"").count % 2 == 0 {
+            inText = not inText
+        }
+    }
+    if not lines.isEmpty {
+        out.add(partOf(lines))
+    }
+    return out
+}
+
+fun partOf(lines: List<String>): Part {
+    var out = lines
+    while out.last?.trim() == "" {
+        out = out.take(out.count - 1)
+    }
+    return Part(lines[0], out, lines.count - out.count)
+}
+
+// The drawing of `script`, whose steps are `steps`. `was` is the drawing it
+// was written from, or an empty one.
+internal fun drawingOf(s: Studio, script: String, steps: List<Planned>, was: Design): Redrawn {
+    let parts = partsOf(script)
+    var before: Map<String, String> = Map()
+    if not was.steps.isEmpty {
+        for p in partsOf(codeOf(s, was)) {
+            if p.isFunction {
+                before[p.name] = p.text
+            }
+        }
+    }
+    let called = was.steps.map { it.name }
+    var used: Set<String> = Set()
+    var lost: List<String> = []
+    var blocks: List<Block> = []
+    for p in steps {
+        let old = was.steps.find { it.name == p.name }
+        let base = Block(p.name, "script", p.after, p.each, p.whenever, p.onlyIf, p.attempts, p.seconds, old?.x ?? 0, old?.y ?? 0)
+        if p.kind != "" {
+            blocks.add(base.copy(kind = p.kind, fields = [if p.kind == "script" { "script" } else { "text" }: p.text]))
+            continue
+        }
+        if p.run == "" {
+            let hours = (p.seconds + 3599) / 3600
+            if hours * 3600 != p.seconds {
+                lost.add("the ${p.seconds} seconds to answer `${p.name}`, which become ${if hours == 1 { "an hour" } else { "$hours hours" }}")
+            }
+            blocks.add(base.copy(kind = "ask", seconds = 0, fields = ["question": p.question, "role": p.role, "hours": if hours == 0 { "" } else { "$hours" }]))
+            continue
+        }
+        used.add(p.run)
+        let does = parts.find({ it.isFunction and it.name == p.run }) ?? continue
+        // What its script declared stands beside it in the whole script.
+        let own = if old != null and old.kind == "script" { partsOf(old.fields["script"] ?? "").filter { declares(it.first) } } else { [] }
+        let kept = own.all { o -> parts.any { it.name == o.name and it.text == o.text } }
+        if old != null and kept and calls(old.name, called) == p.run and before[p.run] == does.text and (old.each != "") == (p.each != "") and not p.gives {
+            for o in own {
+                used.add(o.name)
+            }
+            blocks.add(base.copy(kind = old.kind, fields = old.fields))
+            continue
+        }
+        let (text, helpers) = stepScript(parts, does, p)
+        for h in helpers {
+            used.add(h)
+        }
+        blocks.add(base.copy(fields = ["script": text]))
+    }
+    let comments = parts.filter { it.first.startsWith("//") }.map({ it.lines.count }).sum()
+    if comments > 0 {
+        lost.add(if comments == 1 { "a comment" } else { "$comments lines of comments" })
+    }
+    for (word, what) in [("for ", "loop"), ("while ", "loop"), ("if ", "condition"), ("match ", "condition")] {
+        if parts.any({ it.first.startsWith(word) }) and not lost.any({ it.contains("the $what") }) {
+            lost.add("the $what that makes steps (the steps it made stay)")
+        }
+    }
+    let idle = parts.filter { it.isFunction and not used.contains(it.name) }
+    if not idle.isEmpty {
+        lost.add("what no step runs: ${idle.map({ "`${it.name}`" }).join(", ")}")
+    }
+    return Redrawn(blocks, lost)
+}
+
+// The function of a step as a script of its own, with the parts of the
+// whole it uses, whose names come with it.
+fun stepScript(parts: List<Part>, does: Part, p: Planned): (String, List<String>) {
+    var needed: List<String> = []
+    var looked = [does.text]
+    while not looked.isEmpty {
+        var more: List<String> = []
+        for t in looked {
+            for x in parts {
+                if x.name != "" and x.name != does.name and not needed.contains(x.name) and not MAKES.containsMatchIn(x.first) and speaksOf(t, x.name) {
+                    needed.add(x.name)
+                    more.add(x.text)
+                }
+            }
+        }
+        looked = more
+    }
+    let helpers = parts.filter { needed.contains(it.name) }
+    var body: List<String> = []
+    // From after `fun name(`: a value it is given, then what it returns.
+    let head = does.first
+    let from = head.indexOf("(")?.byte ?? 0
+    let to = head.indexOf(")")?.byte ?? 0
+    let given = head.__slice(from + 1, max(to, from + 1)).split(":")[0].trim()
+    if given != "" {
+        if p.each != "" {
+            if given != "item" {
+                body.add("let $given = item")
+            }
+        } else {
+            body.add("let $given = ${literal(p.arg)}")
+        }
+    }
+    let rest = head.__slice(to + 1, head.byteCount)
+    if rest.trim().endsWith("{") {
+        for l in does.lines.drop(1) {
+            if l == "}" {
+                break
+            }
+            body.add(if l.startsWith("    ") { l.drop(4) } else { l })
+        }
+    } else {
+        let e = rest.indexOf("=")?.byte ?? 0
+        body.add("return ${rest.__slice(e + 1, rest.byteCount).trim()}")
+        body.addAll(does.lines.drop(1))
+    }
+    // A step has these by their names.
+    var own: List<String> = []
+    var begun = false
+    for l in body {
+        let m = if begun { null } else { GIVEN.find(l) }
+        let name = m?.group(1) ?? ""
+        if m == null or name != (m.group(4) ?? m.group(2)) {
+            begun = begun or not l.startsWith("let $given = ")
+            own.add(l)
+        }
+    }
+    let whole = helpers.map({ it.text }).join("\n\n") + (if helpers.isEmpty { "" } else { "\n\n" }) + own.join("\n")
+    let imports = parts.filter({ it.first.startsWith("import ") and speaksOf(whole, it.first.drop(7).trim()) }).map { it.first }
+    return (imports.join("\n") + (if imports.isEmpty { "" } else { "\n\n" }) + whole, helpers.map { it.name })
+}
+
+// JSON as it is written in a script.
+fun literal(text: String): String = match json.parse(text) {
+    Ok(j)  -> Body([], [], false).written(j, [])
+    Err(_) -> "null"
+}

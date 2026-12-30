@@ -18,7 +18,7 @@ Server(port = 8080).serveUntilShutdown(Security([sessions.authenticator()]).prot
 - `at` is where the pages are, beside the other routes of your program.
 - The last argument makes a `Flows` for each request, with the flows people may start.
 
-They run in your program or in another one on the same database. To try them on your own machine, use `Rule.public()` for both and `Server(host = "127.0.0.1", port = 8080)`: without `host`, the server also answers other machines.
+They run in your program or in another one on the same database, and through [any of several instances](service.md#the-pages). To try them on your own machine, use `Rule.public()` for both and `Server(host = "127.0.0.1", port = 8080)`: without `host`, the server also answers other machines.
 
 To let people make flows in these pages too, see [Make flows in the browser](studio.md).
 

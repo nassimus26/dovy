@@ -72,7 +72,12 @@ internal value Planned(
     internal seconds: Int = 0,
     internal question: String = "",
     internal role: String = "",
-    internal hours: Int = 0,
+    // An expression; the step is skipped when it is false.
+    internal onlyIf: String = "",
+    // Instead of a function of the script: `script` or `run:NAME`, whose
+    // text is `text`.
+    internal kind: String = "",
+    internal text: String = "",
 )
 
 internal const MOST_STEPS: Int = 500

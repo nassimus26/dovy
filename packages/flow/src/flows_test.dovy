@@ -470,6 +470,8 @@ test "a step asks a person, who says yes, no, or nothing" {
     let silent = flows.start(f, 0)?
     assert flows.finish(silent, most = 300ms)? == State.Running
     unanswered(db, nowMillis() + 3700000)?
+    // What follows was made ready at that hour, which is not here yet.
+    db.execute("update dovy_flow_steps set due = 0 where state = 'ready'")?
     assert flows.finish(silent)? == State.Failed
     assert (flows.steps(silent)?)[1].error == "nobody answered in time"
 
@@ -603,4 +605,38 @@ test "a program is a step: it reads JSON, and its last line is its result" {
     let none = flows.start(f, 0)?
     assert flows.finish(none)? == State.Failed
     assert (flows.steps(none)?)[1].error == "python3 ended with status 1: no rows"
+}
+
+test "a step tried again does not wait for all that came after it" {
+    let order = Channel<String>(capacity = 100)
+    let f = Flow("one")
+    f.step<Int>("fails_once", backoff = 1ms) { run ->
+        order.send("try ${run.attempt}")
+        if run.attempt == 1 { Err(Broken("no luck")) } else { Ok(1) }
+    }
+    let g = Flow("many")
+    let a = g.step("a") { _ ->
+        sleep(5ms)
+        order.send("a")
+        Ok(1)
+    }
+    g.step("b", after = [a]) { _ ->
+        sleep(5ms)
+        order.send("b")
+        Ok(1)
+    }
+    let flows = Flows(sql.memory(), [f, g], concurrency = 1, poll = 1ms)
+    _ = flows.start(f, 0)?
+    var last = ""
+    for _ in 1..20 {
+        last = flows.start(g, 0)?
+    }
+    assert flows.finish(last, 30s)? == State.Succeeded
+    order.close()
+    var seen: List<String> = []
+    for x in order {
+        seen.add(x)
+    }
+    let again = seen.indexOf("try 2") ?? fail("$seen")
+    assert again < seen.count - 10, "$seen"
 }

@@ -304,6 +304,9 @@ internal fun completionsAt(source: String, offset: Int, cfg: HostConfig): List<C
         let members = PACKAGE_MEMBERS[full]
         if api != null {
             for (name, f) in api.functions {
+                if name.contains(".") {
+                    continue
+                }
                 found.add(Completion(name, "function", "$name(${f.params.join(", ")}): ${f.result}"))
             }
         } else if members != null and imports.containsKey(owner) and cfg.allow.packages.contains(full) {
@@ -318,7 +321,14 @@ internal fun completionsAt(source: String, offset: Int, cfg: HostConfig): List<C
             let type = if written != "" then written else inferredType(source, owner, q, cfg, imports)
             let known = cfg.types[type]
             if known != null {
-                if not known.isEnum {
+                if known.handle {
+                    for (_, a) in cfg.apis {
+                        for (name, f) in a.methodsOf(known.name) {
+                            let short = shortName(name)
+                            found.add(Completion(short, "function", "$short(${f.params.drop(1).join(", ")}): ${f.result}"))
+                        }
+                    }
+                } else if not known.isEnum {
                     for f in known.fields {
                         found.add(Completion(fieldName(f), "field", f))
                     }

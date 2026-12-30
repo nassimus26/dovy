@@ -127,16 +127,41 @@ internal lazy let maker: shared (MadeVersion) -> Result<Flow> = { v ->
     Ok(f)
 }
 
+// The database may lose its leader at any moment: whoever asked cannot know
+// whether it was done, and asks again. A key keeps that from being a second
+// run.
+fun again<T>(f: () -> Result<T>): Result<T> {
+    for _ in 1..300 {
+        match f() {
+            Ok(x) -> return Ok(x)
+            Err(_) -> sleep(100ms)
+        }
+    }
+    return f()
+}
+
 // Runs of it, while new versions are published and an old one comes back.
 fun publishing(db: Database, n: Int): Result<Unit> {
     let flows = Flows(db, [], maker = maker)
     var newest = 0
     for i in 0..<n {
         if i % 3 == 0 {
-            newest = flows.save("made", "${i / 3 % 4 + 1}", base = newest)?
-            flows.publish("made", if i % 9 == 6 { newest - 1 } else { newest })?
+            let base = newest
+            newest = again({
+                match flows.save("made", "${i / 3 % 4 + 1}", base = base) {
+                    Ok(v) -> Ok(v)
+                    Err(e) -> if (flows.version("made")?)?.version == base + 1 { Ok(base + 1) } else { Err(e) }
+                }
+            })?
+            let live = if i % 9 == 6 { newest - 1 } else { newest }
+            again({ flows.publish("made", live) })?
         }
-        flows.start(flows.named("made") ?? return Err(Wrong("`made` is not live")), 0, key = "$i")?
+        again<String>({
+            match flows.named("made") {
+                null -> Err(Wrong("`made` is not live"))
+                f    -> flows.start(f, 0, key = "$i")
+            }
+        })?
         sleep(1ms * Random().below(20))
     }
     return Ok(Unit)
@@ -161,6 +186,7 @@ fun checkMade(db: Database, n: Int): Result<Unit> {
 internal fun tables(db: Database): Result<Unit> {
     db.execute("create table incoming (id bigint not null primary key)")?
     db.execute("create table ticked (run varchar(200) not null)")?
+    db.execute("create table saved (run varchar(200) not null, item bigint not null, x bigint not null)")?
     return Ok(Unit)
 }
 
@@ -175,12 +201,17 @@ fun start(db: Database, f: Flow, n: Int): Result<Unit> {
     }
     // In an order that is not that of their numbers.
     for i in 0..<n {
-        db.execute("insert into incoming (id) values (?)", [SqlValue.Integer((i * 7) % n + 1)])?
+        let id = SqlValue.Integer((i * 7) % n + 1)
+        again<Unit>({
+            if (db.query("select id from incoming where id = ?", [id])?).count == 0 {
+                db.execute("insert into incoming (id) values (?)", [id])?
+            }
+            Ok(Unit)
+        })?
     }
-    db.execute("create table saved (run varchar(200) not null, item bigint not null, x bigint not null)")?
     let flows = Flows(db, [f], limits = LIMITS)
     for i in 0..<n {
-        flows.start(f, i, key = "$i")?
+        again({ flows.start(f, i, key = "$i") })?
     }
     return publishing(db, n)
 }

@@ -238,7 +238,28 @@ extend Studio {
             if not order.contains(p.name) and p.after.all({ names.contains(it) }) {
                 no(p.name, "`${p.name}` waits for itself, by way of others")
             }
+            let known = seen(earlier(p.name, after), p.each != "")
+            if p.onlyIf != "" {
+                for x in sums.check("return (${p.onlyIf})", "only", known).take(1) {
+                    no(p.name, "`.onlyIf` of `${p.name}`: ${x.message}")
+                }
+            }
+            if p.kind == "script" {
+                for x in host.check(p.text, "step", known).take(5) {
+                    no(p.name, "line ${x.line} of the script of `${p.name}`: ${x.message}")
+                }
+                continue
+            }
+            if p.kind != "" {
+                if not runners.any({ "run:${it.name}" == p.kind }) {
+                    no(p.name, "this program does not run `${p.kind.drop(4)}`")
+                }
+                continue
+            }
             if p.run == "" {
+                if p.each != "" {
+                    no(p.name, "a question is asked once, not for each item")
+                }
                 problems.addAll(textProblems(self, p.name, "script", p.question, earlier(p.name, after), names))
                 continue
             }
@@ -276,7 +297,7 @@ fun mentions(text: String, name: String): Int {
 }
 
 // What each step waits for: the lines to it, and the list it runs over.
-fun waits(d: Design): Map<String, List<String>> {
+internal fun waits(d: Design): Map<String, List<String>> {
     var out: Map<String, List<String>> = Map()
     for b in d.steps {
         var all = b.after
@@ -490,7 +511,7 @@ fun addBlock(s: Studio, f: Flow, b: Block, waits: List<String>) {
         names.add(b.each)
     }
     let after = upstream(f.name, names)
-    let onlyIf: shared (StepRun) -> Result<Bool> = { run -> wanted(s, b, varsOf(run, waits, null)) }
+    let onlyIf: shared (StepRun) -> Result<Bool> = { run -> wanted(s, b.onlyIf, varsOf(run, waits, null)) }
     let limit = 1s * b.seconds
     if b.kind == "ask" {
         f.approval(b.name, after, whenOf(b.whenever) ?? When.Succeeded, role = (b.fields["role"] ?? "").trim(), within = 1h * ((b.fields["hours"] ?? "").trim().toInt() ?? 0), attempts = b.attempts, onlyIf = onlyIf) { run ->
@@ -499,7 +520,7 @@ fun addBlock(s: Studio, f: Flow, b: Block, waits: List<String>) {
     } else if b.each != "" {
         f.each<JsonValue, JsonValue>(b.name, Step<List<JsonValue>>(f.name, b.each), after, attempts = b.attempts, limit = limit) { run, item ->
             let vars = varsOf(run, waits, item)
-            if not wanted(s, b, vars)? {
+            if not wanted(s, b.onlyIf, vars)? {
                 return Ok(JsonValue.Null)
             }
             act(s, b, run, vars)
@@ -509,13 +530,13 @@ fun addBlock(s: Studio, f: Flow, b: Block, waits: List<String>) {
     }
 }
 
-fun wanted(s: Studio, b: Block, vars: Map<String, ScriptValue>): Result<Bool> {
-    if b.onlyIf.trim() == "" {
+fun wanted(s: Studio, onlyIf: String, vars: Map<String, ScriptValue>): Result<Bool> {
+    if onlyIf.trim() == "" {
         return Ok(true)
     }
-    let v = valueOf(s.sums, b.onlyIf, vars)?
+    let v = valueOf(s.sums, onlyIf, vars)?
     return match v.asBool() {
-        null -> Err(Wrong("`${b.onlyIf}` is neither true nor false, but ${v.typeName}"))
+        null -> Err(Wrong("`${onlyIf}` is neither true nor false, but ${v.typeName}"))
         yes  -> Ok(yes)
     }
 }
@@ -562,11 +583,22 @@ fun addPlanned(s: Studio, f: Flow, script: Script, p: Planned, before: List<Stri
     let after = upstream(f.name, p.after)
     let whenever = whenOf(p.whenever) ?? When.Succeeded
     let limit = 1s * p.seconds
+    if p.kind != "" {
+        addBlock(s, f, Block(p.name, p.kind, p.after, p.each, p.whenever, p.onlyIf, p.attempts, p.seconds, fields = [if p.kind == "script" { "script" } else { "text" }: p.text]), before)
+        return
+    }
+    let names = before.filter { nameProblem(it) == "" }
+    let onlyIf: shared (StepRun) -> Result<Bool> = { run -> wanted(s, p.onlyIf, varsOf(run, names, null)) }
     if p.run == "" {
-        f.approval(p.name, after, whenever, role = p.role, within = limit, attempts = p.attempts) { run -> filled(s.sums, p.question, varsOf(run, before.filter({ nameProblem(it) == "" }), null), Into.Text) }
+        f.approval(p.name, after, whenever, role = p.role, within = limit, attempts = p.attempts, onlyIf = onlyIf) { run -> filled(s.sums, p.question, varsOf(run, names, null), Into.Text) }
     } else if p.each != "" {
-        f.each<JsonValue, JsonValue>(p.name, Step<List<JsonValue>>(f.name, p.each), after, attempts = p.attempts, limit = limit) { run, item -> doing(run) { state -> script.call(p.run, [toScript(item)], state) } }
+        f.each<JsonValue, JsonValue>(p.name, Step<List<JsonValue>>(f.name, p.each), after, attempts = p.attempts, limit = limit) { run, item ->
+            if not wanted(s, p.onlyIf, varsOf(run, names, item))? {
+                return Ok(JsonValue.Null)
+            }
+            doing(run) { state -> script.call(p.run, [toScript(item)], state) }
+        }
     } else {
-        f.step<JsonValue>(p.name, after, whenever, p.attempts, limit) { run -> doing(run) { state -> script.call(p.run, if p.gives { [scriptOf(p.arg)] } else { [] }, state) } }
+        f.step<JsonValue>(p.name, after, whenever, p.attempts, limit, onlyIf = onlyIf) { run -> doing(run) { state -> script.call(p.run, if p.gives { [scriptOf(p.arg)] } else { [] }, state) } }
     }
 }

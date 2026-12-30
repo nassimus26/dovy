@@ -1721,11 +1721,11 @@ const PRODUCTS: &[Product] = &[
         name: "Dovy-Flow",
         tagline: "Background jobs, and flows of steps that wait for each other, on any number of machines, with a history and web pages.",
         intro: "Dovy-Flow runs the work a program wants done later or regularly. A job is one function; a flow is \
-                a graph of steps with a schedule and a history. What fails, or dies with its machine, runs again. There is no server to \
-                install for it.",
+                a graph of steps with a schedule and a history. What fails, or dies with its machine, runs again. It runs on several \
+                machines, none of which all the others need, or inside one small program.",
         groups: &[
             ("Start here", &["overview", "getting-started"]),
-            ("Guides", &["flows", "web", "studio", "jobs", "on-dovy-cache"]),
+            ("Guides", &["flows", "service", "web", "studio", "jobs", "on-dovy-cache"]),
             ("Reference", &["api-reference", "status"]),
         ],
     },

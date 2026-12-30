@@ -130,8 +130,10 @@ pub fun copyFlows(from: Database, to: Database): Result<Int> {
     }
 }
 
-// A step of a run as the table has it. `due` is when it may be taken, or,
-// while it runs, when its lease ends.
+// A step of a run as the table has it. `due` is when it may be taken (the
+// one that waits longest goes first, so a steady flow of new steps does not
+// keep one that is tried again out), or, while it runs, when its lease
+// ends.
 internal value Row(
     internal run: String,
     internal step: String,
@@ -246,17 +248,18 @@ internal fun insertStep(db: Database, f: Flow, run: String, n: Node, item: Int, 
 }
 
 // The items of a step made by `each`, many in a statement.
-fun insertItems(db: Database, flow: String, version: Int, run: String, n: Node, count: Int): Result<Unit> {
+fun insertItems(db: Database, flow: String, version: Int, run: String, n: Node, count: Int, now: Int): Result<Unit> {
     var from = 0
     while from < count {
         let to = min(from + 200, count)
         var params: List<SqlValue> = []
         for i in from..<to {
-            for p in [str(run), str(n.name), num(i), str(flow), num(version), str(if n.most == 0 or i < n.most { "ready" } else { "waiting" }), str(n.uses)] {
+            let ready = n.most == 0 or i < n.most
+            for p in [str(run), str(n.name), num(i), str(flow), num(version), str(if ready { "ready" } else { "waiting" }), str(n.uses), num(if ready { now } else { 0 })] {
                 params.add(p)
             }
         }
-        let rows = (from..<to).toList().map({ _ -> "(?, ?, ?, ?, ?, ?, ?, 0, 0, '', 0, null, '', 0, 0)" }).join(", ")
+        let rows = (from..<to).toList().map({ _ -> "(?, ?, ?, ?, ?, ?, ?, 0, 0, '', ?, null, '', 0, 0)" }).join(", ")
         db.execute("insert into dovy_flow_steps (run, step, item, flow, version, state, pool, attempt, fence, worker, due, result, error, started, ended) values $rows", params)?
         from = to
     }
@@ -346,12 +349,12 @@ internal fun advance(db: Database, now: Int, run: String): Result<Unit> {
                     // Its items run; its own row waits for them.
                     state[n.name] = State.Running
                     db.execute("update dovy_flow_steps set state = 'items', started = ? where run = ? and step = ? and item = -1", [num(now), str(run), str(n.name)])?
-                    insertItems(db, flow, wholeIn(head.rows[0][3]), run, n, count)?
+                    insertItems(db, flow, wholeIn(head.rows[0][3]), run, n, count, now)?
                 }
             } else {
                 state[n.name] = next
                 if next == State.Ready {
-                    db.execute("update dovy_flow_steps set state = 'ready', due = 0 where run = ? and step = ? and item = -1", [str(run), str(n.name)])?
+                    db.execute("update dovy_flow_steps set state = 'ready', due = ? where run = ? and step = ? and item = -1", [num(now), str(run), str(n.name)])?
                 } else {
                     end(db, run, n.name, next, null, "", now, now)?
                 }
@@ -367,7 +370,7 @@ internal fun advance(db: Database, now: Int, run: String): Result<Unit> {
             let room = if n.most == 0 { waiting } else { min(waiting, n.most - going) }
             if room > 0 {
                 for r in (db.query("select item from dovy_flow_steps where run = ? and step = ? and item >= 0 and state = 'waiting' order by item limit ?", [str(run), str(n.name), num(room)])?).rows {
-                    db.execute("update dovy_flow_steps set state = 'ready', due = 0 where run = ? and step = ? and item = ?", [str(run), str(n.name), r[0]])?
+                    db.execute("update dovy_flow_steps set state = 'ready', due = ? where run = ? and step = ? and item = ?", [num(now), str(run), str(n.name), r[0]])?
                 }
             }
             if waiting == 0 and going == 0 {
@@ -426,7 +429,7 @@ internal fun dueLate(db: Database, now: Int): Result<Unit> {
     for r in (db.query("select run, step from dovy_flow_steps where state = 'waiting' and due > 0 and due <= ? limit 100", [num(now)])?).rows {
         db.whole {
             _ = hold(db, textIn(r[0]))?
-            db.execute("update dovy_flow_steps set state = 'ready', due = 0 where run = ? and step = ? and item = -1 and state = 'waiting' and due > 0", [r[0], r[1]])?
+            db.execute("update dovy_flow_steps set state = 'ready', due = ? where run = ? and step = ? and item = -1 and state = 'waiting' and due > 0", [num(now), r[0], r[1]])?
             Ok(Unit)
         }?
     }

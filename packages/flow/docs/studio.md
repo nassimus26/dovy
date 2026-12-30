@@ -63,6 +63,22 @@ Send {{ total * 2 }} euros?
 
 When two people change the same flow, the second to save is told, and nothing is lost.
 
+## The script of a drawing
+
+Beside the drawing stands the script that does the same: the same steps, in the same order, with the same settings. It changes as you draw, and what is new is marked.
+
+- **Open the code editor** goes on in the script. From there the drawing follows what you write.
+- **Draw** goes back. A drawing has no place for comments or a loop that makes steps: you are told what would go, and the script stays in a version. If you change nothing in the drawing, **Script** gives you the same text again.
+
+## Take a flow to another Dovy-Flow
+
+**Export** saves the version you see as a file, `NAME.flow.json`. Give it to someone, or keep it with your code. **Import** opens such a file, in **New flow** or in **Made here**; you can also drop it on an empty drawing.
+
+- An imported flow is a new version that nothing runs until someone publishes it. It needs the same rights as writing it.
+- When there is a flow with this name, you choose: its next version, or another name.
+- The file names services, databases, tasks and programs, never their addresses or keys. The page tells you which of them the other program does not have.
+- A step that seems to hold a password or a key stops the export. This finds the usual forms, not all of them: keep secrets in your program.
+
 ## A flow as a script
 
 Press **Script** to write the flow. The script runs once when you save it, and makes the steps. The drawing beside it follows as you type.
@@ -96,16 +112,19 @@ flow.step("total", "add").after(SHOPS)
 |---|---|
 | `flow.step(name, function)` | Makes a step that runs a function of the script |
 | `flow.ask(name, question)` | Makes a step that waits for a person |
+| `flow.script(name, text)`, `flow.program(name, program, text)` | Makes a step from a script of its own, or a text for a program of the server |
 | `.after(step)` | Runs after it; also takes a name or a list |
 | `.with(value)` | Gives the function a value |
 | `.each(step)` | Runs after it, once for each item of its list |
-| `.tries(n)`, `.within(seconds)`, `.whenever(state)`, `.by(role)` | Tries, time limit, when it runs, who answers |
+| `.tries(n)`, `.within(seconds)`, `.whenever(state)`, `.onlyIf(expression)`, `.by(role)` | Tries, time limit, when it runs, a condition, who answers |
 | `flow.get(service, path)`, `flow.send(service, method, path, body)` | Calls a service |
 | `flow.query(database, statement, values)` | Runs a statement, with a value for each `?` |
 | `flow.task(name, fields)` | Runs one of your tasks |
 | `flow.result(step)`, `flow.input()`, `flow.at()`, `flow.since()` | What the run has so far |
+| `flow.find(step)` | Its result, or `null` when it has none |
+| `flow.text(value)`, `flow.json(value)`, `flow.part(value)` | The value as text, as JSON, or as a part of a path |
 
-The last five rows work in functions that a step runs, not while the flow is made.
+The rows from `flow.get` on work in functions that a step runs, not while the flow is made.
 
 </details>
 

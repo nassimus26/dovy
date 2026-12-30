@@ -178,6 +178,8 @@ try:
         if asking.poll():
             print("starting the runs failed")
             break
+        if os.environ.get("FLOW_TELL"):
+            print(f"{time.time() - begun:.0f} s, asking {asking.poll()}, {len(pauses)} lost, {said[-200:]}", flush=True)
         if len(pauses) >= 6 and asking.poll() == 0:
             r = subprocess.run([exe, "check", database, runs], capture_output=True, text=True)
             said = (r.stdout + r.stderr).strip()

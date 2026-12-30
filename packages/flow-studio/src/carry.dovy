@@ -96,6 +96,8 @@ fun exposed(d: Design): String {
 
 // ----------------------------------------------- what is not here
 
+lazy let PROGRAMS: Regex = Regex(r"\bflow\.program\(\s*\x22[^\x22]*\x22\s*,\s*\x22([^\x22$\\]+)\x22")
+
 lazy let CALLS: Regex = Regex(r"\bflow\.(get|send|query|task)\(\s*\x22([^\x22$\\]+)\x22")
 
 // What `d` names and this program does not have, such as "the service
@@ -112,10 +114,14 @@ internal fun lacking(s: Studio, d: Design, flows: List<String>): List<String> {
     fun service(name: String) = need("service", name, s.services.any({ it.name == name }))
     fun database(name: String) = need("database", name, s.databases.any({ it.name == name }))
     fun task(name: String) = need("task", name, s.tasks.any({ it.name == name }))
+    fun program(name: String) = need("program", name, s.runners.any({ it.name == name }))
     fun script(text: String) {
         for l in text.split("\n") {
             if l.trim().startsWith("//") {
                 continue
+            }
+            for m in PROGRAMS.findAll(l) {
+                program(m.group(1) ?? "")
             }
             for m in CALLS.findAll(l) {
                 let name = m.group(2) ?? ""
@@ -141,7 +147,7 @@ internal fun lacking(s: Studio, d: Design, flows: List<String>): List<String> {
             "script"  -> script(b.fields["script"] ?? "")
             else      -> match {
                 b.kind.startsWith("task:") -> task(b.kind.drop(5))
-                b.kind.startsWith("run:")  -> need("program", b.kind.drop(4), s.runners.any({ "run:${it.name}" == b.kind }))
+                b.kind.startsWith("run:")  -> program(b.kind.drop(4))
                 else                       -> {}
             }
         }
