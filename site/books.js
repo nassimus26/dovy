@@ -47,3 +47,23 @@
   document.addEventListener("visibilitychange", plan);
   new IntersectionObserver(entries => { seen = entries[entries.length - 1].isIntersecting; plan(); }, { threshold: .4 }).observe(list);
 })();
+
+// An address that names the books (/#books, which books.html leads to) opens the page there at once. The
+// charts above are drawn a little later: the page stays on the books until then, or until the visitor moves.
+(() => {
+  const place = document.getElementById("books");
+  if (!place || location.hash !== "#books") return;
+  const go = () => place.scrollIntoView({ behavior: "instant" });
+  const watch = "ResizeObserver" in window ? new ResizeObserver(go) : null;
+  const moves = ["wheel", "touchstart", "pointerdown", "keydown"];
+  const stop = () => {
+    if (watch) watch.disconnect();
+    window.removeEventListener("load", go);
+    moves.forEach(m => window.removeEventListener(m, stop));
+  };
+  moves.forEach(m => window.addEventListener(m, stop, { passive: true }));
+  window.addEventListener("load", go);
+  if (watch) watch.observe(document.body);
+  go();
+  setTimeout(stop, 4000);
+})();
