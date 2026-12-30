@@ -9748,13 +9748,18 @@ pub value Bytes(internal data: List<u8>) : Add, Ord {
         var out = List<u8>()
         out.reserve(n / 2)
         var i = 0
+        // Each digit's value plus 48, and `~` for anything else: which
+        // kind of digit comes next is nothing a processor can guess.
+        let values = "~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~0123456789~~~~~~~:;<=>?~~~~~~~~~~~~~~~~~~~~~~~~~~:;<=>?~~~~~~~~~~~~~~~~~~~~~~~~~"
         while i < n {
-            let high = __hexDigit(text.__byte(i))
-            let low = __hexDigit(text.__byte(i + 1))
-            if high < 0 or low < 0 {
+            let a = text.__byte(i)
+            let b = text.__byte(i + 1)
+            let high = values.__byte(a & 127) - 48
+            let low = values.__byte(b & 127) - 48
+            if (a | b) >= 128 or (high | low) >= 16 {
                 return null
             }
-            out.add(u8(high * 16 + low))
+            out.add(u8((high << 4 | low) & 255))
             i += 2
         }
         return Bytes(out)
@@ -9900,6 +9905,27 @@ pub value Bytes(internal data: List<u8>) : Add, Ord {
         var bits = 0
         var ended = false
         var i = 0
+        // Four digits at a time: a table holds each one's value plus 37,
+        // and a character past `d` for anything else, where the loop below
+        // goes on.
+        let values = "~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~c~c~dYZ[\\]^_`ab~~~~~~~%&'()*+,-./0123456789:;<=>~~~~d~?@ABCDEFGHIJKLMNOPQRSTUVWX~~~~~"
+        while text.byteCount - i >= 4 {
+            let a = text.__byte(i)
+            let b = text.__byte(i + 1)
+            let c = text.__byte(i + 2)
+            let d = text.__byte(i + 3)
+            let va = values.__byte(a & 127) - 37
+            let vb = values.__byte(b & 127) - 37
+            let vc = values.__byte(c & 127) - 37
+            let vd = values.__byte(d & 127) - 37
+            if (a | b | c | d) >= 128 or (va | vb | vc | vd) >= 64 {
+                break
+            }
+            out.add(u8((va << 2 | vb >> 4) & 255))
+            out.add(u8((vb << 4 | vc >> 2) & 255))
+            out.add(u8((vc << 6 | vd) & 255))
+            i += 4
+        }
         while i < text.byteCount {
             let c = text.__byte(i)
             i += 1
@@ -9968,6 +9994,16 @@ pub value Bytes(internal data: List<u8>) : Add, Ord {
         var out = List<u8>()
         out.reserve((data.count + 2) / 3 * 4)
         var i = 0
+        while data.count - i >= 3 {
+            let b0 = Int(data[i])
+            let b1 = Int(data[i + 1])
+            let b2 = Int(data[i + 2])
+            out.add(u8(digits.__byte(b0 >> 2)))
+            out.add(u8(digits.__byte(((b0 & 3) << 4) | (b1 >> 4))))
+            out.add(u8(digits.__byte(((b1 & 15) << 2) | (b2 >> 6))))
+            out.add(u8(digits.__byte(b2 & 63)))
+            i += 3
+        }
         while i < data.count {
             let b0 = Int(data[i])
             let b1 = if i + 1 < data.count { Int(data[i + 1]) } else { 0 }
