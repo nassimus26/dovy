@@ -19,7 +19,7 @@ import dovydb.{Database}
 import net.{TcpListener, TcpStream}
 import net.tls.{TlsStream, TlsServerConfig}
 import cluster.{Cluster}
-import cluster.consensus.{RaftPeer, RaftConfig}
+import cluster.consensus.{RaftPeer, RaftConfig, Proposed}
 import encoding.binary
 import crypto
 import streamclient.*
@@ -689,7 +689,70 @@ internal fun plainHost(host: String): String {
 // Kafka's `sasl.server.max.receive.size`.
 internal const MAX_UNSIGNED_BYTES: Int = 524288
 
+// The produces of one connection that wait for their replicas while the
+// broker reads the client's next requests. A fiber answers them in order,
+// as Kafka's clients expect; any other request waits until all are answered.
+const MAX_PRODUCING: Int = 8
+
+internal value Unanswered(internal correlation: Int, internal flexible: Bool, internal bytes: Int, internal started: Int, internal producing: Producing)
+
+internal shared class Answering {
+    pub let queue = Channel<Unanswered>(capacity = MAX_PRODUCING)
+    var open = 0
+    var failed = false
+    var begun = false
+
+    // Counts one more produce; true for the first one.
+    internal fun opened(): Bool {
+        open += 1
+        let first = not begun
+        begun = true
+        return first
+    }
+
+    internal fun answered(sent: Bool) {
+        open -= 1
+        if not sent {
+            failed = true
+        }
+    }
+
+    // The client has gone: what is left is not answered.
+    internal fun gone(): Bool = failed
+
+    // Waits until every produce is answered; false when the client has gone.
+    internal fun settle(): Bool {
+        waitUntil { open == 0 }
+        return not failed
+    }
+}
+
+@Suppress("maybe-finished")
+fun answerAll(b: Broker, tcp: TcpStream, answering: Answering) {
+    while true {
+        let u = answering.queue.receive() ?? break
+        let body = finishProduce(b, u.producing)
+        b.metrics.request(API_PRODUCE, u.bytes, (body?.count) ?? 0, __monotonicNanos() - u.started)
+        let sent = if body == null { true } else { not answering.gone() and tcp.write(responseFrame(u.correlation, u.flexible, body)).ok() != null }
+        if not sent {
+            tcp.close()
+        }
+        answering.answered(sent)
+    }
+}
+
 internal fun serveRequests(b: Broker, conn: Conn, peer: String, session: SaslSession) {
+    let answering = Answering()
+    let scope = TaskScope()
+    serveInOrder(b, conn, peer, session, answering, scope)
+    // What was handed over is not taken back: the client may be gone, its
+    // records are stored all the same.
+    _ = answering.settle()
+    answering.queue.close()
+    scope.close()
+}
+
+fun serveInOrder(b: Broker, conn: Conn, peer: String, session: SaslSession, answering: Answering, scope: TaskScope) {
     while true {
         if session.raw {
             let token = conn.request(65536, least = 0) ?? return
@@ -712,6 +775,10 @@ internal fun serveRequests(b: Broker, conn: Conn, peer: String, session: SaslSes
         let correlation = r.int32()
         let clientId = r.nullableString() ?? ""
         let known = apiOf(api)
+        let produces = api == API_PRODUCE and conn.tls == null and b.link() != null
+        if not produces and not answering.settle() {
+            return
+        }
         if known == null or version < known.min or version > known.max {
             if api == API_API_VERSIONS {
                 // An ApiVersions the broker cannot read is answered in
@@ -742,6 +809,23 @@ internal fun serveRequests(b: Broker, conn: Conn, peer: String, session: SaslSes
         if b.options.sasl and not session.authenticated and api != API_API_VERSIONS {
             // Kafka closes a connection that skips authentication.
             return
+        }
+        // Over TLS one fiber both reads and writes, so a produce there is
+        // answered before the next request is read.
+        if produces {
+            if answering.gone() {
+                return
+            }
+            let p = startProduce(b, h, r)
+            if r.bad {
+                return
+            }
+            if answering.opened() {
+                let tcp = conn.tcp
+                scope.spawn { answerAll(b, tcp, answering) }
+            }
+            answering.queue.send(Unanswered(correlation, flexible, req.count, started, p))
+            continue
         }
         let answer = handle(b, h, r, peer)
         b.metrics.request(api, req.count, (answer?.count) ?? 0, __monotonicNanos() - started)
@@ -1039,14 +1123,26 @@ internal fun problemCode(p: BatchProblem): Int = match p {
 
 // Produce (0): store each partition's batches and answer with the offset
 // of the first.
-internal fun produce(b: Broker, h: Header, r: Reader): Bytes? {
+internal fun produce(b: Broker, h: Header, r: Reader): Bytes? = finishProduce(b, startProduce(b, h, r))
+
+// A produce whose appends are under way.
+internal value Producing(
+    internal version: Int,
+    internal acks: Int,
+    internal now: Int,
+    internal answers: List<(String, List<Produced>)>,
+    internal waiting: List<PendingAppend>,
+)
+
+// Checks a produce and hands its appends over, in the request's order: the
+// next request of the same client may be started before this one is done.
+internal fun startProduce(b: Broker, h: Header, r: Reader): Producing {
     let v = h.version
     let req = readProduceRequest(r, v)
     let transactionalId = req.transactionalId
     let acks = req.acks
     let now = __clockWallNanos() / 1000000
     var answers = List<(String, List<Produced>)>()
-    var proposals: List<Task<Result<Bytes, String>>> = []
     var waiting = List<PendingAppend>()
     // A transactional produce needs WRITE on its transactional id too.
     let txnAllowed = transactionalId == null or permits(b, h, RES_TRANSACTIONAL_ID, transactionalId, OP_WRITE)
@@ -1121,17 +1217,29 @@ internal fun produce(b: Broker, h: Header, r: Reader): Bytes? {
                 // and awaited below, so a request's partitions are
                 // replicated at once rather than one after another.
                 let data = binary.encode(PartCommand.Append(batches.map { it.1 }, now))
-                let group = part.group
-                proposals.add(async { link.proposeHere(group, data, 10s) })
-                waiting.add(PendingAppend(answers.count, parts.count, part, appendTime))
+                waiting.add(PendingAppend(answers.count, parts.count, part, appendTime, link.service.offer(part.group, data)))
                 parts.add(Produced(index, ERR_NONE, -1, -1))
             }
         }
         answers.add((name, parts))
     }
-    for k in 0..<proposals.count {
-        let w = waiting[k]
-        let done = match await proposals[k] {
+    return Producing(v, acks, now, answers, waiting)
+}
+
+// How long a produce waits for its records to be replicated.
+const PRODUCE_WAIT: Duration = 10s
+
+// The answer of a produce once its appends are done; null with `acks = 0`.
+internal fun finishProduce(b: Broker, p: Producing): Bytes? {
+    var answers = p.answers
+    let v = p.version
+    let now = p.now
+    let until = __monotonicNanos() + PRODUCE_WAIT.nanos
+    for w in p.waiting {
+        let link = b.link()
+        let left = Duration(max(until - __monotonicNanos(), 1))
+        let got: Result<Bytes, String> = if link == null { Err("the node left its cluster") } else { link.outcomeOf(w.part.group, w.offered, left) }
+        let done = match got {
             Ok(answer) -> decodeAppended(answer) ?? [Appended(ERR_UNKNOWN_SERVER_ERROR)]
             Err(_) -> [Appended(ERR_NOT_LEADER_OR_FOLLOWER)]
         }
@@ -1139,7 +1247,7 @@ internal fun produce(b: Broker, h: Header, r: Reader): Bytes? {
         parts[w.slot] = produced(parts[w.slot].index, done, w.part, w.appendTime, now)
         answers[w.topic] = (name, parts)
     }
-    if acks == 0 {
+    if p.acks == 0 {
         return null
     }
     let w = Writer()
@@ -1161,7 +1269,7 @@ internal fun produce(b: Broker, h: Header, r: Reader): Bytes? {
 
 // A partition's append proposed to its Raft group, awaited before the
 // produce answers: where its answer goes.
-internal value PendingAppend(internal topic: Int, internal slot: Int, internal part: Partition, internal appendTime: Bool)
+internal value PendingAppend(internal topic: Int, internal slot: Int, internal part: Partition, internal appendTime: Bool, internal offered: Channel<Proposed>?)
 
 // A partition's answer to a produce, from what its appends gave.
 internal fun produced(index: Int, done: List<Appended>, part: Partition, appendTime: Bool, now: Int): Produced {

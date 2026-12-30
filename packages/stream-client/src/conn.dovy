@@ -79,17 +79,23 @@ pub class Conn(pub tcp: TcpStream, pub tls: TlsStream? = null) {
     }
 
     pub fun send(correlation: Int, flexibleHeader: Bool, body: Bytes): Bool {
-        let w = Writer()
-        w.int32(body.count + 4 + (if flexibleHeader { 1 } else { 0 }))
-        w.int32(correlation)
-        if flexibleHeader {
-            w.noTags()
-        }
-        w.raw(body)
+        let frame = responseFrame(correlation, flexibleHeader, body)
         let t = tls
         if t != null {
-            return t.write(w.toBytes()).ok() != null
+            return t.write(frame).ok() != null
         }
-        return tcp.write(w.toBytes()).ok() != null
+        return tcp.write(frame).ok() != null
     }
+}
+
+// An answer as it goes on the connection: its size, its header, its body.
+pub fun responseFrame(correlation: Int, flexibleHeader: Bool, body: Bytes): Bytes {
+    let w = Writer()
+    w.int32(body.count + 4 + (if flexibleHeader { 1 } else { 0 }))
+    w.int32(correlation)
+    if flexibleHeader {
+        w.noTags()
+    }
+    w.raw(body)
+    return w.toBytes()
 }
