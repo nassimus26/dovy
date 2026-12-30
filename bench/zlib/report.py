@@ -5,7 +5,8 @@
 
 A file's time is the shortest of its repeats. A speed is all the bytes of the
 files that are not compressed, by the sum of their times. A library with
-several builds is given by the faster one, for each level.
+several builds is given by the faster one, for each level. A second table says
+for each level of Dovy which other library makes output as small in the least time.
 """
 import collections, csv, sys
 
@@ -14,6 +15,22 @@ NAMES = ["dovy", "libdeflate", "isa-l", "zlib-ng", "zlib-rs", "miniz_oxide", "zl
 
 def library(program):
     return max((n for n in NAMES if program.startswith(n)), key=len)
+
+
+def same_size(chosen):
+    """For each level of Dovy, the fastest other whose output is as small."""
+    print("\n| Dovy's level | Size | MB/s | Fastest other, as small or smaller | Size | MB/s | Dovy against it |")
+    print("|---:|---:|---:|---|---:|---:|---:|")
+    for (name, setting), (time, size, coded, _) in sorted(chosen.items()):
+        if name != "dovy" or setting == "0":
+            continue
+        rest = [(o[0], n, s, o[2]) for (n, s), o in chosen.items() if n != "dovy" and s != "0" and o[2] <= coded]
+        line = f"| {setting} | {coded / size * 100:.2f}% | {size / time * 1000:.0f} | "
+        if not rest:
+            print(line + "none | | | |")
+            continue
+        other, n, s, small = min(rest)
+        print(line + f"{n} {s} | {small / size * 100:.2f}% | {size / other * 1000:.0f} | {other / time:.2f}x |")
 
 
 def main():
@@ -56,6 +73,7 @@ def main():
                 (x for x in chosen.items() if x[0][0] == name), key=lambda x: int(x[0][1])
             ):
                 print(f"| {name} | {setting} | {coded / size * 100:.2f}% | {size / time * 1000:.0f} |")
+        same_size(chosen)
 
 
 main()

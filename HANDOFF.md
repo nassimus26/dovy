@@ -5536,8 +5536,10 @@ review, and two of its findings were withdrawn). State:
     array before. Proved: the accesses of the
     hot loops are in range. Tested only: that the format is right, by
     exchange with zlib in both directions and by broken streams. The
-    comparison and its figures: `bench/zlib/README.md`. Left: the decoder on
-    data with few repeats, levels 1 to 6 against libdeflate's.
+    comparison and its figures: `bench/zlib/README.md`. Results:
+    `bench/results/2026-12-30-zlib-linux-x64.md`. Left: levels 1 to 4 and
+    files of 4 kB against libdeflate, and why a profile (`--pgo`) slows
+    levels 5 to 9 by a third.
 
 ## Deploying dovy.cc
 
