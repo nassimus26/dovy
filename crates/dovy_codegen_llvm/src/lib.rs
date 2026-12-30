@@ -968,24 +968,63 @@ impl<'p> Module<'p> {
     }
 
     /// `AppendText` with the list's block given and taken back: a list
-    /// variable whose own address goes nowhere stays in a register.
+    /// variable whose own address goes nowhere stays in a register. A text
+    /// held in its own word (2.3), which most of what a program puts
+    /// between two numbers is, is one store when the list has room for it:
+    /// the bytes after its last go where nothing is yet.
     fn appending(&mut self, rt: RuntimeFn) -> Option<&'static str> {
         if rt != RuntimeFn::AppendText || dovy_codegen::recorded_build() {
             return None;
         }
         self.runtime("dovy_rt_append_text_to", &["ptr", "ptr", "i64", "i64"], Some("ptr"), false);
         let name = "@\"dovy.list.append_text\"";
-        let slot = self.list_tags.slot;
+        let ListTags { slot, count, len, room, .. } = self.list_tags;
+        // STRONG | WEAK | IMMORTAL | BUFFERED of the runtime's count word.
+        let mask: i64 = -4035225266123964417;
         self.declare(
             name,
             format!(
                 "define internal void {name}(ptr %slot, ptr %s, i64 %from, i64 %until) #3 {{\n\
                  entry:\n\
                  \x20 %old = load ptr, ptr %slot, align 8, !tbaa !{slot}\n\
+                 \x20 %null = icmp eq ptr %old, null\n\
+                 \x20 br i1 %null, label %slow, label %short\n\
+                 short:\n\
+                 \x20 %word = load i64, ptr %s, align 8\n\
+                 \x20 %low = and i64 %word, 1\n\
+                 \x20 %inline = icmp ne i64 %low, 0\n\
+                 \x20 br i1 %inline, label %head, label %slow\n\
+                 head:\n\
+                 \x20 %c = load atomic i64, ptr %old monotonic, align 8, !tbaa !{count}\n\
+                 \x20 %m = and i64 %c, {mask}\n\
+                 \x20 %unique = icmp eq i64 %m, 1\n\
+                 \x20 %lp = getelementptr i8, ptr %old, i64 16\n\
+                 \x20 %len = load i64, ptr %lp, align 8, !tbaa !{len}\n\
+                 \x20 %cp = getelementptr i8, ptr %old, i64 24\n\
+                 \x20 %cap = load i64, ptr %cp, align 8, !tbaa !{room}\n\
+                 \x20 %free = sub i64 %cap, %len\n\
+                 \x20 %room = icmp uge i64 %free, 8\n\
+                 \x20 %n = sub i64 %until, %from\n\
+                 \x20 %part = icmp ult i64 %n, 8\n\
+                 \x20 %fits = and i1 %room, %part\n\
+                 \x20 %ok = and i1 %unique, %fits\n\
+                 \x20 br i1 %ok, label %fast, label %slow, !prof !{}\n\
+                 fast:\n\
+                 \x20 %bytes = lshr i64 %word, 8\n\
+                 \x20 %bits = shl i64 %from, 3\n\
+                 \x20 %text = lshr i64 %bytes, %bits\n\
+                 \x20 %start = getelementptr i8, ptr %old, i64 32\n\
+                 \x20 %to = getelementptr i8, ptr %start, i64 %len\n\
+                 \x20 store i64 %text, ptr %to, align 1\n\
+                 \x20 %now = add i64 %len, %n\n\
+                 \x20 store i64 %now, ptr %lp, align 8, !tbaa !{len}\n\
+                 \x20 ret void\n\
+                 slow:\n\
                  \x20 %new = call ptr @\"dovy_rt_append_text_to\"(ptr %old, ptr %s, i64 %from, i64 %until)\n\
                  \x20 store ptr %new, ptr %slot, align 8, !tbaa !{slot}\n\
                  \x20 ret void\n\
-                 }}"
+                 }}",
+                self.likely
             ),
         );
         Some(name)

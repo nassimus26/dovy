@@ -16,6 +16,7 @@ use crate::effects::What;
 mod affine;
 mod array;
 mod borrow;
+mod called;
 mod close;
 mod closure;
 mod counter;
@@ -119,6 +120,8 @@ pub fn lower_for(
         pending_classes: Vec::new(),
         bits_layout: None,
         digits_layout: None,
+        frame_layouts: HashMap::new(),
+        only_called: HashMap::new(),
         vtables: HashMap::new(),
         type_ids: HashMap::new(),
         next_func: 0,
@@ -514,6 +517,11 @@ struct Lower<'a> {
     /// The layout of `bits_intrinsic`, once made.
     bits_layout: Option<LayoutId>,
     digits_layout: Option<LayoutId>,
+    /// The layouts of environments in a caller's frame, by their size.
+    frame_layouts: HashMap<u32, LayoutId>,
+    /// Whether a function only calls what it is given as a parameter, once
+    /// asked (`called.rs`).
+    only_called: HashMap<(hir::FuncId, usize), bool>,
     /// The method table of each type for each trait type.
     vtables: HashMap<(Ty, Ty), VTableId>,
     /// A number for each type stored in a trait type.
@@ -1862,6 +1870,9 @@ struct FnLower<'l, 'a> {
     /// The text of an integer that the call being lowered only copies, so
     /// that it may stay in this function\'s memory.
     framed: Option<ExprId>,
+    /// The lambdas given to a call that only calls them: what they capture
+    /// lies in this function's frame (`called.rs`).
+    called: HashSet<ExprId>,
 }
 
 impl<'a> Lower<'a> {
@@ -2040,6 +2051,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             read_only: None,
             grow: false,
             framed: None,
+            called: HashSet::new(),
         };
         f.loc = f.func.loc;
         if def.span.file == f.l.hir.prelude_file && def.name.rsplit('.').next() == Some("dotAccumulate") {
@@ -2654,6 +2666,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
                         && matches!(self.body.expr(e).kind, ExprKind::Local(root)
                         if self.params.contains(&root) || self.lent.contains(&root)))
                     || self.fixed_element(e).is_some()
+                    || self.called.contains(&e)
                     || kept.is_some()
                     || peeked;
                 let pin = match call {
@@ -3149,6 +3162,13 @@ impl<'l, 'a> FnLower<'l, 'a> {
         let pb = self.l.program.ptr_bytes;
         let ptr = if s.is_empty() {
             self.int(0, MTy::Ptr)
+        } else if s.len() < pb as usize {
+            // In the string's own word, as the runtime makes a short text
+            // (2.3): what reads it needs no memory.
+            let mut word = [0; 8];
+            word[0] = 1;
+            word[1..=s.len()].copy_from_slice(s.as_bytes());
+            self.int(i64::from_le_bytes(word), MTy::Ptr)
         } else {
             // A block header that is never counted, then the bytes.
             let mut data = crate::IMMORTAL.to_le_bytes().to_vec();
@@ -3575,6 +3595,9 @@ impl<'l, 'a> FnLower<'l, 'a> {
         // A constructor keeps what it is given: its arguments are pinned as
         // before, which is what the verifier follows into the new fields.
         let closed = !matches!(def.kind, FuncKind::Ctor { .. }) && self.l.closed(func, &targs);
+        if dyn_slot.is_none() && class_slot.is_none() && !has_inout {
+            self.keep_in_frame(func, &targs, args);
+        }
         // Such a callee changes nothing but the receiver: when that is a
         // variable of this function alone, what the arguments read stays.
         let apart = closed && !has_inout && by_ref && receiver.is_some_and(|r| self.apart(r, &exprs));

@@ -1,0 +1,165 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A lambda given to a function that only calls it (spec chapter 7.6), as
+// crates/dovy_mir/src/lower/called.rs.
+//
+// `totals.update(key) { n -> (n ?? 0) + item.price }` makes a new function
+// value at each turn of a loop. `Map.update` calls it and forgets it, so
+// what it captures can lie in the frame of the function that wrote it: no
+// block is allocated, and what the frame's own variables hold needs no
+// further count.
+
+import check.{E_CALL, E_CALL_VALUE, E_LAMBDA, E_LOCAL, Expr}
+import hir.{FuncKind}
+import mir.{Layout, MTy, Operand, Place, Rvalue, hexOf}
+import types.{Type}
+
+// The largest environment kept in a frame.
+const MOST_FRAMED: Int = 256
+
+// The word of a block's header that says no count is kept.
+const UNCOUNTED: Int = -9223372036854775807 - 1
+
+extend Lower {
+    // Whether the function `f` only calls the function value it is given
+    // as parameter `i`, and so does every function it gives it to: when it
+    // returns, nothing refers to that value.
+    internal fun onlyCalls(f: Int, i: Int): Bool {
+        let known = onlyCalled[(f, i)]
+        if known != null {
+            return known
+        }
+        var met: Set<(Int, Int)> = Set()
+        met.add((f, i))
+        var queue = [(f, i)]
+        while not queue.isEmpty {
+            let place = queue.removeLast() ?? (f, i)
+            let answer = onlyCalled[place]
+            if answer == true {
+                continue
+            }
+            let next = if answer == null then self.givenOn(place.0, place.1) else null
+            if next == null {
+                onlyCalled[(f, i)] = false
+                return false
+            }
+            for to in next {
+                if met.add(to) {
+                    queue.add(to)
+                }
+            }
+        }
+        for place in met {
+            onlyCalled[place] = true
+        }
+        return true
+    }
+
+    // The parameters that `f` gives its parameter `i` to, when it does
+    // nothing else with it than call it; null when it may keep it, or when
+    // a call of `f` may run something else. A lambda that captures it
+    // counts as the value itself.
+    fun givenOn(f: Int, i: Int): List<(Int, Int)>? {
+        let def = hir.funcs[f]
+        if def.kind == FuncKind.Member or self.isDispatched(f) or ck.late[f] != null {
+            return null
+        }
+        let body = self.bodyOf(f) ?? return null
+        // Self is no parameter of the definition, but is one of the body.
+        let first = body.params.count - def.params.count
+        if body.root < 0 or isIntrinsic(body, body.root) or first < 0 or first + i >= body.params.count {
+            return null
+        }
+        let p = body.params[first + i]
+        let local = body.locals[p]
+        if local.mutable or local.boxed or local.isInout {
+            return null
+        }
+        var fine: Set<Int> = Set()
+        var out: List<(Int, Int)> = []
+        for x in body.exprs {
+            if x.kind == E_CALL_VALUE and isIt(body.exprs[x.a], p) {
+                fine.add(x.a)
+            } else if x.kind == E_CALL {
+                for (k, a) in x.items.indexed() {
+                    if isIt(body.exprs[a], p) {
+                        fine.add(a)
+                        out.add((x.a, x.places[k]))
+                    }
+                }
+            }
+        }
+        for (e, x) in body.exprs.indexed() {
+            if isIt(x, p) and not fine.contains(e) {
+                return null
+            }
+        }
+        return out
+    }
+
+    // The layout of an environment of `size` bytes in a frame.
+    internal fun frameLayout(size: Int): Int {
+        let known = frameLayouts[size]
+        if known != null {
+            return known
+        }
+        let id = program.layouts.count
+        program.layouts.add(Layout(hexOf("captures"), size, 8, false))
+        frameLayouts[size] = id
+        return id
+    }
+}
+
+// Whether `x` reads the variable `p`, or is a lambda that captures it.
+fun isIt(x: Expr, p: Int): Bool = match {
+    x.kind == E_LOCAL -> x.a == p
+    x.kind == E_LAMBDA -> x.places.contains(p)
+    else -> false
+}
+
+extend FnLower {
+    // Before the arguments `args` of a call of `f` are evaluated: which of
+    // its last ones are lambdas that it only calls. Nothing runs between
+    // their making and the call, so what they capture stays.
+    internal fun keepInFrame(f: Int, targs: List<Type>, args: List<Int>, params: List<Int>) {
+        var i = args.count - 1
+        if i < 0 or body.exprs[args[i]].kind != E_LAMBDA or not l.givenTo(f, targs).isEmpty {
+            return
+        }
+        while i >= 0 and body.exprs[args[i]].kind == E_LAMBDA {
+            if l.onlyCalls(f, params[i]) {
+                called.add(args[i])
+            }
+            i -= 1
+        }
+    }
+
+    // Room for these slots in this function's frame, as `allocEnv` makes it
+    // on the heap, whose header says that no count is kept; null when they
+    // take too much.
+    internal fun frameEnv(slots: List<Slot>): EnvBlock? {
+        let layout = l.envLayout(slots)
+        if layout.size > MOST_FRAMED or layout.align > 8 {
+            return null
+        }
+        let room = temp(MTy.Agg(l.frameLayout(layout.size)))
+        let ptr = temp(MTy.Ptr)
+        assign(ptr, Rvalue.Use(Operand.Addr(room)))
+        let obj = Place(true, ptr.local, 0, MTy.I64)
+        assign(obj, Rvalue.Use(intOp(UNCOUNTED, MTy.I64)))
+        assign(obj.field(8, MTy.Ptr), Rvalue.Use(intOp(0, MTy.Ptr)))
+        return EnvBlock(ptr, layout)
+    }
+
+    // Whether this function's own variable `local` holds its value until
+    // the function or its block ends: nothing assigns it, and its count is
+    // its own, its caller's or that of the list a loop goes over.
+    internal fun keeps(local: Int): Bool {
+        let d = body.locals[local]
+        if d.mutable or d.boxed or d.isInout {
+            return false
+        }
+        return isParam(local) or lent.contains(local) or (locals[local] >= 0 and vars.any { it.local == locals[local] })
+    }
+}

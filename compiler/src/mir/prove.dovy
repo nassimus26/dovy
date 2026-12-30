@@ -1448,6 +1448,15 @@ class Prover(program: Program, func: Function, pass: String) {
         if b == Av.Int(0) {
             return
         }
+        // The word of a literal short enough to lie in it (27.4): odd, as no
+        // block's address is.
+        let odd = match b {
+            Av.Int(n) -> n & 1 == 1
+            else -> false
+        }
+        if odd {
+            return
+        }
         let found = symOf(b)
         if found == null {
             refuse(pos, "releases something that is not a reference")

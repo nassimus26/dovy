@@ -186,6 +186,7 @@ impl<'a> Lower<'a> {
             read_only: None,
             grow: false,
             framed: None,
+            called: HashSet::new(),
         };
         let r = f.new_local(ret);
         f.func.ret_local = Some(r);

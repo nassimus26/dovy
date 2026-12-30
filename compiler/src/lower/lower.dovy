@@ -259,6 +259,11 @@ pub class Lower(pub cx: Collected, pub ck: Checker, pub package: List<String>) {
     internal var task: Int = -1
     internal var indirect: Int = -1
     internal var digitsLayout: Int = -1
+    // The layouts of environments in a caller's frame, by their size, and
+    // whether a function only calls what it is given as a parameter, once
+    // asked (called.dovy).
+    internal var frameLayouts: Map<Int, Int> = [:]
+    internal var onlyCalled: Map<(Int, Int), Bool> = [:]
     // The functions made for lambdas, and what is known of environments.
     internal var lambdas: Map<String, Int> = [:]
     internal var envs: Map<String, Int> = [:]

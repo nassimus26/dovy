@@ -1325,6 +1325,9 @@ impl<'a> Prover<'a> {
     fn release(&self, st: &mut State, v: Av, weak: bool, pos: &Pos) -> Res<()> {
         let s = match Self::block_of(v) {
             Av::Int(0) => return Ok(()),
+            // The word of a literal short enough to lie in it (27.4): odd,
+            // as no block's address is.
+            Av::Int(n) if n & 1 == 1 => return Ok(()),
             Av::Sym(s) => s,
             Av::Int(_) | Av::Cmp { .. } | Av::Ptr(..) => {
                 return self.fail(pos, "releases something that is not a reference".into());
