@@ -957,7 +957,8 @@ const RUNS: Int = 1
 const DICTIONARY: Int = 2
 const PACKED: Int = 3
 
-internal fun bitsFor(range: Int): Int {
+// How many bits hold every number from 0 to `range`.
+internal fun bitsFor(range: Int): Int ensures 0 <= result and result <= 62 {
     var bits = 0
     while bits < 62 and (1 << bits) <= range {
         bits += 1
@@ -965,59 +966,35 @@ internal fun bitsFor(range: Int): Int {
     return bits
 }
 
-// The smallest encoding of `values`, tagged with its kind.
+// How many bytes `putVarint` writes for `v`, which is not negative.
+fun varintSize(v: Int): Int {
+    var size = 1
+    var rest = v >> 7
+    while rest > 0 {
+        size += 1
+        rest = rest >> 7
+    }
+    return size
+}
+
+// The smallest encoding of `values`, tagged with its kind. The size of each
+// is known from one pass over the values, so that one alone is written.
 internal fun encodeInts(values: List<Int>): Bytes {
-    var candidates = List<Bytes>()
-    // Plain.
-    let plain = ByteBuffer()
-    plain.add(u8(PLAIN))
+    let out = ByteBuffer()
+    if values.isEmpty {
+        out.add(u8(PLAIN))
+        return out.toBytes()
+    }
+    var low = values[0]
+    var high = low
+    var runSize = 1
+    var before = low
+    var length = 0
     for v in values {
-        plain.addI64(v)
-    }
-    candidates.add(plain.toBytes())
-    // Runs of equal values.
-    let runs = ByteBuffer()
-    runs.add(u8(RUNS))
-    var i = 0
-    while i < values.count {
-        var j = i + 1
-        while j < values.count and values[j] == values[i] {
-            j += 1
-        }
-        putVarint(runs, j - i)
-        runs.addI64(values[i])
-        i = j
-    }
-    candidates.add(runs.toBytes())
-    // A dictionary of up to 256 values, one byte per row.
-    var dict = List<Int>()
-    var small = true
-    for v in values {
-        if not dict.contains(v) {
-            dict.add(v)
-            if dict.count > 256 {
-                small = false
-                break
-            }
-        }
-    }
-    if small and values.count > 0 {
-        let d = ByteBuffer()
-        d.add(u8(DICTIONARY))
-        putVarint(d, dict.count)
-        for v in dict {
-            d.addI64(v)
-        }
-        for v in values {
-            d.add(u8(dict.indexOf(v) ?? 0))
-        }
-        candidates.add(d.toBytes())
-    }
-    // Bit packing from the minimum, when the range is small enough.
-    if values.count > 0 {
-        var low = values[0]
-        var high = values[0]
-        for v in values {
+        if v != before {
+            runSize += varintSize(length) + 8
+            before = v
+            length = 0
             if v < low {
                 low = v
             }
@@ -1025,54 +1002,145 @@ internal fun encodeInts(values: List<Int>): Bytes {
                 high = v
             }
         }
-        let limit = 1 << 61
-        if low > -limit and high < limit {
-            let width = bitsFor(high - low)
-            let p = ByteBuffer()
-            p.add(u8(PACKED))
-            p.addI64(low)
-            p.add(u8(width))
-            var acc = 0
-            var have = 0
-            for v in values {
-                var x = v - low
-                var left = width
-                while left > 0 {
-                    let take = if 8 - have < left { 8 - have } else { left }
-                    acc = acc | ((x & ((1 << take) - 1)) << have)
-                    x = x >> take
-                    have += take
-                    left -= take
-                    if have == 8 {
-                        p.add(u8(acc))
-                        acc = 0
-                        have = 0
-                    }
-                }
-            }
-            if have > 0 {
-                p.add(u8(acc))
-            }
-            candidates.add(p.toBytes())
+        length += 1
+    }
+    runSize += varintSize(length) + 8
+    var kind = PLAIN
+    var best = 1 + values.count * 8
+    if runSize < best {
+        kind = RUNS
+        best = runSize
+    }
+    // Bit packing from the minimum, when the range is small enough.
+    let limit = 1 << 61
+    let packs = low > -limit and high < limit
+    let width = if packs { bitsFor(high - low) } else { 62 }
+    let packedSize = 10 + (width * values.count + 7) / 8
+    // A dictionary of up to 256 values takes a byte for each row: more than
+    // values packed in 8 bits or fewer.
+    if not packs or width > 8 {
+        let most = if packs then min(best - 1, packedSize) else best - 1
+        let codes = codesOf(values, most)
+        if codes != null {
+            return codes
         }
     }
-    var best = candidates[0]
-    for c in candidates {
-        if c.count < best.count {
-            best = c
+    if packs and packedSize < best {
+        packInts(out, values, low, width)
+    } else if kind == RUNS {
+        writeRuns(out, values)
+    } else {
+        out.reserve(best)
+        out.add(u8(PLAIN))
+        for v in values {
+            out.addI64(v)
         }
     }
-    return best
+    return out.toBytes()
+}
+
+// `values` as a dictionary and a byte for each row, null when they have more
+// than 256 values, or it takes more than `most` bytes.
+fun codesOf(values: List<Int>, most: Int): Bytes? {
+    var codeOf = Map<Int, Int>()
+    var dict = List<Int>()
+    let rows = ByteBuffer()
+    for v in values {
+        let had = codeOf[v]
+        if had != null {
+            rows.add(u8(had))
+            continue
+        }
+        if dict.count == 256 or 1 + varintSize(dict.count + 1) + (dict.count + 1) * 8 + values.count > most {
+            return null
+        }
+        rows.add(u8(dict.count))
+        codeOf[v] = dict.count
+        dict.add(v)
+    }
+    let out = ByteBuffer()
+    out.add(u8(DICTIONARY))
+    putVarint(out, dict.count)
+    for v in dict {
+        out.addI64(v)
+    }
+    out.addBytes(rows.toBytes())
+    return out.toBytes()
+}
+
+// Runs of equal values.
+fun writeRuns(out: ByteBuffer, values: List<Int>) {
+    out.add(u8(RUNS))
+    var i = 0
+    while i < values.count {
+        var j = i + 1
+        while j < values.count and values[j] == values[i] {
+            j += 1
+        }
+        putVarint(out, j - i)
+        out.addI64(values[i])
+        i = j
+    }
+}
+
+// Each value's distance from `low`, in `width` bits, the lowest first.
+fun packInts(out: ByteBuffer, values: List<Int>, low: Int, width: Int) requires 0 <= width and width <= 62 {
+    out.add(u8(PACKED))
+    out.addI64(low)
+    out.add(u8(width))
+    var acc = 0
+    var have = 0
+    if width <= 31 {
+        // Fewer than 32 bits wait, so there is always room for a value.
+        for v in values {
+            acc = acc | ((v - low) << have)
+            have += width
+            if have >= 32 {
+                out.addU32(acc & 0xffffffff)
+                acc = acc >> 32
+                have -= 32
+            }
+        }
+        while have > 0 {
+            out.add(u8(acc & 255))
+            acc = acc >> 8
+            have -= 8
+        }
+        return
+    }
+    for v in values {
+        var x = v - low
+        var left = width
+        while left > 0 {
+            let take = min(8 - have, left)
+            acc = acc | ((x & ((1 << take) - 1)) << have)
+            x = x >> take
+            have += take
+            left -= take
+            if have == 8 {
+                out.add(u8(acc))
+                acc = 0
+                have = 0
+            }
+        }
+    }
+    if have > 0 {
+        out.add(u8(acc))
+    }
 }
 
 internal fun decodeInts(b: Bytes, count: Int): List<Int> {
-    var out = List<Int>()
-    out.reserve(count)
     let kind = Int(b[0])
     if kind == PLAIN {
         return b.readI64s(1, count)
-    } else if kind == RUNS {
-        let r = Reader(b, 1)
+    }
+    if kind == PACKED {
+        return unpackInts(b, count)
+    }
+    var out = List<Int>()
+    out.reserve(count)
+    let r = Reader(b, 1)
+    if kind == RUNS {
         while out.count < count and not r.bad {
             let n = r.varint()
             let v = r.take(8).readI64(0)
@@ -1080,89 +1148,97 @@ internal fun decodeInts(b: Bytes, count: Int): List<Int> {
                 out.add(v)
             }
         }
-    } else if kind == DICTIONARY {
-        let r = Reader(b, 1)
-        let n = r.varint()
-        var dict = List<Int>()
-        for _ in 0..<n {
-            dict.add(r.take(8).readI64(0))
-        }
-        for i in 0..<count {
-            out.add(dict[r.byte()])
-        }
-    } else {
-        let low = b.readI64(1)
-        let width = Int(b[9])
-        // Up to 48 bits a value: a bit buffer filled a byte at a time,
-        // from the lowest bits of each byte, never reaching the sign bit.
-        var i = 0
-        var at = 10
-        var acc = 0
-        var have = 0
-        if width <= 48 {
-            let mask = (1 << width) - 1
-            while i < count {
-                while have < width {
-                    acc = acc | (Int(b[at]) << have)
-                    at += 1
-                    have += 8
-                }
-                out.add(low + (acc & mask))
-                acc = acc >> width
-                have -= width
-                i += 1
+        return out
+    }
+    let n = r.varint()
+    var dict = List<Int>()
+    for _ in 0..<n {
+        dict.add(r.take(8).readI64(0))
+    }
+    // A row with no byte left fails in `b[at]`.
+    let from = r.at
+    return List.generate(count) { i -> dict[Int(b[from + i])] }
+}
+
+// What `packInts` wrote.
+fun unpackInts(b: Bytes, count: Int): List<Int> {
+    let low = b.readI64(1)
+    let width = Int(b[9])
+    if width == 0 {
+        return List.generate(count) { _ -> low }
+    }
+    var out = List<Int>()
+    if width <= 48 and b.count >= 18 {
+        // The eight bytes from a value's first bit on hold it, and those
+        // after it, up to 57 bits: one read gives them all.
+        let mask = (1 << width) - 1
+        let each = 57 / width
+        let whole = min(count, ((b.count - 18) * 8 / width + 1) / each * each)
+        out.reserve(count)
+        var bit = 80
+        while out.count + each <= whole {
+            var word = b.readI64(bit >> 3) >> (bit & 7)
+            for _ in 0..<each {
+                out.add(low + (word & mask))
+                word = word >> width
             }
+            bit += each * width
         }
-        for _ in i..<count {
-            var x = 0
-            var got = 0
-            while got < width {
-                if have == 0 {
-                    acc = Int(b[at])
-                    at += 1
-                    have = 8
-                }
-                let take = if have < width - got { have } else { width - got }
-                x = x | ((acc & ((1 << take) - 1)) << got)
-                acc = acc >> take
-                have -= take
-                got += take
-            }
-            out.add(low + x)
+    }
+    // The last ones, and wide ones, a byte at a time.
+    var bit = 80 + out.count * width
+    for _ in out.count..<count {
+        var x = 0
+        var got = 0
+        while got < width {
+            let skip = bit % 8
+            let take = min(8 - skip, width - got)
+            x = x | (((Int(b[bit / 8]) >> skip) & ((1 << take) - 1)) << got)
+            got += take
+            bit += take
         }
+        out.add(low + x)
     }
     return out
 }
 
-// Text: a dictionary when values repeat, otherwise plain.
+// Text: a dictionary when at most half the values are different, otherwise
+// plain.
 internal fun encodeTexts(values: List<String>): Bytes {
+    var codeOf = Map<String, Int>()
     var dict = List<String>()
     var codes = List<Int>()
+    let most = values.count / 2
     for v in values {
-        var at = dict.indexOf(v)
-        if at == null {
-            dict.add(v)
-            at = dict.count - 1
+        let had = codeOf[v]
+        if had != null {
+            codes.add(had)
+            continue
         }
-        codes.add(at ?? 0)
+        if dict.count == most {
+            return plainTexts(values)
+        }
+        codes.add(dict.count)
+        codeOf[v] = dict.count
+        dict.add(v)
     }
     let out = ByteBuffer()
-    if dict.count * 2 <= values.count {
-        out.add(u8(DICTIONARY))
-        putVarint(out, dict.count)
-        for v in dict {
-            let b = v.bytes()
-            putVarint(out, b.count)
-            out.addBytes(b)
-        }
-        out.addBytes(encodeInts(codes))
-    } else {
-        out.add(u8(PLAIN))
-        for v in values {
-            let b = v.bytes()
-            putVarint(out, b.count)
-            out.addBytes(b)
-        }
+    out.add(u8(DICTIONARY))
+    putVarint(out, dict.count)
+    for v in dict {
+        putVarint(out, v.byteCount)
+        out.addText(v)
+    }
+    out.addBytes(encodeInts(codes))
+    return out.toBytes()
+}
+
+fun plainTexts(values: List<String>): Bytes {
+    let out = ByteBuffer()
+    out.add(u8(PLAIN))
+    for v in values {
+        putVarint(out, v.byteCount)
+        out.addText(v)
     }
     return out.toBytes()
 }

@@ -1,0 +1,59 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What a column of 4096 rows takes to write and to read, and 20000 keys in
+// memory: `dovy bench`.
+
+import perf.{measure, consume}
+
+bench "columns" {
+    let small = List.generate(4096) { i -> 1000000 + (i * 7919) % 5000 }
+    let codes = List.generate(4096) { i -> 1000000 * ((i * 7919) % 40) }
+    let packed = encodeInts(small)
+    let dict = encodeInts(codes)
+    let names = List.generate(4096) { i -> "customer number $i" }
+    let cities = List.generate(4096) { i -> "city ${i % 50}" }
+    let namesIn = encodeTexts(names)
+    let citiesIn = encodeTexts(cities)
+    measure("encode ints, packed", runs = 1000) { consume(encodeInts(small)) }
+    measure("decode ints, packed", runs = 1000) { consume(decodeInts(packed, 4096)) }
+    measure("decode ints, dictionary", runs = 1000) { consume(decodeInts(dict, 4096)) }
+    measure("encode texts, all different", runs = 1000) { consume(encodeTexts(names)) }
+    measure("encode texts, 50 values", runs = 1000) { consume(encodeTexts(cities)) }
+    measure("decode texts, all different", runs = 1000) { consume(decodeTexts(namesIn, 4096)) }
+    measure("decode texts, 50 values", runs = 1000) { consume(decodeTexts(citiesIn, 4096)) }
+}
+
+bench "memtable" {
+    let keys = List.generate(20000) { i -> "row/${(i * 7919) % 20000 + 100000}".bytes() }
+    let v = "value".bytes()
+    let m = MemTable()
+    for (i, k) in keys.indexed() {
+        m.set(k, 10 + i, v)
+    }
+    measure("fill 20000", runs = 1000) {
+        let t = MemTable()
+        for (i, k) in keys.indexed() {
+            t.set(k, 10 + i, v)
+        }
+        t.settle()
+        consume(t.settled)
+    }
+    measure("find 20000", runs = 1000) {
+        var n = 0
+        for k in keys {
+            if m.find(k, 100000) != null {
+                n += 1
+            }
+        }
+        consume(n)
+    }
+    measure("scan 20000", runs = 1000) {
+        var n = 0
+        m.each("row/".bytes(), null, 100000, -1) { a, b ->
+            n += b.count
+            true
+        }
+        consume(n)
+    }
+}
