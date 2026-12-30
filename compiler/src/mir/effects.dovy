@@ -1967,7 +1967,7 @@ fun runtimeEffect(symbol: String, effect: Effect): String {
     }
     return match rt {
         RuntimeFn.Alloc                               -> "a new block"
-        RuntimeFn.ListReserve | RuntimeFn.AppendBytes -> "a list's room growing"
+        RuntimeFn.ListReserve | RuntimeFn.AppendBytes | RuntimeFn.AppendText -> "a list's room growing"
         RuntimeFn.FiberStart                          -> "a new task"
         else                                          -> "a runtime function that allocates"
     }

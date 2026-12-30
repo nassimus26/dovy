@@ -1101,6 +1101,10 @@ pub enum RuntimeFn {
     SortStrs,
     CompareBytes,
     AppendBytes,
+    /// `(list, text, from, until)`: the bytes `from..until` of a string
+    /// added to the `List<u8>` whose variable is at `list`, which is made
+    /// its block's only holder and grows for them as `ListReserve` does.
+    AppendText,
     /// `(out, src, at, count)`: `count` little-endian 8-byte integers of
     /// the bytes `src` from `at` added at the end of the list of `Int`
     /// `out`, which has room for them.
@@ -1477,6 +1481,7 @@ impl RuntimeFn {
             RuntimeFn::SortStrs => "dovy_rt_sort_strs",
             RuntimeFn::CompareBytes => "dovy_rt_compare_bytes",
             RuntimeFn::AppendBytes => "dovy_rt_append_bytes",
+            RuntimeFn::AppendText => "dovy_rt_append_text",
             RuntimeFn::AppendWords => "dovy_rt_append_words",
             RuntimeFn::ReadBytes => "dovy_rt_read_bytes",
             RuntimeFn::AddBytes => "dovy_rt_add_bytes",
@@ -1637,6 +1642,7 @@ impl RuntimeFn {
             RuntimeFn::SortStrs => (&[Ptr], None),
             RuntimeFn::CompareBytes => (&[Ptr, Ptr], Some(I64)),
             RuntimeFn::AppendBytes => (&[Ptr, Ptr, I64, I64], None),
+            RuntimeFn::AppendText => (&[Ptr, Ptr, I64, I64], None),
             RuntimeFn::AppendWords => (&[Ptr, Ptr, I64, I64], None),
             RuntimeFn::ReadBytes => (&[Ptr, I64, I64], Some(I64)),
             RuntimeFn::AddBytes => (&[Ptr, I64, I64], None),

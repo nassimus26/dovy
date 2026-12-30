@@ -349,6 +349,18 @@ internal class Module(pub program: Program, pub triple: String, pub dot: DotFeat
         return md("!{!$node, !$node, i64 0}")
     }
 
+    // `AppendText` with the list's block given and taken back: a list
+    // variable whose own address goes nowhere stays in a register.
+    pub fun appending(rt: String): String? {
+        if rt != "dovy_rt_append_text" or program.recorded {
+            return null
+        }
+        runtime("dovy_rt_append_text_to", ["ptr", "ptr", "i64", "i64"], "ptr", false)
+        let name = "@\"dovy.list.append_text\""
+        declare(name, "define internal void $name(ptr %slot, ptr %s, i64 %from, i64 %until) #3 {\nentry:\n  %old = load ptr, ptr %slot, align 8, !tbaa !$slotTag\n  %new = call ptr @\"dovy_rt_append_text_to\"(ptr %old, ptr %s, i64 %from, i64 %until)\n  store ptr %new, ptr %slot, align 8, !tbaa !$slotTag\n  ret void\n}")
+        return name
+    }
+
     // The inline fast path of `ListReserve`: a list held only by its
     // variable, with room for `extra` more elements, needs nothing. The
     // runtime gets the address of a copy of the variable: a list variable

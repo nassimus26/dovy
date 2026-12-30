@@ -58,6 +58,7 @@ pub enum RuntimeFn {
     SortStrs
     CompareBytes
     AppendBytes
+    AppendText
     AppendWords
     ReadBytes
     AddBytes
@@ -227,6 +228,7 @@ pub fun runtimeSymbol(rt: RuntimeFn): String = match rt {
     RuntimeFn.SortStrs -> "dovy_rt_sort_strs"
     RuntimeFn.CompareBytes -> "dovy_rt_compare_bytes"
     RuntimeFn.AppendBytes -> "dovy_rt_append_bytes"
+    RuntimeFn.AppendText -> "dovy_rt_append_text"
     RuntimeFn.AppendWords -> "dovy_rt_append_words"
     RuntimeFn.ReadBytes -> "dovy_rt_read_bytes"
     RuntimeFn.AddBytes -> "dovy_rt_add_bytes"
@@ -394,6 +396,7 @@ fun symbolTable(): Map<String, RuntimeFn> {
     out["dovy_rt_sort_strs"] = RuntimeFn.SortStrs
     out["dovy_rt_compare_bytes"] = RuntimeFn.CompareBytes
     out["dovy_rt_append_bytes"] = RuntimeFn.AppendBytes
+    out["dovy_rt_append_text"] = RuntimeFn.AppendText
     out["dovy_rt_append_words"] = RuntimeFn.AppendWords
     out["dovy_rt_read_bytes"] = RuntimeFn.ReadBytes
     out["dovy_rt_add_bytes"] = RuntimeFn.AddBytes
@@ -570,6 +573,7 @@ fun signatureTable(): Map<String, Signature> {
     out["dovy_rt_sort_strs"] = signature([MTy.Ptr], null)
     out["dovy_rt_compare_bytes"] = signature([MTy.Ptr, MTy.Ptr], MTy.I64)
     out["dovy_rt_append_bytes"] = signature([MTy.Ptr, MTy.Ptr, MTy.I64, MTy.I64], null)
+    out["dovy_rt_append_text"] = signature([MTy.Ptr, MTy.Ptr, MTy.I64, MTy.I64], null)
     out["dovy_rt_append_words"] = signature([MTy.Ptr, MTy.Ptr, MTy.I64, MTy.I64], null)
     out["dovy_rt_read_bytes"] = signature([MTy.Ptr, MTy.I64, MTy.I64], MTy.I64)
     out["dovy_rt_add_bytes"] = signature([MTy.Ptr, MTy.I64, MTy.I64], null)

@@ -1871,6 +1871,22 @@ impl<'p> Machine<'p> {
                 }
                 None
             }
+            R::AppendText => {
+                let (slot, from, until) = (arg(0)?, arg(2)?, arg(3)?);
+                let bytes = self.str_bytes(arg(1)?)?;
+                let part = bytes.get(from as usize..until as usize).map(<[u8]>::to_vec);
+                let Some(part) = part else { return fault("a part beyond its text".to_string()) };
+                self.list_reserve(slot, 1 << 63 | 1, part.len() as u64, 0, 0)?;
+                let out = self.load(slot, MTy::Ptr)?;
+                if out != 0 {
+                    let len = self.load(out + 16, MTy::I64)?;
+                    for (k, b) in part.iter().enumerate() {
+                        self.store(out + 32 + len + k as u64, MTy::I8, u64::from(*b))?;
+                    }
+                    self.store(out + 16, MTy::I64, len + part.len() as u64)?;
+                }
+                None
+            }
             R::CompareBytes => {
                 let mut sides = Vec::new();
                 for i in 0..2 {

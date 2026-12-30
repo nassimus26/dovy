@@ -908,6 +908,30 @@ impl<'p> Module<'p> {
         )
     }
 
+    /// `AppendText` with the list's block given and taken back: a list
+    /// variable whose own address goes nowhere stays in a register.
+    fn appending(&mut self, rt: RuntimeFn) -> Option<&'static str> {
+        if rt != RuntimeFn::AppendText || dovy_codegen::recorded_build() {
+            return None;
+        }
+        self.runtime("dovy_rt_append_text_to", &["ptr", "ptr", "i64", "i64"], Some("ptr"), false);
+        let name = "@\"dovy.list.append_text\"";
+        let slot = self.list_tags.slot;
+        self.declare(
+            name,
+            format!(
+                "define internal void {name}(ptr %slot, ptr %s, i64 %from, i64 %until) #3 {{\n\
+                 entry:\n\
+                 \x20 %old = load ptr, ptr %slot, align 8, !tbaa !{slot}\n\
+                 \x20 %new = call ptr @\"dovy_rt_append_text_to\"(ptr %old, ptr %s, i64 %from, i64 %until)\n\
+                 \x20 store ptr %new, ptr %slot, align 8, !tbaa !{slot}\n\
+                 \x20 ret void\n\
+                 }}"
+            ),
+        );
+        Some(name)
+    }
+
     /// The inline fast path of `ListReserve`, defined in the module on
     /// first use: a list held only by its variable, with room for `extra`
     /// more elements, needs nothing, which is what nearly every `add` in a
@@ -2548,7 +2572,7 @@ impl<'m, 'p> FnGen<'m, 'p> {
             }
             return;
         }
-        if let Some(helper) = self.m.counting(rt).or_else(|| self.m.reserving(rt)) {
+        if let Some(helper) = self.m.counting(rt).or_else(|| self.m.reserving(rt)).or_else(|| self.m.appending(rt)) {
             self.emit(format!("call void {helper}({})", text.join(", ")));
             return;
         }

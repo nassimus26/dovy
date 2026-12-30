@@ -1284,7 +1284,7 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
             }
             return
         }
-        let helper = m.counting(symbol) ?? m.reserving(symbol)
+        let helper = m.counting(symbol) ?? m.reserving(symbol) ?? m.appending(symbol)
         if helper != null {
             emit("call void $helper($text)")
             return

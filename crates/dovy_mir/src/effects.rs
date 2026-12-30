@@ -1718,7 +1718,7 @@ fn runtime(rt: RuntimeFn, effect: Effect) -> Option<&'static str> {
                 Some("a new string")
             }
             Alloc => Some("a new block"),
-            ListReserve | AppendBytes => Some("a list's room growing"),
+            ListReserve | AppendBytes | AppendText => Some("a list's room growing"),
             FiberStart => Some("a new task"),
             _ => Some("a runtime function that allocates"),
         },

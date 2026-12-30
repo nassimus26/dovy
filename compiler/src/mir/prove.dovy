@@ -2194,7 +2194,7 @@ class Prover(program: Program, func: Function, pass: String) {
                 else -> {}
             }
             return true
-        } else if rt == RuntimeFn.ListReserve {
+        } else if rt == RuntimeFn.ListReserve or rt == RuntimeFn.AppendText {
             match vals[0] {
                 Av.Sym(b) -> clobber(st, objRegion(b), 0, program.ptrBytes)
                 Av.Ptr(r, off) -> {

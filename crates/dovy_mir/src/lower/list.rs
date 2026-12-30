@@ -491,38 +491,16 @@ impl FnLower<'_, '_> {
             // (`StringBuilder.append(s.slice(...))`, 17.4).
             "__appendString" | "__appendStringPart" => {
                 let s = param(self, 0);
-                let (mut sptr, mut slen) = self.str_parts(s);
-                if name.ends_with("Part") {
-                    let from = Operand::Copy(param(self, 1));
-                    let until = Operand::Copy(param(self, 2));
-                    sptr = self.compute(MTy::Ptr, Rvalue::Offset(sptr, from, 1));
-                    let site = self.l.program.add_data(Vec::new());
-                    slen = self.compute(
-                        MTy::I64,
-                        Rvalue::Bin(BinOp::Sub, Num::Int { bits: 64, signed: false }, until, from, site),
-                    );
-                }
-                // One more than needed, so that an empty list gets storage
-                // even for an empty string, which it then dereferences.
-                let one = self.int(1, MTy::I64);
-                let site = self.l.program.add_data(Vec::new());
-                let room = self
-                    .compute(MTy::I64, Rvalue::Bin(BinOp::Add, Num::Int { bits: 64, signed: false }, slen, one, site));
-                self.reserve_op(slot, lt, room);
-                let p = current(self);
-                let block = self.ptr_local(p);
-                let len = Place { base: Base::Deref(block), offset: LIST_LEN, ty: MTy::I64 };
-                let old = self.compute(MTy::I64, Rvalue::Use(Operand::Copy(len)));
-                let list = Operand::Copy(Place::local(block, MTy::Ptr));
-                if let Some(dst) = self.elem_place(list, old, elem) {
-                    self.push(Stmt::Call {
-                        dest: None,
-                        callee: Callee::Runtime(RuntimeFn::CopyBytes),
-                        args: vec![Operand::Addr(dst), sptr, slen],
-                    });
-                }
-                let site = self.l.program.add_data(Vec::new());
-                self.assign(len, Rvalue::Bin(BinOp::Add, Num::Int { bits: 64, signed: false }, old, slen, site));
+                let (from, until) = if name.ends_with("Part") {
+                    (Operand::Copy(param(self, 1)), Operand::Copy(param(self, 2)))
+                } else {
+                    (self.int(0, MTy::I64), Operand::Copy(s.field(self.l.program.ptr_bytes, MTy::I64)))
+                };
+                self.push(Stmt::Call {
+                    dest: None,
+                    callee: Callee::Runtime(RuntimeFn::AppendText),
+                    args: vec![slot, Operand::Addr(s), from, until],
+                });
                 Val::None
             }
             // `bytes.__appendQuoted(s)`: a `"`, the bytes of `s` before the

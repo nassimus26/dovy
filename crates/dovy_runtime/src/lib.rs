@@ -1251,6 +1251,79 @@ pub unsafe extern "C" fn dovy_rt_list_reserve(
     }
 }
 
+/// The bytes `from..until` of the string `s` added to the `List<u8>` whose
+/// block is `block`, or null: the block that holds them, which takes its
+/// place. This is `StringBuilder.append`.
+///
+/// # Safety
+/// `block` must be null or a list block of bytes, whose reference the
+/// caller gives up for the one it gets, `s` a valid string, and
+/// `from..until` a part of it.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_append_text_to(block: *mut u8, s: *const Str, from: usize, until: usize) -> *mut u8 {
+    let n = until.wrapping_sub(from);
+    // SAFETY: guaranteed by the caller: a block has its length and its room
+    // in its head, and the bytes written are within that room.
+    unsafe {
+        if !block.is_null() && load(block.cast()) & (STRONG | WEAK | IMMORTAL | BUFFERED) == 1 {
+            let head = block.cast::<ListHead>();
+            let len = (*head).len;
+            let room = (*head).cap - len;
+            if n <= room {
+                let to = block.add(LIST_HEAD + len);
+                (*head).len = len + n;
+                #[cfg(all(target_pointer_width = "64", target_endian = "little"))]
+                if (*s).inline() && room >= 8 {
+                    // All its bytes from `from` at once: those after
+                    // `until` go where nothing is yet.
+                    to.cast::<u64>().write_unaligned((*s).word() >> 8 >> (8 * from));
+                    return block;
+                }
+                copy_short(to, (*s).data().add(from), n);
+                return block;
+            }
+        }
+        append_growing(block, s, from, until)
+    }
+}
+
+/// # Safety
+/// As for `dovy_rt_append_text_to`.
+#[cold]
+#[inline(never)]
+unsafe fn append_growing(mut block: *mut u8, s: *const Str, from: usize, until: usize) -> *mut u8 {
+    if from > until {
+        no_room();
+    }
+    // SAFETY: guaranteed by the caller; the block returned has the room.
+    unsafe {
+        let n = until - from;
+        dovy_rt_list_reserve(&raw mut block, 1 << (usize::BITS - 1) | 1, n, None, core::ptr::null());
+        if !block.is_null() {
+            let head = block.cast::<ListHead>();
+            copy_short(block.add(LIST_HEAD + (*head).len), (*s).data().add(from), n);
+            (*head).len += n;
+        }
+    }
+    block
+}
+
+/// `dovy_rt_append_text_to` on the list whose variable is at `slot`.
+///
+/// # Safety
+/// `slot` must hold a list of bytes; as for `dovy_rt_append_text_to`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_append_text(slot: *mut *mut u8, s: *const Str, from: usize, until: usize) {
+    // SAFETY: guaranteed by the caller.
+    unsafe {
+        *slot = if record::on() {
+            append_growing(*slot, s, from, until)
+        } else {
+            dovy_rt_append_text_to(*slot, s, from, until)
+        }
+    }
+}
+
 fn new_list(size: usize, cap: usize, info: *const TypeInfo, atomic: u64) -> *mut u8 {
     let block = dovy_rt_alloc(LIST_HEAD + cap * size, 8);
     // SAFETY: `block` is a fresh allocation large enough for the head.
