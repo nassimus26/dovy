@@ -400,6 +400,18 @@ internal class Prepared(internal statement: Statement?, internal given: List<Col
     // Which catalog, and whose, it was made from (`Session.standsAt`).
     internal var mark: (Int, String)? = null
     internal let ready = readyHere()
+    // Its row description as sent last, and the formats it was asked in.
+    var shape: (List<Int>, Bytes)? = null
+
+    internal fun rowShape(d: Description, formats: List<Int>): Bytes {
+        let known = shape
+        if known != null and known.0 == formats {
+            return known.1
+        }
+        let made = rowDescription(d.columns, d.types, formats)
+        shape = (formats, made)
+        return made
+    }
 }
 
 // The rows of a page go to the client as they are stored.
@@ -1210,7 +1222,7 @@ internal class Client(internal wire: Wire, internal session: Session, internal n
                 if d.columns.isEmpty {
                     wire.send(110, Bytes.empty())
                 } else {
-                    wire.send(84, rowDescription(d.columns, d.types, []))
+                    wire.send(84, p.rowShape(d, []))
                 }
             } else {
                 let portal = portals[name] ?? return Err(SqlError("portal \"$name\" does not exist", "34000"))
@@ -1227,7 +1239,7 @@ internal class Client(internal wire: Wire, internal session: Session, internal n
                 if d.columns.isEmpty {
                     wire.send(110, Bytes.empty())
                 } else {
-                    wire.send(84, rowDescription(d.columns, d.types, portal.formats))
+                    wire.send(84, portal.prepared.rowShape(d, portal.formats))
                 }
             }
         } else if kind == 69 {

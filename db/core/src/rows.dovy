@@ -11,6 +11,10 @@
 // answer to a read committed reader. A commit of several keys is not half
 // here to a reader of two keys: `turn` is odd while the values change, and
 // one that sees it move asks the engine instead.
+//
+// The same holds for the entries of one value in an index: a span keeps the
+// ids of the rows they name, and is dropped when any entry of the value is
+// written or deleted. The rows are held one by one, as above.
 
 import sync.{Atomic}
 
@@ -21,11 +25,50 @@ const ROW_OVERHEAD: Int = 96
 // The value of a key as it is stored, null when it has none.
 internal value HeldRow(internal stored: Bytes?)
 
+// The entries of one value in an index: where they end, and the ids of the
+// rows they name, in order.
+internal value HeldSpan(internal high: Bytes, internal ids: List<Int>)
+
+// A span of more entries is not held.
+internal const HELD_IDS: Int = 32
+// How many spans the engine remembers having been asked for.
+const SPANS_ASKED: Int = 8192
+
 shared class RowPart() {
     var known: Map<Bytes, HeldRow> = Map()
+    var spans: Map<Bytes, HeldSpan> = Map()
     var bytes = 0
 
     internal fun get(key: Bytes): HeldRow? = known[key]
+
+    internal fun span(low: Bytes): HeldSpan? = spans[low]
+
+    internal fun keepSpan(low: Bytes, span: HeldSpan, budget: Int) {
+        dropSpan(low)
+        let size = sizeOf(low, span)
+        if size > budget {
+            return
+        }
+        if bytes + size > budget {
+            clear()
+        }
+        spans[low] = span
+        bytes += size
+    }
+
+    internal fun dropSpan(low: Bytes) {
+        let had = spans.remove(low) ?? return
+        bytes -= sizeOf(low, had)
+    }
+
+    internal fun dropSpans() {
+        for (low, span) in spans {
+            bytes -= sizeOf(low, span)
+        }
+        spans = Map()
+    }
+
+    fun sizeOf(low: Bytes, span: HeldSpan): Int = low.count + span.high.count + 8 * span.ids.count + ROW_OVERHEAD
 
     // Full, the part forgets everything: what is hot comes back at once.
     internal fun keep(key: Bytes, row: HeldRow, budget: Int) {
@@ -34,8 +77,7 @@ shared class RowPart() {
             return
         }
         if bytes + size > budget {
-            known = Map()
-            bytes = 0
+            clear()
         }
         known[key] = row
         bytes += size
@@ -54,6 +96,7 @@ shared class RowPart() {
 
     internal fun clear() {
         known = Map()
+        spans = Map()
         bytes = 0
     }
 }
@@ -64,6 +107,8 @@ internal shared class RowCache(internal budget: Int) {
     let turn = Atomic<Int>(0)
     // Whether anything was kept since the last `clear`.
     let used = Atomic<Bool>(false)
+    // Whether a span was, too.
+    let spanned = Atomic<Bool>(false)
 
     fun part(key: Bytes): RowPart = parts[crc32c(key) & (ROW_PARTS - 1)]
 
@@ -82,6 +127,39 @@ internal shared class RowCache(internal budget: Int) {
         }
     }
 
+    internal fun span(low: Bytes): HeldSpan? = part(low).span(low)
+
+    internal fun keepSpan(low: Bytes, span: HeldSpan) {
+        part(low).keepSpan(low, span, budget / ROW_PARTS)
+        if not used.load() {
+            used.store(true)
+        }
+        if not spanned.load() {
+            spanned.store(true)
+        }
+    }
+
+    // The span that `key` is an entry of, if one is held.
+    fun leave(key: Bytes) {
+        if isEntry(key) {
+            let low = key.slice(0, key.count - 8)
+            part(low).dropSpan(low)
+        }
+    }
+
+    // An index may be another one now, or none.
+    internal fun dropSpans() {
+        if spanned.load() {
+            let at = turn.load()
+            turn.store(at + 1)
+            for p in parts {
+                p.dropSpans()
+            }
+            spanned.store(false)
+            turn.store(at + 2)
+        }
+    }
+
     // `changes` are shown to readers from now on. Without `plain` some may
     // be sealed, and none is held.
     internal fun changed(changes: List<Change>, plain: Bool) {
@@ -90,16 +168,24 @@ internal shared class RowCache(internal budget: Int) {
         }
         let at = turn.load()
         turn.store(at + 1)
+        let spans = spanned.load()
         for c in changes {
             part(c.key).change(c.key, if plain { HeldRow(c.value) } else { null })
+            if spans {
+                leave(c.key)
+            }
         }
         turn.store(at + 2)
     }
 
     internal fun forget(changes: List<Change>) {
         if used.load() {
+            let spans = spanned.load()
             for c in changes {
                 part(c.key).change(c.key, null)
+                if spans {
+                    leave(c.key)
+                }
             }
         }
     }
@@ -112,6 +198,7 @@ internal shared class RowCache(internal budget: Int) {
                 p.clear()
             }
             used.store(false)
+            spanned.store(false)
         }
     }
 
@@ -119,5 +206,39 @@ internal shared class RowCache(internal budget: Int) {
         if turn.load() & 1 == 1 {
             _ = turn.update({ it + 1 })
         }
+    }
+}
+
+// Whether `key` may be an entry of an index that ends with the row's id.
+internal fun isEntry(key: Bytes): Bool = key.count > 10 and inIndex(key)
+
+internal fun inIndex(key: Bytes): Bool = key.count > 2 and Int(key[0]) == 73 and Int(key[1]) == 47
+
+// Which spans were asked for lately: one asked for again is worth holding.
+// Each place has the checksum of the last one there, or less than nothing
+// for one that is not worth it. Of the engine's fiber alone.
+internal class SpansAsked {
+    var places = List<Int>()
+
+    // Whether `low` was asked for before, and may be worth it.
+    internal fun again(low: Bytes): Bool {
+        if places.isEmpty {
+            places = (0..<SPANS_ASKED).toList().map({ _ -> 0 })
+        }
+        let sum = crc32c(low) + 1
+        let at = sum & (SPANS_ASKED - 1)
+        let had = places[at]
+        if had == sum {
+            return true
+        }
+        if had != -sum {
+            places[at] = sum
+        }
+        return false
+    }
+
+    internal fun never(low: Bytes) {
+        let sum = crc32c(low) + 1
+        places[sum & (SPANS_ASKED - 1)] = -sum
     }
 }
