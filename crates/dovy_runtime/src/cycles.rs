@@ -90,6 +90,11 @@ impl State {
             limit: THRESHOLD,
         }
     }
+
+    /// Whether it holds no candidate and no garbage found waits.
+    pub fn is_empty(&self) -> bool {
+        self.roots.len == 0 && !self.waiting
+    }
 }
 
 /// The current fiber's collector.

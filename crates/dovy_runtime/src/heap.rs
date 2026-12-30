@@ -554,6 +554,7 @@ impl Walk {
         let start = self.step(0, Kind::Said(Label::Start));
         self.from = start;
         self.words(s.record.0, s.record.1, true);
+        self.words(s.rest.0, s.rest.1, true);
         #[cfg(windows)]
         let s = &match running.iter().find(|r| s.sp == 0 && r.fiber as u64 == s.id && r.high > r.sp) {
             // It runs: its stack is its thread's.
