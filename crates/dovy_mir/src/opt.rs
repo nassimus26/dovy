@@ -912,14 +912,16 @@ mod tests {
 
     /// With a fiber in the program, a counted loop polls once a chunk: the
     /// poll is outside the turns, at the function's entry and in the
-    /// chunk's head. A `while` loop keeps its poll at every turn.
+    /// chunk's head. `saxpy` indexes two lists, so its loop is there twice,
+    /// without the checks and with them, each with a chunk's head of its
+    /// own. A `while` loop keeps its poll at every turn.
     #[test]
     fn counted_loops_poll_once_a_chunk() {
         let src = format!(
             "{SAXPY}fun main() {{\n    let t = async {{ one() }}\n    print(await t)\n    var ys = [1.0]\n    saxpy(2.0, [1.0], &ys)\n    print(total([1]) + spin(3))\n}}\n"
         );
         let program = program(&src);
-        assert_eq!(polls_and_chunks(&program, "saxpy"), (2, 1));
+        assert_eq!(polls_and_chunks(&program, "saxpy"), (3, 2));
         assert_eq!(polls_and_chunks(&program, "total"), (2, 1));
         assert_eq!(polls_and_chunks(&program, "spin"), (2, 0));
         let report = crate::verify::verify(&program, "opt::chunk_polls");

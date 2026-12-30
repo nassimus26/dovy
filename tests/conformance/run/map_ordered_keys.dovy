@@ -6,6 +6,47 @@
 
 class Held(pub let n: Int)
 fun next(x: Int): Int = x * 48271 % 2147483647
+fun change(m: inout Map<Int, String>, s: inout Set<Int>, plain: inout List<(Int, String)>, op: Int, k: Int, step: Int) {
+    let at = plain.indexed().find { it.1.0 == k }?.0
+    if op < 8 {
+        let v = "value $step"
+        m[k] = v
+        s.add(k)
+        if at == null { plain.add((k, v)) } else { plain[at] = (k, v) }
+    } else if op < 10 {
+        let gone = m.remove(k)
+        require(gone == (if at == null { null } else { plain[at].1 }))
+        require(s.remove(k) == (at != null))
+        if at != null { plain.removeAt(at) }
+    } else if op < 12 {
+        m[k] = (m[k] ?? "new") + "!"
+        s.add(k)
+        if at == null { plain.add((k, "new!")) } else { plain[at] = (k, plain[at].1 + "!") }
+    } else if op == 12 and step % 7 == 0 {
+        m.clear()
+        s.clear()
+        plain = []
+    } else if op == 13 {
+        // `change` changes the map itself.
+        m.update(k) { v -> (v ?? "none") + "?" }
+        s.add(k)
+        if at == null { plain.add((k, "none?")) } else { plain[at] = (k, plain[at].1 + "?") }
+    }
+}
+fun compare(m: Map<Int, String>, s: Set<Int>, plain: List<(Int, String)>, k: Int, span: Int) {
+    require(m.count == plain.count and s.count == plain.count)
+    require(m[k] == plain.find { it.0 == k }?.1)
+    require(m.containsKey(k) == s.contains(k))
+    require(m.getOrDefault(span + 5, "x") == "x" and not s.contains(-7))
+}
+fun copies(m: Map<Int, String>, s: Set<Int>, plain: List<(Int, String)>, k: Int) {
+    require("${m.entries}" == "$plain")
+    require("${s}" == "${plain.map { it.0 }}".replace("]", "]"))
+    let c = m.copy()
+    var d = m
+    d[k + 1] = "other"
+    require(c == m and "${m.entries}" == "$plain" and d[k + 1] == "other")
+}
 fun run(seed: Int, span: Int, steps: Int, order: Bool) {
     var m: Map<Int, String> = [:]
     var s: Set<Int> = []
@@ -13,44 +54,12 @@ fun run(seed: Int, span: Int, steps: Int, order: Bool) {
     var x = seed
     for step in 0..<steps {
         x = next(x)
-        let op = x % 16
         let k = if order and step < span { step } else { x / 16 % span - 1 }
-        let at = plain.indexed().find { it.1.0 == k }?.0
-        if op < 8 or (order and step < span / 2) {
-            let v = "value $step"
-            m[k] = v
-            s.add(k)
-            if at == null { plain.add((k, v)) } else { plain[at] = (k, v) }
-        } else if op < 10 {
-            let gone = m.remove(k)
-            require(gone == (if at == null { null } else { plain[at].1 }))
-            require(s.remove(k) == (at != null))
-            if at != null { plain.removeAt(at) }
-        } else if op < 12 {
-            m[k] = (m[k] ?? "new") + "!"
-            s.add(k)
-            if at == null { plain.add((k, "new!")) } else { plain[at] = (k, plain[at].1 + "!") }
-        } else if op == 12 and step % 7 == 0 {
-            m.clear()
-            s.clear()
-            plain = []
-        } else if op == 13 {
-            // `change` changes the map itself.
-            m.update(k) { v -> (v ?? "none") + "?" }
-            s.add(k)
-            if at == null { plain.add((k, "none?")) } else { plain[at] = (k, plain[at].1 + "?") }
-        }
-        require(m.count == plain.count and s.count == plain.count)
-        require(m[k] == plain.find { it.0 == k }?.1)
-        require(m.containsKey(k) == s.contains(k))
-        require(m.getOrDefault(span + 5, "x") == "x" and not s.contains(-7))
+        let op = if order and step < span / 2 { 0 } else { x % 16 }
+        change(&m, &s, &plain, op, k, step)
+        compare(m, s, plain, k, span)
         if step % 5 == 0 {
-            require("${m.entries}" == "$plain")
-            require("${s}" == "${plain.map { it.0 }}".replace("]", "]"))
-            let c = m.copy()
-            var d = m
-            d[k + 1] = "other"
-            require(c == m and "${m.entries}" == "$plain" and d[k + 1] == "other")
+            copies(m, s, plain, k)
         }
     }
 }
