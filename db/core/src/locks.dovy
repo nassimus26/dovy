@@ -105,6 +105,9 @@ pub shared class Locks() {
     // PostgreSQL, so a steady stream of newcomers never starves a waiter.
     var queues: Map<String, List<Int>> = Map()
     var victims: Set<Int> = Set()
+    // Transactions whose one step is written, and which only wait to hear
+    // that it is on disk (`settles`).
+    var settling: Set<Int> = Set()
     var deadlocks = 0
     // How many tables are locked against every reader now.
     internal let shut = Atomic<Int>(0)
@@ -127,6 +130,29 @@ pub shared class Locks() {
             }
             grant(Grant(txn, resource, ROW_KIND, m))
         }
+        return true
+    }
+
+    // `txn` is done but for the answer: nothing it holds changes any more.
+    internal fun settles(txn: Int) {
+        settling.add(txn)
+    }
+
+    // Lock a row for a step of `txn` that commits at once: also beside
+    // holders that settle, whose changes it sees, and which are on disk when
+    // its own are. Behind a transaction that waits, it takes its turn.
+    internal fun lockRowInStep(txn: Int, table: String, key: Bytes, mode: RowLock): Bool {
+        let resource = "r:$table:${key.hex()}"
+        let m = rowMode(mode)
+        for g in grantsOn(resource) {
+            if g.txn != txn and conflicts(ROW_KIND, g.mode, m) and not settling.contains(g.txn) {
+                return false
+            }
+        }
+        if not aheadOf(txn, resource, ROW_KIND, m).isEmpty {
+            return false
+        }
+        grant(Grant(txn, resource, ROW_KIND, m))
         return true
     }
 
@@ -395,6 +421,7 @@ pub shared class Locks() {
     pub fun releaseAll(txn: Int) {
         releaseSince(txn, 0)
         abandon(txn)
+        settling.remove(txn)
     }
 
     // The locks `txn` holds, as `kind:resource:mode` text, for tests and

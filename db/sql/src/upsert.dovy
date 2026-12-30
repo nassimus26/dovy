@@ -123,11 +123,7 @@ extend Session {
             Ok(_)  -> {}
             Err(e) -> return Err(sqlErr(e))
         }
-        match t.txnLockRow("", key.lock, RowLock.Update, LockWait.Block, null) {
-            Ok(_)  -> {}
-            Err(e) -> return Err(sqlErr(e))
-        }
-        // The locks may have waited for a change of the table.
+        // The lock may have waited for a change of the table.
         if t.kvCatalog()?.at != ready.at {
             return null
         }
@@ -136,13 +132,10 @@ extend Session {
         let onConflict = p.sets != null
         // How many rows were written; -1 when it is left to the ordinary way.
         let out = Found<Int>(-1)
-        let done = t.txnStep(
-            { kv ->
-                out.set(upsert(kv, table, key, proposed, asked, onConflict)?)
-                Ok(Unit)
-            },
-            waitsForDisk,
-        )
+        let done = self.stepSoon(t) { kv ->
+            out.set(upsert(kv, table, key, proposed, asked, onConflict)?)
+            Ok(Unit)
+        }
         match done {
             Ok(ran) -> {
                 let n = out.get()
@@ -269,6 +262,10 @@ fun upsert(
     changes: List<Change1>,
     onConflict: Bool,
 ): Result<Int, DbError> {
+    // One value of a key is given by one transaction at a time.
+    if not kv.kvHoldRow("", key.lock)? {
+        return Err(DbError(DbErrorKind.Locked, "a transaction holds the key"))
+    }
     let at = kv.kvGet(key.key)?
     if at == null {
         let w = table.writer(kv, row)?

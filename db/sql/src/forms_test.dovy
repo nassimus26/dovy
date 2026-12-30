@@ -7,8 +7,18 @@
 import dovydb.*
 
 fun told(r: Result<ResultSet, SqlError>): String = match r {
-    Ok(rs) -> "${rs.tag} ${rs.columns} ${rs.types} " + rs.rows.map({ it.map({ show(it) }).join("|") }).join(";")
+    Ok(rs) -> "${rs.tag} ${rs.columns} ${rs.types} " + rowsIn(rs).map({ it.map({ show(it) }).join("|") }).join(";")
     Err(e) -> "${e.code} ${e.message}"
+}
+
+// The rows of `rs`, also those it gives as they are stored.
+fun rowsIn(rs: ResultSet): List<List<Datum>> {
+    let stored = rs.stored ?? return rs.rows
+    var out = rs.rows
+    for i in 0..<stored.count {
+        out.add(stored.row(i))
+    }
+    return out
 }
 
 fun ran(s: Session, text: String): Result<ResultSet, SqlError> = parse(text).andThen({ s.run(it) })
@@ -25,7 +35,29 @@ test "a form answers as its text does" {
     }
     // With whole numbers and texts in their places, and what a form cannot
     // answer, which is left to the ordinary way.
+    ok(s, "create table u (key bigint unique, word text, name text)")
+    ok(s, "create index u_word on u (word)")
+    for i in 0..<9 {
+        ok(s, "insert into u values (${if i == 7 { "null" } else { "${i * 2 % 9}" }}, 'n${i % 4}', 'u$i')")
+    }
     let asked = [
+        "select t.id, u.name from t join u on u.key = t.who where t.id = #",
+        "select t.id, u.name from t join u on t.who = u.key where t.id = #",
+        "select t.id, u.name from t left join u on u.key = t.who where t.id = #",
+        "select u.*, t.id from t left join u on u.key = t.who where who = #",
+        "select * from t join u on u.key = t.who where u.key = #",
+        "select t.*, word from u join t on u.key = t.who where key = # % 9",
+        "select t.*, word from u left join t on u.key = t.who where key = # % 9",
+        "select u.name, t.id, u.key, t.id from t left join u on u.key = t.who where key = #",
+        "select t.id, u.key from t join u on word = t.name where who = #",
+        "select t.id, u.key from u join t on word = t.name where word = 'n#'",
+        "select name from t join u on u.key = t.who where t.id = #",
+        "select a.id, b.id from t a join t b on b.who = a.who where a.id = #",
+        "select a.id, b.id from t a left join t b on b.who = a.who where a.id = #",
+        "select a.id, b.id from t a join t b on b.name = a.name where b.id = #",
+        "select t.id, u.name from t join u on u.key = t.who where t.id = # and u.word = 'n1'",
+        "select t.id, u.name from t join u on u.key = t.who and t.n > 5 where t.id = #",
+        "select t.id, u.name from t join u on u.key = t.n where t.id = #",
         "select id, name from t where id = #",
         "select * from t where id = # % 40 + 1",
         "select name from t where id = -#",
@@ -81,7 +113,7 @@ test "a form answers as its text does" {
             assert told(answer) == told(full), text
         }
         // What the plans are for goes this way from the second on.
-        if a.startsWith("select id, name from t where id > # order by id limit 3") or a.startsWith("select * from t where id = #") or a.startsWith("select count(*)") or a == "select id from t where id = #;  " {
+        if a.startsWith("select id, name from t where id > # order by id limit 3") or a.startsWith("select * from t where id = #") or a.startsWith("select count(*)") or a.contains("left join") or a == "select id from t where id = #;  " {
             assert quick == 11, "$a: $quick"
         }
     }

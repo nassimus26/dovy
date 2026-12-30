@@ -13,12 +13,16 @@ import dovydb.*
 
 // What a caller keeps for one statement between its runs.
 pub class Ready() {
+    // Set by a caller that takes the rows of a page as they are stored
+    // (`ResultSet.stored`).
+    pub var takesStored = false
     // The catalog's commit `plan` was made from, -1 before the first run.
     internal var at = -1
     // The role it was made for: another one may have other rights.
     internal var role = ""
     internal var plan: KeyPlan? = null
     internal var page: PagePlan? = null
+    internal var pairs: PairPlan? = null
     // The same for an `insert` (upsert.dovy).
     internal var writePlan: WritePlan? = null
 }
@@ -43,7 +47,7 @@ extend Session {
         let open = txn
         if failed or (
             if open == null { isolation } else { level }
-        ) != Isolation.ReadCommitted or not mayBeByKey(s) and not mayBePage(s) or db.oneDatabase() == null {
+        ) != Isolation.ReadCommitted or not mayBeByKey(s) and not mayBePage(s) and not mayBePairs(s) or db.oneDatabase() == null {
             return null
         }
         if open == null {
@@ -90,6 +94,8 @@ extend Session {
             ready.plan = if made != null and mayKeep(t, made.from, SELECT) { made } else { null }
             let page = if made == null { self.pageKept(t, s).ok() ?? null } else { null }
             ready.page = if page != null and mayKeep(t, page.from, SELECT) { page } else { null }
+            let pairs = if mayBePairs(s) { self.pairPlan(t, s).ok() ?? null } else { null }
+            ready.pairs = if pairs != null and mayKeep(t, pairs.one.from, SELECT) and mayKeep(t, pairs.other.from, SELECT) { pairs } else { null }
             ready.at = before.at
             ready.role = roleNow
         }
@@ -105,7 +111,30 @@ extend Session {
                     Err(e)   -> return Err(e)
                 }
             }
-            let read = self.readPage(t, page, params)
+            let read = self.readPage(t, page, params, ready.takesStored)
+            if alone and t.kvCatalog()?.at != ready.at {
+                return null
+            }
+            return match read {
+                Ok(rows) -> if rows == null { null } else { Ok(rows) }
+                Err(e)   -> Err(e)
+            }
+        }
+        let pairs = ready.pairs
+        if pairs != null {
+            if not alone {
+                for name in [pairs.one.from, pairs.other.from] {
+                    match self.sharesTable(t, name, ready) {
+                        Ok(same) -> {
+                            if not same {
+                                return null
+                            }
+                        }
+                        Err(e)   -> return Err(e)
+                    }
+                }
+            }
+            let read = self.readPairs(t, pairs, params)
             if alone and t.kvCatalog()?.at != ready.at {
                 return null
             }

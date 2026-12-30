@@ -87,13 +87,10 @@ extend Session {
         let steady = k.steady
         // How many rows were written; -1 when it is left to the ordinary way.
         let out = Found<Int>(-1)
-        let done = t.txnStep(
-            { kv ->
-                out.set(changeAt(kv, table, place, asked, indexes, steady)?)
-                Ok(Unit)
-            },
-            waitsForDisk,
-        )
+        let done = self.stepSoon(t) { kv ->
+            out.set(changeAt(kv, table, place, asked, indexes, steady)?)
+            Ok(Unit)
+        }
         match done {
             Ok(ran) -> {
                 let n = out.get()
@@ -101,6 +98,21 @@ extend Session {
             }
             Err(e)  -> return Err(sqlErr(e))
         }
+    }
+
+    // `t.txnStep(body)`, tried again for a few milliseconds while others hold
+    // a row it wants: most are held no longer.
+    internal fun stepSoon(t: any StoreTxn, body: shared (any Kv) -> Result<Unit, DbError>): Result<Bool, DbError> {
+        var tries = 0
+        while true {
+            let ran = t.txnStep(body, waitsForDisk)
+            tries += 1
+            if ran.ok() != false or tries > 8 {
+                return ran
+            }
+            sleep(200us * tries)
+        }
+        return Ok(false)
     }
 
     // A change of the column at `at` to `e`, null when it is more.

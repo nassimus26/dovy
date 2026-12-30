@@ -376,3 +376,28 @@ test "waiters are served first come first: a newcomer that conflicts with an ear
     locks.releaseAll(6)
     locks.releaseAll(3)
 }
+
+test "a step joins a holder that settles, but not another, nor past a waiter" {
+    let locks = Locks()
+    let k = key("a")
+    assert locks.lockRowInStep(1, "t", k, RowLock.Update)
+    assert not locks.lockRowInStep(2, "t", k, RowLock.Update)
+    locks.settles(1)
+    assert locks.lockRowInStep(2, "t", k, RowLock.Update)
+    // Others than steps wait for both.
+    let other = async { locks.lockRow(3, "t", k, RowLock.Update) }
+    parked(locks, 1)
+    locks.settles(2)
+    assert not locks.lockRowInStep(4, "t", k, RowLock.Update)
+    locks.releaseAll(1)
+    assert locks.waitingCount == 1
+    locks.releaseAll(2)
+    assert (await other).held()
+    assert not locks.lockRowInStep(4, "t", k, RowLock.Update)
+    locks.releaseAll(3)
+    assert locks.lockRowInStep(4, "t", k, RowLock.Update)
+    locks.releaseAll(4)
+    // The mark goes with the transaction.
+    assert locks.lockRowInStep(1, "t", k, RowLock.Update)
+    assert not locks.lockRowInStep(2, "t", k, RowLock.Update)
+}

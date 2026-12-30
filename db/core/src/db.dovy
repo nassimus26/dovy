@@ -1074,6 +1074,19 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         return Ok(true)
     }
 
+    // The ends of the keys in `low..<high` when they are all in memory.
+    internal fun ends(low: Bytes, high: Bytes, ts: Int): Ends? {
+        if frozen?.memtable?.holds(low, high) ?? false {
+            return null
+        }
+        for t in tables {
+            if t.holds(low, high).ok() ?? true {
+                return null
+            }
+        }
+        return memtable.ends(low, high, ts)
+    }
+
     // Where the part of `low..<high` with about `n` keys ends, counted from
     // `low`, or begins, counted `back` from `high`; the whole when it holds
     // fewer. A table that has `n` in the part is enough, and the one that
@@ -2575,6 +2588,13 @@ pub class Txn(internal db: Db, pub readTs: Int, pub isolation: Isolation = Isola
             }
         }
         return Ok(Unit)
+    }
+
+    pub override fun kvEnds(low: Bytes, high: Bytes): Ends? {
+        if writes.count != 0 or isolation == Isolation.Serializable or not db.objectKeys.entries.isEmpty {
+            return null
+        }
+        return db.ends(low, high, snapshot(low, high))
     }
 
     // The first `limit` keys in `low..<high`, with this transaction's own

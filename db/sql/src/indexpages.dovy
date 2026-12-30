@@ -109,7 +109,7 @@ extend Session {
     }
 
     // The page that `p` tells of, null when it must be read another way.
-    internal fun readPage(t: any StoreTxn, p: PagePlan, params: List<Datum>): Result<ResultSet?, SqlError> {
+    internal fun readPage(t: any StoreTxn, p: PagePlan, params: List<Datum>, asStored: Bool = false): Result<ResultSet?, SqlError> {
         let tbl = p.table
         let ix = p.ix
         var most = -1
@@ -166,6 +166,14 @@ extend Session {
         }
         if most >= 0 and entries.count > most {
             entries = entries.take(most)
+        }
+        if asStored and not p.held and p.shown.isInOrder {
+            var kept = List<Bytes>()
+            kept.reserve(entries.count)
+            for i in skip..<entries.count {
+                kept.add(entries[i].1)
+            }
+            return Ok(ResultSet(p.names, p.types, [], "SELECT ${kept.count}", StoredRows(kept, p.shown)))
         }
         var rows = List<List<Datum>>()
         rows.reserve(entries.count)

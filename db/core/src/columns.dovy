@@ -43,6 +43,14 @@ pub enum Datum {
     }
 }
 
+// From a stored row to rows of another table: the entries that name them, and
+// what the keys of those rows begin with.
+pub shared class Chase(internal let base: Bytes, internal let lone: Bool, internal let next: shared (Bytes) -> (Bytes, Bytes)?)
+
+// The first and the last of some keys, with their values, and how many there
+// are.
+pub value Ends(internal first: (Bytes, Bytes), internal last: (Bytes, Bytes), internal count: Int)
+
 pub enum Storage { Rows, Columns }
 
 // Rows that SQL reads as a relation, written `from name(args) alias` or
@@ -321,6 +329,21 @@ pub trait Kv {
         return null
     }
 
+    // The rows that the entries of `low..<high` name under `base`, each with
+    // each row that `chase` leads on to from it, both as stored; one that
+    // leads to none comes with empty bytes when `chase.lone`. Null for more
+    // than `most` rows on a side, or from a store that would need more than
+    // one call.
+    fun kvScanPairs(low: Bytes, high: Bytes, base: Bytes, most: Int, chase: Chase): Result<List<(Bytes, Bytes)>?, DbError>? {
+        return null
+    }
+
+    // The ends of the keys in `low..<high` and how many there are, when that
+    // is known without reading them all; else null.
+    fun kvEnds(low: Bytes, high: Bytes): Ends? {
+        return null
+    }
+
     // The catalog held in memory, when what this transaction would read of
     // it is the same (`Catalog.find`); null reads it.
     fun kvCatalog(): CatalogView? {
@@ -589,14 +612,13 @@ internal class AggCell {
             count += if kind == AggKind.Sum { 0 } else { 1 }
             return
         }
-        let b = bestText
-        if b == null and not best.isNull {
+        if bestText == null and not best.isNull {
             add(kind, Datum.S(v.slice(from, to).decodeUtf8() ?? ""))
             return
         }
         count += 1
-        if b != null {
-            let c = comparePart(v, from, to, b, bestFrom, bestTo)
+        if bestText != null {
+            let c = comparePart(v, from, to, bestText ?? Bytes.empty(), bestFrom, bestTo)
             if (if kind == AggKind.Min { c >= 0 } else { c <= 0 }) {
                 return
             }
@@ -919,11 +941,12 @@ fun ascends(numbers: List<Int>): Bool {
 }
 
 // Some columns of stored rows, in the order asked for.
-pub class PickedColumns(internal let columns: List<Column>, internal let picked: List<Int>) {
+pub shared class PickedColumns(internal let columns: List<Column>, internal let picked: List<Int>) {
     let last = picked.max() ?? -1
     // They are asked for in the order they are stored in, each once.
-    let inOrder = ascends(picked)
-    let used = columns.indexed().map({ picked.contains(it.0) })
+    internal let inOrder = ascends(picked)
+    pub get isInOrder: Bool = inOrder
+    internal let used = columns.indexed().map({ picked.contains(it.0) })
 
     // Their values in the row stored as `raw`, whose columns are plain.
     pub fun read(raw: Bytes): List<Datum> {
@@ -942,6 +965,72 @@ pub class PickedColumns(internal let columns: List<Column>, internal let picked:
             }
         }
         return out
+    }
+}
+
+// Rows as they are stored, and the columns shown of them: a caller that sends
+// them on writes each value from where it lies.
+// Only columns shown in the order they are stored in.
+pub class StoredRows(internal let rows: List<Bytes>, internal let shown: PickedColumns) {
+    pub get count: Int = rows.count
+
+    pub fun row(i: Int): List<Datum> = shown.read(rows[i])
+
+    // The values shown of row `i`, one after another.
+    pub fun values(i: Int): StoredValues = StoredValues(rows[i], shown)
+}
+
+// What a value read by `StoredValues` is.
+pub enum StoredKind { Null, Whole, Real, Text, True, False, Other }
+
+// The values shown of one stored row, one after another.
+pub class StoredValues(pub let raw: Bytes, shown: PickedColumns) {
+    let r = Reader(raw)
+    var column = -1
+    var stored = 0
+    // The value read last: a number (the bits of a real one), or where its
+    // text lies in `raw`.
+    pub var number = 0
+    pub var from = 0
+    pub var until = 0
+    // One that is not in the row, or is no plain value.
+    pub var other = Datum.Null
+
+    pub fun next(): StoredKind {
+        if column < 0 {
+            stored = r.varint()
+        }
+        column += 1
+        while not shown.used[column] {
+            if column < stored {
+                skipDatum(r)
+            }
+            column += 1
+        }
+        if column >= stored {
+            other = shown.columns[column].missing
+            return StoredKind.Other
+        }
+        let tag = r.byte()
+        if tag == 1 or tag == 2 {
+            number = r.i64()
+            return if tag == 1 { StoredKind.Whole } else { StoredKind.Real }
+        }
+        if tag == 3 {
+            until = r.varint()
+            from = r.at
+            r.skip(until)
+            until = r.at
+            return StoredKind.Text
+        }
+        if tag == 4 or tag == 5 {
+            return if tag == 5 { StoredKind.True } else { StoredKind.False }
+        }
+        if tag == 6 {
+            other = Datum.S(packedText(r.take(r.varint())))
+            return StoredKind.Other
+        }
+        return StoredKind.Null
     }
 }
 
@@ -1586,12 +1675,17 @@ internal class NamedIds {
     internal var greatest = -1
     // So many, and so far apart, that they were not all read.
     internal var many = false
+    // Each is greater than the one before.
+    internal var ascends = true
 
     // Whether a scan from the least to the greatest meets few others.
     internal get isDense: Bool = not ids.isEmpty and least >= 0 and greatest - least < 4 * ids.count
 
     internal fun add(k: Bytes, v: Bytes): Bool {
         let id = if v.isEmpty { k.readI64(k.count - 8, bigEndian = true) } else { v.readI64(0, bigEndian = true) }
+        if not ids.isEmpty and id <= greatest {
+            ascends = false
+        }
         if ids.isEmpty or id < least {
             least = id
         }
@@ -1634,7 +1728,7 @@ internal class StoredFold(internal columns: List<Column>, internal query: AggQue
     internal var starts = List<Int>()
     internal var rows = 0
     internal var kept = 0
-    internal let reader = Reader(Bytes.empty())
+    var ending = 0
 
     // `exact`: the scan visits no key outside the ranges of column `key`.
     internal fun prepare(ranges: List<Range>, key: Int, exact: Bool) {
@@ -1672,32 +1766,39 @@ internal class StoredFold(internal columns: List<Column>, internal query: AggQue
         }
     }
 
-    // One stored row.
+    // One stored row. Its bytes are read where they are: a reader over them
+    // would hold them, which costs more than the reading.
     internal fun visit(k: Bytes, v: Bytes) {
         if k.count != rowKeyLength {
             return
         }
         rows += 1
-        let r = reader
-        r.reset(v)
-        let stored = r.varint()
+        var stored = if v.count > 0 { Int(v[0]) } else { 0 }
+        var at = 1
+        if stored > 127 {
+            stored = sizeAt(v, 0)
+            at = ending
+        }
         if checked >= 0 {
             var c = 0
             while c <= checked {
                 let step = steps[c]
-                starts[c] = r.at
+                starts[c] = at
                 if step.ranges.isEmpty {
                     if c < stored {
-                        skipDatum(r)
+                        at = pastDatum(v, at)
                     }
-                } else if step.plain and c < stored and r.at + 9 <= v.count and v[r.at] == u8(1) {
-                    let x = v.readI64(r.at + 1)
-                    r.at += 9
+                } else if step.plain and c < stored and at + 9 <= v.count and v[at] == u8(1) {
+                    let x = v.readI64(at + 1)
+                    at += 9
                     if x < step.low or x > step.high {
                         return
                     }
                 } else {
-                    let d = if c < stored { readDatum(r) } else { columns[c].missing }
+                    let d = if c < stored { datumAt(v, at) } else { columns[c].missing }
+                    if c < stored {
+                        at = ending
+                    }
                     for range in step.ranges {
                         if not inRange(d, range) {
                             return
@@ -1708,14 +1809,14 @@ internal class StoredFold(internal columns: List<Column>, internal query: AggQue
             }
         }
         kept += 1
-        let after = r.at
+        let after = at
         var c = 0
         while c < steps.count {
             let step = steps[c]
             if c <= checked {
-                r.at = starts[c]
+                at = starts[c]
             } else if c == checked + 1 {
-                r.at = after
+                at = after
             }
             if c >= stored {
                 for (i, cell) in step.cells.indexed() {
@@ -1723,32 +1824,31 @@ internal class StoredFold(internal columns: List<Column>, internal query: AggQue
                 }
             } else if step.cells.isEmpty {
                 if c > checked {
-                    skipDatum(r)
+                    at = pastDatum(v, at)
                 }
             } else {
-                let at = r.at
                 let tag = if at < v.count { Int(v[at]) } else { 0 }
                 if tag == 1 and at + 9 <= v.count {
                     let x = v.readI64(at + 1)
-                    r.at = at + 9
+                    at += 9
                     var i = 0
                     while i < step.cells.count {
                         step.cells[i].addInt(step.kinds[i], x)
                         i += 1
                     }
                 } else if tag == 3 {
-                    r.at = at + 1
-                    let n = r.varint()
-                    let from = r.at
-                    r.skip(n)
-                    let to = if r.bad { from } else { from + n }
+                    let n = sizeAt(v, at + 1)
+                    let from = ending
+                    let to = if from + n > v.count { from } else { from + n }
+                    at = to
                     var i = 0
                     while i < step.cells.count {
                         step.cells[i].addText(step.kinds[i], v, from, to)
                         i += 1
                     }
                 } else {
-                    let d = readDatum(r)
+                    let d = datumAt(v, at)
+                    at = ending
                     for (i, cell) in step.cells.indexed() {
                         cell.add(step.kinds[i], d)
                     }
@@ -1756,6 +1856,39 @@ internal class StoredFold(internal columns: List<Column>, internal query: AggQue
             }
             c += 1
         }
+    }
+
+    // The value that begins at `at`; `ending` is where the next one does.
+    fun datumAt(v: Bytes, at: Int): Datum {
+        let r = Reader(v, at)
+        let d = readDatum(r)
+        ending = r.at
+        return d
+    }
+
+    // Where the value after the one at `at` begins.
+    fun pastDatum(v: Bytes, at: Int): Int {
+        let tag = if at < v.count { Int(v[at]) } else { 0 }
+        if tag == 1 or tag == 2 {
+            return min(at + 9, v.count)
+        }
+        if tag == 3 or tag == 6 {
+            let n = sizeAt(v, at + 1)
+            return min(ending + n, v.count)
+        }
+        return min(at + 1, v.count)
+    }
+
+    // The number of a few bytes at `at`; `ending` is where it ends.
+    fun sizeAt(v: Bytes, at: Int): Int {
+        if at < v.count and Int(v[at]) < 128 {
+            ending = at + 1
+            return Int(v[at])
+        }
+        let r = Reader(v, at)
+        let n = r.varint()
+        ending = r.at
+        return max(n, 0)
     }
 
     // Hand the folds to `folder`, which has none yet.
@@ -1991,6 +2124,11 @@ pub shared class Table(pub name: String, pub columns: List<Column>, pub storage:
     pub fun rowsNamed(kv: any Kv, low: Bytes, high: Bytes, n: Int, back: Bool, whole: Bool = false): Result<(List<(Bytes, Bytes)>, Bytes), DbError>? =
         kv.kvScanRows(low, high, base, n, back, whole)
 
+    // The rows that the entries of `low..<high` name, with those that `next`
+    // finds for each (`Kv.kvScanPairs`): the span of the entries in `other`.
+    pub fun rowsPaired(kv: any Kv, low: Bytes, high: Bytes, most: Int, other: Table, lone: Bool, next: shared (Bytes) -> (Bytes, Bytes)?): Result<List<(Bytes, Bytes)>?, DbError>? =
+        kv.kvScanPairs(low, high, base, most, Chase(other.base, lone, next))
+
     // The rows of `ids`, each at its place, null for one that is not there:
     // rows that lie close together are read by one scan, which costs far
     // less than a read each. With `select`, the values of other columns are
@@ -2204,8 +2342,38 @@ pub shared class Table(pub name: String, pub columns: List<Column>, pub storage:
     pub fun aggregateNamed(kv: any Kv, query: AggQuery, ranges: List<Range>, low: Bytes, high: Bytes): Result<List<AggGroup>?, DbError> =
         kv.kvAggregateNamed(self, query, ranges, low, high) ?? Ok(null)
 
+    // The groups of `foldNamed` without a look at each entry. The rows between
+    // the first and the last one named are folded and counted: when they are
+    // as many as the entries, they are all of them, since each has an entry of
+    // its own. Null when they are not, or may well not be.
+    fun foldBetween(kv: any Kv, query: AggQuery, ranges: List<Range>, low: Bytes, high: Bytes): Result<List<AggGroup>?, DbError> {
+        if not query.groupBy.isEmpty or ranges.isEmpty or not ranges.all({ it.column == ranges[0].column }) {
+            return Ok(null)
+        }
+        let ends = kv.kvEnds(low, high) ?? return Ok(null)
+        let ids = NamedIds()
+        _ = ids.add(ends.first.0, ends.first.1)
+        _ = ids.add(ends.last.0, ends.last.1)
+        let from = ids.ids[0]
+        let to = ids.ids[1]
+        if from < 0 or to < from or to - from > ends.count + ends.count / 4 {
+            return Ok(null)
+        }
+        var specs = query.specs
+        specs.add(AggSpec(AggKind.CountAll, 0))
+        var groups = aggregate(RowsBetween(kv, rowKey(from), after(rowKey(to))), AggQuery([], specs), ranges)?
+        if groups.count != 1 or groups[0].states[specs.count - 1].count != ends.count {
+            return Ok(null)
+        }
+        return Ok([AggGroup(groups[0].key, groups[0].states.take(specs.count - 1))])
+    }
+
     // The same where the rows are, in the engine.
     internal fun foldNamed(kv: any Kv, query: AggQuery, ranges: List<Range>, low: Bytes, high: Bytes): Result<List<AggGroup>?, DbError> {
+        let quick = foldBetween(kv, query, ranges, low, high)?
+        if quick != null {
+            return Ok(quick)
+        }
         let named = NamedIds()
         kv.kvScanEach(low, high) { k, v -> named.add(k, v) }?
         if named.many {

@@ -44,6 +44,7 @@ extend Session {
             return null
         }
         if form.statement == null {
+            form.ready.takesStored = true
             form.statement = formStatement(text, values.count)
             if form.statement == null {
                 form.missed = MISSES
