@@ -105,7 +105,7 @@ xychart-beta horizontal
 
 [`jobs/run.sh`](jobs/run.sh) runs a job queue, a cache with a time to live and a hot counter on Dovy-DB, Dovy-Cache, PostgreSQL 17.11 and Redis 8.12.2 ([results](results/2026-12-24-jobs-vs-postgres-redis-linux-arm64.md)). Its first lines say what it needs and how to choose suites.
 
-- **A hot counter: Dovy-DB wins** against PostgreSQL, with 3.8 times the exact increments.
+- **A hot counter: Dovy-DB wins** against PostgreSQL when it is raised with `counter_add`, with 3.8 times the exact increments. A plain `update` of one row by many clients is slower than PostgreSQL's.
 - **A queue's size after a million jobs: Dovy-DB wins**, 15 MiB against 357.
 - **A queue's speed: Dovy loses.** Dovy-DB ends a third of the jobs PostgreSQL does, and Dovy-Cache fewer still.
 - **A cache over SQL: Dovy loses.** PostgreSQL did 18 times the operations; Dovy-DB's have [doubled since](results/2026-12-24-log-sync-before-after-linux-arm64.md).
