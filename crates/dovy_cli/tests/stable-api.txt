@@ -2803,7 +2803,7 @@ http/Response.redirect	pub static fun redirect ( location : String , status : In
 http/Response.text	pub static fun text ( text : String , status : Int = 200 ) : Response
 http/Response.withHeader	pub fun withHeader ( name : String , value : String ) : Response
 http/Route	pub value Route ( pub method : String , pub pattern : String , internal segments : List < String > , internal handler : shared ( Request ) -> Response , @ Hidden internal socket : ( shared ( WebSocket ) -> Unit ) ? = null , @ Hidden internal events : ( shared ( EventSink ) -> Unit ) ? = null , @ Hidden internal streaming : ( shared ( Exchange ) -> Unit ) ? = null , @ Hidden internal protocols : List < String > = [ ] , pub rule : String = " " , @ Hidden internal gate : ( shared ( Request ) -> Response ? ) ? = null , @ Hidden internal isPlain : Bool = false )
-http/Router	pub value Router ( internal routes : List < Route > = [ ] , internal middleware : List < shared ( Request , shared ( Request ) -> Response ) -> Response > = [ ] , internal isProtected : Bool = false )
+http/Router	pub value Router ( internal routes : List < Route > = [ ] , internal middleware : List < shared ( Request , shared ( Request ) -> Response ) -> Response > = [ ] , internal isProtected : Bool = false , @ Hidden internal direct : Map < String , Int > = Map ( ) )
 http/Router.allRoutes	pub get allRoutes : List < Route >
 http/Router.delete	pub fun delete ( pattern : String , handler : shared ( Request ) -> Response ) : Router
 http/Router.events	pub fun events ( pattern : String , handler : shared ( EventSink ) -> Unit ) : Router
@@ -3846,6 +3846,8 @@ script/RunState	pub class RunState ( pub context : ScriptValue = ScriptValue . N
 script/RunState.clearOutput	pub fun clearOutput ( )
 script/RunState.closeResources	pub fun closeResources ( )
 script/RunState.echo	pub var echo : Bool
+script/RunState.held	pub fun held ( handle : ScriptValue ) : Result < any ScriptHandle , String >
+script/RunState.hold	pub fun hold ( type : String , object : any ScriptHandle ) : ScriptValue
 script/RunState.output	pub get output : String
 script/RunState.resources	pub var resources : Map < String , any RunResource >
 script/RunState.values	pub var values : Map < String , ScriptValue >
@@ -3865,6 +3867,8 @@ script/ScriptApi.declarations	pub fun declarations ( ) : String
 script/ScriptApi.encode	pub fun encode < T > ( x : T , type : String ) : ScriptValue
 script/ScriptApi.enumType	pub fun enumType ( name : String , cases : List < String > ) : ScriptApi
 script/ScriptApi.function	pub fun function ( name : String , params : List < String > , result : String = " Unit " , call : shared ( HostCall ) -> Result < ScriptValue , String > , ) : ScriptApi
+script/ScriptApi.handle	pub fun handle ( name : String ) : ScriptApi
+script/ScriptApi.method	pub fun method ( type : String , name : String , params : List < String > , result : String = " Unit " , call : shared ( HostCall ) -> Result < ScriptValue , String > , ) : ScriptApi
 script/ScriptApi.record	pub fun record ( name : String , fields : List < String > ) : ScriptApi
 script/ScriptApi.serving	pub fun serving ( old : ScriptApi ) : ScriptApi
 script/ScriptApi.versions	pub get versions : List < Int >
@@ -3880,6 +3884,7 @@ script/ScriptFolder.get	pub fun get ( path : String ) : Script ?
 script/ScriptFolder.problems	pub fun problems ( ) : List < ScriptError >
 script/ScriptFolder.refresh	pub fun refresh ( ) : ReloadChange
 script/ScriptFunction	pub class ScriptFunction ( pub name : String , internal decl : Node , internal envs : List < List < Cell ? > > , internal script : String , )
+script/ScriptHandle	pub trait ScriptHandle
 script/ScriptHost	pub value ScriptHost ( pub api : ScriptApi ? = null , pub apis : List < ScriptApi > = [ ] , pub allow : Allow = Allow ( ) , pub limits : Limits = Limits ( ) , pub root : String = " " , pub cache : Bool = true , pub engine : Engine = Engine . Auto , pub dovy : String = " " , pub diskCache : String = " " , pub inProcess : Bool = true , pub fetcher : Fetcher ? = null , internal store : ScriptStore = ScriptStore ( ) , internal worker : ScriptWorker = ScriptWorker ( ) , internal token : Channel < Int > = workerToken ( ) , )
 script/ScriptHost.check	pub fun check ( source : String , name : String = " script " , inputs : List < String > = [ ] ) : List < Diagnostic >
 script/ScriptHost.close	pub fun close ( )
@@ -3900,7 +3905,7 @@ script/ScriptMap.shared	pub var shared : Bool
 script/ScriptStats	pub value ScriptStats ( pub kept : Int , pub hits : Int , pub misses : Int )
 script/ScriptStore	pub shared class ScriptStore ( capacity : Int = 1024 )
 script/ScriptStore.get	pub fun get ( hash : String ) : Script ?
-script/ScriptStore.put	pub fun put ( hash : String , s : Script )
+script/ScriptStore.put	@ ParksLocked pub fun put ( hash : String , s : Script ) : List < Script >
 script/ScriptStore.stats	pub fun stats ( ) : ScriptStats
 script/ScriptValue	pub enum ScriptValue
 script/ScriptValue.Bool	Bool ( value : Bool )

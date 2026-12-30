@@ -233,6 +233,11 @@ pub fun onDealChanged(deal: Deal) {
 </ul>
 <p>A version the host does not serve is refused at load with the versions it does. A script API takes no <code>@Adapts</code> function: that annotation upgrades a loaded plugin's handle (<a href="23-targets-and-execution.html#239-libraries-dynamic-linking-and-plugins">23.9</a>), and a script has none to upgrade, since the host answers each call itself.</p>
 </details></li>
+<li><strong>Objects of the host.</strong> Some of what a script works with should stay in the host, such as a folder or a flow being drawn.<details class="more"><summary>Read more</summary>
+<p><code>api.handle("Folder")</code> declares such a type, and <code>api.method("Folder", "files", params, result, call = f)</code> gives it a function, which a script calls as <code>folder.files()</code>.</p>
+<p>The host keeps the object with <code>call.run.hold("Folder", object)</code>, whose class implements <code>script.ScriptHandle</code>, and finds it again with <code>call.run.held(call.args[0])</code>.</p>
+<p>The script can keep, pass on and print what it gets, but not see into it or make one, and it lasts as long as the run.</p>
+</details></li>
 <li><strong>What a script defines.</strong> A script is either a list of statements run from top to bottom (the scripts of <a href="18-tooling.html#187-repl-and-scripts">18.7</a>), or declarations the host calls by name, or both.<details class="more"><summary>Read more</summary>
 <p>Its top-level statements run when the host calls <code>script.run(inputs)</code>, with the inputs it was compiled with; loading only checks it, and its functions can be called without running them.</p>
 </details></li>

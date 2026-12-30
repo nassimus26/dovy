@@ -269,7 +269,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 25.2 Names and scopes | none |
 | 25.3 Types and subtyping | none |
 | 25.4 Inference | run/arguments_before_their_type.dovy, errors/arguments_before_their_type.dovy |
-| 25.5 Order of evaluation and initialization | run/closed_while_used.dovy, run/condition_temporaries.dovy, run/element_before_index.dovy, run/held_while_used.dovy, run/looked_at_any_order.dovy, run/weak_last_use.dovy |
+| 25.5 Order of evaluation and initialization | run/argument_temporaries.dovy, run/closed_while_used.dovy, run/condition_temporaries.dovy, run/element_before_index.dovy, run/held_while_used.dovy, run/looked_at_any_order.dovy, run/weak_last_use.dovy |
 | 25.6 Memory model for concurrent code | none |
 | 25.7 What `unsafe` code must not do | none |
 | 25.8 Layout at the C boundary | run/c_structs.dovy, errors/c_structs.dovy |
@@ -386,4 +386,4 @@ with no program is a gap of the suite (chapter 25.10).
 | 7.2 Database schema versioning (24.6): 100% | none |
 | 7.3 Monitoring and profiling (20.6, 20.9, 20.10): 85% | run/compound_fields.dovy, run/float_math.dovy, run/generic_pow.dovy |
 
-198 of 379 sections named; 228 programs name no section.
+198 of 379 sections named; 232 programs name no section.
