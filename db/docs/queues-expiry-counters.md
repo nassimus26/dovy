@@ -168,6 +168,8 @@ PostgreSQL's queue is three times faster than Dovy-DB's, and its cache in an unl
 
 The same machine does not run both tables: compare the columns, not this table with the figures above.
 
+The counter's lead belongs to `counter_add`. The same counter kept as a row, `update counters set n = n + 1 where name = 'hits'` from 64 clients, does about 1,600 increments a second in Dovy-DB and 3,500 in PostgreSQL: each waits for the one before it to be on disk. Use `counter_add` for a row that many clients raise.
+
 ## Licence
 
 This documentation is licensed under [CC BY-NC-ND 4.0](../../LICENSE-DOCS), like Dovy's specification and documentation.
