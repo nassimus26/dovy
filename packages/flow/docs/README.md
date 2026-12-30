@@ -4,7 +4,7 @@ The documentation of Dovy-Flow, background jobs and workflows for Dovy programs,
 
 | Part | Covers | Status |
 |---|---|---|
-| [Overview](overview.md) | What Dovy-Flow does, what it does not do yet, and its name before 0.6 | Written |
+| [Overview](overview.md) | What Dovy-Flow does, what it does not do yet, and its former name | Written |
 | [Getting started](getting-started.md) | A first job, saved with your data and run by workers | Written |
 | [Flows](flows.md) | Steps that wait for each other: schedules, failures, branches, past dates, history | Written |
 | [From one program to several machines](service.md) | Inside your program, or as a service of its own that no single machine can stop; moving from one to the other | Written |

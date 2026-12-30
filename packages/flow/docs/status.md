@@ -20,7 +20,7 @@ Everything the guide describes works. This page says where it is tested.
 | Versions of a flow made in the browser, published while others run | `packages/flow/src/made_test.dovy`, `db/flow-check/flow_kill.py` |
 | Schedules and delays | `packages/flow/src/jobs_test.dovy` |
 | Queues from SQL | `db/sql/src/queues_test.dovy` |
-| The names of 0.5 beside those of 0.6 | `db/flow/src/names_test.dovy` |
+| The former names beside the new ones | `db/flow/src/names_test.dovy` |
 
 Not built yet: ready-made connections to other services.
 

@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// A program written for 0.5 (`jobs`, `dovydb_jobs`) and one written since
+// A program written with the former names (`jobs`, `dovydb_jobs`) and one written since
 // (`dovyflow`, `dovydb_flow`) share their queues, their handlers and their
 // types.
 
@@ -25,7 +25,7 @@ fun new(n: Int): Result<Unit> {
     return Ok(Unit)
 }
 
-test "the names of 0.5 and those of today are the same package" {
+test "the former names and those of today are the same package" {
     let db = openDb("names")
     assert dovyflow.handler("old") != null and jobs.handler("new") != null
     db.transact { tx ->

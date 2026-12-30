@@ -54,15 +54,15 @@ Apache Airflow, the best known tool of this kind, has ready-made operators for h
 | `dovydb_flow` | Jobs kept in Dovy-DB, in one database or a cluster |
 | `dovycache_flow` | Jobs kept in Dovy-Cache, or in Redis |
 
-## Its name before 0.6
+## Its former name
 
-Until 0.6 these packages were named `jobs`, `dovydb_jobs` and `dovycache_jobs`. The old names go on, so a program written for 0.5 needs no change:
+These packages were named `jobs`, `dovydb_jobs` and `dovycache_jobs`. The old names go on, so a program written with them needs no change:
 
-| What you have | In 0.6 |
+| What you have | With Dovy-Flow |
 |---|---|
 | `import jobs`, `import dovydb_jobs`, `import dovycache_jobs` | Still work: they give the same types and functions |
 | Jobs waiting in a database or a cache | Run as they are: nothing kept there changed |
-| Workers of 0.5 beside workers of 0.6 | Share the same queues on Dovy-Cache |
+| Workers built before beside new ones | Share the same queues on Dovy-Cache |
 
 To change to the new names, replace `jobs` by `dovyflow` in the dependencies, the imports and the calls. Both names can be used in one program meanwhile.
 

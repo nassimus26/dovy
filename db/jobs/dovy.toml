@@ -1,7 +1,7 @@
 # Copyright (c) 2026 Nassim MOUALEK
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-# The name `dovydb_flow` had in 0.5 (db/flow), for programs written then.
+# The name `dovydb_flow` had before (db/flow), for programs written then.
 [package]
 name = "dovydb_jobs"
 version = "0.2.0"

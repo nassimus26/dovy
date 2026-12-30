@@ -1,7 +1,7 @@
 # Copyright (c) 2026 Nassim MOUALEK
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-# The name `dovycache_flow` had in 0.5 (cache/flow), for programs written
+# The name `dovycache_flow` had before (cache/flow), for programs written
 # then.
 [package]
 name = "dovycache_jobs"
