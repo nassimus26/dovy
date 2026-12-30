@@ -958,6 +958,8 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
     internal var changing = Map<String, Changing>()
     // The same for an insert (insertion.dovy).
     internal var inserting = Map<String, Inserting>()
+    // A transaction that only looked, for the next read by key (point.dovy).
+    internal var looker: (any StoreTxn)? = null
     // Whether a table's rows never expire, and at which commit of the
     // catalog that was found (indexpages.dovy).
     internal var steady = Map<String, (Int, Bool)>()
@@ -2975,7 +2977,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
         if isSystemView(s.from ?? "") and s.fromArgs == null and lift(catalog.find(t, s.from ?? ""))? == null {
             return query(t, s.copy(fromArgs = []), params)
         }
-        if extended.none {
+        if extended.none or extended.leaves(s) {
             return self.rowsOf(t, reckoned(s, params), params)
         }
         let (bound, _) = self.extendedSelect(t, s, params)?

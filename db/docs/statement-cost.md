@@ -49,7 +49,7 @@ The engine keeps the values it was asked for in a map that sessions read themsel
 
 ## How a read by key is done is worked out once
 
-A prepared `select` with `=` on all the columns of a primary key or unique constraint, and nothing else in its condition, keeps its plan: the table, the key, the columns it gives (`db/sql/src/point.dovy`). The next runs make the key from the parameters and read. The plan is dropped when the catalog changes. A value of another type than its column's goes the ordinary way.
+A prepared `select` with `=` on all the columns of a primary key or unique constraint, and nothing else in its condition, keeps its plan: the table, the key, the columns it gives (`db/sql/src/point.dovy`). The next runs make the key from the parameters and read. Outside a transaction such a read asks for no table lock: it reads the row, then looks whether the catalog changed meanwhile, and goes the ordinary way when it did. It asks for the lock as soon as any table is locked against readers. The plan is dropped when the catalog changes. A value of another type than its column's goes the ordinary way.
 
 ## An insert by key is one step of the engine
 

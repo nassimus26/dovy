@@ -14,6 +14,8 @@
 // with a deadlock, so every deadlock ends with exactly one abort.
 
 // Row lock strengths, weakest first.
+import sync.{Atomic}
+
 pub enum RowLock { KeyShare, Share, NoKeyUpdate, Update }
 
 // Table lock modes, weakest first, as PostgreSQL names them.
@@ -84,6 +86,9 @@ internal fun tableMode(m: TableLock): Int = match m {
 // One lock a transaction holds.
 internal value Grant(internal txn: Int, internal resource: String, internal kind: Int, internal mode: Int)
 
+// Whether nobody else may read the table while `g` is held.
+fun shuts(g: Grant): Bool = g.kind == TABLE_KIND and g.mode == 7
+
 // What a waiting transaction asked for.
 internal value Request(internal resource: String, internal kind: Int, internal mode: Int)
 
@@ -101,6 +106,8 @@ pub shared class Locks() {
     var queues: Map<String, List<Int>> = Map()
     var victims: Set<Int> = Set()
     var deadlocks = 0
+    // How many tables are locked against every reader now.
+    internal let shut = Atomic<Int>(0)
 
     // Lock the row `key` of `table` for transaction `txn`: true when it
     // is held, false when `SkipLocked` skipped it.
@@ -229,6 +236,9 @@ pub shared class Locks() {
         }
         on.add(g)
         byResource[g.resource] = on
+        if shuts(g) {
+            _ = shut.update({ it + 1 })
+        }
         var mine = byTxn.remove(g.txn) ?? []
         mine.add(g)
         byTxn[g.txn] = mine
@@ -362,6 +372,9 @@ pub shared class Locks() {
         }
         for i in mark..<held.count {
             let g = held[i]
+            if shuts(g) {
+                _ = shut.update({ it - 1 })
+            }
             var on = byResource.remove(g.resource) ?? continue
             if on.count == 1 and on[0] == g {
                 continue

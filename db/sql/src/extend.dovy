@@ -42,6 +42,30 @@ internal class Extensions(internal let all: List<any SqlExtension>) {
         return out
     }
 
+    // Whether `extendedSelect` leaves `s`, over one table, as it is: nothing
+    // in it has the name of an extension's function, operator or type.
+    internal fun leaves(s: Select): Bool {
+        if s.from == null or s.fromArgs != null or not s.joins.isEmpty {
+            return false
+        }
+        let filter = s.filter
+        let having = s.having
+        return (filter == null or not isTrue(filter) and plain(filter)) and (having == null or plain(having)) and s.items.all({ keepsItem(it, s.alias) }) and s.groupBy.all({ plain(it) }) and s.orderBy.all({ plain(it.expr) })
+    }
+
+    fun keepsItem(item: SelectItem, alias: String): Bool {
+        let e = item.expr
+        // A value of no row takes the name it was called by.
+        return if e == null { item.star == "" or item.star == alias } else { not isGiven(e) and plain(e) }
+    }
+
+    fun plain(e: Expr): Bool = match e {
+        Expr.Lit(_) | Expr.Param(_) | Expr.Col(_, _) -> true
+        Expr.Ext(_, _)                               -> false
+        Expr.Call(name, args, _)                     -> not functions.containsKey(name) and args.all({ plain(it) })
+        Expr.Op(op, args)                            -> op != "cast" and not functions.containsKey(op) and args.all({ plain(it) })
+    }
+
     // Whether `type`, with or without modifiers, is an extension's.
     internal fun owns(type: String): Bool = types.containsKey(bare(type))
 

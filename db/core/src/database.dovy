@@ -649,6 +649,7 @@ internal class Serving(internal broke: Channel<String>) {
 internal fun serve(db: Db, calls: Channel<Call>, commits: Commits, catalog: CatalogCache, locks: Locks, wakes: Wakes, gate: SendGate, boot: Int, now: Serving) {
     db.gate = gate
     db.boot = boot
+    db.catalogs = catalog
     var txns = Map<Int, Txn>()
     var points = Map<Int, List<Savepoint>>()
     let gone = Answer(error = DbError(DbErrorKind.Closed, "the transaction has ended"))
@@ -1262,6 +1263,11 @@ pub trait StoreTxn : Kv {
     // Lock the keys, for a step that will write them (`txnStep`): all, or
     // none and false when another transaction holds one of them.
     fun txnHoldKeys(keys: List<Bytes>): Bool = false
+    // Whether it may read a committed row without the lock of its table, and
+    // serve another statement after it: it reads what is committed at each
+    // read, wrote and locked nothing, and nobody locked a table against
+    // readers. What it read is of the catalog it finds afterwards.
+    fun txnLooks(): Bool = false
     // Whether every node that reads this store knows the tables of 0.6:
     // those whose rows are kept by their key, or spread.
     fun txnNewTables(): Bool = true
@@ -1645,6 +1651,8 @@ pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: 
         end.willLock()
         return db.locks.lockRows(id, keys, RowLock.Update)
     }
+
+    override fun txnLooks(): Bool = plain() and not past and db.locks.shut.load() == 0
 
     fun txnSavepoint(): Mark = savepoint()
 
