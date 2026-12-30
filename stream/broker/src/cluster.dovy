@@ -52,7 +52,7 @@ import cluster
 import cluster.{Cluster, Node, Request, MemberChange}
 import cluster.consensus.{RaftService, RaftPeer, RaftConfig, Committed}
 import encoding.binary
-import dovydb.{Database, Change}
+import dovydb.{Database, DbError, Change}
 
 // The metadata's Raft group; partitions take the groups from 100 up.
 internal const META_GROUP: Int = 1
@@ -656,6 +656,9 @@ internal fun applyLane(b: Broker, link: Replication, state: ClusterState, lane: 
             }
         }
         applyEntry(b, link, state, c)
+        if b.disk.isClosing {
+            return
+        }
     }
 }
 
@@ -678,14 +681,19 @@ internal fun runInstall(b: Broker, link: Replication, state: ClusterState, first
             }
             if not c.snapshot {
                 applyEntry(b, link, state, c)
-            } else if not installSnapshot(b, link, c, job) {
-                if job.stopped {
+            } else {
+                // Nothing may follow on a copy that is not whole, so a
+                // snapshot the database refuses is installed again.
+                let stopped = agreed(b, {
+                    let done = installSnapshot(b, link, c, job)
+                    let e = job.refusal()
+                    if done or job.stopped or e == null { Ok(not done) } else { Err(e) }
+                }) ?? return
+                if stopped {
                     return
                 }
-                // The database refused a write: nothing may follow on a
-                // copy that is not whole. The snapshot comes again when the
-                // node starts again.
-                printError("node ${link.id}: the snapshot of group ${c.group} could not be stored")
+            }
+            if b.disk.isClosing {
                 return
             }
         }
@@ -693,11 +701,95 @@ internal fun runInstall(b: Broker, link: Replication, state: ClusterState, first
     }
 }
 
+// --- a disk that takes no writes ---
+
+// What an agreed entry writes must reach the database: a node that passed
+// over one would miss acknowledged records and give the next ones their
+// offsets. So the entry waits until it can be written, and those after it
+// with it. Meanwhile the node hands its leaderships to the others
+// (`watchMembers`). A full disk may wait for ever; one that fails is tried
+// for a moment, and then the node is to end (`StreamServer.failure`).
+const DISK_PATIENCE_MS: Int = 2000
+
+// PostgreSQL's disk_full, which the database gives its own.
+const DISK_FULL: String = "53100"
+
+internal shared class DiskState() {
+    var waiting = 0
+    var closing = false
+    var why: String? = null
+
+    internal fun close() {
+        closing = true
+    }
+
+    internal get isClosing: Bool = closing
+
+    // An agreed entry waits for the disk.
+    internal get isRefusing: Bool = waiting > 0
+
+    internal fun refused() {
+        waiting += 1
+    }
+
+    internal fun taken() {
+        waiting -= 1
+    }
+
+    internal fun fail(reason: String) {
+        if why == null {
+            why = reason
+        }
+    }
+
+    internal get failure: String? = why
+}
+
+// What `attempt` gives once the database took its writes; null when the
+// node closes first. An attempt that fails changes nothing.
+internal fun agreed<T>(b: Broker, attempt: () -> Result<T, DbError>): T? {
+    var since = -1
+    while true {
+        if b.disk.isClosing {
+            return null
+        }
+        match attempt() {
+            Ok(v) -> {
+                if since >= 0 {
+                    b.disk.taken()
+                    printError("node ${b.nodeId()}: the database takes writes again")
+                }
+                return v
+            }
+            Err(e) -> {
+                if since < 0 {
+                    since = monotonicMs()
+                    b.disk.refused()
+                    printError("node ${b.nodeId()}: records wait to be written: ${e.message}")
+                } else if e.sqlState != DISK_FULL and monotonicMs() - since > DISK_PATIENCE_MS {
+                    b.disk.fail(e.message)
+                }
+                sleep(100ms)
+            }
+        }
+    }
+    return null
+}
+
+// `agreed` for a change of `part`.
+fun tried<T>(b: Broker, part: Partition, change: () -> T): T? = agreed(b, {
+    let done = change()
+    let e = part.refusal()
+    if e == null { Ok(done) } else { Err(e) }
+})
+
 internal fun applyEntry(b: Broker, link: Replication, state: ClusterState, c: Committed) {
     if c.snapshot or not state.begin(c.group, c.index) {
         return
     }
-    let result = if c.group == META_GROUP { applyMeta(b, link, c) } else { applyPart(b, link, c) }
+    // Not written, as the node closes: the entry is applied, and those
+    // after it, when the node starts again.
+    let result = (if c.group == META_GROUP { applyMeta(b, link, c) } else { applyPart(b, link, c) }) ?? return
     state.reached(c.group, c.index)
     link.outcomes.put(c.group, c.index, result)
     if c.group != META_GROUP {
@@ -714,17 +806,17 @@ internal fun code(error: Int): Bytes {
 
 internal fun codeOf(b: Bytes): Int = if b.count >= 2 { b.readI16(0, true) } else { ERR_UNKNOWN_SERVER_ERROR }
 
-internal fun applyMeta(b: Broker, link: Replication, c: Committed): Bytes {
+internal fun applyMeta(b: Broker, link: Replication, c: Committed): Bytes? {
     let applied = appliedWrite(c.group, c.index)
     let cmd = binary.decode<MetaCommand>(c.data).ok()
     if cmd == null {
-        _ = b.db.applyWrites([applied])
+        agreed(b, { b.db.applyWrites([applied]) }) ?? return null
         return code(ERR_INVALID_REQUEST)
     }
     match cmd {
         CreateTopic(name, partitions, configs, replicas) -> {
             if b.topics.get(name) != null {
-                _ = b.db.applyWrites([applied])
+                agreed(b, { b.db.applyWrites([applied]) }) ?? return null
                 return code(ERR_TOPIC_ALREADY_EXISTS)
             }
             // Group ids are given here, in log order, so every node gives
@@ -736,10 +828,7 @@ internal fun applyMeta(b: Broker, link: Replication, c: Committed): Bytes {
                 groups.add(first + i)
             }
             let placement = Placement(groups, replicas, replicas.first?.count ?? 0)
-            let t = match storeTopic(b.db, name, partitions, configs, placement, [applied, Change("mnext-group".bytes(), intBytes(first + partitions))]) {
-                Ok(t) -> t
-                Err(_) -> return code(ERR_KAFKA_STORAGE_ERROR)
-            }
+            let t = agreed(b, { storeTopic(b.db, name, partitions, configs, placement, [applied, Change("mnext-group".bytes(), intBytes(first + partitions))]) }) ?? return null
             _ = b.topics.put(t)
             for p in t.partitions {
                 if p.replicaList().contains(link.id) {
@@ -751,7 +840,10 @@ internal fun applyMeta(b: Broker, link: Replication, c: Committed): Bytes {
         DeleteTopic(name) -> {
             let t = b.topics.remove(name)
             if t == null {
-                _ = b.db.applyWrites([applied])
+                // A node that ended while it deleted the topic has lost its
+                // record, and may keep some of its batches.
+                agreed(b, { dropTopic(b.db, name) }) ?? return null
+                agreed(b, { b.db.applyWrites([applied]) }) ?? return null
                 return code(ERR_UNKNOWN_TOPIC_OR_PARTITION)
             }
             releaseLogBytes(b, t)
@@ -763,8 +855,8 @@ internal fun applyMeta(b: Broker, link: Replication, c: Committed): Bytes {
                 }
             }
             b.offsets.forgetTopic(name)
-            _ = dropTopic(b.db, name)
-            _ = b.db.applyWrites([applied])
+            agreed(b, { dropTopic(b.db, name) }) ?? return null
+            agreed(b, { b.db.applyWrites([applied]) }) ?? return null
             dropTiered(b, name)
             return code(ERR_NONE)
         }
@@ -773,19 +865,17 @@ internal fun applyMeta(b: Broker, link: Replication, c: Committed): Bytes {
             for o in offsets {
                 commits.add((o.topic, o.partition, CommittedOffset(o.offset, o.metadata, o.leaderEpoch)))
             }
-            if commitOffsets(b.offsets, group, commits, [applied]).ok() == null {
-                return code(ERR_COORDINATOR_NOT_AVAILABLE)
-            }
+            agreed(b, { commitOffsets(b.offsets, group, commits, [applied]) }) ?? return null
             return code(ERR_NONE)
         }
         ProducerId -> {
             let next = counterAt(b.db, "mproducer-ids")
             let id = if next < 0 { 0 } else { next }
-            _ = b.db.applyWrites([applied, Change("mproducer-ids".bytes(), intBytes(id + 1))])
+            agreed(b, { b.db.applyWrites([applied, Change("mproducer-ids".bytes(), intBytes(id + 1))]) }) ?? return null
             return intBytes(id)
         }
         Broker(node, host, port) -> {
-            _ = b.db.applyWrites([applied, Change(brokerKey(node), "$host:$port".bytes())])
+            agreed(b, { b.db.applyWrites([applied, Change(brokerKey(node), "$host:$port".bytes())]) }) ?? return null
             link.state.setBroker(BrokerAddress(node, host, port))
             return code(ERR_NONE)
         }
@@ -797,22 +887,25 @@ internal fun applyMeta(b: Broker, link: Replication, c: Committed): Bytes {
                 nextId = if n < 0 { 0 } else { n }
                 extra.add(Change("mproducer-ids".bytes(), intBytes(nextId + 1)))
             }
-            return binary.encode(b.txns.apply(cmd, nextId, extra, b.offsets))
+            let answer = agreed(b, {
+                let a = b.txns.apply(cmd, nextId, extra, b.offsets)
+                let e = b.txns.refusal()
+                if e == null { Ok(a) } else { Err(e) }
+            }) ?? return null
+            return binary.encode(answer)
         }
         SetConfigs(topic, configs) -> {
             if b.topics.get(topic) == null {
-                _ = b.db.applyWrites([applied])
+                agreed(b, { b.db.applyWrites([applied]) }) ?? return null
                 return code(ERR_UNKNOWN_TOPIC_OR_PARTITION)
             }
-            return match setConfigs(b, topic, configs, [applied]) {
-                Ok(_) -> code(ERR_NONE)
-                Err(_) -> code(ERR_KAFKA_STORAGE_ERROR)
-            }
+            agreed(b, { setConfigs(b, topic, configs, [applied]) }) ?? return null
+            return code(ERR_NONE)
         }
         AddPartitions(topic, total, replicas) -> {
             let t = b.topics.get(topic)
             if t == null or total <= t.partitions.count or replicas.count != total - t.partitions.count {
-                _ = b.db.applyWrites([applied])
+                agreed(b, { b.db.applyWrites([applied]) }) ?? return null
                 return code(if t == null { ERR_UNKNOWN_TOPIC_OR_PARTITION } else { ERR_INVALID_PARTITIONS })
             }
             let next = counterAt(b.db, "mnext-group")
@@ -821,10 +914,7 @@ internal fun applyMeta(b: Broker, link: Replication, c: Committed): Bytes {
             for i in 0..<replicas.count {
                 groups.add(first + i)
             }
-            let grown = match growTopic(b, topic, total, Placement(groups, replicas, t.factor), [applied, Change("mnext-group".bytes(), intBytes(first + replicas.count))]) {
-                Ok(g) -> g
-                Err(_) -> return code(ERR_KAFKA_STORAGE_ERROR)
-            }
+            let grown = agreed(b, { growTopic(b, topic, total, Placement(groups, replicas, t.factor), [applied, Change("mnext-group".bytes(), intBytes(first + replicas.count))]) }) ?? return null
             for p in grown.partitions.drop(t.partitions.count) {
                 if p.replicaList().contains(link.id) {
                     link.service.open(p.group, p.replicaList())
@@ -833,10 +923,8 @@ internal fun applyMeta(b: Broker, link: Replication, c: Committed): Bytes {
             return code(ERR_NONE)
         }
         ChangeAcls(added, removed) -> {
-            return match changeAcls(b.acls, added, removed, [applied]) {
-                Ok(_) -> code(ERR_NONE)
-                Err(_) -> code(ERR_KAFKA_STORAGE_ERROR)
-            }
+            agreed(b, { changeAcls(b.acls, added, removed, [applied]) }) ?? return null
+            return code(ERR_NONE)
         }
         StoreGroup(name, version, record) -> {
             var writes = [applied]
@@ -845,30 +933,26 @@ internal fun applyMeta(b: Broker, link: Replication, c: Committed): Bytes {
             if version > before {
                 writes.add(Change(groupKey(name), record))
             }
-            _ = b.db.applyWrites(writes)
+            agreed(b, { b.db.applyWrites(writes) }) ?? return null
             return code(ERR_NONE)
         }
         DropGroup(name) -> {
-            _ = b.db.applyWrites([applied, Change(groupKey(name), null)])
+            agreed(b, { b.db.applyWrites([applied, Change(groupKey(name), null)]) }) ?? return null
             return code(ERR_NONE)
         }
         ChangeScram(upserted, deleted) -> {
-            return match changeScram(b.scram, upserted, deleted, [applied]) {
-                Ok(_) -> code(ERR_NONE)
-                Err(_) -> code(ERR_KAFKA_STORAGE_ERROR)
-            }
+            agreed(b, { changeScram(b.scram, upserted, deleted, [applied]) }) ?? return null
+            return code(ERR_NONE)
         }
         DeleteOffsets(group, refs) -> {
-            return match dropOffsets(b.offsets, group, refs, [applied]) {
-                Ok(_) -> code(ERR_NONE)
-                Err(_) -> code(ERR_COORDINATOR_NOT_AVAILABLE)
-            }
+            agreed(b, { dropOffsets(b.offsets, group, refs, [applied]) }) ?? return null
+            return code(ERR_NONE)
         }
         Reassign(topic, partition, replicas) -> {
             let t = b.topics.get(topic)
             let p = t?.partitions?.getOrNull(partition)
             if t == null or p == null {
-                _ = b.db.applyWrites([applied])
+                agreed(b, { b.db.applyWrites([applied]) }) ?? return null
                 return code(ERR_UNKNOWN_TOPIC_OR_PARTITION)
             }
             let before = p.replicaList()
@@ -892,7 +976,7 @@ internal fun applyMeta(b: Broker, link: Replication, c: Committed): Bytes {
                 writes.add(Change(appliedKey(p.group), null))
                 p.forgetAll()
             }
-            _ = b.db.applyWrites(writes)
+            agreed(b, { b.db.applyWrites(writes) }) ?? return null
             if gained {
                 link.service.open(p.group, [])
             }
@@ -929,12 +1013,12 @@ internal fun decodeAppended(b: Bytes): List<Appended>? {
     return out
 }
 
-internal fun applyPart(b: Broker, link: Replication, c: Committed): Bytes {
+internal fun applyPart(b: Broker, link: Replication, c: Committed): Bytes? {
     let applied = appliedWrite(c.group, c.index)
     let part = b.topics.ofGroup(c.group)
     let cmd = binary.decode<PartCommand>(c.data).ok()
     if part == null or cmd == null {
-        _ = b.db.applyWrites([applied])
+        agreed(b, { b.db.applyWrites([applied]) }) ?? return null
         return encodeAppended([Appended(ERR_UNKNOWN_TOPIC_OR_PARTITION)])
     }
     match cmd {
@@ -944,7 +1028,7 @@ internal fun applyPart(b: Broker, link: Replication, c: Committed): Bytes {
                 match readHeader(raw, 0, verifyCrc = false) {
                     Ok(h) -> parsed.add((h, raw))
                     Err(_) -> {
-                        _ = b.db.applyWrites([applied])
+                        agreed(b, { b.db.applyWrites([applied]) }) ?? return null
                         return encodeAppended([Appended(ERR_CORRUPT_MESSAGE)])
                     }
                 }
@@ -952,7 +1036,7 @@ internal fun applyPart(b: Broker, link: Replication, c: Committed): Bytes {
             // No sync of its own: the partition's Raft log, synced before
             // the entry committed, keeps it until a snapshot, and the
             // database is synced before one is taken.
-            return encodeAppended(part.append(parsed, now, false, [applied]))
+            return encodeAppended(tried(b, part, { part.append(parsed, now, false, [applied]) }) ?? return null)
         }
         Hold(batches, now, txns) -> {
             var parsed = List<(BatchHeader, Bytes)>()
@@ -960,37 +1044,37 @@ internal fun applyPart(b: Broker, link: Replication, c: Committed): Bytes {
                 parsed.add((readHeader(raw, 0, verifyCrc = false).ok() ?? break, raw))
             }
             if parsed.count != batches.count or txns.count != batches.count {
-                _ = b.db.applyWrites([applied])
+                agreed(b, { b.db.applyWrites([applied]) }) ?? return null
                 return encodeAppended([Appended(ERR_CORRUPT_MESSAGE)])
             }
-            return encodeAppended(part.append(parsed, now, false, [applied], holds = txns))
+            return encodeAppended(tried(b, part, { part.append(parsed, now, false, [applied], holds = txns) }) ?? return null)
         }
         Release(done) -> {
-            let ok = part.release(done, false, [applied])
-            return encodeAppended([Appended(if ok { ERR_NONE } else { ERR_KAFKA_STORAGE_ERROR }, -1, part.logStart)])
+            tried(b, part, { part.release(done, false, [applied]) }) ?? return null
+            return encodeAppended([Appended(ERR_NONE, -1, part.logStart)])
         }
         Marker(batch, now, serial) -> {
             let h = match readHeader(batch, 0, verifyCrc = false) {
                 Ok(h) -> h
                 Err(_) -> {
-                    _ = b.db.applyWrites([applied])
+                    agreed(b, { b.db.applyWrites([applied]) }) ?? return null
                     return encodeAppended([Appended(ERR_CORRUPT_MESSAGE)])
                 }
             }
-            return encodeAppended(part.append([(h, batch)], now, false, [applied], serial = serial))
+            return encodeAppended(tried(b, part, { part.append([(h, batch)], now, false, [applied], serial = serial) }) ?? return null)
         }
         Trim(start) -> {
             var writes = part.trimTo(start)
             writes.add(applied)
-            _ = b.db.applyWrites(writes)
+            agreed(b, { b.db.applyWrites(writes) }) ?? return null
             return encodeAppended([Appended(ERR_NONE, -1, part.logStart)])
         }
         Tier(segment) -> {
-            _ = part.recordTiered(segment, [applied])
+            tried(b, part, { part.recordTiered(segment, [applied]) }) ?? return null
             return encodeAppended([Appended(ERR_NONE, -1, part.logStart)])
         }
         Settle -> {
-            _ = b.db.applyWrites([applied])
+            agreed(b, { b.db.applyWrites([applied]) }) ?? return null
             return encodeAppended([Appended(ERR_NONE, -1, part.logStart)])
         }
     }
@@ -1599,6 +1683,9 @@ internal fun watchMembers(b: Broker, link: Replication, grace: Duration) {
         // (An earlier self of a node that restarted is not missed.)
         let here = on.nodes(STREAM_LABEL).map { streamNodeId(it) ?? 0 }
         link.setAbsent(view.missingNodes().filter { not here.contains(it) })
+        if b.disk.isRefusing {
+            _ = handOverLeads(b, link)
+        }
         // Every 5 s the coordinating node finishes what a change left
         // undone (a move that failed halfway, a lost node not drained), and
         // each leader brings its groups' voters in line with the metadata.

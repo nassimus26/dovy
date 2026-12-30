@@ -121,3 +121,14 @@ test "a held batch outlives retention, the cleaner and deletion, and a thousand 
     assert p.heldList().isEmpty and p.readEnd == first + 5000
     db.close()
 }
+
+test "a topic made again under the name of a deleted one holds nothing" {
+    let (db, p) = alone("held-again")
+    _ = storeTopic(db, "t", 1, Map())
+    _ = p.append([batchOf(0, ["a"])], 1, false, holds = ["x".bytes()])
+    assert dropTopic(db, "t").ok() != null
+    _ = storeTopic(db, "t", 1, Map())
+    let again = loadTopics(db).ok()?.first?.partitions?.first ?? fail("no topic")
+    assert again.heldList().isEmpty and again.logEnd == 0
+    db.close()
+}

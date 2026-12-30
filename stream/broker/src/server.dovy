@@ -131,6 +131,7 @@ internal shared class Broker(
     // The bytes of Raft log entries the node's partitions hold.
     internal raftLogBytes: Atomic<Int> = Atomic(0),
     internal metrics: BrokerMetrics = BrokerMetrics(),
+    internal disk: DiskState = DiskState(),
 ) {
     internal fun link(): Replication? = links.get()
 
@@ -300,25 +301,7 @@ pub shared class StreamServer(internal listener: TcpListener?, internal broker: 
         let deadline = monotonicMs() + timeout.nanos / 1000000
         link.tellStop()
         while true {
-            var led = List<(Int, List<Int>)>()
-            if link.leads(META_GROUP) {
-                led.add((META_GROUP, link.nodeIds()))
-            }
-            for t in broker.topics.list() {
-                for p in t.partitions {
-                    if link.leads(p.group) {
-                        led.add((p.group, p.replicaList()))
-                    }
-                }
-            }
-            var left = 0
-            for (group, voters) in led {
-                let others = voters.filter({ link.takesLeads(it) })
-                if not others.isEmpty {
-                    link.service.transferLeader(group, others[group % others.count])
-                    left += 1
-                }
-            }
+            let left = handOverLeads(broker, link)
             if left == 0 or monotonicMs() > deadline {
                 return left
             }
@@ -326,6 +309,12 @@ pub shared class StreamServer(internal listener: TcpListener?, internal broker: 
         }
         return 0
     }
+
+    // Why this node of a cluster can no longer write what the nodes agreed
+    // on, or null: its disk fails. It should end then, since it cannot
+    // follow the others. (A full disk is no failure: the node goes on by
+    // itself once there is room.)
+    pub get failure: String? = broker.disk.failure
 
     // Give `user` SCRAM-SHA-256 and SCRAM-SHA-512 credentials for
     // `password`, unless it has some already (`replace` replaces them),
@@ -560,6 +549,7 @@ pub shared class StreamServer(internal listener: TcpListener?, internal broker: 
         if not open.close() {
             return
         }
+        broker.disk.close()
         _ = stop.trySend(1)
         let l = listener
         if l != null {
@@ -613,6 +603,30 @@ internal shared class Connections() {
     }
 
     internal get isClosed: Bool = closed
+}
+
+// Ask others to lead what this node leads and they keep: how many groups.
+internal fun handOverLeads(b: Broker, link: Replication): Int {
+    var led = List<(Int, List<Int>)>()
+    if link.leads(META_GROUP) {
+        led.add((META_GROUP, link.nodeIds()))
+    }
+    for t in b.topics.list() {
+        for p in t.partitions {
+            if link.leads(p.group) {
+                led.add((p.group, p.replicaList()))
+            }
+        }
+    }
+    var left = 0
+    for (group, voters) in led {
+        let others = voters.filter({ link.takesLeads(it) })
+        if not others.isEmpty {
+            link.service.transferLeader(group, others[group % others.count])
+            left += 1
+        }
+    }
+    return left
 }
 
 internal fun applyRetention(b: Broker) {
