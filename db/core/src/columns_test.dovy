@@ -456,3 +456,56 @@ test "a float is written the way PostgreSQL writes it" {
         assert floatText(f) == want
     }
 }
+
+test "an aggregate folded from the stored bytes is the one of the rows a scan gives" {
+    let db = Database.open(place("stored-fold")).must()
+    let some = [Datum.Null, Datum.I(4), Datum.I(-4), Datum.I(4000000000), Datum.F(1.5), Datum.F(-0.0), Datum.F(4.0), Datum.S(""), Datum.S("a"), Datum.S("ab"), Datum.S("é"), Datum.S("12.50"), Datum.S("a longer text, of more than a few words"), Datum.B(true)]
+    var seed = 7
+    var next = { n: Int ->
+        seed = (seed * 1103515245 + 12345) % 2147483648
+        seed / 65536 % n
+    }
+    for key in [-1, 0] {
+        // Rows of before the last two columns were added, and of after.
+        let narrow = [Column("id", ColumnType.Integer), Column("a", ColumnType.Integer), Column("b", ColumnType.Text)]
+        let wide = [Column("id", ColumnType.Integer), Column("a", ColumnType.Integer), Column("b", ColumnType.Text), Column("c", ColumnType.Float, missing = Datum.F(2.5)), Column("d", ColumnType.Text)]
+        let t = db.begin()
+        for (columns, from) in [(narrow, -60), (wide, 60)] {
+            let table = Table("f${key + 1}", columns, Storage.Rows, key = key)
+            if from > 0 {
+                table.recover(t).must()
+            }
+            for i in from..<(from + 120) {
+                var row = [Datum.I(i)]
+                for _ in 1..<columns.count {
+                    row.add(some[next(some.count)])
+                }
+                table.insert(t, row).must()
+            }
+        }
+        t.commit().must()
+        let table = Table("f${key + 1}", wide, Storage.Rows, key = key)
+        let bounds = [Datum.Null, Datum.I(-61), Datum.I(-3), Datum.I(0), Datum.I(50), Datum.I(179), Datum.F(2.5), Datum.S("a")]
+        for round in 0..<400 {
+            var ranges = List<Range>()
+            for _ in 0..<next(4) {
+                let c = if next(2) == 0 { 0 } else { next(5) }
+                ranges.add(if next(8) == 0 { Range(c, Datum.I(-3), Datum.I(4), [Datum.I(-3), Datum.I(4), Datum.I(1)]) } else { Range(c, bounds[next(bounds.count)], bounds[next(bounds.count)]) })
+            }
+            var specs = List<AggSpec>()
+            for _ in 0..<(1 + next(4)) {
+                specs.add(AggSpec([AggKind.CountAll, AggKind.Count, AggKind.Sum, AggKind.Min, AggKind.Max][next(5)], next(5)))
+            }
+            let query = AggQuery([], specs)
+            let kv = db.begin()
+            let folder = AggFolder(query)
+            for row in table.scan(kv, null, ranges).must().0 {
+                folder.add({ c -> row.values[c] })
+            }
+            let shown = { groups: List<AggGroup> -> groups.map({ g -> g.states.map({ "${it.count} ${it.isum} ${it.fsum} ${it.ints} ${show(it.best)}" }).join("; ") }).join("|") }
+            assert shown(table.aggregate(kv, query, ranges).must()) == shown(folder.groups())
+            kv.rollback()
+        }
+    }
+    db.close()
+}

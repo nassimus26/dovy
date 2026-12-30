@@ -102,3 +102,38 @@ test "the writes of a transaction are its last ones, by key and in order" {
         assert writes.within("k1".bytes(), "k2".bytes()).count == model.keys.filter({ it >= "k1" and it < "k2" }).count
     }
 }
+
+test "each gives what range and the newest version at a time say, in part and whole" {
+    let m = MemTable()
+    let key = { i: Int -> "k${1000 + i}".bytes() }
+    for i in 0..<900 {
+        m.set(key(i * 7 % 900), i + 1, "v$i".bytes())
+    }
+    for i in 0..<300 {
+        m.set(key(i * 3), 2000 + i, if i % 5 == 0 { null } else { "w$i".bytes() })
+    }
+    for ts in [0, 400, 1000, 2100, 9999] {
+        for (low, high) in [("k1000", "~"), ("k1100", "k1101"), ("k1003", "k1650"), ("a", "z"), ("k1899x", "~"), ("k15", "k15")] {
+            let to = if high == "~" { null } else { high.bytes() }
+            var expected = List<String>()
+            var last = Bytes.empty()
+            for e in m.range(low.bytes(), to) {
+                if e.ikey.ts <= ts and e.ikey.key != last {
+                    last = e.ikey.key
+                    let v = e.value
+                    if v != null {
+                        expected.add("${last.decodeUtf8()}=${v.decodeUtf8()}")
+                    }
+                }
+            }
+            let got = Gathered()
+            m.each(low.bytes(), to, ts, 0) { k, v ->
+                got.out.add("${k.decodeUtf8()}=${v.decodeUtf8()}")
+                true
+            }
+            assert got.out == expected
+        }
+    }
+}
+
+class Gathered(internal var out: List<String> = [])

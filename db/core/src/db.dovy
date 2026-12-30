@@ -136,6 +136,11 @@ internal class EachState {
     internal var decided = false
 }
 
+// What `Db.scan` was given one after another.
+internal class Listed {
+    internal var out = List<(Bytes, Bytes)>()
+}
+
 pub class Db(internal dir: String, internal options: Options, internal var wal: Wal) {
     internal var memtable = MemTable()
     internal var memBytes = 0
@@ -1002,15 +1007,43 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
     }
 
     // Each key in `low..<high` with its value as of `ts`, in order, given to
-    // `visit` without building a list, when one table holds the range and
-    // the memtable none of it (as after a flush or a compaction); false,
-    // having visited nothing, when the caller must merge with `scan`.
+    // `visit` without building a list, when one table or one memtable alone
+    // holds the range; false, having visited nothing, when the caller must
+    // merge with `scan`.
     internal fun scanEach(low: Bytes, high: Bytes?, ts: Int, now: Int, visit: (Bytes, Bytes) -> Bool): Result<Bool, DbError> {
-        if tables.count != 1 or memtable.holds(low, high) or (frozen?.memtable?.holds(low, high) ?? false) {
-            return Ok(false)
+        let older = frozen?.memtable
+        var holders = 0
+        var table = -1
+        if memtable.holds(low, high) {
+            holders += 1
+        }
+        let olderHolds = older?.holds(low, high) ?? false
+        if olderHolds {
+            holders += 1
+        }
+        for (i, t) in tables.indexed() {
+            if holders > 1 {
+                return Ok(false)
+            }
+            match t.holds(low, high) {
+                Ok(true)  -> {
+                    holders += 1
+                    table = i
+                }
+                Ok(false) -> {}
+                Err(e)    -> return Err(failed(e))
+            }
+        }
+        if holders != 1 {
+            return Ok(holders == 0)
+        }
+        if table < 0 {
+            let only = if olderHolds { older ?? memtable } else { memtable }
+            only.each(low, high, ts, now, visit)
+            return Ok(true)
         }
         let state = EachState()
-        let r = tables[0].each(low, high) { e ->
+        let r = tables[table].each(low, high) { e ->
             if state.key.count == 0 or compareBytes(state.key, e.ikey.key) != 0 {
                 state.key = e.ikey.key
                 state.decided = false
@@ -1020,7 +1053,7 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
             } else {
                 state.decided = true
                 let v = e.value
-                let shown = if v == null { null } else { visibleAt(v, now) }
+                let shown = if v == null or now < 0 { v } else { visibleAt(v, now) }
                 if shown == null { true } else { visit(e.ikey.key, shown) }
             }
         }
@@ -1159,6 +1192,13 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
     // at or before `ts` is the one visible, unless it expired by `now`.
     // With `now` negative, values come as they are stored.
     internal fun scan(low: Bytes, high: Bytes?, ts: Int, now: Int): Result<List<(Bytes, Bytes)>, DbError> {
+        let found = Listed()
+        if scanEach(low, high, ts, now, { k, v ->
+            found.out.add((k, v))
+            true
+        })? {
+            return Ok(found.out)
+        }
         var sources = List<List<Entry>>()
         sources.add(memtable.range(low, high))
         let older = frozen
@@ -1176,35 +1216,6 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         var out = List<(Bytes, Bytes)>()
         var lastKey: Bytes? = null
         var decided = false
-        // One source with entries, as after a flush or a compaction: its
-        // entries are in order already, so no merge is needed.
-        var only = -1
-        var nonEmpty = 0
-        for (i, src) in sources.indexed() {
-            if src.count > 0 {
-                only = i
-                nonEmpty += 1
-            }
-        }
-        if nonEmpty == 1 {
-            for e in sources[only] {
-                let prev = lastKey
-                if prev == null or compareBytes(prev, e.ikey.key) != 0 {
-                    lastKey = e.ikey.key
-                    decided = false
-                }
-                if decided or (e.ikey.ts > ts and not newestOnly(e.ikey.key)) {
-                    continue
-                }
-                decided = true
-                let v = e.value
-                let shown = if v == null or now < 0 { v } else { visibleAt(v, now) }
-                if shown != null {
-                    out.add((e.ikey.key, shown))
-                }
-            }
-            return Ok(out)
-        }
         var at = List<Int>()
         for _ in sources {
             at.add(0)

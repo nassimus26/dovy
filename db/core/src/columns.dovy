@@ -466,6 +466,8 @@ internal class AggCell {
     internal var fsum = 0.0
     internal var ints = true
     internal var best = Datum.Null
+    // The bytes of `best` when it is a text and `addText` found it.
+    internal var bestText: Bytes? = null
 
     internal fun add(kind: AggKind, v: Datum) {
         if kind == AggKind.CountAll {
@@ -494,16 +496,78 @@ internal class AggCell {
         count += 1
         if kind == AggKind.Min {
             if best.isNull or compareDatums(v, best) < 0 {
+                bestText = null
                 best = v
             }
         } else if kind == AggKind.Max {
             if best.isNull or compareDatums(v, best) > 0 {
+                bestText = null
                 best = v
             }
         }
     }
 
+    // `add` of a whole number as it is stored.
+    internal fun addInt(kind: AggKind, i: Int) {
+        if kind == AggKind.Sum {
+            count += 1
+            isum += i
+            fsum += f64(i)
+            return
+        }
+        count += 1
+        if kind == AggKind.Min or kind == AggKind.Max {
+            let better = match best {
+                Datum.I(b) -> if kind == AggKind.Min { i < b } else { i > b }
+                Datum.Null -> true
+                else       -> (compareDatums(Datum.I(i), best) < 0) == (kind == AggKind.Min) and compareDatums(Datum.I(i), best) != 0
+            }
+            if better {
+                best = Datum.I(i)
+                bestText = null
+            }
+        }
+    }
+
+    // `add` of the text that `v` holds at `from..<to`: a value is made of
+    // it only when it is the best so far.
+    internal fun addText(kind: AggKind, v: Bytes, from: Int, to: Int) {
+        if kind != AggKind.Min and kind != AggKind.Max {
+            // A sum passes over texts.
+            count += if kind == AggKind.Sum { 0 } else { 1 }
+            return
+        }
+        let b = bestText
+        if b != null {
+            let c = comparePart(v, from, to, b)
+            if (if kind == AggKind.Min { c >= 0 } else { c <= 0 }) {
+                count += 1
+                return
+            }
+        }
+        add(kind, Datum.S(v.slice(from, to).decodeUtf8() ?? ""))
+        bestText = match best {
+            Datum.S(x) -> x.bytes()
+            else       -> null
+        }
+    }
+
     internal fun state(): AggState = AggState(count, isum, fsum, ints, best)
+}
+
+// `v`'s bytes `from..<to` against `b`, as `compareBytes`.
+internal fun comparePart(v: Bytes, from: Int, to: Int, b: Bytes): Int {
+    let n = min(to - from, b.count)
+    var i = 0
+    while i < n {
+        let x = v[from + i]
+        let y = b[i]
+        if x != y {
+            return if x < y { -1 } else { 1 }
+        }
+        i += 1
+    }
+    return to - from - b.count
 }
 
 internal fun mergeStates(kind: AggKind, a: AggState, b: AggState): AggState {
@@ -1329,6 +1393,168 @@ internal class RowFold(internal folder: AggFolder, internal identity: List<Int>)
     internal var slots = List<Datum>()
 }
 
+// What one column of a stored row is for, when rows are folded into one
+// group: the ranges it must be within, and the folds it goes into.
+internal class FoldStep {
+    internal var ranges = List<Range>()
+    // The bounds when every range has whole numbers for bounds.
+    internal var plain = true
+    internal var low = -9223372036854775807 - 1
+    internal var high = 9223372036854775807
+    internal var kinds = List<AggKind>()
+    internal var cells = List<AggCell>()
+}
+
+// Folds the stored rows of a row table into one group without making their
+// values: whole numbers and texts are read where they are.
+internal class StoredFold(internal columns: List<Column>, internal query: AggQuery, internal rowKeyLength: Int) {
+    internal var steps = List<FoldStep>()
+    internal var cells = List<AggCell>()
+    // Whether a row can be refused, and by which columns at the latest.
+    internal var checked = -1
+    // Where each column of the row at hand begins.
+    internal var starts = List<Int>()
+    internal var rows = 0
+    internal var kept = 0
+    internal let reader = Reader(Bytes.empty())
+
+    // `exact`: the scan visits no key outside the ranges of column `key`.
+    internal fun prepare(ranges: List<Range>, key: Int, exact: Bool) {
+        var last = -1
+        for _ in columns {
+            steps.add(FoldStep())
+        }
+        for r in ranges {
+            if exact and r.column == key {
+                continue
+            }
+            let step = steps[r.column]
+            step.ranges.add(r)
+            if r.values == null and intBound(r.low) and intBound(r.high) {
+                step.low = max(step.low, whole(r.low, step.low))
+                step.high = min(step.high, whole(r.high, step.high))
+            } else {
+                step.plain = false
+            }
+            checked = max(checked, r.column)
+            last = max(last, r.column)
+        }
+        for spec in query.specs {
+            let cell = AggCell()
+            cells.add(cell)
+            if spec.kind != AggKind.CountAll {
+                steps[spec.column].kinds.add(spec.kind)
+                steps[spec.column].cells.add(cell)
+                last = max(last, spec.column)
+            }
+        }
+        steps = steps.take(last + 1)
+        for _ in steps {
+            starts.add(0)
+        }
+    }
+
+    // One stored row.
+    internal fun visit(k: Bytes, v: Bytes) {
+        if k.count != rowKeyLength {
+            return
+        }
+        rows += 1
+        let r = reader
+        r.reset(v)
+        let stored = r.varint()
+        if checked >= 0 {
+            var c = 0
+            while c <= checked {
+                let step = steps[c]
+                starts[c] = r.at
+                if step.ranges.isEmpty {
+                    if c < stored {
+                        skipDatum(r)
+                    }
+                } else if step.plain and c < stored and r.at + 9 <= v.count and v[r.at] == u8(1) {
+                    let x = v.readI64(r.at + 1)
+                    r.at += 9
+                    if x < step.low or x > step.high {
+                        return
+                    }
+                } else {
+                    let d = if c < stored { readDatum(r) } else { columns[c].missing }
+                    for range in step.ranges {
+                        if not inRange(d, range) {
+                            return
+                        }
+                    }
+                }
+                c += 1
+            }
+        }
+        kept += 1
+        let after = r.at
+        var c = 0
+        while c < steps.count {
+            let step = steps[c]
+            if c <= checked {
+                r.at = starts[c]
+            } else if c == checked + 1 {
+                r.at = after
+            }
+            if c >= stored {
+                for (i, cell) in step.cells.indexed() {
+                    cell.add(step.kinds[i], columns[c].missing)
+                }
+            } else if step.cells.isEmpty {
+                if c > checked {
+                    skipDatum(r)
+                }
+            } else {
+                let at = r.at
+                let tag = if at < v.count { Int(v[at]) } else { 0 }
+                if tag == 1 and at + 9 <= v.count {
+                    let x = v.readI64(at + 1)
+                    r.at = at + 9
+                    var i = 0
+                    while i < step.cells.count {
+                        step.cells[i].addInt(step.kinds[i], x)
+                        i += 1
+                    }
+                } else if tag == 3 {
+                    r.at = at + 1
+                    let n = r.varint()
+                    let from = r.at
+                    r.skip(n)
+                    let to = if r.bad { from } else { from + n }
+                    var i = 0
+                    while i < step.cells.count {
+                        step.cells[i].addText(step.kinds[i], v, from, to)
+                        i += 1
+                    }
+                } else {
+                    let d = readDatum(r)
+                    for (i, cell) in step.cells.indexed() {
+                        cell.add(step.kinds[i], d)
+                    }
+                }
+            }
+            c += 1
+        }
+    }
+
+    // Hand the folds to `folder`, which has none yet.
+    internal fun end(folder: AggFolder) {
+        if kept == 0 {
+            return
+        }
+        for (i, spec) in query.specs.indexed() {
+            if spec.kind == AggKind.CountAll {
+                cells[i].count = kept
+            }
+        }
+        folder.cells = cells
+        _ = folder.slot([])
+    }
+}
+
 // What a row scan gathers while the store streams it the rows.
 internal class RowScan(internal var out: List<Row>) {
     internal var slots = List<Datum>()
@@ -2032,6 +2258,21 @@ pub shared class Table(pub name: String, pub columns: List<Column>, pub storage:
         }
         let rowKeyLength = prefix("").count + 8
         let rows = storage == Storage.Rows
+        if fold != null and rows and fold.folder.query.groupBy.isEmpty {
+            let folds = StoredFold(columns, fold.folder.query, rowKeyLength)
+            // A key's own ranges are the ends of its span when they are
+            // whole numbers; a list of values may be too long for spans.
+            let exact = key >= 0 and ranges.all({ it.column != key or it.values == null and intBound(it.low) and intBound(it.high) })
+            folds.prepare(ranges, key, exact)
+            for (from, to) in spans(ranges) {
+                kv.kvScanEach(from, to) { k, v ->
+                    folds.visit(k, v)
+                    true
+                }?
+            }
+            folds.end(fold.folder)
+            return Ok((out, ScanStats(read, skipped, folds.rows)))
+        }
         // Each stored row is read column by column up to the last one the
         // scan uses: unused columns are skipped without being decoded, and
         // a row is dropped at the first column that fails a range.

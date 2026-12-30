@@ -353,6 +353,46 @@ internal class MemTable() {
         return out
     }
 
+    // What a reader at `ts` sees of the keys in `low..<high`, one after
+    // another, until `visit` gives false: without an entry made for each.
+    // `now` is the time values expire by (-1: they are given as stored).
+    internal fun each(low: Bytes, high: Bytes?, ts: Int, now: Int, visit: (Bytes, Bytes) -> Bool) {
+        settle()
+        var i = chunkOf(low)
+        var at = if i < chunks.count { within(chunks[i], low) } else { 0 }
+        while i < chunks.count {
+            let c = chunks[i]
+            let names = c.keys
+            let places = c.places
+            var end = names.count
+            if high != null and end > 0 and compareBytes(names[end - 1], high) >= 0 {
+                end = within(c, high)
+            }
+            while at < end {
+                let key = names[at]
+                let place = places[at]
+                at += 1
+                var past = -2
+                if stamps[place] > ts and not newestOnly(key) {
+                    past = older[place]
+                    while past >= 0 and pastStamps[past] > ts {
+                        past = pastOlder[past]
+                    }
+                }
+                let v = (if past == -2 { values[place] } else if past >= 0 { pastValues[past] } else { null }) ?? continue
+                let shown = (if now < 0 { v } else { visibleAt(v, now) }) ?? continue
+                if not visit(key, shown) {
+                    return
+                }
+            }
+            if end < names.count {
+                return
+            }
+            i += 1
+            at = 0
+        }
+    }
+
     // Whether it has a key in `low..<high`.
     internal fun holds(low: Bytes, high: Bytes?): Bool {
         if isEmpty {
