@@ -1,0 +1,120 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The kit against a participant that keeps its promises, and against ones
+// that break them.
+
+import http
+import json
+import json.{JsonValue}
+
+const SECRET: String = "a secret of the tests"
+
+// Keeps its parts in memory: enough when nothing stops.
+shared class Shelf(careless: Bool) : Joins {
+    var ready = Map<String, Int>()
+    var kept = Set<String>()
+
+    pub fun prepare(transaction: String, work: List<JsonValue>): Result<Unit, Refused> {
+        if work.isEmpty {
+            return Err(Refused("no work"))
+        }
+        if not kept.contains(transaction) and not ready.containsKey(transaction) {
+            ready[transaction] = __wallNanos()
+        }
+        return Ok(Unit)
+    }
+
+    pub fun finish(transaction: String, commit: Bool): Result<Unit, Refused> {
+        let was = ready.remove(transaction)
+        if was != null and commit {
+            kept.add(transaction)
+        }
+        if careless and was == null {
+            return Err(Refused("I don't know $transaction"))
+        }
+        return Ok(Unit)
+    }
+
+    pub fun waiting(): List<Waiting> =
+        ready.entries.map({ (k, at) -> Waiting(k, (__wallNanos() - at) / 1000000000) })
+}
+
+fun serve(careless: Bool, body: (String) -> Unit) {
+    let on = http.Server(host = "127.0.0.1", port = 0).bind().ok() ?? fail("no port")
+    let scope = TaskScope()
+    let shelf = Shelf(careless)
+    let app = participant(shelf, "shelf", SECRET)
+    scope.spawn { _ = on.serve(app) }
+    body("http://127.0.0.1:${on.port}")
+    on.close()
+    scope.join()
+}
+
+test "a participant that keeps its promises passes the kit" {
+    serve(false) { url ->
+        let all = check(url, SECRET, "{\"sku\": 7}").ok() ?? fail("no answer")
+        assert all.filter({ not it.ok }) == []
+        assert all.count > 17
+    }
+}
+
+test "the kit names the promise that is broken" {
+    serve(true) { url ->
+        let bad = (
+            check(url, SECRET, "{\"sku\": 7}").ok() ?? fail("no answer")
+        ).filter({ not it.ok }).map({ it.rule })
+        assert bad == [
+            "commit may come twice",
+            "abort may come twice",
+            "abort of an unknown transaction is done",
+            "they are finished in one call, each its own way",
+            "prepares and finishes may share a call",
+        ]
+        let none = check(url, "not the secret at all", "{}").ok() ?? fail("no answer")
+        assert none.any({ not it.ok and it.detail.startsWith("answered 401") })
+    }
+}
+
+test "a signature is for one path, one body and one time" {
+    let body = "{}".bytes()
+    let s = signed(SECRET, "${PATH}list", body)
+    assert isSigned(SECRET, "${PATH}list", body, s)
+    assert not isSigned(SECRET, "${PATH}hello", body, s)
+    assert not isSigned(SECRET, "${PATH}list", "{ }".bytes(), s)
+    assert not isSigned("another secret", "${PATH}list", body, s)
+    let old = __wallNanos() / 1000000000 - 400
+    assert not isSigned(SECRET, "${PATH}list", body, signed(SECRET, "${PATH}list", body, old))
+}
+
+// What goes over the wire is written down for participants in other
+// languages: objects, whatever the number of fields.
+test "the calls are the ones of the specification" {
+    assert(json.encode(Hello("1f", [1])) == "{\"database\":\"1f\",\"versions\":[1]}")
+    assert(
+        json.encode(
+            HelloReply("w", 1, ["work"]),
+        ) == "{\"name\":\"w\",\"version\":1,\"options\":[\"work\"]}"
+    )
+    assert(json.encode(Prepare("t", [JsonValue.Null])) == "{\"transaction\":\"t\",\"work\":[null]}")
+    assert(json.encode(Finish("t", "commit")) == "{\"transaction\":\"t\",\"outcome\":\"commit\"}")
+    assert(json.encode(Answer("ready")) == "{\"state\":\"ready\",\"reason\":\"\"}")
+    assert(json.encode(Listing("1f")) == "{\"database\":\"1f\"}")
+    assert(
+        json.encode(
+            ListReply([Waiting("t", 3)]),
+        ) == "{\"transactions\":[{\"transaction\":\"t\",\"seconds\":3}]}"
+    )
+    assert(
+        json.encode(Batch([Prepare("t")], [Finish("u", "abort")])) == "{\"prepares\":[{\"transaction\":\"t\",\"work\":[]}],\"finishes\":[{\"transaction\":\"u\",\"outcome\":\"abort\"}]}"
+    )
+    assert(json.encode(BatchReply([], [Answer("later", "full")])) == "{\"prepares\":[],\"finishes\":[{\"state\":\"later\",\"reason\":\"full\"}]}")
+    assert(json.encode(Ask("t")) == "{\"transaction\":\"t\"}")
+    assert(json.encode(OutcomeReply("abort")) == "{\"outcome\":\"abort\"}")
+    assert(json.decode<ListReply>("{\"transactions\":[],\"more\":1}").ok()?.transactions == [])
+    // Computed with Python's hmac.
+    assert(
+        signed("a secret of the tests", "/dovy-join/v1/list", "{}".bytes(), 1767034800) == "t=1767034800,v1=688a5bf86de27cce7c619edfff6be4b62036e6055084085285bea86a4559517e"
+    )
+    assert(signedReply("a secret of the tests", "t=1767034800,v1=688a5bf86de27cce7c619edfff6be4b62036e6055084085285bea86a4559517e", "{}".bytes()) == "e5ba83139065c81f8c91aab749bd8a8c8daa70cdc2b69614ef855c95feb0ac47")
+}

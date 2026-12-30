@@ -1,0 +1,477 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Topics on one database: messages that exist only with their transaction,
+// positions in the order of the commits without a gap, consumers that
+// count each message once whatever is rolled back or crashes, and the
+// limits of what is kept.
+
+import fs
+
+fun topicDb(name: String, options: Options = Options()): (Database, String) {
+    let dir = ".dovy-build/topics-test-$name-${__wallNanos()}"
+    _ = fs.createDir(dir, parents = true)
+    return (Database.open(dir, options).must(), dir)
+}
+
+fun made(
+    db: Database,
+    name: String,
+    options: TopicOptions = TopicOptions(),
+    encrypted: Bool = false,
+): Topic =
+    db.transact { tx -> createTopic(Catalog(), tx, name, options, encrypted) }.must()
+
+fun say(db: Database, t: Topic, text: String, key: String? = null, partition: Int? = null) {
+    db.transact { tx -> t.send(tx, text.bytes(), key?.bytes(), partition = partition) }.must()
+}
+
+fun texts(ms: List<Message>): List<String> = ms.map { it.text }
+
+fun messagesIn(db: Database, t: Topic, partition: Int = 0): List<Message> {
+    let tx = db.begin(Isolation.ReadCommitted)
+    let out = t.scan(tx, partition).must()
+    tx.rollback()
+    return out
+}
+
+fun polled(db: Database, t: Topic, group: String, limit: Int = 100): List<String> =
+    texts(db.transact { tx -> t.poll(tx, group, limit) }.must())
+
+fun boundsOf(db: Database, t: Topic): List<PartitionBounds> {
+    let tx = db.begin(Isolation.ReadCommitted)
+    let out = t.bounds(tx).must()
+    tx.rollback()
+    return out
+}
+
+test "a message is sent with the rows of its transaction, or not at all, and an abort leaves no gap" {
+    let (db, _) = topicDb("atomic")
+    let t = made(db, "events")
+    say(db, t, "a")
+    let lost = db.begin()
+    lost.put("K/row".bytes(), "1".bytes()).must()
+    _ = t.send(lost, "lost".bytes()).must()
+    assert texts(messagesIn(db, t)) == ["a"]
+    lost.rollback()
+    let whole = db.begin()
+    whole.put("K/row".bytes(), "2".bytes()).must()
+    _ = t.send(whole, "b".bytes()).must()
+    let mark = whole.savepoint()
+    _ = t.send(whole, "taken back".bytes()).must()
+    whole.rollbackTo(mark)
+    _ = t.send(whole, "c".bytes(), headers = [("kind", "test".bytes())]).must()
+    // Nobody sees them before the commit.
+    assert texts(messagesIn(db, t)) == ["a"]
+    _ = whole.commit().must()
+    let ms = messagesIn(db, t)
+    assert texts(ms) == ["a", "b", "c"]
+    assert ms.map({ it.position }) == [0, 1, 2]
+    assert ms[2].headers.count == 1 and ms[2].headers[0].0 == "kind"
+    assert (db.begin().get("K/row".bytes()).must())?.decodeUtf8() == "2"
+    db.close()
+}
+
+test "positions follow the commits, whatever the order of the sends, and no sender waits" {
+    let (db, _) = topicDb("order")
+    let t = made(db, "events")
+    let slow = db.begin()
+    _ = t.send(slow, "slow".bytes()).must()
+    let quick = db.begin()
+    _ = t.send(quick, "quick".bytes()).must()
+    _ = quick.commit().must()
+    assert texts(messagesIn(db, t)) == ["quick"]
+    _ = slow.commit().must()
+    assert texts(messagesIn(db, t)) == ["quick", "slow"]
+    db.close()
+}
+
+test "many senders at once: no gap, no loss, each sender's order kept, and a reader never sees a hole" {
+    let (db, _) = topicDb("many")
+    let t = made(db, "events")
+    let seen = async {
+        var at = 0
+        while at < 800 {
+            let tx = db.begin(Isolation.ReadCommitted)
+            for m in t.read(tx, 0, at, 1000).must() {
+                assert m.position == at
+                at += 1
+            }
+            tx.rollback()
+            _ = db.awaitTopic(t, "nobody", 1ms)
+        }
+        at
+    }
+    var senders = List<Task<Unit>>()
+    for s in 0..<8 {
+        senders.add(async {
+            for i in 0..<50 {
+                // Every tenth transaction is given up.
+                if i % 10 == 9 {
+                    let tx = db.begin()
+                    _ = t.send(tx, "gone".bytes()).must()
+                    tx.rollback()
+                }
+                db.transact { tx ->
+                    _ = t.send(tx, "$s/${2 * i}".bytes())?
+                    t.send(tx, "$s/${2 * i + 1}".bytes())
+                }.must()
+            }
+        })
+    }
+    for s in senders {
+        await s
+    }
+    assert (await seen) == 800
+    let ms = messagesIn(db, t)
+    assert ms.count == 800
+    var next = [0, 0, 0, 0, 0, 0, 0, 0]
+    for (i, m) in ms.indexed() {
+        assert m.position == i
+        let parts = m.text.split("/")
+        let s = parts[0].toInt() ?? fail("a message of nobody: ${m.text}")
+        assert parts[1].toInt() == next[s]
+        // The two of one transaction are next to each other.
+        if next[s] % 2 == 1 {
+            assert ms[i - 1].text == "$s/${next[s] - 1}"
+        }
+        next[s] += 1
+    }
+    db.close()
+}
+
+test "a group's place moves with the consumer's writes: a rollback gives the messages again, a commit never" {
+    let (db, _) = topicDb("once")
+    let t = made(db, "events")
+    for i in 0..<5 {
+        say(db, t, "m$i")
+    }
+    let tx = db.begin()
+    assert texts(t.poll(tx, "billing", 3).must()) == ["m0", "m1", "m2"]
+    // The same transaction goes on where it is.
+    assert texts(t.poll(tx, "billing", 1).must()) == ["m3"]
+    tx.rollback()
+    assert polled(db, t, "billing", 3) == ["m0", "m1", "m2"]
+    assert polled(db, t, "billing") == ["m3", "m4"]
+    assert polled(db, t, "billing").isEmpty
+    // Another group reads all of it, at its own pace.
+    assert polled(db, t, "audit", 2) == ["m0", "m1"]
+    let look = db.begin(Isolation.ReadCommitted)
+    let places = t.groups(look).must()
+    assert places.map({ "${it.group} ${it.position} ${it.lag}" }) == ["audit 2 3", "billing 5 0"]
+    look.rollback()
+    db.close()
+}
+
+test "consumers of a group share the partitions: each message counts once, each partition in order" {
+    let (db, _) = topicDb("group")
+    let t = made(db, "events", TopicOptions(partitions = 4))
+    for i in 0..<400 {
+        say(db, t, "$i", key = "k${i % 37}")
+    }
+    var consumers = List<Task<Int>>()
+    for c in 0..<6 {
+        consumers.add(async {
+            var n = 0
+            var turn = 0
+            while true {
+                turn += 1
+                let tx = db.begin(if c % 2 == 0 { Isolation.ReadCommitted } else { Isolation.Serializable })
+                let got = match t.poll(tx, "g", 7) {
+                    Ok(ms) -> ms
+                    Err(e) -> {
+                        tx.rollback()
+                        assert e.isTransient
+                        continue
+                    }
+                }
+                var bad = false
+                for m in got {
+                    // Each message adds one row of its own: a second time
+                    // would find it there.
+                    let k = "K/done/${m.text}".bytes()
+                    if (tx.get(k).must()) != null {
+                        fail("message ${m.text} came twice")
+                    }
+                    if tx.put(k, "$c/${m.partition}/${m.position}".bytes()).ok() == null {
+                        bad = true
+                    }
+                }
+                if bad or turn % 5 == 4 {
+                    tx.rollback()
+                    continue
+                }
+                match tx.commit() {
+                    Ok(_)  -> {
+                        n += got.count
+                    }
+                    Err(e) -> {
+                        assert e.isTransient
+                        continue
+                    }
+                }
+                let look = db.begin(Isolation.ReadCommitted)
+                let left = t.waiting(look, "g").must()
+                look.rollback()
+                if not left {
+                    break
+                }
+            }
+            n
+        })
+    }
+    var total = 0
+    for c in consumers {
+        total += await c
+    }
+    assert total == 400
+    let tx = db.begin()
+    assert (tx.scan("K/done/".bytes(), "K/done0".bytes()).must()).count == 400
+    tx.rollback()
+    db.close()
+}
+
+test "a partition that a consumer holds is passed over, and the others are not" {
+    let (db, _) = topicDb("held")
+    let t = made(db, "events", TopicOptions(partitions = 2))
+    say(db, t, "zero", partition = 0)
+    say(db, t, "one", partition = 1)
+    let first = db.begin(Isolation.ReadCommitted)
+    let a = texts(t.poll(first, "g", 1).must())
+    let second = db.begin(Isolation.ReadCommitted)
+    let b = texts(t.poll(second, "g", 10).must())
+    assert a.count == 1 and b.count == 1 and a != b
+    _ = first.commit().must()
+    _ = second.commit().must()
+    assert polled(db, t, "g").isEmpty
+    db.close()
+}
+
+test "senders under every isolation level never conflict with each other" {
+    let (db, _) = topicDb("free")
+    let t = made(db, "events")
+    for level in [Isolation.ReadCommitted, Isolation.RepeatableRead, Isolation.Serializable] {
+        let a = db.begin(level)
+        let b = db.begin(level)
+        _ = t.send(a, "a".bytes()).must()
+        _ = t.send(b, "b".bytes()).must()
+        _ = b.commit().must()
+        _ = a.commit().must()
+    }
+    assert texts(messagesIn(db, t)) == ["b", "a", "b", "a", "b", "a"]
+    // One that read the end of the topic by a scan, and writes from what it
+    // saw, does conflict with a message it did not see.
+    let reader = db.begin(Isolation.Serializable)
+    let n = (t.scan(reader, 0).must()).count
+    say(db, t, "late")
+    reader.put("K/count".bytes(), "$n".bytes()).must()
+    assert reader.commit().ok() == null
+    db.close()
+}
+
+test "a group goes back, forward, and to a time" {
+    let (db, _) = topicDb("seek")
+    let t = made(db, "events")
+    for i in 0..<4 {
+        say(db, t, "m$i")
+    }
+    sleep(5ms)
+    let noon = __wallNanos()
+    for i in 4..<8 {
+        say(db, t, "m$i")
+    }
+    assert polled(db, t, "g").count == 8
+    fun seek(place: Place) {
+        db.transact { tx -> t.seek(tx, "g", place) }.must()
+    }
+    seek(Place.Start)
+    assert polled(db, t, "g", 1) == ["m0"]
+    seek(Place.At(6))
+    assert polled(db, t, "g") == ["m6", "m7"]
+    seek(Place.Since(noon))
+    assert polled(db, t, "g", 1) == ["m4"]
+    seek(Place.Since(__wallNanos()))
+    assert polled(db, t, "g").isEmpty
+    seek(Place.At(100))
+    say(db, t, "m8")
+    assert polled(db, t, "g") == ["m8"]
+    seek(Place.Start)
+    seek(Place.End)
+    assert polled(db, t, "g").isEmpty
+    db.close()
+}
+
+test "old messages go by age and by number, and positions go on after them" {
+    let (db, dir) = topicDb("limits")
+    let t = made(db, "few", TopicOptions(keep = 3))
+    db.transact { tx ->
+        for i in 0..<1200 {
+            _ = t.send(tx, "$i".bytes())?
+        }
+        Ok(Unit)
+    }.must()
+    assert polled(db, t, "slow", 2) == ["0", "1"]
+    assert cleanTopics(db).must() == 1197
+    assert texts(messagesIn(db, t)) == ["1197", "1198", "1199"]
+    // The group that was behind goes on with the oldest one kept.
+    assert polled(db, t, "slow", 1) == ["1197"]
+    let old = made(db, "old", TopicOptions(retention = 30ms))
+    say(db, old, "x")
+    say(db, old, "y")
+    assert old.clean(db).must() == 0
+    sleep(40ms)
+    assert old.clean(db).must() == 2
+    assert boundsOf(db, old) == [PartitionBounds(0, 2, 2)]
+    db.close()
+    let again = Database.open(dir).must()
+    say(again, old, "z")
+    assert messagesIn(again, old).map({ it.position }) == [2]
+    assert polled(again, old, "g") == ["z"]
+    again.close()
+}
+
+test "a compacted topic keeps the newest message of each key" {
+    let (db, _) = topicDb("compact")
+    let t = made(db, "state", TopicOptions(compact = true))
+    for i in 0..<300 {
+        say(db, t, "$i", key = "k${i % 3}")
+    }
+    assert db.transact(body = { tx -> t.send(tx, "x".bytes()) }).ok() == null
+    assert t.clean(db).must() == 297
+    assert texts(messagesIn(db, t)) == ["297", "298", "299"]
+    // Nothing to do until as many again came.
+    say(db, t, "300", key = "k0")
+    assert t.clean(db).must() == 0
+    // A new group reads what is left, and then waits.
+    assert polled(db, t, "g") == ["297", "298", "299", "300"]
+    let look = db.begin()
+    assert not t.waiting(look, "g").must()
+    look.rollback()
+    db.close()
+}
+
+test "a waiting consumer is woken by the commit of a message" {
+    let (db, _) = topicDb("wait")
+    let t = made(db, "events")
+    assert not db.awaitTopic(t, "g", 20ms).must()
+    let waits = async {
+        let from = __monotonicNanos()
+        let due = db.awaitTopic(t, "g", 20s).must()
+        (due, __monotonicNanos() - from)
+    }
+    sleep(100ms)
+    let tx = db.begin()
+    _ = t.send(tx, "now".bytes()).must()
+    sleep(50ms)
+    _ = tx.commit().must()
+    let (due, took) = await waits
+    assert due and took < 5000000000
+    db.close()
+}
+
+test "a crash keeps every message and place that was committed, together with the rows" {
+    let (db, dir) = topicDb("crash")
+    let t = made(db, "events")
+    for i in 0..<20 {
+        db.transact { tx ->
+            tx.put("K/sent/$i".bytes(), "1".bytes())?
+            t.send(tx, "$i".bytes())
+        }.must()
+    }
+    for _ in 0..<3 {
+        db.transact { tx ->
+            for m in t.poll(tx, "g", 4)? {
+                tx.put("K/did/${m.text}".bytes(), "1".bytes())?
+            }
+            Ok(Unit)
+        }.must()
+    }
+    // One that is open as the machine stops.
+    let open = db.begin()
+    _ = t.send(open, "never".bytes()).must()
+    assert (t.poll(open, "g", 4).must()).count == 4
+    crashCopy(dir, "$dir-copy")
+    let again = Database.open("$dir-copy").must()
+    assert texts(messagesIn(again, t)) == (0..<20).toList().map({ "$it" })
+    let look = again.begin()
+    assert (look.scan("K/did/".bytes(), "K/did0".bytes()).must()).count == 12
+    assert t.position(look, "g", 0).must() == 12
+    look.rollback()
+    assert polled(again, t, "g", 1) == ["12"]
+    say(again, t, "after")
+    assert (messagesIn(again, t)).last?.position == 20
+    again.close()
+    open.rollback()
+    db.close()
+}
+
+test "a message of a topic dropped meanwhile fails its transaction" {
+    let (db, _) = topicDb("dropped")
+    let t = made(db, "events", TopicOptions(partitions = 2))
+    say(db, t, "a", partition = 0)
+    let tx = db.begin(Isolation.ReadCommitted)
+    tx.put("K/row".bytes(), "1".bytes()).must()
+    _ = t.send(tx, "b".bytes()).must()
+    db.transact { d -> Catalog().drop(d, "events") }.must()
+    match tx.commit() {
+        Ok(_)  -> fail("it went into a topic that is gone")
+        Err(e) -> {
+            assert e.sqlState == "42P01"
+        }
+    }
+    let look = db.begin()
+    assert look.get("K/row".bytes()).must() == null
+    assert (look.scan("L/".bytes(), "L0".bytes()).must()).isEmpty
+    look.rollback()
+    // A new one of that name starts from 0.
+    let next = made(db, "events")
+    say(db, next, "c")
+    assert messagesIn(db, next).map({ it.position }) == [0]
+    db.close()
+}
+
+test "a topic gets more partitions, and no fewer" {
+    let (db, _) = topicDb("alter")
+    let t = made(db, "events")
+    say(db, t, "a")
+    let more = db.transact(body = { tx -> alterTopic(Catalog(), tx, "events", TopicOptions(partitions = 3)) }).must()
+    say(db, more, "b", partition = 2)
+    assert boundsOf(db, more).map({ it.end }) == [1, 0, 1]
+    assert db.transact(body = { tx -> alterTopic(Catalog(), tx, "events", TopicOptions(partitions = 2)) }).ok() == null
+    assert db.transact(body = { tx -> more.send(tx, "x".bytes(), partition = 3) }).ok() == null
+    assert db.transact(body = { tx -> createTopic(Catalog(), tx, "a/b") }).ok() == null
+    db.close()
+}
+
+test "the change feed, a flush and an encrypted topic hold messages with their positions" {
+    let (db, dir) = topicDb("sealed", Options(encryption = Encryption([masterNamed("m")])))
+    let t = made(db, "secret", encrypted = true)
+    let feed = db.changes(0).must()
+    say(db, t, "hidden words")
+    say(db, t, "more")
+    _ = db.flush().must()
+    say(db, t, "third")
+    assert texts(messagesIn(db, t)) == ["hidden words", "more", "third"]
+    var placed = List<String>()
+    while placed.count < 3 {
+        let e = (feed.next() ?? fail("the feed ended")).must()
+        for w in e.writes {
+            assert onItsWay(w.key) == null
+            // Not the partition's next position, which moves with them.
+            if topicOf(w.key) != null and Int(w.key[w.key.count - 1]) != NEXT_MARK {
+                placed.add("${w.key.readI64(w.key.count - 8, bigEndian = true)}")
+            }
+        }
+    }
+    assert placed == ["0", "1", "2"]
+    feed.close()
+    db.close()
+}
+
+test "keys go to the partitions Kafka's clients choose" {
+    let all = 0x80000000
+    fun hash(text: String): Int = partitionFor(text.bytes(), all)
+    for (text, h) in [("21", -973932308), ("foobar", -790332482), ("a-little-bit-long-string", -985981536), ("a-little-bit-longer-string", -1486304829), ("lkjh234lh9fiuh90y23oiuhsafujhadof229phr9h19h89h8", -58897971), ("abc", 479470107)] {
+        assert hash(text) == h & 0x7FFFFFFF
+    }
+}

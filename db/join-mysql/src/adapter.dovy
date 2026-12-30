@@ -1,0 +1,386 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// MySQL's XA transactions as a participant.
+//
+// A program prepares its part on its own connection, with `xa start '<id>'`,
+// its statements, `xa end '<id>'` and `xa prepare '<id>'`, or gives it as
+// work, statements that the adapter runs:
+//
+//     {"sql": "update stock set count = count - 1 where sku = ?", "params": [7]}
+//
+// What was decided is written in the table `dovy_joined` before it is done:
+// so the same order twice, or after a crash, is answered the same.
+
+import join
+import join.{Joins, Refused, Waiting}
+import json
+import json.{JsonValue}
+import mysql
+import mysql.{Config, Connection}
+import sql.{SqlValue}
+
+// The connections kept, one a worker. Prepares may wait for the rows of a
+// transaction that a finish ends, so finishes have their own.
+const PREPARES: Int = 24
+const FINISHES: Int = 8
+
+// The errands a connection serves before a new one takes over.
+const ERRANDS: Int = 2000
+
+// The ids of parts kept in memory.
+const REMEMBERED: Int = 100000
+
+// The outcomes kept, in days.
+const KEPT_DAYS: Int = 7
+
+// How often old records are looked for, and how many go at a time.
+const CLEANED_EVERY: Duration = 1h
+const CLEANED: Int = 1000
+
+// What a connection for each kind of errand is told first. Dovy-DB does not
+// wait longer for the answer to a prepare. A finish waits only for a part
+// that is being prepared at this moment.
+const PREPARING: List<String> = ["set innodb_lock_wait_timeout = 4"]
+const FINISHING: List<String> = ["set innodb_lock_wait_timeout = 1"]
+
+// The parts this adapter prepared with work since it started. Each one holds
+// the row of `dovy_joined` that says it was committed: that row is there
+// exactly from its commit on, in the one write to disk of the commit.
+shared class Own() {
+    var ids = Set<String>()
+    var next: Int = 0
+
+    // Whether old records are due to be looked for. Says so once.
+    internal fun isDue(): Bool {
+        let now = __monotonicNanos()
+        if now < next {
+            return false
+        }
+        next = now + CLEANED_EVERY.nanos
+        return true
+    }
+
+    // There are more of them.
+    internal fun goOn() {
+        next = 0
+    }
+
+    internal fun add(id: String) {
+        if ids.count >= REMEMBERED {
+            ids = Set()
+        }
+        ids.add(id)
+    }
+
+    // Whether `id` was here; not any more.
+    internal fun take(id: String): Bool = ids.remove(id)
+}
+
+enum Todo {
+    Prepare(String, List<JsonValue>)
+    Finish(String, Bool)
+    Look
+}
+
+value Errand(todo: Todo, reply: Channel<Result<List<Waiting>, Refused>>)
+
+// When each part was first seen here: MySQL does not say since when it is
+// prepared.
+shared class Ages {
+    var seen = Map<String, Int>()
+
+    internal fun of(ids: List<String>): List<Waiting> {
+        let now = __monotonicNanos()
+        var still = Map<String, Int>()
+        for id in ids {
+            still[id] = seen[id] ?? now
+        }
+        seen = still
+        return ids.map({ Waiting(it, (now - (still[it] ?? now)) / 1000000000) })
+    }
+}
+
+pub shared class MySql(prepares: Channel<Errand>, line: Channel<Errand>, scope: TaskScope, ages: Ages) : Joins, Closeable {
+    // Beside the database of `config`. With `work`, it runs the statements
+    // it is sent, as the user of `config`; without, a program prepares its
+    // parts itself.
+    pub static fun open(config: Config, work: Bool = false): Result<MySql, Refused> {
+        let first = connect(config)?
+        use c = first
+        // Older ones keep a prepared part to the connection that made it.
+        let version = one(c, "select version()")?
+        if one(c, "show variables like 'xa_detach_on_prepare'")? == "" {
+            return Err(
+                Refused(
+                    "this is MySQL $version: parts can only be finished from outside from 8.0.29 on",
+                ),
+            )
+        }
+        done(c, "create table if not exists dovy_joined (id varchar(64) primary key, committed tinyint not null, at timestamp not null default current_timestamp) engine = innodb")?
+        _ = prepared(c)?
+        let line = Channel<Errand>(capacity = 256)
+        let scope = TaskScope()
+        let prepares = Channel<Errand>(capacity = 256)
+        let own = Own()
+        for _ in 0..<PREPARES {
+            scope.spawn { serve(config, work, prepares, own, PREPARING) }
+        }
+        for _ in 0..<FINISHES {
+            scope.spawn { serve(config, work, line, own, FINISHING) }
+        }
+        return Ok(MySql(prepares, line, scope, Ages()))
+    }
+
+    fun ask(todo: Todo): Result<List<Waiting>, Refused> {
+        let reply = Channel<Result<List<Waiting>, Refused>>(capacity = 1)
+        let on = match todo {
+            Todo.Prepare(_, _) -> prepares
+            else               -> line
+        }
+        if catchFailure({ on.send(Errand(todo, reply)) }).ok() == null {
+            return Err(Refused("the adapter is stopping", again = true))
+        }
+        return reply.receive() ?? Err(Refused("the adapter is stopping", again = true))
+    }
+
+    pub fun prepare(transaction: String, work: List<JsonValue>): Result<Unit, Refused> = ask(Todo.Prepare(transaction, work)).map({ _ -> Unit })
+
+    pub fun finish(transaction: String, commit: Bool): Result<Unit, Refused> = ask(Todo.Finish(transaction, commit)).map({ _ -> Unit })
+
+    pub fun waiting(): List<Waiting> = ask(Todo.Look).map({ ages.of(it.map({ it.transaction })) }).ok() ?? []
+
+    pub fun close() {
+        prepares.close()
+        line.close()
+        scope.join()
+    }
+}
+
+fun connect(config: Config): Result<Connection, Refused> =
+    Connection.open(config).mapErr({ Refused("MySQL does not answer: ${it.message}", again = true) })
+
+fun readied(c: Connection, settings: List<String>): Result<Connection, Refused> {
+    for text in settings {
+        match done(c, text) {
+            Ok(_)  -> {}
+            Err(e) -> {
+                c.close()
+                return Err(e)
+            }
+        }
+    }
+    return Ok(c)
+}
+
+fun asked(c: Connection, text: String, params: List<SqlValue> = []): Result<List<List<SqlValue>>, Refused> = match c.run(text, params) {
+    Ok(o)  -> Ok(o.rows.rows)
+    Err(e) -> Err(Refused(e.message, again = true))
+}
+
+fun done(c: Connection, text: String, params: List<SqlValue> = []): Result<Unit, Refused> {
+    asked(c, text, params)?
+    return Ok(Unit)
+}
+
+fun one(c: Connection, text: String): Result<String, Refused> {
+    let rows = asked(c, text)?
+    return Ok(if rows.isEmpty { "" } else { textOf(rows[0][0]) })
+}
+
+fun serve(config: Config, work: Bool, line: Channel<Errand>, own: Own, settings: List<String>) {
+    while true {
+        var next = line.receive() ?? return
+        let c = match connect(config).andThen({ readied(it, settings) }) {
+            Ok(c)  -> c
+            Err(e) -> {
+                next.reply.send(Err(e))
+                continue
+            }
+        }
+        use open = c
+        // The driver keeps each text it has seen, and ids are in some.
+        var served = 0
+        while true {
+            let r = act(open, work, next.todo, own)
+            next.reply.send(r)
+            served += 1
+            // A connection that is gone, or left in a transaction, is not
+            // used again.
+            if served >= ERRANDS or r.ok() == null and not clears(open) {
+                break
+            }
+            next = line.receive() ?? return
+        }
+    }
+}
+
+// Drops what an errand that failed left open, if the connection still can.
+fun clears(c: Connection): Bool {
+    _ = c.run("rollback", [])
+    return c.run("do 0", []).ok() != null
+}
+
+fun act(c: Connection, work: Bool, todo: Todo, own: Own): Result<List<Waiting>, Refused> {
+    match todo {
+        Todo.Prepare(id, all)   -> prepareIn(c, work, checked(id)?, all, own)?
+        Todo.Finish(id, commit) -> finishIn(c, checked(id)?, commit, own)?
+        Todo.Look               -> {
+            if own.isDue() and clean(c).ok() == CLEANED {
+                own.goOn()
+            }
+            return Ok((prepared(c)?).map({ Waiting(it) }))
+        }
+    }
+    return Ok([])
+}
+
+// The id is written in a statement that takes no parameters.
+fun checked(id: String): Result<String, Refused> {
+    let right = id.startsWith("dovy-") and id.byteCount <= 199 and not id.chars().toList().any({ c -> c != '-' and not (c >= '0' and c <= '9') and not (c >= 'a' and c <= 'z') })
+    return if right { Ok(id) } else { Err(Refused("\"$id\" is not the id of a transaction of Dovy-DB")) }
+}
+
+// The parts prepared, of this and any other database of the server.
+fun prepared(c: Connection): Result<List<String>, Refused> {
+    var out = List<String>()
+    for row in asked(c, "xa recover")? {
+        let id = textOf(row[3])
+        if id.startsWith("dovy-") and textOf(row[2]) == "0" {
+            out.add(id)
+        }
+    }
+    return Ok(out)
+}
+
+fun isPrepared(c: Connection, id: String): Result<Bool, Refused> = Ok((prepared(c)?).contains(id))
+
+// What was decided of `id` here before.
+fun decided(c: Connection, id: String): Result<Bool?, Refused> {
+    let rows = asked(c, "select committed from dovy_joined where id = ?", [SqlValue.Text(id)])?
+    return Ok(if rows.isEmpty { null } else { textOf(rows[0][0]) == "1" })
+}
+
+// What was said of `id` before, when nothing new is to be prepared.
+fun known(c: Connection, id: String, none: String): Result<Unit, Refused> {
+    if isPrepared(c, id)? {
+        return Ok(Unit)
+    }
+    return match decided(c, id)? {
+        true  -> Ok(Unit)
+        false -> Err(Refused("the part was aborted"))
+        null  -> Err(Refused(none))
+    }
+}
+
+fun prepareIn(c: Connection, work: Bool, id: String, all: List<JsonValue>, own: Own): Result<Unit, Refused> {
+    if all.isEmpty {
+        return known(c, id, "no transaction of that name is prepared: run xa prepare '$id' before the commit")
+    }
+    if not work {
+        return known(c, id, "this adapter runs no statements: start it with --work to let it")
+    }
+    match done(c, "xa start '$id'") {
+        Ok(_)  -> {}
+        // Its name is taken: it is prepared already.
+        Err(e) -> return if e.reason.contains("[1440 ") { known(c, id, e.reason) } else { Err(e) }
+    }
+    // The part holds the record of its own commit.
+    let first = done(c, "insert into dovy_joined (id, committed) values (?, 1)", [SqlValue.Text(id)])
+    let worked = if first.ok() == null { first } else { runAll(c, all) }
+    let ended = done(c, "xa end '$id'")
+    if worked.ok() == null or ended.ok() == null {
+        _ = c.run("xa rollback '$id'", [])
+        if (first.err()?.reason ?? "").contains("[1062 ") {
+            return known(c, id, "the part was finished meanwhile")
+        }
+        return if worked.ok() == null { worked } else { ended }
+    }
+    done(c, "xa prepare '$id'")?
+    own.add(id)
+    return Ok(Unit)
+}
+
+fun runAll(c: Connection, all: List<JsonValue>): Result<Unit, Refused> {
+    for one in all {
+        let (text, params) = statement(one)?
+        done(c, text, params)?
+    }
+    return Ok(Unit)
+}
+
+fun statement(one: JsonValue): Result<(String, List<SqlValue>), Refused> {
+    let text = match one.get("sql") {
+        JsonValue.Str(s) -> s
+        else             -> return Err(Refused("the work is {\"sql\": \"...\", \"params\": [...]}"))
+    }
+    var params = List<SqlValue>()
+    match one.get("params") {
+        JsonValue.Array(all) -> {
+            for p in all {
+                params.add(match p {
+                    JsonValue.Str(s)  -> SqlValue.Text(s)
+                    JsonValue.Bool(b) -> SqlValue.Boolean(b)
+                    JsonValue.Null    -> SqlValue.Null
+                    else              -> numberOf(p.show())
+                })
+            }
+        }
+        else                 -> {}
+    }
+    return Ok((text, params))
+}
+
+fun numberOf(text: String): SqlValue {
+    let n = text.toInt()
+    return if n != null { SqlValue.Integer(n) } else { SqlValue.Text(text) }
+}
+
+fun decide(c: Connection, id: String, commit: Bool): Result<Unit, Refused> =
+    done(c, "insert ignore into dovy_joined (id, committed) values (?, ?)", [SqlValue.Text(id), SqlValue.Integer(if commit { 1 } else { 0 })])
+
+// Removes some records of long ago: found first, without a lock, then removed
+// by their key, so that no part waits for it.
+fun clean(c: Connection): Result<Int, Refused> {
+    let old = (asked(c, "select id from dovy_joined where at < now() - interval $KEPT_DAYS day limit $CLEANED")?).map({ textOf(it[0]) })
+    if not old.isEmpty {
+        done(c, "delete from dovy_joined where id in (${old.map({ "'$it'" }).join(", ")})")?
+    }
+    return Ok(old.count)
+}
+
+fun finishIn(c: Connection, id: String, commit: Bool, own: Own): Result<Unit, Refused> {
+    let mine = own.take(id)
+    if commit and mine and done(c, "xa commit '$id'").ok() != null {
+        return Ok(Unit)
+    }
+    let there = isPrepared(c, id)?
+    let before = decided(c, id)?
+    if before != null and before != commit {
+        return Err(Refused("the part was ${if before { "committed" } else { "aborted" }} before"))
+    }
+    if not commit {
+        if there {
+            done(c, "xa rollback '$id'")?
+        }
+        // Remembered, since an abort may come before the part it is for. It
+        // fails while that is being prepared, and is asked for again.
+        return if before == null { decide(c, id, false) } else { Ok(Unit) }
+    }
+    if not there {
+        return if before == null { Err(Refused("no part of that name is prepared: it was finished by hand")) } else { Ok(Unit) }
+    }
+    // The record of one that a program prepared is written here, before the
+    // commit. A part with work holds it, and that cannot be waited for.
+    let written = decide(c, id, true)
+    if written.ok() == null and not (written.err()?.reason ?? "").contains("[1205 ") {
+        return written
+    }
+    return done(c, "xa commit '$id'")
+}
+
+fun textOf(v: SqlValue): String = match v {
+    SqlValue.Text(s)    -> s
+    SqlValue.Integer(n) -> "$n"
+    else                -> ""
+}

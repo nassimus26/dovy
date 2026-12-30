@@ -45,6 +45,18 @@ The broker is its own transaction coordinator, on the same node as the group coo
 
 Checked by `stream/broker/src/txn_test.dovy` (commit and abort, an open transaction holding `read_committed` readers, fencing, a restart) and `cluster_test.dovy` (a transaction's coordinator lost between two transactions), and by `stream/tests/transactions.py`: a confluent-kafka consume-transform-produce copier that aborts every seventh transaction and is replaced each time; every one of 10,000 input records reaches the output exactly once on one node and on three nodes, and exactly once for 40,000 with the coordinator killed (`kill -9`) while the copier runs. Kafka 4.4's `kafka-producer-perf-test.sh --transactional-id` writes 50,000 records in transactions of 200 ms and a `read_committed` console consumer reads them all. franz-go's transactional ETL chain (three topics, consumers joining and leaving, each record checked to pass exactly once) passes against three nodes; it found a marker applied twice by a retried proposal, now refused by the serial each marker carries (see [Clusters](clusters.md)).
 
+## Records held for another system's transaction
+
+Dovy-DB can commit a transaction that also sends messages. It hands them over first, and nobody may read them before it has decided. So a partition's leader can *hold* a batch:
+
+- It gets its offsets and a majority of the replicas like any other batch, and survives crashes, a new leader and a move to another node.
+- No consumer reads it, nor anything after it, at either isolation level, until the sender says what becomes of it. Kept, it is read from then on. Cancelled, its offsets stay empty.
+- There is no time limit, as only the sender knows the outcome. A partition with a batch held for long holds back its later records, and retention, compaction and tiered storage leave that batch alone.
+- The same order may come twice. A sender that comes back after a crash asks which batches are held, and decides them.
+- Every node that keeps a copy of the partition must know how to hold. Until all of them do, during an upgrade, the leader refuses.
+
+These requests are not part of Kafka's protocol. They need the right `ClusterAction` on the cluster, and `Write` on the topic to hold and release. Checked by `held_test.dovy` and `held_attack_test.dovy` in `stream/broker/src`.
+
 *Planned:* the partition checks of KIP-890 (transactions v2), and transactions inside the deterministic simulations, which today check idempotent producers through crashes and partitions ([Clusters](clusters.md)).
 
 ---

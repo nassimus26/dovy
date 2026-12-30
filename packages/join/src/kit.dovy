@@ -1,0 +1,160 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The test kit: what every participant must do, asked over the protocol, so
+// it checks one written in any language.
+//
+//     join.kit.check("https://localhost:7443", secret, work = "{\"sku\": 7, \"count\": 1}")
+//
+// `restart`, when the caller can, stops the participant without warning and
+// starts it again: then what it promised must still hold.
+
+import crypto
+import json
+import json.{JsonValue}
+
+pub value Finding(pub rule: String, pub ok: Bool, pub detail: String = "")
+
+class Kit(caller: Caller, work: String, wrong: Caller, stops: Bool, restart: () -> Unit) {
+    var found = List<Finding>()
+    var parts = 0
+    var works = Map<String, JsonValue>()
+
+    fun id(): String = "dovy-testkit-${crypto.random(16).hex()}"
+
+    fun note(rule: String, problem: String?) {
+        found.add(Finding(rule, problem == null, problem ?? ""))
+    }
+
+    // One call, which is a broken promise after ten seconds.
+    fun soon<B>(ask: () -> Result<B, Refused>): Result<B, Refused> =
+        timeout(10s, ask) ?? Err(Refused("no answer in 10 seconds"))
+
+    // Each part has its own number, and keeps it when it is sent again.
+    fun workOf(id: String): JsonValue {
+        let same = works[id]
+        if same != null {
+            return same
+        }
+        parts += 1
+        let one = json.parse(work.replace("{n}", "$parts")).ok() ?? JsonValue.Null
+        works[id] = one
+        return one
+    }
+
+    fun prepare(id: String): String? =
+        match soon({ caller.call<Prepare, Answer>("prepare", Prepare(id, [workOf(id)])) }) {
+            Ok(a)  -> if a.state == "ready" { null } else { "it answered ${a.state} to prepare: ${a.reason}" }
+            Err(e) -> e.reason
+        }
+
+    fun finish(id: String, outcome: String): String? = match soon({ caller.call<Finish, Answer>("finish", Finish(id, outcome)) }) {
+        Ok(a)  -> if a.state == "done" { null } else { "it answered ${a.state} to $outcome: ${a.reason}" }
+        Err(e) -> e.reason
+    }
+
+    // Several calls in one, and the states they are to be answered with.
+    fun batch(all: Batch, wanted: List<String>): String? = match soon({ caller.call<Batch, BatchReply>("batch", all) }) {
+        Ok(b)  -> {
+            var states = b.prepares.map({ it.state })
+            states.addAll(b.finishes.map({ it.state }))
+            if states == wanted { null } else { "it answered ${states.join(", ")}, not ${wanted.join(", ")}" }
+        }
+        Err(e) -> e.reason
+    }
+
+    // Whether `id` waits, as `list` tells it; the problem when that is not
+    // `wanted`.
+    fun waits(id: String, wanted: Bool): String? = match soon({ caller.call<Listing, ListReply>("list", Listing("testkit")) }) {
+        Ok(l)  -> {
+            let there = l.transactions.any({ it.transaction == id })
+            if there == wanted {
+                null
+            } else if wanted {
+                "a prepared part is not in list"
+            } else {
+                "a finished part is still in list"
+            }
+        }
+        Err(e) -> e.reason
+    }
+
+    internal fun run(): List<Finding> {
+        let hello = soon({ caller.call<Hello, HelloReply>("hello", Hello("testkit", [VERSION, 999])) })
+        note("hello names version $VERSION", match hello {
+            Ok(h)  -> if h.version == VERSION { null } else { "it chose version ${h.version}" }
+            Err(e) -> e.reason
+        })
+        note("a call with a wrong signature is refused", match wrong.call<Listing, ListReply>("list", Listing("testkit")) {
+            Ok(_)  -> "it answered"
+            Err(e) -> if e.reason.startsWith("answered 401") { null } else { e.reason }
+        })
+        let a = id()
+        note("a part is prepared", prepare(a))
+        note("a prepared part is listed", waits(a, true))
+        note("prepare may come twice", prepare(a))
+        note("commit is done", finish(a, "commit"))
+        note("a committed part is not listed", waits(a, false))
+        note("commit may come twice", finish(a, "commit"))
+        note("prepare after the commit does nothing", prepare(a) ?? waits(a, false))
+        let b = id()
+        note("a part is prepared to be aborted", prepare(b))
+        note("abort is done", finish(b, "abort"))
+        note("an aborted part is not listed", waits(b, false))
+        note("abort may come twice", finish(b, "abort"))
+        note("abort of an unknown transaction is done", finish(id(), "abort"))
+        // Two at once do not touch each other.
+        let c = id()
+        let d = id()
+        note("two parts are prepared at once", prepare(c) ?? prepare(d))
+        note("one is aborted", finish(c, "abort"))
+        note("the other still waits", waits(d, true))
+        if (hello.ok()?.options ?? []).contains(BATCH) {
+            let some = [id(), id(), id()]
+            let none = id()
+            note("several parts are prepared in one call", batch(Batch(some.map({ Prepare(it, [workOf(it)]) })), ["ready", "ready", "ready"]))
+            note("they are finished in one call, each its own way", batch(
+                Batch([], [Finish(some[0], "commit"), Finish(some[1], "abort"), Finish(some[2], "commit"), Finish(none, "abort")]),
+                ["done", "done", "done", "done"],
+            ) ?? waits(some[0], false) ?? waits(some[1], false))
+            note("prepares and finishes may share a call", batch(Batch([Prepare(some[0], [workOf(some[0])])], [Finish(some[2], "commit")]), ["ready", "done"]) ?? waits(some[0], false))
+        }
+        if stops {
+            restart()
+            note("a prepared part survives a crash", patiently({ waits(d, true) }))
+            note("and is committed after it", finish(d, "commit"))
+            restart()
+            note("a committed part stays committed after a crash", patiently({ finish(d, "commit") }))
+        } else {
+            note("the other is committed", finish(d, "commit"))
+        }
+        return found
+    }
+
+    // `ask`, again for 20 seconds: a server that starts takes its time.
+    fun patiently(ask: () -> String?): String? {
+        var last: String? = null
+        for _ in 0..<100 {
+            last = ask()
+            if last == null {
+                return null
+            }
+            sleep(200ms)
+        }
+        return last
+    }
+}
+
+// Check the participant at `url`; what was found, one line a rule. `work`
+// is a piece of work it accepts, as JSON, in which `{n}` stands for a
+// number, another one for each part: two parts are prepared at once, and
+// must not wait for each other. Use a test instance: some are committed.
+pub fun check(url: String, secret: String, work: String, restart: (() -> Unit)? = null): Result<List<Finding>, Refused> {
+    let wrong = json.parse(work.replace("{n}", "1")).err()
+    if wrong != null {
+        return Err(Refused("the work is not JSON: ${wrong.message}"))
+    }
+    use caller = Caller(url, secret)
+    use other = Caller(url, "$secret, but another")
+    return Ok(Kit(caller, work, other, restart != null, restart ?? {}).run())
+}
