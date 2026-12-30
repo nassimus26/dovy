@@ -62,19 +62,25 @@ pub value Uuid(pub high: Int, pub low: Int) : Ord {
         if t.byteCount != 36 {
             return null
         }
-        let digits = StringBuilder()
-        var k = 0
-        for c in t.chars() {
+        // The digits go through `first` and out of it into `last`.
+        var first = 0
+        var last = 0
+        for k in 0..<36 {
+            let c = t.__byte(k)
             if k == 8 or k == 13 or k == 18 or k == 23 {
-                if c != '-' {
+                if c != 45 {
                     return null
                 }
             } else {
-                digits.appendChar(c)
+                let digit = digitOf(c)
+                if digit < 0 {
+                    return null
+                }
+                first = (first << 4) | ((last >> 60) & 15)
+                last = (last << 4) | digit
             }
-            k += 1
         }
-        return fromBytes(Bytes.fromHex(digits.build()) ?? return null)
+        return Uuid(first, last)
     }
 
     /// The UUID of 16 bytes, most significant first; null for another
@@ -106,8 +112,17 @@ pub value Uuid(pub high: Int, pub low: Int) : Ord {
 
     /// The usual form: lower-case digits in groups of 8, 4, 4, 4 and 12.
     pub fun show(): String {
-        let hex = bytes().hex()
-        return "${hex.take(8)}-${hex.drop(8).take(4)}-${hex.drop(12).take(4)}-${hex.drop(16).take(4)}-${hex.drop(20)}"
+        let digits = "0123456789abcdef"
+        var out = List<u8>()
+        out.reserve(36)
+        for k in 0..<32 {
+            if k == 8 or k == 12 or k == 16 or k == 20 {
+                out.add(u8(45))
+            }
+            let half = if k < 16 { high } else { low }
+            out.add(u8(digits.__byte((half >> (60 - 4 * (k & 15))) & 15)))
+        }
+        return __string(out)
     }
 
     override fun compare(other: Uuid): Int {
@@ -115,6 +130,10 @@ pub value Uuid(pub high: Int, pub low: Int) : Ord {
         return if a != 0 { a } else { unsigned(low, other.low) }
     }
 }
+
+// The value of a hexadecimal digit, or -1.
+fun digitOf(c: Int): Int =
+    if c >= 48 and c <= 57 { c - 48 } else if c >= 97 and c <= 102 { c - 87 } else if c >= 65 and c <= 70 { c - 55 } else { -1 }
 
 // Compares two Ints as unsigned 64-bit numbers.
 fun unsigned(a: Int, b: Int): Int {
