@@ -13,7 +13,7 @@
 //! one rounding (27.5), which takes a call for each number without FMA,
 //! and an innermost loop with products of 32 bits.
 
-use dovy_mir::{Base, BinOp, Callee, FuncId, Function, Inline, MTy, Num, Operand, Rvalue, Stmt, Terminator};
+use dovy_mir::{Base, BinOp, Callee, FuncId, Function, Inline, MTy, Num, Operand, RuntimeFn, Rvalue, Stmt, Terminator};
 
 /// Whether the processor has AVX2, FMA and BMI, set before `main`.
 pub const FLAG: &str = "dovy_rt_wide";
@@ -132,6 +132,44 @@ pub fn worth(func: &Function, does: impl Fn(FuncId) -> Called) -> bool {
         let floats = has(&computes) && has(&stores) && !has(&calls) && loops.iter().enumerate().any(around);
         (integers || floats) && !loops.iter().enumerate().any(inside)
     })
+}
+
+/// The statements of a function that counts references in place everywhere:
+/// a longer one does it in its loops.
+const LONG: usize = 100;
+
+/// Whether `rt` counts a reference of a block, a string or a trait's value.
+pub fn counts(rt: RuntimeFn) -> bool {
+    use RuntimeFn::{Release, ReleaseDyn, ReleaseInto, ReleaseStr, Retain, RetainDyn, RetainStr};
+    matches!(rt, Retain | RetainStr | RetainDyn | Release | ReleaseInto | ReleaseStr | ReleaseDyn)
+}
+
+/// The blocks of `func` that call the runtime to count a reference, where
+/// others change the count in place: a failure's way out, and what a long
+/// function does outside its loops. A count written in place is many times
+/// the code of a call: with all of them in place, a server took half as
+/// long again to optimize, and its machine code was 8 MB instead of 5.
+pub fn seldom(func: &Function) -> Vec<bool> {
+    let n = func.blocks.len();
+    let mut out = vec![true; n];
+    let mut left = vec![0];
+    while let Some(b) = left.pop() {
+        if !std::mem::replace(&mut out[b], false) {
+            continue;
+        }
+        match func.blocks[b].term {
+            Terminator::Goto(t) => left.push(t.0 as usize),
+            Terminator::Branch { then, els, .. } => left.extend([then.0 as usize, els.0 as usize]),
+            _ => {}
+        }
+    }
+    if func.blocks.iter().map(|b| b.stmts.len()).sum::<usize>() > LONG {
+        let loops = loops(func);
+        for (b, called) in out.iter_mut().enumerate() {
+            *called |= !loops.iter().any(|(_, own)| own[b]);
+        }
+    }
+    out
 }
 
 /// The loops of `func`: the block each starts at, and which blocks are in

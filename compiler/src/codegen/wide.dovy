@@ -200,6 +200,56 @@ fun follows(func: Function, b: Int, k: Int): Int? = match func.blocks[b].term {
     else                          -> null
 }
 
+// The statements of a function that counts references in place everywhere:
+// a longer one does it in its loops.
+const LONG: Int = 100
+
+// Whether the runtime's function `rt` counts a reference of a block, a
+// string or a trait's value.
+internal fun counts(rt: String): Bool = match rt {
+    "dovy_rt_retain" | "dovy_rt_retain_str" | "dovy_rt_retain_dyn" -> true
+    "dovy_rt_release" | "dovy_rt_release_into" | "dovy_rt_release_str" | "dovy_rt_release_dyn" -> true
+    else -> false
+}
+
+// The blocks of `func` that call the runtime to count a reference, where
+// others change the count in place: a failure's way out, and what a long
+// function does outside its loops. A count written in place is many times
+// the code of a call: with all of them in place, a server took half as
+// long again to optimize, and its machine code was 8 MB instead of 5.
+internal fun seldom(func: Function): List<Bool> {
+    var out: List<Bool> = []
+    var statements = 0
+    for b in func.blocks {
+        out.add(true)
+        statements += b.stmts.count
+    }
+    var left = [0]
+    while not left.isEmpty {
+        let b = left[left.count - 1]
+        left.removeLast()
+        if not out[b] {
+            continue
+        }
+        out[b] = false
+        for k in 0..<2 {
+            let t = follows(func, b, k)
+            if t != null {
+                left.add(t)
+            }
+        }
+    }
+    if statements > LONG {
+        let all = loops(func)
+        for b in 0..<out.count {
+            if not all.any({ it.own[b] }) {
+                out[b] = true
+            }
+        }
+    }
+    return out
+}
+
 fun loops(func: Function): List<Loop> {
     var before: List<List<Int>> = []
     // 1: on the way from the entry; 2: done.

@@ -262,6 +262,9 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
     // Those slots, and where they go in `out`: after the locals'.
     var spare: List<String> = []
     var slotsEnd: Int = 0
+    // Whether the counts of the block being generated are calls, not
+    // written in place (`seldom`).
+    var countsCalled: Bool = false
     // Pointers into a value that lies in a list, and the parameters that
     // are the address of the caller's value.
     let inValues: List<Bool> = intoValues(func)
@@ -682,10 +685,12 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
             }
         }
         termLine("br label %b0")
+        let rarely = seldom(func)
         i = 0
         while i < func.blocks.count {
             let block = func.blocks[i]
             start("b$i")
+            countsCalled = rarely[i]
             for s in block.stmts {
                 setLoc(s.loc)
                 unwind = s.unwind
@@ -1426,7 +1431,8 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
             }
             return
         }
-        let helper = m.counting(symbol) ?? m.reserving(symbol) ?? m.appending(symbol)
+        let counted = if countsCalled and counts(symbol) then null else m.counting(symbol)
+        let helper = counted ?? m.reserving(symbol) ?? m.appending(symbol)
         if helper != null {
             emit("call void $helper($text)")
             return

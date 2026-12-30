@@ -1766,6 +1766,9 @@ struct FnGen<'m, 'p> {
     spare: Vec<String>,
     slots_end: usize,
     form: Form,
+    /// Whether the counts of the block being generated are calls, not
+    /// written in place ([`wide::seldom`]).
+    counts_called: bool,
 }
 
 /// Which pointer locals of `func` hold an address computed once from a list
@@ -1930,6 +1933,7 @@ impl<'m, 'p> FnGen<'m, 'p> {
             spare: Vec::new(),
             slots_end: 0,
             form,
+            counts_called: false,
         };
         g.body()?;
         let mut text = std::mem::take(&mut g.out);
@@ -2274,8 +2278,10 @@ impl<'m, 'p> FnGen<'m, 'p> {
             }
         }
         self.term_line("br label %b0".into());
+        let seldom = wide::seldom(func);
         for (i, block) in func.blocks.iter().enumerate() {
             self.start(&format!("b{i}"));
+            self.counts_called = seldom[i];
             for s in &block.stmts {
                 self.set_loc(s.loc);
                 self.unwind = s.unwind;
@@ -3012,7 +3018,8 @@ impl<'m, 'p> FnGen<'m, 'p> {
             }
             return;
         }
-        if let Some(helper) = self.m.counting(rt).or_else(|| self.m.reserving(rt)).or_else(|| self.m.appending(rt)) {
+        let helper = if self.counts_called && wide::counts(rt) { None } else { self.m.counting(rt) };
+        if let Some(helper) = helper.or_else(|| self.m.reserving(rt)).or_else(|| self.m.appending(rt)) {
             self.emit(format!("call void {helper}({})", text.join(", ")));
             return;
         }
