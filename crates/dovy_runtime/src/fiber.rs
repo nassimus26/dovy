@@ -30,6 +30,7 @@ use core::ptr::null_mut;
 use core::sync::atomic::{AtomicBool, AtomicI64, AtomicPtr, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use crate::counters::C;
+use crate::records::{self, Batches, Shelf};
 use crate::stats::{self, Stat};
 use crate::sys;
 
@@ -577,8 +578,6 @@ pub struct Fiber {
 /// It is apart so that a task that waits to run, or that has ended and waits
 /// to be awaited, takes less memory: a program may have a million of these.
 struct Rest {
-    /// The next one of the carrier's list, for one that no fiber uses.
-    free_next: *mut Rest,
     /// When a sleeping fiber wakes, on `sys::now`'s clock; its place
     /// among its worker's sleepers, and the order it went to sleep in.
     wake_at: u64,
@@ -1094,9 +1093,9 @@ pub struct Worker {
     /// `KEPT_TOP`, and how many ([`own_take`]).
     stacks: *mut u8,
     stacks_kept: usize,
-    /// The [`Rest`]s it keeps for its next fibers, and how many.
-    rests: *mut Rest,
-    rests_kept: usize,
+    /// The records of fibers and the [`Rest`]s it keeps for its next ones.
+    fibers: Shelf,
+    rests: Shelf,
     /// The small blocks this thread keeps for reuse.
     pool: crate::pool::Pool,
     /// Outside the pool (the dedicated thread, a simulation): never
@@ -1231,7 +1230,6 @@ const fn thread_fiber() -> Fiber {
 
 const fn no_rest() -> Rest {
     Rest {
-        free_next: null_mut(),
         wake_at: 0,
         wake_slot: 0,
         asked_next: null_mut(),
@@ -1263,52 +1261,52 @@ const fn no_rest() -> Rest {
     }
 }
 
-/// How many [`Rest`]s a carrier keeps for its next fibers.
-const OWN_RESTS: usize = 64;
+/// The memory of fibers and of their [`Rest`]s that carriers hand on.
+static FIBERS: Batches = Batches::new();
+static RESTS: Batches = Batches::new();
 
-/// A new [`Rest`].
-fn rest_new() -> *mut Rest {
-    let r = crate::raw_alloc(core::mem::size_of::<Rest>()).cast::<Rest>();
-    // SAFETY: fresh memory for one.
-    unsafe { r.write(no_rest()) };
-    r
+/// Memory for a fiber's record.
+fn fiber_new() -> *mut Fiber {
+    let w = worker();
+    // SAFETY: the shelf of this thread's worker, which only it uses.
+    unsafe { records::take(if w.is_null() { null_mut() } else { &raw mut (*w).fibers }, &FIBERS) }
 }
 
-/// A [`Rest`] for a fiber about to start on `w`.
+/// Give back the record [`fiber_new`] gave.
 ///
 /// # Safety
-/// `w` is this thread's worker, or one whose thread has not started.
-unsafe fn rest_take(w: *mut Worker) -> *mut Rest {
-    // SAFETY: only this thread touches the list; what is on it is no one's.
+/// `f` has finished and left its stack, and nothing uses it any more.
+unsafe fn fiber_free(f: *mut Fiber) {
+    let w = worker();
+    // SAFETY: as in `fiber_new`; the rest is guaranteed by the caller.
     unsafe {
-        let r = (*w).rests;
-        if r.is_null() {
-            return rest_new();
-        }
-        (*w).rests = (*r).free_next;
-        (*w).rests_kept -= 1;
-        (*r).free_next = null_mut();
+        core::ptr::drop_in_place(f);
+        records::give(if w.is_null() { null_mut() } else { &raw mut (*w).fibers }, &FIBERS, f);
+    }
+}
+
+/// A new [`Rest`], for a fiber about to start.
+fn rest_new() -> *mut Rest {
+    let w = worker();
+    // SAFETY: as in `fiber_new`; the memory is for a `Rest`.
+    unsafe {
+        let r = records::take::<Rest>(if w.is_null() { null_mut() } else { &raw mut (*w).rests }, &RESTS);
+        r.write(no_rest());
         r
     }
 }
 
-/// Give back what [`rest_take`] gave, once the fiber has finished and left
+/// Give back what [`rest_new`] gave, once the fiber has finished and left
 /// its stack.
 ///
 /// # Safety
-/// As for [`rest_take`]; nothing uses `r` any more.
-unsafe fn rest_give(w: *mut Worker, r: *mut Rest) {
-    // SAFETY: guaranteed by the caller.
+/// Nothing uses `r` any more.
+unsafe fn rest_give(r: *mut Rest) {
+    let w = worker();
+    // SAFETY: as in `fiber_new`; the rest is guaranteed by the caller.
     unsafe {
         core::ptr::drop_in_place(r);
-        if (*w).rests_kept >= OWN_RESTS {
-            crate::raw_free(r.cast());
-            return;
-        }
-        r.write(no_rest());
-        (*r).free_next = (*w).rests;
-        (*w).rests = r;
-        (*w).rests_kept += 1;
+        records::give(if w.is_null() { null_mut() } else { &raw mut (*w).rests }, &RESTS, r);
     }
 }
 
@@ -1335,8 +1333,7 @@ unsafe fn rest_free(f: *mut Fiber) {
     unsafe {
         let r = core::mem::replace(&mut (*f).rest, null_mut());
         if !r.is_null() {
-            core::ptr::drop_in_place(r);
-            crate::raw_free(r.cast());
+            rest_give(r);
         }
     }
 }
@@ -1584,7 +1581,7 @@ pub fn run_foreign(entry: extern "C" fn(*mut u8), arg: *mut u8) {
     if stack.is_null() {
         crate::fail_plain(b"no memory for another fiber's stack (each takes a mapping of its own, and the system limits how many a process has)");
     }
-    let f = crate::raw_alloc(core::mem::size_of::<Fiber>()).cast::<Fiber>();
+    let f = fiber_new();
     lock();
     // SAFETY: as in `dovy_rt_fiber_start`; `LOCK` is held, and `visit`
     // outlives the fiber, which this thread waits for.
@@ -1615,7 +1612,7 @@ pub fn run_foreign(entry: extern "C" fn(*mut u8), arg: *mut u8) {
             stack_give((*f).stack);
         }
         rest_free(f);
-        crate::raw_free(f.cast());
+        fiber_free(f);
     }
 }
 
@@ -1693,8 +1690,8 @@ unsafe fn new_worker(w: *mut Worker) {
             own_stack: false,
             stacks: null_mut(),
             stacks_kept: 0,
-            rests: null_mut(),
-            rests_kept: 0,
+            fibers: Shelf::new(),
+            rests: Shelf::new(),
             pool: crate::pool::Pool::new(),
             pinned: false,
             sim: null_mut(),
@@ -4010,7 +4007,7 @@ unsafe fn first_run(f: *mut Fiber) {
     // lay out.
     unsafe {
         (*f).stack = stack;
-        (*f).rest = rest_take(worker());
+        (*f).rest = rest_new();
         (*f).sp = initial_frame(stack, stack.add(STACK_SIZE), f);
         valgrind_stack(stack, stack.add(STACK_SIZE));
         (*f).fresh = false;
@@ -4253,7 +4250,7 @@ fn after_switch(w: *mut Worker) {
             // finished tasks waiting to be awaited hold no stacks.
             let stack = core::mem::replace(&mut (*z).stack, null_mut());
             if !(*z).leaves {
-                rest_give(w, core::mem::replace(&mut (*z).rest, null_mut()));
+                rest_give(core::mem::replace(&mut (*z).rest, null_mut()));
             }
             (*z).exited.store(true, Ordering::Release);
             if !stack.is_null() {
@@ -4275,7 +4272,7 @@ fn idler(w: *mut Worker) -> *mut Fiber {
             if stack.is_null() {
                 crate::fail_plain(b"no memory for another fiber's stack (each takes a mapping of its own, and the system limits how many a process has)");
             }
-            let f = crate::raw_alloc(core::mem::size_of::<Fiber>()).cast::<Fiber>();
+            let f = fiber_new();
             f.write(Fiber { stack, entry: idle_main, worker: w, rest: rest_new(), ..thread_fiber() });
             let size = if CHECKED { STACK_SIZE } else { IDLE_STACK };
             (*f).sp = initial_frame(stack, stack.add(size), f);
@@ -4621,7 +4618,7 @@ pub extern "C" fn dovy_rt_fiber_start(entry: extern "C" fn(*mut u8), arg: *mut u
     crate::counters::count(C::FibersStarted);
     // A task, which its owner waits for when it drops it.
     crate::dovy_rt_effect_new();
-    let f = crate::raw_alloc(core::mem::size_of::<Fiber>()).cast::<Fiber>();
+    let f = fiber_new();
     // A carrier of the pool starts a fiber without `LOCK`, once the pool
     // runs: the new fiber joins its creator's task list, the debuggers'
     // list and the carrier's queue under the lock of each.
@@ -4910,7 +4907,7 @@ pub extern "C" fn dovy_rt_fiber_join(f: *mut Fiber) {
             stack_give((*f).stack);
         }
         rest_free(f);
-        crate::raw_free(f.cast());
+        fiber_free(f);
     }
 }
 
