@@ -10,8 +10,8 @@ import cluster.{Cluster, ClusterConfig}
 import cluster.consensus.{RaftConfig, RaftPeer}
 import dovydb_cluster.{ClusterDatabase, Layout}
 import fs
-import jobs
-import jobs.{Workers}
+import dovyflow
+import dovyflow.{Workers}
 
 value Three(nodes: List<Cluster>, dbs: List<ClusterDatabase>)
 
@@ -50,7 +50,7 @@ test "a cluster that loses a node loses no job, and runs none twice at once" {
     let r = three("lost")
     let first = backend(r.dbs[0])
     for i in 0..<60 {
-        assert jobs.enqueue(first, Task1("cluster", i), work).must() != null
+        assert dovyflow.enqueue(first, Task1("cluster", i), work).must() != null
     }
     // Which node leads the queue's range: that one is lost.
     let range = r.dbs[0].layout().rangeOf("J/work/".bytes()).id
@@ -107,14 +107,14 @@ test "a worker that waits on a cluster is woken by a job added on any node, and 
     sleep(300ms)
     for i in 0..<5 {
         let start = __monotonicNanos()
-        _ = jobs.enqueue(backend(there), Task1("cluster-woken", i), woken).must()
+        _ = dovyflow.enqueue(backend(there), Task1("cluster-woken", i), woken).must()
         seen.until("cluster-woken", i + 1)
         assert __monotonicNanos() - start < 1000000000
         sleep(50ms)
     }
     r.dbs[lead].close()
     r.nodes[lead].close()
-    assert soon { jobs.enqueue(backend(there), Task1("cluster-woken", 5), woken).ok() != null }
+    assert soon { dovyflow.enqueue(backend(there), Task1("cluster-woken", 5), woken).ok() != null }
     assert soon { seen.of("cluster-woken").contains(5) }
     // An add that failed while the leader was lost may have been made all
     // the same, so the job may be there twice: let the workers end both.

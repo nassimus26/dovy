@@ -1,0 +1,50 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A program written for 0.5 (`jobs`, `dovydb_jobs`) and one written since
+// (`dovyflow`, `dovydb_flow`) share their queues, their handlers and their
+// types.
+
+import dovydb_jobs
+import dovyflow
+import jobs
+import jobs.{Job}
+import sync.{Atomic, add}
+
+lazy let done: Atomic<Int> = Atomic(0)
+
+@Job(queue = "old", attempts = 2)
+fun old(n: Int): Result<Unit> {
+    _ = done.add(n * (jobs.current() ?? fail("no job")).attempt)
+    return Ok(Unit)
+}
+
+@dovyflow.Job(queue = "new")
+fun new(n: Int): Result<Unit> {
+    _ = done.add(n * (dovyflow.current() ?? fail("no job")).attempt)
+    return Ok(Unit)
+}
+
+test "the names of 0.5 and those of today are the same package" {
+    let db = openDb("names")
+    assert dovyflow.handler("old") != null and jobs.handler("new") != null
+    db.transact { tx ->
+        dovydb_jobs.enqueue(tx, 1, old)?
+        enqueue(tx, 10, old)?
+        dovydb_jobs.enqueue(tx, 100, new)
+    }.done()
+    let queue: jobs.Backend = backend(db)
+    assert jobs.enqueue(queue, 1000, new).ok() != null
+    let workers = jobs.Workers(queue)
+    let same: dovyflow.Workers = workers
+    let running = async { same.run() }
+    let all = timeout(10s) {
+        while done.load() < 1111 {
+            sleep(5ms)
+        }
+        true
+    }
+    workers.stop()
+    assert (await running).done == 4
+    assert all == true and done.load() == 1111
+}

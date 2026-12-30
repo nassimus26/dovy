@@ -8,8 +8,8 @@ import cluster
 import cluster.{Cluster, ClusterConfig}
 import cluster.consensus.{RaftConfig, RaftPeer}
 import dovycache.{CacheClient, CacheOptions, CacheServer, cacheLabels, keySlot}
-import jobs
-import jobs.{Workers}
+import dovyflow
+import dovyflow.{Workers}
 
 fun soon(ready: () -> Bool): Bool {
     for _ in 0..<1600 {
@@ -50,7 +50,7 @@ test "a cache cluster that loses the leader of a queue loses no job, and runs no
     let a = backend(CacheClient.connect("127.0.0.1", servers[(lead + 1) % 3].port))
     let b = backend(CacheClient.connect("127.0.0.1", servers[(lead + 2) % 3].port))
     for i in 0..<60 {
-        assert jobs.enqueue(a, Task1("cluster", i), work).must() != null
+        assert dovyflow.enqueue(a, Task1("cluster", i), work).must() != null
     }
     let one = Workers(a, concurrency = 2, queues = ["work"], lease = 2s)
     let two = Workers(b, concurrency = 2, queues = ["work"], lease = 2s)

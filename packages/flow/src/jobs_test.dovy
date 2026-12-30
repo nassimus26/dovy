@@ -3,7 +3,7 @@
 
 // What the package decides without a backend: the handlers `@Job` records,
 // the delays between attempts, and the ticks of schedules. The workers are
-// tested on each backend (db/jobs, cache/jobs).
+// tested on each backend (db/flow, cache/flow).
 
 import schedule.{CronExpression}
 
