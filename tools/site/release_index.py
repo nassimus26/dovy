@@ -37,6 +37,7 @@ import urllib.request
 
 REPO = "nassimus26/dovy"
 API = f"https://api.github.com/repos/{REPO}/releases?per_page=100"
+LATEST = f"https://api.github.com/repos/{REPO}/releases/latest"
 # The dovy command's archives, as site/install.sh and install.ps1 name them.
 ARCHIVES = {
     "dovy-linux-x64.tar.gz", "dovy-linux-arm64.tar.gz",
@@ -87,6 +88,16 @@ def sums_of(text):
         if len(parts) == 2:
             out[parts[1].lstrip("*")] = parts[0].lower()
     return out
+
+
+def without_unfinished(releases_json, latest):
+    """Leaves out the stable versions above GitHub's latest one: a release is published before all its files are
+    there, and only becomes the latest one when it is complete."""
+    top = sort_key(version_of(latest))
+    def ready(r):
+        v = version_of(r.get("tag_name", ""))
+        return v is None or channel_of(v, r.get("prerelease", False), r["tag_name"]) != "stable" or sort_key(v) <= top
+    return [r for r in releases_json if ready(r)]
 
 
 def build(releases_json, mirror_count, stage, fetch=get):
@@ -164,7 +175,8 @@ def main():
     # 2026-12-22, which made the host refuse every upload. The index then points at GitHub's downloads.
     count = int(os.environ.get("DOVY_MIRROR_RELEASES", "0") or "0")
     releases = json.loads(get(API, "application/vnd.github+json"))
-    index = build(releases, count, stage)
+    latest = json.loads(get(LATEST, "application/vnd.github+json"))["tag_name"]
+    index = build(without_unfinished(releases, latest), count, stage)
     os.makedirs(os.path.join(stage, "releases"), exist_ok=True)
     with open(os.path.join(stage, "releases", "index.json"), "w") as f:
         json.dump(index, f, indent=1)
