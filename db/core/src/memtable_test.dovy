@@ -92,6 +92,11 @@ test "the writes of a transaction are its last ones, by key and in order" {
             let slot = Slot(if rng.next(5) == 0 { null } else { "v$i".bytes() })
             writes.set(key.bytes(), slot)
             model[key] = slot
+            // Reads between the writes, on whatever is in order by then.
+            let low = "k${rng.next(count)}"
+            let high = if rng.next(4) == 0 { null } else { "k${rng.next(count)}" }
+            let mine = writes.within(low.bytes(), high?.bytes()).map({ (it.0.decodeUtf8() ?? "", it.1) })
+            assert mine == model.entries.map({ (it.0, it.1) }).filter({ it.0 >= low and (high == null or it.0 < high) })
         }
         assert writes.count == model.count
         assert writes.entries.map({ (it.0.decodeUtf8() ?? "", it.1) }) == model.entries.map({ (it.0, it.1) })

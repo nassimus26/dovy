@@ -116,7 +116,7 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) : 
     // included: for a copy that keeps it.
     pub fun scanStored(start: Bytes, end: Bytes? = null): Result<List<KeyValue>, DbError> = scanAs(start, end, true)
 
-    internal fun scanAs(start: Bytes, end: Bytes?, stored: Bool): Result<List<KeyValue>, DbError> {
+    internal fun scanAs(start: Bytes, end: Bytes?, stored: Bool, checked: Bool = true): Result<List<KeyValue>, DbError> {
         var out = List<KeyValue>()
         // Every range is asked at once, each at its leader.
         var asks = List<ScanRequest>()
@@ -171,7 +171,8 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) : 
             if schema >= 0 {
                 sameSchema(answer.schema)?
             }
-            if schema < 0 or not inCatalog(start) or end == null or compareKeys(end, after("S/catalog/".bytes())) > 0 {
+            let whole = schema < 0 or not inCatalog(start) or end == null or compareKeys(end, after("S/catalog/".bytes())) > 0
+            if checked and whole {
                 calls += 1
                 var marks = spans.remove(ask.range) ?? []
                 marks.add(SpanMark(ask.start, ask.end, reply.at))
@@ -280,6 +281,21 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) : 
 
     override fun txnSendLater(later: Bool?) {
         self.later = later
+    }
+
+    // A look passes over what other transactions are committing, and one of
+    // them may hold rows this node made before it was started again: the
+    // keys past the highest are read as a scan reads them, which settles
+    // those, but the commit does not check them.
+    override fun kvHighest(base: Bytes): Result<Int, DbError> {
+        var highest = highestAfter(self, base)?
+        let low = ByteBuffer(capacity = base.count + 8)
+        low.addBytes(base)
+        putFixed8(low, highest + 1)
+        for row in scanAs(low.toBytes(), after(base), false, checked = false)? {
+            highest = row.key.readI64(base.count, bigEndian = true)
+        }
+        return Ok(highest)
     }
 
     // The ranges one after the other, since the first usually has enough.
