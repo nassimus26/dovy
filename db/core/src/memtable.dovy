@@ -449,6 +449,99 @@ internal class MemTable() {
     }
 
     internal get entries: List<Entry> = range(Bytes.empty(), null)
+
+    // The places with a version that is a deletion, or a value that expired
+    // by `gone`.
+    internal fun ending(gone: Int): List<Int> {
+        var out = List<Int>()
+        for i in 0..<keys.count {
+            if stamps[i] == NOTHING {
+                continue
+            }
+            var ends = endsBy(values[i], gone)
+            var next = older[i]
+            while not ends and next >= 0 {
+                ends = endsBy(pastValues[next], gone)
+                next = pastOlder[next]
+            }
+            if ends {
+                out.add(i)
+            }
+        }
+        return out
+    }
+}
+
+internal fun endsBy(v: Bytes?, gone: Int): Bool = v == null or visibleAt(v, gone) == null
+
+// What a memtable holds, for the fiber that writes its table: the lists are
+// as they were when it was put aside, whatever its cursors do to it since.
+// `bare` holds the places whose oldest versions go while they are deletions,
+// since no table holds their key.
+internal value MemVersions(
+    internal keys: List<Bytes>,
+    internal stamps: List<Int>,
+    internal values: List<Bytes?>,
+    internal older: List<Int>,
+    internal pastStamps: List<Int>,
+    internal pastValues: List<Bytes?>,
+    internal pastOlder: List<Int>,
+    internal bare: Set<Int>,
+    internal floor: Int,
+    internal gone: Int,
+    internal kept: List<Bytes>,
+) {
+    // What the table must hold, in order: of each key the versions an open
+    // transaction may still read.
+    internal fun entries(): List<Entry> {
+        var order = List<MemKey>()
+        order.reserve(keys.count)
+        var sorted = true
+        for i in 0..<keys.count {
+            if stamps[i] != NOTHING {
+                if sorted and not order.isEmpty and keys[i].compare(order[order.count - 1].key) < 0 {
+                    sorted = false
+                }
+                order.add(MemKey(keys[i], i))
+            }
+        }
+        if not sorted {
+            order.sortWith { a, b -> a.key.compare(b.key) }
+        }
+        var out = List<Entry>()
+        out.reserve(order.count)
+        for m in order {
+            let start = out.count
+            let every = not kept.isEmpty and keptUnder(kept, m.key)
+            let newest = newestOnly(m.key)
+            var ts = stamps[m.place]
+            var v = values[m.place]
+            var next = older[m.place]
+            while true {
+                if (ts <= floor or newest) and not every {
+                    // The newest version at or below every snapshot: the
+                    // last one anyone can read (every version of a kept key
+                    // stays). Expired, it is as if it had been deleted.
+                    let had = v
+                    out.add(Entry(IKey(m.key, ts), if had != null and visibleAt(had, gone) == null { null } else { had }))
+                    break
+                }
+                out.add(Entry(IKey(m.key, ts), v))
+                if next < 0 {
+                    break
+                }
+                ts = pastStamps[next]
+                v = pastValues[next]
+                next = pastOlder[next]
+            }
+            if bare.contains(m.place) {
+                while out.count > start and out[out.count - 1].value == null {
+                    out.removeLast()
+                }
+            }
+        }
+        return out
+    }
 }
 
 // The stamp of a place whose key was removed.
@@ -554,13 +647,19 @@ internal value WriteSet(
         }
     }
 
-    // The writes by key.
-    internal get entries: List<(Bytes, Slot)> {
+    // The writes, in the order their keys came.
+    internal get asCame: List<(Bytes, Slot)> {
         var out = List<(Bytes, Slot)>()
         out.reserve(keys.count)
         for i in 0..<keys.count {
             out.add((keys[i], slots[i]))
         }
+        return out
+    }
+
+    // The writes by key.
+    internal get entries: List<(Bytes, Slot)> {
+        var out = asCame
         if not ascending {
             out.sortWith { a, b -> compareBytes(a.0, b.0) }
         }

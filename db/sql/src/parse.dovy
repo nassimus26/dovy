@@ -74,19 +74,35 @@ internal fun lexAt(sql: String): Result<(List<Tok>, List<Int>), SqlError> {
         last = i
         if (c >= 48 and c <= 57) or (c == 46 and i + 1 < b.count and Int(b[i + 1]) >= 48 and Int(b[i + 1]) <= 57) {
             var j = i
-            while j < b.count and ((Int(b[j]) >= 48 and Int(b[j]) <= 57) or Int(b[j]) == 46 or Int(b[j]) == 101 or Int(b[j]) == 69 or signsExponent(b, j) or parts(b, j)) {
+            var split = false
+            while j < b.count {
+                let d = Int(b[j])
+                if d < 48 or d > 57 {
+                    if d == 95 and parts(b, j) {
+                        split = true
+                    } else if d != 46 and d != 101 and d != 69 and not signsExponent(b, j) {
+                        break
+                    }
+                }
                 j += 1
             }
-            out.add(Tok.Num((b.slice(i, j).decodeUtf8() ?? "").replace("_", "")))
+            let digits = sql.__slice(i, j)
+            out.add(Tok.Num(if split { digits.replace("_", "") } else { digits }))
             i = j
             continue
         }
         if isWordByte(c) {
             var j = i
+            var small = true
             while j < b.count and isWordByte(Int(b[j])) {
+                let d = Int(b[j])
+                if d >= 128 or d >= 65 and d <= 90 {
+                    small = false
+                }
                 j += 1
             }
-            out.add(Tok.Word((b.slice(i, j).decodeUtf8() ?? "").lower()))
+            let word = sql.__slice(i, j)
+            out.add(Tok.Word(if small { word } else { word.lower() }))
             i = j
             continue
         }
@@ -125,6 +141,11 @@ internal fun lexAt(sql: String): Result<(List<Tok>, List<Int>), SqlError> {
         // Signs that never start a longer one.
         if c == 40 or c == 41 or c == 44 {
             out.add(Tok.Sym(if c == 40 { "(" } else if c == 41 { ")" } else { "," }))
+            i += 1
+            continue
+        }
+        if c == 42 or c == 43 or c == 46 or c == 59 or c == 61 {
+            out.add(Tok.Sym(sql.__slice(i, i + 1)))
             i += 1
             continue
         }

@@ -760,6 +760,7 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
                         let v = ch.value
                         writes.add(Change(ch.key, if v == null { null } else { opened(ch.key, withoutExpiry(v))? }))
                     }
+                    writes.sortWith { a, b -> compareBytes(a.key, b.key) }
                     out.add(ChangeEvent(c.ts, c.wall, writes))
                 }
             }
@@ -1341,14 +1342,15 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
     }
 
     internal fun write(txn: Txn): Result<Int, DbError> {
-        let written = txn.writes.entries
+        // The log takes them in the order they came, a feed by key.
+        let written = if feeds.count > 0 { txn.writes.entries } else { txn.writes.asCame }
         // Values under an encrypted object's prefix are sealed, with keys
         // this transaction made too.
         var pending = ObjectKeys()
         pending.entries = objectKeys.entries
         let space = KEY_SPACE.bytes()
         for (k, s) in written {
-            if k.count >= space.count and compareBytes(k.slice(0, space.count), space) == 0 {
+            if k.count >= space.count and k[0] == space[0] and compareBytes(k.slice(0, space.count), space) == 0 {
                 let prefix = k.slice(space.count, k.count)
                 let v = s.value
                 if v == null {
@@ -1728,41 +1730,21 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
     // What the memtable holds that a table must: of each key, the versions
     // an open transaction may still read; and a deletion with nothing under
     // it, in the memtable or in a table, is left out: a row written and then
-    // moved or deleted before the flush leaves nothing for scans to step over.
-    internal fun flushable(): List<Entry> {
+    // moved or deleted before the flush leaves nothing for scans to step
+    // over. The engine only looks for the keys no table holds; the rest is
+    // done where the table is written.
+    internal fun flushable(): MemVersions {
         let floor = oldestSnapshot()
         let gone = expiredBefore()
-        var entries = List<Entry>()
-        var key: Bytes? = null
-        var settled = false
-        var start = 0
-        for e in memtable.entries {
-            let k = e.ikey
-            let last = key
-            if last == null or compareBytes(last, k.key) != 0 {
-                dropBareDeletion(&entries, start)
-                key = k.key
-                settled = false
-                start = entries.count
+        var bare = Set<Int>()
+        for place in memtable.ending(gone) {
+            let key = memtable.keys[place]
+            if not (tables.any { t -> t.mayHold(key) }) {
+                bare.add(place)
             }
-            if settled {
-                continue
-            }
-            if (k.ts <= floor or newestOnly(k.key)) and not (not kept.isEmpty and keeps(k.key)) {
-                // The newest version at or below every snapshot: the last
-                // one anyone can read (every version of a kept key stays).
-                settled = true
-                let v = e.value
-                if v != null and visibleAt(v, gone) == null {
-                    // Expired: as if it had been deleted.
-                    entries.add(Entry(k, null))
-                    continue
-                }
-            }
-            entries.add(e)
         }
-        dropBareDeletion(&entries, start)
-        return entries
+        let m = memtable
+        return MemVersions(m.keys, m.stamps, m.values, m.older, m.pastStamps, m.pastValues, m.pastOlder, bare, floor, gone, kept)
     }
 
     // Write the memtable out as a table, and start a new log segment.
@@ -1771,7 +1753,7 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         if memtable.isEmpty and memBytes == 0 and not logFailed {
             return Ok(Unit)
         }
-        let entries = flushable()
+        let entries = flushable().entries()
         // Nothing may be left: jobs that came and went since the last
         // flush. The log segment still ends.
         var table: Sst? = null
@@ -1865,7 +1847,7 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
             }
         }
         settle(clock)
-        let entries = flushable()
+        let versions = flushable()
         let fresh = match Wal.create(dir, wal.number + 1, fileRing, options.directLog) { Ok(v) -> v, Err(e) -> return Err(io(e)) }
         let old = wal
         wal = fresh
@@ -1876,20 +1858,17 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         archiveSegment(old.number)?
         let id = nextId
         nextId += 1
-        let job = Frozen(memtable, entries, id, tableName(dir, id), firstSegment, old.number, Channel<MergeEnd>(capacity = 1))
+        let job = Frozen(memtable, versions, id, tableName(dir, id), firstSegment, old.number, Channel<MergeEnd>(capacity = 1))
         frozen = job
         memtable = MemTable()
         memBytes = 0
-        if entries.isEmpty {
-            return installFlush(job)
-        }
         let base = dir
         let encryption = options.encryption
         let out = job.path
         let done = job.done
         mergeScope.spawn {
-            done.send(match writeBeside(base, encryption, out, entries, id) {
-                Ok(_) -> MergeEnd(null)
+            done.send(match writeBeside(base, encryption, out, versions, id) {
+                Ok(end) -> end
                 Err(e) -> MergeEnd(e.message)
             })
         }
@@ -1908,25 +1887,27 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
             job.failed = true
             return Ok(Unit)
         }
-        return installFlush(job)
+        return installFlush(job, end)
     }
 
     // Wait for the flush beside the writes, if any. One that failed is done
     // again here, and says why it cannot be.
     internal fun finishFlush(): Result<Unit, DbError> {
         let job = frozen ?? return Ok(Unit)
+        var end = MergeEnd("the flush failed")
         if not job.failed {
-            let end = job.done.receive() ?? MergeEnd("the flush stopped")
+            end = job.done.receive() ?? MergeEnd("the flush stopped")
             job.failed = end.failure != null
         }
         if job.failed {
-            match writeTable(job.path, job.entries, job.id, fileRing) { Ok(_) -> {}, Err(e) -> return Err(io(e)) }
+            end = match writeVersions(job.path, job.versions, job.id, fileRing) { Ok(v) -> v, Err(e) -> return Err(io(e)) }
         }
-        return installFlush(job)
+        return installFlush(job, end)
     }
 
-    internal fun installFlush(job: Frozen): Result<Unit, DbError> {
-        if not job.entries.isEmpty {
+    // `end` says what the table holds: when nothing, there is none.
+    internal fun installFlush(job: Frozen, end: MergeEnd): Result<Unit, DbError> {
+        if end.entries > 0 {
             let table = match Sst.open(job.id, job.path, fileRing, blockCache) {
                 Ok(v) -> v
                 Err(e) -> {
@@ -1935,7 +1916,7 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
                 }
             }
             tables.insert(0, table)
-            noteHeld(job.id, job.entries.count, job.entries.filter({ it.value == null }).count)
+            noteHeld(job.id, end.entries, end.deletions)
         }
         frozen = null
         firstSegment = job.last + 1
@@ -2061,18 +2042,6 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
             discard(t.path)
         }
         return Ok(Unit)
-    }
-
-    // Remove the oldest versions of the key whose versions start at
-    // `start` while they are deletions that no table may hold the key under.
-    internal fun dropBareDeletion(entries: inout List<Entry>, start: Int) {
-        while entries.count > start and entries[entries.count - 1].value == null {
-            let k = entries[entries.count - 1].ikey.key
-            if (tables.any { t -> t.mayHold(k) }) {
-                return
-            }
-            entries.removeLast()
-        }
     }
 
     // Merge every table into one, keeping of each key the versions an open
@@ -2564,7 +2533,7 @@ pub class Txn(internal db: Db, pub readTs: Int, pub isolation: Isolation = Isola
         return db.visible
     }
 
-    internal fun snapshotOf(key: Bytes): Int = if db.hidden.isEmpty and not newest { snapshot(key, null) } else { snapshot(key, key + Bytes([u8(0)])) }
+    internal fun snapshotOf(key: Bytes): Int = if newest { db.clock } else if db.hidden.isEmpty { snapshot(key, null) } else { snapshot(key, key + Bytes([u8(0)])) }
 
     // Whether a commit after this transaction's snapshot wrote `key`.
     pub fun changedSince(key: Bytes): Bool {
@@ -2917,17 +2886,34 @@ internal value MergeEnd(internal failure: String?, internal entries: Int = 0, in
 // `id` at `path`, the log segments that hold it (`first` to `last`), and
 // where the writer says it ended. `failed`: it did not, and is to be done
 // again.
-internal class Frozen(internal memtable: MemTable, internal entries: List<Entry>, internal id: Int, internal path: String, internal first: Int, internal last: Int, internal done: Channel<MergeEnd>) {
+internal class Frozen(internal memtable: MemTable, internal versions: MemVersions, internal id: Int, internal path: String, internal first: Int, internal last: Int, internal done: Channel<MergeEnd>) {
     internal var failed = false
 }
 
 // A flush's table, written from a fiber of its own.
-internal fun writeBeside(dir: String, encryption: Encryption?, path: String, entries: List<Entry>, id: Int): Result<Unit, DbError> {
+internal fun writeBeside(dir: String, encryption: Encryption?, path: String, versions: MemVersions, id: Int): Result<MergeEnd, DbError> {
     var ring: Keyring? = null
     if encryption != null and encryption.files {
         ring = Keyring.load(dir, encryption, false)?
     }
-    return match writeTable(path, entries, id, ring) { Ok(_) -> Ok(Unit), Err(e) -> Err(io(e)) }
+    return match writeVersions(path, versions, id, ring) { Ok(v) -> Ok(v), Err(e) -> Err(io(e)) }
+}
+
+// Write what a memtable held as table `id` at `path`, and say what is in it;
+// no table when nothing is left: jobs that came and went since the last flush.
+internal fun writeVersions(path: String, versions: MemVersions, id: Int, ring: Keyring?): Result<MergeEnd, IoError> {
+    let entries = versions.entries()
+    if entries.isEmpty {
+        return Ok(MergeEnd(null))
+    }
+    writeTable(path, entries, id, ring)?
+    var deletions = 0
+    for e in entries {
+        if e.value == null {
+            deletions += 1
+        }
+    }
+    return Ok(MergeEnd(null, entries.count, deletions))
 }
 
 // The background merge itself, from files alone: it opens the tables
