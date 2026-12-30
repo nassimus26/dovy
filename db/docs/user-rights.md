@@ -64,7 +64,7 @@ Passwords are kept as SCRAM-SHA-256 keys, never as text. A password can also be 
 | `sequence s` | `usage` (`nextval`), `select` (`currval`), `update` (`setval`) |
 | `queue mail`, `all queues` | `insert` to add jobs, `update` to claim and finish them, `select` for its figures |
 | `counter hits`, `all counters` | `update` to add, `select` to read |
-| a [topic](topics.md) | `insert` to send, `select` to receive with `topic_poll` and move a group's place |
+| a [topic](topics.md) | `insert` to send, `select` to read, `update` as well to receive for a group with `topic_poll` or move its place |
 | `participant warehouse` | `usage`: give it work in a [transaction](join-guide.md) |
 | `schema public` | `create`: make tables, views, sequences and topics |
 
