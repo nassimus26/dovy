@@ -3984,6 +3984,7 @@ fn spin(w: *mut Worker) {
         let mut found = false;
         let mut found_task = false;
         let mut helped = false;
+        #[cfg(any(target_os = "linux", target_os = "android"))]
         let mut polled = start;
         // When the look started: again after parts of a parallel loop
         // run here, which may take longer than the whole budget and
