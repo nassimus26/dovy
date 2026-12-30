@@ -191,7 +191,7 @@ flow.step("load") { run -&gt; load(run.input&lt;String&gt;()) }</code></pre></di
 <tr><td><code>uses = "old server"</code></td><td>Shares a <a href="#share-something-slow">limit</a> with other steps</td></tr>
 </table></div>
 <p><code>Err(Abandon("no such file"))</code> is not tried again. The steps that wait for a failed one are <code>blocked</code>, and the run is <code>failed</code>.</p>
-<p>When its process dies, another <a href="service.html">on any machine</a> takes the step after <code>lease</code>, 30 seconds unless you say otherwise. A machine cut off from the database is treated the same way: it may still work on a step that another has taken, but its result is no longer accepted. Machines need not have the same time, since the clock of the database counts.</p>
+<p>When its process dies, another <a href="service.html">on any machine</a> takes the step after <code>lease</code>, 5 seconds unless you say otherwise. A machine cut off from the database is treated the same way: it may still work on a step that another has taken, but its result is no longer accepted. Machines need not have the same time, since the clock of the database counts.</p>
 <h2 id="do-something-exactly-once">Do something exactly once</h2>
 <p>A step can run twice: its process may die after the work and before the end is written. Where the work is in the same database as the flows, <code>commit</code> writes both together:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let paid = flow.step("pay") { run -&gt;

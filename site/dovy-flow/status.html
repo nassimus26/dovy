@@ -119,6 +119,7 @@
 <tr><td>Flows on Dovy-DB and SQLite with several workers</td><td><code>db/flow-check/src/databases_test.dovy</code></td></tr>
 <tr><td>Flows on PostgreSQL, MySQL, SQLite and Dovy-DB while workers and the database are killed at random</td><td><code>db/flow-check/flow_kill.py</code></td></tr>
 <tr><td>The same with the workers on machines of their own, cut off from the network at random, with clocks that differ</td><td><code>db/flow-check/flow_cut.py</code></td></tr>
+<tr><td>How soon a killed program's steps go on elsewhere, and that a busy processor or a database that stands still moves none</td><td><code>db/flow-check/flow_takeover.py</code></td></tr>
 <tr><td>The database loses machines: each node of a Dovy-DB cluster in turn, and a PostgreSQL primary whose standby takes over</td><td><code>db/flow-check/flow_failover.py</code></td></tr>
 <tr><td>One program killed and away for a while; two asked to stop in turn while they work</td><td><code>db/flow-check/flow_stop.py</code></td></tr>
 <tr><td>The script of a drawing: random drawings and their scripts give the same steps and results, and back</td><td><code>packages/flow-studio/src/code_test.dovy</code></td></tr>

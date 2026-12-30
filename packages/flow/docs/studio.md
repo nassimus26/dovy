@@ -67,7 +67,8 @@ When two people change the same flow, the second to save is told, and nothing is
 
 Beside the drawing stands the script that does the same: the same steps, in the same order, with the same settings. It changes as you draw, and what is new is marked.
 
-- **Open the code editor** goes on in the script. From there the drawing follows what you write.
+- **Script** folds it away, to have more room for the drawing.
+- **Open the code editor** goes on in the script. The drawing stays in its place beside it, and follows what you write.
 - **Draw** goes back. A drawing has no place for comments or a loop that makes steps: you are told what would go, and the script stays in a version. If you change nothing in the drawing, **Script** gives you the same text again.
 
 ## Take a flow to another Dovy-Flow
