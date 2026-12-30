@@ -2018,7 +2018,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
             return fusedValue
         }
         let direct = body.direct.contains(e)
-        let callee = if isProved(e) then l.withoutCheck(x.a) else x.a
+        let callee = if isProved(e) then l.withoutCheck(x.a) else self.updateAlone(x.a, x.items)
         return callWith(callee, substAll(x.tys), x.b, x.items, x.places, x.more, retTy, direct)
     }
 

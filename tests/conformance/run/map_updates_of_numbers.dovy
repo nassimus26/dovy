@@ -1,0 +1,64 @@
+// `m.update(key) { old -> ... }` whose function only computes with numbers
+// looks for the entry once: every result is the same as with a function
+// that may do anything (chapter 28.3).
+
+@Derive(Eq, Hash)
+value Place(x: Int, y: Int)
+
+// Agrees with the plain way: read, compute, store.
+fun compare<K: Hash + Show>(keys: List<K>, removed: List<Int>) {
+    var fast: Map<K, Int> = [:]
+    var plain: Map<K, Int> = [:]
+    for (n, k) in keys.indexed() {
+        fast.update(k) { (it ?? 0) * 3 + n }
+        plain[k] = (plain[k] ?? 0) * 3 + n
+        if removed.contains(n % 7) {
+            _ = fast.remove(k)
+            _ = plain.remove(k)
+        }
+    }
+    assert(fast == plain)
+    assert(fast.keys == plain.keys)
+    print("${fast.count} entries")
+}
+
+fun main() {
+    // Few keys and many, small and large, with entries removed on the way.
+    compare((0..<2000).toList().map { it * 7919 % 97 }, [])
+    compare((0..<5000).toList().map { it * 7919 % 4096 }, [2, 5])
+    compare((0..<3000).toList().map { (it * 7919 % 1500) * 1_000_000_007 - 5 }, [1])
+    compare((0..<3000).toList().map { "key ${it * 31 % 700}" }, [3])
+    compare((0..<3000).toList().map { Place(it % 40, it % 27) }, [0, 6])
+    compare((0..<300).toList().map { f64(it) * 0.5 }, [4])
+
+    // From a map never used, one emptied, and one whose entry was removed.
+    var m: Map<Int, Int> = [:]
+    m.update(5) { (it ?? 10) + 1 }
+    print(m)
+    m.clear()
+    m.update(6) { (it ?? 20) - 1 }
+    print(m)
+    _ = m.remove(6)
+    m.update(6) { -(it ?? 30) }
+    print(m)
+
+    // Values that are decimals, and a copy that keeps what it had.
+    var weights: Map<String, f64> = ["a": 1.5]
+    let before = weights
+    let step = 0.25
+    weights.update("a") { (it ?? 0.0) + step }
+    weights.update("b") { (it ?? 0.0) + step }
+    print("$before $weights")
+
+    // A function that changes the map itself keeps working.
+    let held = Holder()
+    held.counts.update(1) { old ->
+        held.counts[1] = 100
+        (old ?? 0) + (held.counts[1] ?? 0)
+    }
+    print(held.counts)
+}
+
+class Holder {
+    pub var counts: Map<Int, Int> = [:]
+}

@@ -2746,7 +2746,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 let targs: Vec<Ty> = targs.iter().map(|t| self.l.tys.subst(*t, &self.subst)).collect();
                 // `super.m()` runs exactly the member it names.
                 let direct = self.body.direct.contains(&e);
-                let func = if self.proved(e) { self.without_check(*func) } else { *func };
+                let func = if self.proved(e) { self.without_check(*func) } else { self.update_alone(*func, args) };
                 self.call_with(func, targs, *receiver, args, defaults, ty, direct)
             }
             ExprKind::New { adt, fields } => self.new_instance(*adt, ty, fields),

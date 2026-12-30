@@ -12,7 +12,7 @@
 // prelude declares `List`; the members whose body is `intrinsic()` are
 // made here, and the runtime grows and copies blocks.
 
-import check.{E_LIT, E_LOCAL, E_SIZE_PARAM, E_FIELD, E_CALL, E_BUILTIN, E_UNARY, E_BINARY, E_LOGIC, E_BLOCK, E_IF, E_WHILE, E_RETURN, E_BREAK, E_CONTINUE, E_INTERP, E_NEW, E_LIFT, E_NON_NULL, E_IS_NULL, E_UPCAST, E_VARIANT, E_FOR_EACH, E_FOR_RANGE, E_LIST_LIT, E_DOWNCAST, E_TRY, E_CAST, E_ELVIS}
+import check.{E_LIT, E_LOCAL, E_LAMBDA, E_SIZE_PARAM, E_FIELD, E_CALL, E_BUILTIN, E_UNARY, E_BINARY, E_LOGIC, E_BLOCK, E_IF, E_WHILE, E_RETURN, E_BREAK, E_CONTINUE, E_INTERP, E_NEW, E_LIFT, E_NON_NULL, E_IS_NULL, E_UPCAST, E_VARIANT, E_FOR_EACH, E_FOR_RANGE, E_LIST_LIT, E_DOWNCAST, E_TRY, E_CAST, E_ELVIS}
 import check.{S_LET, S_EXPR, S_USE}
 import hir.{AdtKind, FuncKind, FuncDef}
 import types.{Type, TypeKind}
@@ -196,6 +196,40 @@ extend Lower {
 
 extend FnLower {
     // ------------------------------------------------------------ helpers
+
+    // What `m.update(key) { old -> value }` calls in place of `f`:
+    // `Map.__updateAlone` when `value` only computes with numbers, so that
+    // nothing can change the map between the search for the key and the
+    // store.
+    internal fun updateAlone(f: Int, args: List<Int>): Int {
+        if args.count != 2 or l.hir.funcs[f].name != "Map.update" or l.cx.source(f).file != l.preludeFile {
+            return f
+        }
+        let change = args[1]
+        if body.exprs[change].kind != E_LAMBDA or not onlyNumbers(body.exprs[change].a) {
+            return f
+        }
+        return if l.mapUpdateAlone >= 0 then l.mapUpdateAlone else f
+    }
+
+    // Whether `e` is made of literals, variables and operators on numbers.
+    fun onlyNumbers(e: Int): Bool {
+        let t = ty(e)
+        let k = body.exprs[e].kind
+        if k == E_LOCAL {
+            return (l.tys.inner(t) ?? t).isNumeric
+        }
+        if not t.isNumeric {
+            return false
+        }
+        if k == E_UNARY {
+            return onlyNumbers(body.exprs[e].a)
+        }
+        if k == E_BINARY or k == E_ELVIS {
+            return onlyNumbers(body.exprs[e].a) and onlyNumbers(body.exprs[e].b)
+        }
+        return k == E_LIT
+    }
 
     // A pointer in a local of its own, to address through.
     internal fun ptrLocal(p: Operand): Int {

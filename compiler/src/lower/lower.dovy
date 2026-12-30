@@ -529,11 +529,14 @@ pub class Lower(pub cx: Collected, pub ck: Checker, pub package: List<String>) {
     }
 
     // `Map.find`, which says where the entry of a key is.
-    internal lazy let mapFind: Int = findInMap()
+    internal lazy let mapFind: Int = findInMap("Map.find")
 
-    fun findInMap(): Int {
+    // `Map.__updateAlone`, an `update` nothing can change the map in.
+    internal lazy let mapUpdateAlone: Int = findInMap("Map.__updateAlone")
+
+    fun findInMap(name: String): Int {
         for (i, def) in hir.funcs.indexed() {
-            if def.name == "Map.find" and cx.source(i).file == preludeFile {
+            if def.name == name and cx.source(i).file == preludeFile {
                 return i
             }
         }

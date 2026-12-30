@@ -1075,6 +1075,38 @@ impl FnLower<'_, '_> {
         self.check_index_against(n, index);
     }
 
+    /// What `m.update(key) { old -> value }` calls in place of `func`:
+    /// `Map.__updateAlone` when `value` only computes with numbers, so that
+    /// nothing can change the map between the search for the key and the
+    /// store.
+    pub(super) fn update_alone(&self, func: hir::FuncId, args: &[(usize, ExprId)]) -> hir::FuncId {
+        let hir = self.l.hir;
+        let def = hir.func(func);
+        if def.name != "Map.update" || def.span.file != hir.prelude_file || args.len() != 2 {
+            return func;
+        }
+        let ExprKind::Lambda { body, .. } = self.body.expr(args[1].1).kind else { return func };
+        if !self.only_numbers(body) {
+            return func;
+        }
+        let alone = |f: &hir::FuncDef| f.name == "Map.__updateAlone" && f.span.file == hir.prelude_file;
+        hir.funcs.iter().position(alone).map_or(func, |at| hir::FuncId(at as u32))
+    }
+
+    /// Whether `e` is made of literals, variables and operators on numbers.
+    fn only_numbers(&self, e: ExprId) -> bool {
+        let ty = self.ty(e);
+        match self.body.expr(e).kind {
+            ExprKind::Local(_) => self.l.tys.inner(ty).unwrap_or(ty).is_numeric(),
+            ExprKind::Lit(_) => ty.is_numeric(),
+            ExprKind::Unary(_, a) => ty.is_numeric() && self.only_numbers(a),
+            ExprKind::Binary(_, a, b) | ExprKind::Elvis { value: a, default: b } => {
+                ty.is_numeric() && self.only_numbers(a) && self.only_numbers(b)
+            }
+            _ => false,
+        }
+    }
+
     /// What a proved `xs[i]` or `xs[i] = v` calls in place of `func`:
     /// `List.getUnchecked` or `List.__setUnchecked`.
     pub(super) fn without_check(&mut self, func: hir::FuncId) -> hir::FuncId {
