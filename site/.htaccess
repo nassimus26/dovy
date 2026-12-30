@@ -17,7 +17,7 @@
   # their addresses open the video.
   RewriteRule ^(?:dovy-broker|dovy-streaming)(?:\.html|/)?$ /dovy-broker-video.html [R=302,L]
   # The full video is served from the video host: links to its earlier address show it there.
-  RewriteRule ^videos/presentation\.mp4$ https://itappslab.com/videos/Dovy-desktop-10min.mp4 [R=302,L]
+  RewriteRule ^videos/presentation\.mp4$ https://itappslab.com/videos/Dovy-Presentation.mp4 [R=302,L]
   # The GENTA page moved from /dovy-genta.html to /genta.html; old links keep working.
   RewriteRule ^dovy-genta\.html$ /genta.html [R=301,L]
 </IfModule>

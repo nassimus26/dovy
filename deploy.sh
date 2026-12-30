@@ -72,7 +72,7 @@ cd "$root"
 
 # Videos that are served from the video host too: they are sent there, and the
 # site is published without them (its host has no room).
-elsewhere="videos/Dovy-desktop-10min.mp4 site/videos/presentation-mobile.mp4 videos/Dovy-Broker.mp4"
+elsewhere="videos/Dovy-Presentation.mp4 site/videos/presentation-mobile.mp4 videos/Dovy-Broker.mp4"
 
 # Sends the video to its host (see above), from the folder deployed from: the
 # one of the settings, or the one named, when there are settings.
