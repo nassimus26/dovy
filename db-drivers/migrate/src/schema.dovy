@@ -18,7 +18,7 @@
 // the migrations holds every table and column the types read.
 
 import config
-import sql.{Database, Driver, DbError, DbErrorKind, SqlValue}
+import sql.{Database, DbError, DbErrorKind}
 
 pub enum Mode {
     Validate

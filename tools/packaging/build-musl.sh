@@ -46,10 +46,10 @@ mkdir -p "$out"
 stage=$(mktemp -d)
 
 pack() { # NAME FILE...: a folder NAME with the files, as OUT/NAME.tar.gz
-  name=$1; shift
-  mkdir -p "$stage/$name"
-  cp "$@" LICENSE-MIT LICENSE-APACHE NOTICE "$stage/$name/"
-  tar -C "$stage" -czf "$out/$name.tar.gz" "$name"
+  folder=$1; shift
+  mkdir -p "$stage/$folder"
+  cp "$@" LICENSE-MIT LICENSE-APACHE NOTICE "$stage/$folder/"
+  tar -C "$stage" -czf "$out/$folder.tar.gz" "$folder"
 }
 
 # `dovy monitor` and `dovy profile`, beside `dovy`.
