@@ -108,7 +108,7 @@ xychart-beta horizontal
 - **A hot counter: Dovy-DB wins** against PostgreSQL, with 3.8 times the exact increments.
 - **A queue's size after a million jobs: Dovy-DB wins**, 15 MiB against 357.
 - **A queue's speed: level since 29 December.** Dovy-DB then ended a third of the jobs PostgreSQL did; [now](results/2026-12-29-dovy-db-vs-postgres-linux-x64.md) it ends as many and adds a fifth fewer. Dovy-Cache ended fewer still.
-- **A cache over SQL: PostgreSQL wins narrowly.** It did 18 times the operations on 24 December, and [now](results/2026-12-29-dovy-db-vs-postgres-linux-x64.md) 4 to 8% more. Its slowest answers are faster too: 1.4 ms against 2.5 for 99 reads of 100.
+- **A cache over SQL: level since 29 December, but for the slowest answers.** PostgreSQL did 18 times the operations on 24 December; [now](results/2026-12-29-dovy-db-vs-postgres-linux-x64.md) both do as many. Its slowest answers are still faster: 1.4 ms against 2.1 for 99 reads of 100.
 - **Common statements: PostgreSQL wins most.** [`statements/`](statements/README.md) runs twelve of them: Dovy-DB leads on a join for one row, comes near on rows by a key or an index, and takes about half as many pages, updates and counts.
 
 ## Dovy-AI against PyTorch and scikit-learn
