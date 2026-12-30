@@ -81,7 +81,7 @@
           <span class="kicker">5.6 · Workflows and jobs</span>
           <h1 class="as-h2"><span class="p-grad">Dovy-Flow</span></h1>
           <p class="tagline">Workflows that finish, whatever crashes.</p>
-          <p class="pitch">A flow is a graph of steps that wait for each other: on a schedule, after an event or when you press a button. Start your program on several machines: they share the steps, and when one dies, another takes over what it was doing. Every step's state is kept in your own database, which you can replicate as you do for your other data.</p>
+          <p class="pitch">A flow is a graph of steps that wait for each other: on a schedule, after an event or when you press a button. It runs inside one program, or on several machines that share the work.</p>
         </div>
         <dl class="facts">
           <div><dt>Status</dt><dd>In development, not released yet. What this page lists runs in our tests on Linux; macOS and Windows are tested before the release.</dd></div>
@@ -89,6 +89,10 @@
           <div><dt>Keeps its state in</dt><dd>PostgreSQL, MySQL, SQLite, Dovy-DB</dd></div>
         </dl>
       </div>
+      <ul class="caps" aria-label="Two ways to set it up" style="grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr))">
+        <li><strong>For a company: several machines</strong><span>Start your program on two machines or more. They share the steps from the start, and when one dies, another takes over what it was doing. They keep every step's state in one database, which you replicate like the rest of your data.</span></li>
+        <li><strong>For small use: one program</strong><span>Dovy-Flow runs inside your program and keeps its state in one database, so there is no server to install. If the program stops, the work waits until it starts again.</span></li>
+      </ul>
       <div class="product-video">
         <p>What it does, in 3 min 15 s.</p>
         <video data-video="dovy-flow" controls playsinline preload="none" width="1920" height="1080" poster="img/dovy-flow-video.webp?v=20261230l" aria-label="Dovy-Flow">
